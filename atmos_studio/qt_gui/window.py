@@ -4912,7 +4912,9 @@ class AtomicStudioQtWindow(QMainWindow):
                 if isinstance(vec_cfg, dict):
                     vec_cfg["mode"] = v_mode
                     vec_cfg["scale"] = v_scale
-        use_dark_cell = (self.backdrop_mode == "dark") if for_dark_bg is None else bool(for_dark_bg)
+        if hasattr(self, "chk_show_cell"):
+            data.setdefault("cell", {})["enabled"] = bool(self.chk_show_cell.isChecked())
+        use_dark_cell = self._is_dark_backdrop() if for_dark_bg is None else bool(for_dark_bg)
         if use_dark_cell:
             cell_cfg = data.setdefault("cell", {})
             cur_col = str(cell_cfg.get("color", "#111111")).strip().lstrip("#")
@@ -6600,11 +6602,12 @@ class AtomicStudioQtWindow(QMainWindow):
         style_mtime = style_path.stat().st_mtime if style_path.is_file() else 0.0
         eff_style_path = style_path
         fin_key = self.combo_texture.currentText().strip().lower()
-        dark_cell = self.backdrop_mode == "dark"
+        dark_cell = self._is_dark_backdrop()
         is_vdw = self._is_vdw_atom_style()
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
-        if self._custom_element_colors or self._ai_style_overrides or fin_key != "studio" or dark_cell or is_vdw or pal_val != "jmol" or poly_a_mod:
+        cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
+        if self._custom_element_colors or self._ai_style_overrides or fin_key != "studio" or dark_cell or is_vdw or pal_val != "jmol" or poly_a_mod or cell_override:
             eff_style_path = tmp_root / f"preview_style_{slot}.json"
             st_tmp = tmp_root / f".tmp_style_{slot}.json"
             st_tmp.write_text(
@@ -6738,10 +6741,11 @@ class AtomicStudioQtWindow(QMainWindow):
         eff_rep = cfg.replicate
         eff_style = cfg.style
         fin_key = self.combo_texture.currentText().strip().lower()
-        save_dark_cell = self.save_bg_mode == "dark"
+        save_dark_cell = self.save_bg_mode == "dark" or (self.save_bg_mode == "image" and self._is_dark_backdrop())
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
-        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod:
+        cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
+        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or cell_override:
             tmp_fd, tmp_name = tempfile.mkstemp(prefix="atomic_qt_style_", suffix=".json")
             os.close(tmp_fd)
             sp = Path(tmp_name)
@@ -7341,10 +7345,11 @@ class AtomicStudioQtWindow(QMainWindow):
         batch_custom_bg = self._custom_save_bg_pil if self._custom_save_bg_pil is not None else self._custom_bg_pil
         eff_style = cfg.style
         fin_key = self.combo_texture.currentText().strip().lower()
-        save_dark_cell = save_bg == "dark"
+        save_dark_cell = save_bg == "dark" or (save_bg == "image" and self._is_dark_backdrop())
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
-        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod:
+        cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
+        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or cell_override:
             st_p = Path(self._preview_tmp_dir.name) / "batch_style.json"
             st_p.write_text(json.dumps(self._resolve_style_dict(for_dark_bg=save_dark_cell), indent=2), encoding="utf-8")
             eff_style = str(st_p)

@@ -1420,6 +1420,7 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
 
     def test_dev_preset_disables_outline_backdrop_default_and_custom_image(self) -> None:
+        import json
         import tempfile
         from PIL import Image
         from atmos_studio.qt_gui.window import AtomicStudioQtWindow, composite_export_background
@@ -1470,6 +1471,33 @@ class TestQtGui(unittest.TestCase):
                 self.assertEqual(out.size, (40, 40))
                 self.assertEqual(out.getpixel((0, 0)), (42, 98, 164, 255))
                 self.assertEqual(out.getpixel((20, 20)), (220, 60, 40, 255))
+
+                # Companion .style.json with cell.enabled=False must re-enable cleanly when Crystal Lattice is toggled ON
+                cell_xyz = Path(tmp) / "cell_toggle.extxyz"
+                cell_xyz.write_text(
+                    "2\nLattice=\"6 0 0 0 6 0 0 0 6\" Properties=species:S:1:pos:R:3\nCu 0 0 0\nCu 3 3 3\n",
+                    encoding="utf-8",
+                )
+                (Path(tmp) / "cell_toggle.style.json").write_text(
+                    json.dumps({"cell": {"enabled": False}}),
+                    encoding="utf-8",
+                )
+                win.open_path(str(cell_xyz))
+                ok_cell = _process_until(
+                    self.app,
+                    lambda: win._structure_cache is not None
+                    and len(win._structure_cache.get("symbols", [])) == 2
+                    and win._vp_scene is not None,
+                )
+                self.assertTrue(ok_cell)
+                self.assertFalse(win.chk_show_cell.isChecked())
+                self.assertEqual(len(win._vp_scene.cell_edges), 0)
+
+                win.chk_show_cell.setChecked(True)
+                self.app.processEvents()
+                self.assertTrue(win._resolve_style_dict()["cell"]["enabled"])
+                self.assertTrue(win._vp_scene.has_cell)
+                self.assertEqual(len(win._vp_scene.cell_edges), 12)
         finally:
             win.close()
             self.app.processEvents()
