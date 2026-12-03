@@ -1076,6 +1076,52 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
+    def test_tier1_atom_captions_pbc_measurement_and_undo(self) -> None:
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+
+        win = AtomicStudioQtWindow(
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win.load_builtin_sample("co_pt111")
+            ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
+            self.assertTrue(ok)
+            self.assertEqual(win.btn_pin_caption.text(), "Add Caption")
+
+            # Add caption on selected atoms, update without duplication, undo, and verify CLI --caption
+            win._selected_atoms = {100, 101}
+            win._selection_order = [100, 101]
+            win._on_pin_caption(text_override="CO adsorbate\ntop site", pos_override="top-right")
+            self.app.processEvents()
+            self.assertEqual(len(win._annotations), 1)
+            self.assertEqual(win._annotations[0]["kind"], "caption")
+            self.assertEqual(win._annotations[0]["text"], "CO adsorbate\ntop site")
+            assert win._vp_scene is not None
+            self.assertEqual(len(win._vp_scene.annotations), 1)
+            self.assertEqual(len(win._resolve_style_dict().get("annotations", [])), 1)
+
+            # Updating caption on the same atom set replaces rather than duplicating
+            win._on_pin_caption(text_override="CO updated")
+            self.app.processEvents()
+            self.assertEqual(len(win._annotations), 1)
+            self.assertEqual(win._annotations[0]["text"], "CO updated")
+
+            win.undo()
+            self.app.processEvents()
+            self.assertEqual(win._annotations[0]["text"], "CO adsorbate\ntop site")
+
+            applied = win.apply_ai_actions(
+                [{"action": "cli", "cmd": 'atmos render --caption "92=Active Pt site@bottom-left"'}]
+            )
+            self.app.processEvents()
+            self.assertEqual(applied, 1)
+            self.assertEqual(len(win._annotations), 2)
+        finally:
+            win.close()
+            self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

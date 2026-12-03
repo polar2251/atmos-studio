@@ -43,6 +43,8 @@ Inspects `.cif`, `POSCAR`/`CONTCAR`/`.vasp`, `.xyz`/`.extxyz`, LAMMPS `.data`, o
 | `--light-color COL` / `--light-power P` / `--light-halo H` | Emitter color (`#RRGGBB` or `auto`), intensity (`0.2..3.0`), halo (`0.0..2.5`). |
 | `--measure SPEC [...]` | Pin persistent distance (`i,j[=lbl]`), angle (`i,j,k[=lbl]`), or dihedral (`i,j,k,l[=lbl]`) annotation (0-based indices) on OpenGL & Cycles PNGs. |
 | `--tilt SPEC [...]` | Pin bond tilt-angle callout from axis (`i,j[:x\|y\|z][=lbl]`, default `z`) on OpenGL & Cycles PNGs. |
+| `--caption SPEC [...]` | Pin text description callout onto atom(s): `i[,j]=Caption text[@top-right][#RRGGBB]` (use `\n` for multi-line callouts). |
+| `--palette NAME` | Element palette (`jmol`, `okabe_ito`, `tol_muted`) for colorblind-safe publication contrast. |
 | `--replicate NX NY NZ` | Supercell replication along lattice vectors. |
 | `--crop-z auto \| BOT,TOP` | Crop tall vacuum layers on slabs to `Z` margin (Å). |
 | `--no-cell` / `--no-wrap` | Hide 12-edge unit cell wireframe / keep raw coordinates unwrapped. |
@@ -67,7 +69,7 @@ Inspects `.cif`, `POSCAR`/`CONTCAR`/`.vasp`, `.xyz`/`.extxyz`, LAMMPS `.data`, o
 - **`bonds`**: `enabled`, `mode`, `color_mode`, `bicolor_split` (`"center"` or `"surface"`), `radius`, `pair_radii`, `single_color_pairs`, `cutoffs`, `skip_pbc`.
 - **`polyhedra`**: `enabled`, `centers`, `ligands`, `cutoff`, `min_vertices`, `max_vertices`, `color`, `alpha`, `roughness`, `ior`, `coat_weight`, `bevel_width`, `inset_scale`, `edge_radius`, `edge_color`, `show_center_bonds`, `center_bond_radius`.
 - **`light_sources`**: `[{"element"|"site_label"|"index": ..., "color": "#RRGGBB"|"auto", "intensity": float, "halo": float}]`.
-- **`annotations`**: `[{"type": "distance"|"angle"|"tilt"|"dihedral", "indices": [int, ...], "axis": "x"|"y"|"z", "label": "optional"}]` (also set via `--measure` / `--tilt` or Studio `Pin Measure` / `Pin Tilt`).
+- **`annotations`**: `[{"type": "distance"|"angle"|"tilt"|"dihedral"|"caption", "indices": [int, ...], "axis": "x"|"y"|"z", "label": "optional", "text": "caption text", "pos": "auto"|"top-right"|"top-left"|"bottom-right"|"bottom-left"}]` (also set via `--measure` / `--tilt` / `--caption` or Studio `Pin Measure` / `Pin Tilt` / `Add Caption`).
 - **`lighting` & `render`**: `sun`, `fill`, `rim`, `extra_lights` (`AREA`/`SPOT`/`POINT`), `samples`, `view_transform: "AgX"`, `look`, `exposure`, `background`.
 - **Headless `.view.json` framing**: Use `ViewportScene.from_neutral_dict(neutral, style=style)` + `fit_camera(...)` / `orbit` / `zoom` / `set_dof_focus_atom` -> `vp.to_view_dict(W, H)`.
 

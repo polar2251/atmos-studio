@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from itertools import combinations
 import math
 from typing import Any
 
@@ -303,10 +304,35 @@ def build_sphere_sprite(
     return Image.fromarray(rgba, mode="RGBA")
 
 
+def minimum_image_vector(
+    p0: Any,
+    p1: Any,
+    cell_vecs: Any = None,
+    pbc: Any = None,
+) -> np.ndarray:
+    """Return displacement vector ``p1 - p0`` wrapped by periodic minimum-image convention when valid."""
+    dv = np.asarray(p1, dtype=np.float64).reshape(3) - np.asarray(p0, dtype=np.float64).reshape(3)
+    if cell_vecs is None:
+        return dv
+    cv = np.asarray(cell_vecs, dtype=np.float64).reshape(3, 3)
+    if abs(float(np.linalg.det(cv))) <= 1e-6:
+        return dv
+    pbc_flags = (True, True, True) if pbc is None else tuple(bool(x) for x in list(pbc)[:3])
+    if len(pbc_flags) < 3:
+        pbc_flags = pbc_flags + (True,) * (3 - len(pbc_flags))
+    if not any(pbc_flags):
+        return dv
+    df = dv @ np.linalg.inv(cv)
+    for k in range(3):
+        if pbc_flags[k]:
+            df[k] -= round(float(df[k]))
+    return df @ cv
+
+
 def _needs_light_outline(symbol: str, hex_color: str) -> bool:
     r, g, b = _hex_to_rgb(hex_color)
     luminance = 0.299 * r + 0.587 * g + 0.114 * b
-    return symbol == "H" or luminance > 215.0
+    return symbol in ("H", "S") or luminance > 205.0
 
 
 def _needs_dark_rim_outline(hex_color: str) -> bool:
@@ -530,16 +556,124 @@ def _blit_rgba(canvas: Any, sprite: Any, x0: int, y0: int, alpha_scale: float = 
         canvas.alpha_composite(sprite.crop((sx0, sy0, sx1, sy1)), dest=(dx0, dy0))
 
 
+def _find_bonds_numpy(
+    elem_ids: np.ndarray,
+    pos_f64: np.ndarray,
+    cut_sq_mat: np.ndarray,
+    max_cut: float,
+    ghost_start_index: int | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Pure-NumPy sparse ``searchsorted`` cell-list bond finder (zero SciPy dependency)."""
+    n = len(pos_f64)
+    if n < 2 or max_cut <= 0.0:
+        return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
+
+    cell_size = max(float(max_cut), 0.5)
+    g = np.floor(pos_f64 / cell_size).astype(np.int64)
+    g = g - np.min(g, axis=0) + 1  # Strictly >= 1 along every axis so -1 neighbor offsets stay >= 0
+    span_y = int(np.max(g[:, 1])) + 3
+    span_z = int(np.max(g[:, 2])) + 3
+    stride_x = span_y * span_z
+    keys = g[:, 0] * stride_x + g[:, 1] * span_z + g[:, 2]
+
+    order = np.argsort(keys, kind="mergesort")
+    sorted_keys = keys[order]
+    u_keys, starts, counts = np.unique(sorted_keys, return_index=True, return_counts=True)
+    ends = starts + counts
+
+    bi_parts: list[np.ndarray] = []
+    bj_parts: list[np.ndarray] = []
+    has_ghost = ghost_start_index is not None and 0 < ghost_start_index < n
+
+    # 1. Same-cell pairs (cells with >= 2 atoms)
+    multi = np.flatnonzero(counts >= 2)
+    triu_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    for cid in multi:
+        c = int(counts[cid])
+        idx_c = order[int(starts[cid]) : int(ends[cid])]
+        if c not in triu_cache:
+            triu_cache[c] = np.triu_indices(c, k=1)
+        iu, ju = triu_cache[c]
+        ia = idx_c[iu]
+        ib = idx_c[ju]
+        if has_ghost:
+            keep_g = (ia < ghost_start_index) == (ib < ghost_start_index)
+            if not np.any(keep_g):
+                continue
+            ia = ia[keep_g]
+            ib = ib[keep_g]
+        csq = cut_sq_mat[elem_ids[ia], elem_ids[ib]]
+        valid_e = csq > 0.0
+        if not np.any(valid_e):
+            continue
+        ia = ia[valid_e]
+        ib = ib[valid_e]
+        csq = csq[valid_e]
+        d2 = np.sum((pos_f64[ib] - pos_f64[ia]) ** 2, axis=1)
+        hit = d2 <= csq + 1e-12
+        if np.any(hit):
+            p_a = ia[hit]
+            p_b = ib[hit]
+            bi_parts.append(np.minimum(p_a, p_b))
+            bj_parts.append(np.maximum(p_a, p_b))
+
+    # 2. 13 strictly positive forward neighbor cell deltas (each unordered adjacent cell pair checked once)
+    forward_deltas = (
+        [dx * stride_x + dy * span_z + dz for dx in (1,) for dy in (-1, 0, 1) for dz in (-1, 0, 1)]
+        + [dy * span_z + dz for dy in (1,) for dz in (-1, 0, 1)]
+        + [1]
+    )
+    n_cells = len(u_keys)
+    max_cid = n_cells - 1
+    for dk in forward_deltas:
+        targets = u_keys + dk
+        pos_b = np.searchsorted(u_keys, targets)
+        pos_c = np.minimum(pos_b, max_cid)
+        matches = (pos_b < n_cells) & (u_keys[pos_c] == targets)
+        if not np.any(matches):
+            continue
+        ca_arr = np.flatnonzero(matches)
+        cb_arr = pos_b[ca_arr]
+        for ca, cb in zip(ca_arr.tolist(), cb_arr.tolist()):
+            ia_grp = order[int(starts[ca]) : int(ends[ca])]
+            ib_grp = order[int(starts[cb]) : int(ends[cb])]
+            csq_mat_blk = cut_sq_mat[elem_ids[ia_grp][:, None], elem_ids[ib_grp][None, :]]
+            if not np.any(csq_mat_blk > 0.0):
+                continue
+            diff = pos_f64[ia_grp][:, None, :] - pos_f64[ib_grp][None, :, :]
+            d2_blk = np.sum(diff * diff, axis=2)
+            mask = (csq_mat_blk > 0.0) & (d2_blk <= csq_mat_blk + 1e-12)
+            if has_ghost:
+                mask &= (ia_grp[:, None] < ghost_start_index) == (ib_grp[None, :] < ghost_start_index)
+            if not np.any(mask):
+                continue
+            rr, cc = np.nonzero(mask)
+            p_a = ia_grp[rr]
+            p_b = ib_grp[cc]
+            bi_parts.append(np.minimum(p_a, p_b))
+            bj_parts.append(np.maximum(p_a, p_b))
+
+    if not bi_parts:
+        return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
+    bi = np.concatenate(bi_parts).astype(np.int32)
+    bj = np.concatenate(bj_parts).astype(np.int32)
+    lex = np.lexsort((bj, bi))
+    return bi[lex], bj[lex]
+
+
 def _find_bonds(
     symbols: list[str],
-    positions: np.ndarray,
+    positions: Any,
     bond_cfg: dict[str, Any],
     ghost_start_index: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Spatial-hash bond detection matching ``scene_builder._find_bonds_spatial``."""
+    """Vectorized spatial bond finder using optional SciPy ``cKDTree`` or pure-NumPy cell list."""
     mode = str(bond_cfg.get("mode", "table"))
-    if mode == "none" or not bond_cfg.get("enabled", True) or len(symbols) == 0:
+    pos_f64 = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
+    n = min(len(symbols), len(pos_f64))
+    if mode == "none" or not bond_cfg.get("enabled", True) or n < 2:
         return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
+    pos_f64 = pos_f64[:n]
 
     table: dict[tuple[str, str], float] = {}
     for key, val in bond_cfg.get("cutoffs", {}).items():
@@ -550,11 +684,13 @@ def _find_bonds(
             table[(parts[1], parts[0])] = c
 
     tol = float(bond_cfg.get("covalent_tolerance", 1.2))
-    pair_cutoffs: dict[tuple[str, str], float] = {}
-    max_cut = 0.0
-    unique_elems = sorted(set(symbols))
-    for ei in unique_elems:
-        for ej in unique_elems:
+    unique_elems = sorted(set(symbols[:n]))
+    e_to_id = {el: idx for idx, el in enumerate(unique_elems)}
+    n_el = len(unique_elems)
+    cut_mat = np.zeros((n_el, n_el), dtype=np.float64)
+    for ii, ei in enumerate(unique_elems):
+        for jj in range(ii, n_el):
+            ej = unique_elems[jj]
             if mode == "table":
                 c = table.get((ei, ej), 0.0)
             elif mode == "auto":
@@ -564,50 +700,52 @@ def _find_bonds(
             else:
                 c = table.get((ei, ej), 0.0)
             if c > 0.0:
-                pair_cutoffs[(ei, ej)] = c
-                max_cut = max(max_cut, c)
+                cut_mat[ii, jj] = c
+                cut_mat[jj, ii] = c
 
+    max_cut = float(np.max(cut_mat))
     if max_cut <= 0.0:
         return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
 
-    cell_size = max(max_cut, 0.5)
-    grid: dict[tuple[int, int, int], list[int]] = defaultdict(list)
-    for idx, pos in enumerate(positions):
-        key = (
-            math.floor(float(pos[0]) / cell_size),
-            math.floor(float(pos[1]) / cell_size),
-            math.floor(float(pos[2]) / cell_size),
-        )
-        grid[key].append(idx)
+    elem_ids = np.asarray([e_to_id[s] for s in symbols[:n]], dtype=np.int32)
+    cut_sq_mat = cut_mat * cut_mat
 
-    bi: list[int] = []
-    bj: list[int] = []
-    for (gx, gy, gz), bucket in grid.items():
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for dz in (-1, 0, 1):
-                    nbr = grid.get((gx + dx, gy + dy, gz + dz))
-                    if not nbr:
-                        continue
-                    for i in bucket:
-                        ei = symbols[i]
-                        pi = positions[i]
-                        for j in nbr:
-                            if j <= i:
-                                continue
-                            if (
-                                ghost_start_index is not None
-                                and 0 < ghost_start_index < len(symbols)
-                                and (i < ghost_start_index) != (j < ghost_start_index)
-                            ):
-                                continue
-                            cut = pair_cutoffs.get((ei, symbols[j]))
-                            if cut is None:
-                                continue
-                            if float(np.linalg.norm(positions[j] - pi)) <= cut:
-                                bi.append(i)
-                                bj.append(j)
-    return np.asarray(bi, dtype=np.int32), np.asarray(bj, dtype=np.int32)
+    if n >= 400:
+        try:
+            from scipy.spatial import cKDTree
+
+            pairs = cKDTree(pos_f64).query_pairs(r=max_cut + 1e-6, output_type="ndarray")
+            if len(pairs) == 0:
+                return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
+            pa = pairs[:, 0].astype(np.int32)
+            pb = pairs[:, 1].astype(np.int32)
+            ia = np.minimum(pa, pb)
+            ib = np.maximum(pa, pb)
+            if ghost_start_index is not None and 0 < ghost_start_index < n:
+                keep_g = (ia < ghost_start_index) == (ib < ghost_start_index)
+                if not np.any(keep_g):
+                    return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
+                ia = ia[keep_g]
+                ib = ib[keep_g]
+            csq = cut_sq_mat[elem_ids[ia], elem_ids[ib]]
+            valid_e = csq > 0.0
+            if not np.any(valid_e):
+                return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
+            ia = ia[valid_e]
+            ib = ib[valid_e]
+            csq = csq[valid_e]
+            d2 = np.sum((pos_f64[ib] - pos_f64[ia]) ** 2, axis=1)
+            hit = d2 <= csq + 1e-12
+            if not np.any(hit):
+                return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
+            ia = ia[hit]
+            ib = ib[hit]
+            lex = np.lexsort((ib, ia))
+            return ia[lex], ib[lex]
+        except Exception:
+            pass
+
+    return _find_bonds_numpy(elem_ids, pos_f64, cut_sq_mat, max_cut, ghost_start_index=ghost_start_index)
 
 
 def _interactive_lod_scale(n_atoms: int) -> float:
@@ -639,6 +777,7 @@ class ViewportScene:
     has_cell: bool
     origin: np.ndarray  # (3,)
     cell_vecs: np.ndarray  # (3, 3)
+    pbc: tuple[bool, bool, bool] = (True, True, True)
     quat: Quat = (1.0, 0.0, 0.0, 0.0)
     target: np.ndarray = None  # type: ignore[assignment]
     ortho_scale: float = 20.0
@@ -948,6 +1087,12 @@ class ViewportScene:
         annotations_norm = normalize_annotations_list(raw_anns, len(symbols))
 
         cam_cfg = style.get("camera", {})
+        raw_pbc = structure.get("pbc", [True, True, True])
+        pbc_tuple = (
+            bool(raw_pbc[0]) if len(raw_pbc) > 0 else True,
+            bool(raw_pbc[1]) if len(raw_pbc) > 1 else True,
+            bool(raw_pbc[2]) if len(raw_pbc) > 2 else True,
+        )
         return cls(
             symbols=symbols,
             positions=positions,
@@ -965,6 +1110,7 @@ class ViewportScene:
             has_cell=has_cell,
             origin=origin,
             cell_vecs=cell_vecs,
+            pbc=pbc_tuple,
             margin=float(cam_cfg.get("margin", 1.08)),
             _base_sprites=base_sprites,
             _outline_symbols=outline_syms,
@@ -1763,6 +1909,34 @@ class ViewportScene:
         if "dof_aperture" in vd:
             self.dof_aperture = max(0.0, float(vd["dof_aperture"]))
 
+    def get_persp_camera_params(self, fw: float, fh: float, res_w: int, res_h: int) -> tuple[np.ndarray, float]:
+        """Return ``(camera_location, focal_px)`` matching Blender Cycles PERSP framing."""
+        _, _, back = quat_to_axes(self.quat)
+        if self.camera_location is not None:
+            cam_pos = np.asarray(self.camera_location, dtype=np.float64)
+        else:
+            aspect = float(res_x := max(1, int(res_w))) / max(1, int(res_h))
+            _ = res_x
+            sw = max(1e-3, self.camera_sensor_width)
+            sh = max(1e-3, self.camera_sensor_height)
+            sfit = self.camera_sensor_fit
+            if sfit == "VERTICAL" or (sfit == "AUTO" and aspect < 1.0):
+                eff_h = self.ortho_scale / max(aspect, 1.0)
+                dist = max(0.5, eff_h * max(1e-3, self.camera_lens) / sh)
+            else:
+                eff_w = self.ortho_scale * min(aspect, 1.0) if aspect < 1.0 else self.ortho_scale
+                dist = max(0.5, eff_w * max(1e-3, self.camera_lens) / sw)
+            cam_pos = self.target + back * dist
+        sfit = self.camera_sensor_fit
+        if sfit == "VERTICAL" or (sfit == "AUTO" and res_h > res_w):
+            sensor_span = self.camera_sensor_height
+            px_span = float(fh)
+        else:
+            sensor_span = self.camera_sensor_width
+            px_span = float(fw)
+        focal_px = (self.camera_lens / max(1e-3, sensor_span)) * px_span
+        return cam_pos, focal_px
+
     def project_point_px(
         self,
         pt3: np.ndarray,
@@ -1773,22 +1947,15 @@ class ViewportScene:
     ) -> tuple[float, float, float, float] | None:
         """Project 3D point into 2D frame pixels ``(sx, sy, px_per_a, depth_from_focus)`` matching Blender."""
         right, up, back = quat_to_axes(self.quat)
-        if self.camera_type == "PERSP" and self.camera_location is not None:
-            cam_pos = self.camera_location
+        if self.camera_type == "PERSP":
+            cam_pos, focal_px = self.get_persp_camera_params(fw, fh, res_w, res_h)
             rel_cam = np.asarray(pt3, dtype=np.float64) - cam_pos
             z_depth = float(-np.dot(rel_cam, back))
             if z_depth <= 1e-4:
                 return None
             x_cam = float(np.dot(rel_cam, right))
             y_cam = float(np.dot(rel_cam, up))
-            sfit = self.camera_sensor_fit
-            if sfit == "VERTICAL" or (sfit == "AUTO" and res_h > res_w):
-                sensor_span = self.camera_sensor_height
-                px_span = float(fh)
-            else:
-                sensor_span = self.camera_sensor_width
-                px_span = float(fw)
-            px_per_a = (self.camera_lens / max(1e-3, sensor_span)) * (px_span / z_depth)
+            px_per_a = focal_px / z_depth
             sx = fw * 0.5 + x_cam * px_per_a
             sy = fh * 0.5 - y_cam * px_per_a
             dz_focus = float(np.dot(np.asarray(pt3, dtype=np.float64) - self.target, back)) - float(self.dof_focus_offset)
@@ -2137,9 +2304,10 @@ def render_measurement_callout_overlay(
 
 
 def normalize_annotations_list(raw_list: Any, num_atoms: int) -> list[dict[str, Any]]:
-    """Validate and normalize declarative geometry annotation specifications."""
+    """Validate and normalize declarative geometry and caption annotation specifications."""
     if not isinstance(raw_list, list) or num_atoms <= 0:
         return []
+    _caption_pos = {"auto", "top-right", "top-left", "bottom-right", "bottom-left", "top", "bottom"}
     out: list[dict[str, Any]] = []
     for item in raw_list:
         if not isinstance(item, dict):
@@ -2159,11 +2327,35 @@ def normalize_annotations_list(raw_list: Any, num_atoms: int) -> list[dict[str, 
                 valid = False
                 break
             indices.append(ix)
-        if not valid:
+        if not valid or not indices:
             continue
         kind = str(item.get("kind") or item.get("type") or "").strip().lower()
+        if kind in ("note", "callout"):
+            kind = "caption"
+        has_text = bool(str(item.get("text") or item.get("label") or "").strip())
         if not kind:
-            kind = {2: "distance", 3: "angle", 4: "dihedral"}.get(len(indices), "")
+            if len(indices) == 1 and has_text:
+                kind = "caption"
+            elif item.get("text") and has_text:
+                kind = "caption"
+            else:
+                kind = {2: "distance", 3: "angle", 4: "dihedral"}.get(len(indices), "")
+        if kind == "caption":
+            txt = str(item.get("text") or item.get("label") or "").strip()
+            if not txt:
+                continue
+            pos_v = str(item.get("pos") or item.get("side") or "auto").strip().lower().replace("_", "-")
+            clean = {
+                "kind": "caption",
+                "indices": indices,
+                "text": txt,
+                "label": txt,
+                "pos": pos_v if pos_v in _caption_pos else "auto",
+            }
+            if str(item.get("color") or "").strip():
+                clean["color"] = str(item["color"]).strip()
+            out.append(clean)
+            continue
         if kind in ("distance", "tilt") and len(indices) != 2:
             continue
         if kind == "angle" and len(indices) != 3:
@@ -2172,7 +2364,7 @@ def normalize_annotations_list(raw_list: Any, num_atoms: int) -> list[dict[str, 
             continue
         if kind not in ("distance", "angle", "tilt", "dihedral"):
             continue
-        clean: dict[str, Any] = {"kind": kind, "indices": indices}
+        clean = {"kind": kind, "indices": indices}
         if kind == "tilt":
             axis_v = str(item.get("axis", "z") or "z").strip().lower()
             clean["axis"] = axis_v if axis_v in ("z", "-z", "x", "y", "c") else "z"
@@ -2193,6 +2385,10 @@ def compute_annotation_visual(
     right: np.ndarray,
     up: np.ndarray,
     px_scale: float = 1.0,
+    fw: float | None = None,
+    fh: float | None = None,
+    res_w: int | None = None,
+    res_h: int | None = None,
 ) -> tuple[list[tuple[tuple[float, float], tuple[float, float]]], tuple[float, float], str, str] | None:
     """Compute 2D screen-space dashed segments, pill anchor, badge text, and accent color for one annotation."""
     pos = vp.positions
@@ -2201,19 +2397,65 @@ def compute_annotation_visual(
         return None
     indices = [int(i) for i in ann.get("indices", []) if 0 <= int(i) < n]
     kind = str(ann.get("kind") or "").strip().lower()
-    if kind in ("distance", "tilt") and len(indices) != 2:
+    if kind == "caption":
+        if not indices:
+            return None
+    elif kind in ("distance", "tilt") and len(indices) != 2:
         return None
-    if kind == "angle" and len(indices) != 3:
+    elif kind == "angle" and len(indices) != 3:
         return None
-    if kind == "dihedral" and len(indices) != 4:
+    elif kind == "dihedral" and len(indices) != 4:
         return None
 
+    use_persp = vp.camera_type == "PERSP"
+    eff_fw = float(fw) if fw is not None else max(1.0, cx0 * 2.0)
+    eff_fh = float(fh) if fh is not None else max(1.0, cy0 * 2.0)
+    eff_rw = int(res_w) if res_w is not None else max(1, int(round(eff_fw)))
+    eff_rh = int(res_h) if res_h is not None else max(1, int(round(eff_fh)))
+
     def _proj(pt3: np.ndarray) -> tuple[float, float]:
+        if use_persp:
+            pr = vp.project_point_px(pt3, eff_fw, eff_fh, eff_rw, eff_rh)
+            if pr is not None:
+                return (float(pr[0]), float(pr[1]))
         rel = pt3 - vp.target
         return (float(cx0 + np.dot(rel, right) * px_per_a), float(cy0 - np.dot(rel, up) * px_per_a))
 
+    cell_v = vp.cell_vecs if getattr(vp, "has_cell", False) else None
+    pbc_v = getattr(vp, "pbc", (True, True, True))
+
     default_col = "#2DD4BF" if vp.dark_backdrop else "#0F766E"
     color_hex = str(ann.get("color") or "").strip() or default_col
+
+    if kind == "caption":
+        txt = str(ann.get("text") or ann.get("label") or "").strip()
+        if not txt:
+            return None
+        p_anchor = np.mean(pos[indices], axis=0)
+        q0 = _proj(p_anchor)
+        dir_map = {
+            "top-right": (0.82, -0.57),
+            "top-left": (-0.82, -0.57),
+            "bottom-right": (0.82, 0.57),
+            "bottom-left": (-0.82, 0.57),
+            "top": (0.0, -1.0),
+            "bottom": (0.0, 1.0),
+        }
+        pos_hint = str(ann.get("pos") or "auto").strip().lower()
+        if pos_hint in dir_map:
+            ux, uy = dir_map[pos_hint]
+        else:
+            dx_c, dy_c = q0[0] - cx0, q0[1] - cy0
+            dn = math.hypot(dx_c, dy_c)
+            if dn < 12.0:
+                ux, uy = (0.78, -0.62)
+            else:
+                ux, uy = dx_c / dn, dy_c / dn
+        max_line_len = max((len(ln) for ln in txt.splitlines()), default=1)
+        lead_px = max(68.0, min(145.0, max_line_len * 4.0 + 44.0)) * px_scale
+        anchor = (q0[0] + ux * lead_px, q0[1] + uy * lead_px)
+        return [(q0, anchor)], anchor, txt, color_hex
+
     custom_label = str(ann.get("label") or "").strip()
 
     def _fmt_badge(val_str: str) -> str:
@@ -2226,8 +2468,10 @@ def compute_annotation_visual(
 
     if kind == "distance":
         p0, p1 = pos[indices[0]], pos[indices[1]]
-        dist = float(np.linalg.norm(p1 - p0))
-        q0, q1 = _proj(p0), _proj(p1)
+        dv = minimum_image_vector(p0, p1, cell_v, pbc_v)
+        dist = float(np.linalg.norm(dv))
+        p1_img = p0 + dv
+        q0, q1 = _proj(p0), _proj(p1_img)
         badge = _fmt_badge(f"{dist:.2f} Å")
         dx, dy = q1[0] - q0[0], q1[1] - q0[1]
         seg_len = max(1e-6, math.hypot(dx, dy))
@@ -2242,7 +2486,8 @@ def compute_annotation_visual(
 
     if kind == "tilt":
         p0, p1 = pos[indices[0]], pos[indices[1]]
-        vec = p1 - p0
+        vec = minimum_image_vector(p0, p1, cell_v, pbc_v)
+        p1_img = p0 + vec
         v_norm = float(np.linalg.norm(vec))
         if v_norm < 1e-9:
             return None
@@ -2262,7 +2507,7 @@ def compute_annotation_visual(
         tilt_deg = math.degrees(math.acos(cos_t))
         badge = _fmt_badge(f"θ = {tilt_deg:.1f}°")
         ref_tip = p0 + a_vec * max(1.25, v_norm * 1.35)
-        q0, q1, q_ref = _proj(p0), _proj(p1), _proj(ref_tip)
+        q0, q1, q_ref = _proj(p0), _proj(p1_img), _proj(ref_tip)
         q_tip = _proj(p0 + a_vec * v_norm)
         mid_pt = ((q1[0] + q_tip[0]) * 0.5, (q1[1] + q_tip[1]) * 0.5)
         clearance_x = max(76.0, min(122.0, len(badge) * 4.2 + 30.0)) * px_scale
@@ -2271,23 +2516,23 @@ def compute_annotation_visual(
 
     if kind == "angle":
         p0, p1, p2 = pos[indices[0]], pos[indices[1]], pos[indices[2]]
-        v1 = p0 - p1
-        v2 = p2 - p1
+        v1 = minimum_image_vector(p1, p0, cell_v, pbc_v)
+        v2 = minimum_image_vector(p1, p2, cell_v, pbc_v)
         d1, d2 = float(np.linalg.norm(v1)), float(np.linalg.norm(v2))
         if d1 < 1e-9 or d2 < 1e-9:
             return None
         cos_a = max(-1.0, min(1.0, float(np.dot(v1, v2) / (d1 * d2))))
         ang = math.degrees(math.acos(cos_a))
-        q0, q1, q2 = _proj(p0), _proj(p1), _proj(p2)
+        q0, q1, q2 = _proj(p1 + v1), _proj(p1), _proj(p1 + v2)
         mid_arms = ((q0[0] + q2[0]) * 0.5, (q0[1] + q2[1]) * 0.5)
         anchor = (q1[0] + (mid_arms[0] - q1[0]) * 0.42, q1[1] + (mid_arms[1] - q1[1]) * 0.42)
         badge = _fmt_badge(f"{ang:.1f}°")
         return [(q0, q1), (q1, q2)], anchor, badge, color_hex
 
     p0, p1, p2, p3 = pos[indices[0]], pos[indices[1]], pos[indices[2]], pos[indices[3]]
-    b0 = -(p1 - p0)
-    b1 = p2 - p1
-    b2 = p3 - p2
+    b0 = minimum_image_vector(p1, p0, cell_v, pbc_v)
+    b1 = minimum_image_vector(p1, p2, cell_v, pbc_v)
+    b2 = minimum_image_vector(p2, p3, cell_v, pbc_v)
     b1_n = float(np.linalg.norm(b1))
     if b1_n < 1e-9:
         return None
@@ -2297,7 +2542,11 @@ def compute_annotation_visual(
     if float(np.linalg.norm(v_p)) < 1e-9 or float(np.linalg.norm(w_p)) < 1e-9:
         return None
     dih = math.degrees(math.atan2(float(np.dot(np.cross(b1_u, v_p), w_p)), float(np.dot(v_p, w_p))))
-    pts_d = [_proj(pos[idx]) for idx in indices]
+    p1_w = p1
+    p0_w = p1_w + b0
+    p2_w = p1_w + b1
+    p3_w = p2_w + b2
+    pts_d = [_proj(p0_w), _proj(p1_w), _proj(p2_w), _proj(p3_w)]
     anchor = ((pts_d[1][0] + pts_d[2][0]) * 0.5, (pts_d[1][1] + pts_d[2][1]) * 0.5)
     badge = _fmt_badge(f"φ {dih:.1f}°")
     return [(pts_d[0], pts_d[1]), (pts_d[1], pts_d[2]), (pts_d[2], pts_d[3])], anchor, badge, color_hex
@@ -2310,7 +2559,7 @@ def render_annotations_overlay(
     res_h: int,
     dark_backdrop: bool = True,
 ) -> None:
-    """Draw persistent scientific distance, angle, tilt, and dihedral annotations onto ``target_img``."""
+    """Draw persistent scientific distance, angle, tilt, dihedral, and caption annotations onto ``target_img``."""
     if not _HAS_PIL or target_img is None or len(vp.positions) == 0 or not vp.annotations:
         return
     fw, fh = target_img.size
@@ -2332,9 +2581,23 @@ def render_annotations_overlay(
     edge_pad = 6.0 * s
     pill_radius = max(6, int(round(6.0 * s)))
     pill_border_w = max(1, int(round(1.4 * s)))
+    line_spacing = max(2, int(round(3.0 * s)))
 
     for ann in vp.annotations:
-        vis = compute_annotation_visual(ann, vp, cx0, cy0, px_per_a, right, up, px_scale=s)
+        vis = compute_annotation_visual(
+            ann,
+            vp,
+            cx0,
+            cy0,
+            px_per_a,
+            right,
+            up,
+            px_scale=s,
+            fw=float(fw),
+            fh=float(fh),
+            res_w=int(res_w),
+            res_h=int(res_h),
+        )
         if vis is None:
             continue
         segs, anchor, badge, color_hex = vis
@@ -2350,9 +2613,18 @@ def render_annotations_overlay(
                 dash_px=dash_px,
                 gap_px=gap_px,
             )
+        if str(ann.get("kind") or "").strip().lower() == "caption" and segs:
+            ax_pt = segs[0][0]
+            r_dot = max(3.0, 3.2 * s)
+            draw.ellipse(
+                (ax_pt[0] - r_dot, ax_pt[1] - r_dot, ax_pt[0] + r_dot, ax_pt[1] + r_dot),
+                fill=line_col,
+                outline=bg_pill,
+                width=max(1, int(round(s))),
+            )
         if font is None:
             continue
-        tb = draw.textbbox((0, 0), badge, font=font)
+        tb = draw.multiline_textbbox((0, 0), badge, font=font, spacing=line_spacing)
         tw = tb[2] - tb[0]
         th = tb[3] - tb[1]
         bx0 = max(edge_pad, min(fw - tw - 2 * pad_x - edge_pad, anchor[0] - (tw * 0.5 + pad_x)))
@@ -2364,7 +2636,13 @@ def render_annotations_overlay(
             outline=line_col,
             width=pill_border_w,
         )
-        draw.text((bx0 + pad_x - tb[0], by0 + pad_y - tb[1]), badge, font=font, fill=fg_text)
+        draw.multiline_text(
+            (bx0 + pad_x - tb[0], by0 + pad_y - tb[1]),
+            badge,
+            font=font,
+            fill=fg_text,
+            spacing=line_spacing,
+        )
 
 
 def compose_multi_panel_strip(
@@ -2754,30 +3032,59 @@ def merge_ghost_structure(
     return merged
 
 
+_TRI_COMB_CACHE: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
 def _convex_hull_3d_triangles(pts: np.ndarray) -> tuple[list[list[int]], list[list[int]]]:
-    """Compute outward-oriented triangles and perimeter edges of a 3D convex ligand shell."""
+    """Compute outward-oriented triangles and perimeter edges via batched NumPy plane checks."""
+    pts = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
     k = len(pts)
     if k < 4:
         return [], []
     center = np.mean(pts, axis=0)
     coplanar_groups: dict[frozenset[int], tuple[np.ndarray, list[int]]] = {}
 
-    for a in range(k):
-        for b in range(a + 1, k):
-            for c in range(b + 1, k):
-                n = np.cross(pts[b] - pts[a], pts[c] - pts[a])
-                nn = float(np.linalg.norm(n))
-                if nn < 1e-6:
-                    continue
-                u = n / nn
-                if float(np.dot(u, pts[a] - center)) < 0.0:
-                    u = -u
-                dots = (pts - pts[a]) @ u
-                if not bool(np.all(dots <= 1e-3)):
-                    continue
-                on_plane = sorted(i for i in range(k) if abs(float(dots[i])) <= 2e-3)
+    if k <= 24:
+        cached = _TRI_COMB_CACHE.get(k)
+        if cached is None:
+            tri_arr = np.asarray(list(combinations(range(k), 3)), dtype=np.int32)
+            cached = (tri_arr[:, 0], tri_arr[:, 1], tri_arr[:, 2])
+            _TRI_COMB_CACHE[k] = cached
+        ia, ib, ic = cached
+        pa = pts[ia]
+        normals = np.cross(pts[ib] - pa, pts[ic] - pa)
+        norms = np.linalg.norm(normals, axis=1)
+        valid_mask = norms >= 1e-6
+        if np.any(valid_mask):
+            u = normals[valid_mask] / norms[valid_mask, None]
+            pa_v = pa[valid_mask]
+            flip = np.einsum("ij,ij->i", u, pa_v - center) < 0.0
+            u[flip] *= -1.0
+            offsets = np.einsum("ij,ij->i", u, pa_v)
+            dots = (u @ pts.T) - offsets[:, None]
+            hull_idx = np.flatnonzero(np.all(dots <= 1e-3, axis=1))
+            for hi in hull_idx:
+                d_row = dots[hi]
+                on_plane = np.flatnonzero(np.abs(d_row) <= 2e-3).tolist()
                 if len(on_plane) >= 3:
-                    coplanar_groups.setdefault(frozenset(on_plane), (u, on_plane))
+                    coplanar_groups.setdefault(frozenset(on_plane), (u[hi], on_plane))
+    else:
+        for a in range(k):
+            for b in range(a + 1, k):
+                for c in range(b + 1, k):
+                    n = np.cross(pts[b] - pts[a], pts[c] - pts[a])
+                    nn = float(np.linalg.norm(n))
+                    if nn < 1e-6:
+                        continue
+                    u_v = n / nn
+                    if float(np.dot(u_v, pts[a] - center)) < 0.0:
+                        u_v = -u_v
+                    dots = (pts - pts[a]) @ u_v
+                    if not bool(np.all(dots <= 1e-3)):
+                        continue
+                    on_plane = sorted(i for i in range(k) if abs(float(dots[i])) <= 2e-3)
+                    if len(on_plane) >= 3:
+                        coplanar_groups.setdefault(frozenset(on_plane), (u_v, on_plane))
 
     faces: list[list[int]] = []
     edges_set: set[tuple[int, int]] = set()
@@ -2855,32 +3162,46 @@ def find_coordination_polyhedra(
         return []
 
     cell_size = max(eff_cutoff, 0.5)
+    center_indices = [i for i in range(n) if symbols[i] in poly_centers]
+    if not center_indices:
+        return []
+
+    tree_lists: list[list[int]] | None = None
+    try:
+        from scipy.spatial import cKDTree
+
+        tree_lists = cKDTree(all_lig_pts).query_ball_point(pos[center_indices], r=eff_cutoff + 1e-6)
+    except Exception:
+        tree_lists = None
+
     lig_grid: dict[tuple[int, int, int], list[int]] = defaultdict(list)
-    for li, pt in enumerate(all_lig_pts):
-        gkey = (
-            math.floor(float(pt[0]) / cell_size),
-            math.floor(float(pt[1]) / cell_size),
-            math.floor(float(pt[2]) / cell_size),
-        )
-        lig_grid[gkey].append(li)
+    if tree_lists is None:
+        for li, pt in enumerate(all_lig_pts):
+            gkey = (
+                math.floor(float(pt[0]) / cell_size),
+                math.floor(float(pt[1]) / cell_size),
+                math.floor(float(pt[2]) / cell_size),
+            )
+            lig_grid[gkey].append(li)
 
     poly_col_map = poly_cfg.get("colors", {}) if isinstance(poly_cfg.get("colors"), dict) else {}
     out: list[dict[str, Any]] = []
-    for i in range(n):
+    for c_pos_idx, i in enumerate(center_indices):
         sym = symbols[i]
-        if sym not in poly_centers:
-            continue
         pi = pos[i]
-        gx = math.floor(float(pi[0]) / cell_size)
-        gy = math.floor(float(pi[1]) / cell_size)
-        gz = math.floor(float(pi[2]) / cell_size)
-        nbr_indices: list[int] = []
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for dz in (-1, 0, 1):
-                    bucket = lig_grid.get((gx + dx, gy + dy, gz + dz))
-                    if bucket:
-                        nbr_indices.extend(bucket)
+        if tree_lists is not None:
+            nbr_indices = tree_lists[c_pos_idx]
+        else:
+            gx = math.floor(float(pi[0]) / cell_size)
+            gy = math.floor(float(pi[1]) / cell_size)
+            gz = math.floor(float(pi[2]) / cell_size)
+            nbr_indices = []
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for dz in (-1, 0, 1):
+                        bucket = lig_grid.get((gx + dx, gy + dy, gz + dz))
+                        if bucket:
+                            nbr_indices.extend(bucket)
         if len(nbr_indices) < min_verts:
             continue
         nbr_arr = np.asarray(nbr_indices, dtype=np.int32)

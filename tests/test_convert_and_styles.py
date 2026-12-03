@@ -2749,6 +2749,92 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertGreaterEqual(h_2400, 70)
         self.assertGreaterEqual(h_2400, int(h_720 * 2.2))
 
+    def test_tier1_bonds_numpy_vs_ckdtree_polyhedra_palettes_persp_and_captions(self) -> None:
+        from PIL import Image
+        import numpy as np
+
+        from atmos_studio.cli import build_parser
+        from atmos_studio.elements import resolve_element_color
+        from atmos_studio.viewport3d import (
+            ViewportScene,
+            _convex_hull_3d_triangles,
+            _find_bonds,
+            _find_bonds_numpy,
+            find_coordination_polyhedra,
+            render_annotations_overlay,
+        )
+
+        # 1. Exact bond-pair parity between cKDTree path and pure-NumPy cell-list on 500-atom lattice
+        rng = np.random.default_rng(42)
+        grid = np.mgrid[0:5, 0:5, 0:5].reshape(3, -1).T * 2.55
+        pts = np.vstack([grid, grid + np.array([1.275, 1.275, 0.0]), grid + np.array([0.0, 1.275, 1.275]), grid + np.array([1.275, 0.0, 1.275])])
+        pts = pts + rng.normal(0.0, 0.05, size=pts.shape)
+        syms = ["Cu" if i % 4 else "O" for i in range(len(pts))]
+        bond_cfg = {"enabled": True, "mode": "auto", "covalent_tolerance": 1.2}
+        bi_kdt, bj_kdt = _find_bonds(syms, pts, bond_cfg, ghost_start_index=450)
+
+        e_sorted = sorted(set(syms))
+        e_map = {e: idx for idx, e in enumerate(e_sorted)}
+        from atmos_studio.elements import COVALENT_RADII
+
+        cut_sq = np.zeros((len(e_sorted), len(e_sorted)), dtype=np.float64)
+        for i_e, ei in enumerate(e_sorted):
+            for j_e, ej in enumerate(e_sorted):
+                cut_sq[i_e, j_e] = ((COVALENT_RADII[ei] + COVALENT_RADII[ej]) * 1.2) ** 2
+        e_ids = np.asarray([e_map[s] for s in syms], dtype=np.int32)
+        bi_np, bj_np = _find_bonds_numpy(e_ids, pts, cut_sq, float(np.sqrt(np.max(cut_sq))), ghost_start_index=450)
+        self.assertGreater(len(bi_kdt), 500)
+        self.assertTrue(np.array_equal(bi_kdt, bi_np))
+        self.assertTrue(np.array_equal(bj_kdt, bj_np))
+
+        # 2. Vectorized polyhedra convex hull preserves clean planar faces (no diagonal edge inside square plane)
+        oct_pts = np.array(
+            [[2.0, 0.0, 0.0], [-2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, -2.0, 0.0], [0.0, 0.0, 2.0], [0.0, 0.0, -2.0]],
+            dtype=np.float64,
+        )
+        faces, edges = _convex_hull_3d_triangles(oct_pts)
+        self.assertEqual(len(faces), 8)
+        self.assertEqual(len(edges), 12)
+        polys = find_coordination_polyhedra(
+            ["Ti"] + ["O"] * 6,
+            np.vstack([np.zeros((1, 3)), oct_pts]),
+            style={"polyhedra": {"enabled": True, "cutoff": 2.3}},
+        )
+        self.assertEqual(len(polys), 1)
+
+        # 3. Colorblind-safe palettes & CLI flags
+        self.assertEqual(resolve_element_color("N", {"elements": {"color_palette": "okabe_ito"}}), "#0072B2")
+        self.assertEqual(resolve_element_color("O", {"elements": {"color_palette": "tol_muted"}}), "#CC6677")
+        parsed = build_parser().parse_args(
+            ["render", "dummy.vasp", "--palette", "okabe_ito", "--caption", "0=Active site@top-right"]
+        )
+        self.assertEqual(parsed.palette, "okabe_ito")
+        self.assertEqual(parsed.caption, ["0=Active site@top-right"])
+
+        # 4. PERSP project_point_px works with camera_location=None + multi-line caption rendering
+        vp = ViewportScene.from_neutral_dict(
+            {
+                "symbols": ["Pt", "C", "O"],
+                "positions": [[0.2, 5.0, 0.0], [9.8, 5.0, 0.0], [9.8, 5.0, 1.15]],
+                "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 12.0]],
+                "pbc": [True, True, True],
+                "has_cell": True,
+            },
+            style={
+                "annotations": [
+                    {"type": "distance", "indices": [0, 1]},
+                    {"type": "caption", "indices": [1, 2], "text": "CO bridge\nactive site", "pos": "top-right"},
+                ]
+            },
+        )
+        vp.camera_type = "PERSP"
+        vp.camera_location = None
+        vp.fit_camera(quat=(1.0, 0.0, 0.0, 0.0), aspect=1.0)
+        self.assertIsNotNone(vp.project_point_px(vp.positions[1], 1000.0, 1000.0, 1000, 1000))
+        canvas = Image.new("RGBA", (1000, 1000), (0, 0, 0, 0))
+        render_annotations_overlay(canvas, vp, 1000, 1000, dark_backdrop=True)
+        self.assertGreater(int(np.count_nonzero(np.asarray(canvas)[:, :, 3] > 0)), 300)
+
 
 if __name__ == "__main__":
     unittest.main()

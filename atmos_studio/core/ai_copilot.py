@@ -718,7 +718,7 @@ Allowed action objects:
 11. {"action": "set_lighting", "sun_energy": float, "fill_energy": float, "rim_energy": float, "background_strength": float, "background_color": [r,g,b], "extra_lights": list}
 12. {"action": "set_render_settings", "style": "default"|"studio"|"matte"|"ball_and_stick", "resolution": "nature_1col"|"nature_2col"|"acs_1col"|"acs_2col"|"1400x1400"|"1920x1080", "samples": int, "view_transform": "AgX"|"Filmic", "look": str, "exposure": float}
 13. {"action": "step_trajectory", "frame": "first"|"last"|"next"|"prev"|int}
-14. {"action": "set_annotations", "clear": bool, "items": [{"type": "distance"|"angle"|"tilt"|"dihedral", "indices": [0, 1], "axis": "z", "label": "optional"}]}
+14. {"action": "set_annotations", "clear": bool, "items": [{"type": "distance"|"angle"|"tilt"|"dihedral"|"caption", "indices": [0, 1], "axis": "z", "label": "optional", "text": "caption", "pos": "auto|top-right|top-left|bottom-right|bottom-left"}]}
 15. {"action": "load_sample", "sample": "cu_bulk"|"water_box"|"co_pt111"}
 16. {"action": "undo"} / {"action": "redo"} / {"action": "copy_image"} / {"action": "render_high_res"} / {"action": "render_top_side"}"""
 
@@ -797,7 +797,7 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         return []
 
     single_opts = {
-        "--style", "--atom-style", "--texture", "--radius-scale", "--bonds", "--bond-color",
+        "--style", "--atom-style", "--texture", "--palette", "--radius-scale", "--bonds", "--bond-color",
         "--polyhedra", "--background", "--view", "--crop-z", "--zoom", "--samples",
         "--out", "-o", "--save-blend", "--light-color", "--light-power", "--light-halo",
         "--dof-blur", "--dof-fstop", "--format", "--type-map", "--lammps-style", "--index",
@@ -806,7 +806,7 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
     multi_opts = {
         "--center-element", "--focus-element", "--light-element",
         "--atom-color", "--atom-material", "--atom-style-override",
-        "--measure", "--tilt",
+        "--measure", "--tilt", "--caption",
     }
     flag_opts = {"--no-cell", "--fit-view", "--no-wrap", "--raw-rgba"}
 
@@ -1029,12 +1029,18 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
                 pass
         actions.append(dof_act)
 
-    if "--measure" in parsed_multi or "--tilt" in parsed_multi:
+    if "--palette" in parsed_single:
+        pal_v = parsed_single["--palette"].strip().lower()
+        if pal_v in ("jmol", "okabe_ito", "tol_muted"):
+            actions.append({"action": "apply_style_json", "style": {"elements": {"color_palette": pal_v}}})
+
+    if "--measure" in parsed_multi or "--tilt" in parsed_multi or "--caption" in parsed_multi:
         from atmos_studio.core.measurements import parse_cli_annotation_specs
 
         ann_items = parse_cli_annotation_specs(
             parsed_multi.get("--measure"),
             parsed_multi.get("--tilt"),
+            parsed_multi.get("--caption"),
         )
         if ann_items:
             actions.append({"action": "set_annotations", "clear": False, "items": ann_items})

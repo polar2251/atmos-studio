@@ -212,8 +212,22 @@ def _purge_unused_scene_datablocks(
     lights: set[Any],
     cameras: set[Any],
 ) -> None:
-    """Remove unused meshes, lights, cameras, then newly-orphaned materials after clearing a scene."""
-    prefixes = ("proto_", "bond_", "cell_", "poly_", "cellvec_", "mat_", "AtomicSun", "AtomicFill", "AtomicRim", "AtomicAtomLight", "OrthoCam")
+    """Remove unused meshes, lights, cameras, node groups, then orphaned materials."""
+    prefixes = (
+        "proto_",
+        "gn_pts_",
+        "bond_",
+        "cell_",
+        "poly_",
+        "cellvec_",
+        "mat_",
+        "AtomicSun",
+        "AtomicFill",
+        "AtomicRim",
+        "AtomicAtomLight",
+        "OrthoCam",
+        "GN_Atomic_",
+    )
 
     def _batch_or_loop(pairs: list[tuple[Any, Any]]) -> None:
         if not pairs:
@@ -230,14 +244,17 @@ def _purge_unused_scene_datablocks(
             except Exception:
                 pass
 
-    # Stage 1: Remove zero-user meshes/lights/cameras first so their material user counts drop to 0
+    # Stage 1: Remove zero-user meshes/lights/cameras/node_groups first so material user counts drop to 0
     geom_pairs: list[tuple[Any, Any]] = []
     seen_geom: set[int] = set()
-    for block_pool, candidates in (
+    pools_and_cands = [
         (bpy.data.meshes, meshes),
         (bpy.data.lights, lights),
         (bpy.data.cameras, cameras),
-    ):
+    ]
+    if hasattr(bpy.data, "node_groups"):
+        pools_and_cands.append((bpy.data.node_groups, set()))
+    for block_pool, candidates in pools_and_cands:
         for db in list(candidates):
             if getattr(db, "users", 1) == 0 and id(db) not in seen_geom:
                 seen_geom.add(id(db))
@@ -441,15 +458,24 @@ def _find_bonds_spatial(
     bond_cfg: dict[str, Any],
     ghost_start_index: int | None = None,
 ) -> list[tuple[int, int]]:
-    """Find bonded atom index pairs using an O(N) spatial hash grid."""
+    """Find bonded atom index pairs using shared vectorized spatial cell-list search."""
+    if len(symbols) < 2:
+        return []
+    try:
+        import numpy as np
+        from atmos_studio.viewport3d import _find_bonds
+
+        pos_arr = np.asarray([(float(p.x), float(p.y), float(p.z)) for p in positions], dtype=np.float64)
+        bi, bj = _find_bonds(symbols, pos_arr, bond_cfg, ghost_start_index=ghost_start_index)
+        return list(zip(bi.tolist(), bj.tolist()))
+    except Exception:
+        pass
     mode = bond_cfg.get("mode", "table")
     if mode == "none" or not bond_cfg.get("enabled", True):
         return []
-
     table = _parse_cutoffs(bond_cfg.get("cutoffs", {}))
     tol = float(bond_cfg.get("covalent_tolerance", 1.2))
     pair_cutoffs: dict[tuple[str, str], float] = {}
-
     unique_elems = sorted(set(symbols))
     max_cut = 0.0
     for ei in unique_elems:
@@ -459,7 +485,6 @@ def _find_bonds_spatial(
             elif mode == "auto":
                 ri = COVALENT_RADII.get(ei, 0.75)
                 rj = COVALENT_RADII.get(ej, 0.75)
-                # Avoid metallic bonding clutter in alloys unless explicitly listed in table
                 c = table.get((ei, ej), (ri + rj) * tol)
             else:
                 c = table.get((ei, ej), 0.0)
@@ -467,20 +492,13 @@ def _find_bonds_spatial(
                 pair_cutoffs[(ei, ej)] = c
                 if c > max_cut:
                     max_cut = c
-
     if max_cut <= 0.0:
         return []
-
     cell_size = max(max_cut, 0.5)
     grid: dict[tuple[int, int, int], list[int]] = defaultdict(list)
     for idx, pos in enumerate(positions):
-        key = (
-            math.floor(pos.x / cell_size),
-            math.floor(pos.y / cell_size),
-            math.floor(pos.z / cell_size),
-        )
+        key = (math.floor(pos.x / cell_size), math.floor(pos.y / cell_size), math.floor(pos.z / cell_size))
         grid[key].append(idx)
-
     bonds: list[tuple[int, int]] = []
     for (gx, gy, gz), bucket in grid.items():
         for dx in (-1, 0, 1):
@@ -495,16 +513,10 @@ def _find_bonds_spatial(
                         for j in nbr_bucket:
                             if j <= i:
                                 continue
-                            if (
-                                ghost_start_index is not None
-                                and 0 < ghost_start_index < len(symbols)
-                                and (i < ghost_start_index) != (j < ghost_start_index)
-                            ):
+                            if ghost_start_index is not None and 0 < ghost_start_index < len(symbols) and (i < ghost_start_index) != (j < ghost_start_index):
                                 continue
                             cut = pair_cutoffs.get((ei, symbols[j]))
-                            if cut is None:
-                                continue
-                            if (positions[j] - pi).length <= cut:
+                            if cut is not None and (positions[j] - pi).length <= cut:
                                 bonds.append((i, j))
     return bonds
 
@@ -1136,6 +1148,48 @@ def setup_lighting(
             )
 
 
+def _create_geonodes_atom_instancer(
+    group_name: str,
+    proto_mesh: bpy.types.Mesh,
+    coords: list[Vector],
+    col: bpy.types.Collection,
+) -> None:
+    """Create a Geometry Nodes InstanceOnPoints host object for large atom counts."""
+    import numpy as np
+
+    proto_obj = bpy.data.objects.new(f"gn_proto_{group_name}", proto_mesh)
+    proto_obj.hide_viewport = True
+    proto_obj.hide_render = True
+    col.objects.link(proto_obj)
+
+    pts_mesh = bpy.data.meshes.new(f"gn_pts_{group_name}")
+    pts_mesh.vertices.add(len(coords))
+    flat_co = np.asarray([(float(v.x), float(v.y), float(v.z)) for v in coords], dtype=np.float32).ravel()
+    pts_mesh.vertices.foreach_set("co", flat_co)
+    pts_mesh.update()
+
+    host_obj = bpy.data.objects.new(f"gn_atoms_{group_name}", pts_mesh)
+    col.objects.link(host_obj)
+
+    mod = host_obj.modifiers.new("AtomInstances", type="NODES")
+    ng = bpy.data.node_groups.new(f"GN_Atomic_{group_name}", "GeometryNodeTree")
+    if hasattr(ng, "interface"):
+        ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+        ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    else:
+        ng.inputs.new("NodeSocketGeometry", "Geometry")
+        ng.outputs.new("NodeSocketGeometry", "Geometry")
+    n_in = ng.nodes.new("NodeGroupInput")
+    n_out = ng.nodes.new("NodeGroupOutput")
+    n_obj = ng.nodes.new("GeometryNodeObjectInfo")
+    n_obj.inputs["Object"].default_value = proto_obj
+    n_inst = ng.nodes.new("GeometryNodeInstanceOnPoints")
+    ng.links.new(n_in.outputs["Geometry"], n_inst.inputs["Points"])
+    ng.links.new(n_obj.outputs["Geometry"], n_inst.inputs["Instance"])
+    ng.links.new(n_inst.outputs["Instances"], n_out.inputs["Geometry"])
+    mod.node_group = ng
+
+
 def build_scene(
     structure: dict[str, Any],
     style: dict[str, Any],
@@ -1148,6 +1202,7 @@ def build_scene(
     radius_scale: float = 1.0,
     bond_color_override: str | None = None,
     show_cell_override: bool | None = None,
+    use_geonodes: bool = True,
 ) -> dict[str, Any]:
     """Build atoms, bonds, cell wireframe, lighting, and camera from neutral structure JSON."""
     if reset_factory:
@@ -1279,15 +1334,6 @@ def build_scene(
             mat=mat,
         )
 
-    for idx, (elem, pos, a_raw, rad_raw, col_h, m_sig) in enumerate(
-        zip(symbols, positions, alphas, atom_radii, atom_colors, atom_mat_sigs)
-    ):
-        obj = bpy.data.objects.new(
-            f"atom_{idx}_{elem}", proto_meshes[(elem, round(a_raw, 3), round(rad_raw, 4), col_h, m_sig)]
-        )
-        obj.location = pos
-        col.objects.link(obj)
-
     resolved_lights = resolve_style_light_sources(
         symbols=symbols,
         style=style,
@@ -1296,6 +1342,42 @@ def build_scene(
         atom_colors=atom_colors,
     )
     emitter_map: dict[int, dict[str, Any]] = {int(entry["index"]): entry for entry in resolved_lights}
+
+    if use_geonodes and len(symbols) > 300 and hasattr(bpy.types, "GeometryNodeTree"):
+        grouped_coords: dict[tuple[Any, ...], list[Vector]] = defaultdict(list)
+        emitter_indices: list[int] = []
+        for idx, (elem, pos, a_raw, rad_raw, col_h, m_sig) in enumerate(
+            zip(symbols, positions, alphas, atom_radii, atom_colors, atom_mat_sigs)
+        ):
+            if idx in emitter_map:
+                emitter_indices.append(idx)
+                continue
+            pkey = (elem, round(a_raw, 3), round(rad_raw, 4), col_h, m_sig)
+            grouped_coords[pkey].append(pos)
+        for g_idx, (pkey, coords) in enumerate(grouped_coords.items()):
+            elem, a_val, _, col_h, _ = pkey
+            safe_col = col_h.lstrip("#")
+            _create_geonodes_atom_instancer(
+                group_name=f"{g_idx}_{elem}_{safe_col}",
+                proto_mesh=proto_meshes[pkey],
+                coords=coords,
+                col=col,
+            )
+        for idx in emitter_indices:
+            elem = symbols[idx]
+            pkey = (elem, round(alphas[idx], 3), round(atom_radii[idx], 4), atom_colors[idx], atom_mat_sigs[idx])
+            obj = bpy.data.objects.new(f"atom_{idx}_{elem}", proto_meshes[pkey])
+            obj.location = positions[idx]
+            col.objects.link(obj)
+    else:
+        for idx, (elem, pos, a_raw, rad_raw, col_h, m_sig) in enumerate(
+            zip(symbols, positions, alphas, atom_radii, atom_colors, atom_mat_sigs)
+        ):
+            obj = bpy.data.objects.new(
+                f"atom_{idx}_{elem}", proto_meshes[(elem, round(a_raw, 3), round(rad_raw, 4), col_h, m_sig)]
+            )
+            obj.location = pos
+            col.objects.link(obj)
 
     if emitter_map:
         for l_idx, lcfg in sorted(emitter_map.items()):
@@ -2091,6 +2173,7 @@ def main() -> None:
         radius_scale=float(args.radius_scale),
         bond_color_override=args.bond_color,
         show_cell_override=False if args.no_cell else None,
+        use_geonodes=(args.save_blend is None),
     )
 
     if args.save_blend is not None:

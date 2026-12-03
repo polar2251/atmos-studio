@@ -405,6 +405,11 @@ def cmd_render(args: argparse.Namespace) -> int:
                                 mat[sub_key][k_fin] = v_fin
                 style_dirty = True
 
+        palette_name = getattr(args, "palette", None)
+        if palette_name:
+            style_dict.setdefault("elements", {})["color_palette"] = str(palette_name).strip().lower()
+            style_dirty = True
+
         payload_dirty = False
         atom_color_specs = getattr(args, "atom_color", None)
         atom_mat_specs = getattr(args, "atom_material", None)
@@ -484,10 +489,11 @@ def cmd_render(args: argparse.Namespace) -> int:
 
         measure_specs = getattr(args, "measure", None)
         tilt_specs = getattr(args, "tilt", None)
-        if measure_specs or tilt_specs:
+        caption_specs = getattr(args, "caption", None)
+        if measure_specs or tilt_specs or caption_specs:
             from atmos_studio.core.measurements import parse_cli_annotation_specs
 
-            parsed_ann = parse_cli_annotation_specs(measure_specs, tilt_specs)
+            parsed_ann = parse_cli_annotation_specs(measure_specs, tilt_specs, caption_specs)
             if parsed_ann:
                 cur_anns = style_dict.get("annotations")
                 if not isinstance(cur_anns, list):
@@ -1953,6 +1959,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="SPEC",
         help="Pin bond tilt-axis annotation (i,j[:x|y|z][=label], default z)",
+    )
+    p_ren.add_argument(
+        "--caption",
+        nargs="+",
+        default=None,
+        metavar="SPEC",
+        help="Pin descriptive text caption onto atom(s): 'i[,j]=Caption text[@top-right][#RRGGBB]'",
+    )
+    p_ren.add_argument(
+        "--palette",
+        type=str.lower,
+        choices=["jmol", "okabe_ito", "tol_muted"],
+        default=None,
+        help="Element color palette (jmol, okabe_ito, tol_muted)",
     )
     p_ren.set_defaults(func=cmd_render)
 

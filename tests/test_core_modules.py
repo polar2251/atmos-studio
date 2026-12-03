@@ -685,6 +685,54 @@ class TestCoreModules(unittest.TestCase):
         self.assertEqual(sent["geom_key"], "gk-123")
         self.assertEqual(sent["scene_key"], "sk-123")
 
+    def test_tier1_caption_specs_palette_cli_and_pbc_minimum_image(self) -> None:
+        import numpy as np
+        from atmos_studio.viewport3d import minimum_image_vector
+
+        # 1. PBC minimum-image distance across cell boundary (x=0.2 and x=9.8 in 10 A box -> 0.400 A)
+        cell = np.diag([10.0, 10.0, 10.0])
+        dv = minimum_image_vector([0.2, 5.0, 5.0], [9.8, 5.0, 5.0], cell, (True, True, True))
+        self.assertAlmostEqual(float(np.linalg.norm(dv)), 0.4, places=4)
+        meas = core.compute_selection_measurement(
+            ["O", "H"],
+            [[0.2, 5.0, 5.0], [9.8, 5.0, 5.0]],
+            [0, 1],
+            cell_vecs=cell,
+            pbc=(True, True, True),
+        )
+        self.assertIn("0.400 Å", meas)
+
+        # 2. Caption specs parsing + multi-line + @pos + #color + AI CLI translation
+        parsed = core.parse_cli_annotation_specs(
+            caption_specs=[
+                "0=Active site",
+                "1,2=CO bridge\\nbond@top-right#E69F00",
+            ]
+        )
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0], {"type": "caption", "indices": [0], "text": "Active site"})
+        self.assertEqual(
+            parsed[1],
+            {
+                "type": "caption",
+                "indices": [1, 2],
+                "text": "CO bridge\nbond",
+                "pos": "top-right",
+                "color": "#E69F00",
+            },
+        )
+
+        acts = core.translate_cli_to_actions(
+            'atmos render --palette okabe_ito --caption "100,101=CO adsorbate@top-right"'
+        )
+        self.assertTrue(
+            any(a.get("action") == "apply_style_json" and a["style"]["elements"]["color_palette"] == "okabe_ito" for a in acts)
+        )
+        ann_acts = [a for a in acts if a.get("action") == "set_annotations"]
+        self.assertEqual(len(ann_acts), 1)
+        self.assertEqual(ann_acts[0]["items"][0]["type"], "caption")
+        self.assertEqual(ann_acts[0]["items"][0]["indices"], [100, 101])
+
 
 if __name__ == "__main__":
     unittest.main()

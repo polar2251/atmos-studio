@@ -90,6 +90,9 @@ uniform vec3 uCamBack;
 uniform float uPxPerA;
 uniform vec2 uHalfCanvasPx;
 uniform float uZHalfRange;
+uniform float uIsPersp;
+uniform vec3 uCamPos;
+uniform float uPerspFocalPx;
 
 out vec2 vQuad;
 out vec4 vColorAlpha;
@@ -109,13 +112,22 @@ void main() {
     );
     vec2 corner = corners[gl_VertexID] * 1.10;
     vec3 rel = iCenter - uTarget;
-    float xc = dot(rel, uCamRight);
-    float yc = dot(rel, uCamUp);
+    float sx;
+    float sy;
+    float rPx;
+    if (uIsPersp > 0.5) {
+        vec3 relCam = iCenter - uCamPos;
+        float depth = max(0.05, -dot(relCam, uCamBack));
+        float pScale = uPerspFocalPx / depth;
+        sx = dot(relCam, uCamRight) * pScale;
+        sy = dot(relCam, uCamUp) * pScale;
+        rPx = max(1.5, iRadius * pScale);
+    } else {
+        sx = dot(rel, uCamRight) * uPxPerA;
+        sy = dot(rel, uCamUp) * uPxPerA;
+        rPx = max(1.5, iRadius * uPxPerA);
+    }
     float zc = dot(rel, uCamBack);
-
-    float sx = xc * uPxPerA;
-    float sy = yc * uPxPerA;
-    float rPx = max(1.5, iRadius * uPxPerA);
 
     vec2 ndcCenter = vec2(sx / uHalfCanvasPx.x, sy / uHalfCanvasPx.y);
     vec2 ndcRad = vec2(rPx / uHalfCanvasPx.x, rPx / uHalfCanvasPx.y);
@@ -261,6 +273,9 @@ uniform vec3 uCamBack;
 uniform float uPxPerA;
 uniform vec2 uHalfCanvasPx;
 uniform float uZHalfRange;
+uniform float uIsPersp;
+uniform vec3 uCamPos;
+uniform float uPerspFocalPx;
 
 out vec2 vAlongAcross;
 out vec4 vColorAlpha;
@@ -281,8 +296,24 @@ void main() {
 
     vec3 r0 = iStart - uTarget;
     vec3 r1 = iEnd - uTarget;
-    vec2 p0 = vec2(dot(r0, uCamRight), dot(r0, uCamUp)) * uPxPerA;
-    vec2 p1 = vec2(dot(r1, uCamRight), dot(r1, uCamUp)) * uPxPerA;
+    vec2 p0;
+    vec2 p1;
+    float radPx;
+    if (uIsPersp > 0.5) {
+        vec3 rc0 = iStart - uCamPos;
+        vec3 rc1 = iEnd - uCamPos;
+        float d0 = max(0.05, -dot(rc0, uCamBack));
+        float d1 = max(0.05, -dot(rc1, uCamBack));
+        float s0 = uPerspFocalPx / d0;
+        float s1 = uPerspFocalPx / d1;
+        p0 = vec2(dot(rc0, uCamRight), dot(rc0, uCamUp)) * s0;
+        p1 = vec2(dot(rc1, uCamRight), dot(rc1, uCamUp)) * s1;
+        radPx = max(1.5, iRadius * 0.5 * (s0 + s1));
+    } else {
+        p0 = vec2(dot(r0, uCamRight), dot(r0, uCamUp)) * uPxPerA;
+        p1 = vec2(dot(r1, uCamRight), dot(r1, uCamUp)) * uPxPerA;
+        radPx = max(1.5, iRadius * uPxPerA);
+    }
     float z0 = dot(r0, uCamBack);
     float z1 = dot(r1, uCamBack);
 
@@ -290,7 +321,6 @@ void main() {
     float lenPx = length(dir);
     vec2 axis = (lenPx > 0.001) ? (dir / lenPx) : vec2(1.0, 0.0);
     vec2 perp = vec2(-axis.y, axis.x);
-    float radPx = max(1.5, iRadius * uPxPerA);
 
     vec2 pxPos = mix(p0, p1, q.x) + perp * (q.y * radPx);
     float zA = mix(z0, z1, q.x);
@@ -363,6 +393,9 @@ uniform vec3 uCamBack;
 uniform float uPxPerA;
 uniform vec2 uHalfCanvasPx;
 uniform float uZHalfRange;
+uniform float uIsPersp;
+uniform vec3 uCamPos;
+uniform float uPerspFocalPx;
 
 out vec2 vQuad;
 out vec4 vColorAlpha;
@@ -377,10 +410,22 @@ void main() {
     );
     vec2 corner = corners[gl_VertexID];
     vec3 rel = iCenter - uTarget;
-    float sx = dot(rel, uCamRight) * uPxPerA;
-    float sy = dot(rel, uCamUp) * uPxPerA;
+    float sx;
+    float sy;
+    float rOuterPx;
+    if (uIsPersp > 0.5) {
+        vec3 relCam = iCenter - uCamPos;
+        float depth = max(0.05, -dot(relCam, uCamBack));
+        float pScale = uPerspFocalPx / depth;
+        sx = dot(relCam, uCamRight) * pScale;
+        sy = dot(relCam, uCamUp) * pScale;
+        rOuterPx = max(6.0, iRadAtomHalo.y * pScale);
+    } else {
+        sx = dot(rel, uCamRight) * uPxPerA;
+        sy = dot(rel, uCamUp) * uPxPerA;
+        rOuterPx = max(6.0, iRadAtomHalo.y * uPxPerA);
+    }
     float zc = dot(rel, uCamBack);
-    float rOuterPx = max(6.0, iRadAtomHalo.y * uPxPerA);
     vec2 ndcCenter = vec2(sx / uHalfCanvasPx.x, sy / uHalfCanvasPx.y);
     vec2 ndcRad = vec2(rOuterPx / uHalfCanvasPx.x, rOuterPx / uHalfCanvasPx.y);
     float ndcZ = clamp(-(zc - 0.85 * iRadAtomHalo.x) / max(1.0, uZHalfRange), -0.95, 0.95);
@@ -425,13 +470,26 @@ uniform vec3 uCamBack;
 uniform float uPxPerA;
 uniform vec2 uHalfCanvasPx;
 uniform float uZHalfRange;
+uniform float uIsPersp;
+uniform vec3 uCamPos;
+uniform float uPerspFocalPx;
 
 out vec4 vColor;
 
 void main() {
     vec3 rel = aPos - uTarget;
-    float sx = dot(rel, uCamRight) * uPxPerA;
-    float sy = dot(rel, uCamUp) * uPxPerA;
+    float sx;
+    float sy;
+    if (uIsPersp > 0.5) {
+        vec3 relCam = aPos - uCamPos;
+        float depth = max(0.05, -dot(relCam, uCamBack));
+        float pScale = uPerspFocalPx / depth;
+        sx = dot(relCam, uCamRight) * pScale;
+        sy = dot(relCam, uCamUp) * pScale;
+    } else {
+        sx = dot(rel, uCamRight) * uPxPerA;
+        sy = dot(rel, uCamUp) * uPxPerA;
+    }
     float zc = dot(rel, uCamBack);
     float ndcZ = clamp(-zc / max(1.0, uZHalfRange), -0.95, 0.95);
     gl_Position = vec4(sx / uHalfCanvasPx.x, sy / uHalfCanvasPx.y, ndcZ, 1.0);
@@ -449,6 +507,75 @@ void main() {
         discard;
     }
     FragColor = vColor;
+}
+"""
+
+_POLY_VERT = """
+#version 330 core
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec4 aColor;
+
+uniform vec3 uTarget;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+uniform vec3 uCamBack;
+uniform float uPxPerA;
+uniform vec2 uHalfCanvasPx;
+uniform float uZHalfRange;
+uniform float uIsPersp;
+uniform vec3 uCamPos;
+uniform float uPerspFocalPx;
+
+out vec3 vNormal;
+out vec4 vColor;
+
+void main() {
+    vec3 rel = aPos - uTarget;
+    float sx;
+    float sy;
+    if (uIsPersp > 0.5) {
+        vec3 relCam = aPos - uCamPos;
+        float depth = max(0.05, -dot(relCam, uCamBack));
+        float pScale = uPerspFocalPx / depth;
+        sx = dot(relCam, uCamRight) * pScale;
+        sy = dot(relCam, uCamUp) * pScale;
+    } else {
+        sx = dot(rel, uCamRight) * uPxPerA;
+        sy = dot(rel, uCamUp) * uPxPerA;
+    }
+    float zc = dot(rel, uCamBack);
+    float ndcZ = clamp(-zc / max(1.0, uZHalfRange), -0.95, 0.95);
+    gl_Position = vec4(sx / uHalfCanvasPx.x, sy / uHalfCanvasPx.y, ndcZ, 1.0);
+    vNormal = aNormal;
+    vColor = aColor;
+}
+"""
+
+_POLY_FRAG = """
+#version 330 core
+in vec3 vNormal;
+in vec4 vColor;
+
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+uniform vec3 uCamBack;
+
+out vec4 FragColor;
+
+void main() {
+    if (vColor.a < 0.01) {
+        discard;
+    }
+    vec3 nWorld = normalize(vNormal + vec3(1e-6));
+    vec3 nCam = normalize(vec3(dot(nWorld, uCamRight), dot(nWorld, uCamUp), dot(nWorld, uCamBack)));
+    vec3 L_key = normalize(vec3(-0.46, 0.64, 0.61));
+    vec3 L_fill = normalize(vec3(0.68, -0.24, 0.69));
+    float diffKey = abs(dot(nCam, L_key));
+    float diffFill = abs(dot(nCam, L_fill));
+    float fresnel = pow(1.0 - clamp(abs(nCam.z), 0.0, 1.0), 2.2);
+    vec3 lit = vColor.rgb * (0.42 + 0.50 * diffKey + 0.20 * diffFill) + vec3(0.24) * fresnel;
+    FragColor = vec4(clamp(lit, 0.0, 1.0), min(0.95, vColor.a + 0.14 * fresnel));
 }
 """
 
@@ -942,7 +1069,19 @@ class _ViewportOverlay(QWidget):
         bg_col = QColor(15, 23, 42, 225) if dark_bg else QColor(248, 250, 252, 238)
         fg_col = QColor(248, 250, 252, 255) if dark_bg else QColor(15, 23, 42, 255)
         for ann in getattr(scene, "annotations", []):
-            vis = compute_annotation_visual(ann, scene, cx0, cy0, px_per_a, right, up)
+            vis = compute_annotation_visual(
+                ann,
+                scene,
+                cx0,
+                cy0,
+                px_per_a,
+                right,
+                up,
+                fw=float(fw),
+                fh=float(fh),
+                res_w=int(parent.res_w),
+                res_h=int(parent.res_h),
+            )
             if vis is None:
                 continue
             segs, anchor, badge, color_hex = vis
@@ -954,8 +1093,13 @@ class _ViewportOverlay(QWidget):
             painter.setPen(QPen(accent, 2, Qt.PenStyle.DashLine))
             for p_a, p_b in segs:
                 painter.drawLine(QPointF(p_a[0], p_a[1]), QPointF(p_b[0], p_b[1]))
-            bw = fm.horizontalAdvance(badge) + 14.0
-            bh = fm.height() + 8.0
+            if str(ann.get("kind") or "").strip().lower() == "caption" and segs:
+                painter.setPen(QPen(bg_col, 1))
+                painter.setBrush(accent)
+                painter.drawEllipse(QPointF(segs[0][0][0], segs[0][0][1]), 3.5, 3.5)
+            lines = badge.splitlines() or [badge]
+            bw = max((fm.horizontalAdvance(ln) for ln in lines), default=20) + 14.0
+            bh = fm.lineSpacing() * len(lines) + 8.0
             bx = max(fx0 + 6.0, min(fx0 + fw - bw - 6.0, anchor[0] - bw * 0.5))
             by = max(fy0 + 6.0, min(fy0 + fh - bh - 6.0, anchor[1] - bh * 0.5))
             rect = QRectF(bx, by, bw, bh)
@@ -1001,6 +1145,7 @@ class AtomicGLViewport(QOpenGLWidget):
         self._prog_sphere: int = 0
         self._prog_bond: int = 0
         self._prog_flat: int = 0
+        self._prog_poly: int = 0
         self._prog_bg: int = 0
         self._prog_glow: int = 0
         self._prog_dof: int = 0
@@ -1235,6 +1380,10 @@ class AtomicGLViewport(QOpenGLWidget):
             self._prog_sphere = _compile_program(_SPHERE_VERT, _SPHERE_FRAG)
             self._prog_bond = _compile_program(_BOND_VERT, _BOND_FRAG)
             self._prog_flat = _compile_program(_FLAT_VERT, _FLAT_FRAG)
+            try:
+                self._prog_poly = _compile_program(_POLY_VERT, _POLY_FRAG)
+            except Exception:
+                self._prog_poly = 0
             self._prog_bg = _compile_program(_CHECKER_VERT, _CHECKER_FRAG)
             try:
                 self._prog_glow = _compile_program(_GLOW_VERT, _GLOW_FRAG)
@@ -1307,9 +1456,10 @@ class AtomicGLViewport(QOpenGLWidget):
             self._vbo_poly = int(gl.glGenBuffers(1))
             gl.glBindVertexArray(self._vao_poly)
             gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_poly)
-            for loc, cnt, off in ((0, 3, 0), (1, 4, 3 * 4)):
+            stride_p = 10 * 4
+            for loc, cnt, off in ((0, 3, 0), (1, 3, 3 * 4), (2, 4, 6 * 4)):
                 gl.glEnableVertexAttribArray(loc)
-                gl.glVertexAttribPointer(loc, cnt, gl.GL_FLOAT, gl.GL_FALSE, stride_f, ctypes.c_void_p(off))
+                gl.glVertexAttribPointer(loc, cnt, gl.GL_FLOAT, gl.GL_FALSE, stride_p, ctypes.c_void_p(off))
 
             gl.glBindVertexArray(0)
             gl.glEnable(gl.GL_DEPTH_TEST)
@@ -1534,9 +1684,18 @@ class AtomicGLViewport(QOpenGLWidget):
                     f_verts = [(float(v[0]), float(v[1]), float(v[2])) for v in verts]
                 for f in faces:
                     if len(f) == 3:
-                        for vi in f:
-                            pt = f_verts[int(vi)]
-                            poly_verts.append([pt[0], pt[1], pt[2], pr, pg, pb, pa])
+                        p0 = f_verts[int(f[0])]
+                        p1 = f_verts[int(f[1])]
+                        p2 = f_verts[int(f[2])]
+                        ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+                        vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+                        nx = uy * vz - uz * vy
+                        ny = uz * vx - ux * vz
+                        nz = ux * vy - uy * vx
+                        n_len = max(1e-6, math.sqrt(nx * nx + ny * ny + nz * nz))
+                        nx, ny, nz = nx / n_len, ny / n_len, nz / n_len
+                        for pt in (p0, p1, p2):
+                            poly_verts.append([pt[0], pt[1], pt[2], nx, ny, nz, pr, pg, pb, pa])
                 e_hex = str(poly.get("edge_color", "") or "").strip()
                 if e_hex.startswith("#") and len(e_hex) == 7:
                     er, eg, eb = _hex_to_rgb01(e_hex)
@@ -1557,7 +1716,7 @@ class AtomicGLViewport(QOpenGLWidget):
             self._n_line_verts = 0
 
         if poly_verts:
-            poly_tris = np.asarray(poly_verts, dtype=np.float32).reshape((-1, 3, 7))
+            poly_tris = np.asarray(poly_verts, dtype=np.float32).reshape((-1, 3, 10))
             poly_centroids = np.mean(poly_tris[:, :, 0:3], axis=1)
             self._poly_tri_arr = np.ascontiguousarray(poly_tris, dtype=np.float32)
             self._poly_tri_centroids = np.ascontiguousarray(poly_centroids, dtype=np.float32)
@@ -1566,7 +1725,7 @@ class AtomicGLViewport(QOpenGLWidget):
                 self._poly_tri_centroids,
                 scene.target,
                 back,
-            ).reshape((-1, 7))
+            ).reshape((-1, 10))
             parr = np.ascontiguousarray(poly_sorted, dtype=np.float32)
             gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_poly)
             gl.glBufferData(gl.GL_ARRAY_BUFFER, parr.nbytes, parr, gl.GL_DYNAMIC_DRAW)
@@ -1626,7 +1785,7 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, b_sorted.nbytes, b_sorted)
         if (self._n_poly_verts // 3) > 1 and self._poly_tri_arr is not None and self._poly_tri_centroids is not None:
             p_sorted = np.ascontiguousarray(
-                sort_translucent_by_depth(self._poly_tri_arr, self._poly_tri_centroids, target, back).reshape((-1, 7)),
+                sort_translucent_by_depth(self._poly_tri_arr, self._poly_tri_centroids, target, back).reshape((-1, 10)),
                 dtype=np.float32,
             )
             gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_poly)
@@ -1647,6 +1806,20 @@ class AtomicGLViewport(QOpenGLWidget):
         gl.glUniform1f(self._uloc(prog, "uPxPerA"), float(px_per_a))
         gl.glUniform2f(self._uloc(prog, "uHalfCanvasPx"), float(cw * 0.5), float(ch * 0.5))
         gl.glUniform1f(self._uloc(prog, "uZHalfRange"), float(self._z_half_range))
+        loc_p = self._uloc(prog, "uIsPersp")
+        if loc_p >= 0:
+            if self.scene.camera_type == "PERSP":
+                rect = self.frame_rect()
+                fw = rect[2] if rect is not None else cw
+                fh = rect[3] if rect is not None else ch
+                cam_pos, focal_px = self.scene.get_persp_camera_params(fw, fh, self.res_w, self.res_h)
+                gl.glUniform1f(loc_p, 1.0)
+                gl.glUniform3f(self._uloc(prog, "uCamPos"), float(cam_pos[0]), float(cam_pos[1]), float(cam_pos[2]))
+                gl.glUniform1f(self._uloc(prog, "uPerspFocalPx"), float(focal_px))
+            else:
+                gl.glUniform1f(loc_p, 0.0)
+                gl.glUniform3f(self._uloc(prog, "uCamPos"), 0.0, 0.0, 0.0)
+                gl.glUniform1f(self._uloc(prog, "uPerspFocalPx"), 1.0)
 
     def _set_light_uniforms(self, prog: int) -> None:
         loc_n = self._uloc(prog, "uNumLights")
@@ -1807,11 +1980,12 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glDrawArraysInstanced(gl.GL_TRIANGLE_STRIP, 0, 4, self._n_atoms_trans)
             gl.glDepthMask(gl.GL_TRUE)
 
-        # 6. Translucent coordination polyhedra faces (depth write disabled so spheres inside stay crisp)
+        # 6. Translucent coordination polyhedra faces (shaded normal illumination, depth write off)
         if self._n_poly_verts > 0:
+            poly_prog = self._prog_poly or self._prog_flat
             gl.glDepthMask(gl.GL_FALSE)
-            gl.glUseProgram(self._prog_flat)
-            self._set_common_uniforms(self._prog_flat, px_per_a)
+            gl.glUseProgram(poly_prog)
+            self._set_common_uniforms(poly_prog, px_per_a)
             gl.glBindVertexArray(self._vao_poly)
             gl.glDrawArrays(gl.GL_TRIANGLES, 0, self._n_poly_verts)
             gl.glDepthMask(gl.GL_TRUE)
@@ -2000,7 +2174,7 @@ class AtomicGLViewport(QOpenGLWidget):
         if not self._gl_ready and not any((
             self._vao_sphere, self._vao_sphere_trans, self._vao_bond, self._vao_bond_trans,
             self._vao_lines, self._vao_poly, self._vao_bg, self._vao_glow, self._fbo_dof,
-            self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_bg, self._prog_glow, self._prog_dof,
+            self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly, self._prog_bg, self._prog_glow, self._prog_dof,
         )):
             return
         made_current = False
@@ -2028,7 +2202,7 @@ class AtomicGLViewport(QOpenGLWidget):
                 gl.glDeleteVertexArrays(len(vaos), vaos)
             if vbos:
                 gl.glDeleteBuffers(len(vbos), vbos)
-            for prog in (self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_bg, self._prog_glow, self._prog_dof):
+            for prog in (self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly, self._prog_bg, self._prog_glow, self._prog_dof):
                 if prog:
                     gl.glDeleteProgram(prog)
         except Exception:
@@ -2045,7 +2219,7 @@ class AtomicGLViewport(QOpenGLWidget):
             self._vbo_lines = self._vbo_poly = self._vbo_glow = 0
             self._fbo_dof = self._tex_dof_color = self._tex_dof_depth = 0
             self._dof_fbo_size = (0, 0)
-            self._prog_sphere = self._prog_bond = self._prog_flat = self._prog_bg = self._prog_glow = self._prog_dof = 0
+            self._prog_sphere = self._prog_bond = self._prog_flat = self._prog_poly = self._prog_bg = self._prog_glow = self._prog_dof = 0
             self._uniform_locs.clear()
             self._gl_ready = False
 

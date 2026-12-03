@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from atmos_studio.elements import METAL_ELEMENTS
-from atmos_studio.viewport3d import atom_label
+from atmos_studio.viewport3d import atom_label, minimum_image_vector
 
 
 def compute_atom_alphas(
@@ -143,8 +143,10 @@ def compute_selection_measurement(
     positions: Any,
     selected_order: list[int],
     reference_positions: Any = None,
+    cell_vecs: Any = None,
+    pbc: Any = None,
 ) -> str:
-    """Compute live coordinates, bond distance, angle, dihedral, or Δr from reference."""
+    """Compute live coordinates, bond distance, angle, dihedral, or Δr from reference (PBC-aware)."""
     n = min(len(symbols), len(positions))
     order: list[int] = []
     seen: set[int] = set()
@@ -171,14 +173,14 @@ def compute_selection_measurement(
         return txt
 
     if count == 2:
-        delta = pos[order[1]] - pos[order[0]]
+        delta = minimum_image_vector(pos[order[0]], pos[order[1]], cell_vecs, pbc)
         dist = float(np.linalg.norm(delta))
         dz = abs(float(delta[2]))
         return f"Dist {labels[0]}–{labels[1]}: {dist:.3f} Å  (Δz {dz:.3f} Å)"
 
     if count == 3:
-        v1 = pos[order[0]] - pos[order[1]]
-        v2 = pos[order[2]] - pos[order[1]]
+        v1 = minimum_image_vector(pos[order[1]], pos[order[0]], cell_vecs, pbc)
+        v2 = minimum_image_vector(pos[order[1]], pos[order[2]], cell_vecs, pbc)
         d1 = float(np.linalg.norm(v1))
         d2 = float(np.linalg.norm(v2))
         if d1 < 1e-9 or d2 < 1e-9:
@@ -189,9 +191,9 @@ def compute_selection_measurement(
 
     if count == 4:
         p0, p1, p2, p3 = pos[order[0]], pos[order[1]], pos[order[2]], pos[order[3]]
-        b0 = -(p1 - p0)
-        b1 = p2 - p1
-        b2 = p3 - p2
+        b0 = minimum_image_vector(p1, p0, cell_vecs, pbc)
+        b1 = minimum_image_vector(p1, p2, cell_vecs, pbc)
+        b2 = minimum_image_vector(p2, p3, cell_vecs, pbc)
         b1_norm = float(np.linalg.norm(b1))
         if b1_norm < 1e-9:
             return f"Dihedral {labels[0]}–{labels[1]}–{labels[2]}–{labels[3]}: undefined"
@@ -233,16 +235,18 @@ def summarize_structure_geometry(
         out["adsorbate_elements"] = sorted({str(symbols[i]) for i in ads_sorted})
         out["substrate_top_z"] = round(float(np.max(pos[sub_sorted, 2])), 3)
 
-        # Nearest adsorbate-substrate contacts (up to 4 within 3.5 A)
-        ads_pts = pos[ads_sorted]
-        sub_pts = pos[sub_sorted]
-        dists_as = np.linalg.norm(ads_pts[:, None, :] - sub_pts[None, :, :], axis=2)
+        # Nearest adsorbate-substrate contacts (up to 4 within 3.5 A, PBC minimum-image)
         contact_cands: list[tuple[float, int, int]] = []
-        for ai_row, ai in enumerate(ads_sorted):
-            sj_col = int(np.argmin(dists_as[ai_row]))
-            d_min = float(dists_as[ai_row, sj_col])
-            if d_min <= 3.5:
-                contact_cands.append((d_min, int(ai), int(sub_sorted[sj_col])))
+        for ai in ads_sorted:
+            best_d = 1e9
+            best_si = -1
+            for si in sub_sorted:
+                d_val = float(np.linalg.norm(minimum_image_vector(pos[si], pos[ai], cell)))
+                if d_val < best_d:
+                    best_d = d_val
+                    best_si = si
+            if best_si >= 0 and best_d <= 3.5:
+                contact_cands.append((best_d, int(ai), int(best_si)))
         contact_cands.sort(key=lambda t: t[0])
         out["nearest_adsorbate_substrate_contacts"] = [
             {
@@ -262,11 +266,11 @@ def summarize_structure_geometry(
             ia = ads_sorted[p_i]
             for p_j in range(p_i + 1, m_ads):
                 ib = ads_sorted[p_j]
-                vec = pos[ib] - pos[ia]
+                vec = minimum_image_vector(pos[ia], pos[ib], cell)
                 dist_ab = float(np.linalg.norm(vec))
                 if 0.2 <= dist_ab <= 2.1:
                     low_i, high_i = (ia, ib) if pos[ib, 2] >= pos[ia, 2] else (ib, ia)
-                    v_up = pos[high_i] - pos[low_i]
+                    v_up = minimum_image_vector(pos[low_i], pos[high_i], cell)
                     cos_z = max(-1.0, min(1.0, float(v_up[2] / dist_ab)))
                     tilt_deg = float(math.degrees(math.acos(cos_z)))
                     intra_cands.append((dist_ab, low_i, high_i, tilt_deg))
@@ -286,12 +290,14 @@ def summarize_structure_geometry(
 def parse_cli_annotation_specs(
     measure_specs: Sequence[str] | None = None,
     tilt_specs: Sequence[str] | None = None,
+    caption_specs: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Parse ``--measure`` and ``--tilt`` CLI specs into annotation dicts.
+    """Parse ``--measure``, ``--tilt``, and ``--caption`` CLI specs into annotation dicts.
 
     Formats:
     - ``--measure i,j[=label]`` (2 indices = distance, 3 = angle, 4 = dihedral)
     - ``--tilt i,j[:axis][=label]`` (2 indices relative to x/y/z axis, default z)
+    - ``--caption i[,j,...]=Caption text[@pos][#RRGGBB]`` (text callout pinned to atom/centroid)
     """
     specs: list[dict[str, Any]] = []
     kind_by_len = {2: "distance", 3: "angle", 4: "dihedral"}
@@ -341,6 +347,42 @@ def parse_cli_annotation_specs(
         entry = {"type": "tilt", "indices": indices, "axis": axis}
         if label:
             entry["label"] = label
+        specs.append(entry)
+
+    _pos_opts = {"auto", "top-right", "top-left", "bottom-right", "bottom-left", "top", "bottom"}
+    for raw in caption_specs or ():
+        txt = str(raw or "").strip()
+        if not txt or "=" not in txt:
+            continue
+        left, body = txt.split("=", 1)
+        try:
+            indices = [int(tok.strip()) for tok in left.split(",") if tok.strip()]
+        except ValueError:
+            continue
+        if not indices:
+            continue
+        cap_text = body.strip()
+        color_val = ""
+        if len(cap_text) >= 7 and cap_text[-7] == "#":
+            cand_hex = cap_text[-7:]
+            if all(ch in "0123456789abcdefABCDEF" for ch in cand_hex[1:]):
+                color_val = cand_hex
+                cap_text = cap_text[:-7].strip()
+        pos_val = "auto"
+        for opt in sorted(_pos_opts, key=len, reverse=True):
+            tag = f"@{opt}"
+            if cap_text.lower().endswith(tag):
+                pos_val = opt
+                cap_text = cap_text[: -len(tag)].strip()
+                break
+        cap_text = cap_text.replace("\\n", "\n").strip()
+        if not cap_text:
+            continue
+        entry = {"type": "caption", "indices": indices, "text": cap_text}
+        if pos_val != "auto":
+            entry["pos"] = pos_val
+        if color_val:
+            entry["color"] = color_val
         specs.append(entry)
 
     return specs

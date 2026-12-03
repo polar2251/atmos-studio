@@ -1346,6 +1346,8 @@ class AtomicStudioQtWindow(QMainWindow):
         self.welcome_widget.sample_requested.connect(self.load_builtin_sample)
         self.welcome_widget.open_requested.connect(self._browse_input)
         self.viewport = AtomicGLViewport()
+        self.viewport.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.viewport.customContextMenuRequested.connect(self._on_viewport_context_menu)
         self.viewport.camera_changed.connect(self._on_gl_camera_changed)
         self.viewport.camera_settled.connect(self._on_gl_camera_settled)
         self.viewport.axes_moved.connect(self._record_history_snapshot)
@@ -1599,21 +1601,25 @@ class AtomicStudioQtWindow(QMainWindow):
         self.lbl_measurement.setWordWrap(True)
         lay.addWidget(self.lbl_measurement)
 
-        pin_row = QHBoxLayout()
-        pin_row.setSpacing(6)
+        pin_grid = QGridLayout()
+        pin_grid.setSpacing(6)
         self.btn_pin_measure = QPushButton("Pin Measure")
         self.btn_pin_measure.setToolTip("Pin distance (2), angle (3), or dihedral (4) from selected atoms onto canvas and PNG exports")
         self.btn_pin_measure.clicked.connect(self._on_pin_measure)
-        pin_row.addWidget(self.btn_pin_measure, 1)
+        pin_grid.addWidget(self.btn_pin_measure, 0, 0)
         self.btn_pin_tilt = QPushButton("Pin Tilt")
         self.btn_pin_tilt.setToolTip("Pin bond tilt angle relative to +z surface normal for selected 2 atoms")
         self.btn_pin_tilt.clicked.connect(self._on_pin_tilt)
-        pin_row.addWidget(self.btn_pin_tilt, 1)
+        pin_grid.addWidget(self.btn_pin_tilt, 0, 1)
+        self.btn_pin_caption = QPushButton("Add Caption")
+        self.btn_pin_caption.setToolTip("Pin a descriptive text caption callout onto selected atom(s)")
+        self.btn_pin_caption.clicked.connect(lambda: self._on_pin_caption())
+        pin_grid.addWidget(self.btn_pin_caption, 1, 0)
         self.btn_clear_annotations = QPushButton("Clear Pins")
-        self.btn_clear_annotations.setToolTip("Clear all pinned geometry annotations")
+        self.btn_clear_annotations.setToolTip("Clear all pinned geometry and caption annotations")
         self.btn_clear_annotations.clicked.connect(self._on_clear_annotations)
-        pin_row.addWidget(self.btn_clear_annotations, 1)
-        lay.addLayout(pin_row)
+        pin_grid.addWidget(self.btn_clear_annotations, 1, 1)
+        lay.addLayout(pin_grid)
 
         app_atom_card = QFrame()
         app_atom_card.setObjectName("CardGroup")
@@ -4456,21 +4462,25 @@ class AtomicStudioQtWindow(QMainWindow):
             return
         syms = self._structure_cache.get("symbols", [])
         pos = self._structure_cache.get("positions", [])
-        self.lbl_measurement.setText(compute_selection_measurement(syms, pos, self._selection_order))
+        has_cell = bool(self._structure_cache.get("has_cell", False))
+        cell_v = self._structure_cache.get("cell") if has_cell else None
+        pbc_v = self._structure_cache.get("pbc") if has_cell else None
+        self.lbl_measurement.setText(
+            compute_selection_measurement(syms, pos, self._selection_order, cell_vecs=cell_v, pbc=pbc_v)
+        )
+
+    @staticmethod
+    def _annotation_dedup_key(item: dict[str, Any]) -> tuple[str, tuple[int, ...], str]:
+        kind = str(item.get("kind") or item.get("type") or "").strip().lower()
+        idx_list = [int(i) for i in item.get("indices", [])]
+        if kind == "caption":
+            return ("caption", tuple(sorted(idx_list)), "")
+        return (kind, tuple(idx_list), str(item.get("axis", "")))
 
     def _upsert_annotation(self, item: dict[str, Any]) -> None:
-        key = (
-            str(item.get("kind") or item.get("type") or ""),
-            tuple(int(i) for i in item.get("indices", [])),
-            str(item.get("axis", "")),
-        )
+        key = self._annotation_dedup_key(item)
         for idx, existing in enumerate(self._annotations):
-            ex_key = (
-                str(existing.get("kind") or existing.get("type") or ""),
-                tuple(int(i) for i in existing.get("indices", [])),
-                str(existing.get("axis", "")),
-            )
-            if ex_key == key:
+            if self._annotation_dedup_key(existing) == key:
                 self._annotations[idx] = dict(item)
                 return
         self._annotations.append(dict(item))
@@ -4506,6 +4516,81 @@ class AtomicStudioQtWindow(QMainWindow):
         self._upsert_annotation(norm[0])
         self._rebuild_viewport(reset_camera=False, trigger_preview=True)
         self.lbl_status.setText(f"Pinned tilt annotation ({len(self._annotations)} total)")
+
+    def _on_pin_caption(self, text_override: str | None = None, pos_override: str = "auto") -> None:
+        if self._structure_cache is None:
+            return
+        indices = list(self._selection_order) if self._selection_order else sorted(self._selected_atoms)
+        if not indices:
+            self.lbl_status.setText("Select 1 or more atoms first to add a caption callout")
+            return
+        syms = self._structure_cache.get("symbols", [])
+        n_at = len(syms)
+        valid_idx = [int(i) for i in indices if 0 <= int(i) < n_at]
+        if not valid_idx:
+            return
+        target_key = ("caption", tuple(sorted(valid_idx)), "")
+        existing_txt = ""
+        for ex in self._annotations:
+            if self._annotation_dedup_key(ex) == target_key:
+                existing_txt = str(ex.get("text") or ex.get("label") or "")
+                break
+        if text_override is None:
+            atom_desc = ", ".join(atom_label(i, syms[i]) for i in valid_idx[:4])
+            if len(valid_idx) > 4:
+                atom_desc += f" (+{len(valid_idx) - 4})"
+            txt, ok = QInputDialog.getMultiLineText(
+                self,
+                "Add Atom Caption",
+                f"Description callout for {atom_desc}:",
+                existing_txt,
+            )
+            if not ok or not txt.strip():
+                return
+        else:
+            txt = str(text_override).strip()
+            if not txt:
+                return
+        spec = {"type": "caption", "indices": valid_idx, "text": txt.strip(), "pos": pos_override}
+        norm = normalize_annotations_list([spec], n_at)
+        if not norm:
+            return
+        self._upsert_annotation(norm[0])
+        self._rebuild_viewport(reset_camera=False, trigger_preview=True)
+        self.lbl_status.setText(f"Pinned caption annotation ({len(self._annotations)} total)")
+
+    def _on_viewport_context_menu(self, pos: QPoint) -> None:
+        if self._structure_cache is None or self._vp_scene is None:
+            return
+        picked = self.viewport.pick_atom(pos.x(), pos.y())
+        syms = self._structure_cache.get("symbols", [])
+        menu = QMenu(self)
+        if picked is not None and 0 <= picked < len(syms):
+            lbl = atom_label(picked, syms[picked])
+
+            def _caption_picked() -> None:
+                if picked not in self._selected_atoms:
+                    self._selected_atoms = {picked}
+                    self._selection_order = [picked]
+                    self._sync_selection_and_alphas(trigger_blender=False)
+                self._on_pin_caption()
+
+            menu.addAction(f"Add Caption to {lbl}...", _caption_picked)
+            if len(self._selected_atoms) > 1 and picked in self._selected_atoms:
+                menu.addAction(f"Add Caption to Selected ({len(self._selected_atoms)})...", lambda: self._on_pin_caption())
+        elif self._selected_atoms:
+            menu.addAction(f"Add Caption to Selected ({len(self._selected_atoms)})...", lambda: self._on_pin_caption())
+        if 2 <= len(self._selection_order) <= 4:
+            menu.addAction("Pin Measure", self._on_pin_measure)
+        if len(self._selection_order) == 2:
+            menu.addAction("Pin Tilt (+z)", self._on_pin_tilt)
+        if self._annotations:
+            menu.addAction("Clear Pinned Annotations", self._on_clear_annotations)
+        if not menu.isEmpty():
+            menu.addSeparator()
+        menu.addAction("Copy Image", self._on_copy_image)
+        menu.addAction("Fit View", self._on_fit_view)
+        menu.exec(self.viewport.mapToGlobal(pos))
 
     def _on_clear_annotations(self) -> None:
         if not self._annotations:

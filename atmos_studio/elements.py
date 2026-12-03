@@ -44,6 +44,30 @@ JMOL_COLORS: dict[str, str] = {
     "Mt": "#EB0026",
 }
 
+# Colorblind-safe & journal-muted element palettes (Okabe-Ito 2008 & Paul Tol Muted)
+COLOR_PALETTES: dict[str, dict[str, str]] = {
+    "okabe_ito": {
+        "H": "#F5F5F5", "C": "#4A4E57", "N": "#0072B2", "O": "#D55E00",
+        "S": "#F0E442", "P": "#E69F00", "F": "#56B4E9", "Cl": "#009E73",
+        "Br": "#8C3B2B", "I": "#CC79A7", "Si": "#E6C79C", "Al": "#A6BDD7",
+        "Pt": "#C9D0DC", "Pd": "#3B7A9E", "Au": "#E69F00", "Ag": "#D4DCE6",
+        "Cu": "#D55E00", "Fe": "#B85A1B", "Co": "#0072B2", "Ni": "#009E73",
+        "Mn": "#CC79A7", "Cr": "#56B4E9", "Ti": "#9CA3AF", "Zn": "#7D8FA3",
+        "Li": "#CC79A7", "Na": "#9B72CF", "K": "#7E57C2", "Mg": "#009E73",
+        "Ca": "#56B4E9", "Ru": "#26828E", "Rh": "#0072B2", "Ir": "#355C7D",
+    },
+    "tol_muted": {
+        "H": "#F5F5F5", "C": "#44475A", "N": "#332288", "O": "#CC6677",
+        "S": "#DDCC77", "P": "#999933", "F": "#88CCEE", "Cl": "#44AA99",
+        "Br": "#882255", "I": "#AA4499", "Si": "#DECBA4", "Al": "#A3B8CC",
+        "Pt": "#CBD2DF", "Pd": "#117733", "Au": "#DDCC77", "Ag": "#D5DBE3",
+        "Cu": "#CC6677", "Fe": "#994F00", "Co": "#332288", "Ni": "#117733",
+        "Mn": "#AA4499", "Cr": "#88CCEE", "Ti": "#94A3B8", "Zn": "#64748B",
+        "Li": "#AA4499", "Na": "#882255", "K": "#661100", "Mg": "#44AA99",
+        "Ca": "#88CCEE", "Ru": "#117733", "Rh": "#332288", "Ir": "#4B6A88",
+    },
+}
+
 # Covalent radii in Angstroms (Z = 1..109; Cordero et al., Dalton Trans. 2008, 2832-2838)
 COVALENT_RADII: dict[str, float] = {
     "H": 0.31, "He": 0.28, "Li": 1.28, "Be": 0.96, "B": 0.84, "C": 0.76,
@@ -115,7 +139,7 @@ METAL_ELEMENTS: frozenset[str] = TRANSITION_METALS | ALKALI_ALKALINE_METALS | fr
 
 
 def resolve_element_color(symbol: str, style: dict[str, Any], site_label: str | None = None) -> str:
-    """Return hex RGB color string with optional ``site_colors`` priority over ``colors`` and Jmol."""
+    """Return hex RGB color string with ``site_colors``, ``colors``, ``color_palette``, and Jmol priority."""
     elem_cfg = style.get("elements", {})
     if site_label:
         site_colors = elem_cfg.get("site_colors", {})
@@ -124,6 +148,9 @@ def resolve_element_color(symbol: str, style: dict[str, Any], site_label: str | 
     colors = elem_cfg.get("colors", {})
     if symbol in colors:
         return str(colors[symbol])
+    pal_name = str(elem_cfg.get("color_palette") or "").strip().lower()
+    if pal_name and pal_name in COLOR_PALETTES and symbol in COLOR_PALETTES[pal_name]:
+        return COLOR_PALETTES[pal_name][symbol]
     return JMOL_COLORS.get(symbol, "#CCCCCC")
 
 
