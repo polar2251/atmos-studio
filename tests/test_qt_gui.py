@@ -1325,12 +1325,29 @@ class TestQtGui(unittest.TestCase):
         win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
         win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
         try:
-            # 1. Load new Dev tab showcase samples (Fe-O forces/magmoms + BaTiO3 perovskite)
+            # 1. Load new Dev tab showcase samples (Fe-O forces/magmoms, BaTiO3 perovskite, and 5-frame NEB trajectory)
             win.load_builtin_sample("fe_forces_mag")
             self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and len(win._structure_cache.get("symbols", [])) == 7))
             assert win._structure_cache is not None
             self.assertTrue(bool(win._structure_cache.get("forces")))
             self.assertTrue(bool(win._structure_cache.get("magmoms")))
+
+            win.load_builtin_sample("batio3_perovskite")
+            self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and len(win._structure_cache.get("symbols", [])) == 40))
+
+            win.load_builtin_sample("neb_diffusion")
+            self.assertTrue(_process_until(self.app, lambda: len(win._trajectory_frames) == 5))
+            self.assertFalse(win.traj_bar.isHidden())
+            self.assertEqual(win.lbl_frame.text(), "Frame 1/5")
+            win._step_frame(1)
+            self.app.processEvents()
+            self.assertEqual(win.lbl_frame.text(), "Frame 2/5")
+            win.btn_play_traj.setChecked(True)
+            self.assertEqual(win.btn_play_traj.text(), "Pause")
+            win._advance_traj_play()
+            self.assertEqual(win.lbl_frame.text(), "Frame 3/5")
+            win.btn_play_traj.setChecked(False)
+            self.assertEqual(win.btn_play_traj.text(), "Play")
 
             win.load_builtin_sample("cu_bulk")
             self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and len(win._structure_cache.get("symbols", [])) == 108))

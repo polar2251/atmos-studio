@@ -1440,6 +1440,20 @@ def _resolve_gui_exe(target_exe: Path | None = None) -> Path:
     )
 
 
+def _collect_bundled_example_entries(ex_dir: Path, sep: str = os.pathsep) -> list[str]:
+    """Collect structure and companion files under ``examples/`` for PyInstaller ``--add-data``."""
+    allowed_exts = {".cif", ".vasp", ".xyz", ".extxyz", ".json"}
+    entries: list[str] = []
+    if not ex_dir.is_dir():
+        return entries
+    for sp in sorted(ex_dir.rglob("*")):
+        if sp.is_file() and sp.suffix.lower() in allowed_exts:
+            rel_parent = sp.relative_to(ex_dir).parent
+            dest = "examples" if str(rel_parent) == "." else f"examples/{rel_parent.as_posix()}"
+            entries.append(f"{sp}{sep}{dest}")
+    return entries
+
+
 def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool = True) -> Path:
     """Build a standalone windowless Windows ``AtmosStudio.exe`` bundle via PyInstaller."""
     if output_dir is not None:
@@ -1471,12 +1485,9 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
         add_data_entries.append(f"{pkg / 'assets'}{sep}atmos_studio/assets")
     if (pkg / "skills").is_dir():
         add_data_entries.append(f"{pkg / 'skills'}{sep}atmos_studio/skills")
-    for ex_dir in (pkg.parent / "examples", Path.cwd() / "examples"):
+    for ex_dir in (pkg.parent / "examples", root / "examples", Path.cwd() / "examples"):
         if ex_dir.is_dir():
-            for sample_name in ("fcc_cu_bulk.cif", "water_box.xyz", "co_on_pt111.vasp"):
-                sp = ex_dir / sample_name
-                if sp.is_file():
-                    add_data_entries.append(f"{sp}{sep}examples")
+            add_data_entries.extend(_collect_bundled_example_entries(ex_dir, sep=sep))
             break
 
     with tempfile.TemporaryDirectory(prefix="atmos_pyinstaller_") as tmpdir:

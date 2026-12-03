@@ -1601,14 +1601,23 @@ class AtomicStudioQtWindow(QMainWindow):
         self.btn_next_frame.setProperty("iconbtn", "true")
         self.btn_next_frame.setFixedSize(28, 26)
         self.btn_next_frame.clicked.connect(lambda: self._step_frame(1))
+        self.btn_play_traj = QPushButton("Play")
+        self.btn_play_traj.setProperty("iconbtn", "true")
+        self.btn_play_traj.setCheckable(True)
+        self.btn_play_traj.setToolTip("Play / Pause multi-frame trajectory")
+        self.btn_play_traj.toggled.connect(self._toggle_traj_play)
         self.lbl_frame = QLabel("Frame 1/1")
         self.lbl_frame.setObjectName("MutedLabel")
         traj_l.addWidget(self.btn_prev_frame)
         traj_l.addWidget(self.slider_frame, 1)
         traj_l.addWidget(self.btn_next_frame)
+        traj_l.addWidget(self.btn_play_traj)
         traj_l.addWidget(self.lbl_frame)
         self.traj_bar.hide()
         center_v.addWidget(self.traj_bar)
+        self._traj_play_timer = QTimer(self)
+        self._traj_play_timer.setInterval(350)
+        self._traj_play_timer.timeout.connect(self._advance_traj_play)
 
         self.v_splitter.addWidget(center_holder)
 
@@ -4334,13 +4343,17 @@ class AtomicStudioQtWindow(QMainWindow):
         rel = rel_map.get(sample_key, "")
         target: Path | None = None
         if rel:
-            cand_paths = [
-                package_dir().parent / "examples" / rel,
-                Path.cwd() / "examples" / rel,
-            ]
+            cand_paths: list[Path] = []
             meipass = getattr(sys, "_MEIPASS", None)
             if meipass:
                 cand_paths.append(Path(meipass) / "examples" / rel)
+            exe_dir = Path(sys.executable).resolve().parent
+            cand_paths.extend([
+                exe_dir / "_internal" / "examples" / rel,
+                exe_dir / "examples" / rel,
+                package_dir().parent / "examples" / rel,
+                Path.cwd() / "examples" / rel,
+            ])
             target = next((p for p in cand_paths if p.is_file()), None)
         if target is None:
             fallback = {
@@ -4399,8 +4412,11 @@ class AtomicStudioQtWindow(QMainWindow):
                     ],
                 },
             }
+            if sample_key not in fallback:
+                self.lbl_status.setText(f"Sample file not found: {rel or sample_key}")
+                return
             out_json = Path(self._preview_tmp_dir.name) / f"sample_{sample_key}.json"
-            out_json.write_text(json.dumps(fallback.get(sample_key, fallback["cu_bulk"])), encoding="utf-8")
+            out_json.write_text(json.dumps(fallback[sample_key]), encoding="utf-8")
             target = out_json
 
         self.entry_output.setText(str(target.with_suffix(".png")))
@@ -4575,6 +4591,7 @@ class AtomicStudioQtWindow(QMainWindow):
             self._view_file_value = str(Path(pend_view).expanduser())
             self._apply_loaded_view_state(self._view_file_value)
 
+        self._stop_traj_play()
         if len(frames) > 1:
             self.slider_frame.blockSignals(True)
             self.slider_frame.setRange(0, len(frames) - 1)
@@ -6090,7 +6107,41 @@ class AtomicStudioQtWindow(QMainWindow):
         if not self._trajectory_frames:
             return
         idx = max(0, min(len(self._trajectory_frames) - 1, self._trajectory_index + delta))
-        self.slider_frame.setValue(idx)
+        if idx != self._trajectory_index:
+            self.slider_frame.setValue(idx)
+            self._request_blender_preview()
+
+    def _toggle_traj_play(self, playing: bool) -> None:
+        if not hasattr(self, "_traj_play_timer"):
+            return
+        if playing and len(self._trajectory_frames) > 1:
+            self.btn_play_traj.setText("Pause")
+            self._traj_play_timer.start()
+        else:
+            self._traj_play_timer.stop()
+            self.btn_play_traj.setText("Play")
+            if self.btn_play_traj.isChecked():
+                self.btn_play_traj.blockSignals(True)
+                self.btn_play_traj.setChecked(False)
+                self.btn_play_traj.blockSignals(False)
+            if self._trajectory_frames:
+                self._request_blender_preview()
+
+    def _stop_traj_play(self) -> None:
+        if hasattr(self, "_traj_play_timer"):
+            self._traj_play_timer.stop()
+        if hasattr(self, "btn_play_traj"):
+            self.btn_play_traj.blockSignals(True)
+            self.btn_play_traj.setChecked(False)
+            self.btn_play_traj.setText("Play")
+            self.btn_play_traj.blockSignals(False)
+
+    def _advance_traj_play(self) -> None:
+        if len(self._trajectory_frames) <= 1:
+            self._stop_traj_play()
+            return
+        nxt = (self._trajectory_index + 1) % len(self._trajectory_frames)
+        self.slider_frame.setValue(nxt)
 
     def _on_frame_slider_changed(self, idx: int) -> None:
         if not (0 <= idx < len(self._trajectory_frames)):
@@ -7712,7 +7763,7 @@ class AtomicStudioQtWindow(QMainWindow):
 
     def closeEvent(self, event: Any) -> None:
         self._closing = True
-        for tmr_attr in ("_key_preview_timer", "_inspect_debounce"):
+        for tmr_attr in ("_key_preview_timer", "_inspect_debounce", "_traj_play_timer"):
             tmr = getattr(self, tmr_attr, None)
             if tmr is not None:
                 try:

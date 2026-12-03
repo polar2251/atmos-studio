@@ -2970,6 +2970,14 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertTrue(any(a.get("action") == "set_display" and a.get("depth_fog") is True for a in acts))
         self.assertTrue(any(a.get("action") == "set_display" and a.get("vectors") == "magmoms" for a in acts))
 
+        from atmos_studio.cli import _collect_bundled_example_entries
+
+        ex_root = Path(__file__).resolve().parents[1] / "examples"
+        bundled = _collect_bundled_example_entries(ex_root, sep=";")
+        self.assertTrue(any("05_neb_diffusion_5frames.xyz;examples" in row for row in bundled))
+        self.assertTrue(any("04_perovskite_BaTiO3_2x2x2.cif;examples" in row for row in bundled))
+        self.assertTrue(any("01_li2mno3_c2m.extxyz;examples/dilab_specimens/01_li2mno3_c2m" in row for row in bundled))
+
 
 if __name__ == "__main__":
     unittest.main()
