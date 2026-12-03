@@ -319,12 +319,28 @@ def _load_overlay_font(px_size: int) -> Any:
     """Load a crisp sans-serif bold font for axes and atom labels."""
     if not _HAS_PIL:
         return None
-    for candidate in ("segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf", "segoeui.ttf", "arial.ttf"):
+    sz = max(8, int(px_size))
+    for candidate in (
+        "segoeuib.ttf",
+        "arialbd.ttf",
+        "DejaVuSans-Bold.ttf",
+        "LiberationSans-Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/System/Library/Fonts/SFNS.ttf",
+        "/Library/Fonts/Arial Bold.ttf",
+        "segoeui.ttf",
+        "arial.ttf",
+        "DejaVuSans.ttf",
+    ):
         try:
-            return ImageFont.truetype(candidate, max(8, int(px_size)))
+            return ImageFont.truetype(candidate, sz)
         except Exception:
             continue
-    return ImageFont.load_default()
+    try:
+        return ImageFont.load_default(size=sz)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 def _overlay_scale(fw: int, fh: int) -> float:
