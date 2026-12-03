@@ -53,7 +53,8 @@ class TestQtGui(unittest.TestCase):
             # 1. Clean Welcome screen (samples moved into temporary Dev tab) + live OpenGL 4-atom emblem
             self.assertIs(win.canvas_stack.currentWidget(), win.welcome_widget)
             self.assertEqual(win.welcome_widget.sample_buttons, {})
-            self.assertEqual([b.text() for b in win.dev_sample_buttons.values()], ["Cu Bulk", "Water Box", "CO / Pt(111)"])
+            self.assertEqual(len(win.dev_sample_buttons), 12)
+            self.assertEqual([b.text() for b in list(win.dev_sample_buttons.values())[:3]], ["Cu Bulk", "Water Box", "CO / Pt(111)"])
             self.assertEqual(win.combo_backdrop.currentText(), "Dark")
             self.assertEqual(win.combo_save_bg.currentText(), "Transparent")
             self.assertIs(win.welcome_widget.emblem_box.currentWidget(), win.welcome_widget.emblem_box.gl_emblem)
@@ -1314,6 +1315,77 @@ class TestQtGui(unittest.TestCase):
             entries = win.build_command_palette_entries()
             ids = {e["id"] for e in entries}
             self.assertTrue({"fit_view", "toggle_legend", "toggle_depth_fog", "vectors_forces", "save_bm1"}.issubset(ids))
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_ai_full_feature_parity_slice_zero_opacity_shell_bookmarks_and_12_dev_examples(self) -> None:
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            # 1. Load new Dev tab showcase samples (Fe-O forces/magmoms + BaTiO3 perovskite)
+            win.load_builtin_sample("fe_forces_mag")
+            self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and len(win._structure_cache.get("symbols", [])) == 7))
+            assert win._structure_cache is not None
+            self.assertTrue(bool(win._structure_cache.get("forces")))
+            self.assertTrue(bool(win._structure_cache.get("magmoms")))
+
+            win.load_builtin_sample("cu_bulk")
+            self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and len(win._structure_cache.get("symbols", [])) == 108))
+            assert win._structure_cache is not None and win._vp_scene is not None
+
+            # 2. Agent CLI & action execution for Slice, Z-Depth Fade, Z-Colormap, Palette, Poly Alpha
+            applied = win.apply_ai_actions([
+                {"action": "cli", "cmd": "atmos render --slice z --slice-depth 0.5 --z-depth-fade --z-colormap plasma --palette okabe_ito"},
+                {"action": "set_display", "poly_alpha": 0.25},
+            ])
+            self.app.processEvents()
+            self.assertGreaterEqual(applied, 3)
+            self.assertEqual(win.combo_slice_mode.currentText(), "z")
+            self.assertEqual(win.slider_slice_depth.value(), 50)
+            self.assertTrue(win.chk_z_depth_fade.isChecked())
+            self.assertEqual(win.combo_z_colormap.currentText(), "plasma")
+            self.assertEqual(win.combo_palette.currentText(), "okabe_ito")
+            self.assertEqual(win.slider_poly_alpha.value(), 25)
+            self.assertGreater(win._structure_cache["alphas"].count(0.0), 0)
+
+            # 3. 0% opacity completely hides selected/unselected atoms with zero ghost floor
+            win.apply_ai_actions([
+                {"action": "set_display", "slice_mode": "none"},
+                {"action": "select_atoms", "mode": "indices", "indices": [0]},
+                {"action": "select_atoms", "mode": "expand_shell", "cutoff": 2.7},
+                {"action": "set_opacity", "opacity": 0.0, "fade_selected": True},
+            ])
+            self.app.processEvents()
+            self.assertGreater(len(win._selected_atoms), 1)
+            self.assertEqual(win.slider_opacity.value(), 0)
+            self.assertAlmostEqual(float(win._vp_scene.atom_alphas[0]), 0.0, places=4)
+
+            # 4. AI Camera Bookmarks + wrap + scene summary completeness
+            q0 = tuple(win._vp_scene.quat)
+            win.apply_ai_actions([
+                {"action": "set_camera", "save_bookmark": 1},
+            ])
+            win.apply_ai_actions([
+                {"action": "set_camera", "orbit_deg": [25.0, -15.0]},
+            ])
+            self.assertNotEqual(tuple(win._vp_scene.quat), q0)
+            win.apply_ai_actions([{"action": "set_camera", "recall_bookmark": 1}])
+            for a, b in zip(win._vp_scene.quat, q0):
+                self.assertAlmostEqual(float(a), float(b), places=3)
+            win.apply_ai_actions([{"action": "set_camera", "wrap": False}])
+            self.assertFalse(win.chk_wrap.isChecked())
+
+            ctx = win.build_ai_scene_summary()
+            disp = ctx["display"]
+            for k in ("palette", "show_legend", "z_depth_fade", "slice_mode", "slice_depth_pct", "z_colormap", "poly_alpha_pct", "depth_fog", "vectors", "vector_scale"):
+                self.assertIn(k, disp)
+            self.assertIn("bookmarks", ctx["camera"])
+            self.assertIn("wrap", ctx["camera"])
+            self.assertIn("has_forces", ctx)
+            self.assertIn("has_magmoms", ctx)
         finally:
             win.close()
             self.app.processEvents()

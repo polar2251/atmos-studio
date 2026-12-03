@@ -540,6 +540,43 @@ def cmd_render(args: argparse.Namespace) -> int:
                 style_dict["annotations"] = cur_anns
                 style_dirty = True
 
+        z_cmap_name = str(getattr(args, "z_colormap", None) or "none").strip().lower()
+        if z_cmap_name != "none" and payload.get("positions"):
+            from atmos_studio.viewport3d import compute_z_colormap_colors
+
+            payload["colors"] = compute_z_colormap_colors(payload["positions"], z_cmap_name)[0]
+            payload_dirty = True
+
+        slice_mode_arg = str(getattr(args, "slice", None) or "none").strip().lower()
+        slice_depth_arg = getattr(args, "slice_depth", None)
+        z_fade_flag = bool(getattr(args, "z_depth_fade", False))
+        if z_fade_flag or slice_mode_arg != "none":
+            from atmos_studio.core.measurements import compute_depth_fade_alphas
+            from atmos_studio.viewport3d import compute_slice_mask
+
+            pos_l = payload.get("positions", [])
+            n_at_s = len(payload.get("symbols", []))
+            if len(pos_l) == n_at_s and n_at_s > 0:
+                raw_al = payload.get("alphas")
+                cur_alphas = [float(a) for a in raw_al] if isinstance(raw_al, list) and len(raw_al) == n_at_s else [1.0] * n_at_s
+                if z_fade_flag:
+                    z_al = compute_depth_fade_alphas(pos_l, min_alpha=0.25, max_alpha=1.0)
+                    cur_alphas = [round(a * za, 3) for a, za in zip(cur_alphas, z_al)]
+                if slice_mode_arg != "none":
+                    raw_d = 0.5 if slice_depth_arg is None else float(slice_depth_arg)
+                    depth_frac = max(0.05, min(1.0, raw_d / 100.0 if raw_d > 1.0 else raw_d))
+                    has_c = bool(payload.get("has_cell", False))
+                    s_mask = compute_slice_mask(
+                        pos_l,
+                        mode=slice_mode_arg,
+                        depth_fraction=depth_frac,
+                        cell_vecs=payload.get("cell") if has_c else None,
+                        origin=payload.get("origin") if has_c else None,
+                    )
+                    cur_alphas = [a if keep else 0.0 for a, keep in zip(cur_alphas, s_mask)]
+                payload["alphas"] = cur_alphas
+                payload_dirty = True
+
         poly_mode = str(getattr(args, "polyhedra", "style") or "style").lower()
         poly_cfg = style_dict.get("polyhedra", {})
         style_poly_enabled = isinstance(poly_cfg, dict) and bool(poly_cfg.get("enabled", False))
@@ -2034,6 +2071,31 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="Scale multiplier for 3D force/magmom vector arrows",
+    )
+    p_ren.add_argument(
+        "--slice",
+        type=str.lower,
+        choices=["none", "x", "y", "z", "camera"],
+        default=None,
+        help="Cutaway cross-section slice axis (none, x, y, z, camera)",
+    )
+    p_ren.add_argument(
+        "--slice-depth",
+        type=float,
+        default=None,
+        help="Cutaway slice depth fraction (0.05..1.0 or percent 5..100, default 0.5)",
+    )
+    p_ren.add_argument(
+        "--z-depth-fade",
+        action="store_true",
+        help="Fade lower/deeper Z layers subtly relative to top atoms",
+    )
+    p_ren.add_argument(
+        "--z-colormap",
+        type=str.lower,
+        choices=["none", "viridis", "coolwarm", "plasma"],
+        default=None,
+        help="Color atoms along Z height using a scientific colormap",
     )
     p_ren.set_defaults(func=cmd_render)
 

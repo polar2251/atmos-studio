@@ -166,6 +166,21 @@ N_WELCOME_FRAMES = 48
 # Temporary Dev/Examples tab toggle; set False or remove _build_dev_tab() before final release
 ENABLE_DEV_TAB: bool = True
 
+_DEV_SAMPLE_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("cu_bulk", "Cu Bulk", "fcc_cu_bulk.cif", "FCC Cu metal bulk (Slice & VdW)"),
+    ("water_box", "Water Box", "water_box.xyz", "Liquid water box (H-Bonds & VdW)"),
+    ("co_pt111", "CO / Pt(111)", "co_on_pt111.vasp", "CO adsorption on Pt(111) slab"),
+    ("ch3oh_cu111", "CH3OH / Cu(111)", "01_adsorbate_spotlight_CH3OH_Cu111.vasp", "Methanol on Cu(111) spotlight"),
+    ("hbond_ring", "H-Bond Ring", "02_hbond_ring_water_ammonia.xyz", "Water-ammonia H-bond network"),
+    ("batio3_perovskite", "BaTiO3 Crystal", "04_perovskite_BaTiO3_2x2x2.cif", "BaTiO3 2x2x2 (TiO6 polyhedra)"),
+    ("mos2_hex", "MoS2 Hexagonal", "06_tilted_hexagonal_MoS2_3x3.cif", "2D MoS2 tilted hexagonal slab"),
+    ("neb_diffusion", "NEB Traj (5f)", "05_neb_diffusion_5frames.xyz", "5-frame NEB diffusion trajectory"),
+    ("li2mno3_specimen", "Li2MnO3 Site", "dilab_specimens/01_li2mno3_c2m/01_li2mno3_c2m.extxyz", "Cathode specimen (.style + .view, MnO6)"),
+    ("lips_md", "Li-P-S MD", "dilab_specimens/02_lips_synthesis_md/02_lips_synthesis_md.extxyz", "Amorphous Li-P-S solid electrolyte"),
+    ("con4_sac", "Co-N4 SAC", "dilab_specimens/03_con4_graphene_sac/03_con4_graphene_sac.extxyz", "Co-N4 graphene emitter + DOF"),
+    ("fe_forces_mag", "Fe-O Forces", "", "Octahedral FeO6 cluster with forces & magmoms"),
+)
+
 ATMOS_CITATION_TEXT = (
     "If you use ATMOS in a scientific publication, please cite:\n"
     "Huiyeol Lee and Joonhee Kang, ATMOS: Atomic Modeling Studio, "
@@ -1894,7 +1909,7 @@ class AtomicStudioQtWindow(QMainWindow):
         op_row = QHBoxLayout()
         op_row.addWidget(QLabel("Opacity"))
         self.slider_opacity = QSlider(Qt.Orientation.Horizontal)
-        self.slider_opacity.setRange(5, 100)
+        self.slider_opacity.setRange(0, 100)
         self.slider_opacity.setValue(30)
         self.slider_opacity.valueChanged.connect(self._on_opacity_changed)
         self.slider_opacity.sliderReleased.connect(self._request_blender_preview)
@@ -2951,11 +2966,14 @@ class AtomicStudioQtWindow(QMainWindow):
             "selected_atoms": {"count": len(self._selected_atoms), "indices": sorted(self._selected_atoms)[:16]},
             "geometry": geom_summary,
             "annotations": list(self._annotations),
+            "has_forces": bool(self._structure_cache.get("forces")),
+            "has_magmoms": bool(self._structure_cache.get("magmoms")),
             "bond_cutoffs": bond_cutoffs,
             "display": {
                 "style": self.combo_style.currentText(),
                 "atom_style": self.combo_atom_style.currentText(),
                 "texture": self.combo_texture.currentText(),
+                "palette": self.combo_palette.currentText() if hasattr(self, "combo_palette") else "jmol",
                 "scale": round(self.slider_scale.value() / 100.0, 2),
                 "bonds": self.combo_bonds.currentText(),
                 "bond_color": self.combo_bond_color.currentText(),
@@ -2964,9 +2982,18 @@ class AtomicStudioQtWindow(QMainWindow):
                 "show_axes": bool(self.chk_show_axes.isChecked()),
                 "show_cell_vectors": bool(self.chk_cell_vectors.isChecked()),
                 "show_polyhedra": bool(self.chk_polyhedra.isChecked()),
+                "poly_alpha_pct": int(self.slider_poly_alpha.value()) if hasattr(self, "slider_poly_alpha") else 36,
                 "show_scale_bar": bool(self.chk_scale_bar.isChecked()),
                 "show_hbonds": bool(self.chk_hbonds.isChecked()),
                 "show_labels": bool(self.chk_labels.isChecked()),
+                "show_legend": bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
+                "z_depth_fade": bool(self.chk_z_depth_fade.isChecked()) if hasattr(self, "chk_z_depth_fade") else False,
+                "slice_mode": self.combo_slice_mode.currentText() if hasattr(self, "combo_slice_mode") else "none",
+                "slice_depth_pct": int(self.slider_slice_depth.value()) if hasattr(self, "slider_slice_depth") else 100,
+                "z_colormap": self.combo_z_colormap.currentText() if hasattr(self, "combo_z_colormap") else "none",
+                "depth_fog": bool(self.chk_depth_fog.isChecked()) if hasattr(self, "chk_depth_fog") else False,
+                "vectors": self.combo_vectors.currentText() if hasattr(self, "combo_vectors") else "none",
+                "vector_scale": round(self.slider_vector_scale.value() / 100.0, 2) if hasattr(self, "slider_vector_scale") else 1.0,
                 "backdrop": self.combo_backdrop.currentText(),
                 "save_bg": self.combo_save_bg.currentText(),
             },
@@ -2982,7 +3009,11 @@ class AtomicStudioQtWindow(QMainWindow):
                 "blur_pct": int(self.slider_dof_blur.value()),
                 "focus_atoms": sorted(self._dof_focus_atoms)[:16],
             },
-            "camera": cam_info,
+            "camera": {
+                **cam_info,
+                "bookmarks": sorted(self._camera_bookmarks.keys()),
+                "wrap": bool(self.chk_wrap.isChecked()),
+            },
             "render": {
                 "resolution": [self._res_w, self._res_h],
                 "samples": int(self.spin_samples.value()),
@@ -3223,11 +3254,13 @@ class AtomicStudioQtWindow(QMainWindow):
         post_zoom: float | None = None
         post_center_target: np.ndarray | None = None
         post_view_dict: dict[str, Any] | None = None
+        post_save_bookmarks: list[int] = []
 
         widgets = (
             self.combo_style,
             self.combo_texture,
             self.combo_atom_style,
+            self.combo_palette,
             self.combo_bonds,
             self.combo_bond_color,
             self.slider_scale,
@@ -3236,9 +3269,18 @@ class AtomicStudioQtWindow(QMainWindow):
             self.chk_show_axes,
             self.chk_cell_vectors,
             self.chk_polyhedra,
+            self.slider_poly_alpha,
             self.chk_scale_bar,
             self.chk_hbonds,
             self.chk_labels,
+            self.chk_show_legend,
+            self.chk_depth_fog,
+            self.chk_z_depth_fade,
+            self.combo_slice_mode,
+            self.slider_slice_depth,
+            self.combo_z_colormap,
+            self.combo_vectors,
+            self.slider_vector_scale,
             self.combo_backdrop,
             self.combo_save_bg,
             self.slider_opacity,
@@ -3251,6 +3293,7 @@ class AtomicStudioQtWindow(QMainWindow):
             self.slider_dof_focus,
             self.slider_dof_blur,
             self.spin_samples,
+            self.chk_wrap,
             self.combo_crop_z,
         )
         for w in widgets:
@@ -3431,6 +3474,32 @@ class AtomicStudioQtWindow(QMainWindow):
                         vs = max(20, min(300, int(round(float(act["vector_scale"]) * 100))))
                         self.slider_vector_scale.setValue(vs)
                         self.lbl_vector_scale.setText(f"{vs / 100.0:.2f}×")
+                    if "palette" in act and hasattr(self, "combo_palette"):
+                        pal_val = str(act["palette"]).strip().lower()
+                        if self._set_combo_case_insensitive(self.combo_palette, pal_val):
+                            if isinstance(self._ai_style_overrides.get("elements"), dict):
+                                self._ai_style_overrides["elements"].pop("color_palette", None)
+                    if "z_depth_fade" in act and hasattr(self, "chk_z_depth_fade"):
+                        self.chk_z_depth_fade.setChecked(bool(act["z_depth_fade"]))
+                        need_sync_alphas = True
+                    slice_val = act.get("slice_mode", act.get("slice"))
+                    if slice_val is not None and hasattr(self, "combo_slice_mode"):
+                        sm = str(slice_val).strip().lower()
+                        if self._set_combo_case_insensitive(self.combo_slice_mode, sm):
+                            need_sync_alphas = True
+                    if "slice_depth" in act and hasattr(self, "slider_slice_depth"):
+                        raw_sd = float(act["slice_depth"])
+                        sd_pct = max(5, min(100, int(round(raw_sd * 100.0 if raw_sd <= 1.0 else raw_sd))))
+                        self.slider_slice_depth.setValue(sd_pct)
+                        self.lbl_slice_depth.setText(f"{sd_pct}%")
+                        need_sync_alphas = True
+                    if "z_colormap" in act and hasattr(self, "combo_z_colormap"):
+                        self._set_combo_case_insensitive(self.combo_z_colormap, str(act["z_colormap"]).strip().lower())
+                    if "poly_alpha" in act and hasattr(self, "slider_poly_alpha"):
+                        raw_pa = float(act["poly_alpha"])
+                        pa_pct = max(10, min(90, int(round(raw_pa * 100.0 if raw_pa <= 1.0 else raw_pa))))
+                        self.slider_poly_alpha.setValue(pa_pct)
+                        self.lbl_poly_alpha.setText(f"{pa_pct}%")
                     if "backdrop" in act and self._set_combo_case_insensitive(self.combo_backdrop, str(act["backdrop"])):
                         mode = self.backdrop_mode
                         self.welcome_widget.set_backdrop_mode(mode)
@@ -3497,6 +3566,11 @@ class AtomicStudioQtWindow(QMainWindow):
                     for k in poly_keys:
                         if k in act:
                             poly_ov[k] = copy.deepcopy(act[k])
+                    if "alpha" in act and hasattr(self, "slider_poly_alpha"):
+                        raw_pa = float(act["alpha"])
+                        pa_pct = max(10, min(90, int(round(raw_pa * 100.0 if raw_pa <= 1.0 else raw_pa))))
+                        self.slider_poly_alpha.setValue(pa_pct)
+                        self.lbl_poly_alpha.setText(f"{pa_pct}%")
                     need_rebuild = True
                     applied += 1
 
@@ -3541,6 +3615,13 @@ class AtomicStudioQtWindow(QMainWindow):
                         focal, sp_al = compute_adsorbate_spotlight_alphas(syms, pos, focal_indices=self._selected_atoms or None)
                         chosen = set(focal)
                         spotlight_alphas = sp_al
+                    elif mode == "expand_shell":
+                        cutoff_val = max(0.5, min(15.0, float(act.get("cutoff", self.spin_shell_cutoff.value()))))
+                        self.spin_shell_cutoff.setValue(cutoff_val)
+                        seeds = set(self._selected_atoms)
+                        if not seeds and isinstance(act.get("indices"), list):
+                            seeds = {int(i) for i in act["indices"] if 0 <= int(i) < n}
+                        chosen = find_neighbor_atoms(pos, seeds, cutoff_a=cutoff_val)
                     elif mode == "elements":
                         el_set = {str(e).strip() for e in (act.get("elements") or [])}
                         chosen |= {i for i, s in enumerate(syms) if str(s) in el_set}
@@ -3561,7 +3642,7 @@ class AtomicStudioQtWindow(QMainWindow):
                 elif kind == "set_opacity":
                     if "opacity" in act:
                         raw_op = float(act["opacity"])
-                        op_pct = max(5, min(100, int(round(raw_op * 100.0 if raw_op <= 1.0 else raw_op))))
+                        op_pct = max(0, min(100, int(round(raw_op * 100.0 if raw_op <= 1.0 else raw_op))))
                         self.slider_opacity.setValue(op_pct)
                         self.lbl_opacity.setText(f"{op_pct}%")
                     if "fade_selected" in act:
@@ -3695,6 +3776,24 @@ class AtomicStudioQtWindow(QMainWindow):
                             sp.setValue(max(1, min(12, int(rv))))
                             sp.blockSignals(False)
                         self._schedule_inspect()
+                    if "wrap" in act:
+                        self.chk_wrap.setChecked(bool(act["wrap"]))
+                        self._schedule_inspect()
+                    if "recall_bookmark" in act:
+                        try:
+                            slot_r = int(act["recall_bookmark"])
+                        except Exception:
+                            slot_r = 0
+                        bm_d = self._camera_bookmarks.get(str(slot_r))
+                        if isinstance(bm_d, dict):
+                            post_view_dict = copy.deepcopy(bm_d)
+                    if "save_bookmark" in act:
+                        try:
+                            slot_s = int(act["save_bookmark"])
+                        except Exception:
+                            slot_s = 0
+                        if slot_s in (1, 2, 3):
+                            post_save_bookmarks.append(slot_s)
                     applied += 1
 
                 elif kind == "set_material":
@@ -3818,6 +3917,8 @@ class AtomicStudioQtWindow(QMainWindow):
                     self._vp_scene.zoom(1.0 / post_zoom)
                 self.viewport.mark_geometry_dirty()
                 self.viewport.update()
+            for bm_slot in post_save_bookmarks:
+                self.save_camera_bookmark(bm_slot)
             if need_sync_lights:
                 self._sync_light_sources(trigger_blender=False, clear_preview=True)
             if need_sync_alphas:
@@ -3963,19 +4064,24 @@ class AtomicStudioQtWindow(QMainWindow):
         hdr.setObjectName("SectionHeader")
         cl.addWidget(hdr)
 
-        note = QLabel("Temporary sample presets for development & testing.")
+        note = QLabel("Temporary sample presets for development & testing (remove via ENABLE_DEV_TAB).")
         note.setObjectName("MutedLabel")
         note.setWordWrap(True)
         cl.addWidget(note)
 
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(5)
+        grid.setVerticalSpacing(5)
         self.dev_sample_buttons = {}
-        for key, label in (("cu_bulk", "Cu Bulk"), ("water_box", "Water Box"), ("co_pt111", "CO / Pt(111)")):
+        for idx_s, (key, label, _rel, tip) in enumerate(_DEV_SAMPLE_SPECS):
             btn = QPushButton(label)
+            btn.setProperty("preset", "true")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip(f"Load built-in showcase structure: {label}")
+            btn.setToolTip(tip)
             btn.clicked.connect(lambda _checked=False, k=key: self.load_builtin_sample(k))
-            cl.addWidget(btn)
+            grid.addWidget(btn, idx_s // 2, idx_s % 2)
             self.dev_sample_buttons[key] = btn
+        cl.addLayout(grid)
 
         lay.addWidget(card)
         lay.addStretch(1)
@@ -4223,18 +4329,19 @@ class AtomicStudioQtWindow(QMainWindow):
         self._schedule_inspect()
 
     def load_builtin_sample(self, sample_key: str) -> None:
-        """Load one of the built-in showcase structures cleanly from Welcome pills."""
-        rel_map = {
-            "cu_bulk": "fcc_cu_bulk.cif",
-            "water_box": "water_box.xyz",
-            "co_pt111": "co_on_pt111.vasp",
-        }
-        rel = rel_map.get(sample_key, "fcc_cu_bulk.cif")
-        cand_paths = [
-            package_dir().parent / "examples" / rel,
-            Path.cwd() / "examples" / rel,
-        ]
-        target = next((p for p in cand_paths if p.is_file()), None)
+        """Load one of the built-in showcase structures cleanly from the Dev examples tab or Agent."""
+        rel_map = {k: rel for k, _lbl, rel, _tip in _DEV_SAMPLE_SPECS if rel}
+        rel = rel_map.get(sample_key, "")
+        target: Path | None = None
+        if rel:
+            cand_paths = [
+                package_dir().parent / "examples" / rel,
+                Path.cwd() / "examples" / rel,
+            ]
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                cand_paths.append(Path(meipass) / "examples" / rel)
+            target = next((p for p in cand_paths if p.is_file()), None)
         if target is None:
             fallback = {
                 "cu_bulk": {
@@ -4265,6 +4372,31 @@ class AtomicStudioQtWindow(QMainWindow):
                     "pbc": [True, True, False],
                     "has_cell": True,
                     "origin": [0.0, 0.0, 0.0],
+                },
+                "fe_forces_mag": {
+                    "symbols": ["Fe", "O", "O", "O", "O", "O", "O"],
+                    "positions": [
+                        [4.0, 4.0, 4.0],
+                        [5.95, 4.0, 4.0], [2.05, 4.0, 4.0],
+                        [4.0, 5.95, 4.0], [4.0, 2.05, 4.0],
+                        [4.0, 4.0, 5.95], [4.0, 4.0, 2.05],
+                    ],
+                    "cell": [[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 8.0]],
+                    "pbc": [True, True, True],
+                    "has_cell": True,
+                    "origin": [0.0, 0.0, 0.0],
+                    "forces": [
+                        [0.0, 0.0, 0.4],
+                        [1.2, 0.0, 0.15], [-1.2, 0.0, 0.15],
+                        [0.0, 1.2, 0.15], [0.0, -1.2, 0.15],
+                        [0.0, 0.0, 1.35], [0.0, 0.0, -1.05],
+                    ],
+                    "magmoms": [
+                        [0.0, 0.0, 3.2],
+                        [0.0, 0.0, -0.35], [0.0, 0.0, -0.35],
+                        [0.0, 0.0, -0.35], [0.0, 0.0, -0.35],
+                        [0.0, 0.0, 0.45], [0.0, 0.0, -0.45],
+                    ],
                 },
             }
             out_json = Path(self._preview_tmp_dir.name) / f"sample_{sample_key}.json"

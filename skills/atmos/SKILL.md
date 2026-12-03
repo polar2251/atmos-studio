@@ -47,6 +47,8 @@ Inspects `.cif`, `POSCAR`/`CONTCAR`/`.vasp`, `.xyz`/`.extxyz`, LAMMPS `.data`, o
 | `--palette NAME` | Element palette (`jmol`, `okabe_ito`, `tol_muted`) for colorblind-safe publication contrast. |
 | `--legend` / `--depth-fog` | `--legend`: overlay element/site legend card on viewport & PNG; `--depth-fog`: atmospheric depth fade in OpenGL. |
 | `--vectors MODE` / `--vector-scale S` | Overlay 3D arrows for atomic `forces` or `magmoms` (`none\|forces\|magmoms`, multiplier `S`). |
+| `--slice MODE` / `--slice-depth D` | Cutaway cross-section slice (`none\|x\|y\|z\|camera`) and depth (`0.05..1.0` or `5..100`, default `0.5`). |
+| `--z-depth-fade` / `--z-colormap MAP` | Fade subsurface Z layers gently / apply scientific Z-height colormap (`none\|viridis\|coolwarm\|plasma`). |
 | `--replicate NX NY NZ` | Supercell replication along lattice vectors. |
 | `--crop-z auto \| BOT,TOP` | Crop tall vacuum layers on slabs to `Z` margin (Å). |
 | `--no-cell` / `--no-wrap` | Hide 12-edge unit cell wireframe / keep raw coordinates unwrapped. |
@@ -96,17 +98,19 @@ Respond with **ONLY one valid JSON object** (no markdown prose outside JSON):
 - **`"cli"`** (preferred for rendering/camera/DOF/lights/annotations/display): List of `atmos render ...` commands executed live against the active Studio scene as **1 undoable (`Ctrl+Z`) step**. Omit the input structure path and `-o` to update the active open scene directly without reloading; include `-o out.png` to also save a High-Res PNG.
 - **`"style"`** (optional): Partial `.style.json` dict merged live into the active Studio style (same schema as Section 2 — e.g. `polyhedra`, `bonds.bicolor_split`, `bonds.single_color_pairs`, `bonds.cutoffs`, `elements.site_colors`, `material`, `lighting`, `render.view_transform`, `annotations`).
 - **`"actions"`** (optional UI-only helpers):
-  - `select_atoms` (`mode: "all"|"clear"|"invert"|"spotlight"|"elements"|"sites"|"indices"|"z_range"`, `elements`, `sites`, `indices`, `z_min`, `z_max`, `additive`)
+  - `select_atoms` (`mode: "all"|"clear"|"invert"|"spotlight"|"expand_shell"|"elements"|"sites"|"indices"|"z_range"`, `elements`, `sites`, `indices`, `cutoff`, `z_min`, `z_max`, `additive`)
   - `set_annotations` (`clear: bool`, `items: [{"type": "distance"|"angle"|"tilt"|"dihedral", "indices": [i, ...], "axis": "z", "label": "optional"}]`)
-  - `set_opacity` (`opacity: 0.05..1.0`, `fade_selected`, `fade_unselected`, `show_selection_outline`)
-  - `set_polyhedra`, `set_bonds_style`, `set_element_colors` (supports `colors`, `atom_colors`, `indices`, `elements`, `use_selected`, `color`, `reset`), `set_light_source`, `set_dof`, `set_camera`, `set_material` (supports `finish`, `by_element`, `atom_materials`, `indices`, `elements`, `use_selected`, `reset_atom_materials`), `set_lighting`, `set_render_settings`, `set_display` (supports `atom_style` with optional per-atom `indices`/`elements`/`sites`/`use_selected` and `reset_atom_styles`)
-  - `step_trajectory` (`frame: "first"|"last"|"next"|"prev"|int`), `load_sample` (`"cu_bulk"|"water_box"|"co_pt111"`), `undo`, `redo`, `copy_image`, `render_high_res`, `render_top_side`.
+  - `set_opacity` (`opacity: 0.0..1.0` where `0.0` completely hides atoms with zero ghosting, `fade_selected`, `fade_unselected`, `show_selection_outline`)
+  - `set_polyhedra`, `set_bonds_style`, `set_element_colors` (supports `colors`, `atom_colors`, `indices`, `elements`, `use_selected`, `color`, `reset`), `set_light_source`, `set_dof`, `set_camera` (supports `preset`, `orbit_deg`, `pan`, `zoom`, `fit`, `wrap`, `replicate`, `crop_z`, `save_bookmark: 1|2|3`, `recall_bookmark: 1|2|3`), `set_material` (supports `finish`, `by_element`, `atom_materials`, `indices`, `elements`, `use_selected`, `reset_atom_materials`), `set_lighting`, `set_render_settings`, `set_display` (supports `atom_style`, `scale`, `texture`, `bonds`, `bond_color`, `palette`, `z_depth_fade`, `slice_mode: "none"|"x"|"y"|"z"|"camera"`, `slice_depth: 0.05..1.0`, `z_colormap`, `poly_alpha: 0.1..0.9`, `show_atoms`, `show_cell`, `show_axes`, `show_cell_vectors`, `show_polyhedra`, `show_scale_bar`, `show_hbonds`, `show_labels`, `show_legend`, `depth_fog`, `vectors`, `vector_scale`, optional per-atom `indices`/`elements`/`sites`/`use_selected`, `reset_atom_styles`)
+  - `step_trajectory` (`frame: "first"|"last"|"next"|"prev"|int`), `load_sample` (`"cu_bulk"|"water_box"|"co_pt111"|"ch3oh_cu111"|"hbond_ring"|"batio3_perovskite"|"mos2_hex"|"neb_diffusion"|"li2mno3_specimen"|"lips_md"|"con4_sac"|"fe_forces_mag"`), `undo`, `redo`, `copy_image`, `render_high_res`, `render_top_side`.
 - **Backdrop & Save BG Rules**: The default viewport backdrop is `Dark` and the default export `Save BG` is `Transparent`. NEVER emit `--background`, `backdrop`, or `save_bg` unless the user explicitly asks to change the background/theme.
-- **Shortcuts**: `Ctrl+O` Open, `Ctrl+R` Render PNG, `Ctrl+Z`/`Ctrl+Y` Undo/Redo, `Ctrl+C` Copy image/text, `R` Fit, `Esc` Clear selection.
+- **Shortcuts**: `Ctrl+O` Open, `Ctrl+R` Render PNG, `Ctrl+Z`/`Ctrl+Y` Undo/Redo, `Ctrl+K` Command Palette, `1/2/3` (`Shift+1/2/3`) Camera Bookmarks, `Ctrl+C` Copy image/text, `R` Fit, `Esc` Clear selection.
 
 ---
 
 ## 4. Domain Publication Recipes & Anti-Patterns
+- **Cutaway Cross-Section Slice (e.g. cut half along Z/X/Y/camera)**:
+  - Use `atmos render --slice z --slice-depth 0.5` (or `{"action": "set_display", "slice_mode": "z", "slice_depth": 0.5}`). Sliced atoms get exact `alpha=0.0` and are omitted from both OpenGL and Blender Cycles with zero ghost reflections.
 - **Surface Adsorption Distance & Orientation (Hybrid Slab + Adsorbate)**:
   - Use `geometry.adsorbate_indices`, `geometry.nearest_adsorbate_substrate_contacts`, and `geometry.adsorbate_internal_bonds` to build a hybrid scene: matte/metallic `vdw` slab (suppresses bulk `M-M` bond clutter while retaining adsorbate–surface bonds), `ball-and-stick` adsorbate, `auto` bonds, hidden unit-cell cage when framed tightly, and pinned distance + tilt annotations.
   - Concrete example (when `Pt92–C100` and `C100–O101` come from `geometry`):

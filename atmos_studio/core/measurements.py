@@ -22,7 +22,7 @@ def compute_atom_alphas(
         return []
     if not selected:
         return [1.0] * n_atoms
-    op = max(0.05, min(1.0, float(opacity)))
+    op = max(0.0, min(1.0, float(opacity)))
     if invert:
         return [1.0 if i in selected else op for i in range(n_atoms)]
     return [op if i in selected else 1.0 for i in range(n_atoms)]

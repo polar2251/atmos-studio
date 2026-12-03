@@ -707,21 +707,21 @@ Respond ONLY with a single JSON object (no extra text outside the JSON):
 {"reply": "<concise helpful explanation in the user's language>", "actions": [<0 or more action objects>]}
 
 Allowed action objects:
-1. {"action": "set_display", "atom_style": "Van der Waals"|"Ball and Stick"|"Licorice"|"Default", "indices": [0], "elements": ["C"], "sites": ["Site"], "use_selected": bool, "texture": "Studio"|"Chalk"|"Flat"|"Metallic"|"Glossy", "scale": 0.3..2.0, "bonds": "none"|"style"|"table"|"auto", "bond_color": "style"|"bicolor"|"single", "show_atoms": bool, "show_cell": bool, "show_axes": bool, "show_cell_vectors": bool, "show_polyhedra": bool, "show_scale_bar": bool, "show_hbonds": bool, "show_labels": bool, "show_legend": bool, "depth_fog": bool, "vectors": "none"|"forces"|"magmoms", "vector_scale": float, "backdrop": "Dark"|"White"|"Transparent", "save_bg": "Transparent"|"Dark"|"White"|"#RRGGBB", "reset_atom_styles": bool}
+1. {"action": "set_display", "atom_style": "Van der Waals"|"Ball and Stick"|"Licorice"|"Default", "indices": [0], "elements": ["C"], "sites": ["Site"], "use_selected": bool, "texture": "Studio"|"Chalk"|"Flat"|"Metallic"|"Glossy", "scale": 0.3..2.0, "bonds": "none"|"style"|"table"|"auto", "bond_color": "style"|"bicolor"|"single", "palette": "jmol"|"okabe_ito"|"tol_muted", "z_depth_fade": bool, "slice_mode": "none"|"x"|"y"|"z"|"camera", "slice_depth": 0.05..1.0, "z_colormap": "none"|"viridis"|"coolwarm"|"plasma", "poly_alpha": 0.1..0.9, "show_atoms": bool, "show_cell": bool, "show_axes": bool, "show_cell_vectors": bool, "show_polyhedra": bool, "show_scale_bar": bool, "show_hbonds": bool, "show_labels": bool, "show_legend": bool, "depth_fog": bool, "vectors": "none"|"forces"|"magmoms", "vector_scale": float, "backdrop": "Dark"|"White"|"Transparent", "save_bg": "Transparent"|"Dark"|"White"|"#RRGGBB", "reset_atom_styles": bool}
 2. {"action": "set_element_colors", "colors": {"El": "#RRGGBB"}, "atom_colors": {"0": "#RRGGBB"}, "indices": [0], "color": "#RRGGBB", "use_selected": bool, "site_colors": {"SiteLabel": "#RRGGBB"}, "radii": {"El": float}, "site_radii": {"SiteLabel": float}, "reset": bool}
 3. {"action": "set_polyhedra", "enabled": bool, "centers": ["Mn"], "ligands": ["O"], "cutoff": float, "min_vertices": int, "max_vertices": int, "color": "#RRGGBB", "alpha": 0.05..0.95, "roughness": float, "coat_weight": float, "coat_roughness": float, "ior": float, "edge_radius": float, "edge_color": "#RRGGBB", "show_center_bonds": bool, "center_bond_radius": float, "bevel_width": float, "inset_scale": float}
 4. {"action": "set_bonds_style", "mode": "table"|"auto"|"none"|"style", "color_mode": "bicolor"|"single"|"style", "color": "#RRGGBB", "radius": float, "bicolor_split": "center"|"surface", "pair_radii": {"A-B": float}, "single_color_pairs": ["C-C"], "cutoffs": {"A-B": float}}
-5. {"action": "select_atoms", "mode": "all"|"clear"|"invert"|"spotlight"|"elements"|"sites"|"indices"|"z_range", "elements": ["Co"], "sites": ["Li_4h"], "indices": [0], "z_min": float, "z_max": float, "additive": bool}
-6. {"action": "set_opacity", "opacity": 0.05..1.0, "fade_selected": bool, "fade_unselected": bool, "show_selection_outline": bool}
+5. {"action": "select_atoms", "mode": "all"|"clear"|"invert"|"spotlight"|"expand_shell"|"elements"|"sites"|"indices"|"z_range", "elements": ["Co"], "sites": ["Li_4h"], "indices": [0], "cutoff": float, "z_min": float, "z_max": float, "additive": bool}
+6. {"action": "set_opacity", "opacity": 0.0..1.0, "fade_selected": bool, "fade_unselected": bool, "show_selection_outline": bool}
 7. {"action": "set_light_source", "clear": bool, "elements": ["Co"], "sites": ["Co_1"], "indices": [0], "use_selected": bool, "color": "#RRGGBB"|"auto", "power": 0.2..3.0, "halo": 0.0..2.5}
 8. {"action": "set_dof", "enabled": bool, "focus_selected": bool, "focus_elements": ["Co"], "focus_offset": -30.0..30.0, "blur": 0.05..2.0}
-9. {"action": "set_camera", "preset": "iso"|"side-oblique"|"a"|"b"|"c"|"a*"|"b*"|"c*", "orbit_deg": [yaw, pitch], "pan": [dx, dy], "zoom": float_factor, "fit": bool, "replicate": [nx, ny, nz], "crop_z": "none"|"auto"|"bot,top"}
+9. {"action": "set_camera", "preset": "iso"|"side-oblique"|"a"|"b"|"c"|"a*"|"b*"|"c*", "orbit_deg": [yaw, pitch], "pan": [dx, dy], "zoom": float_factor, "fit": bool, "wrap": bool, "replicate": [nx, ny, nz], "crop_z": "none"|"auto"|"bot,top", "save_bookmark": 1|2|3, "recall_bookmark": 1|2|3}
 10. {"action": "set_material", "finish": "studio"|"chalk"|"flat"|"metallic"|"glossy", "by_element": {"El": "glossy"}, "atom_materials": {"0": "chalk"}, "indices": [0], "elements": ["C"], "use_selected": bool, "roughness": float, "metallic": float, "specular": float, "coat_weight": float, "subsurface_weight": float, "ao_factor": float, "reset_atom_materials": bool}
 11. {"action": "set_lighting", "sun_energy": float, "fill_energy": float, "rim_energy": float, "background_strength": float, "background_color": [r,g,b], "extra_lights": list}
 12. {"action": "set_render_settings", "style": "default"|"studio"|"matte"|"ball_and_stick", "resolution": "nature_1col"|"nature_2col"|"acs_1col"|"acs_2col"|"1400x1400"|"1920x1080", "samples": int, "view_transform": "AgX"|"Filmic", "look": str, "exposure": float}
 13. {"action": "step_trajectory", "frame": "first"|"last"|"next"|"prev"|int}
 14. {"action": "set_annotations", "clear": bool, "items": [{"type": "distance"|"angle"|"tilt"|"dihedral"|"caption", "indices": [0, 1], "axis": "z", "label": "optional", "text": "caption", "pos": "auto|top-right|top-left|bottom-right|bottom-left"}]}
-15. {"action": "load_sample", "sample": "cu_bulk"|"water_box"|"co_pt111"}
+15. {"action": "load_sample", "sample": "cu_bulk"|"water_box"|"co_pt111"|"ch3oh_cu111"|"hbond_ring"|"batio3_perovskite"|"mos2_hex"|"neb_diffusion"|"li2mno3_specimen"|"lips_md"|"con4_sac"|"fe_forces_mag"}
 16. {"action": "undo"} / {"action": "redo"} / {"action": "copy_image"} / {"action": "render_high_res"} / {"action": "render_top_side"}"""
 
 
@@ -802,15 +802,15 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         "--style", "--atom-style", "--texture", "--palette", "--radius-scale", "--bonds", "--bond-color",
         "--polyhedra", "--background", "--view", "--crop-z", "--zoom", "--samples",
         "--out", "-o", "--save-blend", "--light-color", "--light-power", "--light-halo",
-        "--dof-blur", "--dof-fstop", "--vectors", "--vector-scale", "--format", "--type-map",
-        "--lammps-style", "--index", "--blender", "--backend",
+        "--dof-blur", "--dof-fstop", "--vectors", "--vector-scale", "--slice", "--slice-depth",
+        "--z-colormap", "--format", "--type-map", "--lammps-style", "--index", "--blender", "--backend",
     }
     multi_opts = {
         "--center-element", "--focus-element", "--light-element",
         "--atom-color", "--atom-material", "--atom-style-override",
         "--measure", "--tilt", "--caption",
     }
-    flag_opts = {"--no-cell", "--fit-view", "--no-wrap", "--raw-rgba", "--legend", "--depth-fog"}
+    flag_opts = {"--no-cell", "--fit-view", "--no-wrap", "--raw-rgba", "--legend", "--depth-fog", "--z-depth-fade"}
 
     pos_args: list[str] = []
     parsed_single: dict[str, str] = {}
@@ -952,6 +952,8 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
             pass
     if "--center-element" in parsed_multi:
         cam_act["center_elements"] = parsed_multi["--center-element"]
+    if "--no-wrap" in flags:
+        cam_act["wrap"] = False
     if len(cam_act) > 1:
         actions.append(cam_act)
 
@@ -1035,11 +1037,31 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         pal_v = parsed_single["--palette"].strip().lower()
         if pal_v in ("jmol", "okabe_ito", "tol_muted"):
             actions.append({"action": "apply_style_json", "style": {"elements": {"color_palette": pal_v}}})
+            actions.append({"action": "set_display", "palette": pal_v})
 
     if "--legend" in flags:
         actions.append({"action": "set_display", "show_legend": True})
     if "--depth-fog" in flags:
         actions.append({"action": "set_display", "depth_fog": True})
+    if "--z-depth-fade" in flags:
+        actions.append({"action": "set_display", "z_depth_fade": True})
+    if "--z-colormap" in parsed_single:
+        zm = parsed_single["--z-colormap"].strip().lower()
+        if zm in ("none", "viridis", "coolwarm", "plasma"):
+            actions.append({"action": "set_display", "z_colormap": zm})
+    if "--slice" in parsed_single or "--slice-depth" in parsed_single:
+        sl_act: dict[str, Any] = {"action": "set_display"}
+        if "--slice" in parsed_single:
+            sm = parsed_single["--slice"].strip().lower()
+            if sm in ("none", "x", "y", "z", "camera"):
+                sl_act["slice_mode"] = sm
+        if "--slice-depth" in parsed_single:
+            try:
+                sl_act["slice_depth"] = float(parsed_single["--slice-depth"])
+            except ValueError:
+                pass
+        if len(sl_act) > 1:
+            actions.append(sl_act)
     if "--vectors" in parsed_single or "--vector-scale" in parsed_single:
         vec_act: dict[str, Any] = {"action": "set_display"}
         if "--vectors" in parsed_single:

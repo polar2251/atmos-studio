@@ -803,6 +803,25 @@ class TestCoreModules(unittest.TestCase):
                 t.cancel()
         self.assertIn("Cancelled", err2)
 
+    def test_ai_slice_zfade_zcmap_wrap_translation_and_zero_opacity(self) -> None:
+        from atmos_studio import core
+
+        self.assertEqual(core.compute_atom_alphas(3, {0}, 0.0, False), [0.0, 1.0, 1.0])
+        acts = core.translate_cli_to_actions(
+            "atmos render --slice z --slice-depth 0.5 --z-depth-fade --z-colormap viridis --no-wrap"
+        )
+        self.assertTrue(
+            any(
+                a.get("action") == "set_display"
+                and a.get("slice_mode") == "z"
+                and abs(float(a.get("slice_depth", 0.0)) - 0.5) < 1e-6
+                for a in acts
+            )
+        )
+        self.assertTrue(any(a.get("action") == "set_display" and a.get("z_depth_fade") is True for a in acts))
+        self.assertTrue(any(a.get("action") == "set_display" and a.get("z_colormap") == "viridis" for a in acts))
+        self.assertTrue(any(a.get("action") == "set_camera" and a.get("wrap") is False for a in acts))
+
 
 if __name__ == "__main__":
     unittest.main()
