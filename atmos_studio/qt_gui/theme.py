@@ -79,8 +79,8 @@ QTabBar::tab {{
     border-bottom: none;
     border-top-left-radius: 5px;
     border-top-right-radius: 5px;
-    padding: 5px 9px;
-    margin-right: 2px;
+    padding: 5px 7px;
+    margin-right: 1px;
     font-weight: 600;
 }}
 

@@ -168,8 +168,25 @@ from atmos_studio.viewport3d import (
 
 N_WELCOME_FRAMES = 48
 
-# Temporary Dev/Examples tab toggle; set False or remove _build_dev_tab() before final release
+# Default visibility for the Examples tab (toggled interactively in Settings)
 ENABLE_DEV_TAB: bool = True
+
+FACTORY_DEFAULTS: dict[str, Any] = {
+    "show_examples_tab": bool(ENABLE_DEV_TAB),
+    "backdrop": "Dark",
+    "save_bg": "Transparent",
+    "atom_style": "Van der Waals",
+    "texture": "Studio",
+    "palette": "jmol",
+    "resolution_preset": "1400×1400",
+    "samples": 64,
+    "show_cell": True,
+    "show_axes": True,
+    "show_scale_bar": True,
+    "show_legend": False,
+    "auto_preview": True,
+    "show_selection_outline": True,
+}
 
 _DEV_SAMPLE_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("cu_bulk", "Cu Bulk", "fcc_cu_bulk.cif", "FCC Cu metal bulk (Slice & VdW)"),
@@ -402,6 +419,44 @@ def _make_circular_arrow_icon(size: int = 16, clockwise: bool = True, color_hex:
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(col)
     p.drawPolygon(poly)
+    p.end()
+    return QIcon(pix)
+
+
+def _make_settings_gear_icon(size: int = 16, color_hex: str = "#CBD5E1") -> QIcon:
+    """Draw a crisp HiDPI vector settings gear icon."""
+    dpr = 2.0
+    side = int(round(size * dpr))
+    pix = QPixmap(side, side)
+    pix.setDevicePixelRatio(dpr)
+    pix.fill(Qt.GlobalColor.transparent)
+
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    col = QColor(color_hex)
+    cx, cy = size * 0.5, size * 0.5
+    outer_r = size * 0.42
+    inner_r = size * 0.30
+    teeth = 8
+    pts: list[QPointF] = []
+    for i in range(teeth):
+        a0 = (2.0 * math.pi * i) / teeth
+        a_step = (2.0 * math.pi) / teeth
+        pts.append(QPointF(cx + inner_r * math.cos(a0 - a_step * 0.28), cy + inner_r * math.sin(a0 - a_step * 0.28)))
+        pts.append(QPointF(cx + outer_r * math.cos(a0 - a_step * 0.14), cy + outer_r * math.sin(a0 - a_step * 0.14)))
+        pts.append(QPointF(cx + outer_r * math.cos(a0 + a_step * 0.14), cy + outer_r * math.sin(a0 + a_step * 0.14)))
+        pts.append(QPointF(cx + inner_r * math.cos(a0 + a_step * 0.28), cy + inner_r * math.sin(a0 + a_step * 0.28)))
+
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(col)
+    p.drawPolygon(QPolygonF(pts))
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+    hole_r = size * 0.14
+    p.drawEllipse(QPointF(cx, cy), hole_r, hole_r)
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+    p.setPen(QPen(col, 1.15))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawEllipse(QPointF(cx, cy), hole_r, hole_r)
     p.end()
     return QIcon(pix)
 
@@ -1454,6 +1509,8 @@ class AtomicStudioQtWindow(QMainWindow):
         self._show_atoms: bool = True
         self._style_file_cache: dict[tuple[str, int], dict[str, Any]] = {}
         self._raw_preview_pil: Any = None
+        self._show_examples_tab: bool = bool(ENABLE_DEV_TAB)
+        self._examples_tab_idx: int = -1
         self._user_backdrop_choice: str = "Dark"
         self._custom_bg_image_path: str = ""
         self._custom_save_bg_image_path: str = ""
@@ -1610,14 +1667,14 @@ class AtomicStudioQtWindow(QMainWindow):
         self.lammps_row_widget.hide()
         sb_layout.addWidget(self.lammps_row_widget)
 
-        # Tabs: View / Select / Scene / Agent (/ temporary Dev)
+        # Tabs: View / Select / Scene / Agent / Examples
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_view_tab(), "View")
         self.tabs.addTab(self._build_select_tab(), "Select")
         self.tabs.addTab(self._build_scene_tab(), "Scene")
         self.tabs.addTab(self._build_ai_tab(), "Agent")
-        if ENABLE_DEV_TAB:
-            self.tabs.addTab(self._build_dev_tab(), "Dev")
+        self._examples_tab_idx = self.tabs.addTab(self._build_dev_tab(), "Examples")
+        self.tabs.setTabVisible(self._examples_tab_idx, self._show_examples_tab)
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
         sb_layout.addWidget(self.tabs, 1)
 
@@ -1690,7 +1747,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self.combo_backdrop = QComboBox()
         self.combo_backdrop.addItems(["Dark", "White", "Transparent", "Custom Image..."])
         self.combo_backdrop.setMinimumContentsLength(4)
-        self.combo_backdrop.setMaximumWidth(88)
+        self.combo_backdrop.setMaximumWidth(80)
         self.combo_backdrop.setMaxVisibleItems(8)
         self.combo_backdrop.view().setMinimumWidth(148)
         self.combo_backdrop.view().setMinimumHeight(128)
@@ -1714,18 +1771,25 @@ class AtomicStudioQtWindow(QMainWindow):
         self.btn_report.clicked.connect(self._show_report_dialog)
         self.btn_shortcuts = QPushButton("?")
         self.btn_shortcuts.setProperty("iconbtn", "true")
-        self.btn_shortcuts.setFixedSize(24, 24)
+        self.btn_shortcuts.setFixedSize(22, 24)
         self.btn_shortcuts.setToolTip("Show keyboard & mouse shortcuts (F1)")
         self.btn_shortcuts.clicked.connect(self._show_shortcuts_dialog)
         self.btn_log = QPushButton("Log")
         self.btn_log.setCheckable(True)
         self.btn_log.setToolTip("Toggle Blender Cycles output log")
         self.btn_log.toggled.connect(self._toggle_log_panel)
+        self.btn_settings = QPushButton("")
+        self.btn_settings.setIcon(_make_settings_gear_icon(15))
+        self.btn_settings.setIconSize(QSize(14, 14))
+        self.btn_settings.setProperty("iconbtn", "true")
+        self.btn_settings.setFixedSize(22, 24)
+        self.btn_settings.setToolTip("Settings — Examples tab & Studio defaults (Ctrl+,)")
+        self.btn_settings.clicked.connect(self._show_settings_dialog)
 
         for w_item in (self.btn_fit, self.btn_save_view, self.btn_copy, lbl_bd, self.combo_backdrop):
             tb_layout.addWidget(w_item)
         tb_layout.addStretch(1)
-        for w_item in (self.btn_undo, self.btn_redo, self.btn_cite, self.btn_report, self.btn_shortcuts, self.btn_log):
+        for w_item in (self.btn_undo, self.btn_redo, self.btn_cite, self.btn_report, self.btn_shortcuts, self.btn_log, self.btn_settings):
             tb_layout.addWidget(w_item)
         ws_layout.addWidget(tb)
 
@@ -1809,7 +1873,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setCollapsible(0, False)
         self.splitter.setCollapsible(1, False)
-        self.splitter.setSizes([330, 1050])
+        self.splitter.setSizes([312, 1068])
 
         # ---- Status Bar ----
         sb = QStatusBar(self)
@@ -4144,6 +4208,7 @@ class AtomicStudioQtWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+R"), self, self._on_render)
         QShortcut(QKeySequence("Ctrl+C"), self, self._on_shortcut_copy)
         QShortcut(QKeySequence("Ctrl+K"), self, self.open_command_palette)
+        QShortcut(QKeySequence("Ctrl+,"), self, self._show_settings_dialog)
         QShortcut(QKeySequence(Qt.Key.Key_F1), self, self._show_shortcuts_dialog)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self._clear_selection)
 
@@ -4236,7 +4301,7 @@ class AtomicStudioQtWindow(QMainWindow):
                 self.lbl_status.setText("Blender not auto-detected — OpenGL 3D works; set Blender path in Scene tab for Cycles.")
 
     def _build_dev_tab(self) -> QWidget:
-        """Temporary Dev / Examples tab (easy to remove via ``ENABLE_DEV_TAB``)."""
+        """Built-in Examples tab (toggleable via Settings)."""
         inner = QWidget()
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(8, 8, 8, 8)
@@ -4247,11 +4312,11 @@ class AtomicStudioQtWindow(QMainWindow):
         cl = QVBoxLayout(card)
         cl.setContentsMargins(8, 8, 8, 8)
         cl.setSpacing(6)
-        hdr = QLabel("DEV / EXAMPLES (TEMP)")
+        hdr = QLabel("EXAMPLES")
         hdr.setObjectName("SectionHeader")
         cl.addWidget(hdr)
 
-        note = QLabel("Temporary sample presets for development & testing (remove via ENABLE_DEV_TAB).")
+        note = QLabel("Built-in showcase structures & presets (toggle visibility in Settings).")
         note.setObjectName("MutedLabel")
         note.setWordWrap(True)
         cl.addWidget(note)
@@ -4311,6 +4376,15 @@ class AtomicStudioQtWindow(QMainWindow):
         self.lbl_dev_presets.setText("".join(rows))
 
     # ---- Tab & Navigation Helpers ----
+    def set_examples_tab_visible(self, visible: bool) -> None:
+        """Show or hide the Examples tab, switching away from it if currently active."""
+        self._show_examples_tab = bool(visible)
+        if self._examples_tab_idx < 0 or self._examples_tab_idx >= self.tabs.count():
+            return
+        if not self._show_examples_tab and self.tabs.currentIndex() == self._examples_tab_idx:
+            self.tabs.setCurrentIndex(0)
+        self.tabs.setTabVisible(self._examples_tab_idx, self._show_examples_tab)
+
     def switch_tab(self, name: str) -> None:
         mapping = {"view": 0, "select": 1, "scene": 2, "agent": 3, "assist": 3, "ai": 3, "dev": 4, "examples": 4}
         idx = min(max(0, self.tabs.count() - 1), mapping.get(name.strip().lower(), 0))
@@ -5529,11 +5603,49 @@ class AtomicStudioQtWindow(QMainWindow):
         self.lbl_status.setText(f"Saved pack {style_path.name} + {view_path.name} (CLI copied)")
         return style_path, view_path, cli_cmd
 
+    def capture_settings_dict(self) -> dict[str, Any]:
+        """Return editable interface & Studio default preferences."""
+        bd_cur = self._user_backdrop_choice or self.combo_backdrop.currentText()
+        if bd_cur not in ("Dark", "White", "Transparent"):
+            bd_cur = "Dark"
+        sb_cur = self.combo_save_bg.currentText()
+        if sb_cur not in ("Transparent", "Dark", "White"):
+            sb_cur = "Transparent"
+        return {
+            "show_examples_tab": bool(self._show_examples_tab),
+            "backdrop": bd_cur,
+            "save_bg": sb_cur,
+            "atom_style": self.combo_atom_style.currentText() if hasattr(self, "combo_atom_style") else FACTORY_DEFAULTS["atom_style"],
+            "texture": self.combo_texture.currentText(),
+            "palette": self.combo_palette.currentText() if hasattr(self, "combo_palette") else FACTORY_DEFAULTS["palette"],
+            "resolution_preset": self.combo_resolution.currentText(),
+            "samples": int(self.spin_samples.value()),
+            "show_cell": bool(self.chk_show_cell.isChecked()) if hasattr(self, "chk_show_cell") else True,
+            "show_axes": bool(self.chk_show_axes.isChecked()) if hasattr(self, "chk_show_axes") else True,
+            "show_scale_bar": bool(self.chk_scale_bar.isChecked()) if hasattr(self, "chk_scale_bar") else True,
+            "show_legend": bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
+            "auto_preview": bool(self.chk_auto_preview.isChecked()),
+            "show_selection_outline": bool(self.chk_selection_outline.isChecked()) if hasattr(self, "chk_selection_outline") else True,
+        }
+
+    def apply_settings_dict(self, cfg: dict[str, Any], *, persist: bool = False) -> None:
+        """Apply interface & Studio defaults to active controls, canvas, and optionally session file."""
+        if not isinstance(cfg, dict):
+            return
+        self.apply_session_dict(cfg)
+        if self._structure_cache is not None:
+            self._rebuild_viewport(reset_camera=False, trigger_preview=True)
+        if persist:
+            self.save_session_to()
+        self.lbl_status.setText("Settings applied")
+
     def capture_session_dict(self) -> dict[str, Any]:
         """Serialize persistent Studio UI preferences for cross-session continuity."""
         return {
             "version": 1,
+            "show_examples_tab": bool(self._show_examples_tab),
             "style": self.combo_style.currentText(),
+            "atom_style": self.combo_atom_style.currentText() if hasattr(self, "combo_atom_style") else "Van der Waals",
             "texture": self.combo_texture.currentText(),
             "palette": self.combo_palette.currentText() if hasattr(self, "combo_palette") else "jmol",
             "backdrop": self._user_backdrop_choice or self.combo_backdrop.currentText(),
@@ -5542,7 +5654,12 @@ class AtomicStudioQtWindow(QMainWindow):
             "custom_save_bg_image": self._custom_save_bg_image_path,
             "resolution_preset": self.combo_resolution.currentText(),
             "samples": int(self.spin_samples.value()),
+            "show_cell": bool(self.chk_show_cell.isChecked()) if hasattr(self, "chk_show_cell") else True,
+            "show_axes": bool(self.chk_show_axes.isChecked()) if hasattr(self, "chk_show_axes") else True,
+            "show_scale_bar": bool(self.chk_scale_bar.isChecked()) if hasattr(self, "chk_scale_bar") else True,
+            "show_legend": bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
             "auto_preview": bool(self.chk_auto_preview.isChecked()),
+            "show_selection_outline": bool(self.chk_selection_outline.isChecked()) if hasattr(self, "chk_selection_outline") else True,
             "z_depth_fade": bool(self.chk_z_depth_fade.isChecked()) if hasattr(self, "chk_z_depth_fade") else False,
             "type_map": self.entry_type_map.text().strip() if hasattr(self, "entry_type_map") else "",
             "last_input": extract_input_path(self.entry_input.text()).strip(),
@@ -5556,21 +5673,32 @@ class AtomicStudioQtWindow(QMainWindow):
             return
         widgets = (
             self.combo_style,
+            self.combo_atom_style,
             self.combo_texture,
             self.combo_palette,
             self.combo_backdrop,
             self.combo_save_bg,
             self.combo_resolution,
             self.spin_samples,
+            self.chk_show_cell,
+            self.chk_show_axes,
+            self.chk_scale_bar,
+            self.chk_show_legend,
             self.chk_auto_preview,
+            self.chk_selection_outline,
             self.chk_z_depth_fade,
         )
         for w in widgets:
             w.blockSignals(True)
         try:
+            if "show_examples_tab" in data:
+                self.set_examples_tab_visible(bool(data["show_examples_tab"]))
             st = str(data.get("style", "")).strip()
             if st and self.combo_style.findText(st) >= 0:
                 self.combo_style.setCurrentText(st)
+            ast = str(data.get("atom_style", "")).strip()
+            if ast and self.combo_atom_style.findText(ast) >= 0:
+                self.combo_atom_style.setCurrentText(ast)
             tx = str(data.get("texture", "")).strip()
             if tx and self.combo_texture.findText(tx) >= 0:
                 self.combo_texture.setCurrentText(tx)
@@ -5607,8 +5735,18 @@ class AtomicStudioQtWindow(QMainWindow):
                 self._res_w, self._res_h, self._target_dpi = w, h, dpi
             if "samples" in data:
                 self.spin_samples.setValue(max(1, min(512, int(data["samples"]))))
+            if "show_cell" in data:
+                self.chk_show_cell.setChecked(bool(data["show_cell"]))
+            if "show_axes" in data:
+                self.chk_show_axes.setChecked(bool(data["show_axes"]))
+            if "show_scale_bar" in data:
+                self.chk_scale_bar.setChecked(bool(data["show_scale_bar"]))
+            if "show_legend" in data:
+                self.chk_show_legend.setChecked(bool(data["show_legend"]))
             if "auto_preview" in data:
                 self.chk_auto_preview.setChecked(bool(data["auto_preview"]))
+            if "show_selection_outline" in data:
+                self.chk_selection_outline.setChecked(bool(data["show_selection_outline"]))
             if "z_depth_fade" in data:
                 self.chk_z_depth_fade.setChecked(bool(data["z_depth_fade"]))
             tm = str(data.get("type_map", "") or "").strip()
@@ -7812,6 +7950,153 @@ class AtomicStudioQtWindow(QMainWindow):
             "  • F1 or ?: Show this shortcuts dialog"
         )
         QMessageBox.information(self, "Keyboard & Mouse Shortcuts", msg)
+
+    def _build_settings_dialog(self) -> tuple[QDialog, Any, Any]:
+        """Build the Settings dialog and return ``(dialog, collect_fn, reset_fn)``."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Studio Settings")
+        dlg.resize(470, 500)
+        root = QVBoxLayout(dlg)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(10)
+
+        # Card 1: Interface
+        ui_card = QFrame()
+        ui_card.setObjectName("CardGroup")
+        ul = QVBoxLayout(ui_card)
+        ul.setContentsMargins(10, 10, 10, 10)
+        ul.setSpacing(6)
+        hdr_ui = QLabel("INTERFACE")
+        hdr_ui.setObjectName("SectionHeader")
+        ul.addWidget(hdr_ui)
+        chk_examples = QCheckBox("Show Examples tab in sidebar")
+        chk_examples.setToolTip("Show or hide the built-in showcase Examples tab")
+        ul.addWidget(chk_examples)
+        root.addWidget(ui_card)
+
+        # Card 2: Studio Defaults
+        def_card = QFrame()
+        def_card.setObjectName("CardGroup")
+        dl = QVBoxLayout(def_card)
+        dl.setContentsMargins(10, 10, 10, 10)
+        dl.setSpacing(8)
+        hdr_def = QLabel("STUDIO DEFAULTS (PERSISTENT ACROSS SESSIONS)")
+        hdr_def.setObjectName("SectionHeader")
+        dl.addWidget(hdr_def)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+
+        def _make_combo(items: list[str]) -> QComboBox:
+            cb = QComboBox()
+            cb.addItems(items)
+            cb.setMaxVisibleItems(8)
+            return cb
+
+        cb_backdrop = _make_combo(["Dark", "White", "Transparent"])
+        cb_save_bg = _make_combo(["Transparent", "Dark", "White"])
+        cb_atom_style = _make_combo(["Van der Waals", "Ball and Stick"])
+        cb_texture = _make_combo(["Studio", "Chalk", "Flat", "Metallic", "Glossy"])
+        cb_palette = _make_combo(["jmol", "cpk", "okabe_ito", "tol_muted", "pastel"])
+        cb_res = _make_combo(list(JOURNAL_PRESETS.keys()))
+        sp_samples = QSpinBox()
+        sp_samples.setRange(1, 512)
+        sp_samples.setSingleStep(16)
+
+        rows_spec = (
+            ("Viewport Background", cb_backdrop),
+            ("Save PNG Background", cb_save_bg),
+            ("Atom Style", cb_atom_style),
+            ("Material Texture", cb_texture),
+            ("Color Palette", cb_palette),
+            ("Default Resolution", cb_res),
+            ("Cycles Samples", sp_samples),
+        )
+        for r_idx, (lbl_txt, w_ctrl) in enumerate(rows_spec):
+            lbl = QLabel(lbl_txt)
+            lbl.setObjectName("MutedLabel")
+            grid.addWidget(lbl, r_idx, 0)
+            grid.addWidget(w_ctrl, r_idx, 1)
+        grid.setColumnStretch(1, 1)
+        dl.addLayout(grid)
+
+        chk_cell = QCheckBox("Crystal Lattice")
+        chk_axes = QCheckBox("Ref Axes")
+        chk_scale = QCheckBox("Scale Bar (Å)")
+        chk_legend = QCheckBox("Legend")
+        chk_auto_prev = QCheckBox("Auto Blender Preview on Drop")
+        chk_sel_out = QCheckBox("Selection Outline")
+        chk_grid = QGridLayout()
+        chk_grid.setHorizontalSpacing(12)
+        chk_grid.setVerticalSpacing(4)
+        for c_idx, w_chk in enumerate((chk_cell, chk_axes, chk_scale, chk_legend, chk_auto_prev, chk_sel_out)):
+            chk_grid.addWidget(w_chk, c_idx // 2, c_idx % 2)
+        dl.addLayout(chk_grid)
+        root.addWidget(def_card)
+
+        def _load_into_form(src: dict[str, Any]) -> None:
+            chk_examples.setChecked(bool(src.get("show_examples_tab", True)))
+            for cb, k in (
+                (cb_backdrop, "backdrop"),
+                (cb_save_bg, "save_bg"),
+                (cb_atom_style, "atom_style"),
+                (cb_texture, "texture"),
+                (cb_palette, "palette"),
+                (cb_res, "resolution_preset"),
+            ):
+                val = str(src.get(k, "")).strip()
+                if val and cb.findText(val) >= 0:
+                    cb.setCurrentText(val)
+            sp_samples.setValue(max(1, min(512, int(src.get("samples", 64)))))
+            chk_cell.setChecked(bool(src.get("show_cell", True)))
+            chk_axes.setChecked(bool(src.get("show_axes", True)))
+            chk_scale.setChecked(bool(src.get("show_scale_bar", True)))
+            chk_legend.setChecked(bool(src.get("show_legend", False)))
+            chk_auto_prev.setChecked(bool(src.get("auto_preview", True)))
+            chk_sel_out.setChecked(bool(src.get("show_selection_outline", True)))
+
+        def _collect_from_form() -> dict[str, Any]:
+            return {
+                "show_examples_tab": bool(chk_examples.isChecked()),
+                "backdrop": cb_backdrop.currentText(),
+                "save_bg": cb_save_bg.currentText(),
+                "atom_style": cb_atom_style.currentText(),
+                "texture": cb_texture.currentText(),
+                "palette": cb_palette.currentText(),
+                "resolution_preset": cb_res.currentText(),
+                "samples": int(sp_samples.value()),
+                "show_cell": bool(chk_cell.isChecked()),
+                "show_axes": bool(chk_axes.isChecked()),
+                "show_scale_bar": bool(chk_scale.isChecked()),
+                "show_legend": bool(chk_legend.isChecked()),
+                "auto_preview": bool(chk_auto_prev.isChecked()),
+                "show_selection_outline": bool(chk_sel_out.isChecked()),
+            }
+
+        def _reset_factory() -> None:
+            _load_into_form(FACTORY_DEFAULTS)
+
+        _load_into_form(self.capture_settings_dict())
+
+        btn_row = QHBoxLayout()
+        btn_reset = QPushButton("Reset to Factory Defaults")
+        btn_reset.clicked.connect(_reset_factory)
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.clicked.connect(dlg.reject)
+        btn_save = QPushButton("Save && Apply")
+        btn_save.setProperty("primary", "true")
+        btn_save.clicked.connect(lambda: (self.apply_settings_dict(_collect_from_form(), persist=True), dlg.accept()))
+        btn_row.addWidget(btn_reset)
+        btn_row.addStretch(1)
+        btn_row.addWidget(btn_cancel)
+        btn_row.addWidget(btn_save)
+        root.addLayout(btn_row)
+        return dlg, _collect_from_form, _reset_factory
+
+    def _show_settings_dialog(self) -> None:
+        dlg, _collect_fn, _reset_fn = self._build_settings_dialog()
+        dlg.exec()
 
     def _show_citation_dialog(self) -> None:
         dlg = QDialog(self)

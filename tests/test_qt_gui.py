@@ -74,8 +74,9 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(len(win._structure_cache["symbols"]), 108)
             self.assertGreater(len(preview_calls), 0)
 
-            # 3. Switch View / Select / Scene / Dev tabs
-            for tab_name, expected_idx in (("select", 1), ("scene", 2), ("dev", 4), ("view", 0)):
+            # 3. Switch View / Select / Scene / Examples tabs
+            self.assertEqual(win.tabs.tabText(4), "Examples")
+            for tab_name, expected_idx in (("select", 1), ("scene", 2), ("examples", 4), ("view", 0)):
                 win.switch_tab(tab_name)
                 self.app.processEvents()
                 self.assertEqual(win.tabs.currentIndex(), expected_idx)
@@ -148,10 +149,10 @@ class TestQtGui(unittest.TestCase):
             for width, height in ((1024, 768), (1440, 900)):
                 win.resize(width, height)
                 self.app.processEvents()
-                for btn in (win.btn_render, win.btn_open, win.btn_fit, win.btn_save_view, win.btn_copy, win.btn_undo, win.btn_redo):
+                for btn in (win.btn_render, win.btn_open, win.btn_fit, win.btn_save_view, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_log, win.btn_settings):
                     self.assertTrue(btn.isVisible())
-                    self.assertGreaterEqual(btn.width(), btn.sizeHint().width() - 4, f"Clipped width on {btn.text()} at {width}x{height}")
-                    self.assertGreaterEqual(btn.height(), btn.sizeHint().height() - 2, f"Clipped height on {btn.text()} at {width}x{height}")
+                    self.assertGreaterEqual(btn.width(), btn.sizeHint().width() - 4, f"Clipped width on {btn.text() or btn.toolTip()} at {width}x{height}")
+                    self.assertGreaterEqual(btn.height(), btn.sizeHint().height() - 2, f"Clipped height on {btn.text() or btn.toolTip()} at {width}x{height}")
                 for cmb in (win.combo_backdrop, win.combo_save_bg):
                     self.assertTrue(cmb.isVisible())
                     self.assertGreaterEqual(cmb.height(), cmb.sizeHint().height() - 2)
@@ -1502,6 +1503,94 @@ class TestQtGui(unittest.TestCase):
                 self.assertTrue(win._resolve_style_dict()["cell"]["enabled"])
                 self.assertTrue(win._vp_scene.has_cell)
                 self.assertEqual(len(win._vp_scene.cell_edges), 12)
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_examples_tab_visibility_settings_dialog_and_persistent_defaults(self) -> None:
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow, FACTORY_DEFAULTS
+
+        win = AtomicStudioQtWindow(
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        try:
+            self.assertEqual(win.tabs.tabText(4), "Examples")
+            self.assertTrue(win.tabs.isTabVisible(4))
+            self.assertTrue(hasattr(win, "btn_settings"))
+
+            # Hiding Examples while it is active safely switches back to View and hides tab 4
+            win.switch_tab("examples")
+            self.assertEqual(win.tabs.currentIndex(), 4)
+            win.set_examples_tab_visible(False)
+            self.app.processEvents()
+            self.assertFalse(win.tabs.isTabVisible(4))
+            self.assertEqual(win.tabs.currentIndex(), 0)
+            win.set_examples_tab_visible(True)
+            self.assertTrue(win.tabs.isTabVisible(4))
+
+            # Settings apply + session round-trip
+            custom_cfg = {
+                "show_examples_tab": False,
+                "backdrop": "White",
+                "save_bg": "Dark",
+                "atom_style": "Ball and Stick",
+                "texture": "Metallic",
+                "palette": "okabe_ito",
+                "resolution_preset": "1400×1400",
+                "samples": 96,
+                "show_cell": False,
+                "show_axes": False,
+                "show_scale_bar": False,
+                "show_legend": True,
+                "auto_preview": False,
+                "show_selection_outline": False,
+            }
+            win.apply_settings_dict(custom_cfg, persist=False)
+            self.app.processEvents()
+            self.assertFalse(win.tabs.isTabVisible(4))
+            self.assertEqual(win.combo_backdrop.currentText(), "White")
+            self.assertEqual(win.combo_save_bg.currentText(), "Dark")
+            self.assertEqual(win.combo_atom_style.currentText(), "Ball and Stick")
+            self.assertEqual(win.combo_texture.currentText(), "Metallic")
+            self.assertEqual(win.combo_palette.currentText(), "okabe_ito")
+            self.assertEqual(win.spin_samples.value(), 96)
+            self.assertFalse(win.chk_show_cell.isChecked())
+            self.assertTrue(win.chk_show_legend.isChecked())
+            self.assertFalse(win.chk_selection_outline.isChecked())
+
+            sess = win.capture_session_dict()
+            self.assertFalse(sess["show_examples_tab"])
+            self.assertEqual(sess["atom_style"], "Ball and Stick")
+            self.assertTrue(sess["show_legend"])
+            self.assertFalse(sess["show_selection_outline"])
+
+            # Settings dialog builds cleanly & Reset to Factory Defaults restores defaults
+            dlg, collect_fn, reset_fn = win._build_settings_dialog()
+            try:
+                self.assertFalse(collect_fn()["show_examples_tab"])
+                reset_fn()
+                self.app.processEvents()
+                reset_vals = collect_fn()
+                for k, v in FACTORY_DEFAULTS.items():
+                    self.assertEqual(reset_vals[k], v, f"Factory default mismatch for {k}")
+            finally:
+                dlg.close()
+
+            win2 = AtomicStudioQtWindow(
+                prompt_missing_blender=False,
+                enable_welcome_cycles=False,
+            )
+            try:
+                win2.apply_session_dict(sess)
+                self.assertFalse(win2.tabs.isTabVisible(4))
+                self.assertEqual(win2.combo_backdrop.currentText(), "White")
+                self.assertEqual(win2.combo_atom_style.currentText(), "Ball and Stick")
+                self.assertTrue(win2.chk_show_legend.isChecked())
+                self.assertFalse(win2.chk_selection_outline.isChecked())
+            finally:
+                win2.close()
+                self.app.processEvents()
         finally:
             win.close()
             self.app.processEvents()
