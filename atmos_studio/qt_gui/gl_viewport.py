@@ -18,6 +18,7 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QPolygonF,
+    QRadialGradient,
 )
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
@@ -698,6 +699,45 @@ void main() {
 }
 """
 
+_BG_IMG_VERT = """
+#version 330 core
+out vec2 vUV;
+void main() {
+    vec2 quad[4] = vec2[4](
+        vec2(-1.0, -1.0),
+        vec2( 1.0, -1.0),
+        vec2(-1.0,  1.0),
+        vec2( 1.0,  1.0)
+    );
+    vec2 p = quad[gl_VertexID];
+    vUV = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    gl_Position = vec4(p, 0.999, 1.0);
+}
+"""
+
+_BG_IMG_FRAG = """
+#version 330 core
+in vec2 vUV;
+uniform sampler2D uBgTex;
+uniform float uViewAspect;
+uniform float uImgAspect;
+out vec4 FragColor;
+
+void main() {
+    vec2 uv = vUV;
+    if (uImgAspect > 0.0 && uViewAspect > 0.0) {
+        if (uViewAspect > uImgAspect) {
+            float scaleY = uImgAspect / uViewAspect;
+            uv.y = (uv.y - 0.5) * scaleY + 0.5;
+        } else {
+            float scaleX = uViewAspect / uImgAspect;
+            uv.x = (uv.x - 0.5) * scaleX + 0.5;
+        }
+    }
+    FragColor = vec4(texture(uBgTex, clamp(uv, 0.0, 1.0)).rgb, 1.0);
+}
+"""
+
 _DOF_VERT = """
 #version 330 core
 out vec2 vUV;
@@ -868,6 +908,32 @@ def draw_checkerboard(painter: QPainter, rect: QRectF, tile_px: int = 12) -> Non
     painter.restore()
 
 
+def draw_cover_pixmap(painter: QPainter, target: QRectF, pixmap: QPixmap) -> None:
+    """Paint ``pixmap`` scaled cleanly with centered cover-crop to fill ``target``."""
+    if pixmap.isNull() or target.width() <= 0.0 or target.height() <= 0.0:
+        return
+    pw = float(pixmap.width())
+    ph = float(pixmap.height())
+    if pw <= 0.0 or ph <= 0.0:
+        return
+    view_aspect = float(target.width()) / float(target.height())
+    img_aspect = pw / ph
+    if view_aspect > img_aspect:
+        src_w = pw
+        src_h = pw / view_aspect
+        sx = 0.0
+        sy = (ph - src_h) * 0.5
+    else:
+        src_h = ph
+        src_w = ph * view_aspect
+        sx = (pw - src_w) * 0.5
+        sy = 0.0
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    painter.drawPixmap(target, pixmap, QRectF(sx, sy, src_w, src_h))
+    painter.restore()
+
+
 def _compile_program(vert_src: str, frag_src: str) -> int:
     vs = gl.glCreateShader(gl.GL_VERTEX_SHADER)
     gl.glShaderSource(vs, vert_src)
@@ -929,6 +995,8 @@ class _ViewportOverlay(QWidget):
                 painter.fillRect(frame_qrect, QColor("#181C24"))
             elif vp.backdrop_mode == "white":
                 painter.fillRect(frame_qrect, QColor("#FFFFFF"))
+            elif vp.backdrop_mode == "image" and vp._custom_bg_pixmap is not None and not vp._custom_bg_pixmap.isNull():
+                draw_cover_pixmap(painter, frame_qrect, vp._custom_bg_pixmap)
             else:
                 draw_checkerboard(painter, frame_qrect)
             painter.drawPixmap(frame_qrect, active_pm, QRectF(0, 0, active_pm.width(), active_pm.height()))
@@ -1322,17 +1390,21 @@ class _ViewportOverlay(QWidget):
         if not entries:
             return
         items = list(entries.items())[:8]
-        font = QFont("Segoe UI", 8)
-        font.setWeight(QFont.Weight.DemiBold)
-        painter.setFont(font)
-        fm = painter.fontMetrics()
-        dot_d = 9.0
-        gap_x = 12.0
-        pad_x = 10.0
-        pad_y = 6.0
-        row_h = max(14.0, float(fm.height()))
-        chip_widths = [dot_d + 5.0 + fm.horizontalAdvance(f"{lbl} ({cnt})") for lbl, (_, cnt) in items]
-        max_w = max(140.0, fw * 0.52)
+        painter.save()
+        font_sym = QFont("Segoe UI", 8)
+        font_sym.setWeight(QFont.Weight.DemiBold)
+        font_cnt = QFont("Segoe UI", 8)
+        font_cnt.setWeight(QFont.Weight.Normal)
+        painter.setFont(font_sym)
+        fm_sym = painter.fontMetrics()
+        dot_d = 12.0
+        gap_x = 14.0
+        pad_x = 12.0
+        pad_y = 8.0
+        row_gap = 4.0
+        row_h = max(16.0, float(fm_sym.height()))
+        chip_widths = [dot_d + 6.0 + fm_sym.horizontalAdvance(f"{lbl} ({cnt})") for lbl, (_, cnt) in items]
+        max_w = max(160.0, fw * 0.56)
         rows: list[list[tuple[str, str, int, float]]] = [[]]
         cur_w = 0.0
         for (lbl, (col_hex, cnt)), cw_chip in zip(items, chip_widths):
@@ -1344,31 +1416,84 @@ class _ViewportOverlay(QWidget):
                 rows[-1].append((lbl, col_hex, cnt, cw_chip))
                 cur_w += add_w
         card_w = max(sum(c[3] for c in r) + gap_x * max(0, len(r) - 1) for r in rows) + pad_x * 2.0
-        card_h = len(rows) * (row_h + 2.0) + pad_y * 2.0 - 2.0
-        x0 = fx0 + 12.0
-        y0 = max(fy0 + 10.0, fy0 + fh - card_h - 12.0)
-        bg = QColor(15, 23, 42, 215) if dark_bg else QColor(248, 250, 252, 232)
-        edge = QColor(71, 85, 105, 215) if dark_bg else QColor(203, 213, 225, 225)
-        fg = QColor(241, 245, 249, 250) if dark_bg else QColor(15, 23, 42, 250)
-        painter.setPen(QPen(edge, 1))
+        card_h = len(rows) * (row_h + row_gap) + pad_y * 2.0 - row_gap
+        x0 = fx0 + 14.0
+        y0 = max(fy0 + 12.0, fy0 + fh - card_h - 14.0)
+
+        # Soft ambient drop shadow
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 56 if dark_bg else 32))
+        painter.drawRoundedRect(QRectF(x0 + 1.0, y0 + 2.5, card_w, card_h), 10, 10)
+
+        # Translucent frosted-glass backdrop (~65-68% opacity) with crisp rim
+        bg = QColor(15, 23, 42, 165) if dark_bg else QColor(248, 250, 252, 174)
+        edge = QColor(148, 163, 184, 78) if dark_bg else QColor(100, 116, 139, 88)
+        fg = QColor(241, 245, 249, 250) if dark_bg else QColor(15, 23, 42, 245)
+        fg_muted = QColor(203, 213, 225, 195) if dark_bg else QColor(71, 85, 105, 195)
+        painter.setPen(QPen(edge, 1.0))
         painter.setBrush(bg)
-        painter.drawRoundedRect(QRectF(x0, y0, card_w, card_h), 6, 6)
+        painter.drawRoundedRect(QRectF(x0, y0, card_w, card_h), 10, 10)
+
+        # Subtle inner glass top highlight
+        painter.setPen(QPen(QColor(255, 255, 255, 26 if dark_bg else 96), 1.0))
+        painter.drawLine(QPointF(x0 + 9.0, y0 + 1.0), QPointF(x0 + card_w - 9.0, y0 + 1.0))
+
         cy = y0 + pad_y
         for r in rows:
             cx = x0 + pad_x
             for lbl, col_hex, cnt, cw_chip in r:
-                painter.setPen(QPen(QColor(255, 255, 255, 110) if dark_bg else QColor(15, 23, 42, 80), 0.8))
-                painter.setBrush(QColor(col_hex))
-                painter.drawEllipse(QRectF(cx, cy + (row_h - dot_d) * 0.5, dot_d, dot_d))
+                oy = cy + (row_h - dot_d) * 0.5
+                # Subtle contact shadow under sphere orb
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(0, 0, 0, 48 if dark_bg else 30))
+                painter.drawEllipse(QRectF(cx + 0.5, oy + 1.2, dot_d, dot_d))
+
+                # 3D glossy shaded sphere orb via radial gradient
+                base_col = QColor(col_hex)
+                hi_col = QColor(
+                    min(255, base_col.red() + 145),
+                    min(255, base_col.green() + 145),
+                    min(255, base_col.blue() + 145),
+                )
+                grad = QRadialGradient(
+                    cx + dot_d * 0.34,
+                    oy + dot_d * 0.30,
+                    dot_d * 0.68,
+                    cx + dot_d * 0.28,
+                    oy + dot_d * 0.25,
+                )
+                grad.setColorAt(0.0, hi_col)
+                grad.setColorAt(0.42, base_col)
+                grad.setColorAt(0.88, base_col.darker(145))
+                grad.setColorAt(1.0, base_col.darker(175))
+                painter.setBrush(grad)
+                painter.setPen(QPen(QColor(255, 255, 255, 72) if dark_bg else QColor(15, 23, 42, 62), 0.7))
+                painter.drawEllipse(QRectF(cx, oy, dot_d, dot_d))
+
+                # Crisp soft specular glint
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(255, 255, 255, 165))
+                painter.drawEllipse(QRectF(cx + dot_d * 0.23, oy + dot_d * 0.19, dot_d * 0.22, dot_d * 0.22))
+
+                tx = cx + dot_d + 6.0
+                sym_w = float(fm_sym.horizontalAdvance(lbl))
+                painter.setFont(font_sym)
                 painter.setPen(fg)
-                txt = f"{lbl} ({cnt})"
                 painter.drawText(
-                    QRectF(cx + dot_d + 5.0, cy, cw_chip - dot_d - 5.0, row_h),
+                    QRectF(tx, cy, sym_w + 2.0, row_h),
                     Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                    txt,
+                    lbl,
+                )
+                painter.setFont(font_cnt)
+                painter.setPen(fg_muted)
+                painter.drawText(
+                    QRectF(tx + sym_w, cy, max(0.0, cw_chip - dot_d - 6.0 - sym_w), row_h),
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                    f" ({cnt})",
                 )
                 cx += cw_chip + gap_x
-            cy += row_h + 2.0
+            cy += row_h + row_gap
+        painter.restore()
 
 
 class AtomicGLViewport(QOpenGLWidget):
@@ -1399,6 +1524,11 @@ class AtomicGLViewport(QOpenGLWidget):
         self._blender_pixmap: QPixmap | None = None
         self._blender_pil: Any = None
         self._fallback_pixmap: QPixmap | None = None
+        self._custom_bg_pixmap: QPixmap | None = None
+        self._custom_bg_pil: Any = None
+        self._custom_bg_is_dark: bool = True
+        self._custom_bg_dirty: bool = False
+        self._tex_custom_bg: int = 0
 
         self._gl_ready: bool = False
         self._gl_failed: bool = not _HAS_PYOPENGL
@@ -1414,6 +1544,7 @@ class AtomicGLViewport(QOpenGLWidget):
         self._prog_flat: int = 0
         self._prog_poly: int = 0
         self._prog_bg: int = 0
+        self._prog_bg_img: int = 0
         self._prog_glow: int = 0
         self._prog_coc: int = 0
         self._prog_dof: int = 0
@@ -1515,11 +1646,11 @@ class AtomicGLViewport(QOpenGLWidget):
         self.res_h = max(16, int(res_h))
         if backdrop_mode is not None:
             norm = str(backdrop_mode).strip().lower()
-            self.backdrop_mode = norm if norm in ("dark", "white", "transparent") else "dark"
-            self.dark_backdrop = self.backdrop_mode != "white"
+            self.backdrop_mode = norm if norm in ("dark", "white", "transparent", "image") else "dark"
+            self.dark_backdrop = self._custom_bg_is_dark if self.backdrop_mode == "image" else (self.backdrop_mode != "white")
         else:
             self.dark_backdrop = bool(dark_backdrop)
-            if self.backdrop_mode not in ("dark", "white", "transparent"):
+            if self.backdrop_mode not in ("dark", "white", "transparent", "image"):
                 self.backdrop_mode = "dark" if self.dark_backdrop else "white"
         self.structure_summary = structure_summary
         self.material_finish = material_finish
@@ -1529,13 +1660,44 @@ class AtomicGLViewport(QOpenGLWidget):
 
     def set_backdrop_mode(self, mode: str) -> None:
         norm = str(mode).strip().lower()
-        if norm not in ("dark", "white", "transparent"):
+        if norm not in ("dark", "white", "transparent", "image"):
             norm = "dark"
         self.backdrop_mode = norm
-        self.dark_backdrop = norm != "white"
+        self.dark_backdrop = self._custom_bg_is_dark if norm == "image" else (norm != "white")
         if self.scene is not None:
             self.scene.dark_backdrop = self.dark_backdrop
         self.mark_geometry_dirty()
+        self.update()
+        self._overlay.update()
+
+    def set_custom_bg_image(self, pil_img: Any) -> None:
+        """Load a custom background ``PIL.Image`` for viewport GL & overlay rendering."""
+        if pil_img is None:
+            self._custom_bg_pil = None
+            self._custom_bg_pixmap = None
+            self._custom_bg_is_dark = True
+            self._custom_bg_dirty = True
+            self.update()
+            self._overlay.update()
+            return
+        from PIL import Image
+
+        rgba = pil_img.convert("RGBA")
+        if max(rgba.size) > 2560:
+            rgba = rgba.copy()
+            rgba.thumbnail((2560, 2560), Image.Resampling.LANCZOS)
+        # Estimate perceptual luminance quickly on downsampled copy
+        thumb = np.asarray(rgba.resize((32, 32), Image.Resampling.BILINEAR), dtype=np.float32)
+        lum = float(np.mean(0.299 * thumb[:, :, 0] + 0.587 * thumb[:, :, 1] + 0.114 * thumb[:, :, 2]))
+        self._custom_bg_pil = rgba
+        self._custom_bg_pixmap = pil_to_qpixmap(rgba)
+        self._custom_bg_is_dark = lum < 150.0
+        self._custom_bg_dirty = True
+        if self.backdrop_mode == "image":
+            self.dark_backdrop = self._custom_bg_is_dark
+            if self.scene is not None:
+                self.scene.dark_backdrop = self.dark_backdrop
+            self.mark_geometry_dirty()
         self.update()
         self._overlay.update()
 
@@ -1673,6 +1835,10 @@ class AtomicGLViewport(QOpenGLWidget):
             except Exception:
                 self._prog_poly = 0
             self._prog_bg = _compile_program(_CHECKER_VERT, _CHECKER_FRAG)
+            try:
+                self._prog_bg_img = _compile_program(_BG_IMG_VERT, _BG_IMG_FRAG)
+            except Exception:
+                self._prog_bg_img = 0
             try:
                 self._prog_glow = _compile_program(_GLOW_VERT, _GLOW_FRAG)
             except Exception:
@@ -2323,6 +2489,48 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glBindVertexArray(0)
             gl.glUseProgram(0)
             gl.glDepthMask(gl.GL_TRUE)
+        elif mode == "image" and self._prog_bg_img and self._custom_bg_pil is not None:
+            if self._custom_bg_dirty or not self._tex_custom_bg:
+                if not self._tex_custom_bg:
+                    self._tex_custom_bg = int(gl.glGenTextures(1))
+                gl.glBindTexture(gl.GL_TEXTURE_2D, self._tex_custom_bg)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_LINEAR)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_LINEAR)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_T, gl.GL_CLAMP_TO_EDGE)
+                gl.glPixelStorei(gl.GL_UNPACK_ALIGNMENT, 1)
+                raw_bg = self._custom_bg_pil.tobytes("raw", "RGBA")
+                gl.glTexImage2D(
+                    gl.GL_TEXTURE_2D,
+                    0,
+                    gl.GL_RGBA8,
+                    int(self._custom_bg_pil.width),
+                    int(self._custom_bg_pil.height),
+                    0,
+                    gl.GL_RGBA,
+                    gl.GL_UNSIGNED_BYTE,
+                    raw_bg,
+                )
+                gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
+                self._custom_bg_dirty = False
+            if self._tex_custom_bg:
+                gl.glDisable(gl.GL_DEPTH_TEST)
+                gl.glDepthMask(gl.GL_FALSE)
+                gl.glUseProgram(self._prog_bg_img)
+                gl.glActiveTexture(gl.GL_TEXTURE0)
+                gl.glBindTexture(gl.GL_TEXTURE_2D, self._tex_custom_bg)
+                gl.glUniform1i(self._uloc(self._prog_bg_img, "uBgTex"), 0)
+                gl.glUniform1f(self._uloc(self._prog_bg_img, "uViewAspect"), float(max(1, self.width())) / float(max(1, self.height())))
+                gl.glUniform1f(
+                    self._uloc(self._prog_bg_img, "uImgAspect"),
+                    float(max(1, self._custom_bg_pil.width)) / float(max(1, self._custom_bg_pil.height)),
+                )
+                gl.glBindVertexArray(self._vao_bg)
+                gl.glDrawArrays(gl.GL_TRIANGLE_STRIP, 0, 4)
+                gl.glBindVertexArray(0)
+                gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
+                gl.glUseProgram(0)
+                gl.glDepthMask(gl.GL_TRUE)
 
         gl.glEnable(gl.GL_DEPTH_TEST)
         gl.glDepthFunc(gl.GL_LEQUAL)
@@ -2640,8 +2848,9 @@ class AtomicGLViewport(QOpenGLWidget):
         if not self._gl_ready and not any((
             self._vao_sphere, self._vao_sphere_trans, self._vao_bond, self._vao_bond_trans,
             self._vao_lines, self._vao_poly, self._vao_bg, self._vao_glow, self._fbo_dof, self._fbo_coc,
+            self._tex_custom_bg,
             self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly, self._prog_bg,
-            self._prog_glow, self._prog_coc, self._prog_dof,
+            self._prog_bg_img, self._prog_glow, self._prog_coc, self._prog_dof,
         )):
             return
         made_current = False
@@ -2661,7 +2870,7 @@ class AtomicGLViewport(QOpenGLWidget):
                 ) if v
             ]
             fbos = [f for f in (self._fbo_dof, self._fbo_coc) if f]
-            texs = [t for t in (self._tex_dof_color, self._tex_dof_depth, self._tex_coc_tile) if t]
+            texs = [t for t in (self._tex_dof_color, self._tex_dof_depth, self._tex_coc_tile, self._tex_custom_bg) if t]
             if fbos:
                 gl.glDeleteFramebuffers(len(fbos), fbos)
             if texs:
@@ -2672,7 +2881,7 @@ class AtomicGLViewport(QOpenGLWidget):
                 gl.glDeleteBuffers(len(vbos), vbos)
             for prog in (
                 self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly,
-                self._prog_bg, self._prog_glow, self._prog_coc, self._prog_dof,
+                self._prog_bg, self._prog_bg_img, self._prog_glow, self._prog_coc, self._prog_dof,
             ):
                 if prog:
                     gl.glDeleteProgram(prog)
@@ -2689,12 +2898,12 @@ class AtomicGLViewport(QOpenGLWidget):
             self._vbo_sphere = self._vbo_sphere_trans = self._vbo_bond = self._vbo_bond_trans = 0
             self._vbo_sphere_cap = self._vbo_sphere_trans_cap = 0
             self._vbo_lines = self._vbo_poly = self._vbo_glow = 0
-            self._fbo_dof = self._tex_dof_color = self._tex_dof_depth = 0
+            self._fbo_dof = self._tex_dof_color = self._tex_dof_depth = self._tex_custom_bg = 0
             self._dof_fbo_size = (0, 0)
             self._fbo_coc = self._tex_coc_tile = 0
             self._coc_fbo_size = (0, 0)
             self._prog_sphere = self._prog_bond = self._prog_flat = self._prog_poly = 0
-            self._prog_bg = self._prog_glow = self._prog_coc = self._prog_dof = 0
+            self._prog_bg = self._prog_bg_img = self._prog_glow = self._prog_coc = self._prog_dof = 0
             self._uniform_locs.clear()
             self._gl_ready = False
 

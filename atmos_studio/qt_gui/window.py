@@ -139,7 +139,12 @@ from atmos_studio.elements import (
     resolve_element_color,
     resolve_style_light_sources,
 )
-from atmos_studio.qt_gui.gl_viewport import AtomicGLViewport, draw_checkerboard, pil_to_qpixmap
+from atmos_studio.qt_gui.gl_viewport import (
+    AtomicGLViewport,
+    draw_checkerboard,
+    draw_cover_pixmap,
+    pil_to_qpixmap,
+)
 from atmos_studio.viewport3d import (
     ViewportScene,
     atom_label,
@@ -206,6 +211,7 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "VdW · Metallic · Z-Fade · Slice Z=65% · Legend",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Van der Waals", "bonds": "none", "texture": "Metallic", "z_depth_fade": True, "slice_mode": "z", "slice_depth": 0.65},
+            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": False},
         ],
     },
@@ -213,6 +219,7 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "VdW · Glossy · H-Bonds · Depth Fog · Legend",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Van der Waals", "bonds": "none", "texture": "Glossy", "show_hbonds": True, "depth_fog": True},
+            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": False},
         ],
     },
@@ -220,6 +227,7 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "Ball & Stick (Auto/Bicolor) · Side View · Zoom 1.25× · Bokeh O",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "bond_color": "bicolor"},
+            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_camera", "preset": "side-oblique", "zoom": 1.25},
             {"action": "set_dof", "enabled": True, "focus_elements": ["O"], "blur": 0.55},
         ],
@@ -229,6 +237,7 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "bond_color": "bicolor", "show_hbonds": True},
             {"action": "select_atoms", "mode": "spotlight"},
+            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": True, "focus_elements": ["O"], "blur": 0.5},
         ],
     },
@@ -236,6 +245,7 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "Ball & Stick · Glossy · H-Bonds · No Cell · Legend",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "texture": "Glossy", "show_hbonds": True, "show_cell": False},
+            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": False},
         ],
     },
@@ -244,6 +254,7 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "show_polyhedra": True, "poly_alpha": 0.36},
             {"action": "set_polyhedra", "enabled": True, "centers": ["Ti"], "ligands": ["O"], "alpha": 0.36},
+            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": False},
         ],
     },
@@ -251,6 +262,7 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "Ball & Stick · Top c* · Lattice (a,b,c) · Tol Palette",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "palette": "tol_muted", "show_cell_vectors": True},
+            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_camera", "preset": "c*"},
             {"action": "set_dof", "enabled": False},
         ],
@@ -259,6 +271,7 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "Ball & Stick · Side Oblique · 5-Frame Trajectory Bar · Legend",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto"},
+            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_camera", "preset": "side-oblique"},
             {"action": "set_dof", "enabled": False},
         ],
@@ -267,18 +280,21 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "Companion (.style+.view) · Site Colors · MnO6 Polyhedra · Legend",
         "actions": [
             {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "show_legend": True},
+            {"action": "set_opacity", "show_selection_outline": False},
         ],
     },
     "lips_md": {
         "summary": "Companion (.style+.view) · Depth Fog · Legend",
         "actions": [
             {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "depth_fog": True, "show_legend": True},
+            {"action": "set_opacity", "show_selection_outline": False},
         ],
     },
     "con4_sac": {
         "summary": "Companion (.style+.view) · Co Emitter Halo · Bokeh DOF · Legend",
         "actions": [
             {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "show_legend": True},
+            {"action": "set_opacity", "show_selection_outline": False},
         ],
     },
     "fe_forces_mag": {
@@ -286,6 +302,7 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "vectors": "forces", "vector_scale": 1.2, "show_polyhedra": True, "poly_alpha": 0.32},
             {"action": "set_polyhedra", "enabled": True, "centers": ["Fe"], "ligands": ["O"], "alpha": 0.32},
+            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": False},
         ],
     },
@@ -307,8 +324,25 @@ ATMOS_BIBTEX = """@software{lee2026atmos,
 }"""
 
 
-def composite_export_background(pil_rgba: Any, save_bg_mode: str = "transparent") -> Any:
-    """Apply user-selected export background (``transparent``, ``dark``, ``white``, or ``#RRGGBB``)."""
+def composite_export_background(
+    pil_rgba: Any,
+    save_bg_mode: str = "transparent",
+    custom_bg_image: Any = None,
+) -> Any:
+    """Apply user-selected export background (``transparent``, ``dark``, ``white``, ``#RRGGBB``, or custom image)."""
+    mode = str(save_bg_mode or "transparent").strip().lower()
+    if mode in ("image", "custom image...") and custom_bg_image is not None:
+        from PIL import Image, ImageOps
+
+        fg = pil_rgba.convert("RGBA")
+        bg_src = (
+            Image.open(custom_bg_image).convert("RGBA")
+            if isinstance(custom_bg_image, (str, Path))
+            else custom_bg_image.convert("RGBA")
+        )
+        bg = ImageOps.fit(bg_src, fg.size, method=Image.Resampling.LANCZOS).convert("RGBA")
+        bg.alpha_composite(fg)
+        return bg
     return composite_rgba_background(pil_rgba, save_bg_mode)
 
 
@@ -1176,6 +1210,8 @@ class _WelcomeScreen(QWidget):
         super().__init__(parent)
         self.backdrop_mode: str = "dark"
         self.dark_backdrop: bool = True
+        self._custom_bg_pixmap: QPixmap | None = None
+        self._custom_bg_is_dark: bool = True
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 24)
@@ -1226,11 +1262,18 @@ class _WelcomeScreen(QWidget):
     def upgrade_to_cycles_frames(self, frame_paths: list[str]) -> None:
         self.emblem_box.upgrade_to_cycles_frames(frame_paths)
 
+    def set_custom_bg_pixmap(self, pixmap: QPixmap | None, is_dark: bool = True) -> None:
+        self._custom_bg_pixmap = pixmap
+        self._custom_bg_is_dark = bool(is_dark)
+        self.set_backdrop_mode(self.backdrop_mode)
+
     def set_backdrop_mode(self, mode: str) -> None:
         norm = str(mode or "dark").strip().lower()
-        self.backdrop_mode = norm if norm in ("dark", "white", "transparent") else "dark"
-        self.dark_backdrop = self.backdrop_mode == "dark"
-        if self.backdrop_mode == "dark":
+        self.backdrop_mode = norm if norm in ("dark", "white", "transparent", "image") else "dark"
+        self.dark_backdrop = (
+            self._custom_bg_is_dark if self.backdrop_mode == "image" else (self.backdrop_mode == "dark")
+        )
+        if self.dark_backdrop:
             self.lbl_brand.setStyleSheet("font-size: 13pt; font-weight: 300; color: #94A3B8;")
             self.lbl_title.setStyleSheet("font-size: 38pt; font-weight: 300; color: #E6EDF3; margin-bottom: 6px;")
             self.lbl_prompt.setStyleSheet("font-size: 10pt; color: #CBD5E1; margin-top: 4px;")
@@ -1254,6 +1297,8 @@ class _WelcomeScreen(QWidget):
             painter.fillRect(self.rect(), QColor("#FFFFFF"))
         elif self.backdrop_mode == "transparent":
             draw_checkerboard(painter, QRectF(self.rect()), tile_px=12)
+        elif self.backdrop_mode == "image" and self._custom_bg_pixmap is not None and not self._custom_bg_pixmap.isNull():
+            draw_cover_pixmap(painter, QRectF(self.rect()), self._custom_bg_pixmap)
         else:
             painter.fillRect(self.rect(), QColor("#0F1115"))
 
@@ -1409,6 +1454,13 @@ class AtomicStudioQtWindow(QMainWindow):
         self._show_atoms: bool = True
         self._style_file_cache: dict[tuple[str, int], dict[str, Any]] = {}
         self._raw_preview_pil: Any = None
+        self._user_backdrop_choice: str = "Dark"
+        self._custom_bg_image_path: str = ""
+        self._custom_save_bg_image_path: str = ""
+        self._custom_bg_pil: Any = None
+        self._custom_save_bg_pil: Any = None
+        self._skip_next_bg_activated: bool = False
+        self._skip_next_save_bg_activated: bool = False
         self._blender_probe_failed: bool = False
         self._atom_list_sig: Any = None
         self._render_snap: dict[str, Any] | None = None
@@ -1575,9 +1627,13 @@ class AtomicStudioQtWindow(QMainWindow):
         lbl_save_bg = QLabel("Save BG")
         lbl_save_bg.setObjectName("MutedLabel")
         self.combo_save_bg = QComboBox()
-        self.combo_save_bg.addItems(["Transparent", "Dark", "White"])
+        self.combo_save_bg.addItems(["Transparent", "Dark", "White", "Custom Image..."])
+        self.combo_save_bg.setMaxVisibleItems(8)
+        self.combo_save_bg.view().setMinimumHeight(128)
         self.combo_save_bg.setCurrentText("Transparent")
-        self.combo_save_bg.setToolTip("Background used when saving PNG files (Transparent RGBA by default)")
+        self.combo_save_bg.setToolTip("Background used when saving PNG files (Transparent RGBA by default, or Custom Image)")
+        self.combo_save_bg.currentTextChanged.connect(self._on_save_bg_changed)
+        self.combo_save_bg.activated.connect(self._on_save_bg_activated)
         save_bg_row.addWidget(lbl_save_bg)
         save_bg_row.addWidget(self.combo_save_bg, 1)
         sb_layout.addLayout(save_bg_row)
@@ -1616,8 +1672,8 @@ class AtomicStudioQtWindow(QMainWindow):
         tb = QFrame()
         tb.setObjectName("ToolbarFrame")
         tb_layout = QHBoxLayout(tb)
-        tb_layout.setContentsMargins(4, 4, 4, 4)
-        tb_layout.setSpacing(2)
+        tb_layout.setContentsMargins(2, 3, 2, 3)
+        tb_layout.setSpacing(1)
 
         self.btn_fit = QPushButton("Fit")
         self.btn_fit.setToolTip("Fit camera to structure (R or Home)")
@@ -1628,16 +1684,21 @@ class AtomicStudioQtWindow(QMainWindow):
         self.btn_copy = QPushButton("Copy")
         self.btn_copy.setToolTip("Copy current viewport or render to clipboard (Ctrl+C)")
         self.btn_copy.clicked.connect(self._on_copy_image)
-        lbl_bd = QLabel("BG")
+        lbl_bd = QLabel("Background")
         lbl_bd.setToolTip("Viewport & welcome screen backdrop")
         lbl_bd.setObjectName("MutedLabel")
         self.combo_backdrop = QComboBox()
-        self.combo_backdrop.addItems(["Dark", "White", "Transparent"])
-        self.combo_backdrop.setMinimumContentsLength(6)
+        self.combo_backdrop.addItems(["Dark", "White", "Transparent", "Custom Image..."])
+        self.combo_backdrop.setMinimumContentsLength(4)
+        self.combo_backdrop.setMaximumWidth(88)
+        self.combo_backdrop.setMaxVisibleItems(8)
+        self.combo_backdrop.view().setMinimumWidth(148)
+        self.combo_backdrop.view().setMinimumHeight(128)
         self.combo_backdrop.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_backdrop.setCurrentText("Dark")
-        self.combo_backdrop.setToolTip("Viewport & welcome screen backdrop (Dark / White / Transparent mosaic)")
+        self.combo_backdrop.setToolTip("Viewport & welcome screen backdrop (Dark / White / Transparent mosaic / Custom Image)")
         self.combo_backdrop.currentTextChanged.connect(self._on_backdrop_changed)
+        self.combo_backdrop.activated.connect(self._on_backdrop_activated)
 
         self.btn_undo = QPushButton("Undo")
         self.btn_undo.setToolTip("Undo visual edit (Ctrl+Z)")
@@ -1653,7 +1714,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self.btn_report.clicked.connect(self._show_report_dialog)
         self.btn_shortcuts = QPushButton("?")
         self.btn_shortcuts.setProperty("iconbtn", "true")
-        self.btn_shortcuts.setFixedSize(28, 26)
+        self.btn_shortcuts.setFixedSize(24, 24)
         self.btn_shortcuts.setToolTip("Show keyboard & mouse shortcuts (F1)")
         self.btn_shortcuts.clicked.connect(self._show_shortcuts_dialog)
         self.btn_log = QPushButton("Log")
@@ -3622,6 +3683,7 @@ class AtomicStudioQtWindow(QMainWindow):
                         self.slider_poly_alpha.setValue(pa_pct)
                         self.lbl_poly_alpha.setText(f"{pa_pct}%")
                     if "backdrop" in act and self._set_combo_case_insensitive(self.combo_backdrop, str(act["backdrop"])):
+                        self._user_backdrop_choice = self.combo_backdrop.currentText()
                         mode = self.backdrop_mode
                         self.welcome_widget.set_backdrop_mode(mode)
                         self.viewport.set_backdrop_mode(mode)
@@ -4349,31 +4411,17 @@ class AtomicStudioQtWindow(QMainWindow):
             except Exception:
                 pass
 
-        bg_val = str(ren_cfg.get("background", "") or "").strip()
-        if bg_val:
-            low = bg_val.lower()
-            if low in ("white", "dark", "transparent"):
-                bd_lbl = low.capitalize()
-            elif bg_val.startswith("#") and len(bg_val) == 7:
-                try:
-                    r_b, g_b, b_b = int(bg_val[1:3], 16), int(bg_val[3:5], 16), int(bg_val[5:7], 16)
-                    lum = 0.299 * r_b + 0.587 * g_b + 0.114 * b_b
-                    bd_lbl = "White" if lum > 150.0 else "Dark"
-                except ValueError:
-                    bd_lbl = "Dark"
-            else:
-                bd_lbl = "Dark"
-            self.combo_backdrop.blockSignals(True)
-            self.combo_backdrop.setCurrentText(bd_lbl)
-            self.combo_backdrop.blockSignals(False)
-            self.welcome_widget.set_backdrop_mode(bd_lbl.lower())
-            self.viewport.set_backdrop_mode(bd_lbl.lower())
-        elif is_explicit_style:
-            self.combo_backdrop.blockSignals(True)
-            self.combo_backdrop.setCurrentText("Dark")
-            self.combo_backdrop.blockSignals(False)
-            self.welcome_widget.set_backdrop_mode("dark")
-            self.viewport.set_backdrop_mode("dark")
+        # Preserve the user's chosen viewport backdrop (Dark by default) instead of
+        # letting a companion .style.json render.background hijack the live canvas.
+        pref = self._user_backdrop_choice or "Dark"
+        if self.combo_backdrop.findText(pref) < 0:
+            pref = "Dark"
+        self.combo_backdrop.blockSignals(True)
+        self.combo_backdrop.setCurrentText(pref)
+        self.combo_backdrop.blockSignals(False)
+        mode = self.backdrop_mode
+        self.welcome_widget.set_backdrop_mode(mode)
+        self.viewport.set_backdrop_mode(mode)
 
         ov_cfg = style_dict.get("overlays")
         if isinstance(ov_cfg, dict):
@@ -4770,12 +4818,16 @@ class AtomicStudioQtWindow(QMainWindow):
     @property
     def backdrop_mode(self) -> str:
         val = self.combo_backdrop.currentText().strip().lower()
+        if val in ("custom image...", "image"):
+            return "image"
         return val if val in ("dark", "white", "transparent") else "dark"
 
     @property
     def save_bg_mode(self) -> str:
         val = self.combo_save_bg.currentText().strip()
         low = val.lower()
+        if low in ("custom image...", "image"):
+            return "image"
         if low in ("transparent", "dark", "white"):
             return low
         if val.startswith("#") and len(val) == 7:
@@ -4786,6 +4838,8 @@ class AtomicStudioQtWindow(QMainWindow):
         return self.combo_atom_style.currentText().strip().lower() == "van der waals"
 
     def _is_dark_backdrop(self) -> bool:
+        if self.backdrop_mode == "image":
+            return bool(getattr(self.viewport, "_custom_bg_is_dark", True))
         return self.backdrop_mode != "white"
 
     def _resolve_style_dict(self, for_dark_bg: bool | None = None) -> dict[str, Any]:
@@ -5147,8 +5201,65 @@ class AtomicStudioQtWindow(QMainWindow):
         self.lbl_poly_alpha.setText(f"{val}%")
         self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
 
-    def _on_backdrop_changed(self, text: str) -> None:
-        mode = str(text or "Dark").strip().lower()
+    def set_custom_background_image(self, image_path: str | Path, *, target: str = "both") -> bool:
+        """Load a custom background image from ``image_path`` for the viewport and/or PNG export."""
+        p = Path(image_path).expanduser()
+        if not p.is_file():
+            self.lbl_status.setText(f"Background image not found: {p.name}")
+            return False
+        try:
+            from PIL import Image
+
+            rgba = Image.open(p).convert("RGBA")
+        except Exception as exc:
+            self.lbl_status.setText(f"Failed to load background image: {exc}")
+            return False
+
+        t_norm = str(target or "both").strip().lower()
+        if t_norm in ("both", "viewport"):
+            self._custom_bg_image_path = str(p)
+            self._custom_bg_pil = rgba
+            self.viewport.set_custom_bg_image(rgba)
+            self.welcome_widget.set_custom_bg_pixmap(
+                self.viewport._custom_bg_pixmap,
+                is_dark=bool(self.viewport._custom_bg_is_dark),
+            )
+            if not self._custom_save_bg_image_path:
+                self._custom_save_bg_image_path = str(p)
+                self._custom_save_bg_pil = rgba
+            self._user_backdrop_choice = "Custom Image..."
+            self.combo_backdrop.blockSignals(True)
+            self.combo_backdrop.setCurrentText("Custom Image...")
+            self.combo_backdrop.blockSignals(False)
+            self._apply_backdrop_mode("image", record_undo=True)
+        if t_norm in ("both", "export"):
+            self._custom_save_bg_image_path = str(p)
+            self._custom_save_bg_pil = rgba
+            self.combo_save_bg.blockSignals(True)
+            self.combo_save_bg.setCurrentText("Custom Image...")
+            self.combo_save_bg.blockSignals(False)
+        self.lbl_status.setText(f"Custom background image loaded: {p.name}")
+        return True
+
+    def _browse_custom_bg_image(self, target: str) -> bool:
+        start_dir = ""
+        cur_p = self._custom_bg_image_path if target == "viewport" else (self._custom_save_bg_image_path or self._custom_bg_image_path)
+        if cur_p:
+            try:
+                start_dir = str(Path(cur_p).parent)
+            except Exception:
+                start_dir = ""
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Custom Background Image",
+            start_dir,
+            "Image files (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff);;All files (*.*)",
+        )
+        if not path:
+            return False
+        return self.set_custom_background_image(path, target=target)
+
+    def _apply_backdrop_mode(self, mode: str, *, record_undo: bool = True) -> None:
         self.welcome_widget.set_backdrop_mode(mode)
         self.viewport.set_backdrop_mode(mode)
         if self._vp_scene is not None:
@@ -5158,12 +5269,56 @@ class AtomicStudioQtWindow(QMainWindow):
             self.viewport.mark_geometry_dirty()
             self.viewport.update()
             self.viewport._overlay.update()
-            self._record_history_snapshot()
+            if record_undo:
+                self._record_history_snapshot()
             if need_preview:
                 self._preview_seq += 1
                 self._raw_preview_pil = None
                 self.viewport.clear_blender_preview()
                 self._request_blender_preview()
+
+    def _on_backdrop_changed(self, text: str) -> None:
+        raw = str(text or "Dark").strip()
+        if raw.lower() == "custom image...":
+            if self._custom_bg_pil is None:
+                self._skip_next_bg_activated = True
+                if not self._browse_custom_bg_image("viewport"):
+                    fallback = self._user_backdrop_choice if self._user_backdrop_choice != "Custom Image..." else "Dark"
+                    self.combo_backdrop.blockSignals(True)
+                    self.combo_backdrop.setCurrentText(fallback)
+                    self.combo_backdrop.blockSignals(False)
+                    return
+                return
+            self._user_backdrop_choice = "Custom Image..."
+            self._apply_backdrop_mode("image", record_undo=True)
+            return
+        self._user_backdrop_choice = raw
+        mode = raw.lower()
+        self._apply_backdrop_mode(mode, record_undo=True)
+
+    def _on_backdrop_activated(self, _index: int) -> None:
+        if self._skip_next_bg_activated:
+            self._skip_next_bg_activated = False
+            return
+        if self.combo_backdrop.currentText().strip().lower() == "custom image...":
+            self._browse_custom_bg_image("viewport")
+
+    def _on_save_bg_changed(self, text: str) -> None:
+        if str(text or "").strip().lower() == "custom image...":
+            has_img = (self._custom_save_bg_pil is not None) or (self._custom_bg_pil is not None)
+            if not has_img:
+                self._skip_next_save_bg_activated = True
+                if not self._browse_custom_bg_image("export"):
+                    self.combo_save_bg.blockSignals(True)
+                    self.combo_save_bg.setCurrentText("Transparent")
+                    self.combo_save_bg.blockSignals(False)
+
+    def _on_save_bg_activated(self, _index: int) -> None:
+        if self._skip_next_save_bg_activated:
+            self._skip_next_save_bg_activated = False
+            return
+        if self.combo_save_bg.currentText().strip().lower() == "custom image...":
+            self._browse_custom_bg_image("export")
 
     def _on_welcome_cycles_ready(self, frame_paths: Any) -> None:
         if isinstance(frame_paths, list) and frame_paths:
@@ -5375,8 +5530,10 @@ class AtomicStudioQtWindow(QMainWindow):
             "style": self.combo_style.currentText(),
             "texture": self.combo_texture.currentText(),
             "palette": self.combo_palette.currentText() if hasattr(self, "combo_palette") else "jmol",
-            "backdrop": self.combo_backdrop.currentText(),
+            "backdrop": self._user_backdrop_choice or self.combo_backdrop.currentText(),
+            "custom_bg_image": self._custom_bg_image_path,
             "save_bg": self.combo_save_bg.currentText(),
+            "custom_save_bg_image": self._custom_save_bg_image_path,
             "resolution_preset": self.combo_resolution.currentText(),
             "samples": int(self.spin_samples.value()),
             "auto_preview": bool(self.chk_auto_preview.isChecked()),
@@ -5414,14 +5571,29 @@ class AtomicStudioQtWindow(QMainWindow):
             pal = str(data.get("palette", "")).strip()
             if pal and self.combo_palette.findText(pal) >= 0:
                 self.combo_palette.setCurrentText(pal)
+            cbg = str(data.get("custom_bg_image", "") or "").strip()
+            if cbg and Path(cbg).is_file():
+                self.set_custom_background_image(cbg, target="viewport")
+            csbg = str(data.get("custom_save_bg_image", "") or "").strip()
+            if csbg and Path(csbg).is_file():
+                try:
+                    from PIL import Image
+
+                    self._custom_save_bg_image_path = csbg
+                    self._custom_save_bg_pil = Image.open(csbg).convert("RGBA")
+                except Exception:
+                    pass
             bd = str(data.get("backdrop", "")).strip()
             if bd and self.combo_backdrop.findText(bd) >= 0:
-                self.combo_backdrop.setCurrentText(bd)
-                self.welcome_widget.set_backdrop_mode(self.backdrop_mode)
-                self.viewport.set_backdrop_mode(self.backdrop_mode)
+                if bd.lower() != "custom image..." or self._custom_bg_pil is not None:
+                    self._user_backdrop_choice = bd
+                    self.combo_backdrop.setCurrentText(bd)
+                    self.welcome_widget.set_backdrop_mode(self.backdrop_mode)
+                    self.viewport.set_backdrop_mode(self.backdrop_mode)
             sb = str(data.get("save_bg", "")).strip()
             if sb and self.combo_save_bg.findText(sb) >= 0:
-                self.combo_save_bg.setCurrentText(sb)
+                if sb.lower() != "custom image..." or self._custom_save_bg_pil is not None or self._custom_bg_pil is not None:
+                    self.combo_save_bg.setCurrentText(sb)
             rp = str(data.get("resolution_preset", "")).strip()
             if rp and rp in JOURNAL_PRESETS and self.combo_resolution.findText(rp) >= 0:
                 self.combo_resolution.setCurrentText(rp)
@@ -6707,6 +6879,7 @@ class AtomicStudioQtWindow(QMainWindow):
             "res_h": int(self._res_h),
             "dpi": int(self._target_dpi),
             "save_bg": self.save_bg_mode,
+            "custom_save_bg_image": self._custom_save_bg_pil if self._custom_save_bg_pil is not None else self._custom_bg_pil,
             "dark_backdrop": self._is_dark_backdrop(),
             "scale_bar": bool(self.chk_scale_bar.isChecked()),
             "show_axes": bool(self.chk_show_axes.isChecked()),
@@ -6869,7 +7042,11 @@ class AtomicStudioQtWindow(QMainWindow):
                             r_h,
                             dark_backdrop=overlay_dark,
                         )
-                    final_img = composite_export_background(out_img, save_bg)
+                    final_img = composite_export_background(
+                        out_img,
+                        save_bg,
+                        custom_bg_image=rs.get("custom_save_bg_image"),
+                    )
                     final_img.save(target_path, format="PNG", dpi=(r_dpi, r_dpi))
                     self.viewport.set_blender_preview(final_img)
                 except Exception as exc:
@@ -6895,8 +7072,13 @@ class AtomicStudioQtWindow(QMainWindow):
         base_out = Path(cfg.output_path).expanduser() if cfg.output_path.strip() else in_path.with_suffix(".png")
         panel_png = base_out.with_name(f"{base_out.stem}_panel.png")
         save_bg = self.save_bg_mode
-        dark_bg = save_bg != "white"
-        transparent_panel = save_bg == "transparent"
+        panel_custom_bg = self._custom_save_bg_pil if self._custom_save_bg_pil is not None else self._custom_bg_pil
+        dark_bg = (
+            bool(getattr(self.viewport, "_custom_bg_is_dark", True))
+            if save_bg == "image"
+            else (save_bg != "white")
+        )
+        transparent_panel = save_bg in ("transparent", "image")
         panel_struct = dict(self._structure_cache) if self._structure_cache is not None else None
         panel_style = self._resolve_style_dict(for_dark_bg=dark_bg) if panel_struct else None
         panel_crop_z = self._parse_crop_z_tuple()
@@ -7107,7 +7289,7 @@ class AtomicStudioQtWindow(QMainWindow):
                     dark_backdrop=dark_bg,
                     transparent_bg=transparent_panel,
                 )
-                composite_export_background(panel_img, save_bg).save(
+                composite_export_background(panel_img, save_bg, custom_bg_image=panel_custom_bg).save(
                     panel_png,
                     format="PNG",
                     dpi=(panel_dpi, panel_dpi),
@@ -7153,6 +7335,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self._set_busy(True, f"Batch rendering 0/{len(in_paths)}...")
 
         save_bg = self.save_bg_mode
+        batch_custom_bg = self._custom_save_bg_pil if self._custom_save_bg_pil is not None else self._custom_bg_pil
         eff_style = cfg.style
         fin_key = self.combo_texture.currentText().strip().lower()
         save_dark_cell = save_bg == "dark"
@@ -7269,7 +7452,7 @@ class AtomicStudioQtWindow(QMainWindow):
                     return
                 if outp.is_file():
                     if save_bg != "transparent":
-                        composite_export_background(Image.open(outp), save_bg).save(
+                        composite_export_background(Image.open(outp), save_bg, custom_bg_image=batch_custom_bg).save(
                             outp,
                             format="PNG",
                             dpi=(self._target_dpi, self._target_dpi),
@@ -7497,10 +7680,14 @@ class AtomicStudioQtWindow(QMainWindow):
             if "samples" in snap:
                 self.spin_samples.setValue(max(1, min(512, int(snap["samples"]))))
             bd_val = snap.get("backdrop")
-            if isinstance(bd_val, str) and bd_val in ("Dark", "White", "Transparent"):
-                self.combo_backdrop.setCurrentText(bd_val)
+            if isinstance(bd_val, str) and self.combo_backdrop.findText(bd_val) >= 0:
+                if bd_val != "Custom Image..." or self._custom_bg_pil is not None:
+                    self.combo_backdrop.setCurrentText(bd_val)
+                else:
+                    self.combo_backdrop.setCurrentText("Dark")
             else:
                 self.combo_backdrop.setCurrentText("Dark" if snap.get("dark", True) else "White")
+            self._user_backdrop_choice = self.combo_backdrop.currentText()
             sb_val = snap.get("save_bg")
             if isinstance(sb_val, str) and sb_val:
                 if self.combo_save_bg.findText(sb_val) < 0 and sb_val.startswith("#") and len(sb_val) == 7:

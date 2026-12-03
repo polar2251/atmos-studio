@@ -2956,7 +2956,11 @@ class TestAtmosStudio(unittest.TestCase):
         render_atom_labels_and_selection_overlay(img, vp, 600, 600, draw_labels=True, draw_selection=False)
         render_annotations_overlay(img, vp, 600, 600, dark_backdrop=True)
         render_legend_overlay(img, vp, 600, 600, dark_backdrop=True)
-        self.assertGreater(int(np.count_nonzero(np.asarray(img)[:, :, 3] > 0)), 400)
+        alpha_arr = np.asarray(img)[:, :, 3]
+        self.assertGreater(int(np.count_nonzero(alpha_arr > 0)), 400)
+        # Translucent frosted-glass legend card should leave semi-transparent backdrop pixels alongside solid orbs/text
+        self.assertTrue(bool(np.any((alpha_arr >= 120) & (alpha_arr <= 200))))
+        self.assertTrue(bool(np.any(alpha_arr >= 230)))
 
         # 3. CLI & AI Copilot flags
         parser = build_parser()

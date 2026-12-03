@@ -118,8 +118,13 @@ QComboBox QAbstractItemView {{
     background-color: {PALETTE["surface"]};
     color: {PALETTE["text"]};
     border: 1px solid {PALETTE["border"]};
+    padding: 2px;
     selection-background-color: {PALETTE["accent_pressed"]};
     selection-color: #FFFFFF;
+}}
+QComboBox QAbstractItemView::item {{
+    min-height: 22px;
+    padding: 3px 8px;
 }}
 
 QPushButton, QToolButton {{
@@ -132,12 +137,12 @@ QPushButton, QToolButton {{
 }}
 
 QFrame#ToolbarFrame QPushButton, QFrame#ToolbarFrame QToolButton {{
-    padding: 3px 5px;
+    padding: 3px 3px;
     font-size: 8pt;
 }}
 
 QFrame#ToolbarFrame QComboBox {{
-    padding: 2px 5px;
+    padding: 2px 4px;
     font-size: 8pt;
 }}
 

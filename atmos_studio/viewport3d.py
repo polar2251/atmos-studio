@@ -2302,6 +2302,33 @@ def render_atom_labels_and_selection_overlay(
             )
 
 
+def _make_legend_orb_patch(diameter_px: int, rgb: tuple[int, int, int], dark_backdrop: bool) -> Any:
+    """Create a 3D shaded glossy sphere RGBA ``PIL.Image`` swatch of ``diameter_px``."""
+    n = max(12, int(diameter_px))
+    coords = np.linspace(-1.08, 1.08, n, dtype=np.float32)
+    yy, xx = np.meshgrid(coords, coords, indexing="ij")
+    rr = np.sqrt(xx * xx + yy * yy)
+    inside = np.clip((1.0 - rr) * (n * 0.45) + 0.5, 0.0, 1.0)
+    nz = np.sqrt(np.maximum(0.0, 1.0 - np.minimum(1.0, rr) ** 2))
+    # Key light from upper-left front (-0.38, -0.46, 0.80)
+    lx, ly, lz = -0.38, -0.46, 0.802
+    ndotl = np.maximum(0.0, xx * lx + yy * ly + nz * lz)
+    hx, hy, hz = -0.215, -0.260, 0.941
+    ndoth = np.maximum(0.0, xx * hx + yy * hy + nz * hz)
+    spec = (ndoth ** 26) * 0.55 + (ndoth ** 6) * 0.14
+    diffuse = 0.34 + 0.72 * ndotl
+    base = np.array(rgb, dtype=np.float32).reshape(1, 1, 3)
+    shaded = np.clip(base * diffuse[:, :, None] + 255.0 * spec[:, :, None], 0.0, 255.0)
+    # Subtle rim definition near silhouette edge
+    rim = np.exp(-((rr - 0.94) ** 2) / 0.008) * (0.22 if dark_backdrop else 0.16)
+    rim_target = 240.0 if dark_backdrop else 25.0
+    shaded = np.clip(shaded * (1.0 - rim[:, :, None]) + rim_target * rim[:, :, None], 0.0, 255.0)
+    rgba = np.zeros((n, n, 4), dtype=np.uint8)
+    rgba[:, :, :3] = shaded.astype(np.uint8)
+    rgba[:, :, 3] = np.clip(inside * 255.0, 0.0, 255.0).astype(np.uint8)
+    return Image.fromarray(rgba, mode="RGBA")
+
+
 def render_legend_overlay(
     target_img: Any,
     vp: ViewportScene,
@@ -2309,7 +2336,7 @@ def render_legend_overlay(
     res_h: int,
     dark_backdrop: bool = True,
 ) -> None:
-    """Composite a compact publication-ready element/site color legend onto ``target_img``."""
+    """Composite a translucent frosted-glass legend with 3D sphere orbs onto ``target_img``."""
     if not _HAS_PIL or target_img is None or len(vp.symbols) == 0:
         return
     entries: list[tuple[str, str]] = []
@@ -2330,47 +2357,58 @@ def render_legend_overlay(
 
     fw, fh = target_img.size
     s = _overlay_scale(fw, fh)
-    draw = ImageDraw.Draw(target_img, "RGBA")
     font_px = max(11, int(round(min(fw, fh) * 0.023)))
     font = _load_overlay_font(font_px)
     if font is None:
         return
+
+    overlay = Image.new("RGBA", (fw, fh), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay, "RGBA")
     pad_edge = max(14.0, min(fw, fh) * 0.03)
-    swatch_d = max(10.0, font_px * 0.78)
-    row_h = max(font_px + 5.0 * s, swatch_d + 4.0 * s)
-    inner_x = 10.0 * s
-    inner_y = 8.0 * s
+    swatch_d = max(12.0, font_px * 0.92)
+    row_h = max(font_px + 6.0 * s, swatch_d + 5.0 * s)
+    inner_x = 12.0 * s
+    inner_y = 9.0 * s
     max_tw = max((draw.textbbox((0, 0), lbl, font=font)[2] for lbl, _ in entries), default=24)
-    card_w = inner_x * 2.0 + swatch_d + 8.0 * s + max_tw
+    card_w = inner_x * 2.0 + swatch_d + 9.0 * s + max_tw
     card_h = inner_y * 2.0 + row_h * len(entries)
     bx0, by0 = pad_edge, pad_edge
     bx1, by1 = bx0 + card_w, by0 + card_h
+    rad = max(8, int(round(9.0 * s)))
 
-    bg_col = (15, 23, 42, 200) if dark_backdrop else (248, 250, 252, 224)
+    # Soft ambient drop shadow beneath glass card
+    sh_off = max(2, int(round(2.5 * s)))
+    draw.rounded_rectangle(
+        (bx0 + max(1.0, s * 0.8), by0 + sh_off, bx1 + max(1.0, s * 0.8), by1 + sh_off),
+        radius=rad,
+        fill=(0, 0, 0, 52 if dark_backdrop else 28),
+    )
+
+    # Translucent frosted-glass backdrop (~66-69% opacity)
+    bg_col = (15, 23, 42, 168) if dark_backdrop else (248, 250, 252, 176)
     fg_col = (248, 250, 252, 245) if dark_backdrop else (15, 23, 42, 245)
-    border_col = (51, 65, 85, 215) if dark_backdrop else (148, 163, 184, 215)
+    border_col = (148, 163, 184, 84) if dark_backdrop else (100, 116, 139, 92)
     draw.rounded_rectangle(
         (bx0, by0, bx1, by1),
-        radius=max(6, int(round(6.0 * s))),
+        radius=rad,
         fill=bg_col,
         outline=border_col,
         width=max(1, int(round(s))),
     )
-    sw_outline = (226, 232, 240, 200) if dark_backdrop else (30, 41, 59, 180)
+
+    sw_px = max(12, int(round(swatch_d)))
     for k, (lbl, hex_c) in enumerate(entries):
-        ry = by0 + inner_y + k * row_h + (row_h - swatch_d) * 0.5
+        ry = by0 + inner_y + k * row_h + (row_h - sw_px) * 0.5
         sx0 = bx0 + inner_x
-        sr, sg, sb = _hex_to_rgb(hex_c)
-        draw.ellipse(
-            (sx0, ry, sx0 + swatch_d, ry + swatch_d),
-            fill=(sr, sg, sb, 255),
-            outline=sw_outline,
-            width=max(1, int(round(s))),
-        )
+        orb = _make_legend_orb_patch(sw_px, _hex_to_rgb(hex_c), dark_backdrop=dark_backdrop)
+        overlay.alpha_composite(orb, (int(round(sx0)), int(round(ry))))
         tb = draw.textbbox((0, 0), lbl, font=font)
-        tx = sx0 + swatch_d + 8.0 * s - tb[0]
+        tx = sx0 + swatch_d + 9.0 * s - tb[0]
         ty = by0 + inner_y + k * row_h + (row_h - (tb[3] - tb[1])) * 0.5 - tb[1]
         draw.text((tx, ty), lbl, font=font, fill=fg_col)
+
+    composed = Image.alpha_composite(target_img.convert("RGBA"), overlay)
+    target_img.paste(composed if target_img.mode == "RGBA" else composed.convert(target_img.mode))
 
 
 def choose_scale_bar_angstrom(

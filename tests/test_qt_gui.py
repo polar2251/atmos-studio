@@ -491,7 +491,8 @@ class TestQtGui(unittest.TestCase):
                 self.assertEqual(win.combo_style.currentText(), str(style_p))
                 self.assertTrue(win.chk_polyhedra.isChecked())
                 self.assertEqual(win._light_atom_indices, {0})
-                self.assertEqual(win.combo_backdrop.currentText(), "White")
+                self.assertEqual(win.combo_backdrop.currentText(), "Dark")
+                self.assertEqual(win._user_backdrop_choice, "Dark")
                 self.assertEqual(win.combo_save_bg.currentText(), "Transparent")
                 self.assertEqual(win.spin_samples.value(), 96)
                 self.assertEqual(win._view_file_value, str(view_p))
@@ -1409,6 +1410,61 @@ class TestQtGui(unittest.TestCase):
             self.assertIn("wrap", ctx["camera"])
             self.assertIn("has_forces", ctx)
             self.assertIn("has_magmoms", ctx)
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_dev_preset_disables_outline_backdrop_default_and_custom_image(self) -> None:
+        import tempfile
+        from PIL import Image
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow, composite_export_background
+
+        win = AtomicStudioQtWindow(
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            self.assertEqual(win.combo_backdrop.currentText(), "Dark")
+            self.assertEqual(win.combo_backdrop.findText("Custom Image..."), 3)
+            self.assertEqual(win.combo_save_bg.findText("Custom Image..."), 3)
+            self.assertGreaterEqual(win.combo_backdrop.maxVisibleItems(), 4)
+            self.assertGreaterEqual(win.combo_backdrop.view().minimumHeight(), 112)
+            self.assertGreaterEqual(win.combo_save_bg.view().minimumHeight(), 112)
+
+            win.chk_selection_outline.setChecked(True)
+            win.load_builtin_sample("ch3oh_cu111", apply_preset=True)
+            ok = _process_until(
+                self.app,
+                lambda: win._structure_cache is not None
+                and win._vp_scene is not None
+                and win._active_dev_sample_key == "ch3oh_cu111"
+                and not win.chk_selection_outline.isChecked(),
+            )
+            self.assertTrue(ok, "Dev preset should finish loading and disable selection outline")
+            self.assertFalse(win.chk_selection_outline.isChecked())
+            self.assertFalse(win._vp_scene.show_selection_highlight)
+            self.assertEqual(win.combo_backdrop.currentText(), "Dark")
+
+            with tempfile.TemporaryDirectory() as tmp:
+                bg_png = Path(tmp) / "lab_bg.png"
+                Image.new("RGBA", (64, 48), (42, 98, 164, 255)).save(bg_png)
+                loaded = win.set_custom_background_image(bg_png)
+                self.assertTrue(loaded)
+                self.app.processEvents()
+                self.assertEqual(win.backdrop_mode, "image")
+                self.assertEqual(win.viewport.backdrop_mode, "image")
+                self.assertEqual(win.welcome_widget.backdrop_mode, "image")
+                self.assertIsNotNone(win.viewport._custom_bg_pixmap)
+                self.assertIsNotNone(win.welcome_widget._custom_bg_pixmap)
+                self.assertEqual(win.combo_save_bg.currentText(), "Custom Image...")
+
+                fg = Image.new("RGBA", (40, 40), (0, 0, 0, 0))
+                fg.putpixel((20, 20), (220, 60, 40, 255))
+                out = composite_export_background(fg, win.save_bg_mode, custom_bg_image=win._custom_save_bg_pil)
+                self.assertEqual(out.size, (40, 40))
+                self.assertEqual(out.getpixel((0, 0)), (42, 98, 164, 255))
+                self.assertEqual(out.getpixel((20, 20)), (220, 60, 40, 255))
         finally:
             win.close()
             self.app.processEvents()
