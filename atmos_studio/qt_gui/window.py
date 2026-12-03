@@ -163,6 +163,9 @@ from atmos_studio.viewport3d import (
 
 N_WELCOME_FRAMES = 48
 
+# Temporary Dev/Examples tab toggle; set False or remove _build_dev_tab() before final release
+ENABLE_DEV_TAB: bool = True
+
 ATMOS_CITATION_TEXT = (
     "If you use ATMOS in a scientific publication, please cite:\n"
     "Huiyeol Lee and Joonhee Kang, ATMOS: Atomic Modeling Studio, "
@@ -1076,20 +1079,7 @@ class _WelcomeScreen(QWidget):
         self.lbl_formats.setStyleSheet("font-size: 8.5pt; color: #64748B; margin-bottom: 10px;")
         layout.addWidget(self.lbl_formats)
 
-        pills_row = QHBoxLayout()
-        pills_row.setSpacing(10)
-        pills_row.addStretch(1)
         self.sample_buttons: dict[str, QPushButton] = {}
-        for key, label in (("cu_bulk", "Cu Bulk"), ("water_box", "Water Box"), ("co_pt111", "CO / Pt(111)")):
-            btn = QPushButton(label)
-            btn.setProperty("pill", "true")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip(f"Load built-in showcase structure: {label}")
-            btn.clicked.connect(lambda _checked=False, k=key: self.sample_requested.emit(k))
-            pills_row.addWidget(btn)
-            self.sample_buttons[key] = btn
-        pills_row.addStretch(1)
-        layout.addLayout(pills_row)
 
         self.lbl_cite = QLabel("Using ATMOS in a publication? Please cite Lee & Kang, Data Intelligence Lab @ PNU")
         self.lbl_cite.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1273,6 +1263,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self._ai_style_overrides: dict[str, Any] = {}
         self._annotations: list[dict[str, Any]] = []
         self._camera_bookmarks: dict[str, dict[str, Any]] = {}
+        self.dev_sample_buttons: dict[str, QPushButton] = {}
         self._ai_providers: list[AiProviderInfo] = []
         self._ai_chat_history: list[tuple[str, str]] = []
         self._ai_req_seq: int = 0
@@ -1440,12 +1431,14 @@ class AtomicStudioQtWindow(QMainWindow):
         self.lammps_row_widget.hide()
         sb_layout.addWidget(self.lammps_row_widget)
 
-        # Tabs: View / Select / Scene / Agent
+        # Tabs: View / Select / Scene / Agent (/ temporary Dev)
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_view_tab(), "View")
         self.tabs.addTab(self._build_select_tab(), "Select")
         self.tabs.addTab(self._build_scene_tab(), "Scene")
         self.tabs.addTab(self._build_ai_tab(), "Agent")
+        if ENABLE_DEV_TAB:
+            self.tabs.addTab(self._build_dev_tab(), "Dev")
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
         sb_layout.addWidget(self.tabs, 1)
 
@@ -3954,10 +3947,44 @@ class AtomicStudioQtWindow(QMainWindow):
             if self._prompt_missing_blender:
                 self.lbl_status.setText("Blender not auto-detected — OpenGL 3D works; set Blender path in Scene tab for Cycles.")
 
+    def _build_dev_tab(self) -> QWidget:
+        """Temporary Dev / Examples tab (easy to remove via ``ENABLE_DEV_TAB``)."""
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(8)
+
+        card = QFrame()
+        card.setObjectName("CardGroup")
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(8, 8, 8, 8)
+        cl.setSpacing(6)
+        hdr = QLabel("DEV / EXAMPLES (TEMP)")
+        hdr.setObjectName("SectionHeader")
+        cl.addWidget(hdr)
+
+        note = QLabel("Temporary sample presets for development & testing.")
+        note.setObjectName("MutedLabel")
+        note.setWordWrap(True)
+        cl.addWidget(note)
+
+        self.dev_sample_buttons = {}
+        for key, label in (("cu_bulk", "Cu Bulk"), ("water_box", "Water Box"), ("co_pt111", "CO / Pt(111)")):
+            btn = QPushButton(label)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(f"Load built-in showcase structure: {label}")
+            btn.clicked.connect(lambda _checked=False, k=key: self.load_builtin_sample(k))
+            cl.addWidget(btn)
+            self.dev_sample_buttons[key] = btn
+
+        lay.addWidget(card)
+        lay.addStretch(1)
+        return self._wrap_scroll(inner)
+
     # ---- Tab & Navigation Helpers ----
     def switch_tab(self, name: str) -> None:
-        mapping = {"view": 0, "select": 1, "scene": 2, "agent": 3, "assist": 3, "ai": 3}
-        idx = mapping.get(name.strip().lower(), 0)
+        mapping = {"view": 0, "select": 1, "scene": 2, "agent": 3, "assist": 3, "ai": 3, "dev": 4, "examples": 4}
+        idx = min(max(0, self.tabs.count() - 1), mapping.get(name.strip().lower(), 0))
         self.tabs.setCurrentIndex(idx)
 
     def changeEvent(self, event: Any) -> None:

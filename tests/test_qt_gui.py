@@ -50,10 +50,10 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Welcome screen & 3 sample pills + live OpenGL 4-atom emblem
+            # 1. Clean Welcome screen (samples moved into temporary Dev tab) + live OpenGL 4-atom emblem
             self.assertIs(win.canvas_stack.currentWidget(), win.welcome_widget)
-            pill_texts = [b.text() for b in win.welcome_widget.sample_buttons.values()]
-            self.assertEqual(pill_texts, ["Cu Bulk", "Water Box", "CO / Pt(111)"])
+            self.assertEqual(win.welcome_widget.sample_buttons, {})
+            self.assertEqual([b.text() for b in win.dev_sample_buttons.values()], ["Cu Bulk", "Water Box", "CO / Pt(111)"])
             self.assertEqual(win.combo_backdrop.currentText(), "Dark")
             self.assertEqual(win.combo_save_bg.currentText(), "Transparent")
             self.assertIs(win.welcome_widget.emblem_box.currentWidget(), win.welcome_widget.emblem_box.gl_emblem)
@@ -73,8 +73,8 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(len(win._structure_cache["symbols"]), 108)
             self.assertGreater(len(preview_calls), 0)
 
-            # 3. Switch View / Select / Scene tabs
-            for tab_name, expected_idx in (("select", 1), ("scene", 2), ("view", 0)):
+            # 3. Switch View / Select / Scene / Dev tabs
+            for tab_name, expected_idx in (("select", 1), ("scene", 2), ("dev", 4), ("view", 0)):
                 win.switch_tab(tab_name)
                 self.app.processEvents()
                 self.assertEqual(win.tabs.currentIndex(), expected_idx)

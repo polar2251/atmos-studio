@@ -79,7 +79,7 @@ QTabBar::tab {{
     border-bottom: none;
     border-top-left-radius: 5px;
     border-top-right-radius: 5px;
-    padding: 5px 14px;
+    padding: 5px 9px;
     margin-right: 2px;
     font-weight: 600;
 }}
