@@ -186,8 +186,8 @@ class BlenderPreviewWorker:
                 wire_cmd["action"] = "render"
                 wire_cmd["mode"] = "final"
                 wire_cmd["seq"] = seq
-                wire_cmd["scene_key"] = "final"
-                wire_cmd["geom_key"] = "final"
+                wire_cmd["scene_key"] = str(payload.get("scene_key") or "final")
+                wire_cmd["geom_key"] = str(payload.get("geom_key") or wire_cmd["scene_key"])
                 proc.stdin.write(json.dumps(wire_cmd) + "\n")
                 proc.stdin.flush()
 

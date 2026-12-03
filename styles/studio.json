@@ -133,6 +133,8 @@
     "film_transparent": true,
     "file_format": "PNG",
     "color_mode": "RGBA",
-    "color_depth": "8"
+    "color_depth": "8",
+    "view_transform": "AgX",
+    "look": "AgX - Medium High Contrast"
   }
 }

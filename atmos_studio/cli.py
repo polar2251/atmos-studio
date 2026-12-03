@@ -173,35 +173,96 @@ def _parse_crop_z_opt(val: str | None) -> tuple[float, float] | None:
     raise ValueError(f"Invalid --crop-z value: {val!r}")
 
 
+CLI_RESOLUTION_PRESETS: dict[str, tuple[int, int, int]] = {
+    "nature_1col": (1051, 1051, 300),
+    "nature_2col": (2161, 1440, 300),
+    "acs_1col": (1950, 1950, 600),
+    "acs_2col": (4200, 2400, 600),
+}
+
+
+def _parse_cli_resolution(tokens: list[str] | tuple[str, ...] | None) -> tuple[tuple[int, int] | None, int | None]:
+    """Parse ``--resolution`` as either two integers ``W H``, ``WxH``, or a named journal preset."""
+    if not tokens:
+        return None, None
+    vals = [str(t).strip() for t in tokens if str(t).strip()]
+    if not vals:
+        return None, None
+    if len(vals) == 1:
+        raw = vals[0]
+        key = raw.lower().replace("-", "_").replace(" ", "_")
+        if key in CLI_RESOLUTION_PRESETS:
+            w, h, dpi = CLI_RESOLUTION_PRESETS[key]
+            return (w, h), dpi
+        from atmos_studio.core.config import JOURNAL_PRESETS
+
+        for pname, (pw, ph, pdpi) in JOURNAL_PRESETS.items():
+            if pname.lower() == raw.lower():
+                return (pw, ph), pdpi
+        norm = raw.lower().replace("×", "x")
+        if "x" in norm:
+            parts = norm.split("x", 1)
+            if len(parts) == 2 and parts[0].strip().isdigit() and parts[1].strip().isdigit():
+                w, h = int(parts[0].strip()), int(parts[1].strip())
+                if w >= 16 and h >= 16:
+                    return (w, h), None
+        raise ValueError(
+            f"Invalid --resolution preset or size: {raw!r}. "
+            "Use 'W H', 'WxH', or one of: nature_1col, nature_2col, acs_1col, acs_2col."
+        )
+    if len(vals) == 2:
+        try:
+            w, h = int(vals[0]), int(vals[1])
+        except ValueError as exc:
+            raise ValueError(f"Invalid --resolution dimensions: {vals!r}") from exc
+        if w < 16 or h < 16:
+            raise ValueError(f"Resolution must be >= 16x16, got {w}x{h}.")
+        return (w, h), None
+    raise ValueError(f"--resolution expects 1 preset/WxH token or 2 integers (W H), got {len(vals)} tokens.")
+
+
+class _ResolutionAction(argparse.Action):
+    """Parse ``--resolution`` into ``[W, H]`` ints and record inferred preset DPI."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        try:
+            res, inferred_dpi = _parse_cli_resolution(values)
+        except ValueError as exc:
+            parser.error(str(exc))
+            return
+        setattr(namespace, self.dest, [int(res[0]), int(res[1])] if res is not None else None)
+        if inferred_dpi is not None:
+            setattr(namespace, "_inferred_dpi", int(inferred_dpi))
+
+
 def _postprocess_rendered_png(
     out_png: Path,
     payload: dict[str, Any],
     style_dict: dict[str, Any],
     args: argparse.Namespace,
 ) -> None:
-    """Apply emitter optical halos and background compositing after a CLI Blender render."""
+    """Apply emitter optical halos, annotations, background compositing, and DPI metadata."""
     if not out_png.is_file():
         return
     eff_bg = str(getattr(args, "background", None) or (style_dict.get("render", {}) or {}).get("background", "transparent") or "transparent").strip()
+    target_dpi_raw = getattr(args, "dpi", None)
+    target_dpi = max(72, int(target_dpi_raw)) if target_dpi_raw is not None else None
 
-    from atmos_studio.viewport3d import (
-        ViewportScene,
-        preset_to_quat,
-        render_annotations_overlay,
-        render_emitter_glow_underlay,
+    raw_lights: list[Any] = []
+    if isinstance(payload.get("light_sources"), list):
+        raw_lights.extend(payload["light_sources"])
+    if isinstance(style_dict, dict) and isinstance(style_dict.get("light_sources"), list):
+        raw_lights.extend(style_dict["light_sources"])
+    has_halos = any(isinstance(lc, dict) and float(lc.get("halo", 0.0)) > 0.01 for lc in raw_lights)
+    has_annotations = bool(payload.get("annotations")) or (
+        isinstance(style_dict, dict) and bool(style_dict.get("annotations"))
     )
 
-    vp = ViewportScene.from_neutral_dict(
-        payload,
-        style=style_dict,
-        radius_scale=float(getattr(args, "radius_scale", 1.0)),
-        bonds_mode=getattr(args, "bonds", None),
-        bond_color=getattr(args, "bond_color", None),
-        show_cell=not bool(getattr(args, "no_cell", False)),
-    )
-    has_halos = any(float(lc.get("halo", 0.0)) > 0.01 for lc in vp.light_sources)
-    has_annotations = bool(vp.annotations)
     if not has_halos and not has_annotations and eff_bg.lower() == "transparent":
+        if target_dpi is not None:
+            from atmos_studio.core.config import embed_png_dpi
+
+            embed_png_dpi(out_png, target_dpi)
         return
 
     from PIL import Image
@@ -212,6 +273,21 @@ def _postprocess_rendered_png(
         img = im_in.convert("RGBA")
 
     if has_halos or has_annotations:
+        from atmos_studio.viewport3d import (
+            ViewportScene,
+            preset_to_quat,
+            render_annotations_overlay,
+            render_emitter_glow_underlay,
+        )
+
+        vp = ViewportScene.from_neutral_dict(
+            payload,
+            style=style_dict,
+            radius_scale=float(getattr(args, "radius_scale", 1.0)),
+            bonds_mode="none",
+            bond_color=getattr(args, "bond_color", None),
+            show_cell=not bool(getattr(args, "no_cell", False)),
+        )
         res_x, res_y = img.size
         aspect = res_x / max(1, res_y)
         crop_z = _parse_crop_z_opt(getattr(args, "crop_z", None))
@@ -238,12 +314,22 @@ def _postprocess_rendered_png(
         img = composite_rgba_background(img, eff_bg)
 
     save_kwargs: dict[str, Any] = {"format": "PNG"}
-    if dpi_meta is not None:
+    if target_dpi is not None:
+        save_kwargs["dpi"] = (target_dpi, target_dpi)
+    elif dpi_meta is not None:
         save_kwargs["dpi"] = dpi_meta
     img.save(out_png, **save_kwargs)
 
 
 def cmd_render(args: argparse.Namespace) -> int:
+    raw_res = getattr(args, "resolution", None)
+    if isinstance(raw_res, (list, tuple)) and len(raw_res) == 2 and all(isinstance(v, int) for v in raw_res):
+        resolved_res: tuple[int, int] | None = (int(raw_res[0]), int(raw_res[1]))
+        inferred_dpi = getattr(args, "_inferred_dpi", None)
+    else:
+        resolved_res, inferred_dpi = _parse_cli_resolution(raw_res)
+    explicit_dpi = getattr(args, "dpi", None)
+    eff_dpi = int(explicit_dpi) if explicit_dpi is not None else inferred_dpi
     style_path = resolve_style_path(args.style)
     style_dict = copy.deepcopy(json.loads(style_path.read_text(encoding="utf-8")))
     blender_exe = find_blender_executable(args.blender)
@@ -450,7 +536,7 @@ def cmd_render(args: argparse.Namespace) -> int:
             from atmos_studio.viewport3d import ViewportScene, preset_to_quat, quat_to_axes
 
             def_res = (style_dict.get("camera", {}) or {}).get("default_resolution", [1400, 1400])
-            res_w, res_h = (int(args.resolution[0]), int(args.resolution[1])) if args.resolution else (int(def_res[0]), int(def_res[1]))
+            res_w, res_h = resolved_res if resolved_res is not None else (int(def_res[0]), int(def_res[1]))
             aspect = res_w / max(1, res_h)
             crop_z = _parse_crop_z_opt(args.crop_z)
             vp = ViewportScene.from_neutral_dict(
@@ -555,8 +641,8 @@ def cmd_render(args: argparse.Namespace) -> int:
             blender_args.extend(["--save-blend", str(args.save_blend.resolve())])
         if args.crop_z is not None:
             blender_args.extend(["--crop-z", args.crop_z])
-        if args.resolution is not None:
-            blender_args.extend(["--resolution", str(args.resolution[0]), str(args.resolution[1])])
+        if resolved_res is not None:
+            blender_args.extend(["--resolution", str(resolved_res[0]), str(resolved_res[1])])
         if args.samples is not None:
             blender_args.extend(["--samples", str(args.samples)])
         if eff_bonds is not None:
@@ -579,6 +665,8 @@ def cmd_render(args: argparse.Namespace) -> int:
         proc = subprocess.run(blender_args, env=env, **_subprocess_no_window_kwargs())
         if proc.returncode == 0 and args.out is not None and not getattr(args, "raw_rgba", False):
             post_args = argparse.Namespace(**vars(args))
+            post_args.resolution = list(resolved_res) if resolved_res is not None else None
+            post_args.dpi = eff_dpi
             post_args.view = eff_view_arg
             post_args.fit_view = eff_fit_view
             post_args.radius_scale = eff_radius_scale
@@ -1774,7 +1862,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--save-blend", type=Path, default=None, help="Save Blender .blend scene")
     p_ren.add_argument("--replicate", nargs=3, type=int, default=[1, 1, 1], metavar=("NX", "NY", "NZ"))
     p_ren.add_argument("--crop-z", default=None, help="auto or bot,top margin in Angstrom")
-    p_ren.add_argument("--resolution", nargs=2, type=int, default=None, metavar=("W", "H"))
+    p_ren.add_argument(
+        "--resolution",
+        nargs="+",
+        action=_ResolutionAction,
+        default=None,
+        metavar="W [H]",
+        help="Output pixel dimensions ('W H', 'WxH') or journal preset (nature_1col, nature_2col, acs_1col, acs_2col)",
+    )
+    p_ren.add_argument("--dpi", type=int, default=None, help="Output PNG DPI metadata (auto-set by journal presets)")
     p_ren.add_argument("--samples", type=int, default=None, help="Override Cycles samples")
     p_ren.add_argument("--bonds", choices=["table", "auto", "none"], default=None)
     p_ren.add_argument("--bond-color", choices=["style", "single", "bicolor"], default=None)

@@ -2679,6 +2679,69 @@ class TestAtmosStudio(unittest.TestCase):
         )
         self.assertIsNotNone(vis_d)
 
+    def test_tier0_cli_presets_lazy_convert_agx_and_600dpi_overlays(self) -> None:
+        import subprocess
+        import sys
+        from PIL import Image
+        import numpy as np
+
+        from atmos_studio.cli import _parse_cli_resolution, build_parser, resolve_style_path
+        from atmos_studio.viewport3d import (
+            ViewportScene,
+            render_annotations_overlay,
+            render_colorbar_overlay,
+            render_reference_axes_overlay,
+            render_scale_bar_overlay,
+        )
+
+        # 1. Named presets and explicit WxH in _parse_cli_resolution and build_parser
+        self.assertEqual(_parse_cli_resolution(["nature_1col"]), ((1051, 1051), 300))
+        self.assertEqual(_parse_cli_resolution(["acs_2col"]), ((4200, 2400), 600))
+        self.assertEqual(_parse_cli_resolution(["1400x1200"]), ((1400, 1200), None))
+        self.assertEqual(_parse_cli_resolution(["1600", "900"]), ((1600, 900), None))
+        with self.assertRaises(ValueError):
+            _parse_cli_resolution(["not_a_preset"])
+        p_preset = build_parser().parse_args(["render", "dummy.vasp", "--resolution", "acs_1col"])
+        self.assertEqual(p_preset.resolution, [1950, 1950])
+        self.assertEqual(getattr(p_preset, "_inferred_dpi", None), 600)
+
+        # 2. Lazy ASE import in atmos_studio.convert
+        proc = subprocess.run(
+            [sys.executable, "-c", "import sys, atmos_studio.convert; assert 'ase' not in sys.modules"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+        # 3. AgX enabled in studio and ball_and_stick styles
+        for sname in ("studio", "ball_and_stick"):
+            st = json.loads(resolve_style_path(sname).read_text(encoding="utf-8"))
+            self.assertEqual(st.get("render", {}).get("view_transform"), "AgX")
+
+        # 4. 600-DPI overlay scaling removes tight pixel caps
+        big = Image.new("RGBA", (2400, 2400), (20, 24, 30, 255))
+        _, _, hit_r = render_reference_axes_overlay(big, (1.0, 0.0, 0.0, 0.0), dark_backdrop=True)
+        self.assertGreater(hit_r, 120.0)
+        render_scale_bar_overlay(big, 12.0, 2400, 2400, dark_backdrop=True)
+        render_colorbar_overlay(big, "viridis", 0.0, 10.0, dark_backdrop=True)
+
+        vp = ViewportScene.from_neutral_dict(
+            {
+                "symbols": ["Pt", "C", "O"],
+                "positions": [[0.0, 0.0, 0.0], [0.0, 0.0, 1.9], [0.0, 0.0, 3.05]],
+                "has_cell": False,
+            },
+            style={"annotations": [{"type": "distance", "indices": [0, 1], "label": "d"}]},
+        )
+        vp.fit_camera(quat=(1.0, 0.0, 0.0, 0.0), aspect=1.0)
+        ann_only = Image.new("RGBA", (2400, 2400), (0, 0, 0, 0))
+        render_annotations_overlay(ann_only, vp, 2400, 2400, dark_backdrop=True)
+        alpha_ys = np.where(np.asarray(ann_only)[:, :, 3] > 0)[0]
+        self.assertGreater(len(alpha_ys), 0)
+        # Proportional overlay at 2400px tall spans noticeably more height than the old 20px-capped pill
+        self.assertGreater(int(alpha_ys.max() - alpha_ys.min()), 80)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -50,12 +50,72 @@ def composite_rgba_background(pil_rgba: Any, bg_mode: str = "transparent") -> An
     return bg
 
 
+def _patch_png_phys_bytes(raw: bytes, dpi: int) -> bytes | None:
+    """Fast pure-stdlib binary PNG ``pHYs`` chunk patch (returns updated bytes or None)."""
+    import struct
+    import zlib
+
+    png_sig = b"\x89PNG\r\n\x1a\n"
+    if len(raw) < 33 or not raw.startswith(png_sig):
+        return None
+    ppm = max(1, int(round(int(dpi) / 0.0254)))
+    phys_data = struct.pack("!IIB", ppm, ppm, 1)
+    phys_chunk = (
+        struct.pack("!I", 9)
+        + b"pHYs"
+        + phys_data
+        + struct.pack("!I", zlib.crc32(b"pHYs" + phys_data) & 0xFFFFFFFF)
+    )
+
+    out_parts: list[bytes] = [png_sig]
+    pos = 8
+    n = len(raw)
+    inserted = False
+    while pos + 12 <= n:
+        chunk_len = struct.unpack("!I", raw[pos : pos + 4])[0]
+        end = pos + 12 + chunk_len
+        if end > n:
+            return None
+        ctype = raw[pos + 4 : pos + 8]
+        if ctype != b"pHYs":
+            out_parts.append(raw[pos:end])
+        if ctype == b"IHDR" and not inserted:
+            out_parts.append(phys_chunk)
+            inserted = True
+        pos = end
+        if ctype == b"IEND":
+            break
+    if not inserted or pos != n:
+        return None
+    return b"".join(out_parts)
+
+
 def embed_png_dpi(png_path: Path, dpi: int = 300) -> bool:
-    """Embed physical ``dpi`` metadata into an exported PNG image when Pillow is available."""
+    """Embed physical ``dpi`` metadata into an exported PNG without full recompression when possible."""
+    import os
+    import tempfile
+
     p = Path(png_path)
     if not p.is_file():
         return False
     target_dpi = max(72, int(dpi))
+    try:
+        patched = _patch_png_phys_bytes(p.read_bytes(), target_dpi)
+        if patched is not None:
+            fd, tmp_name = tempfile.mkstemp(prefix=".phys_", suffix=".png", dir=str(p.parent))
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(patched)
+                os.replace(tmp_name, p)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except Exception:
+                    pass
+                raise
+            return True
+    except Exception:
+        pass
     try:
         from PIL import Image
 

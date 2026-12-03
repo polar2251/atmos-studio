@@ -212,26 +212,54 @@ def _purge_unused_scene_datablocks(
     lights: set[Any],
     cameras: set[Any],
 ) -> None:
-    """Remove unused meshes, materials, lights, and cameras after clearing a rebuilt scene."""
+    """Remove unused meshes, lights, cameras, then newly-orphaned materials after clearing a scene."""
     prefixes = ("proto_", "bond_", "cell_", "poly_", "cellvec_", "mat_", "AtomicSun", "AtomicFill", "AtomicRim", "AtomicAtomLight", "OrthoCam")
+
+    def _batch_or_loop(pairs: list[tuple[Any, Any]]) -> None:
+        if not pairs:
+            return
+        if hasattr(bpy.data, "batch_remove"):
+            try:
+                bpy.data.batch_remove(ids=[db for _, db in pairs])
+                return
+            except Exception:
+                pass
+        for block_pool, db in pairs:
+            try:
+                block_pool.remove(db)
+            except Exception:
+                pass
+
+    # Stage 1: Remove zero-user meshes/lights/cameras first so their material user counts drop to 0
+    geom_pairs: list[tuple[Any, Any]] = []
+    seen_geom: set[int] = set()
     for block_pool, candidates in (
         (bpy.data.meshes, meshes),
         (bpy.data.lights, lights),
         (bpy.data.cameras, cameras),
-        (bpy.data.materials, materials),
     ):
         for db in list(candidates):
-            try:
-                if getattr(db, "users", 1) == 0:
-                    block_pool.remove(db)
-            except Exception:
-                pass
+            if getattr(db, "users", 1) == 0 and id(db) not in seen_geom:
+                seen_geom.add(id(db))
+                geom_pairs.append((block_pool, db))
         for db in list(block_pool):
-            try:
-                if getattr(db, "users", 1) == 0 and db.name.startswith(prefixes):
-                    block_pool.remove(db)
-            except Exception:
-                pass
+            if getattr(db, "users", 1) == 0 and db.name.startswith(prefixes) and id(db) not in seen_geom:
+                seen_geom.add(id(db))
+                geom_pairs.append((block_pool, db))
+    _batch_or_loop(geom_pairs)
+
+    # Stage 2: Now collect zero-user materials (including those just freed by removed meshes)
+    mat_pairs: list[tuple[Any, Any]] = []
+    seen_mat: set[int] = set()
+    for db in list(materials):
+        if getattr(db, "users", 1) == 0 and id(db) not in seen_mat:
+            seen_mat.add(id(db))
+            mat_pairs.append((bpy.data.materials, db))
+    for db in list(bpy.data.materials):
+        if getattr(db, "users", 1) == 0 and db.name.startswith(prefixes) and id(db) not in seen_mat:
+            seen_mat.add(id(db))
+            mat_pairs.append((bpy.data.materials, db))
+    _batch_or_loop(mat_pairs)
 
 
 def _ensure_collection(scene: bpy.types.Scene, clear_existing: bool) -> bpy.types.Collection:
@@ -241,6 +269,8 @@ def _ensure_collection(scene: bpy.types.Scene, clear_existing: bool) -> bpy.type
     old_materials: set[Any] = set()
     old_lights: set[Any] = set()
     old_cameras: set[Any] = set()
+    objs_to_remove: list[Any] = []
+    seen_objs: set[int] = set()
     if col is not None and clear_existing:
         for obj in list(col.objects):
             data = getattr(obj, "data", None)
@@ -258,13 +288,22 @@ def _ensure_collection(scene: bpy.types.Scene, clear_existing: bool) -> bpy.type
             for slot in getattr(obj, "material_slots", ()):
                 if getattr(slot, "material", None) is not None:
                     old_materials.add(slot.material)
-            bpy.data.objects.remove(obj, do_unlink=True)
+            if id(obj) not in seen_objs:
+                seen_objs.add(id(obj))
+                objs_to_remove.append(obj)
     if clear_existing:
         # Remove Blender's default startup Cube/Light/Camera (which live in 'Collection')
         for default_name in ("Cube", "Light", "Camera"):
             obj = bpy.data.objects.get(default_name)
-            if obj is not None:
-                bpy.data.objects.remove(obj, do_unlink=True)
+            if obj is not None and id(obj) not in seen_objs:
+                seen_objs.add(id(obj))
+                objs_to_remove.append(obj)
+        if objs_to_remove:
+            if hasattr(bpy.data, "batch_remove"):
+                bpy.data.batch_remove(ids=objs_to_remove)
+            else:
+                for obj in objs_to_remove:
+                    bpy.data.objects.remove(obj, do_unlink=True)
         _purge_unused_scene_datablocks(old_meshes, old_materials, old_lights, old_cameras)
     if col is None:
         col = bpy.data.collections.new(COLLECTION_NAME)
@@ -1750,6 +1789,36 @@ def _resolve_view_arg(view_val: str | dict[str, Any]) -> str | dict[str, Any]:
     raise FileNotFoundError(f"Unknown preset or missing view file: {view_str}")
 
 
+def _apply_final_cycles_settings(scene: bpy.types.Scene, style: dict[str, Any]) -> None:
+    """Restore full production Cycles quality settings on a warm scene before final render."""
+    if hasattr(scene.render, "use_persistent_data"):
+        scene.render.use_persistent_data = True
+    if scene.render.engine != "CYCLES":
+        return
+    render_cfg = style.get("render", {}) if isinstance(style, dict) else {}
+    c = scene.cycles
+    c.samples = int(render_cfg.get("samples", 64))
+    c.use_denoising = bool(render_cfg.get("use_denoising", True))
+    c.max_bounces = 12
+    c.diffuse_bounces = 4
+    c.glossy_bounces = 4
+    c.transmission_bounces = 12
+    c.transparent_max_bounces = 8
+    c.use_adaptive_sampling = True
+    c.adaptive_threshold = 0.01
+    c.filter_width = 1.5
+    if hasattr(c, "denoising_prefilter"):
+        try:
+            c.denoising_prefilter = "ACCURATE"
+        except Exception:
+            pass
+    if sys.platform == "darwin" and hasattr(c, "denoising_use_gpu"):
+        try:
+            c.denoising_use_gpu = False
+        except Exception:
+            pass
+
+
 def _apply_fast_preview_cycles_settings(scene: bpy.types.Scene) -> None:
     """Tune Cycles bounce caps, adaptive sampling, and AA filter for fast crisp previews."""
     if hasattr(scene.render, "use_persistent_data"):
@@ -1906,19 +1975,11 @@ def run_preview_server() -> None:
             style = json.loads(Path(cmd["style"]).read_text(encoding="utf-8"))
             if cmd.get("samples") is not None:
                 style.setdefault("render", {})["samples"] = int(cmd["samples"])
-            if not is_final:
-                # Smooth instanced prototype meshes with minimal overhead
-                style.setdefault("atom_mesh", {})
-                style["atom_mesh"]["segments"] = 24
-                style["atom_mesh"]["ring_count"] = 14
-                style.setdefault("bonds", {})["segments"] = 12
-                style.setdefault("cell", {})["segments"] = 10
             res = tuple(int(x) for x in cmd["resolution"])
             view_arg = _resolve_view_arg(cmd["view"])
 
             reused_geom = (
-                not is_final
-                and current_scene_key is not None
+                current_scene_key is not None
                 and current_geom_key == geom_key
                 and (scene_key == current_scene_key or _update_scene_materials_in_place(bpy.context.scene, style))
             )
@@ -1939,22 +2000,23 @@ def run_preview_server() -> None:
                 )
                 first_build = False
                 if is_final:
-                    current_scene_key = None
-                    current_geom_key = None
-                    cached_style = None
+                    _apply_final_cycles_settings(bpy.context.scene, style)
                 else:
                     _apply_fast_preview_cycles_settings(bpy.context.scene)
-                    current_scene_key = scene_key
-                    current_geom_key = geom_key
-                    cached_style = style
+                current_scene_key = scene_key
+                current_geom_key = geom_key
+                cached_style = style
             else:
                 scene = bpy.context.scene
                 scene.render.resolution_x = res[0]
                 scene.render.resolution_y = res[1]
                 scene.render.resolution_percentage = 100
+                if is_final:
+                    _apply_final_cycles_settings(scene, style)
+                else:
+                    _apply_fast_preview_cycles_settings(scene)
                 if cmd.get("samples") is not None and scene.render.engine == "CYCLES":
                     scene.cycles.samples = int(cmd["samples"])
-                _apply_fast_preview_cycles_settings(scene)
                 apply_camera_view(
                     scene=scene,
                     cam_obj=scene.camera,
@@ -1964,6 +2026,7 @@ def run_preview_server() -> None:
                     fit_override=bool(cmd.get("fit_view", False)),
                 )
                 current_scene_key = scene_key
+                current_geom_key = geom_key
                 cached_style = style
 
             out_path = Path(cmd["out"])

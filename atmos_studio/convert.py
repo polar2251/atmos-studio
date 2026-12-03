@@ -7,8 +7,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-import ase.io
-from ase.data import atomic_numbers
 import numpy as np
 
 
@@ -27,6 +25,8 @@ def parse_type_map(spec: str | list[str] | None) -> dict[int, int] | None:
             tokens.extend(t.strip() for t in item.replace(";", ",").split(",") if t.strip())
     if not tokens:
         return None
+
+    from ase.data import atomic_numbers
 
     z_map: dict[int, int] = {}
     for idx, tok in enumerate(tokens, start=1):
@@ -111,6 +111,8 @@ def read_structure(
     index: int | str = -1,
 ):
     """Read an atomic structure file via ASE with optional LAMMPS type mapping."""
+    import ase.io
+
     read_kwargs: dict[str, Any] = {"index": index}
     inferred_fmt = fmt
     is_cif = (inferred_fmt == "cif") or (inferred_fmt is None and input_path.suffix.lower() == ".cif")

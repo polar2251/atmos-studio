@@ -57,10 +57,23 @@ def pil_to_qpixmap(pil_img: Any) -> QPixmap:
     """Convert an RGBA/RGB ``PIL.Image`` into a ``QPixmap`` without copying temp files."""
     if pil_img is None:
         return QPixmap()
-    rgba = pil_img.convert("RGBA")
+    rgba = pil_img if getattr(pil_img, "mode", None) == "RGBA" else pil_img.convert("RGBA")
     data = rgba.tobytes("raw", "RGBA")
-    qimg = QImage(data, rgba.width, rgba.height, rgba.width * 4, QImage.Format.Format_RGBA8888).copy()
+    qimg = QImage(data, rgba.width, rgba.height, rgba.width * 4, QImage.Format.Format_RGBA8888)
     return QPixmap.fromImage(qimg)
+
+
+def sort_translucent_by_depth(
+    arr: np.ndarray,
+    centers: np.ndarray,
+    target: np.ndarray,
+    back: np.ndarray,
+) -> np.ndarray:
+    """Sort translucent instance/primitive rows back-to-front along view vector ``back``."""
+    if len(arr) <= 1:
+        return np.ascontiguousarray(arr, dtype=np.float32)
+    z_order = (np.asarray(centers, dtype=np.float64) - np.asarray(target, dtype=np.float64)) @ np.asarray(back, dtype=np.float64)
+    return np.ascontiguousarray(arr[np.argsort(z_order)], dtype=np.float32)
 
 
 _SPHERE_VERT = """
@@ -1023,6 +1036,13 @@ class AtomicGLViewport(QOpenGLWidget):
         self._light_col: np.ndarray = np.zeros((16, 3), dtype=np.float32)
         self._n_lights: int = 0
         self._z_half_range: float = 50.0
+        self._scene_bound_r: float = 10.0
+        self._last_sort_back: np.ndarray | None = None
+        self._trans_sphere_arr: np.ndarray | None = None
+        self._trans_bond_arr: np.ndarray | None = None
+        self._trans_bond_mids: np.ndarray | None = None
+        self._poly_tri_arr: np.ndarray | None = None
+        self._poly_tri_centroids: np.ndarray | None = None
 
         self._dragging: bool = False
         self._drag_mode: str | None = None
@@ -1325,10 +1345,20 @@ class AtomicGLViewport(QOpenGLWidget):
 
         scene = self.scene
         if len(scene.positions) > 0:
-            span = float(np.max(np.linalg.norm(scene.positions - scene.target, axis=1)))
+            rel_pos = scene.positions - scene.target
+            span = float(np.max(np.linalg.norm(rel_pos, axis=1)))
+            self._scene_bound_r = float(np.max(np.linalg.norm(rel_pos, axis=1) + scene.radii))
             self._z_half_range = max(25.0, span * 2.5, scene.ortho_scale * 1.5)
         else:
+            self._scene_bound_r = 10.0
             self._z_half_range = 50.0
+        _, _, back = quat_to_axes(scene.quat)
+        self._last_sort_back = back.copy()
+        self._trans_sphere_arr = None
+        self._trans_bond_arr = None
+        self._trans_bond_mids = None
+        self._poly_tri_arr = None
+        self._poly_tri_centroids = None
 
         # 1. Atom instances (partitioned into opaque + depth-sorted translucent)
         if scene.show_atoms and len(scene.positions) > 0:
@@ -1373,11 +1403,15 @@ class AtomicGLViewport(QOpenGLWidget):
 
             trans_arr = arr[trans_mask]
             if len(trans_arr) > 0:
-                _, _, back = quat_to_axes(scene.quat)
-                z_tr = (trans_arr[:, 0:3].astype(np.float64) - scene.target) @ back
-                trans_sorted = np.ascontiguousarray(trans_arr[np.argsort(z_tr)], dtype=np.float32)
+                self._trans_sphere_arr = np.ascontiguousarray(trans_arr, dtype=np.float32)
+                trans_sorted = sort_translucent_by_depth(
+                    self._trans_sphere_arr,
+                    self._trans_sphere_arr[:, 0:3],
+                    scene.target,
+                    back,
+                )
                 gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans)
-                gl.glBufferData(gl.GL_ARRAY_BUFFER, trans_sorted.nbytes, trans_sorted, gl.GL_STATIC_DRAW)
+                gl.glBufferData(gl.GL_ARRAY_BUFFER, trans_sorted.nbytes, trans_sorted, gl.GL_DYNAMIC_DRAW)
                 self._n_atoms_trans = int(len(trans_sorted))
             else:
                 self._n_atoms_trans = 0
@@ -1414,12 +1448,16 @@ class AtomicGLViewport(QOpenGLWidget):
 
                 b_trans = barr[b_trans_mask]
                 if len(b_trans) > 0:
-                    _, _, back = quat_to_axes(scene.quat)
-                    mids = 0.5 * (b_trans[:, 0:3] + b_trans[:, 3:6]).astype(np.float64)
-                    bz_tr = (mids - scene.target) @ back
-                    b_sorted = np.ascontiguousarray(b_trans[np.argsort(bz_tr)], dtype=np.float32)
+                    self._trans_bond_arr = np.ascontiguousarray(b_trans, dtype=np.float32)
+                    self._trans_bond_mids = np.ascontiguousarray(0.5 * (b_trans[:, 0:3] + b_trans[:, 3:6]), dtype=np.float32)
+                    b_sorted = sort_translucent_by_depth(
+                        self._trans_bond_arr,
+                        self._trans_bond_mids,
+                        scene.target,
+                        back,
+                    )
                     gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond_trans)
-                    gl.glBufferData(gl.GL_ARRAY_BUFFER, b_sorted.nbytes, b_sorted, gl.GL_STATIC_DRAW)
+                    gl.glBufferData(gl.GL_ARRAY_BUFFER, b_sorted.nbytes, b_sorted, gl.GL_DYNAMIC_DRAW)
                     self._n_bonds_trans = int(len(b_sorted))
                 else:
                     self._n_bonds_trans = 0
@@ -1519,9 +1557,19 @@ class AtomicGLViewport(QOpenGLWidget):
             self._n_line_verts = 0
 
         if poly_verts:
-            parr = np.ascontiguousarray(np.asarray(poly_verts, dtype=np.float32))
+            poly_tris = np.asarray(poly_verts, dtype=np.float32).reshape((-1, 3, 7))
+            poly_centroids = np.mean(poly_tris[:, :, 0:3], axis=1)
+            self._poly_tri_arr = np.ascontiguousarray(poly_tris, dtype=np.float32)
+            self._poly_tri_centroids = np.ascontiguousarray(poly_centroids, dtype=np.float32)
+            poly_sorted = sort_translucent_by_depth(
+                self._poly_tri_arr,
+                self._poly_tri_centroids,
+                scene.target,
+                back,
+            ).reshape((-1, 7))
+            parr = np.ascontiguousarray(poly_sorted, dtype=np.float32)
             gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_poly)
-            gl.glBufferData(gl.GL_ARRAY_BUFFER, parr.nbytes, parr, gl.GL_STATIC_DRAW)
+            gl.glBufferData(gl.GL_ARRAY_BUFFER, parr.nbytes, parr, gl.GL_DYNAMIC_DRAW)
             self._n_poly_verts = len(poly_verts)
         else:
             self._n_poly_verts = 0
@@ -1559,6 +1607,32 @@ class AtomicGLViewport(QOpenGLWidget):
             self._n_glows = 0
 
         gl.glBindBuffer(gl.GL_ARRAY_BUFFER, 0)
+
+    def _resort_translucent_if_needed(self, back: np.ndarray) -> None:
+        if self.scene is None:
+            return
+        if self._n_atoms_trans <= 1 and self._n_bonds_trans <= 1 and (self._n_poly_verts // 3) <= 1:
+            return
+        if self._last_sort_back is not None and float(np.dot(back, self._last_sort_back)) >= 0.999:
+            return
+        target = self.scene.target
+        if self._n_atoms_trans > 1 and self._trans_sphere_arr is not None:
+            s_sorted = sort_translucent_by_depth(self._trans_sphere_arr, self._trans_sphere_arr[:, 0:3], target, back)
+            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans)
+            gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, s_sorted.nbytes, s_sorted)
+        if self._n_bonds_trans > 1 and self._trans_bond_arr is not None and self._trans_bond_mids is not None:
+            b_sorted = sort_translucent_by_depth(self._trans_bond_arr, self._trans_bond_mids, target, back)
+            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond_trans)
+            gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, b_sorted.nbytes, b_sorted)
+        if (self._n_poly_verts // 3) > 1 and self._poly_tri_arr is not None and self._poly_tri_centroids is not None:
+            p_sorted = np.ascontiguousarray(
+                sort_translucent_by_depth(self._poly_tri_arr, self._poly_tri_centroids, target, back).reshape((-1, 7)),
+                dtype=np.float32,
+            )
+            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_poly)
+            gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, p_sorted.nbytes, p_sorted)
+        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, 0)
+        self._last_sort_back = back.copy()
 
     def _set_common_uniforms(self, prog: int, px_per_a: float) -> None:
         assert self.scene is not None
@@ -1646,8 +1720,10 @@ class AtomicGLViewport(QOpenGLWidget):
 
         if self._geom_dirty:
             self._upload_scene_buffers()
+        _, _, back_cam = quat_to_axes(self.scene.quat)
+        self._resort_translucent_if_needed(back_cam)
 
-        use_dof = bool(self.scene.dof_enabled and self.scene.dof_aperture > 1e-4 and self._prog_dof)
+        use_dof = bool(self.scene.dof_enabled and self.scene.dof_aperture > 1e-4 and self._prog_dof and not self._interacting)
         default_fbo = int(self.defaultFramebufferObject()) if use_dof else 0
         vp_rect = gl.glGetIntegerv(gl.GL_VIEWPORT) if use_dof else None
         fb_w = max(16, int(vp_rect[2])) if vp_rect is not None else max(16, int(self.width()))
@@ -1751,12 +1827,7 @@ class AtomicGLViewport(QOpenGLWidget):
             dpr_eff = fb_w / max(1.0, float(self.width()))
             px_per_a_dpr = px_per_a * dpr_eff
             max_coc_px = 28.0 * dpr_eff
-            if len(self.scene.positions) > 0:
-                _, _, back = quat_to_axes(self.scene.quat)
-                z_cams = (self.scene.positions - self.scene.target) @ back
-                max_dz = float(np.max(np.abs(z_cams - self.scene.dof_focus_offset))) + float(np.max(self.scene.radii))
-            else:
-                max_dz = 10.0
+            max_dz = float(self._scene_bound_r) + abs(float(self.scene.dof_focus_offset))
             scene_max_coc_px = min(max_coc_px, max(1.0, max_dz * float(self.scene.dof_aperture) * px_per_a_dpr))
 
             gl.glActiveTexture(gl.GL_TEXTURE0)

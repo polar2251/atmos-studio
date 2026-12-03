@@ -327,6 +327,11 @@ def _load_overlay_font(px_size: int) -> Any:
     return ImageFont.load_default()
 
 
+def _overlay_scale(fw: int, fh: int) -> float:
+    """Return proportional pixel scale relative to a 720p reference frame (uncapped above 1x)."""
+    return max(0.75, min(fw, fh) / 720.0)
+
+
 def render_reference_axes_overlay(
     target_img: Any,
     quat: Quat,
@@ -343,7 +348,7 @@ def render_reference_axes_overlay(
     cx = u * tw
     cy = v * th
 
-    arm_len = float(arm_px) if arm_px is not None else max(22.0, min(46.0, min(tw, th) * 0.060))
+    arm_len = float(arm_px) if arm_px is not None else max(22.0, min(tw, th) * 0.060)
     if not _HAS_PIL:
         return cx, cy, max(34.0, arm_len * 1.15)
 
@@ -366,7 +371,12 @@ def render_reference_axes_overlay(
         hub_fill = (71, 85, 105, 245)
         stroke_col = (15, 23, 42, 220)
 
-    draw.ellipse((oc - disc_r, oc - disc_r, oc + disc_r, oc + disc_r), fill=disc_fill, outline=disc_edge, width=1)
+    draw.ellipse(
+        (oc - disc_r, oc - disc_r, oc + disc_r, oc + disc_r),
+        fill=disc_fill,
+        outline=disc_edge,
+        width=max(1, int(round(arm_len / 36.0))),
+    )
 
     right, up, back = quat_to_axes(quat)
     if cell_vecs is not None and is_tilted_cell(cell_vecs):
@@ -1784,9 +1794,22 @@ class ViewportScene:
     ) -> dict[str, Any]:
         """Export current viewport camera in ``view.json`` format for Cycles (ORTHO or PERSP)."""
         _, _, back = quat_to_axes(self.quat)
-        if self.camera_type == "PERSP" and self.camera_location is not None:
-            loc = self.camera_location
-            dist = max(0.5, float(np.dot(loc - self.target, back)))
+        if self.camera_type == "PERSP":
+            if self.camera_location is not None:
+                loc = self.camera_location
+                dist = max(0.5, float(np.dot(loc - self.target, back)))
+            else:
+                aspect = float(res_x) / max(1, int(res_y))
+                sw = max(1e-3, self.camera_sensor_width)
+                sh = max(1e-3, self.camera_sensor_height)
+                sfit = self.camera_sensor_fit
+                if sfit == "VERTICAL" or (sfit == "AUTO" and aspect < 1.0):
+                    eff_h = self.ortho_scale / max(aspect, 1.0)
+                    dist = max(0.5, eff_h * max(1e-3, self.camera_lens) / sh)
+                else:
+                    eff_w = self.ortho_scale * min(aspect, 1.0) if aspect < 1.0 else self.ortho_scale
+                    dist = max(0.5, eff_w * max(1e-3, self.camera_lens) / sw)
+                loc = self.target + back * dist
             focus_dist = max(0.5, float(dist - self.dof_focus_offset))
             out: dict[str, Any] = {
                 "schema_version": 1,
@@ -1867,15 +1890,15 @@ def render_atom_labels_and_selection_overlay(
         sy = float(ay[idx])
         diam_px = max(2, int(round(2.0 * float(vp.radii[idx]) * px_per_a)))
         if draw_selection and idx in vp.selected_atoms and diam_px >= 6:
-            r_ring = diam_px * 0.5 + 1.5
+            r_ring = diam_px * 0.5 + max(1.5, min(fw, fh) / 480.0)
             draw.ellipse(
                 (sx - r_ring, sy - r_ring, sx + r_ring, sy + r_ring),
                 outline=(45, 212, 191, 240),
-                width=max(2, min(4, int(round(diam_px * 0.08)))),
+                width=max(2, int(round(diam_px * 0.08))),
             )
-        if draw_labels and diam_px >= 10:
+    if draw_labels and diam_px >= 10:
             lbl = atom_label(idx, vp.symbols[idx])
-            px_font = max(9, min(15, int(round(diam_px * (0.31 if len(lbl) >= 3 else 0.36)))))
+            px_font = max(9, int(round(diam_px * (0.31 if len(lbl) >= 3 else 0.36))))
             lfont = _load_overlay_font(px_font)
             if lfont is not None:
                 bbox = draw.textbbox((0, 0), lbl, font=lfont)
@@ -1885,12 +1908,13 @@ def render_atom_labels_and_selection_overlay(
                 alum = 0.299 * ar + 0.587 * ag + 0.114 * ab
                 tfill = (15, 23, 42, 245) if alum > 155.0 else (248, 250, 252, 245)
                 tstroke = (248, 250, 252, 210) if alum > 155.0 else (15, 23, 42, 225)
+                sw_lbl = max(1, int(round(px_font / 14.0)))
                 draw.text(
                     (sx - tw_l * 0.5 - bbox[0], sy - th_l * 0.5 - bbox[1]),
                     lbl,
                     font=lfont,
                     fill=tfill,
-                    stroke_width=1,
+                    stroke_width=sw_lbl,
                     stroke_fill=tstroke,
                 )
 
@@ -1927,10 +1951,11 @@ def render_scale_bar_overlay(
     bar_a = choose_scale_bar_angstrom(ortho_scale, max_angstrom=max_bar_a)
     bar_px = max(8.0, bar_a * px_per_a)
 
+    s = _overlay_scale(fw, fh)
     draw = ImageDraw.Draw(target_img, "RGBA")
     pad_x = max(14, int(round(min(fw, fh) * 0.03)))
     pad_y = max(14, int(round(min(fw, fh) * 0.03)))
-    font_px = max(11, min(18, int(round(min(fw, fh) * 0.026))))
+    font_px = max(11, int(round(min(fw, fh) * 0.025)))
     font = _load_overlay_font(font_px)
     label = f"{bar_a:g} Å"
     tw, th = (len(label) * font_px * 0.6, font_px)
@@ -1939,8 +1964,10 @@ def render_scale_bar_overlay(
         tw = tb[2] - tb[0]
         th = tb[3] - tb[1]
 
-    box_w = max(bar_px + 20.0, tw + 22.0)
-    box_h = th + 18.0
+    box_pad_x = 11.0 * s
+    box_pad_y = 9.0 * s
+    box_w = max(bar_px + 20.0 * s, tw + 2.0 * box_pad_x)
+    box_h = th + 2.0 * box_pad_y + 4.0 * s
     bx1 = fw - pad_x
     by1 = fh - pad_y
     bx0 = bx1 - box_w
@@ -1949,20 +1976,28 @@ def render_scale_bar_overlay(
     bg_col = (15, 23, 42, 190) if dark_backdrop else (248, 250, 252, 210)
     fg_col = (248, 250, 252, 245) if dark_backdrop else (15, 23, 42, 245)
     border_col = (51, 65, 85, 210) if dark_backdrop else (148, 163, 184, 210)
-    draw.rounded_rectangle((bx0, by0, bx1, by1), radius=6, fill=bg_col, outline=border_col, width=1)
+    draw.rounded_rectangle(
+        (bx0, by0, bx1, by1),
+        radius=max(6, int(round(6.0 * s))),
+        fill=bg_col,
+        outline=border_col,
+        width=max(1, int(round(s))),
+    )
 
     lx0 = 0.5 * (bx0 + bx1) - bar_px * 0.5
     lx1 = 0.5 * (bx0 + bx1) + bar_px * 0.5
-    ly = by1 - 7.0
-    lw = max(2, min(4, int(round(min(fw, fh) * 0.004))))
+    ly = by1 - 7.0 * s
+    lw = max(2, int(round(2.5 * s)))
+    tick_up = 4.0 * s
+    tick_dn = 2.5 * s
     draw.line((lx0, ly, lx1, ly), fill=fg_col, width=lw)
-    draw.line((lx0, ly - 4.0, lx0, ly + 2.5), fill=fg_col, width=lw)
-    draw.line((lx1, ly - 4.0, lx1, ly + 2.5), fill=fg_col, width=lw)
+    draw.line((lx0, ly - tick_up, lx0, ly + tick_dn), fill=fg_col, width=lw)
+    draw.line((lx1, ly - tick_up, lx1, ly + tick_dn), fill=fg_col, width=lw)
 
     if font is not None:
         tb = draw.textbbox((0, 0), label, font=font)
         tx = 0.5 * (bx0 + bx1) - (tb[2] - tb[0]) * 0.5 - tb[0]
-        ty = by0 + 4.0 - tb[1]
+        ty = by0 + 4.0 * s - tb[1]
         draw.text((tx, ty), label, font=font, fill=fg_col)
     return bar_a
 
@@ -2141,6 +2176,7 @@ def compute_annotation_visual(
     px_per_a: float,
     right: np.ndarray,
     up: np.ndarray,
+    px_scale: float = 1.0,
 ) -> tuple[list[tuple[tuple[float, float], tuple[float, float]]], tuple[float, float], str, str] | None:
     """Compute 2D screen-space dashed segments, pill anchor, badge text, and accent color for one annotation."""
     pos = vp.positions
@@ -2183,7 +2219,7 @@ def compute_annotation_visual(
         if nx < 0 or (abs(nx) < 0.2 and ny > 0):
             nx, ny = -nx, -ny
         mid_pt = ((q0[0] + q1[0]) * 0.5, (q0[1] + q1[1]) * 0.5)
-        clearance = max(72.0, min(118.0, len(badge) * 4.2 + 26.0))
+        clearance = max(72.0, min(118.0, len(badge) * 4.2 + 26.0)) * px_scale
         # Place distance pill cleanly to the left (-nx) so tilt badges (+right) never collide on vertical adsorbates
         anchor = (mid_pt[0] - nx * clearance, mid_pt[1] - ny * clearance)
         return [(q0, q1), (mid_pt, anchor)], anchor, badge, color_hex
@@ -2213,8 +2249,8 @@ def compute_annotation_visual(
         q0, q1, q_ref = _proj(p0), _proj(p1), _proj(ref_tip)
         q_tip = _proj(p0 + a_vec * v_norm)
         mid_pt = ((q1[0] + q_tip[0]) * 0.5, (q1[1] + q_tip[1]) * 0.5)
-        clearance_x = max(76.0, min(122.0, len(badge) * 4.2 + 30.0))
-        anchor = (mid_pt[0] + clearance_x, mid_pt[1] - 20.0)
+        clearance_x = max(76.0, min(122.0, len(badge) * 4.2 + 30.0)) * px_scale
+        anchor = (mid_pt[0] + clearance_x, mid_pt[1] - 20.0 * px_scale)
         return [(q0, q_ref), (q0, q1), (mid_pt, anchor)], anchor, badge, color_hex
 
     if kind == "angle":
@@ -2267,35 +2303,50 @@ def render_annotations_overlay(
     px_per_a = (fw / max(1e-3, vp.ortho_scale)) if res_w >= res_h else (fh / max(1e-3, vp.ortho_scale))
     right, up, _back = quat_to_axes(vp.quat)
 
+    s = _overlay_scale(fw, fh)
     draw = ImageDraw.Draw(target_img, "RGBA")
-    font_px = max(12, min(20, int(round(min(fw, fh) * 0.025))))
+    font_px = max(12, int(round(min(fw, fh) * 0.024)))
     font = _load_overlay_font(font_px)
     bg_pill = (15, 23, 42, 230) if dark_backdrop else (248, 250, 252, 238)
     fg_text = (248, 250, 252, 255) if dark_backdrop else (15, 23, 42, 255)
+    dash_w = max(2, int(round(2.0 * s)))
+    dash_px = 7.0 * s
+    gap_px = 5.0 * s
+    pad_x, pad_y = 8.0 * s, 4.5 * s
+    edge_pad = 6.0 * s
+    pill_radius = max(6, int(round(6.0 * s)))
+    pill_border_w = max(1, int(round(1.4 * s)))
 
     for ann in vp.annotations:
-        vis = compute_annotation_visual(ann, vp, cx0, cy0, px_per_a, right, up)
+        vis = compute_annotation_visual(ann, vp, cx0, cy0, px_per_a, right, up, px_scale=s)
         if vis is None:
             continue
         segs, anchor, badge, color_hex = vis
         ar, ag, ab = _hex_to_rgb(color_hex)
         line_col = (ar, ag, ab, 245)
         for p_a, p_b in segs:
-            _draw_dashed_segment(draw, p_a, p_b, fill=line_col, width=max(2, int(round(min(fw, fh) / 360.0))))
+            _draw_dashed_segment(
+                draw,
+                p_a,
+                p_b,
+                fill=line_col,
+                width=dash_w,
+                dash_px=dash_px,
+                gap_px=gap_px,
+            )
         if font is None:
             continue
         tb = draw.textbbox((0, 0), badge, font=font)
         tw = tb[2] - tb[0]
         th = tb[3] - tb[1]
-        pad_x, pad_y = 8.0, 4.5
-        bx0 = max(6.0, min(fw - tw - 2 * pad_x - 6.0, anchor[0] - (tw * 0.5 + pad_x)))
-        by0 = max(6.0, min(fh - th - 2 * pad_y - 6.0, anchor[1] - (th * 0.5 + pad_y)))
+        bx0 = max(edge_pad, min(fw - tw - 2 * pad_x - edge_pad, anchor[0] - (tw * 0.5 + pad_x)))
+        by0 = max(edge_pad, min(fh - th - 2 * pad_y - edge_pad, anchor[1] - (th * 0.5 + pad_y)))
         draw.rounded_rectangle(
             (bx0, by0, bx0 + tw + 2 * pad_x, by0 + th + 2 * pad_y),
-            radius=6,
+            radius=pill_radius,
             fill=bg_pill,
             outline=line_col,
-            width=max(1, int(round(min(fw, fh) / 600.0))),
+            width=pill_border_w,
         )
         draw.text((bx0 + pad_x - tb[0], by0 + pad_y - tb[1]), badge, font=font, fill=fg_text)
 
@@ -2505,21 +2556,22 @@ def render_colorbar_overlay(
     if not _HAS_PIL or target_img is None:
         return
     fw, fh = target_img.size
+    s = _overlay_scale(fw, fh)
     draw = ImageDraw.Draw(target_img, "RGBA")
-    bar_h = max(90, min(240, int(round(fh * 0.34))))
-    bar_w = max(12, min(20, int(round(fw * 0.024))))
-    font_px = max(10, min(15, int(round(min(fw, fh) * 0.022))))
+    bar_h = max(90, int(round(fh * 0.34)))
+    bar_w = max(12, int(round(fw * 0.022)))
+    font_px = max(10, int(round(min(fw, fh) * 0.022)))
     font = _load_overlay_font(font_px)
 
     ticks = [f"{z_max:.1f}", f"{0.5 * (z_min + z_max):.1f}", f"{z_min:.1f}"]
     max_tw = font_px * 3.0
-    title_h = font_px + 6
+    title_h = font_px + 6 * s
     if font is not None:
         max_tw = max(draw.textbbox((0, 0), t, font=font)[2] for t in ticks + [title])
         tb_title = draw.textbbox((0, 0), title, font=font)
-        title_h = (tb_title[3] - tb_title[1]) + 8
+        title_h = (tb_title[3] - tb_title[1]) + 8 * s
 
-    pad = 8
+    pad = max(8, int(round(8.0 * s)))
     box_w = bar_w + max_tw + pad * 3
     box_h = title_h + bar_h + pad * 2
     bx1 = fw - max(12, int(round(fw * 0.025)))
@@ -2530,24 +2582,31 @@ def render_colorbar_overlay(
     bg_col = (15, 23, 42, 195) if dark_backdrop else (248, 250, 252, 215)
     fg_col = (248, 250, 252, 245) if dark_backdrop else (15, 23, 42, 245)
     border_col = (51, 65, 85, 210) if dark_backdrop else (148, 163, 184, 210)
-    draw.rounded_rectangle((bx0, by0, bx1, by1), radius=6, fill=bg_col, outline=border_col, width=1)
+    border_w = max(1, int(round(s)))
+    draw.rounded_rectangle(
+        (bx0, by0, bx1, by1),
+        radius=max(6, int(round(6.0 * s))),
+        fill=bg_col,
+        outline=border_col,
+        width=border_w,
+    )
 
     gx0 = bx0 + pad
     gx1 = gx0 + bar_w
-    gy0 = by0 + title_h + pad - 2
+    gy0 = by0 + title_h + pad - 2 * s
     n_steps = 32
-    for s in range(n_steps):
-        frac_top = 1.0 - (s + 0.5) / n_steps
+    for step_idx in range(n_steps):
+        frac_top = 1.0 - (step_idx + 0.5) / n_steps
         hx = sample_colormap_hex(cmap_name, frac_top)
         r, g, b = _hex_to_rgb(hx)
-        sy0 = gy0 + (bar_h * s) / n_steps
-        sy1 = gy0 + (bar_h * (s + 1)) / n_steps
+        sy0 = gy0 + (bar_h * step_idx) / n_steps
+        sy1 = gy0 + (bar_h * (step_idx + 1)) / n_steps
         draw.rectangle((gx0, sy0, gx1, sy1 + 0.5), fill=(r, g, b, 245))
-    draw.rectangle((gx0, gy0, gx1, gy0 + bar_h), outline=border_col, width=1)
+    draw.rectangle((gx0, gy0, gx1, gy0 + bar_h), outline=border_col, width=border_w)
 
     if font is not None:
         tb_t = draw.textbbox((0, 0), title, font=font)
-        draw.text((bx0 + pad - tb_t[0], by0 + 5 - tb_t[1]), title, font=font, fill=fg_col)
+        draw.text((bx0 + pad - tb_t[0], by0 + 5 * s - tb_t[1]), title, font=font, fill=fg_col)
         tx = gx1 + pad
         for label, frac_y in ((ticks[0], 0.0), (ticks[1], 0.5), (ticks[2], 1.0)):
             tb = draw.textbbox((0, 0), label, font=font)

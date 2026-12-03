@@ -970,6 +970,112 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
+    def test_tier0_gl_resort_persp_struct_cache_diagnostics_recipe_and_shortcuts(self) -> None:
+        import json
+        import os
+        import tempfile
+        from PySide6.QtCore import QEvent, QMimeData, Qt, QUrl
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtTest import QTest
+        import numpy as np
+
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+        from atmos_studio.qt_gui.gl_viewport import sort_translucent_by_depth
+
+        # 1. Dynamic translucent back-to-front depth sorter flips ordering on 180-deg view reversal
+        arr = np.array([[0.0, 0.0, -5.0, 1.0], [0.0, 0.0, 5.0, 2.0]], dtype=np.float32)
+        centers = arr[:, 0:3]
+        target = np.zeros(3, dtype=np.float64)
+        front_plus_z = sort_translucent_by_depth(arr, centers, target, np.array([0.0, 0.0, 1.0]))
+        front_minus_z = sort_translucent_by_depth(arr, centers, target, np.array([0.0, 0.0, -1.0]))
+        self.assertAlmostEqual(float(front_plus_z[0, 3]), 1.0)
+        self.assertAlmostEqual(float(front_minus_z[0, 3]), 2.0)
+
+        win = AtomicStudioQtWindow(
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        reqs: list[dict] = []
+        win._preview_worker.request = lambda payload: reqs.append(payload)  # type: ignore[method-assign]
+        try:
+            win.entry_blender.setText("C:/fake/blender.exe")
+            win.load_builtin_sample("co_pt111")
+            ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
+            self.assertTrue(ok)
+            assert win._vp_scene is not None
+
+            # 2. _collect_report_diagnostics reads entry_blender and entry_input (stripped)
+            diag = win._collect_report_diagnostics()
+            self.assertEqual(diag.get("blender"), "C:/fake/blender.exe")
+            self.assertIn("(102 atoms)", diag.get("structure", ""))
+            self.assertNotIn("[102 atoms]", diag.get("structure", ""))
+
+            # 3. _on_gl_interaction_started preserves PERSP projection & dof_fstop
+            win._vp_scene.camera_type = "PERSP"
+            win._vp_scene.dof_fstop = 2.8
+            win._vp_scene.camera_location = np.array([0.0, 0.0, 25.0], dtype=np.float64)
+            win._on_gl_interaction_started()
+            self.assertEqual(win._vp_scene.camera_type, "PERSP")
+            self.assertEqual(win._vp_scene.dof_fstop, 2.8)
+            self.assertIsNone(win._vp_scene.camera_location)
+            vd_persp = win._vp_scene.to_view_dict(1400, 1400)
+            self.assertEqual(vd_persp["camera_type"], "PERSP")
+
+            # 4. _written_struct_version prevents rewriting structure JSON on consecutive requests
+            with tempfile.TemporaryDirectory() as tmp:
+                fake_b = Path(tmp) / "blender_stub.exe"
+                fake_b.write_text("stub", encoding="utf-8")
+                win.entry_blender.setText(str(fake_b))
+                win.chk_auto_preview.setChecked(True)
+                win._request_blender_preview()
+                ver_path = Path(reqs[-1]["structure"])
+                self.assertTrue(ver_path.is_file())
+                # Wait briefly or set mtime sentinel to detect any rewrite
+                os.utime(ver_path, (1_700_000_000, 1_700_000_000))
+                win._request_blender_preview()
+                self.assertEqual(int(ver_path.stat().st_mtime), 1_700_000_000)
+
+                # 5. Dropped recipe JSON applies figure recipe instead of failing as structure
+                recipe_p = Path(tmp) / "fig.recipe.json"
+                recipe_p.write_text(
+                    json.dumps(
+                        {
+                            "recipe_version": 1,
+                            "show_cell": False,
+                            "show_scale_bar": True,
+                            "resolution": [1950, 1950],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                mime = QMimeData()
+                mime.setUrls([QUrl.fromLocalFile(str(recipe_p))])
+                ev = type("DropEv", (), {"mimeData": lambda self_e: mime})()
+                win.dropEvent(ev)
+                self.assertFalse(win.chk_show_cell.isChecked())
+                self.assertTrue(win.chk_scale_bar.isChecked())
+                self.assertEqual((win._res_w, win._res_h), (1950, 1950))
+
+            # 6. Typing 'r' into QLineEdit must NOT reset camera view
+            win._vp_scene.orbit(0.6, 0.3)
+            q_before = tuple(win._vp_scene.quat)
+            win.show()
+            win.entry_output.setFocus()
+            self.app.processEvents()
+            QTest.keyClick(win.entry_output, Qt.Key.Key_R)
+            self.app.processEvents()
+            self.assertEqual(tuple(win._vp_scene.quat), q_before)
+            self.assertIn("r", win.entry_output.text().lower())
+            # Key_R when focus is not in text input does refit camera
+            win.viewport.setFocus()
+            self.app.processEvents()
+            key_ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_R, Qt.KeyboardModifier.NoModifier, "r")
+            win.keyPressEvent(key_ev)
+            self.assertNotEqual(tuple(win._vp_scene.quat), q_before)
+        finally:
+            win.close()
+            self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,6 +31,7 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QColorDialog,
@@ -58,6 +59,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QStatusBar,
     QTabWidget,
+    QTextEdit,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -3412,9 +3414,34 @@ class AtomicStudioQtWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+R"), self, self._on_render)
         QShortcut(QKeySequence("Ctrl+C"), self, self._on_shortcut_copy)
         QShortcut(QKeySequence(Qt.Key.Key_F1), self, self._show_shortcuts_dialog)
-        QShortcut(QKeySequence("?"), self, self._show_shortcuts_dialog)
-        QShortcut(QKeySequence("R"), self, self._on_fit_view)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self._clear_selection)
+
+    @staticmethod
+    def _focus_is_text_input() -> bool:
+        fw = QApplication.focusWidget()
+        if fw is None:
+            return False
+        if isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
+            return True
+        if isinstance(fw, QComboBox) and fw.isEditable():
+            return True
+        return False
+
+    def keyPressEvent(self, event: Any) -> None:
+        mods = event.modifiers()
+        has_cmd_mod = bool(
+            mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier)
+        )
+        if not has_cmd_mod and not self._focus_is_text_input():
+            if event.key() == Qt.Key.Key_R:
+                self._on_fit_view()
+                event.accept()
+                return
+            if event.text() == "?":
+                self._show_shortcuts_dialog()
+                event.accept()
+                return
+        super().keyPressEvent(event)
 
     def _detect_blender_initial(self) -> None:
         try:
@@ -4330,9 +4357,8 @@ class AtomicStudioQtWindow(QMainWindow):
         self._preview_seq += 1
         self._use_interactive_cam = True
         if self._vp_scene is not None and self._vp_scene.camera_type == "PERSP":
-            self._vp_scene.camera_type = "ORTHO"
+            # Keep PERSP projection and dof_fstop; clear fixed location so orbit recomputes loc dynamically
             self._vp_scene.camera_location = None
-            self._vp_scene.dof_fstop = None
 
     def _on_gl_camera_changed(self) -> None:
         self._use_interactive_cam = True
@@ -4965,6 +4991,51 @@ class AtomicStudioQtWindow(QMainWindow):
         self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
         self._sync_selection_and_alphas(trigger_blender=False, sync_list=False)
 
+    def _build_preview_cache_keys(
+        self,
+        *,
+        base_style_path: Path,
+        style_mtime: float,
+        r_scale: float,
+        b_mode: str,
+        b_col: str,
+        show_cell: bool,
+        dark_cell: bool,
+        crop_z: str | None,
+        fin_key: str,
+    ) -> tuple[str, str]:
+        """Build matching (geom_key, scene_key) cache identifiers for warm preview/final reuse."""
+        sc = self._structure_cache or {}
+        geom_lights = [
+            {"index": lc.get("index"), "color": lc.get("color"), "intensity": lc.get("intensity")}
+            for lc in sc.get("light_sources", [])
+        ]
+        geom_payload = [
+            self._structure_version,
+            str(base_style_path),
+            style_mtime,
+            sorted(self._custom_element_colors.items()),
+            sorted(self._custom_atom_colors.items()),
+            sorted(self._custom_atom_materials.items()),
+            sorted(self._custom_atom_styles.items()),
+            self.combo_atom_style.currentText(),
+            b_mode,
+            b_col,
+            round(r_scale, 4),
+            bool(show_cell),
+            dark_cell,
+            crop_z,
+            [round(float(a), 3) for a in sc.get("alphas", [])],
+            list(sc.get("dashed_bonds", [])),
+            len(sc.get("polyhedra", [])),
+            bool(sc.get("show_cell_vectors", False)),
+            geom_lights,
+            json.dumps(self._ai_style_overrides, sort_keys=True),
+        ]
+        geom_key = json.dumps(geom_payload)
+        scene_key = json.dumps(geom_payload + [fin_key])
+        return geom_key, scene_key
+
     # ---- Fast Low-Spec Auto Blender Preview ----
     def _request_blender_preview(self) -> None:
         if not self.chk_auto_preview.isChecked():
@@ -4990,11 +5061,23 @@ class AtomicStudioQtWindow(QMainWindow):
         seq = self._preview_seq
         slot = seq % 4
         tmp_root = Path(self._preview_tmp_dir.name)
-        struct_json = tmp_root / f"preview_structure_{slot}.json"
-        struct_tmp = tmp_root / f".tmp_struct_{slot}.json"
-        struct_tmp.write_text(json.dumps(self._structure_cache), encoding="utf-8")
-        os.replace(struct_tmp, struct_json)
-        self._written_struct_version = self._structure_version
+        struct_json = tmp_root / f"preview_structure_v{self._structure_version}.json"
+        if self._written_struct_version != self._structure_version or not struct_json.is_file():
+            struct_tmp = tmp_root / f".tmp_struct_v{self._structure_version}.json"
+            struct_tmp.write_text(json.dumps(self._structure_cache, separators=(",", ":")), encoding="utf-8")
+            os.replace(struct_tmp, struct_json)
+            self._written_struct_version = self._structure_version
+            # Keep at most 4 recent immutable structure snapshots so in-flight reads stay safe
+            old_structs = sorted(
+                (p for p in tmp_root.glob("preview_structure_v*.json") if p != struct_json),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for stale in old_structs[3:]:
+                try:
+                    stale.unlink()
+                except Exception:
+                    pass
 
         style_name = self.combo_style.currentText().strip() or "default"
         style_path = resolve_style_path(style_name)
@@ -5006,7 +5089,10 @@ class AtomicStudioQtWindow(QMainWindow):
         if self._custom_element_colors or self._ai_style_overrides or fin_key != "studio" or dark_cell or is_vdw:
             eff_style_path = tmp_root / f"preview_style_{slot}.json"
             st_tmp = tmp_root / f".tmp_style_{slot}.json"
-            st_tmp.write_text(json.dumps(self._resolve_style_dict(for_dark_bg=dark_cell), indent=2), encoding="utf-8")
+            st_tmp.write_text(
+                json.dumps(self._resolve_style_dict(for_dark_bg=dark_cell), separators=(",", ":")),
+                encoding="utf-8",
+            )
             os.replace(st_tmp, eff_style_path)
 
         prev_w, prev_h = compute_preview_resolution(self._res_w, self._res_h, max_side=640)
@@ -5019,34 +5105,17 @@ class AtomicStudioQtWindow(QMainWindow):
         r_scale, b_mode, b_col = self._effective_bonds_and_scale()
         crop_z = "auto" if self._crop_z_mode == "auto" else (self._crop_z_custom if self._crop_z_mode == "custom" else None)
 
-        geom_lights = [
-            {"index": lc.get("index"), "color": lc.get("color"), "intensity": lc.get("intensity")}
-            for lc in self._structure_cache.get("light_sources", [])
-        ]
-        geom_payload = [
-            self._structure_version,
-            str(style_path),
-            style_mtime,
-            sorted(self._custom_element_colors.items()),
-            sorted(self._custom_atom_colors.items()),
-            sorted(self._custom_atom_materials.items()),
-            sorted(self._custom_atom_styles.items()),
-            self.combo_atom_style.currentText(),
-            b_mode,
-            b_col,
-            round(r_scale, 4),
-            bool(self.chk_show_cell.isChecked()),
-            dark_cell,
-            crop_z,
-            [round(float(a), 3) for a in self._structure_cache.get("alphas", [])],
-            list(self._structure_cache.get("dashed_bonds", [])),
-            len(self._structure_cache.get("polyhedra", [])),
-            bool(self._structure_cache.get("show_cell_vectors", False)),
-            geom_lights,
-            json.dumps(self._ai_style_overrides, sort_keys=True),
-        ]
-        geom_key = json.dumps(geom_payload)
-        scene_key = json.dumps(geom_payload + [fin_key])
+        geom_key, scene_key = self._build_preview_cache_keys(
+            base_style_path=style_path,
+            style_mtime=style_mtime,
+            r_scale=r_scale,
+            b_mode=b_mode,
+            b_col=b_col,
+            show_cell=bool(self.chk_show_cell.isChecked()),
+            dark_cell=dark_cell,
+            crop_z=crop_z,
+            fin_key=fin_key,
+        )
 
         out_png = tmp_root / f"preview_{slot}.png"
         if not self._busy:
@@ -5297,11 +5366,25 @@ class AtomicStudioQtWindow(QMainWindow):
         if use_warm:
             try:
                 style_arg = str(resolve_style_path(cli_cfg.style))
+                base_style_path = resolve_style_path(cfg.style)
+                base_style_mtime = base_style_path.stat().st_mtime if base_style_path.is_file() else 0.0
+                fin_key = self.combo_texture.currentText().strip().lower()
                 view_arg = cli_cfg.view_file if cli_cfg.view_mode == "file" else cli_cfg.view_preset
                 crop_z_val = (
                     "auto"
                     if cli_cfg.crop_z_mode == "auto"
                     else (cli_cfg.crop_z_custom if cli_cfg.crop_z_mode == "custom" else None)
+                )
+                geom_key, scene_key = self._build_preview_cache_keys(
+                    base_style_path=base_style_path,
+                    style_mtime=base_style_mtime,
+                    r_scale=float(cli_cfg.radius_scale),
+                    b_mode=cli_cfg.bonds,
+                    b_col=cli_cfg.bond_color,
+                    show_cell=bool(cli_cfg.show_cell),
+                    dark_cell=(self.save_bg_mode == "dark"),
+                    crop_z=crop_z_val,
+                    fin_key=fin_key,
                 )
                 self._preview_seq += 1
                 warm_payload = {
@@ -5309,6 +5392,8 @@ class AtomicStudioQtWindow(QMainWindow):
                     "mode": "final",
                     "seq": self._preview_seq,
                     "blender_exe": blender_ready_exe,
+                    "geom_key": geom_key,
+                    "scene_key": scene_key,
                     "structure": str(Path(cli_cfg.input_path).resolve()),
                     "style": style_arg,
                     "crop_z": crop_z_val,
@@ -5384,7 +5469,15 @@ class AtomicStudioQtWindow(QMainWindow):
                     if rs.get("show_axes", self.chk_show_axes.isChecked()):
                         q = rvp.quat if rvp is not None else (1.0, 0.0, 0.0, 0.0)
                         cv = rvp.cell_vecs if (rvp is not None and rvp.has_cell) else None
-                        render_reference_axes_overlay(out_img, q, show_labels=True, dark_backdrop=overlay_dark, cell_vecs=cv)
+                        ax_pos = tuple(rvp.axes_pos) if rvp is not None else (0.12, 0.86)
+                        render_reference_axes_overlay(
+                            out_img,
+                            q,
+                            axes_pos=ax_pos,
+                            show_labels=True,
+                            dark_backdrop=overlay_dark,
+                            cell_vecs=cv,
+                        )
                     draw_lbls = bool(rs.get("labels", self.chk_labels.isChecked()))
                     draw_sel = bool(rs.get("sel_outline", self._selected_atoms and self.chk_selection_outline.isChecked()))
                     if rvp is not None and (draw_lbls or draw_sel):
@@ -5405,8 +5498,7 @@ class AtomicStudioQtWindow(QMainWindow):
                             dark_backdrop=overlay_dark,
                         )
                     final_img = composite_export_background(out_img, save_bg)
-                    final_img.save(target_path)
-                    embed_png_dpi(target_path, r_dpi)
+                    final_img.save(target_path, format="PNG", dpi=(r_dpi, r_dpi))
                     self.viewport.set_blender_preview(final_img)
                 except Exception as exc:
                     self._append_log(f"Post-process warning: {exc}")
@@ -5436,6 +5528,11 @@ class AtomicStudioQtWindow(QMainWindow):
         panel_struct = dict(self._structure_cache) if self._structure_cache is not None else None
         panel_style = self._resolve_style_dict(for_dark_bg=dark_bg) if panel_struct else None
         panel_crop_z = self._parse_crop_z_tuple()
+        panel_scale_bar = bool(self.chk_scale_bar.isChecked())
+        panel_show_axes = bool(self.chk_show_axes.isChecked())
+        panel_labels = bool(self.chk_labels.isChecked())
+        panel_axes_pos = tuple(self._vp_scene.axes_pos) if self._vp_scene is not None else (0.12, 0.86)
+        panel_dpi = int(self._target_dpi)
         self._task_start = time.monotonic()
         self._render_cancelled = False
         self._set_busy(True, "Rendering Top + Side panel...")
@@ -5492,13 +5589,25 @@ class AtomicStudioQtWindow(QMainWindow):
                         return
                 top_img = Image.open(top_png).convert("RGBA")
                 side_img = Image.open(side_png).convert("RGBA")
-                if panel_struct and panel_struct.get("light_sources") and panel_style is not None:
+                need_panel_vp = (
+                    panel_struct is not None
+                    and panel_style is not None
+                    and (
+                        bool(panel_struct.get("light_sources"))
+                        or bool(panel_struct.get("annotations"))
+                        or bool(panel_style.get("annotations"))
+                        or panel_scale_bar
+                        or panel_show_axes
+                        or panel_labels
+                    )
+                )
+                if need_panel_vp and panel_struct is not None and panel_style is not None:
                     for preset, img in (("c", top_img), ("side-oblique", side_img)):
                         vp_p = ViewportScene.from_neutral_dict(
                             panel_struct,
                             style=panel_style,
                             radius_scale=cli_cfg.radius_scale,
-                            bonds_mode=cli_cfg.bonds,
+                            bonds_mode="none",
                             bond_color=cli_cfg.bond_color,
                             show_cell=bool(cli_cfg.show_cell),
                             dark_backdrop=dark_bg,
@@ -5509,27 +5618,51 @@ class AtomicStudioQtWindow(QMainWindow):
                             aspect=img.width / max(1, img.height),
                             crop_z=panel_crop_z,
                         )
-                        glowed = render_emitter_glow_underlay(img, vp_p, img.width, img.height)
+                        if vp_p.light_sources:
+                            img = render_emitter_glow_underlay(img, vp_p, img.width, img.height)
+                        if panel_scale_bar:
+                            render_scale_bar_overlay(img, vp_p.ortho_scale, img.width, img.height, dark_backdrop=dark_bg)
+                        if panel_show_axes:
+                            render_reference_axes_overlay(
+                                img,
+                                vp_p.quat,
+                                axes_pos=panel_axes_pos,
+                                show_labels=True,
+                                dark_backdrop=dark_bg,
+                                cell_vecs=vp_p.cell_vecs if vp_p.has_cell else None,
+                            )
+                        if panel_labels:
+                            render_atom_labels_and_selection_overlay(
+                                img,
+                                vp_p,
+                                img.width,
+                                img.height,
+                                draw_labels=True,
+                                draw_selection=False,
+                            )
                         if getattr(vp_p, "annotations", None):
                             render_annotations_overlay(
-                                glowed,
+                                img,
                                 vp_p,
                                 img.width,
                                 img.height,
                                 dark_backdrop=dark_bg,
                             )
                         if preset == "c":
-                            top_img = glowed
+                            top_img = img
                         else:
-                            side_img = glowed
+                            side_img = img
                 panel_img = compose_dual_view_panel(
                     top_img,
                     side_img,
                     dark_backdrop=dark_bg,
                     transparent_bg=transparent_panel,
                 )
-                composite_export_background(panel_img, save_bg).save(panel_png)
-                embed_png_dpi(panel_png, self._target_dpi)
+                composite_export_background(panel_img, save_bg).save(
+                    panel_png,
+                    format="PNG",
+                    dpi=(panel_dpi, panel_dpi),
+                )
                 self._bridge.panel_done.emit(0, str(panel_png), "")
 
         threading.Thread(target=worker, daemon=True).start()
@@ -5628,9 +5761,15 @@ class AtomicStudioQtWindow(QMainWindow):
                 if rc != 0 or self._render_cancelled:
                     self._bridge.batch_done.emit(int(rc if rc != 0 else 1), done_cnt, len(in_paths), last_png)
                     return
-                if save_bg != "transparent" and outp.is_file():
-                    composite_export_background(Image.open(outp), save_bg).save(outp)
-                embed_png_dpi(outp, self._target_dpi)
+                if outp.is_file():
+                    if save_bg != "transparent":
+                        composite_export_background(Image.open(outp), save_bg).save(
+                            outp,
+                            format="PNG",
+                            dpi=(self._target_dpi, self._target_dpi),
+                        )
+                    else:
+                        embed_png_dpi(outp, self._target_dpi)
                 done_cnt += 1
                 last_png = str(outp)
             self._bridge.batch_done.emit(0, done_cnt, len(in_paths), last_png)
@@ -5936,10 +6075,12 @@ class AtomicStudioQtWindow(QMainWindow):
             "os": platform.platform(),
             "python": sys.version.split()[0],
         }
-        if hasattr(self, "edit_blender") and self.edit_blender.text().strip():
-            diag["blender"] = self.edit_blender.text().strip()
-        if hasattr(self, "edit_input") and self.edit_input.text().strip():
-            input_name = Path(self.edit_input.text().strip()).name
+        blender_raw = self.entry_blender.text().strip() if hasattr(self, "entry_blender") else ""
+        if blender_raw:
+            diag["blender"] = blender_raw
+        input_raw = extract_input_path(self.entry_input.text()) if hasattr(self, "entry_input") else ""
+        if input_raw:
+            input_name = Path(input_raw).name
             n_atoms = len(self._structure_cache.get("symbols", [])) if isinstance(self._structure_cache, dict) else 0
             diag["structure"] = f"{input_name} ({n_atoms} atoms)"
         prov = self._current_ai_provider()
@@ -6052,12 +6193,104 @@ class AtomicStudioQtWindow(QMainWindow):
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
 
+    def apply_figure_recipe(self, recipe: dict[str, Any], trigger_preview: bool = True) -> None:
+        """Apply a saved figure recipe dictionary (``recipe_version == 1``) onto the Qt UI."""
+        if not isinstance(recipe, dict):
+            return
+        widgets = (
+            self.combo_style,
+            self.combo_texture,
+            self.combo_bonds,
+            self.combo_bond_color,
+            self.slider_scale,
+            self.chk_show_cell,
+            self.chk_cell_vectors,
+            self.chk_polyhedra,
+            self.chk_labels,
+            self.chk_show_axes,
+            self.chk_scale_bar,
+            self.chk_hbonds,
+            self.combo_backdrop,
+            self.combo_resolution,
+            self.spin_samples,
+        )
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            if "style" in recipe:
+                self._select_style_value(str(recipe["style"]))
+                self._explicit_style_active = True
+            if "material_finish" in recipe:
+                fin = str(recipe["material_finish"]).strip().title()
+                idx_f = self.combo_texture.findText(fin)
+                if idx_f >= 0:
+                    self.combo_texture.setCurrentIndex(idx_f)
+            if "bonds" in recipe:
+                b_val = str(recipe["bonds"]).strip().lower()
+                idx_b = self.combo_bonds.findText(b_val)
+                if idx_b >= 0:
+                    self.combo_bonds.setCurrentIndex(idx_b)
+            if "bond_color" in recipe:
+                bc_val = str(recipe["bond_color"]).strip().lower()
+                idx_bc = self.combo_bond_color.findText(bc_val)
+                if idx_bc >= 0:
+                    self.combo_bond_color.setCurrentIndex(idx_bc)
+            if "radius_scale" in recipe:
+                rs = float(recipe["radius_scale"])
+                self.slider_scale.setValue(max(25, min(200, int(round(rs * 100)))))
+            if "show_cell" in recipe:
+                self.chk_show_cell.setChecked(bool(recipe["show_cell"]))
+            if "show_cell_vectors" in recipe:
+                self.chk_cell_vectors.setChecked(bool(recipe["show_cell_vectors"]))
+            if "show_polyhedra" in recipe:
+                self.chk_polyhedra.setChecked(bool(recipe["show_polyhedra"]))
+            if "show_labels" in recipe:
+                self.chk_labels.setChecked(bool(recipe["show_labels"]))
+            if "show_axes" in recipe:
+                self.chk_show_axes.setChecked(bool(recipe["show_axes"]))
+            if "show_scale_bar" in recipe:
+                self.chk_scale_bar.setChecked(bool(recipe["show_scale_bar"]))
+            if "show_hbonds" in recipe:
+                self.chk_hbonds.setChecked(bool(recipe["show_hbonds"]))
+            if "dark_backdrop" in recipe:
+                self.combo_backdrop.setCurrentText("Dark" if recipe["dark_backdrop"] else "Light")
+            if isinstance(recipe.get("custom_element_colors"), dict):
+                self._custom_element_colors = {str(k): str(v) for k, v in recipe["custom_element_colors"].items()}
+            if isinstance(recipe.get("resolution"), list) and len(recipe["resolution"]) == 2:
+                self._res_w = max(16, int(recipe["resolution"][0]))
+                self._res_h = max(16, int(recipe["resolution"][1]))
+            if "samples" in recipe:
+                self.spin_samples.setValue(max(1, min(512, int(recipe["samples"]))))
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+
+        if self._structure_cache is not None:
+            self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
+            cam = recipe.get("camera")
+            if isinstance(cam, dict) and self._vp_scene is not None:
+                q = cam.get("quat")
+                if isinstance(q, list) and len(q) == 4:
+                    self._vp_scene.quat = tuple(float(v) for v in q)  # type: ignore[assignment]
+                if "ortho_scale" in cam:
+                    self._vp_scene.ortho_scale = max(0.5, float(cam["ortho_scale"]))
+                t = cam.get("target")
+                if isinstance(t, list) and len(t) == 3:
+                    self._vp_scene.target = np.asarray([float(v) for v in t], dtype=np.float64)
+                self._use_interactive_cam = True
+                self.viewport.set_scene(self._vp_scene, preserve_camera=True)
+            self._record_history_snapshot()
+            if trigger_preview:
+                self._request_blender_preview()
+        self.lbl_status.setText("Applied figure recipe")
+
     def dropEvent(self, event: Any) -> None:
         urls = event.mimeData().urls()
         paths = [u.toLocalFile() for u in urls if u.isLocalFile()]
         struct_paths: list[Path] = []
         style_paths: list[Path] = []
         view_paths: list[Path] = []
+        recipe_paths: list[Path] = []
         for raw in paths:
             p = Path(raw).expanduser()
             if not p.is_file():
@@ -6067,6 +6300,8 @@ class AtomicStudioQtWindow(QMainWindow):
                 view_paths.append(p)
             elif kind == "style":
                 style_paths.append(p)
+            elif kind == "recipe":
+                recipe_paths.append(p)
             else:
                 struct_paths.append(p)
 
@@ -6075,6 +6310,20 @@ class AtomicStudioQtWindow(QMainWindow):
             vp_str = str(view_paths[-1]) if view_paths else None
             self.entry_output.setText(str(struct_paths[-1].with_suffix(".png")))
             self.open_path(str(struct_paths[-1]), style_override=sp_str, view_override=vp_str)
+            if recipe_paths:
+                try:
+                    rdata = json.loads(recipe_paths[-1].read_text(encoding="utf-8"))
+                    self.apply_figure_recipe(rdata, trigger_preview=True)
+                except Exception as exc:
+                    self._append_log(f"Recipe warning: {exc}")
+            return
+
+        if recipe_paths:
+            try:
+                rdata = json.loads(recipe_paths[-1].read_text(encoding="utf-8"))
+                self.apply_figure_recipe(rdata, trigger_preview=True)
+            except Exception as exc:
+                self._append_log(f"Recipe load failed: {exc}")
             return
 
         changed = False

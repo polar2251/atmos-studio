@@ -11,7 +11,7 @@ from typing import Any
 
 
 def copy_pil_image_to_clipboard(img: Any) -> bool:
-    """Copy a PIL Image to the Windows clipboard as CF_DIB. Returns True on success."""
+    """Copy a PIL Image to the Windows clipboard as RGBA ``PNG`` and ``CF_DIB``. Returns True on success."""
     if img is None:
         return False
     if not (sys.platform.startswith("win") or os.name == "nt"):
@@ -25,6 +25,10 @@ def copy_pil_image_to_clipboard(img: Any) -> bool:
         dib = buf.getvalue()[14:]  # Strip 14-byte BITMAPFILEHEADER for CF_DIB
         if not dib:
             return False
+
+        png_buf = io.BytesIO()
+        img.convert("RGBA").save(png_buf, "PNG")
+        png_bytes = png_buf.getvalue()
 
         kernel32 = ctypes.windll.kernel32
         user32 = ctypes.windll.user32
@@ -46,28 +50,46 @@ def copy_pil_image_to_clipboard(img: Any) -> bool:
         user32.SetClipboardData.restype = wintypes.HANDLE
         user32.CloseClipboard.argtypes = []
         user32.CloseClipboard.restype = wintypes.BOOL
+        user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+        user32.RegisterClipboardFormatW.restype = wintypes.UINT
 
         gmem_moveable = 0x0002
         cf_dib = 8
-        h_mem = kernel32.GlobalAlloc(gmem_moveable, len(dib))
-        if not h_mem:
+
+        def _alloc_global(payload: bytes) -> Any:
+            handle = kernel32.GlobalAlloc(gmem_moveable, len(payload))
+            if not handle:
+                return None
+            ptr = kernel32.GlobalLock(handle)
+            if not ptr:
+                kernel32.GlobalFree(handle)
+                return None
+            ctypes.memmove(ptr, payload, len(payload))
+            kernel32.GlobalUnlock(handle)
+            return handle
+
+        h_dib = _alloc_global(dib)
+        if not h_dib:
             return False
-        ptr = kernel32.GlobalLock(h_mem)
-        if not ptr:
-            kernel32.GlobalFree(h_mem)
-            return False
-        ctypes.memmove(ptr, dib, len(dib))
-        kernel32.GlobalUnlock(h_mem)
+        cf_png = user32.RegisterClipboardFormatW("PNG") if png_bytes else 0
+        h_png = _alloc_global(png_bytes) if cf_png and png_bytes else None
 
         if not user32.OpenClipboard(None):
-            kernel32.GlobalFree(h_mem)
+            kernel32.GlobalFree(h_dib)
+            if h_png:
+                kernel32.GlobalFree(h_png)
             return False
         try:
             user32.EmptyClipboard()
-            if not user32.SetClipboardData(cf_dib, h_mem):
-                kernel32.GlobalFree(h_mem)
+            if not user32.SetClipboardData(cf_dib, h_dib):
+                kernel32.GlobalFree(h_dib)
+                if h_png:
+                    kernel32.GlobalFree(h_png)
                 return False
-            # Clipboard owns h_mem after SetClipboardData succeeds
+            if cf_png and h_png:
+                if not user32.SetClipboardData(cf_png, h_png):
+                    kernel32.GlobalFree(h_png)
+            # Clipboard owns handles after SetClipboardData succeeds
             return True
         finally:
             user32.CloseClipboard()

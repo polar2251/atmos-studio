@@ -622,6 +622,69 @@ class TestCoreModules(unittest.TestCase):
         self.assertEqual(ann_acts[0]["items"][0]["type"], "distance")
         self.assertEqual(ann_acts[0]["items"][1]["type"], "tilt")
 
+    def test_fast_png_phys_dpi_chunk_and_preview_worker_keys(self) -> None:
+        import json
+        import tempfile
+        from PIL import Image
+        import numpy as np
+
+        from atmos_studio.core.config import embed_png_dpi
+        from atmos_studio.core.preview_worker import BlenderPreviewWorker
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "test.png"
+            arr = np.full((24, 24, 4), 180, dtype=np.uint8)
+            Image.fromarray(arr, mode="RGBA").save(p)
+
+            self.assertTrue(embed_png_dpi(p, 600))
+            with Image.open(p) as im600:
+                dpi_x, dpi_y = im600.info["dpi"]
+                self.assertAlmostEqual(dpi_x, 600.0, delta=1.0)
+                self.assertAlmostEqual(dpi_y, 600.0, delta=1.0)
+                self.assertTrue(np.array_equal(np.asarray(im600), arr))
+
+            # Overwriting existing pHYs chunk with 300 DPI works cleanly
+            self.assertTrue(embed_png_dpi(p, 300))
+            with Image.open(p) as im300:
+                dpi_x, dpi_y = im300.info["dpi"]
+                self.assertAlmostEqual(dpi_x, 300.0, delta=1.0)
+                self.assertAlmostEqual(dpi_y, 300.0, delta=1.0)
+
+        import io as _io
+
+        class _FakeProc:
+            def __init__(self) -> None:
+                self.stdin = _io.StringIO()
+                self.stdout = _io.StringIO("PREVIEW_DONE 7 out.png\n")
+                self.stderr = _io.StringIO()
+
+            def poll(self) -> None:
+                return None
+
+            def kill(self) -> None:
+                pass
+
+            def wait(self, timeout: float = 0) -> int:
+                return 0
+
+        fake_proc = _FakeProc()
+        worker = BlenderPreviewWorker(on_done=lambda *_: None, on_error=lambda *_: None)
+        worker._ensure_proc = lambda _exe: fake_proc  # type: ignore[method-assign]
+        rc = worker.render_final(
+            {
+                "seq": 7,
+                "blender_exe": "blender",
+                "geom_key": "gk-123",
+                "scene_key": "sk-123",
+            }
+        )
+        self.assertEqual(rc, 0)
+        sent_line = fake_proc.stdin.getvalue().strip()
+        sent = json.loads(sent_line)
+        self.assertEqual(sent["mode"], "final")
+        self.assertEqual(sent["geom_key"], "gk-123")
+        self.assertEqual(sent["scene_key"], "sk-123")
+
 
 if __name__ == "__main__":
     unittest.main()
