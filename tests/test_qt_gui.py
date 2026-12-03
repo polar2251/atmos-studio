@@ -155,6 +155,11 @@ class TestQtGui(unittest.TestCase):
                 for cmb in (win.combo_backdrop, win.combo_save_bg):
                     self.assertTrue(cmb.isVisible())
                     self.assertGreaterEqual(cmb.height(), cmb.sizeHint().height() - 2)
+                self.assertLessEqual(
+                    abs(win.splitter.sizes()[0] - win.sidebar.width()),
+                    2,
+                    f"Empty gap between sidebar and workspace at {width}x{height}",
+                )
         finally:
             win.close()
             self.app.processEvents()

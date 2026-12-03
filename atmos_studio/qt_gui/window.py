@@ -1807,6 +1807,9 @@ class AtomicStudioQtWindow(QMainWindow):
         self.splitter.addWidget(workspace)
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
+        self.splitter.setCollapsible(0, False)
+        self.splitter.setCollapsible(1, False)
+        self.splitter.setSizes([330, 1050])
 
         # ---- Status Bar ----
         sb = QStatusBar(self)
