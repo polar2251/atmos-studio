@@ -2329,6 +2329,54 @@ def _make_legend_orb_patch(diameter_px: int, rgb: tuple[int, int, int], dark_bac
     return Image.fromarray(rgba, mode="RGBA")
 
 
+def collect_legend_entries(vp: ViewportScene, max_items: int = 10) -> list[tuple[str, str, int]]:
+    """Return ``[(label, color_hex, count), ...]`` for visible atoms, collapsing sequential site IDs."""
+    if not getattr(vp, "symbols", None):
+        return []
+    sl_list = getattr(vp, "site_labels", None)
+    if sl_list is None:
+        sl_list = []
+    alphas = getattr(vp, "atom_alphas", None)
+    if alphas is None:
+        alphas = []
+    colors = getattr(vp, "colors", None)
+    if colors is None:
+        colors = []
+    visible_indices: list[int] = [
+        i for i in range(len(vp.symbols)) if not (i < len(alphas) and float(alphas[i]) <= 0.01)
+    ]
+    if not visible_indices:
+        return []
+
+    elem_colors: dict[str, set[str]] = {}
+    unique_sites: set[str] = set()
+    for i in visible_indices:
+        sym = str(vp.symbols[i])
+        col = str(colors[i]) if i < len(colors) else "#94A3B8"
+        elem_colors.setdefault(sym, set()).add(col.upper())
+        if i < len(sl_list):
+            sl = str(sl_list[i] or "").strip()
+            if sl:
+                unique_sites.add(sl)
+
+    has_multi_color_element = any(len(cset) >= 2 for cset in elem_colors.values())
+    use_sites = bool(unique_sites) and (
+        has_multi_color_element or (len(unique_sites) <= 10 and len(unique_sites) < len(visible_indices))
+    )
+
+    entries: dict[str, tuple[str, int]] = {}
+    for i in visible_indices:
+        sym = str(vp.symbols[i])
+        sl = str(sl_list[i] or "").strip() if (use_sites and i < len(sl_list)) else ""
+        lbl = sl or sym
+        col = str(colors[i]) if i < len(colors) else "#94A3B8"
+        if lbl not in entries:
+            entries[lbl] = (col, 1)
+        else:
+            entries[lbl] = (entries[lbl][0], entries[lbl][1] + 1)
+    return [(lbl, col, cnt) for lbl, (col, cnt) in list(entries.items())[: max(1, int(max_items))]]
+
+
 def render_legend_overlay(
     target_img: Any,
     vp: ViewportScene,
@@ -2339,19 +2387,7 @@ def render_legend_overlay(
     """Composite a translucent frosted-glass legend with 3D sphere orbs onto ``target_img``."""
     if not _HAS_PIL or target_img is None or len(vp.symbols) == 0:
         return
-    entries: list[tuple[str, str]] = []
-    seen_labels: set[str] = set()
-    sl_list = getattr(vp, "site_labels", [])
-    has_sites = isinstance(sl_list, list) and any(str(x or "").strip() for x in sl_list)
-    for i, sym in enumerate(vp.symbols):
-        lbl = str(sl_list[i]).strip() if (has_sites and i < len(sl_list) and str(sl_list[i] or "").strip()) else str(sym)
-        if lbl in seen_labels:
-            continue
-        seen_labels.add(lbl)
-        col = str(vp.colors[i]) if i < len(vp.colors) else "#94A3B8"
-        entries.append((lbl, col))
-        if len(entries) >= 10:
-            break
+    entries = [(lbl, col) for lbl, col, _cnt in collect_legend_entries(vp, max_items=10)]
     if not entries:
         return
 

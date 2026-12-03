@@ -163,8 +163,9 @@ class TestCoreModules(unittest.TestCase):
             free_map,
             {"gemini": True, "codex": False, "claude": False},
         )
-        self.assertIn("recommended", providers[0].label.lower())
-        self.assertIn("recommended", providers[0].quota_hint.lower())
+        self.assertEqual(providers[0].label, "Google Gemini · Free / Pro / Ultra")
+        self.assertNotIn("recommended", providers[0].label.lower())
+        self.assertIn("free / pro / ultra", providers[0].quota_hint.lower())
         self.assertTrue(all(p.quota_hint for p in providers))
         claude_p = next(p for p in providers if p.id == "claude")
         self.assertEqual(claude_p.login_cmd[1:], ["auth", "login"])

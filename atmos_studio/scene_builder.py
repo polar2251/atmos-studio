@@ -615,7 +615,21 @@ def compute_framing_points(
             target = sum(pts_frame, Vector((0.0, 0.0, 0.0))) * (1.0 / len(pts_frame))
             return target, pts_frame
         target = origin + 0.5 * (a + b + c)
-        return target, corners
+        pts_frame = list(corners)
+        if positions:
+            xs_a = [p.x - r for p, r in zip(positions, radii)] + [p.x + r for p, r in zip(positions, radii)]
+            ys_a = [p.y - r for p, r in zip(positions, radii)] + [p.y + r for p, r in zip(positions, radii)]
+            zs_a = [p.z - r for p, r in zip(positions, radii)] + [p.z + r for p, r in zip(positions, radii)]
+            ax0, ax1 = min(xs_a), max(xs_a)
+            ay0, ay1 = min(ys_a), max(ys_a)
+            az0, az1 = min(zs_a), max(zs_a)
+            pts_frame.extend(
+                Vector((px, py, pz))
+                for px in (ax0, ax1)
+                for py in (ay0, ay1)
+                for pz in (az0, az1)
+            )
+        return target, pts_frame
 
     if not positions:
         return Vector((0.0, 0.0, 0.0)), [Vector((0.0, 0.0, 0.0))]

@@ -635,19 +635,19 @@ def discover_ai_providers(probe_auth: bool = False, **_kwargs: Any) -> list[AiPr
     providers = [
         AiProviderInfo(
             id="gemini",
-            label="Google Gemini · Free (Recommended)",
+            label="Google Gemini · Free / Pro / Ultra",
             executable=gemini_exe,
             installed=True,
             supports_image=True,
             login_cmd=[gemini_exe] if gemini_exe else [],
-            install_hint="Recommended free model ($0): create a free Google AI Studio key (no credit card needed) or install @google/gemini-cli.",
+            install_hint="Free / Pro / Ultra: create a Google AI Studio key (free tier available) or install @google/gemini-cli.",
             default_model=_GEMINI_FREE_DEFAULTS[0],
             free_tier=True,
             auth_kind="hybrid",
             key_url="https://aistudio.google.com/apikey",
             available_models=list(_GEMINI_FREE_DEFAULTS),
             extra_models=list(_GEMINI_FREE_EXTRA_DEFAULTS),
-            quota_hint="Recommended Free ($0): AI Studio Key ~250–500/day (10–15 RPM) · Gemini CLI 1,000/day",
+            quota_hint="Free / Pro / Ultra: AI Studio Key ~250–500/day (Free) or Paid/CLI tiers",
         ),
         AiProviderInfo(
             id="codex",

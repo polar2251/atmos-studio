@@ -28,6 +28,7 @@ from atmos_studio.viewport3d import (
     ViewportScene,
     atom_label,
     choose_scale_bar_angstrom,
+    collect_legend_entries,
     compute_annotation_arc_points,
     compute_annotation_visual,
     compute_vector_arrows,
@@ -1369,27 +1370,9 @@ class _ViewportOverlay(QWidget):
         fh: float,
         dark_bg: bool,
     ) -> None:
-        if not scene.symbols:
+        items = [(lbl, (col_hex, cnt)) for lbl, col_hex, cnt in collect_legend_entries(scene, max_items=8)]
+        if not items:
             return
-        entries: dict[str, tuple[str, int]] = {}
-        site_labels = getattr(scene, "site_labels", []) or []
-        alphas = getattr(scene, "atom_alphas", []) or []
-        for idx, sym in enumerate(scene.symbols):
-            if idx < len(alphas) and float(alphas[idx]) <= 0.01:
-                continue
-            lbl = (
-                str(site_labels[idx]).strip()
-                if idx < len(site_labels) and str(site_labels[idx]).strip()
-                else str(sym)
-            )
-            col_hex = str(scene.colors[idx]) if idx < len(scene.colors) else "#94A3B8"
-            if lbl not in entries:
-                entries[lbl] = (col_hex, 1)
-            else:
-                entries[lbl] = (entries[lbl][0], entries[lbl][1] + 1)
-        if not entries:
-            return
-        items = list(entries.items())[:8]
         painter.save()
         font_sym = QFont("Segoe UI", 8)
         font_sym.setWeight(QFont.Weight.DemiBold)

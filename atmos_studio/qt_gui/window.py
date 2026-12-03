@@ -2497,7 +2497,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self.combo_ai_provider = QComboBox()
         self.combo_ai_provider.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_ai_provider.setMinimumContentsLength(8)
-        self.combo_ai_provider.setToolTip("Studio Agent backend — Google Gemini (Recommended Free $0), ChatGPT Codex CLI, or Claude Code CLI")
+        self.combo_ai_provider.setToolTip("Studio Agent backend — Google Gemini (Free / Pro / Ultra), ChatGPT Codex CLI, or Claude Code CLI")
         self.combo_ai_provider.currentIndexChanged.connect(self._on_ai_provider_changed)
         self.btn_ai_refresh = QPushButton("")
         self.btn_ai_refresh.setIcon(_make_circular_arrow_icon(16, clockwise=True))
@@ -2591,9 +2591,10 @@ class AtomicStudioQtWindow(QMainWindow):
         self.ai_chat_box.setReadOnly(True)
         self.ai_chat_box.setMinimumHeight(185)
         self.ai_chat_box.setPlainText(
-            "Studio Agent — Free ($0, Recommended): Google Gemini · Paid CLI: ChatGPT Codex CLI (Plus/Pro), Claude Code CLI (Pro/Max).\n"
-            "• Armed with the built-in Studio Skill covering styles, per-atom appearance, polyhedra, bonds, lighting & Bokeh.\n"
-            "• Prompts (and optional viewport snapshots) are sent externally only when you invoke Send; use paid/private tiers for proprietary structures. Press Ctrl+Z to undo."
+            "Studio Agent — Free Google Gemini models are available, though availability may vary during high server demand.\n"
+            "• Armed with the built-in Studio Skills.\n"
+            "• Prompts (and optional viewport snapshots) are sent externally only when you invoke Send; use paid/private tiers for proprietary structures.\n"
+            "• Press Ctrl+Z to undo."
         )
         chl.addWidget(self.ai_chat_box, 1)
 
@@ -7170,7 +7171,7 @@ class AtomicStudioQtWindow(QMainWindow):
                                 "bond_color": None if cli_cfg.bond_color == "style" else cli_cfg.bond_color,
                                 "radius_scale": float(cli_cfg.radius_scale),
                                 "no_cell": not bool(cli_cfg.show_cell),
-                                "fit_view": False,
+                                "fit_view": True,
                                 "view": preset,
                                 "out": str(out_p.resolve()),
                             },
@@ -7183,6 +7184,7 @@ class AtomicStudioQtWindow(QMainWindow):
                             style=cli_cfg.style,
                             view_mode="preset",
                             view_preset=preset,
+                            fit_view=True,
                             replicate=cli_cfg.replicate,
                             wrap=cli_cfg.wrap,
                             crop_z_mode=cli_cfg.crop_z_mode,
@@ -7229,6 +7231,7 @@ class AtomicStudioQtWindow(QMainWindow):
                         or panel_scale_bar
                         or panel_show_axes
                         or panel_labels
+                        or panel_show_legend
                     )
                 )
                 if need_panel_vp and panel_struct is not None and panel_style is not None:

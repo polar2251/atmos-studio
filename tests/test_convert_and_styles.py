@@ -2962,6 +2962,35 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertTrue(bool(np.any((alpha_arr >= 120) & (alpha_arr <= 200))))
         self.assertTrue(bool(np.any(alpha_arr >= 230)))
 
+        # Sequential per-atom CIF site labels (Cu1..Cu20) with shared color collapse to element symbol,
+        # while multi-color site labels (Li_4g / Li_2c) stay distinct.
+        from atmos_studio.viewport3d import collect_legend_entries
+
+        vp_seq = ViewportScene.from_neutral_dict(
+            {
+                "symbols": ["Cu"] * 20,
+                "positions": [[float(i), 0.0, 0.0] for i in range(20)],
+                "has_cell": False,
+                "site_labels": [f"Cu{i + 1}" for i in range(20)],
+            },
+            style={},
+        )
+        self.assertEqual([(lbl, cnt) for lbl, _c, cnt in collect_legend_entries(vp_seq)], [("Cu", 20)])
+
+        vp_sites = ViewportScene.from_neutral_dict(
+            {
+                "symbols": ["Li", "Li", "Li", "Li", "Li", "Li"],
+                "positions": [[float(i), 0.0, 0.0] for i in range(6)],
+                "has_cell": False,
+                "site_labels": ["Li_4g", "Li_4g", "Li_4g", "Li_4g", "Li_2c", "Li_2c"],
+            },
+            style={"elements": {"site_colors": {"Li_4g": "#4F46E5", "Li_2c": "#EC4899"}}},
+        )
+        self.assertEqual(
+            [(lbl, cnt) for lbl, _c, cnt in collect_legend_entries(vp_sites)],
+            [("Li_4g", 4), ("Li_2c", 2)],
+        )
+
         # 3. CLI & AI Copilot flags
         parser = build_parser()
         parsed = parser.parse_args(["render", "in.cif", "--legend", "--depth-fog", "--vectors", "forces", "--vector-scale", "1.4"])
