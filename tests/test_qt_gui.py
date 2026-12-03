@@ -1122,6 +1122,126 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
+    def test_tier1_part2_virtual_list_chips_shell_pack_agent_keys_and_progress(self) -> None:
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QApplication
+
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+
+        win = AtomicStudioQtWindow(
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win.load_builtin_sample("co_pt111")
+            ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
+            self.assertTrue(ok)
+            assert win._structure_cache is not None and win._vp_scene is not None
+
+            # 1. Virtualized _AtomListView + dynamic Element Chips + Expand Shell
+            self.assertEqual(win.atom_list.count(), len(win._structure_cache["symbols"]))
+            self.assertGreaterEqual(len(win._elem_chip_buttons), 2)
+            win._on_element_chip_clicked("C", additive=False)
+            self.app.processEvents()
+            self.assertEqual(win._selected_atoms, {100})
+            self.assertEqual(win.atom_list.selected_rows(), {100})
+            win.spin_shell_cutoff.setValue(2.5)
+            win._on_expand_shell()
+            self.app.processEvents()
+            self.assertGreater(len(win._selected_atoms), 1)
+            self.assertIn(101, win._selected_atoms)
+
+            # 2. Palette + Z-Depth Fade + collapsible Advanced drawer (Slice + Z-Colormap + Poly Alpha)
+            self.assertFalse(win.advanced_drawer.isVisible())
+            win.combo_palette.setCurrentText("okabe_ito")
+            self.app.processEvents()
+            assert win._vp_scene is not None
+            self.assertEqual(win._vp_scene.colors[101], "#D55E00")
+            win.chk_z_depth_fade.setChecked(True)
+            self.app.processEvents()
+            self.assertLess(float(win._vp_scene.atom_alphas[0]), 0.5)
+            win.combo_z_colormap.setCurrentText("viridis")
+            self.app.processEvents()
+            self.assertIsNotNone(win._vp_scene.colormap_info)
+            win.combo_slice_mode.setCurrentText("z")
+            win.slider_slice_depth.setValue(50)
+            self.app.processEvents()
+            self.assertAlmostEqual(float(win._vp_scene.atom_alphas[101]), 0.02, places=2)
+
+            # 3. LAMMPS type_map auto visibility
+            win.open_path("dummy_traj.lmp")
+            self.assertFalse(win.lammps_row_widget.isHidden())
+            win.entry_type_map.setText("1=Pt,2=C,3=O")
+            self.assertEqual(win._collect_config().type_map, "1=Pt,2=C,3=O")
+
+            # 4. Companion pack export + session persistence round-trip
+            with tempfile.TemporaryDirectory() as tmpdir:
+                st_p, vw_p, cli_cmd = win.save_companion_pack(Path(tmpdir))
+                self.assertTrue(st_p.is_file() and vw_p.is_file())
+                self.assertIn("--style", cli_cmd)
+                self.assertIn("--palette okabe_ito", cli_cmd)
+                self.assertEqual(QApplication.clipboard().text(), cli_cmd)
+
+                sess_p = Path(tmpdir) / "sess.json"
+                self.assertTrue(win.save_session_to(sess_p))
+                win.combo_palette.setCurrentText("jmol")
+                win.load_session_from(sess_p)
+                self.assertEqual(win.combo_palette.currentText(), "okabe_ito")
+
+            # 5. Arrow key orbit & Cycles Sample X/Y progress bar parsing
+            win.show()
+            win.canvas_stack.setCurrentWidget(win.viewport)
+            win.viewport.setFocus()
+            q_before = tuple(win._vp_scene.quat)
+            win.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier))
+            self.assertNotEqual(tuple(win._vp_scene.quat), q_before)
+            win._set_busy(True, "Rendering...")
+            win._append_log("Fra:1 Mem:20M | Sample 16/64")
+            self.assertEqual(win.render_progress.maximum(), 64)
+            self.assertEqual(win.render_progress.value(), 16)
+            self.assertIn("25%", win.lbl_status.text())
+            win._set_busy(False, "Ready")
+
+            # 6. Agent Stop, Stale guard, Error Retry-with-Alt, and Diff + Undo Turn
+            win._pending_ai_user_msg = "Switch to studio"
+            win._ai_req_seq += 1
+            win._on_ai_response_done(
+                win._ai_req_seq,
+                "Rate limited",
+                [],
+                "Model 'gemini-4-hydrogen' hit rate limit (HTTP 429). Please switch (recommended: gemini-flash-latest).",
+            )
+            self.assertEqual(win._ai_alt_model_suggestion, "gemini-flash-latest")
+            self.assertIn("gemini-flash-latest", win.btn_ai_retry_alt.text())
+            self.assertFalse(win.btn_ai_retry_alt.isHidden())
+
+            # Stale structure token blocks action application
+            win._ai_req_struct_ver = win._structure_version - 1
+            win._on_ai_response_done(win._ai_req_seq, "Late reply", [{"action": "set_display", "show_cell": False}], "")
+            self.assertIn("Skipped stale actions", win.ai_chat_box.toPlainText())
+            self.assertTrue(win.chk_show_cell.isChecked())
+
+            # Fresh structure token applies + records Diff + enables Undo Turn
+            win._ai_req_struct_ver = win._structure_version
+            win._ai_req_input = win.entry_input.text().strip()
+            win._ai_req_seq += 1
+            win._on_ai_response_done(win._ai_req_seq, "Cell off", [{"action": "set_display", "show_cell": False}], "")
+            self.assertFalse(win.chk_show_cell.isChecked())
+            self.assertFalse(win.btn_ai_undo_turn.isHidden())
+            self.assertIn("Diff:", win.ai_chat_box.toPlainText())
+            win._on_ai_undo_turn_clicked()
+            self.app.processEvents()
+            self.assertTrue(win.chk_show_cell.isChecked())
+        finally:
+            win.close()
+            self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

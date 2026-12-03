@@ -733,6 +733,76 @@ class TestCoreModules(unittest.TestCase):
         self.assertEqual(ann_acts[0]["items"][0]["type"], "caption")
         self.assertEqual(ann_acts[0]["items"][0]["indices"], [100, 101])
 
+    def test_tier1_part2_session_progress_diff_and_agent_cancel_retry(self) -> None:
+        import json
+        import tempfile
+        import threading
+        import time
+        from pathlib import Path
+        from unittest import mock
+
+        # 1. Atomic GUI session load/save + corrupt recovery
+        with tempfile.TemporaryDirectory() as tmpdir:
+            s_path = Path(tmpdir) / "gui_session.json"
+            self.assertEqual(core.load_gui_session(s_path), {})
+            payload = {"version": 1, "style": "studio", "palette": "okabe_ito", "samples": 128}
+            self.assertTrue(core.save_gui_session(payload, s_path))
+            self.assertEqual(core.load_gui_session(s_path), payload)
+            s_path.write_text("{corrupt", encoding="utf-8")
+            self.assertEqual(core.load_gui_session(s_path), {})
+
+        # 2. Cycles Sample X/Y log progress parser
+        self.assertEqual(core.parse_cycles_sample_progress("Fra:1 Mem:42M | Sample 12/64"), (12, 64))
+        self.assertEqual(core.parse_cycles_sample_progress("Rendering Done | Sample 64/64"), (64, 64))
+        self.assertIsNone(core.parse_cycles_sample_progress("Scene BVH build 00:00.42"))
+        self.assertIsNone(core.parse_cycles_sample_progress("Sample 99/10"))
+
+        # 3. State diff summary
+        diff_txt = core.compute_state_diff_summary(
+            {"style": "default", "bonds": "none", "annotations": [], "samples": 64},
+            {"style": "studio", "bonds": "auto", "annotations": [{"kind": "caption"}], "samples": 128},
+        )
+        self.assertIn("style: default→studio", diff_txt)
+        self.assertIn("bonds: none→auto", diff_txt)
+        self.assertIn("annotations: 0→1", diff_txt)
+
+        # 4. Alternative recommended model parser & cooperative cancel_event
+        err_msg = (
+            "Model 'gemini-4-hydrogen' hit rate limit (HTTP 429). "
+            "Please switch to another model (recommended: gemini-flash-latest, gemini-4-argon)."
+        )
+        self.assertEqual(core.extract_recommended_alt_model(err_msg), "gemini-flash-latest")
+        self.assertIsNone(core.extract_recommended_alt_model("Generic network error"))
+
+        fake_prov = core.AiProviderInfo(
+            id="claude",
+            label="Claude Code CLI",
+            installed=True,
+            authenticated=True,
+            auth_kind="cli",
+            executable="claude",
+            default_model="sonnet",
+        )
+        ev = threading.Event()
+        ev.set()
+        reply, acts, err = core.run_ai_copilot_turn(fake_prov, "Hello", cancel_event=ev)
+        self.assertEqual((reply, acts), ("", []))
+        self.assertIn("Cancelled", err)
+
+        ev_poll = threading.Event()
+        fake_proc = mock.MagicMock()
+        fake_proc.poll.return_value = None
+        fake_proc.returncode = 1
+        fake_proc.communicate.side_effect = lambda **_kw: (time.sleep(0.4), ("", ""))[1]
+        with mock.patch("subprocess.Popen", return_value=fake_proc):
+            t = threading.Timer(0.06, ev_poll.set)
+            t.start()
+            try:
+                _r, _a, err2 = core.run_ai_copilot_turn(fake_prov, "Make metallic", cancel_event=ev_poll)
+            finally:
+                t.cancel()
+        self.assertIn("Cancelled", err2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 try:
     import tomllib  # type: ignore[import-not-found]
 except Exception:  # pragma: no cover
@@ -1223,6 +1225,99 @@ def _gemini_suggested_alternatives(requested_model: str, *, is_free: bool) -> li
     return [m for m in pool if m != requested_model][:3]
 
 
+_REC_ALT_MODEL_RE = re.compile(r"\(recommended:\s*([^,\)]+)", re.IGNORECASE)
+
+
+def extract_recommended_alt_model(err_text: str) -> str | None:
+    """Extract the first recommended fallback model slug from an Agent error message."""
+    m = _REC_ALT_MODEL_RE.search(str(err_text or ""))
+    if not m:
+        return None
+    candidate = m.group(1).strip()
+    return candidate or None
+
+
+def _run_cancellable_subprocess(
+    cmd: list[str],
+    *,
+    prompt: str,
+    cwd: str | None,
+    timeout_s: float,
+    env: dict[str, str],
+    cancel_event: threading.Event | None,
+) -> tuple[subprocess.CompletedProcess[str], bool]:
+    """Run subprocess supporting cooperative cancellation when ``cancel_event`` is supplied."""
+    extra_kw = _subprocess_no_window_kwargs()
+    if cancel_event is None:
+        res = subprocess.run(
+            cmd,
+            input=prompt,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_s,
+            env=env,
+            **extra_kw,
+        )
+        return res, False
+
+    if cancel_event.is_set():
+        return subprocess.CompletedProcess(cmd, 1, "", "Cancelled by user."), True
+
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        **extra_kw,
+    )
+    out_buf: list[str] = [""]
+    err_buf: list[str] = [""]
+
+    def _pump() -> None:
+        try:
+            o, e = proc.communicate(input=prompt)
+            out_buf[0] = o or ""
+            err_buf[0] = e or ""
+        except Exception:
+            pass
+
+    pump_thread = threading.Thread(target=_pump, daemon=True)
+    pump_thread.start()
+    deadline = time.monotonic() + float(timeout_s)
+    cancelled = False
+    timed_out = False
+    while pump_thread.is_alive():
+        if cancel_event.is_set():
+            cancelled = True
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            break
+        if time.monotonic() > deadline:
+            timed_out = True
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            break
+        pump_thread.join(timeout=0.05)
+
+    pump_thread.join(timeout=1.0)
+    if timed_out and not cancelled:
+        raise subprocess.TimeoutExpired(cmd, timeout_s, output=out_buf[0], stderr=err_buf[0])
+    rc = proc.returncode if proc.returncode is not None else 1
+    return subprocess.CompletedProcess(cmd, int(rc), out_buf[0], err_buf[0]), cancelled
+
+
 def run_ai_copilot_turn(
     provider: AiProviderInfo,
     prompt: str,
@@ -1230,11 +1325,14 @@ def run_ai_copilot_turn(
     timeout_s: float = 90.0,
     cwd: str | None = None,
     model: str | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[str, list[dict[str, Any]], str]:
     """Execute one non-interactive AI turn via Google Gemini, ChatGPT Codex CLI, or Claude Code CLI.
 
     Returns ``(reply_text, actions_list, error_message)``.
     """
+    if cancel_event is not None and cancel_event.is_set():
+        return "", [], "Cancelled by user."
     if not provider.installed:
         return "", [], provider.install_hint or f"{provider.label} is not installed."
 
@@ -1324,6 +1422,8 @@ def run_ai_copilot_turn(
                         )
                     raise
                 assert isinstance(data, dict)
+                if cancel_event is not None and cancel_event.is_set():
+                    return "", [], "Cancelled by user."
                 cands = data.get("candidates") or []
                 c_parts = (((cands[0] if cands else {}).get("content")) or {}).get("parts") or []
                 raw_reply = "".join(str(pt.get("text", "")) for pt in c_parts if isinstance(pt, dict))
@@ -1333,18 +1433,16 @@ def run_ai_copilot_turn(
             exe = provider.executable
             if not exe:
                 return "", [], "Click 'Free Key' to paste a free Google AI Studio key (aistudio.google.com/apikey)."
-            proc = subprocess.run(
+            proc, was_cancelled = _run_cancellable_subprocess(
                 [exe],
-                input=prompt,
+                prompt=prompt,
                 cwd=work_dir,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_s,
+                timeout_s=timeout_s,
                 env=env,
-                **_subprocess_no_window_kwargs(),
+                cancel_event=cancel_event,
             )
+            if was_cancelled or (cancel_event is not None and cancel_event.is_set()):
+                return "", [], "Cancelled by user."
             combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
             if _looks_like_auth_error(combined):
                 return "", [], "Not signed in to Gemini CLI. Click 'Free Key' or Sign In with Google."
@@ -1361,7 +1459,7 @@ def run_ai_copilot_turn(
             with tempfile.NamedTemporaryFile(prefix="atomic_codex_", suffix=".txt", delete=False) as tf:
                 out_file = tf.name
             try:
-                def _run_codex(model_override: str) -> tuple[subprocess.CompletedProcess[str], str]:
+                def _run_codex(model_override: str) -> tuple[subprocess.CompletedProcess[str], str, bool]:
                     cmd = [
                         exe,
                         "exec",
@@ -1379,23 +1477,22 @@ def run_ai_copilot_turn(
                     if image_path and Path(image_path).is_file():
                         cmd.extend(["-i", str(Path(image_path).resolve())])
                     cmd.append("-")
-                    p_res = subprocess.run(
+                    p_res, was_canc = _run_cancellable_subprocess(
                         cmd,
-                        input=prompt,
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        timeout=timeout_s,
+                        prompt=prompt,
+                        cwd=None,
+                        timeout_s=timeout_s,
                         env=env,
-                        **_subprocess_no_window_kwargs(),
+                        cancel_event=cancel_event,
                     )
                     m_txt = ""
-                    if Path(out_file).is_file():
+                    if not was_canc and Path(out_file).is_file():
                         m_txt = Path(out_file).read_text(encoding="utf-8", errors="replace").strip()
-                    return p_res, m_txt
+                    return p_res, m_txt, was_canc
 
-                proc, msg = _run_codex(eff_model)
+                proc, msg, was_cancelled = _run_codex(eff_model)
+                if was_cancelled or (cancel_event is not None and cancel_event.is_set()):
+                    return "", [], "Cancelled by user."
                 combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
                 low_comb = combined.lower()
                 if (
@@ -1405,7 +1502,9 @@ def run_ai_copilot_turn(
                     and any(tok in low_comb for tok in ("not supported", "does not have access", "model"))
                     and not _looks_like_auth_error(combined)
                 ):
-                    proc, msg = _run_codex("gpt-5-codex-mini")
+                    proc, msg, was_cancelled = _run_codex("gpt-5-codex-mini")
+                    if was_cancelled or (cancel_event is not None and cancel_event.is_set()):
+                        return "", [], "Cancelled by user."
                     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
                 if proc.returncode != 0 and not msg:
                     if _looks_like_auth_error(combined):
@@ -1427,18 +1526,16 @@ def run_ai_copilot_turn(
             cmd = [exe, "-p"]
             if eff_model and eff_model != "auto":
                 cmd.extend(["--model", eff_model])
-            proc = subprocess.run(
+            proc, was_cancelled = _run_cancellable_subprocess(
                 cmd,
-                input=prompt,
+                prompt=prompt,
                 cwd=work_dir,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_s,
+                timeout_s=timeout_s,
                 env=env,
-                **_subprocess_no_window_kwargs(),
+                cancel_event=cancel_event,
             )
+            if was_cancelled or (cancel_event is not None and cancel_event.is_set()):
+                return "", [], "Cancelled by user."
             combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
             low_comb = combined.lower()
             if _looks_like_auth_error(combined):

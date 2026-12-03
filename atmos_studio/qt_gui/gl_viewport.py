@@ -263,8 +263,9 @@ _BOND_VERT = """
 #version 330 core
 layout(location = 0) in vec3 iStart;
 layout(location = 1) in vec3 iEnd;
-layout(location = 2) in float iRadius;
-layout(location = 3) in vec4 iColorAlpha;
+layout(location = 2) in vec2 iRadSplit;
+layout(location = 3) in vec4 iColorA;
+layout(location = 4) in vec3 iColorB;
 
 uniform vec3 uTarget;
 uniform vec3 uCamRight;
@@ -278,7 +279,9 @@ uniform vec3 uCamPos;
 uniform float uPerspFocalPx;
 
 out vec2 vAlongAcross;
-out vec4 vColorAlpha;
+out vec4 vColorA;
+out vec3 vColorB;
+out float vSplitT;
 out float vZStart;
 out float vZEnd;
 out float vRadiusNdcZ;
@@ -298,6 +301,7 @@ void main() {
     vec3 r1 = iEnd - uTarget;
     vec2 p0;
     vec2 p1;
+    float iRadius = iRadSplit.x;
     float radPx;
     if (uIsPersp > 0.5) {
         vec3 rc0 = iStart - uCamPos;
@@ -328,7 +332,9 @@ void main() {
 
     gl_Position = vec4(pxPos.x / uHalfCanvasPx.x, pxPos.y / uHalfCanvasPx.y, ndcZ, 1.0);
     vAlongAcross = q;
-    vColorAlpha = iColorAlpha;
+    vColorA = iColorA;
+    vColorB = iColorB;
+    vSplitT = iRadSplit.y;
     vZStart = z0;
     vZEnd = z1;
     vRadiusNdcZ = clamp(iRadius / max(1.0, uZHalfRange), 0.0001, 0.2);
@@ -340,7 +346,9 @@ void main() {
 _BOND_FRAG = """
 #version 330 core
 in vec2 vAlongAcross;
-in vec4 vColorAlpha;
+in vec4 vColorA;
+in vec3 vColorB;
+in float vSplitT;
 in float vZStart;
 in float vZEnd;
 in float vRadiusNdcZ;
@@ -360,7 +368,8 @@ void main() {
     float shade = 0.45 + 0.55 * max(0.0, 0.55 * nz - 0.35 * across);
     float spec = pow(max(0.0, 0.72 * nz - 0.38 * across), 24.0) * 0.40;
     float aa = 1.0 - smoothstep(0.84, 1.0, abs(across));
-    vec3 col = vColorAlpha.rgb * shade + vec3(spec);
+    vec3 baseCol = (vAlongAcross.x < vSplitT) ? vColorA.rgb : vColorB;
+    vec3 col = baseCol * shade + vec3(spec);
 
     if (uNumLights > 0) {
         vec3 worldP = mix(vWorldStart, vWorldEnd, vAlongAcross.x);
@@ -368,7 +377,7 @@ void main() {
             vec3 toL = uLightPosInt[li].xyz - worldP;
             float d = length(toL);
             float att = uLightPosInt[li].w / (1.0 + 0.16 * d * d);
-            col += uLightCol[li] * (vColorAlpha.rgb * att * 0.85 * (0.45 + 0.55 * nz));
+            col += uLightCol[li] * (baseCol * att * 0.85 * (0.45 + 0.55 * nz));
         }
     }
     col = clamp(col, 0.0, 1.0);
@@ -376,7 +385,7 @@ void main() {
     float zA = mix(vZStart, vZEnd, vAlongAcross.x);
     float zNdc = clamp(-zA / max(1.0, uZHalfRange) - nz * vRadiusNdcZ, -0.999, 0.999);
     gl_FragDepth = 0.5 * zNdc + 0.5;
-    FragColor = vec4(col, vColorAlpha.a * aa);
+    FragColor = vec4(col, vColorA.a * aa);
 }
 """
 
@@ -622,12 +631,52 @@ void main() {
 }
 """
 
+_COC_TILE_FRAG = """
+#version 330 core
+in vec2 vUV;
+uniform sampler2D uDepthTex;
+uniform vec2 uFullTexelSize;
+uniform float uZHalfRange;
+uniform float uFocusOffset;
+uniform float uDofAperture;
+uniform float uPxPerADpr;
+uniform float uMaxCoCPx;
+
+out vec4 FragColor;
+
+float calcCoC(float depth) {
+    if (depth > 0.9995) {
+        return 0.0;
+    }
+    float zNdc = 2.0 * depth - 1.0;
+    float zCam = -zNdc * uZHalfRange;
+    return clamp(abs(zCam - uFocusOffset) * uDofAperture * uPxPerADpr, 0.0, uMaxCoCPx);
+}
+
+void main() {
+    float maxCoC = 0.0;
+    float minD = 1.0;
+    for (int dy = -1; dy <= 2; ++dy) {
+        for (int dx = -1; dx <= 2; ++dx) {
+            vec2 uv = clamp(vUV + vec2(float(dx) - 0.5, float(dy) - 0.5) * uFullTexelSize, vec2(0.001), vec2(0.999));
+            float d = texture(uDepthTex, uv).r;
+            minD = min(minD, d);
+            maxCoC = max(maxCoC, calcCoC(d));
+        }
+    }
+    FragColor = vec4(clamp(maxCoC / max(1.0, uMaxCoCPx), 0.0, 1.0), clamp(minD, 0.0, 1.0), 0.0, 1.0);
+}
+"""
+
 _DOF_FRAG = """
 #version 330 core
 in vec2 vUV;
 uniform sampler2D uColorTex;
 uniform sampler2D uDepthTex;
+uniform sampler2D uCocTileTex;
 uniform vec2 uTexelSize;
+uniform vec2 uCocTileTexel;
+uniform float uHasCocTile;
 uniform float uZHalfRange;
 uniform float uFocusOffset;
 uniform float uDofAperture;
@@ -654,18 +703,38 @@ void main() {
 
     float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     float rotAng = ign * 6.2831853;
-    float searchR = min(uMaxCoCPx, max(1.5, uSceneMaxCoCPx));
-    for (int k = 0; k < 12; ++k) {
-        float ang = float(k) * 0.52359878 + rotAng * 0.15;
-        vec2 dir = vec2(cos(ang), sin(ang));
-        for (int ring = 1; ring <= 3; ++ring) {
-            float radPx = searchR * (float(ring) / 3.0);
-            vec2 uvTap = clamp(vUV + dir * radPx * uTexelSize, vec2(0.001), vec2(0.999));
-            float dTap = texture(uDepthTex, uvTap).r;
-            if (dTap < dCenter - 0.0015) {
-                float cTap = calcCoC(dTap);
-                if (radPx <= cTap + 1.5) {
-                    effRadius = max(effRadius, cTap);
+    if (uHasCocTile > 0.5) {
+        float tileMaxCoC = 0.0;
+        float tileMinD = 1.0;
+        for (int ty = -1; ty <= 1; ++ty) {
+            for (int tx = -1; tx <= 1; ++tx) {
+                vec2 tuv = clamp(vUV + vec2(float(tx), float(ty)) * uCocTileTexel, vec2(0.001), vec2(0.999));
+                vec2 td = texture(uCocTileTex, tuv).rg;
+                tileMaxCoC = max(tileMaxCoC, td.x * uMaxCoCPx);
+                tileMinD = min(tileMinD, td.y);
+            }
+        }
+        if (max(cocCenter, tileMaxCoC) < 0.55) {
+            FragColor = centerCol;
+            return;
+        }
+        if (tileMinD < dCenter - 0.0015) {
+            effRadius = max(effRadius, tileMaxCoC);
+        }
+    } else {
+        float searchR = min(uMaxCoCPx, max(1.5, uSceneMaxCoCPx));
+        for (int k = 0; k < 12; ++k) {
+            float ang = float(k) * 0.52359878 + rotAng * 0.15;
+            vec2 dir = vec2(cos(ang), sin(ang));
+            for (int ring = 1; ring <= 3; ++ring) {
+                float radPx = searchR * (float(ring) / 3.0);
+                vec2 uvTap = clamp(vUV + dir * radPx * uTexelSize, vec2(0.001), vec2(0.999));
+                float dTap = texture(uDepthTex, uvTap).r;
+                if (dTap < dCenter - 0.0015) {
+                    float cTap = calcCoC(dTap);
+                    if (radPx <= cTap + 1.5) {
+                        effRadius = max(effRadius, cTap);
+                    }
                 }
             }
         }
@@ -677,7 +746,7 @@ void main() {
     }
 
     vec4 acc = vec4(0.0);
-    const int N_TAPS = 36;
+    const int N_TAPS = 28;
     for (int i = 0; i < N_TAPS; ++i) {
         float rNorm = sqrt((float(i) + 0.5) / float(N_TAPS));
         float theta = (float(i) + 0.5) * 2.39996323 + rotAng;
@@ -1141,6 +1210,11 @@ class AtomicGLViewport(QOpenGLWidget):
         self._gl_ready: bool = False
         self._gl_failed: bool = not _HAS_PYOPENGL
         self._geom_dirty: bool = True
+        self._dirty_atoms: bool = True
+        self._dirty_bonds: bool = True
+        self._dirty_lines: bool = True
+        self._dirty_poly: bool = True
+        self._dirty_glows: bool = True
 
         self._prog_sphere: int = 0
         self._prog_bond: int = 0
@@ -1148,11 +1222,14 @@ class AtomicGLViewport(QOpenGLWidget):
         self._prog_poly: int = 0
         self._prog_bg: int = 0
         self._prog_glow: int = 0
+        self._prog_coc: int = 0
         self._prog_dof: int = 0
         self._vao_sphere: int = 0
         self._vbo_sphere: int = 0
+        self._vbo_sphere_cap: int = 0
         self._vao_sphere_trans: int = 0
         self._vbo_sphere_trans: int = 0
+        self._vbo_sphere_trans_cap: int = 0
         self._vao_bond: int = 0
         self._vbo_bond: int = 0
         self._vao_bond_trans: int = 0
@@ -1168,6 +1245,9 @@ class AtomicGLViewport(QOpenGLWidget):
         self._tex_dof_color: int = 0
         self._tex_dof_depth: int = 0
         self._dof_fbo_size: tuple[int, int] = (0, 0)
+        self._fbo_coc: int = 0
+        self._tex_coc_tile: int = 0
+        self._coc_fbo_size: tuple[int, int] = (0, 0)
         self._uniform_locs: dict[tuple[int, str], int] = {}
 
         self._n_atoms: int = 0
@@ -1264,6 +1344,18 @@ class AtomicGLViewport(QOpenGLWidget):
         self._overlay.update()
 
     def mark_geometry_dirty(self) -> None:
+        self._geom_dirty = True
+        self._dirty_atoms = True
+        self._dirty_bonds = True
+        self._dirty_lines = True
+        self._dirty_poly = True
+        self._dirty_glows = True
+        if self._gl_failed:
+            self._refresh_fallback_pixmap()
+
+    def mark_atoms_dirty(self) -> None:
+        """Mark only atom instance buffers dirty so selection/opacity updates skip bond/line rebuilds."""
+        self._dirty_atoms = True
         self._geom_dirty = True
         if self._gl_failed:
             self._refresh_fallback_pixmap()
@@ -1390,6 +1482,10 @@ class AtomicGLViewport(QOpenGLWidget):
             except Exception:
                 self._prog_glow = 0
             try:
+                self._prog_coc = _compile_program(_DOF_VERT, _COC_TILE_FRAG)
+            except Exception:
+                self._prog_coc = 0
+            try:
                 self._prog_dof = _compile_program(_DOF_VERT, _DOF_FRAG)
             except Exception:
                 self._prog_dof = 0
@@ -1424,12 +1520,12 @@ class AtomicGLViewport(QOpenGLWidget):
                 gl.glVertexAttribPointer(loc, cnt, gl.GL_FLOAT, gl.GL_FALSE, stride_s, ctypes.c_void_p(off))
                 gl.glVertexAttribDivisor(loc, 1)
 
-            stride_b = 11 * 4
+            stride_b = 15 * 4
             self._vao_bond = int(gl.glGenVertexArrays(1))
             self._vbo_bond = int(gl.glGenBuffers(1))
             gl.glBindVertexArray(self._vao_bond)
             gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond)
-            for loc, cnt, off in ((0, 3, 0), (1, 3, 3 * 4), (2, 1, 6 * 4), (3, 4, 7 * 4)):
+            for loc, cnt, off in ((0, 3, 0), (1, 3, 3 * 4), (2, 2, 6 * 4), (3, 4, 8 * 4), (4, 3, 12 * 4)):
                 gl.glEnableVertexAttribArray(loc)
                 gl.glVertexAttribPointer(loc, cnt, gl.GL_FLOAT, gl.GL_FALSE, stride_b, ctypes.c_void_p(off))
                 gl.glVertexAttribDivisor(loc, 1)
@@ -1438,7 +1534,7 @@ class AtomicGLViewport(QOpenGLWidget):
             self._vbo_bond_trans = int(gl.glGenBuffers(1))
             gl.glBindVertexArray(self._vao_bond_trans)
             gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond_trans)
-            for loc, cnt, off in ((0, 3, 0), (1, 3, 3 * 4), (2, 1, 6 * 4), (3, 4, 7 * 4)):
+            for loc, cnt, off in ((0, 3, 0), (1, 3, 3 * 4), (2, 2, 6 * 4), (3, 4, 8 * 4), (4, 3, 12 * 4)):
                 gl.glEnableVertexAttribArray(loc)
                 gl.glVertexAttribPointer(loc, cnt, gl.GL_FLOAT, gl.GL_FALSE, stride_b, ctypes.c_void_p(off))
                 gl.glVertexAttribDivisor(loc, 1)
@@ -1474,6 +1570,11 @@ class AtomicGLViewport(QOpenGLWidget):
                     pass
             self._gl_ready = True
             self._geom_dirty = True
+            self._dirty_atoms = True
+            self._dirty_bonds = True
+            self._dirty_lines = True
+            self._dirty_poly = True
+            self._dirty_glows = True
         except Exception:
             self.cleanup_gl()
             self._gl_failed = True
@@ -1482,6 +1583,17 @@ class AtomicGLViewport(QOpenGLWidget):
 
     def _upload_scene_buffers(self) -> None:
         self._geom_dirty = False
+        dirty_atoms = self._dirty_atoms
+        dirty_bonds = self._dirty_bonds
+        dirty_lines = self._dirty_lines
+        dirty_poly = self._dirty_poly
+        dirty_glows = self._dirty_glows
+        self._dirty_atoms = False
+        self._dirty_bonds = False
+        self._dirty_lines = False
+        self._dirty_poly = False
+        self._dirty_glows = False
+
         if not self._gl_ready or self.scene is None:
             self._n_atoms = 0
             self._n_atoms_trans = 0
@@ -1491,6 +1603,8 @@ class AtomicGLViewport(QOpenGLWidget):
             self._n_poly_verts = 0
             self._n_glows = 0
             self._n_lights = 0
+            self._vbo_sphere_cap = 0
+            self._vbo_sphere_trans_cap = 0
             return
 
         scene = self.scene
@@ -1503,267 +1617,282 @@ class AtomicGLViewport(QOpenGLWidget):
             self._scene_bound_r = 10.0
             self._z_half_range = 50.0
         _, _, back = quat_to_axes(scene.quat)
-        self._last_sort_back = back.copy()
-        self._trans_sphere_arr = None
-        self._trans_bond_arr = None
-        self._trans_bond_mids = None
-        self._poly_tri_arr = None
-        self._poly_tri_centroids = None
+        if dirty_atoms or dirty_bonds or dirty_poly:
+            self._last_sort_back = back.copy()
 
         # 1. Atom instances (partitioned into opaque + depth-sorted translucent)
-        if scene.show_atoms and len(scene.positions) > 0:
-            n = len(scene.positions)
-            rough_map = {"studio": 0.35, "chalk": 0.88, "flat": 1.0, "metallic": 0.18, "glossy": 0.08}
-            metal_map = {"studio": 0.08, "chalk": 0.0, "flat": 0.0, "metallic": 0.80, "glossy": 0.08}
-            r_def = rough_map.get(self.material_finish, 0.35)
-            m_def = metal_map.get(self.material_finish, 0.08)
+        if dirty_atoms:
+            self._trans_sphere_arr = None
+            if scene.show_atoms and len(scene.positions) > 0:
+                n = len(scene.positions)
+                rough_map = {"studio": 0.35, "chalk": 0.88, "flat": 1.0, "metallic": 0.18, "glossy": 0.08}
+                metal_map = {"studio": 0.08, "chalk": 0.0, "flat": 0.0, "metallic": 0.80, "glossy": 0.08}
+                r_def = rough_map.get(self.material_finish, 0.35)
+                m_def = metal_map.get(self.material_finish, 0.08)
 
-            lut_rgb = {hx: _hex_to_rgb01(hx) for hx in set(scene.colors)}
-            arr = np.zeros((n, 12), dtype=np.float32)
-            arr[:, 0:3] = scene.positions.astype(np.float32)
-            arr[:, 3] = scene.radii.astype(np.float32)
-            arr[:, 4:7] = np.asarray([lut_rgb[hx] for hx in scene.colors], dtype=np.float32)
-            alphas_arr = np.asarray(scene.atom_alphas, dtype=np.float32) if len(scene.atom_alphas) == n else np.ones(n, dtype=np.float32)
-            arr[:, 7] = alphas_arr
-            if scene.atom_metallics is not None and len(scene.atom_metallics) == n:
-                arr[:, 8] = np.asarray(scene.atom_metallics, dtype=np.float32)
-            else:
-                arr[:, 8] = m_def
-            if scene.atom_roughnesses is not None and len(scene.atom_roughnesses) == n:
-                arr[:, 9] = np.asarray(scene.atom_roughnesses, dtype=np.float32)
-            else:
-                arr[:, 9] = r_def
-            if scene.show_selection_highlight and scene.selected_atoms:
-                sel_idx = [i for i in scene.selected_atoms if 0 <= i < n]
-                if sel_idx:
-                    arr[sel_idx, 10] = 1.0
-            out_keys = scene._outline_symbols
-            dark_keys = scene._dark_outline_symbols if scene.dark_backdrop else set()
-            if out_keys or dark_keys:
-                skeys = scene._sprite_keys if len(scene._sprite_keys) == n else scene.symbols
-                mask_rim = np.asarray([(k in out_keys or k in dark_keys) for k in skeys], dtype=np.float32)
-                arr[:, 11] = mask_rim
-
-            trans_mask = arr[:, 7] < 0.99
-            opaque_arr = np.ascontiguousarray(arr[~trans_mask], dtype=np.float32)
-            if len(opaque_arr) > 0:
-                gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere)
-                gl.glBufferData(gl.GL_ARRAY_BUFFER, opaque_arr.nbytes, opaque_arr, gl.GL_STATIC_DRAW)
-            self._n_atoms = int(len(opaque_arr))
-
-            trans_arr = arr[trans_mask]
-            if len(trans_arr) > 0:
-                self._trans_sphere_arr = np.ascontiguousarray(trans_arr, dtype=np.float32)
-                trans_sorted = sort_translucent_by_depth(
-                    self._trans_sphere_arr,
-                    self._trans_sphere_arr[:, 0:3],
-                    scene.target,
-                    back,
-                )
-                gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans)
-                gl.glBufferData(gl.GL_ARRAY_BUFFER, trans_sorted.nbytes, trans_sorted, gl.GL_DYNAMIC_DRAW)
-                self._n_atoms_trans = int(len(trans_sorted))
-            else:
-                self._n_atoms_trans = 0
-        else:
-            self._n_atoms = 0
-            self._n_atoms_trans = 0
-
-        # 2. Bond instances (partitioned into opaque + back-to-front translucent)
-        if scene.show_atoms and len(scene.bond_i) > 0:
-            seg_p0, seg_p1, seg_a, seg_b, seg_colors = scene._get_trimmed_bond_segments()
-            nb = len(seg_p0)
-            if nb > 0:
-                lut_b = {hx: _hex_to_rgb01(hx) for hx in set(seg_colors)}
-                barr = np.zeros((nb, 11), dtype=np.float32)
-                barr[:, 0:3] = seg_p0.astype(np.float32)
-                barr[:, 3:6] = seg_p1.astype(np.float32)
-                if scene._bond_seg_radii is not None and len(scene._bond_seg_radii) == nb:
-                    barr[:, 6] = scene._bond_seg_radii.astype(np.float32)
+                lut_rgb = {hx: _hex_to_rgb01(hx) for hx in set(scene.colors)}
+                arr = np.zeros((n, 12), dtype=np.float32)
+                arr[:, 0:3] = scene.positions.astype(np.float32)
+                arr[:, 3] = scene.radii.astype(np.float32)
+                arr[:, 4:7] = np.asarray([lut_rgb[hx] for hx in scene.colors], dtype=np.float32)
+                alphas_arr = np.asarray(scene.atom_alphas, dtype=np.float32) if len(scene.atom_alphas) == n else np.ones(n, dtype=np.float32)
+                arr[:, 7] = alphas_arr
+                if scene.atom_metallics is not None and len(scene.atom_metallics) == n:
+                    arr[:, 8] = np.asarray(scene.atom_metallics, dtype=np.float32)
                 else:
-                    barr[:, 6] = float(scene.bond_radius)
-                barr[:, 7:10] = np.asarray([lut_b[hx] for hx in seg_colors], dtype=np.float32)
-                if len(scene.atom_alphas) == len(scene.positions):
-                    aa = np.asarray(scene.atom_alphas, dtype=np.float32)
-                    barr[:, 10] = np.minimum(aa[seg_a], aa[seg_b])
+                    arr[:, 8] = m_def
+                if scene.atom_roughnesses is not None and len(scene.atom_roughnesses) == n:
+                    arr[:, 9] = np.asarray(scene.atom_roughnesses, dtype=np.float32)
                 else:
-                    barr[:, 10] = 1.0
+                    arr[:, 9] = r_def
+                if scene.show_selection_highlight and scene.selected_atoms:
+                    sel_idx = [i for i in scene.selected_atoms if 0 <= i < n]
+                    if sel_idx:
+                        arr[sel_idx, 10] = 1.0
+                out_keys = scene._outline_symbols
+                dark_keys = scene._dark_outline_symbols if scene.dark_backdrop else set()
+                if out_keys or dark_keys:
+                    skeys = scene._sprite_keys if len(scene._sprite_keys) == n else scene.symbols
+                    mask_rim = np.asarray([(k in out_keys or k in dark_keys) for k in skeys], dtype=np.float32)
+                    arr[:, 11] = mask_rim
 
-                b_trans_mask = barr[:, 10] < 0.99
-                b_opaque = np.ascontiguousarray(barr[~b_trans_mask], dtype=np.float32)
-                if len(b_opaque) > 0:
-                    gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond)
-                    gl.glBufferData(gl.GL_ARRAY_BUFFER, b_opaque.nbytes, b_opaque, gl.GL_STATIC_DRAW)
-                self._n_bonds = int(len(b_opaque))
+                trans_mask = arr[:, 7] < 0.99
+                opaque_arr = np.ascontiguousarray(arr[~trans_mask], dtype=np.float32)
+                if len(opaque_arr) > 0:
+                    gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere)
+                    if self._vbo_sphere_cap == opaque_arr.nbytes:
+                        gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, opaque_arr.nbytes, opaque_arr)
+                    else:
+                        gl.glBufferData(gl.GL_ARRAY_BUFFER, opaque_arr.nbytes, opaque_arr, gl.GL_DYNAMIC_DRAW)
+                        self._vbo_sphere_cap = int(opaque_arr.nbytes)
+                self._n_atoms = int(len(opaque_arr))
 
-                b_trans = barr[b_trans_mask]
-                if len(b_trans) > 0:
-                    self._trans_bond_arr = np.ascontiguousarray(b_trans, dtype=np.float32)
-                    self._trans_bond_mids = np.ascontiguousarray(0.5 * (b_trans[:, 0:3] + b_trans[:, 3:6]), dtype=np.float32)
-                    b_sorted = sort_translucent_by_depth(
-                        self._trans_bond_arr,
-                        self._trans_bond_mids,
+                trans_arr = arr[trans_mask]
+                if len(trans_arr) > 0:
+                    self._trans_sphere_arr = np.ascontiguousarray(trans_arr, dtype=np.float32)
+                    trans_sorted = sort_translucent_by_depth(
+                        self._trans_sphere_arr,
+                        self._trans_sphere_arr[:, 0:3],
                         scene.target,
                         back,
                     )
-                    gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond_trans)
-                    gl.glBufferData(gl.GL_ARRAY_BUFFER, b_sorted.nbytes, b_sorted, gl.GL_DYNAMIC_DRAW)
-                    self._n_bonds_trans = int(len(b_sorted))
+                    gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans)
+                    if self._vbo_sphere_trans_cap == trans_sorted.nbytes:
+                        gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, trans_sorted.nbytes, trans_sorted)
+                    else:
+                        gl.glBufferData(gl.GL_ARRAY_BUFFER, trans_sorted.nbytes, trans_sorted, gl.GL_DYNAMIC_DRAW)
+                        self._vbo_sphere_trans_cap = int(trans_sorted.nbytes)
+                    self._n_atoms_trans = int(len(trans_sorted))
                 else:
+                    self._n_atoms_trans = 0
+                    self._vbo_sphere_trans_cap = 0
+            else:
+                self._n_atoms = 0
+                self._n_atoms_trans = 0
+                self._vbo_sphere_cap = 0
+                self._vbo_sphere_trans_cap = 0
+
+        # 2. Single-instance 2-color bond instances (partitioned into opaque + back-to-front translucent)
+        if dirty_bonds:
+            self._trans_bond_arr = None
+            self._trans_bond_mids = None
+            if scene.show_atoms and len(scene.bond_i) > 0:
+                seg_p0, seg_p1, seg_a, seg_b, seg_rads, seg_ca, seg_cb, seg_split = scene._get_unified_bond_instances()
+                nb = len(seg_p0)
+                if nb > 0:
+                    lut_b = {hx: _hex_to_rgb01(hx) for hx in (set(seg_ca) | set(seg_cb))}
+                    barr = np.zeros((nb, 15), dtype=np.float32)
+                    barr[:, 0:3] = seg_p0.astype(np.float32)
+                    barr[:, 3:6] = seg_p1.astype(np.float32)
+                    barr[:, 6] = seg_rads.astype(np.float32)
+                    barr[:, 7] = seg_split.astype(np.float32)
+                    barr[:, 8:11] = np.asarray([lut_b[hx] for hx in seg_ca], dtype=np.float32)
+                    if len(scene.atom_alphas) == len(scene.positions):
+                        aa = np.asarray(scene.atom_alphas, dtype=np.float32)
+                        barr[:, 11] = np.minimum(aa[seg_a], aa[seg_b])
+                    else:
+                        barr[:, 11] = 1.0
+                    barr[:, 12:15] = np.asarray([lut_b[hx] for hx in seg_cb], dtype=np.float32)
+
+                    b_trans_mask = barr[:, 11] < 0.99
+                    b_opaque = np.ascontiguousarray(barr[~b_trans_mask], dtype=np.float32)
+                    if len(b_opaque) > 0:
+                        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond)
+                        gl.glBufferData(gl.GL_ARRAY_BUFFER, b_opaque.nbytes, b_opaque, gl.GL_STATIC_DRAW)
+                    self._n_bonds = int(len(b_opaque))
+
+                    b_trans = barr[b_trans_mask]
+                    if len(b_trans) > 0:
+                        self._trans_bond_arr = np.ascontiguousarray(b_trans, dtype=np.float32)
+                        self._trans_bond_mids = np.ascontiguousarray(0.5 * (b_trans[:, 0:3] + b_trans[:, 3:6]), dtype=np.float32)
+                        b_sorted = sort_translucent_by_depth(
+                            self._trans_bond_arr,
+                            self._trans_bond_mids,
+                            scene.target,
+                            back,
+                        )
+                        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond_trans)
+                        gl.glBufferData(gl.GL_ARRAY_BUFFER, b_sorted.nbytes, b_sorted, gl.GL_DYNAMIC_DRAW)
+                        self._n_bonds_trans = int(len(b_sorted))
+                    else:
+                        self._n_bonds_trans = 0
+                else:
+                    self._n_bonds = 0
                     self._n_bonds_trans = 0
             else:
                 self._n_bonds = 0
                 self._n_bonds_trans = 0
-        else:
-            self._n_bonds = 0
-            self._n_bonds_trans = 0
 
-        # 3. Line segments (cell edges, cell vectors, dashed H-bonds/contacts, polyhedra edges)
-        line_verts: list[list[float]] = []
-        if len(scene.cell_edges) > 0:
-            cr, cg, cb = _hex_to_rgb01(scene.cell_color)
-            lum = 0.299 * cr + 0.587 * cg + 0.114 * cb
-            if scene.dark_backdrop and lum < 0.25:
-                cr, cg, cb = (0.79, 0.84, 0.88)
-            for edge in scene.cell_edges:
-                line_verts.append([float(edge[0, 0]), float(edge[0, 1]), float(edge[0, 2]), cr, cg, cb, 0.90])
-                line_verts.append([float(edge[1, 0]), float(edge[1, 1]), float(edge[1, 2]), cr, cg, cb, 0.90])
+        # 3. Line segments & coordination polyhedra
+        if dirty_lines or dirty_poly:
+            line_verts: list[list[float]] = []
+            if len(scene.cell_edges) > 0:
+                cr, cg, cb = _hex_to_rgb01(scene.cell_color)
+                lum = 0.299 * cr + 0.587 * cg + 0.114 * cb
+                if scene.dark_backdrop and lum < 0.25:
+                    cr, cg, cb = (0.79, 0.84, 0.88)
+                for edge in scene.cell_edges:
+                    line_verts.append([float(edge[0, 0]), float(edge[0, 1]), float(edge[0, 2]), cr, cg, cb, 0.90])
+                    line_verts.append([float(edge[1, 0]), float(edge[1, 1]), float(edge[1, 2]), cr, cg, cb, 0.90])
 
-        if scene.has_cell and scene.show_cell_vectors and len(scene.cell_edges) > 0:
-            vec_defs = (
-                (scene.cell_vecs[0], (0.94, 0.27, 0.27)),
-                (scene.cell_vecs[1], (0.13, 0.77, 0.37)),
-                (scene.cell_vecs[2], (0.23, 0.51, 0.96)),
-            )
-            for vec, (vr, vg, vb) in vec_defs:
-                vlen = float(np.linalg.norm(vec))
-                if vlen < 1e-6:
-                    continue
-                tip = scene.origin + vec * min(0.45, 2.8 / max(1e-3, vlen))
-                line_verts.append([float(scene.origin[0]), float(scene.origin[1]), float(scene.origin[2]), vr, vg, vb, 0.95])
-                line_verts.append([float(tip[0]), float(tip[1]), float(tip[2]), vr, vg, vb, 0.95])
+            if scene.has_cell and scene.show_cell_vectors and len(scene.cell_edges) > 0:
+                vec_defs = (
+                    (scene.cell_vecs[0], (0.94, 0.27, 0.27)),
+                    (scene.cell_vecs[1], (0.13, 0.77, 0.37)),
+                    (scene.cell_vecs[2], (0.23, 0.51, 0.96)),
+                )
+                for vec, (vr, vg, vb) in vec_defs:
+                    vlen = float(np.linalg.norm(vec))
+                    if vlen < 1e-6:
+                        continue
+                    tip = scene.origin + vec * min(0.45, 2.8 / max(1e-3, vlen))
+                    line_verts.append([float(scene.origin[0]), float(scene.origin[1]), float(scene.origin[2]), vr, vg, vb, 0.95])
+                    line_verts.append([float(tip[0]), float(tip[1]), float(tip[2]), vr, vg, vb, 0.95])
 
-        if scene.show_atoms and scene.dashed_pairs and len(scene.positions) > 0:
-            dr, dg, db = _hex_to_rgb01(scene.dashed_color)
-            for ia, ib in scene.dashed_pairs:
-                if 0 <= ia < len(scene.positions) and 0 <= ib < len(scene.positions):
-                    p0, p1 = scene.positions[ia], scene.positions[ib]
-                    n_dash = 7
-                    for d in range(0, n_dash, 2):
-                        t0 = d / n_dash
-                        t1 = min(1.0, (d + 0.65) / n_dash)
-                        q0 = p0 * (1.0 - t0) + p1 * t0
-                        q1 = p0 * (1.0 - t1) + p1 * t1
-                        line_verts.append([float(q0[0]), float(q0[1]), float(q0[2]), dr, dg, db, 0.90])
-                        line_verts.append([float(q1[0]), float(q1[1]), float(q1[2]), dr, dg, db, 0.90])
+            if scene.show_atoms and scene.dashed_pairs and len(scene.positions) > 0:
+                dr, dg, db = _hex_to_rgb01(scene.dashed_color)
+                for ia, ib in scene.dashed_pairs:
+                    if 0 <= ia < len(scene.positions) and 0 <= ib < len(scene.positions):
+                        p0, p1 = scene.positions[ia], scene.positions[ib]
+                        n_dash = 7
+                        for d in range(0, n_dash, 2):
+                            t0 = d / n_dash
+                            t1 = min(1.0, (d + 0.65) / n_dash)
+                            q0 = p0 * (1.0 - t0) + p1 * t0
+                            q1 = p0 * (1.0 - t1) + p1 * t1
+                            line_verts.append([float(q0[0]), float(q0[1]), float(q0[2]), dr, dg, db, 0.90])
+                            line_verts.append([float(q1[0]), float(q1[1]), float(q1[2]), dr, dg, db, 0.90])
 
-        poly_verts: list[list[float]] = []
-        if scene.polyhedra:
-            for poly in scene.polyhedra:
-                verts = poly.get("vertices", [])
-                faces = poly.get("faces", [])
-                edges = poly.get("edges", [])
-                if not verts:
-                    continue
-                pr, pg, pb = _hex_to_rgb01(str(poly.get("color", "#38BDF8")))
-                pa = float(poly.get("alpha", 0.36))
-                inset = float(poly.get("inset_scale", 0.997))
-                if abs(inset - 1.0) > 1e-5 and len(verts) > 0:
-                    cx_p = sum(float(v[0]) for v in verts) / len(verts)
-                    cy_p = sum(float(v[1]) for v in verts) / len(verts)
-                    cz_p = sum(float(v[2]) for v in verts) / len(verts)
-                    f_verts = [
-                        (
-                            cx_p + (float(v[0]) - cx_p) * inset,
-                            cy_p + (float(v[1]) - cy_p) * inset,
-                            cz_p + (float(v[2]) - cz_p) * inset,
-                        )
-                        for v in verts
-                    ]
-                else:
-                    f_verts = [(float(v[0]), float(v[1]), float(v[2])) for v in verts]
-                for f in faces:
-                    if len(f) == 3:
-                        p0 = f_verts[int(f[0])]
-                        p1 = f_verts[int(f[1])]
-                        p2 = f_verts[int(f[2])]
-                        ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
-                        vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
-                        nx = uy * vz - uz * vy
-                        ny = uz * vx - ux * vz
-                        nz = ux * vy - uy * vx
-                        n_len = max(1e-6, math.sqrt(nx * nx + ny * ny + nz * nz))
-                        nx, ny, nz = nx / n_len, ny / n_len, nz / n_len
-                        for pt in (p0, p1, p2):
-                            poly_verts.append([pt[0], pt[1], pt[2], nx, ny, nz, pr, pg, pb, pa])
-                e_hex = str(poly.get("edge_color", "") or "").strip()
-                if e_hex.startswith("#") and len(e_hex) == 7:
-                    er, eg, eb = _hex_to_rgb01(e_hex)
-                else:
-                    er, eg, eb = min(1.0, pr + 0.18), min(1.0, pg + 0.18), min(1.0, pb + 0.18)
-                for e in edges:
-                    if len(e) == 2:
-                        pa_pt, pb_pt = verts[int(e[0])], verts[int(e[1])]
-                        line_verts.append([float(pa_pt[0]), float(pa_pt[1]), float(pa_pt[2]), er, eg, eb, 0.72])
-                        line_verts.append([float(pb_pt[0]), float(pb_pt[1]), float(pb_pt[2]), er, eg, eb, 0.72])
+            poly_verts: list[list[float]] = []
+            if scene.polyhedra:
+                for poly in scene.polyhedra:
+                    verts = poly.get("vertices", [])
+                    faces = poly.get("faces", [])
+                    edges = poly.get("edges", [])
+                    if not verts:
+                        continue
+                    pr, pg, pb = _hex_to_rgb01(str(poly.get("color", "#38BDF8")))
+                    pa = float(poly.get("alpha", 0.36))
+                    inset = float(poly.get("inset_scale", 0.997))
+                    if abs(inset - 1.0) > 1e-5 and len(verts) > 0:
+                        cx_p = sum(float(v[0]) for v in verts) / len(verts)
+                        cy_p = sum(float(v[1]) for v in verts) / len(verts)
+                        cz_p = sum(float(v[2]) for v in verts) / len(verts)
+                        f_verts = [
+                            (
+                                cx_p + (float(v[0]) - cx_p) * inset,
+                                cy_p + (float(v[1]) - cy_p) * inset,
+                                cz_p + (float(v[2]) - cz_p) * inset,
+                            )
+                            for v in verts
+                        ]
+                    else:
+                        f_verts = [(float(v[0]), float(v[1]), float(v[2])) for v in verts]
+                    for f in faces:
+                        if len(f) == 3:
+                            p0 = f_verts[int(f[0])]
+                            p1 = f_verts[int(f[1])]
+                            p2 = f_verts[int(f[2])]
+                            ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+                            vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+                            nx = uy * vz - uz * vy
+                            ny = uz * vx - ux * vz
+                            nz = ux * vy - uy * vx
+                            n_len = max(1e-6, math.sqrt(nx * nx + ny * ny + nz * nz))
+                            nx, ny, nz = nx / n_len, ny / n_len, nz / n_len
+                            for pt in (p0, p1, p2):
+                                poly_verts.append([pt[0], pt[1], pt[2], nx, ny, nz, pr, pg, pb, pa])
+                    e_hex = str(poly.get("edge_color", "") or "").strip()
+                    if e_hex.startswith("#") and len(e_hex) == 7:
+                        er, eg, eb = _hex_to_rgb01(e_hex)
+                    else:
+                        er, eg, eb = min(1.0, pr + 0.18), min(1.0, pg + 0.18), min(1.0, pb + 0.18)
+                    for e in edges:
+                        if len(e) == 2:
+                            pa_pt, pb_pt = verts[int(e[0])], verts[int(e[1])]
+                            line_verts.append([float(pa_pt[0]), float(pa_pt[1]), float(pa_pt[2]), er, eg, eb, 0.72])
+                            line_verts.append([float(pb_pt[0]), float(pb_pt[1]), float(pb_pt[2]), er, eg, eb, 0.72])
 
-        if line_verts:
-            larr = np.ascontiguousarray(np.asarray(line_verts, dtype=np.float32))
-            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_lines)
-            gl.glBufferData(gl.GL_ARRAY_BUFFER, larr.nbytes, larr, gl.GL_STATIC_DRAW)
-            self._n_line_verts = len(line_verts)
-        else:
-            self._n_line_verts = 0
+            if line_verts:
+                larr = np.ascontiguousarray(np.asarray(line_verts, dtype=np.float32))
+                gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_lines)
+                gl.glBufferData(gl.GL_ARRAY_BUFFER, larr.nbytes, larr, gl.GL_STATIC_DRAW)
+                self._n_line_verts = len(line_verts)
+            else:
+                self._n_line_verts = 0
 
-        if poly_verts:
-            poly_tris = np.asarray(poly_verts, dtype=np.float32).reshape((-1, 3, 10))
-            poly_centroids = np.mean(poly_tris[:, :, 0:3], axis=1)
-            self._poly_tri_arr = np.ascontiguousarray(poly_tris, dtype=np.float32)
-            self._poly_tri_centroids = np.ascontiguousarray(poly_centroids, dtype=np.float32)
-            poly_sorted = sort_translucent_by_depth(
-                self._poly_tri_arr,
-                self._poly_tri_centroids,
-                scene.target,
-                back,
-            ).reshape((-1, 10))
-            parr = np.ascontiguousarray(poly_sorted, dtype=np.float32)
-            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_poly)
-            gl.glBufferData(gl.GL_ARRAY_BUFFER, parr.nbytes, parr, gl.GL_DYNAMIC_DRAW)
-            self._n_poly_verts = len(poly_verts)
-        else:
-            self._n_poly_verts = 0
+            self._poly_tri_arr = None
+            self._poly_tri_centroids = None
+            if poly_verts:
+                poly_tris = np.asarray(poly_verts, dtype=np.float32).reshape((-1, 3, 10))
+                poly_centroids = np.mean(poly_tris[:, :, 0:3], axis=1)
+                self._poly_tri_arr = np.ascontiguousarray(poly_tris, dtype=np.float32)
+                self._poly_tri_centroids = np.ascontiguousarray(poly_centroids, dtype=np.float32)
+                poly_sorted = sort_translucent_by_depth(
+                    self._poly_tri_arr,
+                    self._poly_tri_centroids,
+                    scene.target,
+                    back,
+                ).reshape((-1, 10))
+                parr = np.ascontiguousarray(poly_sorted, dtype=np.float32)
+                gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_poly)
+                gl.glBufferData(gl.GL_ARRAY_BUFFER, parr.nbytes, parr, gl.GL_DYNAMIC_DRAW)
+                self._n_poly_verts = len(poly_verts)
+            else:
+                self._n_poly_verts = 0
 
         # 4. Point lights & soft radial halo billboards for emitter atoms
-        self._light_pos_int.fill(0.0)
-        self._light_col.fill(0.0)
-        glow_rows: list[list[float]] = []
-        n_lights = 0
-        if scene.show_atoms and scene.light_sources and len(scene.positions) > 0:
-            for lcfg in scene.light_sources:
-                li = int(lcfg.get("index", -1))
-                if not (0 <= li < len(scene.positions)):
-                    continue
-                pos3 = scene.positions[li]
-                rad = float(scene.radii[li])
-                l_int = max(0.05, float(lcfg.get("intensity", 1.0)))
-                halo_mult = max(0.0, float(lcfg.get("halo", 1.0)))
-                rc, gc, bc = _hex_to_rgb01(str(lcfg.get("color", "#38BDF8")))
-                if n_lights < 16:
-                    self._light_pos_int[n_lights] = (float(pos3[0]), float(pos3[1]), float(pos3[2]), float(l_int))
-                    self._light_col[n_lights] = (rc, gc, bc)
-                    n_lights += 1
-                if halo_mult > 0.01:
-                    r_halo = max(rad + 0.15, rad * (1.0 + 2.6 * halo_mult))
-                    peak_a = min(0.78, 0.44 * l_int * min(1.4, halo_mult))
-                    glow_rows.append([float(pos3[0]), float(pos3[1]), float(pos3[2]), rad, r_halo, rc, gc, bc, peak_a])
-        self._n_lights = n_lights
-        if glow_rows:
-            garr = np.ascontiguousarray(np.asarray(glow_rows, dtype=np.float32))
-            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_glow)
-            gl.glBufferData(gl.GL_ARRAY_BUFFER, garr.nbytes, garr, gl.GL_STATIC_DRAW)
-            self._n_glows = len(glow_rows)
-        else:
-            self._n_glows = 0
+        if dirty_glows:
+            self._light_pos_int.fill(0.0)
+            self._light_col.fill(0.0)
+            glow_rows: list[list[float]] = []
+            n_lights = 0
+            if scene.show_atoms and scene.light_sources and len(scene.positions) > 0:
+                for lcfg in scene.light_sources:
+                    li = int(lcfg.get("index", -1))
+                    if not (0 <= li < len(scene.positions)):
+                        continue
+                    pos3 = scene.positions[li]
+                    rad = float(scene.radii[li])
+                    l_int = max(0.05, float(lcfg.get("intensity", 1.0)))
+                    halo_mult = max(0.0, float(lcfg.get("halo", 1.0)))
+                    rc, gc, bc = _hex_to_rgb01(str(lcfg.get("color", "#38BDF8")))
+                    if n_lights < 16:
+                        self._light_pos_int[n_lights] = (float(pos3[0]), float(pos3[1]), float(pos3[2]), float(l_int))
+                        self._light_col[n_lights] = (rc, gc, bc)
+                        n_lights += 1
+                    if halo_mult > 0.01:
+                        r_halo = max(rad + 0.15, rad * (1.0 + 2.6 * halo_mult))
+                        peak_a = min(0.78, 0.44 * l_int * min(1.4, halo_mult))
+                        glow_rows.append([float(pos3[0]), float(pos3[1]), float(pos3[2]), rad, r_halo, rc, gc, bc, peak_a])
+            self._n_lights = n_lights
+            if glow_rows:
+                garr = np.ascontiguousarray(np.asarray(glow_rows, dtype=np.float32))
+                gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_glow)
+                gl.glBufferData(gl.GL_ARRAY_BUFFER, garr.nbytes, garr, gl.GL_STATIC_DRAW)
+                self._n_glows = len(glow_rows)
+            else:
+                self._n_glows = 0
 
         gl.glBindBuffer(gl.GL_ARRAY_BUFFER, 0)
 
@@ -1868,6 +1997,27 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
             if ok:
                 self._dof_fbo_size = (fb_w, fb_h)
+            coc_w = max(16, fb_w // 4)
+            coc_h = max(16, fb_h // 4)
+            if ok and self._prog_coc and self._coc_fbo_size != (coc_w, coc_h):
+                if not self._fbo_coc:
+                    self._fbo_coc = int(gl.glGenFramebuffers(1))
+                if not self._tex_coc_tile:
+                    self._tex_coc_tile = int(gl.glGenTextures(1))
+                gl.glBindTexture(gl.GL_TEXTURE_2D, self._tex_coc_tile)
+                gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA8, coc_w, coc_h, 0, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, None)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_LINEAR)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_LINEAR)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_T, gl.GL_CLAMP_TO_EDGE)
+                gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._fbo_coc)
+                gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0, gl.GL_TEXTURE_2D, self._tex_coc_tile, 0)
+                if gl.glCheckFramebufferStatus(gl.GL_FRAMEBUFFER) == gl.GL_FRAMEBUFFER_COMPLETE:
+                    self._coc_fbo_size = (coc_w, coc_h)
+                else:
+                    self._coc_fbo_size = (0, 0)
+                gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
+                gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
             return bool(ok)
         except Exception:
             gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
@@ -1990,19 +2140,37 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glDrawArrays(gl.GL_TRIANGLES, 0, self._n_poly_verts)
             gl.glDepthMask(gl.GL_TRUE)
 
-        # 7. Depth-of-Field (Bokeh) fullscreen post-process
+        # 7. Depth-of-Field (Bokeh) 1/4-res max-CoC tile prepass + fullscreen gather
         if fbo_bound and vp_rect is not None:
-            gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
-            gl.glViewport(int(vp_rect[0]), int(vp_rect[1]), fb_w, fb_h)
-            gl.glDisable(gl.GL_DEPTH_TEST)
-            gl.glDisable(gl.GL_BLEND)
-            gl.glUseProgram(self._prog_dof)
-
             dpr_eff = fb_w / max(1.0, float(self.width()))
             px_per_a_dpr = px_per_a * dpr_eff
             max_coc_px = 28.0 * dpr_eff
             max_dz = float(self._scene_bound_r) + abs(float(self.scene.dof_focus_offset))
             scene_max_coc_px = min(max_coc_px, max(1.0, max_dz * float(self.scene.dof_aperture) * px_per_a_dpr))
+
+            coc_w, coc_h = self._coc_fbo_size
+            has_coc_tile = bool(self._prog_coc and self._fbo_coc and self._tex_coc_tile and coc_w > 0 and coc_h > 0)
+            gl.glDisable(gl.GL_DEPTH_TEST)
+            gl.glDisable(gl.GL_BLEND)
+            if has_coc_tile:
+                gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._fbo_coc)
+                gl.glViewport(0, 0, coc_w, coc_h)
+                gl.glUseProgram(self._prog_coc)
+                gl.glActiveTexture(gl.GL_TEXTURE1)
+                gl.glBindTexture(gl.GL_TEXTURE_2D, self._tex_dof_depth)
+                gl.glUniform1i(self._uloc(self._prog_coc, "uDepthTex"), 1)
+                gl.glUniform2f(self._uloc(self._prog_coc, "uFullTexelSize"), 1.0 / fb_w, 1.0 / fb_h)
+                gl.glUniform1f(self._uloc(self._prog_coc, "uZHalfRange"), float(self._z_half_range))
+                gl.glUniform1f(self._uloc(self._prog_coc, "uFocusOffset"), float(self.scene.dof_focus_offset))
+                gl.glUniform1f(self._uloc(self._prog_coc, "uDofAperture"), float(self.scene.dof_aperture))
+                gl.glUniform1f(self._uloc(self._prog_coc, "uPxPerADpr"), float(px_per_a_dpr))
+                gl.glUniform1f(self._uloc(self._prog_coc, "uMaxCoCPx"), float(max_coc_px))
+                gl.glBindVertexArray(self._vao_bg)
+                gl.glDrawArrays(gl.GL_TRIANGLE_STRIP, 0, 4)
+
+            gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
+            gl.glViewport(int(vp_rect[0]), int(vp_rect[1]), fb_w, fb_h)
+            gl.glUseProgram(self._prog_dof)
 
             gl.glActiveTexture(gl.GL_TEXTURE0)
             gl.glBindTexture(gl.GL_TEXTURE_2D, self._tex_dof_color)
@@ -2011,6 +2179,12 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glBindTexture(gl.GL_TEXTURE_2D, self._tex_dof_depth)
             gl.glUniform1i(self._uloc(self._prog_dof, "uDepthTex"), 1)
             gl.glUniform2f(self._uloc(self._prog_dof, "uTexelSize"), 1.0 / fb_w, 1.0 / fb_h)
+            gl.glUniform1f(self._uloc(self._prog_dof, "uHasCocTile"), 1.0 if has_coc_tile else 0.0)
+            if has_coc_tile:
+                gl.glActiveTexture(gl.GL_TEXTURE2)
+                gl.glBindTexture(gl.GL_TEXTURE_2D, self._tex_coc_tile)
+                gl.glUniform1i(self._uloc(self._prog_dof, "uCocTileTex"), 2)
+                gl.glUniform2f(self._uloc(self._prog_dof, "uCocTileTexel"), 1.0 / coc_w, 1.0 / coc_h)
             gl.glUniform1f(self._uloc(self._prog_dof, "uZHalfRange"), float(self._z_half_range))
             gl.glUniform1f(self._uloc(self._prog_dof, "uFocusOffset"), float(self.scene.dof_focus_offset))
             gl.glUniform1f(self._uloc(self._prog_dof, "uDofAperture"), float(self.scene.dof_aperture))
@@ -2020,6 +2194,9 @@ class AtomicGLViewport(QOpenGLWidget):
 
             gl.glBindVertexArray(self._vao_bg)
             gl.glDrawArrays(gl.GL_TRIANGLE_STRIP, 0, 4)
+            if has_coc_tile:
+                gl.glActiveTexture(gl.GL_TEXTURE2)
+                gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
             gl.glActiveTexture(gl.GL_TEXTURE1)
             gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
             gl.glActiveTexture(gl.GL_TEXTURE0)
@@ -2173,8 +2350,9 @@ class AtomicGLViewport(QOpenGLWidget):
     def cleanup_gl(self) -> None:
         if not self._gl_ready and not any((
             self._vao_sphere, self._vao_sphere_trans, self._vao_bond, self._vao_bond_trans,
-            self._vao_lines, self._vao_poly, self._vao_bg, self._vao_glow, self._fbo_dof,
-            self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly, self._prog_bg, self._prog_glow, self._prog_dof,
+            self._vao_lines, self._vao_poly, self._vao_bg, self._vao_glow, self._fbo_dof, self._fbo_coc,
+            self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly, self._prog_bg,
+            self._prog_glow, self._prog_coc, self._prog_dof,
         )):
             return
         made_current = False
@@ -2193,16 +2371,20 @@ class AtomicGLViewport(QOpenGLWidget):
                     self._vbo_lines, self._vbo_poly, self._vbo_glow,
                 ) if v
             ]
-            texs = [t for t in (self._tex_dof_color, self._tex_dof_depth) if t]
-            if self._fbo_dof:
-                gl.glDeleteFramebuffers(1, [self._fbo_dof])
+            fbos = [f for f in (self._fbo_dof, self._fbo_coc) if f]
+            texs = [t for t in (self._tex_dof_color, self._tex_dof_depth, self._tex_coc_tile) if t]
+            if fbos:
+                gl.glDeleteFramebuffers(len(fbos), fbos)
             if texs:
                 gl.glDeleteTextures(len(texs), texs)
             if vaos:
                 gl.glDeleteVertexArrays(len(vaos), vaos)
             if vbos:
                 gl.glDeleteBuffers(len(vbos), vbos)
-            for prog in (self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly, self._prog_bg, self._prog_glow, self._prog_dof):
+            for prog in (
+                self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly,
+                self._prog_bg, self._prog_glow, self._prog_coc, self._prog_dof,
+            ):
                 if prog:
                     gl.glDeleteProgram(prog)
         except Exception:
@@ -2216,10 +2398,14 @@ class AtomicGLViewport(QOpenGLWidget):
             self._vao_sphere = self._vao_sphere_trans = self._vao_bond = self._vao_bond_trans = 0
             self._vao_lines = self._vao_poly = self._vao_bg = self._vao_glow = 0
             self._vbo_sphere = self._vbo_sphere_trans = self._vbo_bond = self._vbo_bond_trans = 0
+            self._vbo_sphere_cap = self._vbo_sphere_trans_cap = 0
             self._vbo_lines = self._vbo_poly = self._vbo_glow = 0
             self._fbo_dof = self._tex_dof_color = self._tex_dof_depth = 0
             self._dof_fbo_size = (0, 0)
-            self._prog_sphere = self._prog_bond = self._prog_flat = self._prog_poly = self._prog_bg = self._prog_glow = self._prog_dof = 0
+            self._fbo_coc = self._tex_coc_tile = 0
+            self._coc_fbo_size = (0, 0)
+            self._prog_sphere = self._prog_bond = self._prog_flat = self._prog_poly = 0
+            self._prog_bg = self._prog_glow = self._prog_coc = self._prog_dof = 0
             self._uniform_locs.clear()
             self._gl_ready = False
 

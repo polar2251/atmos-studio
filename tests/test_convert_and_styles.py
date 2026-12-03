@@ -2835,6 +2835,36 @@ class TestAtmosStudio(unittest.TestCase):
         render_annotations_overlay(canvas, vp, 1000, 1000, dark_backdrop=True)
         self.assertGreater(int(np.count_nonzero(np.asarray(canvas)[:, :, 3] > 0)), 300)
 
+    def test_tier1_part2_unified_bicolor_bond_instances(self) -> None:
+        from atmos_studio.viewport3d import ViewportScene
+
+        vp = ViewportScene.from_neutral_dict(
+            {
+                "symbols": ["Pt", "C", "O"],
+                "positions": [[0.0, 0.0, 0.0], [0.0, 0.0, 1.85], [0.0, 0.0, 3.00]],
+                "has_cell": False,
+                "bonds": [[0, 1], [1, 2]],
+            },
+            style={"bonds": {"enabled": True, "mode": "auto", "color_mode": "bicolor", "bicolor_split": "surface"}},
+            bonds_mode="auto",
+            bond_color="bicolor",
+        )
+        legacy = vp._get_trimmed_bond_segments()
+        unified = vp._get_unified_bond_instances()
+        # Unified shader emits 1 instance per bond (2 total) vs 2 trimmed halves per bicolor bond (4 total)
+        self.assertEqual(len(legacy[0]), 4)
+        self.assertEqual(len(unified[0]), 2)
+        p0, p1, ia, ib, rads, cols_a, cols_b, split_t = unified
+        self.assertEqual(len(rads), 2)
+        self.assertNotEqual(cols_a[0], cols_b[0])
+        self.assertTrue(all(0.05 <= float(s) <= 0.95 for s in split_t))
+
+        vp.bond_color_mode = "single"
+        vp.single_bond_color = "#64748B"
+        unified_s = vp._get_unified_bond_instances()
+        self.assertEqual(unified_s[5], ["#64748B", "#64748B"])
+        self.assertEqual(unified_s[6], ["#64748B", "#64748B"])
+
 
 if __name__ == "__main__":
     unittest.main()

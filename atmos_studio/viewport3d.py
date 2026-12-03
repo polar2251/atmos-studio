@@ -828,6 +828,8 @@ class ViewportScene:
     _bond_cache_key: Any = field(default=None, repr=False)
     _bond_cache_data: Any = field(default=None, repr=False)
     _bond_seg_radii: np.ndarray | None = field(default=None, repr=False)
+    _unified_bond_cache_key: Any = field(default=None, repr=False)
+    _unified_bond_cache_data: Any = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if self.target is None:
@@ -1431,6 +1433,111 @@ class ViewportScene:
         data = (seg_p0, seg_p1, seg_a, seg_b, seg_colors)
         self._bond_cache_key = cache_key
         self._bond_cache_data = data
+        return data
+
+    def _get_unified_bond_instances(
+        self,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str], list[str], np.ndarray]:
+        """Return one GL instance per bond with bicolor split fraction ``split_t``."""
+        r_sig = tuple(np.round(self.radii, 4).tolist()) if len(self.radii) == len(self.positions) else ()
+        c_sig = tuple(self.colors) if len(self.colors) == len(self.positions) else ()
+        cache_key = (
+            len(self.positions),
+            len(self.bond_i),
+            self.bond_color_mode,
+            self.single_bond_color,
+            self.bicolor_split,
+            self.bond_radius,
+            len(self.pair_radii),
+            len(self.single_color_pairs),
+            r_sig,
+            c_sig,
+        )
+        if self._unified_bond_cache_key == cache_key and self._unified_bond_cache_data is not None:
+            return self._unified_bond_cache_data
+
+        if len(self.bond_i) == 0 or len(self.positions) == 0:
+            empty3 = np.empty((0, 3), dtype=np.float64)
+            empty1i = np.empty(0, dtype=np.int32)
+            empty1f = np.empty(0, dtype=np.float32)
+            data = (empty3, empty3, empty1i, empty1i, empty1f, [], [], empty1f)
+            self._unified_bond_cache_key = cache_key
+            self._unified_bond_cache_data = data
+            return data
+
+        bi = self.bond_i
+        bj = self.bond_j
+        pi3 = self.positions[bi]
+        pj3 = self.positions[bj]
+        dv = pj3 - pi3
+        dist3 = np.linalg.norm(dv, axis=1)
+        ti = np.minimum(0.55 * self.radii[bi], dist3 * 0.45)
+        tj = np.minimum(0.55 * self.radii[bj], dist3 * 0.45)
+        keep = (dist3 >= 1e-6) & ((dist3 - ti - tj) > 0.02)
+        if not np.any(keep):
+            empty3 = np.empty((0, 3), dtype=np.float64)
+            empty1i = np.empty(0, dtype=np.int32)
+            empty1f = np.empty(0, dtype=np.float32)
+            data = (empty3, empty3, empty1i, empty1i, empty1f, [], [], empty1f)
+            self._unified_bond_cache_key = cache_key
+            self._unified_bond_cache_data = data
+            return data
+
+        bi_k = bi[keep]
+        bj_k = bj[keep]
+        pi_k = pi3[keep]
+        pj_k = pj3[keep]
+        d_k = dist3[keep]
+        ti_k = ti[keep]
+        tj_k = tj[keep]
+        d_hat = dv[keep] / d_k[:, None]
+        p_start = pi_k + d_hat * ti_k[:, None]
+        p_end = pj_k - d_hat * tj_k[:, None]
+        seg_len = np.maximum(1e-6, d_k - ti_k - tj_k)
+
+        n_k = len(bi_k)
+        cols_a: list[str] = []
+        cols_b: list[str] = []
+        rads = np.empty(n_k, dtype=np.float32)
+        split_ts = np.full(n_k, 0.5, dtype=np.float32)
+
+        if self.bond_color_mode == "bicolor":
+            is_surface = self.bicolor_split == "surface"
+            for m in range(n_k):
+                ia = int(bi_k[m])
+                ib = int(bj_k[m])
+                ea, eb = self.symbols[ia], self.symbols[ib]
+                rads[m] = self.pair_radii.get((ea, eb), self.bond_radius)
+                if (ea, eb) in self.single_color_pairs:
+                    scol = self.single_pair_colors.get((ea, eb))
+                    if not scol:
+                        scol = self.colors[ia] if (ea == eb and self.colors[ia] == self.colors[ib]) else self.single_bond_color
+                    cols_a.append(scol)
+                    cols_b.append(scol)
+                    split_ts[m] = 0.5
+                else:
+                    cols_a.append(self.colors[ia])
+                    cols_b.append(self.colors[ib])
+                    if is_surface:
+                        dm = max(1e-6, float(d_k[m]))
+                        t_atom = max(0.22, min(0.78, (dm + float(self.radii[ia]) - float(self.radii[ib])) / (2.0 * dm)))
+                    else:
+                        t_atom = 0.5
+                    s_t = (float(d_k[m]) * t_atom - float(ti_k[m])) / float(seg_len[m])
+                    split_ts[m] = max(0.05, min(0.95, s_t))
+        else:
+            sc = self.single_bond_color
+            cols_a = [sc] * n_k
+            cols_b = [sc] * n_k
+            if self.pair_radii:
+                for m in range(n_k):
+                    rads[m] = self.pair_radii.get((self.symbols[int(bi_k[m])], self.symbols[int(bj_k[m])]), self.bond_radius)
+            else:
+                rads.fill(self.bond_radius)
+
+        data = (p_start, p_end, bi_k, bj_k, rads, cols_a, cols_b, split_ts)
+        self._unified_bond_cache_key = cache_key
+        self._unified_bond_cache_data = data
         return data
 
     def render_image(

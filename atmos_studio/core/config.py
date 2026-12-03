@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import re
 from typing import Any
@@ -475,3 +476,104 @@ def build_bug_report_payload(
         "gmail_url": f"https://mail.google.com/mail/?view=cm&fs=1&to={q_to}&su={q_sub}&body={q_body}",
         "github_issue_url": f"{REPORT_GITHUB_ISSUES_URL}?title={q_sub}&body={q_body}",
     }
+
+
+def gui_session_path() -> Path:
+    """Return the default path for persisting Qt Studio UI preferences between sessions."""
+    return Path.home() / ".atmos" / "gui_session.json"
+
+
+def load_gui_session(path: Path | None = None) -> dict[str, Any]:
+    """Load persisted Qt Studio session preferences, returning ``{}`` when absent or invalid."""
+    cfg_path = Path(path) if path is not None else gui_session_path()
+    try:
+        if not cfg_path.is_file():
+            return {}
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_gui_session(data: dict[str, Any], path: Path | None = None) -> bool:
+    """Atomically persist Qt Studio session preferences via ``.tmp`` + ``os.replace``."""
+    if not isinstance(data, dict):
+        return False
+    cfg_path = Path(path) if path is not None else gui_session_path()
+    tmp_path = cfg_path.with_name(f".{cfg_path.name}.tmp")
+    try:
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_path, cfg_path)
+        return True
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return False
+
+
+_CYCLES_SAMPLE_RE = re.compile(r"\bSample\s+(\d+)\s*/\s*(\d+)")
+
+
+def parse_cycles_sample_progress(line: str) -> tuple[int, int] | None:
+    """Extract ``(current, total)`` sample counts from a Blender Cycles stdout progress line."""
+    m = _CYCLES_SAMPLE_RE.search(str(line or ""))
+    if not m:
+        return None
+    cur, total = int(m.group(1)), int(m.group(2))
+    if total <= 0 or cur < 0 or cur > total:
+        return None
+    return (cur, total)
+
+
+_DIFF_STATE_KEYS: tuple[str, ...] = (
+    "style",
+    "texture",
+    "atom_style",
+    "palette",
+    "bonds",
+    "bond_color",
+    "scale",
+    "show_cell",
+    "show_polyhedra",
+    "show_hbonds",
+    "show_labels",
+    "backdrop",
+    "save_bg",
+    "dof_enabled",
+    "z_depth_fade",
+    "slice_mode",
+    "z_colormap",
+    "resolution",
+    "samples",
+    "annotations",
+    "selected_atoms",
+    "light_atoms",
+    "custom_element_colors",
+    "custom_atom_colors",
+)
+
+
+def _format_diff_val(val: Any) -> str:
+    if isinstance(val, (list, set, dict, tuple)):
+        if isinstance(val, tuple):
+            return "×".join(str(x) for x in val)
+        return str(len(val))
+    if isinstance(val, bool):
+        return "on" if val else "off"
+    return str(val)
+
+
+def compute_state_diff_summary(before: dict[str, Any], after: dict[str, Any]) -> str:
+    """Summarize changed Studio state keys between ``before`` and ``after`` snapshots."""
+    diffs: list[str] = []
+    for key in _DIFF_STATE_KEYS:
+        v_old = before.get(key)
+        v_new = after.get(key)
+        if v_old != v_new:
+            diffs.append(f"{key}: {_format_diff_val(v_old)}→{_format_diff_val(v_new)}")
+            if len(diffs) >= 6:
+                break
+    return ", ".join(diffs) if diffs else "camera/view updated"

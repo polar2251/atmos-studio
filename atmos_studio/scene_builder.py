@@ -2052,6 +2052,7 @@ def run_preview_server() -> None:
 
             seq = cmd["seq"]
             is_final = str(cmd.get("mode", "preview")).lower() == "final"
+            draft_fast = bool(cmd.get("draft_fast", False))
             scene_key = str(cmd["scene_key"])
             geom_key = str(cmd.get("geom_key") or scene_key)
             style = json.loads(Path(cmd["style"]).read_text(encoding="utf-8"))
@@ -2081,24 +2082,12 @@ def run_preview_server() -> None:
                     show_cell_override=False if cmd.get("no_cell", False) else None,
                 )
                 first_build = False
-                if is_final:
-                    _apply_final_cycles_settings(bpy.context.scene, style)
-                else:
-                    _apply_fast_preview_cycles_settings(bpy.context.scene)
-                current_scene_key = scene_key
-                current_geom_key = geom_key
-                cached_style = style
+                scene = bpy.context.scene
             else:
                 scene = bpy.context.scene
                 scene.render.resolution_x = res[0]
                 scene.render.resolution_y = res[1]
                 scene.render.resolution_percentage = 100
-                if is_final:
-                    _apply_final_cycles_settings(scene, style)
-                else:
-                    _apply_fast_preview_cycles_settings(scene)
-                if cmd.get("samples") is not None and scene.render.engine == "CYCLES":
-                    scene.cycles.samples = int(cmd["samples"])
                 apply_camera_view(
                     scene=scene,
                     cam_obj=scene.camera,
@@ -2107,9 +2096,23 @@ def run_preview_server() -> None:
                     style=style,
                     fit_override=bool(cmd.get("fit_view", False)),
                 )
-                current_scene_key = scene_key
-                current_geom_key = geom_key
-                cached_style = style
+
+            if not is_final and draft_fast:
+                _apply_fast_preview_cycles_settings(scene)
+                if scene.render.engine == "CYCLES":
+                    scene.cycles.max_bounces = 2
+                    scene.cycles.diffuse_bounces = 1
+                    scene.cycles.glossy_bounces = 1
+                    scene.cycles.transmission_bounces = 2
+                    scene.cycles.use_denoising = True
+            else:
+                _apply_final_cycles_settings(scene, style)
+
+            if cmd.get("samples") is not None and scene.render.engine == "CYCLES":
+                scene.cycles.samples = int(cmd["samples"])
+            current_scene_key = scene_key
+            current_geom_key = geom_key
+            cached_style = style
 
             out_path = Path(cmd["out"])
             out_path.parent.mkdir(parents=True, exist_ok=True)
