@@ -2735,12 +2735,19 @@ class TestAtmosStudio(unittest.TestCase):
             style={"annotations": [{"type": "distance", "indices": [0, 1], "label": "d"}]},
         )
         vp.fit_camera(quat=(1.0, 0.0, 0.0, 0.0), aspect=1.0)
+        ann_720 = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
+        render_annotations_overlay(ann_720, vp, 720, 720, dark_backdrop=True)
+        ys_720 = np.where(np.asarray(ann_720)[:, :, 3] > 0)[0]
+        h_720 = int(ys_720.max() - ys_720.min())
+
         ann_only = Image.new("RGBA", (2400, 2400), (0, 0, 0, 0))
         render_annotations_overlay(ann_only, vp, 2400, 2400, dark_backdrop=True)
         alpha_ys = np.where(np.asarray(ann_only)[:, :, 3] > 0)[0]
         self.assertGreater(len(alpha_ys), 0)
-        # Proportional overlay at 2400px tall spans noticeably more height than the old 20px-capped pill
-        self.assertGreater(int(alpha_ys.max() - alpha_ys.min()), 80)
+        h_2400 = int(alpha_ys.max() - alpha_ys.min())
+        # Proportional overlay at 2400px tall scales well above the 720px baseline (old code capped at 20px)
+        self.assertGreaterEqual(h_2400, 70)
+        self.assertGreaterEqual(h_2400, int(h_720 * 2.2))
 
 
 if __name__ == "__main__":
