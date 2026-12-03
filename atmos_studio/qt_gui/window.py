@@ -156,6 +156,7 @@ from atmos_studio.viewport3d import (
     render_annotations_overlay,
     render_atom_labels_and_selection_overlay,
     render_emitter_glow_underlay,
+    render_legend_overlay,
     render_reference_axes_overlay,
     render_scale_bar_overlay,
 )
@@ -1142,6 +1143,79 @@ class _WelcomeScreen(QWidget):
             painter.fillRect(self.rect(), QColor("#0F1115"))
 
 
+class _CommandPaletteDialog(QDialog):
+    """Filterable Ctrl+K command palette for rapid ATMOS Studio actions."""
+
+    def __init__(self, entries: list[dict[str, Any]], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Command Palette (Ctrl+K)")
+        self.resize(460, 360)
+        self._entries = entries
+        self._filtered: list[dict[str, Any]] = []
+        self.selected_entry: dict[str, Any] | None = None
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(8)
+
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Type a command (e.g. legend, fog, vectors, cam, render)...")
+        self.search_edit.textChanged.connect(self._refilter)
+        self.search_edit.installEventFilter(self)
+        lay.addWidget(self.search_edit)
+
+        self.list_widget = QListWidget()
+        self.list_widget.itemActivated.connect(self._accept_item)
+        self.list_widget.itemDoubleClicked.connect(self._accept_item)
+        lay.addWidget(self.list_widget, 1)
+
+        hint = QLabel("Enter to run  ·  Up/Down to navigate  ·  Esc to close")
+        hint.setStyleSheet("color: #94A3B8; font-size: 11px;")
+        lay.addWidget(hint)
+
+        self._refilter("")
+        self.search_edit.setFocus()
+
+    def _refilter(self, query: str) -> None:
+        q = str(query or "").strip().lower()
+        terms = [t for t in q.split() if t]
+        self.list_widget.clear()
+        self._filtered = []
+        for entry in self._entries:
+            hay = f"{entry.get('label', '')} {entry.get('category', '')} {entry.get('keywords', '')}".lower()
+            if all(t in hay for t in terms):
+                self._filtered.append(entry)
+                sc = str(entry.get("shortcut") or "").strip()
+                cat = str(entry.get("category") or "").strip()
+                prefix = f"[{cat}] " if cat else ""
+                suffix = f"   ({sc})" if sc else ""
+                item = QListWidgetItem(f"{prefix}{entry.get('label', '')}{suffix}")
+                self.list_widget.addItem(item)
+        if self.list_widget.count() > 0:
+            self.list_widget.setCurrentRow(0)
+
+    def _accept_item(self, *_args: Any) -> None:
+        row = self.list_widget.currentRow()
+        if 0 <= row < len(self._filtered):
+            self.selected_entry = self._filtered[row]
+            self.accept()
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if obj is self.search_edit and event.type() == QEvent.Type.KeyPress:
+            k = event.key()  # type: ignore[attr-defined]
+            if k in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+                cur = self.list_widget.currentRow()
+                n = self.list_widget.count()
+                if n > 0:
+                    nxt = (cur + 1) % n if k == Qt.Key.Key_Down else (cur - 1) % n
+                    self.list_widget.setCurrentRow(nxt)
+                return True
+            if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._accept_item()
+                return True
+        return super().eventFilter(obj, event)
+
+
 class AtomicStudioQtWindow(QMainWindow):
     """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""
 
@@ -1198,6 +1272,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self._explicit_style_active: bool = bool(initial_style)
         self._ai_style_overrides: dict[str, Any] = {}
         self._annotations: list[dict[str, Any]] = []
+        self._camera_bookmarks: dict[str, dict[str, Any]] = {}
         self._ai_providers: list[AiProviderInfo] = []
         self._ai_chat_history: list[tuple[str, str]] = []
         self._ai_req_seq: int = 0
@@ -1492,6 +1567,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self.viewport.camera_changed.connect(self._on_gl_camera_changed)
         self.viewport.camera_settled.connect(self._on_gl_camera_settled)
         self.viewport.axes_moved.connect(self._record_history_snapshot)
+        self.viewport.annotation_moved.connect(self._on_annotation_moved)
         self.viewport.atom_clicked.connect(self._on_gl_atom_clicked)
         self.viewport.interaction_started.connect(self._on_gl_interaction_started)
 
@@ -1612,10 +1688,12 @@ class AtomicStudioQtWindow(QMainWindow):
         self.chk_scale_bar.setChecked(True)
         self.chk_hbonds = QCheckBox("H-Bonds")
         self.chk_labels = QCheckBox("Atom Labels")
+        self.chk_show_legend = QCheckBox("Legend")
         for chk in (
             self.chk_show_axes,
             self.chk_scale_bar,
             self.chk_labels,
+            self.chk_show_legend,
         ):
             chk.toggled.connect(self._on_overlay_toggle_changed)
         for chk in (
@@ -1630,6 +1708,7 @@ class AtomicStudioQtWindow(QMainWindow):
         ov_grid.addWidget(self.chk_scale_bar, 1, 1)
         ov_grid.addWidget(self.chk_hbonds, 2, 0)
         ov_grid.addWidget(self.chk_labels, 2, 1)
+        ov_grid.addWidget(self.chk_show_legend, 3, 0)
         cl.addLayout(ov_grid)
         lay.addWidget(card)
 
@@ -1738,6 +1817,29 @@ class AtomicStudioQtWindow(QMainWindow):
         self.lbl_poly_alpha.setMinimumWidth(38)
         adv_l.addWidget(self.slider_poly_alpha, 3, 1)
         adv_l.addWidget(self.lbl_poly_alpha, 3, 2)
+
+        self.chk_depth_fog = QCheckBox("Depth Fog")
+        self.chk_depth_fog.setToolTip("Atmospheric depth fog fade in OpenGL 3D viewport")
+        self.chk_depth_fog.toggled.connect(self._on_overlay_toggle_changed)
+        adv_l.addWidget(self.chk_depth_fog, 4, 0, 1, 3)
+
+        adv_l.addWidget(QLabel("Vectors"), 5, 0)
+        self.combo_vectors = QComboBox()
+        self.combo_vectors.addItems(["none", "forces", "magmoms"])
+        self.combo_vectors.setToolTip("Overlay 3D arrows for atomic forces or magnetic moments")
+        self.combo_vectors.currentTextChanged.connect(self._on_display_control_changed)
+        adv_l.addWidget(self.combo_vectors, 5, 1, 1, 2)
+
+        adv_l.addWidget(QLabel("Vec Scale"), 6, 0)
+        self.slider_vector_scale = QSlider(Qt.Orientation.Horizontal)
+        self.slider_vector_scale.setRange(20, 300)
+        self.slider_vector_scale.setValue(100)
+        self.slider_vector_scale.valueChanged.connect(self._on_vector_scale_changed)
+        self.slider_vector_scale.sliderReleased.connect(lambda: self._rebuild_viewport(reset_camera=False, trigger_preview=True))
+        self.lbl_vector_scale = QLabel("1.00×")
+        self.lbl_vector_scale.setMinimumWidth(38)
+        adv_l.addWidget(self.slider_vector_scale, 6, 1)
+        adv_l.addWidget(self.lbl_vector_scale, 6, 2)
 
         self.advanced_drawer.setVisible(False)
         self.btn_advanced_toggle.toggled.connect(self.advanced_drawer.setVisible)
@@ -2015,6 +2117,17 @@ class AtomicStudioQtWindow(QMainWindow):
             b.clicked.connect(lambda _ch=False, k=key: self._pick_view_preset(k))
             p_grid.addWidget(b, r, c)
         cl.addLayout(p_grid)
+        bm_row = QHBoxLayout()
+        bm_row.setSpacing(4)
+        self.btn_cam_bookmarks: dict[int, QPushButton] = {}
+        for slot in (1, 2, 3):
+            bb = QPushButton(f"Cam {slot}")
+            bb.setProperty("preset", "true")
+            bb.setToolTip(f"Click: recall Camera Bookmark {slot} (or save if empty) · Shift+Click / Shift+{slot}: save current camera")
+            bb.clicked.connect(lambda _ch=False, s=slot: self._on_camera_bookmark_clicked(s))
+            bm_row.addWidget(bb, 1)
+            self.btn_cam_bookmarks[slot] = bb
+        cl.addLayout(bm_row)
         self.btn_save_pack = QPushButton("Save Companion Pack (.style + .view)")
         self.btn_save_pack.setToolTip("Export companion .style.json + .view.json next to structure and copy CLI command")
         self.btn_save_pack.clicked.connect(lambda: self.save_companion_pack())
@@ -3314,9 +3427,17 @@ class AtomicStudioQtWindow(QMainWindow):
                         ("show_scale_bar", self.chk_scale_bar),
                         ("show_hbonds", self.chk_hbonds),
                         ("show_labels", self.chk_labels),
+                        ("show_legend", self.chk_show_legend),
+                        ("depth_fog", self.chk_depth_fog),
                     ):
                         if k in act:
                             chk.setChecked(bool(act[k]))
+                    if "vectors" in act and hasattr(self, "combo_vectors"):
+                        self._set_combo_case_insensitive(self.combo_vectors, str(act["vectors"]))
+                    if "vector_scale" in act and hasattr(self, "slider_vector_scale"):
+                        vs = max(20, min(300, int(round(float(act["vector_scale"]) * 100))))
+                        self.slider_vector_scale.setValue(vs)
+                        self.lbl_vector_scale.setText(f"{vs / 100.0:.2f}×")
                     if "backdrop" in act and self._set_combo_case_insensitive(self.combo_backdrop, str(act["backdrop"])):
                         mode = self.backdrop_mode
                         self.welcome_widget.set_backdrop_mode(mode)
@@ -3741,6 +3862,7 @@ class AtomicStudioQtWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+Shift+Z"), self, self.redo)
         QShortcut(QKeySequence("Ctrl+R"), self, self._on_render)
         QShortcut(QKeySequence("Ctrl+C"), self, self._on_shortcut_copy)
+        QShortcut(QKeySequence("Ctrl+K"), self, self.open_command_palette)
         QShortcut(QKeySequence(Qt.Key.Key_F1), self, self._show_shortcuts_dialog)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self._clear_selection)
 
@@ -3768,6 +3890,21 @@ class AtomicStudioQtWindow(QMainWindow):
                 return
             if event.text() == "?":
                 self._show_shortcuts_dialog()
+                event.accept()
+                return
+            is_shift_key = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+            bm_slot: int | None = None
+            if key == Qt.Key.Key_1 or event.text() == "!":
+                bm_slot = 1
+            elif key == Qt.Key.Key_2 or event.text() == "@":
+                bm_slot = 2
+            elif key == Qt.Key.Key_3 or event.text() == "#":
+                bm_slot = 3
+            if bm_slot is not None and self._vp_scene is not None:
+                if is_shift_key or str(bm_slot) not in self._camera_bookmarks:
+                    self.save_camera_bookmark(bm_slot)
+                else:
+                    self.recall_camera_bookmark(bm_slot)
                 event.accept()
                 return
             if (
@@ -4369,6 +4506,18 @@ class AtomicStudioQtWindow(QMainWindow):
             data["annotations"] = copy.deepcopy(self._annotations)
         else:
             data.pop("annotations", None)
+        if hasattr(self, "chk_show_legend") and self.chk_show_legend.isChecked():
+            data.setdefault("overlays", {})["legend"] = True
+        if hasattr(self, "chk_depth_fog") and self.chk_depth_fog.isChecked():
+            data.setdefault("overlays", {})["depth_fog"] = True
+        if hasattr(self, "combo_vectors"):
+            v_mode = self.combo_vectors.currentText().strip().lower()
+            v_scale = round(self.slider_vector_scale.value() / 100.0, 2) if hasattr(self, "slider_vector_scale") else 1.0
+            if v_mode != "none" or abs(v_scale - 1.0) > 0.01:
+                vec_cfg = data.setdefault("vectors", {})
+                if isinstance(vec_cfg, dict):
+                    vec_cfg["mode"] = v_mode
+                    vec_cfg["scale"] = v_scale
         use_dark_cell = (self.backdrop_mode == "dark") if for_dark_bg is None else bool(for_dark_bg)
         if use_dark_cell:
             cell_cfg = data.setdefault("cell", {})
@@ -4543,6 +4692,8 @@ class AtomicStudioQtWindow(QMainWindow):
             selection_order=list(self._selection_order),
             colormap_info=cmap_info,
             show_cell_vectors=bool(self.chk_cell_vectors.isChecked()),
+            show_legend=bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
+            depth_fog=bool(self.chk_depth_fog.isChecked()) if hasattr(self, "chk_depth_fog") else False,
             precomputed_bonds=precomputed_bonds,
         )
         if prev_cam is not None:
@@ -4627,9 +4778,22 @@ class AtomicStudioQtWindow(QMainWindow):
             self._vp_scene.show_axes = bool(self.chk_show_axes.isChecked())
             self._vp_scene.show_scale_bar = bool(self.chk_scale_bar.isChecked())
             self._vp_scene.show_labels = bool(self.chk_labels.isChecked())
+            if hasattr(self, "chk_show_legend"):
+                self._vp_scene.show_legend = bool(self.chk_show_legend.isChecked())
+            if hasattr(self, "chk_depth_fog"):
+                self._vp_scene.depth_fog = bool(self.chk_depth_fog.isChecked())
             self.viewport._overlay.update()
             self.viewport.update()
             self._record_history_snapshot()
+
+    def _on_annotation_moved(self) -> None:
+        if self._vp_scene is not None:
+            self._annotations = copy.deepcopy(getattr(self._vp_scene, "annotations", []))
+            self._record_history_snapshot()
+
+    def _on_vector_scale_changed(self, val: int) -> None:
+        self.lbl_vector_scale.setText(f"{val / 100.0:.2f}×")
+        self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
 
     def _on_display_control_changed(self, *_args: Any) -> None:
         self._rebuild_viewport(reset_camera=False, trigger_preview=True)
@@ -4710,6 +4874,89 @@ class AtomicStudioQtWindow(QMainWindow):
             self.viewport.update()
             self._record_history_snapshot()
             self._request_blender_preview()
+
+    def _refresh_bookmark_buttons(self) -> None:
+        if not hasattr(self, "btn_cam_bookmarks"):
+            return
+        for slot, btn in self.btn_cam_bookmarks.items():
+            saved = str(slot) in self._camera_bookmarks
+            btn.setText(f"Cam {slot} ●" if saved else f"Cam {slot}")
+
+    def save_camera_bookmark(self, slot: int) -> bool:
+        """Save current viewport camera framing into bookmark ``slot`` (1..3)."""
+        if self._vp_scene is None or slot not in (1, 2, 3):
+            return False
+        self._camera_bookmarks[str(slot)] = copy.deepcopy(self._vp_scene.to_view_dict(self._res_w, self._res_h))
+        self._refresh_bookmark_buttons()
+        self.lbl_status.setText(f"Saved Camera Bookmark {slot} (press {slot} to recall)")
+        return True
+
+    def recall_camera_bookmark(self, slot: int) -> bool:
+        """Restore camera framing from bookmark ``slot`` (1..3) if saved."""
+        bm = self._camera_bookmarks.get(str(slot))
+        if self._vp_scene is None or not isinstance(bm, dict):
+            return False
+        self._use_interactive_cam = True
+        aspect = float(self._res_w) / max(1.0, float(self._res_h))
+        crop_z = self._parse_crop_z_tuple()
+        self._vp_scene.apply_view_dict(bm, aspect=aspect, crop_z=crop_z, fit_override=False)
+        self._sync_dof_state(trigger_blender=False, clear_preview=True, redraw=False)
+        self.viewport.clear_blender_preview()
+        self.viewport.mark_geometry_dirty()
+        self.viewport.update()
+        self.viewport._overlay.update()
+        self._record_history_snapshot()
+        self._request_blender_preview()
+        self.lbl_status.setText(f"Recalled Camera Bookmark {slot}")
+        return True
+
+    def _on_camera_bookmark_clicked(self, slot: int) -> None:
+        mods = QApplication.keyboardModifiers()
+        if bool(mods & Qt.KeyboardModifier.ShiftModifier) or str(slot) not in self._camera_bookmarks:
+            self.save_camera_bookmark(slot)
+        else:
+            self.recall_camera_bookmark(slot)
+
+    def build_command_palette_entries(self) -> list[dict[str, Any]]:
+        """Return executable entries displayed by the ``Ctrl+K`` command palette."""
+        entries: list[dict[str, Any]] = [
+            {"id": "fit_view", "label": "Fit View to Structure", "category": "Camera", "shortcut": "R", "keywords": "reset framing zoom", "callback": self._on_fit_view},
+            {"id": "toggle_legend", "label": "Toggle Composition Legend", "category": "Overlay", "shortcut": "", "keywords": "legend key elements", "callback": lambda: self.chk_show_legend.toggle()},
+            {"id": "toggle_depth_fog", "label": "Toggle OpenGL Depth Fog", "category": "Overlay", "shortcut": "", "keywords": "fog mist atmosphere", "callback": lambda: self.chk_depth_fog.toggle()},
+            {"id": "toggle_axes", "label": "Toggle Reference Axes", "category": "Overlay", "shortcut": "", "keywords": "axes gizmo", "callback": lambda: self.chk_show_axes.toggle()},
+            {"id": "toggle_scale_bar", "label": "Toggle Scale Bar (Å)", "category": "Overlay", "shortcut": "", "keywords": "scale bar angstrom", "callback": lambda: self.chk_scale_bar.toggle()},
+            {"id": "toggle_polyhedra", "label": "Toggle Coordination Polyhedra", "category": "Display", "shortcut": "", "keywords": "polyhedra coordination", "callback": lambda: self.chk_polyhedra.toggle()},
+            {"id": "toggle_labels", "label": "Toggle Atom Labels", "category": "Overlay", "shortcut": "", "keywords": "labels indices", "callback": lambda: self.chk_labels.toggle()},
+            {"id": "toggle_z_fade", "label": "Toggle Z-Depth Fade", "category": "Display", "shortcut": "", "keywords": "depth fade slab", "callback": lambda: self.chk_z_depth_fade.toggle()},
+            {"id": "vectors_none", "label": "Vectors: None", "category": "Vectors", "shortcut": "", "keywords": "hide arrows vectors", "callback": lambda: self.combo_vectors.setCurrentText("none")},
+            {"id": "vectors_forces", "label": "Vectors: Atomic Forces", "category": "Vectors", "shortcut": "", "keywords": "forces arrows 3d", "callback": lambda: self.combo_vectors.setCurrentText("forces")},
+            {"id": "vectors_magmoms", "label": "Vectors: Magnetic Moments", "category": "Vectors", "shortcut": "", "keywords": "magmoms spin arrows", "callback": lambda: self.combo_vectors.setCurrentText("magmoms")},
+            {"id": "cam_iso", "label": "Camera Preset: ISO", "category": "Camera", "shortcut": "", "keywords": "isometric view", "callback": lambda: self._pick_view_preset("iso")},
+            {"id": "cam_side", "label": "Camera Preset: Side Oblique", "category": "Camera", "shortcut": "", "keywords": "side oblique slab", "callback": lambda: self._pick_view_preset("side-oblique")},
+            {"id": "cam_c", "label": "Camera Preset: Top (c)", "category": "Camera", "shortcut": "", "keywords": "top c axis", "callback": lambda: self._pick_view_preset("c")},
+            {"id": "save_bm1", "label": "Save Camera Bookmark 1", "category": "Bookmark", "shortcut": "Shift+1", "keywords": "camera save slot 1", "callback": lambda: self.save_camera_bookmark(1)},
+            {"id": "recall_bm1", "label": "Recall Camera Bookmark 1", "category": "Bookmark", "shortcut": "1", "keywords": "camera recall slot 1", "callback": lambda: self.recall_camera_bookmark(1)},
+            {"id": "save_bm2", "label": "Save Camera Bookmark 2", "category": "Bookmark", "shortcut": "Shift+2", "keywords": "camera save slot 2", "callback": lambda: self.save_camera_bookmark(2)},
+            {"id": "recall_bm2", "label": "Recall Camera Bookmark 2", "category": "Bookmark", "shortcut": "2", "keywords": "camera recall slot 2", "callback": lambda: self.recall_camera_bookmark(2)},
+            {"id": "save_bm3", "label": "Save Camera Bookmark 3", "category": "Bookmark", "shortcut": "Shift+3", "keywords": "camera save slot 3", "callback": lambda: self.save_camera_bookmark(3)},
+            {"id": "recall_bm3", "label": "Recall Camera Bookmark 3", "category": "Bookmark", "shortcut": "3", "keywords": "camera recall slot 3", "callback": lambda: self.recall_camera_bookmark(3)},
+            {"id": "render_png", "label": "Render High-Res Cycles PNG", "category": "Render", "shortcut": "Ctrl+R", "keywords": "export png blender", "callback": self._on_render},
+            {"id": "copy_image", "label": "Copy Viewport Image", "category": "Render", "shortcut": "Ctrl+C", "keywords": "clipboard copy png", "callback": self._on_copy_image},
+            {"id": "undo", "label": "Undo", "category": "Edit", "shortcut": "Ctrl+Z", "keywords": "history revert", "callback": self.undo},
+            {"id": "redo", "label": "Redo", "category": "Edit", "shortcut": "Ctrl+Y", "keywords": "history forward", "callback": self.redo},
+        ]
+        return entries
+
+    def open_command_palette(self) -> dict[str, Any] | None:
+        """Open the modal ``Ctrl+K`` Command Palette dialog and run the chosen action."""
+        entries = self.build_command_palette_entries()
+        dlg = _CommandPaletteDialog(entries, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_entry is not None:
+            cb = dlg.selected_entry.get("callback")
+            if callable(cb):
+                cb()
+            return dlg.selected_entry
+        return None
 
     def _on_fit_view(self) -> None:
         self._view_file_value = ""
@@ -4800,6 +5047,7 @@ class AtomicStudioQtWindow(QMainWindow):
             "type_map": self.entry_type_map.text().strip() if hasattr(self, "entry_type_map") else "",
             "last_input": extract_input_path(self.entry_input.text()).strip(),
             "recent_files": list(self._recent_files[:8]),
+            "camera_bookmarks": copy.deepcopy(self._camera_bookmarks),
         }
 
     def apply_session_dict(self, data: dict[str, Any]) -> None:
@@ -4856,6 +5104,14 @@ class AtomicStudioQtWindow(QMainWindow):
                 for rp_item in reversed(rec[:8]):
                     if isinstance(rp_item, str) and rp_item.strip():
                         self._add_recent_file(rp_item.strip())
+            bms = data.get("camera_bookmarks")
+            if isinstance(bms, dict):
+                cleaned_bms: dict[str, dict[str, Any]] = {}
+                for k_bm, v_bm in bms.items():
+                    if str(k_bm) in ("1", "2", "3") and isinstance(v_bm, dict):
+                        cleaned_bms[str(k_bm)] = copy.deepcopy(v_bm)
+                self._camera_bookmarks = cleaned_bms
+                self._refresh_bookmark_buttons()
         finally:
             for w in widgets:
                 w.blockSignals(False)
@@ -5240,7 +5496,7 @@ class AtomicStudioQtWindow(QMainWindow):
                     cell_vecs=self._structure_cache.get("cell") if has_cell else None,
                     origin=self._structure_cache.get("origin") if has_cell else None,
                 )
-                alphas = [a if keep else min(a, 0.02) for a, keep in zip(alphas, mask)]
+                alphas = [a if keep else 0.0 for a, keep in zip(alphas, mask)]
 
         alphas_changed = self._structure_cache.get("alphas") != alphas
         if alphas_changed:
@@ -5250,7 +5506,7 @@ class AtomicStudioQtWindow(QMainWindow):
         if self._vp_scene is not None:
             self._vp_scene.selected_atoms = set(self._selected_atoms)
             self._vp_scene.selection_order = list(self._selection_order)
-            self._vp_scene.atom_alphas = np.clip(np.asarray(alphas, dtype=np.float64), 0.02, 1.0)
+            self._vp_scene.atom_alphas = np.clip(np.asarray(alphas, dtype=np.float64), 0.0, 1.0)
             if alphas_changed:
                 self._preview_seq += 1
                 self._raw_preview_pil = None
@@ -5715,6 +5971,8 @@ class AtomicStudioQtWindow(QMainWindow):
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         cmap_val = self.combo_z_colormap.currentText().strip().lower() if hasattr(self, "combo_z_colormap") else "none"
         poly_alpha_val = int(self.slider_poly_alpha.value()) if hasattr(self, "slider_poly_alpha") else 36
+        vec_mode_val = self.combo_vectors.currentText().strip().lower() if hasattr(self, "combo_vectors") else "none"
+        vec_scale_val = int(self.slider_vector_scale.value()) if hasattr(self, "slider_vector_scale") else 100
         geom_payload = [
             self._structure_version,
             str(base_style_path),
@@ -5727,6 +5985,8 @@ class AtomicStudioQtWindow(QMainWindow):
             pal_val,
             cmap_val,
             poly_alpha_val,
+            vec_mode_val,
+            vec_scale_val,
             b_mode,
             b_col,
             round(r_scale, 4),
@@ -6080,6 +6340,7 @@ class AtomicStudioQtWindow(QMainWindow):
             "scale_bar": bool(self.chk_scale_bar.isChecked()),
             "show_axes": bool(self.chk_show_axes.isChecked()),
             "labels": bool(self.chk_labels.isChecked()),
+            "show_legend": bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
             "sel_outline": bool(self._selected_atoms and self.chk_selection_outline.isChecked()),
         }
         self._task_start = time.monotonic()
@@ -6229,6 +6490,14 @@ class AtomicStudioQtWindow(QMainWindow):
                             r_h,
                             dark_backdrop=overlay_dark,
                         )
+                    if rvp is not None and bool(rs.get("show_legend", False)):
+                        render_legend_overlay(
+                            out_img,
+                            rvp,
+                            r_w,
+                            r_h,
+                            dark_backdrop=overlay_dark,
+                        )
                     final_img = composite_export_background(out_img, save_bg)
                     final_img.save(target_path, format="PNG", dpi=(r_dpi, r_dpi))
                     self.viewport.set_blender_preview(final_img)
@@ -6263,6 +6532,7 @@ class AtomicStudioQtWindow(QMainWindow):
         panel_scale_bar = bool(self.chk_scale_bar.isChecked())
         panel_show_axes = bool(self.chk_show_axes.isChecked())
         panel_labels = bool(self.chk_labels.isChecked())
+        panel_show_legend = bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False
         panel_axes_pos = tuple(self._vp_scene.axes_pos) if self._vp_scene is not None else (0.12, 0.86)
         panel_dpi = int(self._target_dpi)
         panel_blender_exe = str(self._ensure_blender_ready() or "")
@@ -6442,6 +6712,14 @@ class AtomicStudioQtWindow(QMainWindow):
                             )
                         if getattr(vp_p, "annotations", None):
                             render_annotations_overlay(
+                                img,
+                                vp_p,
+                                img.width,
+                                img.height,
+                                dark_backdrop=dark_bg,
+                            )
+                        if panel_show_legend:
+                            render_legend_overlay(
                                 img,
                                 vp_p,
                                 img.width,
@@ -6712,6 +6990,10 @@ class AtomicStudioQtWindow(QMainWindow):
             "show_scale_bar": bool(self.chk_scale_bar.isChecked()),
             "show_hbonds": bool(self.chk_hbonds.isChecked()),
             "show_labels": bool(self.chk_labels.isChecked()),
+            "show_legend": bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
+            "depth_fog": bool(self.chk_depth_fog.isChecked()) if hasattr(self, "chk_depth_fog") else False,
+            "vectors": self.combo_vectors.currentText() if hasattr(self, "combo_vectors") else "none",
+            "vector_scale": int(self.slider_vector_scale.value()) if hasattr(self, "slider_vector_scale") else 100,
             "z_depth_fade": bool(self.chk_z_depth_fade.isChecked()) if hasattr(self, "chk_z_depth_fade") else False,
             "slice_mode": self.combo_slice_mode.currentText() if hasattr(self, "combo_slice_mode") else "none",
             "slice_depth": int(self.slider_slice_depth.value()) if hasattr(self, "slider_slice_depth") else 100,
@@ -6781,6 +7063,10 @@ class AtomicStudioQtWindow(QMainWindow):
                 self.chk_scale_bar,
                 self.chk_hbonds,
                 self.chk_labels,
+                self.chk_show_legend,
+                self.chk_depth_fog,
+                self.combo_vectors,
+                self.slider_vector_scale,
                 self.chk_z_depth_fade,
                 self.combo_slice_mode,
                 self.slider_slice_depth,
@@ -6819,6 +7105,11 @@ class AtomicStudioQtWindow(QMainWindow):
             self.chk_scale_bar.setChecked(bool(snap.get("show_scale_bar", True)))
             self.chk_hbonds.setChecked(bool(snap.get("show_hbonds", False)))
             self.chk_labels.setChecked(bool(snap.get("show_labels", False)))
+            self.chk_show_legend.setChecked(bool(snap.get("show_legend", False)))
+            self.chk_depth_fog.setChecked(bool(snap.get("depth_fog", False)))
+            self.combo_vectors.setCurrentText(str(snap.get("vectors", "none")))
+            self.slider_vector_scale.setValue(int(snap.get("vector_scale", 100)))
+            self.lbl_vector_scale.setText(f"{self.slider_vector_scale.value() / 100.0:.2f}×")
             self.chk_z_depth_fade.setChecked(bool(snap.get("z_depth_fade", False)))
             self.combo_slice_mode.setCurrentText(str(snap.get("slice_mode", "none")))
             self.slider_slice_depth.setValue(int(snap.get("slice_depth", 100)))

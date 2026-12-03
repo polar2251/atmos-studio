@@ -1172,7 +1172,7 @@ class TestQtGui(unittest.TestCase):
             win.combo_slice_mode.setCurrentText("z")
             win.slider_slice_depth.setValue(50)
             self.app.processEvents()
-            self.assertAlmostEqual(float(win._vp_scene.atom_alphas[101]), 0.02, places=2)
+            self.assertAlmostEqual(float(win._vp_scene.atom_alphas[101]), 0.0, places=3)
 
             # 3. LAMMPS type_map auto visibility
             win.open_path("dummy_traj.lmp")
@@ -1238,6 +1238,82 @@ class TestQtGui(unittest.TestCase):
             win._on_ai_undo_turn_clicked()
             self.app.processEvents()
             self.assertTrue(win.chk_show_cell.isChecked())
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_tier2_part1_legend_fog_vectors_drag_annotation_bookmarks_and_cmd_palette(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+
+        win = AtomicStudioQtWindow(
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win.load_builtin_sample("co_pt111")
+            ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
+            self.assertTrue(ok)
+            assert win._vp_scene is not None and win._structure_cache is not None
+
+            # 1. Inject synthetic forces + verify Legend, Depth Fog, Vectors controls + Undo
+            n_at = len(win._structure_cache["symbols"])
+            win._structure_cache["forces"] = [[0.0, 0.0, 0.8 if i >= n_at - 2 else 0.0] for i in range(n_at)]
+            win.chk_show_legend.setChecked(True)
+            win.chk_depth_fog.setChecked(True)
+            win.combo_vectors.setCurrentText("forces")
+            win.slider_vector_scale.setValue(140)
+            self.app.processEvents()
+            self.assertTrue(win._vp_scene.show_legend)
+            self.assertTrue(win._vp_scene.depth_fog)
+            self.assertEqual(win._vp_scene.vector_mode, "forces")
+            self.assertAlmostEqual(win._vp_scene.vector_scale, 1.4, places=2)
+            self.assertIsNotNone(win._vp_scene.vectors)
+            style_resolved = win._resolve_style_dict()
+            self.assertTrue(style_resolved.get("overlays", {}).get("legend"))
+            self.assertTrue(style_resolved.get("overlays", {}).get("depth_fog"))
+            self.assertEqual(style_resolved.get("vectors", {}).get("mode"), "forces")
+
+            # 2. Slice sets masked atoms strictly to 0.0 (no 0.02 ghost silhouette floor)
+            win.combo_slice_mode.setCurrentText("x")
+            win.slider_slice_depth.setValue(45)
+            self.app.processEvents()
+            zero_alphas = [a for a in win._structure_cache["alphas"] if a == 0.0]
+            self.assertGreater(len(zero_alphas), 0)
+            self.assertEqual(win._structure_cache["alphas"].count(0.02), 0)
+            win.combo_slice_mode.setCurrentText("none")
+            self.app.processEvents()
+
+            # 3. Draggable annotation offset_frac persistence
+            win._annotations = [{"type": "distance", "indices": [n_at - 2, n_at - 1], "offset_frac": [0.0, 0.0]}]
+            win._rebuild_viewport(reset_camera=False, trigger_preview=False)
+            win._vp_scene.annotations[0]["offset_frac"] = [0.15, -0.10]
+            win._on_annotation_moved()
+            self.assertEqual(win._annotations[0]["offset_frac"], [0.15, -0.10])
+
+            # 4. Camera bookmarks save / recall + session JSON round-trip + command palette entries
+            win.save_camera_bookmark(1)
+            q_saved = tuple(win._vp_scene.quat)
+            win._vp_scene.orbit(0.6, 0.3)
+            self.assertNotEqual(tuple(win._vp_scene.quat), q_saved)
+            self.assertTrue(win.recall_camera_bookmark(1))
+            for a, b in zip(win._vp_scene.quat, q_saved):
+                self.assertAlmostEqual(float(a), float(b), places=4)
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                sess_p = Path(tmpdir) / "sess_t2.json"
+                self.assertTrue(win.save_session_to(sess_p))
+                win._camera_bookmarks.clear()
+                win.load_session_from(sess_p)
+                self.assertIn("1", win._camera_bookmarks)
+                self.assertIn("●", win.btn_cam_bookmarks[1].text())
+
+            entries = win.build_command_palette_entries()
+            ids = {e["id"] for e in entries}
+            self.assertTrue({"fit_view", "toggle_legend", "toggle_depth_fog", "vectors_forces", "save_bm1"}.issubset(ids))
         finally:
             win.close()
             self.app.processEvents()

@@ -14,6 +14,7 @@ from PySide6.QtGui import (
     QFont,
     QImage,
     QPainter,
+    QPainterPath,
     QPen,
     QPixmap,
     QPolygonF,
@@ -26,6 +27,9 @@ from atmos_studio.viewport3d import (
     ViewportScene,
     atom_label,
     choose_scale_bar_angstrom,
+    compute_annotation_arc_points,
+    compute_annotation_visual,
+    compute_vector_arrows,
     is_tilted_cell,
     quat_to_axes,
 )
@@ -51,6 +55,58 @@ def _hex_to_rgb01(hex_col: str) -> tuple[float, float, float]:
         return (int(s[0:2], 16) / 255.0, int(s[2:4], 16) / 255.0, int(s[4:6], 16) / 255.0)
     except Exception:
         return (0.75, 0.78, 0.82)
+
+
+def _append_cone_tris(
+    poly_verts: list[list[float]],
+    base_pt: np.ndarray,
+    tip_pt: np.ndarray,
+    radius: float,
+    rgb: tuple[float, float, float],
+    alpha: float = 1.0,
+    sides: int = 8,
+) -> None:
+    """Append faceted 3D cone triangles from ``base_pt`` to ``tip_pt`` into ``poly_verts``."""
+    axis = np.asarray(tip_pt, dtype=np.float64) - np.asarray(base_pt, dtype=np.float64)
+    length = float(np.linalg.norm(axis))
+    if length < 1e-6 or radius <= 1e-6:
+        return
+    d = axis / length
+    ref = np.array([1.0, 0.0, 0.0], dtype=np.float64) if abs(d[0]) < 0.8 else np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    u = np.cross(d, ref)
+    u /= max(1e-8, float(np.linalg.norm(u)))
+    v = np.cross(d, u)
+    rr, gg, bb = float(rgb[0]), float(rgb[1]), float(rgb[2])
+    aa = float(alpha)
+    bx, by, bz = float(base_pt[0]), float(base_pt[1]), float(base_pt[2])
+    tx, ty, tz = float(tip_pt[0]), float(tip_pt[1]), float(tip_pt[2])
+    ring: list[tuple[float, float, float]] = []
+    for k in range(sides):
+        ang = 2.0 * math.pi * k / sides
+        ca, sa = math.cos(ang), math.sin(ang)
+        pt = base_pt + radius * (ca * u + sa * v)
+        ring.append((float(pt[0]), float(pt[1]), float(pt[2])))
+    tip = (tx, ty, tz)
+    for k in range(sides):
+        p0 = ring[k]
+        p1 = ring[(k + 1) % sides]
+        e1x, e1y, e1z = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+        e2x, e2y, e2z = tip[0] - p0[0], tip[1] - p0[1], tip[2] - p0[2]
+        nx = e1y * e2z - e1z * e2y
+        ny = e1z * e2x - e1x * e2z
+        nz = e1x * e2y - e1y * e2x
+        n_len = max(1e-6, math.sqrt(nx * nx + ny * ny + nz * nz))
+        nx, ny, nz = nx / n_len, ny / n_len, nz / n_len
+        for vx, vy, vz in (p0, p1, tip):
+            poly_verts.append([vx, vy, vz, nx, ny, nz, rr, gg, bb, aa])
+    # Base cap
+    bnx, bny, bnz = -float(d[0]), -float(d[1]), -float(d[2])
+    base_c = (bx, by, bz)
+    for k in range(sides):
+        p0 = ring[(k + 1) % sides]
+        p1 = ring[k]
+        for vx, vy, vz in (base_c, p0, p1):
+            poly_verts.append([vx, vy, vz, bnx, bny, bnz, rr, gg, bb, aa])
 
 
 def pil_to_qpixmap(pil_img: Any) -> QPixmap:
@@ -158,9 +214,13 @@ in vec3 vWorldCenter;
 in float vWorldRadius;
 
 uniform float uDarkBackdrop;
+uniform vec3 uTarget;
 uniform vec3 uCamRight;
 uniform vec3 uCamUp;
 uniform vec3 uCamBack;
+uniform float uFogStrength;
+uniform vec3 uFogColor;
+uniform float uFogRadius;
 uniform int uNumLights;
 uniform vec4 uLightPosInt[16];
 uniform vec3 uLightCol[16];
@@ -255,7 +315,13 @@ void main() {
 
     float zNdc = clamp(vNdcZCenter - nz * vNdcZRadius, -0.999, 0.999);
     gl_FragDepth = 0.5 * zNdc + 0.5;
-    FragColor = vec4(clamp(lit, 0.0, 1.0), alpha);
+    vec3 finalCol = clamp(lit, 0.0, 1.0);
+    if (uFogStrength > 0.001) {
+        float zCamFog = dot(vWorldCenter - uTarget, uCamBack);
+        float fogT = clamp((-zCamFog + uFogRadius) / max(1.0, 2.0 * uFogRadius), 0.0, 1.0) * uFogStrength;
+        finalCol = mix(finalCol, uFogColor, fogT);
+    }
+    FragColor = vec4(finalCol, alpha);
 }
 """
 
@@ -356,6 +422,9 @@ in vec3 vWorldStart;
 in vec3 vWorldEnd;
 
 uniform float uZHalfRange;
+uniform float uFogStrength;
+uniform vec3 uFogColor;
+uniform float uFogRadius;
 uniform int uNumLights;
 uniform vec4 uLightPosInt[16];
 uniform vec3 uLightCol[16];
@@ -385,6 +454,10 @@ void main() {
     float zA = mix(vZStart, vZEnd, vAlongAcross.x);
     float zNdc = clamp(-zA / max(1.0, uZHalfRange) - nz * vRadiusNdcZ, -0.999, 0.999);
     gl_FragDepth = 0.5 * zNdc + 0.5;
+    if (uFogStrength > 0.001) {
+        float fogT = clamp((-zA + uFogRadius) / max(1.0, 2.0 * uFogRadius), 0.0, 1.0) * uFogStrength;
+        col = mix(col, uFogColor, fogT);
+    }
     FragColor = vec4(col, vColorA.a * aa);
 }
 """
@@ -538,6 +611,7 @@ uniform float uPerspFocalPx;
 
 out vec3 vNormal;
 out vec4 vColor;
+out float vCamZ;
 
 void main() {
     vec3 rel = aPos - uTarget;
@@ -558,6 +632,7 @@ void main() {
     gl_Position = vec4(sx / uHalfCanvasPx.x, sy / uHalfCanvasPx.y, ndcZ, 1.0);
     vNormal = aNormal;
     vColor = aColor;
+    vCamZ = zc;
 }
 """
 
@@ -565,10 +640,14 @@ _POLY_FRAG = """
 #version 330 core
 in vec3 vNormal;
 in vec4 vColor;
+in float vCamZ;
 
 uniform vec3 uCamRight;
 uniform vec3 uCamUp;
 uniform vec3 uCamBack;
+uniform float uFogStrength;
+uniform vec3 uFogColor;
+uniform float uFogRadius;
 
 out vec4 FragColor;
 
@@ -583,8 +662,12 @@ void main() {
     float diffKey = abs(dot(nCam, L_key));
     float diffFill = abs(dot(nCam, L_fill));
     float fresnel = pow(1.0 - clamp(abs(nCam.z), 0.0, 1.0), 2.2);
-    vec3 lit = vColor.rgb * (0.42 + 0.50 * diffKey + 0.20 * diffFill) + vec3(0.24) * fresnel;
-    FragColor = vec4(clamp(lit, 0.0, 1.0), min(0.95, vColor.a + 0.14 * fresnel));
+    vec3 lit = clamp(vColor.rgb * (0.42 + 0.50 * diffKey + 0.20 * diffFill) + vec3(0.24) * fresnel, 0.0, 1.0);
+    if (uFogStrength > 0.001) {
+        float fogT = clamp((-vCamZ + uFogRadius) / max(1.0, 2.0 * uFogRadius), 0.0, 1.0) * uFogStrength;
+        lit = mix(lit, uFogColor, fogT);
+    }
+    FragColor = vec4(lit, min(0.95, vColor.a + 0.14 * fresnel));
 }
 """
 
@@ -870,9 +953,11 @@ class _ViewportOverlay(QWidget):
             painter.drawRect(QRectF(fx0, fy0, fw - 1.0, fh - 1.0))
 
         if scene is None:
+            self._vp._ann_hit_rects = []
             return
 
         # 3. Atom labels + selection rings + measurement callout when showing live GL scene (or labels)
+        self._vp._ann_hit_rects = []
         if rect is not None:
             fx0, fy0, fw, fh = rect
             cx0 = fx0 + fw * 0.5
@@ -885,7 +970,11 @@ class _ViewportOverlay(QWidget):
                 ax = cx0 + (rel @ right) * px_per_a
                 ay = cy0 - (rel @ up) * px_per_a
                 az = rel @ back
+                alphas_ov = getattr(scene, "atom_alphas", None)
+                has_alphas_ov = alphas_ov is not None and len(alphas_ov) == len(scene.positions)
                 for idx in sorted(range(len(scene.positions)), key=lambda i: float(az[i])):
+                    if has_alphas_ov and float(alphas_ov[idx]) <= 0.005:
+                        continue
                     diam_px = max(2.0, 2.0 * float(scene.radii[idx]) * px_per_a)
                     sx, sy = float(ax[idx]), float(ay[idx])
                     if vp.has_blender_preview() and scene.show_selection_highlight and idx in scene.selected_atoms and diam_px >= 6.0:
@@ -913,6 +1002,9 @@ class _ViewportOverlay(QWidget):
 
             if scene.show_axes:
                 self._paint_axes_gizmo(painter, scene, fx0, fy0, fw, fh, dark_bg)
+
+            if getattr(scene, "show_legend", False):
+                self._paint_legend(painter, scene, fx0, fy0, fw, fh, dark_bg)
 
             if scene.show_scale_bar:
                 self._paint_scale_bar(painter, scene, fx0, fy0, fw, fh, px_per_a, dark_bg)
@@ -1129,15 +1221,15 @@ class _ViewportOverlay(QWidget):
         fh: float,
         dark_bg: bool,
     ) -> None:
-        from atmos_studio.viewport3d import compute_annotation_visual
-
         font = QFont("Segoe UI", 8)
         font.setBold(True)
         painter.setFont(font)
         fm = painter.fontMetrics()
         bg_col = QColor(15, 23, 42, 225) if dark_bg else QColor(248, 250, 252, 238)
         fg_col = QColor(248, 250, 252, 255) if dark_bg else QColor(15, 23, 42, 255)
-        for ann in getattr(scene, "annotations", []):
+        vp_rw = int(self._vp.res_w)
+        vp_rh = int(self._vp.res_h)
+        for ann_idx, ann in enumerate(getattr(scene, "annotations", [])):
             vis = compute_annotation_visual(
                 ann,
                 scene,
@@ -1148,8 +1240,8 @@ class _ViewportOverlay(QWidget):
                 up,
                 fw=float(fw),
                 fh=float(fh),
-                res_w=int(parent.res_w),
-                res_h=int(parent.res_h),
+                res_w=vp_rw,
+                res_h=vp_rh,
             )
             if vis is None:
                 continue
@@ -1159,6 +1251,26 @@ class _ViewportOverlay(QWidget):
                 accent = QColor(45, 212, 191, 240) if dark_bg else QColor(15, 118, 110, 245)
             else:
                 accent.setAlpha(242)
+            arc_pts = compute_annotation_arc_points(
+                ann,
+                scene,
+                cx0,
+                cy0,
+                px_per_a,
+                right,
+                up,
+                fw=float(fw),
+                fh=float(fh),
+                res_w=vp_rw,
+                res_h=vp_rh,
+            )
+            if len(arc_pts) >= 2:
+                arc_path = QPainterPath(QPointF(arc_pts[0][0], arc_pts[0][1]))
+                for pt in arc_pts[1:]:
+                    arc_path.lineTo(QPointF(pt[0], pt[1]))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(accent, 1.8, Qt.PenStyle.SolidLine))
+                painter.drawPath(arc_path)
             painter.setPen(QPen(accent, 2, Qt.PenStyle.DashLine))
             for p_a, p_b in segs:
                 painter.drawLine(QPointF(p_a[0], p_a[1]), QPointF(p_b[0], p_b[1]))
@@ -1172,11 +1284,91 @@ class _ViewportOverlay(QWidget):
             bx = max(fx0 + 6.0, min(fx0 + fw - bw - 6.0, anchor[0] - bw * 0.5))
             by = max(fy0 + 6.0, min(fy0 + fh - bh - 6.0, anchor[1] - bh * 0.5))
             rect = QRectF(bx, by, bw, bh)
+            self._vp._ann_hit_rects.append((ann_idx, rect))
             painter.setPen(QPen(accent, 1))
             painter.setBrush(bg_col)
             painter.drawRoundedRect(rect, 5, 5)
             painter.setPen(fg_col)
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, badge)
+
+    def _paint_legend(
+        self,
+        painter: QPainter,
+        scene: ViewportScene,
+        fx0: float,
+        fy0: float,
+        fw: float,
+        fh: float,
+        dark_bg: bool,
+    ) -> None:
+        if not scene.symbols:
+            return
+        entries: dict[str, tuple[str, int]] = {}
+        site_labels = getattr(scene, "site_labels", []) or []
+        alphas = getattr(scene, "atom_alphas", []) or []
+        for idx, sym in enumerate(scene.symbols):
+            if idx < len(alphas) and float(alphas[idx]) <= 0.01:
+                continue
+            lbl = (
+                str(site_labels[idx]).strip()
+                if idx < len(site_labels) and str(site_labels[idx]).strip()
+                else str(sym)
+            )
+            col_hex = str(scene.colors[idx]) if idx < len(scene.colors) else "#94A3B8"
+            if lbl not in entries:
+                entries[lbl] = (col_hex, 1)
+            else:
+                entries[lbl] = (entries[lbl][0], entries[lbl][1] + 1)
+        if not entries:
+            return
+        items = list(entries.items())[:8]
+        font = QFont("Segoe UI", 8)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        fm = painter.fontMetrics()
+        dot_d = 9.0
+        gap_x = 12.0
+        pad_x = 10.0
+        pad_y = 6.0
+        row_h = max(14.0, float(fm.height()))
+        chip_widths = [dot_d + 5.0 + fm.horizontalAdvance(f"{lbl} ({cnt})") for lbl, (_, cnt) in items]
+        max_w = max(140.0, fw * 0.52)
+        rows: list[list[tuple[str, str, int, float]]] = [[]]
+        cur_w = 0.0
+        for (lbl, (col_hex, cnt)), cw_chip in zip(items, chip_widths):
+            add_w = cw_chip if not rows[-1] else (gap_x + cw_chip)
+            if rows[-1] and cur_w + add_w + pad_x * 2.0 > max_w:
+                rows.append([(lbl, col_hex, cnt, cw_chip)])
+                cur_w = cw_chip
+            else:
+                rows[-1].append((lbl, col_hex, cnt, cw_chip))
+                cur_w += add_w
+        card_w = max(sum(c[3] for c in r) + gap_x * max(0, len(r) - 1) for r in rows) + pad_x * 2.0
+        card_h = len(rows) * (row_h + 2.0) + pad_y * 2.0 - 2.0
+        x0 = fx0 + 12.0
+        y0 = max(fy0 + 10.0, fy0 + fh - card_h - 12.0)
+        bg = QColor(15, 23, 42, 215) if dark_bg else QColor(248, 250, 252, 232)
+        edge = QColor(71, 85, 105, 215) if dark_bg else QColor(203, 213, 225, 225)
+        fg = QColor(241, 245, 249, 250) if dark_bg else QColor(15, 23, 42, 250)
+        painter.setPen(QPen(edge, 1))
+        painter.setBrush(bg)
+        painter.drawRoundedRect(QRectF(x0, y0, card_w, card_h), 6, 6)
+        cy = y0 + pad_y
+        for r in rows:
+            cx = x0 + pad_x
+            for lbl, col_hex, cnt, cw_chip in r:
+                painter.setPen(QPen(QColor(255, 255, 255, 110) if dark_bg else QColor(15, 23, 42, 80), 0.8))
+                painter.setBrush(QColor(col_hex))
+                painter.drawEllipse(QRectF(cx, cy + (row_h - dot_d) * 0.5, dot_d, dot_d))
+                painter.setPen(fg)
+                txt = f"{lbl} ({cnt})"
+                painter.drawText(
+                    QRectF(cx + dot_d + 5.0, cy, cw_chip - dot_d - 5.0, row_h),
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                    txt,
+                )
+                cx += cw_chip + gap_x
+            cy += row_h + 2.0
 
 
 class AtomicGLViewport(QOpenGLWidget):
@@ -1185,6 +1377,7 @@ class AtomicGLViewport(QOpenGLWidget):
     camera_changed = Signal()
     camera_settled = Signal()
     axes_moved = Signal()
+    annotation_moved = Signal()
     atom_clicked = Signal(int, bool)
     interaction_started = Signal()
 
@@ -1275,6 +1468,9 @@ class AtomicGLViewport(QOpenGLWidget):
         self._last_pos = QPointF()
         self._total_drag_px: float = 0.0
         self._interacting: bool = False
+        self._ann_hit_rects: list[tuple[int, QRectF]] = []
+        self._drag_ann_idx: int = -1
+        self._drag_ann_start_off: tuple[float, float] = (0.0, 0.0)
 
         self._wheel_settle_timer = QTimer(self)
         self._wheel_settle_timer.setSingleShot(True)
@@ -1656,6 +1852,7 @@ class AtomicGLViewport(QOpenGLWidget):
                     mask_rim = np.asarray([(k in out_keys or k in dark_keys) for k in skeys], dtype=np.float32)
                     arr[:, 11] = mask_rim
 
+                arr = arr[arr[:, 7] > 0.005]
                 trans_mask = arr[:, 7] < 0.99
                 opaque_arr = np.ascontiguousarray(arr[~trans_mask], dtype=np.float32)
                 if len(opaque_arr) > 0:
@@ -1696,24 +1893,64 @@ class AtomicGLViewport(QOpenGLWidget):
         if dirty_bonds:
             self._trans_bond_arr = None
             self._trans_bond_mids = None
-            if scene.show_atoms and len(scene.bond_i) > 0:
-                seg_p0, seg_p1, seg_a, seg_b, seg_rads, seg_ca, seg_cb, seg_split = scene._get_unified_bond_instances()
-                nb = len(seg_p0)
-                if nb > 0:
-                    lut_b = {hx: _hex_to_rgb01(hx) for hx in (set(seg_ca) | set(seg_cb))}
-                    barr = np.zeros((nb, 15), dtype=np.float32)
-                    barr[:, 0:3] = seg_p0.astype(np.float32)
-                    barr[:, 3:6] = seg_p1.astype(np.float32)
-                    barr[:, 6] = seg_rads.astype(np.float32)
-                    barr[:, 7] = seg_split.astype(np.float32)
-                    barr[:, 8:11] = np.asarray([lut_b[hx] for hx in seg_ca], dtype=np.float32)
-                    if len(scene.atom_alphas) == len(scene.positions):
-                        aa = np.asarray(scene.atom_alphas, dtype=np.float32)
-                        barr[:, 11] = np.minimum(aa[seg_a], aa[seg_b])
-                    else:
-                        barr[:, 11] = 1.0
-                    barr[:, 12:15] = np.asarray([lut_b[hx] for hx in seg_cb], dtype=np.float32)
+            v_ends: np.ndarray | None = None
+            v_bases: np.ndarray | None = None
+            has_vecs = (
+                scene.show_atoms
+                and getattr(scene, "vector_mode", "none") != "none"
+                and getattr(scene, "vectors", None) is not None
+                and len(scene.positions) > 0
+            )
+            if has_vecs and (dirty_bonds or dirty_lines or dirty_poly):
+                vecs_eff = np.asarray(scene.vectors, dtype=np.float64)
+                if len(scene.atom_alphas) == len(scene.positions) and len(vecs_eff) == len(scene.positions):
+                    aa_v = np.asarray(scene.atom_alphas, dtype=np.float64)
+                    vecs_eff = np.where((aa_v > 0.005)[:, None], vecs_eff, 0.0)
+                v_starts, v_ends, v_bases = compute_vector_arrows(
+                    scene.positions,
+                    vecs_eff,
+                    scale=float(getattr(scene, "vector_scale", 1.0)),
+                )
+            else:
+                v_starts = np.zeros((0, 3), dtype=np.float64)
 
+            if dirty_bonds:
+                barr_parts: list[np.ndarray] = []
+                if scene.show_atoms and len(scene.bond_i) > 0:
+                    seg_p0, seg_p1, seg_a, seg_b, seg_rads, seg_ca, seg_cb, seg_split = scene._get_unified_bond_instances()
+                    nb = len(seg_p0)
+                    if nb > 0:
+                        lut_b = {hx: _hex_to_rgb01(hx) for hx in (set(seg_ca) | set(seg_cb))}
+                        barr_bonds = np.zeros((nb, 15), dtype=np.float32)
+                        barr_bonds[:, 0:3] = seg_p0.astype(np.float32)
+                        barr_bonds[:, 3:6] = seg_p1.astype(np.float32)
+                        barr_bonds[:, 6] = seg_rads.astype(np.float32)
+                        barr_bonds[:, 7] = seg_split.astype(np.float32)
+                        barr_bonds[:, 8:11] = np.asarray([lut_b[hx] for hx in seg_ca], dtype=np.float32)
+                        if len(scene.atom_alphas) == len(scene.positions):
+                            aa = np.asarray(scene.atom_alphas, dtype=np.float32)
+                            barr_bonds[:, 11] = np.minimum(aa[seg_a], aa[seg_b])
+                        else:
+                            barr_bonds[:, 11] = 1.0
+                        barr_bonds[:, 12:15] = np.asarray([lut_b[hx] for hx in seg_cb], dtype=np.float32)
+                        barr_parts.append(barr_bonds)
+
+                if has_vecs and len(v_starts) > 0 and v_bases is not None:
+                    nv = len(v_starts)
+                    vr, vg, vb = _hex_to_rgb01(str(getattr(scene, "vector_color", "#F43F5E")))
+                    barr_vec = np.zeros((nv, 15), dtype=np.float32)
+                    barr_vec[:, 0:3] = v_starts.astype(np.float32)
+                    barr_vec[:, 3:6] = v_bases.astype(np.float32)
+                    barr_vec[:, 6] = float(max(0.05, scene.bond_radius * 0.72))
+                    barr_vec[:, 7] = 0.5
+                    barr_vec[:, 8:11] = (vr, vg, vb)
+                    barr_vec[:, 11] = 1.0
+                    barr_vec[:, 12:15] = (vr, vg, vb)
+                    barr_parts.append(barr_vec)
+
+                if barr_parts:
+                    barr = np.vstack(barr_parts) if len(barr_parts) > 1 else barr_parts[0]
+                    barr = barr[barr[:, 11] > 0.005]
                     b_trans_mask = barr[:, 11] < 0.99
                     b_opaque = np.ascontiguousarray(barr[~b_trans_mask], dtype=np.float32)
                     if len(b_opaque) > 0:
@@ -1739,13 +1976,11 @@ class AtomicGLViewport(QOpenGLWidget):
                 else:
                     self._n_bonds = 0
                     self._n_bonds_trans = 0
-            else:
-                self._n_bonds = 0
-                self._n_bonds_trans = 0
 
-        # 3. Line segments & coordination polyhedra
+        # 3. Line segments & coordination polyhedra + 3D arrowheads
         if dirty_lines or dirty_poly:
             line_verts: list[list[float]] = []
+            poly_verts: list[list[float]] = []
             if len(scene.cell_edges) > 0:
                 cr, cg, cb = _hex_to_rgb01(scene.cell_color)
                 lum = 0.299 * cr + 0.587 * cg + 0.114 * cb
@@ -1766,8 +2001,16 @@ class AtomicGLViewport(QOpenGLWidget):
                     if vlen < 1e-6:
                         continue
                     tip = scene.origin + vec * min(0.45, 2.8 / max(1e-3, vlen))
+                    shaft_tip = scene.origin + (tip - scene.origin) * 0.78
                     line_verts.append([float(scene.origin[0]), float(scene.origin[1]), float(scene.origin[2]), vr, vg, vb, 0.95])
-                    line_verts.append([float(tip[0]), float(tip[1]), float(tip[2]), vr, vg, vb, 0.95])
+                    line_verts.append([float(shaft_tip[0]), float(shaft_tip[1]), float(shaft_tip[2]), vr, vg, vb, 0.95])
+                    _append_cone_tris(poly_verts, shaft_tip, tip, 0.14, (vr, vg, vb), alpha=0.98, sides=8)
+
+            if has_vecs and v_bases is not None and v_ends is not None:
+                v_rgb = _hex_to_rgb01(str(getattr(scene, "vector_color", "#F43F5E")))
+                head_r = float(max(0.095, scene.bond_radius * 1.65))
+                for vb_pt, ve_pt in zip(v_bases, v_ends):
+                    _append_cone_tris(poly_verts, vb_pt, ve_pt, head_r, v_rgb, alpha=1.0, sides=8)
 
             if scene.show_atoms and scene.dashed_pairs and len(scene.positions) > 0:
                 dr, dg, db = _hex_to_rgb01(scene.dashed_color)
@@ -1783,7 +2026,6 @@ class AtomicGLViewport(QOpenGLWidget):
                             line_verts.append([float(q0[0]), float(q0[1]), float(q0[2]), dr, dg, db, 0.90])
                             line_verts.append([float(q1[0]), float(q1[1]), float(q1[2]), dr, dg, db, 0.90])
 
-            poly_verts: list[list[float]] = []
             if scene.polyhedra:
                 for poly in scene.polyhedra:
                     verts = poly.get("vertices", [])
@@ -1949,6 +2191,18 @@ class AtomicGLViewport(QOpenGLWidget):
                 gl.glUniform1f(loc_p, 0.0)
                 gl.glUniform3f(self._uloc(prog, "uCamPos"), 0.0, 0.0, 0.0)
                 gl.glUniform1f(self._uloc(prog, "uPerspFocalPx"), 1.0)
+        loc_fog = self._uloc(prog, "uFogStrength")
+        if loc_fog >= 0:
+            fog_on = bool(getattr(self.scene, "depth_fog", False))
+            gl.glUniform1f(loc_fog, 0.55 if fog_on else 0.0)
+            gl.glUniform1f(self._uloc(prog, "uFogRadius"), max(1.0, float(self._scene_bound_r)))
+            if self.backdrop_mode == "dark":
+                fc = (0.082, 0.090, 0.110)
+            elif self.backdrop_mode == "white":
+                fc = (1.0, 1.0, 1.0)
+            else:
+                fc = (0.86, 0.88, 0.91)
+            gl.glUniform3f(self._uloc(prog, "uFogColor"), fc[0], fc[1], fc[2])
 
     def _set_light_uniforms(self, prog: int) -> None:
         loc_n = self._uloc(prog, "uNumLights")
@@ -2231,8 +2485,23 @@ class AtomicGLViewport(QOpenGLWidget):
         pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
         btn = event.button()
 
-        # Check Reference Axes gizmo hit on left press
+        # Check annotation pill hit & Reference Axes gizmo hit on left press
         if btn == Qt.MouseButton.LeftButton:
+            for ann_idx, arect in reversed(self._ann_hit_rects):
+                if arect.contains(pos) and 0 <= ann_idx < len(getattr(self.scene, "annotations", [])):
+                    off = self.scene.annotations[ann_idx].get("offset_frac", [0.0, 0.0])
+                    if isinstance(off, (list, tuple)) and len(off) == 2:
+                        sx_off, sy_off = float(off[0]), float(off[1])
+                    else:
+                        sx_off, sy_off = 0.0, 0.0
+                    self._dragging = True
+                    self._drag_mode = "annotation"
+                    self._drag_ann_idx = ann_idx
+                    self._drag_ann_start_off = (sx_off, sy_off)
+                    self._press_pos = pos
+                    self._last_pos = pos
+                    self._total_drag_px = 0.0
+                    return
             ax_hit = self._axes_center()
             if ax_hit is not None:
                 ax_cx, ax_cy, hit_r = ax_hit
@@ -2271,6 +2540,19 @@ class AtomicGLViewport(QOpenGLWidget):
         if dx == 0.0 and dy == 0.0:
             return
 
+        if self._drag_mode == "annotation":
+            rect = self.frame_rect()
+            anns = getattr(self.scene, "annotations", [])
+            if rect is not None and 0 <= self._drag_ann_idx < len(anns):
+                _, _, fw, fh = rect
+                dx_tot = pos.x() - self._press_pos.x()
+                dy_tot = pos.y() - self._press_pos.y()
+                ox = max(-0.48, min(0.48, self._drag_ann_start_off[0] + dx_tot / max(1.0, fw)))
+                oy = max(-0.48, min(0.48, self._drag_ann_start_off[1] + dy_tot / max(1.0, fh)))
+                anns[self._drag_ann_idx]["offset_frac"] = [round(ox, 4), round(oy, 4)]
+                self._overlay.update()
+            return
+
         if self._drag_mode == "axes":
             rect = self.frame_rect()
             if rect is not None:
@@ -2298,15 +2580,22 @@ class AtomicGLViewport(QOpenGLWidget):
             return
         pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
         was_axes = self._drag_mode == "axes"
-        was_click = self._total_drag_px < 4.0 and event.button() == Qt.MouseButton.LeftButton and not was_axes
+        was_ann = self._drag_mode == "annotation"
+        was_click = self._total_drag_px < 4.0 and event.button() == Qt.MouseButton.LeftButton and not was_axes and not was_ann
 
         self._dragging = False
         self._drag_mode = None
+        self._drag_ann_idx = -1
         self._interacting = False
 
         if was_axes:
             self._overlay.update()
             self.axes_moved.emit()
+            return
+
+        if was_ann:
+            self._overlay.update()
+            self.annotation_moved.emit()
             return
 
         if was_click:

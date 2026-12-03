@@ -2865,6 +2865,111 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertEqual(unified_s[5], ["#64748B", "#64748B"])
         self.assertEqual(unified_s[6], ["#64748B", "#64748B"])
 
+    def test_tier2_part1_arcs_offset_legend_declutter_vectors_and_cli(self) -> None:
+        from ase import Atoms
+        from ase.calculators.singlepoint import SinglePointCalculator
+        from PIL import Image
+
+        from atmos_studio.cli import build_parser
+        from atmos_studio.convert import atoms_to_neutral_dict, transform_neutral_dict
+        from atmos_studio.core.ai_copilot import translate_cli_to_actions
+        from atmos_studio.viewport3d import (
+            ViewportScene,
+            compute_annotation_arc_points,
+            compute_annotation_visual,
+            compute_vector_arrows,
+            render_annotations_overlay,
+            render_atom_labels_and_selection_overlay,
+            render_legend_overlay,
+        )
+
+        # 1. ASE forces & scalar magmoms survive repeat & supercell transformation
+        mol = Atoms(
+            symbols=["Fe", "O", "C"],
+            positions=[[2.0, 2.0, 2.0], [2.0, 2.0, 4.0], [3.5, 2.0, 4.0]],
+            cell=[8.0, 8.0, 8.0],
+            pbc=True,
+        )
+        mol.set_initial_magnetic_moments([2.4, -0.3, 0.0])
+        mol.calc = SinglePointCalculator(mol, forces=[[0.0, 0.0, 1.2], [0.5, 0.0, -0.5], [0.0, 0.2, 0.0]])
+        mol.get_forces()
+        neutral = atoms_to_neutral_dict(mol, replicate=(2, 1, 1))
+        self.assertEqual(len(neutral["forces"]), 6)
+        self.assertEqual(len(neutral["magmoms"]), 6)
+        self.assertEqual(neutral["magmoms"][0], [0.0, 0.0, 2.4])
+        rep = transform_neutral_dict(neutral, replicate=(1, 2, 1))
+        self.assertEqual(len(rep["forces"]), 12)
+        self.assertEqual(len(rep["magmoms"]), 12)
+
+        # 2. Vector arrows + curved angle/tilt arcs + offset_frac + legend + label decluttering + alpha==0 picking
+        vp = ViewportScene.from_neutral_dict(
+            {
+                "symbols": ["Fe", "O", "C"],
+                "positions": [[0.0, 0.0, 0.0], [0.0, 0.0, 2.0], [1.2, 0.0, 2.0]],
+                "has_cell": False,
+                "bonds": [[0, 1], [1, 2]],
+                "forces": [[0.0, 0.0, 1.5], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                "alphas": [1.0, 1.0, 0.0],
+            },
+            style={
+                "overlays": {"legend": True, "depth_fog": True},
+                "vectors": {"mode": "forces", "scale": 1.2},
+                "annotations": [
+                    {"type": "angle", "indices": [0, 1, 2], "offset_frac": [0.1, -0.05]},
+                    {"type": "tilt", "indices": [1, 2], "axis": "z"},
+                ],
+            },
+        )
+        vp.fit_camera(aspect=1.0)
+        self.assertTrue(vp.show_legend)
+        self.assertTrue(vp.depth_fog)
+        self.assertEqual(vp.vector_mode, "forces")
+        self.assertAlmostEqual(vp.vector_scale, 1.2)
+        starts, ends, bases = compute_vector_arrows(vp.positions, vp.vectors, scale=vp.vector_scale)
+        self.assertEqual(len(starts), 2)
+        self.assertEqual(len(ends), 2)
+        self.assertEqual(len(bases), 2)
+
+        # Pick skips sliced/hidden atom (index 2 has alpha=0.0)
+        px_c = vp.project_point_px(vp.positions[2], 600.0, 600.0, 600, 600)
+        self.assertIsNotNone(px_c)
+        assert px_c is not None
+        picked = vp.pick_atom_at(px_c[0] / 600.0, px_c[1] / 600.0, 600, 600, frame_w_px=600.0, frame_h_px=600.0)
+        self.assertNotEqual(picked, 2)
+
+        # Curved arc points + offset_frac shifting
+        from atmos_studio.viewport3d import quat_to_axes
+
+        right, up, _ = quat_to_axes(vp.quat)
+        px_per_a = 600.0 / max(1e-3, vp.ortho_scale)
+        ann_base = dict(vp.annotations[0], offset_frac=[0.0, 0.0])
+        vis0 = compute_annotation_visual(ann_base, vp, 300.0, 300.0, px_per_a, right, up, fw=600.0, fh=600.0, res_w=600, res_h=600)
+        vis1 = compute_annotation_visual(vp.annotations[0], vp, 300.0, 300.0, px_per_a, right, up, fw=600.0, fh=600.0, res_w=600, res_h=600)
+        self.assertIsNotNone(vis0)
+        self.assertIsNotNone(vis1)
+        assert vis0 is not None and vis1 is not None
+        self.assertGreater(abs(vis1[1][0] - vis0[1][0]), 20.0)
+        arc_pts = compute_annotation_arc_points(vp.annotations[0], vp, 300.0, 300.0, px_per_a, right, up, fw=600.0, fh=600.0, res_w=600, res_h=600)
+        self.assertGreaterEqual(len(arc_pts), 5)
+
+        img = Image.new("RGBA", (600, 600), (0, 0, 0, 0))
+        render_atom_labels_and_selection_overlay(img, vp, 600, 600, draw_labels=True, draw_selection=False)
+        render_annotations_overlay(img, vp, 600, 600, dark_backdrop=True)
+        render_legend_overlay(img, vp, 600, 600, dark_backdrop=True)
+        self.assertGreater(int(np.count_nonzero(np.asarray(img)[:, :, 3] > 0)), 400)
+
+        # 3. CLI & AI Copilot flags
+        parser = build_parser()
+        parsed = parser.parse_args(["render", "in.cif", "--legend", "--depth-fog", "--vectors", "forces", "--vector-scale", "1.4"])
+        self.assertTrue(parsed.legend)
+        self.assertTrue(parsed.depth_fog)
+        self.assertEqual(parsed.vectors, "forces")
+        self.assertAlmostEqual(parsed.vector_scale, 1.4)
+        acts = translate_cli_to_actions("atmos render --legend --depth-fog --vectors magmoms --vector-scale 1.5")
+        self.assertTrue(any(a.get("action") == "set_display" and a.get("show_legend") is True for a in acts))
+        self.assertTrue(any(a.get("action") == "set_display" and a.get("depth_fog") is True for a in acts))
+        self.assertTrue(any(a.get("action") == "set_display" and a.get("vectors") == "magmoms" for a in acts))
+
 
 if __name__ == "__main__":
     unittest.main()

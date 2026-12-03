@@ -45,6 +45,8 @@ Inspects `.cif`, `POSCAR`/`CONTCAR`/`.vasp`, `.xyz`/`.extxyz`, LAMMPS `.data`, o
 | `--tilt SPEC [...]` | Pin bond tilt-angle callout from axis (`i,j[:x\|y\|z][=lbl]`, default `z`) on OpenGL & Cycles PNGs. |
 | `--caption SPEC [...]` | Pin text description callout onto atom(s): `i[,j]=Caption text[@top-right][#RRGGBB]` (use `\n` for multi-line callouts). |
 | `--palette NAME` | Element palette (`jmol`, `okabe_ito`, `tol_muted`) for colorblind-safe publication contrast. |
+| `--legend` / `--depth-fog` | `--legend`: overlay element/site legend card on viewport & PNG; `--depth-fog`: atmospheric depth fade in OpenGL. |
+| `--vectors MODE` / `--vector-scale S` | Overlay 3D arrows for atomic `forces` or `magmoms` (`none\|forces\|magmoms`, multiplier `S`). |
 | `--replicate NX NY NZ` | Supercell replication along lattice vectors. |
 | `--crop-z auto \| BOT,TOP` | Crop tall vacuum layers on slabs to `Z` margin (Å). |
 | `--no-cell` / `--no-wrap` | Hide 12-edge unit cell wireframe / keep raw coordinates unwrapped. |

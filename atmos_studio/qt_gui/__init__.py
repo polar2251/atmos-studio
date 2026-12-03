@@ -70,6 +70,8 @@ def launch_qt_gui(
         fmt.setVersion(3, 3)
     fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
     fmt.setDepthBufferSize(24)
+    if os.environ.get("QT_QPA_PLATFORM", "").lower() != "offscreen":
+        fmt.setSamples(4)
     QSurfaceFormat.setDefaultFormat(fmt)
 
     app = QApplication.instance()

@@ -805,6 +805,12 @@ class ViewportScene:
     polyhedra: list[dict[str, Any]] = field(default_factory=list)
     show_cell_vectors: bool = False
     show_output_mask: bool = False
+    show_legend: bool = False
+    depth_fog: bool = False
+    vector_mode: str = "none"
+    vector_scale: float = 1.0
+    vector_color: str = "#F59E0B"
+    vectors: np.ndarray | None = None
     light_sources: list[dict[str, Any]] = field(default_factory=list)
     dof_enabled: bool = False
     dof_focus_offset: float = 0.0
@@ -861,6 +867,8 @@ class ViewportScene:
         colormap_info: tuple[str, float, float] | None = None,
         show_cell_vectors: bool = False,
         show_output_mask: bool = False,
+        show_legend: bool | None = None,
+        depth_fog: bool | None = None,
         precomputed_bonds: tuple[np.ndarray, np.ndarray] | None = None,
     ) -> ViewportScene:
         symbols = list(structure["symbols"])
@@ -873,7 +881,7 @@ class ViewportScene:
         )
         raw_alphas = atom_alphas if atom_alphas is not None else structure.get("alphas")
         if raw_alphas is not None and len(raw_alphas) == len(symbols):
-            alphas_arr = np.clip(np.asarray(raw_alphas, dtype=np.float64), 0.02, 1.0)
+            alphas_arr = np.clip(np.asarray(raw_alphas, dtype=np.float64), 0.0, 1.0)
         else:
             alphas_arr = np.ones(len(symbols), dtype=np.float64)
         has_cell = bool(structure.get("has_cell", True))
@@ -1089,6 +1097,35 @@ class ViewportScene:
         annotations_norm = normalize_annotations_list(raw_anns, len(symbols))
 
         cam_cfg = style.get("camera", {})
+        ov_cfg = style.get("overlays", {}) if isinstance(style.get("overlays"), dict) else {}
+        ren_cfg = style.get("render", {}) if isinstance(style.get("render"), dict) else {}
+        eff_legend = bool(show_legend) if show_legend is not None else bool(ov_cfg.get("legend", False))
+        eff_depth_fog = (
+            bool(depth_fog)
+            if depth_fog is not None
+            else bool(ov_cfg.get("depth_fog", ren_cfg.get("depth_fog", False)))
+        )
+        vec_cfg = style.get("vectors", {}) if isinstance(style.get("vectors"), dict) else {}
+        eff_vec_mode = str(vec_cfg.get("mode", structure.get("vector_mode", "none")) or "none").strip().lower()
+        if eff_vec_mode not in ("none", "forces", "magmoms"):
+            eff_vec_mode = "none"
+        eff_vec_scale = max(0.05, float(vec_cfg.get("scale", 1.0)))
+        default_vcol = "#38BDF8" if eff_vec_mode == "magmoms" else "#F59E0B"
+        eff_vec_col = str(vec_cfg.get("color", "") or default_vcol).strip() or default_vcol
+        eff_vectors: np.ndarray | None = None
+        if eff_vec_mode != "none":
+            raw_v = structure.get(eff_vec_mode)
+            if isinstance(raw_v, (list, np.ndarray)) and len(raw_v) == len(symbols):
+                try:
+                    va = np.asarray(raw_v, dtype=np.float64)
+                    if va.ndim == 1:
+                        eff_vectors = np.zeros((len(symbols), 3), dtype=np.float64)
+                        eff_vectors[:, 2] = va
+                    elif va.ndim == 2 and va.shape[1] >= 3:
+                        eff_vectors = va[:, :3].copy()
+                except Exception:
+                    eff_vectors = None
+
         raw_pbc = structure.get("pbc", [True, True, True])
         pbc_tuple = (
             bool(raw_pbc[0]) if len(raw_pbc) > 0 else True,
@@ -1136,6 +1173,12 @@ class ViewportScene:
             polyhedra=list(structure.get("polyhedra", [])),
             show_cell_vectors=show_cell_vectors,
             show_output_mask=show_output_mask,
+            show_legend=eff_legend,
+            depth_fog=eff_depth_fog,
+            vector_mode=eff_vec_mode,
+            vector_scale=eff_vec_scale,
+            vector_color=eff_vec_col,
+            vectors=eff_vectors,
             light_sources=norm_lights,
             dof_enabled=dof_enabled,
             dof_focus_offset=dof_focus_offset,
@@ -1317,6 +1360,8 @@ class ViewportScene:
         dx = px - ax
         dy = py - ay
         hit_indices = np.flatnonzero(dx * dx + dy * dy <= r_px * r_px)
+        if len(self.atom_alphas) == len(self.positions) and len(hit_indices) > 0:
+            hit_indices = hit_indices[self.atom_alphas[hit_indices] > 0.01]
         if len(hit_indices) == 0:
             return None
         return int(hit_indices[np.argmax(az[hit_indices])])
@@ -1760,6 +1805,8 @@ class ViewportScene:
                 draw.line((px0, py0, px1, py1), fill=c_rgba, width=w)
             elif tag == "bond":
                 _, px0, py0, px1, py1, bw, b_hex, b_alpha = payload
+                if float(b_alpha) <= 0.01:
+                    continue
                 a_u8 = max(8, min(255, int(round(255.0 * b_alpha))))
                 cached_cols = bond_col_cache.get((b_hex, a_u8))
                 if cached_cols is None:
@@ -1897,6 +1944,15 @@ class ViewportScene:
                 cmap_name,
                 z_lo,
                 z_hi,
+                dark_backdrop=self.dark_backdrop,
+            )
+
+        if self.show_legend:
+            render_legend_overlay(
+                sub_frame,
+                self,
+                res_w,
+                res_h,
                 dark_backdrop=self.dark_backdrop,
             )
 
@@ -2161,7 +2217,7 @@ def render_atom_labels_and_selection_overlay(
     draw_labels: bool = True,
     draw_selection: bool = True,
 ) -> None:
-    """Composite indexed atom labels and selection rings onto a rendered preview image."""
+    """Composite indexed atom labels (importance-decluttered) and selection rings onto a preview image."""
     if not _HAS_PIL or len(vp.positions) == 0 or (not draw_labels and not draw_selection):
         return
     fw, fh = target_img.size
@@ -2175,38 +2231,146 @@ def render_atom_labels_and_selection_overlay(
     az = rel @ back
 
     draw = ImageDraw.Draw(target_img, "RGBA")
-    for idx in sorted(range(len(vp.positions)), key=lambda i: float(az[i])):
-        sx = float(ax[idx])
-        sy = float(ay[idx])
-        diam_px = max(2, int(round(2.0 * float(vp.radii[idx]) * px_per_a)))
-        if draw_selection and idx in vp.selected_atoms and diam_px >= 6:
-            r_ring = diam_px * 0.5 + max(1.5, min(fw, fh) / 480.0)
-            draw.ellipse(
-                (sx - r_ring, sy - r_ring, sx + r_ring, sy + r_ring),
-                outline=(45, 212, 191, 240),
-                width=max(2, int(round(diam_px * 0.08))),
-            )
-    if draw_labels and diam_px >= 10:
+    alphas_vp = getattr(vp, "atom_alphas", None)
+    has_alphas = alphas_vp is not None and len(alphas_vp) == len(vp.positions)
+    if draw_selection and vp.selected_atoms:
+        for idx in sorted(range(len(vp.positions)), key=lambda i: float(az[i])):
+            if idx not in vp.selected_atoms:
+                continue
+            if has_alphas and float(alphas_vp[idx]) <= 0.01:
+                continue
+            sx = float(ax[idx])
+            sy = float(ay[idx])
+            diam_px = max(2, int(round(2.0 * float(vp.radii[idx]) * px_per_a)))
+            if diam_px >= 6:
+                r_ring = diam_px * 0.5 + max(1.5, min(fw, fh) / 480.0)
+                draw.ellipse(
+                    (sx - r_ring, sy - r_ring, sx + r_ring, sy + r_ring),
+                    outline=(45, 212, 191, 240),
+                    width=max(2, int(round(diam_px * 0.08))),
+                )
+
+    if draw_labels:
+        sl_list = getattr(vp, "site_labels", [])
+        n_pos = len(vp.positions)
+        s = _overlay_scale(fw, fh)
+        pad_m = 2.0 * s
+        # Prioritize selected atoms, non-metals / named sites, then foreground atoms
+        priority_order = sorted(
+            (i for i in range(n_pos) if not (has_alphas and float(alphas_vp[i]) <= 0.01)),
+            key=lambda i: (
+                1 if i in vp.selected_atoms else 0,
+                1 if ((i < len(sl_list) and bool(sl_list[i])) or str(vp.symbols[i]) not in METAL_ELEMENTS) else 0,
+                float(az[i]),
+            ),
+            reverse=True,
+        )
+        placed_boxes: list[tuple[float, float, float, float]] = []
+        for idx in priority_order:
+            sx = float(ax[idx])
+            sy = float(ay[idx])
+            diam_px = max(2, int(round(2.0 * float(vp.radii[idx]) * px_per_a)))
+            if diam_px < 10:
+                continue
             lbl = atom_label(idx, vp.symbols[idx])
             px_font = max(9, int(round(diam_px * (0.31 if len(lbl) >= 3 else 0.36))))
             lfont = _load_overlay_font(px_font)
-            if lfont is not None:
-                bbox = draw.textbbox((0, 0), lbl, font=lfont)
-                tw_l = bbox[2] - bbox[0]
-                th_l = bbox[3] - bbox[1]
-                ar, ag, ab = _hex_to_rgb(vp.colors[idx])
-                alum = 0.299 * ar + 0.587 * ag + 0.114 * ab
-                tfill = (15, 23, 42, 245) if alum > 155.0 else (248, 250, 252, 245)
-                tstroke = (248, 250, 252, 210) if alum > 155.0 else (15, 23, 42, 225)
-                sw_lbl = max(1, int(round(px_font / 14.0)))
-                draw.text(
-                    (sx - tw_l * 0.5 - bbox[0], sy - th_l * 0.5 - bbox[1]),
-                    lbl,
-                    font=lfont,
-                    fill=tfill,
-                    stroke_width=sw_lbl,
-                    stroke_fill=tstroke,
-                )
+            if lfont is None:
+                continue
+            bbox = draw.textbbox((0, 0), lbl, font=lfont)
+            tw_l = bbox[2] - bbox[0]
+            th_l = bbox[3] - bbox[1]
+            x0_b = sx - tw_l * 0.5
+            y0_b = sy - th_l * 0.5
+            x1_b = x0_b + tw_l
+            y1_b = y0_b + th_l
+            if any(not (x1_b + pad_m < bx0 or x0_b - pad_m > bx1 or y1_b + pad_m < by0 or y0_b - pad_m > by1) for bx0, by0, bx1, by1 in placed_boxes):
+                continue
+            placed_boxes.append((x0_b, y0_b, x1_b, y1_b))
+            ar, ag, ab = _hex_to_rgb(vp.colors[idx])
+            alum = 0.299 * ar + 0.587 * ag + 0.114 * ab
+            tfill = (15, 23, 42, 245) if alum > 155.0 else (248, 250, 252, 245)
+            tstroke = (248, 250, 252, 210) if alum > 155.0 else (15, 23, 42, 225)
+            sw_lbl = max(1, int(round(px_font / 14.0)))
+            draw.text(
+                (x0_b - bbox[0], y0_b - bbox[1]),
+                lbl,
+                font=lfont,
+                fill=tfill,
+                stroke_width=sw_lbl,
+                stroke_fill=tstroke,
+            )
+
+
+def render_legend_overlay(
+    target_img: Any,
+    vp: ViewportScene,
+    res_w: int,
+    res_h: int,
+    dark_backdrop: bool = True,
+) -> None:
+    """Composite a compact publication-ready element/site color legend onto ``target_img``."""
+    if not _HAS_PIL or target_img is None or len(vp.symbols) == 0:
+        return
+    entries: list[tuple[str, str]] = []
+    seen_labels: set[str] = set()
+    sl_list = getattr(vp, "site_labels", [])
+    has_sites = isinstance(sl_list, list) and any(str(x or "").strip() for x in sl_list)
+    for i, sym in enumerate(vp.symbols):
+        lbl = str(sl_list[i]).strip() if (has_sites and i < len(sl_list) and str(sl_list[i] or "").strip()) else str(sym)
+        if lbl in seen_labels:
+            continue
+        seen_labels.add(lbl)
+        col = str(vp.colors[i]) if i < len(vp.colors) else "#94A3B8"
+        entries.append((lbl, col))
+        if len(entries) >= 10:
+            break
+    if not entries:
+        return
+
+    fw, fh = target_img.size
+    s = _overlay_scale(fw, fh)
+    draw = ImageDraw.Draw(target_img, "RGBA")
+    font_px = max(11, int(round(min(fw, fh) * 0.023)))
+    font = _load_overlay_font(font_px)
+    if font is None:
+        return
+    pad_edge = max(14.0, min(fw, fh) * 0.03)
+    swatch_d = max(10.0, font_px * 0.78)
+    row_h = max(font_px + 5.0 * s, swatch_d + 4.0 * s)
+    inner_x = 10.0 * s
+    inner_y = 8.0 * s
+    max_tw = max((draw.textbbox((0, 0), lbl, font=font)[2] for lbl, _ in entries), default=24)
+    card_w = inner_x * 2.0 + swatch_d + 8.0 * s + max_tw
+    card_h = inner_y * 2.0 + row_h * len(entries)
+    bx0, by0 = pad_edge, pad_edge
+    bx1, by1 = bx0 + card_w, by0 + card_h
+
+    bg_col = (15, 23, 42, 200) if dark_backdrop else (248, 250, 252, 224)
+    fg_col = (248, 250, 252, 245) if dark_backdrop else (15, 23, 42, 245)
+    border_col = (51, 65, 85, 215) if dark_backdrop else (148, 163, 184, 215)
+    draw.rounded_rectangle(
+        (bx0, by0, bx1, by1),
+        radius=max(6, int(round(6.0 * s))),
+        fill=bg_col,
+        outline=border_col,
+        width=max(1, int(round(s))),
+    )
+    sw_outline = (226, 232, 240, 200) if dark_backdrop else (30, 41, 59, 180)
+    for k, (lbl, hex_c) in enumerate(entries):
+        ry = by0 + inner_y + k * row_h + (row_h - swatch_d) * 0.5
+        sx0 = bx0 + inner_x
+        sr, sg, sb = _hex_to_rgb(hex_c)
+        draw.ellipse(
+            (sx0, ry, sx0 + swatch_d, ry + swatch_d),
+            fill=(sr, sg, sb, 255),
+            outline=sw_outline,
+            width=max(1, int(round(s))),
+        )
+        tb = draw.textbbox((0, 0), lbl, font=font)
+        tx = sx0 + swatch_d + 8.0 * s - tb[0]
+        ty = by0 + inner_y + k * row_h + (row_h - (tb[3] - tb[1])) * 0.5 - tb[1]
+        draw.text((tx, ty), lbl, font=font, fill=fg_col)
 
 
 def choose_scale_bar_angstrom(
@@ -2410,6 +2574,51 @@ def render_measurement_callout_overlay(
     draw.text((bx0 + pad_x - tb[0], by0 + pad_y - tb[1]), badge, font=font, fill=(248, 250, 252, 255))
 
 
+def compute_vector_arrows(
+    positions: Any,
+    vectors: Any,
+    scale: float = 1.0,
+    min_norm: float = 1e-3,
+    max_len: float = 3.5,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build 3D ``(starts, ends, head_bases)`` arrays for non-zero per-atom vector arrows."""
+    pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
+    vec = np.asarray(vectors, dtype=np.float64).reshape(-1, 3)
+    n = min(len(pos), len(vec))
+    if n == 0:
+        empty = np.empty((0, 3), dtype=np.float64)
+        return empty, empty, empty
+    norms = np.linalg.norm(vec[:n], axis=1)
+    keep = np.isfinite(norms) & (norms > float(min_norm))
+    if not np.any(keep):
+        empty = np.empty((0, 3), dtype=np.float64)
+        return empty, empty, empty
+    v_k = vec[:n][keep]
+    p_k = pos[:n][keep]
+    n_k = norms[keep]
+    med = float(np.median(n_k))
+    norm_scale = float(scale) * (1.25 / max(1e-6, med)) if med > 1e-6 else float(scale)
+    lengths = np.clip(n_k * norm_scale, 0.25, float(max_len))
+    dirs = v_k / n_k[:, None]
+    ends = p_k + dirs * lengths[:, None]
+    head_lens = np.minimum(lengths * 0.35, 0.42)
+    head_bases = ends - dirs * head_lens[:, None]
+    return p_k, ends, head_bases
+
+
+def _parse_offset_frac(item: dict[str, Any]) -> list[float] | None:
+    raw = item.get("offset_frac")
+    if isinstance(raw, (list, tuple)) and len(raw) == 2:
+        try:
+            ox = max(-0.48, min(0.48, float(raw[0])))
+            oy = max(-0.48, min(0.48, float(raw[1])))
+            if abs(ox) > 1e-5 or abs(oy) > 1e-5:
+                return [round(ox, 5), round(oy, 5)]
+        except Exception:
+            pass
+    return None
+
+
 def normalize_annotations_list(raw_list: Any, num_atoms: int) -> list[dict[str, Any]]:
     """Validate and normalize declarative geometry and caption annotation specifications."""
     if not isinstance(raw_list, list) or num_atoms <= 0:
@@ -2447,6 +2656,7 @@ def normalize_annotations_list(raw_list: Any, num_atoms: int) -> list[dict[str, 
                 kind = "caption"
             else:
                 kind = {2: "distance", 3: "angle", 4: "dihedral"}.get(len(indices), "")
+        off_frac = _parse_offset_frac(item)
         if kind == "caption":
             txt = str(item.get("text") or item.get("label") or "").strip()
             if not txt:
@@ -2461,6 +2671,8 @@ def normalize_annotations_list(raw_list: Any, num_atoms: int) -> list[dict[str, 
             }
             if str(item.get("color") or "").strip():
                 clean["color"] = str(item["color"]).strip()
+            if off_frac is not None:
+                clean["offset_frac"] = off_frac
             out.append(clean)
             continue
         if kind in ("distance", "tilt") and len(indices) != 2:
@@ -2479,6 +2691,8 @@ def normalize_annotations_list(raw_list: Any, num_atoms: int) -> list[dict[str, 
             clean["label"] = str(item["label"]).strip()
         if str(item.get("color") or "").strip():
             clean["color"] = str(item["color"]).strip()
+        if off_frac is not None:
+            clean["offset_frac"] = off_frac
         out.append(clean)
     return out
 
@@ -2534,9 +2748,25 @@ def compute_annotation_visual(
     default_col = "#2DD4BF" if vp.dark_backdrop else "#0F766E"
     color_hex = str(ann.get("color") or "").strip() or default_col
 
+    def _apply_offset(
+        segs: list[tuple[tuple[float, float], tuple[float, float]]],
+        anchor_pt: tuple[float, float],
+        pivot_pt: tuple[float, float] | None = None,
+        replace_last_end: bool = True,
+    ) -> tuple[list[tuple[tuple[float, float], tuple[float, float]]], tuple[float, float], str, str]:
+        off = _parse_offset_frac(ann)
+        if off is not None:
+            shifted = (anchor_pt[0] + off[0] * eff_fw, anchor_pt[1] + off[1] * eff_fh)
+            if replace_last_end and segs:
+                segs[-1] = (segs[-1][0], shifted)
+            elif pivot_pt is not None and math.hypot(shifted[0] - anchor_pt[0], shifted[1] - anchor_pt[1]) > 6.0:
+                segs.append((pivot_pt, shifted))
+            anchor_pt = shifted
+        return segs, anchor_pt, out_txt, color_hex
+
     if kind == "caption":
-        txt = str(ann.get("text") or ann.get("label") or "").strip()
-        if not txt:
+        out_txt = str(ann.get("text") or ann.get("label") or "").strip()
+        if not out_txt:
             return None
         p_anchor = np.mean(pos[indices], axis=0)
         q0 = _proj(p_anchor)
@@ -2558,10 +2788,10 @@ def compute_annotation_visual(
                 ux, uy = (0.78, -0.62)
             else:
                 ux, uy = dx_c / dn, dy_c / dn
-        max_line_len = max((len(ln) for ln in txt.splitlines()), default=1)
+        max_line_len = max((len(ln) for ln in out_txt.splitlines()), default=1)
         lead_px = max(68.0, min(145.0, max_line_len * 4.0 + 44.0)) * px_scale
         anchor = (q0[0] + ux * lead_px, q0[1] + uy * lead_px)
-        return [(q0, anchor)], anchor, txt, color_hex
+        return _apply_offset([(q0, anchor)], anchor, replace_last_end=True)
 
     custom_label = str(ann.get("label") or "").strip()
 
@@ -2579,17 +2809,17 @@ def compute_annotation_visual(
         dist = float(np.linalg.norm(dv))
         p1_img = p0 + dv
         q0, q1 = _proj(p0), _proj(p1_img)
-        badge = _fmt_badge(f"{dist:.2f} Å")
+        out_txt = _fmt_badge(f"{dist:.2f} Å")
         dx, dy = q1[0] - q0[0], q1[1] - q0[1]
         seg_len = max(1e-6, math.hypot(dx, dy))
         nx, ny = -dy / seg_len, dx / seg_len
         if nx < 0 or (abs(nx) < 0.2 and ny > 0):
             nx, ny = -nx, -ny
         mid_pt = ((q0[0] + q1[0]) * 0.5, (q0[1] + q1[1]) * 0.5)
-        clearance = max(72.0, min(118.0, len(badge) * 4.2 + 26.0)) * px_scale
+        clearance = max(72.0, min(118.0, len(out_txt) * 4.2 + 26.0)) * px_scale
         # Place distance pill cleanly to the left (-nx) so tilt badges (+right) never collide on vertical adsorbates
         anchor = (mid_pt[0] - nx * clearance, mid_pt[1] - ny * clearance)
-        return [(q0, q1), (mid_pt, anchor)], anchor, badge, color_hex
+        return _apply_offset([(q0, q1), (mid_pt, anchor)], anchor, replace_last_end=True)
 
     if kind == "tilt":
         p0, p1 = pos[indices[0]], pos[indices[1]]
@@ -2612,14 +2842,14 @@ def compute_annotation_visual(
             a_vec = np.array([0.0, 0.0, 1.0], dtype=np.float64)
         cos_t = max(-1.0, min(1.0, float(np.dot(vec, a_vec) / v_norm)))
         tilt_deg = math.degrees(math.acos(cos_t))
-        badge = _fmt_badge(f"θ = {tilt_deg:.1f}°")
+        out_txt = _fmt_badge(f"θ = {tilt_deg:.1f}°")
         ref_tip = p0 + a_vec * max(1.25, v_norm * 1.35)
         q0, q1, q_ref = _proj(p0), _proj(p1_img), _proj(ref_tip)
         q_tip = _proj(p0 + a_vec * v_norm)
         mid_pt = ((q1[0] + q_tip[0]) * 0.5, (q1[1] + q_tip[1]) * 0.5)
-        clearance_x = max(76.0, min(122.0, len(badge) * 4.2 + 30.0)) * px_scale
+        clearance_x = max(76.0, min(122.0, len(out_txt) * 4.2 + 30.0)) * px_scale
         anchor = (mid_pt[0] + clearance_x, mid_pt[1] - 20.0 * px_scale)
-        return [(q0, q_ref), (q0, q1), (mid_pt, anchor)], anchor, badge, color_hex
+        return _apply_offset([(q0, q_ref), (q0, q1), (mid_pt, anchor)], anchor, replace_last_end=True)
 
     if kind == "angle":
         p0, p1, p2 = pos[indices[0]], pos[indices[1]], pos[indices[2]]
@@ -2633,8 +2863,8 @@ def compute_annotation_visual(
         q0, q1, q2 = _proj(p1 + v1), _proj(p1), _proj(p1 + v2)
         mid_arms = ((q0[0] + q2[0]) * 0.5, (q0[1] + q2[1]) * 0.5)
         anchor = (q1[0] + (mid_arms[0] - q1[0]) * 0.42, q1[1] + (mid_arms[1] - q1[1]) * 0.42)
-        badge = _fmt_badge(f"{ang:.1f}°")
-        return [(q0, q1), (q1, q2)], anchor, badge, color_hex
+        out_txt = _fmt_badge(f"{ang:.1f}°")
+        return _apply_offset([(q0, q1), (q1, q2)], anchor, pivot_pt=anchor, replace_last_end=False)
 
     p0, p1, p2, p3 = pos[indices[0]], pos[indices[1]], pos[indices[2]], pos[indices[3]]
     b0 = minimum_image_vector(p1, p0, cell_v, pbc_v)
@@ -2655,8 +2885,100 @@ def compute_annotation_visual(
     p3_w = p2_w + b2
     pts_d = [_proj(p0_w), _proj(p1_w), _proj(p2_w), _proj(p3_w)]
     anchor = ((pts_d[1][0] + pts_d[2][0]) * 0.5, (pts_d[1][1] + pts_d[2][1]) * 0.5)
-    badge = _fmt_badge(f"φ {dih:.1f}°")
-    return [(pts_d[0], pts_d[1]), (pts_d[1], pts_d[2]), (pts_d[2], pts_d[3])], anchor, badge, color_hex
+    out_txt = _fmt_badge(f"φ {dih:.1f}°")
+    return _apply_offset(
+        [(pts_d[0], pts_d[1]), (pts_d[1], pts_d[2]), (pts_d[2], pts_d[3])],
+        anchor,
+        pivot_pt=anchor,
+        replace_last_end=False,
+    )
+
+
+def compute_annotation_arc_points(
+    ann: dict[str, Any],
+    vp: ViewportScene,
+    cx0: float,
+    cy0: float,
+    px_per_a: float,
+    right: np.ndarray,
+    up: np.ndarray,
+    fw: float | None = None,
+    fh: float | None = None,
+    res_w: int | None = None,
+    res_h: int | None = None,
+    n_steps: int = 16,
+) -> list[tuple[float, float]]:
+    """Compute screen-space 3D spherical arc polyline points for ``angle`` and ``tilt`` annotations."""
+    pos = vp.positions
+    n = len(pos)
+    if n == 0:
+        return []
+    kind = str(ann.get("kind") or "").strip().lower()
+    indices = [int(i) for i in ann.get("indices", []) if 0 <= int(i) < n]
+    cell_v = vp.cell_vecs if getattr(vp, "has_cell", False) else None
+    pbc_v = getattr(vp, "pbc", (True, True, True))
+    if kind == "angle" and len(indices) == 3:
+        vertex = pos[indices[1]]
+        v1 = minimum_image_vector(vertex, pos[indices[0]], cell_v, pbc_v)
+        v2 = minimum_image_vector(vertex, pos[indices[2]], cell_v, pbc_v)
+        d1, d2 = float(np.linalg.norm(v1)), float(np.linalg.norm(v2))
+        if d1 < 1e-6 or d2 < 1e-6:
+            return []
+        u1, u2 = v1 / d1, v2 / d2
+        arc_r = max(0.35, min(0.42 * min(d1, d2), 1.4))
+    elif kind == "tilt" and len(indices) == 2:
+        vertex = pos[indices[0]]
+        v1 = minimum_image_vector(vertex, pos[indices[1]], cell_v, pbc_v)
+        d1 = float(np.linalg.norm(v1))
+        if d1 < 1e-6:
+            return []
+        u1 = v1 / d1
+        axis_name = str(ann.get("axis", "z") or "z").strip().lower()
+        if axis_name == "c" and vp.has_cell:
+            cv_z = np.asarray(vp.cell_vecs[2], dtype=np.float64)
+            u2 = cv_z / max(1e-9, float(np.linalg.norm(cv_z)))
+        elif axis_name == "x":
+            u2 = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        elif axis_name == "y":
+            u2 = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        elif axis_name == "-z":
+            u2 = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+        else:
+            u2 = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        arc_r = max(0.35, min(0.45 * d1, 1.4))
+    else:
+        return []
+
+    cos_theta = max(-1.0, min(1.0, float(np.dot(u1, u2))))
+    if cos_theta > 0.9994:  # < ~2 deg
+        return []
+    use_persp = vp.camera_type == "PERSP"
+    eff_fw = float(fw) if fw is not None else max(1.0, cx0 * 2.0)
+    eff_fh = float(fh) if fh is not None else max(1.0, cy0 * 2.0)
+    eff_rw = int(res_w) if res_w is not None else max(1, int(round(eff_fw)))
+    eff_rh = int(res_h) if res_h is not None else max(1, int(round(eff_fh)))
+
+    pts_out: list[tuple[float, float]] = []
+    steps = max(4, int(n_steps))
+    for k in range(steps + 1):
+        t = k / steps
+        vec = (1.0 - t) * u1 + t * u2
+        vn = float(np.linalg.norm(vec))
+        if vn < 1e-8:
+            perp = np.cross(u1, np.array([1.0, 0.0, 0.0]))
+            if float(np.linalg.norm(perp)) < 1e-6:
+                perp = np.cross(u1, np.array([0.0, 1.0, 0.0]))
+            vec = perp
+            vn = max(1e-8, float(np.linalg.norm(vec)))
+        pt3 = vertex + (vec / vn) * arc_r
+        if use_persp:
+            pr = vp.project_point_px(pt3, eff_fw, eff_fh, eff_rw, eff_rh)
+            if pr is not None:
+                pts_out.append((float(pr[0]), float(pr[1])))
+                continue
+        rel = pt3 - vp.target
+        pts_out.append((float(cx0 + np.dot(rel, right) * px_per_a), float(cy0 - np.dot(rel, up) * px_per_a)))
+    return pts_out
 
 
 def render_annotations_overlay(
@@ -2720,6 +3042,21 @@ def render_annotations_overlay(
                 dash_px=dash_px,
                 gap_px=gap_px,
             )
+        arc_pts = compute_annotation_arc_points(
+            ann,
+            vp,
+            cx0,
+            cy0,
+            px_per_a,
+            right,
+            up,
+            fw=float(fw),
+            fh=float(fh),
+            res_w=int(res_w),
+            res_h=int(res_h),
+        )
+        if len(arc_pts) >= 2:
+            draw.line(arc_pts, fill=line_col, width=dash_w, joint="curve")
         if str(ann.get("kind") or "").strip().lower() == "caption" and segs:
             ax_pt = segs[0][0]
             r_dot = max(3.0, 3.2 * s)

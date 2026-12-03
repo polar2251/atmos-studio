@@ -103,6 +103,69 @@ def _extract_colors_before_repeat(atoms) -> list[str] | None:
     return None
 
 
+def _extract_forces_before_repeat(atoms) -> list[list[float]] | None:
+    """Extract per-atom ``(N, 3)`` force vectors from ASE arrays or cached calculator results."""
+    n = len(atoms)
+    if n <= 0:
+        return None
+    raw = atoms.arrays.get("forces")
+    if raw is None and getattr(atoms, "_calc", None) is not None:
+        try:
+            res = getattr(atoms._calc, "results", {})
+            if isinstance(res, dict):
+                raw = res.get("forces")
+        except Exception:
+            raw = None
+    if raw is None:
+        return None
+    try:
+        arr = np.asarray(raw, dtype=float)
+    except Exception:
+        return None
+    if arr.shape != (n, 3) or not np.all(np.isfinite(arr)):
+        return None
+    if float(np.max(np.linalg.norm(arr, axis=1))) <= 1e-6:
+        return None
+    return [[float(x), float(y), float(z)] for x, y, z in arr]
+
+
+def _extract_magmoms_before_repeat(atoms) -> list[list[float]] | None:
+    """Extract per-atom ``(N, 3)`` spin/magnetic vectors (promoting scalar moments along +z)."""
+    n = len(atoms)
+    if n <= 0:
+        return None
+    raw = None
+    for key in ("initial_magmoms", "magmoms"):
+        cand = atoms.arrays.get(key)
+        if cand is not None:
+            raw = cand
+            break
+    if raw is None and getattr(atoms, "_calc", None) is not None:
+        try:
+            res = getattr(atoms._calc, "results", {})
+            if isinstance(res, dict):
+                raw = res.get("magmoms")
+        except Exception:
+            raw = None
+    if raw is None:
+        return None
+    try:
+        arr = np.asarray(raw, dtype=float)
+    except Exception:
+        return None
+    if not np.all(np.isfinite(arr)):
+        return None
+    if arr.shape == (n,):
+        if float(np.max(np.abs(arr))) <= 1e-4:
+            return None
+        return [[0.0, 0.0, float(m)] for m in arr]
+    if arr.shape == (n, 3):
+        if float(np.max(np.linalg.norm(arr, axis=1))) <= 1e-4:
+            return None
+        return [[float(x), float(y), float(z)] for x, y, z in arr]
+    return None
+
+
 def read_structure(
     input_path: Path,
     fmt: str | None = None,
@@ -155,6 +218,8 @@ def atoms_to_neutral_dict(
     """Convert an ``ase.Atoms`` instance to a neutral JSON-serializable dictionary."""
     base_site_labels = _extract_site_labels_before_repeat(atoms)
     base_colors = _extract_colors_before_repeat(atoms)
+    base_forces = _extract_forces_before_repeat(atoms)
+    base_magmoms = _extract_magmoms_before_repeat(atoms)
 
     work = atoms.copy()
     rx, ry, rz = (int(replicate[0]), int(replicate[1]), int(replicate[2]))
@@ -168,11 +233,13 @@ def atoms_to_neutral_dict(
 
     site_labels = list(base_site_labels) if base_site_labels is not None else None
     colors = list(base_colors) if base_colors is not None else None
+    forces = list(base_forces) if base_forces is not None else None
+    magmoms = list(base_magmoms) if base_magmoms is not None else None
     if (rx, ry, rz) != (1, 1, 1):
         if not has_cell:
             raise ValueError("Cannot replicate a non-periodic structure without a 3D cell.")
         n_base = len(work)
-        if n_base > 0 and (base_site_labels is not None or base_colors is not None):
+        if n_base > 0 and any(x is not None for x in (base_site_labels, base_colors, base_forces, base_magmoms)):
             work.arrays["_ab_idx"] = np.arange(n_base, dtype=np.int64)
         work = work.repeat((rx, ry, rz))
         if wrap and any(pbc_flags):
@@ -183,6 +250,10 @@ def atoms_to_neutral_dict(
                 site_labels = [base_site_labels[int(k)] for k in idx_map]
             if base_colors is not None:
                 colors = [base_colors[int(k)] for k in idx_map]
+            if base_forces is not None:
+                forces = [base_forces[int(k)] for k in idx_map]
+            if base_magmoms is not None:
+                magmoms = [base_magmoms[int(k)] for k in idx_map]
 
     energy_ev: float | None = None
     for e_key in ("energy", "free_energy", "E", "dft_energy"):
@@ -214,6 +285,10 @@ def atoms_to_neutral_dict(
         payload["site_labels"] = site_labels
     if colors is not None and len(colors) == len(payload["symbols"]):
         payload["colors"] = colors
+    if forces is not None and len(forces) == len(payload["symbols"]):
+        payload["forces"] = forces
+    if magmoms is not None and len(magmoms) == len(payload["symbols"]):
+        payload["magmoms"] = magmoms
     if energy_ev is not None:
         payload["energy_ev"] = energy_ev
     return payload
@@ -269,7 +344,7 @@ def transform_neutral_dict(
             symbols = rep_symbols
             pos_arr = np.vstack(rep_pos_blocks) if rep_pos_blocks else pos_arr
             cell_mat = np.array([cell_mat[0] * rx, cell_mat[1] * ry, cell_mat[2] * rz], dtype=float)
-            for list_key in ("alphas", "radius_scales", "colors", "site_labels"):
+            for list_key in ("alphas", "radius_scales", "colors", "site_labels", "forces", "magmoms"):
                 raw_list = out.get(list_key)
                 if isinstance(raw_list, list) and len(raw_list) == n_orig:
                     out[list_key] = list(raw_list) * (rx * ry * rz)

@@ -220,6 +220,7 @@ def _purge_unused_scene_datablocks(
         "cell_",
         "poly_",
         "cellvec_",
+        "vec_arrow_",
         "mat_",
         "AtomicSun",
         "AtomicFill",
@@ -1228,7 +1229,7 @@ def build_scene(
     )
     raw_alphas = structure.get("alphas")
     if isinstance(raw_alphas, list) and len(raw_alphas) == len(symbols):
-        alphas = [max(0.02, min(1.0, float(a))) for a in raw_alphas]
+        alphas = [max(0.0, min(1.0, float(a))) for a in raw_alphas]
     else:
         alphas = [1.0] * len(symbols)
     raw_r_scales = structure.get("radius_scales")
@@ -1349,6 +1350,8 @@ def build_scene(
         for idx, (elem, pos, a_raw, rad_raw, col_h, m_sig) in enumerate(
             zip(symbols, positions, alphas, atom_radii, atom_colors, atom_mat_sigs)
         ):
+            if a_raw <= 0.005:
+                continue
             if idx in emitter_map:
                 emitter_indices.append(idx)
                 continue
@@ -1373,6 +1376,8 @@ def build_scene(
         for idx, (elem, pos, a_raw, rad_raw, col_h, m_sig) in enumerate(
             zip(symbols, positions, alphas, atom_radii, atom_colors, atom_mat_sigs)
         ):
+            if a_raw <= 0.005:
+                continue
             obj = bpy.data.objects.new(
                 f"atom_{idx}_{elem}", proto_meshes[(elem, round(a_raw, 3), round(rad_raw, 4), col_h, m_sig)]
             )
@@ -1381,6 +1386,8 @@ def build_scene(
 
     if emitter_map:
         for l_idx, lcfg in sorted(emitter_map.items()):
+            if alphas[l_idx] <= 0.005:
+                continue
             elem = symbols[l_idx]
             pos = positions[l_idx]
             a_val = round(alphas[l_idx], 3)
@@ -1514,6 +1521,8 @@ def build_scene(
 
         if color_mode == "bicolor":
             for i, j in bond_pairs:
+                if alphas[i] <= 0.005 or alphas[j] <= 0.005:
+                    continue
                 pi, pj = positions[i], positions[j]
                 ei, ej = symbols[i], symbols[j]
                 eff_rad = pair_radii.get((ei, ej), b_rad)
@@ -1571,6 +1580,8 @@ def build_scene(
         else:
             default_bcol = str(bond_cfg.get("color", "#9CA3AF"))
             for i, j in bond_pairs:
+                if alphas[i] <= 0.005 or alphas[j] <= 0.005:
+                    continue
                 b_alpha = round(min(alphas[i], alphas[j]), 3)
                 eff_rad = pair_radii.get((symbols[i], symbols[j]), b_rad)
                 bond_mat = _get_single_mat(default_bcol, b_alpha)
@@ -1597,6 +1608,8 @@ def build_scene(
                 continue
             i_idx, j_idx = int(pair[0]), int(pair[1])
             if not (0 <= i_idx < len(positions) and 0 <= j_idx < len(positions)):
+                continue
+            if alphas[i_idx] <= 0.005 or alphas[j_idx] <= 0.005:
                 continue
             p0, p1 = positions[i_idx], positions[j_idx]
             dv = p1 - p0
@@ -1809,6 +1822,68 @@ def build_scene(
                                 smooth=True,
                                 proto_mesh=e_proto,
                             )
+
+    # 3D force / magnetic moment vector arrows
+    vec_cfg = style.get("vectors", {})
+    if not isinstance(vec_cfg, dict):
+        vec_cfg = {}
+    vec_mode = str(vec_cfg.get("mode", structure.get("vector_mode", "none")) or "none").strip().lower()
+    if bool(structure.get("show_atoms", True)) and vec_mode in ("forces", "magmoms"):
+        raw_vecs = structure.get(vec_mode)
+        if isinstance(raw_vecs, list) and len(raw_vecs) == len(positions):
+            import bmesh
+
+            vec_scale = max(0.05, float(vec_cfg.get("scale", 1.0)))
+            vec_hex = str(vec_cfg.get("color", "#F43F5E"))
+            vec_mat = make_material("mat_vec_arrow", vec_hex, roughness=0.28, metallic=0.10, specular=0.45)
+            shaft_rad = max(0.05, b_rad * 0.72)
+            head_rad = max(0.095, b_rad * 1.65)
+            shaft_proto = _create_unit_cylinder_proto_mesh("proto_vec_arrow_shaft", segments=14, smooth=True, mat=vec_mat)
+            for v_idx, (p0, raw_v) in enumerate(zip(positions, raw_vecs)):
+                if alphas[v_idx] <= 0.005:
+                    continue
+                if not (isinstance(raw_v, (list, tuple)) and len(raw_v) == 3):
+                    continue
+                vec3 = Vector((float(raw_v[0]), float(raw_v[1]), float(raw_v[2])))
+                v_norm = vec3.length
+                if v_norm < 1e-3:
+                    continue
+                total_len = min(3.5, v_norm * vec_scale)
+                head_len = min(total_len * 0.35, max(0.18, total_len * 0.25))
+                shaft_len = max(0.02, total_len - head_len)
+                v_dir = vec3.normalized()
+                base_pt = p0 + v_dir * shaft_len
+                tip_pt = p0 + v_dir * total_len
+                _create_cylinder_mesh(
+                    p0,
+                    base_pt,
+                    shaft_rad,
+                    vec_mat,
+                    f"vec_arrow_shaft_{v_idx}",
+                    col,
+                    segments=14,
+                    smooth=True,
+                    proto_mesh=shaft_proto,
+                )
+                cone_mesh = bpy.data.meshes.new(f"vec_arrow_head_mesh_{v_idx}")
+                bm_vh = bmesh.new()
+                bmesh.ops.create_cone(
+                    bm_vh,
+                    cap_ends=True,
+                    cap_tris=False,
+                    segments=14,
+                    radius1=head_rad,
+                    radius2=0.0,
+                    depth=head_len,
+                )
+                bm_vh.to_mesh(cone_mesh)
+                bm_vh.free()
+                cone_mesh.materials.append(vec_mat)
+                vh_obj = bpy.data.objects.new(f"vec_arrow_head_{v_idx}", cone_mesh)
+                vh_obj.location = (base_pt + tip_pt) * 0.5
+                vh_obj.rotation_mode = "QUATERNION"
+                vh_obj.rotation_quaternion = v_dir.to_track_quat("Z", "Y")
+                col.objects.link(vh_obj)
 
     # Framing & camera
     target, pts_frame = compute_framing_points(

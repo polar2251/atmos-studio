@@ -257,8 +257,12 @@ def _postprocess_rendered_png(
     has_annotations = bool(payload.get("annotations")) or (
         isinstance(style_dict, dict) and bool(style_dict.get("annotations"))
     )
+    ov_cfg = style_dict.get("overlays", {}) if isinstance(style_dict, dict) else {}
+    has_legend = bool(getattr(args, "legend", False)) or (
+        isinstance(ov_cfg, dict) and bool(ov_cfg.get("legend", False))
+    )
 
-    if not has_halos and not has_annotations and eff_bg.lower() == "transparent":
+    if not has_halos and not has_annotations and not has_legend and eff_bg.lower() == "transparent":
         if target_dpi is not None:
             from atmos_studio.core.config import embed_png_dpi
 
@@ -272,12 +276,13 @@ def _postprocess_rendered_png(
         dpi_meta = im_in.info.get("dpi")
         img = im_in.convert("RGBA")
 
-    if has_halos or has_annotations:
+    if has_halos or has_annotations or has_legend:
         from atmos_studio.viewport3d import (
             ViewportScene,
             preset_to_quat,
             render_annotations_overlay,
             render_emitter_glow_underlay,
+            render_legend_overlay,
         )
 
         vp = ViewportScene.from_neutral_dict(
@@ -303,6 +308,14 @@ def _postprocess_rendered_png(
             img = render_emitter_glow_underlay(img, vp, res_x, res_y)
         if has_annotations:
             render_annotations_overlay(
+                img,
+                vp,
+                res_x,
+                res_y,
+                dark_backdrop=(eff_bg.lower() == "dark"),
+            )
+        if has_legend:
+            render_legend_overlay(
                 img,
                 vp,
                 res_x,
@@ -408,6 +421,31 @@ def cmd_render(args: argparse.Namespace) -> int:
         palette_name = getattr(args, "palette", None)
         if palette_name:
             style_dict.setdefault("elements", {})["color_palette"] = str(palette_name).strip().lower()
+            style_dirty = True
+
+        if getattr(args, "legend", False):
+            ov_cfg = style_dict.setdefault("overlays", {})
+            if isinstance(ov_cfg, dict):
+                ov_cfg["legend"] = True
+                style_dirty = True
+
+        if getattr(args, "depth_fog", False):
+            ov_cfg = style_dict.setdefault("overlays", {})
+            if isinstance(ov_cfg, dict):
+                ov_cfg["depth_fog"] = True
+                style_dirty = True
+
+        vec_mode_arg = getattr(args, "vectors", None)
+        vec_scale_arg = getattr(args, "vector_scale", None)
+        if vec_mode_arg is not None or vec_scale_arg is not None:
+            vec_cfg = style_dict.setdefault("vectors", {})
+            if not isinstance(vec_cfg, dict):
+                vec_cfg = {}
+                style_dict["vectors"] = vec_cfg
+            if vec_mode_arg is not None:
+                vec_cfg["mode"] = str(vec_mode_arg).strip().lower()
+            if vec_scale_arg is not None:
+                vec_cfg["scale"] = float(vec_scale_arg)
             style_dirty = True
 
         payload_dirty = False
@@ -1973,6 +2011,29 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["jmol", "okabe_ito", "tol_muted"],
         default=None,
         help="Element color palette (jmol, okabe_ito, tol_muted)",
+    )
+    p_ren.add_argument(
+        "--legend",
+        action="store_true",
+        help="Overlay element/site composition legend card on viewport & exported PNG",
+    )
+    p_ren.add_argument(
+        "--depth-fog",
+        action="store_true",
+        help="Enable atmospheric depth fog fade in OpenGL viewport",
+    )
+    p_ren.add_argument(
+        "--vectors",
+        type=str.lower,
+        choices=["none", "forces", "magmoms"],
+        default=None,
+        help="Render 3D arrows for atomic forces or magnetic moments",
+    )
+    p_ren.add_argument(
+        "--vector-scale",
+        type=float,
+        default=None,
+        help="Scale multiplier for 3D force/magmom vector arrows",
     )
     p_ren.set_defaults(func=cmd_render)
 

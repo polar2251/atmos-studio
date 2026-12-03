@@ -707,7 +707,7 @@ Respond ONLY with a single JSON object (no extra text outside the JSON):
 {"reply": "<concise helpful explanation in the user's language>", "actions": [<0 or more action objects>]}
 
 Allowed action objects:
-1. {"action": "set_display", "atom_style": "Van der Waals"|"Ball and Stick"|"Licorice"|"Default", "indices": [0], "elements": ["C"], "sites": ["Site"], "use_selected": bool, "texture": "Studio"|"Chalk"|"Flat"|"Metallic"|"Glossy", "scale": 0.3..2.0, "bonds": "none"|"style"|"table"|"auto", "bond_color": "style"|"bicolor"|"single", "show_atoms": bool, "show_cell": bool, "show_axes": bool, "show_cell_vectors": bool, "show_polyhedra": bool, "show_scale_bar": bool, "show_hbonds": bool, "show_labels": bool, "backdrop": "Dark"|"White"|"Transparent", "save_bg": "Transparent"|"Dark"|"White"|"#RRGGBB", "reset_atom_styles": bool}
+1. {"action": "set_display", "atom_style": "Van der Waals"|"Ball and Stick"|"Licorice"|"Default", "indices": [0], "elements": ["C"], "sites": ["Site"], "use_selected": bool, "texture": "Studio"|"Chalk"|"Flat"|"Metallic"|"Glossy", "scale": 0.3..2.0, "bonds": "none"|"style"|"table"|"auto", "bond_color": "style"|"bicolor"|"single", "show_atoms": bool, "show_cell": bool, "show_axes": bool, "show_cell_vectors": bool, "show_polyhedra": bool, "show_scale_bar": bool, "show_hbonds": bool, "show_labels": bool, "show_legend": bool, "depth_fog": bool, "vectors": "none"|"forces"|"magmoms", "vector_scale": float, "backdrop": "Dark"|"White"|"Transparent", "save_bg": "Transparent"|"Dark"|"White"|"#RRGGBB", "reset_atom_styles": bool}
 2. {"action": "set_element_colors", "colors": {"El": "#RRGGBB"}, "atom_colors": {"0": "#RRGGBB"}, "indices": [0], "color": "#RRGGBB", "use_selected": bool, "site_colors": {"SiteLabel": "#RRGGBB"}, "radii": {"El": float}, "site_radii": {"SiteLabel": float}, "reset": bool}
 3. {"action": "set_polyhedra", "enabled": bool, "centers": ["Mn"], "ligands": ["O"], "cutoff": float, "min_vertices": int, "max_vertices": int, "color": "#RRGGBB", "alpha": 0.05..0.95, "roughness": float, "coat_weight": float, "coat_roughness": float, "ior": float, "edge_radius": float, "edge_color": "#RRGGBB", "show_center_bonds": bool, "center_bond_radius": float, "bevel_width": float, "inset_scale": float}
 4. {"action": "set_bonds_style", "mode": "table"|"auto"|"none"|"style", "color_mode": "bicolor"|"single"|"style", "color": "#RRGGBB", "radius": float, "bicolor_split": "center"|"surface", "pair_radii": {"A-B": float}, "single_color_pairs": ["C-C"], "cutoffs": {"A-B": float}}
@@ -802,15 +802,15 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         "--style", "--atom-style", "--texture", "--palette", "--radius-scale", "--bonds", "--bond-color",
         "--polyhedra", "--background", "--view", "--crop-z", "--zoom", "--samples",
         "--out", "-o", "--save-blend", "--light-color", "--light-power", "--light-halo",
-        "--dof-blur", "--dof-fstop", "--format", "--type-map", "--lammps-style", "--index",
-        "--blender", "--backend",
+        "--dof-blur", "--dof-fstop", "--vectors", "--vector-scale", "--format", "--type-map",
+        "--lammps-style", "--index", "--blender", "--backend",
     }
     multi_opts = {
         "--center-element", "--focus-element", "--light-element",
         "--atom-color", "--atom-material", "--atom-style-override",
         "--measure", "--tilt", "--caption",
     }
-    flag_opts = {"--no-cell", "--fit-view", "--no-wrap", "--raw-rgba"}
+    flag_opts = {"--no-cell", "--fit-view", "--no-wrap", "--raw-rgba", "--legend", "--depth-fog"}
 
     pos_args: list[str] = []
     parsed_single: dict[str, str] = {}
@@ -1035,6 +1035,24 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         pal_v = parsed_single["--palette"].strip().lower()
         if pal_v in ("jmol", "okabe_ito", "tol_muted"):
             actions.append({"action": "apply_style_json", "style": {"elements": {"color_palette": pal_v}}})
+
+    if "--legend" in flags:
+        actions.append({"action": "set_display", "show_legend": True})
+    if "--depth-fog" in flags:
+        actions.append({"action": "set_display", "depth_fog": True})
+    if "--vectors" in parsed_single or "--vector-scale" in parsed_single:
+        vec_act: dict[str, Any] = {"action": "set_display"}
+        if "--vectors" in parsed_single:
+            v_mode = parsed_single["--vectors"].strip().lower()
+            if v_mode in ("none", "forces", "magmoms"):
+                vec_act["vectors"] = v_mode
+        if "--vector-scale" in parsed_single:
+            try:
+                vec_act["vector_scale"] = float(parsed_single["--vector-scale"])
+            except ValueError:
+                pass
+        if len(vec_act) > 1:
+            actions.append(vec_act)
 
     if "--measure" in parsed_multi or "--tilt" in parsed_multi or "--caption" in parsed_multi:
         from atmos_studio.core.measurements import parse_cli_annotation_specs
