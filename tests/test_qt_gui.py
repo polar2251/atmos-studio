@@ -1326,11 +1326,17 @@ class TestQtGui(unittest.TestCase):
         win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
         try:
             # 1. Load new Dev tab showcase samples (Fe-O forces/magmoms, BaTiO3 perovskite, and 5-frame NEB trajectory)
-            win.load_builtin_sample("fe_forces_mag")
-            self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and len(win._structure_cache.get("symbols", [])) == 7))
+            preset_html = win.lbl_dev_presets.text()
+            for expected_lbl in ("Cu Bulk", "BaTiO3 Crystal", "Fe-O Forces", "NEB Traj (5f)"):
+                self.assertIn(expected_lbl, preset_html)
+
+            win.load_builtin_sample("fe_forces_mag", apply_preset=True)
+            self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and len(win._structure_cache.get("symbols", [])) == 7 and win.combo_vectors.currentText() == "forces"))
             assert win._structure_cache is not None
             self.assertTrue(bool(win._structure_cache.get("forces")))
             self.assertTrue(bool(win._structure_cache.get("magmoms")))
+            self.assertTrue(win.chk_polyhedra.isChecked())
+            self.assertTrue(win.chk_show_legend.isChecked())
 
             win.load_builtin_sample("batio3_perovskite")
             self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and len(win._structure_cache.get("symbols", [])) == 40))

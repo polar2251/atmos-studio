@@ -181,6 +181,116 @@ _DEV_SAMPLE_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("fe_forces_mag", "Fe-O Forces", "", "Octahedral FeO6 cluster with forces & magmoms"),
 )
 
+_DEV_DISPLAY_RESET: dict[str, Any] = {
+    "action": "set_display",
+    "show_atoms": True,
+    "show_cell": True,
+    "show_cell_vectors": False,
+    "show_polyhedra": False,
+    "show_hbonds": False,
+    "show_labels": False,
+    "show_legend": True,
+    "z_depth_fade": False,
+    "slice_mode": "none",
+    "slice_depth": 1.0,
+    "z_colormap": "none",
+    "depth_fog": False,
+    "vectors": "none",
+    "vector_scale": 1.0,
+    "palette": "jmol",
+    "texture": "Studio",
+}
+
+_DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
+    "cu_bulk": {
+        "summary": "VdW · Metallic · Z-Fade · Slice Z=65% · Legend",
+        "actions": [
+            {**_DEV_DISPLAY_RESET, "atom_style": "Van der Waals", "bonds": "none", "texture": "Metallic", "z_depth_fade": True, "slice_mode": "z", "slice_depth": 0.65},
+            {"action": "set_dof", "enabled": False},
+        ],
+    },
+    "water_box": {
+        "summary": "VdW · Glossy · H-Bonds · Depth Fog · Legend",
+        "actions": [
+            {**_DEV_DISPLAY_RESET, "atom_style": "Van der Waals", "bonds": "none", "texture": "Glossy", "show_hbonds": True, "depth_fog": True},
+            {"action": "set_dof", "enabled": False},
+        ],
+    },
+    "co_pt111": {
+        "summary": "Ball & Stick (Auto/Bicolor) · Side View · Zoom 1.25× · Bokeh O",
+        "actions": [
+            {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "bond_color": "bicolor"},
+            {"action": "set_camera", "preset": "side-oblique", "zoom": 1.25},
+            {"action": "set_dof", "enabled": True, "focus_elements": ["O"], "blur": 0.55},
+        ],
+    },
+    "ch3oh_cu111": {
+        "summary": "Adsorbate Spotlight · Ball & Stick · H-Bonds · Bokeh",
+        "actions": [
+            {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "bond_color": "bicolor", "show_hbonds": True},
+            {"action": "select_atoms", "mode": "spotlight"},
+            {"action": "set_dof", "enabled": True, "focus_elements": ["O"], "blur": 0.5},
+        ],
+    },
+    "hbond_ring": {
+        "summary": "Ball & Stick · Glossy · H-Bonds · No Cell · Legend",
+        "actions": [
+            {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "texture": "Glossy", "show_hbonds": True, "show_cell": False},
+            {"action": "set_dof", "enabled": False},
+        ],
+    },
+    "batio3_perovskite": {
+        "summary": "Ball & Stick · Polyhedra (TiO6, α=36%) · Legend",
+        "actions": [
+            {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "show_polyhedra": True, "poly_alpha": 0.36},
+            {"action": "set_polyhedra", "enabled": True, "centers": ["Ti"], "ligands": ["O"], "alpha": 0.36},
+            {"action": "set_dof", "enabled": False},
+        ],
+    },
+    "mos2_hex": {
+        "summary": "Ball & Stick · Top c* · Lattice (a,b,c) · Tol Palette",
+        "actions": [
+            {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "palette": "tol_muted", "show_cell_vectors": True},
+            {"action": "set_camera", "preset": "c*"},
+            {"action": "set_dof", "enabled": False},
+        ],
+    },
+    "neb_diffusion": {
+        "summary": "Ball & Stick · Side Oblique · 5-Frame Trajectory Bar · Legend",
+        "actions": [
+            {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto"},
+            {"action": "set_camera", "preset": "side-oblique"},
+            {"action": "set_dof", "enabled": False},
+        ],
+    },
+    "li2mno3_specimen": {
+        "summary": "Companion (.style+.view) · Site Colors · MnO6 Polyhedra · Legend",
+        "actions": [
+            {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "show_legend": True},
+        ],
+    },
+    "lips_md": {
+        "summary": "Companion (.style+.view) · Depth Fog · Legend",
+        "actions": [
+            {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "depth_fog": True, "show_legend": True},
+        ],
+    },
+    "con4_sac": {
+        "summary": "Companion (.style+.view) · Co Emitter Halo · Bokeh DOF · Legend",
+        "actions": [
+            {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "show_legend": True},
+        ],
+    },
+    "fe_forces_mag": {
+        "summary": "Ball & Stick · 3D Force Vectors (1.2×) · FeO6 Octahedron · Legend",
+        "actions": [
+            {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "vectors": "forces", "vector_scale": 1.2, "show_polyhedra": True, "poly_alpha": 0.32},
+            {"action": "set_polyhedra", "enabled": True, "centers": ["Fe"], "ligands": ["O"], "alpha": 0.32},
+            {"action": "set_dof", "enabled": False},
+        ],
+    },
+}
+
 ATMOS_CITATION_TEXT = (
     "If you use ATMOS in a scientific publication, please cite:\n"
     "Huiyeol Lee and Joonhee Kang, ATMOS: Atomic Modeling Studio, "
@@ -1279,6 +1389,8 @@ class AtomicStudioQtWindow(QMainWindow):
         self._annotations: list[dict[str, Any]] = []
         self._camera_bookmarks: dict[str, dict[str, Any]] = {}
         self.dev_sample_buttons: dict[str, QPushButton] = {}
+        self._pending_dev_preset_actions: list[dict[str, Any]] | None = None
+        self._active_dev_sample_key: str = ""
         self._ai_providers: list[AiProviderInfo] = []
         self._ai_chat_history: list[tuple[str, str]] = []
         self._ai_req_seq: int = 0
@@ -4086,15 +4198,51 @@ class AtomicStudioQtWindow(QMainWindow):
             btn = QPushButton(label)
             btn.setProperty("preset", "true")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip(tip)
-            btn.clicked.connect(lambda _checked=False, k=key: self.load_builtin_sample(k))
+            p_sum = (_DEV_SAMPLE_PRESETS.get(key) or {}).get("summary", "")
+            btn.setToolTip(f"{tip}\nPreset: {p_sum}" if p_sum else tip)
+            btn.clicked.connect(lambda _checked=False, k=key: self.load_builtin_sample(k, apply_preset=True))
             grid.addWidget(btn, idx_s // 2, idx_s % 2)
             self.dev_sample_buttons[key] = btn
         cl.addLayout(grid)
 
         lay.addWidget(card)
+
+        preset_card = QFrame()
+        preset_card.setObjectName("CardGroup")
+        pl = QVBoxLayout(preset_card)
+        pl.setContentsMargins(8, 8, 8, 8)
+        pl.setSpacing(5)
+        phdr = QLabel("PRESET SETTINGS")
+        phdr.setObjectName("SectionHeader")
+        pl.addWidget(phdr)
+
+        self.lbl_dev_presets = QLabel()
+        self.lbl_dev_presets.setWordWrap(True)
+        self.lbl_dev_presets.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_dev_presets.setStyleSheet("font-size: 8pt; line-height: 1.35;")
+        self._refresh_dev_presets_card("")
+        pl.addWidget(self.lbl_dev_presets)
+        lay.addWidget(preset_card)
         lay.addStretch(1)
         return self._wrap_scroll(inner)
+
+    def _refresh_dev_presets_card(self, active_key: str = "") -> None:
+        if not hasattr(self, "lbl_dev_presets"):
+            return
+        rows: list[str] = []
+        for key, label, _rel, _tip in _DEV_SAMPLE_SPECS:
+            summary = (_DEV_SAMPLE_PRESETS.get(key) or {}).get("summary", "Default")
+            if key == active_key:
+                rows.append(
+                    f"<div><b style='color:#2DD4BF;'>&#9654; {label}:</b> "
+                    f"<span style='color:#E2E8F0;'>{summary}</span></div>"
+                )
+            else:
+                rows.append(
+                    f"<div><b style='color:#CBD5E1;'>{label}:</b> "
+                    f"<span style='color:#94A3B8;'>{summary}</span></div>"
+                )
+        self.lbl_dev_presets.setText("".join(rows))
 
     # ---- Tab & Navigation Helpers ----
     def switch_tab(self, name: str) -> None:
@@ -4335,9 +4483,12 @@ class AtomicStudioQtWindow(QMainWindow):
             if comp_view.is_file():
                 eff_view = str(comp_view)
         self._pending_view_path = eff_view if eff_view else ""
+        self._pending_dev_preset_actions = None
+        self._active_dev_sample_key = ""
+        self._refresh_dev_presets_card("")
         self._schedule_inspect()
 
-    def load_builtin_sample(self, sample_key: str) -> None:
+    def load_builtin_sample(self, sample_key: str, *, apply_preset: bool = False) -> None:
         """Load one of the built-in showcase structures cleanly from the Dev examples tab or Agent."""
         rel_map = {k: rel for k, _lbl, rel, _tip in _DEV_SAMPLE_SPECS if rel}
         rel = rel_map.get(sample_key, "")
@@ -4421,6 +4572,12 @@ class AtomicStudioQtWindow(QMainWindow):
 
         self.entry_output.setText(str(target.with_suffix(".png")))
         self.open_path(str(target))
+        if apply_preset:
+            preset_entry = _DEV_SAMPLE_PRESETS.get(sample_key)
+            if preset_entry and isinstance(preset_entry.get("actions"), list):
+                self._pending_dev_preset_actions = copy.deepcopy(preset_entry["actions"])
+            self._active_dev_sample_key = sample_key
+            self._refresh_dev_presets_card(sample_key)
         self.lbl_status.setText(f"Loading built-in sample: {target.name}")
 
     def _on_input_entered(self) -> None:
@@ -4603,6 +4760,10 @@ class AtomicStudioQtWindow(QMainWindow):
             self.traj_bar.hide()
 
         self._rebuild_viewport(reset_camera=True, trigger_preview=True)
+        pending_preset = self._pending_dev_preset_actions
+        self._pending_dev_preset_actions = None
+        if pending_preset:
+            self.apply_ai_actions(pending_preset)
         self.lbl_status.setText(f"Loaded {Path(req_path).name} (GL 3D ready)")
 
     # ---- Scene Construction & Camera ----
