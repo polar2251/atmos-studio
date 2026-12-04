@@ -985,11 +985,21 @@ class _ViewportOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
 
     def paintEvent(self, _event: Any) -> None:
-        vp = self._vp
-        scene = vp.scene
         cw = max(1, self.width())
         ch = max(1, self.height())
         painter = QPainter(self)
+        self.paint_onto(painter, cw, ch, include_active_pixmap=True)
+
+    def paint_onto(
+        self,
+        painter: QPainter,
+        cw: int,
+        ch: int,
+        *,
+        include_active_pixmap: bool = True,
+    ) -> None:
+        vp = self._vp
+        scene = vp.scene
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
@@ -997,7 +1007,7 @@ class _ViewportOverlay(QWidget):
         dark_bg = scene.dark_backdrop if scene is not None else vp.dark_backdrop
 
         # 1. Fallback image or settled Blender Cycles Auto-Preview inside camera frame
-        active_pm = vp.active_overlay_pixmap()
+        active_pm = vp.active_overlay_pixmap() if include_active_pixmap else None
         if active_pm is not None and not active_pm.isNull() and rect is not None:
             fx0, fy0, fw, fh = rect
             frame_qrect = QRectF(fx0, fy0, fw, fh)
@@ -1560,6 +1570,7 @@ class AtomicGLViewport(QOpenGLWidget):
 
         self._dragging: bool = False
         self._drag_mode: str | None = None
+        self._cam_drag_started: bool = False
         self._press_pos = QPointF()
         self._last_pos = QPointF()
         self._total_drag_px: float = 0.0
@@ -2652,23 +2663,89 @@ class AtomicGLViewport(QOpenGLWidget):
         gl.glUseProgram(0)
 
     def render_snapshot_pil(self) -> Any:
-        """Return a PIL RGBA image of the current Blender preview or live OpenGL / fallback viewport."""
+        """Return a PIL RGBA image of the current Blender preview or live OpenGL / fallback viewport with HUD."""
         from PIL import Image
+        from atmos_studio.core import composite_rgba_background
+        from atmos_studio.viewport3d import (
+            render_annotations_overlay,
+            render_atom_labels_and_selection_overlay,
+            render_legend_overlay,
+            render_reference_axes_overlay,
+            render_scale_bar_overlay,
+        )
 
         if self._blender_pil is not None:
-            return self._blender_pil.copy()
+            out = self._blender_pil.copy().convert("RGBA")
+            if self._preview_has_baked_overlays or self.scene is None:
+                return out
+            sc = self.scene
+            pw, ph = out.size
+            dark_bg = sc.dark_backdrop
+            if sc.show_scale_bar:
+                render_scale_bar_overlay(out, sc.ortho_scale, pw, ph, dark_backdrop=dark_bg)
+            if sc.show_axes:
+                cv = sc.cell_vecs if sc.has_cell else None
+                render_reference_axes_overlay(
+                    out,
+                    sc.quat,
+                    axes_pos=tuple(sc.axes_pos),
+                    show_labels=True,
+                    dark_backdrop=dark_bg,
+                    cell_vecs=cv,
+                    show_disc=False,
+                )
+            draw_sel = bool(sc.show_selection_highlight and sc.selected_atoms)
+            if sc.show_labels or draw_sel:
+                render_atom_labels_and_selection_overlay(
+                    out,
+                    sc,
+                    pw,
+                    ph,
+                    draw_labels=bool(sc.show_labels),
+                    draw_selection=draw_sel,
+                )
+            if getattr(sc, "annotations", None):
+                render_annotations_overlay(out, sc, pw, ph, dark_backdrop=dark_bg)
+            if getattr(sc, "show_legend", False):
+                render_legend_overlay(
+                    out,
+                    sc,
+                    pw,
+                    ph,
+                    dark_backdrop=dark_bg,
+                    legend_pos=getattr(sc, "legend_pos", (0.03, 0.03)),
+                )
+            if self.backdrop_mode == "dark":
+                out = composite_rgba_background(out, (14, 18, 22, 255))
+            elif self.backdrop_mode == "white":
+                out = composite_rgba_background(out, (255, 255, 255, 255))
+            elif self.backdrop_mode == "image" and self._custom_bg_pil is not None:
+                bg_fit = self._custom_bg_pil.resize((pw, ph), Image.Resampling.LANCZOS)
+                out = Image.alpha_composite(bg_fit.convert("RGBA"), out)
+            return out
+
+        cw = max(128, self.width())
+        ch = max(128, self.height())
         if self.gl_active:
             qimg = self.grabFramebuffer().convertToFormat(QImage.Format.Format_RGBA8888)
+            dpr = max(1.0, float(qimg.width()) / max(1.0, float(self.width())))
+            qimg.setDevicePixelRatio(dpr)
+            painter = QPainter(qimg)
+            self._overlay.paint_onto(painter, max(1, self.width()), max(1, self.height()), include_active_pixmap=False)
+            painter.end()
             bits = bytes(qimg.constBits())
             return Image.frombytes("RGBA", (qimg.width(), qimg.height()), bits, "raw", "RGBA")
+
         if self.scene is not None:
-            return self.scene.render_image(
-                max(128, self.width()),
-                max(128, self.height()),
-                self.res_w,
-                self.res_h,
-                interactive=False,
-            )
+            if self._fallback_pixmap is None or self._fallback_pixmap.isNull():
+                self._refresh_fallback_pixmap()
+            qimg = QImage(cw, ch, QImage.Format.Format_RGBA8888)
+            qimg.fill(QColor(14, 18, 22, 255) if self.backdrop_mode == "dark" else (QColor(255, 255, 255, 255) if self.backdrop_mode == "white" else QColor(0, 0, 0, 0)))
+            painter = QPainter(qimg)
+            self._overlay.paint_onto(painter, cw, ch, include_active_pixmap=True)
+            painter.end()
+            bits = bytes(qimg.constBits())
+            return Image.frombytes("RGBA", (qimg.width(), qimg.height()), bits, "raw", "RGBA")
         return None
 
     def mousePressEvent(self, event: Any) -> None:
@@ -2688,6 +2765,7 @@ class AtomicGLViewport(QOpenGLWidget):
                         sx_off, sy_off = 0.0, 0.0
                     self._dragging = True
                     self._drag_mode = "annotation"
+                    self._cam_drag_started = False
                     self._drag_ann_idx = ann_idx
                     self._drag_ann_start_off = (sx_off, sy_off)
                     self._press_pos = pos
@@ -2701,6 +2779,7 @@ class AtomicGLViewport(QOpenGLWidget):
             ):
                 self._dragging = True
                 self._drag_mode = "legend"
+                self._cam_drag_started = False
                 self._drag_legend_offset = (pos.x() - self._legend_hit_rect.left(), pos.y() - self._legend_hit_rect.top())
                 self._press_pos = pos
                 self._last_pos = pos
@@ -2713,14 +2792,16 @@ class AtomicGLViewport(QOpenGLWidget):
                 if (pos.x() - ax_cx) ** 2 + (pos.y() - ax_cy) ** 2 <= hit_r ** 2:
                     self._dragging = True
                     self._drag_mode = "axes"
+                    self._cam_drag_started = False
                     self._press_pos = pos
                     self._last_pos = pos
                     self._total_drag_px = 0.0
                     return
 
-        self.clear_blender_preview()
+        # Defer clearing Blender review preview until drag exceeds click threshold (4px),
+        # so atom picking and right-click context menus preserve the active review state.
         self._dragging = True
-        self._interacting = True
+        self._cam_drag_started = False
         self._press_pos = pos
         self._last_pos = pos
         self._total_drag_px = 0.0
@@ -2730,9 +2811,6 @@ class AtomicGLViewport(QOpenGLWidget):
             self._drag_mode = "pan"
         else:
             self._drag_mode = "orbit"
-        self.interaction_started.emit()
-        self.update()
-        self._overlay.update()
 
     def mouseMoveEvent(self, event: Any) -> None:
         if not self._dragging or self.scene is None:
@@ -2781,6 +2859,16 @@ class AtomicGLViewport(QOpenGLWidget):
             self._overlay.update()
             return
 
+        if not self._cam_drag_started:
+            if self._total_drag_px < 4.0:
+                return
+            self._cam_drag_started = True
+            self.clear_blender_preview()
+            self._interacting = True
+            self.interaction_started.emit()
+            dx = pos.x() - self._press_pos.x()
+            dy = pos.y() - self._press_pos.y()
+
         if self._drag_mode == "orbit":
             self.scene.orbit(dx * 0.0085, dy * 0.0085)
         elif self._drag_mode == "pan":
@@ -2800,8 +2888,10 @@ class AtomicGLViewport(QOpenGLWidget):
         was_axes = self._drag_mode == "axes"
         was_legend = self._drag_mode == "legend"
         was_ann = self._drag_mode == "annotation"
+        was_cam_drag = self._cam_drag_started
         was_click = (
-            self._total_drag_px < 4.0
+            not was_cam_drag
+            and self._total_drag_px < 4.0
             and event.button() == Qt.MouseButton.LeftButton
             and not was_axes
             and not was_legend
@@ -2810,6 +2900,7 @@ class AtomicGLViewport(QOpenGLWidget):
 
         self._dragging = False
         self._drag_mode = None
+        self._cam_drag_started = False
         self._drag_ann_idx = -1
         self._interacting = False
 
@@ -2833,7 +2924,10 @@ class AtomicGLViewport(QOpenGLWidget):
             if idx is not None:
                 additive = bool(event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
                 self.atom_clicked.emit(idx, additive)
-                return
+            return
+
+        if not was_cam_drag:
+            return
 
         if self._gl_failed:
             self._refresh_fallback_pixmap()

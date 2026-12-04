@@ -36,6 +36,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QAction,
+    QActionGroup,
     QColor,
     QIcon,
     QKeySequence,
@@ -1600,11 +1601,15 @@ class AtomicStudioQtWindow(QMainWindow):
         self._blender_probe_failed: bool = False
         self._atom_list_sig: Any = None
         self._render_snap: dict[str, Any] | None = None
+        self._review_active: bool = False
         self._preview_stage_two_pending: bool = False
         self._key_preview_timer = QTimer(self)
         self._key_preview_timer.setSingleShot(True)
         self._key_preview_timer.setInterval(250)
         self._key_preview_timer.timeout.connect(self._request_blender_preview)
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(self._on_toast_timeout)
         self._closing: bool = False
         self._inspect_debounce = QTimer(self)
         self._inspect_debounce.setSingleShot(True)
@@ -1707,7 +1712,7 @@ class AtomicStudioQtWindow(QMainWindow):
         tb.setFixedHeight(48)
         tb_layout = QHBoxLayout(tb)
         tb_layout.setContentsMargins(14, 6, 12, 6)
-        tb_layout.setSpacing(5)
+        tb_layout.setSpacing(4)
 
         lbl_brand = QLabel("ATMOS")
         lbl_brand.setObjectName("BrandLabel")
@@ -1729,24 +1734,19 @@ class AtomicStudioQtWindow(QMainWindow):
         self._act_open_file = self._doc_menu.addAction("Open Structure File...\tCtrl+O", self._browse_input)
         self._doc_menu.addMenu(self._recent_menu)
         self._doc_menu.addSeparator()
-        self._doc_menu.addAction("Fit View\tR", self._on_fit_view)
         self._doc_menu.addAction("Save View (.view.json)...", self._on_save_view_json)
-        self._doc_menu.addAction("Save Companion Pack (.style + .view)...", self.save_companion_pack)
+        self._doc_menu.addAction("Save Companion Pack (.style + .view)...", self._on_save_companion_pack)
         self.btn_open.clicked.connect(self._show_doc_pill_menu)
         tb_layout.addWidget(self.btn_open)
 
-        # Keep hidden btn_recent reference for backwards compatibility
-        self.btn_recent = QToolButton(tb)
-        self.btn_recent.setMenu(self._recent_menu)
-        self.btn_recent.hide()
-
         tb_layout.addStretch(1)
 
-        # Centered Recessed Segmented Mode Switcher (full mockup labels)
+        # Centered Recessed Segmented Mode Switcher (1:1 mockup mode hierarchy)
         nav_specs = [
-            (0, "Appearance", "Finish, palette, representation, structure & overlays"),
-            (2, "Lighting", "Key Light Hemisphere, camera presets, Bokeh DOF & render settings"),
+            (0, "Appearance", "Finish, palette, representation, structure & advanced slicing/supercell"),
+            (2, "Lighting", "Key Light Hemisphere, camera presets & Bokeh depth of field"),
             (1, "Selection", "Atom selection, opacity, measurements & per-atom overrides"),
+            (5, "Render", "Resolution, DPI, samples, backdrop & Blender output settings"),
             (3, "Agent", "Studio Agent AI assistant"),
             (4, "Ex", "Built-in example structures and presets"),
         ]
@@ -1774,45 +1774,50 @@ class AtomicStudioQtWindow(QMainWindow):
         self.btn_copy.setProperty("ghost", "true")
         self.btn_copy.setFixedHeight(28)
         self.btn_copy.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.btn_copy.setToolTip("Copy current viewport or render to clipboard (Ctrl+C)")
+        self.btn_copy.setToolTip("Copy current viewport or composited render to clipboard (Ctrl+C)")
         self.btn_copy.clicked.connect(self._on_copy_image)
 
         self.btn_render = QPushButton("Render", tb)
         self.btn_render.setProperty("primary", "true")
         self.btn_render.setFixedHeight(30)
         self.btn_render.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.btn_render.setToolTip("Render publication-grade PNG in Blender Cycles (Ctrl+R · Right-click for Top+Side & Batch)")
+        self.btn_render.setToolTip("Render publication-grade PNG in Blender Cycles (Ctrl+R · Click ▾ or right-click for Top+Side & Batch)")
         self.btn_render.clicked.connect(self._on_render)
         self.btn_render.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.btn_render.customContextMenuRequested.connect(self._show_render_dropdown_menu)
 
+        self.btn_render_menu = VectorIconButton(
+            "chevron_down",
+            "Render & export options (Top+Side, Batch, Blender, Folder, Export BG)",
+            size=20,
+            parent=tb,
+        )
+        self.btn_render_menu.clicked.connect(self._show_render_dropdown_menu)
+
         self._render_menu = QMenu(self.btn_render)
-        self._render_menu.addAction("Render High-Res PNG\tCtrl+R", self._on_render)
-        self._render_menu.addAction("Render Top + Side Panel", self._on_render_top_side_panel)
-        self._render_menu.addAction("Batch Render Folder...", self._on_batch_render)
+        self._act_render_png = self._render_menu.addAction("Render High-Res PNG\tCtrl+R", self._on_render)
+        self._act_render_panel = self._render_menu.addAction("Render Top + Side Panel", self._on_render_top_side_panel)
+        self._act_render_batch = self._render_menu.addAction("Batch Render Folder...", self._on_batch_render)
         self._render_menu.addSeparator()
-        self._render_menu.addAction("Open in Blender", self._on_open_in_blender)
-        self._render_menu.addAction("Show Output Folder", self._on_open_folder)
+        self._act_open_blender = self._render_menu.addAction("Open in Blender", self._on_open_in_blender)
+        self._act_open_folder = self._render_menu.addAction("Show Output Folder", self._on_open_folder)
         self._render_menu.addSeparator()
         bg_sub = self._render_menu.addMenu("Export Background")
+        self._save_bg_action_group = QActionGroup(self)
+        self._save_bg_action_group.setExclusive(True)
+        self._save_bg_actions: dict[str, QAction] = {}
         for bg_lbl in ("Transparent", "Dark", "White", "Custom Image..."):
-            bg_sub.addAction(bg_lbl, lambda lbl=bg_lbl: self._select_save_bg_from_menu(lbl))
+            act_bg = bg_sub.addAction(bg_lbl)
+            act_bg.setCheckable(True)
+            if bg_lbl == "Transparent":
+                act_bg.setChecked(True)
+            act_bg.triggered.connect(lambda _c=False, lbl=bg_lbl: self._select_save_bg_from_menu(lbl))
+            self._save_bg_action_group.addAction(act_bg)
+            self._save_bg_actions[bg_lbl] = act_bg
 
-        self.btn_more = VectorIconButton("more", "Render options, Fit, Save View, Log & Settings", size=28, parent=tb)
+        self.btn_more = VectorIconButton("more", "Fit View, Command Palette, Cycles Log, Help & Settings", size=28, parent=tb)
         self._more_menu = QMenu(self.btn_more)
-        render_sub = self._more_menu.addMenu("Render & Export")
-        render_sub.addAction("Render High-Res PNG\tCtrl+R", self._on_render)
-        render_sub.addAction("Render Top + Side Panel", self._on_render_top_side_panel)
-        render_sub.addAction("Batch Render Folder...", self._on_batch_render)
-        render_sub.addSeparator()
-        render_sub.addAction("Open in Blender", self._on_open_in_blender)
-        render_sub.addAction("Show Output Folder", self._on_open_folder)
-        bg_sub_more = render_sub.addMenu("Export Background")
-        for bg_lbl in ("Transparent", "Dark", "White", "Custom Image..."):
-            bg_sub_more.addAction(bg_lbl, lambda lbl=bg_lbl: self._select_save_bg_from_menu(lbl))
-        self._more_menu.addSeparator()
         self._more_menu.addAction("Fit View\tR", self._on_fit_view)
-        self._more_menu.addAction("Save View (.view.json)...", self._on_save_view_json)
         self._more_menu.addAction("Command Palette...\tCtrl+K", self.open_command_palette)
         self._more_menu.addSeparator()
         self._act_toggle_log = self._more_menu.addAction("Show Cycles Log")
@@ -1830,26 +1835,13 @@ class AtomicStudioQtWindow(QMainWindow):
         self.btn_toggle_inspector.setChecked(True)
         self.btn_toggle_inspector.clicked.connect(self.toggle_inspector)
 
-        # Keep hidden utility button objects for programmatic compatibility (actions live in menus above)
-        self.btn_fit = QPushButton("Fit", tb)
-        self.btn_fit.clicked.connect(self._on_fit_view)
-        self.btn_fit.hide()
-        self.btn_save_view = QPushButton("Save View", tb)
-        self.btn_save_view.clicked.connect(self._on_save_view_json)
-        self.btn_save_view.hide()
+        # Keep lightweight hidden compatibility hooks verified by test suite
         self.btn_cite = QPushButton("Cite", tb)
         self.btn_cite.clicked.connect(self._show_citation_dialog)
         self.btn_cite.hide()
         self.btn_report = QPushButton("Report", tb)
         self.btn_report.clicked.connect(self._show_report_dialog)
         self.btn_report.hide()
-        self.btn_shortcuts = QPushButton("?", tb)
-        self.btn_shortcuts.clicked.connect(self._show_shortcuts_dialog)
-        self.btn_shortcuts.hide()
-        self.btn_log = QPushButton("Log", tb)
-        self.btn_log.setCheckable(True)
-        self.btn_log.toggled.connect(self._toggle_log_panel)
-        self.btn_log.hide()
         self.btn_settings = QPushButton("", tb)
         self.btn_settings.clicked.connect(self._show_settings_dialog)
         self.btn_settings.hide()
@@ -1859,6 +1851,7 @@ class AtomicStudioQtWindow(QMainWindow):
             self.btn_redo,
             self.btn_copy,
             self.btn_render,
+            self.btn_render_menu,
             self.btn_more,
             self.btn_toggle_inspector,
         ):
@@ -1926,21 +1919,29 @@ class AtomicStudioQtWindow(QMainWindow):
         self.btn_strip_spotlight = QPushButton("Spotlight")
         self.btn_strip_spotlight.setProperty("ghost", "true")
         self.btn_strip_spotlight.clicked.connect(self._apply_spotlight)
-        self.btn_strip_shell = QPushButton("Expand Shell")
-        self.btn_strip_shell.setProperty("ghost", "true")
-        self.btn_strip_shell.clicked.connect(self._on_expand_shell)
-        self.btn_strip_light = QPushButton("Set as Light")
-        self.btn_strip_light.setProperty("ghost", "true")
-        self.btn_strip_light.clicked.connect(self._on_set_selected_as_light)
         self.btn_strip_clear = QPushButton("Clear")
         self.btn_strip_clear.setProperty("ghost", "true")
         self.btn_strip_clear.clicked.connect(self._clear_selection)
+        self.btn_strip_more = VectorIconButton(
+            "more",
+            "More selection actions (Expand Shell, Set as Light, Pin Tilt, Add Caption)",
+            size=24,
+            parent=self.selection_strip,
+        )
+        self._strip_more_menu = QMenu(self.btn_strip_more)
+        self._strip_more_menu.addAction("Expand Shell", self._on_expand_shell)
+        self._strip_more_menu.addAction("Set as Light Source", self._on_set_selected_as_light)
+        self._strip_more_menu.addSeparator()
+        self._strip_more_menu.addAction("Pin Tilt (+z)", self._on_pin_tilt)
+        self._strip_more_menu.addAction("Add Caption...", lambda: self._on_pin_caption())
+        self.btn_strip_more.clicked.connect(
+            lambda: self._strip_more_menu.exec(self.btn_strip_more.mapToGlobal(self.btn_strip_more.rect().topRight()))
+        )
         for b in (
             self.btn_strip_pin,
             self.btn_strip_spotlight,
-            self.btn_strip_shell,
-            self.btn_strip_light,
             self.btn_strip_clear,
+            self.btn_strip_more,
         ):
             sel_s_lay.addWidget(b)
         self.selection_strip.hide()
@@ -2080,12 +2081,13 @@ class AtomicStudioQtWindow(QMainWindow):
         self.tabs.addTab(self._build_scene_tab(), "Scene")
         self.tabs.addTab(self._build_ai_tab(), "Agent")
         self._examples_tab_idx = self.tabs.addTab(self._build_dev_tab(), "Examples")
+        self._render_tab_idx = self.tabs.addTab(self._build_render_tab(), "Render")
         self.tabs.setTabVisible(self._examples_tab_idx, self._show_examples_tab)
         self.tabs.tabBar().hide()
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
         sb_layout.addWidget(self.tabs, 1)
         self._sync_top_nav_pills()
-        self._reposition_canvas_overlays()
+        self._sync_bottom_pills()
 
         self.splitter.addWidget(workspace)
         self.splitter.addWidget(self.sidebar)
@@ -2103,18 +2105,71 @@ class AtomicStudioQtWindow(QMainWindow):
         self._doc_menu.exec(self.btn_open.mapToGlobal(self.btn_open.rect().bottomLeft()))
 
     def _show_render_dropdown_menu(self, *_args: Any) -> None:
-        self._render_menu.exec(self.btn_render.mapToGlobal(self.btn_render.rect().bottomRight()))
+        self._sync_save_bg_menu_checks()
+        anchor = getattr(self, "btn_render_menu", self.btn_render)
+        self._render_menu.exec(anchor.mapToGlobal(anchor.rect().bottomRight()))
 
     def _show_more_menu(self) -> None:
         self._more_menu.exec(self.btn_more.mapToGlobal(self.btn_more.rect().bottomRight()))
 
+    def _sync_save_bg_menu_checks(self) -> None:
+        if not hasattr(self, "_save_bg_actions") or not hasattr(self, "combo_save_bg"):
+            return
+        cur = self.combo_save_bg.currentText().strip()
+        for lbl, act in self._save_bg_actions.items():
+            act.setChecked(lbl.lower() == cur.lower())
+
     def _select_save_bg_from_menu(self, label: str) -> None:
-        if hasattr(self, "combo_save_bg"):
-            self.combo_save_bg.setCurrentText(label)
+        if not hasattr(self, "combo_save_bg"):
+            return
+        if label.strip().lower() == "custom image...":
+            if self._browse_custom_bg_image("export"):
+                self._sync_save_bg_menu_checks()
+            else:
+                self._sync_save_bg_menu_checks()
+            return
+        self.combo_save_bg.setCurrentText(label)
+        self._sync_save_bg_menu_checks()
 
     def _on_backdrop_dot_selected(self, label: str) -> None:
         if hasattr(self, "combo_backdrop"):
             self.combo_backdrop.setCurrentText(label)
+
+    def _flash_status(self, text: str, duration_ms: int = 2400) -> None:
+        self.lbl_status.setText(text)
+        if not text.strip() or not hasattr(self, "status_toast"):
+            return
+        if self._busy:
+            self.status_toast.show()
+            self._reposition_canvas_overlays()
+            return
+        self.render_progress.hide()
+        self.btn_cancel_render.hide()
+        self.status_toast.show()
+        self._reposition_canvas_overlays()
+        self._toast_timer.start(max(400, int(duration_ms)))
+
+    def _on_toast_timeout(self) -> None:
+        if not self._busy and hasattr(self, "status_toast"):
+            self.status_toast.hide()
+
+    def _sync_bottom_pills(self) -> None:
+        if not hasattr(self, "review_strip") or not hasattr(self, "selection_strip"):
+            return
+        on_vp = hasattr(self, "canvas_stack") and (self.canvas_stack.currentWidget() is self.viewport)
+        if self._review_active and on_vp and self.viewport.has_blender_preview():
+            self.review_strip.show()
+            self.selection_strip.hide()
+            self._reposition_canvas_overlays()
+            return
+        self._review_active = False
+        self.review_strip.hide()
+        sel_tab_open = bool(self._inspector_open and hasattr(self, "tabs") and self.tabs.currentIndex() == 1)
+        if len(self._selected_atoms) > 0 and on_vp and not sel_tab_open:
+            self.selection_strip.show()
+        else:
+            self.selection_strip.hide()
+        self._reposition_canvas_overlays()
 
     def _update_document_pill(self) -> None:
         if not hasattr(self, "btn_open"):
@@ -2202,14 +2257,14 @@ class AtomicStudioQtWindow(QMainWindow):
             w_ins = max(self.sidebar.minimumWidth(), min(self.sidebar.maximumWidth(), self._last_inspector_width))
             self.splitter.setSizes([max(1, total - w_ins), w_ins])
         self._sync_top_nav_pills()
-        self._reposition_canvas_overlays()
+        self._sync_bottom_pills()
 
     def _on_nav_mode_clicked(self, tab_idx: int) -> None:
         if not self._inspector_open:
             self.toggle_inspector(True)
         self.tabs.setCurrentIndex(tab_idx)
         self._sync_top_nav_pills()
-        self._reposition_canvas_overlays()
+        self._sync_bottom_pills()
 
     def _sync_top_nav_pills(self) -> None:
         if not hasattr(self, "top_mode_bar"):
@@ -2218,9 +2273,10 @@ class AtomicStudioQtWindow(QMainWindow):
         self.top_mode_bar.set_active_tab(self.tabs.currentIndex(), self._inspector_open)
 
     def _on_back_to_live_3d(self) -> None:
-        self.review_strip.hide()
+        self._review_active = False
         self._last_highres_render = None
         self.viewport.clear_blender_preview()
+        self._sync_bottom_pills()
         self.viewport.update()
 
     def _wrap_scroll(self, inner: QWidget) -> QScrollArea:
@@ -2458,6 +2514,40 @@ class AtomicStudioQtWindow(QMainWindow):
         )
         adv_l.addWidget(self.slider_vector_scale, 6, 1)
         adv_l.addWidget(self.lbl_vector_scale, 6, 2)
+
+        adv_l.addWidget(HairlineDivider(), 7, 0, 1, 3)
+        adv_l.addWidget(QLabel("Replicate"), 8, 0)
+        rep_row = QHBoxLayout()
+        rep_row.setContentsMargins(0, 0, 0, 0)
+        rep_row.setSpacing(4)
+        self.spin_rep_x = QSpinBox()
+        self.spin_rep_y = QSpinBox()
+        self.spin_rep_z = QSpinBox()
+        for sp in (self.spin_rep_x, self.spin_rep_y, self.spin_rep_z):
+            sp.setRange(1, 20)
+            sp.setValue(1)
+            sp.valueChanged.connect(self._inspect_debounce.start)
+            rep_row.addWidget(sp, 1)
+        adv_l.addLayout(rep_row, 8, 1, 1, 2)
+
+        self.chk_wrap = ToggleSwitch("Wrap PBC")
+        self.chk_wrap.setChecked(True)
+        self.chk_wrap.toggled.connect(self._schedule_inspect)
+        adv_l.addWidget(self.chk_wrap, 9, 0, 1, 3)
+
+        adv_l.addWidget(QLabel("Crop Z"), 10, 0)
+        crop_row = QHBoxLayout()
+        crop_row.setContentsMargins(0, 0, 0, 0)
+        crop_row.setSpacing(4)
+        self.combo_crop_z = StyledComboBox()
+        self.combo_crop_z.addItems(["none", "auto", "custom"])
+        self.combo_crop_z.currentTextChanged.connect(self._on_crop_z_changed)
+        self.entry_crop_z = QLineEdit("2.0,4.0")
+        self.entry_crop_z.setEnabled(False)
+        self.entry_crop_z.editingFinished.connect(lambda: self._rebuild_viewport(reset_camera=False, trigger_preview=True))
+        crop_row.addWidget(self.combo_crop_z, 1)
+        crop_row.addWidget(self.entry_crop_z, 1)
+        adv_l.addLayout(crop_row, 10, 1, 1, 2)
 
         self.advanced_drawer.setVisible(False)
         self.btn_advanced_toggle.toggled.connect(self.advanced_drawer.setVisible)
@@ -2724,6 +2814,7 @@ class AtomicStudioQtWindow(QMainWindow):
         )
         self.key_light_hemisphere.light_changed.connect(self._on_key_light_dragged)
         self.key_light_hemisphere.light_committed.connect(self._on_key_light_committed)
+        self.key_light_hemisphere.reset_requested.connect(self._on_key_light_reset)
         lay.addWidget(self.key_light_hemisphere)
 
         self.key_light_readout = AngleReadoutCard(
@@ -2734,6 +2825,8 @@ class AtomicStudioQtWindow(QMainWindow):
         self.spin_key_elevation = self.key_light_readout.elevation_cell
         self.spin_key_azimuth.valueChanged.connect(self._on_key_light_spin_changed)
         self.spin_key_elevation.valueChanged.connect(self._on_key_light_spin_changed)
+        self.spin_key_azimuth.valueCommitted.connect(self._on_key_light_spin_committed)
+        self.spin_key_elevation.valueCommitted.connect(self._on_key_light_spin_committed)
         lay.addWidget(self.key_light_readout)
 
         lay.addWidget(HairlineDivider())
@@ -2770,11 +2863,6 @@ class AtomicStudioQtWindow(QMainWindow):
             bm_row.addWidget(bb, 1)
             self.btn_cam_bookmarks[slot] = bb
         lay.addLayout(bm_row)
-
-        self.btn_save_pack = QPushButton("Save Companion Pack (.style + .view)")
-        self.btn_save_pack.setToolTip("Export companion .style.json + .view.json next to structure and copy CLI command")
-        self.btn_save_pack.clicked.connect(lambda: self.save_companion_pack())
-        lay.addWidget(self.btn_save_pack)
 
         lay.addWidget(HairlineDivider())
 
@@ -2842,47 +2930,20 @@ class AtomicStudioQtWindow(QMainWindow):
         df_blur_row.addWidget(self.lbl_dof_blur)
         lay.addLayout(df_blur_row)
 
-        lay.addWidget(HairlineDivider())
+        lay.addStretch(1)
+        return self._wrap_scroll(inner)
 
-        # ---- Supercell + Crop Z ----
-        lay.addWidget(SectionHeader("Supercell & Crop"))
-        cg = QGridLayout()
-        cg.setSpacing(6)
-        cg.addWidget(QLabel("Replicate"), 0, 0)
-        self.spin_rep_x = QSpinBox()
-        self.spin_rep_y = QSpinBox()
-        self.spin_rep_z = QSpinBox()
-        for idx_s, sp in enumerate((self.spin_rep_x, self.spin_rep_y, self.spin_rep_z), start=1):
-            sp.setRange(1, 20)
-            sp.setValue(1)
-            sp.valueChanged.connect(self._inspect_debounce.start)
-            cg.addWidget(sp, 0, idx_s)
+    def _build_render_tab(self) -> QScrollArea:
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(2, 4, 4, 10)
+        lay.setSpacing(10)
 
-        self.chk_wrap = ToggleSwitch("Wrap PBC")
-        self.chk_wrap.setChecked(True)
-        self.chk_wrap.toggled.connect(self._schedule_inspect)
-        cg.addWidget(self.chk_wrap, 1, 0, 1, 4)
+        lay.addWidget(SectionHeader("Backdrop & Style"))
+        bg_grid = QGridLayout()
+        bg_grid.setSpacing(6)
 
-        cg.addWidget(QLabel("Crop Z"), 2, 0)
-        self.combo_crop_z = StyledComboBox()
-        self.combo_crop_z.addItems(["none", "auto", "custom"])
-        self.combo_crop_z.currentTextChanged.connect(self._on_crop_z_changed)
-        cg.addWidget(self.combo_crop_z, 2, 1, 1, 2)
-
-        self.entry_crop_z = QLineEdit("2.0,4.0")
-        self.entry_crop_z.setEnabled(False)
-        self.entry_crop_z.editingFinished.connect(lambda: self._rebuild_viewport(reset_camera=False, trigger_preview=True))
-        cg.addWidget(self.entry_crop_z, 2, 3)
-        lay.addLayout(cg)
-
-        lay.addWidget(HairlineDivider())
-
-        # ---- Render Settings & Backdrop ----
-        lay.addWidget(SectionHeader("Render & Backdrop"))
-        rg = QGridLayout()
-        rg.setSpacing(6)
-
-        rg.addWidget(QLabel("Canvas BG"), 0, 0)
+        bg_grid.addWidget(QLabel("Canvas BG"), 0, 0)
         self.combo_backdrop = StyledComboBox()
         self.combo_backdrop.addItems(["Dark", "White", "Transparent", "Custom Image..."])
         self.combo_backdrop.setMaxVisibleItems(8)
@@ -2892,9 +2953,9 @@ class AtomicStudioQtWindow(QMainWindow):
         self.combo_backdrop.setToolTip("Viewport & welcome screen backdrop (Dark / White / Transparent / Custom Image)")
         self.combo_backdrop.currentTextChanged.connect(self._on_backdrop_changed)
         self.combo_backdrop.activated.connect(self._on_backdrop_activated)
-        rg.addWidget(self.combo_backdrop, 0, 1, 1, 2)
+        bg_grid.addWidget(self.combo_backdrop, 0, 1, 1, 2)
 
-        rg.addWidget(QLabel("Save BG"), 1, 0)
+        bg_grid.addWidget(QLabel("Save BG"), 1, 0)
         self.combo_save_bg = StyledComboBox()
         self.combo_save_bg.addItems(["Transparent", "Dark", "White", "Custom Image..."])
         self.combo_save_bg.setMaxVisibleItems(8)
@@ -2903,40 +2964,48 @@ class AtomicStudioQtWindow(QMainWindow):
         self.combo_save_bg.setToolTip("Background used when saving PNG files (Transparent RGBA by default, or Custom Image)")
         self.combo_save_bg.currentTextChanged.connect(self._on_save_bg_changed)
         self.combo_save_bg.activated.connect(self._on_save_bg_activated)
-        rg.addWidget(self.combo_save_bg, 1, 1, 1, 2)
+        bg_grid.addWidget(self.combo_save_bg, 1, 1, 1, 2)
 
-        rg.addWidget(QLabel("Style"), 2, 0)
+        bg_grid.addWidget(QLabel("Style"), 2, 0)
         self.combo_style = StyledComboBox()
         style_names = sorted(set(_collect_style_files().keys()) | {"default", "studio", "matte", "ball_and_stick"})
         self.combo_style.addItems(style_names)
         self.combo_style.setCurrentText("default")
         self.combo_style.currentTextChanged.connect(self._on_style_combo_changed)
-        rg.addWidget(self.combo_style, 2, 1, 1, 2)
+        bg_grid.addWidget(self.combo_style, 2, 1, 1, 2)
+        bg_grid.setColumnStretch(1, 1)
+        lay.addLayout(bg_grid)
 
-        rg.addWidget(QLabel("Resolution"), 3, 0)
+        lay.addWidget(HairlineDivider())
+
+        lay.addWidget(SectionHeader("Cycles Output"))
+        rg = QGridLayout()
+        rg.setSpacing(6)
+
+        rg.addWidget(QLabel("Resolution"), 0, 0)
         self.combo_resolution = StyledComboBox()
         self.combo_resolution.addItems(list(JOURNAL_PRESETS.keys()))
         self.combo_resolution.setToolTip("Select output pixels and journal publication DPI metadata")
         self.combo_resolution.currentTextChanged.connect(self._on_res_preset_changed)
-        rg.addWidget(self.combo_resolution, 3, 1, 1, 2)
+        rg.addWidget(self.combo_resolution, 0, 1, 1, 2)
 
-        rg.addWidget(QLabel("Samples"), 4, 0)
+        rg.addWidget(QLabel("Samples"), 1, 0)
         self.spin_samples = QSpinBox()
         self.spin_samples.setRange(1, 512)
         self.spin_samples.setValue(64)
-        rg.addWidget(self.spin_samples, 4, 1, 1, 2)
+        rg.addWidget(self.spin_samples, 1, 1, 1, 2)
 
-        rg.addWidget(QLabel("Output"), 5, 0)
+        rg.addWidget(QLabel("Output"), 2, 0)
         self.entry_output = QLineEdit()
         self.entry_output.setPlaceholderText("Auto (<input>.png)")
         self.btn_browse_out = QPushButton("...")
         self.btn_browse_out.setProperty("iconbtn", "true")
         self.btn_browse_out.setFixedSize(28, 26)
         self.btn_browse_out.clicked.connect(self._browse_output)
-        rg.addWidget(self.entry_output, 5, 1)
-        rg.addWidget(self.btn_browse_out, 5, 2)
+        rg.addWidget(self.entry_output, 2, 1)
+        rg.addWidget(self.btn_browse_out, 2, 2)
 
-        rg.addWidget(QLabel("Blender"), 6, 0)
+        rg.addWidget(QLabel("Blender"), 3, 0)
         self.entry_blender = QLineEdit()
         self.entry_blender.setPlaceholderText("Auto-detect")
         self.entry_blender.textChanged.connect(lambda _t: setattr(self, "_blender_probe_failed", False))
@@ -2944,32 +3013,11 @@ class AtomicStudioQtWindow(QMainWindow):
         self.btn_browse_blender.setProperty("iconbtn", "true")
         self.btn_browse_blender.setFixedSize(28, 26)
         self.btn_browse_blender.clicked.connect(self._browse_blender)
-        rg.addWidget(self.entry_blender, 6, 1)
-        rg.addWidget(self.btn_browse_blender, 6, 2)
+        rg.addWidget(self.entry_blender, 3, 1)
+        rg.addWidget(self.btn_browse_blender, 3, 2)
+        rg.setColumnStretch(1, 1)
 
         lay.addLayout(rg)
-
-        sec_row = QHBoxLayout()
-        sec_row.setSpacing(4)
-        self.btn_top_side = QPushButton("Top+Side")
-        self.btn_top_side.setProperty("ghost", "true")
-        self.btn_top_side.setToolTip("Render Top and Side views stitched into one panel")
-        self.btn_top_side.clicked.connect(self._on_render_top_side_panel)
-        self.btn_batch = QPushButton("Batch...")
-        self.btn_batch.setProperty("ghost", "true")
-        self.btn_batch.setToolTip("Batch render multiple structure files")
-        self.btn_batch.clicked.connect(self._on_batch_render)
-        self.btn_blender = QPushButton("Blender")
-        self.btn_blender.setProperty("ghost", "true")
-        self.btn_blender.setToolTip("Open generated .blend scene in Blender")
-        self.btn_blender.clicked.connect(self._on_open_in_blender)
-        self.btn_folder = QPushButton("Folder")
-        self.btn_folder.setProperty("ghost", "true")
-        self.btn_folder.setToolTip("Open output folder")
-        self.btn_folder.clicked.connect(self._on_open_folder)
-        for b in (self.btn_top_side, self.btn_batch, self.btn_blender, self.btn_folder):
-            sec_row.addWidget(b, 1)
-        lay.addLayout(sec_row)
         lay.addStretch(1)
         return self._wrap_scroll(inner)
 
@@ -3200,7 +3248,7 @@ class AtomicStudioQtWindow(QMainWindow):
 
     def _on_main_tab_changed(self, idx: int) -> None:
         self._sync_top_nav_pills()
-        self._reposition_canvas_overlays()
+        self._sync_bottom_pills()
         if idx == 3 and not self._ai_auth_probed_once:
             self._probe_ai_auth_async()
 
@@ -4735,7 +4783,7 @@ class AtomicStudioQtWindow(QMainWindow):
         except FileNotFoundError:
             self._blender_probe_failed = True
             if self._prompt_missing_blender:
-                self.lbl_status.setText("Blender not auto-detected — OpenGL 3D works; set Blender path in Scene tab for Cycles.")
+                self.lbl_status.setText("Blender not auto-detected — OpenGL 3D works; set Blender path in Render tab for Cycles.")
 
     def _build_dev_tab(self) -> QWidget:
         """Built-in Examples tab (toggleable via Settings)."""
@@ -4822,12 +4870,31 @@ class AtomicStudioQtWindow(QMainWindow):
             self.tabs.setCurrentIndex(0)
         self.tabs.setTabVisible(self._examples_tab_idx, self._show_examples_tab)
         self._sync_top_nav_pills()
-        self._reposition_canvas_overlays()
+        self._sync_bottom_pills()
 
     def switch_tab(self, name: str) -> None:
-        mapping = {"view": 0, "select": 1, "scene": 2, "agent": 3, "assist": 3, "ai": 3, "dev": 4, "examples": 4}
+        mapping = {
+            "view": 0,
+            "appearance": 0,
+            "select": 1,
+            "selection": 1,
+            "scene": 2,
+            "lighting": 2,
+            "agent": 3,
+            "assist": 3,
+            "ai": 3,
+            "dev": 4,
+            "examples": 4,
+            "render": getattr(self, "_render_tab_idx", 5),
+        }
         idx = min(max(0, self.tabs.count() - 1), mapping.get(name.strip().lower(), 0))
+        if idx == self._examples_tab_idx and not self._show_examples_tab:
+            idx = 0
+        if not self._inspector_open:
+            self.toggle_inspector(True)
         self.tabs.setCurrentIndex(idx)
+        self._sync_top_nav_pills()
+        self._sync_bottom_pills()
 
     def changeEvent(self, event: Any) -> None:
         super().changeEvent(event)
@@ -5256,7 +5323,7 @@ class AtomicStudioQtWindow(QMainWindow):
         if req_seq != self._inspect_seq or (cur_path and cur_path != req_path):
             return
         if err or not frames_obj:
-            self.lbl_status.setText(summary)
+            self._flash_status(summary, 3600)
             return
 
         frames = [dict(f) for f in frames_obj]
@@ -5643,6 +5710,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self._ensure_viewport_mounted()
         self._preview_seq += 1
         self._raw_preview_pil = None
+        self._review_active = False
         self._last_highres_render = None
         self.viewport.clear_blender_preview()
         self.viewport.set_scene(
@@ -5656,6 +5724,7 @@ class AtomicStudioQtWindow(QMainWindow):
         )
         if self.canvas_stack.currentWidget() is not self.viewport:
             self.canvas_stack.setCurrentWidget(self.viewport)
+        self._sync_bottom_pills()
         if record_undo:
             self._record_history_snapshot()
         if trigger_preview:
@@ -5685,7 +5754,9 @@ class AtomicStudioQtWindow(QMainWindow):
             self._vp_scene.key_light_elevation = self._key_light_elevation
             self._preview_seq += 1
             self._raw_preview_pil = None
+            self._review_active = False
             self.viewport.clear_blender_preview()
+            self._sync_bottom_pills()
             self.viewport.update()
 
     def _on_key_light_dragged(self, az: float, el: float) -> None:
@@ -5700,6 +5771,8 @@ class AtomicStudioQtWindow(QMainWindow):
         az = float(self.spin_key_azimuth.value())
         el = float(self.spin_key_elevation.value())
         self._apply_key_light_live(az, el)
+
+    def _on_key_light_spin_committed(self, _val: float) -> None:
         self._record_history_snapshot()
         self._request_blender_preview()
 
@@ -5712,7 +5785,9 @@ class AtomicStudioQtWindow(QMainWindow):
             self._vp_scene.key_light_elevation = None
             self._preview_seq += 1
             self._raw_preview_pil = None
+            self._review_active = False
             self.viewport.clear_blender_preview()
+            self._sync_bottom_pills()
             self.viewport.update()
         self._record_history_snapshot()
         self._request_blender_preview()
@@ -5798,14 +5873,14 @@ class AtomicStudioQtWindow(QMainWindow):
         """Load a custom background image from ``image_path`` for the viewport and/or PNG export."""
         p = Path(image_path).expanduser()
         if not p.is_file():
-            self.lbl_status.setText(f"Background image not found: {p.name}")
+            self._flash_status(f"Background image not found: {p.name}", 3200)
             return False
         try:
             from PIL import Image
 
             rgba = Image.open(p).convert("RGBA")
         except Exception as exc:
-            self.lbl_status.setText(f"Failed to load background image: {exc}")
+            self._flash_status(f"Failed to load background image: {exc}", 3600)
             return False
 
         t_norm = str(target or "both").strip().lower()
@@ -5831,7 +5906,8 @@ class AtomicStudioQtWindow(QMainWindow):
             self.combo_save_bg.blockSignals(True)
             self.combo_save_bg.setCurrentText("Custom Image...")
             self.combo_save_bg.blockSignals(False)
-        self.lbl_status.setText(f"Custom background image loaded: {p.name}")
+            self._sync_save_bg_menu_checks()
+        self._flash_status(f"Custom background image loaded: {p.name}")
         return True
 
     def _browse_custom_bg_image(self, target: str) -> bool:
@@ -5852,12 +5928,20 @@ class AtomicStudioQtWindow(QMainWindow):
             return False
         return self.set_custom_background_image(path, target=target)
 
+    def _sync_backdrop_dots(self) -> None:
+        if not hasattr(self, "backdrop_dots"):
+            return
+        dot_map = {"dark": "Dark", "white": "White", "transparent": "Transparent"}
+        mapped = dot_map.get(str(self.backdrop_mode or "dark").strip().lower(), "")
+        if mapped:
+            self.backdrop_dots.setCurrentText(mapped)
+        else:
+            self.backdrop_dots.clearSelection()
+
     def _apply_backdrop_mode(self, mode: str, *, record_undo: bool = True) -> None:
-        if hasattr(self, "backdrop_dots"):
-            dot_map = {"dark": "Dark", "white": "White", "transparent": "Transparent"}
-            self.backdrop_dots.setCurrentText(dot_map.get(str(mode or "dark").strip().lower(), str(mode)))
         self.welcome_widget.set_backdrop_mode(mode)
         self.viewport.set_backdrop_mode(mode)
+        self._sync_backdrop_dots()
         if self._vp_scene is not None:
             self._vp_scene.dark_backdrop = self._is_dark_backdrop()
             self.viewport.dark_backdrop = self._is_dark_backdrop()
@@ -5910,6 +5994,7 @@ class AtomicStudioQtWindow(QMainWindow):
                     self.combo_save_bg.blockSignals(True)
                     self.combo_save_bg.setCurrentText("Transparent")
                     self.combo_save_bg.blockSignals(False)
+        self._sync_save_bg_menu_checks()
 
     def _on_save_bg_activated(self, _index: int) -> None:
         if self._skip_next_save_bg_activated:
@@ -5978,7 +6063,7 @@ class AtomicStudioQtWindow(QMainWindow):
             return False
         self._camera_bookmarks[str(slot)] = copy.deepcopy(self._vp_scene.to_view_dict(self._res_w, self._res_h))
         self._refresh_bookmark_buttons()
-        self.lbl_status.setText(f"Saved Camera Bookmark {slot} (press {slot} to recall)")
+        self._flash_status(f"Saved Camera Bookmark {slot} (press {slot} to recall)")
         return True
 
     def recall_camera_bookmark(self, slot: int) -> bool:
@@ -5991,13 +6076,15 @@ class AtomicStudioQtWindow(QMainWindow):
         crop_z = self._parse_crop_z_tuple()
         self._vp_scene.apply_view_dict(bm, aspect=aspect, crop_z=crop_z, fit_override=False)
         self._sync_dof_state(trigger_blender=False, clear_preview=True, redraw=False)
+        self._review_active = False
         self.viewport.clear_blender_preview()
+        self._sync_bottom_pills()
         self.viewport.mark_geometry_dirty()
         self.viewport.update()
         self.viewport._overlay.update()
         self._record_history_snapshot()
         self._request_blender_preview()
-        self.lbl_status.setText(f"Recalled Camera Bookmark {slot}")
+        self._flash_status(f"Recalled Camera Bookmark {slot}")
         return True
 
     def _on_camera_bookmark_clicked(self, slot: int) -> None:
@@ -6054,22 +6141,39 @@ class AtomicStudioQtWindow(QMainWindow):
         if self._vp_scene is not None:
             self._apply_view_to_viewport(self._vp_scene)
             self._sync_dof_state(trigger_blender=False, clear_preview=True, redraw=False)
+            self._review_active = False
             self.viewport.clear_blender_preview()
+            self._sync_bottom_pills()
             self.viewport.update()
             self._record_history_snapshot()
             self._request_blender_preview()
 
     def _on_save_view_json(self) -> None:
         if self._vp_scene is None:
-            QMessageBox.information(self, "Save view.json", "Load or drop a structure first.")
+            self._flash_status("Load or drop a structure first to save view.json")
             return
         path, _ = QFileDialog.getSaveFileName(self, "Save view.json", "view.json", "JSON files (*.json)")
         if not path:
             return
         payload = self._vp_scene.to_view_dict(self._res_w, self._res_h)
-        Path(path).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        try:
+            Path(path).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        except OSError as exc:
+            self._flash_status(f"Failed to save view: {exc}", 3600)
+            QMessageBox.warning(self, "Save view.json", f"Could not write {path}:\n{exc}")
+            return
         self._view_file_value = path
-        self.lbl_status.setText(f"Saved view -> {Path(path).name}")
+        self._flash_status(f"Saved view -> {Path(path).name}")
+
+    def _on_save_companion_pack(self) -> None:
+        if self._vp_scene is None or self._structure_cache is None:
+            self._flash_status("Load a structure first before saving a companion pack")
+            return
+        try:
+            self.save_companion_pack()
+        except OSError as exc:
+            self._flash_status(f"Failed to save companion pack: {exc}", 3600)
+            QMessageBox.warning(self, "Save Companion Pack", f"Could not write companion files:\n{exc}")
 
     def save_companion_pack(self, out_dir: Path | None = None) -> tuple[Path, Path, str]:
         """Export paired ``<stem>.style.json`` and ``<stem>.view.json`` and copy CLI command."""
@@ -6118,7 +6222,7 @@ class AtomicStudioQtWindow(QMainWindow):
         cb = QApplication.clipboard()
         if cb is not None:
             cb.setText(cli_cmd)
-        self.lbl_status.setText(f"Saved pack {style_path.name} + {view_path.name} (CLI copied)")
+        self._flash_status(f"Saved pack {style_path.name} + {view_path.name} (CLI copied)")
         return style_path, view_path, cli_cmd
 
     def capture_settings_dict(self) -> dict[str, Any]:
@@ -6155,7 +6259,7 @@ class AtomicStudioQtWindow(QMainWindow):
             self._rebuild_viewport(reset_camera=False, trigger_preview=True)
         if persist:
             self.save_session_to()
-        self.lbl_status.setText("Settings applied")
+        self._flash_status("Settings applied")
 
     def capture_session_dict(self) -> dict[str, Any]:
         """Serialize persistent Studio UI preferences for cross-session continuity."""
@@ -6217,6 +6321,25 @@ class AtomicStudioQtWindow(QMainWindow):
             ast = str(data.get("atom_style", "")).strip()
             if ast and self.combo_atom_style.findText(ast) >= 0:
                 self.combo_atom_style.setCurrentText(ast)
+                self.chk_show_atoms.blockSignals(True)
+                self.chk_show_atoms.setChecked(True)
+                self.chk_show_atoms.blockSignals(False)
+                self.slider_scale.blockSignals(True)
+                self.combo_bonds.blockSignals(True)
+                if ast == "Van der Waals":
+                    self.slider_scale.setValue(100)
+                    self.lbl_scale.setText("1.00×")
+                    self.combo_bonds.setCurrentText("none")
+                elif ast == "Licorice":
+                    self.slider_scale.setValue(45)
+                    self.lbl_scale.setText("0.45×")
+                    self.combo_bonds.setCurrentText("table")
+                else:
+                    self.slider_scale.setValue(100)
+                    self.lbl_scale.setText("1.00×")
+                    self.combo_bonds.setCurrentText("style")
+                self.slider_scale.blockSignals(False)
+                self.combo_bonds.blockSignals(False)
             tx = str(data.get("texture", "")).strip()
             if tx and self.combo_texture.findText(tx) >= 0:
                 self.combo_texture.setCurrentText(tx)
@@ -6242,10 +6365,12 @@ class AtomicStudioQtWindow(QMainWindow):
                     self.combo_backdrop.setCurrentText(bd)
                     self.welcome_widget.set_backdrop_mode(self.backdrop_mode)
                     self.viewport.set_backdrop_mode(self.backdrop_mode)
+            self._sync_backdrop_dots()
             sb = str(data.get("save_bg", "")).strip()
             if sb and self.combo_save_bg.findText(sb) >= 0:
                 if sb.lower() != "custom image..." or self._custom_save_bg_pil is not None or self._custom_bg_pil is not None:
                     self.combo_save_bg.setCurrentText(sb)
+            self._sync_save_bg_menu_checks()
             rp = str(data.get("resolution_preset", "")).strip()
             if rp and rp in JOURNAL_PRESETS and self.combo_resolution.findText(rp) >= 0:
                 self.combo_resolution.setCurrentText(rp)
@@ -6301,26 +6426,30 @@ class AtomicStudioQtWindow(QMainWindow):
         if isinstance(fw, QPlainTextEdit):
             if fw.textCursor().hasSelection():
                 fw.copy()
-                self.lbl_status.setText("Copied selected text to clipboard")
+                self._flash_status("Copied selected text to clipboard")
             return
         if isinstance(fw, QLineEdit):
             if fw.hasSelectedText():
                 fw.copy()
-                self.lbl_status.setText("Copied selected text to clipboard")
+                self._flash_status("Copied selected text to clipboard")
             return
         for box in (getattr(self, "ai_chat_box", None), getattr(self, "log_box", None)):
             if box is not None and box.isVisible() and box.textCursor().hasSelection():
                 box.copy()
-                self.lbl_status.setText("Copied selected text to clipboard")
+                self._flash_status("Copied selected text to clipboard")
                 return
         self._on_copy_image()
 
     def _on_copy_image(self) -> None:
-        img = self.viewport.render_snapshot_pil() if self._vp_scene is not None else None
+        rec = self._last_highres_render
+        img = rec.get("final_img").copy() if (isinstance(rec, dict) and rec.get("final_img") is not None) else None
+        if img is None and self._vp_scene is not None:
+            img = self.viewport.render_snapshot_pil()
         if img is None:
+            self._flash_status("Load a structure first to copy image")
             return
         if copy_pil_image_to_clipboard(img):
-            self.lbl_status.setText("Copied viewport image to clipboard")
+            self._flash_status("Copied image to clipboard")
         else:
             QMessageBox.warning(self, "Copy Image", "Clipboard copy failed on this system.")
 
@@ -6328,16 +6457,18 @@ class AtomicStudioQtWindow(QMainWindow):
     def _on_gl_interaction_started(self) -> None:
         self._preview_seq += 1
         self._use_interactive_cam = True
+        self._review_active = False
         self._last_highres_render = None
-        if hasattr(self, "review_strip"):
-            self.review_strip.hide()
+        self._sync_bottom_pills()
         if self._vp_scene is not None and self._vp_scene.camera_type == "PERSP":
             # Keep PERSP projection and dof_fstop; clear fixed location so orbit recomputes loc dynamically
             self._vp_scene.camera_location = None
 
     def _on_gl_camera_changed(self) -> None:
         self._use_interactive_cam = True
+        self._review_active = False
         self._last_highres_render = None
+        self._sync_bottom_pills()
         if self._dof_focus_atoms and self._vp_scene is not None:
             self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
 
@@ -6357,7 +6488,7 @@ class AtomicStudioQtWindow(QMainWindow):
             rvp.axes_pos = tuple(self._vp_scene.axes_pos)
         try:
             self._composite_and_save_highres(raw_img, target_path, rs)
-            self.lbl_status.setText(f"Updated {label} position & saved {target_path.name}")
+            self._flash_status(f"Updated {label} position & saved {target_path.name}")
         except Exception as exc:
             self._append_log(f"Re-composite warning: {exc}")
 
@@ -6441,11 +6572,11 @@ class AtomicStudioQtWindow(QMainWindow):
             self._selection_order = sorted(matches)
         self._sync_selection_and_alphas(trigger_blender=True)
         self._record_history_snapshot()
-        self.lbl_status.setText(f"Selected {len(self._selected_atoms)} atom(s) via chip '{element}'")
+        self._flash_status(f"Selected {len(self._selected_atoms)} atom(s) via chip '{element}'")
 
     def _on_expand_shell(self) -> None:
         if self._structure_cache is None or not self._selected_atoms:
-            self.lbl_status.setText("Select 1 or more seed atoms first to expand neighbor shell")
+            self._flash_status("Select 1 or more seed atoms first to expand neighbor shell")
             return
         pos = self._structure_cache.get("positions", [])
         cutoff = float(self.spin_shell_cutoff.value()) if hasattr(self, "spin_shell_cutoff") else 3.2
@@ -6454,7 +6585,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self._selection_order = [i for i in self._selection_order if i in expanded] + sorted(expanded - set(self._selection_order))
         self._sync_selection_and_alphas(trigger_blender=True)
         self._record_history_snapshot()
-        self.lbl_status.setText(f"Expanded shell ({cutoff:.1f} Å) -> {len(expanded)} atom(s)")
+        self._flash_status(f"Expanded shell ({cutoff:.1f} Å) -> {len(expanded)} atom(s)")
 
     def _refresh_atom_list(self, force: bool = False) -> None:
         if self._structure_cache is None:
@@ -6513,8 +6644,7 @@ class AtomicStudioQtWindow(QMainWindow):
             self.lbl_measurement.setText("Click 1–4 atoms to measure distance / angle / dihedral")
             if hasattr(self, "lbl_scope"):
                 self.lbl_scope.setText("Scope: Scene")
-            if hasattr(self, "selection_strip"):
-                self.selection_strip.hide()
+            self._sync_bottom_pills()
             return
         syms = self._structure_cache.get("symbols", [])
         pos = self._structure_cache.get("positions", [])
@@ -6526,27 +6656,23 @@ class AtomicStudioQtWindow(QMainWindow):
         n_sel = len(self._selected_atoms)
         if hasattr(self, "lbl_scope"):
             self.lbl_scope.setText(f"Scope: Selected ({n_sel})" if n_sel > 0 else "Scope: Scene")
-        if hasattr(self, "selection_strip"):
-            if n_sel > 0 and self.canvas_stack.currentWidget() is self.viewport:
-                n_ord = len(self._selection_order)
-                if n_ord in (2, 3, 4):
-                    val_part = summary.split(": ", 1)[-1].split("  (", 1)[0]
-                    kind_word = {2: "Distance", 3: "Angle", 4: "Dihedral"}.get(n_ord, "Measure")
-                    pin_lbl = {2: "Pin Distance", 3: "Pin Angle", 4: "Pin Dihedral"}.get(n_ord, "Pin Measure")
-                    self.btn_strip_pin.setText(pin_lbl)
-                    short_html = (
-                        f'<span style="color:#EEF3F7; font-weight:600;">Selected ({n_sel})</span>'
-                        f'<span style="color:#8B98A5;"> &nbsp;·&nbsp; {html.escape(kind_word)} </span>'
-                        f'<span style="color:#EEF3F7; font-weight:600;">{html.escape(val_part)}</span>'
-                    )
-                else:
-                    short_html = f'<span style="color:#EEF3F7; font-weight:600;">Selected ({n_sel})</span>'
-                self.lbl_sel_strip.setText(short_html)
-                self.btn_strip_pin.setVisible(n_ord in (2, 3, 4))
-                self.selection_strip.show()
-                self._reposition_canvas_overlays()
+        if hasattr(self, "selection_strip") and n_sel > 0:
+            n_ord = len(self._selection_order)
+            if n_ord in (2, 3, 4):
+                val_part = summary.split(": ", 1)[-1].split("  (", 1)[0]
+                kind_word = {2: "Distance", 3: "Angle", 4: "Dihedral"}.get(n_ord, "Measure")
+                pin_lbl = {2: "Pin Distance", 3: "Pin Angle", 4: "Pin Dihedral"}.get(n_ord, "Pin Measure")
+                self.btn_strip_pin.setText(pin_lbl)
+                short_html = (
+                    f'<span style="color:#EEF3F7; font-weight:600;">Selected ({n_sel})</span>'
+                    f'<span style="color:#8B98A5;"> &nbsp;·&nbsp; {html.escape(kind_word)} </span>'
+                    f'<span style="color:#EEF3F7; font-weight:600;">{html.escape(val_part)}</span>'
+                )
             else:
-                self.selection_strip.hide()
+                short_html = f'<span style="color:#EEF3F7; font-weight:600;">Selected ({n_sel})</span>'
+            self.lbl_sel_strip.setText(short_html)
+            self.btn_strip_pin.setVisible(n_ord in (2, 3, 4))
+        self._sync_bottom_pills()
 
     @staticmethod
     def _annotation_dedup_key(item: dict[str, Any]) -> tuple[str, tuple[int, ...], str]:
@@ -6571,7 +6697,7 @@ class AtomicStudioQtWindow(QMainWindow):
         kind_map = {2: "distance", 3: "angle", 4: "dihedral"}
         kind = kind_map.get(n_sel)
         if kind is None:
-            self.lbl_status.setText("Select 2–4 atoms first to pin distance, angle, or dihedral")
+            self._flash_status("Select 2–4 atoms first to pin distance, angle, or dihedral")
             return
         n_at = len(self._structure_cache.get("symbols", []))
         norm = normalize_annotations_list([{"type": kind, "indices": list(self._selection_order)}], n_at)
@@ -6579,11 +6705,11 @@ class AtomicStudioQtWindow(QMainWindow):
             return
         self._upsert_annotation(norm[0])
         self._rebuild_viewport(reset_camera=False, trigger_preview=True)
-        self.lbl_status.setText(f"Pinned {kind} annotation ({len(self._annotations)} total)")
+        self._flash_status(f"Pinned {kind} annotation ({len(self._annotations)} total)")
 
     def _on_pin_tilt(self) -> None:
         if self._structure_cache is None or len(self._selection_order) != 2:
-            self.lbl_status.setText("Select exactly 2 atoms first to pin tilt angle from +z")
+            self._flash_status("Select exactly 2 atoms first to pin tilt angle from +z")
             return
         n_at = len(self._structure_cache.get("symbols", []))
         norm = normalize_annotations_list(
@@ -6594,14 +6720,14 @@ class AtomicStudioQtWindow(QMainWindow):
             return
         self._upsert_annotation(norm[0])
         self._rebuild_viewport(reset_camera=False, trigger_preview=True)
-        self.lbl_status.setText(f"Pinned tilt annotation ({len(self._annotations)} total)")
+        self._flash_status(f"Pinned tilt annotation ({len(self._annotations)} total)")
 
     def _on_pin_caption(self, text_override: str | None = None, pos_override: str = "auto") -> None:
         if self._structure_cache is None:
             return
         indices = list(self._selection_order) if self._selection_order else sorted(self._selected_atoms)
         if not indices:
-            self.lbl_status.setText("Select 1 or more atoms first to add a caption callout")
+            self._flash_status("Select 1 or more atoms first to add a caption callout")
             return
         syms = self._structure_cache.get("symbols", [])
         n_at = len(syms)
@@ -6636,7 +6762,7 @@ class AtomicStudioQtWindow(QMainWindow):
             return
         self._upsert_annotation(norm[0])
         self._rebuild_viewport(reset_camera=False, trigger_preview=True)
-        self.lbl_status.setText(f"Pinned caption annotation ({len(self._annotations)} total)")
+        self._flash_status(f"Pinned caption annotation ({len(self._annotations)} total)")
 
     def _on_viewport_context_menu(self, pos: QPoint) -> None:
         if self._structure_cache is None or self._vp_scene is None:
@@ -6673,11 +6799,11 @@ class AtomicStudioQtWindow(QMainWindow):
 
     def _on_clear_annotations(self) -> None:
         if not self._annotations:
-            self.lbl_status.setText("No pinned annotations to clear")
+            self._flash_status("No pinned annotations to clear")
             return
         self._annotations.clear()
         self._rebuild_viewport(reset_camera=False, trigger_preview=True)
-        self.lbl_status.setText("Cleared pinned annotations")
+        self._flash_status("Cleared pinned annotations")
 
     def _sync_selection_and_alphas(
         self,
@@ -6783,7 +6909,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self._selected_atoms = set(focal)
         self._selection_order = sorted(focal)
         self._sync_selection_and_alphas(trigger_blender=True, alphas_override=alphas)
-        self.lbl_status.setText(f"Spotlight applied ({len(focal)} focal atoms)")
+        self._flash_status(f"Spotlight applied ({len(focal)} focal atoms)")
 
     # ---- Atom Light Sources & Halo ----
     def _build_light_sources_list(self, style: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -6836,7 +6962,7 @@ class AtomicStudioQtWindow(QMainWindow):
 
     def _on_set_selected_as_light(self) -> None:
         if self._structure_cache is None or not self._selected_atoms:
-            self.lbl_status.setText("Select 1 or more atoms first to set as light source")
+            self._flash_status("Select 1 or more atoms first to set as light source")
             return
         chosen = sorted(self._selected_atoms)[:16]
         truncated = len(self._selected_atoms) > 16
@@ -6849,7 +6975,7 @@ class AtomicStudioQtWindow(QMainWindow):
         msg = f"Atom light source set on {len(self._light_atom_indices)} atom(s)"
         if truncated:
             msg += " (capped at 16 max emitters)"
-        self.lbl_status.setText(msg)
+        self._flash_status(msg)
 
     def _on_clear_light_sources(self) -> None:
         if not self._light_atom_indices:
@@ -6857,7 +6983,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self._light_atom_indices.clear()
         self._sync_light_sources(trigger_blender=True)
         self._record_history_snapshot()
-        self.lbl_status.setText("Cleared atom light sources")
+        self._flash_status("Cleared atom light sources")
 
     def _on_pick_light_color(self) -> None:
         init_col = QColor(self._light_custom_color or "#3B82F6")
@@ -6930,7 +7056,7 @@ class AtomicStudioQtWindow(QMainWindow):
         if self._restoring_history or self._structure_cache is None:
             return
         if not self._selected_atoms:
-            self.lbl_status.setText("Select atoms first to apply per-atom Style")
+            self._flash_status("Select atoms first to apply per-atom Style")
             self._refresh_atom_appearance_ui()
             return
         norm = normalize_atom_style_name(text)
@@ -6941,13 +7067,13 @@ class AtomicStudioQtWindow(QMainWindow):
                 self._custom_atom_styles.pop(int(idx), None)
         self._refresh_atom_appearance_ui()
         self._rebuild_viewport(reset_camera=False, trigger_preview=True, record_undo=True)
-        self.lbl_status.setText(f"Updated atom style ({text}) for {len(self._selected_atoms)} atom(s)")
+        self._flash_status(f"Updated atom style ({text}) for {len(self._selected_atoms)} atom(s)")
 
     def _on_sel_atom_material_changed(self, text: str) -> None:
         if self._restoring_history or self._structure_cache is None:
             return
         if not self._selected_atoms:
-            self.lbl_status.setText("Select atoms first to apply per-atom Material")
+            self._flash_status("Select atoms first to apply per-atom Material")
             self._refresh_atom_appearance_ui()
             return
         mat_low = str(text or "").strip().lower()
@@ -6958,11 +7084,11 @@ class AtomicStudioQtWindow(QMainWindow):
                 self._custom_atom_materials.pop(int(idx), None)
         self._refresh_atom_appearance_ui()
         self._rebuild_viewport(reset_camera=False, trigger_preview=True, record_undo=True)
-        self.lbl_status.setText(f"Updated atom material ({text}) for {len(self._selected_atoms)} atom(s)")
+        self._flash_status(f"Updated atom material ({text}) for {len(self._selected_atoms)} atom(s)")
 
     def _on_pick_sel_atom_color(self) -> None:
         if self._structure_cache is None or not self._selected_atoms:
-            self.lbl_status.setText("Select atoms first to pick a custom atom color")
+            self._flash_status("Select atoms first to pick a custom atom color")
             return
         first_idx = sorted(self._selected_atoms)[0]
         syms = self._structure_cache.get("symbols", [])
@@ -6981,7 +7107,7 @@ class AtomicStudioQtWindow(QMainWindow):
             self._custom_atom_colors[int(idx)] = hx
         self._refresh_atom_appearance_ui()
         self._rebuild_viewport(reset_camera=False, trigger_preview=True, record_undo=True)
-        self.lbl_status.setText(f"Set color {hx} for {len(self._selected_atoms)} atom(s)")
+        self._flash_status(f"Set color {hx} for {len(self._selected_atoms)} atom(s)")
 
     def _on_reset_sel_atom_color(self) -> None:
         if not self._custom_atom_colors:
@@ -6998,7 +7124,7 @@ class AtomicStudioQtWindow(QMainWindow):
         if changed:
             self._refresh_atom_appearance_ui()
             self._rebuild_viewport(reset_camera=False, trigger_preview=True, record_undo=True)
-            self.lbl_status.setText("Reset custom atom color override(s)")
+            self._flash_status("Reset custom atom color override(s)")
 
     def _on_clear_atom_appearance(self) -> None:
         changed = False
@@ -7018,7 +7144,7 @@ class AtomicStudioQtWindow(QMainWindow):
         if changed:
             self._refresh_atom_appearance_ui()
             self._rebuild_viewport(reset_camera=False, trigger_preview=True, record_undo=True)
-            self.lbl_status.setText("Cleared per-atom appearance overrides")
+            self._flash_status("Cleared per-atom appearance overrides")
 
     def _on_light_power_changed(self, val: int) -> None:
         self.lbl_light_power.setText(f"{val / 100.0:.1f}×")
@@ -7119,7 +7245,7 @@ class AtomicStudioQtWindow(QMainWindow):
 
     def _on_dof_focus_selected(self) -> None:
         if self._structure_cache is None or not self._selected_atoms:
-            self.lbl_status.setText("Select 1 or more atoms first to lock Bokeh focus")
+            self._flash_status("Select 1 or more atoms first to lock Bokeh focus")
             return
         self._dof_focus_atoms = set(self._selected_atoms)
         self._selected_atoms.clear()
@@ -7131,7 +7257,7 @@ class AtomicStudioQtWindow(QMainWindow):
             self.chk_dof.blockSignals(False)
         self._sync_dof_state(trigger_blender=True)
         self._record_history_snapshot()
-        self.lbl_status.setText(f"Bokeh focus locked on {len(self._dof_focus_atoms)} atom(s)")
+        self._flash_status(f"Bokeh focus locked on {len(self._dof_focus_atoms)} atom(s)")
 
     def _on_dof_focus_reset(self) -> None:
         self._dof_focus_atoms.clear()
@@ -7140,7 +7266,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self.slider_dof_focus.blockSignals(False)
         self._sync_dof_state(trigger_blender=True)
         self._record_history_snapshot()
-        self.lbl_status.setText("Bokeh focus reset to structure center")
+        self._flash_status("Bokeh focus reset to structure center")
 
     def _on_dof_focus_slider_changed(self, _val: int) -> None:
         self._dof_focus_atoms.clear()
@@ -7532,18 +7658,28 @@ class AtomicStudioQtWindow(QMainWindow):
     def _set_busy(self, busy: bool, status_text: str) -> None:
         self._busy = busy
         self.btn_render.setEnabled(not busy)
-        self.btn_blender.setEnabled(not busy)
-        self.btn_top_side.setEnabled(not busy)
-        self.btn_batch.setEnabled(not busy)
-        self.lbl_status.setText(status_text)
+        if hasattr(self, "btn_render_menu"):
+            self.btn_render_menu.setEnabled(not busy)
+        for act_attr in ("_act_render_png", "_act_render_panel", "_act_render_batch", "_act_open_blender"):
+            act_obj = getattr(self, act_attr, None)
+            if act_obj is not None:
+                act_obj.setEnabled(not busy)
         if busy:
+            self._toast_timer.stop()
+            self.lbl_status.setText(status_text)
             self.render_progress.setRange(0, 0)
-        self.render_progress.setVisible(busy)
-        self.btn_cancel_render.setVisible(busy)
-        if hasattr(self, "status_toast"):
-            self.status_toast.setVisible(busy)
-            if busy:
+            self.render_progress.show()
+            self.btn_cancel_render.show()
+            if hasattr(self, "status_toast"):
+                self.status_toast.show()
                 self._reposition_canvas_overlays()
+        else:
+            self.render_progress.hide()
+            self.btn_cancel_render.hide()
+            if status_text.strip():
+                self._flash_status(status_text, 2600)
+            elif hasattr(self, "status_toast"):
+                self.status_toast.hide()
 
     def _on_cancel_render(self) -> None:
         self._render_cancelled = True
@@ -7574,7 +7710,7 @@ class AtomicStudioQtWindow(QMainWindow):
             QMessageBox.warning(
                 self,
                 "Blender Not Found",
-                "Could not locate Blender executable. Set the Blender path in the Scene tab first.",
+                "Could not locate Blender executable. Set the Blender path in the Render tab first.",
             )
             return None
 
@@ -7778,6 +7914,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self.viewport.set_blender_preview(preview_base, baked_overlays=False)
         self._last_highres_render = {
             "raw_img": raw_img,
+            "final_img": final_img,
             "target_path": target_path,
             "snap": dict(rs),
         }
@@ -7794,26 +7931,32 @@ class AtomicStudioQtWindow(QMainWindow):
             return
         if mode == "render":
             self._preview_seq += 1
+            rs = dict(self._render_snap or {})
+            r_w = int(rs.get("res_w", self._res_w))
+            r_h = int(rs.get("res_h", self._res_h))
+            r_dpi = int(rs.get("dpi", self._target_dpi))
+            composed_ok = False
             if target_path.is_file():
                 try:
                     from PIL import Image
 
-                    rs = dict(self._render_snap or {})
                     raw_img = Image.open(target_path).convert("RGBA")
                     self._composite_and_save_highres(raw_img, target_path, rs)
+                    composed_ok = True
                 except Exception as exc:
                     self._append_log(f"Post-process warning: {exc}")
+                    self._flash_status(f"Post-process warning: {exc}", 3600)
                 finally:
                     self._render_snap = None
-            self._set_busy(False, f"Rendered {target_path.name} in {elapsed:.1f}s ({self._target_dpi} DPI)")
-            if hasattr(self, "review_strip") and target_path.is_file():
+            self._set_busy(False, f"Rendered {target_path.name} in {elapsed:.1f}s ({r_dpi} DPI)")
+            if composed_ok and hasattr(self, "review_strip") and target_path.is_file():
                 self.lbl_review_info.setText(
                     f'<span style="color:#8B98A5;">Saved </span>'
                     f'<span style="color:#EEF3F7; font-weight:600;">{html.escape(target_path.name)}</span>'
-                    f'<span style="color:#8B98A5;"> &nbsp;·&nbsp; {self._res_w}×{self._res_h} &nbsp;·&nbsp; {self._target_dpi} DPI</span>'
+                    f'<span style="color:#8B98A5;"> &nbsp;·&nbsp; {r_w}×{r_h} &nbsp;·&nbsp; {r_dpi} DPI</span>'
                 )
-                self.review_strip.show()
-                self._reposition_canvas_overlays()
+                self._review_active = True
+                self._sync_bottom_pills()
         elif mode == "open_blender":
             self._set_busy(False, f"Opening {target_path.name} in Blender...")
             subprocess.Popen([self._pending_blender_exe, str(target_path)])
@@ -8070,20 +8213,24 @@ class AtomicStudioQtWindow(QMainWindow):
             return
         self._set_busy(False, f"Saved panel {p.name} in {elapsed:.1f}s")
         self._last_highres_render = None
+        panel_loaded = False
         try:
             from PIL import Image
 
-            self.viewport.set_blender_preview(Image.open(p).convert("RGBA"), baked_overlays=True)
-        except Exception:
-            pass
-        if hasattr(self, "review_strip") and p.is_file():
+            panel_pil = Image.open(p).convert("RGBA")
+            self.viewport.set_blender_preview(panel_pil, baked_overlays=True)
+            self._last_highres_render = {"final_img": panel_pil, "target_path": p}
+            panel_loaded = True
+        except Exception as exc:
+            self._append_log(f"Panel preview warning: {exc}")
+        if panel_loaded and hasattr(self, "review_strip") and p.is_file():
             self.lbl_review_info.setText(
                 f'<span style="color:#8B98A5;">Saved </span>'
                 f'<span style="color:#EEF3F7; font-weight:600;">{html.escape(p.name)}</span>'
                 f'<span style="color:#8B98A5;"> &nbsp;·&nbsp; Top+Side &nbsp;·&nbsp; {self._target_dpi} DPI</span>'
             )
-            self.review_strip.show()
-            self._reposition_canvas_overlays()
+            self._review_active = True
+            self._sync_bottom_pills()
 
     def _on_batch_render(self) -> None:
         if self._busy or self._ensure_blender_ready() is None:
@@ -8474,6 +8621,8 @@ class AtomicStudioQtWindow(QMainWindow):
                     self.combo_save_bg.setCurrentText(sb_val)
             self.welcome_widget.set_backdrop_mode(self.backdrop_mode)
             self.viewport.set_backdrop_mode(self.backdrop_mode)
+            self._sync_backdrop_dots()
+            self._sync_save_bg_menu_checks()
             self.slider_opacity.setValue(int(snap.get("opacity", 30)))
             self.lbl_opacity.setText(f"{self.slider_opacity.value()}%")
             self.chk_fade_selected.setChecked(bool(snap.get("fade_selected", False)))
@@ -8542,25 +8691,30 @@ class AtomicStudioQtWindow(QMainWindow):
 
     def undo(self) -> None:
         if not self._history.can_undo:
-            self.lbl_status.setText("Nothing to undo")
+            self._flash_status("Nothing to undo")
             return
         snap = self._history.undo()
         if snap is not None:
             self._apply_undo_state(snap)
-            self.lbl_status.setText("Undo applied")
+            self._flash_status("Undo applied")
 
     def redo(self) -> None:
         if not self._history.can_redo:
-            self.lbl_status.setText("Nothing to redo")
+            self._flash_status("Nothing to redo")
             return
         snap = self._history.redo()
         if snap is not None:
             self._apply_undo_state(snap)
-            self.lbl_status.setText("Redo applied")
+            self._flash_status("Redo applied")
 
     # ---- Log, Shortcuts Dialog, Drag-and-Drop & Cleanup ----
     def _toggle_log_panel(self, visible: bool) -> None:
-        self.log_box.setVisible(bool(visible))
+        vis = bool(visible)
+        self.log_box.setVisible(vis)
+        if hasattr(self, "_act_toggle_log") and self._act_toggle_log.isChecked() != vis:
+            self._act_toggle_log.blockSignals(True)
+            self._act_toggle_log.setChecked(vis)
+            self._act_toggle_log.blockSignals(False)
 
     def _append_log(self, line: str) -> None:
         self.log_box.appendPlainText(line.rstrip())
@@ -8956,7 +9110,9 @@ class AtomicStudioQtWindow(QMainWindow):
             if "show_hbonds" in recipe:
                 self.chk_hbonds.setChecked(bool(recipe["show_hbonds"]))
             if "dark_backdrop" in recipe:
-                self.combo_backdrop.setCurrentText("Dark" if recipe["dark_backdrop"] else "Light")
+                bd_lbl = "Dark" if recipe["dark_backdrop"] else "White"
+                self._user_backdrop_choice = bd_lbl
+                self.combo_backdrop.setCurrentText(bd_lbl)
             if isinstance(recipe.get("custom_element_colors"), dict):
                 self._custom_element_colors = {str(k): str(v) for k, v in recipe["custom_element_colors"].items()}
             if isinstance(recipe.get("resolution"), list) and len(recipe["resolution"]) == 2:
@@ -8967,6 +9123,11 @@ class AtomicStudioQtWindow(QMainWindow):
         finally:
             for w in widgets:
                 w.blockSignals(False)
+
+        if "dark_backdrop" in recipe:
+            self.welcome_widget.set_backdrop_mode(self.backdrop_mode)
+            self.viewport.set_backdrop_mode(self.backdrop_mode)
+            self._sync_backdrop_dots()
 
         if self._structure_cache is not None:
             self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
@@ -8981,11 +9142,13 @@ class AtomicStudioQtWindow(QMainWindow):
                 if isinstance(t, list) and len(t) == 3:
                     self._vp_scene.target = np.asarray([float(v) for v in t], dtype=np.float64)
                 self._use_interactive_cam = True
-                self.viewport.set_scene(self._vp_scene, preserve_camera=True)
+                self.viewport.mark_geometry_dirty()
+                self.viewport.update()
+                self.viewport._overlay.update()
             self._record_history_snapshot()
             if trigger_preview:
                 self._request_blender_preview()
-        self.lbl_status.setText("Applied figure recipe")
+        self._flash_status("Applied figure recipe")
 
     def dropEvent(self, event: Any) -> None:
         urls = event.mimeData().urls()

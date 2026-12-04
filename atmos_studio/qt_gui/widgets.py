@@ -648,7 +648,7 @@ class TopModeBar(QWidget):
         if not vis:
             return []
         fm = QFontMetrics(_px_font(self.font(), 12, QFont.Weight.DemiBold))
-        return [(idx, label, tip, float(fm.horizontalAdvance(label) + 18)) for idx, label, tip in vis]
+        return [(idx, label, tip, float(fm.horizontalAdvance(label) + 12)) for idx, label, tip in vis]
 
     def _segment_rects(self) -> list[tuple[int, str, str, QRectF]]:
         nat = self._natural_segment_widths()
@@ -670,12 +670,12 @@ class TopModeBar(QWidget):
     def sizeHint(self) -> QSize:
         nat = self._natural_segment_widths()
         total_w = int(math.ceil(sum(w for _, _, _, w in nat) + 6.0)) if nat else 120
-        return QSize(min(344, total_w), 32)
+        return QSize(min(348, total_w), 32)
 
     def minimumSizeHint(self) -> QSize:
         nat = self._natural_segment_widths()
         total_w = int(math.ceil(sum(w for _, _, _, w in nat) + 6.0)) if nat else 120
-        return QSize(min(220, total_w), 32)
+        return QSize(min(188, total_w), 32)
 
     def set_tab_visible(self, tab_idx: int, visible: bool) -> None:
         val = bool(visible)
@@ -752,7 +752,9 @@ class TopModeBar(QWidget):
             p.setBrush(QColor("#27323D"))
             p.drawRoundedRect(QRectF(ax, active_seg.top(), aw, active_seg.height()), 7.0, 7.0)
 
-        f = _px_font(self.font(), 12, QFont.Weight.Medium)
+        nat_sum = sum(w for _, _, _, w in self._natural_segment_widths())
+        px_sz = 11 if (self.width() > 20 and (self.width() - 6.0) < nat_sum * 0.92) else 12
+        f = _px_font(self.font(), px_sz, QFont.Weight.Medium)
         for i, (idx, label, _tip, rect) in enumerate(segs):
             selected = self._inspector_open and idx == self._active_idx
             if i == self._hover_pos and not selected:
@@ -770,6 +772,7 @@ class KeyLightHemisphereWidget(QWidget):
 
     light_changed = Signal(float, float)
     light_committed = Signal(float, float)
+    reset_requested = Signal()
 
     def __init__(
         self,
@@ -854,8 +857,7 @@ class KeyLightHemisphereWidget(QWidget):
             self._azimuth = DEFAULT_KEY_LIGHT_AZIMUTH
             self._elevation = DEFAULT_KEY_LIGHT_ELEVATION
             self.update()
-            self.light_changed.emit(self._azimuth, self._elevation)
-            self.light_committed.emit(self._azimuth, self._elevation)
+            self.reset_requested.emit()
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
@@ -923,6 +925,7 @@ class _AngleValueCell(QWidget):
     """Click-to-edit / horizontal drag-scrub numeric angle cell (zero spinbox arrows)."""
 
     valueChanged = Signal(float)
+    valueCommitted = Signal(float)
 
     def __init__(
         self,
@@ -989,10 +992,13 @@ class _AngleValueCell(QWidget):
             return
         raw = self._editor.text().strip().rstrip("°").strip()
         self._editor.hide()
+        prev = self._value
         try:
             self.setValue(float(raw))
         except ValueError:
-            pass
+            return
+        if abs(self._value - prev) > 1e-4 and not self.signalsBlocked():
+            self.valueCommitted.emit(self._value)
 
     def enterEvent(self, event: Any) -> None:
         self._hovered = True
@@ -1032,6 +1038,8 @@ class _AngleValueCell(QWidget):
             self._dragging = False
             if not was_moved:
                 self._open_editor()
+            elif abs(self._value - self._drag_start_val) > 1e-4 and not self.signalsBlocked():
+                self.valueCommitted.emit(self._value)
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -1122,7 +1130,11 @@ class BackdropDotPicker(QWidget):
                 self._active = label
                 self.update()
                 return
-        self._active = str(text)
+        self._active = ""
+        self.update()
+
+    def clearSelection(self) -> None:
+        self._active = ""
         self.update()
 
     def _dot_centers(self) -> list[tuple[float, float, str]]:
@@ -1298,8 +1310,6 @@ class DocumentPillButton(QPushButton):
         self._subtitle: str = "CIF · POSCAR · XYZ"
         self._hovered: bool = False
         self.setFixedHeight(36)
-        self.setMinimumWidth(96)
-        self.setMaximumWidth(210)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)

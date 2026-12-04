@@ -146,12 +146,12 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(parsed.backend, "qt")
 
             # 8. Zero widget clipping inside right inspector & top unified bar at 1024x768 and 1440x900
-            win.switch_tab("scene")
+            win.switch_tab("render")
             self.app.processEvents()
             for width, height in ((1024, 768), (1440, 900)):
                 win.resize(width, height)
                 self.app.processEvents()
-                for btn in (win.btn_open, win.btn_render, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_more, win.btn_toggle_inspector):
+                for btn in (win.btn_open, win.btn_render, win.btn_render_menu, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_more, win.btn_toggle_inspector):
                     self.assertTrue(btn.isVisible())
                     self.assertGreaterEqual(btn.width(), btn.sizeHint().width() - 4, f"Clipped width on {btn.text() or btn.toolTip()} at {width}x{height}")
                     self.assertGreaterEqual(btn.height(), btn.sizeHint().height() - 2, f"Clipped height on {btn.text() or btn.toolTip()} at {width}x{height}")
@@ -1733,6 +1733,160 @@ class TestQtGui(unittest.TestCase):
             win._clear_selection()
             self.app.processEvents()
             self.assertTrue(win.selection_strip.isHidden())
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_bugfix_toast_review_copy_pills_and_dedup_sync(self) -> None:
+        import tempfile
+        from unittest.mock import patch
+        import numpy as np
+        from PIL import Image
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+        from atmos_studio.viewport3d import render_reference_axes_overlay
+
+        cu_cif = Path(__file__).resolve().parents[1] / "examples" / "fcc_cu_bulk.cif"
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win.resize(1280, 820)
+            win.show()
+            self.app.processEvents()
+
+            # 1. Deduplicated surfaces & tab index preservation
+            self.assertEqual(win.tabs.tabText(3), "Agent")
+            self.assertEqual(win.tabs.tabText(4), "Examples")
+            self.assertEqual(win.tabs.tabText(5), "Render")
+            for dead_attr in ("btn_recent", "btn_fit", "btn_save_view", "btn_shortcuts", "btn_log", "btn_save_pack", "btn_top_side", "btn_batch", "btn_blender", "btn_folder"):
+                self.assertFalse(hasattr(win, dead_attr), f"Duplicate widget {dead_attr} should be removed")
+            more_titles = [a.text() for a in win._more_menu.actions() if a.text()]
+            self.assertNotIn("Render & Export", more_titles)
+            self.assertFalse(any("Save View" in t for t in more_titles))
+
+            # Safe companion-pack UI handler before any structure is loaded (B11) & non-busy status toast (B1)
+            win._on_save_companion_pack()
+            self.assertFalse(win.status_toast.isHidden())
+            self.assertIn("Load a structure", win.lbl_status.text())
+            win._on_toast_timeout()
+            self.assertTrue(win.status_toast.isHidden())
+
+            # Hidden Examples tab guard in switch_tab (B15)
+            win.set_examples_tab_visible(False)
+            win.toggle_inspector(False)
+            win.switch_tab("examples")
+            self.assertTrue(win._inspector_open)
+            self.assertEqual(win.tabs.currentIndex(), 0)
+            win.set_examples_tab_visible(True)
+
+            # 2. Backdrop dots, atom_style geometry sync, and figure recipe "White" fix (B8, B9, B10)
+            win.apply_settings_dict({"backdrop": "White", "atom_style": "Licorice", "save_bg": "Dark"}, persist=False)
+            self.assertEqual(win.backdrop_dots.currentText(), "White")
+            self.assertEqual(win.slider_scale.value(), 45)
+            self.assertEqual(win.combo_bonds.currentText(), "table")
+            self.assertTrue(win._save_bg_actions["Dark"].isChecked())
+
+            win.open_path(str(cu_cif))
+            ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
+            self.assertTrue(ok)
+
+            win.apply_figure_recipe({"dark_backdrop": False, "camera": {"quat": [1.0, 0.0, 0.0, 0.0], "ortho_scale": 14.0}}, trigger_preview=False)
+            self.assertEqual(win.combo_backdrop.currentText(), "White")
+            self.assertEqual(win.backdrop_dots.currentText(), "White")
+
+            # 3. AngleReadoutCard live scrub vs single-commit Undo & hemisphere double-click reset (B7, B13)
+            depth_before = len(win._history)
+            win.spin_key_azimuth.setValue(60.0)
+            win.spin_key_azimuth.setValue(75.0)
+            self.assertEqual(len(win._history), depth_before)
+            self.assertAlmostEqual(float(win._key_light_azimuth), 75.0, places=1)
+            win.spin_key_azimuth.valueCommitted.emit(75.0)
+            self.assertEqual(len(win._history), depth_before + 1)
+            win.key_light_hemisphere.reset_requested.emit()
+            self.assertIsNone(win._key_light_azimuth)
+
+            # 4. Context-aware selection_strip vs Selection tab & mutual exclusion with review_strip (B2, B3, B4, B5, B16, D10)
+            win.switch_tab("view")
+            win._on_gl_atom_clicked(0, False)
+            win._on_gl_atom_clicked(1, True)
+            self.app.processEvents()
+            self.assertFalse(win.selection_strip.isHidden())
+            win.switch_tab("select")
+            self.app.processEvents()
+            self.assertTrue(win.selection_strip.isHidden())
+            win.toggle_inspector(False)
+            self.app.processEvents()
+            self.assertFalse(win.selection_strip.isHidden())
+
+            win.chk_show_legend.setChecked(True)
+            with tempfile.TemporaryDirectory() as tmp:
+                out_png = Path(tmp) / "review_test.png"
+                Image.new("RGBA", (240, 240), (0, 0, 0, 0)).save(out_png)
+                win._render_snap = {
+                    "vp": win._vp_scene,
+                    "res_w": 240,
+                    "res_h": 240,
+                    "dpi": 600,
+                    "save_bg": "white",
+                    "dark_backdrop": False,
+                    "scale_bar": False,
+                    "show_axes": False,
+                    "labels": False,
+                    "show_legend": True,
+                    "sel_outline": False,
+                }
+                # Mutate live window resolution mid-render to verify snapshot text accuracy (B16)
+                win._res_w, win._res_h, win._target_dpi = 1400, 1400, 300
+                win._on_render_done("render", 0, str(out_png))
+                self.app.processEvents()
+
+                self.assertFalse(win.review_strip.isHidden())
+                self.assertTrue(win.selection_strip.isHidden())
+                self.assertIn("240×240", win.lbl_review_info.text())
+                self.assertIn("600 DPI", win.lbl_review_info.text())
+
+                # Right-click press/release without drag preserves High-Res review & Copy copies composited PNG (B4, B5)
+                rp = QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(120.0, 120.0),
+                    QPointF(120.0, 120.0),
+                    Qt.MouseButton.RightButton,
+                    Qt.MouseButton.RightButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+                rr = QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    QPointF(120.0, 120.0),
+                    QPointF(120.0, 120.0),
+                    Qt.MouseButton.RightButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+                win.viewport.mousePressEvent(rp)
+                win.viewport.mouseReleaseEvent(rr)
+                self.assertTrue(win.viewport.has_blender_preview())
+                self.assertFalse(win.review_strip.isHidden())
+
+                copied_imgs: list[Any] = []
+                with patch("atmos_studio.qt_gui.window.copy_pil_image_to_clipboard", side_effect=lambda im: (copied_imgs.append(im), True)[1]):
+                    win._on_copy_image()
+                self.assertEqual(len(copied_imgs), 1)
+                arr_cp = np.asarray(copied_imgs[0])
+                # White export background + top-left legend overlay must be present in copied image
+                self.assertEqual(tuple(arr_cp[230, 230, :3]), (255, 255, 255))
+                self.assertGreater(int(np.count_nonzero(arr_cp[:110, :130, 0] < 245)), 40)
+
+                # Camera change exits review_strip and restores selection_strip (B3)
+                win._on_gl_camera_changed()
+                self.assertTrue(win.review_strip.isHidden())
+                self.assertFalse(win.selection_strip.isHidden())
+
+            # 5. Exported Reference Axes edge clamping prevents negative paste clipping (B6)
+            edge_img = Image.new("RGBA", (600, 600), (0, 0, 0, 0))
+            cx, cy, _r = render_reference_axes_overlay(edge_img, (1.0, 0.0, 0.0, 0.0), axes_pos=(0.05, 0.05), show_disc=False)
+            self.assertGreaterEqual(cx, 50.0)
+            self.assertGreaterEqual(cy, 50.0)
         finally:
             win.close()
             self.app.processEvents()

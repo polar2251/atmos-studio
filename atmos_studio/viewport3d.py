@@ -388,15 +388,15 @@ def render_reference_axes_overlay(
     tw, th = target_img.size
     u = max(0.05, min(0.95, float(axes_pos[0])))
     v = max(0.05, min(0.95, float(axes_pos[1])))
-    cx = u * tw
-    cy = v * th
 
     arm_len = float(arm_px) if arm_px is not None else max(22.0, min(tw, th) * 0.060)
     if not _HAS_PIL:
-        return cx, cy, max(34.0, arm_len * 1.15)
+        return u * tw, v * th, max(34.0, arm_len * 1.15)
 
     ss = 1
     box_half = int(math.ceil(arm_len * 1.48))
+    cx = max(float(box_half), min(float(tw - box_half), u * tw)) if tw > box_half * 2 else (u * tw)
+    cy = max(float(box_half), min(float(th - box_half), v * th)) if th > box_half * 2 else (v * th)
     size_ss = box_half * 2 * ss
     badge = Image.new("RGBA", (size_ss, size_ss), (0, 0, 0, 0))
     draw = ImageDraw.Draw(badge, "RGBA")
