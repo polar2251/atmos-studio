@@ -411,7 +411,7 @@ def inspect_structure_summary(
     return f"{formula} | {len(atoms)} atoms ({elems}) | no periodic cell"
 
 
-REPORT_EMAIL = "yeol1389@gmail.com"
+REPORT_EMAIL = "yeol.research@gmail.com"
 REPORT_GITHUB_ISSUES_URL = "https://github.com/polar2251/atmos-studio/issues/new"
 
 

@@ -551,7 +551,7 @@ class TestCoreModules(unittest.TestCase):
         self.assertIn("gemini-flash-latest", err3)
 
     def test_bug_report_payload_builder_and_key_redaction(self) -> None:
-        self.assertEqual(core.REPORT_EMAIL, "yeol1389@gmail.com")
+        self.assertEqual(core.REPORT_EMAIL, "yeol.research@gmail.com")
         payload = core.build_bug_report_payload(
             category="AI Agent / Model Issue",
             summary="Gemini 503 with key AIzaSySecretToken1234567890",
@@ -559,10 +559,10 @@ class TestCoreModules(unittest.TestCase):
             diagnostics={"atmos_version": "0.1.0", "last_error": "HTTP 503"},
             include_diagnostics=True,
         )
-        self.assertEqual(payload["recipient"], "yeol1389@gmail.com")
-        self.assertTrue(payload["mailto_url"].startswith("mailto:yeol1389@gmail.com?"))
+        self.assertEqual(payload["recipient"], "yeol.research@gmail.com")
+        self.assertTrue(payload["mailto_url"].startswith("mailto:yeol.research@gmail.com?"))
         self.assertIn("mail.google.com/mail/", payload["gmail_url"])
-        self.assertIn("yeol1389%40gmail.com", payload["gmail_url"])
+        self.assertIn("yeol.research%40gmail.com", payload["gmail_url"])
         self.assertTrue(payload["github_issue_url"].startswith("https://github.com/polar2251/atmos-studio/issues/new?"))
         self.assertNotIn("AIzaSySecretToken1234567890", payload["body"])
         self.assertNotIn("sk-projSecretToken9876543210abcdef", payload["body"])
