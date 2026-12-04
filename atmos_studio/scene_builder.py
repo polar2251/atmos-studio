@@ -1091,10 +1091,52 @@ def _create_configured_light(
     col.objects.link(lobj)
 
 
+def _orient_atomic_sun(
+    sun_obj: bpy.types.Object,
+    target: Vector,
+    sun_cfg: dict[str, Any],
+    cam_obj: bpy.types.Object | None = None,
+) -> None:
+    """Aim ``AtomicSun`` from camera-space Key Light Hemisphere angles or legacy offset/rotation."""
+    az_raw = sun_cfg.get("key_light_azimuth")
+    el_raw = sun_cfg.get("key_light_elevation")
+    if az_raw is not None and el_raw is not None:
+        el = math.radians(max(5.0, min(89.0, float(el_raw))))
+        az = math.radians(float(az_raw))
+        lx = math.cos(el) * math.cos(az)
+        ly = math.cos(el) * math.sin(az)
+        lz = math.sin(el)
+        if cam_obj is not None:
+            rot_m = (
+                cam_obj.rotation_quaternion.to_matrix()
+                if cam_obj.rotation_mode == "QUATERNION"
+                else cam_obj.rotation_euler.to_matrix()
+            )
+            cam_right = Vector((rot_m[0][0], rot_m[1][0], rot_m[2][0])).normalized()
+            cam_up = Vector((rot_m[0][1], rot_m[1][1], rot_m[2][1])).normalized()
+            cam_back = Vector((rot_m[0][2], rot_m[1][2], rot_m[2][2])).normalized()
+            world_dir = (cam_right * lx + cam_up * ly + cam_back * lz).normalized()
+        else:
+            world_dir = Vector((lx, ly, lz)).normalized()
+        sun_obj.location = target + world_dir * 25.0
+        sun_obj.rotation_mode = "QUATERNION"
+        sun_obj.rotation_quaternion = (-world_dir).to_track_quat("-Z", "Y")
+    elif isinstance(sun_cfg.get("offset"), (list, tuple)) and len(sun_cfg["offset"]) == 3:
+        off = Vector(sun_cfg["offset"])
+        sun_obj.location = target + off
+        if off.length > 1e-6:
+            sun_obj.rotation_mode = "QUATERNION"
+            sun_obj.rotation_quaternion = (-off.normalized()).to_track_quat("-Z", "Y")
+    else:
+        rot_deg = sun_cfg.get("rotation_deg", [35.0, -20.0, 30.0])
+        sun_obj.rotation_euler = tuple(math.radians(float(a)) for a in rot_deg)
+
+
 def setup_lighting(
     col: bpy.types.Collection,
     target: Vector,
     style: dict[str, Any],
+    cam_obj: bpy.types.Object | None = None,
 ) -> None:
     """Create Sun key light, Area fill, optional Rim light, and optional ``extra_lights`` aimed at ``target``."""
     light_cfg = style.get("lighting", {})
@@ -1107,15 +1149,7 @@ def setup_lighting(
         if "angle_deg" in sun_cfg and hasattr(sun_data, "angle"):
             sun_data.angle = math.radians(float(sun_cfg["angle_deg"]))
         sun_obj = bpy.data.objects.new("AtomicSun", sun_data)
-        if isinstance(sun_cfg.get("offset"), (list, tuple)) and len(sun_cfg["offset"]) == 3:
-            off = Vector(sun_cfg["offset"])
-            sun_obj.location = target + off
-            if off.length > 1e-6:
-                sun_obj.rotation_mode = "QUATERNION"
-                sun_obj.rotation_quaternion = (-off.normalized()).to_track_quat("-Z", "Y")
-        else:
-            rot_deg = sun_cfg.get("rotation_deg", [35.0, -20.0, 30.0])
-            sun_obj.rotation_euler = tuple(math.radians(float(a)) for a in rot_deg)
+        _orient_atomic_sun(sun_obj, target, sun_cfg, cam_obj=cam_obj)
         col.objects.link(sun_obj)
 
     fill_cfg = light_cfg.get("fill", {})
@@ -1931,7 +1965,7 @@ def build_scene(
         style=style,
         fit_override=fit_override,
     )
-    setup_lighting(col, target=target, style=style)
+    setup_lighting(col, target=target, style=style, cam_obj=cam_obj)
     return framing_data
 
 
@@ -2185,6 +2219,10 @@ def run_preview_server() -> None:
                     style=style,
                     fit_override=bool(cmd.get("fit_view", False)),
                 )
+                sun_obj = bpy.data.objects.get("AtomicSun")
+                sun_cfg = (style.get("lighting") or {}).get("sun") if isinstance(style.get("lighting"), dict) else None
+                if sun_obj is not None and isinstance(sun_cfg, dict) and sun_cfg.get("key_light_azimuth") is not None:
+                    _orient_atomic_sun(sun_obj, Vector(cached_framing["target"]), sun_cfg, cam_obj=scene.camera)
 
             if not is_final and draft_fast:
                 _apply_fast_preview_cycles_settings(scene)

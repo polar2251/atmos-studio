@@ -832,6 +832,8 @@ class ViewportScene:
     camera_sensor_width: float = 36.0
     camera_sensor_height: float = 24.0
     dof_fstop: float | None = None
+    key_light_azimuth: float | None = None
+    key_light_elevation: float | None = None
     _sprite_keys: list[str] = field(default_factory=list)
     _sprite_specs: dict[str, tuple[str, float, float, float, float, float, float, bool]] = field(default_factory=dict, repr=False)
     _bond_cache_key: Any = field(default=None, repr=False)
@@ -1197,6 +1199,20 @@ class ViewportScene:
             atom_roughnesses=atom_roughnesses,
             camera_type=str(cam_cfg.get("type", "ORTHO")).upper(),
             dof_fstop=dof_fstop,
+            key_light_azimuth=(
+                float(style.get("lighting", {}).get("sun", {})["key_light_azimuth"])
+                if isinstance(style.get("lighting"), dict)
+                and isinstance(style.get("lighting", {}).get("sun"), dict)
+                and style.get("lighting", {}).get("sun", {}).get("key_light_azimuth") is not None
+                else None
+            ),
+            key_light_elevation=(
+                float(style.get("lighting", {}).get("sun", {})["key_light_elevation"])
+                if isinstance(style.get("lighting"), dict)
+                and isinstance(style.get("lighting", {}).get("sun"), dict)
+                and style.get("lighting", {}).get("sun", {}).get("key_light_elevation") is not None
+                else None
+            ),
             _sprite_keys=sprite_keys,
             _sprite_specs=sprite_specs,
         )

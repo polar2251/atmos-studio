@@ -157,9 +157,9 @@ class TestQtGui(unittest.TestCase):
                     self.assertTrue(cmb.isVisible())
                     self.assertGreaterEqual(cmb.height(), cmb.sizeHint().height() - 2)
                 self.assertLessEqual(
-                    abs(win.splitter.sizes()[0] - win.sidebar.width()),
+                    abs(win.splitter.sizes()[1] - win.sidebar.width()),
                     2,
-                    f"Empty gap between sidebar and workspace at {width}x{height}",
+                    f"Empty gap between right inspector and workspace at {width}x{height}",
                 )
         finally:
             win.close()
@@ -1662,6 +1662,75 @@ class TestQtGui(unittest.TestCase):
                 Image.new("RGBA", (320, 180), (15, 20, 25, 255)).save(panel_png)
                 win._on_panel_done(0, str(panel_png), "")
                 self.assertTrue(win.viewport._preview_has_baked_overlays)
+                self.assertFalse(win.review_strip.isHidden())
+                win._on_back_to_live_3d()
+                self.assertTrue(win.review_strip.isHidden())
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_modern_right_inspector_key_light_hemisphere_and_visual_pickers(self) -> None:
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+        from atmos_studio.qt_gui.widgets import (
+            FinishSpherePicker,
+            KeyLightHemisphereWidget,
+            PaletteSwatchPicker,
+            SegmentedControl,
+            key_light_direction_cam,
+        )
+
+        cu_cif = Path(__file__).resolve().parents[1] / "examples" / "fcc_cu_bulk.cif"
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        try:
+            win.resize(1440, 900)
+            win.show()
+            self.app.processEvents()
+
+            self.assertIsInstance(win.combo_atom_style, SegmentedControl)
+            self.assertIsInstance(win.combo_texture, FinishSpherePicker)
+            self.assertIsInstance(win.combo_palette, PaletteSwatchPicker)
+            self.assertIsInstance(win.key_light_hemisphere, KeyLightHemisphereWidget)
+
+            win.open_path(str(cu_cif))
+            ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
+            self.assertTrue(ok)
+            self.assertIn("Cu", win.combo_palette._symbols)
+
+            # Right Inspector collapse/expand gives 100% width to workspace
+            win.toggle_inspector(False)
+            self.app.processEvents()
+            self.assertTrue(win.sidebar.isHidden())
+            win.toggle_inspector(True)
+            self.app.processEvents()
+            self.assertFalse(win.sidebar.isHidden())
+
+            # Key Light Hemisphere drag & commit propagates to GL scene, style dict, finish spheres, and Undo
+            win._on_key_light_committed(42.5, 58.0)
+            self.app.processEvents()
+            self.assertAlmostEqual(float(win._key_light_azimuth), 42.5, places=1)
+            self.assertAlmostEqual(float(win._key_light_elevation), 58.0, places=1)
+            self.assertAlmostEqual(float(win._vp_scene.key_light_azimuth), 42.5, places=1)
+            st = win._resolve_style_dict()
+            self.assertAlmostEqual(float(st["lighting"]["sun"]["key_light_azimuth"]), 42.5, places=1)
+            self.assertAlmostEqual(float(st["lighting"]["sun"]["key_light_elevation"]), 58.0, places=1)
+            lx, ly, lz = key_light_direction_cam(42.5, 58.0)
+            self.assertAlmostEqual(lx * lx + ly * ly + lz * lz, 1.0, places=5)
+
+            win.undo()
+            self.app.processEvents()
+            self.assertIsNone(win._key_light_azimuth)
+
+            # Selection context strip & scope label react to atom selection
+            self.assertEqual(win.lbl_scope.text(), "Scope: Scene")
+            self.assertTrue(win.selection_strip.isHidden())
+            win._on_gl_atom_clicked(0, False)
+            win._on_gl_atom_clicked(1, True)
+            self.app.processEvents()
+            self.assertEqual(win.lbl_scope.text(), "Scope: Selected (2)")
+            self.assertFalse(win.selection_strip.isHidden())
+            win._clear_selection()
+            self.app.processEvents()
+            self.assertTrue(win.selection_strip.isHidden())
         finally:
             win.close()
             self.app.processEvents()

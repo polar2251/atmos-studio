@@ -39,9 +39,11 @@ from PySide6.QtGui import (
     QIcon,
     QKeySequence,
     QPainter,
+    QPainterPath,
     QPen,
     QPixmap,
     QPolygonF,
+    QRadialGradient,
     QShortcut,
 )
 from PySide6.QtWidgets import (
@@ -69,6 +71,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QSplitter,
@@ -144,6 +147,22 @@ from atmos_studio.qt_gui.gl_viewport import (
     draw_checkerboard,
     draw_cover_pixmap,
     pil_to_qpixmap,
+)
+from atmos_studio.qt_gui.theme import PALETTE, apply_native_dark_titlebar
+from atmos_studio.qt_gui.widgets import (
+    DEFAULT_KEY_LIGHT_AZIMUTH,
+    DEFAULT_KEY_LIGHT_ELEVATION,
+    ClickToEditValueLabel,
+    FinishSpherePicker,
+    HairlineDivider,
+    KeyLightHemisphereWidget,
+    PaletteSwatchPicker,
+    SectionHeader,
+    SegmentedControl,
+    SleekSlider,
+    StyledComboBox,
+    ToggleSwitch,
+    TonalToggleChip,
 )
 from atmos_studio.viewport3d import (
     ViewportScene,
@@ -457,6 +476,47 @@ def _make_settings_gear_icon(size: int = 16, color_hex: str = "#CBD5E1") -> QIco
     p.setPen(QPen(col, 1.15))
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.drawEllipse(QPointF(cx, cy), hole_r, hole_r)
+    p.end()
+    return QIcon(pix)
+
+
+def _make_chevron_down_icon(size: int = 14, color_hex: str = "#9AA8B4") -> QIcon:
+    """Draw a crisp single down-chevron icon (avoids duplicate QToolButton menu arrows)."""
+    dpr = 2.0
+    side = int(round(size * dpr))
+    pix = QPixmap(side, side)
+    pix.setDevicePixelRatio(dpr)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    cx, cy = size * 0.5, size * 0.52
+    path = QPainterPath()
+    path.moveTo(cx - size * 0.24, cy - size * 0.12)
+    path.lineTo(cx, cy + size * 0.14)
+    path.lineTo(cx + size * 0.24, cy - size * 0.12)
+    p.setPen(QPen(QColor(color_hex), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawPath(path)
+    p.end()
+    return QIcon(pix)
+
+
+def _make_inspector_toggle_icon(size: int = 15, color_hex: str = "#9AA8B4") -> QIcon:
+    """Draw a clean macOS-style right-inspector toggle icon."""
+    dpr = 2.0
+    side = int(round(size * dpr))
+    pix = QPixmap(side, side)
+    pix.setDevicePixelRatio(dpr)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    col = QColor(color_hex)
+    r = QRectF(1.5, 2.2, size - 3.0, size - 4.4)
+    p.setPen(QPen(col, 1.35))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRoundedRect(r, 2.5, 2.5)
+    split_x = r.right() - r.width() * 0.34
+    p.drawLine(QPointF(split_x, r.top() + 0.8), QPointF(split_x, r.bottom() - 0.8))
     p.end()
     return QIcon(pix)
 
@@ -1274,12 +1334,12 @@ class _WelcomeScreen(QWidget):
 
         self.lbl_brand = QLabel("ATMOS  ·  Atomic Modeling Studio")
         self.lbl_brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_brand.setStyleSheet("font-size: 13pt; font-weight: 300; color: #94A3B8;")
+        self.lbl_brand.setStyleSheet(f"font-size: 11pt; font-weight: 600; color: {PALETTE['accent']};")
         layout.addWidget(self.lbl_brand)
 
         self.lbl_title = QLabel("Welcome")
         self.lbl_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_title.setStyleSheet("font-size: 38pt; font-weight: 300; color: #E6EDF3; margin-bottom: 6px;")
+        self.lbl_title.setStyleSheet(f"font-size: 32pt; font-weight: 600; color: {PALETTE['text']}; margin-bottom: 6px;")
         layout.addWidget(self.lbl_title)
 
         self.emblem_box = _WelcomeEmblemWidget(self)
@@ -1287,19 +1347,19 @@ class _WelcomeScreen(QWidget):
 
         self.lbl_prompt = QLabel("Drag & drop a structure file anywhere  ·  or click Open")
         self.lbl_prompt.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_prompt.setStyleSheet("font-size: 10pt; color: #CBD5E1; margin-top: 4px;")
+        self.lbl_prompt.setStyleSheet(f"font-size: 10pt; color: {PALETTE['text_muted']}; margin-top: 6px;")
         layout.addWidget(self.lbl_prompt)
 
         self.lbl_formats = QLabel("CIF  ·  POSCAR  ·  XYZ  ·  LAMMPS  ·  XSF  ·  view / style / recipe JSON")
         self.lbl_formats.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_formats.setStyleSheet("font-size: 8.5pt; color: #64748B; margin-bottom: 10px;")
+        self.lbl_formats.setStyleSheet(f"font-size: 8.5pt; color: {PALETTE['text_disabled']}; margin-bottom: 10px;")
         layout.addWidget(self.lbl_formats)
 
         self.sample_buttons: dict[str, QPushButton] = {}
 
         self.lbl_cite = QLabel("Using ATMOS in a publication? Please cite Lee & Kang, Data Intelligence Lab @ PNU")
         self.lbl_cite.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_cite.setStyleSheet("font-size: 8pt; color: #64748B; margin-top: 10px;")
+        self.lbl_cite.setStyleSheet(f"font-size: 8pt; color: {PALETTE['text_disabled']}; margin-top: 10px;")
         layout.addWidget(self.lbl_cite)
 
         layout.addStretch(3)
@@ -1329,15 +1389,15 @@ class _WelcomeScreen(QWidget):
             self._custom_bg_is_dark if self.backdrop_mode == "image" else (self.backdrop_mode == "dark")
         )
         if self.dark_backdrop:
-            self.lbl_brand.setStyleSheet("font-size: 13pt; font-weight: 300; color: #94A3B8;")
-            self.lbl_title.setStyleSheet("font-size: 38pt; font-weight: 300; color: #E6EDF3; margin-bottom: 6px;")
-            self.lbl_prompt.setStyleSheet("font-size: 10pt; color: #CBD5E1; margin-top: 4px;")
-            self.lbl_formats.setStyleSheet("font-size: 8.5pt; color: #64748B; margin-bottom: 10px;")
-            self.lbl_cite.setStyleSheet("font-size: 8pt; color: #64748B; margin-top: 10px;")
+            self.lbl_brand.setStyleSheet(f"font-size: 11pt; font-weight: 600; color: {PALETTE['accent']};")
+            self.lbl_title.setStyleSheet(f"font-size: 32pt; font-weight: 600; color: {PALETTE['text']}; margin-bottom: 6px;")
+            self.lbl_prompt.setStyleSheet(f"font-size: 10pt; color: {PALETTE['text_muted']}; margin-top: 6px;")
+            self.lbl_formats.setStyleSheet(f"font-size: 8.5pt; color: {PALETTE['text_disabled']}; margin-bottom: 10px;")
+            self.lbl_cite.setStyleSheet(f"font-size: 8pt; color: {PALETTE['text_disabled']}; margin-top: 10px;")
         else:
-            self.lbl_brand.setStyleSheet("font-size: 13pt; font-weight: 300; color: #475569;")
-            self.lbl_title.setStyleSheet("font-size: 38pt; font-weight: 300; color: #0F172A; margin-bottom: 6px;")
-            self.lbl_prompt.setStyleSheet("font-size: 10pt; color: #334155; margin-top: 4px;")
+            self.lbl_brand.setStyleSheet("font-size: 11pt; font-weight: 600; color: #2D7A78;")
+            self.lbl_title.setStyleSheet("font-size: 32pt; font-weight: 600; color: #0F172A; margin-bottom: 6px;")
+            self.lbl_prompt.setStyleSheet("font-size: 10pt; color: #334155; margin-top: 6px;")
             self.lbl_formats.setStyleSheet("font-size: 8.5pt; color: #475569; margin-bottom: 10px;")
             self.lbl_cite.setStyleSheet("font-size: 8pt; color: #475569; margin-top: 10px;")
         self.emblem_box.set_backdrop_mode(self.backdrop_mode)
@@ -1355,7 +1415,13 @@ class _WelcomeScreen(QWidget):
         elif self.backdrop_mode == "image" and self._custom_bg_pixmap is not None and not self._custom_bg_pixmap.isNull():
             draw_cover_pixmap(painter, QRectF(self.rect()), self._custom_bg_pixmap)
         else:
-            painter.fillRect(self.rect(), QColor("#0F1115"))
+            grad = QRadialGradient(
+                QPointF(self.width() * 0.5, self.height() * 0.46),
+                max(220.0, max(self.width(), self.height()) * 0.58),
+            )
+            grad.setColorAt(0.0, QColor("#151E27"))
+            grad.setColorAt(1.0, QColor(PALETTE["bg"]))
+            painter.fillRect(self.rect(), grad)
 
 
 class _CommandPaletteDialog(QDialog):
@@ -1507,6 +1573,11 @@ class AtomicStudioQtWindow(QMainWindow):
         self._ai_watching_provider_id: str = ""
         self._last_error_message: str = ""
         self._dof_focus_atoms: set[int] = set()
+        self._key_light_azimuth: float | None = None
+        self._key_light_elevation: float | None = None
+        self._dwm_applied: bool = False
+        self._inspector_open: bool = True
+        self._last_inspector_width: int = 304
         self._show_atoms: bool = True
         self._style_file_cache: dict[tuple[str, int], dict[str, Any]] = {}
         self._raw_preview_pil: Any = None
@@ -1613,188 +1684,127 @@ class AtomicStudioQtWindow(QMainWindow):
     def _build_ui(self) -> None:
         central = QWidget(self)
         self.setCentralWidget(central)
-        root_layout = QHBoxLayout(central)
+        root_layout = QVBoxLayout(central)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        self.splitter = QSplitter(Qt.Orientation.Horizontal, central)
-        root_layout.addWidget(self.splitter)
-
-        # ---- Left Sidebar ----
-        self.sidebar = QFrame(self.splitter)
-        self.sidebar.setObjectName("SidebarPanel")
-        self.sidebar.setMinimumWidth(296)
-        self.sidebar.setMaximumWidth(372)
-        sb_layout = QVBoxLayout(self.sidebar)
-        sb_layout.setContentsMargins(10, 10, 10, 10)
-        sb_layout.setSpacing(8)
-
-        # FILE header
-        file_hdr = QLabel("FILE")
-        file_hdr.setObjectName("SectionHeader")
-        sb_layout.addWidget(file_hdr)
-
-        file_row = QHBoxLayout()
-        file_row.setSpacing(5)
-        self.entry_input = QLineEdit()
-        self.entry_input.setPlaceholderText("Select or drop CIF / POSCAR / XYZ...")
-        self.entry_input.returnPressed.connect(self._on_input_entered)
-        self.btn_open = QPushButton("Open")
-        self.btn_open.setToolTip("Open structure file (Ctrl+O)")
-        self.btn_open.clicked.connect(self._browse_input)
-        self.btn_recent = QToolButton()
-        self.btn_recent.setText("▾")
-        self.btn_recent.setToolTip("Recent structure files")
-        self.btn_recent.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self._recent_menu = QMenu(self.btn_recent)
-        self.btn_recent.setMenu(self._recent_menu)
-        file_row.addWidget(self.entry_input, 1)
-        file_row.addWidget(self.btn_open)
-        file_row.addWidget(self.btn_recent)
-        sb_layout.addLayout(file_row)
-
-        self.lammps_row_widget = QWidget()
-        lm_lay = QHBoxLayout(self.lammps_row_widget)
-        lm_lay.setContentsMargins(0, 0, 0, 0)
-        lm_lay.setSpacing(5)
-        lbl_tm = QLabel("Types")
-        lbl_tm.setObjectName("MutedLabel")
-        self.entry_type_map = QLineEdit()
-        self.entry_type_map.setPlaceholderText("LAMMPS type map: 1=Pt,2=C,3=O")
-        self.entry_type_map.setToolTip("Optional element mapping for LAMMPS data/dump numeric atom types")
-        self.entry_type_map.editingFinished.connect(self._schedule_inspect)
-        lm_lay.addWidget(lbl_tm)
-        lm_lay.addWidget(self.entry_type_map, 1)
-        self.lammps_row_widget.hide()
-        sb_layout.addWidget(self.lammps_row_widget)
-
-        # Tabs: View / Select / Scene / Agent / Examples
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_view_tab(), "View")
-        self.tabs.addTab(self._build_select_tab(), "Select")
-        self.tabs.addTab(self._build_scene_tab(), "Scene")
-        self.tabs.addTab(self._build_ai_tab(), "Agent")
-        self._examples_tab_idx = self.tabs.addTab(self._build_dev_tab(), "Examples")
-        self.tabs.setTabVisible(self._examples_tab_idx, self._show_examples_tab)
-        self.tabs.currentChanged.connect(self._on_main_tab_changed)
-        sb_layout.addWidget(self.tabs, 1)
-
-        # Bottom Action Dock
-        save_bg_row = QHBoxLayout()
-        save_bg_row.setSpacing(6)
-        lbl_save_bg = QLabel("Save BG")
-        lbl_save_bg.setObjectName("MutedLabel")
-        self.combo_save_bg = QComboBox()
-        self.combo_save_bg.addItems(["Transparent", "Dark", "White", "Custom Image..."])
-        self.combo_save_bg.setMaxVisibleItems(8)
-        self.combo_save_bg.view().setMinimumHeight(128)
-        self.combo_save_bg.setCurrentText("Transparent")
-        self.combo_save_bg.setToolTip("Background used when saving PNG files (Transparent RGBA by default, or Custom Image)")
-        self.combo_save_bg.currentTextChanged.connect(self._on_save_bg_changed)
-        self.combo_save_bg.activated.connect(self._on_save_bg_activated)
-        save_bg_row.addWidget(lbl_save_bg)
-        save_bg_row.addWidget(self.combo_save_bg, 1)
-        sb_layout.addLayout(save_bg_row)
-
-        self.btn_render = QPushButton("Render High-Res PNG")
-        self.btn_render.setProperty("primary", "true")
-        self.btn_render.setToolTip("Render publication-grade PNG in Blender Cycles (Ctrl+R)")
-        self.btn_render.clicked.connect(self._on_render)
-        sb_layout.addWidget(self.btn_render)
-
-        sec_row = QHBoxLayout()
-        sec_row.setSpacing(5)
-        self.btn_top_side = QPushButton("Top+Side")
-        self.btn_top_side.setToolTip("Render Top and Side views stitched into one panel")
-        self.btn_top_side.clicked.connect(self._on_render_top_side_panel)
-        self.btn_batch = QPushButton("Batch...")
-        self.btn_batch.setToolTip("Batch render multiple structure files")
-        self.btn_batch.clicked.connect(self._on_batch_render)
-        self.btn_blender = QPushButton("Blender")
-        self.btn_blender.setToolTip("Open generated .blend scene in Blender")
-        self.btn_blender.clicked.connect(self._on_open_in_blender)
-        self.btn_folder = QPushButton("Folder")
-        self.btn_folder.setToolTip("Open output folder")
-        self.btn_folder.clicked.connect(self._on_open_folder)
-        for b in (self.btn_top_side, self.btn_batch, self.btn_blender, self.btn_folder):
-            sec_row.addWidget(b, 1)
-        sb_layout.addLayout(sec_row)
-
-        # ---- Right Workspace ----
-        workspace = QWidget(self.splitter)
-        ws_layout = QVBoxLayout(workspace)
-        ws_layout.setContentsMargins(0, 0, 0, 0)
-        ws_layout.setSpacing(0)
-
-        # Top Toolbar
-        tb = QFrame()
-        tb.setObjectName("ToolbarFrame")
+        # ---- Unified Borderless Top Bar (merges seamlessly with Win11 dark DWM titlebar) ----
+        tb = QFrame(central)
+        tb.setObjectName("TopUnifiedBar")
+        tb.setFixedHeight(40)
         tb_layout = QHBoxLayout(tb)
-        tb_layout.setContentsMargins(2, 3, 2, 3)
-        tb_layout.setSpacing(1)
+        tb_layout.setContentsMargins(12, 4, 10, 4)
+        tb_layout.setSpacing(4)
 
+        lbl_brand = QLabel("ATMOS")
+        lbl_brand.setObjectName("BrandLabel")
+        tb_layout.addWidget(lbl_brand)
+        tb_layout.addSpacing(8)
+
+        # Left Canvas Controls
         self.btn_fit = QPushButton("Fit")
+        self.btn_fit.setProperty("ghost", "true")
         self.btn_fit.setToolTip("Fit camera to structure (R or Home)")
         self.btn_fit.clicked.connect(self._on_fit_view)
         self.btn_save_view = QPushButton("Save View")
+        self.btn_save_view.setProperty("ghost", "true")
         self.btn_save_view.setToolTip("Export camera framing as view.json")
         self.btn_save_view.clicked.connect(self._on_save_view_json)
         self.btn_copy = QPushButton("Copy")
+        self.btn_copy.setProperty("ghost", "true")
         self.btn_copy.setToolTip("Copy current viewport or render to clipboard (Ctrl+C)")
         self.btn_copy.clicked.connect(self._on_copy_image)
-        lbl_bd = QLabel("Background")
-        lbl_bd.setToolTip("Viewport & welcome screen backdrop")
-        lbl_bd.setObjectName("MutedLabel")
-        self.combo_backdrop = QComboBox()
+        self.combo_backdrop = StyledComboBox()
         self.combo_backdrop.addItems(["Dark", "White", "Transparent", "Custom Image..."])
         self.combo_backdrop.setMinimumContentsLength(4)
-        self.combo_backdrop.setMaximumWidth(80)
+        self.combo_backdrop.setMaximumWidth(86)
         self.combo_backdrop.setMaxVisibleItems(8)
         self.combo_backdrop.view().setMinimumWidth(148)
         self.combo_backdrop.view().setMinimumHeight(128)
         self.combo_backdrop.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_backdrop.setCurrentText("Dark")
-        self.combo_backdrop.setToolTip("Viewport & welcome screen backdrop (Dark / White / Transparent mosaic / Custom Image)")
+        self.combo_backdrop.setToolTip("Viewport & welcome screen backdrop (Dark / White / Transparent / Custom Image)")
         self.combo_backdrop.currentTextChanged.connect(self._on_backdrop_changed)
         self.combo_backdrop.activated.connect(self._on_backdrop_activated)
 
+        for w_item in (self.btn_fit, self.btn_save_view, self.btn_copy, self.combo_backdrop):
+            tb_layout.addWidget(w_item)
+
+        tb_layout.addStretch(1)
+
+        # Right Utility Ghost Controls + Collapsible Inspector Toggle
         self.btn_undo = QPushButton("Undo")
+        self.btn_undo.setProperty("ghost", "true")
         self.btn_undo.setToolTip("Undo visual edit (Ctrl+Z)")
         self.btn_undo.clicked.connect(self.undo)
         self.btn_redo = QPushButton("Redo")
+        self.btn_redo.setProperty("ghost", "true")
         self.btn_redo.setToolTip("Redo visual edit (Ctrl+Y)")
         self.btn_redo.clicked.connect(self.redo)
         self.btn_cite = QPushButton("Cite")
+        self.btn_cite.setProperty("ghost", "true")
         self.btn_cite.setToolTip("How to cite ATMOS in publications (BibTeX)")
         self.btn_cite.clicked.connect(self._show_citation_dialog)
         self.btn_report = QPushButton("Report")
+        self.btn_report.setProperty("ghost", "true")
         self.btn_report.setToolTip(f"Report a bug or send feedback ({REPORT_EMAIL} / GitHub Issues)")
         self.btn_report.clicked.connect(self._show_report_dialog)
         self.btn_shortcuts = QPushButton("?")
+        self.btn_shortcuts.setProperty("ghost", "true")
         self.btn_shortcuts.setProperty("iconbtn", "true")
-        self.btn_shortcuts.setFixedSize(22, 24)
+        self.btn_shortcuts.setFixedSize(26, 26)
         self.btn_shortcuts.setToolTip("Show keyboard & mouse shortcuts (F1)")
         self.btn_shortcuts.clicked.connect(self._show_shortcuts_dialog)
         self.btn_log = QPushButton("Log")
+        self.btn_log.setProperty("ghost", "true")
         self.btn_log.setCheckable(True)
         self.btn_log.setToolTip("Toggle Blender Cycles output log")
         self.btn_log.toggled.connect(self._toggle_log_panel)
         self.btn_settings = QPushButton("")
-        self.btn_settings.setIcon(_make_settings_gear_icon(15))
+        self.btn_settings.setProperty("ghost", "true")
+        self.btn_settings.setIcon(_make_settings_gear_icon(15, PALETTE["text_muted"]))
         self.btn_settings.setIconSize(QSize(14, 14))
         self.btn_settings.setProperty("iconbtn", "true")
-        self.btn_settings.setFixedSize(22, 24)
+        self.btn_settings.setFixedSize(26, 26)
         self.btn_settings.setToolTip("Settings — Examples tab & Studio defaults (Ctrl+,)")
         self.btn_settings.clicked.connect(self._show_settings_dialog)
 
-        for w_item in (self.btn_fit, self.btn_save_view, self.btn_copy, lbl_bd, self.combo_backdrop):
-            tb_layout.addWidget(w_item)
-        tb_layout.addStretch(1)
-        for w_item in (self.btn_undo, self.btn_redo, self.btn_cite, self.btn_report, self.btn_shortcuts, self.btn_log, self.btn_settings):
-            tb_layout.addWidget(w_item)
-        ws_layout.addWidget(tb)
+        self.btn_toggle_inspector = QPushButton("")
+        self.btn_toggle_inspector.setProperty("ghost", "true")
+        self.btn_toggle_inspector.setProperty("iconbtn", "true")
+        self.btn_toggle_inspector.setCheckable(True)
+        self.btn_toggle_inspector.setChecked(True)
+        self.btn_toggle_inspector.setIcon(_make_inspector_toggle_icon(15, PALETTE["text_muted"]))
+        self.btn_toggle_inspector.setIconSize(QSize(15, 15))
+        self.btn_toggle_inspector.setFixedSize(26, 26)
+        self.btn_toggle_inspector.setToolTip("Show / Hide Right Inspector for full-width canvas (Ctrl+\\)")
+        self.btn_toggle_inspector.clicked.connect(self.toggle_inspector)
 
-        # Center stack: Welcome vs OpenGL 3D Viewport
+        for w_item in (
+            self.btn_undo,
+            self.btn_redo,
+            self.btn_cite,
+            self.btn_report,
+            self.btn_shortcuts,
+            self.btn_log,
+            self.btn_settings,
+            self.btn_toggle_inspector,
+        ):
+            tb_layout.addWidget(w_item)
+
+        root_layout.addWidget(tb)
+
+        # ---- Main Horizontal Splitter: [Full-Width 3D Canvas | Collapsible Right Inspector] ----
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, central)
+        self.splitter.setHandleWidth(2)
+        root_layout.addWidget(self.splitter, 1)
+
+        # ---- Left/Center Workspace (Full-Width 3D Viewport + Conditional Bottom Strips) ----
+        workspace = QWidget(self.splitter)
+        ws_layout = QVBoxLayout(workspace)
+        ws_layout.setContentsMargins(0, 0, 0, 0)
+        ws_layout.setSpacing(0)
+
         self.v_splitter = QSplitter(Qt.Orientation.Vertical)
         ws_layout.addWidget(self.v_splitter, 1)
 
@@ -1821,6 +1831,62 @@ class AtomicStudioQtWindow(QMainWindow):
         self.canvas_stack.addWidget(self.welcome_widget)
         center_v.addWidget(self.canvas_stack, 1)
 
+        # Conditional 1-line Selection Context Strip (shown only when atoms are selected)
+        self.selection_strip = QFrame()
+        self.selection_strip.setObjectName("ContextStrip")
+        sel_s_lay = QHBoxLayout(self.selection_strip)
+        sel_s_lay.setContentsMargins(12, 5, 12, 5)
+        sel_s_lay.setSpacing(6)
+        self.lbl_sel_strip = QLabel("")
+        self.lbl_sel_strip.setObjectName("MeasureLabel")
+        sel_s_lay.addWidget(self.lbl_sel_strip, 1)
+        self.btn_strip_pin = QPushButton("Pin Measure")
+        self.btn_strip_pin.setProperty("ghost", "true")
+        self.btn_strip_pin.clicked.connect(self._on_pin_measure)
+        self.btn_strip_spotlight = QPushButton("Spotlight")
+        self.btn_strip_spotlight.setProperty("ghost", "true")
+        self.btn_strip_spotlight.clicked.connect(self._apply_spotlight)
+        self.btn_strip_shell = QPushButton("Expand Shell")
+        self.btn_strip_shell.setProperty("ghost", "true")
+        self.btn_strip_shell.clicked.connect(self._on_expand_shell)
+        self.btn_strip_light = QPushButton("Set as Light")
+        self.btn_strip_light.setProperty("ghost", "true")
+        self.btn_strip_light.clicked.connect(self._on_set_selected_as_light)
+        self.btn_strip_clear = QPushButton("Clear")
+        self.btn_strip_clear.setProperty("ghost", "true")
+        self.btn_strip_clear.clicked.connect(self._clear_selection)
+        for b in (
+            self.btn_strip_pin,
+            self.btn_strip_spotlight,
+            self.btn_strip_shell,
+            self.btn_strip_light,
+            self.btn_strip_clear,
+        ):
+            sel_s_lay.addWidget(b)
+        self.selection_strip.hide()
+        center_v.addWidget(self.selection_strip)
+
+        # Conditional Render Review Strip (shown after High-Res / Top+Side render outside the figure)
+        self.review_strip = QFrame()
+        self.review_strip.setObjectName("ContextStrip")
+        rev_lay = QHBoxLayout(self.review_strip)
+        rev_lay.setContentsMargins(12, 5, 12, 5)
+        rev_lay.setSpacing(6)
+        self.lbl_review_info = QLabel("")
+        self.lbl_review_info.setObjectName("MutedLabel")
+        rev_lay.addWidget(self.lbl_review_info, 1)
+        btn_rev_blender = QPushButton("Open in Blender")
+        btn_rev_blender.clicked.connect(self._on_open_in_blender)
+        btn_rev_folder = QPushButton("Show in Folder")
+        btn_rev_folder.clicked.connect(self._on_open_folder)
+        btn_rev_live = QPushButton("Back to Live 3D")
+        btn_rev_live.setProperty("primary", "true")
+        btn_rev_live.clicked.connect(self._on_back_to_live_3d)
+        for b in (btn_rev_blender, btn_rev_folder, btn_rev_live):
+            rev_lay.addWidget(b)
+        self.review_strip.hide()
+        center_v.addWidget(self.review_strip)
+
         # Multi-frame trajectory strip (visible only when len(frames) > 1)
         self.traj_bar = QFrame()
         self.traj_bar.setObjectName("ToolbarFrame")
@@ -1828,20 +1894,22 @@ class AtomicStudioQtWindow(QMainWindow):
         traj_l.setContentsMargins(10, 4, 10, 4)
         traj_l.setSpacing(6)
         self.btn_prev_frame = QPushButton("◀")
+        self.btn_prev_frame.setProperty("ghost", "true")
         self.btn_prev_frame.setProperty("iconbtn", "true")
-        self.btn_prev_frame.setFixedSize(28, 26)
+        self.btn_prev_frame.setFixedSize(26, 24)
         self.btn_prev_frame.clicked.connect(lambda: self._step_frame(-1))
-        self.slider_frame = QSlider(Qt.Orientation.Horizontal)
+        self.slider_frame = SleekSlider(Qt.Orientation.Horizontal)
         self.slider_frame.setMinimum(0)
         self.slider_frame.setMaximum(0)
         self.slider_frame.valueChanged.connect(self._on_frame_slider_changed)
         self.slider_frame.sliderReleased.connect(self._request_blender_preview)
         self.btn_next_frame = QPushButton("▶")
+        self.btn_next_frame.setProperty("ghost", "true")
         self.btn_next_frame.setProperty("iconbtn", "true")
-        self.btn_next_frame.setFixedSize(28, 26)
+        self.btn_next_frame.setFixedSize(26, 24)
         self.btn_next_frame.clicked.connect(lambda: self._step_frame(1))
         self.btn_play_traj = QPushButton("Play")
-        self.btn_play_traj.setProperty("iconbtn", "true")
+        self.btn_play_traj.setProperty("ghost", "true")
         self.btn_play_traj.setCheckable(True)
         self.btn_play_traj.setToolTip("Play / Pause multi-frame trajectory")
         self.btn_play_traj.toggled.connect(self._toggle_traj_play)
@@ -1869,15 +1937,157 @@ class AtomicStudioQtWindow(QMainWindow):
         self.v_splitter.setStretchFactor(0, 5)
         self.v_splitter.setStretchFactor(1, 1)
 
-        self.splitter.addWidget(self.sidebar)
+        # ---- Collapsible Right Inspector (288-360px, Ctrl+\ to toggle full-width canvas) ----
+        self.sidebar = QFrame(self.splitter)
+        self.sidebar.setObjectName("SidebarPanel")
+        self.sidebar.setMinimumWidth(296)
+        self.sidebar.setMaximumWidth(368)
+        sb_layout = QVBoxLayout(self.sidebar)
+        sb_layout.setContentsMargins(12, 10, 12, 10)
+        sb_layout.setSpacing(8)
+
+        # Compact Document Row inside Right Inspector
+        doc_row = QHBoxLayout()
+        doc_row.setSpacing(5)
+        self.entry_input = QLineEdit()
+        self.entry_input.setObjectName("DocPathInput")
+        self.entry_input.setPlaceholderText("Drop CIF / POSCAR / XYZ...")
+        self.entry_input.returnPressed.connect(self._on_input_entered)
+        self.btn_open = QPushButton("Open")
+        self.btn_open.setToolTip("Open structure file (Ctrl+O)")
+        self.btn_open.clicked.connect(self._browse_input)
+        self.btn_recent = QToolButton()
+        self.btn_recent.setProperty("iconbtn", "true")
+        self.btn_recent.setIcon(_make_chevron_down_icon(14, PALETTE["text_muted"]))
+        self.btn_recent.setIconSize(QSize(14, 14))
+        self.btn_recent.setFixedSize(26, 26)
+        self.btn_recent.setToolTip("Recent structure files")
+        self.btn_recent.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._recent_menu = QMenu(self.btn_recent)
+        self.btn_recent.setMenu(self._recent_menu)
+        doc_row.addWidget(self.entry_input, 1)
+        doc_row.addWidget(self.btn_open)
+        doc_row.addWidget(self.btn_recent)
+        sb_layout.addLayout(doc_row)
+
+        # Apple-style Recessed Segmented Mode Strip for Right Inspector
+        nav_track = QFrame()
+        nav_track.setObjectName("InspectorNavTrack")
+        nav_l = QHBoxLayout(nav_track)
+        nav_l.setContentsMargins(3, 3, 3, 3)
+        nav_l.setSpacing(2)
+        self._nav_mode_buttons: dict[int, QPushButton] = {}
+        nav_specs = (
+            (0, "Style", "Appearance, material finish, palette & overlays"),
+            (2, "Light", "Key Light Hemisphere, Bokeh DOF, camera presets & supercell"),
+            (1, "Select", "Atom selection, opacity, measurements & per-atom overrides"),
+            (3, "Agent", "Studio Agent AI assistant"),
+            (4, "Ex", "Built-in example structures and presets"),
+        )
+        for tab_idx, label_txt, tip_txt in nav_specs:
+            nb = QPushButton(label_txt)
+            nb.setProperty("navtab", "true")
+            nb.setCheckable(True)
+            nb.setToolTip(tip_txt)
+            nb.clicked.connect(lambda _ch=False, i=tab_idx: self._on_nav_mode_clicked(i))
+            nav_l.addWidget(nb, 1)
+            self._nav_mode_buttons[tab_idx] = nb
+        sb_layout.addWidget(nav_track)
+
+        # Edit scope line (Scene vs Selected atoms)
+        scope_row = QHBoxLayout()
+        scope_row.setContentsMargins(2, 0, 2, 0)
+        self.lbl_scope = QLabel("Scope: Scene")
+        self.lbl_scope.setObjectName("ScopeLabel")
+        scope_row.addWidget(self.lbl_scope, 1)
+        sb_layout.addLayout(scope_row)
+
+        self.lammps_row_widget = QWidget()
+        lm_lay = QHBoxLayout(self.lammps_row_widget)
+        lm_lay.setContentsMargins(0, 0, 0, 0)
+        lm_lay.setSpacing(6)
+        lbl_tm = QLabel("Types")
+        lbl_tm.setObjectName("MutedLabel")
+        self.entry_type_map = QLineEdit()
+        self.entry_type_map.setPlaceholderText("LAMMPS type map: 1=Pt,2=C,3=O")
+        self.entry_type_map.setToolTip("Optional element mapping for LAMMPS data/dump numeric atom types")
+        self.entry_type_map.editingFinished.connect(self._schedule_inspect)
+        lm_lay.addWidget(lbl_tm)
+        lm_lay.addWidget(self.entry_type_map, 1)
+        self.lammps_row_widget.hide()
+        sb_layout.addWidget(self.lammps_row_widget)
+
+        # Stacked Inspector Pages (QTabWidget with hidden tabBar — driven cleanly by top bar mode pills)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_view_tab(), "View")
+        self.tabs.addTab(self._build_select_tab(), "Select")
+        self.tabs.addTab(self._build_scene_tab(), "Scene")
+        self.tabs.addTab(self._build_ai_tab(), "Agent")
+        self._examples_tab_idx = self.tabs.addTab(self._build_dev_tab(), "Examples")
+        self.tabs.setTabVisible(self._examples_tab_idx, self._show_examples_tab)
+        self.tabs.tabBar().hide()
+        self.tabs.currentChanged.connect(self._on_main_tab_changed)
+        sb_layout.addWidget(self.tabs, 1)
+        self._sync_top_nav_pills()
+
+        sb_layout.addWidget(HairlineDivider())
+
+        # Bottom Publication Render Dock inside Right Inspector
+        save_bg_row = QHBoxLayout()
+        save_bg_row.setSpacing(8)
+        lbl_save_bg = QLabel("Save BG")
+        lbl_save_bg.setObjectName("MutedLabel")
+        self.combo_save_bg = StyledComboBox()
+        self.combo_save_bg.addItems(["Transparent", "Dark", "White", "Custom Image..."])
+        self.combo_save_bg.setMaxVisibleItems(8)
+        self.combo_save_bg.view().setMinimumHeight(128)
+        self.combo_save_bg.setCurrentText("Transparent")
+        self.combo_save_bg.setToolTip("Background used when saving PNG files (Transparent RGBA by default, or Custom Image)")
+        self.combo_save_bg.currentTextChanged.connect(self._on_save_bg_changed)
+        self.combo_save_bg.activated.connect(self._on_save_bg_activated)
+        save_bg_row.addWidget(lbl_save_bg)
+        save_bg_row.addWidget(self.combo_save_bg, 1)
+        sb_layout.addLayout(save_bg_row)
+
+        self.btn_render = QPushButton("Render High-Res PNG")
+        self.btn_render.setProperty("primary", "true")
+        self.btn_render.setMinimumHeight(34)
+        self.btn_render.setToolTip("Render publication-grade PNG in Blender Cycles (Ctrl+R)")
+        self.btn_render.clicked.connect(self._on_render)
+        sb_layout.addWidget(self.btn_render)
+
+        sec_row = QHBoxLayout()
+        sec_row.setSpacing(4)
+        self.btn_top_side = QPushButton("Top+Side")
+        self.btn_top_side.setProperty("ghost", "true")
+        self.btn_top_side.setToolTip("Render Top and Side views stitched into one panel")
+        self.btn_top_side.clicked.connect(self._on_render_top_side_panel)
+        self.btn_batch = QPushButton("Batch...")
+        self.btn_batch.setProperty("ghost", "true")
+        self.btn_batch.setToolTip("Batch render multiple structure files")
+        self.btn_batch.clicked.connect(self._on_batch_render)
+        self.btn_blender = QPushButton("Blender")
+        self.btn_blender.setProperty("ghost", "true")
+        self.btn_blender.setToolTip("Open generated .blend scene in Blender")
+        self.btn_blender.clicked.connect(self._on_open_in_blender)
+        self.btn_folder = QPushButton("Folder")
+        self.btn_folder.setProperty("ghost", "true")
+        self.btn_folder.setToolTip("Open output folder")
+        self.btn_folder.clicked.connect(self._on_open_folder)
+        for b in (self.btn_top_side, self.btn_batch, self.btn_blender, self.btn_folder):
+            sec_row.addWidget(b, 1)
+        sb_layout.addLayout(sec_row)
+
         self.splitter.addWidget(workspace)
-        self.splitter.setStretchFactor(0, 0)
-        self.splitter.setStretchFactor(1, 1)
+        self.splitter.addWidget(self.sidebar)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
         self.splitter.setCollapsible(0, False)
         self.splitter.setCollapsible(1, False)
-        self.splitter.setSizes([312, 1068])
+        self.splitter.setSizes([1076, 304])
+        self.splitter.splitterMoved.connect(lambda _p, _i: self._clamp_inspector_splitter())
 
-        # ---- Status Bar ----
+        # ---- Slim Borderless Status Bar ----
         sb = QStatusBar(self)
         self.setStatusBar(sb)
         self.lbl_status = QLabel("Ready — OpenGL 3D + Auto Cycles Preview ready")
@@ -1895,59 +2105,196 @@ class AtomicStudioQtWindow(QMainWindow):
         self.btn_cancel_render.hide()
         sb.addPermanentWidget(self.btn_cancel_render)
 
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        if not self._dwm_applied:
+            self._dwm_applied = True
+            apply_native_dark_titlebar(self, PALETTE["panel"])
+        self._clamp_inspector_splitter()
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._clamp_inspector_splitter()
+
+    def _clamp_inspector_splitter(self) -> None:
+        if not hasattr(self, "splitter") or not hasattr(self, "sidebar"):
+            return
+        if not self.sidebar.isVisible():
+            return
+        sizes = self.splitter.sizes()
+        if len(sizes) != 2:
+            return
+        total = sum(sizes)
+        if total <= 0:
+            return
+        min_w = self.sidebar.minimumWidth()
+        max_w = self.sidebar.maximumWidth()
+        ins_w = max(min_w, min(max_w, sizes[1]))
+        if sizes[1] != ins_w:
+            self.splitter.setSizes([max(1, total - ins_w), ins_w])
+        self._last_inspector_width = ins_w
+
+    def toggle_inspector(self, visible: bool | None = None) -> None:
+        """Show or hide the collapsible Right Inspector so the 3D viewport can take 100% width."""
+        target = (not self._inspector_open) if visible is None else bool(visible)
+        self._inspector_open = target
+        self.sidebar.setVisible(target)
+        if hasattr(self, "btn_toggle_inspector"):
+            self.btn_toggle_inspector.blockSignals(True)
+            self.btn_toggle_inspector.setChecked(target)
+            self.btn_toggle_inspector.blockSignals(False)
+        if target:
+            total = max(self.width(), 1024)
+            w_ins = max(self.sidebar.minimumWidth(), min(self.sidebar.maximumWidth(), self._last_inspector_width))
+            self.splitter.setSizes([max(1, total - w_ins), w_ins])
+        self._sync_top_nav_pills()
+
+    def _on_nav_mode_clicked(self, tab_idx: int) -> None:
+        if not self._inspector_open:
+            self.toggle_inspector(True)
+        self.tabs.setCurrentIndex(tab_idx)
+        self._sync_top_nav_pills()
+
+    def _sync_top_nav_pills(self) -> None:
+        if not hasattr(self, "_nav_mode_buttons"):
+            return
+        cur = self.tabs.currentIndex()
+        for idx, btn in self._nav_mode_buttons.items():
+            if idx == self._examples_tab_idx:
+                btn.setVisible(bool(self._show_examples_tab))
+            btn.blockSignals(True)
+            btn.setChecked(self._inspector_open and cur == idx)
+            btn.blockSignals(False)
+
+    def _on_back_to_live_3d(self) -> None:
+        self.review_strip.hide()
+        self._last_highres_render = None
+        self.viewport.clear_blender_preview()
+        self.viewport.update()
+
     def _wrap_scroll(self, inner: QWidget) -> QScrollArea:
+        inner.setObjectName("TabScrollContent")
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.viewport().setObjectName("TabScrollViewport")
         scroll.setWidget(inner)
         return scroll
 
     def _build_view_tab(self) -> QScrollArea:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(8, 8, 8, 8)
-        lay.setSpacing(8)
+        lay.setContentsMargins(2, 4, 4, 8)
+        lay.setSpacing(10)
 
-        # Display Card
-        card = QFrame()
-        card.setObjectName("CardGroup")
-        cl = QVBoxLayout(card)
-        cl.setContentsMargins(8, 8, 8, 8)
-        cl.setSpacing(6)
+        # ---- Representation ----
+        lay.addWidget(SectionHeader("Representation"))
 
-        hdr = QLabel("DISPLAY")
-        hdr.setObjectName("SectionHeader")
-        cl.addWidget(hdr)
-
-        row_style = QHBoxLayout()
-        self.chk_show_atoms = QCheckBox("Atoms")
-        self.chk_show_atoms.setChecked(True)
-        self.chk_show_atoms.toggled.connect(self._on_display_control_changed)
-        self.combo_atom_style = QComboBox()
-        self.combo_atom_style.addItems(["Van der Waals", "Ball and Stick", "Licorice"])
+        self.combo_atom_style = SegmentedControl(
+            [("Van der Waals", "Van der Waals"), ("Ball and Stick", "Ball & Stick"), ("Licorice", "Licorice")]
+        )
         self.combo_atom_style.setCurrentText("Van der Waals")
         self.combo_atom_style.currentTextChanged.connect(self._on_atom_style_changed)
-        row_style.addWidget(self.chk_show_atoms)
-        row_style.addWidget(self.combo_atom_style, 1)
-        cl.addLayout(row_style)
+        lay.addWidget(self.combo_atom_style)
 
-        self.chk_show_cell = QCheckBox("Crystal Lattice")
+        scale_row = QHBoxLayout()
+        scale_row.setSpacing(8)
+        lbl_sc = QLabel("Scale")
+        lbl_sc.setObjectName("MutedLabel")
+        self.slider_scale = SleekSlider(Qt.Orientation.Horizontal, default_value=100)
+        self.slider_scale.setRange(30, 200)
+        self.slider_scale.setValue(100)
+        self.slider_scale.valueChanged.connect(self._on_scale_slider_changed)
+        self.slider_scale.sliderReleased.connect(self._on_scale_slider_released)
+        self.lbl_scale = ClickToEditValueLabel("1.00×")
+        self.lbl_scale.setMinimumWidth(44)
+        self.lbl_scale.value_entered.connect(
+            lambda v: (self.slider_scale.setValue(max(30, min(200, int(round(v * 100.0))))), self._on_scale_slider_released())
+        )
+        self.lbl_scale.reset_requested.connect(lambda: (self.slider_scale.setValue(100), self._on_scale_slider_released()))
+        scale_row.addWidget(lbl_sc)
+        scale_row.addWidget(self.slider_scale, 1)
+        scale_row.addWidget(self.lbl_scale)
+        lay.addLayout(scale_row)
+
+        lay.addWidget(HairlineDivider())
+
+        # ---- Material Finish (5 real shaded spheres lit by live Key Light) ----
+        lay.addWidget(SectionHeader("Finish"))
+        self.combo_texture = FinishSpherePicker()
+        self.combo_texture.setToolTip("Surface material finish for Cycles render & GL preview")
+        self.combo_texture.currentTextChanged.connect(self._on_display_control_changed)
+        lay.addWidget(self.combo_texture)
+
+        lay.addWidget(HairlineDivider())
+
+        # ---- Element Palette (3 tonal rows with live loaded-structure element dots) ----
+        lay.addWidget(SectionHeader("Palette"))
+        self.combo_palette = PaletteSwatchPicker()
+        self.combo_palette.setToolTip("Element color palette (Jmol standard or colorblind-safe Okabe-Ito / Tol Muted)")
+        self.combo_palette.currentTextChanged.connect(self._on_display_control_changed)
+        lay.addWidget(self.combo_palette)
+
+        lay.addWidget(HairlineDivider())
+
+        # ---- Structure & Bonds ----
+        lay.addWidget(SectionHeader("Structure"))
+        struct_grid = QGridLayout()
+        struct_grid.setHorizontalSpacing(6)
+        struct_grid.setVerticalSpacing(5)
+        self.chk_show_atoms = TonalToggleChip("Atoms")
+        self.chk_show_atoms.setChecked(True)
+        self.chk_show_atoms.toggled.connect(self._on_display_control_changed)
+        self.chk_show_cell = TonalToggleChip("Crystal Lattice")
         self.chk_show_cell.setChecked(True)
         self.chk_show_cell.toggled.connect(self._on_display_control_changed)
-        cl.addWidget(self.chk_show_cell)
+        self.chk_cell_vectors = TonalToggleChip("Lattice (a,b,c)")
+        self.chk_polyhedra = TonalToggleChip("Polyhedra")
+        self.chk_hbonds = TonalToggleChip("H-Bonds")
+        for chk in (self.chk_cell_vectors, self.chk_polyhedra, self.chk_hbonds):
+            chk.toggled.connect(self._on_display_control_changed)
+        struct_grid.addWidget(self.chk_show_atoms, 0, 0)
+        struct_grid.addWidget(self.chk_show_cell, 0, 1)
+        struct_grid.addWidget(self.chk_cell_vectors, 1, 0)
+        struct_grid.addWidget(self.chk_polyhedra, 1, 1)
+        struct_grid.addWidget(self.chk_hbonds, 2, 0)
+        lay.addLayout(struct_grid)
 
+        bond_grid = QGridLayout()
+        bond_grid.setHorizontalSpacing(6)
+        bond_grid.setVerticalSpacing(5)
+        lbl_b = QLabel("Bonds")
+        lbl_b.setObjectName("MutedLabel")
+        self.combo_bonds = StyledComboBox()
+        self.combo_bonds.addItems(["none", "style", "table", "auto"])
+        self.combo_bonds.setCurrentText("none")
+        self.combo_bonds.currentTextChanged.connect(self._on_display_control_changed)
+        lbl_bc = QLabel("Color")
+        lbl_bc.setObjectName("MutedLabel")
+        self.combo_bond_color = StyledComboBox()
+        self.combo_bond_color.addItems(["style", "bicolor", "single"])
+        self.combo_bond_color.currentTextChanged.connect(self._on_display_control_changed)
+        bond_grid.addWidget(lbl_b, 0, 0)
+        bond_grid.addWidget(self.combo_bonds, 0, 1)
+        bond_grid.addWidget(lbl_bc, 0, 2)
+        bond_grid.addWidget(self.combo_bond_color, 0, 3)
+        bond_grid.setColumnStretch(1, 1)
+        bond_grid.setColumnStretch(3, 1)
+        lay.addLayout(bond_grid)
+
+        lay.addWidget(HairlineDivider())
+
+        # ---- Figure Overlays ----
+        lay.addWidget(SectionHeader("Overlays"))
         ov_grid = QGridLayout()
-        ov_grid.setHorizontalSpacing(8)
+        ov_grid.setHorizontalSpacing(6)
         ov_grid.setVerticalSpacing(5)
-        self.chk_show_axes = QCheckBox("Ref Axes")
+        self.chk_show_axes = TonalToggleChip("Ref Axes")
         self.chk_show_axes.setChecked(True)
-        self.chk_cell_vectors = QCheckBox("Lattice (a,b,c)")
-        self.chk_polyhedra = QCheckBox("Polyhedra")
-        self.chk_scale_bar = QCheckBox("Scale Bar (Å)")
+        self.chk_scale_bar = TonalToggleChip("Scale Bar (Å)")
         self.chk_scale_bar.setChecked(True)
-        self.chk_hbonds = QCheckBox("H-Bonds")
-        self.chk_labels = QCheckBox("Atom Labels")
-        self.chk_show_legend = QCheckBox("Legend")
+        self.chk_show_legend = TonalToggleChip("Legend")
+        self.chk_labels = TonalToggleChip("Atom Labels")
         for chk in (
             self.chk_show_axes,
             self.chk_scale_bar,
@@ -1955,148 +2302,113 @@ class AtomicStudioQtWindow(QMainWindow):
             self.chk_show_legend,
         ):
             chk.toggled.connect(self._on_overlay_toggle_changed)
-        for chk in (
-            self.chk_cell_vectors,
-            self.chk_polyhedra,
-            self.chk_hbonds,
-        ):
-            chk.toggled.connect(self._on_display_control_changed)
         ov_grid.addWidget(self.chk_show_axes, 0, 0)
-        ov_grid.addWidget(self.chk_cell_vectors, 0, 1)
-        ov_grid.addWidget(self.chk_polyhedra, 1, 0)
-        ov_grid.addWidget(self.chk_scale_bar, 1, 1)
-        ov_grid.addWidget(self.chk_hbonds, 2, 0)
-        ov_grid.addWidget(self.chk_labels, 2, 1)
-        ov_grid.addWidget(self.chk_show_legend, 3, 0)
-        cl.addLayout(ov_grid)
-        lay.addWidget(card)
+        ov_grid.addWidget(self.chk_scale_bar, 0, 1)
+        ov_grid.addWidget(self.chk_show_legend, 1, 0)
+        ov_grid.addWidget(self.chk_labels, 1, 1)
+        lay.addLayout(ov_grid)
 
-        # Appearance Card
-        app_card = QFrame()
-        app_card.setObjectName("CardGroup")
-        al = QGridLayout(app_card)
-        al.setContentsMargins(8, 8, 8, 8)
-        al.setSpacing(6)
+        lay.addWidget(HairlineDivider())
 
-        al.addWidget(QLabel("Texture"), 0, 0)
-        self.combo_texture = QComboBox()
-        self.combo_texture.addItems(["Studio", "Chalk", "Flat", "Metallic", "Glossy"])
-        self.combo_texture.setToolTip("Surface material finish for Cycles render & GL preview")
-        self.combo_texture.currentTextChanged.connect(self._on_display_control_changed)
-        al.addWidget(self.combo_texture, 0, 1, 1, 2)
-
-        al.addWidget(QLabel("Scale"), 1, 0)
-        self.slider_scale = QSlider(Qt.Orientation.Horizontal)
-        self.slider_scale.setRange(30, 200)
-        self.slider_scale.setValue(100)
-        self.slider_scale.valueChanged.connect(self._on_scale_slider_changed)
-        self.slider_scale.sliderReleased.connect(self._on_scale_slider_released)
-        self.lbl_scale = QLabel("1.00×")
-        self.lbl_scale.setMinimumWidth(38)
-        al.addWidget(self.slider_scale, 1, 1)
-        al.addWidget(self.lbl_scale, 1, 2)
-
-        al.addWidget(QLabel("Bond"), 2, 0)
-        self.combo_bonds = QComboBox()
-        self.combo_bonds.addItems(["none", "style", "table", "auto"])
-        self.combo_bonds.setCurrentText("none")
-        self.combo_bonds.currentTextChanged.connect(self._on_display_control_changed)
-        al.addWidget(self.combo_bonds, 2, 1, 1, 2)
-
-        al.addWidget(QLabel("Color"), 3, 0)
-        self.combo_bond_color = QComboBox()
-        self.combo_bond_color.addItems(["style", "bicolor", "single"])
-        self.combo_bond_color.currentTextChanged.connect(self._on_display_control_changed)
-        al.addWidget(self.combo_bond_color, 3, 1, 1, 2)
-
-        al.addWidget(QLabel("Palette"), 4, 0)
-        self.combo_palette = QComboBox()
-        self.combo_palette.addItems(["jmol", "okabe_ito", "tol_muted"])
-        self.combo_palette.setToolTip("Element color palette (Jmol standard or colorblind-safe Okabe-Ito / Tol Muted)")
-        self.combo_palette.currentTextChanged.connect(self._on_display_control_changed)
-        al.addWidget(self.combo_palette, 4, 1, 1, 2)
-
-        self.chk_z_depth_fade = QCheckBox("Z-Depth Fade")
+        # ---- Subsystem Toggles ----
+        self.chk_z_depth_fade = ToggleSwitch("Z-Depth Fade")
         self.chk_z_depth_fade.setChecked(False)
         self.chk_z_depth_fade.setToolTip("Apply smooth vertical depth-fade opacity attenuation across slab/cell height")
         self.chk_z_depth_fade.toggled.connect(lambda _c: self._sync_selection_and_alphas(trigger_blender=True))
-        al.addWidget(self.chk_z_depth_fade, 5, 0, 1, 3)
+        lay.addWidget(self.chk_z_depth_fade)
 
-        self.chk_auto_preview = QCheckBox("Auto Blender Preview on Drop")
+        self.chk_auto_preview = ToggleSwitch("Auto Blender Preview")
         self.chk_auto_preview.setChecked(True)
         self.chk_auto_preview.setToolTip("Automatically render fast low-res Cycles preview when camera drag stops")
-        al.addWidget(self.chk_auto_preview, 6, 0, 1, 3)
-
-        lay.addWidget(app_card)
+        lay.addWidget(self.chk_auto_preview)
 
         self.btn_advanced_toggle = QPushButton("Advanced •••")
+        self.btn_advanced_toggle.setProperty("ghost", "true")
         self.btn_advanced_toggle.setCheckable(True)
         self.btn_advanced_toggle.setChecked(False)
         self.btn_advanced_toggle.setToolTip("Show cross-section slicing, Z-colormap, and polyhedra opacity controls")
         lay.addWidget(self.btn_advanced_toggle)
 
         self.advanced_drawer = QFrame()
-        self.advanced_drawer.setObjectName("CardGroup")
+        self.advanced_drawer.setObjectName("SurfaceCard")
         adv_l = QGridLayout(self.advanced_drawer)
-        adv_l.setContentsMargins(8, 8, 8, 8)
+        adv_l.setContentsMargins(10, 10, 10, 10)
         adv_l.setSpacing(6)
 
         adv_l.addWidget(QLabel("Slice"), 0, 0)
-        self.combo_slice_mode = QComboBox()
+        self.combo_slice_mode = StyledComboBox()
         self.combo_slice_mode.addItems(["none", "x", "y", "z", "camera"])
         self.combo_slice_mode.setToolTip("Cutaway cross-section plane")
         self.combo_slice_mode.currentTextChanged.connect(self._on_slice_control_changed)
         adv_l.addWidget(self.combo_slice_mode, 0, 1, 1, 2)
 
         adv_l.addWidget(QLabel("Depth"), 1, 0)
-        self.slider_slice_depth = QSlider(Qt.Orientation.Horizontal)
+        self.slider_slice_depth = SleekSlider(Qt.Orientation.Horizontal, default_value=100)
         self.slider_slice_depth.setRange(5, 100)
         self.slider_slice_depth.setValue(100)
         self.slider_slice_depth.valueChanged.connect(self._on_slice_depth_changed)
         self.slider_slice_depth.sliderReleased.connect(lambda: self._sync_selection_and_alphas(trigger_blender=True))
-        self.lbl_slice_depth = QLabel("100%")
-        self.lbl_slice_depth.setMinimumWidth(38)
+        self.lbl_slice_depth = ClickToEditValueLabel("100%")
+        self.lbl_slice_depth.setMinimumWidth(40)
+        self.lbl_slice_depth.value_entered.connect(
+            lambda v: (self.slider_slice_depth.setValue(max(5, min(100, int(round(v))))), self._sync_selection_and_alphas(trigger_blender=True))
+        )
+        self.lbl_slice_depth.reset_requested.connect(
+            lambda: (self.slider_slice_depth.setValue(100), self._sync_selection_and_alphas(trigger_blender=True))
+        )
         adv_l.addWidget(self.slider_slice_depth, 1, 1)
         adv_l.addWidget(self.lbl_slice_depth, 1, 2)
 
         adv_l.addWidget(QLabel("Z-Colormap"), 2, 0)
-        self.combo_z_colormap = QComboBox()
+        self.combo_z_colormap = StyledComboBox()
         self.combo_z_colormap.addItems(["none", "viridis", "coolwarm", "plasma"])
         self.combo_z_colormap.setToolTip("Color atoms along Z height with a scientific colormap")
         self.combo_z_colormap.currentTextChanged.connect(self._on_display_control_changed)
         adv_l.addWidget(self.combo_z_colormap, 2, 1, 1, 2)
 
         adv_l.addWidget(QLabel("Poly Alpha"), 3, 0)
-        self.slider_poly_alpha = QSlider(Qt.Orientation.Horizontal)
+        self.slider_poly_alpha = SleekSlider(Qt.Orientation.Horizontal, default_value=36)
         self.slider_poly_alpha.setRange(10, 90)
         self.slider_poly_alpha.setValue(36)
         self.slider_poly_alpha.valueChanged.connect(self._on_poly_alpha_changed)
         self.slider_poly_alpha.sliderReleased.connect(lambda: self._rebuild_viewport(reset_camera=False, trigger_preview=True))
-        self.lbl_poly_alpha = QLabel("36%")
-        self.lbl_poly_alpha.setMinimumWidth(38)
+        self.lbl_poly_alpha = ClickToEditValueLabel("36%")
+        self.lbl_poly_alpha.setMinimumWidth(40)
+        self.lbl_poly_alpha.value_entered.connect(
+            lambda v: (self.slider_poly_alpha.setValue(max(10, min(90, int(round(v))))), self._rebuild_viewport(reset_camera=False, trigger_preview=True))
+        )
+        self.lbl_poly_alpha.reset_requested.connect(
+            lambda: (self.slider_poly_alpha.setValue(36), self._rebuild_viewport(reset_camera=False, trigger_preview=True))
+        )
         adv_l.addWidget(self.slider_poly_alpha, 3, 1)
         adv_l.addWidget(self.lbl_poly_alpha, 3, 2)
 
-        self.chk_depth_fog = QCheckBox("Depth Fog")
+        self.chk_depth_fog = ToggleSwitch("Depth Fog")
         self.chk_depth_fog.setToolTip("Atmospheric depth fog fade in OpenGL 3D viewport")
         self.chk_depth_fog.toggled.connect(self._on_overlay_toggle_changed)
         adv_l.addWidget(self.chk_depth_fog, 4, 0, 1, 3)
 
         adv_l.addWidget(QLabel("Vectors"), 5, 0)
-        self.combo_vectors = QComboBox()
+        self.combo_vectors = StyledComboBox()
         self.combo_vectors.addItems(["none", "forces", "magmoms"])
         self.combo_vectors.setToolTip("Overlay 3D arrows for atomic forces or magnetic moments")
         self.combo_vectors.currentTextChanged.connect(self._on_display_control_changed)
         adv_l.addWidget(self.combo_vectors, 5, 1, 1, 2)
 
         adv_l.addWidget(QLabel("Vec Scale"), 6, 0)
-        self.slider_vector_scale = QSlider(Qt.Orientation.Horizontal)
+        self.slider_vector_scale = SleekSlider(Qt.Orientation.Horizontal, default_value=100)
         self.slider_vector_scale.setRange(20, 300)
         self.slider_vector_scale.setValue(100)
         self.slider_vector_scale.valueChanged.connect(self._on_vector_scale_changed)
         self.slider_vector_scale.sliderReleased.connect(lambda: self._rebuild_viewport(reset_camera=False, trigger_preview=True))
-        self.lbl_vector_scale = QLabel("1.00×")
-        self.lbl_vector_scale.setMinimumWidth(38)
+        self.lbl_vector_scale = ClickToEditValueLabel("1.00×")
+        self.lbl_vector_scale.setMinimumWidth(40)
+        self.lbl_vector_scale.value_entered.connect(
+            lambda v: (self.slider_vector_scale.setValue(max(20, min(300, int(round(v * 100.0))))), self._rebuild_viewport(reset_camera=False, trigger_preview=True))
+        )
+        self.lbl_vector_scale.reset_requested.connect(
+            lambda: (self.slider_vector_scale.setValue(100), self._rebuild_viewport(reset_camera=False, trigger_preview=True))
+        )
         adv_l.addWidget(self.slider_vector_scale, 6, 1)
         adv_l.addWidget(self.lbl_vector_scale, 6, 2)
 
@@ -2345,19 +2657,71 @@ class AtomicStudioQtWindow(QMainWindow):
     def _build_scene_tab(self) -> QScrollArea:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(8, 8, 8, 8)
-        lay.setSpacing(8)
+        lay.setContentsMargins(2, 4, 4, 8)
+        lay.setSpacing(10)
 
-        # Camera Presets
-        cam_card = QFrame()
-        cam_card.setObjectName("CardGroup")
-        cl = QVBoxLayout(cam_card)
-        cl.setContentsMargins(8, 8, 8, 8)
-        cl.setSpacing(6)
-        hdr = QLabel("CAMERA PRESETS")
-        hdr.setObjectName("SectionHeader")
-        cl.addWidget(hdr)
+        # ---- Key Light Hemisphere (Camera-space GL + Cycles AtomicSun) ----
+        kl_hdr_row = QHBoxLayout()
+        kl_hdr_row.addWidget(SectionHeader("Key Light"))
+        kl_hdr_row.addStretch(1)
+        self.btn_key_light_reset = QPushButton("Reset")
+        self.btn_key_light_reset.setProperty("ghost", "true")
+        self.btn_key_light_reset.setToolTip("Reset key light to default style lighting")
+        self.btn_key_light_reset.clicked.connect(self._on_key_light_reset)
+        kl_hdr_row.addWidget(self.btn_key_light_reset)
+        lay.addLayout(kl_hdr_row)
 
+        self.key_light_hemisphere = KeyLightHemisphereWidget(
+            azimuth_deg=DEFAULT_KEY_LIGHT_AZIMUTH,
+            elevation_deg=DEFAULT_KEY_LIGHT_ELEVATION,
+        )
+        self.key_light_hemisphere.light_changed.connect(self._on_key_light_dragged)
+        self.key_light_hemisphere.light_committed.connect(self._on_key_light_committed)
+        lay.addWidget(self.key_light_hemisphere)
+
+        kl_readout = QFrame()
+        kl_readout.setObjectName("SurfaceCard")
+        kl_rl = QHBoxLayout(kl_readout)
+        kl_rl.setContentsMargins(10, 6, 10, 6)
+        kl_rl.setSpacing(8)
+        az_box = QVBoxLayout()
+        az_box.setSpacing(2)
+        lbl_az = QLabel("Azimuth")
+        lbl_az.setObjectName("MutedLabel")
+        lbl_az.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_key_azimuth = QDoubleSpinBox()
+        self.spin_key_azimuth.setRange(0.0, 360.0)
+        self.spin_key_azimuth.setDecimals(1)
+        self.spin_key_azimuth.setSuffix("°")
+        self.spin_key_azimuth.setValue(DEFAULT_KEY_LIGHT_AZIMUTH)
+        self.spin_key_azimuth.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_key_azimuth.valueChanged.connect(self._on_key_light_spin_changed)
+        az_box.addWidget(lbl_az)
+        az_box.addWidget(self.spin_key_azimuth)
+
+        el_box = QVBoxLayout()
+        el_box.setSpacing(2)
+        lbl_el = QLabel("Elevation")
+        lbl_el.setObjectName("MutedLabel")
+        lbl_el.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_key_elevation = QDoubleSpinBox()
+        self.spin_key_elevation.setRange(5.0, 89.0)
+        self.spin_key_elevation.setDecimals(1)
+        self.spin_key_elevation.setSuffix("°")
+        self.spin_key_elevation.setValue(DEFAULT_KEY_LIGHT_ELEVATION)
+        self.spin_key_elevation.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_key_elevation.valueChanged.connect(self._on_key_light_spin_changed)
+        el_box.addWidget(lbl_el)
+        el_box.addWidget(self.spin_key_elevation)
+
+        kl_rl.addLayout(az_box, 1)
+        kl_rl.addLayout(el_box, 1)
+        lay.addWidget(kl_readout)
+
+        lay.addWidget(HairlineDivider())
+
+        # ---- Camera Presets ----
+        lay.addWidget(SectionHeader("Camera Presets"))
         p_grid = QGridLayout()
         p_grid.setSpacing(4)
         presets = [
@@ -2375,7 +2739,8 @@ class AtomicStudioQtWindow(QMainWindow):
             b.setProperty("preset", "true")
             b.clicked.connect(lambda _ch=False, k=key: self._pick_view_preset(k))
             p_grid.addWidget(b, r, c)
-        cl.addLayout(p_grid)
+        lay.addLayout(p_grid)
+
         bm_row = QHBoxLayout()
         bm_row.setSpacing(4)
         self.btn_cam_bookmarks: dict[int, QPushButton] = {}
@@ -2386,81 +2751,85 @@ class AtomicStudioQtWindow(QMainWindow):
             bb.clicked.connect(lambda _ch=False, s=slot: self._on_camera_bookmark_clicked(s))
             bm_row.addWidget(bb, 1)
             self.btn_cam_bookmarks[slot] = bb
-        cl.addLayout(bm_row)
+        lay.addLayout(bm_row)
+
         self.btn_save_pack = QPushButton("Save Companion Pack (.style + .view)")
         self.btn_save_pack.setToolTip("Export companion .style.json + .view.json next to structure and copy CLI command")
         self.btn_save_pack.clicked.connect(lambda: self.save_companion_pack())
-        cl.addWidget(self.btn_save_pack)
-        lay.addWidget(cam_card)
+        lay.addWidget(self.btn_save_pack)
 
-        # Depth of Field (Bokeh)
-        dof_card = QFrame()
-        dof_card.setObjectName("CardGroup")
-        dl = QVBoxLayout(dof_card)
-        dl.setContentsMargins(8, 8, 8, 8)
-        dl.setSpacing(6)
-        dhdr = QLabel("DEPTH OF FIELD (BOKEH)")
-        dhdr.setObjectName("SectionHeader")
-        dl.addWidget(dhdr)
+        lay.addWidget(HairlineDivider())
 
-        self.chk_dof = QCheckBox("Enable Bokeh (DOF)")
+        # ---- Depth of Field (Bokeh) ----
+        lay.addWidget(SectionHeader("Depth of Field (Bokeh)"))
+        self.chk_dof = ToggleSwitch("Enable Bokeh (DOF)")
         self.chk_dof.setChecked(False)
         self.chk_dof.setToolTip("Enable depth-of-field Bokeh blur in 60fps GL preview and Blender Cycles")
         self.chk_dof.toggled.connect(self._on_dof_toggled)
-        dl.addWidget(self.chk_dof)
+        lay.addWidget(self.chk_dof)
 
         df_btn_row = QHBoxLayout()
-        df_btn_row.setSpacing(4)
+        df_btn_row.setSpacing(6)
         self.btn_dof_focus_sel = QPushButton("Focus Selected")
         self.btn_dof_focus_sel.setToolTip("Lock focal plane onto selected atom(s) even while orbiting")
         self.btn_dof_focus_sel.clicked.connect(self._on_dof_focus_selected)
         self.btn_dof_focus_reset = QPushButton("Center")
-        self.btn_dof_focus_reset.setMaximumWidth(58)
+        self.btn_dof_focus_reset.setMaximumWidth(64)
         self.btn_dof_focus_reset.setToolTip("Reset focal plane to structure center (0.0 Å)")
         self.btn_dof_focus_reset.clicked.connect(self._on_dof_focus_reset)
         df_btn_row.addWidget(self.btn_dof_focus_sel, 1)
         df_btn_row.addWidget(self.btn_dof_focus_reset)
-        dl.addLayout(df_btn_row)
+        lay.addLayout(df_btn_row)
 
         self.lbl_dof_target = QLabel("Focus Plane: Center (0.0 Å)")
         self.lbl_dof_target.setObjectName("MutedLabel")
         self.lbl_dof_target.setWordWrap(True)
-        dl.addWidget(self.lbl_dof_target)
+        lay.addWidget(self.lbl_dof_target)
 
         df_focus_row = QHBoxLayout()
+        df_focus_row.setSpacing(6)
         df_focus_row.addWidget(QLabel("Focus"))
-        self.slider_dof_focus = QSlider(Qt.Orientation.Horizontal)
+        self.slider_dof_focus = SleekSlider(Qt.Orientation.Horizontal, default_value=0)
         self.slider_dof_focus.setRange(-300, 300)
         self.slider_dof_focus.setValue(0)
         self.slider_dof_focus.valueChanged.connect(self._on_dof_focus_slider_changed)
         self.slider_dof_focus.sliderReleased.connect(self._on_dof_slider_released)
-        self.lbl_dof_focus = QLabel("0.0 Å")
+        self.lbl_dof_focus = ClickToEditValueLabel("0.0 Å")
         self.lbl_dof_focus.setMinimumWidth(46)
+        self.lbl_dof_focus.value_entered.connect(
+            lambda v: (self.slider_dof_focus.setValue(max(-300, min(300, int(round(v * 10.0))))), self._on_dof_slider_released())
+        )
+        self.lbl_dof_focus.reset_requested.connect(self._on_dof_focus_reset)
         df_focus_row.addWidget(self.slider_dof_focus, 1)
         df_focus_row.addWidget(self.lbl_dof_focus)
-        dl.addLayout(df_focus_row)
+        lay.addLayout(df_focus_row)
 
         df_blur_row = QHBoxLayout()
+        df_blur_row.setSpacing(6)
         df_blur_row.addWidget(QLabel("Blur"))
-        self.slider_dof_blur = QSlider(Qt.Orientation.Horizontal)
+        self.slider_dof_blur = SleekSlider(Qt.Orientation.Horizontal, default_value=60)
         self.slider_dof_blur.setRange(5, 200)
         self.slider_dof_blur.setValue(60)
         self.slider_dof_blur.valueChanged.connect(self._on_dof_blur_slider_changed)
         self.slider_dof_blur.sliderReleased.connect(self._on_dof_slider_released)
-        self.lbl_dof_blur = QLabel("60%")
+        self.lbl_dof_blur = ClickToEditValueLabel("60%")
         self.lbl_dof_blur.setMinimumWidth(46)
+        self.lbl_dof_blur.value_entered.connect(
+            lambda v: (self.slider_dof_blur.setValue(max(5, min(200, int(round(v))))), self._on_dof_slider_released())
+        )
+        self.lbl_dof_blur.reset_requested.connect(
+            lambda: (self.slider_dof_blur.setValue(60), self._on_dof_slider_released())
+        )
         df_blur_row.addWidget(self.slider_dof_blur, 1)
         df_blur_row.addWidget(self.lbl_dof_blur)
-        dl.addLayout(df_blur_row)
+        lay.addLayout(df_blur_row)
 
-        lay.addWidget(dof_card)
+        lay.addWidget(HairlineDivider())
 
-        # Supercell + Crop Z
-        cell_card = QFrame()
-        cell_card.setObjectName("CardGroup")
-        cg = QGridLayout(cell_card)
-        cg.setContentsMargins(8, 8, 8, 8)
-        cg.setSpacing(5)
+        # ---- Supercell + Crop Z ----
+        lay.addWidget(SectionHeader("Supercell & Crop"))
+        cg = QGridLayout()
+        cg.setSpacing(6)
         cg.addWidget(QLabel("Replicate"), 0, 0)
         self.spin_rep_x = QSpinBox()
         self.spin_rep_y = QSpinBox()
@@ -2471,13 +2840,13 @@ class AtomicStudioQtWindow(QMainWindow):
             sp.valueChanged.connect(self._inspect_debounce.start)
             cg.addWidget(sp, 0, idx_s)
 
-        self.chk_wrap = QCheckBox("Wrap PBC")
+        self.chk_wrap = ToggleSwitch("Wrap PBC")
         self.chk_wrap.setChecked(True)
         self.chk_wrap.toggled.connect(self._schedule_inspect)
-        cg.addWidget(self.chk_wrap, 1, 0, 1, 2)
+        cg.addWidget(self.chk_wrap, 1, 0, 1, 4)
 
         cg.addWidget(QLabel("Crop Z"), 2, 0)
-        self.combo_crop_z = QComboBox()
+        self.combo_crop_z = StyledComboBox()
         self.combo_crop_z.addItems(["none", "auto", "custom"])
         self.combo_crop_z.currentTextChanged.connect(self._on_crop_z_changed)
         cg.addWidget(self.combo_crop_z, 2, 1, 1, 2)
@@ -2486,17 +2855,17 @@ class AtomicStudioQtWindow(QMainWindow):
         self.entry_crop_z.setEnabled(False)
         self.entry_crop_z.editingFinished.connect(lambda: self._rebuild_viewport(reset_camera=False, trigger_preview=True))
         cg.addWidget(self.entry_crop_z, 2, 3)
-        lay.addWidget(cell_card)
+        lay.addLayout(cg)
 
-        # Render Settings Card
-        ren_card = QFrame()
-        ren_card.setObjectName("CardGroup")
-        rg = QGridLayout(ren_card)
-        rg.setContentsMargins(8, 8, 8, 8)
+        lay.addWidget(HairlineDivider())
+
+        # ---- Render Settings ----
+        lay.addWidget(SectionHeader("Render Output"))
+        rg = QGridLayout()
         rg.setSpacing(6)
 
         rg.addWidget(QLabel("Style"), 0, 0)
-        self.combo_style = QComboBox()
+        self.combo_style = StyledComboBox()
         style_names = sorted(set(_collect_style_files().keys()) | {"default", "studio", "matte", "ball_and_stick"})
         self.combo_style.addItems(style_names)
         self.combo_style.setCurrentText("default")
@@ -2504,7 +2873,7 @@ class AtomicStudioQtWindow(QMainWindow):
         rg.addWidget(self.combo_style, 0, 1, 1, 2)
 
         rg.addWidget(QLabel("Resolution"), 1, 0)
-        self.combo_resolution = QComboBox()
+        self.combo_resolution = StyledComboBox()
         self.combo_resolution.addItems(list(JOURNAL_PRESETS.keys()))
         self.combo_resolution.setToolTip("Select output pixels and journal publication DPI metadata")
         self.combo_resolution.currentTextChanged.connect(self._on_res_preset_changed)
@@ -2537,7 +2906,7 @@ class AtomicStudioQtWindow(QMainWindow):
         rg.addWidget(self.entry_blender, 4, 1)
         rg.addWidget(self.btn_browse_blender, 4, 2)
 
-        lay.addWidget(ren_card)
+        lay.addLayout(rg)
         lay.addStretch(1)
         return self._wrap_scroll(inner)
 
@@ -2680,7 +3049,7 @@ class AtomicStudioQtWindow(QMainWindow):
                 except Exception:
                     pass
         self.btn_ai_send = QPushButton("Send")
-        self.btn_ai_send.setObjectName("PrimaryButton")
+        self.btn_ai_send.setProperty("primary", "true")
         self.btn_ai_send.clicked.connect(self._on_ai_send_clicked)
         self.btn_ai_stop = QPushButton("Stop")
         self.btn_ai_stop.setToolTip("Cancel active Studio Agent request")
@@ -2767,6 +3136,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self._probe_ai_auth_async()
 
     def _on_main_tab_changed(self, idx: int) -> None:
+        self._sync_top_nav_pills()
         if idx == 3 and not self._ai_auth_probed_once:
             self._probe_ai_auth_async()
 
@@ -4210,6 +4580,7 @@ class AtomicStudioQtWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+R"), self, self._on_render)
         QShortcut(QKeySequence("Ctrl+C"), self, self._on_shortcut_copy)
         QShortcut(QKeySequence("Ctrl+K"), self, self.open_command_palette)
+        QShortcut(QKeySequence("Ctrl+\\"), self, self.toggle_inspector)
         QShortcut(QKeySequence("Ctrl+,"), self, self._show_settings_dialog)
         QShortcut(QKeySequence(Qt.Key.Key_F1), self, self._show_shortcuts_dialog)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self._clear_selection)
@@ -4386,6 +4757,7 @@ class AtomicStudioQtWindow(QMainWindow):
         if not self._show_examples_tab and self.tabs.currentIndex() == self._examples_tab_idx:
             self.tabs.setCurrentIndex(0)
         self.tabs.setTabVisible(self._examples_tab_idx, self._show_examples_tab)
+        self._sync_top_nav_pills()
 
     def switch_tab(self, name: str) -> None:
         mapping = {"view": 0, "select": 1, "scene": 2, "agent": 3, "assist": 3, "ai": 3, "dev": 4, "examples": 4}
@@ -4991,6 +5363,11 @@ class AtomicStudioQtWindow(QMainWindow):
                     vec_cfg["scale"] = v_scale
         if hasattr(self, "chk_show_cell"):
             data.setdefault("cell", {})["enabled"] = bool(self.chk_show_cell.isChecked())
+        if self._key_light_azimuth is not None and self._key_light_elevation is not None:
+            sun_cfg = data.setdefault("lighting", {}).setdefault("sun", {})
+            if isinstance(sun_cfg, dict):
+                sun_cfg["key_light_azimuth"] = round(float(self._key_light_azimuth), 2)
+                sun_cfg["key_light_elevation"] = round(float(self._key_light_elevation), 2)
         use_dark_cell = self._is_dark_backdrop() if for_dark_bg is None else bool(for_dark_bg)
         if use_dark_cell:
             cell_cfg = data.setdefault("cell", {})
@@ -5182,6 +5559,11 @@ class AtomicStudioQtWindow(QMainWindow):
             self._apply_view_to_viewport(vp)
         self._vp_scene = vp
         self._vp_base_radii = vp.radii / max(1e-4, float(r_scale))
+        if self._key_light_azimuth is not None and self._key_light_elevation is not None:
+            vp.key_light_azimuth = float(self._key_light_azimuth)
+            vp.key_light_elevation = float(self._key_light_elevation)
+        if hasattr(self.combo_palette, "set_structure_symbols") and vp.symbols:
+            self.combo_palette.set_structure_symbols(list(vp.symbols))
         if vp.camera_type == "PERSP" and vp.dof_fstop is not None:
             self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
             vp.dof_fstop = vp.dof_fstop
@@ -5214,6 +5596,61 @@ class AtomicStudioQtWindow(QMainWindow):
             self._request_blender_preview()
 
     # ---- Control Callbacks ----
+    def _sync_key_light_ui(self, az: float, el: float) -> None:
+        if hasattr(self, "key_light_hemisphere"):
+            self.key_light_hemisphere.set_angles(az, el, emit_signal=False)
+        if hasattr(self, "spin_key_azimuth"):
+            self.spin_key_azimuth.blockSignals(True)
+            self.spin_key_azimuth.setValue(float(az))
+            self.spin_key_azimuth.blockSignals(False)
+        if hasattr(self, "spin_key_elevation"):
+            self.spin_key_elevation.blockSignals(True)
+            self.spin_key_elevation.setValue(float(el))
+            self.spin_key_elevation.blockSignals(False)
+        if hasattr(self.combo_texture, "set_light_direction"):
+            self.combo_texture.set_light_direction(az, el)
+
+    def _apply_key_light_live(self, az: float, el: float) -> None:
+        self._key_light_azimuth = float(az) % 360.0
+        self._key_light_elevation = max(5.0, min(89.0, float(el)))
+        self._sync_key_light_ui(self._key_light_azimuth, self._key_light_elevation)
+        if self._vp_scene is not None:
+            self._vp_scene.key_light_azimuth = self._key_light_azimuth
+            self._vp_scene.key_light_elevation = self._key_light_elevation
+            self._preview_seq += 1
+            self._raw_preview_pil = None
+            self.viewport.clear_blender_preview()
+            self.viewport.update()
+
+    def _on_key_light_dragged(self, az: float, el: float) -> None:
+        self._apply_key_light_live(az, el)
+
+    def _on_key_light_committed(self, az: float, el: float) -> None:
+        self._apply_key_light_live(az, el)
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
+    def _on_key_light_spin_changed(self, _val: float) -> None:
+        az = float(self.spin_key_azimuth.value())
+        el = float(self.spin_key_elevation.value())
+        self._apply_key_light_live(az, el)
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
+    def _on_key_light_reset(self) -> None:
+        self._key_light_azimuth = None
+        self._key_light_elevation = None
+        self._sync_key_light_ui(DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION)
+        if self._vp_scene is not None:
+            self._vp_scene.key_light_azimuth = None
+            self._vp_scene.key_light_elevation = None
+            self._preview_seq += 1
+            self._raw_preview_pil = None
+            self.viewport.clear_blender_preview()
+            self.viewport.update()
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
     def _on_atom_style_changed(self, style_text: str) -> None:
         self.chk_show_atoms.blockSignals(True)
         self.chk_show_atoms.setChecked(True)
@@ -5821,6 +6258,8 @@ class AtomicStudioQtWindow(QMainWindow):
         self._preview_seq += 1
         self._use_interactive_cam = True
         self._last_highres_render = None
+        if hasattr(self, "review_strip"):
+            self.review_strip.hide()
         if self._vp_scene is not None and self._vp_scene.camera_type == "PERSP":
             # Keep PERSP projection and dof_fstop; clear fixed location so orbit recomputes loc dynamically
             self._vp_scene.camera_location = None
@@ -6001,15 +6440,29 @@ class AtomicStudioQtWindow(QMainWindow):
     def _update_measurement_label(self) -> None:
         if self._structure_cache is None:
             self.lbl_measurement.setText("Click 1–4 atoms to measure distance / angle / dihedral")
+            if hasattr(self, "lbl_scope"):
+                self.lbl_scope.setText("Scope: Scene")
+            if hasattr(self, "selection_strip"):
+                self.selection_strip.hide()
             return
         syms = self._structure_cache.get("symbols", [])
         pos = self._structure_cache.get("positions", [])
         has_cell = bool(self._structure_cache.get("has_cell", False))
         cell_v = self._structure_cache.get("cell") if has_cell else None
         pbc_v = self._structure_cache.get("pbc") if has_cell else None
-        self.lbl_measurement.setText(
-            compute_selection_measurement(syms, pos, self._selection_order, cell_vecs=cell_v, pbc=pbc_v)
-        )
+        summary = compute_selection_measurement(syms, pos, self._selection_order, cell_vecs=cell_v, pbc=pbc_v)
+        self.lbl_measurement.setText(summary)
+        n_sel = len(self._selected_atoms)
+        if hasattr(self, "lbl_scope"):
+            self.lbl_scope.setText(f"Scope: Selected ({n_sel})" if n_sel > 0 else "Scope: Scene")
+        if hasattr(self, "selection_strip"):
+            if n_sel > 0 and self.canvas_stack.currentWidget() is self.viewport:
+                short_txt = summary if len(self._selection_order) in (2, 3, 4) else f"Selected ({n_sel})"
+                self.lbl_sel_strip.setText(short_txt)
+                self.btn_strip_pin.setVisible(len(self._selection_order) in (2, 3, 4))
+                self.selection_strip.show()
+            else:
+                self.selection_strip.hide()
 
     @staticmethod
     def _annotation_dedup_key(item: dict[str, Any]) -> tuple[str, tuple[int, ...], str]:
@@ -6724,6 +7177,10 @@ class AtomicStudioQtWindow(QMainWindow):
             bool(sc.get("show_cell_vectors", False)),
             geom_lights,
             json.dumps(self._ai_style_overrides, sort_keys=True),
+            (
+                round(float(self._key_light_azimuth), 2) if self._key_light_azimuth is not None else None,
+                round(float(self._key_light_elevation), 2) if self._key_light_elevation is not None else None,
+            ),
         ]
         geom_key = json.dumps(geom_payload)
         scene_key = json.dumps(geom_payload + [fin_key])
@@ -6784,7 +7241,8 @@ class AtomicStudioQtWindow(QMainWindow):
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
         cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
-        if self._custom_element_colors or self._ai_style_overrides or fin_key != "studio" or dark_cell or is_vdw or pal_val != "jmol" or poly_a_mod or cell_override:
+        key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
+        if self._custom_element_colors or self._ai_style_overrides or fin_key != "studio" or dark_cell or is_vdw or pal_val != "jmol" or poly_a_mod or cell_override or key_light_mod:
             eff_style_path = tmp_root / f"preview_style_{slot}.json"
             st_tmp = tmp_root / f".tmp_style_{slot}.json"
             st_tmp.write_text(
@@ -6922,7 +7380,8 @@ class AtomicStudioQtWindow(QMainWindow):
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
         cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
-        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or cell_override:
+        key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
+        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or cell_override or key_light_mod:
             tmp_fd, tmp_name = tempfile.mkstemp(prefix="atomic_qt_style_", suffix=".json")
             os.close(tmp_fd)
             sp = Path(tmp_name)
@@ -7259,6 +7718,9 @@ class AtomicStudioQtWindow(QMainWindow):
                 finally:
                     self._render_snap = None
             self._set_busy(False, f"Rendered {target_path.name} in {elapsed:.1f}s ({self._target_dpi} DPI)")
+            if hasattr(self, "review_strip") and target_path.is_file():
+                self.lbl_review_info.setText(f"Saved {target_path.name}  ·  {self._res_w}×{self._res_h} · {self._target_dpi} DPI")
+                self.review_strip.show()
         elif mode == "open_blender":
             self._set_busy(False, f"Opening {target_path.name} in Blender...")
             subprocess.Popen([self._pending_blender_exe, str(target_path)])
@@ -7521,6 +7983,9 @@ class AtomicStudioQtWindow(QMainWindow):
             self.viewport.set_blender_preview(Image.open(p).convert("RGBA"), baked_overlays=True)
         except Exception:
             pass
+        if hasattr(self, "review_strip") and p.is_file():
+            self.lbl_review_info.setText(f"Saved {p.name}  ·  Top+Side · {self._target_dpi} DPI")
+            self.review_strip.show()
 
     def _on_batch_render(self) -> None:
         if self._busy or self._ensure_blender_ready() is None:
@@ -7551,7 +8016,8 @@ class AtomicStudioQtWindow(QMainWindow):
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
         cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
-        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or cell_override:
+        key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
+        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or cell_override or key_light_mod:
             st_p = Path(self._preview_tmp_dir.name) / "batch_style.json"
             st_p.write_text(json.dumps(self._resolve_style_dict(for_dark_bg=save_dark_cell), indent=2), encoding="utf-8")
             eff_style = str(st_p)
@@ -7787,6 +8253,8 @@ class AtomicStudioQtWindow(QMainWindow):
             "custom_atom_styles": {int(k): str(v) for k, v in self._custom_atom_styles.items()},
             "ai_style_overrides": copy.deepcopy(self._ai_style_overrides),
             "annotations": copy.deepcopy(self._annotations),
+            "key_light_azimuth": self._key_light_azimuth,
+            "key_light_elevation": self._key_light_elevation,
         }
         if self._vp_scene is not None:
             cam_d: dict[str, Any] = {
@@ -7937,6 +8405,14 @@ class AtomicStudioQtWindow(QMainWindow):
             self._ai_style_overrides = copy.deepcopy(raw_ai_ov) if isinstance(raw_ai_ov, dict) else {}
             raw_ann = snap.get("annotations")
             self._annotations = copy.deepcopy(raw_ann) if isinstance(raw_ann, list) else []
+            kl_az = snap.get("key_light_azimuth")
+            kl_el = snap.get("key_light_elevation")
+            self._key_light_azimuth = float(kl_az) if kl_az is not None else None
+            self._key_light_elevation = float(kl_el) if kl_el is not None else None
+            self._sync_key_light_ui(
+                self._key_light_azimuth if self._key_light_azimuth is not None else DEFAULT_KEY_LIGHT_AZIMUTH,
+                self._key_light_elevation if self._key_light_elevation is not None else DEFAULT_KEY_LIGHT_ELEVATION,
+            )
             self._refresh_atom_appearance_ui()
             self._refresh_light_source_ui()
             self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)

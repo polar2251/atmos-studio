@@ -226,6 +226,7 @@ uniform float uFogRadius;
 uniform int uNumLights;
 uniform vec4 uLightPosInt[16];
 uniform vec3 uLightCol[16];
+uniform vec3 uKeyLightDir;
 
 out vec4 FragColor;
 
@@ -251,8 +252,10 @@ void main() {
     vec3 N = normalize(vec3(vQuad.x, vQuad.y, nz));
     vec3 V = vec3(0.0, 0.0, 1.0);
 
-    vec3 L_key = normalize(vec3(-0.46, 0.64, 0.61));
-    vec3 L_fill = normalize(vec3(0.68, -0.24, 0.69));
+    vec3 L_key = (length(uKeyLightDir) > 0.01) ? normalize(uKeyLightDir) : normalize(vec3(-0.46, 0.64, 0.61));
+    vec3 L_fill = (length(uKeyLightDir) > 0.01)
+        ? normalize(vec3(-L_key.x * 0.85, -L_key.y * 0.45, max(0.35, L_key.z)))
+        : normalize(vec3(0.68, -0.24, 0.69));
     vec3 baseCol = vColorAlpha.rgb;
     float metallic = clamp(vMatParams.x, 0.0, 1.0);
     float rough = clamp(vMatParams.y, 0.06, 1.0);
@@ -430,14 +433,18 @@ uniform float uFogRadius;
 uniform int uNumLights;
 uniform vec4 uLightPosInt[16];
 uniform vec3 uLightCol[16];
+uniform vec3 uKeyLightDir;
 
 out vec4 FragColor;
 
 void main() {
     float across = clamp(vAlongAcross.y, -1.0, 1.0);
     float nz = sqrt(max(0.0, 1.0 - across * across));
-    float shade = 0.45 + 0.55 * max(0.0, 0.55 * nz - 0.35 * across);
-    float spec = pow(max(0.0, 0.72 * nz - 0.38 * across), 24.0) * 0.40;
+    vec3 L_key = (length(uKeyLightDir) > 0.01) ? normalize(uKeyLightDir) : normalize(vec3(-0.46, 0.64, 0.61));
+    float sideDot = L_key.x * across + L_key.z * nz;
+    float shade = 0.42 + 0.58 * max(0.0, sideDot);
+    vec3 H_key = normalize(L_key + vec3(0.0, 0.0, 1.0));
+    float spec = pow(max(0.0, H_key.z * nz + H_key.x * across), 24.0) * 0.38;
     float aa = 1.0 - smoothstep(0.84, 1.0, abs(across));
     vec3 baseCol = (vAlongAcross.x < vSplitT) ? vColorA.rgb : vColorB;
     vec3 col = baseCol * shade + vec3(spec);
@@ -659,8 +666,10 @@ void main() {
     }
     vec3 nWorld = normalize(vNormal + vec3(1e-6));
     vec3 nCam = normalize(vec3(dot(nWorld, uCamRight), dot(nWorld, uCamUp), dot(nWorld, uCamBack)));
-    vec3 L_key = normalize(vec3(-0.46, 0.64, 0.61));
-    vec3 L_fill = normalize(vec3(0.68, -0.24, 0.69));
+    vec3 L_key = (length(uKeyLightDir) > 0.01) ? normalize(uKeyLightDir) : normalize(vec3(-0.46, 0.64, 0.61));
+    vec3 L_fill = (length(uKeyLightDir) > 0.01)
+        ? normalize(vec3(-L_key.x * 0.85, -L_key.y * 0.45, max(0.35, L_key.z)))
+        : normalize(vec3(0.68, -0.24, 0.69));
     float diffKey = abs(dot(nCam, L_key));
     float diffFill = abs(dot(nCam, L_fill));
     float fresnel = pow(1.0 - clamp(abs(nCam.z), 0.0, 1.0), 2.2);
@@ -1014,9 +1023,9 @@ class _ViewportOverlay(QWidget):
                 painter.fillRect(QRectF(0, fy0 + fh, cw, ch - (fy0 + fh)), mask_col)
                 painter.fillRect(QRectF(0, fy0, fx0, fh), mask_col)
                 painter.fillRect(QRectF(fx0 + fw, fy0, cw - (fx0 + fw), fh), mask_col)
-                painter.setPen(QPen(QColor(20, 184, 166, 235), 2))
+                painter.setPen(QPen(QColor(79, 163, 160, 215), 2))
             else:
-                border_col = QColor(71, 85, 105, 220) if dark_bg else QColor(148, 163, 184, 220)
+                border_col = QColor(255, 255, 255, 22) if dark_bg else QColor(15, 23, 42, 34)
                 painter.setPen(QPen(border_col, 1))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(QRectF(fx0, fy0, fw - 1.0, fh - 1.0))
@@ -1099,13 +1108,14 @@ class _ViewportOverlay(QWidget):
         tw = fm.horizontalAdvance(text)
         th = fm.height()
         x0, y0 = 12.0, 10.0
-        rect = QRectF(x0, y0, min(max(80.0, tw + 18.0), max(80.0, self.width() - 24.0)), th + 10.0)
-        bg = QColor(17, 20, 26, 205) if dark_bg else QColor(248, 250, 252, 225)
-        edge = QColor(45, 55, 72, 220) if dark_bg else QColor(203, 213, 225, 220)
-        fg = QColor(226, 232, 240, 245) if dark_bg else QColor(30, 41, 59, 245)
+        rect = QRectF(x0, y0, min(max(80.0, tw + 20.0), max(80.0, self.width() - 24.0)), th + 10.0)
+        bg = QColor(20, 26, 32, 224) if dark_bg else QColor(248, 250, 252, 232)
+        edge = QColor(255, 255, 255, 22) if dark_bg else QColor(15, 23, 42, 28)
+        fg = QColor(232, 238, 242, 245) if dark_bg else QColor(15, 23, 42, 245)
         painter.setPen(QPen(edge, 1))
         painter.setBrush(bg)
-        painter.drawRoundedRect(rect, 6, 6)
+        rad = rect.height() * 0.5
+        painter.drawRoundedRect(rect, rad, rad)
         painter.setPen(fg)
         elided = fm.elidedText(text, Qt.TextElideMode.ElideRight, int(rect.width() - 14))
         painter.drawText(rect.adjusted(9, 0, -9, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided)
@@ -1258,10 +1268,29 @@ class _ViewportOverlay(QWidget):
             rel = scene.positions[idx] - scene.target
             pts.append(QPointF(cx0 + float(np.dot(rel, right)) * px_per_a, cy0 - float(np.dot(rel, up)) * px_per_a))
 
-        pen = QPen(QColor(45, 212, 191, 240) if dark_bg else QColor(13, 148, 136, 245), 2, Qt.PenStyle.DashLine)
+        pen = QPen(QColor(79, 163, 160, 235) if dark_bg else QColor(34, 128, 125, 240), 1.8, Qt.PenStyle.DashLine)
         painter.setPen(pen)
         for k in range(len(pts) - 1):
             painter.drawLine(pts[k], pts[k + 1])
+
+        # Crisp numbered pick badges (1, 2, 3, 4) offset beside each picked atom
+        num_font = QFont("Segoe UI", 8)
+        num_font.setBold(True)
+        painter.setFont(num_font)
+        for num_i, (idx, pt) in enumerate(zip(order, pts), start=1):
+            r_px = max(6.0, float(scene.radii[idx]) * px_per_a)
+            bx_n = pt.x() + min(26.0, r_px * 0.62 + 6.0)
+            by_n = pt.y() - min(26.0, r_px * 0.62 + 6.0)
+            badge_r = 9.0
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(79, 163, 160, 242))
+            painter.drawEllipse(QPointF(bx_n, by_n), badge_r, badge_r)
+            painter.setPen(QColor(7, 25, 24, 255))
+            painter.drawText(
+                QRectF(bx_n - badge_r, by_n - badge_r, badge_r * 2.0, badge_r * 2.0),
+                Qt.AlignmentFlag.AlignCenter,
+                str(num_i),
+            )
 
         summary = compute_selection_measurement(scene.symbols, scene.positions, order)
         badge = summary.split(": ", 1)[-1].split("  (", 1)[0]
@@ -1270,15 +1299,15 @@ class _ViewportOverlay(QWidget):
         font.setBold(True)
         painter.setFont(font)
         fm = painter.fontMetrics()
-        bw = fm.horizontalAdvance(badge) + 14.0
-        bh = fm.height() + 8.0
+        bw = fm.horizontalAdvance(badge) + 18.0
+        bh = fm.height() + 10.0
         bx = max(fx0 + 6.0, min(fx0 + fw - bw - 6.0, anchor.x() - bw * 0.5))
         by = max(fy0 + 6.0, min(fy0 + fh - bh - 6.0, anchor.y() - bh * 0.5))
         rect = QRectF(bx, by, bw, bh)
-        painter.setPen(QPen(QColor(45, 212, 191, 245), 1))
-        painter.setBrush(QColor(15, 23, 42, 225))
-        painter.drawRoundedRect(rect, 5, 5)
-        painter.setPen(QColor(248, 250, 252, 255))
+        painter.setPen(QPen(QColor(255, 255, 255, 26) if dark_bg else QColor(15, 23, 42, 32), 1))
+        painter.setBrush(QColor(20, 26, 32, 232) if dark_bg else QColor(248, 250, 252, 240))
+        painter.drawRoundedRect(rect, bh * 0.5, bh * 0.5)
+        painter.setPen(QColor(232, 238, 242, 255) if dark_bg else QColor(15, 23, 42, 255))
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, badge)
 
     def _paint_annotations(
@@ -2373,6 +2402,18 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glUniform3f(self._uloc(prog, "uFogColor"), fc[0], fc[1], fc[2])
 
     def _set_light_uniforms(self, prog: int) -> None:
+        loc_key = self._uloc(prog, "uKeyLightDir")
+        if loc_key >= 0:
+            sc = self.scene
+            az = getattr(sc, "key_light_azimuth", None) if sc is not None else None
+            el = getattr(sc, "key_light_elevation", None) if sc is not None else None
+            if az is not None and el is not None:
+                from .widgets import key_light_direction_cam
+
+                kx, ky, kz = key_light_direction_cam(float(az), float(el))
+                gl.glUniform3f(loc_key, float(kx), float(ky), float(kz))
+            else:
+                gl.glUniform3f(loc_key, 0.0, 0.0, 0.0)
         loc_n = self._uloc(prog, "uNumLights")
         if loc_n >= 0:
             gl.glUniform1i(loc_n, int(self._n_lights))
