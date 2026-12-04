@@ -1077,10 +1077,12 @@ class _ViewportOverlay(QWidget):
                 self._paint_annotations(painter, scene, cx0, cy0, px_per_a, right, up, fx0, fy0, fw, fh, dark_bg)
 
             if scene.show_axes:
-                self._paint_axes_gizmo(painter, scene, fx0, fy0, fw, fh, dark_bg)
+                hx0, hy0, hw, hh = vp._hud_bounds()
+                self._paint_axes_gizmo(painter, scene, hx0, hy0, hw, hh, dark_bg)
 
             if getattr(scene, "show_legend", False):
-                self._paint_legend(painter, scene, fx0, fy0, fw, fh, dark_bg)
+                hx0, hy0, hw, hh = vp._hud_bounds()
+                self._paint_legend(painter, scene, hx0, hy0, hw, hh, dark_bg)
 
             if scene.show_scale_bar:
                 self._paint_scale_bar(painter, scene, fx0, fy0, fw, fh, px_per_a, dark_bg)
@@ -1122,8 +1124,10 @@ class _ViewportOverlay(QWidget):
             projected.append((dz, lbl, dx, dy, col, tcol))
         projected.sort(key=lambda item: item[0])
 
-        font = QFont("Segoe UI", 8)
-        font.setWeight(QFont.Weight.DemiBold)
+        font = QFont()
+        font.setPixelSize(12)
+        font.setWeight(QFont.Weight.Medium)
+        font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(font)
         shaft_w = max(1.5, arm_len * 0.065)
         head_w = max(3.0, arm_len * 0.115)
@@ -1175,8 +1179,10 @@ class _ViewportOverlay(QWidget):
         bar_a = choose_scale_bar_angstrom(scene.ortho_scale, max_angstrom=max_bar_a)
         bar_px = max(24.0, bar_a * px_per_a)
         label = f"{bar_a:g} Å"
-        font = QFont("Segoe UI", 8)
-        font.setWeight(QFont.Weight.DemiBold)
+        font = QFont()
+        font.setPixelSize(12)
+        font.setWeight(QFont.Weight.Medium)
+        font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(font)
         fm = painter.fontMetrics()
         tw = fm.horizontalAdvance(label)
@@ -1232,8 +1238,10 @@ class _ViewportOverlay(QWidget):
             painter.drawLine(pts[k], pts[k + 1])
 
         # Translucent teal halo rings + numbered pick badges (1, 2, 3, 4) offset beside each picked atom
-        num_font = QFont("Segoe UI", 8)
+        num_font = QFont()
+        num_font.setPixelSize(11)
         num_font.setBold(True)
+        num_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(num_font)
         for num_i, (idx, pt) in enumerate(zip(order, pts), start=1):
             r_px = max(8.0, float(scene.radii[idx]) * px_per_a)
@@ -1259,8 +1267,10 @@ class _ViewportOverlay(QWidget):
         anchor = QPointF(sum(p.x() for p in pts) / len(pts), sum(p.y() for p in pts) / len(pts))
         max_x = max(p.x() for p in pts)
         min_x = min(p.x() for p in pts)
-        font = QFont("Segoe UI", 8)
+        font = QFont()
+        font.setPixelSize(12)
         font.setWeight(QFont.Weight.DemiBold)
+        font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(font)
         fm = painter.fontMetrics()
         bw = fm.horizontalAdvance(badge) + 22.0
@@ -1377,118 +1387,72 @@ class _ViewportOverlay(QWidget):
         fh: float,
         dark_bg: bool,
     ) -> None:
-        items = [(lbl, (col_hex, cnt)) for lbl, col_hex, cnt in collect_legend_entries(scene, max_items=8)]
+        items = [(lbl, col_hex) for lbl, col_hex, _cnt in collect_legend_entries(scene, max_items=10)]
         if not items:
             return
         painter.save()
-        font_sym = QFont("Segoe UI", 8)
+        font_sym = QFont()
+        font_sym.setPixelSize(13)
         font_sym.setWeight(QFont.Weight.DemiBold)
-        font_cnt = QFont("Segoe UI", 8)
-        font_cnt.setWeight(QFont.Weight.Normal)
+        font_sym.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(font_sym)
         fm_sym = painter.fontMetrics()
-        dot_d = 12.0
-        gap_x = 14.0
-        pad_x = 12.0
-        pad_y = 8.0
-        row_gap = 4.0
-        row_h = max(16.0, float(fm_sym.height()))
-        chip_widths = [dot_d + 6.0 + fm_sym.horizontalAdvance(f"{lbl} ({cnt})") for lbl, (_, cnt) in items]
-        max_w = max(160.0, fw * 0.56)
-        rows: list[list[tuple[str, str, int, float]]] = [[]]
-        cur_w = 0.0
-        for (lbl, (col_hex, cnt)), cw_chip in zip(items, chip_widths):
-            add_w = cw_chip if not rows[-1] else (gap_x + cw_chip)
-            if rows[-1] and cur_w + add_w + pad_x * 2.0 > max_w:
-                rows.append([(lbl, col_hex, cnt, cw_chip)])
-                cur_w = cw_chip
-            else:
-                rows[-1].append((lbl, col_hex, cnt, cw_chip))
-                cur_w += add_w
-        card_w = max(sum(c[3] for c in r) + gap_x * max(0, len(r) - 1) for r in rows) + pad_x * 2.0
-        card_h = len(rows) * (row_h + row_gap) + pad_y * 2.0 - row_gap
+
+        dot_d = 10.0
+        gap_x = 11.0
+        pad_x = 15.0
+        pad_y = 11.0
+        row_h = 22.0
+        row_gap = 3.0
+        max_lbl_w = max((float(fm_sym.horizontalAdvance(lbl)) for lbl, _ in items), default=18.0)
+        card_w = max(68.0, pad_x * 2.0 + dot_d + gap_x + max_lbl_w + 2.0)
+        card_h = pad_y * 2.0 + len(items) * row_h + max(0, len(items) - 1) * row_gap
+
         pos_uv = getattr(scene, "legend_pos", (0.03, 0.03))
         lu = max(0.0, min(1.0, float(pos_uv[0]))) if isinstance(pos_uv, (tuple, list)) and len(pos_uv) == 2 else 0.03
         lv = max(0.0, min(1.0, float(pos_uv[1]))) if isinstance(pos_uv, (tuple, list)) and len(pos_uv) == 2 else 0.03
-        x0 = max(fx0 + 6.0, min(max(fx0 + 6.0, fx0 + fw - card_w - 6.0), fx0 + lu * fw))
-        y0 = max(fy0 + 6.0, min(max(fy0 + 6.0, fy0 + fh - card_h - 6.0), fy0 + lv * fh))
+        if (
+            lu <= 0.05
+            and lv <= 0.05
+            and not self._vp.has_blender_preview()
+            and not scene.show_output_mask
+        ):
+            x0 = fx0 + 18.0
+            y0 = fy0 + 16.0
+        else:
+            x0 = max(fx0 + 10.0, min(max(fx0 + 10.0, fx0 + fw - card_w - 10.0), fx0 + lu * fw))
+            y0 = max(fy0 + 10.0, min(max(fy0 + 10.0, fy0 + fh - card_h - 10.0), fy0 + lv * fh))
         self._vp._legend_hit_rect = QRectF(x0, y0, card_w, card_h)
 
         # Soft ambient drop shadow
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 56 if dark_bg else 32))
-        painter.drawRoundedRect(QRectF(x0 + 1.0, y0 + 2.5, card_w, card_h), 10, 10)
+        painter.setBrush(QColor(0, 0, 0, 56 if dark_bg else 28))
+        painter.drawRoundedRect(QRectF(x0 + 1.0, y0 + 2.5, card_w, card_h), 11, 11)
 
-        # Translucent frosted-glass backdrop (~65-68% opacity) with crisp rim
-        bg = QColor(15, 23, 42, 165) if dark_bg else QColor(248, 250, 252, 174)
+        bg = QColor(22, 29, 37, 220) if dark_bg else QColor(248, 250, 252, 224)
         if self._vp._dragging and self._vp._drag_mode == "legend":
-            edge = QColor(45, 212, 191, 220)
+            edge = QColor(82, 155, 151, 225)
         else:
-            edge = QColor(148, 163, 184, 78) if dark_bg else QColor(100, 116, 139, 88)
-        fg = QColor(241, 245, 249, 250) if dark_bg else QColor(15, 23, 42, 245)
-        fg_muted = QColor(203, 213, 225, 195) if dark_bg else QColor(71, 85, 105, 195)
+            edge = QColor(255, 255, 255, 22) if dark_bg else QColor(15, 23, 42, 34)
+        fg = QColor("#E8EEF4" if dark_bg else "#0F172A")
         painter.setPen(QPen(edge, 1.0))
         painter.setBrush(bg)
-        painter.drawRoundedRect(QRectF(x0, y0, card_w, card_h), 10, 10)
-
-        # Subtle inner glass top highlight
-        painter.setPen(QPen(QColor(255, 255, 255, 26 if dark_bg else 96), 1.0))
-        painter.drawLine(QPointF(x0 + 9.0, y0 + 1.0), QPointF(x0 + card_w - 9.0, y0 + 1.0))
+        painter.drawRoundedRect(QRectF(x0, y0, card_w, card_h), 11, 11)
 
         cy = y0 + pad_y
-        for r in rows:
-            cx = x0 + pad_x
-            for lbl, col_hex, cnt, cw_chip in r:
-                oy = cy + (row_h - dot_d) * 0.5
-                # Subtle contact shadow under sphere orb
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(0, 0, 0, 48 if dark_bg else 30))
-                painter.drawEllipse(QRectF(cx + 0.5, oy + 1.2, dot_d, dot_d))
+        for lbl, col_hex in items:
+            oy = cy + (row_h - dot_d) * 0.5
+            painter.setBrush(QColor(col_hex))
+            painter.setPen(QPen(QColor(255, 255, 255, 34) if dark_bg else QColor(15, 23, 42, 40), 0.8))
+            painter.drawEllipse(QRectF(x0 + pad_x, oy, dot_d, dot_d))
 
-                # 3D glossy shaded sphere orb via radial gradient
-                base_col = QColor(col_hex)
-                hi_col = QColor(
-                    min(255, base_col.red() + 145),
-                    min(255, base_col.green() + 145),
-                    min(255, base_col.blue() + 145),
-                )
-                grad = QRadialGradient(
-                    cx + dot_d * 0.34,
-                    oy + dot_d * 0.30,
-                    dot_d * 0.68,
-                    cx + dot_d * 0.28,
-                    oy + dot_d * 0.25,
-                )
-                grad.setColorAt(0.0, hi_col)
-                grad.setColorAt(0.42, base_col)
-                grad.setColorAt(0.88, base_col.darker(145))
-                grad.setColorAt(1.0, base_col.darker(175))
-                painter.setBrush(grad)
-                painter.setPen(QPen(QColor(255, 255, 255, 72) if dark_bg else QColor(15, 23, 42, 62), 0.7))
-                painter.drawEllipse(QRectF(cx, oy, dot_d, dot_d))
-
-                # Crisp soft specular glint
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(255, 255, 255, 165))
-                painter.drawEllipse(QRectF(cx + dot_d * 0.23, oy + dot_d * 0.19, dot_d * 0.22, dot_d * 0.22))
-
-                tx = cx + dot_d + 6.0
-                sym_w = float(fm_sym.horizontalAdvance(lbl))
-                painter.setFont(font_sym)
-                painter.setPen(fg)
-                painter.drawText(
-                    QRectF(tx, cy, sym_w + 2.0, row_h),
-                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                    lbl,
-                )
-                painter.setFont(font_cnt)
-                painter.setPen(fg_muted)
-                painter.drawText(
-                    QRectF(tx + sym_w, cy, max(0.0, cw_chip - dot_d - 6.0 - sym_w), row_h),
-                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                    f" ({cnt})",
-                )
-                cx += cw_chip + gap_x
+            tx = x0 + pad_x + dot_d + gap_x
+            painter.setPen(fg)
+            painter.drawText(
+                QRectF(tx, cy, max_lbl_w + 4.0, row_h),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                lbl,
+            )
             cy += row_h + row_gap
         painter.restore()
 
@@ -1787,17 +1751,22 @@ class AtomicGLViewport(QOpenGLWidget):
             return None
         return self.scene.pick_atom_at(u, v, self.res_w, self.res_h, frame_w_px=fw, frame_h_px=fh)
 
+    def _hud_bounds(self) -> tuple[float, float, float, float]:
+        """Return active bounds for corner HUD overlays (frame_rect in previews/cropped exports, full widget in live 3D)."""
+        if self.has_blender_preview() or (self.scene is not None and self.scene.show_output_mask):
+            rect = self.frame_rect()
+            if rect is not None:
+                return rect
+        return (0.0, 0.0, max(1.0, float(self.width())), max(1.0, float(self.height())))
+
     def _axes_center(self) -> tuple[float, float, float] | None:
         if self.scene is None or not self.scene.show_axes:
             return None
-        rect = self.frame_rect()
-        if rect is None:
-            return None
-        fx0, fy0, fw, fh = rect
-        arm_len = max(24.0, min(38.0, min(fw, fh) * 0.075))
+        fx0, fy0, fw, hh = self._hud_bounds()
+        arm_len = max(24.0, min(36.0, min(fw, hh) * 0.072))
         margin_r = arm_len * 1.45
         cx = max(fx0 + margin_r, min(fx0 + fw - margin_r, fx0 + self.scene.axes_pos[0] * fw))
-        cy = max(fy0 + margin_r, min(fy0 + fh - margin_r, fy0 + self.scene.axes_pos[1] * fh))
+        cy = max(fy0 + margin_r, min(fy0 + hh - margin_r, fy0 + self.scene.axes_pos[1] * hh))
         return (cx, cy, max(36.0, arm_len * 1.25))
 
     def _refresh_fallback_pixmap(self) -> None:
@@ -2790,30 +2759,26 @@ class AtomicGLViewport(QOpenGLWidget):
             return
 
         if self._drag_mode == "legend":
-            rect = self.frame_rect()
-            if rect is not None:
-                fx0, fy0, fw, fh = rect
-                lrect = self._legend_hit_rect
-                cw = lrect.width() if lrect is not None else 0.0
-                ch = lrect.height() if lrect is not None else 0.0
-                new_x0 = pos.x() - self._drag_legend_offset[0]
-                new_y0 = pos.y() - self._drag_legend_offset[1]
-                new_x0 = max(fx0 + 6.0, min(max(fx0 + 6.0, fx0 + fw - cw - 6.0), new_x0))
-                new_y0 = max(fy0 + 6.0, min(max(fy0 + 6.0, fy0 + fh - ch - 6.0), new_y0))
-                u = max(0.0, min(1.0, (new_x0 - fx0) / max(1.0, fw)))
-                v = max(0.0, min(1.0, (new_y0 - fy0) / max(1.0, fh)))
-                self.scene.legend_pos = (u, v)
-                self._overlay.update()
+            fx0, fy0, fw, fh = self._hud_bounds()
+            lrect = self._legend_hit_rect
+            cw = lrect.width() if lrect is not None else 0.0
+            ch = lrect.height() if lrect is not None else 0.0
+            new_x0 = pos.x() - self._drag_legend_offset[0]
+            new_y0 = pos.y() - self._drag_legend_offset[1]
+            new_x0 = max(fx0 + 10.0, min(max(fx0 + 10.0, fx0 + fw - cw - 10.0), new_x0))
+            new_y0 = max(fy0 + 10.0, min(max(fy0 + 10.0, fy0 + fh - ch - 10.0), new_y0))
+            u = max(0.0, min(1.0, (new_x0 - fx0) / max(1.0, fw)))
+            v = max(0.0, min(1.0, (new_y0 - fy0) / max(1.0, fh)))
+            self.scene.legend_pos = (u, v)
+            self._overlay.update()
             return
 
         if self._drag_mode == "axes":
-            rect = self.frame_rect()
-            if rect is not None:
-                fx0, fy0, fw, fh = rect
-                u = max(0.06, min(0.94, (pos.x() - fx0) / max(1.0, fw)))
-                v = max(0.06, min(0.94, (pos.y() - fy0) / max(1.0, fh)))
-                self.scene.axes_pos = (u, v)
-                self._overlay.update()
+            fx0, fy0, fw, fh = self._hud_bounds()
+            u = max(0.06, min(0.94, (pos.x() - fx0) / max(1.0, fw)))
+            v = max(0.06, min(0.94, (pos.y() - fy0) / max(1.0, fh)))
+            self.scene.axes_pos = (u, v)
+            self._overlay.update()
             return
 
         if self._drag_mode == "orbit":

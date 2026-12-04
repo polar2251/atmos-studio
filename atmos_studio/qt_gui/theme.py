@@ -18,11 +18,11 @@ PALETTE = {
     "border": "#232D36",
     "hairline": "rgba(255, 255, 255, 0.06)",
     "hairline_strong": "rgba(255, 255, 255, 0.10)",
-    "accent": "#4FA3A0",
-    "accent_hover": "#5DB5B1",
-    "accent_pressed": "#3E8B88",
-    "accent_soft": "rgba(79, 163, 160, 0.18)",
-    "accent_ring": "rgba(79, 163, 160, 0.65)",
+    "accent": "#529B97",
+    "accent_hover": "#5FA9A5",
+    "accent_pressed": "#438380",
+    "accent_soft": "rgba(82, 155, 151, 0.18)",
+    "accent_ring": "rgba(82, 155, 151, 0.65)",
     "text": "#E8EEF2",
     "text_muted": "#9AA8B4",
     "text_disabled": "#66737F",
@@ -36,8 +36,8 @@ DARK_STYLESHEET = f"""
 QMainWindow, QDialog {{
     background-color: {PALETTE["bg"]};
     color: {PALETTE["text"]};
-    font-family: "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "Inter", sans-serif;
-    font-size: 9.5pt;
+    font-family: "Inter", "SF Pro Display", "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    font-size: 13px;
 }}
 
 QWidget {{
@@ -73,18 +73,18 @@ QFrame#ContextStrip {{
 }}
 
 QFrame#FloatingPill {{
-    background-color: rgba(20, 26, 32, 238);
-    border: 1px solid rgba(255, 255, 255, 24);
-    border-radius: 14px;
+    background-color: rgba(22, 28, 36, 238);
+    border: 1px solid rgba(255, 255, 255, 20);
+    border-radius: 19px;
 }}
 
 QFrame#FloatingPill QPushButton[ghost="true"] {{
     background-color: transparent;
     color: {PALETTE["text_muted"]};
     border: none;
-    border-radius: 7px;
+    border-radius: 8px;
     padding: 4px 8px;
-    font-size: 8.4pt;
+    font-size: 12.5px;
     font-weight: 500;
 }}
 
@@ -94,12 +94,12 @@ QFrame#FloatingPill QPushButton[ghost="true"]:hover {{
 }}
 
 QFrame#FloatingPill QPushButton[tonal="true"] {{
-    background-color: {PALETTE["surface"]};
-    color: {PALETTE["text"]};
+    background-color: #27313B;
+    color: #E6EDF3;
     border: none;
-    border-radius: 7px;
-    padding: 4px 10px;
-    font-size: 8.3pt;
+    border-radius: 8px;
+    padding: 5px 12px;
+    font-size: 12px;
     font-weight: 500;
 }}
 
@@ -109,12 +109,12 @@ QFrame#FloatingPill QPushButton[tonal="true"]:hover {{
 
 QFrame#FloatingPill QPushButton[primary="true"] {{
     background-color: {PALETTE["accent"]};
-    color: #071918;
+    color: #F4F9F9;
     border: none;
-    border-radius: 7px;
-    padding: 4px 11px;
-    font-size: 8.3pt;
-    font-weight: 700;
+    border-radius: 8px;
+    padding: 5px 13px;
+    font-size: 12.5px;
+    font-weight: 600;
 }}
 
 QFrame#FloatingPill QPushButton[primary="true"]:hover {{
@@ -147,32 +147,32 @@ QFrame#HairlineDivider {{
 }}
 
 QLabel#BrandLabel {{
-    color: {PALETTE["text"]};
-    font-size: 10pt;
+    color: #F2F6FA;
+    font-size: 17px;
     font-weight: 700;
 }}
 
 QLabel#SectionHeader {{
-    color: {PALETTE["text_muted"]};
-    font-size: 8pt;
+    color: #E8EEF4;
+    font-size: 13px;
     font-weight: 600;
 }}
 
 QLabel#ScopeLabel {{
     color: {PALETTE["text_muted"]};
-    font-size: 8.5pt;
+    font-size: 12.5px;
     font-weight: 500;
 }}
 
 QLabel#MutedLabel {{
-    color: {PALETTE["text_muted"]};
-    font-size: 8.5pt;
+    color: #8E9CA8;
+    font-size: 12px;
 }}
 
 QLabel#MeasureLabel {{
     color: {PALETTE["info"]};
     font-weight: 600;
-    font-size: 8.5pt;
+    font-size: 12.5px;
 }}
 
 QTabWidget::pane {{
@@ -207,10 +207,11 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     color: {PALETTE["text"]};
     border: 2px solid transparent;
     border-radius: 8px;
-    padding: 4px 9px;
+    padding: 5px 9px;
     min-height: 22px;
+    font-size: 12.5px;
     selection-background-color: {PALETTE["accent"]};
-    selection-color: #081A1A;
+    selection-color: #F4F9F9;
 }}
 
 QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {{
@@ -272,6 +273,7 @@ QPushButton, QToolButton {{
     border: 2px solid transparent;
     border-radius: 8px;
     padding: 5px 11px;
+    font-size: 12.5px;
     font-weight: 500;
 }}
 
@@ -346,13 +348,13 @@ QFrame#TopUnifiedBar QPushButton,
 QFrame#TopUnifiedBar QPushButton[ghost="true"],
 QFrame#TopUnifiedBar QToolButton,
 QFrame#TopUnifiedBar QToolButton[ghost="true"] {{
-    font-size: 8.5pt;
+    font-size: 12.5px;
     padding: 4px 8px;
-    min-width: 0px;
 }}
 
 QFrame#TopUnifiedBar QPushButton[iconbtn="true"],
 QFrame#TopUnifiedBar QToolButton[iconbtn="true"] {{
+    min-width: 0px;
     padding: 0px;
 }}
 
@@ -363,7 +365,7 @@ QFrame#TopNavTrack {{
 }}
 
 QFrame#TopNavTrack QPushButton[navtab="true"] {{
-    font-size: 8.3pt;
+    font-size: 12.5px;
     padding: 4px 6px;
     min-width: 0px;
     border: none;
@@ -372,13 +374,12 @@ QFrame#TopNavTrack QPushButton[navtab="true"] {{
 
 QFrame#TopUnifiedBar QPushButton[primary="true"] {{
     background-color: {PALETTE["accent"]};
-    color: #071918;
+    color: #F4F9F9;
     border: none;
     border-radius: 8px;
-    font-weight: 700;
-    font-size: 8.5pt;
-    padding: 5px 12px;
-    min-width: 64px;
+    font-weight: 600;
+    font-size: 12.5px;
+    padding: 4px 12px;
 }}
 
 QFrame#TopUnifiedBar QPushButton[primary="true"]:hover {{
@@ -419,10 +420,10 @@ QPushButton[iconbtn="true"], QToolButton[iconbtn="true"] {{
 
 QPushButton[primary="true"] {{
     background-color: {PALETTE["accent"]};
-    color: #071918;
+    color: #F4F9F9;
     border: 2px solid transparent;
-    border-radius: 9px;
-    font-weight: 700;
+    border-radius: 8px;
+    font-weight: 600;
     padding: 6px 14px;
 }}
 
@@ -701,9 +702,20 @@ def apply_native_dark_titlebar(window: Any, caption_hex: str = PALETTE["panel"])
 
 def apply_studio_theme(app: Any) -> None:
     """Apply the borderless dark Fusion theme and stylesheet to ``QApplication``."""
-    from PySide6.QtGui import QColor, QPalette
+    from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 
     app.setStyle("Fusion")
+
+    installed_families = set(QFontDatabase.families())
+    chosen_family = next(
+        (fam for fam in ("Inter", "SF Pro Text", "Segoe UI Variable Text", "Segoe UI") if fam in installed_families),
+        app.font().family(),
+    )
+    base_font = QFont(chosen_family)
+    base_font.setPixelSize(13)
+    base_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    base_font.setHintingPreference(QFont.HintingPreference.PreferVerticalHinting)
+    app.setFont(base_font)
 
     pal = QPalette()
     pal.setColor(QPalette.ColorRole.Window, QColor(PALETTE["bg"]))
@@ -716,7 +728,7 @@ def apply_studio_theme(app: Any) -> None:
     pal.setColor(QPalette.ColorRole.Button, QColor(PALETTE["surface"]))
     pal.setColor(QPalette.ColorRole.ButtonText, QColor(PALETTE["text"]))
     pal.setColor(QPalette.ColorRole.Highlight, QColor(PALETTE["accent"]))
-    pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#071918"))
+    pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#F4F9F9"))
 
     disabled_col = QColor(PALETTE["text_disabled"])
     pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, disabled_col)

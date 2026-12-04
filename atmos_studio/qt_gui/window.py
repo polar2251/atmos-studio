@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import replace as _dc_replace
+import html
 import json
 import math
 import os
@@ -160,12 +161,14 @@ from atmos_studio.qt_gui.widgets import (
     HairlineDivider,
     KeyLightHemisphereWidget,
     PaletteSwatchPicker,
+    ScopeHeaderLabel,
     SectionHeader,
     SegmentedControl,
     SleekSlider,
     StyledComboBox,
     ToggleSwitch,
     TonalToggleChip,
+    TopModeBar,
     VectorIconButton,
 )
 from atmos_studio.viewport3d import (
@@ -1698,21 +1701,27 @@ class AtomicStudioQtWindow(QMainWindow):
         self.entry_input.returnPressed.connect(self._on_input_entered)
         self.entry_input.hide()
 
-        # ---- Unified Borderless Top Bar (1:1 mockup layout: Brand + Doc Pill | Centered Mode Track | Dots + Undo/Redo + Copy + Render + More + Inspector) ----
+        # ---- Unified Borderless Top Bar (1:1 mockup layout) ----
         tb = QFrame(central)
         tb.setObjectName("TopUnifiedBar")
-        tb.setFixedHeight(46)
+        tb.setFixedHeight(48)
         tb_layout = QHBoxLayout(tb)
-        tb_layout.setContentsMargins(10, 6, 10, 6)
-        tb_layout.setSpacing(4)
+        tb_layout.setContentsMargins(14, 6, 12, 6)
+        tb_layout.setSpacing(5)
 
         lbl_brand = QLabel("ATMOS")
         lbl_brand.setObjectName("BrandLabel")
-        lbl_brand.setStyleSheet(f"color: {PALETTE['text']}; font-size: 10.5pt; font-weight: 700; letter-spacing: 1px;")
+        lbl_brand.setStyleSheet("color: #F2F6FA; font-size: 17px; font-weight: 700; letter-spacing: 0.6px;")
         tb_layout.addWidget(lbl_brand)
-        tb_layout.addSpacing(4)
 
-        # Document Pill (filename + atom count + chevron -> Open / Recent / Fit / Save View menu)
+        sep_brand = QFrame(tb)
+        sep_brand.setFixedSize(1, 22)
+        sep_brand.setStyleSheet("background: rgba(255, 255, 255, 0.10); border: none;")
+        tb_layout.addSpacing(4)
+        tb_layout.addWidget(sep_brand)
+        tb_layout.addSpacing(2)
+
+        # Borderless 2-line stacked Document Block (filename over atom count + chevron)
         self.btn_open = DocumentPillButton(tb)
         self.btn_open.setToolTip("Open structure file, switch recent files, or save view (Ctrl+O)")
         self._doc_menu = QMenu(self.btn_open)
@@ -1733,29 +1742,17 @@ class AtomicStudioQtWindow(QMainWindow):
 
         tb_layout.addStretch(1)
 
-        # Centered Recessed Segmented Mode Switcher
-        nav_track = QFrame(tb)
-        nav_track.setObjectName("TopNavTrack")
-        nav_l = QHBoxLayout(nav_track)
-        nav_l.setContentsMargins(3, 3, 3, 3)
-        nav_l.setSpacing(2)
-        self._nav_mode_buttons: dict[int, QPushButton] = {}
-        nav_specs = (
-            (0, "Style", "Finish, palette, representation, structure & overlays"),
-            (2, "Light", "Key Light Hemisphere, camera presets, Bokeh DOF & render settings"),
-            (1, "Select", "Atom selection, opacity, measurements & per-atom overrides"),
+        # Centered Recessed Segmented Mode Switcher (full mockup labels)
+        nav_specs = [
+            (0, "Appearance", "Finish, palette, representation, structure & overlays"),
+            (2, "Lighting", "Key Light Hemisphere, camera presets, Bokeh DOF & render settings"),
+            (1, "Selection", "Atom selection, opacity, measurements & per-atom overrides"),
             (3, "Agent", "Studio Agent AI assistant"),
             (4, "Ex", "Built-in example structures and presets"),
-        )
-        for tab_idx, label_txt, tip_txt in nav_specs:
-            nb = QPushButton(label_txt)
-            nb.setProperty("navtab", "true")
-            nb.setCheckable(True)
-            nb.setToolTip(tip_txt)
-            nb.clicked.connect(lambda _ch=False, i=tab_idx: self._on_nav_mode_clicked(i))
-            nav_l.addWidget(nb)
-            self._nav_mode_buttons[tab_idx] = nb
-        tb_layout.addWidget(nav_track)
+        ]
+        self.top_mode_bar = TopModeBar(nav_specs, tb)
+        self.top_mode_bar.mode_clicked.connect(self._on_nav_mode_clicked)
+        tb_layout.addWidget(self.top_mode_bar)
 
         tb_layout.addStretch(1)
 
@@ -1776,7 +1773,6 @@ class AtomicStudioQtWindow(QMainWindow):
         self.btn_copy = QPushButton("Copy", tb)
         self.btn_copy.setProperty("ghost", "true")
         self.btn_copy.setFixedHeight(28)
-        self.btn_copy.setMinimumWidth(50)
         self.btn_copy.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.btn_copy.setToolTip("Copy current viewport or render to clipboard (Ctrl+C)")
         self.btn_copy.clicked.connect(self._on_copy_image)
@@ -1784,13 +1780,13 @@ class AtomicStudioQtWindow(QMainWindow):
         self.btn_render = QPushButton("Render", tb)
         self.btn_render.setProperty("primary", "true")
         self.btn_render.setFixedHeight(30)
-        self.btn_render.setMinimumWidth(72)
         self.btn_render.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.btn_render.setToolTip("Render publication-grade PNG in Blender Cycles (Ctrl+R)")
+        self.btn_render.setToolTip("Render publication-grade PNG in Blender Cycles (Ctrl+R · Right-click for Top+Side & Batch)")
         self.btn_render.clicked.connect(self._on_render)
+        self.btn_render.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.btn_render.customContextMenuRequested.connect(self._show_render_dropdown_menu)
 
-        self.btn_render_menu = VectorIconButton("chevron_down", "Render & export options (Top+Side, Batch, Export BG, Blender)", size=24, parent=tb)
-        self._render_menu = QMenu(self.btn_render_menu)
+        self._render_menu = QMenu(self.btn_render)
         self._render_menu.addAction("Render High-Res PNG\tCtrl+R", self._on_render)
         self._render_menu.addAction("Render Top + Side Panel", self._on_render_top_side_panel)
         self._render_menu.addAction("Batch Render Folder...", self._on_batch_render)
@@ -1801,10 +1797,20 @@ class AtomicStudioQtWindow(QMainWindow):
         bg_sub = self._render_menu.addMenu("Export Background")
         for bg_lbl in ("Transparent", "Dark", "White", "Custom Image..."):
             bg_sub.addAction(bg_lbl, lambda lbl=bg_lbl: self._select_save_bg_from_menu(lbl))
-        self.btn_render_menu.clicked.connect(self._show_render_dropdown_menu)
 
-        self.btn_more = VectorIconButton("more", "Utilities & Settings (Fit, Save View, Log, Cite, Report, Settings)", size=28, parent=tb)
+        self.btn_more = VectorIconButton("more", "Render options, Fit, Save View, Log & Settings", size=28, parent=tb)
         self._more_menu = QMenu(self.btn_more)
+        render_sub = self._more_menu.addMenu("Render & Export")
+        render_sub.addAction("Render High-Res PNG\tCtrl+R", self._on_render)
+        render_sub.addAction("Render Top + Side Panel", self._on_render_top_side_panel)
+        render_sub.addAction("Batch Render Folder...", self._on_batch_render)
+        render_sub.addSeparator()
+        render_sub.addAction("Open in Blender", self._on_open_in_blender)
+        render_sub.addAction("Show Output Folder", self._on_open_folder)
+        bg_sub_more = render_sub.addMenu("Export Background")
+        for bg_lbl in ("Transparent", "Dark", "White", "Custom Image..."):
+            bg_sub_more.addAction(bg_lbl, lambda lbl=bg_lbl: self._select_save_bg_from_menu(lbl))
+        self._more_menu.addSeparator()
         self._more_menu.addAction("Fit View\tR", self._on_fit_view)
         self._more_menu.addAction("Save View (.view.json)...", self._on_save_view_json)
         self._more_menu.addAction("Command Palette...\tCtrl+K", self.open_command_palette)
@@ -1853,7 +1859,6 @@ class AtomicStudioQtWindow(QMainWindow):
             self.btn_redo,
             self.btn_copy,
             self.btn_render,
-            self.btn_render_menu,
             self.btn_more,
             self.btn_toggle_inspector,
         ):
@@ -1902,17 +1907,19 @@ class AtomicStudioQtWindow(QMainWindow):
         # Floating Centered Bottom Selection Pill (hovers over 3D canvas like mockup_2; 0px when hidden)
         self.selection_strip = QFrame(self.viewport)
         self.selection_strip.setObjectName("FloatingPill")
+        self.selection_strip.setMinimumHeight(38)
         sel_s_lay = QHBoxLayout(self.selection_strip)
-        sel_s_lay.setContentsMargins(14, 5, 10, 5)
-        sel_s_lay.setSpacing(4)
+        sel_s_lay.setContentsMargins(16, 6, 12, 6)
+        sel_s_lay.setSpacing(6)
         self.lbl_sel_strip = QLabel("")
-        self.lbl_sel_strip.setStyleSheet(f"color: {PALETTE['text']}; font-size: 8.5pt; font-weight: 600;")
+        self.lbl_sel_strip.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_sel_strip.setStyleSheet("font-size: 12.5px;")
         sel_s_lay.addWidget(self.lbl_sel_strip)
         sel_div = QFrame(self.selection_strip)
         sel_div.setFixedSize(1, 14)
         sel_div.setStyleSheet("background: rgba(255, 255, 255, 0.14); border: none;")
         sel_s_lay.addWidget(sel_div)
-        self.btn_strip_pin = QPushButton("Pin Measure")
+        self.btn_strip_pin = QPushButton("Pin Angle")
         self.btn_strip_pin.setProperty("ghost", "true")
         self.btn_strip_pin.setStyleSheet(f"color: {PALETTE['accent_hover']};")
         self.btn_strip_pin.clicked.connect(self._on_pin_measure)
@@ -1941,11 +1948,13 @@ class AtomicStudioQtWindow(QMainWindow):
         # Floating Centered Bottom Render Review Pill (hovers over canvas after High-Res / Top+Side like mockup_3)
         self.review_strip = QFrame(self.viewport)
         self.review_strip.setObjectName("FloatingPill")
+        self.review_strip.setMinimumHeight(38)
         rev_lay = QHBoxLayout(self.review_strip)
-        rev_lay.setContentsMargins(16, 6, 10, 6)
+        rev_lay.setContentsMargins(18, 6, 10, 6)
         rev_lay.setSpacing(8)
         self.lbl_review_info = QLabel("")
-        self.lbl_review_info.setStyleSheet(f"color: {PALETTE['text_muted']}; font-size: 8.5pt; font-weight: 500;")
+        self.lbl_review_info.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_review_info.setStyleSheet("font-size: 12.5px;")
         rev_lay.addWidget(self.lbl_review_info)
         btn_rev_blender = QPushButton("Open in Blender")
         btn_rev_blender.setProperty("tonal", "true")
@@ -2041,13 +2050,13 @@ class AtomicStudioQtWindow(QMainWindow):
         sb_layout.setContentsMargins(14, 12, 14, 12)
         sb_layout.setSpacing(8)
 
-        # Top Scope Header (clean, zero duplicate file/tab chrome inside inspector)
+        # Top Scope Header (two-tone 'Scope: Scene' + subtle divider matching mockup_1)
         scope_row = QHBoxLayout()
         scope_row.setContentsMargins(2, 0, 2, 2)
-        self.lbl_scope = QLabel("Scope: Scene")
-        self.lbl_scope.setObjectName("ScopeLabel")
+        self.lbl_scope = ScopeHeaderLabel("Scope: Scene")
         scope_row.addWidget(self.lbl_scope, 1)
         sb_layout.addLayout(scope_row)
+        sb_layout.addWidget(HairlineDivider())
 
         self.lammps_row_widget = QWidget()
         lm_lay = QHBoxLayout(self.lammps_row_widget)
@@ -2093,8 +2102,8 @@ class AtomicStudioQtWindow(QMainWindow):
     def _show_doc_pill_menu(self) -> None:
         self._doc_menu.exec(self.btn_open.mapToGlobal(self.btn_open.rect().bottomLeft()))
 
-    def _show_render_dropdown_menu(self) -> None:
-        self._render_menu.exec(self.btn_render_menu.mapToGlobal(self.btn_render_menu.rect().bottomRight()))
+    def _show_render_dropdown_menu(self, *_args: Any) -> None:
+        self._render_menu.exec(self.btn_render.mapToGlobal(self.btn_render.rect().bottomRight()))
 
     def _show_more_menu(self) -> None:
         self._more_menu.exec(self.btn_more.mapToGlobal(self.btn_more.rect().bottomRight()))
@@ -2203,15 +2212,10 @@ class AtomicStudioQtWindow(QMainWindow):
         self._reposition_canvas_overlays()
 
     def _sync_top_nav_pills(self) -> None:
-        if not hasattr(self, "_nav_mode_buttons"):
+        if not hasattr(self, "top_mode_bar"):
             return
-        cur = self.tabs.currentIndex()
-        for idx, btn in self._nav_mode_buttons.items():
-            if idx == self._examples_tab_idx:
-                btn.setVisible(bool(self._show_examples_tab))
-            btn.blockSignals(True)
-            btn.setChecked(self._inspector_open and cur == idx)
-            btn.blockSignals(False)
+        self.top_mode_bar.set_tab_visible(self._examples_tab_idx, bool(self._show_examples_tab))
+        self.top_mode_bar.set_active_tab(self.tabs.currentIndex(), self._inspector_open)
 
     def _on_back_to_live_3d(self) -> None:
         self.review_strip.hide()
@@ -6524,14 +6528,21 @@ class AtomicStudioQtWindow(QMainWindow):
             self.lbl_scope.setText(f"Scope: Selected ({n_sel})" if n_sel > 0 else "Scope: Scene")
         if hasattr(self, "selection_strip"):
             if n_sel > 0 and self.canvas_stack.currentWidget() is self.viewport:
-                if len(self._selection_order) in (2, 3, 4):
+                n_ord = len(self._selection_order)
+                if n_ord in (2, 3, 4):
                     val_part = summary.split(": ", 1)[-1].split("  (", 1)[0]
-                    kind_word = {2: "Distance", 3: "Angle", 4: "Dihedral"}.get(len(self._selection_order), "Measure")
-                    short_txt = f"Selected ({n_sel})  ·  {kind_word} {val_part}"
+                    kind_word = {2: "Distance", 3: "Angle", 4: "Dihedral"}.get(n_ord, "Measure")
+                    pin_lbl = {2: "Pin Distance", 3: "Pin Angle", 4: "Pin Dihedral"}.get(n_ord, "Pin Measure")
+                    self.btn_strip_pin.setText(pin_lbl)
+                    short_html = (
+                        f'<span style="color:#EEF3F7; font-weight:600;">Selected ({n_sel})</span>'
+                        f'<span style="color:#8B98A5;"> &nbsp;·&nbsp; {html.escape(kind_word)} </span>'
+                        f'<span style="color:#EEF3F7; font-weight:600;">{html.escape(val_part)}</span>'
+                    )
                 else:
-                    short_txt = f"Selected ({n_sel})"
-                self.lbl_sel_strip.setText(short_txt)
-                self.btn_strip_pin.setVisible(len(self._selection_order) in (2, 3, 4))
+                    short_html = f'<span style="color:#EEF3F7; font-weight:600;">Selected ({n_sel})</span>'
+                self.lbl_sel_strip.setText(short_html)
+                self.btn_strip_pin.setVisible(n_ord in (2, 3, 4))
                 self.selection_strip.show()
                 self._reposition_canvas_overlays()
             else:
@@ -7796,7 +7807,11 @@ class AtomicStudioQtWindow(QMainWindow):
                     self._render_snap = None
             self._set_busy(False, f"Rendered {target_path.name} in {elapsed:.1f}s ({self._target_dpi} DPI)")
             if hasattr(self, "review_strip") and target_path.is_file():
-                self.lbl_review_info.setText(f"Saved {target_path.name}  ·  {self._res_w}×{self._res_h} · {self._target_dpi} DPI")
+                self.lbl_review_info.setText(
+                    f'<span style="color:#8B98A5;">Saved </span>'
+                    f'<span style="color:#EEF3F7; font-weight:600;">{html.escape(target_path.name)}</span>'
+                    f'<span style="color:#8B98A5;"> &nbsp;·&nbsp; {self._res_w}×{self._res_h} &nbsp;·&nbsp; {self._target_dpi} DPI</span>'
+                )
                 self.review_strip.show()
                 self._reposition_canvas_overlays()
         elif mode == "open_blender":
@@ -8062,7 +8077,11 @@ class AtomicStudioQtWindow(QMainWindow):
         except Exception:
             pass
         if hasattr(self, "review_strip") and p.is_file():
-            self.lbl_review_info.setText(f"Saved {p.name}  ·  Top+Side · {self._target_dpi} DPI")
+            self.lbl_review_info.setText(
+                f'<span style="color:#8B98A5;">Saved </span>'
+                f'<span style="color:#EEF3F7; font-weight:600;">{html.escape(p.name)}</span>'
+                f'<span style="color:#8B98A5;"> &nbsp;·&nbsp; Top+Side &nbsp;·&nbsp; {self._target_dpi} DPI</span>'
+            )
             self.review_strip.show()
             self._reposition_canvas_overlays()
 

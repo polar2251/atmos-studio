@@ -2324,25 +2324,21 @@ def render_atom_labels_and_selection_overlay(
 
 
 def _make_legend_orb_patch(diameter_px: int, rgb: tuple[int, int, int], dark_backdrop: bool) -> Any:
-    """Create a 3D shaded glossy sphere RGBA ``PIL.Image`` swatch of ``diameter_px``."""
+    """Create a smooth anti-aliased matte/soft-satin circular ``PIL.Image`` swatch."""
     n = max(12, int(diameter_px))
     coords = np.linspace(-1.08, 1.08, n, dtype=np.float32)
     yy, xx = np.meshgrid(coords, coords, indexing="ij")
     rr = np.sqrt(xx * xx + yy * yy)
-    inside = np.clip((1.0 - rr) * (n * 0.45) + 0.5, 0.0, 1.0)
+    inside = np.clip((1.0 - rr) * (n * 0.48) + 0.5, 0.0, 1.0)
     nz = np.sqrt(np.maximum(0.0, 1.0 - np.minimum(1.0, rr) ** 2))
-    # Key light from upper-left front (-0.38, -0.46, 0.80)
-    lx, ly, lz = -0.38, -0.46, 0.802
+    # Subtle soft-satin upper-left illumination (no harsh glossy hotspot)
+    lx, ly, lz = -0.35, -0.45, 0.822
     ndotl = np.maximum(0.0, xx * lx + yy * ly + nz * lz)
-    hx, hy, hz = -0.215, -0.260, 0.941
-    ndoth = np.maximum(0.0, xx * hx + yy * hy + nz * hz)
-    spec = (ndoth ** 26) * 0.55 + (ndoth ** 6) * 0.14
-    diffuse = 0.34 + 0.72 * ndotl
+    diffuse = 0.86 + 0.16 * ndotl
     base = np.array(rgb, dtype=np.float32).reshape(1, 1, 3)
-    shaded = np.clip(base * diffuse[:, :, None] + 255.0 * spec[:, :, None], 0.0, 255.0)
-    # Subtle rim definition near silhouette edge
-    rim = np.exp(-((rr - 0.94) ** 2) / 0.008) * (0.22 if dark_backdrop else 0.16)
-    rim_target = 240.0 if dark_backdrop else 25.0
+    shaded = np.clip(base * diffuse[:, :, None], 0.0, 255.0)
+    rim = np.exp(-((rr - 0.95) ** 2) / 0.006) * (0.14 if dark_backdrop else 0.12)
+    rim_target = 235.0 if dark_backdrop else 30.0
     shaded = np.clip(shaded * (1.0 - rim[:, :, None]) + rim_target * rim[:, :, None], 0.0, 255.0)
     rgba = np.zeros((n, n, 4), dtype=np.uint8)
     rgba[:, :, :3] = shaded.astype(np.uint8)
