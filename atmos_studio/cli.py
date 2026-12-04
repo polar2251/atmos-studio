@@ -1535,6 +1535,7 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "import ast\n"
             "import sys\n"
             "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(pkg.parent)!r})\n"
             "from PyInstaller import __main__ as pyi_main\n"
             "from PyInstaller.lib.modulegraph import modulegraph as mg\n\n"
             "_orig_scan_bytecode = mg.ModuleGraph._scan_bytecode\n"
@@ -1560,6 +1561,8 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "--noconsole",
             "--name",
             "AtmosStudio",
+            "--paths",
+            str(pkg.parent),
             "--icon",
             str(ico_path),
             "--distpath",
@@ -1592,6 +1595,8 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "atmos_studio.qt_gui.gl_viewport",
             "--hidden-import",
             "atmos_studio.qt_gui.theme",
+            "--hidden-import",
+            "atmos_studio.qt_gui.widgets",
             "--hidden-import",
             "OpenGL.platform.win32",
             "--hidden-import",
