@@ -2991,6 +2991,13 @@ class TestAtmosStudio(unittest.TestCase):
             [("Li_4g", 4), ("Li_2c", 2)],
         )
 
+        # Custom legend_pos moves card to requested corner instead of fixed top-left
+        img_br = Image.new("RGBA", (600, 600), (0, 0, 0, 0))
+        render_legend_overlay(img_br, vp, 600, 600, dark_backdrop=True, legend_pos=(0.72, 0.72))
+        a_br = np.asarray(img_br)[:, :, 3]
+        self.assertEqual(int(np.count_nonzero(a_br[:200, :200] > 0)), 0)
+        self.assertGreater(int(np.count_nonzero(a_br[350:, 350:] > 0)), 400)
+
         # 3. CLI & AI Copilot flags
         parser = build_parser()
         parsed = parser.parse_args(["render", "in.cif", "--legend", "--depth-fog", "--vectors", "forces", "--vector-scale", "1.4"])

@@ -1595,6 +1595,77 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
+    def test_draggable_legend_post_render_resave_and_clean_hud_overlays(self) -> None:
+        import tempfile
+        import numpy as np
+        from PIL import Image
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        cu_cif = Path(__file__).resolve().parents[1] / "examples" / "fcc_cu_bulk.cif"
+        win = AtomicStudioQtWindow(
+            initial_input=str(cu_cif),
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
+            self.assertTrue(ok)
+            win.chk_show_legend.setChecked(True)
+            win.chk_scale_bar.setChecked(False)
+            win.chk_show_axes.setChecked(False)
+            win.chk_labels.setChecked(False)
+            self.app.processEvents()
+            assert win._vp_scene is not None
+
+            with tempfile.TemporaryDirectory() as tmp:
+                out_png = Path(tmp) / "rendered.png"
+                # Blank 300x300 RGBA raw render from Blender before HUD overlays
+                Image.new("RGBA", (300, 300), (0, 0, 0, 0)).save(out_png)
+                win._render_snap = {
+                    "vp": win._vp_scene,
+                    "res_w": 300,
+                    "res_h": 300,
+                    "dpi": 300,
+                    "save_bg": "transparent",
+                    "dark_backdrop": True,
+                    "scale_bar": False,
+                    "show_axes": False,
+                    "labels": False,
+                    "show_legend": True,
+                    "sel_outline": False,
+                }
+                win._on_render_done("render", 0, str(out_png))
+                self.app.processEvents()
+
+                # High-Res preview shown in viewport stays unbaked (clean live HUD overlay),
+                # while saved PNG has legend at top-left (0.03, 0.03).
+                self.assertTrue(win.viewport.has_blender_preview())
+                self.assertFalse(win.viewport._preview_has_baked_overlays)
+                arr_preview = np.asarray(win.viewport._blender_pil)
+                self.assertEqual(int(np.count_nonzero(arr_preview[:, :, 3] > 0)), 0)
+
+                saved_tl = np.asarray(Image.open(out_png).convert("RGBA"))
+                self.assertGreater(int(np.count_nonzero(saved_tl[:120, :150, 3] > 0)), 100)
+                self.assertEqual(int(np.count_nonzero(saved_tl[180:, 180:, 3] > 0)), 0)
+
+                # Dragging Legend after High-Res render immediately re-saves PNG at new position without Blender
+                win._vp_scene.legend_pos = (0.72, 0.72)
+                win.viewport.legend_moved.emit()
+                self.app.processEvents()
+                saved_br = np.asarray(Image.open(out_png).convert("RGBA"))
+                self.assertEqual(int(np.count_nonzero(saved_br[:120, :150, 3] > 0)), 0)
+                self.assertGreater(int(np.count_nonzero(saved_br[180:, 180:, 3] > 0)), 100)
+
+                # Top+Side panel preview marks baked_overlays=True so single-view HUD does not double-draw
+                panel_png = Path(tmp) / "panel.png"
+                Image.new("RGBA", (320, 180), (15, 20, 25, 255)).save(panel_png)
+                win._on_panel_done(0, str(panel_png), "")
+                self.assertTrue(win.viewport._preview_has_baked_overlays)
+        finally:
+            win.close()
+            self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

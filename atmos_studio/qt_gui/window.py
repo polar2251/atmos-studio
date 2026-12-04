@@ -1470,6 +1470,7 @@ class AtomicStudioQtWindow(QMainWindow):
 
         self._vp_scene: ViewportScene | None = None
         self._vp_base_radii: np.ndarray | None = None
+        self._last_highres_render: dict[str, Any] | None = None
         self._use_interactive_cam: bool = False
         self._selected_atoms: set[int] = set()
         self._selection_order: list[int] = []
@@ -1811,7 +1812,8 @@ class AtomicStudioQtWindow(QMainWindow):
         self.viewport.customContextMenuRequested.connect(self._on_viewport_context_menu)
         self.viewport.camera_changed.connect(self._on_gl_camera_changed)
         self.viewport.camera_settled.connect(self._on_gl_camera_settled)
-        self.viewport.axes_moved.connect(self._record_history_snapshot)
+        self.viewport.axes_moved.connect(self._on_axes_moved)
+        self.viewport.legend_moved.connect(self._on_legend_moved)
         self.viewport.annotation_moved.connect(self._on_annotation_moved)
         self.viewport.atom_clicked.connect(self._on_gl_atom_clicked)
         self.viewport.interaction_started.connect(self._on_gl_interaction_started)
@@ -5137,8 +5139,13 @@ class AtomicStudioQtWindow(QMainWindow):
         if self._structure_cache is None:
             return
         prev_cam = None
-        if not reset_camera and self._vp_scene is not None and self._use_interactive_cam:
-            prev_cam = (self._vp_scene.quat, self._vp_scene.target.copy(), self._vp_scene.ortho_scale)
+        prev_axes_pos = None
+        prev_legend_pos = None
+        if not reset_camera and self._vp_scene is not None:
+            prev_axes_pos = tuple(self._vp_scene.axes_pos)
+            prev_legend_pos = tuple(self._vp_scene.legend_pos)
+            if self._use_interactive_cam:
+                prev_cam = (self._vp_scene.quat, self._vp_scene.target.copy(), self._vp_scene.ortho_scale)
 
         style = self._resolve_style_dict()
         precomputed_bonds, cmap_info = self._refresh_structure_annotations(style)
@@ -5155,6 +5162,8 @@ class AtomicStudioQtWindow(QMainWindow):
             show_labels=bool(self.chk_labels.isChecked()),
             show_axes=bool(self.chk_show_axes.isChecked()),
             axes_labels=True,
+            axes_pos=prev_axes_pos if prev_axes_pos is not None else (0.12, 0.86),
+            legend_pos=prev_legend_pos if prev_legend_pos is not None else (0.03, 0.03),
             dark_backdrop=self._is_dark_backdrop(),
             selected_atoms=set(self._selected_atoms),
             show_selection_highlight=bool(self.chk_selection_outline.isChecked()),
@@ -5186,6 +5195,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self._ensure_viewport_mounted()
         self._preview_seq += 1
         self._raw_preview_pil = None
+        self._last_highres_render = None
         self.viewport.clear_blender_preview()
         self.viewport.set_scene(
             vp,
@@ -5810,14 +5820,42 @@ class AtomicStudioQtWindow(QMainWindow):
     def _on_gl_interaction_started(self) -> None:
         self._preview_seq += 1
         self._use_interactive_cam = True
+        self._last_highres_render = None
         if self._vp_scene is not None and self._vp_scene.camera_type == "PERSP":
             # Keep PERSP projection and dof_fstop; clear fixed location so orbit recomputes loc dynamically
             self._vp_scene.camera_location = None
 
     def _on_gl_camera_changed(self) -> None:
         self._use_interactive_cam = True
+        self._last_highres_render = None
         if self._dof_focus_atoms and self._vp_scene is not None:
             self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
+
+    def _recomposite_highres_overlay(self, label: str) -> None:
+        self._record_history_snapshot()
+        rec = self._last_highres_render
+        if not isinstance(rec, dict) or self._vp_scene is None:
+            return
+        raw_img = rec.get("raw_img")
+        target_path = rec.get("target_path")
+        rs = rec.get("snap")
+        if raw_img is None or not isinstance(target_path, Path) or not isinstance(rs, dict):
+            return
+        rvp = rs.get("vp")
+        if rvp is not None:
+            rvp.legend_pos = tuple(self._vp_scene.legend_pos)
+            rvp.axes_pos = tuple(self._vp_scene.axes_pos)
+        try:
+            self._composite_and_save_highres(raw_img, target_path, rs)
+            self.lbl_status.setText(f"Updated {label} position & saved {target_path.name}")
+        except Exception as exc:
+            self._append_log(f"Re-composite warning: {exc}")
+
+    def _on_legend_moved(self) -> None:
+        self._recomposite_highres_overlay("legend")
+
+    def _on_axes_moved(self) -> None:
+        self._recomposite_highres_overlay("axes")
 
     def _on_gl_camera_settled(self) -> None:
         self._use_interactive_cam = True
@@ -7015,10 +7053,13 @@ class AtomicStudioQtWindow(QMainWindow):
             snap_vp = copy.copy(self._vp_scene)
             snap_vp.quat = tuple(self._vp_scene.quat)
             snap_vp.target = self._vp_scene.target.copy()
+            snap_vp.axes_pos = tuple(self._vp_scene.axes_pos)
+            snap_vp.legend_pos = tuple(self._vp_scene.legend_pos)
             snap_vp.light_sources = [dict(lc) for lc in self._vp_scene.light_sources]
             snap_vp.selected_atoms = set(self._vp_scene.selected_atoms)
             snap_vp.selection_order = list(self._vp_scene.selection_order)
             snap_vp.annotations = copy.deepcopy(self._vp_scene.annotations)
+        self._last_highres_render = None
         self._render_snap = {
             "vp": snap_vp,
             "res_w": int(self._res_w),
@@ -7120,6 +7161,79 @@ class AtomicStudioQtWindow(QMainWindow):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _composite_and_save_highres(self, raw_img: Any, target_path: Path, rs: dict[str, Any]) -> None:
+        """Composite High-Res PNG overlays, save to disk, and display clean unbaked preview."""
+        rvp = rs.get("vp", self._vp_scene)
+        r_w = int(rs.get("res_w", self._res_w))
+        r_h = int(rs.get("res_h", self._res_h))
+        r_dpi = int(rs.get("dpi", self._target_dpi))
+        save_bg = str(rs.get("save_bg", self.save_bg_mode))
+        overlay_dark = (
+            (save_bg == "dark")
+            if save_bg in ("dark", "white")
+            else bool(rs.get("dark_backdrop", self._is_dark_backdrop()))
+        )
+
+        preview_base = raw_img.copy()
+        if rvp is not None and rvp.light_sources:
+            preview_base = render_emitter_glow_underlay(preview_base, rvp, preview_base.width, preview_base.height)
+
+        out_img = preview_base.copy()
+        if rs.get("scale_bar", self.chk_scale_bar.isChecked()) and rvp is not None:
+            render_scale_bar_overlay(out_img, rvp.ortho_scale, r_w, r_h, dark_backdrop=overlay_dark)
+        if rs.get("show_axes", self.chk_show_axes.isChecked()):
+            q = rvp.quat if rvp is not None else (1.0, 0.0, 0.0, 0.0)
+            cv = rvp.cell_vecs if (rvp is not None and rvp.has_cell) else None
+            ax_pos = tuple(rvp.axes_pos) if rvp is not None else (0.12, 0.86)
+            render_reference_axes_overlay(
+                out_img,
+                q,
+                axes_pos=ax_pos,
+                show_labels=True,
+                dark_backdrop=overlay_dark,
+                cell_vecs=cv,
+            )
+        draw_lbls = bool(rs.get("labels", self.chk_labels.isChecked()))
+        draw_sel = bool(rs.get("sel_outline", self._selected_atoms and self.chk_selection_outline.isChecked()))
+        if rvp is not None and (draw_lbls or draw_sel):
+            render_atom_labels_and_selection_overlay(
+                out_img,
+                rvp,
+                r_w,
+                r_h,
+                draw_labels=draw_lbls,
+                draw_selection=draw_sel,
+            )
+        if rvp is not None and getattr(rvp, "annotations", None):
+            render_annotations_overlay(
+                out_img,
+                rvp,
+                r_w,
+                r_h,
+                dark_backdrop=overlay_dark,
+            )
+        if rvp is not None and bool(rs.get("show_legend", False)):
+            render_legend_overlay(
+                out_img,
+                rvp,
+                r_w,
+                r_h,
+                dark_backdrop=overlay_dark,
+                legend_pos=getattr(rvp, "legend_pos", (0.03, 0.03)),
+            )
+        final_img = composite_export_background(
+            out_img,
+            save_bg,
+            custom_bg_image=rs.get("custom_save_bg_image"),
+        )
+        final_img.save(target_path, format="PNG", dpi=(r_dpi, r_dpi))
+        self.viewport.set_blender_preview(preview_base, baked_overlays=False)
+        self._last_highres_render = {
+            "raw_img": raw_img,
+            "target_path": target_path,
+            "snap": dict(rs),
+        }
+
     def _on_render_done(self, mode: str, rc: int, target_str: str) -> None:
         elapsed = time.monotonic() - self._task_start
         target_path = Path(target_str)
@@ -7136,65 +7250,9 @@ class AtomicStudioQtWindow(QMainWindow):
                 try:
                     from PIL import Image
 
-                    rs = self._render_snap or {}
-                    rvp = rs.get("vp", self._vp_scene)
-                    r_w = int(rs.get("res_w", self._res_w))
-                    r_h = int(rs.get("res_h", self._res_h))
-                    r_dpi = int(rs.get("dpi", self._target_dpi))
-                    save_bg = str(rs.get("save_bg", self.save_bg_mode))
-                    overlay_dark = (save_bg == "dark") if save_bg in ("dark", "white") else bool(rs.get("dark_backdrop", self._is_dark_backdrop()))
-
-                    out_img = Image.open(target_path).convert("RGBA")
-                    if rvp is not None and rvp.light_sources:
-                        out_img = render_emitter_glow_underlay(out_img, rvp, out_img.width, out_img.height)
-                    if rs.get("scale_bar", self.chk_scale_bar.isChecked()) and rvp is not None:
-                        render_scale_bar_overlay(out_img, rvp.ortho_scale, r_w, r_h, dark_backdrop=overlay_dark)
-                    if rs.get("show_axes", self.chk_show_axes.isChecked()):
-                        q = rvp.quat if rvp is not None else (1.0, 0.0, 0.0, 0.0)
-                        cv = rvp.cell_vecs if (rvp is not None and rvp.has_cell) else None
-                        ax_pos = tuple(rvp.axes_pos) if rvp is not None else (0.12, 0.86)
-                        render_reference_axes_overlay(
-                            out_img,
-                            q,
-                            axes_pos=ax_pos,
-                            show_labels=True,
-                            dark_backdrop=overlay_dark,
-                            cell_vecs=cv,
-                        )
-                    draw_lbls = bool(rs.get("labels", self.chk_labels.isChecked()))
-                    draw_sel = bool(rs.get("sel_outline", self._selected_atoms and self.chk_selection_outline.isChecked()))
-                    if rvp is not None and (draw_lbls or draw_sel):
-                        render_atom_labels_and_selection_overlay(
-                            out_img,
-                            rvp,
-                            r_w,
-                            r_h,
-                            draw_labels=draw_lbls,
-                            draw_selection=draw_sel,
-                        )
-                    if rvp is not None and getattr(rvp, "annotations", None):
-                        render_annotations_overlay(
-                            out_img,
-                            rvp,
-                            r_w,
-                            r_h,
-                            dark_backdrop=overlay_dark,
-                        )
-                    if rvp is not None and bool(rs.get("show_legend", False)):
-                        render_legend_overlay(
-                            out_img,
-                            rvp,
-                            r_w,
-                            r_h,
-                            dark_backdrop=overlay_dark,
-                        )
-                    final_img = composite_export_background(
-                        out_img,
-                        save_bg,
-                        custom_bg_image=rs.get("custom_save_bg_image"),
-                    )
-                    final_img.save(target_path, format="PNG", dpi=(r_dpi, r_dpi))
-                    self.viewport.set_blender_preview(final_img)
+                    rs = dict(self._render_snap or {})
+                    raw_img = Image.open(target_path).convert("RGBA")
+                    self._composite_and_save_highres(raw_img, target_path, rs)
                 except Exception as exc:
                     self._append_log(f"Post-process warning: {exc}")
                 finally:
@@ -7454,10 +7512,11 @@ class AtomicStudioQtWindow(QMainWindow):
             QMessageBox.critical(self, "Panel Render Failed", err)
             return
         self._set_busy(False, f"Saved panel {p.name} in {elapsed:.1f}s")
+        self._last_highres_render = None
         try:
             from PIL import Image
 
-            self.viewport.set_blender_preview(Image.open(p).convert("RGBA"))
+            self.viewport.set_blender_preview(Image.open(p).convert("RGBA"), baked_overlays=True)
         except Exception:
             pass
 
@@ -7735,6 +7794,8 @@ class AtomicStudioQtWindow(QMainWindow):
                 "camera_type": str(self._vp_scene.camera_type or "ORTHO"),
                 "camera_lens": round(float(self._vp_scene.camera_lens), 4),
                 "dof_fstop": self._vp_scene.dof_fstop,
+                "axes_pos": [round(float(v), 4) for v in self._vp_scene.axes_pos],
+                "legend_pos": [round(float(v), 4) for v in self._vp_scene.legend_pos],
             }
             if self._vp_scene.camera_location is not None:
                 cam_d["camera_location"] = [round(float(v), 6) for v in self._vp_scene.camera_location]
@@ -7888,6 +7949,10 @@ class AtomicStudioQtWindow(QMainWindow):
                     self._vp_scene.camera_lens = float(cam["camera_lens"])
                 if "dof_fstop" in cam:
                     self._vp_scene.dof_fstop = cam["dof_fstop"]
+                if isinstance(cam.get("axes_pos"), (list, tuple)) and len(cam["axes_pos"]) == 2:
+                    self._vp_scene.axes_pos = (float(cam["axes_pos"][0]), float(cam["axes_pos"][1]))
+                if isinstance(cam.get("legend_pos"), (list, tuple)) and len(cam["legend_pos"]) == 2:
+                    self._vp_scene.legend_pos = (float(cam["legend_pos"][0]), float(cam["legend_pos"][1]))
                 if isinstance(cam.get("camera_location"), list) and len(cam["camera_location"]) == 3:
                     self._vp_scene.camera_location = np.asarray(cam["camera_location"], dtype=np.float64)
                 elif cam.get("camera_type") != "PERSP":

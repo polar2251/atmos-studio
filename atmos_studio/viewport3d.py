@@ -791,6 +791,7 @@ class ViewportScene:
     show_axes: bool = True
     axes_labels: bool = True
     axes_pos: tuple[float, float] = (0.12, 0.86)
+    legend_pos: tuple[float, float] = (0.03, 0.03)
     dark_backdrop: bool = True
     atom_alphas: np.ndarray = None  # type: ignore[assignment]
     selected_atoms: set[int] = field(default_factory=set)
@@ -857,6 +858,7 @@ class ViewportScene:
         show_axes: bool = True,
         axes_labels: bool = True,
         axes_pos: tuple[float, float] = (0.12, 0.86),
+        legend_pos: tuple[float, float] = (0.03, 0.03),
         dark_backdrop: bool = True,
         atom_alphas: Any = None,
         selected_atoms: set[int] | None = None,
@@ -1159,6 +1161,7 @@ class ViewportScene:
             show_axes=show_axes,
             axes_labels=axes_labels,
             axes_pos=axes_pos,
+            legend_pos=legend_pos,
             dark_backdrop=dark_backdrop,
             atom_alphas=alphas_arr,
             selected_atoms=set(selected_atoms or ()),
@@ -2383,6 +2386,7 @@ def render_legend_overlay(
     res_w: int,
     res_h: int,
     dark_backdrop: bool = True,
+    legend_pos: tuple[float, float] | None = None,
 ) -> None:
     """Composite a translucent frosted-glass legend with 3D sphere orbs onto ``target_img``."""
     if not _HAS_PIL or target_img is None or len(vp.symbols) == 0:
@@ -2400,7 +2404,6 @@ def render_legend_overlay(
 
     overlay = Image.new("RGBA", (fw, fh), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay, "RGBA")
-    pad_edge = max(14.0, min(fw, fh) * 0.03)
     swatch_d = max(12.0, font_px * 0.92)
     row_h = max(font_px + 6.0 * s, swatch_d + 5.0 * s)
     inner_x = 12.0 * s
@@ -2408,7 +2411,12 @@ def render_legend_overlay(
     max_tw = max((draw.textbbox((0, 0), lbl, font=font)[2] for lbl, _ in entries), default=24)
     card_w = inner_x * 2.0 + swatch_d + 9.0 * s + max_tw
     card_h = inner_y * 2.0 + row_h * len(entries)
-    bx0, by0 = pad_edge, pad_edge
+    pos_uv = legend_pos if legend_pos is not None else getattr(vp, "legend_pos", (0.03, 0.03))
+    u = max(0.0, min(1.0, float(pos_uv[0]))) if isinstance(pos_uv, (tuple, list)) and len(pos_uv) == 2 else 0.03
+    v = max(0.0, min(1.0, float(pos_uv[1]))) if isinstance(pos_uv, (tuple, list)) and len(pos_uv) == 2 else 0.03
+    pad_min = max(6.0, min(fw, fh) * 0.015)
+    bx0 = max(pad_min, min(max(pad_min, fw - card_w - pad_min), u * fw))
+    by0 = max(pad_min, min(max(pad_min, fh - card_h - pad_min), v * fh))
     bx1, by1 = bx0 + card_w, by0 + card_h
     rad = max(8, int(round(9.0 * s)))
 

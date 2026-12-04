@@ -1021,12 +1021,17 @@ class _ViewportOverlay(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(QRectF(fx0, fy0, fw - 1.0, fh - 1.0))
 
-        if scene is None:
+        if scene is None or (vp.has_blender_preview() and vp._preview_has_baked_overlays):
             self._vp._ann_hit_rects = []
+            self._vp._legend_hit_rect = None
+            if scene is None:
+                return
+            self._paint_hud_pill(painter, dark_bg)
             return
 
         # 3. Atom labels + selection rings + measurement callout when showing live GL scene (or labels)
         self._vp._ann_hit_rects = []
+        self._vp._legend_hit_rect = None
         if rect is not None:
             fx0, fy0, fw, fh = rect
             cx0 = fx0 + fw * 0.5
@@ -1400,8 +1405,12 @@ class _ViewportOverlay(QWidget):
                 cur_w += add_w
         card_w = max(sum(c[3] for c in r) + gap_x * max(0, len(r) - 1) for r in rows) + pad_x * 2.0
         card_h = len(rows) * (row_h + row_gap) + pad_y * 2.0 - row_gap
-        x0 = fx0 + 14.0
-        y0 = max(fy0 + 12.0, fy0 + fh - card_h - 14.0)
+        pos_uv = getattr(scene, "legend_pos", (0.03, 0.03))
+        lu = max(0.0, min(1.0, float(pos_uv[0]))) if isinstance(pos_uv, (tuple, list)) and len(pos_uv) == 2 else 0.03
+        lv = max(0.0, min(1.0, float(pos_uv[1]))) if isinstance(pos_uv, (tuple, list)) and len(pos_uv) == 2 else 0.03
+        x0 = max(fx0 + 6.0, min(max(fx0 + 6.0, fx0 + fw - card_w - 6.0), fx0 + lu * fw))
+        y0 = max(fy0 + 6.0, min(max(fy0 + 6.0, fy0 + fh - card_h - 6.0), fy0 + lv * fh))
+        self._vp._legend_hit_rect = QRectF(x0, y0, card_w, card_h)
 
         # Soft ambient drop shadow
         painter.setPen(Qt.PenStyle.NoPen)
@@ -1410,7 +1419,10 @@ class _ViewportOverlay(QWidget):
 
         # Translucent frosted-glass backdrop (~65-68% opacity) with crisp rim
         bg = QColor(15, 23, 42, 165) if dark_bg else QColor(248, 250, 252, 174)
-        edge = QColor(148, 163, 184, 78) if dark_bg else QColor(100, 116, 139, 88)
+        if self._vp._dragging and self._vp._drag_mode == "legend":
+            edge = QColor(45, 212, 191, 220)
+        else:
+            edge = QColor(148, 163, 184, 78) if dark_bg else QColor(100, 116, 139, 88)
         fg = QColor(241, 245, 249, 250) if dark_bg else QColor(15, 23, 42, 245)
         fg_muted = QColor(203, 213, 225, 195) if dark_bg else QColor(71, 85, 105, 195)
         painter.setPen(QPen(edge, 1.0))
@@ -1485,6 +1497,7 @@ class AtomicGLViewport(QOpenGLWidget):
     camera_changed = Signal()
     camera_settled = Signal()
     axes_moved = Signal()
+    legend_moved = Signal()
     annotation_moved = Signal()
     atom_clicked = Signal(int, bool)
     interaction_started = Signal()
@@ -1506,7 +1519,10 @@ class AtomicGLViewport(QOpenGLWidget):
 
         self._blender_pixmap: QPixmap | None = None
         self._blender_pil: Any = None
+        self._preview_has_baked_overlays: bool = False
         self._fallback_pixmap: QPixmap | None = None
+        self._legend_hit_rect: QRectF | None = None
+        self._drag_legend_offset: tuple[float, float] = (0.0, 0.0)
         self._custom_bg_pixmap: QPixmap | None = None
         self._custom_bg_pil: Any = None
         self._custom_bg_is_dark: bool = True
@@ -1701,10 +1717,11 @@ class AtomicGLViewport(QOpenGLWidget):
         if self._gl_failed:
             self._refresh_fallback_pixmap()
 
-    def set_blender_preview(self, pil_img_or_pixmap: Any) -> None:
+    def set_blender_preview(self, pil_img_or_pixmap: Any, *, baked_overlays: bool = False) -> None:
         if pil_img_or_pixmap is None:
             self.clear_blender_preview()
             return
+        self._preview_has_baked_overlays = bool(baked_overlays)
         if isinstance(pil_img_or_pixmap, QPixmap):
             self._blender_pixmap = pil_img_or_pixmap
             self._blender_pil = None
@@ -1714,6 +1731,7 @@ class AtomicGLViewport(QOpenGLWidget):
         self._overlay.update()
 
     def clear_blender_preview(self) -> None:
+        self._preview_has_baked_overlays = False
         if self._blender_pixmap is not None or self._blender_pil is not None:
             self._blender_pixmap = None
             self._blender_pil = None
@@ -2693,6 +2711,19 @@ class AtomicGLViewport(QOpenGLWidget):
                     self._last_pos = pos
                     self._total_drag_px = 0.0
                     return
+            if (
+                self._legend_hit_rect is not None
+                and getattr(self.scene, "show_legend", False)
+                and self._legend_hit_rect.contains(pos)
+            ):
+                self._dragging = True
+                self._drag_mode = "legend"
+                self._drag_legend_offset = (pos.x() - self._legend_hit_rect.left(), pos.y() - self._legend_hit_rect.top())
+                self._press_pos = pos
+                self._last_pos = pos
+                self._total_drag_px = 0.0
+                self._overlay.update()
+                return
             ax_hit = self._axes_center()
             if ax_hit is not None:
                 ax_cx, ax_cy, hit_r = ax_hit
@@ -2744,6 +2775,23 @@ class AtomicGLViewport(QOpenGLWidget):
                 self._overlay.update()
             return
 
+        if self._drag_mode == "legend":
+            rect = self.frame_rect()
+            if rect is not None:
+                fx0, fy0, fw, fh = rect
+                lrect = self._legend_hit_rect
+                cw = lrect.width() if lrect is not None else 0.0
+                ch = lrect.height() if lrect is not None else 0.0
+                new_x0 = pos.x() - self._drag_legend_offset[0]
+                new_y0 = pos.y() - self._drag_legend_offset[1]
+                new_x0 = max(fx0 + 6.0, min(max(fx0 + 6.0, fx0 + fw - cw - 6.0), new_x0))
+                new_y0 = max(fy0 + 6.0, min(max(fy0 + 6.0, fy0 + fh - ch - 6.0), new_y0))
+                u = max(0.0, min(1.0, (new_x0 - fx0) / max(1.0, fw)))
+                v = max(0.0, min(1.0, (new_y0 - fy0) / max(1.0, fh)))
+                self.scene.legend_pos = (u, v)
+                self._overlay.update()
+            return
+
         if self._drag_mode == "axes":
             rect = self.frame_rect()
             if rect is not None:
@@ -2771,13 +2819,25 @@ class AtomicGLViewport(QOpenGLWidget):
             return
         pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
         was_axes = self._drag_mode == "axes"
+        was_legend = self._drag_mode == "legend"
         was_ann = self._drag_mode == "annotation"
-        was_click = self._total_drag_px < 4.0 and event.button() == Qt.MouseButton.LeftButton and not was_axes and not was_ann
+        was_click = (
+            self._total_drag_px < 4.0
+            and event.button() == Qt.MouseButton.LeftButton
+            and not was_axes
+            and not was_legend
+            and not was_ann
+        )
 
         self._dragging = False
         self._drag_mode = None
         self._drag_ann_idx = -1
         self._interacting = False
+
+        if was_legend:
+            self._overlay.update()
+            self.legend_moved.emit()
+            return
 
         if was_axes:
             self._overlay.update()
