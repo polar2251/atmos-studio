@@ -75,7 +75,7 @@ class SectionHeader(QLabel):
     def __init__(self, text: str, parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
         self.setObjectName("SectionHeader")
-        font = _px_font(self.font(), 13, QFont.Weight.DemiBold)
+        font = _px_font(self.font(), 14, QFont.Weight.DemiBold)
         font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.2)
         self.setFont(font)
 
@@ -86,7 +86,7 @@ class ScopeHeaderLabel(QLabel):
     def __init__(self, text: str = "Scope: Scene", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
         self.setObjectName("ScopeLabel")
-        self.setFixedHeight(22)
+        self.setFixedHeight(26)
 
     def paintEvent(self, _event: Any) -> None:
         p = QPainter(self)
@@ -100,7 +100,7 @@ class ScopeHeaderLabel(QLabel):
             prefix_s = txt
             val_s = ""
 
-        f_pre = _px_font(self.font(), 13, QFont.Weight.Normal)
+        f_pre = _px_font(self.font(), 14, QFont.Weight.Normal)
         p.setFont(f_pre)
         p.setPen(QColor("#8694A2"))
         r = QRectF(self.rect())
@@ -108,7 +108,7 @@ class ScopeHeaderLabel(QLabel):
         pre_w = p.fontMetrics().horizontalAdvance(prefix_s)
 
         if val_s:
-            f_val = _px_font(self.font(), 13, QFont.Weight.DemiBold)
+            f_val = _px_font(self.font(), 14, QFont.Weight.DemiBold)
             p.setFont(f_val)
             p.setPen(QColor("#EEF3F7"))
             p.drawText(
@@ -208,7 +208,7 @@ class ToggleSwitch(QCheckBox):
     def sizeHint(self) -> QSize:
         fm = QFontMetrics(self.font())
         text_w = fm.horizontalAdvance(self.text()) if self.text() else 0
-        return QSize(text_w + 46, max(24, fm.height() + 8))
+        return QSize(text_w + 52, max(28, fm.height() + 10))
 
     def hitButton(self, pos: Any) -> bool:
         return self.rect().contains(pos)
@@ -222,11 +222,11 @@ class ToggleSwitch(QCheckBox):
         text_col = QColor(PALETTE["text"] if self.isEnabled() else PALETTE["text_disabled"])
         p.setPen(text_col)
         p.setFont(self.font())
-        label_rect = QRectF(0, 0, max(0, r.width() - 38), r.height())
+        label_rect = QRectF(0, 0, max(0, r.width() - 44), r.height())
         p.drawText(label_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
 
-        # Right pill track (30x16)
-        tw, th = 30.0, 16.0
+        # Right pill track (34x19)
+        tw, th = 34.0, 19.0
         tx = float(r.width()) - tw - 2.0
         ty = (float(r.height()) - th) * 0.5
         t = self._thumb_pos
@@ -251,7 +251,7 @@ class ToggleSwitch(QCheckBox):
             p.drawRoundedRect(QRectF(tx - 1.5, ty - 1.5, tw + 3.0, th + 3.0), (th + 3.0) * 0.5, (th + 3.0) * 0.5)
 
         # Thumb
-        diam = 12.0
+        diam = 15.0
         cx = tx + 2.0 + t * (tw - diam - 4.0)
         cy = ty + 2.0
         p.setPen(Qt.PenStyle.NoPen)
@@ -267,7 +267,7 @@ class TonalToggleChip(QCheckBox):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._hovered = False
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setFixedHeight(28)
+        self.setFixedHeight(34)
 
     def enterEvent(self, event: Any) -> None:
         self._hovered = True
@@ -284,7 +284,7 @@ class TonalToggleChip(QCheckBox):
 
     def sizeHint(self) -> QSize:
         fm = QFontMetrics(self.font())
-        return QSize(fm.horizontalAdvance(self.text()) + 30, 27)
+        return QSize(fm.horizontalAdvance(self.text()) + 34, 34)
 
     def paintEvent(self, _event: Any) -> None:
         p = QPainter(self)
@@ -310,19 +310,19 @@ class TonalToggleChip(QCheckBox):
 
         p.setPen(QPen(QColor(PALETTE["accent"]), 1.6) if self.hasFocus() else Qt.PenStyle.NoPen)
         p.setBrush(bg)
-        p.drawRoundedRect(r, 7.0, 7.0)
+        p.drawRoundedRect(r, 8.0, 8.0)
 
         # Status dot
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(dot)
-        p.drawEllipse(QPointF(r.left() + 11.0, r.center().y()), 2.8, 2.8)
+        p.drawEllipse(QPointF(r.left() + 12.0, r.center().y()), 3.2, 3.2)
 
         # Text
-        f = _px_font(self.font(), 12, QFont.Weight.DemiBold if checked else QFont.Weight.Medium)
+        f = _px_font(self.font(), 13, QFont.Weight.DemiBold if checked else QFont.Weight.Medium)
         p.setFont(f)
         p.setPen(txt)
         p.drawText(
-            QRectF(r.left() + 19.0, r.top(), r.width() - 24.0, r.height()),
+            QRectF(r.left() + 21.0, r.top(), r.width() - 26.0, r.height()),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
             self.text(),
         )
@@ -380,7 +380,7 @@ class ClickToEditValueLabel(QLabel):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.setToolTip("Click to type an exact value; double-click to reset")
-        f = _px_font(self.font(), 12, QFont.Weight.Medium)
+        f = _px_font(self.font(), 13, QFont.Weight.Medium)
         f.setStyleHint(QFont.StyleHint.Monospace)
         self.setFont(f)
 
@@ -475,7 +475,7 @@ class SegmentedControl(QWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(32)
+        self.setFixedHeight(38)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def _get_thumb_pos(self) -> float:
@@ -595,13 +595,13 @@ class SegmentedControl(QWidget):
                 p.setPen(QPen(QColor(255, 255, 255, 16), 1.0))
                 p.drawLine(QPointF(dx, r.top() + 7.0), QPointF(dx, r.bottom() - 7.0))
 
-        f = _px_font(self.font(), 12, QFont.Weight.Medium)
+        f = _px_font(self.font(), 13, QFont.Weight.Medium)
         for i, (_canon, disp) in enumerate(self._items):
             cell = QRectF(r.left() + pad + i * seg_w, r.top() + pad, seg_w, seg_h)
             if i == self._hover_idx and i != self._index:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QColor(255, 255, 255, 10))
-                p.drawRoundedRect(cell, 6.5, 6.5)
+                p.drawRoundedRect(cell, 7.0, 7.0)
             f.setWeight(QFont.Weight.DemiBold if i == self._index else QFont.Weight.Medium)
             p.setFont(f)
             p.setPen(QColor(PALETTE["text"] if i == self._index else PALETTE["text_muted"]))
@@ -609,7 +609,7 @@ class SegmentedControl(QWidget):
 
 
 class TopModeBar(QWidget):
-    """Centered pill-track mode switcher with full mockup labels and compact exact geometry."""
+    """Centered pill-track mode switcher with full mockup labels and generous geometry."""
 
     mode_clicked = Signal(int)
 
@@ -621,14 +621,14 @@ class TopModeBar(QWidget):
         self._inspector_open: bool = True
         self._hover_pos: int = -1
         self._anim_x: float = 0.0
-        self._anim_w: float = 72.0
+        self._anim_w: float = 84.0
         self._anim = QPropertyAnimation(self, b"thumb_x", self)
         self._anim.setDuration(150)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setFixedHeight(32)
+        self.setFixedHeight(40)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
     def _get_thumb_x(self) -> float:
@@ -647,20 +647,20 @@ class TopModeBar(QWidget):
         vis = self._visible_items()
         if not vis:
             return []
-        fm = QFontMetrics(_px_font(self.font(), 12, QFont.Weight.DemiBold))
-        return [(idx, label, tip, float(fm.horizontalAdvance(label) + 12)) for idx, label, tip in vis]
+        fm = QFontMetrics(_px_font(self.font(), 14, QFont.Weight.DemiBold))
+        return [(idx, label, tip, float(fm.horizontalAdvance(label) + 26)) for idx, label, tip in vis]
 
     def _segment_rects(self) -> list[tuple[int, str, str, QRectF]]:
         nat = self._natural_segment_widths()
         if not nat:
             return []
-        pad = 3.0
+        pad = 3.5
         nat_sum = sum(w for _, _, _, w in nat)
         avail = float(self.width()) - pad * 2.0
         scale = min(1.0, avail / max(1.0, nat_sum)) if self.width() > 20 else 1.0
         x = pad
         out: list[tuple[int, str, str, QRectF]] = []
-        h = max(20.0, float(self.height() or 32) - pad * 2.0)
+        h = max(24.0, float(self.height() or 40) - pad * 2.0)
         for idx, label, tip, raw_w in nat:
             w = raw_w * scale
             out.append((idx, label, tip, QRectF(x, pad, w, h)))
@@ -669,13 +669,22 @@ class TopModeBar(QWidget):
 
     def sizeHint(self) -> QSize:
         nat = self._natural_segment_widths()
-        total_w = int(math.ceil(sum(w for _, _, _, w in nat) + 6.0)) if nat else 120
-        return QSize(min(348, total_w), 32)
+        total_w = int(math.ceil(sum(w for _, _, _, w in nat) + 7.0)) if nat else 140
+        return QSize(min(560, total_w), 40)
 
     def minimumSizeHint(self) -> QSize:
         nat = self._natural_segment_widths()
-        total_w = int(math.ceil(sum(w for _, _, _, w in nat) + 6.0)) if nat else 120
-        return QSize(min(188, total_w), 32)
+        total_w = int(math.ceil(sum(w for _, _, _, w in nat) + 7.0)) if nat else 140
+        return QSize(min(180, total_w), 40)
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._anim.stop()
+        segs = self._segment_rects()
+        active_seg = next((rect for idx, _, _, rect in segs if idx == self._active_idx), None)
+        if active_seg is not None:
+            self._anim_x = active_seg.left()
+            self._anim_w = active_seg.width()
 
     def set_tab_visible(self, tab_idx: int, visible: bool) -> None:
         val = bool(visible)
@@ -742,7 +751,7 @@ class TopModeBar(QWidget):
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         p.setPen(QPen(QColor(255, 255, 255, 10), 1.0))
         p.setBrush(QColor("#0F141A"))
-        p.drawRoundedRect(r, 9.0, 9.0)
+        p.drawRoundedRect(r, 10.5, 10.5)
 
         active_seg = next((rect for idx, _, _, rect in segs if idx == self._active_idx), None)
         if self._inspector_open and active_seg is not None:
@@ -750,17 +759,18 @@ class TopModeBar(QWidget):
             aw = self._anim_w if self._anim.state() == QPropertyAnimation.State.Running else active_seg.width()
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor("#27323D"))
-            p.drawRoundedRect(QRectF(ax, active_seg.top(), aw, active_seg.height()), 7.0, 7.0)
+            p.drawRoundedRect(QRectF(ax, active_seg.top(), aw, active_seg.height()), 8.0, 8.0)
 
         nat_sum = sum(w for _, _, _, w in self._natural_segment_widths())
-        px_sz = 11 if (self.width() > 20 and (self.width() - 6.0) < nat_sum * 0.92) else 12
+        ratio = (self.width() - 7.0) / max(1.0, nat_sum) if self.width() > 20 else 1.0
+        px_sz = 14 if ratio >= 0.90 else (13 if ratio >= 0.78 else (12 if ratio >= 0.68 else 11))
         f = _px_font(self.font(), px_sz, QFont.Weight.Medium)
         for i, (idx, label, _tip, rect) in enumerate(segs):
             selected = self._inspector_open and idx == self._active_idx
             if i == self._hover_pos and not selected:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QColor(255, 255, 255, 10))
-                p.drawRoundedRect(rect, 7.0, 7.0)
+                p.drawRoundedRect(rect, 8.0, 8.0)
             f.setWeight(QFont.Weight.DemiBold if selected else QFont.Weight.Medium)
             p.setFont(f)
             p.setPen(QColor(PALETTE["text"] if selected else PALETTE["text_muted"]))
@@ -784,8 +794,8 @@ class KeyLightHemisphereWidget(QWidget):
         self._azimuth: float = float(azimuth_deg)
         self._elevation: float = float(elevation_deg)
         self._dragging: bool = False
-        self.setFixedHeight(168)
-        self.setMinimumWidth(168)
+        self.setFixedHeight(180)
+        self.setMinimumWidth(180)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.setToolTip("Drag orb to aim the key light (double-click to reset)")
 
@@ -949,7 +959,7 @@ class _AngleValueCell(QWidget):
         self._hovered = False
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.SizeHorCursor)
-        self.setFixedHeight(58)
+        self.setFixedHeight(64)
         self.setToolTip(f"Drag horizontally or click to edit {title}")
 
         self._editor = QLineEdit(self)
@@ -957,8 +967,8 @@ class _AngleValueCell(QWidget):
         self._editor.hide()
         self._editor.setStyleSheet(
             f"QLineEdit {{ background: {PALETTE['well']}; color: {PALETTE['text']}; "
-            f"border: 1px solid {PALETTE['accent']}; border-radius: 5px; "
-            f"font-size: 14px; font-weight: 600; padding: 1px 4px; }}"
+            f"border: 1px solid {PALETTE['accent']}; border-radius: 6px; "
+            f"font-size: 15px; font-weight: 600; padding: 1px 4px; }}"
         )
         self._editor.returnPressed.connect(self._commit_editor)
         self._editor.editingFinished.connect(self._commit_editor)
@@ -1052,17 +1062,17 @@ class _AngleValueCell(QWidget):
             p.setBrush(QColor(255, 255, 255, 8))
             p.drawRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2), 7.0, 7.0)
 
-        f_lbl = _px_font(self.font(), 11, QFont.Weight.Medium)
+        f_lbl = _px_font(self.font(), 12, QFont.Weight.Medium)
         p.setFont(f_lbl)
         p.setPen(QColor("#8E9CA8"))
-        p.drawText(QRectF(0, 7, self.width(), 16), Qt.AlignmentFlag.AlignCenter, self._title)
+        p.drawText(QRectF(0, 8, self.width(), 17), Qt.AlignmentFlag.AlignCenter, self._title)
 
         if not self._editor.isVisible():
-            f_val = _px_font(self.font(), 16, QFont.Weight.DemiBold)
+            f_val = _px_font(self.font(), 18, QFont.Weight.DemiBold)
             p.setFont(f_val)
             p.setPen(QColor("#F1F5F9"))
             txt = f"{round(self._value):.0f}°" if abs(self._value - round(self._value)) < 0.05 else f"{self._value:.1f}°"
-            p.drawText(QRectF(0, 23, self.width(), 26), Qt.AlignmentFlag.AlignCenter, txt)
+            p.drawText(QRectF(0, 26, self.width(), 29), Qt.AlignmentFlag.AlignCenter, txt)
 
 
 class AngleReadoutCard(QWidget):
@@ -1075,7 +1085,7 @@ class AngleReadoutCard(QWidget):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setFixedHeight(58)
+        self.setFixedHeight(64)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(2, 2, 2, 2)
         lay.setSpacing(0)
@@ -1114,11 +1124,11 @@ class BackdropDotPicker(QWidget):
         self._hover_idx: int = -1
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedSize(72, 28)
+        self.setFixedSize(84, 34)
         self.setToolTip("Canvas Backdrop (Dark / White / Transparent)")
 
     def sizeHint(self) -> QSize:
-        return QSize(72, 28)
+        return QSize(84, 34)
 
     def currentText(self) -> str:
         return self._active
@@ -1139,14 +1149,14 @@ class BackdropDotPicker(QWidget):
 
     def _dot_centers(self) -> list[tuple[float, float, str]]:
         cy = self.height() * 0.5
-        return [(14.0 + i * 22.0, cy, item[0]) for i, item in enumerate(self._MODES)]
+        return [(16.0 + i * 26.0, cy, item[0]) for i, item in enumerate(self._MODES)]
 
     def _hit_index(self, x: float) -> int:
         best_i = -1
         best_d = 1e9
         for i, (cx, _cy, _lbl) in enumerate(self._dot_centers()):
             d = abs(x - cx)
-            if d < 11.0 and d < best_d:
+            if d < 13.0 and d < best_d:
                 best_d = d
                 best_i = i
         return best_i
@@ -1180,19 +1190,19 @@ class BackdropDotPicker(QWidget):
     def paintEvent(self, _event: Any) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        r = 6.2
+        r = 7.4
         for i, (cx, cy, label) in enumerate(self._dot_centers()):
             selected = label.lower() == self._active.lower()
             hovered = i == self._hover_idx
             spec = self._MODES[i][1]
             if selected:
-                p.setPen(QPen(QColor(PALETTE["accent"]), 1.6))
+                p.setPen(QPen(QColor(PALETTE["accent"]), 1.8))
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawEllipse(QPointF(cx, cy), r + 3.0, r + 3.0)
+                p.drawEllipse(QPointF(cx, cy), r + 3.4, r + 3.4)
             elif hovered:
-                p.setPen(QPen(QColor(255, 255, 255, 70), 1.0))
+                p.setPen(QPen(QColor(255, 255, 255, 76), 1.1))
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawEllipse(QPointF(cx, cy), r + 2.5, r + 2.5)
+                p.drawEllipse(QPointF(cx, cy), r + 2.8, r + 2.8)
 
             if spec == "checker":
                 path = QPainterPath()
@@ -1261,43 +1271,44 @@ class VectorIconButton(QPushButton):
             p.drawRoundedRect(r, 7.0, 7.0)
 
         col = QColor(PALETTE["text"] if (self._hovered and self.isEnabled()) else (PALETTE["text_muted"] if self.isEnabled() else PALETTE["text_disabled"]))
-        pen = QPen(col, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        sc = max(0.82, self._size / 28.0)
+        pen = QPen(col, max(1.45, 1.5 * sc), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
         cx, cy = r.center().x(), r.center().y()
 
         if self._kind == "undo":
             path = QPainterPath()
-            path.moveTo(cx - 5.2, cy - 1.5)
-            path.lineTo(cx + 1.5, cy - 1.5)
-            path.arcTo(QRectF(cx - 2.0, cy - 1.5, 7.2, 6.8), 90, -180)
-            path.lineTo(cx - 2.0, cy + 5.3)
+            path.moveTo(cx - 5.2 * sc, cy - 1.5 * sc)
+            path.lineTo(cx + 1.5 * sc, cy - 1.5 * sc)
+            path.arcTo(QRectF(cx - 2.0 * sc, cy - 1.5 * sc, 7.2 * sc, 6.8 * sc), 90, -180)
+            path.lineTo(cx - 2.0 * sc, cy + 5.3 * sc)
             p.drawPath(path)
-            p.drawLine(QPointF(cx - 5.2, cy - 1.5), QPointF(cx - 2.3, cy - 4.4))
-            p.drawLine(QPointF(cx - 5.2, cy - 1.5), QPointF(cx - 2.3, cy + 1.4))
+            p.drawLine(QPointF(cx - 5.2 * sc, cy - 1.5 * sc), QPointF(cx - 2.3 * sc, cy - 4.4 * sc))
+            p.drawLine(QPointF(cx - 5.2 * sc, cy - 1.5 * sc), QPointF(cx - 2.3 * sc, cy + 1.4 * sc))
         elif self._kind == "redo":
             path = QPainterPath()
-            path.moveTo(cx + 5.2, cy - 1.5)
-            path.lineTo(cx - 1.5, cy - 1.5)
-            path.arcTo(QRectF(cx - 5.2, cy - 1.5, 7.2, 6.8), 90, 180)
-            path.lineTo(cx + 2.0, cy + 5.3)
+            path.moveTo(cx + 5.2 * sc, cy - 1.5 * sc)
+            path.lineTo(cx - 1.5 * sc, cy - 1.5 * sc)
+            path.arcTo(QRectF(cx - 5.2 * sc, cy - 1.5 * sc, 7.2 * sc, 6.8 * sc), 90, 180)
+            path.lineTo(cx + 2.0 * sc, cy + 5.3 * sc)
             p.drawPath(path)
-            p.drawLine(QPointF(cx + 5.2, cy - 1.5), QPointF(cx + 2.3, cy - 4.4))
-            p.drawLine(QPointF(cx + 5.2, cy - 1.5), QPointF(cx + 2.3, cy + 1.4))
+            p.drawLine(QPointF(cx + 5.2 * sc, cy - 1.5 * sc), QPointF(cx + 2.3 * sc, cy - 4.4 * sc))
+            p.drawLine(QPointF(cx + 5.2 * sc, cy - 1.5 * sc), QPointF(cx + 2.3 * sc, cy + 1.4 * sc))
         elif self._kind == "inspector":
-            box = QRectF(cx - 6.8, cy - 5.4, 13.6, 10.8)
-            p.drawRoundedRect(box, 2.2, 2.2)
-            p.drawLine(QPointF(cx + 2.0, cy - 5.2), QPointF(cx + 2.0, cy + 5.2))
+            box = QRectF(cx - 6.8 * sc, cy - 5.4 * sc, 13.6 * sc, 10.8 * sc)
+            p.drawRoundedRect(box, 2.2 * sc, 2.2 * sc)
+            p.drawLine(QPointF(cx + 2.0 * sc, cy - 5.2 * sc), QPointF(cx + 2.0 * sc, cy + 5.2 * sc))
         elif self._kind == "more":
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(col)
-            for dx in (-4.8, 0.0, 4.8):
-                p.drawEllipse(QPointF(cx + dx, cy), 1.35, 1.35)
+            for dx in (-4.8 * sc, 0.0, 4.8 * sc):
+                p.drawEllipse(QPointF(cx + dx, cy), 1.4 * sc, 1.4 * sc)
         elif self._kind == "chevron_down":
             path = QPainterPath()
-            path.moveTo(cx - 3.6, cy - 1.5)
-            path.lineTo(cx, cy + 2.3)
-            path.lineTo(cx + 3.6, cy - 1.5)
+            path.moveTo(cx - 3.6 * sc, cy - 1.5 * sc)
+            path.lineTo(cx, cy + 2.3 * sc)
+            path.lineTo(cx + 3.6 * sc, cy - 1.5 * sc)
             p.drawPath(path)
 
 
@@ -1309,7 +1320,7 @@ class DocumentPillButton(QPushButton):
         self._filename: str = "Open Structure"
         self._subtitle: str = "CIF · POSCAR · XYZ"
         self._hovered: bool = False
-        self.setFixedHeight(36)
+        self.setFixedHeight(44)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -1322,14 +1333,14 @@ class DocumentPillButton(QPushButton):
         self.update()
 
     def sizeHint(self) -> QSize:
-        fm_top = QFontMetrics(_px_font(self.font(), 13, QFont.Weight.Medium))
-        fm_sub = QFontMetrics(_px_font(self.font(), 11, QFont.Weight.Normal))
-        w_top = fm_top.horizontalAdvance(self._filename) + 14
-        w_sub = (fm_sub.horizontalAdvance(self._subtitle) + 26) if self._subtitle else 26
-        return QSize(max(96, min(140, max(w_top, w_sub))), 36)
+        fm_top = QFontMetrics(_px_font(self.font(), 15, QFont.Weight.Medium))
+        fm_sub = QFontMetrics(_px_font(self.font(), 12, QFont.Weight.Normal))
+        w_top = fm_top.horizontalAdvance(self._filename) + 16
+        w_sub = (fm_sub.horizontalAdvance(self._subtitle) + 28) if self._subtitle else 28
+        return QSize(max(108, min(184, max(w_top, w_sub))), 44)
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(96, 36)
+        return QSize(108, 44)
 
     def enterEvent(self, event: Any) -> None:
         self._hovered = True
@@ -1348,44 +1359,44 @@ class DocumentPillButton(QPushButton):
         if self.isDown() or self._hovered:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(255, 255, 255, 18 if self.isDown() else 12))
-            p.drawRoundedRect(r.adjusted(0.5, 1.0, -0.5, -1.0), 7.0, 7.0)
+            p.drawRoundedRect(r.adjusted(0.5, 1.0, -0.5, -1.0), 8.0, 8.0)
 
-        f_top = _px_font(self.font(), 13, QFont.Weight.Medium)
+        f_top = _px_font(self.font(), 15, QFont.Weight.Medium)
         fm_top = QFontMetrics(f_top)
-        avail_w = max(44, int(r.width() - 14))
+        avail_w = max(52, int(r.width() - 14))
         elided_name = fm_top.elidedText(self._filename, Qt.TextElideMode.ElideMiddle, avail_w)
 
         p.setFont(f_top)
-        p.setPen(QColor("#EDF2F7"))
+        p.setPen(QColor("#F1F5F9"))
         p.drawText(
-            QRectF(r.left() + 7.0, r.top() + 2.0, r.width() - 14.0, 17.0),
+            QRectF(r.left() + 7.0, r.top() + 3.0, r.width() - 14.0, 20.0),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
             elided_name,
         )
 
-        f_sub = _px_font(self.font(), 11, QFont.Weight.Normal)
+        f_sub = _px_font(self.font(), 12, QFont.Weight.Normal)
         fm_sub = QFontMetrics(f_sub)
         p.setFont(f_sub)
-        p.setPen(QColor("#8694A2"))
+        p.setPen(QColor("#8E9CA8"))
         sub_txt = self._subtitle
         sub_w = fm_sub.horizontalAdvance(sub_txt) if sub_txt else 0
         if sub_txt:
             p.drawText(
-                QRectF(r.left() + 7.0, r.top() + 18.5, max(0.0, r.width() - 22.0), 15.0),
+                QRectF(r.left() + 7.0, r.top() + 23.5, max(0.0, r.width() - 24.0), 17.0),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                 sub_txt,
             )
 
         # Inline chevron immediately to the right of subtitle text
-        cx = min(r.right() - 8.0, r.left() + 7.0 + min(sub_w, int(r.width() - 22)) + 8.0)
-        cy = r.top() + 26.2
-        pen = QPen(QColor("#8694A2"), 1.25, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        cx = min(r.right() - 8.0, r.left() + 7.0 + min(sub_w, int(r.width() - 24)) + 9.0)
+        cy = r.top() + 32.5
+        pen = QPen(QColor("#8E9CA8"), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
         path = QPainterPath()
-        path.moveTo(cx - 2.8, cy - 1.3)
-        path.lineTo(cx, cy + 1.6)
-        path.lineTo(cx + 2.8, cy - 1.3)
+        path.moveTo(cx - 3.2, cy - 1.5)
+        path.lineTo(cx, cy + 1.9)
+        path.lineTo(cx + 3.2, cy - 1.5)
         p.drawPath(path)
 
 
@@ -1412,7 +1423,7 @@ class FinishSpherePicker(QWidget):
         )
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(68)
+        self.setFixedHeight(76)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def set_light_direction(self, azimuth_deg: float, elevation_deg: float) -> None:
@@ -1483,10 +1494,10 @@ class FinishSpherePicker(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         n = len(self._FINISH_SPECS)
         cell_w = float(self.width()) / n
-        sph_r = min(19.0, cell_w * 0.34)
-        cy = 23.0
+        sph_r = min(21.0, cell_w * 0.35)
+        cy = 25.0
 
-        f = _px_font(self.font(), 11, QFont.Weight.Normal)
+        f = _px_font(self.font(), 12, QFont.Weight.Normal)
 
         for i, (name, metallic, rough) in enumerate(self._FINISH_SPECS):
             cx = (i + 0.5) * cell_w
@@ -1570,7 +1581,7 @@ class PaletteSwatchPicker(QWidget):
         self._symbols: list[str] = ["Pt", "C", "O", "N", "H"]
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(100)
+        self.setFixedHeight(112)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def set_structure_symbols(self, symbols: list[str]) -> None:
@@ -1659,7 +1670,7 @@ class PaletteSwatchPicker(QWidget):
         p.drawPath(clip_path)
 
         row_h = outer.height() / n
-        f = _px_font(self.font(), 12, QFont.Weight.Medium)
+        f = _px_font(self.font(), 13, QFont.Weight.Medium)
 
         p.save()
         p.setClipPath(clip_path)
@@ -1700,8 +1711,8 @@ class PaletteSwatchPicker(QWidget):
 
             # Dynamic loaded-structure element color dots on the right
             syms = self._symbols[:5]
-            dot_r = 4.6
-            gap = 13.0
+            dot_r = 5.2
+            gap = 14.2
             start_x = rect.right() - 14.0 - (len(syms) - 1) * gap
             cy = rect.center().y()
             for j, sym in enumerate(syms):

@@ -1135,7 +1135,7 @@ class _ViewportOverlay(QWidget):
         projected.sort(key=lambda item: item[0])
 
         font = QFont()
-        font.setPixelSize(12)
+        font.setPixelSize(13)
         font.setWeight(QFont.Weight.Medium)
         font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(font)
@@ -1190,7 +1190,7 @@ class _ViewportOverlay(QWidget):
         bar_px = max(24.0, bar_a * px_per_a)
         label = f"{bar_a:g} Å"
         font = QFont()
-        font.setPixelSize(12)
+        font.setPixelSize(13)
         font.setWeight(QFont.Weight.Medium)
         font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(font)
@@ -1402,18 +1402,18 @@ class _ViewportOverlay(QWidget):
             return
         painter.save()
         font_sym = QFont()
-        font_sym.setPixelSize(13)
+        font_sym.setPixelSize(14)
         font_sym.setWeight(QFont.Weight.DemiBold)
         font_sym.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(font_sym)
         fm_sym = painter.fontMetrics()
 
-        dot_d = 10.0
-        gap_x = 11.0
-        pad_x = 15.0
-        pad_y = 11.0
-        row_h = 22.0
-        row_gap = 3.0
+        dot_d = 11.5
+        gap_x = 12.0
+        pad_x = 16.0
+        pad_y = 12.0
+        row_h = 25.0
+        row_gap = 3.5
         max_lbl_w = max((float(fm_sym.horizontalAdvance(lbl)) for lbl, _ in items), default=18.0)
         card_w = max(68.0, pad_x * 2.0 + dot_d + gap_x + max_lbl_w + 2.0)
         card_h = pad_y * 2.0 + len(items) * row_h + max(0, len(items) - 1) * row_gap

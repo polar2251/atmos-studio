@@ -37,7 +37,7 @@ QMainWindow, QDialog {{
     background-color: {PALETTE["bg"]};
     color: {PALETTE["text"]};
     font-family: "Inter", "SF Pro Display", "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", sans-serif;
-    font-size: 13px;
+    font-size: 14px;
 }}
 
 QWidget {{
@@ -73,18 +73,18 @@ QFrame#ContextStrip {{
 }}
 
 QFrame#FloatingPill {{
-    background-color: rgba(22, 28, 36, 238);
-    border: 1px solid rgba(255, 255, 255, 20);
-    border-radius: 19px;
+    background-color: rgba(22, 28, 36, 240);
+    border: 1px solid rgba(255, 255, 255, 22);
+    border-radius: 22px;
 }}
 
 QFrame#FloatingPill QPushButton[ghost="true"] {{
     background-color: transparent;
     color: {PALETTE["text_muted"]};
     border: none;
-    border-radius: 8px;
-    padding: 4px 8px;
-    font-size: 12.5px;
+    border-radius: 9px;
+    padding: 6px 11px;
+    font-size: 13.5px;
     font-weight: 500;
 }}
 
@@ -97,9 +97,9 @@ QFrame#FloatingPill QPushButton[tonal="true"] {{
     background-color: #27313B;
     color: #E6EDF3;
     border: none;
-    border-radius: 8px;
-    padding: 5px 12px;
-    font-size: 12px;
+    border-radius: 9px;
+    padding: 6px 14px;
+    font-size: 13px;
     font-weight: 500;
 }}
 
@@ -111,9 +111,9 @@ QFrame#FloatingPill QPushButton[primary="true"] {{
     background-color: {PALETTE["accent"]};
     color: #F4F9F9;
     border: none;
-    border-radius: 8px;
-    padding: 5px 13px;
-    font-size: 12.5px;
+    border-radius: 9px;
+    padding: 6px 15px;
+    font-size: 13.5px;
     font-weight: 600;
 }}
 
@@ -148,31 +148,31 @@ QFrame#HairlineDivider {{
 
 QLabel#BrandLabel {{
     color: #F2F6FA;
-    font-size: 17px;
+    font-size: 20px;
     font-weight: 700;
 }}
 
 QLabel#SectionHeader {{
     color: #E8EEF4;
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 600;
 }}
 
 QLabel#ScopeLabel {{
     color: {PALETTE["text_muted"]};
-    font-size: 12.5px;
+    font-size: 14px;
     font-weight: 500;
 }}
 
 QLabel#MutedLabel {{
     color: #8E9CA8;
-    font-size: 12px;
+    font-size: 13px;
 }}
 
 QLabel#MeasureLabel {{
     color: {PALETTE["info"]};
     font-weight: 600;
-    font-size: 12.5px;
+    font-size: 13.5px;
 }}
 
 QTabWidget::pane {{
@@ -206,10 +206,10 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     background-color: {PALETTE["surface"]};
     color: {PALETTE["text"]};
     border: 2px solid transparent;
-    border-radius: 8px;
-    padding: 5px 9px;
-    min-height: 22px;
-    font-size: 12.5px;
+    border-radius: 9px;
+    padding: 6px 11px;
+    min-height: 24px;
+    font-size: 13.5px;
     selection-background-color: {PALETTE["accent"]};
     selection-color: #F4F9F9;
 }}
@@ -258,9 +258,9 @@ QComboBox QAbstractItemView {{
 }}
 
 QComboBox QAbstractItemView::item {{
-    min-height: 24px;
-    padding: 3px 8px;
-    border-radius: 5px;
+    min-height: 28px;
+    padding: 4px 10px;
+    border-radius: 6px;
 }}
 
 QComboBox QAbstractItemView::item:hover {{
@@ -271,9 +271,9 @@ QPushButton, QToolButton {{
     background-color: {PALETTE["surface"]};
     color: {PALETTE["text"]};
     border: 2px solid transparent;
-    border-radius: 8px;
-    padding: 5px 11px;
-    font-size: 12.5px;
+    border-radius: 9px;
+    padding: 6px 13px;
+    font-size: 13.5px;
     font-weight: 500;
 }}
 
@@ -348,8 +348,9 @@ QFrame#TopUnifiedBar QPushButton,
 QFrame#TopUnifiedBar QPushButton[ghost="true"],
 QFrame#TopUnifiedBar QToolButton,
 QFrame#TopUnifiedBar QToolButton[ghost="true"] {{
-    font-size: 12.5px;
-    padding: 4px 8px;
+    font-size: 14px;
+    padding: 6px 13px;
+    border-radius: 9px;
 }}
 
 QFrame#TopUnifiedBar QPushButton[iconbtn="true"],
@@ -361,25 +362,25 @@ QFrame#TopUnifiedBar QToolButton[iconbtn="true"] {{
 QFrame#TopNavTrack {{
     background-color: {PALETTE["well"]};
     border: 1px solid rgba(255, 255, 255, 10);
-    border-radius: 9px;
+    border-radius: 10px;
 }}
 
 QFrame#TopNavTrack QPushButton[navtab="true"] {{
-    font-size: 12.5px;
-    padding: 4px 6px;
+    font-size: 14px;
+    padding: 6px 10px;
     min-width: 0px;
     border: none;
-    border-radius: 7px;
+    border-radius: 8px;
 }}
 
 QFrame#TopUnifiedBar QPushButton[primary="true"] {{
     background-color: {PALETTE["accent"]};
     color: #F4F9F9;
     border: none;
-    border-radius: 8px;
+    border-radius: 9px;
     font-weight: 600;
-    font-size: 12.5px;
-    padding: 4px 12px;
+    font-size: 14.5px;
+    padding: 6px 18px;
 }}
 
 QFrame#TopUnifiedBar QPushButton[primary="true"]:hover {{
@@ -469,10 +470,10 @@ QPushButton[pill="true"]:hover {{
 QPushButton[preset="true"] {{
     background-color: {PALETTE["card"]};
     color: {PALETTE["text"]};
-    border-radius: 7px;
-    padding: 4px 6px;
+    border-radius: 8px;
+    padding: 6px 8px;
     min-width: 28px;
-    font-size: 8.5pt;
+    font-size: 13px;
 }}
 
 QPushButton[preset="true"]:hover {{
@@ -637,21 +638,23 @@ QToolTip {{
     background-color: {PALETTE["card"]};
     color: {PALETTE["text"]};
     border: 1px solid {PALETTE["hairline_strong"]};
-    border-radius: 7px;
-    padding: 5px 9px;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 13px;
 }}
 
 QMenu {{
     background-color: {PALETTE["card"]};
     color: {PALETTE["text"]};
     border: 1px solid {PALETTE["hairline_strong"]};
-    border-radius: 8px;
-    padding: 4px;
+    border-radius: 9px;
+    padding: 5px;
+    font-size: 13.5px;
 }}
 
 QMenu::item {{
-    padding: 5px 14px;
-    border-radius: 5px;
+    padding: 7px 16px;
+    border-radius: 6px;
 }}
 
 QMenu::item:selected {{
@@ -712,7 +715,7 @@ def apply_studio_theme(app: Any) -> None:
         app.font().family(),
     )
     base_font = QFont(chosen_family)
-    base_font.setPixelSize(13)
+    base_font.setPixelSize(14)
     base_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
     base_font.setHintingPreference(QFont.HintingPreference.PreferVerticalHinting)
     app.setFont(base_font)
