@@ -7192,6 +7192,7 @@ class AtomicStudioQtWindow(QMainWindow):
                 show_labels=True,
                 dark_backdrop=overlay_dark,
                 cell_vecs=cv,
+                show_disc=False,
             )
         draw_lbls = bool(rs.get("labels", self.chk_labels.isChecked()))
         draw_sel = bool(rs.get("sel_outline", self._selected_atoms and self.chk_selection_outline.isChecked()))
@@ -7459,6 +7460,7 @@ class AtomicStudioQtWindow(QMainWindow):
                                 show_labels=True,
                                 dark_backdrop=dark_bg,
                                 cell_vecs=vp_p.cell_vecs if vp_p.has_cell else None,
+                                show_disc=False,
                             )
                         if panel_labels:
                             render_atom_labels_and_selection_overlay(

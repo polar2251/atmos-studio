@@ -382,6 +382,7 @@ def render_reference_axes_overlay(
     dark_backdrop: bool = True,
     arm_px: float | None = None,
     cell_vecs: Any = None,
+    show_disc: bool = True,
 ) -> tuple[float, float, float]:
     """Draw a 3D depth-sorted Reference Axes (x,y,z or tilted a,b,c) gizmo onto ``target_img``."""
     tw, th = target_img.size
@@ -413,12 +414,13 @@ def render_reference_axes_overlay(
         hub_fill = (71, 85, 105, 245)
         stroke_col = (15, 23, 42, 220)
 
-    draw.ellipse(
-        (oc - disc_r, oc - disc_r, oc + disc_r, oc + disc_r),
-        fill=disc_fill,
-        outline=disc_edge,
-        width=max(1, int(round(arm_len / 36.0))),
-    )
+    if show_disc:
+        draw.ellipse(
+            (oc - disc_r, oc - disc_r, oc + disc_r, oc + disc_r),
+            fill=disc_fill,
+            outline=disc_edge,
+            width=max(1, int(round(arm_len / 36.0))),
+        )
 
     right, up, back = quat_to_axes(quat)
     if cell_vecs is not None and is_tilted_cell(cell_vecs):

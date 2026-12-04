@@ -1126,11 +1126,12 @@ class _ViewportOverlay(QWidget):
         cy = max(fy0 + margin_r, min(fy0 + fh - margin_r, fy0 + scene.axes_pos[1] * fh))
         disc_r = arm_len * 1.22
 
-        bg = QColor(18, 22, 28, 165) if dark_bg else QColor(244, 246, 250, 185)
-        edge = QColor(94, 108, 128, 170) if dark_bg else QColor(148, 163, 184, 190)
-        painter.setPen(QPen(edge, 1))
-        painter.setBrush(bg)
-        painter.drawEllipse(QPointF(cx, cy), disc_r, disc_r)
+        if not self._vp.has_blender_preview():
+            bg = QColor(18, 22, 28, 165) if dark_bg else QColor(244, 246, 250, 185)
+            edge = QColor(94, 108, 128, 170) if dark_bg else QColor(148, 163, 184, 190)
+            painter.setPen(QPen(edge, 1))
+            painter.setBrush(bg)
+            painter.drawEllipse(QPointF(cx, cy), disc_r, disc_r)
 
         right, up, back = quat_to_axes(scene.quat)
         if scene.has_cell and is_tilted_cell(scene.cell_vecs):

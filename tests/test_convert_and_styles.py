@@ -451,6 +451,29 @@ class TestAtmosStudio(unittest.TestCase):
         patch = np.asarray(img_with_lbl)[260:340, 60:140, :3]
         self.assertGreater(float(patch.std()), 5.0)
 
+        img_with_disc = Image.new("RGBA", (400, 400), (0, 0, 0, 0))
+        d_cx, d_cy, _ = render_reference_axes_overlay(
+            img_with_disc,
+            (1.0, 0.0, 0.0, 0.0),
+            axes_pos=(0.25, 0.75),
+            show_labels=True,
+            dark_backdrop=True,
+            show_disc=True,
+        )
+        img_no_disc = Image.new("RGBA", (400, 400), (0, 0, 0, 0))
+        render_reference_axes_overlay(
+            img_no_disc,
+            (1.0, 0.0, 0.0, 0.0),
+            axes_pos=(0.25, 0.75),
+            show_labels=True,
+            dark_backdrop=True,
+            show_disc=False,
+        )
+        sample_px = (int(d_cx - 12), int(d_cy + 12))
+        self.assertGreater(img_with_disc.getpixel(sample_px)[3], 0)
+        self.assertEqual(img_no_disc.getpixel(sample_px)[3], 0)
+        self.assertGreater(int(np.asarray(img_no_disc)[:, :, 3].max()), 0)
+
         style = json.loads(resolve_style_path("studio").read_text(encoding="utf-8"))
         structure = {
             "symbols": ["O", "H", "H"],
