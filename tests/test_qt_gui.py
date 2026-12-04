@@ -145,11 +145,13 @@ class TestQtGui(unittest.TestCase):
             parsed = build_parser().parse_args(["gui", "--backend", "qt"])
             self.assertEqual(parsed.backend, "qt")
 
-            # 8. Zero widget clipping inside sidebar & toolbar at 1024x768 and 1440x900
+            # 8. Zero widget clipping inside right inspector & top unified bar at 1024x768 and 1440x900
+            win.switch_tab("scene")
+            self.app.processEvents()
             for width, height in ((1024, 768), (1440, 900)):
                 win.resize(width, height)
                 self.app.processEvents()
-                for btn in (win.btn_render, win.btn_open, win.btn_fit, win.btn_save_view, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_log, win.btn_settings):
+                for btn in (win.btn_open, win.btn_render, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_more, win.btn_toggle_inspector):
                     self.assertTrue(btn.isVisible())
                     self.assertGreaterEqual(btn.width(), btn.sizeHint().width() - 4, f"Clipped width on {btn.text() or btn.toolTip()} at {width}x{height}")
                     self.assertGreaterEqual(btn.height(), btn.sizeHint().height() - 2, f"Clipped height on {btn.text() or btn.toolTip()} at {width}x{height}")

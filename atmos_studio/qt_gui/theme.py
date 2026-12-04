@@ -72,6 +72,61 @@ QFrame#ContextStrip {{
     border-top: 1px solid {PALETTE["hairline"]};
 }}
 
+QFrame#FloatingPill {{
+    background-color: rgba(20, 26, 32, 238);
+    border: 1px solid rgba(255, 255, 255, 24);
+    border-radius: 14px;
+}}
+
+QFrame#FloatingPill QPushButton[ghost="true"] {{
+    background-color: transparent;
+    color: {PALETTE["text_muted"]};
+    border: none;
+    border-radius: 7px;
+    padding: 4px 8px;
+    font-size: 8.4pt;
+    font-weight: 500;
+}}
+
+QFrame#FloatingPill QPushButton[ghost="true"]:hover {{
+    background-color: rgba(255, 255, 255, 0.08);
+    color: {PALETTE["text"]};
+}}
+
+QFrame#FloatingPill QPushButton[tonal="true"] {{
+    background-color: {PALETTE["surface"]};
+    color: {PALETTE["text"]};
+    border: none;
+    border-radius: 7px;
+    padding: 4px 10px;
+    font-size: 8.3pt;
+    font-weight: 500;
+}}
+
+QFrame#FloatingPill QPushButton[tonal="true"]:hover {{
+    background-color: {PALETTE["surface_hover"]};
+}}
+
+QFrame#FloatingPill QPushButton[primary="true"] {{
+    background-color: {PALETTE["accent"]};
+    color: #071918;
+    border: none;
+    border-radius: 7px;
+    padding: 4px 11px;
+    font-size: 8.3pt;
+    font-weight: 700;
+}}
+
+QFrame#FloatingPill QPushButton[primary="true"]:hover {{
+    background-color: {PALETTE["accent_hover"]};
+}}
+
+QFrame#StatusToast {{
+    background-color: rgba(20, 26, 32, 226);
+    border: 1px solid rgba(255, 255, 255, 18);
+    border-radius: 10px;
+}}
+
 QFrame#CardGroup {{
     background-color: transparent;
     border: none;
@@ -299,6 +354,39 @@ QFrame#TopUnifiedBar QToolButton[ghost="true"] {{
 QFrame#TopUnifiedBar QPushButton[iconbtn="true"],
 QFrame#TopUnifiedBar QToolButton[iconbtn="true"] {{
     padding: 0px;
+}}
+
+QFrame#TopNavTrack {{
+    background-color: {PALETTE["well"]};
+    border: 1px solid rgba(255, 255, 255, 10);
+    border-radius: 9px;
+}}
+
+QFrame#TopNavTrack QPushButton[navtab="true"] {{
+    font-size: 8.3pt;
+    padding: 4px 6px;
+    min-width: 0px;
+    border: none;
+    border-radius: 7px;
+}}
+
+QFrame#TopUnifiedBar QPushButton[primary="true"] {{
+    background-color: {PALETTE["accent"]};
+    color: #071918;
+    border: none;
+    border-radius: 8px;
+    font-weight: 700;
+    font-size: 8.5pt;
+    padding: 5px 12px;
+    min-width: 64px;
+}}
+
+QFrame#TopUnifiedBar QPushButton[primary="true"]:hover {{
+    background-color: {PALETTE["accent_hover"]};
+}}
+
+QFrame#TopUnifiedBar QPushButton[primary="true"]:pressed {{
+    background-color: {PALETTE["accent_pressed"]};
 }}
 
 QFrame#InspectorNavTrack {{

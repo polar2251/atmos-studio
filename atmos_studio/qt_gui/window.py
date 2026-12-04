@@ -152,7 +152,10 @@ from atmos_studio.qt_gui.theme import PALETTE, apply_native_dark_titlebar
 from atmos_studio.qt_gui.widgets import (
     DEFAULT_KEY_LIGHT_AZIMUTH,
     DEFAULT_KEY_LIGHT_ELEVATION,
+    AngleReadoutCard,
+    BackdropDotPicker,
     ClickToEditValueLabel,
+    DocumentPillButton,
     FinishSpherePicker,
     HairlineDivider,
     KeyLightHemisphereWidget,
@@ -163,6 +166,7 @@ from atmos_studio.qt_gui.widgets import (
     StyledComboBox,
     ToggleSwitch,
     TonalToggleChip,
+    VectorIconButton,
 )
 from atmos_studio.viewport3d import (
     ViewportScene,
@@ -1688,118 +1692,181 @@ class AtomicStudioQtWindow(QMainWindow):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        # ---- Unified Borderless Top Bar (merges seamlessly with Win11 dark DWM titlebar) ----
+        # Hidden path line-edit kept synced with the Top Bar Document Pill for CLI/tests/session persistence
+        self.entry_input = QLineEdit(central)
+        self.entry_input.setObjectName("DocPathInput")
+        self.entry_input.returnPressed.connect(self._on_input_entered)
+        self.entry_input.hide()
+
+        # ---- Unified Borderless Top Bar (1:1 mockup layout: Brand + Doc Pill | Centered Mode Track | Dots + Undo/Redo + Copy + Render + More + Inspector) ----
         tb = QFrame(central)
         tb.setObjectName("TopUnifiedBar")
-        tb.setFixedHeight(40)
+        tb.setFixedHeight(46)
         tb_layout = QHBoxLayout(tb)
-        tb_layout.setContentsMargins(12, 4, 10, 4)
+        tb_layout.setContentsMargins(10, 6, 10, 6)
         tb_layout.setSpacing(4)
 
         lbl_brand = QLabel("ATMOS")
         lbl_brand.setObjectName("BrandLabel")
+        lbl_brand.setStyleSheet(f"color: {PALETTE['text']}; font-size: 10.5pt; font-weight: 700; letter-spacing: 1px;")
         tb_layout.addWidget(lbl_brand)
-        tb_layout.addSpacing(8)
+        tb_layout.addSpacing(4)
 
-        # Left Canvas Controls
-        self.btn_fit = QPushButton("Fit")
-        self.btn_fit.setProperty("ghost", "true")
-        self.btn_fit.setToolTip("Fit camera to structure (R or Home)")
-        self.btn_fit.clicked.connect(self._on_fit_view)
-        self.btn_save_view = QPushButton("Save View")
-        self.btn_save_view.setProperty("ghost", "true")
-        self.btn_save_view.setToolTip("Export camera framing as view.json")
-        self.btn_save_view.clicked.connect(self._on_save_view_json)
-        self.btn_copy = QPushButton("Copy")
-        self.btn_copy.setProperty("ghost", "true")
-        self.btn_copy.setToolTip("Copy current viewport or render to clipboard (Ctrl+C)")
-        self.btn_copy.clicked.connect(self._on_copy_image)
-        self.combo_backdrop = StyledComboBox()
-        self.combo_backdrop.addItems(["Dark", "White", "Transparent", "Custom Image..."])
-        self.combo_backdrop.setMinimumContentsLength(4)
-        self.combo_backdrop.setMaximumWidth(86)
-        self.combo_backdrop.setMaxVisibleItems(8)
-        self.combo_backdrop.view().setMinimumWidth(148)
-        self.combo_backdrop.view().setMinimumHeight(128)
-        self.combo_backdrop.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.combo_backdrop.setCurrentText("Dark")
-        self.combo_backdrop.setToolTip("Viewport & welcome screen backdrop (Dark / White / Transparent / Custom Image)")
-        self.combo_backdrop.currentTextChanged.connect(self._on_backdrop_changed)
-        self.combo_backdrop.activated.connect(self._on_backdrop_activated)
+        # Document Pill (filename + atom count + chevron -> Open / Recent / Fit / Save View menu)
+        self.btn_open = DocumentPillButton(tb)
+        self.btn_open.setToolTip("Open structure file, switch recent files, or save view (Ctrl+O)")
+        self._doc_menu = QMenu(self.btn_open)
+        self._recent_menu = QMenu("Recent Files", self._doc_menu)
+        self._act_open_file = self._doc_menu.addAction("Open Structure File...\tCtrl+O", self._browse_input)
+        self._doc_menu.addMenu(self._recent_menu)
+        self._doc_menu.addSeparator()
+        self._doc_menu.addAction("Fit View\tR", self._on_fit_view)
+        self._doc_menu.addAction("Save View (.view.json)...", self._on_save_view_json)
+        self._doc_menu.addAction("Save Companion Pack (.style + .view)...", self.save_companion_pack)
+        self.btn_open.clicked.connect(self._show_doc_pill_menu)
+        tb_layout.addWidget(self.btn_open)
 
-        for w_item in (self.btn_fit, self.btn_save_view, self.btn_copy, self.combo_backdrop):
-            tb_layout.addWidget(w_item)
+        # Keep hidden btn_recent reference for backwards compatibility
+        self.btn_recent = QToolButton(tb)
+        self.btn_recent.setMenu(self._recent_menu)
+        self.btn_recent.hide()
 
         tb_layout.addStretch(1)
 
-        # Right Utility Ghost Controls + Collapsible Inspector Toggle
-        self.btn_undo = QPushButton("Undo")
-        self.btn_undo.setProperty("ghost", "true")
-        self.btn_undo.setToolTip("Undo visual edit (Ctrl+Z)")
-        self.btn_undo.clicked.connect(self.undo)
-        self.btn_redo = QPushButton("Redo")
-        self.btn_redo.setProperty("ghost", "true")
-        self.btn_redo.setToolTip("Redo visual edit (Ctrl+Y)")
-        self.btn_redo.clicked.connect(self.redo)
-        self.btn_cite = QPushButton("Cite")
-        self.btn_cite.setProperty("ghost", "true")
-        self.btn_cite.setToolTip("How to cite ATMOS in publications (BibTeX)")
-        self.btn_cite.clicked.connect(self._show_citation_dialog)
-        self.btn_report = QPushButton("Report")
-        self.btn_report.setProperty("ghost", "true")
-        self.btn_report.setToolTip(f"Report a bug or send feedback ({REPORT_EMAIL} / GitHub Issues)")
-        self.btn_report.clicked.connect(self._show_report_dialog)
-        self.btn_shortcuts = QPushButton("?")
-        self.btn_shortcuts.setProperty("ghost", "true")
-        self.btn_shortcuts.setProperty("iconbtn", "true")
-        self.btn_shortcuts.setFixedSize(26, 26)
-        self.btn_shortcuts.setToolTip("Show keyboard & mouse shortcuts (F1)")
-        self.btn_shortcuts.clicked.connect(self._show_shortcuts_dialog)
-        self.btn_log = QPushButton("Log")
-        self.btn_log.setProperty("ghost", "true")
-        self.btn_log.setCheckable(True)
-        self.btn_log.setToolTip("Toggle Blender Cycles output log")
-        self.btn_log.toggled.connect(self._toggle_log_panel)
-        self.btn_settings = QPushButton("")
-        self.btn_settings.setProperty("ghost", "true")
-        self.btn_settings.setIcon(_make_settings_gear_icon(15, PALETTE["text_muted"]))
-        self.btn_settings.setIconSize(QSize(14, 14))
-        self.btn_settings.setProperty("iconbtn", "true")
-        self.btn_settings.setFixedSize(26, 26)
-        self.btn_settings.setToolTip("Settings — Examples tab & Studio defaults (Ctrl+,)")
-        self.btn_settings.clicked.connect(self._show_settings_dialog)
+        # Centered Recessed Segmented Mode Switcher
+        nav_track = QFrame(tb)
+        nav_track.setObjectName("TopNavTrack")
+        nav_l = QHBoxLayout(nav_track)
+        nav_l.setContentsMargins(3, 3, 3, 3)
+        nav_l.setSpacing(2)
+        self._nav_mode_buttons: dict[int, QPushButton] = {}
+        nav_specs = (
+            (0, "Style", "Finish, palette, representation, structure & overlays"),
+            (2, "Light", "Key Light Hemisphere, camera presets, Bokeh DOF & render settings"),
+            (1, "Select", "Atom selection, opacity, measurements & per-atom overrides"),
+            (3, "Agent", "Studio Agent AI assistant"),
+            (4, "Ex", "Built-in example structures and presets"),
+        )
+        for tab_idx, label_txt, tip_txt in nav_specs:
+            nb = QPushButton(label_txt)
+            nb.setProperty("navtab", "true")
+            nb.setCheckable(True)
+            nb.setToolTip(tip_txt)
+            nb.clicked.connect(lambda _ch=False, i=tab_idx: self._on_nav_mode_clicked(i))
+            nav_l.addWidget(nb)
+            self._nav_mode_buttons[tab_idx] = nb
+        tb_layout.addWidget(nav_track)
 
-        self.btn_toggle_inspector = QPushButton("")
-        self.btn_toggle_inspector.setProperty("ghost", "true")
-        self.btn_toggle_inspector.setProperty("iconbtn", "true")
+        tb_layout.addStretch(1)
+
+        # Right Canvas & Export Controls
+        self.backdrop_dots = BackdropDotPicker(tb)
+        self.backdrop_dots.mode_selected.connect(self._on_backdrop_dot_selected)
+        tb_layout.addWidget(self.backdrop_dots)
+
+        sep_top = QFrame(tb)
+        sep_top.setFixedSize(1, 16)
+        sep_top.setStyleSheet("background: rgba(255, 255, 255, 0.10); border: none;")
+        tb_layout.addWidget(sep_top)
+
+        self.btn_undo = VectorIconButton("undo", "Undo visual edit (Ctrl+Z)", size=28, parent=tb)
+        self.btn_undo.clicked.connect(self.undo)
+        self.btn_redo = VectorIconButton("redo", "Redo visual edit (Ctrl+Y)", size=28, parent=tb)
+        self.btn_redo.clicked.connect(self.redo)
+        self.btn_copy = QPushButton("Copy", tb)
+        self.btn_copy.setProperty("ghost", "true")
+        self.btn_copy.setFixedHeight(28)
+        self.btn_copy.setMinimumWidth(50)
+        self.btn_copy.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.btn_copy.setToolTip("Copy current viewport or render to clipboard (Ctrl+C)")
+        self.btn_copy.clicked.connect(self._on_copy_image)
+
+        self.btn_render = QPushButton("Render", tb)
+        self.btn_render.setProperty("primary", "true")
+        self.btn_render.setFixedHeight(30)
+        self.btn_render.setMinimumWidth(72)
+        self.btn_render.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.btn_render.setToolTip("Render publication-grade PNG in Blender Cycles (Ctrl+R)")
+        self.btn_render.clicked.connect(self._on_render)
+
+        self.btn_render_menu = VectorIconButton("chevron_down", "Render & export options (Top+Side, Batch, Export BG, Blender)", size=24, parent=tb)
+        self._render_menu = QMenu(self.btn_render_menu)
+        self._render_menu.addAction("Render High-Res PNG\tCtrl+R", self._on_render)
+        self._render_menu.addAction("Render Top + Side Panel", self._on_render_top_side_panel)
+        self._render_menu.addAction("Batch Render Folder...", self._on_batch_render)
+        self._render_menu.addSeparator()
+        self._render_menu.addAction("Open in Blender", self._on_open_in_blender)
+        self._render_menu.addAction("Show Output Folder", self._on_open_folder)
+        self._render_menu.addSeparator()
+        bg_sub = self._render_menu.addMenu("Export Background")
+        for bg_lbl in ("Transparent", "Dark", "White", "Custom Image..."):
+            bg_sub.addAction(bg_lbl, lambda lbl=bg_lbl: self._select_save_bg_from_menu(lbl))
+        self.btn_render_menu.clicked.connect(self._show_render_dropdown_menu)
+
+        self.btn_more = VectorIconButton("more", "Utilities & Settings (Fit, Save View, Log, Cite, Report, Settings)", size=28, parent=tb)
+        self._more_menu = QMenu(self.btn_more)
+        self._more_menu.addAction("Fit View\tR", self._on_fit_view)
+        self._more_menu.addAction("Save View (.view.json)...", self._on_save_view_json)
+        self._more_menu.addAction("Command Palette...\tCtrl+K", self.open_command_palette)
+        self._more_menu.addSeparator()
+        self._act_toggle_log = self._more_menu.addAction("Show Cycles Log")
+        self._act_toggle_log.setCheckable(True)
+        self._act_toggle_log.toggled.connect(self._toggle_log_panel)
+        self._more_menu.addAction("Keyboard Shortcuts...\tF1", self._show_shortcuts_dialog)
+        self._more_menu.addAction("Cite ATMOS (BibTeX)...", self._show_citation_dialog)
+        self._more_menu.addAction("Report Bug / Feedback...", self._show_report_dialog)
+        self._more_menu.addSeparator()
+        self._more_menu.addAction("Settings...\tCtrl+,", self._show_settings_dialog)
+        self.btn_more.clicked.connect(self._show_more_menu)
+
+        self.btn_toggle_inspector = VectorIconButton("inspector", "Show / Hide Right Inspector (Ctrl+\\)", size=28, parent=tb)
         self.btn_toggle_inspector.setCheckable(True)
         self.btn_toggle_inspector.setChecked(True)
-        self.btn_toggle_inspector.setIcon(_make_inspector_toggle_icon(15, PALETTE["text_muted"]))
-        self.btn_toggle_inspector.setIconSize(QSize(15, 15))
-        self.btn_toggle_inspector.setFixedSize(26, 26)
-        self.btn_toggle_inspector.setToolTip("Show / Hide Right Inspector for full-width canvas (Ctrl+\\)")
         self.btn_toggle_inspector.clicked.connect(self.toggle_inspector)
+
+        # Keep hidden utility button objects for programmatic compatibility (actions live in menus above)
+        self.btn_fit = QPushButton("Fit", tb)
+        self.btn_fit.clicked.connect(self._on_fit_view)
+        self.btn_fit.hide()
+        self.btn_save_view = QPushButton("Save View", tb)
+        self.btn_save_view.clicked.connect(self._on_save_view_json)
+        self.btn_save_view.hide()
+        self.btn_cite = QPushButton("Cite", tb)
+        self.btn_cite.clicked.connect(self._show_citation_dialog)
+        self.btn_cite.hide()
+        self.btn_report = QPushButton("Report", tb)
+        self.btn_report.clicked.connect(self._show_report_dialog)
+        self.btn_report.hide()
+        self.btn_shortcuts = QPushButton("?", tb)
+        self.btn_shortcuts.clicked.connect(self._show_shortcuts_dialog)
+        self.btn_shortcuts.hide()
+        self.btn_log = QPushButton("Log", tb)
+        self.btn_log.setCheckable(True)
+        self.btn_log.toggled.connect(self._toggle_log_panel)
+        self.btn_log.hide()
+        self.btn_settings = QPushButton("", tb)
+        self.btn_settings.clicked.connect(self._show_settings_dialog)
+        self.btn_settings.hide()
 
         for w_item in (
             self.btn_undo,
             self.btn_redo,
-            self.btn_cite,
-            self.btn_report,
-            self.btn_shortcuts,
-            self.btn_log,
-            self.btn_settings,
+            self.btn_copy,
+            self.btn_render,
+            self.btn_render_menu,
+            self.btn_more,
             self.btn_toggle_inspector,
         ):
             tb_layout.addWidget(w_item)
 
         root_layout.addWidget(tb)
 
-        # ---- Main Horizontal Splitter: [Full-Width 3D Canvas | Collapsible Right Inspector] ----
+        # ---- Main Horizontal Splitter: [Full-Bleed 3D Canvas | Collapsible Right Inspector] ----
         self.splitter = QSplitter(Qt.Orientation.Horizontal, central)
-        self.splitter.setHandleWidth(2)
+        self.splitter.setHandleWidth(1)
         root_layout.addWidget(self.splitter, 1)
 
-        # ---- Left/Center Workspace (Full-Width 3D Viewport + Conditional Bottom Strips) ----
+        # ---- Left/Center Workspace (Full-Bleed 3D Viewport + Floating Overlay Pills) ----
         workspace = QWidget(self.splitter)
         ws_layout = QVBoxLayout(workspace)
         ws_layout.setContentsMargins(0, 0, 0, 0)
@@ -1827,21 +1894,27 @@ class AtomicStudioQtWindow(QMainWindow):
         self.viewport.annotation_moved.connect(self._on_annotation_moved)
         self.viewport.atom_clicked.connect(self._on_gl_atom_clicked)
         self.viewport.interaction_started.connect(self._on_gl_interaction_started)
+        self.viewport.installEventFilter(self)
 
         self.canvas_stack.addWidget(self.welcome_widget)
         center_v.addWidget(self.canvas_stack, 1)
 
-        # Conditional 1-line Selection Context Strip (shown only when atoms are selected)
-        self.selection_strip = QFrame()
-        self.selection_strip.setObjectName("ContextStrip")
+        # Floating Centered Bottom Selection Pill (hovers over 3D canvas like mockup_2; 0px when hidden)
+        self.selection_strip = QFrame(self.viewport)
+        self.selection_strip.setObjectName("FloatingPill")
         sel_s_lay = QHBoxLayout(self.selection_strip)
-        sel_s_lay.setContentsMargins(12, 5, 12, 5)
-        sel_s_lay.setSpacing(6)
+        sel_s_lay.setContentsMargins(14, 5, 10, 5)
+        sel_s_lay.setSpacing(4)
         self.lbl_sel_strip = QLabel("")
-        self.lbl_sel_strip.setObjectName("MeasureLabel")
-        sel_s_lay.addWidget(self.lbl_sel_strip, 1)
+        self.lbl_sel_strip.setStyleSheet(f"color: {PALETTE['text']}; font-size: 8.5pt; font-weight: 600;")
+        sel_s_lay.addWidget(self.lbl_sel_strip)
+        sel_div = QFrame(self.selection_strip)
+        sel_div.setFixedSize(1, 14)
+        sel_div.setStyleSheet("background: rgba(255, 255, 255, 0.14); border: none;")
+        sel_s_lay.addWidget(sel_div)
         self.btn_strip_pin = QPushButton("Pin Measure")
         self.btn_strip_pin.setProperty("ghost", "true")
+        self.btn_strip_pin.setStyleSheet(f"color: {PALETTE['accent_hover']};")
         self.btn_strip_pin.clicked.connect(self._on_pin_measure)
         self.btn_strip_spotlight = QPushButton("Spotlight")
         self.btn_strip_spotlight.setProperty("ghost", "true")
@@ -1864,20 +1937,21 @@ class AtomicStudioQtWindow(QMainWindow):
         ):
             sel_s_lay.addWidget(b)
         self.selection_strip.hide()
-        center_v.addWidget(self.selection_strip)
 
-        # Conditional Render Review Strip (shown after High-Res / Top+Side render outside the figure)
-        self.review_strip = QFrame()
-        self.review_strip.setObjectName("ContextStrip")
+        # Floating Centered Bottom Render Review Pill (hovers over canvas after High-Res / Top+Side like mockup_3)
+        self.review_strip = QFrame(self.viewport)
+        self.review_strip.setObjectName("FloatingPill")
         rev_lay = QHBoxLayout(self.review_strip)
-        rev_lay.setContentsMargins(12, 5, 12, 5)
-        rev_lay.setSpacing(6)
+        rev_lay.setContentsMargins(16, 6, 10, 6)
+        rev_lay.setSpacing(8)
         self.lbl_review_info = QLabel("")
-        self.lbl_review_info.setObjectName("MutedLabel")
-        rev_lay.addWidget(self.lbl_review_info, 1)
+        self.lbl_review_info.setStyleSheet(f"color: {PALETTE['text_muted']}; font-size: 8.5pt; font-weight: 500;")
+        rev_lay.addWidget(self.lbl_review_info)
         btn_rev_blender = QPushButton("Open in Blender")
+        btn_rev_blender.setProperty("tonal", "true")
         btn_rev_blender.clicked.connect(self._on_open_in_blender)
         btn_rev_folder = QPushButton("Show in Folder")
+        btn_rev_folder.setProperty("tonal", "true")
         btn_rev_folder.clicked.connect(self._on_open_folder)
         btn_rev_live = QPushButton("Back to Live 3D")
         btn_rev_live.setProperty("primary", "true")
@@ -1885,7 +1959,28 @@ class AtomicStudioQtWindow(QMainWindow):
         for b in (btn_rev_blender, btn_rev_folder, btn_rev_live):
             rev_lay.addWidget(b)
         self.review_strip.hide()
-        center_v.addWidget(self.review_strip)
+
+        # Floating Status Toast (only visible while busy rendering; replaces legacy QStatusBar)
+        self.status_toast = QFrame(self.viewport)
+        self.status_toast.setObjectName("StatusToast")
+        st_lay = QHBoxLayout(self.status_toast)
+        st_lay.setContentsMargins(12, 5, 10, 5)
+        st_lay.setSpacing(8)
+        self.lbl_status = QLabel("Ready — OpenGL 3D + Auto Cycles Preview ready")
+        self.lbl_status.setStyleSheet(f"color: {PALETTE['text_muted']}; font-size: 8.2pt;")
+        st_lay.addWidget(self.lbl_status)
+        self.render_progress = QProgressBar()
+        self.render_progress.setRange(0, 0)
+        self.render_progress.setFixedSize(110, 6)
+        self.render_progress.hide()
+        st_lay.addWidget(self.render_progress)
+        self.btn_cancel_render = QPushButton("Cancel")
+        self.btn_cancel_render.setProperty("danger", "true")
+        self.btn_cancel_render.setFixedHeight(22)
+        self.btn_cancel_render.clicked.connect(self._on_cancel_render)
+        self.btn_cancel_render.hide()
+        st_lay.addWidget(self.btn_cancel_render)
+        self.status_toast.hide()
 
         # Multi-frame trajectory strip (visible only when len(frames) > 1)
         self.traj_bar = QFrame()
@@ -1937,66 +2032,18 @@ class AtomicStudioQtWindow(QMainWindow):
         self.v_splitter.setStretchFactor(0, 5)
         self.v_splitter.setStretchFactor(1, 1)
 
-        # ---- Collapsible Right Inspector (288-360px, Ctrl+\ to toggle full-width canvas) ----
+        # ---- Collapsible Right Inspector (296-348px, clean calm layout matching mockup_1) ----
         self.sidebar = QFrame(self.splitter)
         self.sidebar.setObjectName("SidebarPanel")
         self.sidebar.setMinimumWidth(296)
-        self.sidebar.setMaximumWidth(368)
+        self.sidebar.setMaximumWidth(356)
         sb_layout = QVBoxLayout(self.sidebar)
-        sb_layout.setContentsMargins(12, 10, 12, 10)
+        sb_layout.setContentsMargins(14, 12, 14, 12)
         sb_layout.setSpacing(8)
 
-        # Compact Document Row inside Right Inspector
-        doc_row = QHBoxLayout()
-        doc_row.setSpacing(5)
-        self.entry_input = QLineEdit()
-        self.entry_input.setObjectName("DocPathInput")
-        self.entry_input.setPlaceholderText("Drop CIF / POSCAR / XYZ...")
-        self.entry_input.returnPressed.connect(self._on_input_entered)
-        self.btn_open = QPushButton("Open")
-        self.btn_open.setToolTip("Open structure file (Ctrl+O)")
-        self.btn_open.clicked.connect(self._browse_input)
-        self.btn_recent = QToolButton()
-        self.btn_recent.setProperty("iconbtn", "true")
-        self.btn_recent.setIcon(_make_chevron_down_icon(14, PALETTE["text_muted"]))
-        self.btn_recent.setIconSize(QSize(14, 14))
-        self.btn_recent.setFixedSize(26, 26)
-        self.btn_recent.setToolTip("Recent structure files")
-        self.btn_recent.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self._recent_menu = QMenu(self.btn_recent)
-        self.btn_recent.setMenu(self._recent_menu)
-        doc_row.addWidget(self.entry_input, 1)
-        doc_row.addWidget(self.btn_open)
-        doc_row.addWidget(self.btn_recent)
-        sb_layout.addLayout(doc_row)
-
-        # Apple-style Recessed Segmented Mode Strip for Right Inspector
-        nav_track = QFrame()
-        nav_track.setObjectName("InspectorNavTrack")
-        nav_l = QHBoxLayout(nav_track)
-        nav_l.setContentsMargins(3, 3, 3, 3)
-        nav_l.setSpacing(2)
-        self._nav_mode_buttons: dict[int, QPushButton] = {}
-        nav_specs = (
-            (0, "Style", "Appearance, material finish, palette & overlays"),
-            (2, "Light", "Key Light Hemisphere, Bokeh DOF, camera presets & supercell"),
-            (1, "Select", "Atom selection, opacity, measurements & per-atom overrides"),
-            (3, "Agent", "Studio Agent AI assistant"),
-            (4, "Ex", "Built-in example structures and presets"),
-        )
-        for tab_idx, label_txt, tip_txt in nav_specs:
-            nb = QPushButton(label_txt)
-            nb.setProperty("navtab", "true")
-            nb.setCheckable(True)
-            nb.setToolTip(tip_txt)
-            nb.clicked.connect(lambda _ch=False, i=tab_idx: self._on_nav_mode_clicked(i))
-            nav_l.addWidget(nb, 1)
-            self._nav_mode_buttons[tab_idx] = nb
-        sb_layout.addWidget(nav_track)
-
-        # Edit scope line (Scene vs Selected atoms)
+        # Top Scope Header (clean, zero duplicate file/tab chrome inside inspector)
         scope_row = QHBoxLayout()
-        scope_row.setContentsMargins(2, 0, 2, 0)
+        scope_row.setContentsMargins(2, 0, 2, 2)
         self.lbl_scope = QLabel("Scope: Scene")
         self.lbl_scope.setObjectName("ScopeLabel")
         scope_row.addWidget(self.lbl_scope, 1)
@@ -2017,7 +2064,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self.lammps_row_widget.hide()
         sb_layout.addWidget(self.lammps_row_widget)
 
-        # Stacked Inspector Pages (QTabWidget with hidden tabBar — driven cleanly by top bar mode pills)
+        # Stacked Inspector Pages (QTabWidget with hidden tabBar — driven cleanly by centered Top Bar mode switcher)
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_view_tab(), "View")
         self.tabs.addTab(self._build_select_tab(), "Select")
@@ -2029,54 +2076,7 @@ class AtomicStudioQtWindow(QMainWindow):
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
         sb_layout.addWidget(self.tabs, 1)
         self._sync_top_nav_pills()
-
-        sb_layout.addWidget(HairlineDivider())
-
-        # Bottom Publication Render Dock inside Right Inspector
-        save_bg_row = QHBoxLayout()
-        save_bg_row.setSpacing(8)
-        lbl_save_bg = QLabel("Save BG")
-        lbl_save_bg.setObjectName("MutedLabel")
-        self.combo_save_bg = StyledComboBox()
-        self.combo_save_bg.addItems(["Transparent", "Dark", "White", "Custom Image..."])
-        self.combo_save_bg.setMaxVisibleItems(8)
-        self.combo_save_bg.view().setMinimumHeight(128)
-        self.combo_save_bg.setCurrentText("Transparent")
-        self.combo_save_bg.setToolTip("Background used when saving PNG files (Transparent RGBA by default, or Custom Image)")
-        self.combo_save_bg.currentTextChanged.connect(self._on_save_bg_changed)
-        self.combo_save_bg.activated.connect(self._on_save_bg_activated)
-        save_bg_row.addWidget(lbl_save_bg)
-        save_bg_row.addWidget(self.combo_save_bg, 1)
-        sb_layout.addLayout(save_bg_row)
-
-        self.btn_render = QPushButton("Render High-Res PNG")
-        self.btn_render.setProperty("primary", "true")
-        self.btn_render.setMinimumHeight(34)
-        self.btn_render.setToolTip("Render publication-grade PNG in Blender Cycles (Ctrl+R)")
-        self.btn_render.clicked.connect(self._on_render)
-        sb_layout.addWidget(self.btn_render)
-
-        sec_row = QHBoxLayout()
-        sec_row.setSpacing(4)
-        self.btn_top_side = QPushButton("Top+Side")
-        self.btn_top_side.setProperty("ghost", "true")
-        self.btn_top_side.setToolTip("Render Top and Side views stitched into one panel")
-        self.btn_top_side.clicked.connect(self._on_render_top_side_panel)
-        self.btn_batch = QPushButton("Batch...")
-        self.btn_batch.setProperty("ghost", "true")
-        self.btn_batch.setToolTip("Batch render multiple structure files")
-        self.btn_batch.clicked.connect(self._on_batch_render)
-        self.btn_blender = QPushButton("Blender")
-        self.btn_blender.setProperty("ghost", "true")
-        self.btn_blender.setToolTip("Open generated .blend scene in Blender")
-        self.btn_blender.clicked.connect(self._on_open_in_blender)
-        self.btn_folder = QPushButton("Folder")
-        self.btn_folder.setProperty("ghost", "true")
-        self.btn_folder.setToolTip("Open output folder")
-        self.btn_folder.clicked.connect(self._on_open_folder)
-        for b in (self.btn_top_side, self.btn_batch, self.btn_blender, self.btn_folder):
-            sec_row.addWidget(b, 1)
-        sb_layout.addLayout(sec_row)
+        self._reposition_canvas_overlays()
 
         self.splitter.addWidget(workspace)
         self.splitter.addWidget(self.sidebar)
@@ -2087,23 +2087,66 @@ class AtomicStudioQtWindow(QMainWindow):
         self.splitter.setSizes([1076, 304])
         self.splitter.splitterMoved.connect(lambda _p, _i: self._clamp_inspector_splitter())
 
-        # ---- Slim Borderless Status Bar ----
-        sb = QStatusBar(self)
-        self.setStatusBar(sb)
-        self.lbl_status = QLabel("Ready — OpenGL 3D + Auto Cycles Preview ready")
-        sb.addWidget(self.lbl_status, 1)
+        # Hide legacy QStatusBar so the 3D canvas extends cleanly to the bottom edge
+        self.statusBar().hide()
 
-        self.render_progress = QProgressBar()
-        self.render_progress.setRange(0, 0)
-        self.render_progress.setFixedWidth(135)
-        self.render_progress.hide()
-        sb.addPermanentWidget(self.render_progress)
+    def _show_doc_pill_menu(self) -> None:
+        self._doc_menu.exec(self.btn_open.mapToGlobal(self.btn_open.rect().bottomLeft()))
 
-        self.btn_cancel_render = QPushButton("Cancel")
-        self.btn_cancel_render.setProperty("danger", "true")
-        self.btn_cancel_render.clicked.connect(self._on_cancel_render)
-        self.btn_cancel_render.hide()
-        sb.addPermanentWidget(self.btn_cancel_render)
+    def _show_render_dropdown_menu(self) -> None:
+        self._render_menu.exec(self.btn_render_menu.mapToGlobal(self.btn_render_menu.rect().bottomRight()))
+
+    def _show_more_menu(self) -> None:
+        self._more_menu.exec(self.btn_more.mapToGlobal(self.btn_more.rect().bottomRight()))
+
+    def _select_save_bg_from_menu(self, label: str) -> None:
+        if hasattr(self, "combo_save_bg"):
+            self.combo_save_bg.setCurrentText(label)
+
+    def _on_backdrop_dot_selected(self, label: str) -> None:
+        if hasattr(self, "combo_backdrop"):
+            self.combo_backdrop.setCurrentText(label)
+
+    def _update_document_pill(self) -> None:
+        if not hasattr(self, "btn_open"):
+            return
+        raw_path = extract_input_path(self.entry_input.text()) if hasattr(self, "entry_input") else ""
+        fname = Path(raw_path).name if raw_path else "Open Structure"
+        n_atoms = len(self._structure_cache.get("symbols", [])) if isinstance(self._structure_cache, dict) else 0
+        subtitle = f"{n_atoms} atoms" if n_atoms > 0 else ""
+        self.btn_open.set_document_info(fname, subtitle)
+        if self._structure_summary:
+            self.btn_open.setToolTip(f"{self._structure_summary}\nClick to open or switch structures (Ctrl+O)")
+
+    def _reposition_canvas_overlays(self) -> None:
+        if not hasattr(self, "viewport"):
+            return
+        vw = max(1, self.viewport.width())
+        vh = max(1, self.viewport.height())
+        margin_bottom = 18
+        for pill in (getattr(self, "review_strip", None), getattr(self, "selection_strip", None)):
+            if pill is not None and not pill.isHidden():
+                pill.adjustSize()
+                pw = min(max(120, pill.sizeHint().width()), max(120, vw - 32))
+                ph = pill.sizeHint().height()
+                px = max(16, (vw - pw) // 2)
+                py = max(16, vh - ph - margin_bottom)
+                pill.setGeometry(px, py, pw, ph)
+                pill.raise_()
+        toast = getattr(self, "status_toast", None)
+        if toast is not None and not toast.isHidden():
+            toast.adjustSize()
+            tw = min(max(140, toast.sizeHint().width()), max(140, vw - 32))
+            th = toast.sizeHint().height()
+            tx = max(16, (vw - tw) // 2)
+            ty = 14
+            toast.setGeometry(tx, ty, tw, th)
+            toast.raise_()
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if obj is getattr(self, "viewport", None) and event.type() == QEvent.Type.Resize:
+            self._reposition_canvas_overlays()
+        return super().eventFilter(obj, event)
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
@@ -2111,10 +2154,12 @@ class AtomicStudioQtWindow(QMainWindow):
             self._dwm_applied = True
             apply_native_dark_titlebar(self, PALETTE["panel"])
         self._clamp_inspector_splitter()
+        self._reposition_canvas_overlays()
 
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
         self._clamp_inspector_splitter()
+        self._reposition_canvas_overlays()
 
     def _clamp_inspector_splitter(self) -> None:
         if not hasattr(self, "splitter") or not hasattr(self, "sidebar"):
@@ -2148,12 +2193,14 @@ class AtomicStudioQtWindow(QMainWindow):
             w_ins = max(self.sidebar.minimumWidth(), min(self.sidebar.maximumWidth(), self._last_inspector_width))
             self.splitter.setSizes([max(1, total - w_ins), w_ins])
         self._sync_top_nav_pills()
+        self._reposition_canvas_overlays()
 
     def _on_nav_mode_clicked(self, tab_idx: int) -> None:
         if not self._inspector_open:
             self.toggle_inspector(True)
         self.tabs.setCurrentIndex(tab_idx)
         self._sync_top_nav_pills()
+        self._reposition_canvas_overlays()
 
     def _sync_top_nav_pills(self) -> None:
         if not hasattr(self, "_nav_mode_buttons"):
@@ -2184,8 +2231,22 @@ class AtomicStudioQtWindow(QMainWindow):
     def _build_view_tab(self) -> QScrollArea:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(2, 4, 4, 8)
-        lay.setSpacing(10)
+        lay.setContentsMargins(2, 4, 4, 12)
+        lay.setSpacing(12)
+
+        # ---- Material Finish (5 real shaded spheres lit by live Key Light) ----
+        lay.addWidget(SectionHeader("Finish"))
+        self.combo_texture = FinishSpherePicker()
+        self.combo_texture.setToolTip("Surface material finish for Cycles render & GL preview")
+        self.combo_texture.currentTextChanged.connect(self._on_display_control_changed)
+        lay.addWidget(self.combo_texture)
+
+        # ---- Element Palette (unified 3-row card with live loaded-structure element dots) ----
+        lay.addWidget(SectionHeader("Palette"))
+        self.combo_palette = PaletteSwatchPicker()
+        self.combo_palette.setToolTip("Element color palette (Jmol standard or colorblind-safe Okabe-Ito / Tol Muted)")
+        self.combo_palette.currentTextChanged.connect(self._on_display_control_changed)
+        lay.addWidget(self.combo_palette)
 
         # ---- Representation ----
         lay.addWidget(SectionHeader("Representation"))
@@ -2216,24 +2277,6 @@ class AtomicStudioQtWindow(QMainWindow):
         scale_row.addWidget(self.slider_scale, 1)
         scale_row.addWidget(self.lbl_scale)
         lay.addLayout(scale_row)
-
-        lay.addWidget(HairlineDivider())
-
-        # ---- Material Finish (5 real shaded spheres lit by live Key Light) ----
-        lay.addWidget(SectionHeader("Finish"))
-        self.combo_texture = FinishSpherePicker()
-        self.combo_texture.setToolTip("Surface material finish for Cycles render & GL preview")
-        self.combo_texture.currentTextChanged.connect(self._on_display_control_changed)
-        lay.addWidget(self.combo_texture)
-
-        lay.addWidget(HairlineDivider())
-
-        # ---- Element Palette (3 tonal rows with live loaded-structure element dots) ----
-        lay.addWidget(SectionHeader("Palette"))
-        self.combo_palette = PaletteSwatchPicker()
-        self.combo_palette.setToolTip("Element color palette (Jmol standard or colorblind-safe Okabe-Ito / Tol Muted)")
-        self.combo_palette.currentTextChanged.connect(self._on_display_control_changed)
-        lay.addWidget(self.combo_palette)
 
         lay.addWidget(HairlineDivider())
 
@@ -2679,44 +2722,15 @@ class AtomicStudioQtWindow(QMainWindow):
         self.key_light_hemisphere.light_committed.connect(self._on_key_light_committed)
         lay.addWidget(self.key_light_hemisphere)
 
-        kl_readout = QFrame()
-        kl_readout.setObjectName("SurfaceCard")
-        kl_rl = QHBoxLayout(kl_readout)
-        kl_rl.setContentsMargins(10, 6, 10, 6)
-        kl_rl.setSpacing(8)
-        az_box = QVBoxLayout()
-        az_box.setSpacing(2)
-        lbl_az = QLabel("Azimuth")
-        lbl_az.setObjectName("MutedLabel")
-        lbl_az.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.spin_key_azimuth = QDoubleSpinBox()
-        self.spin_key_azimuth.setRange(0.0, 360.0)
-        self.spin_key_azimuth.setDecimals(1)
-        self.spin_key_azimuth.setSuffix("°")
-        self.spin_key_azimuth.setValue(DEFAULT_KEY_LIGHT_AZIMUTH)
-        self.spin_key_azimuth.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.key_light_readout = AngleReadoutCard(
+            azimuth_deg=DEFAULT_KEY_LIGHT_AZIMUTH,
+            elevation_deg=DEFAULT_KEY_LIGHT_ELEVATION,
+        )
+        self.spin_key_azimuth = self.key_light_readout.azimuth_cell
+        self.spin_key_elevation = self.key_light_readout.elevation_cell
         self.spin_key_azimuth.valueChanged.connect(self._on_key_light_spin_changed)
-        az_box.addWidget(lbl_az)
-        az_box.addWidget(self.spin_key_azimuth)
-
-        el_box = QVBoxLayout()
-        el_box.setSpacing(2)
-        lbl_el = QLabel("Elevation")
-        lbl_el.setObjectName("MutedLabel")
-        lbl_el.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.spin_key_elevation = QDoubleSpinBox()
-        self.spin_key_elevation.setRange(5.0, 89.0)
-        self.spin_key_elevation.setDecimals(1)
-        self.spin_key_elevation.setSuffix("°")
-        self.spin_key_elevation.setValue(DEFAULT_KEY_LIGHT_ELEVATION)
-        self.spin_key_elevation.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.spin_key_elevation.valueChanged.connect(self._on_key_light_spin_changed)
-        el_box.addWidget(lbl_el)
-        el_box.addWidget(self.spin_key_elevation)
-
-        kl_rl.addLayout(az_box, 1)
-        kl_rl.addLayout(el_box, 1)
-        lay.addWidget(kl_readout)
+        lay.addWidget(self.key_light_readout)
 
         lay.addWidget(HairlineDivider())
 
@@ -2859,43 +2873,66 @@ class AtomicStudioQtWindow(QMainWindow):
 
         lay.addWidget(HairlineDivider())
 
-        # ---- Render Settings ----
-        lay.addWidget(SectionHeader("Render Output"))
+        # ---- Render Settings & Backdrop ----
+        lay.addWidget(SectionHeader("Render & Backdrop"))
         rg = QGridLayout()
         rg.setSpacing(6)
 
-        rg.addWidget(QLabel("Style"), 0, 0)
+        rg.addWidget(QLabel("Canvas BG"), 0, 0)
+        self.combo_backdrop = StyledComboBox()
+        self.combo_backdrop.addItems(["Dark", "White", "Transparent", "Custom Image..."])
+        self.combo_backdrop.setMaxVisibleItems(8)
+        self.combo_backdrop.view().setMinimumWidth(148)
+        self.combo_backdrop.view().setMinimumHeight(128)
+        self.combo_backdrop.setCurrentText("Dark")
+        self.combo_backdrop.setToolTip("Viewport & welcome screen backdrop (Dark / White / Transparent / Custom Image)")
+        self.combo_backdrop.currentTextChanged.connect(self._on_backdrop_changed)
+        self.combo_backdrop.activated.connect(self._on_backdrop_activated)
+        rg.addWidget(self.combo_backdrop, 0, 1, 1, 2)
+
+        rg.addWidget(QLabel("Save BG"), 1, 0)
+        self.combo_save_bg = StyledComboBox()
+        self.combo_save_bg.addItems(["Transparent", "Dark", "White", "Custom Image..."])
+        self.combo_save_bg.setMaxVisibleItems(8)
+        self.combo_save_bg.view().setMinimumHeight(128)
+        self.combo_save_bg.setCurrentText("Transparent")
+        self.combo_save_bg.setToolTip("Background used when saving PNG files (Transparent RGBA by default, or Custom Image)")
+        self.combo_save_bg.currentTextChanged.connect(self._on_save_bg_changed)
+        self.combo_save_bg.activated.connect(self._on_save_bg_activated)
+        rg.addWidget(self.combo_save_bg, 1, 1, 1, 2)
+
+        rg.addWidget(QLabel("Style"), 2, 0)
         self.combo_style = StyledComboBox()
         style_names = sorted(set(_collect_style_files().keys()) | {"default", "studio", "matte", "ball_and_stick"})
         self.combo_style.addItems(style_names)
         self.combo_style.setCurrentText("default")
         self.combo_style.currentTextChanged.connect(self._on_style_combo_changed)
-        rg.addWidget(self.combo_style, 0, 1, 1, 2)
+        rg.addWidget(self.combo_style, 2, 1, 1, 2)
 
-        rg.addWidget(QLabel("Resolution"), 1, 0)
+        rg.addWidget(QLabel("Resolution"), 3, 0)
         self.combo_resolution = StyledComboBox()
         self.combo_resolution.addItems(list(JOURNAL_PRESETS.keys()))
         self.combo_resolution.setToolTip("Select output pixels and journal publication DPI metadata")
         self.combo_resolution.currentTextChanged.connect(self._on_res_preset_changed)
-        rg.addWidget(self.combo_resolution, 1, 1, 1, 2)
+        rg.addWidget(self.combo_resolution, 3, 1, 1, 2)
 
-        rg.addWidget(QLabel("Samples"), 2, 0)
+        rg.addWidget(QLabel("Samples"), 4, 0)
         self.spin_samples = QSpinBox()
         self.spin_samples.setRange(1, 512)
         self.spin_samples.setValue(64)
-        rg.addWidget(self.spin_samples, 2, 1, 1, 2)
+        rg.addWidget(self.spin_samples, 4, 1, 1, 2)
 
-        rg.addWidget(QLabel("Output"), 3, 0)
+        rg.addWidget(QLabel("Output"), 5, 0)
         self.entry_output = QLineEdit()
         self.entry_output.setPlaceholderText("Auto (<input>.png)")
         self.btn_browse_out = QPushButton("...")
         self.btn_browse_out.setProperty("iconbtn", "true")
         self.btn_browse_out.setFixedSize(28, 26)
         self.btn_browse_out.clicked.connect(self._browse_output)
-        rg.addWidget(self.entry_output, 3, 1)
-        rg.addWidget(self.btn_browse_out, 3, 2)
+        rg.addWidget(self.entry_output, 5, 1)
+        rg.addWidget(self.btn_browse_out, 5, 2)
 
-        rg.addWidget(QLabel("Blender"), 4, 0)
+        rg.addWidget(QLabel("Blender"), 6, 0)
         self.entry_blender = QLineEdit()
         self.entry_blender.setPlaceholderText("Auto-detect")
         self.entry_blender.textChanged.connect(lambda _t: setattr(self, "_blender_probe_failed", False))
@@ -2903,10 +2940,32 @@ class AtomicStudioQtWindow(QMainWindow):
         self.btn_browse_blender.setProperty("iconbtn", "true")
         self.btn_browse_blender.setFixedSize(28, 26)
         self.btn_browse_blender.clicked.connect(self._browse_blender)
-        rg.addWidget(self.entry_blender, 4, 1)
-        rg.addWidget(self.btn_browse_blender, 4, 2)
+        rg.addWidget(self.entry_blender, 6, 1)
+        rg.addWidget(self.btn_browse_blender, 6, 2)
 
         lay.addLayout(rg)
+
+        sec_row = QHBoxLayout()
+        sec_row.setSpacing(4)
+        self.btn_top_side = QPushButton("Top+Side")
+        self.btn_top_side.setProperty("ghost", "true")
+        self.btn_top_side.setToolTip("Render Top and Side views stitched into one panel")
+        self.btn_top_side.clicked.connect(self._on_render_top_side_panel)
+        self.btn_batch = QPushButton("Batch...")
+        self.btn_batch.setProperty("ghost", "true")
+        self.btn_batch.setToolTip("Batch render multiple structure files")
+        self.btn_batch.clicked.connect(self._on_batch_render)
+        self.btn_blender = QPushButton("Blender")
+        self.btn_blender.setProperty("ghost", "true")
+        self.btn_blender.setToolTip("Open generated .blend scene in Blender")
+        self.btn_blender.clicked.connect(self._on_open_in_blender)
+        self.btn_folder = QPushButton("Folder")
+        self.btn_folder.setProperty("ghost", "true")
+        self.btn_folder.setToolTip("Open output folder")
+        self.btn_folder.clicked.connect(self._on_open_folder)
+        for b in (self.btn_top_side, self.btn_batch, self.btn_blender, self.btn_folder):
+            sec_row.addWidget(b, 1)
+        lay.addLayout(sec_row)
         lay.addStretch(1)
         return self._wrap_scroll(inner)
 
@@ -3137,6 +3196,7 @@ class AtomicStudioQtWindow(QMainWindow):
 
     def _on_main_tab_changed(self, idx: int) -> None:
         self._sync_top_nav_pills()
+        self._reposition_canvas_overlays()
         if idx == 3 and not self._ai_auth_probed_once:
             self._probe_ai_auth_async()
 
@@ -4758,6 +4818,7 @@ class AtomicStudioQtWindow(QMainWindow):
             self.tabs.setCurrentIndex(0)
         self.tabs.setTabVisible(self._examples_tab_idx, self._show_examples_tab)
         self._sync_top_nav_pills()
+        self._reposition_canvas_overlays()
 
     def switch_tab(self, name: str) -> None:
         mapping = {"view": 0, "select": 1, "scene": 2, "agent": 3, "assist": 3, "ai": 3, "dev": 4, "examples": 4}
@@ -5260,6 +5321,7 @@ class AtomicStudioQtWindow(QMainWindow):
             self.traj_bar.hide()
 
         self._rebuild_viewport(reset_camera=True, trigger_preview=True)
+        self._update_document_pill()
         pending_preset = self._pending_dev_preset_actions
         self._pending_dev_preset_actions = None
         if pending_preset:
@@ -5787,6 +5849,9 @@ class AtomicStudioQtWindow(QMainWindow):
         return self.set_custom_background_image(path, target=target)
 
     def _apply_backdrop_mode(self, mode: str, *, record_undo: bool = True) -> None:
+        if hasattr(self, "backdrop_dots"):
+            dot_map = {"dark": "Dark", "white": "White", "transparent": "Transparent"}
+            self.backdrop_dots.setCurrentText(dot_map.get(str(mode or "dark").strip().lower(), str(mode)))
         self.welcome_widget.set_backdrop_mode(mode)
         self.viewport.set_backdrop_mode(mode)
         if self._vp_scene is not None:
@@ -5820,6 +5885,8 @@ class AtomicStudioQtWindow(QMainWindow):
             self._apply_backdrop_mode("image", record_undo=True)
             return
         self._user_backdrop_choice = raw
+        if hasattr(self, "backdrop_dots"):
+            self.backdrop_dots.setCurrentText(raw)
         mode = raw.lower()
         self._apply_backdrop_mode(mode, record_undo=True)
 
@@ -6457,10 +6524,16 @@ class AtomicStudioQtWindow(QMainWindow):
             self.lbl_scope.setText(f"Scope: Selected ({n_sel})" if n_sel > 0 else "Scope: Scene")
         if hasattr(self, "selection_strip"):
             if n_sel > 0 and self.canvas_stack.currentWidget() is self.viewport:
-                short_txt = summary if len(self._selection_order) in (2, 3, 4) else f"Selected ({n_sel})"
+                if len(self._selection_order) in (2, 3, 4):
+                    val_part = summary.split(": ", 1)[-1].split("  (", 1)[0]
+                    kind_word = {2: "Distance", 3: "Angle", 4: "Dihedral"}.get(len(self._selection_order), "Measure")
+                    short_txt = f"Selected ({n_sel})  ·  {kind_word} {val_part}"
+                else:
+                    short_txt = f"Selected ({n_sel})"
                 self.lbl_sel_strip.setText(short_txt)
                 self.btn_strip_pin.setVisible(len(self._selection_order) in (2, 3, 4))
                 self.selection_strip.show()
+                self._reposition_canvas_overlays()
             else:
                 self.selection_strip.hide()
 
@@ -7456,6 +7529,10 @@ class AtomicStudioQtWindow(QMainWindow):
             self.render_progress.setRange(0, 0)
         self.render_progress.setVisible(busy)
         self.btn_cancel_render.setVisible(busy)
+        if hasattr(self, "status_toast"):
+            self.status_toast.setVisible(busy)
+            if busy:
+                self._reposition_canvas_overlays()
 
     def _on_cancel_render(self) -> None:
         self._render_cancelled = True
@@ -7721,6 +7798,7 @@ class AtomicStudioQtWindow(QMainWindow):
             if hasattr(self, "review_strip") and target_path.is_file():
                 self.lbl_review_info.setText(f"Saved {target_path.name}  ·  {self._res_w}×{self._res_h} · {self._target_dpi} DPI")
                 self.review_strip.show()
+                self._reposition_canvas_overlays()
         elif mode == "open_blender":
             self._set_busy(False, f"Opening {target_path.name} in Blender...")
             subprocess.Popen([self._pending_blender_exe, str(target_path)])
@@ -7986,6 +8064,7 @@ class AtomicStudioQtWindow(QMainWindow):
         if hasattr(self, "review_strip") and p.is_file():
             self.lbl_review_info.setText(f"Saved {p.name}  ·  Top+Side · {self._target_dpi} DPI")
             self.review_strip.show()
+            self._reposition_canvas_overlays()
 
     def _on_batch_render(self) -> None:
         if self._busy or self._ensure_blender_ready() is None:

@@ -1002,7 +1002,7 @@ class _ViewportOverlay(QWidget):
             fx0, fy0, fw, fh = rect
             frame_qrect = QRectF(fx0, fy0, fw, fh)
             if vp.backdrop_mode == "dark":
-                painter.fillRect(frame_qrect, QColor("#181C24"))
+                painter.fillRect(frame_qrect, QColor("#0E1216"))
             elif vp.backdrop_mode == "white":
                 painter.fillRect(frame_qrect, QColor("#FFFFFF"))
             elif vp.backdrop_mode == "image" and vp._custom_bg_pixmap is not None and not vp._custom_bg_pixmap.isNull():
@@ -1014,28 +1014,21 @@ class _ViewportOverlay(QWidget):
         if vp.emblem_mode:
             return
 
-        # 2. Frame border + subtle output mask
-        if rect is not None:
+        # 2. Output aspect-ratio crop mask (only drawn when explicitly enabled)
+        if rect is not None and scene is not None and scene.show_output_mask:
             fx0, fy0, fw, fh = rect
-            if scene is not None and scene.show_output_mask:
-                mask_col = QColor(10, 12, 16, 155)
-                painter.fillRect(QRectF(0, 0, cw, fy0), mask_col)
-                painter.fillRect(QRectF(0, fy0 + fh, cw, ch - (fy0 + fh)), mask_col)
-                painter.fillRect(QRectF(0, fy0, fx0, fh), mask_col)
-                painter.fillRect(QRectF(fx0 + fw, fy0, cw - (fx0 + fw), fh), mask_col)
-                painter.setPen(QPen(QColor(79, 163, 160, 215), 2))
-            else:
-                border_col = QColor(255, 255, 255, 22) if dark_bg else QColor(15, 23, 42, 34)
-                painter.setPen(QPen(border_col, 1))
+            mask_col = QColor(10, 12, 16, 155)
+            painter.fillRect(QRectF(0, 0, cw, fy0), mask_col)
+            painter.fillRect(QRectF(0, fy0 + fh, cw, ch - (fy0 + fh)), mask_col)
+            painter.fillRect(QRectF(0, fy0, fx0, fh), mask_col)
+            painter.fillRect(QRectF(fx0 + fw, fy0, cw - (fx0 + fw), fh), mask_col)
+            painter.setPen(QPen(QColor(79, 163, 160, 215), 2))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(QRectF(fx0, fy0, fw - 1.0, fh - 1.0))
 
         if scene is None or (vp.has_blender_preview() and vp._preview_has_baked_overlays):
             self._vp._ann_hit_rects = []
             self._vp._legend_hit_rect = None
-            if scene is None:
-                return
-            self._paint_hud_pill(painter, dark_bg)
             return
 
         # 3. Atom labels + selection rings + measurement callout when showing live GL scene (or labels)
@@ -1092,34 +1085,6 @@ class _ViewportOverlay(QWidget):
             if scene.show_scale_bar:
                 self._paint_scale_bar(painter, scene, fx0, fy0, fw, fh, px_per_a, dark_bg)
 
-        # 4. Top-left Structure HUD pill
-        self._paint_hud_pill(painter, dark_bg)
-
-    def _paint_hud_pill(self, painter: QPainter, dark_bg: bool) -> None:
-        vp = self._vp
-        summary = vp.structure_summary.strip()
-        mode_tag = "Blender Preview" if vp.has_blender_preview() else ("GL 3D" if vp.gl_active else "CPU 3D")
-        text = f"{mode_tag}  ·  {summary}" if summary else mode_tag
-
-        font = QFont("Segoe UI", 8)
-        font.setWeight(QFont.Weight.DemiBold)
-        painter.setFont(font)
-        fm = painter.fontMetrics()
-        tw = fm.horizontalAdvance(text)
-        th = fm.height()
-        x0, y0 = 12.0, 10.0
-        rect = QRectF(x0, y0, min(max(80.0, tw + 20.0), max(80.0, self.width() - 24.0)), th + 10.0)
-        bg = QColor(20, 26, 32, 224) if dark_bg else QColor(248, 250, 252, 232)
-        edge = QColor(255, 255, 255, 22) if dark_bg else QColor(15, 23, 42, 28)
-        fg = QColor(232, 238, 242, 245) if dark_bg else QColor(15, 23, 42, 245)
-        painter.setPen(QPen(edge, 1))
-        painter.setBrush(bg)
-        rad = rect.height() * 0.5
-        painter.drawRoundedRect(rect, rad, rad)
-        painter.setPen(fg)
-        elided = fm.elidedText(text, Qt.TextElideMode.ElideRight, int(rect.width() - 14))
-        painter.drawText(rect.adjusted(9, 0, -9, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided)
-
     def _paint_axes_gizmo(
         self,
         painter: QPainter,
@@ -1130,32 +1095,24 @@ class _ViewportOverlay(QWidget):
         fh: float,
         dark_bg: bool,
     ) -> None:
-        arm_len = max(24.0, min(38.0, min(fw, fh) * 0.075))
+        arm_len = max(24.0, min(36.0, min(fw, fh) * 0.072))
         margin_r = arm_len * 1.45
         cx = max(fx0 + margin_r, min(fx0 + fw - margin_r, fx0 + scene.axes_pos[0] * fw))
         cy = max(fy0 + margin_r, min(fy0 + fh - margin_r, fy0 + scene.axes_pos[1] * fh))
-        disc_r = arm_len * 1.22
-
-        if not self._vp.has_blender_preview():
-            bg = QColor(18, 22, 28, 165) if dark_bg else QColor(244, 246, 250, 185)
-            edge = QColor(94, 108, 128, 170) if dark_bg else QColor(148, 163, 184, 190)
-            painter.setPen(QPen(edge, 1))
-            painter.setBrush(bg)
-            painter.drawEllipse(QPointF(cx, cy), disc_r, disc_r)
 
         right, up, back = quat_to_axes(scene.quat)
         if scene.has_cell and is_tilted_cell(scene.cell_vecs):
             cv = np.asarray(scene.cell_vecs, dtype=np.float64).reshape(3, 3)
             basis = (
-                ("a", cv[0] / max(1e-8, float(np.linalg.norm(cv[0]))), QColor(239, 68, 68), QColor(252, 165, 165)),
-                ("b", cv[1] / max(1e-8, float(np.linalg.norm(cv[1]))), QColor(34, 197, 94), QColor(134, 239, 172)),
-                ("c", cv[2] / max(1e-8, float(np.linalg.norm(cv[2]))), QColor(59, 130, 246), QColor(147, 197, 253)),
+                ("a", cv[0] / max(1e-8, float(np.linalg.norm(cv[0]))), QColor(214, 96, 96), QColor(228, 160, 160)),
+                ("b", cv[1] / max(1e-8, float(np.linalg.norm(cv[1]))), QColor(88, 178, 134), QColor(156, 214, 184)),
+                ("c", cv[2] / max(1e-8, float(np.linalg.norm(cv[2]))), QColor(96, 152, 214), QColor(168, 198, 232)),
             )
         else:
             basis = (
-                ("x", np.array([1.0, 0.0, 0.0]), QColor(239, 68, 68), QColor(252, 165, 165)),
-                ("y", np.array([0.0, 1.0, 0.0]), QColor(34, 197, 94), QColor(134, 239, 172)),
-                ("z", np.array([0.0, 0.0, 1.0]), QColor(59, 130, 246), QColor(147, 197, 253)),
+                ("x", np.array([1.0, 0.0, 0.0]), QColor(168, 182, 196) if dark_bg else QColor(71, 85, 105), QColor(186, 198, 210)),
+                ("y", np.array([0.0, 1.0, 0.0]), QColor(168, 182, 196) if dark_bg else QColor(71, 85, 105), QColor(186, 198, 210)),
+                ("z", np.array([0.0, 0.0, 1.0]), QColor(168, 182, 196) if dark_bg else QColor(71, 85, 105), QColor(186, 198, 210)),
             )
         projected = []
         for lbl, vec, col, tcol in basis:
@@ -1166,10 +1123,10 @@ class _ViewportOverlay(QWidget):
         projected.sort(key=lambda item: item[0])
 
         font = QFont("Segoe UI", 8)
-        font.setBold(True)
+        font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
-        shaft_w = max(2.0, arm_len * 0.11)
-        head_w = max(3.5, arm_len * 0.14)
+        shaft_w = max(1.5, arm_len * 0.065)
+        head_w = max(3.0, arm_len * 0.115)
         for _dz, lbl, dx, dy, col, tcol in projected:
             plen = math.hypot(dx, dy)
             tx = cx + dx * arm_len
@@ -1178,8 +1135,8 @@ class _ViewportOverlay(QWidget):
             if plen > 0.08:
                 ux, uy = dx / plen, dy / plen
                 px_u, py_u = -uy, ux
-                painter.drawLine(QPointF(cx, cy), QPointF(cx + dx * arm_len * 0.76, cy + dy * arm_len * 0.76))
-                bx, by = cx + dx * arm_len * 0.70, cy + dy * arm_len * 0.70
+                painter.drawLine(QPointF(cx, cy), QPointF(cx + dx * arm_len * 0.80, cy + dy * arm_len * 0.80))
+                bx, by = cx + dx * arm_len * 0.74, cy + dy * arm_len * 0.74
                 poly = QPolygonF([
                     QPointF(tx, ty),
                     QPointF(bx + px_u * head_w, by + py_u * head_w),
@@ -1188,20 +1145,20 @@ class _ViewportOverlay(QWidget):
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(col)
                 painter.drawPolygon(poly)
-                lx = cx + dx * (arm_len + arm_len * 0.25)
-                ly = cy + dy * (arm_len + arm_len * 0.25)
+                lx = cx + dx * (arm_len + arm_len * 0.28)
+                ly = cy + dy * (arm_len + arm_len * 0.28)
             else:
                 painter.setBrush(col)
                 painter.drawEllipse(QPointF(tx, ty), shaft_w, shaft_w)
-                lx = cx + arm_len * 0.25
-                ly = cy - arm_len * 0.25
+                lx = cx + arm_len * 0.26
+                ly = cy - arm_len * 0.26
             if scene.axes_labels:
                 painter.setPen(tcol if dark_bg else col)
                 painter.drawText(QRectF(lx - 10, ly - 10, 20, 20), Qt.AlignmentFlag.AlignCenter, lbl)
 
-        painter.setPen(QPen(QColor(15, 23, 42, 220), 1))
-        painter.setBrush(QColor(226, 232, 240, 245))
-        painter.drawEllipse(QPointF(cx, cy), 3.0, 3.0)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(210, 222, 232, 220) if dark_bg else QColor(51, 65, 85, 220))
+        painter.drawEllipse(QPointF(cx, cy), 2.2, 2.2)
 
     def _paint_scale_bar(
         self,
@@ -1216,34 +1173,35 @@ class _ViewportOverlay(QWidget):
     ) -> None:
         max_bar_a = (fw * 0.45) / max(1e-6, px_per_a)
         bar_a = choose_scale_bar_angstrom(scene.ortho_scale, max_angstrom=max_bar_a)
-        bar_px = max(12.0, bar_a * px_per_a)
+        bar_px = max(24.0, bar_a * px_per_a)
         label = f"{bar_a:g} Å"
         font = QFont("Segoe UI", 8)
-        font.setBold(True)
+        font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
         fm = painter.fontMetrics()
         tw = fm.horizontalAdvance(label)
-        box_w = max(bar_px + 20.0, tw + 22.0)
-        box_h = fm.height() + 18.0
-        pad = 12.0
-        bx0 = fx0 + fw - pad - box_w
-        by0 = fy0 + fh - pad - box_h
+        span_w = max(bar_px, tw + 8.0)
+        pad_x = 24.0
+        pad_y = 22.0
+        if scene.show_output_mask:
+            lx1 = fx0 + fw - pad_x
+            ly = fy0 + fh - pad_y
+        else:
+            lx1 = float(self.width()) - pad_x
+            ly = float(self.height()) - pad_y
+        lx0 = lx1 - bar_px
 
-        bg = QColor(15, 23, 42, 195) if dark_bg else QColor(248, 250, 252, 215)
-        edge = QColor(51, 65, 85, 210) if dark_bg else QColor(148, 163, 184, 210)
-        fg = QColor(248, 250, 252, 245) if dark_bg else QColor(15, 23, 42, 245)
-        painter.setPen(QPen(edge, 1))
-        painter.setBrush(bg)
-        painter.drawRoundedRect(QRectF(bx0, by0, box_w, box_h), 6, 6)
-
-        lx0 = bx0 + 0.5 * (box_w - bar_px)
-        lx1 = lx0 + bar_px
-        ly = by0 + box_h - 7.0
-        painter.setPen(QPen(fg, 2))
+        fg = QColor(220, 230, 238, 225) if dark_bg else QColor(15, 23, 42, 235)
+        painter.setPen(QPen(fg, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
         painter.drawLine(QPointF(lx0, ly), QPointF(lx1, ly))
-        painter.drawLine(QPointF(lx0, ly - 3.5), QPointF(lx0, ly + 2.5))
-        painter.drawLine(QPointF(lx1, ly - 3.5), QPointF(lx1, ly + 2.5))
-        painter.drawText(QRectF(bx0, by0 + 2, box_w, fm.height() + 2), Qt.AlignmentFlag.AlignCenter, label)
+        painter.drawLine(QPointF(lx0, ly - 3.5), QPointF(lx0, ly + 1.5))
+        painter.drawLine(QPointF(lx1, ly - 3.5), QPointF(lx1, ly + 1.5))
+        cx_bar = 0.5 * (lx0 + lx1)
+        painter.drawText(
+            QRectF(cx_bar - span_w * 0.5, ly - fm.height() - 6.0, span_w, fm.height() + 2.0),
+            Qt.AlignmentFlag.AlignCenter,
+            label,
+        )
 
     def _paint_measurement_callout(
         self,
@@ -1268,22 +1226,26 @@ class _ViewportOverlay(QWidget):
             rel = scene.positions[idx] - scene.target
             pts.append(QPointF(cx0 + float(np.dot(rel, right)) * px_per_a, cy0 - float(np.dot(rel, up)) * px_per_a))
 
-        pen = QPen(QColor(79, 163, 160, 235) if dark_bg else QColor(34, 128, 125, 240), 1.8, Qt.PenStyle.DashLine)
+        pen = QPen(QColor(110, 200, 194, 215) if dark_bg else QColor(34, 128, 125, 235), 1.6, Qt.PenStyle.DashLine)
         painter.setPen(pen)
         for k in range(len(pts) - 1):
             painter.drawLine(pts[k], pts[k + 1])
 
-        # Crisp numbered pick badges (1, 2, 3, 4) offset beside each picked atom
+        # Translucent teal halo rings + numbered pick badges (1, 2, 3, 4) offset beside each picked atom
         num_font = QFont("Segoe UI", 8)
         num_font.setBold(True)
         painter.setFont(num_font)
         for num_i, (idx, pt) in enumerate(zip(order, pts), start=1):
-            r_px = max(6.0, float(scene.radii[idx]) * px_per_a)
-            bx_n = pt.x() + min(26.0, r_px * 0.62 + 6.0)
-            by_n = pt.y() - min(26.0, r_px * 0.62 + 6.0)
+            r_px = max(8.0, float(scene.radii[idx]) * px_per_a)
+            painter.setPen(QPen(QColor(102, 204, 198, 170), 2.0))
+            painter.setBrush(QColor(79, 163, 160, 32))
+            painter.drawEllipse(pt, r_px + 3.0, r_px + 3.0)
+
+            bx_n = pt.x() + min(28.0, r_px * 0.68 + 6.0)
+            by_n = pt.y() - min(28.0, r_px * 0.68 + 6.0)
             badge_r = 9.0
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(79, 163, 160, 242))
+            painter.setPen(QPen(QColor(14, 18, 22, 180), 1.0))
+            painter.setBrush(QColor(79, 163, 160, 245))
             painter.drawEllipse(QPointF(bx_n, by_n), badge_r, badge_r)
             painter.setPen(QColor(7, 25, 24, 255))
             painter.drawText(
@@ -1294,20 +1256,30 @@ class _ViewportOverlay(QWidget):
 
         summary = compute_selection_measurement(scene.symbols, scene.positions, order)
         badge = summary.split(": ", 1)[-1].split("  (", 1)[0]
-        anchor = QPointF((pts[0].x() + pts[-1].x()) * 0.5, (pts[0].y() + pts[-1].y()) * 0.5)
+        anchor = QPointF(sum(p.x() for p in pts) / len(pts), sum(p.y() for p in pts) / len(pts))
+        max_x = max(p.x() for p in pts)
+        min_x = min(p.x() for p in pts)
         font = QFont("Segoe UI", 8)
-        font.setBold(True)
+        font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
         fm = painter.fontMetrics()
-        bw = fm.horizontalAdvance(badge) + 18.0
-        bh = fm.height() + 10.0
-        bx = max(fx0 + 6.0, min(fx0 + fw - bw - 6.0, anchor.x() - bw * 0.5))
-        by = max(fy0 + 6.0, min(fy0 + fh - bh - 6.0, anchor.y() - bh * 0.5))
+        bw = fm.horizontalAdvance(badge) + 22.0
+        bh = fm.height() + 12.0
+        # Offset pill cleanly to the right (or left if near right edge) so it never occludes pick badges
+        pref_x = max_x + 42.0
+        if pref_x + bw > fx0 + fw - 12.0:
+            pref_x = min_x - bw - 42.0
+        bx = max(fx0 + 10.0, min(fx0 + fw - bw - 10.0, pref_x))
+        by = max(fy0 + 10.0, min(fy0 + fh - bh - 56.0, anchor.y() - bh * 0.5 - 12.0))
         rect = QRectF(bx, by, bw, bh)
-        painter.setPen(QPen(QColor(255, 255, 255, 26) if dark_bg else QColor(15, 23, 42, 32), 1))
-        painter.setBrush(QColor(20, 26, 32, 232) if dark_bg else QColor(248, 250, 252, 240))
+        # Subtle leader line connecting selection centroid to pill edge
+        lead_x = rect.left() if rect.center().x() >= anchor.x() else rect.right()
+        painter.setPen(QPen(QColor(255, 255, 255, 42) if dark_bg else QColor(15, 23, 42, 48), 1.0))
+        painter.drawLine(anchor, QPointF(lead_x, rect.center().y()))
+        painter.setPen(QPen(QColor(255, 255, 255, 26) if dark_bg else QColor(15, 23, 42, 32), 1.0))
+        painter.setBrush(QColor(22, 29, 36, 236) if dark_bg else QColor(248, 250, 252, 242))
         painter.drawRoundedRect(rect, bh * 0.5, bh * 0.5)
-        painter.setPen(QColor(232, 238, 242, 255) if dark_bg else QColor(15, 23, 42, 255))
+        painter.setPen(QColor(236, 242, 246, 255) if dark_bg else QColor(15, 23, 42, 255))
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, badge)
 
     def _paint_annotations(
@@ -2394,7 +2366,7 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glUniform1f(loc_fog, 0.55 if fog_on else 0.0)
             gl.glUniform1f(self._uloc(prog, "uFogRadius"), max(1.0, float(self._scene_bound_r)))
             if self.backdrop_mode == "dark":
-                fc = (0.082, 0.090, 0.110)
+                fc = (0.055, 0.071, 0.086)
             elif self.backdrop_mode == "white":
                 fc = (1.0, 1.0, 1.0)
             else:
@@ -2496,7 +2468,7 @@ class AtomicGLViewport(QOpenGLWidget):
         elif mode == "transparent":
             gl.glClearColor(0.86, 0.88, 0.91, 1.0)
         else:
-            gl.glClearColor(0.082, 0.090, 0.110, 1.0)
+            gl.glClearColor(0.055, 0.071, 0.086, 1.0)
         gl.glClear(gl.GL_COLOR_BUFFER_BIT | gl.GL_DEPTH_BUFFER_BIT)
 
         if self.has_blender_preview():

@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
     QSizePolicy,
     QSlider,
     QStyle,
@@ -574,8 +575,8 @@ class KeyLightHemisphereWidget(QWidget):
         self._azimuth: float = float(azimuth_deg)
         self._elevation: float = float(elevation_deg)
         self._dragging: bool = False
-        self.setFixedHeight(144)
-        self.setMinimumWidth(144)
+        self.setFixedHeight(168)
+        self.setMinimumWidth(168)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.setToolTip("Drag orb to aim the key light (double-click to reset)")
 
@@ -597,7 +598,7 @@ class KeyLightHemisphereWidget(QWidget):
     def _disc_geometry(self) -> tuple[float, float, float]:
         cx = self.width() * 0.5
         cy = self.height() * 0.5
-        radius = max(44.0, min(self.width(), self.height()) * 0.44)
+        radius = max(52.0, min(self.width(), self.height()) * 0.45)
         return cx, cy, radius
 
     def _update_from_pos(self, px: float, py: float) -> None:
@@ -659,41 +660,529 @@ class KeyLightHemisphereWidget(QWidget):
         cx, cy, outer_r = self._disc_geometry()
         lx, ly, _lz = key_light_direction_cam(self._azimuth, self._elevation)
 
-        # Outer recessed hemisphere well
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(PALETTE["well"]))
+        # Outer dark recessed hemisphere well with subtle radial rim falloff
+        well_grad = QRadialGradient(QPointF(cx, cy), outer_r)
+        well_grad.setColorAt(0.0, QColor("#0B0F14"))
+        well_grad.setColorAt(0.76, QColor("#0D1218"))
+        well_grad.setColorAt(1.0, QColor("#121922"))
+        p.setPen(QPen(QColor(255, 255, 255, 12), 1.0))
+        p.setBrush(QBrush(well_grad))
         p.drawEllipse(QPointF(cx, cy), outer_r, outer_r)
 
-        # Subtle mid elevation ring
-        p.setPen(QPen(QColor(255, 255, 255, 16), 1.0))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(QPointF(cx, cy), outer_r * 0.68, outer_r * 0.68)
+        # Ambient key-light spillover glow in the well behind the orb
+        ox = cx + lx * outer_r * 0.86
+        oy = cy - ly * outer_r * 0.86
+        spill = QRadialGradient(QPointF(ox, oy), outer_r * 0.65)
+        spill.setColorAt(0.0, QColor(93, 212, 198, 48))
+        spill.setColorAt(0.55, QColor(79, 163, 160, 14))
+        spill.setColorAt(1.0, QColor(79, 163, 160, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(spill))
+        p.drawEllipse(QPointF(cx, cy), outer_r, outer_r)
 
-        # Shaded inner reference sphere lit by the live (lx, ly) direction
-        sphere_r = outer_r * 0.62
-        fx = cx + lx * sphere_r * 0.52
-        fy = cy - ly * sphere_r * 0.52
-        grad = QRadialGradient(QPointF(cx, cy), sphere_r, QPointF(fx, fy))
-        grad.setColorAt(0.0, QColor("#C8D8E4"))
-        grad.setColorAt(0.42, QColor("#5D7387"))
-        grad.setColorAt(0.82, QColor("#25323E"))
-        grad.setColorAt(1.0, QColor("#121920"))
+        # Large softly shaded reference sphere lit by the live (lx, ly) direction
+        sphere_r = outer_r * 0.69
+        fx = cx + lx * sphere_r * 0.54
+        fy = cy - ly * sphere_r * 0.54
+        grad = QRadialGradient(QPointF(cx, cy), sphere_r * 1.18, QPointF(fx, fy))
+        grad.setColorAt(0.0, QColor("#B9C9D6"))
+        grad.setColorAt(0.28, QColor("#7B8FA1"))
+        grad.setColorAt(0.68, QColor("#364554"))
+        grad.setColorAt(0.92, QColor("#1B242E"))
+        grad.setColorAt(1.0, QColor("#11171E"))
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(grad))
         p.drawEllipse(QPointF(cx, cy), sphere_r, sphere_r)
 
-        # Draggable seafoam-teal orb at orthographic projection (lx, -ly)
-        ox = cx + lx * outer_r * 0.90
-        oy = cy - ly * outer_r * 0.90
-        halo = QRadialGradient(QPointF(ox, oy), 16.0)
-        halo.setColorAt(0.0, QColor(93, 181, 177, 130))
-        halo.setColorAt(1.0, QColor(93, 181, 177, 0))
-        p.setBrush(QBrush(halo))
-        p.drawEllipse(QPointF(ox, oy), 16.0, 16.0)
+        # Subtle crisp rim highlight on sphere edge facing light
+        p.setPen(QPen(QColor(210, 228, 240, 24), 0.9))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(cx, cy), sphere_r - 0.5, sphere_r - 0.5)
 
-        p.setBrush(QColor("#7BD3CF"))
-        p.setPen(QPen(QColor("#E8EEF2"), 1.2))
-        p.drawEllipse(QPointF(ox, oy), 5.6, 5.6)
+        # Luminous seafoam-teal orb at orthographic projection (lx, -ly)
+        halo = QRadialGradient(QPointF(ox, oy), 18.0)
+        halo.setColorAt(0.0, QColor(120, 232, 214, 155))
+        halo.setColorAt(0.45, QColor(93, 196, 184, 52))
+        halo.setColorAt(1.0, QColor(79, 163, 160, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(halo))
+        p.drawEllipse(QPointF(ox, oy), 18.0, 18.0)
+
+        p.setBrush(QColor("#8AE6D8"))
+        p.setPen(QPen(QColor("#E8FBF8"), 1.2))
+        p.drawEllipse(QPointF(ox, oy), 6.2, 6.2)
+
+
+class _AngleValueCell(QWidget):
+    """Click-to-edit / horizontal drag-scrub numeric angle cell (zero spinbox arrows)."""
+
+    valueChanged = Signal(float)
+
+    def __init__(
+        self,
+        title: str,
+        value: float,
+        minimum: float,
+        maximum: float,
+        wrap: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._title = title
+        self._value = float(value)
+        self._min = float(minimum)
+        self._max = float(maximum)
+        self._wrap = bool(wrap)
+        self._dragging = False
+        self._drag_start_x = 0.0
+        self._drag_start_val = self._value
+        self._moved = False
+        self._hovered = False
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.SizeHorCursor)
+        self.setFixedHeight(50)
+        self.setToolTip(f"Drag horizontally or click to edit {title}")
+
+        self._editor = QLineEdit(self)
+        self._editor.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._editor.hide()
+        self._editor.setStyleSheet(
+            f"QLineEdit {{ background: {PALETTE['well']}; color: {PALETTE['text']}; "
+            f"border: 1px solid {PALETTE['accent']}; border-radius: 5px; "
+            f"font-size: 13px; font-weight: 600; padding: 1px 4px; }}"
+        )
+        self._editor.returnPressed.connect(self._commit_editor)
+        self._editor.editingFinished.connect(self._commit_editor)
+
+    def value(self) -> float:
+        return self._value
+
+    def setValue(self, val: float) -> None:
+        v = float(val)
+        if self._wrap:
+            v = v % 360.0
+        else:
+            v = max(self._min, min(self._max, v))
+        if abs(v - self._value) > 1e-4:
+            self._value = round(v, 1)
+            self.update()
+            if not self.signalsBlocked():
+                self.valueChanged.emit(self._value)
+        else:
+            self.update()
+
+    def _open_editor(self) -> None:
+        self._editor.setText(f"{self._value:.0f}" if abs(self._value - round(self._value)) < 0.05 else f"{self._value:.1f}")
+        self._editor.setGeometry(14, 22, max(44, self.width() - 28), 24)
+        self._editor.show()
+        self._editor.setFocus()
+        self._editor.selectAll()
+
+    def _commit_editor(self) -> None:
+        if not self._editor.isVisible():
+            return
+        raw = self._editor.text().strip().rstrip("°").strip()
+        self._editor.hide()
+        try:
+            self.setValue(float(raw))
+        except ValueError:
+            pass
+
+    def enterEvent(self, event: Any) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = True
+            self._moved = False
+            self._drag_start_x = float(event.position().x())
+            self._drag_start_val = self._value
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._dragging:
+            dx = float(event.position().x()) - self._drag_start_x
+            if abs(dx) >= 3.0:
+                self._moved = True
+            if self._moved:
+                step = 1.0 if self._wrap else 0.5
+                self.setValue(self._drag_start_val + dx * step)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self._dragging and event.button() == Qt.MouseButton.LeftButton:
+            was_moved = self._moved
+            self._dragging = False
+            if not was_moved:
+                self._open_editor()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, _event: Any) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if self._hovered:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 8))
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2), 7.0, 7.0)
+
+        f_lbl = self.font()
+        f_lbl.setPointSizeF(7.6)
+        f_lbl.setWeight(QFont.Weight.Medium)
+        p.setFont(f_lbl)
+        p.setPen(QColor(PALETTE["text_muted"]))
+        p.drawText(QRectF(0, 6, self.width(), 16), Qt.AlignmentFlag.AlignCenter, self._title)
+
+        if not self._editor.isVisible():
+            f_val = self.font()
+            f_val.setPointSizeF(11.0)
+            f_val.setWeight(QFont.Weight.DemiBold)
+            p.setFont(f_val)
+            p.setPen(QColor(PALETTE["text"]))
+            txt = f"{round(self._value):.0f}°" if abs(self._value - round(self._value)) < 0.05 else f"{self._value:.1f}°"
+            p.drawText(QRectF(0, 22, self.width(), 24), Qt.AlignmentFlag.AlignCenter, txt)
+
+
+class AngleReadoutCard(QWidget):
+    """Unified elevated Azimuth | Elevation readout card matching the studio mockup."""
+
+    def __init__(
+        self,
+        azimuth_deg: float = DEFAULT_KEY_LIGHT_AZIMUTH,
+        elevation_deg: float = DEFAULT_KEY_LIGHT_ELEVATION,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(54)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(0)
+        self.azimuth_cell = _AngleValueCell("Azimuth", azimuth_deg, 0.0, 360.0, wrap=True, parent=self)
+        self.elevation_cell = _AngleValueCell("Elevation", elevation_deg, 5.0, 89.0, wrap=False, parent=self)
+        lay.addWidget(self.azimuth_cell, 1)
+        div = QFrame(self)
+        div.setFixedSize(1, 28)
+        div.setStyleSheet("background: rgba(255, 255, 255, 0.08); border: none;")
+        lay.addWidget(div, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(self.elevation_cell, 1)
+
+    def paintEvent(self, _event: Any) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(QColor(255, 255, 255, 12), 1.0))
+        p.setBrush(QColor(PALETTE["card"]))
+        p.drawRoundedRect(r, 10.0, 10.0)
+
+
+class BackdropDotPicker(QWidget):
+    """3 circular viewport backdrop swatches (Dark, White, Transparent) for the top workspace bar."""
+
+    mode_selected = Signal(str)
+
+    _MODES = (
+        ("Dark", "#0E1216", "Dark canvas backdrop"),
+        ("White", "#F1F5F9", "White canvas backdrop"),
+        ("Transparent", "checker", "Transparent checkerboard backdrop"),
+    )
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._active: str = "Dark"
+        self._hover_idx: int = -1
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(72, 28)
+        self.setToolTip("Canvas Backdrop (Dark / White / Transparent)")
+
+    def sizeHint(self) -> QSize:
+        return QSize(72, 28)
+
+    def currentText(self) -> str:
+        return self._active
+
+    def setCurrentText(self, text: str) -> None:
+        low = str(text).strip().lower()
+        for label, _, _ in self._MODES:
+            if label.lower() == low:
+                self._active = label
+                self.update()
+                return
+        self._active = str(text)
+        self.update()
+
+    def _dot_centers(self) -> list[tuple[float, float, str]]:
+        cy = self.height() * 0.5
+        return [(14.0 + i * 22.0, cy, item[0]) for i, item in enumerate(self._MODES)]
+
+    def _hit_index(self, x: float) -> int:
+        best_i = -1
+        best_d = 1e9
+        for i, (cx, _cy, _lbl) in enumerate(self._dot_centers()):
+            d = abs(x - cx)
+            if d < 11.0 and d < best_d:
+                best_d = d
+                best_i = i
+        return best_i
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        idx = self._hit_index(float(event.position().x()))
+        if idx != self._hover_idx:
+            self._hover_idx = idx
+            if 0 <= idx < len(self._MODES):
+                self.setToolTip(self._MODES[idx][2])
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:
+        self._hover_idx = -1
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            idx = self._hit_index(float(event.position().x()))
+            if 0 <= idx < len(self._MODES):
+                lbl = self._MODES[idx][0]
+                self._active = lbl
+                self.update()
+                self.mode_selected.emit(lbl)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def paintEvent(self, _event: Any) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = 6.2
+        for i, (cx, cy, label) in enumerate(self._dot_centers()):
+            selected = label.lower() == self._active.lower()
+            hovered = i == self._hover_idx
+            spec = self._MODES[i][1]
+            if selected:
+                p.setPen(QPen(QColor(PALETTE["accent"]), 1.6))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(QPointF(cx, cy), r + 3.0, r + 3.0)
+            elif hovered:
+                p.setPen(QPen(QColor(255, 255, 255, 70), 1.0))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(QPointF(cx, cy), r + 2.5, r + 2.5)
+
+            if spec == "checker":
+                path = QPainterPath()
+                path.addEllipse(QPointF(cx, cy), r, r)
+                p.save()
+                p.setClipPath(path)
+                p.fillRect(QRectF(cx - r, cy - r, r * 2, r * 2), QColor("#CBD5E1"))
+                step = 3.2
+                for row in range(5):
+                    for col in range(5):
+                        if (row + col) & 1:
+                            p.fillRect(QRectF(cx - r + col * step, cy - r + row * step, step, step), QColor("#64748B"))
+                p.restore()
+                p.setPen(QPen(QColor(255, 255, 255, 40), 0.8))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(QPointF(cx, cy), r, r)
+            else:
+                p.setBrush(QColor(spec))
+                edge = QColor(255, 255, 255, 58) if label == "Dark" else QColor(15, 23, 42, 48)
+                p.setPen(QPen(edge, 0.9))
+                p.drawEllipse(QPointF(cx, cy), r, r)
+
+
+class VectorIconButton(QPushButton):
+    """Borderless vector icon button painted with QPainter (undo, redo, inspector, more, chevron)."""
+
+    def __init__(self, icon_kind: str, tooltip: str = "", size: int = 28, parent: QWidget | None = None) -> None:
+        super().__init__("", parent)
+        self._kind = icon_kind
+        self._size = int(size)
+        self._hovered = False
+        self.setFixedSize(self._size, self._size)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        if tooltip:
+            self.setToolTip(tooltip)
+        self.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0px; }")
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._size, self._size)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(self._size, self._size)
+
+    def enterEvent(self, event: Any) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event: Any) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+        if self.isDown():
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(PALETTE["surface_hover"]))
+            p.drawRoundedRect(r, 7.0, 7.0)
+        elif self._hovered and self.isEnabled():
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(PALETTE["surface"]))
+            p.drawRoundedRect(r, 7.0, 7.0)
+
+        col = QColor(PALETTE["text"] if (self._hovered and self.isEnabled()) else (PALETTE["text_muted"] if self.isEnabled() else PALETTE["text_disabled"]))
+        pen = QPen(col, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        cx, cy = r.center().x(), r.center().y()
+
+        if self._kind == "undo":
+            path = QPainterPath()
+            path.moveTo(cx - 5.2, cy - 1.5)
+            path.lineTo(cx + 1.5, cy - 1.5)
+            path.arcTo(QRectF(cx - 2.0, cy - 1.5, 7.2, 6.8), 90, -180)
+            path.lineTo(cx - 2.0, cy + 5.3)
+            p.drawPath(path)
+            p.drawLine(QPointF(cx - 5.2, cy - 1.5), QPointF(cx - 2.3, cy - 4.4))
+            p.drawLine(QPointF(cx - 5.2, cy - 1.5), QPointF(cx - 2.3, cy + 1.4))
+        elif self._kind == "redo":
+            path = QPainterPath()
+            path.moveTo(cx + 5.2, cy - 1.5)
+            path.lineTo(cx - 1.5, cy - 1.5)
+            path.arcTo(QRectF(cx - 5.2, cy - 1.5, 7.2, 6.8), 90, 180)
+            path.lineTo(cx + 2.0, cy + 5.3)
+            p.drawPath(path)
+            p.drawLine(QPointF(cx + 5.2, cy - 1.5), QPointF(cx + 2.3, cy - 4.4))
+            p.drawLine(QPointF(cx + 5.2, cy - 1.5), QPointF(cx + 2.3, cy + 1.4))
+        elif self._kind == "inspector":
+            box = QRectF(cx - 6.8, cy - 5.4, 13.6, 10.8)
+            p.drawRoundedRect(box, 2.2, 2.2)
+            p.drawLine(QPointF(cx + 2.0, cy - 5.2), QPointF(cx + 2.0, cy + 5.2))
+        elif self._kind == "more":
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(col)
+            for dx in (-4.8, 0.0, 4.8):
+                p.drawEllipse(QPointF(cx + dx, cy), 1.35, 1.35)
+        elif self._kind == "chevron_down":
+            path = QPainterPath()
+            path.moveTo(cx - 3.6, cy - 1.5)
+            path.lineTo(cx, cy + 2.3)
+            path.lineTo(cx + 3.6, cy - 1.5)
+            p.drawPath(path)
+
+
+class DocumentPillButton(QPushButton):
+    """Top-bar document selector pill: filename + muted atom count + vector chevron."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("", parent)
+        self._filename: str = "Open Structure"
+        self._subtitle: str = ""
+        self._hovered: bool = False
+        self.setFixedHeight(30)
+        self.setMinimumWidth(116)
+        self.setMaximumWidth(216)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0px; }")
+
+    def set_document_info(self, filename: str, subtitle: str = "") -> None:
+        self._filename = filename.strip() or "Open Structure"
+        self._subtitle = subtitle.strip()
+        self.updateGeometry()
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        f_name = self.font()
+        f_name.setPointSizeF(8.6)
+        f_name.setWeight(QFont.Weight.DemiBold)
+        fm_name = QFontMetrics(f_name)
+        w = 34 + fm_name.horizontalAdvance(self._filename)
+        if self._subtitle:
+            f_sub = self.font()
+            f_sub.setPointSizeF(8.1)
+            fm_sub = QFontMetrics(f_sub)
+            w += 8 + fm_sub.horizontalAdvance(self._subtitle)
+        return QSize(max(116, min(190, w)), 30)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(116, 30)
+
+    def enterEvent(self, event: Any) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event: Any) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        bg = QColor(PALETTE["surface"] if self._hovered else PALETTE["card"])
+        p.setPen(QPen(QColor(255, 255, 255, 16 if self._hovered else 10), 1.0))
+        p.setBrush(bg)
+        p.drawRoundedRect(r, 8.0, 8.0)
+
+        f_name = self.font()
+        f_name.setPointSizeF(8.6)
+        f_name.setWeight(QFont.Weight.DemiBold)
+        p.setFont(f_name)
+        fm_name = p.fontMetrics()
+
+        f_sub = self.font()
+        f_sub.setPointSizeF(8.1)
+        f_sub.setWeight(QFont.Weight.Normal)
+        fm_sub = p.fontMetrics()
+        sub_w = fm_sub.horizontalAdvance(self._subtitle) + 8 if self._subtitle else 0
+
+        avail_name = max(48, int(r.width() - 32 - sub_w))
+        elided_name = fm_name.elidedText(self._filename, Qt.TextElideMode.ElideMiddle, avail_name)
+        name_w = fm_name.horizontalAdvance(elided_name)
+
+        p.setFont(f_name)
+        p.setPen(QColor(PALETTE["text"]))
+        p.drawText(QRectF(r.left() + 11.0, r.top(), name_w + 4.0, r.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided_name)
+
+        if self._subtitle:
+            p.setFont(f_sub)
+            p.setPen(QColor(PALETTE["text_muted"]))
+            p.drawText(
+                QRectF(r.left() + 11.0 + name_w + 7.0, r.top(), sub_w, r.height()),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                self._subtitle,
+            )
+
+        # Crisp vector chevron on right
+        cx = r.right() - 12.0
+        cy = r.center().y()
+        pen = QPen(QColor(PALETTE["text_muted"]), 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        path = QPainterPath()
+        path.moveTo(cx - 3.2, cy - 1.4)
+        path.lineTo(cx, cy + 2.0)
+        path.lineTo(cx + 3.2, cy - 1.4)
+        p.drawPath(path)
 
 
 class FinishSpherePicker(QWidget):
@@ -957,44 +1446,58 @@ class PaletteSwatchPicker(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         n = len(self._PALETTES)
-        row_h = float(self.height()) / n
+        outer = QRectF(0.5, 0.5, float(self.width()) - 1.0, float(self.height()) - 1.0)
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(outer, 10.0, 10.0)
+
+        # Single unified card surface
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(PALETTE["card"]))
+        p.drawPath(clip_path)
+
+        row_h = outer.height() / n
         f = self.font()
         f.setPointSizeF(8.5)
 
+        p.save()
+        p.setClipPath(clip_path)
         for i, (key, label) in enumerate(self._PALETTES):
             selected = i == self._index
             hovered = i == self._hover_idx
-            rect = QRectF(0.0, i * row_h + 1.5, float(self.width()), row_h - 3.0)
+            rect = QRectF(outer.left(), outer.top() + i * row_h, outer.width(), row_h)
 
             if selected:
-                bg = QColor(PALETTE["surface"])
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(PALETTE["surface"]))
+                p.drawRect(rect)
             elif hovered:
-                bg = QColor(PALETTE["card"])
-            else:
-                bg = QColor(255, 255, 255, 8)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(255, 255, 255, 10))
+                p.drawRect(rect)
 
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(bg)
-            p.drawRoundedRect(rect, 7.0, 7.0)
+            if i > 0:
+                p.setPen(QPen(QColor(255, 255, 255, 14), 1.0))
+                p.drawLine(QPointF(rect.left() + 10.0, rect.top()), QPointF(rect.right() - 10.0, rect.top()))
 
             # Active left indicator dot
+            p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(PALETTE["accent"]) if selected else QColor(PALETTE["text_disabled"]))
-            p.drawEllipse(QPointF(rect.left() + 11.0, rect.center().y()), 3.0 if selected else 2.2, 3.0 if selected else 2.2)
+            p.drawEllipse(QPointF(rect.left() + 13.0, rect.center().y()), 3.2 if selected else 2.2, 3.2 if selected else 2.2)
 
             f.setWeight(QFont.Weight.DemiBold if selected else QFont.Weight.Medium)
             p.setFont(f)
             p.setPen(QColor(PALETTE["text"] if selected else PALETTE["text_muted"]))
             p.drawText(
-                QRectF(rect.left() + 20.0, rect.top(), 92.0, rect.height()),
+                QRectF(rect.left() + 24.0, rect.top(), 94.0, rect.height()),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                 label,
             )
 
             # Dynamic loaded-structure element color dots on the right
             syms = self._symbols[:5]
-            dot_r = 4.2
+            dot_r = 4.3
             gap = 12.5
-            start_x = rect.right() - 12.0 - (len(syms) - 1) * gap
+            start_x = rect.right() - 14.0 - (len(syms) - 1) * gap
             cy = rect.center().y()
             for j, sym in enumerate(syms):
                 hex_col = resolve_element_color(sym, {"elements": {"color_palette": key}})
@@ -1002,3 +1505,8 @@ class PaletteSwatchPicker(QWidget):
                 p.setBrush(col)
                 p.setPen(QPen(QColor(0, 0, 0, 70), 0.7))
                 p.drawEllipse(QPointF(start_x + j * gap, cy), dot_r, dot_r)
+        p.restore()
+
+        p.setPen(QPen(QColor(255, 255, 255, 12), 1.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(clip_path)
