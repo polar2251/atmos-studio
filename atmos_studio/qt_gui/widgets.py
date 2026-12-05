@@ -722,7 +722,7 @@ class TopModeBar(QWidget):
         s = self._ui_scale
         base_px = max(10, round(13 * min(1.06, s)))
         fm = QFontMetrics(_px_font(self.font(), base_px, QFont.Weight.DemiBold))
-        pad_seg = round(15 * min(1.02, s))
+        pad_seg = round(13 * min(1.02, s))
         return [(idx, label, tip, float(fm.horizontalAdvance(label) + pad_seg)) for idx, label, tip in vis]
 
     def _segment_rects(self) -> list[tuple[int, str, str, QRectF]]:
@@ -1238,19 +1238,19 @@ class BackdropDotPicker(QWidget):
         self._ui_scale: float = 1.0
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedSize(84, 34)
+        self.setFixedSize(78, 34)
         self.setToolTip("Canvas Backdrop (Dark / White / Transparent)")
 
     def set_ui_scale(self, scale: float) -> None:
         self._ui_scale = normalize_ui_scale(scale)
-        s = min(1.06, self._ui_scale)
-        self.setFixedSize(max(72, round(84 * s)), max(28, round(34 * s)))
+        s = min(1.02, self._ui_scale)
+        self.setFixedSize(max(70, round(78 * s)), max(28, round(34 * min(1.06, self._ui_scale))))
         self.updateGeometry()
         self.update()
 
     def sizeHint(self) -> QSize:
-        s = min(1.06, self._ui_scale)
-        return QSize(max(72, round(84 * s)), max(28, round(34 * s)))
+        s = min(1.02, self._ui_scale)
+        return QSize(max(70, round(78 * s)), max(28, round(34 * min(1.06, self._ui_scale))))
 
     def currentText(self) -> str:
         return self._active
@@ -1271,13 +1271,13 @@ class BackdropDotPicker(QWidget):
 
     def _dot_centers(self) -> list[tuple[float, float, str]]:
         cy = self.height() * 0.5
-        s = min(1.06, self._ui_scale)
-        return [(16.0 * s + i * 26.0 * s, cy, item[0]) for i, item in enumerate(self._MODES)]
+        s = min(1.02, self._ui_scale)
+        return [(15.0 * s + i * 24.0 * s, cy, item[0]) for i, item in enumerate(self._MODES)]
 
     def _hit_index(self, x: float) -> int:
         best_i = -1
         best_d = 1e9
-        hit_r = 13.0 * min(1.06, self._ui_scale)
+        hit_r = 12.0 * min(1.02, self._ui_scale)
         for i, (cx, _cy, _lbl) in enumerate(self._dot_centers()):
             d = abs(x - cx)
             if d < hit_r and d < best_d:
@@ -1314,8 +1314,8 @@ class BackdropDotPicker(QWidget):
     def paintEvent(self, _event: Any) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        s = min(1.06, self._ui_scale)
-        r = 7.4 * s
+        s = min(1.02, self._ui_scale)
+        r = 7.2 * s
         for i, (cx, cy, label) in enumerate(self._dot_centers()):
             selected = label.lower() == self._active.lower()
             hovered = i == self._hover_idx
@@ -1370,7 +1370,7 @@ class VectorIconButton(QPushButton):
 
     def set_ui_scale(self, scale: float) -> None:
         self._ui_scale = normalize_ui_scale(scale)
-        self._size = max(20, round(self._base_size * min(1.06, self._ui_scale)))
+        self._size = max(20, round(self._base_size * min(1.03, self._ui_scale)))
         self.setFixedSize(self._size, self._size)
         self.updateGeometry()
         self.update()
@@ -1479,13 +1479,13 @@ class DocumentPillButton(QPushButton):
         fm_sub = QFontMetrics(_px_font(self.font(), max(10, round(12 * min(1.08, s))), QFont.Weight.Normal))
         w_top = fm_top.horizontalAdvance(self._filename) + round(14 * s)
         w_sub = (fm_sub.horizontalAdvance(self._subtitle) + round(24 * s)) if self._subtitle else round(24 * s)
-        max_w = round(144 * min(1.02, s))
-        min_w = round(96 * min(1.02, s))
+        max_w = round(136 * min(1.02, s))
+        min_w = round(92 * min(1.02, s))
         return QSize(max(min_w, min(max_w, max(w_top, w_sub))), max(36, round(44 * s)))
 
     def minimumSizeHint(self) -> QSize:
         s = self._ui_scale
-        return QSize(round(96 * min(1.02, s)), max(36, round(44 * s)))
+        return QSize(round(92 * min(1.02, s)), max(36, round(44 * s)))
 
     def enterEvent(self, event: Any) -> None:
         self._hovered = True

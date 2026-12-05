@@ -1244,8 +1244,8 @@ class UiBuildersMixin:
         tb.setObjectName("TopUnifiedBar")
         tb.setFixedHeight(58)
         tb_layout = QHBoxLayout(tb)
-        tb_layout.setContentsMargins(18, 7, 16, 7)
-        tb_layout.setSpacing(5)
+        tb_layout.setContentsMargins(10, 7, 10, 7)
+        tb_layout.setSpacing(3)
         self._tb = tb
         self._tb_layout = tb_layout
 
@@ -1257,9 +1257,7 @@ class UiBuildersMixin:
         sep_brand.setFixedSize(1, 26)
         sep_brand.setStyleSheet("background: rgba(255, 255, 255, 0.10); border: none;")
         self._sep_brand = sep_brand
-        tb_layout.addSpacing(5)
         tb_layout.addWidget(sep_brand)
-        tb_layout.addSpacing(3)
 
         # Borderless 2-line stacked Document Block (filename over atom count + chevron)
         self.btn_open = DocumentPillButton(tb)
@@ -1311,9 +1309,9 @@ class UiBuildersMixin:
         self._sep_top = sep_top
         tb_layout.addWidget(sep_top)
 
-        self.btn_undo = VectorIconButton("undo", "Undo visual edit (Ctrl+Z)", size=34, parent=tb)
+        self.btn_undo = VectorIconButton("undo", "Undo visual edit (Ctrl+Z)", size=30, parent=tb)
         self.btn_undo.clicked.connect(self.undo)
-        self.btn_redo = VectorIconButton("redo", "Redo visual edit (Ctrl+Y)", size=34, parent=tb)
+        self.btn_redo = VectorIconButton("redo", "Redo visual edit (Ctrl+Y)", size=30, parent=tb)
         self.btn_redo.clicked.connect(self.redo)
         self.btn_copy = QPushButton("Copy", tb)
         self.btn_copy.setProperty("ghost", "true")
@@ -1360,7 +1358,7 @@ class UiBuildersMixin:
             self._save_bg_action_group.addAction(act_bg)
             self._save_bg_actions[bg_lbl] = act_bg
 
-        self.btn_more = VectorIconButton("more", "Fit View, Command Palette, Cycles Log, Help & Settings", size=34, parent=tb)
+        self.btn_more = VectorIconButton("more", "Fit View, Command Palette, Cycles Log, Help & Settings", size=30, parent=tb)
         self._more_menu = QMenu(self.btn_more)
         self._more_menu.addAction("Fit View\tR", self._on_fit_view)
         self._more_menu.addAction("Command Palette...\tCtrl+K", self.open_command_palette)
@@ -1375,7 +1373,7 @@ class UiBuildersMixin:
         self._more_menu.addAction("Settings...\tCtrl+,", self._show_settings_dialog)
         self.btn_more.clicked.connect(self._show_more_menu)
 
-        self.btn_toggle_inspector = VectorIconButton("inspector", "Show / Hide Right Inspector (Ctrl+\\)", size=34, parent=tb)
+        self.btn_toggle_inspector = VectorIconButton("inspector", "Show / Hide Right Inspector (Ctrl+\\)", size=30, parent=tb)
         self.btn_toggle_inspector.setCheckable(True)
         self.btn_toggle_inspector.setChecked(True)
         self.btn_toggle_inspector.clicked.connect(self.toggle_inspector)
@@ -1972,11 +1970,9 @@ class UiBuildersMixin:
         if hasattr(self, "_tb") and self._tb is not None:
             self._tb.setFixedHeight(max(46, round(58 * s)))
         if hasattr(self, "_tb_layout") and self._tb_layout is not None:
-            if s > 1.05:
-                self._tb_layout.setContentsMargins(10, max(4, round(7 * s)), 10, max(4, round(7 * s)))
-            else:
-                self._tb_layout.setContentsMargins(max(8, round(14 * min(1.0, s))), max(4, round(7 * s)), max(8, round(12 * min(1.0, s))), max(4, round(7 * s)))
-            self._tb_layout.setSpacing(3 if s > 1.05 else max(3, round(5 * min(1.0, s))))
+            m_v = max(4, round(7 * s))
+            self._tb_layout.setContentsMargins(10, m_v, 10, m_v)
+            self._tb_layout.setSpacing(2 if s > 1.05 else 3)
         if hasattr(self, "_sep_brand"):
             self._sep_brand.setFixedSize(1, max(18, round(26 * s)))
         if hasattr(self, "_sep_top"):

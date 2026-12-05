@@ -61,8 +61,8 @@ def get_scale_tokens(ui_scale: float = 1.0) -> dict[str, Any]:
         "pad_h": _px(11.0, 8),
         "btn_pad_h": _px(13.0, 9),
         "top_btn_pad_v": _px(5.0, 4),
-        "top_btn_pad_h": _px(11.0, 8),
-        "primary_pad_h": _px(15.0, 11),
+        "top_btn_pad_h": _px(9.0, 7),
+        "primary_pad_h": _px(12.0, 10),
         "tab_pad_v": _px(5.0, 3),
         "tab_pad_h": _px(9.0, 6),
         "menu_item_h": _px(28.0, 22),
@@ -110,8 +110,8 @@ def build_dark_stylesheet(ui_scale: float = 1.0) -> str:
     btn_pad_v = t["pad_v"]
     btn_pad_h = t["btn_pad_h"]
     top_btn_v = max(4, int(round(6 * min(1.08, s))))
-    top_btn_h = max(8, int(round(10 * min(1.00, s))))
-    primary_h = max(11, int(round(14 * min(1.00, s))))
+    top_btn_h = max(7, int(round(9 * min(1.00, s))))
+    primary_h = max(10, int(round(12 * min(1.00, s))))
     scroll_w = max(5, int(round(7 * s)))
     scroll_min = max(20, int(round(28 * s)))
     return f"""
