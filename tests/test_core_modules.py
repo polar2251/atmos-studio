@@ -7,7 +7,7 @@ import subprocess
 import sys
 import unittest
 
-from atmos_studio import core, gui
+from atmos_studio import core
 
 
 class TestCoreModules(unittest.TestCase):
@@ -17,9 +17,9 @@ class TestCoreModules(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "import sys, atmos_studio.core; "
-                "assert not any(m == 'tkinter' or m.startswith('tkinter.') for m in sys.modules); "
-                "assert not any(m == 'ase' or m.startswith('ase.') for m in sys.modules); "
+                "import sys, atmos_studio.core\n"
+                "for prefix in ('tkinter', 'PySide6', 'OpenGL', 'atmos_studio.qt_gui', 'atmos_studio.gui', 'ase'):\n"
+                "    assert not any(m == prefix or m.startswith(prefix + '.') for m in sys.modules), prefix\n"
                 "print('CORE_CLEAN_OK')",
             ],
             cwd=str(repo_root),
@@ -81,10 +81,16 @@ class TestCoreModules(unittest.TestCase):
                 self.assertAlmostEqual(dpi_x, 600, places=0)
                 self.assertAlmostEqual(dpi_y, 600, places=0)
 
-    def test_gui_reexports_core_symbols_identically(self) -> None:
-        for sym in (
+    def test_core_public_exports_and_all_integrity(self) -> None:
+        self.assertGreater(len(core.__all__), 0)
+        for sym in core.__all__:
+            self.assertTrue(hasattr(core, sym), msg=f"Missing symbol in core for __all__ entry {sym}")
+            self.assertIsNotNone(getattr(core, sym), msg=f"None export in core for {sym}")
+
+        expected_shared = (
             "BlenderPreviewWorker",
             "GuiRenderConfig",
+            "JOURNAL_PRESETS",
             "MATERIAL_FINISH_PRESETS",
             "UndoHistory",
             "auto_detect_adsorbate_indices",
@@ -96,15 +102,19 @@ class TestCoreModules(unittest.TestCase):
             "compute_preview_resolution",
             "compute_selection_measurement",
             "copy_pil_image_to_clipboard",
+            "embed_png_dpi",
             "extract_input_path",
             "find_neighbor_atoms",
             "format_input_display",
             "inspect_structure_summary",
+            "open_folder",
             "resolve_batch_output_paths",
             "select_path_strip_indices",
             "validate_gui_config",
-        ):
-            self.assertIs(getattr(gui, sym), getattr(core, sym), msg=f"Re-export mismatch for {sym}")
+        )
+        for sym in expected_shared:
+            self.assertIn(sym, core.__all__, msg=f"Missing {sym} from core.__all__")
+            self.assertTrue(hasattr(core, sym), msg=f"Missing {sym} on atmos_studio.core")
 
     def test_ai_copilot_prompt_parser_and_provider_discovery(self) -> None:
         fenced = (

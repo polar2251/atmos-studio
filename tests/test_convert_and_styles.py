@@ -27,7 +27,7 @@ from atmos_studio.elements import (
     resolve_element_color,
     resolve_element_radius,
 )
-from atmos_studio.gui import (
+from atmos_studio.core import (
     GuiRenderConfig,
     build_render_cli_args,
     inspect_structure_summary,
@@ -228,9 +228,7 @@ class TestAtmosStudio(unittest.TestCase):
             self.assertAlmostEqual(parsed.radius_scale, 0.85)
             self.assertTrue(parsed.no_cell)
 
-    def test_classify_dropped_file_and_gui_drop_handler(self) -> None:
-        from atmos_studio.gui import AtmosTkApp
-
+    def test_classify_dropped_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             cif = tmp_path / "bulk.cif"
@@ -247,31 +245,8 @@ class TestAtmosStudio(unittest.TestCase):
             self.assertEqual(classify_dropped_file(view_json), "view")
             self.assertEqual(classify_dropped_file(style_json), "style")
 
-            app = AtmosTkApp()
-            app.withdraw()
-            try:
-                app.handle_dropped_files([str(cif), str(view_json), str(style_json)])
-                self.assertEqual(app.var_input.get(), f"{cif.name} ({cif})")
-                self.assertEqual(app._collect_config().input_path, str(cif))
-                self.assertEqual(app.var_view_mode.get(), "file")
-                self.assertEqual(app.var_view_file.get(), str(view_json))
-                self.assertEqual(app.var_style.get(), str(style_json))
-
-                # Verify queued drop dispatch inside a real mainloop tick (no WNDPROC GIL crash)
-                app._queue.put(("drop", [str(struct_json)]))
-                app.after(150, app.destroy)
-                app.mainloop()
-                self.assertEqual(app.var_input.get(), f"{struct_json.name} ({struct_json})")
-            except Exception:
-                try:
-                    app.destroy()
-                except Exception:
-                    pass
-                raise
-
     def test_viewport3d_and_interactive_camera_export(self) -> None:
         from atmos_studio.cli import resolve_style_path
-        from atmos_studio.gui import AtmosTkApp
         from atmos_studio.viewport3d import ViewportScene, orbit_quat, preset_to_quat
 
         style = json.loads(resolve_style_path("studio").read_text(encoding="utf-8"))
@@ -296,39 +271,16 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertFalse(view_dict["fit_to_scene"])
         self.assertAlmostEqual(view_dict["ortho_scale"], vp.ortho_scale)
 
-        app = AtmosTkApp()
-        app.withdraw()
-        try:
-            app.canvas.configure(width=600, height=600)
-            app.update_idletasks()
-            app._structure_cache = structure
-            app._rebuild_viewport(reset_camera=True)
-            self.assertIsNotNone(app._vp_scene)
-            img_before = app._vp_scene.render_image(300, 300, 800, 800, interactive=False)
-            self.assertEqual(img_before.size, (300, 300))
+        img_before = vp.render_image(300, 300, 800, 800, interactive=False)
+        self.assertEqual(img_before.size, (300, 300))
+        vp.orbit(0.4, 0.25)
+        img_after = vp.render_image(300, 300, 800, 800, interactive=False)
+        self.assertNotEqual(img_before.tobytes(), img_after.tobytes())
 
-            app._vp_scene.orbit(0.4, 0.25)
-            app._use_interactive_cam = True
-            img_after = app._vp_scene.render_image(300, 300, 800, 800, interactive=False)
-            self.assertNotEqual(img_before.tobytes(), img_after.tobytes())
-
-            app._draw_3d_viewport(interactive=False)
-            self.assertGreater(len(app.canvas.find_all()), 0)
-
-            # Verify _redraw_preview runs cleanly without AttributeError
-            app._redraw_preview()
-
-            eff = app._effective_cfg_for_cli(app._collect_config())
-            self.assertEqual(eff.view_mode, "file")
-            self.assertTrue(Path(eff.view_file).is_file())
-        finally:
-            app.destroy()
-
-    def test_h_outline_bonds_and_auto_preview_dispatch(self) -> None:
-        from PIL import Image
+    def test_h_outline_bonds_and_preview_resolution(self) -> None:
         import numpy as np
         from atmos_studio.cli import resolve_style_path
-        from atmos_studio.gui import AtmosTkApp, compute_preview_resolution
+        from atmos_studio.core import compute_preview_resolution
         from atmos_studio.viewport3d import ViewportScene
 
         self.assertEqual(compute_preview_resolution(1400, 1200, max_side=400), (400, 343))
@@ -354,75 +306,9 @@ class TestAtmosStudio(unittest.TestCase):
         edge_lum = float(arr[20, 1, :3].mean())
         self.assertLess(edge_lum, center_lum)
 
-        class _RecorderWorker:
-            def __init__(self) -> None:
-                self.requests: list[dict[str, object]] = []
-
-            def request(self, payload: dict[str, object]) -> None:
-                self.requests.append(payload)
-
-            def stop(self) -> None:
-                pass
-
-        with tempfile.TemporaryDirectory() as tmp:
-            fake_blender = Path(tmp) / "blender_stub.exe"
-            fake_blender.write_text("stub", encoding="utf-8")
-            fake_png = Path(tmp) / "preview.png"
-            Image.new("RGBA", (64, 64), (200, 220, 240, 255)).save(fake_png)
-
-            app = AtmosTkApp()
-            app.withdraw()
-            try:
-                recorder = _RecorderWorker()
-                app._preview_worker.stop()
-                app._preview_worker = recorder  # type: ignore[assignment]
-                app.var_blender.set(str(fake_blender))
-                app.var_res_w.set(1400)
-                app.var_res_h.set(1200)
-                app.var_samples.set(64)
-                app._structure_cache = structure
-                app._structure_version = 1
-                app._rebuild_viewport(reset_camera=True, trigger_preview=True)
-
-                self.assertEqual(len(recorder.requests), 1)
-                req1 = recorder.requests[0]
-                self.assertEqual(req1["resolution"], [640, 549])
-                self.assertEqual(req1["samples"], 8)
-                seq1 = int(req1["seq"])  # type: ignore[arg-type]
-
-                # Matching preview_done flips canvas cleanly to rendered PNG
-                app._queue.put(("preview_done", (seq1, fake_png)))
-                app._poll_queue()
-                self.assertEqual(app.var_canvas_mode.get(), "png")
-
-                # Simulate drag motion returning immediately to 3D and invalidating old seq
-                app._dragging = True
-                app._drag_mode = "orbit"
-                app._drag_last = (10, 10)
-                ev = type("E", (), {"x": 25, "y": 18, "state": 0})()
-                app._on_canvas_motion(ev)  # type: ignore[arg-type]
-                self.assertEqual(app.var_canvas_mode.get(), "3d")
-                self.assertGreater(app._preview_seq, seq1)
-
-                # Stale preview_done for seq1 is ignored while moving / invalidated
-                app._queue.put(("preview_done", (seq1, fake_png)))
-                app._poll_queue()
-                self.assertEqual(app.var_canvas_mode.get(), "3d")
-
-                # Release mouse -> triggers new Blender preview seq
-                app._on_canvas_mouse_up(ev)  # type: ignore[arg-type]
-                self.assertEqual(len(recorder.requests), 2)
-                req2 = recorder.requests[1]
-                self.assertIsInstance(req2["view"], dict)
-                self.assertEqual(req2["scene_key"], req1["scene_key"])
-            finally:
-                app.destroy()
-
-    def test_display_types_draggable_axes_and_dark_theme(self) -> None:
+    def test_reference_axes_overlay_labels_and_disc(self) -> None:
         from PIL import Image
         import numpy as np
-        from atmos_studio.cli import resolve_style_path
-        from atmos_studio.gui import AtmosTkApp
         from atmos_studio.viewport3d import render_reference_axes_overlay
 
         img_with_lbl = Image.new("RGBA", (400, 400), (24, 26, 32, 255))
@@ -474,291 +360,29 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertEqual(img_no_disc.getpixel(sample_px)[3], 0)
         self.assertGreater(int(np.asarray(img_no_disc)[:, :, 3].max()), 0)
 
-        style = json.loads(resolve_style_path("studio").read_text(encoding="utf-8"))
-        structure = {
-            "symbols": ["O", "H", "H"],
-            "positions": [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]],
-            "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
-            "pbc": [True, True, True],
-            "has_cell": True,
-            "origin": [0.0, 0.0, 0.0],
-        }
-        app = AtmosTkApp()
-        app.withdraw()
-        try:
-            app.var_blender.set("")
-            app.canvas.configure(width=600, height=600)
-            app.update_idletasks()
-            app._structure_cache = structure
-            app._structure_version = 1
-            app._rebuild_viewport(reset_camera=True, trigger_preview=False)
-            assert app._vp_scene is not None
-
-            # Verify default Display Types states (Van der Waals & Reference Axes defaults)
-            self.assertTrue(app.var_disp_vdw.get())
-            self.assertFalse(app.var_disp_ball_stick.get())
-            self.assertEqual(app.var_atom_style.get(), "Van der Waals")
-            self.assertEqual(tuple(app.combo_atom_style["values"]), ("Van der Waals", "Ball and Stick", "Licorice"))
-            self.assertEqual(app.var_guide_mode.get(), "Reference Axes")
-            self.assertEqual(
-                tuple(app.combo_guide_mode["values"]),
-                ("Reference Axes", "Reference Axes (a, b, c)", "Coordination Polyhedra"),
-            )
-            self.assertEqual(tuple(app.combo_texture["values"]), ("Studio", "Chalk", "Flat", "Metal"))
-            self.assertTrue(app.var_show_cell.get())
-            self.assertTrue(app.var_show_axes.get())
-            self.assertTrue(app.var_axes_labels.get())
-            self.assertTrue(app.var_axes_fixed.get())
-            self.assertEqual(app._axes_pos, (0.12, 0.86))
-
-            # Switch guide dropdown to Reference Axes (a, b, c) and Coordination Polyhedra, then back
-            app.var_guide_mode.set("Reference Axes (a, b, c)")
-            app._on_guide_mode_selected()
-            self.assertTrue(app.var_show_axes.get())
-            self.assertTrue(app.var_show_cell_vectors.get())
-            self.assertFalse(app.var_show_polyhedra.get())
-
-            app.var_guide_mode.set("Coordination Polyhedra")
-            app._on_guide_mode_selected()
-            self.assertFalse(app.var_show_axes.get())
-            self.assertTrue(app.var_show_polyhedra.get())
-
-            app.var_guide_mode.set("Reference Axes")
-            app._on_guide_mode_selected()
-            self.assertTrue(app.var_show_axes.get())
-
-            # Switch Texture dropdown
-            app.var_texture_label.set("Metal")
-            app._on_texture_selected()
-            self.assertEqual(app.var_material_finish.get(), "metallic")
-
-            # Switch to Licorice and toggle Atom Labels
-            app._on_display_type_clicked("licorice")
-            self.assertFalse(app.var_disp_ball_stick.get())
-            self.assertTrue(app.var_disp_licorice.get())
-            self.assertEqual(app.var_atom_style.get(), "Licorice")
-            self.assertAlmostEqual(app.var_radius_scale.get(), 0.42, places=2)
-
-            app._on_display_type_clicked("atom_labels")
-            self.assertTrue(app.var_show_labels.get())
-            self.assertTrue(app._vp_scene.show_labels)
-
-            # Drag the Reference Axes center directly and verify unfixed position
-            center = app._axes_canvas_center()
-            self.assertIsNotNone(center)
-            ax_x, ax_y, _ = center  # type: ignore[misc]
-            ev_down = type("E", (), {"x": int(round(ax_x)), "y": int(round(ax_y)), "state": 0})()
-            app._on_canvas_lbutton_down(ev_down)  # type: ignore[arg-type]
-            self.assertEqual(app._drag_mode, "axes")
-            self.assertFalse(app.var_axes_fixed.get())
-
-            drag_tx = int(max(450, app.canvas.winfo_width() * 0.78))
-            ev_move = type("E", (), {"x": drag_tx, "y": 150, "state": 0})()
-            app._on_canvas_motion(ev_move)  # type: ignore[arg-type]
-            self.assertGreater(app._axes_pos[0], 0.5)
-            self.assertLess(app._axes_pos[1], 0.5)
-
-            ev_up = type("E", (), {"x": drag_tx, "y": 150, "state": 0})()
-            app._on_canvas_mouse_up(ev_up)  # type: ignore[arg-type]
-            self.assertFalse(app._dragging)
-
-            # Checking Fix (Default) snaps axes back to default (0.12, 0.86)
-            app.var_axes_fixed.set(True)
-            app._on_axes_fix_toggled()
-            self.assertEqual(app._axes_pos, (0.12, 0.86))
-            self.assertEqual(app._vp_scene.axes_pos, (0.12, 0.86))
-        finally:
-            app.destroy()
-
-    def test_dark_widgets_type_map_visibility_and_nonperiodic_replicate(self) -> None:
-        import time
-        import numpy as np
-        from atmos_studio.gui import AtmosTkApp, DarkCheckbutton, DarkSpinbox
+    def test_nonperiodic_xyz_replicate_stays_unreplicated(self) -> None:
+        from atmos_studio.convert import read_structure_frames
 
         with tempfile.TemporaryDirectory() as tmp:
             xyz = Path(tmp) / "mol.xyz"
             xyz.write_text("2\nH2\nH 0 0 0\nH 0 0 0.74\n", encoding="utf-8")
-            lmp = Path(tmp) / "atoms.data"
-            lmp.write_text("", encoding="utf-8")
+            frames = read_structure_frames(xyz, replicate=(1, 2, 2))
+            self.assertEqual(len(frames), 1)
+            self.assertFalse(frames[0]["has_cell"])
+            self.assertEqual(len(frames[0]["symbols"]), 2)
 
-            app = AtmosTkApp()
-            app.withdraw()
-            try:
-                app.var_blender.set("")
-
-                # Type Map is hidden for .xyz and automatically shown for LAMMPS .data
-                app.var_input.set(str(xyz))
-                self.assertEqual(app.lbl_type_map.winfo_manager(), "")
-                app.var_input.set(str(lmp))
-                self.assertEqual(app.lbl_type_map.winfo_manager(), "grid")
-
-                # Verify View / Tool tabs, unified Display Types, and step camera
-                self.assertEqual(app._active_tab, "view")
-                self.assertEqual(app.f_rep.master, app.tab_view)
-                self.assertEqual(app.f_geom.master, app.tab_tool)
-                self.assertTrue(bool(app.f_rep_body.winfo_manager()))
-                app._toggle_section(app.f_rep_body)
-                self.assertFalse(bool(app.f_rep_body.winfo_manager()))
-                app._toggle_section(app.f_rep_body)
-                self.assertTrue(bool(app.f_rep_body.winfo_manager()))
-
-                app._switch_tab("tool")
-                self.assertEqual(app._active_tab, "tool")
-                self.assertEqual(app.tab_tool.winfo_manager(), "pack")
-                self.assertEqual(app.tab_view.winfo_manager(), "")
-                app._switch_tab("view")
-                self.assertEqual(app._active_tab, "view")
-                self.assertEqual(app.tab_view.winfo_manager(), "pack")
-
-                # Verify step rotation (default 45 deg + custom 30 deg) and step move (1.0 A + 2.5 A)
-                app._structure_cache = {
-                    "symbols": ["H", "H"],
-                    "positions": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.74]],
-                    "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
-                    "pbc": [False, False, False],
-                    "has_cell": False,
-                    "origin": [0.0, 0.0, 0.0],
-                }
-                app._rebuild_viewport(reset_camera=True, trigger_preview=False)
-                assert app._vp_scene is not None
-                self.assertAlmostEqual(app.var_rot_step.get(), 45.0)
-                self.assertAlmostEqual(app.var_pan_step.get(), 1.0)
-                q_before = app._vp_scene.quat
-                t_before = app._vp_scene.target.copy()
-                app._on_step_rotate(1.0, 0.0, 0.0)
-                self.assertNotEqual(app._vp_scene.quat, q_before)
-                q_after_yaw = app._vp_scene.quat
-                app.var_rot_step.set(30.0)
-                app._on_step_rotate(0.0, 0.0, 1.0)
-                self.assertNotEqual(app._vp_scene.quat, q_after_yaw)
-                app.var_pan_step.set(2.5)
-                app._on_step_move(1.0, 0.0)
-                self.assertGreater(float(np.linalg.norm(app._vp_scene.target - t_before)), 2.4)
-                app._structure_cache = None
-
-                # Non-periodic .xyz loads cleanly even when Replicate is set > 1
-                app.var_input.set(str(xyz))
-                app.var_rep_x.set(1)
-                app.var_rep_y.set(2)
-                app.var_rep_z.set(2)
-                app._run_inspect_async()
-                deadline = time.monotonic() + 3.0
-                while time.monotonic() < deadline and app._structure_cache is None:
-                    app._poll_queue()
-                    time.sleep(0.02)
-                self.assertIsNotNone(app._structure_cache)
-                self.assertNotIn("Inspect error", app.var_inspector.get())
-                cfg = app._collect_config()
-                self.assertEqual(cfg.replicate, (1, 1, 1))
-
-                # DarkSpinbox and DarkCheckbutton interactions
-                sb = DarkSpinbox(app, variable=app.var_samples, from_=1, to=2048, increment=8)
-                sb._step(8)
-                self.assertEqual(app.var_samples.get(), 72)
-                sb._step(-8)
-                self.assertEqual(app.var_samples.get(), 64)
-
-                chk = DarkCheckbutton(app, text="Test", variable=app.var_axes_labels)
-                prev = app.var_axes_labels.get()
-                chk._on_click(None)  # type: ignore[arg-type]
-                self.assertEqual(app.var_axes_labels.get(), not prev)
-                chk.configure(state="disabled")
-                chk._on_click(None)  # type: ignore[arg-type]
-                self.assertEqual(app.var_axes_labels.get(), not prev)
-            finally:
-                app.destroy()
-
-    def test_selection_tab_double_click_opacity_and_dark_slider(self) -> None:
-        import numpy as np
-        from atmos_studio.gui import AtmosTkApp, DarkSlider, compute_atom_alphas
+    def test_compute_atom_alphas(self) -> None:
+        from atmos_studio.core import compute_atom_alphas
 
         self.assertEqual(compute_atom_alphas(3, set(), 0.3, False), [1.0, 1.0, 1.0])
         self.assertEqual(compute_atom_alphas(3, {0}, 0.3, False), [0.3, 1.0, 1.0])
         self.assertEqual(compute_atom_alphas(3, {0}, 0.3, True), [1.0, 0.3, 0.3])
 
-        structure = {
-            "symbols": ["O", "H", "H"],
-            "positions": [[0.0, 0.0, 0.0], [1.8, 0.0, 0.0], [-1.8, 0.0, 0.0]],
-            "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
-            "pbc": [False, False, False],
-            "has_cell": False,
-            "origin": [0.0, 0.0, 0.0],
-        }
-        with tempfile.TemporaryDirectory() as tmp:
-            xyz = Path(tmp) / "h2o.xyz"
-            xyz.write_text("3\n\nO 0 0 0\nH 1.8 0 0\nH -1.8 0 0\n", encoding="utf-8")
-
-            app = AtmosTkApp()
-            app.withdraw()
-            try:
-                app.var_blender.set("")
-                app.var_input.set(str(xyz))
-                app.canvas.configure(width=600, height=600)
-                app.update_idletasks()
-                app._structure_cache = dict(structure)
-                app._structure_version = 1
-                app._rebuild_viewport(reset_camera=True, trigger_preview=False)
-                assert app._vp_scene is not None
-
-                # Atom Labels moved out of View tab's Display Types into Selection tab
-                self.assertNotIn("atom_labels", app._display_checks)
-                app._switch_tab("selection")
-                self.assertEqual(app._active_tab, "selection")
-                self.assertEqual(app.tab_selection.winfo_manager(), "pack")
-
-                # Atom List matches 1-based labels (O1, H2, H3)
-                items = [app.atom_listbox.get(i) for i in range(app.atom_listbox.size())]
-                self.assertEqual(len(items), 3)
-                self.assertIn("O1", items[0])
-                self.assertIn("H2", items[1])
-                self.assertIn("H3", items[2])
-
-                # Toggle Atom Labels in Selection tab
-                app.var_show_labels.set(True)
-                app._on_labels_toggled()
-                self.assertTrue(app._vp_scene.show_labels)
-
-                # Double-click at canvas center hits O1 (index 0) and updates alphas + Selection list
-                app._vp_scene.quat = (1.0, 0.0, 0.0, 0.0)
-                app._vp_scene.target = np.zeros(3)
-                cx_px = app.canvas.winfo_width() // 2
-                cy_px = app.canvas.winfo_height() // 2
-                ev_dbl = type("E", (), {"x": cx_px, "y": cy_px, "state": 0})()
-                app._dragging = True
-                app._on_canvas_double_click(ev_dbl)  # type: ignore[arg-type]
-                self.assertFalse(app._dragging)
-                self.assertEqual(app._selected_atoms, {0})
-                self.assertEqual(app._structure_cache["alphas"], [0.3, 1.0, 1.0])
-
-                # Fade Unselected flips opacity to unselected atoms [1.0, 0.3, 0.3]
-                app.var_alpha_invert.set(True)
-                app._on_opacity_released()
-                self.assertEqual(app._structure_cache["alphas"], [1.0, 0.3, 0.3])
-
-                # Effective CLI config writes temp structure JSON carrying per-atom alphas
-                eff = app._effective_cfg_for_cli(app._collect_config())
-                self.assertTrue(eff.input_path.endswith(".json"))
-                payload = json.loads(Path(eff.input_path).read_text(encoding="utf-8"))
-                self.assertEqual(payload["alphas"], [1.0, 0.3, 0.3])
-
-                # Same Element with H2 selected selects H2 and H3
-                app._selected_atoms = {1}
-                app._select_same_element()
-                self.assertEqual(app._selected_atoms, {1, 2})
-
-                # DarkSlider programmatically updates variable
-                sl = DarkSlider(app, from_=0.05, to=1.0, variable=app.var_sel_opacity, command=app._on_opacity_changed)
-                sl.set_value(0.50)
-                self.assertAlmostEqual(app.var_sel_opacity.get(), 0.50, places=2)
-                self.assertEqual(app.var_sel_opacity_label.get(), "50%")
-            finally:
-                app.destroy()
-
-    def test_qol_measurements_chips_z_range_recent_and_shortcuts(self) -> None:
+    def test_compute_selection_measurement_geometry(self) -> None:
         import math
-        from atmos_studio.gui import AtmosTkApp, compute_selection_measurement
+        from atmos_studio.core import compute_selection_measurement
 
-        # 1. Pure measurement calculations (1-atom, 2-atom, 3-atom, 4-atom dihedral)
+        # Pure measurement calculations (1-atom, 2-atom, 3-atom, 4-atom dihedral)
         syms4 = ["C", "O", "H", "H"]
         pos4 = [
             [0.0, 0.0, 0.0],
@@ -785,75 +409,10 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertIn("90.00°", m4)
         self.assertTrue(math.isfinite(float(m4.split(":")[-1].strip().rstrip("°"))))
 
-        structure = {
-            "symbols": ["C", "H", "H", "O"],
-            "positions": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 3.5]],
-            "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
-            "pbc": [False, False, False],
-            "has_cell": False,
-            "origin": [0.0, 0.0, 0.0],
-        }
-        with tempfile.TemporaryDirectory() as tmp:
-            xyz = Path(tmp) / "mol.xyz"
-            xyz.write_text("4\n\nC 0 0 0\nH 1 0 0\nH -1 0 0\nO 0 0 3.5\n", encoding="utf-8")
-            prefs_file = Path(tmp) / "prefs.json"
-
-            app = AtmosTkApp()
-            app.withdraw()
-            try:
-                app._recent_prefs_path = lambda: prefs_file  # type: ignore[method-assign]
-                app.var_blender.set("")
-                app.var_input.set(str(xyz))
-                app.canvas.configure(width=600, height=600)
-                app.update_idletasks()
-                app._structure_cache = dict(structure)
-                app._structure_version = 1
-                app._rebuild_viewport(reset_camera=True, trigger_preview=False)
-
-                # Element chips built dynamically for C, H, O
-                self.assertEqual(set(app._elem_chip_buttons.keys()), {"C", "H", "O"})
-                app._toggle_element_selection("H")
-                self.assertEqual(app._selected_atoms, {1, 2})
-                self.assertIn("Dist H2–H3: 2.000 Å", app.var_measurement.get())
-                app._toggle_element_selection("H")
-                self.assertEqual(app._selected_atoms, set())
-
-                # Z-range selection filters to top O atom only
-                app.var_z_min.set("2.0")
-                app.var_z_max.set("4.0")
-                app._select_by_z_range()
-                self.assertEqual(app._selected_atoms, {3})
-                self.assertIn("O4:", app.var_measurement.get())
-
-                # Escape clears selection via keyboard shortcut dispatcher
-                app._on_key_shortcut("Escape")
-                self.assertEqual(app._selected_atoms, set())
-
-                # L and A toggle labels and axes
-                prev_lbl = app.var_show_labels.get()
-                app._on_key_shortcut("l")
-                self.assertEqual(app.var_show_labels.get(), not prev_lbl)
-                prev_ax = app.var_show_axes.get()
-                app._on_key_shortcut("a")
-                self.assertEqual(app.var_show_axes.get(), not prev_ax)
-
-                # Current viewport produces a valid PIL image for clipboard copy
-                img = app._current_canvas_pil_image()
-                self.assertIsNotNone(img)
-                self.assertGreaterEqual(img.size[0], 600)
-
-                # Recent files persist cleanly into prefs_file
-                app._recent_files = []
-                app._add_recent_file(xyz)
-                saved = json.loads(prefs_file.read_text(encoding="utf-8"))
-                self.assertEqual(len(saved["recent_files"]), 1)
-                self.assertEqual(Path(saved["recent_files"][0]).name, "mol.xyz")
-            finally:
-                app.destroy()
-
     def test_stage2_colormaps_hbonds_material_presets_and_ghost_overlay(self) -> None:
         from PIL import Image
-        from atmos_studio.gui import AtmosTkApp, MATERIAL_FINISH_PRESETS
+        import numpy as np
+        from atmos_studio.core import MATERIAL_FINISH_PRESETS
         from atmos_studio.viewport3d import (
             ViewportScene,
             _find_bonds,
@@ -863,6 +422,8 @@ class TestAtmosStudio(unittest.TestCase):
             render_colorbar_overlay,
             sample_colormap_hex,
         )
+
+        self.assertIn("chalk", MATERIAL_FINISH_PRESETS)
 
         # 1. Colormaps + Colorbar overlay
         self.assertEqual(sample_colormap_hex("viridis", 0.0), "#440154")
@@ -882,7 +443,6 @@ class TestAtmosStudio(unittest.TestCase):
             [2.80, 0.0, 0.0],  # O3 (H-bond acceptor from H2: dist=1.82 A)
             [3.78, 0.0, 0.0],  # H4 bonded to O3
         ]
-        import numpy as np
 
         bi, bj = _find_bonds(hb_syms, np.asarray(hb_pos), {"mode": "auto", "enabled": True})
         hb_pairs = find_dashed_contacts(hb_syms, hb_pos, bond_i=bi, bond_j=bj, mode="hbond", d_min=1.55, d_max=2.55)
@@ -913,67 +473,9 @@ class TestAtmosStudio(unittest.TestCase):
         for i_b, j_b in zip(vp_g.bond_i, vp_g.bond_j):
             self.assertEqual(int(i_b) < 3, int(j_b) < 3)
 
-        # 4. GUI integration: Z colormap, H-bonds, Finish preset, Ghost overlay, CLI payload
-        with tempfile.TemporaryDirectory() as tmp:
-            xyz = Path(tmp) / "hb.xyz"
-            xyz.write_text("4\n\nO 0 0 0\nH 0.98 0 0\nO 2.8 0 0\nH 3.78 0 0\n", encoding="utf-8")
-            app = AtmosTkApp()
-            app.withdraw()
-            try:
-                app.var_blender.set("")
-                app.var_input.set(str(xyz))
-                app.canvas.configure(width=600, height=600)
-                app.update_idletasks()
-                hb_struct = {
-                    "symbols": hb_syms,
-                    "positions": hb_pos,
-                    "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
-                    "pbc": [False, False, False],
-                    "has_cell": False,
-                    "origin": [0.0, 0.0, 0.0],
-                }
-                app._base_structure_cache = dict(hb_struct)
-                app._structure_cache = dict(hb_struct)
-                app._structure_version = 1
-                app.var_bonds.set("auto")
-
-                app.var_color_map.set("viridis")
-                app._on_colormap_changed()
-                self.assertEqual(len(app._structure_cache["colors"]), 4)
-                self.assertIsNotNone(app._vp_scene.colormap_info)
-
-                app._on_display_type_clicked("hbonds")
-                self.assertTrue(app.var_show_hbonds.get())
-                self.assertEqual(app._structure_cache["dashed_bonds"], [[1, 2]])
-
-                app._set_material_finish("chalk")
-                eff = app._effective_cfg_for_cli(app._collect_config())
-                style_out = json.loads(Path(eff.style).read_text(encoding="utf-8"))
-                self.assertAlmostEqual(
-                    style_out["material"]["roughness"], MATERIAL_FINISH_PRESETS["chalk"]["roughness"]
-                )
-                struct_out = json.loads(Path(eff.input_path).read_text(encoding="utf-8"))
-                self.assertEqual(struct_out["dashed_bonds"], [[1, 2]])
-                self.assertEqual(len(struct_out["colors"]), 4)
-
-                # Top Settings drawer toggle & Reset Focus recipe
-                self.assertFalse(bool(app.f_settings.winfo_manager()))
-                app._toggle_settings_panel()
-                self.assertTrue(bool(app.f_settings.winfo_manager()))
-                app._toggle_settings_panel()
-                self.assertFalse(bool(app.f_settings.winfo_manager()))
-
-                app._reset_focus_recipes()
-                self.assertEqual(app.var_color_map.get(), "none")
-                self.assertEqual(app.var_unsel_scale_mode.get(), "same")
-                self.assertEqual(app._selected_atoms, set())
-            finally:
-                app.destroy()
-
     def test_turnkey_recipes_overlays_hybrid_scales_and_dual_panel(self) -> None:
         from PIL import Image
-        from atmos_studio.gui import (
-            AtmosTkApp,
+        from atmos_studio.core import (
             auto_detect_adsorbate_indices,
             compute_adsorbate_spotlight_alphas,
             compute_atom_radius_scales,
@@ -1046,58 +548,13 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertGreater(panel.width, 1200)
         self.assertGreater(panel.height, 600)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            xyz = Path(tmp) / "ads.xyz"
-            xyz.write_text(
-                "5\n\nCu 0 0 0\nCu 2.5 0 0\nCu 0 2.5 2\nC 0 2.5 4\nO 0 2.5 5.2\n",
-                encoding="utf-8",
-            )
-            app = AtmosTkApp()
-            app.withdraw()
-            try:
-                app.var_blender.set("")
-                app.var_input.set(str(xyz))
-                app.canvas.configure(width=600, height=600)
-                app.update_idletasks()
-                app._structure_cache = dict(struct)
-                app._structure_version = 1
-                app._rebuild_viewport(reset_camera=True, trigger_preview=False)
-
-                # Scale bar display toggle
-                self.assertIn("scale_bar", app._display_checks)
-                app._on_display_type_clicked("scale_bar")
-                self.assertTrue(app.var_show_scale_bar.get())
-                self.assertTrue(app._vp_scene.show_scale_bar)
-
-                # Adsorbate spotlight + hybrid scaling + custom element color export
-                app._apply_adsorbate_spotlight_recipe()
-                self.assertEqual(app._selected_atoms, {3, 4})
-                self.assertEqual(app.var_unsel_scale_mode.get(), "slim")
-                self.assertEqual(app._structure_cache["radius_scales"], [0.55, 0.55, 0.55, 1.12, 1.12])
-
-                app.var_neighbor_cutoff.set(2.1)
-                app._selected_atoms = {3}
-                app._expand_selection_neighbors()
-                self.assertEqual(app._selected_atoms, {2, 3, 4})
-
-                app._custom_element_colors["Cu"] = "#FF9900"
-                eff = app._effective_cfg_for_cli(app._collect_config())
-                self.assertTrue(eff.input_path.endswith(".json"))
-                self.assertTrue(eff.style.endswith(".json"))
-                style_payload = json.loads(Path(eff.style).read_text(encoding="utf-8"))
-                self.assertEqual(style_payload["elements"]["colors"]["Cu"], "#FF9900")
-            finally:
-                app.destroy()
-
     def test_stage3_and_tilted_cells(self) -> None:
         import math
         import numpy as np
         from PIL import Image
         from atmos_studio.convert import read_structure_frames
         from atmos_studio.elements import VIEW_PRESETS, classify_dropped_file
-        from atmos_studio.gui import AtmosTkApp
         from atmos_studio.viewport3d import (
-            ViewportScene,
             compose_multi_panel_strip,
             compute_cell_parameters,
             compute_slice_mask,
@@ -1176,7 +633,7 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertGreater(strip.width, 900)
         self.assertGreater(strip.height, 300)
 
-        # 4. Trajectory reading + GUI Stage 3 integration (polyhedra, vectors, slice, frames, recipe)
+        # 4. Trajectory reading + recipe classification
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             traj_xyz = tmp_path / "neb_3frames.xyz"
@@ -1194,91 +651,12 @@ class TestAtmosStudio(unittest.TestCase):
             self.assertEqual(len(frames[0]["symbols"]), 7)
 
             recipe_path = tmp_path / "fig.recipe.json"
-            app = AtmosTkApp()
-            app.withdraw()
-            try:
-                app.var_blender.set("")
-                app.var_input.set(str(traj_xyz))
-                app.canvas.configure(width=600, height=600)
-                app.update_idletasks()
-                app._queue.put(("structure_frames", ("3 frames", frames)))
-                app._poll_queue()
-
-                self.assertEqual(len(app._trajectory_frames), 3)
-                self.assertEqual(app.var_frame_label.get(), "Frame 1 / 3")
-                app._step_trajectory_frame(1)
-                self.assertEqual(app._trajectory_index, 1)
-                self.assertEqual(app.var_frame_label.get(), "Frame 2 / 3")
-
-                # Polyhedra + Lattice Vectors (a, b, c)
-                app._on_display_type_clicked("polyhedra")
-                app._on_display_type_clicked("cell_vectors")
-                self.assertTrue(app.var_show_polyhedra.get())
-                self.assertTrue(app.var_show_cell_vectors.get())
-                self.assertEqual(len(app._structure_cache["polyhedra"]), 1)
-                self.assertTrue(app._structure_cache["show_cell_vectors"])
-                self.assertTrue(app._vp_scene.show_cell_vectors)
-
-                # Cross-section slice
-                app.var_slice_mode.set("z")
-                app.var_slice_depth.set(0.5)
-                app._on_slice_changed(trigger_blender=False)
-                self.assertTrue(any(a <= 0.07 for a in app._structure_cache["alphas"]))
-                app._reset_slice()
-                self.assertEqual(app.var_slice_mode.get(), "none")
-
-                # Recipe export / classify / drop / apply + CLI JSON payload
-                recipe = app.export_figure_recipe()
-                recipe_path.write_text(json.dumps(recipe, indent=2), encoding="utf-8")
-                self.assertEqual(classify_dropped_file(recipe_path), "recipe")
-
-                app.var_show_polyhedra.set(False)
-                app.var_show_cell_vectors.set(False)
-                app.handle_dropped_files([str(recipe_path)])
-                self.assertTrue(app.var_show_polyhedra.get())
-                self.assertTrue(app.var_show_cell_vectors.get())
-
-                eff = app._effective_cfg_for_cli(app._collect_config())
-                self.assertTrue(eff.input_path.endswith(".json"))
-                payload = json.loads(Path(eff.input_path).read_text(encoding="utf-8"))
-                self.assertEqual(len(payload["polyhedra"]), 1)
-                self.assertTrue(payload["show_cell_vectors"])
-            finally:
-                app.destroy()
-
-    def test_missing_blender_detection_and_download_prompt(self) -> None:
-        from unittest.mock import patch
-        from atmos_studio.cli import BLENDER_DOWNLOAD_URL
-        from atmos_studio.gui import AtmosTkApp
-
-        with patch("atmos_studio.gui.find_blender_executable", side_effect=FileNotFoundError("not found")):
-            app = AtmosTkApp(prompt_missing_blender=False)
-            app.withdraw()
-            try:
-                self.assertEqual(app.var_blender.get(), "")
-                with (
-                    patch("atmos_studio.gui.messagebox.askyesno", return_value=False) as mock_ask,
-                    patch("atmos_studio.gui.webbrowser.open") as mock_open,
-                ):
-                    app._check_blender_on_startup()
-                    mock_ask.assert_called_once()
-                    mock_open.assert_not_called()
-
-                # Startup prompt only fires once automatically; render action forces prompt again
-                with (
-                    patch("atmos_studio.gui.messagebox.askyesno", return_value=True) as mock_ask,
-                    patch("atmos_studio.gui.webbrowser.open") as mock_open,
-                ):
-                    app._on_render()
-                    mock_ask.assert_called_once()
-                    mock_open.assert_called_once_with(BLENDER_DOWNLOAD_URL)
-            finally:
-                app.destroy()
+            recipe_path.write_text(json.dumps({"recipe_version": 1, "dark_backdrop": True}), encoding="utf-8")
+            self.assertEqual(classify_dropped_file(recipe_path), "recipe")
 
     def test_desktop_icon_shortcut_and_frozen_cli_dispatch(self) -> None:
         import os
-        from atmos_studio.cli import build_parser, ensure_app_icon, install_desktop_shortcut
-        from atmos_studio.gui import main as gui_main
+        from atmos_studio.cli import build_parser, ensure_app_icon, gui_main, install_desktop_shortcut
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -1332,14 +710,12 @@ class TestAtmosStudio(unittest.TestCase):
         from PIL import Image
         from ase import Atoms
         from atmos_studio.convert import atoms_to_neutral_dict, read_structure
-        from atmos_studio.gui import (
-            AtmosTkApp,
+        from atmos_studio.core import (
             compute_selection_measurement,
             resolve_batch_output_paths,
             select_path_strip_indices,
         )
         from atmos_studio.viewport3d import (
-            ViewportScene,
             find_coordination_polyhedra,
             find_dashed_contacts,
             render_scale_bar_overlay,
@@ -1411,97 +787,11 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertLess(time.perf_counter() - t0, 1.0)
         self.assertGreater(len(pairs_big), 0)
 
-        # 7. GUI integration: Compare reference persists across trajectory frames, thumbnails keep atoms visible,
-        # Frame mask & Contact cache work cleanly
-        app = AtmosTkApp()
-        app.withdraw()
-        try:
-            app.var_blender.set("")
-            app.canvas.configure(width=800, height=500)
-            app.update_idletasks()
-            f0 = {
-                "symbols": ["Cu", "C", "O"],
-                "positions": [[0.0, 0.0, 0.0], [0.0, 0.0, 2.0], [0.0, 0.0, 3.15]],
-                "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
-                "pbc": [True, True, False],
-                "has_cell": True,
-                "origin": [0.0, 0.0, 0.0],
-                "energy_ev": -10.0,
-            }
-            f1 = {
-                "symbols": ["Cu", "C", "O"],
-                "positions": [[0.0, 0.0, 0.0], [0.5, 0.0, 2.0], [0.5, 0.0, 3.15]],
-                "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
-                "pbc": [True, True, False],
-                "has_cell": True,
-                "origin": [0.0, 0.0, 0.0],
-                "energy_ev": -9.5,
-            }
-            app._queue.put(("structure_frames", ("2 frames", [f0, f1])))
-            app._poll_queue()
-
-            app._pin_current_as_ghost()
-            self.assertIsNotNone(app._ghost_structure_cache)
-            app._step_trajectory_frame(1)
-            # Pinned reference survives trajectory frame change
-            self.assertIsNotNone(app._ghost_structure_cache)
-            self.assertEqual(app._structure_cache["ghost_start_index"], 3)
-
-            # Clicking active representation thumbnail never hides atoms
-            app._on_display_type_clicked("ball_stick")
-            app._on_display_type_clicked("ball_stick")
-            self.assertTrue(app._show_atoms)
-            self.assertTrue(app.var_show_atoms.get())
-
-            # Toggle output frame mask
-            app.var_show_output_mask.set(True)
-            app._on_output_mask_toggled()
-            self.assertTrue(app._vp_scene.show_output_mask)
-
-            # Side-by-side compare builds synchronized ghost scene
-            app.var_compare_mode.set("side_by_side")
-            app._on_ghost_options_changed(trigger_blender=False)
-            self.assertIsNotNone(app._ghost_vp_scene)
-            app._draw_3d_viewport(interactive=False)
-
-            # Contact cache hit when changing colormap without structure change
-            app.var_show_hbonds.set(True)
-            app.var_hbond_mode.set("range")
-            app._rebuild_viewport(reset_camera=False, trigger_preview=False)
-            key1 = app._contact_cache_key
-            self.assertIsNotNone(key1)
-            app.var_color_map.set("viridis")
-            app._on_colormap_changed()
-            self.assertEqual(app._contact_cache_key, key1)
-        finally:
-            app.destroy()
-
-    def test_welcome_screen_layout_and_animation_loop(self) -> None:
+    def test_input_display_helpers_and_welcome_gif_asset(self) -> None:
         from PIL import Image
         from atmos_studio.cli import package_dir
-        from atmos_studio.gui import (
-            AtmosTkApp,
-            WELCOME_FRAME_INTERVAL_MS,
-            _blend_hex_color,
-            _welcome_header_fade_alpha,
-            _welcome_prompt_fade_alpha,
-            extract_input_path,
-            format_input_display,
-        )
+        from atmos_studio.core import extract_input_path, format_input_display
 
-        self.assertLessEqual(WELCOME_FRAME_INTERVAL_MS, 100)
-        # Header: starts dim (0.08) -> bright (0.76 at step 16) -> holds faint (0.16 for step >= 36)
-        self.assertAlmostEqual(_welcome_header_fade_alpha(0), 0.08, places=3)
-        self.assertAlmostEqual(_welcome_header_fade_alpha(16), 0.76, places=3)
-        self.assertAlmostEqual(_welcome_header_fade_alpha(36), 0.16, places=3)
-        self.assertAlmostEqual(_welcome_header_fade_alpha(80), 0.16, places=3)
-        # Bottom prompt: dim -> bright -> repeating
-        self.assertAlmostEqual(_welcome_prompt_fade_alpha(0), 0.22, places=2)
-        self.assertAlmostEqual(_welcome_prompt_fade_alpha(32), 1.0, places=2)
-        self.assertAlmostEqual(_welcome_prompt_fade_alpha(64), _welcome_prompt_fade_alpha(0), places=3)
-
-        self.assertEqual(_blend_hex_color("#000000", "#FFFFFF", 0.0), "#000000")
-        self.assertEqual(_blend_hex_color("#000000", "#FFFFFF", 1.0), "#FFFFFF")
         sample_p = r"C:\tmp\demo\sample.cif"
         self.assertEqual(format_input_display(sample_p), r"sample.cif (C:\tmp\demo\sample.cif)")
         self.assertEqual(extract_input_path(format_input_display(sample_p)), sample_p)
@@ -1512,123 +802,12 @@ class TestAtmosStudio(unittest.TestCase):
             self.assertGreaterEqual(getattr(im, "n_frames", 1), 72)
             self.assertEqual(im.size, (360, 360))
 
-        app = AtmosTkApp()
-        app.withdraw()
-        try:
-            self.assertFalse(hasattr(app, "_repr_thumb_cards"))
-            self.assertIn("atom_style", app._display_checks)
-            self.assertIn("reference_axes", app._display_checks)
-            self.assertIn("crystal_lattice", app._display_checks)
-            self.assertEqual(app.var_atom_style.get(), "Van der Waals")
-            self.assertEqual(app.var_guide_mode.get(), "Reference Axes")
-            self.assertEqual(app.var_texture_label.get(), "Studio")
-            # Settings button moved into the same preview toolbar as Log toggle, and 3D/Render/Frame toggles removed
-            tb_frame = app.btn_settings.master
-            self.assertEqual(app.btn_settings.winfo_parent(), app._btn_log_toggle.winfo_parent())
-            tb_texts = [
-                w.cget("text") if "text" in w.keys() else getattr(w, "_label", None) and w._label.cget("text")
-                for w in tb_frame.winfo_children()
-            ]
-            self.assertNotIn("3D", tb_texts)
-            self.assertNotIn("Render", tb_texts)
-            self.assertNotIn("Frame", tb_texts)
-            # Consolidated dropdowns across Camera, Select, and Scene tabs
-            self.assertEqual(tuple(app.combo_orient["values"]), ("Iso", "Slab", "a", "b", "c", "c*"))
-            self.assertEqual(tuple(app.combo_focus["values"]), ("None", "Adsorbate Spotlight", "Z-Depth Fade"))
-            self.assertEqual(
-                tuple(app.combo_substrate["values"]),
-                ("Same Scale", "Slim (0.55×)", "Van der Waals (1.35×)"),
-            )
-            self.assertEqual(tuple(app.combo_framing["values"]), ("Custom", "Slab Framing", "Bulk Framing"))
-            self.assertEqual(tuple(app.combo_compare["values"]), ("Overlay", "Side-by-Side"))
-
-            app.canvas.configure(width=900, height=700)
-            app.update_idletasks()
-            app._draw_3d_viewport()
-
-            title_ids = app.canvas.find_withtag("welcome_title")
-            sub_ids = app.canvas.find_withtag("welcome_subtitle")
-            atom_ids = app.canvas.find_withtag("welcome_atom")
-            drag_ids = app.canvas.find_withtag("welcome_drag")
-            fmt_ids = app.canvas.find_withtag("welcome_formats")
-            self.assertTrue(title_ids and sub_ids and atom_ids and drag_ids and fmt_ids)
-            self.assertEqual(app.canvas.find_withtag("welcome_style"), ())
-            self.assertEqual(app.canvas.find_withtag("welcome_style_desc"), ())
-            self.assertEqual(app.canvas.find_withtag("welcome_dots"), ())
-            self.assertEqual(app.canvas.itemcget(title_ids[0], "text"), "Welcome")
-            self.assertEqual(app.canvas.itemcget(sub_ids[0], "text"), "ATMOS")
-            title_font = app.canvas.itemcget(title_ids[0], "font")
-            self.assertIn("64", title_font)
-            self.assertIn("Light", title_font)
-            self.assertIn("Drag & drop", app.canvas.itemcget(drag_ids[0], "text"))
-            self.assertIn("CIF", app.canvas.itemcget(fmt_ids[0], "text"))
-
-            # ATMOS sits directly above Welcome with tightened halved gap
-            sub_bbox = app.canvas.bbox(sub_ids[0])
-            title_bbox = app.canvas.bbox(title_ids[0])
-            atom_bbox = app.canvas.bbox(atom_ids[0])
-            drag_bbox = app.canvas.bbox(drag_ids[0])
-            self.assertIsNotNone(sub_bbox)
-            self.assertIsNotNone(title_bbox)
-            self.assertIsNotNone(atom_bbox)
-            self.assertIsNotNone(drag_bbox)
-            sub_mid = 0.5 * (sub_bbox[1] + sub_bbox[3])
-            title_mid = 0.5 * (title_bbox[1] + title_bbox[3])
-            title_h = max(1, title_bbox[3] - title_bbox[1])
-            self.assertGreater(title_mid - sub_mid, 10)
-            self.assertLess(title_bbox[1], sub_bbox[3])
-            self.assertLess(title_mid - sub_mid, title_h * 0.75)
-            self.assertLessEqual(title_bbox[3] - 12, atom_bbox[1])
-            self.assertLessEqual(atom_bbox[3], drag_bbox[1])
-
-            # Header title & subtitle share the exact white-fade fill color
-            self.assertEqual(
-                app.canvas.itemcget(title_ids[0], "fill"),
-                app.canvas.itemcget(sub_ids[0], "fill"),
-            )
-
-            # Hovering over the atom center pauses frame advancement; leaving resumes it
-            x_atom = int(round(0.5 * (atom_bbox[0] + atom_bbox[2])))
-            y_atom = int(round(0.5 * (atom_bbox[1] + atom_bbox[3])))
-            app._on_canvas_hover_motion(type("E", (), {"x": x_atom, "y": y_atom})())  # type: ignore[arg-type]
-            self.assertTrue(app._welcome_hover_paused)
-            paused_idx = app._welcome_frame_idx
-            app._tick_welcome_animation()
-            self.assertEqual(app._welcome_frame_idx, paused_idx)
-
-            app._on_canvas_hover_leave(type("E", (), {})())  # type: ignore[arg-type]
-            self.assertFalse(app._welcome_hover_paused)
-
-            n_frames = len(app._welcome_photo_refs)
-            self.assertGreaterEqual(n_frames, 72)
-            # Header brightens then holds steady after step >= 36 while prompt keeps repeating
-            fill_0 = app.canvas.itemcget(title_ids[0], "fill")
-            for _ in range(16):
-                app._tick_welcome_animation()
-            fill_16 = app.canvas.itemcget(title_ids[0], "fill")
-            self.assertNotEqual(fill_0, fill_16)
-            for _ in range(20):
-                app._tick_welcome_animation()
-            fill_36 = app.canvas.itemcget(title_ids[0], "fill")
-            prompt_36 = app.canvas.itemcget(drag_ids[0], "fill")
-            for _ in range(16):
-                app._tick_welcome_animation()
-            fill_52 = app.canvas.itemcget(title_ids[0], "fill")
-            prompt_52 = app.canvas.itemcget(drag_ids[0], "fill")
-            self.assertEqual(fill_36, fill_52)
-            self.assertNotEqual(prompt_36, prompt_52)
-            self.assertIsNotNone(app._welcome_after_id)
-        finally:
-            app.destroy()
-        self.assertIsNone(app._welcome_after_id)
-
-    def test_neutral_json_replication_stale_inspect_pipe_cleanup_and_scene_rebuild(self) -> None:
-        import importlib.util
+    def test_neutral_json_replication_pipe_cleanup_and_scene_rebuild(self) -> None:
         import subprocess
         from types import SimpleNamespace
         from atmos_studio.cli import find_blender_executable
         from atmos_studio.convert import convert_file, read_structure_frames
-        from atmos_studio.gui import AtmosTkApp, BlenderPreviewWorker
+        from atmos_studio.core import BlenderPreviewWorker
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_p = Path(tmp)
@@ -1684,27 +863,7 @@ class TestAtmosStudio(unittest.TestCase):
             self.assertEqual(len(addon_rep["symbols"]), 8)
             self.assertAlmostEqual(addon_rep["positions"][0][0], 3.5, places=6)
 
-            # 3. Stale async inspect results are discarded when a newer sequence/path is active
-            app = AtmosTkApp()
-            app.withdraw()
-            try:
-                old_p = tmp_p / "old.json"
-                cur_p = tmp_p / "cur.json"
-                old_p.write_text(json.dumps(payload), encoding="utf-8")
-                cur_p.write_text(json.dumps(payload), encoding="utf-8")
-                app.var_input.set(str(cur_p))
-                app._inspect_seq = 5
-                app._queue.put(("structure_frames", (4, str(old_p), "STALE", [dict(payload)])))
-                app._queue.put(("inspect", (4, str(old_p), "STALE_MSG")))
-                app._queue.put(("structure_frames", (5, str(cur_p), "FRESH", [dict(rep)])))
-                app._poll_queue()
-                self.assertEqual(app.var_inspector.get(), "FRESH")
-                assert app._structure_cache is not None
-                self.assertEqual(len(app._structure_cache["symbols"]), 8)
-            finally:
-                app.destroy()
-
-            # 4. Preview worker closes stdio pipes when cleaning up subprocesses
+            # 3. Preview worker closes stdio pipes when cleaning up subprocesses
             closed_flags = {"stdin": False, "stdout": False, "stderr": False, "killed": False, "waited": False}
 
             class _FakePipe:
@@ -1730,7 +889,7 @@ class TestAtmosStudio(unittest.TestCase):
             worker._close_proc()
             self.assertTrue(all(closed_flags.values()), f"Expected all pipe cleanup steps: {closed_flags}")
 
-            # 5. Headless Blender integration: repeated build_scene(reset_factory=False) purges unused datablocks
+            # 4. Headless Blender integration: repeated build_scene(reset_factory=False) purges unused datablocks
             try:
                 blender_exe = find_blender_executable()
             except FileNotFoundError:
@@ -1775,15 +934,17 @@ class TestAtmosStudio(unittest.TestCase):
         from atmos_studio.cli import find_blender_executable, resolve_style_path
         from atmos_studio.viewport3d import ViewportScene, quat_to_axes
 
-        # 1. Importing cli and gui must NOT eagerly load heavy ASE modules
+        # 1. Importing cli, core, viewport3d, qt_gui must NOT eagerly load ASE or legacy Tk
         repo_root = Path(__file__).resolve().parent.parent
         proc = subprocess.run(
             [
                 sys.executable,
                 "-c",
-                "import sys, atmos_studio.cli, atmos_studio.gui; "
+                "import sys, atmos_studio.cli, atmos_studio.core, atmos_studio.viewport3d, atmos_studio.qt_gui; "
                 "loaded = [m for m in sys.modules if m == 'ase' or m.startswith('ase.')]; "
                 "assert not loaded, f'Eager ASE imports found: {loaded}'; "
+                "loaded_tk = [m for m in sys.modules if m == 'tkinter' or m.startswith('tkinter.')]; "
+                "assert not loaded_tk, f'Legacy Tk imports found: {loaded_tk}'; "
                 "print('LAZY_OK')",
             ],
             cwd=str(repo_root),
@@ -1852,9 +1013,9 @@ class TestAtmosStudio(unittest.TestCase):
                 )
                 self.assertIn("BOND_INSTANCE_OK", b_proc.stdout)
 
-    def test_interactive_lod_coalesced_drag_preview_and_cycles_optimizations(self) -> None:
+    def test_interactive_lod_and_cycles_optimizations(self) -> None:
         import subprocess
-        from atmos_studio.gui import AtmosTkApp, find_blender_executable
+        from atmos_studio.cli import find_blender_executable
         from atmos_studio.viewport3d import ViewportScene, _interactive_lod_scale
 
         # 1. Interactive LOD scale tiers & exact output canvas dimensions on 500-atom structure
@@ -1880,59 +1041,7 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertEqual(img_drag.size, (640, 480))
         self.assertEqual(img_hq.size, (640, 480))
 
-        # 2. Drag coalescing schedules deferred frame & mouse release immediately triggers fast Blender preview with geom_key
-        class _RecorderWorker:
-            def __init__(self) -> None:
-                self.requests: list[dict[str, object]] = []
-
-            def request(self, cmd: dict[str, object]) -> None:
-                self.requests.append(cmd)
-
-            def stop(self) -> None:
-                pass
-
-        with tempfile.TemporaryDirectory() as tmp:
-            fake_blender = Path(tmp) / "blender.exe"
-            fake_blender.write_text("", encoding="utf-8")
-            app = AtmosTkApp()
-            app.withdraw()
-            try:
-                rec = _RecorderWorker()
-                app._preview_worker.stop()
-                app._preview_worker = rec  # type: ignore[assignment]
-                app.var_blender.set(str(fake_blender))
-                app._structure_cache = big_struct
-                app._structure_version = 1
-                app._rebuild_viewport(reset_camera=True, trigger_preview=False)
-
-                app._dragging = True
-                app._drag_mode = "orbit"
-                app._drag_last = (10, 10)
-                ev1 = type("E", (), {"x": 22, "y": 16, "state": 0})()
-                ev2 = type("E", (), {"x": 30, "y": 24, "state": 0})()
-                app._on_canvas_motion(ev1)  # type: ignore[arg-type]
-                aid = app._drag_redraw_after_id
-                self.assertIsNotNone(aid)
-                app._on_canvas_motion(ev2)  # type: ignore[arg-type]
-                self.assertEqual(app._drag_redraw_after_id, aid)
-                self.assertEqual(len(rec.requests), 0)
-
-                app._on_canvas_mouse_up(ev2)  # type: ignore[arg-type]
-                self.assertIsNone(app._drag_redraw_after_id)
-                self.assertEqual(len(rec.requests), 1)
-                self.assertIn("geom_key", rec.requests[0])
-                self.assertIn("scene_key", rec.requests[0])
-                key1_g = rec.requests[0]["geom_key"]
-                key1_s = rec.requests[0]["scene_key"]
-
-                app._set_material_finish("chalk")
-                self.assertEqual(len(rec.requests), 2)
-                self.assertEqual(rec.requests[1]["geom_key"], key1_g)
-                self.assertNotEqual(rec.requests[1]["scene_key"], key1_s)
-            finally:
-                app.destroy()
-
-        # 3. Blender Cycles optimization defaults + in-place material update
+        # 2. Blender Cycles optimization defaults + in-place material update
         try:
             blender_exe = find_blender_executable()
         except FileNotFoundError:
@@ -1969,78 +1078,6 @@ class TestAtmosStudio(unittest.TestCase):
                     check=True,
                 )
                 self.assertIn("CYCLES_PERF_OK", b_proc.stdout)
-
-    def test_commercial_ux_undo_redo_progress_cancel_hud_and_builtin_samples(self) -> None:
-        from atmos_studio.gui import AtmosTkApp, JOURNAL_PRESETS
-
-        st = {
-            "symbols": ["Cu", "Cu"],
-            "positions": [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0]],
-            "cell": [[6.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 6.0]],
-            "pbc": [True, True, True],
-            "has_cell": True,
-            "origin": [0.0, 0.0, 0.0],
-        }
-        app = AtmosTkApp()
-        app.withdraw()
-        try:
-            app.var_blender.set("")
-            app.canvas.configure(width=760, height=560)
-            app.update_idletasks()
-
-            # 1. Built-in Welcome sample loader pills present & clickable loader sets Input
-            app._draw_3d_viewport()
-            self.assertEqual(len(app.canvas.find_withtag("welcome_samples")), 6)
-            app._load_builtin_sample("cu_bulk")
-            self.assertIn("fcc_cu_bulk.cif", app.var_input.get())
-
-            # 2. Undo / Redo captures & restores visual edits
-            app._history.clear()
-            app._structure_cache = st
-            app._structure_version = 1
-            app.var_inspector.set("Cu2 | 2 atoms (Cu)")
-            app._rebuild_viewport(reset_camera=True, trigger_preview=False)
-            self.assertEqual(app.var_material_finish.get(), "studio")
-            self.assertTrue(len(app.canvas.find_withtag("hud_banner")) >= 1)
-
-            app._set_material_finish("chalk")
-            self.assertEqual(app.var_material_finish.get(), "chalk")
-            self.assertTrue(app._history.can_undo)
-            app._undo()
-            self.assertEqual(app.var_material_finish.get(), "studio")
-            self.assertTrue(app._history.can_redo)
-            app._redo()
-            self.assertEqual(app.var_material_finish.get(), "chalk")
-
-            # 3. Journal DPI preset updates resolution & target DPI
-            app.var_res_preset_label.set("ACS 1-Col (600 DPI)")
-            app._on_res_preset_selected()
-            self.assertEqual((app.var_res_w.get(), app.var_res_h.get(), app._target_dpi), JOURNAL_PRESETS["ACS 1-Col (600 DPI)"])
-
-            # 4. Progress bar & Cancel button visibility + kill handling
-            class _DummyProc:
-                def __init__(self) -> None:
-                    self.killed = False
-
-                def poll(self) -> None:
-                    return None
-
-                def kill(self) -> None:
-                    self.killed = True
-
-            dummy = _DummyProc()
-            app._active_render_proc = dummy  # type: ignore[assignment]
-            app._set_busy(True, "Rendering...")
-            self.assertEqual(app._render_progress.winfo_manager(), "pack")
-            self.assertEqual(app.btn_cancel_render.winfo_manager(), "pack")
-            app._on_cancel_render()
-            self.assertTrue(dummy.killed)
-            self.assertTrue(app._render_cancelled)
-            app._set_busy(False, "Ready")
-            self.assertEqual(app._render_progress.winfo_manager(), "")
-            self.assertEqual(app.btn_cancel_render.winfo_manager(), "")
-        finally:
-            app.destroy()
 
     def test_specimen_parity_site_labels_polyhedra_bonds_persp_agx_and_cli_flags(self) -> None:
         import argparse
@@ -2567,11 +1604,107 @@ class TestAtmosStudio(unittest.TestCase):
             called.append((initial_input, initial_style, initial_view)) or 0
         )
 
-        # Block tkinter imports to mirror headless macOS Homebrew Python without python-tk
-        with mock.patch.dict(sys.modules, {"atmos_studio.qt_gui": fake_qt, "atmos_studio.gui": None}):
+        with mock.patch.dict(sys.modules, {"atmos_studio.qt_gui": fake_qt}):
             rc = ab_cli.gui_main(["mol.xyz", "--style", "studio", "--view", "cam.view.json"])
         self.assertEqual(rc, 0)
         self.assertEqual(called, [("mol.xyz", "studio", "cam.view.json")])
+        self.assertNotIn("tkinter", sys.modules)
+
+    def test_gui_missing_pyside6_guidance_and_tk_flag_rejection(self) -> None:
+        import contextlib
+        import io
+        import sys
+        import types
+        from unittest import mock
+        from atmos_studio import cli as ab_cli
+
+        parser = ab_cli.build_parser()
+        with self.assertRaises(SystemExit) as cm_tk_flag:
+            parser.parse_args(["gui", "--tk"])
+        self.assertEqual(cm_tk_flag.exception.code, 2)
+
+        with self.assertRaises(SystemExit) as cm_backend_tk:
+            parser.parse_args(["gui", "--backend", "tk"])
+        self.assertEqual(cm_backend_tk.exception.code, 2)
+
+        # Missing PySide6 via HAS_PYSIDE6=False and via ImportError in cmd_gui & gui_main
+        fake_qt_missing = types.ModuleType("atmos_studio.qt_gui")
+        fake_qt_missing.HAS_PYSIDE6 = False  # type: ignore[attr-defined]
+        fake_qt_missing.launch_qt_gui = lambda **_kwargs: 0  # type: ignore[attr-defined]
+
+        for patch_mod in ({"atmos_studio.qt_gui": fake_qt_missing}, {"atmos_studio.qt_gui": None}):
+            with mock.patch.dict(sys.modules, patch_mod):
+                buf_main = io.StringIO()
+                with contextlib.redirect_stderr(buf_main):
+                    rc_main = ab_cli.gui_main(["mol.xyz"])
+                self.assertEqual(rc_main, 1)
+                self.assertIn("pip install PySide6", buf_main.getvalue())
+                self.assertIn('pip install "atmos-studio[qt]"', buf_main.getvalue())
+                self.assertNotIn("Tkinter", buf_main.getvalue())
+
+                buf_cmd = io.StringIO()
+                args_cmd = parser.parse_args(["gui", "mol.xyz", "--backend", "qt"])
+                with contextlib.redirect_stderr(buf_cmd):
+                    rc_cmd = ab_cli.cmd_gui(args_cmd)
+                self.assertEqual(rc_cmd, 1)
+                self.assertIn("pip install PySide6", buf_cmd.getvalue())
+                self.assertIn('pip install "atmos-studio[qt]"', buf_cmd.getvalue())
+                self.assertNotIn("Tkinter", buf_cmd.getvalue())
+
+        # Unexpected non-ImportError from launch_qt_gui must NOT be swallowed
+        fake_qt_boom = types.ModuleType("atmos_studio.qt_gui")
+        fake_qt_boom.HAS_PYSIDE6 = True  # type: ignore[attr-defined]
+
+        def _boom(**_kwargs: Any) -> int:
+            raise ValueError("unexpected GL init failure")
+
+        fake_qt_boom.launch_qt_gui = _boom  # type: ignore[attr-defined]
+        with mock.patch.dict(sys.modules, {"atmos_studio.qt_gui": fake_qt_boom}):
+            with self.assertRaisesRegex(ValueError, "unexpected GL init failure"):
+                ab_cli.gui_main([])
+            with self.assertRaisesRegex(ValueError, "unexpected GL init failure"):
+                ab_cli.cmd_gui(parser.parse_args(["gui"]))
+
+        # Frozen launch_studio.py generated by build_standalone_exe omits Tk & raises RuntimeError with PySide6 guidance
+        captured_cmd: list[str] = []
+        captured_entry_src: list[str] = []
+
+        def _fake_pyinstaller_run(cmd: list[str], check: bool = False) -> None:
+            captured_cmd.extend(cmd)
+            entry_p = Path(cmd[-1])
+            captured_entry_src.append(entry_p.read_text(encoding="utf-8"))
+            dist_idx = cmd.index("--distpath") + 1
+            built_exe = Path(cmd[dist_idx]) / "AtmosStudio" / "AtmosStudio.exe"
+            built_exe.parent.mkdir(parents=True, exist_ok=True)
+            built_exe.write_text("stub", encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch("atmos_studio.cli.ensure_app_icon", return_value=Path(tmp) / "icon.ico"),
+                mock.patch("atmos_studio.cli.subprocess.run", side_effect=_fake_pyinstaller_run),
+            ):
+                ab_cli.build_standalone_exe(output_dir=Path(tmp), install_shortcuts=False)
+
+        self.assertNotIn("atmos_studio.gui", captured_cmd)
+        self.assertEqual(len(captured_entry_src), 1)
+        entry_src = captured_entry_src[0]
+        self.assertNotIn("atmos_studio.gui", entry_src)
+        self.assertNotIn("--tk", entry_src)
+        self.assertNotIn("ATMOS_GUI_BACKEND", entry_src)
+
+        ns: dict[str, Any] = {}
+        exec(compile(entry_src, "launch_studio.py", "exec"), ns)
+        with (
+            mock.patch.object(sys, "argv", ["AtmosStudio.exe"]),
+            mock.patch.dict(sys.modules, {"atmos_studio.qt_gui": fake_qt_missing}),
+        ):
+            buf_frozen = io.StringIO()
+            with contextlib.redirect_stderr(buf_frozen):
+                with self.assertRaises(RuntimeError) as cm_frozen:
+                    ns["_boot"]()
+            self.assertIn("pip install PySide6", str(cm_frozen.exception))
+            self.assertIn('pip install "atmos-studio[qt]"', str(cm_frozen.exception))
+            self.assertIn("pip install PySide6", buf_frozen.getvalue())
 
     def test_preview_worker_render_final_protocol(self) -> None:
         import io
