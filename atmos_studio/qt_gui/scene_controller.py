@@ -435,6 +435,16 @@ class SceneControllerMixin:
         self._welcome_cycles_worker.stop()
         self._inspect_seq += 1
         req_seq = self._inspect_seq
+        if hasattr(self, "_toast_timer"):
+            self._toast_timer.stop()
+        if hasattr(self, "status_toast") and not self._busy:
+            self.lbl_status.setText(f"Loading {Path(path).name}...")
+            self.render_progress.setRange(0, 0)
+            self.render_progress.show()
+            self.btn_cancel_render.hide()
+            self.status_toast.show()
+            self.status_toast.raise_()
+            self._reposition_canvas_overlays()
         rep = (int(self.spin_rep_x.value()), int(self.spin_rep_y.value()), int(self.spin_rep_z.value()))
         wrap = bool(self.chk_wrap.isChecked())
         type_map_txt = self.entry_type_map.text().strip() or None if hasattr(self, "entry_type_map") else None
@@ -487,6 +497,8 @@ class SceneControllerMixin:
         if req_seq != self._inspect_seq or (cur_path and cur_path != req_path):
             return
         if err or not frames_obj:
+            if not self._busy and hasattr(self, "render_progress"):
+                self.render_progress.hide()
             self._flash_status(summary, 3600)
             return
 
@@ -566,7 +578,10 @@ class SceneControllerMixin:
         self._pending_dev_preset_actions = None
         if pending_preset:
             self.apply_ai_actions(pending_preset)
-        self.lbl_status.setText(f"Loaded {Path(req_path).name} (GL 3D ready)")
+        if not self._busy:
+            self._flash_status(f"Loaded {Path(req_path).name} (GL 3D ready)", 1800)
+        else:
+            self.lbl_status.setText(f"Loaded {Path(req_path).name} (GL 3D ready)")
 
     @property
     def backdrop_mode(self) -> str:
@@ -1350,6 +1365,9 @@ class SceneControllerMixin:
         self._use_interactive_cam = True
         self._review_active = False
         self._last_highres_render = None
+        self._atom_popover_dismissed = True
+        if hasattr(self, "atom_popover"):
+            self.atom_popover.hide()
         self._sync_bottom_pills()
         if self._vp_scene is not None and self._vp_scene.camera_type == "PERSP":
             # Keep PERSP projection and dof_fstop; clear fixed location so orbit recomputes loc dynamically
@@ -1375,6 +1393,7 @@ class SceneControllerMixin:
         self._request_blender_preview()
 
     def _on_gl_atom_clicked(self, idx: int, additive: bool) -> None:
+        self._atom_popover_dismissed = False
         if not additive:
             if idx in self._selected_atoms:
                 self._selected_atoms.remove(idx)
@@ -1390,6 +1409,43 @@ class SceneControllerMixin:
         self._sync_selection_and_alphas(trigger_blender=True)
         self._record_history_snapshot()
 
+    def _dismiss_atom_popover(self) -> None:
+        self._atom_popover_dismissed = True
+        if hasattr(self, "atom_popover"):
+            self.atom_popover.hide()
+
+    def _apply_sel_atom_color(self, hex_col: str) -> None:
+        if self._structure_cache is None or not self._selected_atoms:
+            return
+        hx = str(hex_col).strip().upper()
+        for idx in self._selected_atoms:
+            self._custom_atom_colors[int(idx)] = hx
+        self._refresh_atom_appearance_ui()
+        self._rebuild_viewport(reset_camera=False, trigger_preview=True, record_undo=True)
+        self._flash_status(f"Set color {hx} for {len(self._selected_atoms)} atom(s)")
+
+    def _toggle_selected_glow(self) -> None:
+        if self._structure_cache is None or not self._selected_atoms:
+            return
+        sel = set(self._selected_atoms)
+        if sel.issubset(self._light_atom_indices):
+            self._light_atom_indices -= sel
+            msg = f"Removed glow from {len(sel)} atom(s)"
+        else:
+            merged = sorted(self._light_atom_indices | sel)[:16]
+            self._light_atom_indices = set(merged)
+            msg = f"Enabled glow on {len(self._light_atom_indices)} atom(s)"
+        self._sync_light_sources(trigger_blender=True)
+        self._record_history_snapshot()
+        self._reposition_atom_popover()
+        self._flash_status(msg)
+
+    def _on_popover_pin_requested(self) -> None:
+        if 2 <= len(self._selection_order) <= 4:
+            self._on_pin_measure()
+        else:
+            self._on_pin_caption()
+
     def _refresh_element_chips(self) -> None:
         if not hasattr(self, "_elem_chips_layout"):
             return
@@ -1398,6 +1454,8 @@ class SceneControllerMixin:
                 child = self._elem_chips_layout.takeAt(0)
                 w = child.widget() if child is not None else None
                 if w is not None:
+                    w.hide()
+                    w.setParent(None)
                     w.deleteLater()
             self._elem_chip_buttons.clear()
             self._elem_chips_sig = None
@@ -1418,19 +1476,21 @@ class SceneControllerMixin:
             child = self._elem_chips_layout.takeAt(0)
             w = child.widget() if child is not None else None
             if w is not None:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
         self._elem_chip_buttons.clear()
         self._elem_chips_sig = sig
         if not seen:
             self._elem_chips_host.hide()
             return
-        for el in seen[:8]:
+        for idx, el in enumerate(seen[:8]):
             btn = QPushButton(f"{el} ({counts[el]})")
+            btn.setProperty("compact", "true")
             btn.setToolTip(f"Select all {el} atoms (Ctrl+Click to add/toggle)")
             btn.clicked.connect(lambda _ch=False, elem=el: self._on_element_chip_clicked(elem))
-            self._elem_chips_layout.addWidget(btn)
+            self._elem_chips_layout.addWidget(btn, idx // 3, idx % 3)
             self._elem_chip_buttons.append(btn)
-        self._elem_chips_layout.addStretch(1)
         self._elem_chips_host.show()
 
     def _on_element_chip_clicked(self, element: str, additive: bool | None = None) -> None:
@@ -1791,6 +1851,9 @@ class SceneControllerMixin:
     def _clear_selection(self) -> None:
         self._selected_atoms.clear()
         self._selection_order.clear()
+        self._atom_popover_dismissed = False
+        if hasattr(self, "atom_popover"):
+            self.atom_popover.hide()
         self._sync_selection_and_alphas(trigger_blender=True)
 
     def _apply_spotlight(self) -> None:
@@ -2308,6 +2371,9 @@ class SceneControllerMixin:
         self.lbl_frame.setText(f"Frame {idx + 1}/{len(self._trajectory_frames)}")
 
         vp = self._vp_scene
+        if vp is not None and (n != len(vp.positions) or syms != vp.symbols):
+            if hasattr(self, "_dismiss_atom_popover"):
+                self._dismiss_atom_popover()
         can_fast_path = False
         gs_raw = frame.get("ghost_start_index")
         cmap_name = (
@@ -2346,7 +2412,6 @@ class SceneControllerMixin:
         self._review_active = False
         self._last_highres_render = None
         self.viewport.clear_blender_preview()
-        self._sync_bottom_pills()
 
         if self.chk_cell_vectors.isChecked():
             frame["show_cell_vectors"] = True

@@ -120,9 +120,17 @@ class AgentControllerMixin:
         self.combo_ai_provider.blockSignals(False)
         self._on_ai_provider_changed()
 
+    @staticmethod
+    def _set_ai_status_state(lbl: QLabel, state: str = "") -> None:
+        lbl.setProperty("status", state)
+        st = lbl.style()
+        if st is not None:
+            st.unpolish(lbl)
+            st.polish(lbl)
+
     def _on_ai_refresh_clicked(self) -> None:
         _win_attr("clear_gemini_tier_cache", clear_gemini_tier_cache)()
-        self.lbl_ai_status.setStyleSheet("")
+        self._set_ai_status_state(self.lbl_ai_status, "")
         self.lbl_ai_status.setText("Checking subscription status...")
         self._refresh_ai_providers()
         self._probe_ai_auth_async()
@@ -251,7 +259,7 @@ class AgentControllerMixin:
 
         if prov is None:
             self.combo_ai_provider.setToolTip("Select Studio Agent backend")
-            self.lbl_ai_status.setStyleSheet("")
+            self._set_ai_status_state(self.lbl_ai_status, "")
             self.lbl_ai_status.setText("No backend configured.")
             self.btn_ai_login.show()
             self.btn_ai_login.setEnabled(False)
@@ -263,14 +271,14 @@ class AgentControllerMixin:
             self.btn_ai_login.show()
             self.btn_ai_login.setEnabled(False)
             self.btn_ai_login.setText("Sign In")
-            self.lbl_ai_status.setStyleSheet("")
+            self._set_ai_status_state(self.lbl_ai_status, "")
             self.lbl_ai_status.setText(f"{prov.install_hint}\n{prov.quota_hint}".strip())
         elif prov.authenticated:
             self.btn_ai_login.hide()
             self.btn_ai_key.setVisible(prov.auth_kind in ("api_key", "hybrid"))
             detail = prov.auth_detail or "Ready"
             vision = " · Vision ON" if prov.supports_image else ""
-            self.lbl_ai_status.setStyleSheet("color: #34D399; font-size: 8.5pt;")
+            self._set_ai_status_state(self.lbl_ai_status, "ok")
             self.lbl_ai_status.setText(f"● {detail}{vision}\n{prov.quota_hint}".strip())
         else:
             self.btn_ai_key.hide()
@@ -282,7 +290,7 @@ class AgentControllerMixin:
                 self.btn_ai_login.setText("Key / Login")
             else:
                 self.btn_ai_login.setText("Sign In")
-            self.lbl_ai_status.setStyleSheet("")
+            self._set_ai_status_state(self.lbl_ai_status, "")
             if prov.free_tier:
                 msg_top = prov.auth_detail or "Recommended free model ($0) — click button above to connect."
                 self.lbl_ai_status.setText(f"{msg_top}\n{prov.quota_hint}".strip())
@@ -749,7 +757,9 @@ class AgentControllerMixin:
             if alt_model and user_msg:
                 self._ai_alt_model_suggestion = alt_model
                 self._last_failed_ai_prompt = user_msg
-                self.btn_ai_retry_alt.setText(f"Retry with {alt_model}")
+                alt_disp = f"{alt_model[:19]}..." if len(alt_model) > 22 else alt_model
+                self.btn_ai_retry_alt.setText(f"Retry with {alt_disp}")
+                self.btn_ai_retry_alt.setToolTip(f"Switch to {alt_model} and re-send the failed prompt")
                 self.btn_ai_retry_alt.show()
             else:
                 self._ai_alt_model_suggestion = ""

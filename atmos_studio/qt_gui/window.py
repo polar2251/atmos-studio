@@ -15,7 +15,7 @@ import webbrowser
 
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QKeyEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QTextEdit,
+    QWidget,
 )
 
 from atmos_studio.cli import (
@@ -409,7 +410,10 @@ class AtomicStudioQtWindow(
         self._key_light_elevation: float | None = None
         self._dwm_applied: bool = False
         self._inspector_open: bool = True
+        self._toggling_inspector: bool = False
         self._last_inspector_width: int = 336
+        self._ui_scale: float = 1.0
+        self._atom_popover_dismissed: bool = False
         self._show_atoms: bool = True
         self._style_file_cache: dict[tuple[str, int], dict[str, Any]] = {}
         self._raw_preview_pil: Any = None
@@ -488,6 +492,10 @@ class AtomicStudioQtWindow(
 
         self._build_ui()
         self._bind_shortcuts()
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+        self._load_qsettings()
         self._detect_blender_initial()
         if self._prompt_missing_blender:
             self.load_session_from()
@@ -518,7 +526,30 @@ class AtomicStudioQtWindow(
             self._welcome_cycles_worker.start(blender_exe)
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
-        if obj is getattr(self, "viewport", None) and event.type() == QEvent.Type.Resize:
+        etype = event.type()
+        if etype in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+            if (
+                not getattr(self, "_closing", False)
+                and not getattr(self, "_toggling_inspector", False)
+                and isinstance(event, QKeyEvent)
+                and event.key() == Qt.Key.Key_Tab
+                and event.modifiers() == Qt.KeyboardModifier.NoModifier
+                and isinstance(obj, QWidget)
+                and (obj is self or self.isAncestorOf(obj))
+                and obj.window() is self
+                and not self._focus_is_text_input()
+                and not self._is_text_input_widget(obj)
+                and QApplication.activePopupWidget() is None
+                and QApplication.activeModalWidget() is None
+            ):
+                event.accept()
+                if etype == QEvent.Type.KeyPress:
+                    self.toggle_inspector()
+                return True
+        elif etype == QEvent.Type.Resize and obj in (
+            getattr(self, "viewport", None),
+            getattr(self, "canvas_stack", None),
+        ):
             self._reposition_canvas_overlays()
         return super().eventFilter(obj, event)
 
@@ -527,6 +558,10 @@ class AtomicStudioQtWindow(
         if not self._dwm_applied:
             self._dwm_applied = True
             apply_native_dark_titlebar(self, PALETTE["panel"])
+            if self._inspector_open and hasattr(self, "splitter") and hasattr(self, "sidebar"):
+                total = max(1, sum(self.splitter.sizes()) or self.width())
+                iw = max(self.sidebar.minimumWidth(), min(self.sidebar.maximumWidth(), int(self._last_inspector_width)))
+                self.splitter.setSizes([max(1, total - iw), iw])
         self._clamp_inspector_splitter()
         self._reposition_canvas_overlays()
 
@@ -536,28 +571,58 @@ class AtomicStudioQtWindow(
         self._reposition_canvas_overlays()
 
     def _bind_shortcuts(self) -> None:
-        QShortcut(QKeySequence.StandardKey.Open, self, self._browse_input)
-        QShortcut(QKeySequence.StandardKey.Undo, self, self.undo)
-        QShortcut(QKeySequence.StandardKey.Redo, self, self.redo)
-        QShortcut(QKeySequence("Ctrl+Shift+Z"), self, self.redo)
-        QShortcut(QKeySequence("Ctrl+R"), self, self._on_render)
-        QShortcut(QKeySequence("Ctrl+C"), self, self._on_shortcut_copy)
-        QShortcut(QKeySequence("Ctrl+K"), self, self.open_command_palette)
-        QShortcut(QKeySequence("Ctrl+\\"), self, self.toggle_inspector)
-        QShortcut(QKeySequence("Ctrl+,"), self, self._show_settings_dialog)
-        QShortcut(QKeySequence(Qt.Key.Key_F1), self, self._show_shortcuts_dialog)
-        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self._clear_selection)
+        seen_seqs: set[str] = set()
+
+        def _add_shortcut(seq_or_key: Any, slot: Any) -> None:
+            if isinstance(seq_or_key, QKeySequence.StandardKey):
+                candidates = QKeySequence.keyBindings(seq_or_key) or [QKeySequence(seq_or_key)]
+            elif isinstance(seq_or_key, QKeySequence):
+                candidates = [seq_or_key]
+            else:
+                candidates = [QKeySequence(seq_or_key)]
+            for seq in candidates:
+                key_str = seq.toString(QKeySequence.SequenceFormat.PortableText).strip()
+                if not key_str or key_str in seen_seqs:
+                    continue
+                seen_seqs.add(key_str)
+                QShortcut(seq, self, slot)
+
+        _add_shortcut(QKeySequence.StandardKey.Open, self._browse_input)
+        _add_shortcut(QKeySequence.StandardKey.Undo, self.undo)
+        _add_shortcut(QKeySequence.StandardKey.Redo, self.redo)
+        _add_shortcut("Ctrl+Shift+Z", self.redo)
+        _add_shortcut("Ctrl+R", self._on_render)
+        _add_shortcut("Ctrl+C", self._on_shortcut_copy)
+        _add_shortcut("Ctrl+K", self.open_command_palette)
+        _add_shortcut("Ctrl+\\", self.toggle_inspector)
+        _add_shortcut("Ctrl+,", self._show_settings_dialog)
+        _add_shortcut(Qt.Key.Key_F1, self._show_shortcuts_dialog)
+        _add_shortcut(Qt.Key.Key_Escape, self._clear_selection)
+        for zoom_in_seq in (
+            QKeySequence.StandardKey.ZoomIn,
+            "Ctrl++",
+            "Ctrl+=",
+            "Ctrl+Shift++",
+            "Ctrl+Shift+=",
+        ):
+            _add_shortcut(zoom_in_seq, lambda: self._step_ui_scale(1))
+        for zoom_out_seq in (QKeySequence.StandardKey.ZoomOut, "Ctrl+-"):
+            _add_shortcut(zoom_out_seq, lambda: self._step_ui_scale(-1))
+        _add_shortcut("Ctrl+0", lambda: self._apply_ui_scale(1.0, persist=True))
+
+    @staticmethod
+    def _is_text_input_widget(w: Any) -> bool:
+        if w is None:
+            return False
+        if isinstance(w, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
+            return True
+        if isinstance(w, QComboBox) and w.isEditable():
+            return True
+        return False
 
     @staticmethod
     def _focus_is_text_input() -> bool:
-        fw = QApplication.focusWidget()
-        if fw is None:
-            return False
-        if isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
-            return True
-        if isinstance(fw, QComboBox) and fw.isEditable():
-            return True
-        return False
+        return AtomicStudioQtWindow._is_text_input_widget(QApplication.focusWidget())
 
     def keyPressEvent(self, event: Any) -> None:
         mods = event.modifiers()
@@ -566,6 +631,16 @@ class AtomicStudioQtWindow(
         )
         if not has_cmd_mod and not self._focus_is_text_input():
             key = event.key()
+            if (
+                key == Qt.Key.Key_Tab
+                and mods == Qt.KeyboardModifier.NoModifier
+                and not getattr(self, "_toggling_inspector", False)
+                and QApplication.activePopupWidget() is None
+                and QApplication.activeModalWidget() is None
+            ):
+                self.toggle_inspector()
+                event.accept()
+                return
             if key == Qt.Key.Key_R:
                 self._on_fit_view()
                 event.accept()
@@ -715,6 +790,12 @@ class AtomicStudioQtWindow(
 
     def closeEvent(self, event: Any) -> None:
         self._closing = True
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.removeEventFilter(self)
+            except Exception:
+                pass
         for tmr_attr in ("_key_preview_timer", "_inspect_debounce", "_traj_play_timer"):
             tmr = getattr(self, tmr_attr, None)
             if tmr is not None:
@@ -724,6 +805,10 @@ class AtomicStudioQtWindow(
                     pass
         if self._prompt_missing_blender:
             self.save_session_to()
+        try:
+            self._save_qsettings()
+        except Exception:
+            pass
         self._ai_login_watch_id += 1
         if hasattr(self, "welcome_widget") and hasattr(self.welcome_widget, "_timer"):
             self.welcome_widget._timer.stop()
