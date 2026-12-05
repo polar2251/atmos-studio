@@ -1891,6 +1891,439 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
+    def test_migrated_drop_effective_cli_preview_coalescing_and_axes_drag(self) -> None:
+        import json
+        import shutil
+        import tempfile
+        from PIL import Image
+        from PySide6.QtCore import QEvent, QMimeData, QPointF, QUrl, Qt
+        from PySide6.QtGui import QDropEvent, QMouseEvent
+        from atmos_studio.core import MATERIAL_FINISH_PRESETS
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+        from atmos_studio.qt_gui.window import N_WELCOME_FRAMES
+
+        cu_cif = Path(__file__).resolve().parents[1] / "examples" / "fcc_cu_bulk.cif"
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            cif = td / "bulk.cif"
+            shutil.copy2(cu_cif, cif)
+            view_json = td / "cam_view.json"
+            view_json.write_text(json.dumps({"rotation_quaternion": [1.0, 0.0, 0.0, 0.0], "ortho_scale": 10.0}), encoding="utf-8")
+            style_json = td / "my_style.json"
+            style_json.write_text(json.dumps({"elements": {}, "material": {}}), encoding="utf-8")
+            fake_blender = td / "blender_stub.exe"
+            fake_blender.write_text("stub", encoding="utf-8")
+            fake_png = td / "preview.png"
+            Image.new("RGBA", (64, 64), (200, 220, 240, 255)).save(fake_png)
+
+            win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+            preview_calls: list[dict] = []
+            win._preview_worker.request = lambda payload: preview_calls.append(dict(payload))  # type: ignore[method-assign]
+            try:
+                win.resize(900, 700)
+                win.show()
+                self.app.processEvents()
+
+                # Welcome emblem _tick advances frame_idx while visible
+                idx0 = win.welcome_widget.emblem_box.frame_idx
+                win.welcome_widget._tick()
+                self.assertEqual(win.welcome_widget.emblem_box.frame_idx, (idx0 + 1) % N_WELCOME_FRAMES)
+
+                # 1. dropEvent on [cif, view_json, style_json] -> entry_input, _collect_config, _view_file_value, combo_style
+                mime = QMimeData()
+                mime.setUrls([QUrl.fromLocalFile(str(cif)), QUrl.fromLocalFile(str(view_json)), QUrl.fromLocalFile(str(style_json))])
+                ev_drop = QDropEvent(QPointF(10, 10), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+                win.dropEvent(ev_drop)
+                ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
+                self.assertTrue(ok)
+                self.assertIn(cif.name, win.entry_input.text())
+                self.assertEqual(win._collect_config().input_path, str(cif))
+                self.assertEqual(win._view_file_value, str(view_json))
+                self.assertEqual(win.combo_style.currentText(), str(style_json))
+
+                # Switch to compact <=300-atom H2O scene for single-stage [640, 549] auto-preview & drag tests
+                h2o = {
+                    "symbols": ["O", "H", "H"],
+                    "positions": [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]],
+                    "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+                    "pbc": [True, True, True],
+                    "has_cell": True,
+                    "origin": [0.0, 0.0, 0.0],
+                }
+                win._structure_cache = dict(h2o)
+                win._base_structure_cache = dict(h2o)
+                win._structure_version += 1
+                win.combo_style.setCurrentText("studio")
+                win._explicit_style_active = False
+                win.entry_blender.setText(str(fake_blender))
+                win._blender_probe_failed = False
+                win._res_w = 1400
+                win._res_h = 1200
+                win.spin_samples.setValue(64)
+                preview_calls.clear()
+                win._rebuild_viewport(reset_camera=True, trigger_preview=True)
+                self.app.processEvents()
+
+                # 2. Auto-preview resolution=[640, 549], samples=8, _on_preview_done, stale seq discard, drag coalescing, geom_key vs scene_key
+                self.assertEqual(len(preview_calls), 1)
+                req1 = preview_calls[0]
+                self.assertEqual(req1["resolution"], [640, 549])
+                self.assertEqual(req1["samples"], 8)
+                seq1 = int(req1["seq"])
+
+                win._on_preview_done(seq1, str(fake_png))
+                self.app.processEvents()
+                self.assertTrue(win.viewport.has_blender_preview())
+
+                # Simulate viewport drag (>4px): clears Blender preview, invalidates seq1, emits 0 requests during drag
+                vp_w = max(200, win.viewport.width())
+                vp_h = max(200, win.viewport.height())
+                p_start = QPointF(vp_w * 0.5, vp_h * 0.5)
+                p_m1 = QPointF(vp_w * 0.5 + 12.0, vp_h * 0.5 + 6.0)
+                p_m2 = QPointF(vp_w * 0.5 + 22.0, vp_h * 0.5 + 14.0)
+                win.viewport.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress, p_start, p_start, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+                win.viewport.mouseMoveEvent(QMouseEvent(QEvent.Type.MouseMove, p_m1, p_m1, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+                win.viewport.mouseMoveEvent(QMouseEvent(QEvent.Type.MouseMove, p_m2, p_m2, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+                self.app.processEvents()
+                self.assertFalse(win.viewport.has_blender_preview())
+                self.assertGreater(win._preview_seq, seq1)
+                self.assertEqual(len(preview_calls), 1)
+
+                # Stale seq1 preview_done is ignored
+                win._on_preview_done(seq1, str(fake_png))
+                self.assertFalse(win.viewport.has_blender_preview())
+
+                # Release triggers req2 with identical geom_key & scene_key
+                win.viewport.mouseReleaseEvent(QMouseEvent(QEvent.Type.MouseButtonRelease, p_m2, p_m2, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+                self.app.processEvents()
+                self.assertEqual(len(preview_calls), 2)
+                req2 = preview_calls[1]
+                self.assertIsInstance(req2["view"], dict)
+                self.assertEqual(req2["geom_key"], req1["geom_key"])
+                self.assertEqual(req2["scene_key"], req1["scene_key"])
+
+                # Finish switch Studio -> Chalk preserves geom_key and changes scene_key, plus supports undo/redo
+                self.assertEqual(win.combo_texture.currentText(), "Studio")
+                win._history.clear()
+                win._record_history_snapshot()
+                win.combo_texture.setCurrentText("Chalk")
+                self.app.processEvents()
+                self.assertEqual(len(preview_calls), 3)
+                req3 = preview_calls[2]
+                self.assertEqual(req3["geom_key"], req1["geom_key"])
+                self.assertNotEqual(req3["scene_key"], req1["scene_key"])
+
+                # Undo/Redo combo_texture Studio <-> Chalk
+                win.undo()
+                self.app.processEvents()
+                self.assertEqual(win.combo_texture.currentText(), "Studio")
+                win.redo()
+                self.app.processEvents()
+                self.assertEqual(win.combo_texture.currentText(), "Chalk")
+
+                # 3. _effective_cfg_for_cli + render_snapshot_pil + finish roughness + custom element color + cell vectors
+                win._custom_element_colors["Cu"] = "#FF9900"
+                win.chk_cell_vectors.setChecked(True)
+                self.app.processEvents()
+                self.assertTrue(win._structure_cache["show_cell_vectors"])
+                self.assertTrue(win._vp_scene.show_cell_vectors)
+                eff = win._effective_cfg_for_cli(win._collect_config())
+                self.assertEqual(eff.view_mode, "file")
+                self.assertTrue(Path(eff.view_file).is_file())
+                style_out = json.loads(Path(eff.style).read_text(encoding="utf-8"))
+                self.assertAlmostEqual(style_out["material"]["roughness"], MATERIAL_FINISH_PRESETS["chalk"]["roughness"])
+                self.assertEqual(style_out["elements"]["colors"]["Cu"], "#FF9900")
+                struct_out = json.loads(Path(eff.input_path).read_text(encoding="utf-8"))
+                self.assertTrue(struct_out["show_cell_vectors"])
+                snap_pil = win.viewport.render_snapshot_pil()
+                self.assertGreaterEqual(snap_pil.width, 200)
+
+                # 4. Defaults, Metallic finish, Licorice keeping chk_show_atoms checked, chk_labels, draggable Reference Axes
+                win.combo_atom_style.setCurrentText("Van der Waals")
+                self.assertEqual(win.combo_atom_style.currentText(), "Van der Waals")
+                self.assertTrue(win.chk_show_cell.isChecked())
+                self.assertTrue(win.chk_show_axes.isChecked())
+                self.assertEqual(win._vp_scene.axes_pos, (0.12, 0.86))
+
+                win.combo_texture.setCurrentText("Metallic")
+                self.assertEqual(win.combo_texture.currentText(), "Metallic")
+                win.chk_show_atoms.setChecked(False)
+                win.combo_atom_style.setCurrentText("Licorice")
+                self.app.processEvents()
+                self.assertTrue(win.chk_show_atoms.isChecked())
+                self.assertEqual(win.slider_scale.value(), 45)
+                win.chk_labels.setChecked(True)
+                self.assertTrue(win._vp_scene.show_labels)
+
+                axes_moved_hits: list[bool] = []
+                win.viewport.axes_moved.connect(lambda: axes_moved_hits.append(True))
+                ax_center = win.viewport._axes_center()
+                self.assertIsNotNone(ax_center)
+                ax_cx, ax_cy, _ = ax_center
+                p_ax0 = QPointF(ax_cx, ax_cy)
+                p_ax1 = QPointF(win.viewport.width() * 0.78, max(80.0, win.viewport.height() * 0.22))
+                win.viewport.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress, p_ax0, p_ax0, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+                win.viewport.mouseMoveEvent(QMouseEvent(QEvent.Type.MouseMove, p_ax1, p_ax1, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+                win.viewport.mouseReleaseEvent(QMouseEvent(QEvent.Type.MouseButtonRelease, p_ax1, p_ax1, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+                self.app.processEvents()
+                self.assertGreater(win._vp_scene.axes_pos[0], 0.5)
+                self.assertLess(win._vp_scene.axes_pos[1], 0.5)
+                self.assertEqual(len(axes_moved_hits), 1)
+            finally:
+                win.close()
+                self.app.processEvents()
+
+    def test_migrated_selection_hbonds_spotlight_and_nonperiodic_pan(self) -> None:
+        import json
+        import tempfile
+        import numpy as np
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtTest import QTest
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            xyz = td / "mol.xyz"
+            xyz.write_text("4\n\nC 0 0 0\nH 1 0 0\nH -1 0 0\nO 0 0 3.5\n", encoding="utf-8")
+            sess_p = td / "recent_sess.json"
+
+            win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+            win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+            try:
+                win.resize(960, 720)
+                win.show()
+                self.app.processEvents()
+
+                # 5. Non-periodic .xyz hides LAMMPS type_map, replicate stays (1,1,1), Shift+Key_Right pans
+                win.open_path(str(xyz))
+                ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
+                self.assertTrue(ok)
+                self.assertTrue(win.lammps_row_widget.isHidden())
+                win._structure_cache = None
+                win.spin_rep_y.setValue(2)
+                win.spin_rep_z.setValue(2)
+                ok_rep = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
+                self.assertTrue(ok_rep)
+                self.assertEqual(win._collect_config().replicate, (1, 1, 1))
+                self.assertEqual(len(win._structure_cache["symbols"]), 4)
+
+                win.viewport.setFocus()
+                t_before = win._vp_scene.target.copy()
+                win.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier))
+                self.assertGreater(float(np.linalg.norm(win._vp_scene.target - t_before)), 0.1)
+
+                # 6. 1-based atom_list labels, slider_opacity -> "50%", lbl_measurement on chip click,
+                # AI z_range selection, Key_Escape clear, _recent_files session round-trip
+                labels = [str(win.atom_list.model().index(i, 0).data()) for i in range(win.atom_list.count())]
+                self.assertEqual(len(labels), 4)
+                self.assertIn("C1", labels[0])
+                self.assertIn("H2", labels[1])
+                self.assertIn("H3", labels[2])
+                self.assertIn("O4", labels[3])
+
+                win._on_element_chip_clicked("H", additive=False)
+                self.app.processEvents()
+                self.assertEqual(win._selected_atoms, {1, 2})
+                self.assertIn("Dist H2–H3: 2.000 Å", win.lbl_measurement.text())
+
+                win.chk_fade_unselected.setChecked(True)
+                win.slider_opacity.setValue(50)
+                self.app.processEvents()
+                self.assertEqual(win.lbl_opacity.text(), "50%")
+                eff_op = win._effective_cfg_for_cli(win._collect_config())
+                op_payload = json.loads(Path(eff_op.input_path).read_text(encoding="utf-8"))
+                self.assertEqual(op_payload["alphas"], [0.5, 1.0, 1.0, 0.5])
+
+                win.apply_ai_actions([{"action": "select_atoms", "mode": "z_range", "z_min": 2.0, "z_max": 4.0}])
+                self.app.processEvents()
+                self.assertEqual(win._selected_atoms, {3})
+                self.assertIn("O4:", win.lbl_measurement.text())
+
+                QTest.keyClick(win, Qt.Key.Key_Escape)
+                self.app.processEvents()
+                self.assertEqual(win._selected_atoms, set())
+
+                self.assertTrue(any(Path(p).name == "mol.xyz" for p in win._recent_files))
+                self.assertTrue(win.save_session_to(sess_p))
+                win._recent_files.clear()
+                win.load_session_from(sess_p)
+                self.assertTrue(any(Path(p).name == "mol.xyz" for p in win._recent_files))
+
+                # 7. chk_hbonds + ghost_start_index + combo_z_colormap + ViewportScene.show_output_mask
+                hb_ghost_struct = {
+                    "symbols": ["O", "H", "O", "H", "O", "H", "O", "H"],
+                    "positions": [
+                        [0.0, 0.0, 0.0],
+                        [0.98, 0.0, 0.0],
+                        [2.80, 0.0, 0.0],
+                        [3.78, 0.0, 0.0],
+                        [0.0, 0.0, 5.0],
+                        [0.98, 0.0, 5.0],
+                        [2.80, 0.0, 5.0],
+                        [3.78, 0.0, 5.0],
+                    ],
+                    "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+                    "pbc": [False, False, False],
+                    "has_cell": False,
+                    "origin": [0.0, 0.0, 0.0],
+                    "ghost_start_index": 4,
+                }
+                win._structure_cache = dict(hb_ghost_struct)
+                win._base_structure_cache = dict(hb_ghost_struct)
+                win._structure_version += 1
+                win.combo_bonds.setCurrentText("auto")
+                win.chk_hbonds.setChecked(True)
+                win.combo_z_colormap.setCurrentText("viridis")
+                self.app.processEvents()
+                self.assertEqual(win._structure_cache["ghost_start_index"], 4)
+                self.assertEqual(win._structure_cache["dashed_bonds"], [[1, 2], [5, 6]])
+                self.assertEqual(win._structure_cache["colors"][4:], ["#CBD5E1"] * 4)
+                self.assertIsNotNone(win._vp_scene.colormap_info)
+                eff_hb = win._effective_cfg_for_cli(win._collect_config())
+                hb_payload = json.loads(Path(eff_hb.input_path).read_text(encoding="utf-8"))
+                self.assertEqual(hb_payload["dashed_bonds"], [[1, 2], [5, 6]])
+
+                win._vp_scene.show_output_mask = True
+                self.assertTrue(win._vp_scene.show_output_mask)
+                win._vp_scene.show_output_mask = False
+                self.assertFalse(win._vp_scene.show_output_mask)
+
+                # 8. btn_sel_spot.click() (_apply_spotlight) + polyhedra _effective_cfg_for_cli
+                ads_struct = {
+                    "symbols": ["Cu", "Cu", "Cu", "C", "O"],
+                    "positions": [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0], [0.0, 2.5, 2.0], [0.0, 2.5, 4.0], [0.0, 2.5, 5.2]],
+                    "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+                    "pbc": [False, False, False],
+                    "has_cell": False,
+                    "origin": [0.0, 0.0, 0.0],
+                }
+                win._structure_cache = dict(ads_struct)
+                win._base_structure_cache = dict(ads_struct)
+                win._structure_version += 1
+                win._selected_atoms.clear()
+                win._rebuild_viewport(reset_camera=True, trigger_preview=False)
+                win.btn_sel_spot.click()
+                self.app.processEvents()
+                self.assertEqual(win._selected_atoms, {3, 4})
+                self.assertEqual(win._structure_cache["alphas"][3:], [1.0, 1.0])
+
+                # 8b. chk_polyhedra -> _effective_cfg_for_cli carries polyhedra
+                tio6_struct = {
+                    "symbols": ["Ti", "O", "O", "O", "O", "O", "O"],
+                    "positions": [
+                        [0.0, 0.0, 0.0],
+                        [2.0, 0.0, 0.0],
+                        [-2.0, 0.0, 0.0],
+                        [0.0, 2.0, 0.0],
+                        [0.0, -2.0, 0.0],
+                        [0.0, 0.0, 2.0],
+                        [0.0, 0.0, -2.0],
+                    ],
+                    "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+                    "pbc": [False, False, False],
+                    "has_cell": False,
+                    "origin": [0.0, 0.0, 0.0],
+                }
+                win._structure_cache = dict(tio6_struct)
+                win._base_structure_cache = dict(tio6_struct)
+                win._structure_version += 1
+                win.chk_polyhedra.setChecked(True)
+                self.app.processEvents()
+                self.assertEqual(len(win._structure_cache.get("polyhedra", [])), 1)
+                eff_poly = win._effective_cfg_for_cli(win._collect_config())
+                poly_payload = json.loads(Path(eff_poly.input_path).read_text(encoding="utf-8"))
+                self.assertEqual(len(poly_payload["polyhedra"]), 1)
+            finally:
+                win.close()
+                self.app.processEvents()
+
+    def test_migrated_missing_blender_stale_inspect_and_cancel_render(self) -> None:
+        import json
+        import tempfile
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+
+        # 9. Missing Blender: non-blocking startup status + QMessageBox.warning on _on_render()
+        with patch("atmos_studio.qt_gui.window.find_blender_executable", side_effect=FileNotFoundError("not found")):
+            win = AtomicStudioQtWindow(prompt_missing_blender=True, enable_welcome_cycles=False)
+            win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+            try:
+                win.resize(900, 700)
+                win.show()
+                self.app.processEvents()
+
+                self.assertEqual(win.entry_blender.text(), "")
+                self.assertTrue(win._blender_probe_failed)
+                self.assertIn("Blender not auto-detected", win.lbl_status.text())
+
+                with patch.object(QMessageBox, "warning") as mock_warn:
+                    win._on_render()
+                    mock_warn.assert_called_once()
+                    self.assertFalse(win._busy)
+
+                # 11. Stale async inspect discard via _on_inspect_done
+                with tempfile.TemporaryDirectory() as tmp:
+                    tp = Path(tmp)
+                    old_p = tp / "old.json"
+                    cur_p = tp / "cur.json"
+                    st_small = {
+                        "symbols": ["Cu", "O"],
+                        "positions": [[0.0, 0.0, 0.0], [1.9, 0.0, 0.0]],
+                        "cell": [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+                        "pbc": [True, True, True],
+                        "has_cell": True,
+                        "origin": [0.0, 0.0, 0.0],
+                    }
+                    st_big = {
+                        "symbols": ["Cu", "O", "Cu", "O"],
+                        "positions": [[0.0, 0.0, 0.0], [1.9, 0.0, 0.0], [4.0, 0.0, 0.0], [5.9, 0.0, 0.0]],
+                        "cell": [[8.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+                        "pbc": [True, True, True],
+                        "has_cell": True,
+                        "origin": [0.0, 0.0, 0.0],
+                    }
+                    old_p.write_text(json.dumps(st_small), encoding="utf-8")
+                    cur_p.write_text(json.dumps(st_big), encoding="utf-8")
+
+                    win.entry_input.setText(str(cur_p))
+                    win._inspect_seq = 5
+                    win._on_inspect_done(4, str(old_p), "STALE", [dict(st_small)], "")
+                    self.assertIsNone(win._structure_cache)
+                    win._on_inspect_done(5, str(cur_p), "FRESH", [dict(st_big)], "")
+                    self.assertEqual(win._structure_summary, "FRESH")
+                    assert win._structure_cache is not None
+                    self.assertEqual(len(win._structure_cache["symbols"]), 4)
+
+                # 12. btn_cancel_render visibility + _on_cancel_render() killing _active_render_proc
+                class _DummyProc:
+                    def __init__(self) -> None:
+                        self.killed = False
+
+                    def poll(self) -> None:
+                        return None
+
+                    def kill(self) -> None:
+                        self.killed = True
+
+                dummy = _DummyProc()
+                win._active_render_proc = dummy  # type: ignore[assignment]
+                win._set_busy(True, "Rendering...")
+                self.app.processEvents()
+                self.assertTrue(win.render_progress.isVisible())
+                self.assertTrue(win.btn_cancel_render.isVisible())
+                win._on_cancel_render()
+                self.assertTrue(dummy.killed)
+                self.assertTrue(win._render_cancelled)
+                win._set_busy(False, "Ready")
+                self.app.processEvents()
+                self.assertFalse(win.render_progress.isVisible())
+                self.assertFalse(win.btn_cancel_render.isVisible())
+            finally:
+                win.close()
+                self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

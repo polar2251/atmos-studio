@@ -18,6 +18,10 @@ import zipfile
 from pathlib import Path
 
 BLENDER_DOWNLOAD_URL = "https://www.blender.org/download/"
+_PYSIDE6_INSTALL_GUIDANCE = (
+    "ATMOS Desktop GUI requires PySide6 and PyOpenGL. "
+    'Install with: pip install PySide6  (or: pip install "atmos-studio[qt]")'
+)
 
 
 def package_dir() -> Path:
@@ -1494,23 +1498,29 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
         tmp_path = Path(tmpdir)
         entry_py = tmp_path / "launch_studio.py"
         entry_py.write_text(
-            "import os, sys, traceback\n"
+            "import sys, traceback\n"
             "from pathlib import Path\n\n"
             "def _boot() -> int:\n"
             "    raw = sys.argv[1:]\n"
             "    if len(raw) >= 2 and raw[0] == '-m' and raw[1] == 'atmos_studio.cli':\n"
             "        from atmos_studio.cli import main as cli_main\n"
             "        return cli_main(raw[2:])\n"
-            "    if '--tk' in raw or os.environ.get('ATMOS_GUI_BACKEND', '').strip().lower() == 'tk':\n"
-            "        from atmos_studio.gui import main as gui_main\n"
-            "        return gui_main(raw)\n"
             "    import argparse\n"
             "    p = argparse.ArgumentParser(add_help=False)\n"
             "    p.add_argument('input', nargs='?', default=None)\n"
             "    p.add_argument('--style', default=None)\n"
             "    p.add_argument('--view', default=None)\n"
             "    ns, _ = p.parse_known_args(raw)\n"
-            "    from atmos_studio.qt_gui import launch_qt_gui\n"
+            "    try:\n"
+            "        from atmos_studio.qt_gui import HAS_PYSIDE6, launch_qt_gui\n"
+            "    except ImportError:\n"
+            "        HAS_PYSIDE6 = False\n"
+            "        launch_qt_gui = None\n"
+            "    if not HAS_PYSIDE6 or launch_qt_gui is None:\n"
+            f"        msg = {_PYSIDE6_INSTALL_GUIDANCE!r}\n"
+            "        if sys.stderr is not None:\n"
+            "            print(msg, file=sys.stderr)\n"
+            "        raise RuntimeError(msg)\n"
             "    return launch_qt_gui(initial_input=ns.input, initial_style=ns.style, initial_view=ns.view)\n\n"
             "if __name__ == '__main__':\n"
             "    try:\n"
@@ -1575,8 +1585,6 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "atmos_studio",
             "--hidden-import",
             "atmos_studio.cli",
-            "--hidden-import",
-            "atmos_studio.gui",
             "--hidden-import",
             "atmos_studio.convert",
             "--hidden-import",
@@ -1881,37 +1889,45 @@ def cmd_install_desktop(args: argparse.Namespace) -> int:
     return 0
 
 
+def _launch_qt_desktop_gui(
+    *,
+    initial_input: str | None = None,
+    initial_style: str | None = None,
+    initial_view: str | None = None,
+) -> int:
+    try:
+        from atmos_studio.qt_gui import HAS_PYSIDE6, launch_qt_gui
+    except ImportError:
+        HAS_PYSIDE6 = False
+        launch_qt_gui = None  # type: ignore[assignment]
+    if not HAS_PYSIDE6 or launch_qt_gui is None:
+        if sys.stderr is not None:
+            print(_PYSIDE6_INSTALL_GUIDANCE, file=sys.stderr)
+        return 1
+    return int(
+        launch_qt_gui(
+            initial_input=initial_input,
+            initial_style=initial_style,
+            initial_view=initial_view,
+        )
+    )
+
+
 def cmd_gui(args: argparse.Namespace) -> int:
     """Launch the standalone desktop GUI client."""
-    backend = getattr(args, "backend", "auto")
+    _ = getattr(args, "backend", "auto")
     initial = str(args.input) if args.input else None
     init_style = str(args.style) if getattr(args, "style", None) else None
     init_view = str(args.view) if getattr(args, "view", None) else None
-    if backend in ("auto", "qt"):
-        try:
-            from atmos_studio.qt_gui import HAS_PYSIDE6, launch_qt_gui
-
-            if HAS_PYSIDE6:
-                return launch_qt_gui(initial_input=initial, initial_style=init_style, initial_view=init_view)
-            if backend == "qt":
-                raise RuntimeError("PySide6 backend requested but PySide6 is not installed.")
-        except Exception:
-            if backend == "qt":
-                raise
-
-    try:
-        from atmos_studio.gui import launch_gui
-    except ModuleNotFoundError as exc:
-        raise RuntimeError(
-            "Desktop GUI requires PySide6 (recommended) or Tkinter. "
-            "Install with: pip install --upgrade PySide6 PyOpenGL"
-        ) from exc
-
-    return launch_gui(initial_input=initial)
+    return _launch_qt_desktop_gui(
+        initial_input=initial,
+        initial_style=init_style,
+        initial_view=init_view,
+    )
 
 
 def gui_main(argv: list[str] | None = None) -> int:
-    """Entry point for GUI scripts (launches Qt OpenGL Studio without importing Tkinter upfront)."""
+    """Entry point for GUI scripts (launches the PySide6 + OpenGL desktop Studio)."""
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if len(raw_argv) >= 2 and raw_argv[0] == "-m" and raw_argv[1] in ("atmos_studio.cli", "atmos_studio.cli"):
         return main(raw_argv[2:])
@@ -1919,32 +1935,12 @@ def gui_main(argv: list[str] | None = None) -> int:
     parser.add_argument("input", nargs="?", default=None, help="Optional structure file to prefill")
     parser.add_argument("--style", default=None, help="Optional initial style name or style.json path")
     parser.add_argument("--view", default=None, help="Optional initial view.json path")
-    parser.add_argument("--tk", action="store_true", help="Force legacy Tkinter desktop UI")
     args = parser.parse_args(raw_argv)
-    if not args.tk:
-        try:
-            from atmos_studio.qt_gui import HAS_PYSIDE6, launch_qt_gui
-
-            if HAS_PYSIDE6:
-                return launch_qt_gui(
-                    initial_input=args.input,
-                    initial_style=args.style,
-                    initial_view=args.view,
-                )
-        except ImportError:
-            pass
-        except Exception:
-            import traceback
-
-            traceback.print_exc(file=sys.stderr)
-    try:
-        from atmos_studio.gui import launch_gui
-    except ModuleNotFoundError as exc:
-        raise RuntimeError(
-            "Desktop GUI requires PySide6 (recommended) or Tkinter. "
-            "Install with: pip install --upgrade PySide6 PyOpenGL"
-        ) from exc
-    return launch_gui(initial_input=args.input)
+    return _launch_qt_desktop_gui(
+        initial_input=args.input,
+        initial_style=args.style,
+        initial_view=args.view,
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2153,9 +2149,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_gui.add_argument("--view", default=None, help="Optional initial view.json path")
     p_gui.add_argument(
         "--backend",
-        choices=["auto", "qt", "tk"],
+        choices=["auto", "qt"],
         default="auto",
-        help="Desktop GUI toolkit backend (default: auto -> PySide6/OpenGL with Tk fallback)",
+        help="Desktop GUI toolkit backend (default: auto -> PySide6 + OpenGL)",
     )
     p_gui.set_defaults(func=cmd_gui)
 
