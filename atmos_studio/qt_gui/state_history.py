@@ -1,0 +1,713 @@
+"""State persistence, session/settings serialization, and undo/redo history mixin."""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+import sys
+from typing import Any
+
+import numpy as np
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+
+from atmos_studio.core import (
+    extract_input_path,
+    JOURNAL_PRESETS,
+    load_gui_session,
+    save_gui_session,
+)
+from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
+
+
+def _win_attr(name: str, default: Any) -> Any:
+    """Resolve *name* from ``atmos_studio.qt_gui.window`` at call time for mock.patch compatibility."""
+    win_mod = sys.modules.get("atmos_studio.qt_gui.window")
+    if win_mod is not None and hasattr(win_mod, name):
+        return getattr(win_mod, name)
+    return default
+
+
+# Default visibility for the Examples tab (toggled interactively in Settings)
+ENABLE_DEV_TAB: bool = True
+
+
+FACTORY_DEFAULTS: dict[str, Any] = {
+    "show_examples_tab": bool(ENABLE_DEV_TAB),
+    "backdrop": "Dark",
+    "save_bg": "Transparent",
+    "atom_style": "Van der Waals",
+    "texture": "Studio",
+    "palette": "jmol",
+    "resolution_preset": "1400×1400",
+    "samples": 64,
+    "show_cell": True,
+    "show_axes": True,
+    "show_scale_bar": True,
+    "show_legend": False,
+    "auto_preview": True,
+    "show_selection_outline": True,
+    "adaptive_drag_lod": True,
+    "traj_bond_mode": "Auto",
+}
+
+
+def _deep_merge_dict(dst: dict[str, Any], src: dict[str, Any]) -> dict[str, Any]:
+    """Recursively merge ``src`` overrides into ``dst`` in place."""
+    for k, v in src.items():
+        if isinstance(v, dict) and isinstance(dst.get(k), dict):
+            _deep_merge_dict(dst[k], v)
+        else:
+            dst[k] = copy.deepcopy(v)
+    return dst
+
+
+class StateHistoryMixin:
+    """Session, settings, companion pack, and undo/redo history mixin."""
+
+    def _on_save_view_json(self) -> None:
+        if self._vp_scene is None:
+            self._flash_status("Load or drop a structure first to save view.json")
+            return
+        path, _ = _win_attr("QFileDialog", QFileDialog).getSaveFileName(self, "Save view.json", "view.json", "JSON files (*.json)")
+        if not path:
+            return
+        payload = self._vp_scene.to_view_dict(self._res_w, self._res_h)
+        try:
+            Path(path).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        except OSError as exc:
+            self._flash_status(f"Failed to save view: {exc}", 3600)
+            _win_attr("QMessageBox", QMessageBox).warning(self, "Save view.json", f"Could not write {path}:\n{exc}")
+            return
+        self._view_file_value = path
+        self._flash_status(f"Saved view -> {Path(path).name}")
+
+    def _on_save_companion_pack(self) -> None:
+        if self._vp_scene is None or self._structure_cache is None:
+            self._flash_status("Load a structure first before saving a companion pack")
+            return
+        try:
+            self.save_companion_pack()
+        except OSError as exc:
+            self._flash_status(f"Failed to save companion pack: {exc}", 3600)
+            _win_attr("QMessageBox", QMessageBox).warning(self, "Save Companion Pack", f"Could not write companion files:\n{exc}")
+
+    def save_companion_pack(self, out_dir: Path | None = None) -> tuple[Path, Path, str]:
+        """Export paired ``<stem>.style.json`` and ``<stem>.view.json`` and copy CLI command."""
+        if self._vp_scene is None or self._structure_cache is None:
+            raise RuntimeError("Load a structure before saving a companion pack.")
+        raw_inp = extract_input_path(self.entry_input.text()).strip()
+        in_path = Path(raw_inp).expanduser() if raw_inp else Path("structure.cif")
+        target_dir = Path(out_dir) if out_dir is not None else in_path.parent
+        target_dir.mkdir(parents=True, exist_ok=True)
+        stem = in_path.stem or "structure"
+        style_path = target_dir / f"{stem}.style.json"
+        view_path = target_dir / f"{stem}.view.json"
+        style_dict = self._resolve_style_dict(for_dark_bg=(self.save_bg_mode == "dark"))
+        view_dict = self._vp_scene.to_view_dict(self._res_w, self._res_h)
+        style_path.write_text(json.dumps(style_dict, indent=2, ensure_ascii=False), encoding="utf-8")
+        view_path.write_text(json.dumps(view_dict, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        r_scale, b_mode, b_col = self._effective_bonds_and_scale()
+        cmd_parts = [
+            "atmos",
+            "render",
+            f'"{in_path}"',
+            "--style",
+            f'"{style_path}"',
+            "--view",
+            f'"{view_path}"',
+            "--resolution",
+            f"{self._res_w}x{self._res_h}",
+            "--dpi",
+            str(self._target_dpi),
+            "--samples",
+            str(int(self.spin_samples.value())),
+        ]
+        if b_mode and b_mode != "style":
+            cmd_parts.extend(["--bonds", b_mode])
+        if b_col and b_col != "style":
+            cmd_parts.extend(["--bond-color", b_col])
+        if abs(r_scale - 1.0) > 1e-3:
+            cmd_parts.extend(["--radius-scale", f"{r_scale:.2f}"])
+        if not self.chk_show_cell.isChecked():
+            cmd_parts.append("--no-cell")
+        pal = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
+        if pal and pal != "jmol":
+            cmd_parts.extend(["--palette", pal])
+        cli_cmd = " ".join(cmd_parts)
+        cb = _win_attr("QApplication", QApplication).clipboard()
+        if cb is not None:
+            cb.setText(cli_cmd)
+        self._flash_status(f"Saved pack {style_path.name} + {view_path.name} (CLI copied)")
+        return style_path, view_path, cli_cmd
+
+    def capture_settings_dict(self) -> dict[str, Any]:
+        """Return editable interface & Studio default preferences."""
+        bd_cur = self._user_backdrop_choice or self.combo_backdrop.currentText()
+        if bd_cur not in ("Dark", "White", "Transparent"):
+            bd_cur = "Dark"
+        sb_cur = self.combo_save_bg.currentText()
+        if sb_cur not in ("Transparent", "Dark", "White"):
+            sb_cur = "Transparent"
+        return {
+            "show_examples_tab": bool(self._show_examples_tab),
+            "backdrop": bd_cur,
+            "save_bg": sb_cur,
+            "atom_style": self.combo_atom_style.currentText() if hasattr(self, "combo_atom_style") else _win_attr("FACTORY_DEFAULTS", FACTORY_DEFAULTS)["atom_style"],
+            "texture": self.combo_texture.currentText(),
+            "palette": self.combo_palette.currentText() if hasattr(self, "combo_palette") else _win_attr("FACTORY_DEFAULTS", FACTORY_DEFAULTS)["palette"],
+            "resolution_preset": self.combo_resolution.currentText(),
+            "samples": int(self.spin_samples.value()),
+            "show_cell": bool(self.chk_show_cell.isChecked()) if hasattr(self, "chk_show_cell") else True,
+            "show_axes": bool(self.chk_show_axes.isChecked()) if hasattr(self, "chk_show_axes") else True,
+            "show_scale_bar": bool(self.chk_scale_bar.isChecked()) if hasattr(self, "chk_scale_bar") else True,
+            "show_legend": bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
+            "auto_preview": bool(self.chk_auto_preview.isChecked()),
+            "show_selection_outline": bool(self.chk_selection_outline.isChecked()) if hasattr(self, "chk_selection_outline") else True,
+            "adaptive_drag_lod": bool(getattr(self.viewport, "adaptive_drag_lod", True)) if hasattr(self, "viewport") else True,
+            "traj_bond_mode": str(getattr(self, "_traj_bond_mode", _win_attr("FACTORY_DEFAULTS", FACTORY_DEFAULTS)["traj_bond_mode"])),
+        }
+
+    def apply_settings_dict(self, cfg: dict[str, Any], *, persist: bool = False) -> None:
+        """Apply interface & Studio defaults to active controls, canvas, and optionally session file."""
+        if not isinstance(cfg, dict):
+            return
+        self.apply_session_dict(cfg)
+        if self._structure_cache is not None:
+            self._rebuild_viewport(reset_camera=False, trigger_preview=True)
+        if persist:
+            self.save_session_to()
+        self._flash_status("Settings applied")
+
+    def capture_session_dict(self) -> dict[str, Any]:
+        """Serialize persistent Studio UI preferences for cross-session continuity."""
+        return {
+            "version": 1,
+            "show_examples_tab": bool(self._show_examples_tab),
+            "style": self.combo_style.currentText(),
+            "atom_style": self.combo_atom_style.currentText() if hasattr(self, "combo_atom_style") else "Van der Waals",
+            "texture": self.combo_texture.currentText(),
+            "palette": self.combo_palette.currentText() if hasattr(self, "combo_palette") else "jmol",
+            "backdrop": self._user_backdrop_choice or self.combo_backdrop.currentText(),
+            "custom_bg_image": self._custom_bg_image_path,
+            "save_bg": self.combo_save_bg.currentText(),
+            "custom_save_bg_image": self._custom_save_bg_image_path,
+            "resolution_preset": self.combo_resolution.currentText(),
+            "samples": int(self.spin_samples.value()),
+            "show_cell": bool(self.chk_show_cell.isChecked()) if hasattr(self, "chk_show_cell") else True,
+            "show_axes": bool(self.chk_show_axes.isChecked()) if hasattr(self, "chk_show_axes") else True,
+            "show_scale_bar": bool(self.chk_scale_bar.isChecked()) if hasattr(self, "chk_scale_bar") else True,
+            "show_legend": bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
+            "auto_preview": bool(self.chk_auto_preview.isChecked()),
+            "show_selection_outline": bool(self.chk_selection_outline.isChecked()) if hasattr(self, "chk_selection_outline") else True,
+            "adaptive_drag_lod": bool(getattr(self.viewport, "adaptive_drag_lod", True)) if hasattr(self, "viewport") else True,
+            "traj_bond_mode": str(getattr(self, "_traj_bond_mode", _win_attr("FACTORY_DEFAULTS", FACTORY_DEFAULTS)["traj_bond_mode"])),
+            "z_depth_fade": bool(self.chk_z_depth_fade.isChecked()) if hasattr(self, "chk_z_depth_fade") else False,
+            "type_map": self.entry_type_map.text().strip() if hasattr(self, "entry_type_map") else "",
+            "last_input": extract_input_path(self.entry_input.text()).strip(),
+            "recent_files": list(self._recent_files[:8]),
+            "camera_bookmarks": copy.deepcopy(self._camera_bookmarks),
+        }
+
+    def apply_session_dict(self, data: dict[str, Any]) -> None:
+        """Restore Studio UI preferences from a session dict without failing on unknown keys."""
+        if not isinstance(data, dict) or not data:
+            return
+        widgets = (
+            self.combo_style,
+            self.combo_atom_style,
+            self.combo_texture,
+            self.combo_palette,
+            self.combo_backdrop,
+            self.combo_save_bg,
+            self.combo_resolution,
+            self.spin_samples,
+            self.chk_show_cell,
+            self.chk_show_axes,
+            self.chk_scale_bar,
+            self.chk_show_legend,
+            self.chk_auto_preview,
+            self.chk_selection_outline,
+            self.chk_z_depth_fade,
+        )
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            if "show_examples_tab" in data:
+                self.set_examples_tab_visible(bool(data["show_examples_tab"]))
+            st = str(data.get("style", "")).strip()
+            if st and self.combo_style.findText(st) >= 0:
+                self.combo_style.setCurrentText(st)
+            ast = str(data.get("atom_style", "")).strip()
+            if ast and self.combo_atom_style.findText(ast) >= 0:
+                self.combo_atom_style.setCurrentText(ast)
+                self.chk_show_atoms.blockSignals(True)
+                self.chk_show_atoms.setChecked(True)
+                self.chk_show_atoms.blockSignals(False)
+                self.slider_scale.blockSignals(True)
+                self.combo_bonds.blockSignals(True)
+                if ast == "Van der Waals":
+                    self.slider_scale.setValue(100)
+                    self.lbl_scale.setText("1.00×")
+                    self.combo_bonds.setCurrentText("none")
+                elif ast == "Licorice":
+                    self.slider_scale.setValue(45)
+                    self.lbl_scale.setText("0.45×")
+                    self.combo_bonds.setCurrentText("table")
+                else:
+                    self.slider_scale.setValue(100)
+                    self.lbl_scale.setText("1.00×")
+                    self.combo_bonds.setCurrentText("style")
+                self.slider_scale.blockSignals(False)
+                self.combo_bonds.blockSignals(False)
+            tx = str(data.get("texture", "")).strip()
+            if tx and self.combo_texture.findText(tx) >= 0:
+                self.combo_texture.setCurrentText(tx)
+            pal = str(data.get("palette", "")).strip()
+            if pal and self.combo_palette.findText(pal) >= 0:
+                self.combo_palette.setCurrentText(pal)
+            cbg = str(data.get("custom_bg_image", "") or "").strip()
+            if cbg and Path(cbg).is_file():
+                self.set_custom_background_image(cbg, target="viewport")
+            csbg = str(data.get("custom_save_bg_image", "") or "").strip()
+            if csbg and Path(csbg).is_file():
+                try:
+                    from PIL import Image
+
+                    self._custom_save_bg_image_path = csbg
+                    self._custom_save_bg_pil = Image.open(csbg).convert("RGBA")
+                except Exception:
+                    pass
+            bd = str(data.get("backdrop", "")).strip()
+            if bd and self.combo_backdrop.findText(bd) >= 0:
+                if bd.lower() != "custom image..." or self._custom_bg_pil is not None:
+                    self._user_backdrop_choice = bd
+                    self.combo_backdrop.setCurrentText(bd)
+                    self.welcome_widget.set_backdrop_mode(self.backdrop_mode)
+                    self.viewport.set_backdrop_mode(self.backdrop_mode)
+            self._sync_backdrop_dots()
+            sb = str(data.get("save_bg", "")).strip()
+            if sb and self.combo_save_bg.findText(sb) >= 0:
+                if sb.lower() != "custom image..." or self._custom_save_bg_pil is not None or self._custom_bg_pil is not None:
+                    self.combo_save_bg.setCurrentText(sb)
+            self._sync_save_bg_menu_checks()
+            rp = str(data.get("resolution_preset", "")).strip()
+            if rp and rp in JOURNAL_PRESETS and self.combo_resolution.findText(rp) >= 0:
+                self.combo_resolution.setCurrentText(rp)
+                w, h, dpi = JOURNAL_PRESETS[rp]
+                self._res_w, self._res_h, self._target_dpi = w, h, dpi
+            if "samples" in data:
+                self.spin_samples.setValue(max(1, min(512, int(data["samples"]))))
+            if "show_cell" in data:
+                self.chk_show_cell.setChecked(bool(data["show_cell"]))
+            if "show_axes" in data:
+                self.chk_show_axes.setChecked(bool(data["show_axes"]))
+            if "show_scale_bar" in data:
+                self.chk_scale_bar.setChecked(bool(data["show_scale_bar"]))
+            if "show_legend" in data:
+                self.chk_show_legend.setChecked(bool(data["show_legend"]))
+            if "auto_preview" in data:
+                self.chk_auto_preview.setChecked(bool(data["auto_preview"]))
+            if "show_selection_outline" in data:
+                self.chk_selection_outline.setChecked(bool(data["show_selection_outline"]))
+            if "z_depth_fade" in data:
+                self.chk_z_depth_fade.setChecked(bool(data["z_depth_fade"]))
+            if "adaptive_drag_lod" in data and hasattr(self, "viewport"):
+                self.viewport.set_adaptive_drag_lod(bool(data["adaptive_drag_lod"]))
+            if "traj_bond_mode" in data:
+                tbm = str(data["traj_bond_mode"]).strip()
+                if tbm in ("Auto", "Dynamic", "Fixed"):
+                    self._traj_bond_mode = tbm
+                    if hasattr(self, "combo_traj_bond_mode"):
+                        self.combo_traj_bond_mode.blockSignals(True)
+                        self.combo_traj_bond_mode.setCurrentText(tbm)
+                        self.combo_traj_bond_mode.blockSignals(False)
+            tm = str(data.get("type_map", "") or "").strip()
+            if tm and hasattr(self, "entry_type_map"):
+                self.entry_type_map.setText(tm)
+            rec = data.get("recent_files")
+            if isinstance(rec, list):
+                for rp_item in reversed(rec[:8]):
+                    if isinstance(rp_item, str) and rp_item.strip():
+                        self._add_recent_file(rp_item.strip())
+            bms = data.get("camera_bookmarks")
+            if isinstance(bms, dict):
+                cleaned_bms: dict[str, dict[str, Any]] = {}
+                for k_bm, v_bm in bms.items():
+                    if str(k_bm) in ("1", "2", "3") and isinstance(v_bm, dict):
+                        cleaned_bms[str(k_bm)] = copy.deepcopy(v_bm)
+                self._camera_bookmarks = cleaned_bms
+                self._refresh_bookmark_buttons()
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+
+    def save_session_to(self, path: Path | None = None) -> bool:
+        return _win_attr("save_gui_session", save_gui_session)(self.capture_session_dict(), path=path)
+
+    def load_session_from(self, path: Path | None = None) -> dict[str, Any]:
+        data = _win_attr("load_gui_session", load_gui_session)(path=path)
+        if data:
+            self.apply_session_dict(data)
+        return data
+
+    def _capture_undo_state(self) -> dict[str, Any]:
+        snap: dict[str, Any] = {
+            "style": self.combo_style.currentText(),
+            "texture": self.combo_texture.currentText(),
+            "atom_style": self.combo_atom_style.currentText(),
+            "palette": self.combo_palette.currentText() if hasattr(self, "combo_palette") else "jmol",
+            "bonds": self.combo_bonds.currentText(),
+            "bond_color": self.combo_bond_color.currentText(),
+            "scale": int(self.slider_scale.value()),
+            "show_atoms": bool(self.chk_show_atoms.isChecked()),
+            "show_cell": bool(self.chk_show_cell.isChecked()),
+            "show_axes": bool(self.chk_show_axes.isChecked()),
+            "show_cell_vectors": bool(self.chk_cell_vectors.isChecked()),
+            "show_polyhedra": bool(self.chk_polyhedra.isChecked()),
+            "poly_alpha": int(self.slider_poly_alpha.value()) if hasattr(self, "slider_poly_alpha") else 36,
+            "show_scale_bar": bool(self.chk_scale_bar.isChecked()),
+            "show_hbonds": bool(self.chk_hbonds.isChecked()),
+            "show_labels": bool(self.chk_labels.isChecked()),
+            "show_legend": bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
+            "depth_fog": bool(self.chk_depth_fog.isChecked()) if hasattr(self, "chk_depth_fog") else False,
+            "vectors": self.combo_vectors.currentText() if hasattr(self, "combo_vectors") else "none",
+            "vector_scale": int(self.slider_vector_scale.value()) if hasattr(self, "slider_vector_scale") else 100,
+            "z_depth_fade": bool(self.chk_z_depth_fade.isChecked()) if hasattr(self, "chk_z_depth_fade") else False,
+            "slice_mode": self.combo_slice_mode.currentText() if hasattr(self, "combo_slice_mode") else "none",
+            "slice_depth": int(self.slider_slice_depth.value()) if hasattr(self, "slider_slice_depth") else 100,
+            "z_colormap": self.combo_z_colormap.currentText() if hasattr(self, "combo_z_colormap") else "none",
+            "backdrop": self.combo_backdrop.currentText(),
+            "save_bg": self.combo_save_bg.currentText(),
+            "resolution": [int(self._res_w), int(self._res_h), int(self._target_dpi)],
+            "resolution_preset": self.combo_resolution.currentText(),
+            "samples": int(self.spin_samples.value()),
+            "selected_atoms": sorted(self._selected_atoms),
+            "selection_order": list(self._selection_order),
+            "opacity": int(self.slider_opacity.value()),
+            "fade_selected": bool(self.chk_fade_selected.isChecked()),
+            "fade_unselected": bool(self.chk_fade_unselected.isChecked()),
+            "show_selection_outline": bool(self.chk_selection_outline.isChecked()),
+            "light_atoms": sorted(self._light_atom_indices),
+            "light_color": self._light_custom_color,
+            "light_power": int(self.slider_light_power.value()),
+            "light_halo": int(self.slider_light_halo.value()),
+            "dof_enabled": bool(self.chk_dof.isChecked()),
+            "dof_focus_slider": int(self.slider_dof_focus.value()),
+            "dof_blur_slider": int(self.slider_dof_blur.value()),
+            "dof_focus_atoms": sorted(self._dof_focus_atoms),
+            "custom_element_colors": dict(self._custom_element_colors),
+            "custom_atom_colors": {int(k): str(v) for k, v in self._custom_atom_colors.items()},
+            "custom_atom_materials": {int(k): str(v) for k, v in self._custom_atom_materials.items()},
+            "custom_atom_styles": {int(k): str(v) for k, v in self._custom_atom_styles.items()},
+            "ai_style_overrides": copy.deepcopy(self._ai_style_overrides),
+            "annotations": copy.deepcopy(self._annotations),
+            "key_light_azimuth": self._key_light_azimuth,
+            "key_light_elevation": self._key_light_elevation,
+        }
+        if self._vp_scene is not None:
+            cam_d: dict[str, Any] = {
+                "quat": [round(float(v), 6) for v in self._vp_scene.quat],
+                "ortho_scale": round(float(self._vp_scene.ortho_scale), 6),
+                "target": [round(float(v), 6) for v in self._vp_scene.target],
+                "camera_type": str(self._vp_scene.camera_type or "ORTHO"),
+                "camera_lens": round(float(self._vp_scene.camera_lens), 4),
+                "dof_fstop": self._vp_scene.dof_fstop,
+                "axes_pos": [round(float(v), 4) for v in self._vp_scene.axes_pos],
+                "legend_pos": [round(float(v), 4) for v in self._vp_scene.legend_pos],
+            }
+            if self._vp_scene.camera_location is not None:
+                cam_d["camera_location"] = [round(float(v), 6) for v in self._vp_scene.camera_location]
+            snap["camera"] = cam_d
+        return snap
+
+    def _record_history_snapshot(self) -> None:
+        if self._restoring_history or self._structure_cache is None:
+            return
+        self._history.push(self._capture_undo_state())
+
+    def _apply_undo_state(self, snap: dict[str, Any]) -> None:
+        self._restoring_history = True
+        try:
+            widgets = (
+                self.combo_style,
+                self.combo_texture,
+                self.combo_atom_style,
+                self.combo_palette,
+                self.combo_bonds,
+                self.combo_bond_color,
+                self.slider_scale,
+                self.chk_show_atoms,
+                self.chk_show_cell,
+                self.chk_show_axes,
+                self.chk_cell_vectors,
+                self.chk_polyhedra,
+                self.slider_poly_alpha,
+                self.chk_scale_bar,
+                self.chk_hbonds,
+                self.chk_labels,
+                self.chk_show_legend,
+                self.chk_depth_fog,
+                self.combo_vectors,
+                self.slider_vector_scale,
+                self.chk_z_depth_fade,
+                self.combo_slice_mode,
+                self.slider_slice_depth,
+                self.combo_z_colormap,
+                self.combo_resolution,
+                self.spin_samples,
+                self.combo_backdrop,
+                self.combo_save_bg,
+                self.slider_opacity,
+                self.chk_fade_selected,
+                self.chk_fade_unselected,
+                self.chk_selection_outline,
+                self.slider_light_power,
+                self.slider_light_halo,
+                self.chk_dof,
+                self.slider_dof_focus,
+                self.slider_dof_blur,
+            )
+            for w in widgets:
+                w.blockSignals(True)
+            self.combo_style.setCurrentText(str(snap.get("style", "default")))
+            self.combo_texture.setCurrentText(str(snap.get("texture", "Studio")))
+            self.combo_atom_style.setCurrentText(str(snap.get("atom_style", "Van der Waals")))
+            self.combo_palette.setCurrentText(str(snap.get("palette", "jmol")))
+            self.combo_bonds.setCurrentText(str(snap.get("bonds", "none")))
+            self.combo_bond_color.setCurrentText(str(snap.get("bond_color", "style")))
+            self.slider_scale.setValue(int(snap.get("scale", 100)))
+            self.lbl_scale.setText(f"{self.slider_scale.value() / 100.0:.2f}×")
+            self.chk_show_atoms.setChecked(bool(snap.get("show_atoms", True)))
+            self.chk_show_cell.setChecked(bool(snap.get("show_cell", True)))
+            self.chk_show_axes.setChecked(bool(snap.get("show_axes", True)))
+            self.chk_cell_vectors.setChecked(bool(snap.get("show_cell_vectors", False)))
+            self.chk_polyhedra.setChecked(bool(snap.get("show_polyhedra", False)))
+            self.slider_poly_alpha.setValue(int(snap.get("poly_alpha", 36)))
+            self.lbl_poly_alpha.setText(f"{self.slider_poly_alpha.value()}%")
+            self.chk_scale_bar.setChecked(bool(snap.get("show_scale_bar", True)))
+            self.chk_hbonds.setChecked(bool(snap.get("show_hbonds", False)))
+            self.chk_labels.setChecked(bool(snap.get("show_labels", False)))
+            self.chk_show_legend.setChecked(bool(snap.get("show_legend", False)))
+            self.chk_depth_fog.setChecked(bool(snap.get("depth_fog", False)))
+            self.combo_vectors.setCurrentText(str(snap.get("vectors", "none")))
+            self.slider_vector_scale.setValue(int(snap.get("vector_scale", 100)))
+            self.lbl_vector_scale.setText(f"{self.slider_vector_scale.value() / 100.0:.2f}×")
+            self.chk_z_depth_fade.setChecked(bool(snap.get("z_depth_fade", False)))
+            self.combo_slice_mode.setCurrentText(str(snap.get("slice_mode", "none")))
+            self.slider_slice_depth.setValue(int(snap.get("slice_depth", 100)))
+            self.lbl_slice_depth.setText(f"{self.slider_slice_depth.value()}%")
+            self.combo_z_colormap.setCurrentText(str(snap.get("z_colormap", "none")))
+            rp_val = str(snap.get("resolution_preset", "")).strip()
+            if rp_val and self.combo_resolution.findText(rp_val) >= 0:
+                self.combo_resolution.setCurrentText(rp_val)
+            res_vals = snap.get("resolution")
+            if isinstance(res_vals, list) and len(res_vals) == 3:
+                self._res_w = max(16, int(res_vals[0]))
+                self._res_h = max(16, int(res_vals[1]))
+                self._target_dpi = max(72, int(res_vals[2]))
+            if "samples" in snap:
+                self.spin_samples.setValue(max(1, min(512, int(snap["samples"]))))
+            bd_val = snap.get("backdrop")
+            if isinstance(bd_val, str) and self.combo_backdrop.findText(bd_val) >= 0:
+                if bd_val != "Custom Image..." or self._custom_bg_pil is not None:
+                    self.combo_backdrop.setCurrentText(bd_val)
+                else:
+                    self.combo_backdrop.setCurrentText("Dark")
+            else:
+                self.combo_backdrop.setCurrentText("Dark" if snap.get("dark", True) else "White")
+            self._user_backdrop_choice = self.combo_backdrop.currentText()
+            sb_val = snap.get("save_bg")
+            if isinstance(sb_val, str) and sb_val:
+                if self.combo_save_bg.findText(sb_val) < 0 and sb_val.startswith("#") and len(sb_val) == 7:
+                    self.combo_save_bg.addItem(sb_val.upper())
+                if self.combo_save_bg.findText(sb_val) >= 0:
+                    self.combo_save_bg.setCurrentText(sb_val)
+            self.welcome_widget.set_backdrop_mode(self.backdrop_mode)
+            self.viewport.set_backdrop_mode(self.backdrop_mode)
+            self._sync_backdrop_dots()
+            self._sync_save_bg_menu_checks()
+            self.slider_opacity.setValue(int(snap.get("opacity", 30)))
+            self.lbl_opacity.setText(f"{self.slider_opacity.value()}%")
+            self.chk_fade_selected.setChecked(bool(snap.get("fade_selected", False)))
+            self.chk_fade_unselected.setChecked(bool(snap.get("fade_unselected", False)))
+            self.chk_selection_outline.setChecked(bool(snap.get("show_selection_outline", True)))
+            self.slider_light_power.setValue(int(snap.get("light_power", 100)))
+            self.lbl_light_power.setText(f"{self.slider_light_power.value() / 100.0:.1f}×")
+            self.slider_light_halo.setValue(int(snap.get("light_halo", 100)))
+            self.lbl_light_halo.setText(f"{self.slider_light_halo.value()}%")
+            self.chk_dof.setChecked(bool(snap.get("dof_enabled", False)))
+            self.slider_dof_focus.setValue(int(snap.get("dof_focus_slider", 0)))
+            self.slider_dof_blur.setValue(int(snap.get("dof_blur_slider", 60)))
+            self.lbl_dof_blur.setText(f"{self.slider_dof_blur.value()}%")
+            for w in widgets:
+                w.blockSignals(False)
+
+            self._selected_atoms = {int(i) for i in snap.get("selected_atoms", [])}
+            self._selection_order = [int(i) for i in snap.get("selection_order", [])]
+            self._light_atom_indices = {int(i) for i in snap.get("light_atoms", [])}
+            self._light_custom_color = str(snap.get("light_color", ""))
+            self._dof_focus_atoms = {int(i) for i in snap.get("dof_focus_atoms", [])}
+            self._custom_element_colors = dict(snap.get("custom_element_colors", {}))
+            self._custom_atom_colors = {int(k): str(v) for k, v in (snap.get("custom_atom_colors") or {}).items()}
+            self._custom_atom_materials = {int(k): str(v) for k, v in (snap.get("custom_atom_materials") or {}).items()}
+            self._custom_atom_styles = {int(k): str(v) for k, v in (snap.get("custom_atom_styles") or {}).items()}
+            raw_ai_ov = snap.get("ai_style_overrides")
+            self._ai_style_overrides = copy.deepcopy(raw_ai_ov) if isinstance(raw_ai_ov, dict) else {}
+            raw_ann = snap.get("annotations")
+            self._annotations = copy.deepcopy(raw_ann) if isinstance(raw_ann, list) else []
+            kl_az = snap.get("key_light_azimuth")
+            kl_el = snap.get("key_light_elevation")
+            self._key_light_azimuth = float(kl_az) if kl_az is not None else None
+            self._key_light_elevation = float(kl_el) if kl_el is not None else None
+            self._sync_key_light_ui(
+                self._key_light_azimuth if self._key_light_azimuth is not None else DEFAULT_KEY_LIGHT_AZIMUTH,
+                self._key_light_elevation if self._key_light_elevation is not None else DEFAULT_KEY_LIGHT_ELEVATION,
+            )
+            self._refresh_atom_appearance_ui()
+            self._refresh_light_source_ui()
+            self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
+            cam = snap.get("camera")
+            if isinstance(cam, dict) and self._vp_scene is not None:
+                self._vp_scene.quat = tuple(float(v) for v in cam["quat"])  # type: ignore[assignment]
+                self._vp_scene.ortho_scale = float(cam["ortho_scale"])
+                self._vp_scene.target = np.asarray(cam["target"], dtype=np.float64)
+                if "camera_type" in cam:
+                    self._vp_scene.camera_type = str(cam["camera_type"])
+                if "camera_lens" in cam:
+                    self._vp_scene.camera_lens = float(cam["camera_lens"])
+                if "dof_fstop" in cam:
+                    self._vp_scene.dof_fstop = cam["dof_fstop"]
+                if isinstance(cam.get("axes_pos"), (list, tuple)) and len(cam["axes_pos"]) == 2:
+                    self._vp_scene.axes_pos = (float(cam["axes_pos"][0]), float(cam["axes_pos"][1]))
+                if isinstance(cam.get("legend_pos"), (list, tuple)) and len(cam["legend_pos"]) == 2:
+                    self._vp_scene.legend_pos = (float(cam["legend_pos"][0]), float(cam["legend_pos"][1]))
+                if isinstance(cam.get("camera_location"), list) and len(cam["camera_location"]) == 3:
+                    self._vp_scene.camera_location = np.asarray(cam["camera_location"], dtype=np.float64)
+                elif cam.get("camera_type") != "PERSP":
+                    self._vp_scene.camera_location = None
+                self._use_interactive_cam = True
+                if self._dof_focus_atoms:
+                    self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
+            self._sync_selection_and_alphas(trigger_blender=True, sync_list=False)
+        finally:
+            self._restoring_history = False
+
+    def undo(self) -> None:
+        if not self._history.can_undo:
+            self._flash_status("Nothing to undo")
+            return
+        snap = self._history.undo()
+        if snap is not None:
+            self._apply_undo_state(snap)
+            self._flash_status("Undo applied")
+
+    def redo(self) -> None:
+        if not self._history.can_redo:
+            self._flash_status("Nothing to redo")
+            return
+        snap = self._history.redo()
+        if snap is not None:
+            self._apply_undo_state(snap)
+            self._flash_status("Redo applied")
+
+    def apply_figure_recipe(self, recipe: dict[str, Any], trigger_preview: bool = True) -> None:
+        """Apply a saved figure recipe dictionary (``recipe_version == 1``) onto the Qt UI."""
+        if not isinstance(recipe, dict):
+            return
+        widgets = (
+            self.combo_style,
+            self.combo_texture,
+            self.combo_bonds,
+            self.combo_bond_color,
+            self.slider_scale,
+            self.chk_show_cell,
+            self.chk_cell_vectors,
+            self.chk_polyhedra,
+            self.chk_labels,
+            self.chk_show_axes,
+            self.chk_scale_bar,
+            self.chk_hbonds,
+            self.combo_backdrop,
+            self.combo_resolution,
+            self.spin_samples,
+        )
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            if "style" in recipe:
+                self._select_style_value(str(recipe["style"]))
+                self._explicit_style_active = True
+            if "material_finish" in recipe:
+                fin = str(recipe["material_finish"]).strip().title()
+                idx_f = self.combo_texture.findText(fin)
+                if idx_f >= 0:
+                    self.combo_texture.setCurrentIndex(idx_f)
+            if "bonds" in recipe:
+                b_val = str(recipe["bonds"]).strip().lower()
+                idx_b = self.combo_bonds.findText(b_val)
+                if idx_b >= 0:
+                    self.combo_bonds.setCurrentIndex(idx_b)
+            if "bond_color" in recipe:
+                bc_val = str(recipe["bond_color"]).strip().lower()
+                idx_bc = self.combo_bond_color.findText(bc_val)
+                if idx_bc >= 0:
+                    self.combo_bond_color.setCurrentIndex(idx_bc)
+            if "radius_scale" in recipe:
+                rs = float(recipe["radius_scale"])
+                self.slider_scale.setValue(max(25, min(200, int(round(rs * 100)))))
+            if "show_cell" in recipe:
+                self.chk_show_cell.setChecked(bool(recipe["show_cell"]))
+            if "show_cell_vectors" in recipe:
+                self.chk_cell_vectors.setChecked(bool(recipe["show_cell_vectors"]))
+            if "show_polyhedra" in recipe:
+                self.chk_polyhedra.setChecked(bool(recipe["show_polyhedra"]))
+            if "show_labels" in recipe:
+                self.chk_labels.setChecked(bool(recipe["show_labels"]))
+            if "show_axes" in recipe:
+                self.chk_show_axes.setChecked(bool(recipe["show_axes"]))
+            if "show_scale_bar" in recipe:
+                self.chk_scale_bar.setChecked(bool(recipe["show_scale_bar"]))
+            if "show_hbonds" in recipe:
+                self.chk_hbonds.setChecked(bool(recipe["show_hbonds"]))
+            if "dark_backdrop" in recipe:
+                bd_lbl = "Dark" if recipe["dark_backdrop"] else "White"
+                self._user_backdrop_choice = bd_lbl
+                self.combo_backdrop.setCurrentText(bd_lbl)
+            if isinstance(recipe.get("custom_element_colors"), dict):
+                self._custom_element_colors = {str(k): str(v) for k, v in recipe["custom_element_colors"].items()}
+            if isinstance(recipe.get("resolution"), list) and len(recipe["resolution"]) == 2:
+                self._res_w = max(16, int(recipe["resolution"][0]))
+                self._res_h = max(16, int(recipe["resolution"][1]))
+            if "samples" in recipe:
+                self.spin_samples.setValue(max(1, min(512, int(recipe["samples"]))))
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+
+        if "dark_backdrop" in recipe:
+            self.welcome_widget.set_backdrop_mode(self.backdrop_mode)
+            self.viewport.set_backdrop_mode(self.backdrop_mode)
+            self._sync_backdrop_dots()
+
+        if self._structure_cache is not None:
+            self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
+            cam = recipe.get("camera")
+            if isinstance(cam, dict) and self._vp_scene is not None:
+                q = cam.get("quat")
+                if isinstance(q, list) and len(q) == 4:
+                    self._vp_scene.quat = tuple(float(v) for v in q)  # type: ignore[assignment]
+                if "ortho_scale" in cam:
+                    self._vp_scene.ortho_scale = max(0.5, float(cam["ortho_scale"]))
+                t = cam.get("target")
+                if isinstance(t, list) and len(t) == 3:
+                    self._vp_scene.target = np.asarray([float(v) for v in t], dtype=np.float64)
+                self._use_interactive_cam = True
+                self.viewport.mark_geometry_dirty()
+                self.viewport.update()
+                self.viewport._overlay.update()
+            self._record_history_snapshot()
+            if trigger_preview:
+                self._request_blender_preview()
+        self._flash_status("Applied figure recipe")

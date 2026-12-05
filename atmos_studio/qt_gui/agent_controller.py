@@ -1,0 +1,1560 @@
+"""AI copilot controller mixin for ATMOS Studio."""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import replace as _dc_replace
+import json
+import math
+from pathlib import Path
+import sys
+import threading
+import time
+from typing import Any
+import webbrowser
+
+import numpy as np
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QVBoxLayout,
+)
+
+from atmos_studio.cli import package_dir
+from atmos_studio.core import (
+    AiProviderInfo,
+    build_ai_prompt,
+    check_provider_auth,
+    clear_gemini_tier_cache,
+    compute_adsorbate_spotlight_alphas,
+    compute_state_diff_summary,
+    discover_ai_providers,
+    extract_input_path,
+    extract_recommended_alt_model,
+    find_neighbor_atoms,
+    JOURNAL_PRESETS,
+    launch_provider_login,
+    load_saved_ai_keys,
+    load_studio_agent_skill,
+    probe_providers_auth,
+    run_ai_copilot_turn,
+    save_ai_key,
+    summarize_structure_geometry,
+    translate_cli_to_actions,
+)
+from atmos_studio.elements import (
+    ATOM_MATERIAL_PRESETS,
+    normalize_atom_style_name,
+    resolve_style_light_sources,
+)
+from atmos_studio.viewport3d import normalize_annotations_list
+from atmos_studio.qt_gui.state_history import _deep_merge_dict
+
+
+def _win_attr(name: str, default: Any) -> Any:
+    """Resolve *name* from ``atmos_studio.qt_gui.window`` at call time for mock.patch compatibility."""
+    win_mod = sys.modules.get("atmos_studio.qt_gui.window")
+    if win_mod is not None and hasattr(win_mod, name):
+        return getattr(win_mod, name)
+    return default
+
+
+class AgentControllerMixin:
+    """AI copilot provider discovery, auth probing, prompt execution, and action application mixin."""
+
+    @staticmethod
+    def _format_ai_provider_item(prov: AiProviderInfo) -> str:
+        if not prov.installed:
+            return f"{prov.label} · Not installed"
+        if prov.authenticated:
+            return f"{prov.label} · Ready"
+        if prov.auth_kind == "hybrid" and not prov.executable:
+            return f"{prov.label} · Key needed"
+        if prov.auth_kind == "hybrid":
+            return f"{prov.label} · Key / Sign in"
+        return f"{prov.label} · Sign in"
+
+    def _current_ai_provider(self) -> AiProviderInfo | None:
+        idx = self.combo_ai_provider.currentIndex() if hasattr(self, "combo_ai_provider") else -1
+        if 0 <= idx < len(self._ai_providers):
+            return self._ai_providers[idx]
+        return None
+
+    def _refresh_ai_providers(self) -> None:
+        prev_id = self._current_ai_provider().id if self._current_ai_provider() is not None else ""
+        prev_auth = {p.id: (p.authenticated, p.auth_detail, list(p.available_models), p.default_model) for p in self._ai_providers}
+        self._ai_providers = _win_attr("discover_ai_providers", discover_ai_providers)(probe_auth=False)
+        for p in self._ai_providers:
+            if p.installed and p.id in prev_auth and not p.authenticated:
+                p.authenticated, p.auth_detail, prev_models, prev_def = prev_auth[p.id]
+                if prev_models:
+                    p.available_models = prev_models
+                if prev_def:
+                    p.default_model = prev_def
+
+        self.combo_ai_provider.blockSignals(True)
+        self.combo_ai_provider.clear()
+        chosen_idx = 0
+        first_auth = -1
+        first_installed = -1
+        for idx, prov in enumerate(self._ai_providers):
+            self.combo_ai_provider.addItem(self._format_ai_provider_item(prov), prov.id)
+            if prov.authenticated and first_auth < 0:
+                first_auth = idx
+            if prov.installed and first_installed < 0:
+                first_installed = idx
+            if prev_id and prov.id == prev_id:
+                chosen_idx = idx
+        if not prev_id:
+            chosen_idx = first_auth if first_auth >= 0 else (first_installed if first_installed >= 0 else 0)
+        self.combo_ai_provider.setCurrentIndex(chosen_idx)
+        self.combo_ai_provider.blockSignals(False)
+        self._on_ai_provider_changed()
+
+    def _on_ai_refresh_clicked(self) -> None:
+        _win_attr("clear_gemini_tier_cache", clear_gemini_tier_cache)()
+        self.lbl_ai_status.setStyleSheet("")
+        self.lbl_ai_status.setText("Checking subscription status...")
+        self._refresh_ai_providers()
+        self._probe_ai_auth_async()
+
+    def _probe_ai_auth_async(self) -> None:
+        self._ai_auth_probed_once = True
+        self._ai_auth_seq += 1
+        seq = self._ai_auth_seq
+        provs_snap = [
+            _dc_replace(
+                p,
+                available_models=list(p.available_models),
+                extra_models=list(p.extra_models),
+                login_cmd=list(p.login_cmd),
+            )
+            for p in self._ai_providers
+        ]
+
+        def worker() -> None:
+            res = _win_attr("probe_providers_auth", probe_providers_auth)(provs_snap)
+            payload = {
+                p.id: (
+                    res[p.id][0],
+                    res[p.id][1],
+                    list(p.available_models),
+                    p.default_model,
+                    p.free_tier,
+                    list(p.extra_models),
+                )
+                for p in provs_snap
+                if p.id in res
+            }
+            self._bridge.ai_auth_done.emit(seq, payload)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_ai_auth_probed(self, seq: int, results_obj: Any) -> None:
+        if seq != self._ai_auth_seq or not isinstance(results_obj, dict):
+            return
+        cur_before = self._current_ai_provider()
+        cur_id_before = cur_before.id if cur_before is not None else ""
+        first_auth = -1
+        self.combo_ai_provider.blockSignals(True)
+        for idx, prov in enumerate(self._ai_providers):
+            if prov.id in results_obj:
+                val = results_obj[prov.id]
+                if isinstance(val, (tuple, list)) and len(val) >= 4:
+                    ok, detail, mods, def_m = val[0], val[1], val[2], val[3]
+                    if isinstance(mods, list) and mods:
+                        prov.available_models = [str(m) for m in mods]
+                    if def_m:
+                        prov.default_model = str(def_m)
+                    if len(val) >= 5:
+                        prov.free_tier = bool(val[4])
+                    if len(val) >= 6 and isinstance(val[5], list):
+                        prov.extra_models = [str(m) for m in val[5]]
+                else:
+                    ok, detail = val[0], val[1]
+                prov.authenticated = bool(ok)
+                prov.auth_detail = str(detail or "")
+            self.combo_ai_provider.setItemText(idx, self._format_ai_provider_item(prov))
+            if prov.authenticated and first_auth < 0:
+                first_auth = idx
+        if first_auth >= 0 and cur_before is not None and (not cur_before.installed or not cur_before.authenticated):
+            self.combo_ai_provider.setCurrentIndex(first_auth)
+        self.combo_ai_provider.blockSignals(False)
+
+        if self._ai_watching_provider_id and self._ai_watching_provider_id in results_obj:
+            watched_ok = bool(results_obj[self._ai_watching_provider_id][0])
+            if watched_ok:
+                watched_label = next(
+                    (p.label for p in self._ai_providers if p.id == self._ai_watching_provider_id),
+                    self._ai_watching_provider_id,
+                )
+                self._ai_login_watch_id += 1
+                self._ai_watching_provider_id = ""
+                if hasattr(self, "ai_chat_box"):
+                    self.ai_chat_box.appendPlainText(f"[System] Ready with {watched_label}!")
+                self.lbl_status.setText(f"Connected: {watched_label}")
+        elif cur_id_before:
+            # Keep previously active item if it is already installed & authenticated
+            if cur_before is not None and cur_before.authenticated:
+                for idx, prov in enumerate(self._ai_providers):
+                    if prov.id == cur_id_before:
+                        self.combo_ai_provider.setCurrentIndex(idx)
+                        break
+
+        self._on_ai_provider_changed()
+
+    def _visible_models_for_provider(self, prov: AiProviderInfo) -> list[str]:
+        """Combine curated primary models with any user-selected extra/custom models."""
+        models = list(prov.available_models) or ([prov.default_model] if prov.default_model else ["auto"])
+        paid_tokens = ("-pro", "pro-", "ultra", "-argon", "-carbon", "-neon", "deep-research")
+        for extra_m in self._added_ai_models.get(prov.id, []):
+            em = str(extra_m or "").strip()
+            if not em or em in models:
+                continue
+            if prov.id == "gemini" and prov.free_tier and any(tok in em.lower() for tok in paid_tokens):
+                continue
+            models.append(em)
+        custom_m = self._custom_ai_models.get(prov.id, "").strip()
+        if custom_m and custom_m not in models:
+            if not (prov.id == "gemini" and prov.free_tier and any(tok in custom_m.lower() for tok in paid_tokens)):
+                models.append(custom_m)
+        return models
+
+    def _on_ai_provider_changed(self, *_args: Any) -> None:
+        prov = self._current_ai_provider()
+        if hasattr(self, "combo_ai_model"):
+            prev_model = self.combo_ai_model.currentText().strip()
+            self.combo_ai_model.blockSignals(True)
+            self.combo_ai_model.clear()
+            if prov is not None:
+                models = self._visible_models_for_provider(prov)
+                for m in models:
+                    self.combo_ai_model.addItem(m)
+                self.combo_ai_model.addItem("Extra models...")
+                if prev_model and prev_model in models:
+                    self.combo_ai_model.setCurrentText(prev_model)
+                elif prov.default_model and prov.default_model in models:
+                    self.combo_ai_model.setCurrentText(prov.default_model)
+                else:
+                    self.combo_ai_model.setCurrentIndex(0)
+                self._custom_ai_models[f"_last:{prov.id}"] = self.combo_ai_model.currentText()
+            self.combo_ai_model.blockSignals(False)
+
+        if prov is None:
+            self.combo_ai_provider.setToolTip("Select Studio Agent backend")
+            self.lbl_ai_status.setStyleSheet("")
+            self.lbl_ai_status.setText("No backend configured.")
+            self.btn_ai_login.show()
+            self.btn_ai_login.setEnabled(False)
+            self.btn_ai_key.hide()
+            return
+        self.combo_ai_provider.setToolTip(prov.quota_hint or "Select Studio Agent backend")
+        if not prov.installed:
+            self.btn_ai_key.hide()
+            self.btn_ai_login.show()
+            self.btn_ai_login.setEnabled(False)
+            self.btn_ai_login.setText("Sign In")
+            self.lbl_ai_status.setStyleSheet("")
+            self.lbl_ai_status.setText(f"{prov.install_hint}\n{prov.quota_hint}".strip())
+        elif prov.authenticated:
+            self.btn_ai_login.hide()
+            self.btn_ai_key.setVisible(prov.auth_kind in ("api_key", "hybrid"))
+            detail = prov.auth_detail or "Ready"
+            vision = " · Vision ON" if prov.supports_image else ""
+            self.lbl_ai_status.setStyleSheet("color: #34D399; font-size: 8.5pt;")
+            self.lbl_ai_status.setText(f"● {detail}{vision}\n{prov.quota_hint}".strip())
+        else:
+            self.btn_ai_key.hide()
+            self.btn_ai_login.show()
+            self.btn_ai_login.setEnabled(True)
+            if prov.auth_kind == "hybrid" and not prov.executable:
+                self.btn_ai_login.setText("Free Key")
+            elif prov.auth_kind == "hybrid" and prov.executable:
+                self.btn_ai_login.setText("Key / Login")
+            else:
+                self.btn_ai_login.setText("Sign In")
+            self.lbl_ai_status.setStyleSheet("")
+            if prov.free_tier:
+                msg_top = prov.auth_detail or "Recommended free model ($0) — click button above to connect."
+                self.lbl_ai_status.setText(f"{msg_top}\n{prov.quota_hint}".strip())
+            else:
+                self.lbl_ai_status.setText((prov.quota_hint or prov.install_hint).strip())
+
+    def _add_extra_models_for_provider(
+        self,
+        prov: AiProviderInfo,
+        checked_extras: list[str],
+        custom_id: str = "",
+        prev_val: str = "",
+    ) -> None:
+        """Persist checked extra models + optional custom ID and update ``combo_ai_model``."""
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in list(checked_extras) + ([custom_id] if custom_id else []):
+            s = str(item or "").strip()
+            if s and s not in prov.available_models and s not in seen:
+                seen.add(s)
+                cleaned.append(s)
+        self._added_ai_models[prov.id] = cleaned
+        if custom_id:
+            self._custom_ai_models[prov.id] = custom_id
+        target = custom_id or (cleaned[0] if cleaned else "") or prev_val or prov.default_model
+        self.combo_ai_model.blockSignals(True)
+        self.combo_ai_model.clear()
+        models = self._visible_models_for_provider(prov)
+        for m in models:
+            self.combo_ai_model.addItem(m)
+        self.combo_ai_model.addItem("Extra models...")
+        if target and target in models:
+            self.combo_ai_model.setCurrentText(target)
+        elif models:
+            self.combo_ai_model.setCurrentIndex(0)
+        self._custom_ai_models[f"_last:{prov.id}"] = self.combo_ai_model.currentText()
+        self.combo_ai_model.blockSignals(False)
+
+    def _open_extra_models_dialog(self, prov: AiProviderInfo, prev_val: str) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Extra Models ({prov.id})")
+        dlg.resize(400, 320)
+        v = QVBoxLayout(dlg)
+        v.setSpacing(8)
+
+        desc = QLabel(
+            f"Primary recommended models ({', '.join(prov.available_models)}) stay pinned above.\n"
+            "Check any hidden models below to add them to the dropdown, or enter a custom model ID:"
+        )
+        desc.setWordWrap(True)
+        v.addWidget(desc)
+
+        if prov.id == "gemini" and prov.free_tier:
+            tier_lbl = QLabel("Free tier active — showing additional free-tier Gemini models only.")
+            tier_lbl.setObjectName("MutedLabel")
+            tier_lbl.setWordWrap(True)
+            v.addWidget(tier_lbl)
+
+        list_w = QListWidget()
+        current_added = set(self._added_ai_models.get(prov.id, []))
+        extra_pool: list[str] = []
+        for m in list(prov.extra_models) + self._added_ai_models.get(prov.id, []):
+            ms = str(m or "").strip()
+            if ms and ms not in prov.available_models and ms not in extra_pool:
+                extra_pool.append(ms)
+        if not extra_pool:
+            empty_item = QListWidgetItem("(No hidden extra models discovered for this provider)")
+            empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
+            list_w.addItem(empty_item)
+        else:
+            for m in extra_pool:
+                it = QListWidgetItem(m)
+                it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                it.setCheckState(Qt.CheckState.Checked if m in current_added else Qt.CheckState.Unchecked)
+                list_w.addItem(it)
+        v.addWidget(list_w, 1)
+
+        custom_entry = QLineEdit()
+        custom_entry.setPlaceholderText("Or enter a custom model ID (e.g. gemini-3.8-flash-exp)...")
+        custom_entry.setText(self._custom_ai_models.get(prov.id, ""))
+        v.addWidget(custom_entry)
+
+        btn_row = QHBoxLayout()
+        btn_cancel = QPushButton("Cancel")
+        btn_apply = QPushButton("Apply")
+        btn_apply.setObjectName("PrimaryButton")
+        btn_cancel.clicked.connect(dlg.reject)
+        btn_apply.clicked.connect(dlg.accept)
+        btn_row.addStretch(1)
+        btn_row.addWidget(btn_cancel)
+        btn_row.addWidget(btn_apply)
+        v.addLayout(btn_row)
+
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            checked: list[str] = []
+            for row_i in range(list_w.count()):
+                it = list_w.item(row_i)
+                if (it.flags() & Qt.ItemFlag.ItemIsUserCheckable) and it.checkState() == Qt.CheckState.Checked:
+                    checked.append(it.text().strip())
+            custom_id = custom_entry.text().strip()
+            if not custom_id:
+                self._custom_ai_models.pop(prov.id, None)
+            self._add_extra_models_for_provider(prov, checked, custom_id=custom_id, prev_val=prev_val)
+        else:
+            self.combo_ai_model.blockSignals(True)
+            self.combo_ai_model.setCurrentText(prev_val)
+            self.combo_ai_model.blockSignals(False)
+
+    def _on_ai_model_changed(self, text: str) -> None:
+        prov = self._current_ai_provider()
+        if prov is None:
+            return
+        sel = str(text or "").strip()
+        if sel != "Extra models...":
+            if sel:
+                self._custom_ai_models[f"_last:{prov.id}"] = sel
+            return
+        prev_val = self._custom_ai_models.get(f"_last:{prov.id}") or prov.default_model or (
+            prov.available_models[0] if prov.available_models else "auto"
+        )
+        self._open_extra_models_dialog(prov, prev_val)
+
+    def _start_ai_login_watch(self, provider: AiProviderInfo) -> None:
+        self._ai_login_watch_id += 1
+        wid = self._ai_login_watch_id
+        self._ai_watching_provider_id = provider.id
+        seq_snap = self._ai_auth_seq
+
+        def watcher() -> None:
+            for _ in range(45):
+                time.sleep(2.0)
+                if wid != self._ai_login_watch_id:
+                    return
+                ok, detail = _win_attr("check_provider_auth", check_provider_auth)(provider, timeout_s=3.5)
+                if wid != self._ai_login_watch_id:
+                    return
+                if ok:
+                    self._bridge.ai_auth_done.emit(
+                        self._ai_auth_seq or seq_snap,
+                        {
+                            provider.id: (
+                                True,
+                                detail,
+                                list(provider.available_models),
+                                provider.default_model,
+                                provider.free_tier,
+                                list(provider.extra_models),
+                            )
+                        },
+                    )
+                    return
+
+        threading.Thread(target=watcher, daemon=True).start()
+
+    def _prompt_free_api_key_dialog(self, prov: AiProviderInfo) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"{prov.label} — Free Setup ($0)")
+        dlg.resize(460, 220)
+        v = QVBoxLayout(dlg)
+        v.setSpacing(8)
+        info = QLabel(
+            f"Create a 100% free key (no credit card required) at:\n{prov.key_url}\n"
+            "Keys are stored only locally in ~/.atmos/ai_keys.json (avoid free tiers for confidential structures)."
+        )
+        info.setWordWrap(True)
+        v.addWidget(info)
+
+        btn_row1 = QHBoxLayout()
+        btn_open = QPushButton("1. Open Free Key Page in Browser")
+        btn_open.clicked.connect(lambda: _win_attr("webbrowser", webbrowser).open(prov.key_url))
+        btn_row1.addWidget(btn_open)
+        if prov.auth_kind == "hybrid" and prov.executable:
+            btn_cli = QPushButton("Or Sign In via CLI")
+            btn_cli.clicked.connect(lambda: (_win_attr("launch_provider_login", launch_provider_login)(prov), self._start_ai_login_watch(prov), dlg.accept()))
+            btn_row1.addWidget(btn_cli)
+        v.addLayout(btn_row1)
+
+        entry = QLineEdit()
+        entry.setEchoMode(QLineEdit.EchoMode.Password)
+        entry.setPlaceholderText("Paste your free API key here...")
+        existing = _win_attr("load_saved_ai_keys", load_saved_ai_keys)().get(prov.id, "")
+        if existing:
+            entry.setText(existing)
+        v.addWidget(entry)
+
+        btn_row2 = QHBoxLayout()
+        btn_save = QPushButton("Save Free Key")
+        btn_save.setObjectName("PrimaryButton")
+        btn_clear = QPushButton("Clear")
+        btn_cancel = QPushButton("Cancel")
+
+        def _do_save() -> None:
+            _win_attr("save_ai_key", save_ai_key)(prov.id, entry.text().strip())
+            dlg.accept()
+            self._probe_ai_auth_async()
+
+        def _do_clear() -> None:
+            _win_attr("save_ai_key", save_ai_key)(prov.id, "")
+            dlg.accept()
+            self._probe_ai_auth_async()
+
+        btn_save.clicked.connect(_do_save)
+        btn_clear.clicked.connect(_do_clear)
+        btn_cancel.clicked.connect(dlg.reject)
+        btn_row2.addWidget(btn_clear)
+        btn_row2.addStretch(1)
+        btn_row2.addWidget(btn_cancel)
+        btn_row2.addWidget(btn_save)
+        v.addLayout(btn_row2)
+        dlg.exec()
+
+    def _on_ai_key_clicked(self) -> None:
+        prov = self._current_ai_provider()
+        if prov is not None and prov.key_url:
+            self._prompt_free_api_key_dialog(prov)
+
+    def _show_agent_skill_dialog(self) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Studio Agent Skill (SKILL.md)")
+        dlg.resize(680, 520)
+        v = QVBoxLayout(dlg)
+        txt = QPlainTextEdit()
+        txt.setReadOnly(True)
+        txt.setPlainText(_win_attr("load_studio_agent_skill", load_studio_agent_skill)())
+        v.addWidget(txt, 1)
+        btn_ok = QPushButton("Close")
+        btn_ok.clicked.connect(dlg.accept)
+        v.addWidget(btn_ok, alignment=Qt.AlignmentFlag.AlignRight)
+        dlg.exec()
+
+    def _on_ai_login_clicked(self) -> None:
+        prov = self._current_ai_provider()
+        if prov is None:
+            return
+        if prov.auth_kind in ("api_key", "hybrid") and prov.key_url:
+            self._prompt_free_api_key_dialog(prov)
+            return
+        if not prov.installed:
+            _win_attr("QMessageBox", QMessageBox).information(self, "Agent Subscription Setup", prov.install_hint)
+            return
+        launched = _win_attr("launch_provider_login", launch_provider_login)(prov)
+        if launched:
+            self.ai_chat_box.appendPlainText(
+                f"[System] Opened sign-in window for {prov.label}. Checking status automatically..."
+            )
+            self.lbl_status.setText(f"Waiting for {prov.id} sign-in...")
+            self._start_ai_login_watch(prov)
+        else:
+            self.lbl_status.setText(f"Could not launch login for {prov.label}")
+
+    def build_ai_scene_summary(self) -> dict[str, Any]:
+        """Return compact JSON-serializable state snapshot for the AI assistant."""
+        syms = self._structure_cache.get("symbols", []) if self._structure_cache else []
+        counts: dict[str, int] = {}
+        for s in syms:
+            counts[str(s)] = counts.get(str(s), 0) + 1
+        sl_list = self._structure_cache.get("site_labels") if self._structure_cache else None
+        unique_sites: list[str] = []
+        if isinstance(sl_list, list):
+            seen_s: set[str] = set()
+            for lbl in sl_list:
+                t = str(lbl or "").strip()
+                if t and t not in seen_s:
+                    seen_s.add(t)
+                    unique_sites.append(t)
+                    if len(unique_sites) >= 24:
+                        break
+        pos = self._structure_cache.get("positions", []) if self._structure_cache else []
+        cell = (
+            self._structure_cache.get("cell")
+            if (self._structure_cache and self._structure_cache.get("has_cell"))
+            else None
+        )
+        geom_summary = summarize_structure_geometry(syms, pos, cell) if syms else {}
+        resolved_style = self._resolve_style_dict() if self._structure_cache else {}
+        bond_cutoffs = dict(((resolved_style.get("bonds") or {}).get("cutoffs") or {}))
+        cam_info: dict[str, Any] = {
+            "preset": self._view_preset_value,
+            "crop_z": self._crop_z_mode,
+        }
+        if self._vp_scene is not None:
+            cam_info["camera_type"] = self._vp_scene.camera_type
+            cam_info["ortho_scale"] = round(float(self._vp_scene.ortho_scale), 3)
+        return {
+            "loaded": self._structure_cache is not None,
+            "summary": self._structure_summary,
+            "atom_count": len(syms),
+            "element_counts": counts,
+            "unique_site_labels": unique_sites,
+            "selected_atoms": {"count": len(self._selected_atoms), "indices": sorted(self._selected_atoms)[:16]},
+            "geometry": geom_summary,
+            "annotations": list(self._annotations),
+            "has_forces": bool(self._structure_cache.get("forces")),
+            "has_magmoms": bool(self._structure_cache.get("magmoms")),
+            "bond_cutoffs": bond_cutoffs,
+            "display": {
+                "style": self.combo_style.currentText(),
+                "atom_style": self.combo_atom_style.currentText(),
+                "texture": self.combo_texture.currentText(),
+                "palette": self.combo_palette.currentText() if hasattr(self, "combo_palette") else "jmol",
+                "scale": round(self.slider_scale.value() / 100.0, 2),
+                "bonds": self.combo_bonds.currentText(),
+                "bond_color": self.combo_bond_color.currentText(),
+                "show_atoms": bool(self.chk_show_atoms.isChecked()),
+                "show_cell": bool(self.chk_show_cell.isChecked()),
+                "show_axes": bool(self.chk_show_axes.isChecked()),
+                "show_cell_vectors": bool(self.chk_cell_vectors.isChecked()),
+                "show_polyhedra": bool(self.chk_polyhedra.isChecked()),
+                "poly_alpha_pct": int(self.slider_poly_alpha.value()) if hasattr(self, "slider_poly_alpha") else 36,
+                "show_scale_bar": bool(self.chk_scale_bar.isChecked()),
+                "show_hbonds": bool(self.chk_hbonds.isChecked()),
+                "show_labels": bool(self.chk_labels.isChecked()),
+                "show_legend": bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
+                "z_depth_fade": bool(self.chk_z_depth_fade.isChecked()) if hasattr(self, "chk_z_depth_fade") else False,
+                "slice_mode": self.combo_slice_mode.currentText() if hasattr(self, "combo_slice_mode") else "none",
+                "slice_depth_pct": int(self.slider_slice_depth.value()) if hasattr(self, "slider_slice_depth") else 100,
+                "z_colormap": self.combo_z_colormap.currentText() if hasattr(self, "combo_z_colormap") else "none",
+                "depth_fog": bool(self.chk_depth_fog.isChecked()) if hasattr(self, "chk_depth_fog") else False,
+                "vectors": self.combo_vectors.currentText() if hasattr(self, "combo_vectors") else "none",
+                "vector_scale": round(self.slider_vector_scale.value() / 100.0, 2) if hasattr(self, "slider_vector_scale") else 1.0,
+                "backdrop": self.combo_backdrop.currentText(),
+                "save_bg": self.combo_save_bg.currentText(),
+            },
+            "light_sources": {
+                "indices": sorted(self._light_atom_indices),
+                "power": round(self.slider_light_power.value() / 100.0, 2),
+                "halo": round(self.slider_light_halo.value() / 100.0, 2),
+                "color": self._light_custom_color or "auto",
+            },
+            "dof": {
+                "enabled": bool(self.chk_dof.isChecked()),
+                "focus_offset": round(self.slider_dof_focus.value() / 10.0, 2),
+                "blur_pct": int(self.slider_dof_blur.value()),
+                "focus_atoms": sorted(self._dof_focus_atoms)[:16],
+            },
+            "camera": {
+                **cam_info,
+                "bookmarks": sorted(self._camera_bookmarks.keys()),
+                "wrap": bool(self.chk_wrap.isChecked()),
+            },
+            "render": {
+                "resolution": [self._res_w, self._res_h],
+                "samples": int(self.spin_samples.value()),
+            },
+        }
+
+    def _on_ai_send_clicked(self) -> None:
+        self.send_ai_message(self.entry_ai_prompt.text())
+
+    def send_ai_message(self, prompt_text: str) -> None:
+        msg = str(prompt_text or "").strip()
+        if not msg or self._ai_busy:
+            return
+        prov = self._current_ai_provider()
+        if prov is None:
+            return
+        if self.entry_ai_prompt.text().strip() == msg:
+            self.entry_ai_prompt.setText("")
+        self.entry_ai_prompt.record_prompt(msg)
+        if self._prompt_missing_blender:
+            try:
+                hist_p = Path.home() / ".atmos" / "agent_history.json"
+                hist_p.parent.mkdir(parents=True, exist_ok=True)
+                hist_p.write_text(json.dumps(self.entry_ai_prompt._history[-50:], ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+        self.ai_chat_box.appendPlainText(f"\nYou: {msg}")
+
+        img_path: str | None = None
+        if self.chk_ai_attach_view.isChecked() and prov.supports_image and self._vp_scene is not None:
+            try:
+                snap_pil = self.viewport.render_snapshot_pil()
+                if snap_pil is not None:
+                    snap_out = Path(self._preview_tmp_dir.name) / "ai_view.png"
+                    snap_pil.save(snap_out)
+                    img_path = str(snap_out)
+            except Exception:
+                img_path = None
+
+        scene_ctx = self.build_ai_scene_summary()
+        full_prompt = _win_attr("build_ai_prompt", build_ai_prompt)(msg, scene_ctx, self._ai_chat_history)
+        self._pending_ai_user_msg = msg
+        self._ai_req_seq += 1
+        seq = self._ai_req_seq
+        self._ai_req_struct_ver = int(self._structure_version)
+        self._ai_req_input = self.entry_input.text().strip()
+        cancel_ev = threading.Event()
+        self._ai_cancel_event = cancel_ev
+        self._ai_busy = True
+        self.btn_ai_send.setEnabled(False)
+        self.btn_ai_send.setText("...")
+        self.btn_ai_stop.show()
+        self.btn_ai_retry_alt.hide()
+        chosen_model = self.combo_ai_model.currentText().strip() if hasattr(self, "combo_ai_model") else ""
+        if chosen_model in ("Extra models...", "Custom model..."):
+            chosen_model = self._custom_ai_models.get(f"_last:{prov.id}", "").strip() or (prov.default_model or "")
+        self.lbl_status.setText(f"Asking {prov.id} ({chosen_model or 'auto'})...")
+
+        def worker() -> None:
+            reply, actions, err = _win_attr("run_ai_copilot_turn", run_ai_copilot_turn)(
+                prov,
+                full_prompt,
+                image_path=img_path,
+                cwd=str(Path.cwd()),
+                model=chosen_model or None,
+                cancel_event=cancel_ev,
+            )
+            self._bridge.ai_done.emit(seq, reply, actions, err)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_ai_stop_clicked(self) -> None:
+        if not self._ai_busy:
+            return
+        if self._ai_cancel_event is not None:
+            self._ai_cancel_event.set()
+        self._ai_cancel_event = None
+        self._ai_req_seq += 1
+        self._ai_busy = False
+        self.btn_ai_send.setEnabled(True)
+        self.btn_ai_send.setText("Send")
+        self.btn_ai_stop.hide()
+        self.ai_chat_box.appendPlainText("[Agent request cancelled]")
+        self.lbl_status.setText("Agent request cancelled")
+
+    def _on_ai_retry_alt_clicked(self) -> None:
+        alt = self._ai_alt_model_suggestion.strip()
+        prompt = self._last_failed_ai_prompt.strip()
+        if not alt or not prompt or self._ai_busy:
+            return
+        self.btn_ai_retry_alt.hide()
+        if self.combo_ai_model.findText(alt) < 0:
+            self.combo_ai_model.insertItem(0, alt)
+        self.combo_ai_model.setCurrentText(alt)
+        self.send_ai_message(prompt)
+
+    def _on_ai_undo_turn_clicked(self) -> None:
+        self.undo()
+        self.btn_ai_undo_turn.hide()
+
+    def _on_ai_response_done(self, seq: int, reply: str, actions_obj: Any, err: str) -> None:
+        if seq != self._ai_req_seq:
+            return
+        if self._ai_cancel_event is not None and self._ai_cancel_event.is_set():
+            return
+        self._ai_cancel_event = None
+        self._ai_busy = False
+        self.btn_ai_send.setEnabled(True)
+        self.btn_ai_send.setText("Send")
+        self.btn_ai_stop.hide()
+        if err:
+            self._last_error_message = str(err)
+            err_low = str(err).lower()
+            prov = self._current_ai_provider()
+            if prov is not None and ("not signed in" in err_low or "sign in" in err_low or "login" in err_low):
+                prov.authenticated = False
+                prov.auth_detail = "Not signed in"
+                idx = self.combo_ai_provider.currentIndex()
+                if idx >= 0:
+                    self.combo_ai_provider.setItemText(idx, self._format_ai_provider_item(prov))
+                self._on_ai_provider_changed()
+            alt_model = extract_recommended_alt_model(str(err))
+            user_msg = getattr(self, "_pending_ai_user_msg", "")
+            if alt_model and user_msg:
+                self._ai_alt_model_suggestion = alt_model
+                self._last_failed_ai_prompt = user_msg
+                self.btn_ai_retry_alt.setText(f"Retry with {alt_model}")
+                self.btn_ai_retry_alt.show()
+            else:
+                self._ai_alt_model_suggestion = ""
+                self.btn_ai_retry_alt.hide()
+            self.ai_chat_box.appendPlainText(f"[Error] {err}")
+            self.lbl_status.setText(f"Agent error: {err[:80]}")
+            return
+        prov = self._current_ai_provider()
+        if prov is not None and not prov.authenticated:
+            prov.authenticated = True
+            prov.auth_detail = "Connected"
+            idx = self.combo_ai_provider.currentIndex()
+            if idx >= 0:
+                self.combo_ai_provider.setItemText(idx, self._format_ai_provider_item(prov))
+            self._on_ai_provider_changed()
+        self._ai_alt_model_suggestion = ""
+        self.btn_ai_retry_alt.hide()
+        actions = actions_obj if isinstance(actions_obj, list) else []
+        user_msg = getattr(self, "_pending_ai_user_msg", "")
+        stale_struct = (
+            int(self._structure_version) != int(self._ai_req_struct_ver)
+            or self.entry_input.text().strip() != self._ai_req_input
+        )
+        if stale_struct and actions:
+            applied = 0
+            diff_note = "\n[Skipped stale actions: structure changed while Agent was running]"
+        else:
+            before_snap = self._capture_undo_state()
+            applied = self.apply_ai_actions(actions)
+            if applied > 0:
+                after_snap = self._capture_undo_state()
+                diff_txt = compute_state_diff_summary(before_snap, after_snap)
+                diff_note = f"\n[Diff: {diff_txt} — Ctrl+Z or Undo Turn]"
+                self.btn_ai_undo_turn.show()
+            else:
+                diff_note = ""
+        if user_msg:
+            self._ai_chat_history.append(("user", user_msg))
+        self._ai_chat_history.append(("assistant", reply))
+        if len(self._ai_chat_history) > 12:
+            self._ai_chat_history = self._ai_chat_history[-12:]
+        self.ai_chat_box.appendPlainText(f"Agent: {reply}{diff_note}")
+        self.lbl_status.setText(f"Agent applied {applied} studio change(s)" if applied > 0 else "Agent reply ready")
+
+    @staticmethod
+    def _set_combo_case_insensitive(combo: QComboBox, target_text: str) -> bool:
+        low = str(target_text or "").strip().lower()
+        for idx in range(combo.count()):
+            if combo.itemText(idx).strip().lower() == low:
+                combo.setCurrentIndex(idx)
+                return True
+        return False
+
+    def _resolve_action_target_atoms(self, act: dict[str, Any]) -> tuple[bool, set[int]]:
+        """Return ``(has_explicit_target, matching_indices)`` for per-atom Studio Agent actions."""
+        has_target = any(k in act for k in ("indices", "elements", "sites", "use_selected"))
+        if not has_target or self._structure_cache is None:
+            return has_target, set()
+        syms = self._structure_cache.get("symbols", [])
+        sl_list = self._structure_cache.get("site_labels")
+        n = len(syms)
+        targets: set[int] = set()
+        if act.get("use_selected") and self._selected_atoms:
+            targets |= {int(i) for i in self._selected_atoms if 0 <= int(i) < n}
+        if isinstance(act.get("indices"), list):
+            for raw_i in act["indices"]:
+                try:
+                    idx_v = int(raw_i)
+                    if 0 <= idx_v < n:
+                        targets.add(idx_v)
+                except Exception:
+                    pass
+        if isinstance(act.get("elements"), list):
+            el_set = {str(e).strip() for e in act["elements"]}
+            targets |= {i for i, s in enumerate(syms) if str(s) in el_set}
+        if isinstance(act.get("sites"), list) and isinstance(sl_list, list):
+            s_set = {str(x).strip() for x in act["sites"]}
+            targets |= {i for i in range(min(n, len(sl_list))) if str(sl_list[i] or "").strip() in s_set}
+        return True, targets
+
+    def apply_ai_actions(self, actions: list[dict[str, Any]]) -> int:
+        """Apply validated AI studio action objects atomically as a single undoable step."""
+        if not actions:
+            return 0
+        if len(self._history) == 0 and self._structure_cache is not None:
+            self._record_history_snapshot()
+
+        raw_list: list[dict[str, Any]] = []
+        for item in actions:
+            if not isinstance(item, dict):
+                continue
+            item_kind = str(item.get("action") or item.get("type") or item.get("op") or "").strip().lower()
+            if item_kind == "cli":
+                raw_list.extend(_win_attr("translate_cli_to_actions", translate_cli_to_actions)(item.get("cmd") or item.get("args") or ""))
+            else:
+                raw_list.append(item)
+
+        applied = 0
+        need_rebuild = False
+        need_cam_reset = False
+        need_sync_alphas = False
+        need_sync_lights = False
+        need_sync_dof = False
+        pending_render = False
+        pending_top_side = False
+        pending_copy = False
+        pending_raw_cli: list[list[str]] = []
+        spotlight_alphas: list[float] | None = None
+        post_orbit: tuple[float, float] | None = None
+        post_pan: tuple[float, float] | None = None
+        post_zoom: float | None = None
+        post_center_target: np.ndarray | None = None
+        post_view_dict: dict[str, Any] | None = None
+        post_save_bookmarks: list[int] = []
+
+        widgets = (
+            self.combo_style,
+            self.combo_texture,
+            self.combo_atom_style,
+            self.combo_palette,
+            self.combo_bonds,
+            self.combo_bond_color,
+            self.slider_scale,
+            self.chk_show_atoms,
+            self.chk_show_cell,
+            self.chk_show_axes,
+            self.chk_cell_vectors,
+            self.chk_polyhedra,
+            self.slider_poly_alpha,
+            self.chk_scale_bar,
+            self.chk_hbonds,
+            self.chk_labels,
+            self.chk_show_legend,
+            self.chk_depth_fog,
+            self.chk_z_depth_fade,
+            self.combo_slice_mode,
+            self.slider_slice_depth,
+            self.combo_z_colormap,
+            self.combo_vectors,
+            self.slider_vector_scale,
+            self.combo_backdrop,
+            self.combo_save_bg,
+            self.slider_opacity,
+            self.chk_fade_selected,
+            self.chk_fade_unselected,
+            self.chk_selection_outline,
+            self.slider_light_power,
+            self.slider_light_halo,
+            self.chk_dof,
+            self.slider_dof_focus,
+            self.slider_dof_blur,
+            self.spin_samples,
+            self.chk_wrap,
+            self.combo_crop_z,
+        )
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            for act in raw_list:
+                if not isinstance(act, dict):
+                    continue
+                kind = str(act.get("action") or act.get("type") or act.get("op") or "").strip().lower()
+                if not kind:
+                    continue
+
+                if kind == "open_path":
+                    raw_p = str(act.get("path") or "").strip()
+                    cand = Path(raw_p).expanduser() if raw_p else None
+                    if cand is not None and not cand.is_file():
+                        for base_ex in (_win_attr("package_dir", package_dir)().parent / "examples", Path.cwd() / "examples", _win_attr("package_dir", package_dir)().parent):
+                            if (base_ex / raw_p).is_file():
+                                cand = base_ex / raw_p
+                                break
+                    if cand is not None and cand.is_file():
+                        cur_raw = extract_input_path(self.entry_input.text())
+                        cur_resolved = None
+                        if cur_raw:
+                            try:
+                                cur_resolved = Path(cur_raw).expanduser().resolve()
+                            except Exception:
+                                cur_resolved = None
+                        if (
+                            self._structure_cache is not None
+                            and cur_resolved is not None
+                            and cur_resolved == cand.resolve()
+                            and not act.get("style")
+                            and not act.get("view")
+                        ):
+                            continue
+                        for w in widgets:
+                            w.blockSignals(False)
+                        self.open_path(str(cand), style_override=act.get("style"), view_override=act.get("view"))
+                        return applied + 1
+                    continue
+
+                if kind == "run_cli_raw":
+                    argv = [str(x) for x in (act.get("argv") or []) if str(x).strip()]
+                    if argv:
+                        pending_raw_cli.append(argv)
+                        applied += 1
+                    continue
+
+                if kind == "apply_style_json":
+                    st_dict = act.get("style")
+                    if isinstance(st_dict, dict) and st_dict:
+                        _deep_merge_dict(self._ai_style_overrides, st_dict)
+                        syms_s = self._structure_cache.get("symbols", []) if self._structure_cache else []
+                        sl_s = self._structure_cache.get("site_labels") if self._structure_cache else None
+                        self._apply_loaded_style_state(st_dict, syms=syms_s, site_labels=sl_s, is_explicit_style=False)
+                        for w in widgets:
+                            w.blockSignals(True)
+                        if "light_sources" in st_dict and isinstance(st_dict["light_sources"], list) and self._structure_cache is not None:
+                            cols_s = self._structure_cache.get("colors")
+                            resolved_lt = resolve_style_light_sources(
+                                syms_s,
+                                {"light_sources": st_dict["light_sources"], **st_dict},
+                                site_labels=sl_s if isinstance(sl_s, list) else None,
+                                atom_colors=cols_s if isinstance(cols_s, list) else None,
+                            )
+                            self._style_light_entries = resolved_lt
+                            self._light_atom_indices.update(int(lc["index"]) for lc in resolved_lt)
+                            need_sync_lights = True
+                        need_rebuild = True
+                        applied += 1
+                    continue
+
+                if kind == "apply_view_json":
+                    if isinstance(act.get("view"), dict):
+                        post_view_dict = dict(act["view"])
+                        need_rebuild = True
+                        applied += 1
+                    continue
+
+                if kind == "undo":
+                    for w in widgets:
+                        w.blockSignals(False)
+                    self.undo()
+                    return applied + 1
+                if kind == "redo":
+                    for w in widgets:
+                        w.blockSignals(False)
+                    self.redo()
+                    return applied + 1
+                if kind == "load_sample":
+                    samp = str(act.get("sample", "cu_bulk")).strip()
+                    for w in widgets:
+                        w.blockSignals(False)
+                    self.load_builtin_sample(samp)
+                    return applied + 1
+                if kind == "render_high_res":
+                    pending_render = True
+                    applied += 1
+                    continue
+                if kind == "render_top_side":
+                    pending_top_side = True
+                    applied += 1
+                    continue
+                if kind == "copy_image":
+                    pending_copy = True
+                    applied += 1
+                    continue
+                if kind == "step_trajectory":
+                    if self._trajectory_frames:
+                        raw_f = act.get("frame", "next")
+                        n_f = len(self._trajectory_frames)
+                        cur_f = self._trajectory_index
+                        if str(raw_f).lower() == "first":
+                            tgt = 0
+                        elif str(raw_f).lower() == "last":
+                            tgt = n_f - 1
+                        elif str(raw_f).lower() == "next":
+                            tgt = min(n_f - 1, cur_f + 1)
+                        elif str(raw_f).lower() == "prev":
+                            tgt = max(0, cur_f - 1)
+                        else:
+                            tgt = max(0, min(n_f - 1, int(raw_f)))
+                        for w in widgets:
+                            w.blockSignals(False)
+                        self.slider_frame.setValue(tgt)
+                        return applied + 1
+                    applied += 1
+                    continue
+
+                if kind == "set_display":
+                    if act.get("reset_atom_styles"):
+                        self._custom_atom_styles.clear()
+                    has_st_target, st_targets = self._resolve_action_target_atoms(act)
+                    if "atom_style" in act:
+                        if has_st_target:
+                            norm_st = normalize_atom_style_name(act["atom_style"])
+                            for idx_t in st_targets:
+                                if norm_st:
+                                    self._custom_atom_styles[idx_t] = norm_st
+                                else:
+                                    self._custom_atom_styles.pop(idx_t, None)
+                        elif self._set_combo_case_insensitive(self.combo_atom_style, str(act["atom_style"])):
+                            as_low = self.combo_atom_style.currentText().lower()
+                            if "scale" not in act:
+                                sv = 45 if "licorice" in as_low else 100
+                                self.slider_scale.setValue(sv)
+                                self.lbl_scale.setText(f"{sv / 100.0:.2f}×")
+                            if "bonds" not in act:
+                                self.combo_bonds.setCurrentText("none" if "van der waals" in as_low else ("table" if "licorice" in as_low else "style"))
+                    if "texture" in act:
+                        self._set_combo_case_insensitive(self.combo_texture, str(act["texture"]))
+                    if "scale" in act:
+                        sv = max(30, min(200, int(round(float(act["scale"]) * 100))))
+                        self.slider_scale.setValue(sv)
+                        self.lbl_scale.setText(f"{sv / 100.0:.2f}×")
+                    if "bonds" in act:
+                        self._set_combo_case_insensitive(self.combo_bonds, str(act["bonds"]))
+                    if "bond_color" in act:
+                        self._set_combo_case_insensitive(self.combo_bond_color, str(act["bond_color"]))
+                    for k, chk in (
+                        ("show_atoms", self.chk_show_atoms),
+                        ("show_cell", self.chk_show_cell),
+                        ("show_axes", self.chk_show_axes),
+                        ("show_cell_vectors", self.chk_cell_vectors),
+                        ("show_polyhedra", self.chk_polyhedra),
+                        ("show_scale_bar", self.chk_scale_bar),
+                        ("show_hbonds", self.chk_hbonds),
+                        ("show_labels", self.chk_labels),
+                        ("show_legend", self.chk_show_legend),
+                        ("depth_fog", self.chk_depth_fog),
+                    ):
+                        if k in act:
+                            chk.setChecked(bool(act[k]))
+                    if "vectors" in act and hasattr(self, "combo_vectors"):
+                        self._set_combo_case_insensitive(self.combo_vectors, str(act["vectors"]))
+                    if "vector_scale" in act and hasattr(self, "slider_vector_scale"):
+                        vs = max(20, min(300, int(round(float(act["vector_scale"]) * 100))))
+                        self.slider_vector_scale.setValue(vs)
+                        self.lbl_vector_scale.setText(f"{vs / 100.0:.2f}×")
+                    if "palette" in act and hasattr(self, "combo_palette"):
+                        pal_val = str(act["palette"]).strip().lower()
+                        if self._set_combo_case_insensitive(self.combo_palette, pal_val):
+                            if isinstance(self._ai_style_overrides.get("elements"), dict):
+                                self._ai_style_overrides["elements"].pop("color_palette", None)
+                    if "z_depth_fade" in act and hasattr(self, "chk_z_depth_fade"):
+                        self.chk_z_depth_fade.setChecked(bool(act["z_depth_fade"]))
+                        need_sync_alphas = True
+                    slice_val = act.get("slice_mode", act.get("slice"))
+                    if slice_val is not None and hasattr(self, "combo_slice_mode"):
+                        sm = str(slice_val).strip().lower()
+                        if self._set_combo_case_insensitive(self.combo_slice_mode, sm):
+                            need_sync_alphas = True
+                    if "slice_depth" in act and hasattr(self, "slider_slice_depth"):
+                        raw_sd = float(act["slice_depth"])
+                        sd_pct = max(5, min(100, int(round(raw_sd * 100.0 if raw_sd <= 1.0 else raw_sd))))
+                        self.slider_slice_depth.setValue(sd_pct)
+                        self.lbl_slice_depth.setText(f"{sd_pct}%")
+                        need_sync_alphas = True
+                    if "z_colormap" in act and hasattr(self, "combo_z_colormap"):
+                        self._set_combo_case_insensitive(self.combo_z_colormap, str(act["z_colormap"]).strip().lower())
+                    if "poly_alpha" in act and hasattr(self, "slider_poly_alpha"):
+                        raw_pa = float(act["poly_alpha"])
+                        pa_pct = max(10, min(90, int(round(raw_pa * 100.0 if raw_pa <= 1.0 else raw_pa))))
+                        self.slider_poly_alpha.setValue(pa_pct)
+                        self.lbl_poly_alpha.setText(f"{pa_pct}%")
+                    if "backdrop" in act and self._set_combo_case_insensitive(self.combo_backdrop, str(act["backdrop"])):
+                        self._user_backdrop_choice = self.combo_backdrop.currentText()
+                        mode = self.backdrop_mode
+                        self.welcome_widget.set_backdrop_mode(mode)
+                        self.viewport.set_backdrop_mode(mode)
+                    if "save_bg" in act:
+                        sb = str(act["save_bg"]).strip()
+                        if not self._set_combo_case_insensitive(self.combo_save_bg, sb) and sb.startswith("#") and len(sb) == 7:
+                            self.combo_save_bg.addItem(sb.upper())
+                            self.combo_save_bg.setCurrentText(sb.upper())
+                    need_rebuild = True
+                    applied += 1
+
+                elif kind == "set_element_colors":
+                    if act.get("reset"):
+                        self._custom_element_colors.clear()
+                        self._custom_atom_colors.clear()
+                        if isinstance(self._ai_style_overrides.get("elements"), dict):
+                            self._ai_style_overrides["elements"].clear()
+                    cols = act.get("colors")
+                    if isinstance(cols, dict):
+                        for el, hx in cols.items():
+                            self._custom_element_colors[str(el)] = str(hx)
+                    raw_ac = act.get("atom_colors")
+                    if isinstance(raw_ac, dict):
+                        n_sc = len(self._structure_cache.get("symbols", [])) if self._structure_cache else None
+                        for k_i, hx in raw_ac.items():
+                            try:
+                                idx_k = int(k_i)
+                            except Exception:
+                                continue
+                            if n_sc is None or 0 <= idx_k < n_sc:
+                                if hx:
+                                    self._custom_atom_colors[idx_k] = str(hx)
+                                else:
+                                    self._custom_atom_colors.pop(idx_k, None)
+                    has_c_target, c_targets = self._resolve_action_target_atoms(act)
+                    if has_c_target and "color" in act:
+                        hx_t = str(act["color"] or "").strip()
+                        for idx_t in c_targets:
+                            if hx_t and hx_t.lower() != "default":
+                                self._custom_atom_colors[idx_t] = hx_t
+                            else:
+                                self._custom_atom_colors.pop(idx_t, None)
+                    elem_ov = self._ai_style_overrides.setdefault("elements", {})
+                    for sub_k in ("site_colors", "radii", "site_radii"):
+                        if isinstance(act.get(sub_k), dict):
+                            dst_sub = elem_ov.setdefault(sub_k, {})
+                            for k2, v2 in act[sub_k].items():
+                                dst_sub[str(k2)] = v2 if isinstance(k2, str) and isinstance(v2, (str, int, float)) else v2
+                    need_rebuild = True
+                    applied += 1
+
+                elif kind == "set_polyhedra":
+                    enabled = bool(act.get("enabled", True))
+                    self.chk_polyhedra.setChecked(enabled)
+                    poly_keys = (
+                        "enabled", "centers", "ligands", "cutoff", "min_vertices", "max_vertices",
+                        "color", "alpha", "roughness", "coat_weight", "coat_roughness", "ior", "specular",
+                        "edge_radius", "edge_color", "edge_metallic", "edge_roughness",
+                        "show_center_bonds", "center_bond_radius", "bevel_width", "inset_scale",
+                    )
+                    poly_ov = self._ai_style_overrides.setdefault("polyhedra", {})
+                    poly_ov["enabled"] = enabled
+                    for k in poly_keys:
+                        if k in act:
+                            poly_ov[k] = copy.deepcopy(act[k])
+                    if "alpha" in act and hasattr(self, "slider_poly_alpha"):
+                        raw_pa = float(act["alpha"])
+                        pa_pct = max(10, min(90, int(round(raw_pa * 100.0 if raw_pa <= 1.0 else raw_pa))))
+                        self.slider_poly_alpha.setValue(pa_pct)
+                        self.lbl_poly_alpha.setText(f"{pa_pct}%")
+                    need_rebuild = True
+                    applied += 1
+
+                elif kind == "set_bonds_style":
+                    if "mode" in act:
+                        self._set_combo_case_insensitive(self.combo_bonds, str(act["mode"]))
+                    if "color_mode" in act:
+                        self._set_combo_case_insensitive(self.combo_bond_color, str(act["color_mode"]))
+                    bond_ov = self._ai_style_overrides.setdefault("bonds", {})
+                    for k in ("mode", "color_mode", "color", "radius", "bicolor_split", "pair_radii", "single_color_pairs", "cutoffs"):
+                        if k in act:
+                            bond_ov[k] = copy.deepcopy(act[k])
+                    need_rebuild = True
+                    applied += 1
+
+                elif kind == "set_annotations" and self._structure_cache is not None:
+                    if bool(act.get("clear", False)):
+                        self._annotations.clear()
+                    raw_items = act.get("items") or act.get("annotations") or []
+                    if isinstance(raw_items, list):
+                        n_at = len(self._structure_cache.get("symbols", []))
+                        for item in normalize_annotations_list(raw_items, n_at):
+                            self._upsert_annotation(item)
+                    need_rebuild = True
+                    applied += 1
+
+                elif kind == "select_atoms" and self._structure_cache is not None:
+                    syms = self._structure_cache.get("symbols", [])
+                    pos = self._structure_cache.get("positions", [])
+                    sl_list = self._structure_cache.get("site_labels")
+                    n = len(syms)
+                    mode = str(act.get("mode", "elements")).strip().lower()
+                    additive = bool(act.get("additive", False))
+                    chosen: set[int] = set(self._selected_atoms) if additive else set()
+                    if mode == "all":
+                        chosen = set(range(n))
+                    elif mode == "clear":
+                        chosen.clear()
+                    elif mode == "invert":
+                        chosen = set(range(n)) - set(self._selected_atoms)
+                    elif mode == "spotlight":
+                        focal, sp_al = compute_adsorbate_spotlight_alphas(syms, pos, focal_indices=self._selected_atoms or None)
+                        chosen = set(focal)
+                        spotlight_alphas = sp_al
+                    elif mode == "expand_shell":
+                        cutoff_val = max(0.5, min(15.0, float(act.get("cutoff", self.spin_shell_cutoff.value()))))
+                        self.spin_shell_cutoff.setValue(cutoff_val)
+                        seeds = set(self._selected_atoms)
+                        if not seeds and isinstance(act.get("indices"), list):
+                            seeds = {int(i) for i in act["indices"] if 0 <= int(i) < n}
+                        chosen = find_neighbor_atoms(pos, seeds, cutoff_a=cutoff_val)
+                    elif mode == "elements":
+                        el_set = {str(e).strip() for e in (act.get("elements") or [])}
+                        chosen |= {i for i, s in enumerate(syms) if str(s) in el_set}
+                    elif mode == "sites" and isinstance(sl_list, list):
+                        s_set = {str(x).strip() for x in (act.get("sites") or [])}
+                        chosen |= {i for i in range(min(n, len(sl_list))) if str(sl_list[i] or "").strip() in s_set}
+                    elif mode == "indices":
+                        chosen |= {int(i) for i in (act.get("indices") or []) if 0 <= int(i) < n}
+                    elif mode == "z_range":
+                        zmin = float(act.get("z_min", -1e9))
+                        zmax = float(act.get("z_max", 1e9))
+                        chosen |= {i for i, xyz in enumerate(pos) if zmin <= float(xyz[2]) <= zmax}
+                    self._selected_atoms = chosen
+                    self._selection_order = sorted(chosen)
+                    need_sync_alphas = True
+                    applied += 1
+
+                elif kind == "set_opacity":
+                    if "opacity" in act:
+                        raw_op = float(act["opacity"])
+                        op_pct = max(0, min(100, int(round(raw_op * 100.0 if raw_op <= 1.0 else raw_op))))
+                        self.slider_opacity.setValue(op_pct)
+                        self.lbl_opacity.setText(f"{op_pct}%")
+                    if "fade_selected" in act:
+                        self.chk_fade_selected.setChecked(bool(act["fade_selected"]))
+                    if "fade_unselected" in act:
+                        self.chk_fade_unselected.setChecked(bool(act["fade_unselected"]))
+                    if "show_selection_outline" in act:
+                        self.chk_selection_outline.setChecked(bool(act["show_selection_outline"]))
+                    need_sync_alphas = True
+                    applied += 1
+
+                elif kind == "set_light_source":
+                    if act.get("clear"):
+                        self._light_atom_indices.clear()
+                        self._light_custom_color = ""
+                    elif self._structure_cache is not None:
+                        syms = self._structure_cache.get("symbols", [])
+                        sl_list = self._structure_cache.get("site_labels")
+                        n = len(syms)
+                        targets: set[int] = set()
+                        if act.get("use_selected"):
+                            targets |= set(self._selected_atoms)
+                        if isinstance(act.get("elements"), list):
+                            el_set = {str(e).strip() for e in act["elements"]}
+                            targets |= {i for i, s in enumerate(syms) if str(s) in el_set}
+                        if isinstance(act.get("sites"), list) and isinstance(sl_list, list):
+                            s_set = {str(x).strip() for x in act["sites"]}
+                            targets |= {i for i in range(min(n, len(sl_list))) if str(sl_list[i] or "").strip() in s_set}
+                        if isinstance(act.get("indices"), list):
+                            targets |= {int(i) for i in act["indices"] if 0 <= int(i) < n}
+                        if targets:
+                            self._light_atom_indices = set(sorted(targets)[:16])
+                    if "color" in act:
+                        col_val = str(act["color"] or "").strip()
+                        self._light_custom_color = "" if col_val.lower() in ("", "auto") else col_val.upper()
+                    if "power" in act:
+                        pv = max(20, min(300, int(round(float(act["power"]) * 100.0))))
+                        self.slider_light_power.setValue(pv)
+                        self.lbl_light_power.setText(f"{pv / 100.0:.1f}×")
+                    if "halo" in act:
+                        raw_h = float(act["halo"])
+                        hv = max(0, min(250, int(round(raw_h * 100.0 if raw_h <= 3.0 else raw_h))))
+                        self.slider_light_halo.setValue(hv)
+                        self.lbl_light_halo.setText(f"{hv}%")
+                    need_sync_lights = True
+                    need_rebuild = True
+                    applied += 1
+
+                elif kind == "set_dof":
+                    if "enabled" in act:
+                        self.chk_dof.setChecked(bool(act["enabled"]))
+                    if act.get("focus_selected") and self._selected_atoms:
+                        self._dof_focus_atoms = set(self._selected_atoms)
+                        self.chk_dof.setChecked(True)
+                    elif isinstance(act.get("focus_elements"), list) and self._structure_cache is not None:
+                        el_set = {str(e).strip() for e in act["focus_elements"]}
+                        syms = self._structure_cache.get("symbols", [])
+                        hits = {i for i, s in enumerate(syms) if str(s) in el_set}
+                        if hits:
+                            self._dof_focus_atoms = hits
+                            self.chk_dof.setChecked(True)
+                    if "focus_offset" in act:
+                        self._dof_focus_atoms.clear()
+                        sv = max(-300, min(300, int(round(float(act["focus_offset"]) * 10.0))))
+                        self.slider_dof_focus.setValue(sv)
+                    if "blur" in act:
+                        raw_b = float(act["blur"])
+                        bv = max(5, min(200, int(round(raw_b * 100.0 if raw_b <= 2.5 else raw_b))))
+                        self.slider_dof_blur.setValue(bv)
+                        self.lbl_dof_blur.setText(f"{bv}%")
+                    need_sync_dof = True
+                    applied += 1
+
+                elif kind == "set_camera":
+                    if "preset" in act:
+                        self._view_preset_value = str(act["preset"]).strip()
+                        self._view_file_value = ""
+                        self._use_interactive_cam = False
+                        need_cam_reset = True
+                        need_rebuild = True
+                    if "view_file" in act and str(act["view_file"]).strip():
+                        vf = Path(str(act["view_file"]).strip()).expanduser()
+                        if vf.is_file():
+                            self._view_file_value = str(vf)
+                            self._use_interactive_cam = False
+                            self._apply_loaded_view_state(self._view_file_value)
+                            for w in widgets:
+                                w.blockSignals(True)
+                            need_cam_reset = True
+                            need_rebuild = True
+                    if act.get("fit"):
+                        self._view_file_value = ""
+                        self._use_interactive_cam = False
+                        need_cam_reset = True
+                        need_rebuild = True
+                    if "crop_z" in act:
+                        cz = str(act["crop_z"]).strip()
+                        if cz in ("none", "auto"):
+                            self._crop_z_mode = cz
+                            self.combo_crop_z.setCurrentText(cz)
+                            self.entry_crop_z.setEnabled(False)
+                        else:
+                            self._crop_z_mode = "custom"
+                            self._crop_z_custom = cz
+                            self.combo_crop_z.setCurrentText("custom")
+                            self.entry_crop_z.setText(cz)
+                            self.entry_crop_z.setEnabled(True)
+                        need_cam_reset = True
+                        need_rebuild = True
+                    if isinstance(act.get("orbit_deg"), (list, tuple)) and len(act["orbit_deg"]) == 2:
+                        post_orbit = (math.radians(float(act["orbit_deg"][0])), math.radians(float(act["orbit_deg"][1])))
+                    if isinstance(act.get("pan"), (list, tuple)) and len(act["pan"]) == 2:
+                        post_pan = (float(act["pan"][0]), float(act["pan"][1]))
+                    if "zoom" in act:
+                        post_zoom = float(act["zoom"])
+                    if act.get("center_selected") and self._selected_atoms and self._structure_cache is not None:
+                        pos = self._structure_cache.get("positions", [])
+                        pts = [pos[i] for i in sorted(self._selected_atoms) if 0 <= i < len(pos)]
+                        if pts:
+                            post_center_target = np.mean(np.asarray(pts, dtype=np.float64), axis=0)
+                    elif isinstance(act.get("center_elements"), list) and self._structure_cache is not None:
+                        el_set = {str(e).strip() for e in act["center_elements"]}
+                        syms = self._structure_cache.get("symbols", [])
+                        pos = self._structure_cache.get("positions", [])
+                        pts = [pos[i] for i, s in enumerate(syms) if str(s) in el_set and i < len(pos)]
+                        if pts:
+                            post_center_target = np.mean(np.asarray(pts, dtype=np.float64), axis=0)
+                    if isinstance(act.get("replicate"), (list, tuple)) and len(act["replicate"]) == 3:
+                        for sp, rv in zip((self.spin_rep_x, self.spin_rep_y, self.spin_rep_z), act["replicate"]):
+                            sp.blockSignals(True)
+                            sp.setValue(max(1, min(12, int(rv))))
+                            sp.blockSignals(False)
+                        self._schedule_inspect()
+                    if "wrap" in act:
+                        self.chk_wrap.setChecked(bool(act["wrap"]))
+                        self._schedule_inspect()
+                    if "recall_bookmark" in act:
+                        try:
+                            slot_r = int(act["recall_bookmark"])
+                        except Exception:
+                            slot_r = 0
+                        bm_d = self._camera_bookmarks.get(str(slot_r))
+                        if isinstance(bm_d, dict):
+                            post_view_dict = copy.deepcopy(bm_d)
+                    if "save_bookmark" in act:
+                        try:
+                            slot_s = int(act["save_bookmark"])
+                        except Exception:
+                            slot_s = 0
+                        if slot_s in (1, 2, 3):
+                            post_save_bookmarks.append(slot_s)
+                    applied += 1
+
+                elif kind == "set_material":
+                    if act.get("reset_atom_materials"):
+                        self._custom_atom_materials.clear()
+                        need_rebuild = True
+                    mat_ov = self._ai_style_overrides.setdefault("material", {})
+                    for mk in ("roughness", "metallic", "specular", "coat_weight", "subsurface_weight", "ao_factor", "metal", "nonmetal", "by_element", "by_site"):
+                        if mk in act:
+                            mat_ov[mk] = copy.deepcopy(act[mk])
+                            need_rebuild = True
+                    raw_am = act.get("atom_materials")
+                    if isinstance(raw_am, dict):
+                        n_sc = len(self._structure_cache.get("symbols", [])) if self._structure_cache else None
+                        for k_i, m_val in raw_am.items():
+                            try:
+                                idx_k = int(k_i)
+                            except Exception:
+                                continue
+                            if n_sc is None or 0 <= idx_k < n_sc:
+                                m_low = str(m_val or "").strip().lower()
+                                if m_low and m_low != "default":
+                                    self._custom_atom_materials[idx_k] = m_low
+                                else:
+                                    self._custom_atom_materials.pop(idx_k, None)
+                                need_rebuild = True
+                    has_m_target, m_targets = self._resolve_action_target_atoms(act)
+                    fin_spec = str(act.get("finish") or act.get("preset") or act.get("material") or "").strip().lower()
+                    if fin_spec:
+                        if has_m_target:
+                            for idx_t in m_targets:
+                                if fin_spec in ATOM_MATERIAL_PRESETS:
+                                    self._custom_atom_materials[idx_t] = fin_spec
+                                elif fin_spec in ("default", "reset", "clear"):
+                                    self._custom_atom_materials.pop(idx_t, None)
+                            need_rebuild = True
+                        elif self._set_combo_case_insensitive(self.combo_texture, fin_spec):
+                            need_rebuild = True
+                    applied += 1
+
+                elif kind == "set_lighting":
+                    lt_ov = self._ai_style_overrides.setdefault("lighting", {})
+                    for lk in ("background_strength", "background_color", "extra_lights", "sun", "fill", "rim"):
+                        if lk in act:
+                            lt_ov[lk] = copy.deepcopy(act[lk])
+                            need_rebuild = True
+                    for shortcut_k, target_light in (("sun_energy", "sun"), ("fill_energy", "fill"), ("rim_energy", "rim")):
+                        if shortcut_k in act:
+                            sub = lt_ov.setdefault(target_light, {})
+                            if isinstance(sub, dict):
+                                sub["energy"] = float(act[shortcut_k])
+                            need_rebuild = True
+                    applied += 1
+
+                elif kind == "set_render_settings":
+                    if "style" in act:
+                        self._select_style_value(str(act["style"]))
+                        raw_st = self._resolve_raw_style_dict()
+                        syms_s = self._structure_cache.get("symbols", []) if self._structure_cache else []
+                        sl_s = self._structure_cache.get("site_labels") if self._structure_cache else None
+                        self._apply_loaded_style_state(raw_st, syms=syms_s, site_labels=sl_s, is_explicit_style=True)
+                        for w in widgets:
+                            w.blockSignals(True)
+                        need_rebuild = True
+                    if "output_path" in act and str(act["output_path"] or "").strip():
+                        self.entry_output.setText(str(act["output_path"]).strip())
+                    if "resolution" in act:
+                        r_raw = str(act["resolution"]).strip().lower()
+                        r_map = {
+                            "nature_1col": "Nature 1-Col (300 DPI)",
+                            "nature_2col": "Nature 2-Col (300 DPI)",
+                            "acs_1col": "ACS 1-Col (600 DPI)",
+                            "acs_2col": "ACS 2-Col (600 DPI)",
+                        }
+                        if r_raw in r_map:
+                            pname = r_map[r_raw]
+                            self.combo_resolution.setCurrentText(pname)
+                            rw, rh, rdpi = JOURNAL_PRESETS[pname]
+                            self._res_w, self._res_h, self._target_dpi = rw, rh, rdpi
+                        elif "x" in r_raw:
+                            parts = [p.strip() for p in r_raw.split("x", 1)]
+                            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                                self._res_w = max(16, int(parts[0]))
+                                self._res_h = max(16, int(parts[1]))
+                        need_rebuild = True
+                    if "samples" in act:
+                        self.spin_samples.setValue(max(1, min(512, int(act["samples"]))))
+                    ren_ov = self._ai_style_overrides.setdefault("render", {})
+                    for rk in ("view_transform", "look", "exposure"):
+                        if rk in act:
+                            ren_ov[rk] = act[rk]
+                            need_rebuild = True
+                    applied += 1
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+
+        if self._structure_cache is not None:
+            if need_rebuild or need_cam_reset:
+                self._rebuild_viewport(reset_camera=need_cam_reset, trigger_preview=False, record_undo=False)
+            if self._vp_scene is not None and post_view_dict is not None:
+                self._vp_scene.apply_view_dict(
+                    post_view_dict,
+                    aspect=self._res_w / max(1, self._res_h),
+                    crop_z=self._parse_crop_z_tuple(),
+                )
+                self._use_interactive_cam = True
+                self.viewport.mark_geometry_dirty()
+                self.viewport.update()
+            if self._vp_scene is not None and (
+                post_orbit is not None or post_pan is not None or post_zoom is not None or post_center_target is not None
+            ):
+                self._use_interactive_cam = True
+                if post_center_target is not None:
+                    self._vp_scene.target = post_center_target.copy()
+                if post_orbit is not None:
+                    self._vp_scene.orbit(post_orbit[0], post_orbit[1])
+                if post_pan is not None:
+                    self._vp_scene.pan(post_pan[0], post_pan[1])
+                if post_zoom is not None and post_zoom > 0:
+                    self._vp_scene.zoom(1.0 / post_zoom)
+                self.viewport.mark_geometry_dirty()
+                self.viewport.update()
+            for bm_slot in post_save_bookmarks:
+                self.save_camera_bookmark(bm_slot)
+            if need_sync_lights:
+                self._sync_light_sources(trigger_blender=False, clear_preview=True)
+            if need_sync_alphas:
+                self._sync_selection_and_alphas(trigger_blender=False, alphas_override=spotlight_alphas)
+            if need_sync_dof:
+                self._sync_dof_state(trigger_blender=False, clear_preview=True)
+            self._record_history_snapshot()
+            self._request_blender_preview()
+
+        for cli_argv in pending_raw_cli:
+            def _run_raw(argv_tokens: list[str] = cli_argv) -> None:
+                try:
+                    proc = self._popen_cli(argv_tokens)
+                    if proc.stdout is not None:
+                        for ln in proc.stdout:
+                            self._bridge.render_log.emit(ln.rstrip())
+                    proc.wait()
+                except Exception as exc:
+                    self._bridge.render_log.emit(f"CLI error: {exc}")
+
+            threading.Thread(target=_run_raw, daemon=True).start()
+
+        if pending_copy and self._vp_scene is not None:
+            self._on_copy_image()
+        if pending_top_side and self._structure_cache is not None:
+            self._on_render_top_side_panel()
+        elif pending_render and self._structure_cache is not None:
+            self._on_render()
+        return applied

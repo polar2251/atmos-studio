@@ -213,6 +213,29 @@ def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
     return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
 
 
+def _hex_to_rgb01(hex_col: str) -> tuple[float, float, float]:
+    s = str(hex_col).strip().lstrip("#")
+    if len(s) != 6:
+        return (0.75, 0.78, 0.82)
+    try:
+        return (int(s[0:2], 16) / 255.0, int(s[2:4], 16) / 255.0, int(s[4:6], 16) / 255.0)
+    except Exception:
+        return (0.75, 0.78, 0.82)
+
+
+def _pack_hex_colors_f32(colors: list[str]) -> np.ndarray:
+    n = len(colors)
+    if n == 0:
+        return np.empty((0, 3), dtype=np.float32)
+    u_cols = list(dict.fromkeys(colors))
+    if len(u_cols) == 1:
+        return np.broadcast_to(np.asarray(_hex_to_rgb01(u_cols[0]), dtype=np.float32), (n, 3)).copy()
+    col_to_id = {c: idx for idx, c in enumerate(u_cols)}
+    lut = np.asarray([_hex_to_rgb01(c) for c in u_cols], dtype=np.float32)
+    idx_arr = np.fromiter((col_to_id[c] for c in colors), dtype=np.intp, count=n)
+    return lut[idx_arr]
+
+
 def _shade_hex(hex_color: str, factor: float, mix_white: float = 0.0) -> str:
     r, g, b = _hex_to_rgb(hex_color)
     if mix_white > 0.0:
@@ -730,13 +753,15 @@ def _find_bonds(
                 ia = ia[keep_g]
                 ib = ib[keep_g]
             csq = cut_sq_mat[elem_ids[ia], elem_ids[ib]]
-            valid_e = csq > 0.0
-            if not np.any(valid_e):
-                return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
-            ia = ia[valid_e]
-            ib = ib[valid_e]
-            csq = csq[valid_e]
-            d2 = np.sum((pos_f64[ib] - pos_f64[ia]) ** 2, axis=1)
+            if n_el > 1 or float(cut_sq_mat[0, 0]) <= 0.0:
+                valid_e = csq > 0.0
+                if not np.any(valid_e):
+                    return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
+                ia = ia[valid_e]
+                ib = ib[valid_e]
+                csq = csq[valid_e]
+            dv_b = pos_f64[ib] - pos_f64[ia]
+            d2 = np.einsum("ij,ij->i", dv_b, dv_b)
             hit = d2 <= csq + 1e-12
             if not np.any(hit):
                 return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
@@ -841,12 +866,147 @@ class ViewportScene:
     _bond_seg_radii: np.ndarray | None = field(default=None, repr=False)
     _unified_bond_cache_key: Any = field(default=None, repr=False)
     _unified_bond_cache_data: Any = field(default=None, repr=False)
+    _unified_bond_core_cache: Any = field(default=None, repr=False)
+    atom_rgb_f32: np.ndarray | None = field(default=None, repr=False)
+    _colors_ver: int = field(default=0, repr=False)
+    _radii_ver: int = field(default=0, repr=False)
+    _pos_ver: int = field(default=0, repr=False)
+    _bonds_ver: int = field(default=0, repr=False)
+    _symbols_ver: int = field(default=0, repr=False)
+    _elem_lut_cache: Any = field(default=None, repr=False)
+    _bond_cfg: dict[str, Any] | None = field(default=None, repr=False)
+    _ghost_start_index: int | None = field(default=None, repr=False)
+    _show_cell_box: bool = field(default=False, repr=False)
+    _vdw_mask: np.ndarray | None = field(default=None, repr=False)
+    _initialized: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.target is None:
             self.target = np.zeros(3, dtype=np.float64)
         if self.atom_alphas is None or len(self.atom_alphas) != len(self.positions):
             self.atom_alphas = np.ones(len(self.positions), dtype=np.float64)
+        if self.atom_rgb_f32 is None or len(self.atom_rgb_f32) != len(self.colors):
+            self.atom_rgb_f32 = _pack_hex_colors_f32(self.colors)
+        else:
+            self.atom_rgb_f32 = np.ascontiguousarray(self.atom_rgb_f32, dtype=np.float32)
+        object.__setattr__(self, "_initialized", True)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        object.__setattr__(self, name, value)
+        if not self.__dict__.get("_initialized", False):
+            return
+        if name == "radii":
+            object.__setattr__(self, "_radii_ver", int(self.__dict__.get("_radii_ver", 0)) + 1)
+            object.__setattr__(self, "_bond_cache_key", None)
+            object.__setattr__(self, "_unified_bond_cache_key", None)
+        elif name == "colors":
+            cols = list(value) if value is not None else []
+            if cols is not value:
+                object.__setattr__(self, "colors", cols)
+            object.__setattr__(self, "atom_rgb_f32", _pack_hex_colors_f32(cols))
+            object.__setattr__(self, "_colors_ver", int(self.__dict__.get("_colors_ver", 0)) + 1)
+            object.__setattr__(self, "_unified_bond_cache_key", None)
+        elif name == "positions":
+            object.__setattr__(self, "_pos_ver", int(self.__dict__.get("_pos_ver", 0)) + 1)
+            object.__setattr__(self, "_bond_cache_key", None)
+            object.__setattr__(self, "_unified_bond_cache_key", None)
+        elif name in ("bond_i", "bond_j"):
+            object.__setattr__(self, "_bonds_ver", int(self.__dict__.get("_bonds_ver", 0)) + 1)
+            object.__setattr__(self, "_bond_cache_key", None)
+            object.__setattr__(self, "_unified_bond_cache_key", None)
+        elif name == "symbols":
+            object.__setattr__(self, "_symbols_ver", int(self.__dict__.get("_symbols_ver", 0)) + 1)
+            object.__setattr__(self, "_elem_lut_cache", None)
+            object.__setattr__(self, "_bond_cache_key", None)
+            object.__setattr__(self, "_unified_bond_cache_key", None)
+            object.__setattr__(self, "_unified_bond_core_cache", None)
+        elif name == "_unified_bond_cache_key" and value is None:
+            object.__setattr__(self, "_unified_bond_core_cache", None)
+
+    def bump_radii_ver(self) -> None:
+        self._radii_ver += 1
+        self._bond_cache_key = None
+        self._unified_bond_cache_key = None
+        self._unified_bond_core_cache = None
+
+    def set_radii(self, radii: Any) -> None:
+        self.radii = np.asarray(radii, dtype=np.float64)
+
+    def set_colors(self, colors: list[str]) -> None:
+        self.colors = list(colors)
+
+    def update_frame_positions(
+        self,
+        new_pos: Any,
+        new_cell: Any = None,
+        rebond: bool = False,
+        *,
+        bond_cfg: dict[str, Any] | None = None,
+        new_vectors: Any = None,
+        new_polyhedra: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Update positions (and optionally cell/bonds) in place without rebuilding atom LUTs."""
+        n_atoms = len(self.positions)
+        pos_arr = np.asarray(new_pos, dtype=np.float64)
+        if pos_arr.ndim == 1 and pos_arr.size == n_atoms * 3:
+            pos_arr = pos_arr.reshape(n_atoms, 3)
+        elif pos_arr.ndim != 2 or pos_arr.shape != (n_atoms, 3):
+            raise ValueError(
+                f"update_frame_positions atom count/shape mismatch: expected ({n_atoms}, 3), got {pos_arr.shape}"
+            )
+        self.positions = pos_arr
+        if new_cell is not None:
+            cell_arr = np.asarray(new_cell, dtype=np.float64)
+            if cell_arr.ndim == 1 and cell_arr.size == 9:
+                cell_arr = cell_arr.reshape(3, 3)
+            elif cell_arr.ndim != 2 or cell_arr.shape != (3, 3):
+                raise ValueError(
+                    f"update_frame_positions cell shape mismatch: expected (3, 3), got {cell_arr.shape}"
+                )
+            self.cell_vecs = cell_arr
+            if self.has_cell and (self._show_cell_box or len(self.cell_edges) > 0):
+                a, b, c = self.cell_vecs[0], self.cell_vecs[1], self.cell_vecs[2]
+                o = self.origin
+                corners = np.array(
+                    [o, o + a, o + a + b, o + b, o + c, o + a + c, o + a + b + c, o + b + c],
+                    dtype=np.float64,
+                )
+                edge_idx = (
+                    (0, 1), (1, 2), (2, 3), (3, 0),
+                    (4, 5), (5, 6), (6, 7), (7, 4),
+                    (0, 4), (1, 5), (2, 6), (3, 7),
+                )
+                self.cell_edges = np.array([[corners[i], corners[j]] for i, j in edge_idx], dtype=np.float64)
+        if rebond:
+            eff_cfg = (
+                bond_cfg
+                if bond_cfg is not None
+                else (self._bond_cfg if self._bond_cfg is not None else {"enabled": True, "mode": "auto"})
+            )
+            bi, bj = _find_bonds(
+                self.symbols,
+                self.positions,
+                eff_cfg,
+                ghost_start_index=self._ghost_start_index,
+            )
+            if self._vdw_mask is not None and len(bi) > 0 and len(self._vdw_mask) == len(self.positions):
+                keep_mask = ~(self._vdw_mask[bi] & self._vdw_mask[bj])
+                bi = bi[keep_mask]
+                bj = bj[keep_mask]
+            self.bond_i = bi
+            self.bond_j = bj
+        if new_vectors is not None:
+            va = np.asarray(new_vectors, dtype=np.float64)
+            if va.ndim == 1 and len(va) == len(self.positions):
+                v_arr = np.zeros((len(self.positions), 3), dtype=np.float64)
+                v_arr[:, 2] = va
+                self.vectors = v_arr
+            elif va.ndim == 2 and len(va) == len(self.positions) and va.shape[1] >= 3:
+                self.vectors = va[:, :3].copy()
+        if new_polyhedra is not None:
+            self.polyhedra = list(new_polyhedra)
+        self._bond_cache_key = None
+        self._unified_bond_cache_key = None
 
     @classmethod
     def from_neutral_dict(
@@ -879,17 +1039,15 @@ class ViewportScene:
     ) -> ViewportScene:
         symbols = list(structure["symbols"])
         positions = np.asarray(structure["positions"], dtype=np.float64).reshape(-1, 3)
+        n_atoms = len(symbols)
         raw_sl = structure.get("site_labels")
-        site_labels = (
-            [str(x) for x in raw_sl]
-            if isinstance(raw_sl, list) and len(raw_sl) == len(symbols)
-            else [""] * len(symbols)
-        )
+        has_site_labels = isinstance(raw_sl, list) and len(raw_sl) == n_atoms and any(raw_sl)
+        site_labels = [str(x) for x in raw_sl] if (isinstance(raw_sl, list) and len(raw_sl) == n_atoms) else [""] * n_atoms
         raw_alphas = atom_alphas if atom_alphas is not None else structure.get("alphas")
-        if raw_alphas is not None and len(raw_alphas) == len(symbols):
+        if raw_alphas is not None and len(raw_alphas) == n_atoms:
             alphas_arr = np.clip(np.asarray(raw_alphas, dtype=np.float64), 0.0, 1.0)
         else:
-            alphas_arr = np.ones(len(symbols), dtype=np.float64)
+            alphas_arr = np.ones(n_atoms, dtype=np.float64)
         has_cell = bool(structure.get("has_cell", True))
         origin = np.asarray(structure.get("origin", [0.0, 0.0, 0.0]), dtype=np.float64)
         cell_vecs = np.asarray(structure.get("cell", [[0, 0, 0], [0, 0, 0], [0, 0, 0]]), dtype=np.float64)
@@ -899,92 +1057,225 @@ class ViewportScene:
         site_colors_cfg = elem_cfg.get("site_colors", {})
         if not isinstance(site_colors_cfg, dict):
             site_colors_cfg = {}
-        mat_cfg = style.get("material", {})
         has_rim = isinstance(style.get("lighting", {}).get("rim"), dict)
 
-        n_atoms = len(symbols)
         raw_colors = structure.get("colors")
         use_custom_cols = isinstance(raw_colors, list) and len(raw_colors) == n_atoms
         raw_atom_cols = structure.get("atom_colors")
         raw_atom_mats = structure.get("atom_materials")
         raw_atom_styles = structure.get("atom_styles")
-
-        colors: list[str] = []
-        atom_mat_overrides: list[Any] = []
-        atom_style_overrides: list[str] = []
-        base_elem_colors: dict[str, str] = {}
-        for i, sym in enumerate(symbols):
-            sl = site_labels[i]
-            ov_col = resolve_per_atom_override(raw_atom_cols, i, n_atoms)
-            if ov_col:
-                colors.append(str(ov_col))
-            elif sl and sl in site_colors_cfg:
-                colors.append(str(site_colors_cfg[sl]))
-            elif use_custom_cols and raw_colors[i]:
-                colors.append(str(raw_colors[i]))
-            else:
-                colors.append(resolve_element_color(sym, style, sl or None))
-            if sym not in base_elem_colors:
-                base_elem_colors[sym] = resolve_element_color(sym, style)
-            atom_mat_overrides.append(resolve_per_atom_override(raw_atom_mats, i, n_atoms))
-            atom_style_overrides.append(normalize_atom_style_name(resolve_per_atom_override(raw_atom_styles, i, n_atoms)))
+        has_raw_atom_cols = (
+            (isinstance(raw_atom_cols, list) and len(raw_atom_cols) == n_atoms)
+            or (isinstance(raw_atom_cols, dict) and len(raw_atom_cols) > 0)
+        )
+        has_raw_atom_mats = (
+            (isinstance(raw_atom_mats, list) and len(raw_atom_mats) == n_atoms)
+            or (isinstance(raw_atom_mats, dict) and len(raw_atom_mats) > 0)
+        )
+        has_raw_atom_styles = (
+            (isinstance(raw_atom_styles, list) and len(raw_atom_styles) == n_atoms)
+            or (isinstance(raw_atom_styles, dict) and len(raw_atom_styles) > 0)
+        )
 
         base_sprites: dict[tuple[str, int], Any] = {}
         sprite_specs: dict[str, tuple[str, float, float, float, float, float, float, bool]] = {}
         outline_syms: set[str] = set()
         dark_outline_syms: set[str] = set()
-        sprite_keys: list[str] = []
         built_keys: set[str] = set()
 
-        atom_mat_kwargs = [
-            resolve_atom_material_kwargs(sym, style, site_label=sl or None, atom_override=mat_ov or None)
-            for sym, sl, mat_ov in zip(symbols, site_labels, atom_mat_overrides)
-        ]
-        atom_metallics = np.asarray([kw["metallic"] for kw in atom_mat_kwargs], dtype=np.float64)
-        atom_roughnesses = np.asarray([kw["roughness"] for kw in atom_mat_kwargs], dtype=np.float64)
-
-        for sym, c, kw, mat_ov in zip(symbols, colors, atom_mat_kwargs, atom_mat_overrides):
-            is_default_col = (not use_custom_cols) and (not mat_ov) and (c == base_elem_colors.get(sym))
-            mat_tag = f"@{int(round(kw['roughness'] * 100))}_{int(round(kw['metallic'] * 100))}" if mat_ov else ""
-            s_key = sym if is_default_col else f"{sym}:{c}{mat_tag}"
-            sprite_keys.append(s_key)
+        def _register_sprite_key(s_key: str, sym_val: str, c_val: str, kw_val: dict[str, float]) -> None:
             if s_key in built_keys:
-                continue
+                return
             built_keys.add(s_key)
-            if _needs_light_outline(sym, c):
+            if _needs_light_outline(sym_val, c_val):
                 outline_syms.add(s_key)
-            elif _needs_dark_rim_outline(c):
+            elif _needs_dark_rim_outline(c_val):
                 dark_outline_syms.add(s_key)
-
             if _HAS_PIL:
                 sprite_specs[s_key] = (
-                    c,
-                    float(kw["roughness"]),
-                    float(kw["specular"]),
-                    float(kw["metallic"]),
-                    float(kw["subsurface_weight"]),
-                    float(kw["coat_weight"]),
-                    float(kw["ao_factor"]),
+                    c_val,
+                    float(kw_val["roughness"]),
+                    float(kw_val["specular"]),
+                    float(kw_val["metallic"]),
+                    float(kw_val["subsurface_weight"]),
+                    float(kw_val["coat_weight"]),
+                    float(kw_val["ao_factor"]),
                     has_rim,
                 )
 
-        radii = np.array(
-            [
-                resolve_atom_radius_for_style(sym, style, st_ov or None, sl or None) * eff_scale
-                for sym, sl, st_ov in zip(symbols, site_labels, atom_style_overrides)
-            ],
-            dtype=np.float64,
-        )
+        if (
+            not has_raw_atom_cols
+            and not has_raw_atom_mats
+            and not has_raw_atom_styles
+            and not use_custom_cols
+            and not has_site_labels
+        ):
+            u_syms = list(dict.fromkeys(symbols))
+            n_u = len(u_syms)
+            if n_u == 1 and n_atoms > 0:
+                sym0 = u_syms[0]
+                c0 = resolve_element_color(sym0, style)
+                kw0 = resolve_atom_material_kwargs(sym0, style)
+                rad0 = resolve_atom_radius_for_style(sym0, style) * eff_scale
+                out0 = _shade_hex(c0, 0.62)
+                hi0 = _shade_hex(c0, 1.0, mix_white=0.42)
+                rgb0 = _hex_to_rgb01(c0)
+                _register_sprite_key(sym0, sym0, c0, kw0)
+                colors = [c0] * n_atoms
+                outline_colors = [out0] * n_atoms
+                highlight_colors = [hi0] * n_atoms
+                sprite_keys = [sym0] * n_atoms
+                atom_style_overrides = [""] * n_atoms
+                radii = np.full(n_atoms, rad0, dtype=np.float64)
+                atom_metallics = np.full(n_atoms, float(kw0["metallic"]), dtype=np.float64)
+                atom_roughnesses = np.full(n_atoms, float(kw0["roughness"]), dtype=np.float64)
+                atom_rgb_f32 = np.broadcast_to(np.asarray(rgb0, dtype=np.float32), (n_atoms, 3)).copy()
+            elif n_u > 0:
+                sym_to_gid: dict[str, int] = {}
+                sym_c: dict[str, str] = {}
+                sym_out: dict[str, str] = {}
+                sym_hi: dict[str, str] = {}
+                rad_lut = np.empty(n_u, dtype=np.float64)
+                met_lut = np.empty(n_u, dtype=np.float64)
+                rgh_lut = np.empty(n_u, dtype=np.float64)
+                rgb_lut = np.empty((n_u, 3), dtype=np.float32)
+                for gid, sym in enumerate(u_syms):
+                    sym_to_gid[sym] = gid
+                    c = resolve_element_color(sym, style)
+                    kw = resolve_atom_material_kwargs(sym, style)
+                    rad = resolve_atom_radius_for_style(sym, style) * eff_scale
+                    sym_c[sym] = c
+                    sym_out[sym] = _shade_hex(c, 0.62)
+                    sym_hi[sym] = _shade_hex(c, 1.0, mix_white=0.42)
+                    rad_lut[gid] = rad
+                    met_lut[gid] = float(kw["metallic"])
+                    rgh_lut[gid] = float(kw["roughness"])
+                    rgb_lut[gid] = _hex_to_rgb01(c)
+                    _register_sprite_key(sym, sym, c, kw)
+                gids = np.fromiter((sym_to_gid[s] for s in symbols), dtype=np.intp, count=n_atoms)
+                radii = rad_lut[gids]
+                atom_metallics = met_lut[gids]
+                atom_roughnesses = rgh_lut[gids]
+                atom_rgb_f32 = rgb_lut[gids]
+                colors = [sym_c[s] for s in symbols]
+                outline_colors = [sym_out[s] for s in symbols]
+                highlight_colors = [sym_hi[s] for s in symbols]
+                sprite_keys = list(symbols)
+                atom_style_overrides = [""] * n_atoms
+            else:
+                colors = []
+                outline_colors = []
+                highlight_colors = []
+                sprite_keys = []
+                atom_style_overrides = []
+                radii = np.empty(0, dtype=np.float64)
+                atom_metallics = np.empty(0, dtype=np.float64)
+                atom_roughnesses = np.empty(0, dtype=np.float64)
+                atom_rgb_f32 = np.empty((0, 3), dtype=np.float32)
+        else:
+            base_elem_colors: dict[str, str] = {}
+            atom_lut: dict[tuple[Any, ...], int] = {}
+            lut_c: list[str] = []
+            lut_out: list[str] = []
+            lut_hi: list[str] = []
+            lut_skey: list[str] = []
+            lut_stov: list[str] = []
+            lut_rad: list[float] = []
+            lut_met: list[float] = []
+            lut_rgh: list[float] = []
+            lut_rgb: list[tuple[float, float, float]] = []
+            gids_list: list[int] = []
+
+            for i, sym in enumerate(symbols):
+                sl = site_labels[i]
+                ov_col = resolve_per_atom_override(raw_atom_cols, i, n_atoms) if has_raw_atom_cols else None
+                if ov_col:
+                    col_src: str | None = str(ov_col)
+                elif sl and sl in site_colors_cfg:
+                    col_src = str(site_colors_cfg[sl])
+                elif use_custom_cols and raw_colors[i]:
+                    col_src = str(raw_colors[i])
+                else:
+                    col_src = None
+                mat_ov = resolve_per_atom_override(raw_atom_mats, i, n_atoms) if has_raw_atom_mats else None
+                if isinstance(mat_ov, dict):
+                    mat_key: Any = tuple(
+                        sorted(
+                            (str(k), v if isinstance(v, (int, float, str, bool, type(None))) else repr(v))
+                            for k, v in mat_ov.items()
+                        )
+                    )
+                else:
+                    mat_key = mat_ov
+                raw_st_ov = resolve_per_atom_override(raw_atom_styles, i, n_atoms) if has_raw_atom_styles else None
+                st_ov = normalize_atom_style_name(raw_st_ov) if raw_st_ov else ""
+                lut_key = (sym, sl, col_src, mat_key, st_ov)
+                gid = atom_lut.get(lut_key)
+                if gid is None:
+                    gid = len(lut_c)
+                    atom_lut[lut_key] = gid
+                    c = col_src if col_src is not None else resolve_element_color(sym, style, sl or None)
+                    base_c = base_elem_colors.get(sym)
+                    if base_c is None:
+                        base_c = resolve_element_color(sym, style)
+                        base_elem_colors[sym] = base_c
+                    kw = resolve_atom_material_kwargs(sym, style, site_label=sl or None, atom_override=mat_ov or None)
+                    is_default_col = (not use_custom_cols) and (not mat_ov) and (c == base_c)
+                    mat_tag = f"@{int(round(kw['roughness'] * 100))}_{int(round(kw['metallic'] * 100))}" if mat_ov else ""
+                    s_key = sym if is_default_col else f"{sym}:{c}{mat_tag}"
+                    _register_sprite_key(s_key, sym, c, kw)
+                    lut_c.append(c)
+                    lut_out.append(_shade_hex(c, 0.62))
+                    lut_hi.append(_shade_hex(c, 1.0, mix_white=0.42))
+                    lut_skey.append(s_key)
+                    lut_stov.append(st_ov)
+                    lut_rad.append(resolve_atom_radius_for_style(sym, style, st_ov or None, sl or None) * eff_scale)
+                    lut_met.append(float(kw["metallic"]))
+                    lut_rgh.append(float(kw["roughness"]))
+                    lut_rgb.append(_hex_to_rgb01(c))
+                gids_list.append(gid)
+
+            if n_atoms > 0:
+                gids = np.asarray(gids_list, dtype=np.intp)
+                radii = np.asarray(lut_rad, dtype=np.float64)[gids]
+                atom_metallics = np.asarray(lut_met, dtype=np.float64)[gids]
+                atom_roughnesses = np.asarray(lut_rgh, dtype=np.float64)[gids]
+                atom_rgb_f32 = np.asarray(lut_rgb, dtype=np.float32)[gids]
+                colors = [lut_c[g] for g in gids_list]
+                outline_colors = [lut_out[g] for g in gids_list]
+                highlight_colors = [lut_hi[g] for g in gids_list]
+                sprite_keys = [lut_skey[g] for g in gids_list]
+                atom_style_overrides = [lut_stov[g] for g in gids_list]
+            else:
+                colors = []
+                outline_colors = []
+                highlight_colors = []
+                sprite_keys = []
+                atom_style_overrides = []
+                radii = np.empty(0, dtype=np.float64)
+                atom_metallics = np.empty(0, dtype=np.float64)
+                atom_roughnesses = np.empty(0, dtype=np.float64)
+                atom_rgb_f32 = np.empty((0, 3), dtype=np.float32)
+
         raw_r_scales = structure.get("radius_scales")
         if isinstance(raw_r_scales, list) and len(raw_r_scales) == n_atoms:
             r_mult = np.clip(np.asarray(raw_r_scales, dtype=np.float64), 0.15, 3.0)
             radii = radii * r_mult
-        outline_colors = [_shade_hex(c, 0.62) for c in colors]
-        highlight_colors = [_shade_hex(c, 1.0, mix_white=0.42) for c in colors]
 
         global_atom_style = "vdw" if str(elem_cfg.get("radius_mode", "") or "").strip().lower() == "vdw" else "ball_stick"
-        eff_atom_styles = [ov or global_atom_style for ov in atom_style_overrides]
-        has_non_vdw_override = any(ov in ("ball_stick", "licorice") for ov in atom_style_overrides)
+        has_any_style_override = has_raw_atom_styles and any(atom_style_overrides)
+        has_non_vdw_override = has_any_style_override and any(ov in ("ball_stick", "licorice") for ov in atom_style_overrides)
+        vdw_mask: np.ndarray | None = None
+        if has_any_style_override:
+            eff_st_bool = np.fromiter(
+                ((ov or global_atom_style) == "vdw" for ov in atom_style_overrides),
+                dtype=bool,
+                count=n_atoms,
+            )
+            if np.any(eff_st_bool):
+                vdw_mask = eff_st_bool
+        elif global_atom_style == "vdw" and n_atoms > 0:
+            vdw_mask = np.ones(n_atoms, dtype=bool)
 
         bond_cfg = dict(style.get("bonds", {}))
         if bonds_mode and bonds_mode != "style":
@@ -994,25 +1285,23 @@ class ViewportScene:
             bond_cfg["enabled"] = True
             bond_cfg["mode"] = "auto"
         ghost_start = structure.get("ghost_start_index")
-        if precomputed_bonds is not None and not any(atom_style_overrides):
+        ghost_start_idx = int(ghost_start) if ghost_start is not None else None
+        if precomputed_bonds is not None and not has_any_style_override:
             bond_i, bond_j = precomputed_bonds
         else:
             bond_i, bond_j = _find_bonds(
                 symbols,
                 positions,
                 bond_cfg,
-                ghost_start_index=int(ghost_start) if ghost_start is not None else None,
+                ghost_start_index=ghost_start_idx,
             )
-            if len(bond_i) > 0 and any(st == "vdw" for st in eff_atom_styles):
-                keep = [
-                    k
-                    for k in range(len(bond_i))
-                    if not (eff_atom_styles[int(bond_i[k])] == "vdw" and eff_atom_styles[int(bond_j[k])] == "vdw")
-                ]
-                if keep:
-                    keep_arr = np.asarray(keep, dtype=np.int64)
-                    bond_i = bond_i[keep_arr]
-                    bond_j = bond_j[keep_arr]
+            if len(bond_i) > 0 and vdw_mask is not None:
+                keep_mask = ~(vdw_mask[bond_i] & vdw_mask[bond_j])
+                if np.all(keep_mask):
+                    pass
+                elif np.any(keep_mask):
+                    bond_i = bond_i[keep_mask]
+                    bond_j = bond_j[keep_mask]
                 else:
                     bond_i = np.empty(0, dtype=np.int64)
                     bond_j = np.empty(0, dtype=np.int64)
@@ -1022,8 +1311,8 @@ class ViewportScene:
             for pair in raw_dashed
             if isinstance(pair, (list, tuple))
             and len(pair) == 2
-            and 0 <= int(pair[0]) < len(symbols)
-            and 0 <= int(pair[1]) < len(symbols)
+            and 0 <= int(pair[0]) < n_atoms
+            and 0 <= int(pair[1]) < n_atoms
         ]
 
         b_color_mode = (
@@ -1100,7 +1389,7 @@ class ViewportScene:
             raw_anns.extend(style["annotations"])
         if isinstance(structure.get("annotations"), list):
             raw_anns.extend(structure["annotations"])
-        annotations_norm = normalize_annotations_list(raw_anns, len(symbols))
+        annotations_norm = normalize_annotations_list(raw_anns, n_atoms)
 
         cam_cfg = style.get("camera", {})
         ov_cfg = style.get("overlays", {}) if isinstance(style.get("overlays"), dict) else {}
@@ -1121,11 +1410,11 @@ class ViewportScene:
         eff_vectors: np.ndarray | None = None
         if eff_vec_mode != "none":
             raw_v = structure.get(eff_vec_mode)
-            if isinstance(raw_v, (list, np.ndarray)) and len(raw_v) == len(symbols):
+            if isinstance(raw_v, (list, np.ndarray)) and len(raw_v) == n_atoms:
                 try:
                     va = np.asarray(raw_v, dtype=np.float64)
                     if va.ndim == 1:
-                        eff_vectors = np.zeros((len(symbols), 3), dtype=np.float64)
+                        eff_vectors = np.zeros((n_atoms, 3), dtype=np.float64)
                         eff_vectors[:, 2] = va
                     elif va.ndim == 2 and va.shape[1] >= 3:
                         eff_vectors = va[:, :3].copy()
@@ -1215,6 +1504,11 @@ class ViewportScene:
             ),
             _sprite_keys=sprite_keys,
             _sprite_specs=sprite_specs,
+            atom_rgb_f32=atom_rgb_f32,
+            _bond_cfg=dict(bond_cfg),
+            _ghost_start_index=ghost_start_idx,
+            _show_cell_box=bool(has_cell and cell_enabled),
+            _vdw_mask=vdw_mask,
         )
 
     def _get_sprite(
@@ -1387,19 +1681,35 @@ class ViewportScene:
             return None
         return int(hit_indices[np.argmax(az[hit_indices])])
 
+    def _get_elem_ids(self) -> tuple[dict[str, int], np.ndarray]:
+        cached = self._elem_lut_cache
+        if cached is not None and cached[0] == self._symbols_ver and len(cached[2]) == len(self.symbols):
+            return cached[1], cached[2]
+        u_syms = list(dict.fromkeys(self.symbols))
+        e_to_id = {sym: idx for idx, sym in enumerate(u_syms)}
+        elem_ids = np.fromiter((e_to_id[s] for s in self.symbols), dtype=np.int32, count=len(self.symbols))
+        self._elem_lut_cache = (self._symbols_ver, e_to_id, elem_ids)
+        return e_to_id, elem_ids
+
     def _get_trimmed_bond_segments(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]:
         """Precompute surface-trimmed 3D bond segments (with split mode, pair radii & single-color pairs)."""
-        r_sig = tuple(np.round(self.radii, 4).tolist()) if self.bicolor_split == "surface" else ()
+        pr_sig = tuple(sorted(self.pair_radii.items())) if self.pair_radii else ()
+        scp_sig = tuple(sorted(self.single_color_pairs)) if self.single_color_pairs else ()
+        spc_sig = tuple(sorted(self.single_pair_colors.items())) if self.single_pair_colors else ()
         cache_key = (
             len(self.positions),
             len(self.bond_i),
+            self._pos_ver,
+            self._bonds_ver,
+            self._radii_ver,
+            self._colors_ver,
             self.bond_color_mode,
             self.single_bond_color,
             self.bicolor_split,
             self.bond_radius,
-            len(self.pair_radii),
-            len(self.single_color_pairs),
-            r_sig,
+            pr_sig,
+            scp_sig,
+            spc_sig,
         )
         if self._bond_cache_key == cache_key and self._bond_cache_data is not None:
             return self._bond_cache_data
@@ -1501,110 +1811,231 @@ class ViewportScene:
         self._bond_cache_data = data
         return data
 
+    def _get_unified_bond_instances_f32(
+        self,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Return vectorized GL bond instances with ``(n_k, 3) float32`` endpoint RGB arrays."""
+        return self._get_unified_bond_instances(as_rgb=True)  # type: ignore[return-value]
+
     def _get_unified_bond_instances(
         self,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str], list[str], np.ndarray]:
+        *,
+        as_rgb: bool = False,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, Any, Any, np.ndarray]:
         """Return one GL instance per bond with bicolor split fraction ``split_t``."""
-        r_sig = tuple(np.round(self.radii, 4).tolist()) if len(self.radii) == len(self.positions) else ()
-        c_sig = tuple(self.colors) if len(self.colors) == len(self.positions) else ()
-        cache_key = (
+        pr_sig = tuple(sorted(self.pair_radii.items())) if self.pair_radii else ()
+        scp_sig = tuple(sorted(self.single_color_pairs)) if self.single_color_pairs else ()
+        spc_sig = tuple(sorted(self.single_pair_colors.items())) if self.single_pair_colors else ()
+        base_key = (
             len(self.positions),
             len(self.bond_i),
+            self._pos_ver,
+            self._bonds_ver,
+            self._radii_ver,
+            self._colors_ver,
             self.bond_color_mode,
             self.single_bond_color,
             self.bicolor_split,
             self.bond_radius,
-            len(self.pair_radii),
-            len(self.single_color_pairs),
-            r_sig,
-            c_sig,
+            pr_sig,
+            scp_sig,
+            spc_sig,
         )
-        if self._unified_bond_cache_key == cache_key and self._unified_bond_cache_data is not None:
+        if as_rgb:
+            if self._unified_bond_core_cache is not None and self._unified_bond_core_cache[0] == base_key:
+                return self._unified_bond_core_cache[1]
+        elif self._unified_bond_cache_key == base_key and self._unified_bond_cache_data is not None:
             return self._unified_bond_cache_data
 
-        if len(self.bond_i) == 0 or len(self.positions) == 0:
-            empty3 = np.empty((0, 3), dtype=np.float64)
-            empty1i = np.empty(0, dtype=np.int32)
-            empty1f = np.empty(0, dtype=np.float32)
-            data = (empty3, empty3, empty1i, empty1i, empty1f, [], [], empty1f)
-            self._unified_bond_cache_key = cache_key
-            self._unified_bond_cache_data = data
-            return data
-
-        bi = self.bond_i
-        bj = self.bond_j
-        pi3 = self.positions[bi]
-        pj3 = self.positions[bj]
-        dv = pj3 - pi3
-        dist3 = np.linalg.norm(dv, axis=1)
-        ti = np.minimum(0.55 * self.radii[bi], dist3 * 0.45)
-        tj = np.minimum(0.55 * self.radii[bj], dist3 * 0.45)
-        keep = (dist3 >= 1e-6) & ((dist3 - ti - tj) > 0.02)
-        if not np.any(keep):
-            empty3 = np.empty((0, 3), dtype=np.float64)
-            empty1i = np.empty(0, dtype=np.int32)
-            empty1f = np.empty(0, dtype=np.float32)
-            data = (empty3, empty3, empty1i, empty1i, empty1f, [], [], empty1f)
-            self._unified_bond_cache_key = cache_key
-            self._unified_bond_cache_data = data
-            return data
-
-        bi_k = bi[keep]
-        bj_k = bj[keep]
-        pi_k = pi3[keep]
-        pj_k = pj3[keep]
-        d_k = dist3[keep]
-        ti_k = ti[keep]
-        tj_k = tj[keep]
-        d_hat = dv[keep] / d_k[:, None]
-        p_start = pi_k + d_hat * ti_k[:, None]
-        p_end = pj_k - d_hat * tj_k[:, None]
-        seg_len = np.maximum(1e-6, d_k - ti_k - tj_k)
-
-        n_k = len(bi_k)
-        cols_a: list[str] = []
-        cols_b: list[str] = []
-        rads = np.empty(n_k, dtype=np.float32)
-        split_ts = np.full(n_k, 0.5, dtype=np.float32)
-
-        if self.bond_color_mode == "bicolor":
-            is_surface = self.bicolor_split == "surface"
-            for m in range(n_k):
-                ia = int(bi_k[m])
-                ib = int(bj_k[m])
-                ea, eb = self.symbols[ia], self.symbols[ib]
-                rads[m] = self.pair_radii.get((ea, eb), self.bond_radius)
-                if (ea, eb) in self.single_color_pairs:
-                    scol = self.single_pair_colors.get((ea, eb))
-                    if not scol:
-                        scol = self.colors[ia] if (ea == eb and self.colors[ia] == self.colors[ib]) else self.single_bond_color
-                    cols_a.append(scol)
-                    cols_b.append(scol)
-                    split_ts[m] = 0.5
-                else:
-                    cols_a.append(self.colors[ia])
-                    cols_b.append(self.colors[ib])
-                    if is_surface:
-                        dm = max(1e-6, float(d_k[m]))
-                        t_atom = max(0.22, min(0.78, (dm + float(self.radii[ia]) - float(self.radii[ib])) / (2.0 * dm)))
-                    else:
-                        t_atom = 0.5
-                    s_t = (float(d_k[m]) * t_atom - float(ti_k[m])) / float(seg_len[m])
-                    split_ts[m] = max(0.05, min(0.95, s_t))
+        core_cached = self._unified_bond_core_cache
+        if core_cached is not None and core_cached[0] == base_key:
+            core = core_cached[1]
         else:
+            if len(self.bond_i) == 0 or len(self.positions) == 0:
+                empty3 = np.empty((0, 3), dtype=np.float64)
+                empty1i = np.empty(0, dtype=np.int32)
+                empty1f = np.empty(0, dtype=np.float32)
+                empty3f = np.empty((0, 3), dtype=np.float32)
+                core = (empty3, empty3, empty1i, empty1i, empty1f, empty3f, empty3f, empty1f)
+            else:
+                bi = self.bond_i
+                bj = self.bond_j
+                pi3 = self.positions[bi]
+                pj3 = self.positions[bj]
+                dv = pj3 - pi3
+                dist3 = np.sqrt(np.einsum("ij,ij->i", dv, dv))
+                ra = self.radii[bi]
+                rb = self.radii[bj]
+                ti = np.minimum(0.55 * ra, dist3 * 0.45)
+                tj = np.minimum(0.55 * rb, dist3 * 0.45)
+                keep = (dist3 >= 1e-6) & ((dist3 - ti - tj) > 0.02)
+                if not np.any(keep):
+                    empty3 = np.empty((0, 3), dtype=np.float64)
+                    empty1i = np.empty(0, dtype=np.int32)
+                    empty1f = np.empty(0, dtype=np.float32)
+                    empty3f = np.empty((0, 3), dtype=np.float32)
+                    core = (empty3, empty3, empty1i, empty1i, empty1f, empty3f, empty3f, empty1f)
+                else:
+                    if bool(np.all(keep)):
+                        bi_k = np.ascontiguousarray(bi, dtype=np.int32)
+                        bj_k = np.ascontiguousarray(bj, dtype=np.int32)
+                        pi_k = pi3
+                        pj_k = pj3
+                        dv_k = dv
+                        d_k = dist3
+                        ti_k = ti
+                        tj_k = tj
+                        ra_k = ra
+                        rb_k = rb
+                    else:
+                        bi_k = np.ascontiguousarray(bi[keep], dtype=np.int32)
+                        bj_k = np.ascontiguousarray(bj[keep], dtype=np.int32)
+                        pi_k = pi3[keep]
+                        pj_k = pj3[keep]
+                        dv_k = dv[keep]
+                        d_k = dist3[keep]
+                        ti_k = ti[keep]
+                        tj_k = tj[keep]
+                        ra_k = ra[keep]
+                        rb_k = rb[keep]
+                    inv_d = 1.0 / np.maximum(1e-6, d_k)
+                    d_hat = dv_k * inv_d[:, None]
+                    p_start = pi_k + d_hat * ti_k[:, None]
+                    p_end = pj_k - d_hat * tj_k[:, None]
+                    seg_len = np.maximum(1e-6, d_k - ti_k - tj_k)
+                    n_k = len(bi_k)
+
+                    need_elem_ids = bool(self.pair_radii) or (
+                        self.bond_color_mode == "bicolor" and bool(self.single_color_pairs)
+                    )
+                    if need_elem_ids:
+                        e_to_id, elem_ids = self._get_elem_ids()
+                        n_el = len(e_to_id)
+                        ea_id = elem_ids[bi_k]
+                        eb_id = elem_ids[bj_k]
+                    else:
+                        e_to_id = {}
+                        n_el = 0
+                        ea_id = np.empty(0, dtype=np.int32)
+                        eb_id = np.empty(0, dtype=np.int32)
+
+                    if self.pair_radii and n_el > 0:
+                        pr_lut = np.full((n_el, n_el), float(self.bond_radius), dtype=np.float32)
+                        for (ea_s, eb_s), r_val in self.pair_radii.items():
+                            ia_e = e_to_id.get(ea_s)
+                            ib_e = e_to_id.get(eb_s)
+                            if ia_e is not None and ib_e is not None:
+                                pr_lut[ia_e, ib_e] = float(r_val)
+                        rads = pr_lut[ea_id, eb_id]
+                    else:
+                        rads = np.full(n_k, self.bond_radius, dtype=np.float32)
+
+                    if self.bond_color_mode == "bicolor":
+                        atom_rgb = self.atom_rgb_f32
+                        if atom_rgb is None or len(atom_rgb) != len(self.colors):
+                            atom_rgb = _pack_hex_colors_f32(self.colors)
+                            object.__setattr__(self, "atom_rgb_f32", atom_rgb)
+                        rgb_a = atom_rgb[bi_k]
+                        rgb_b = atom_rgb[bj_k]
+                        if self.bicolor_split == "surface":
+                            t_atom = np.clip((d_k + ra_k - rb_k) * (0.5 * inv_d), 0.22, 0.78)
+                        else:
+                            t_atom = 0.5
+                        split_ts = np.clip((d_k * t_atom - ti_k) / seg_len, 0.05, 0.95).astype(np.float32)
+
+                        if self.single_color_pairs and n_el > 0:
+                            scp_lut = np.zeros((n_el, n_el), dtype=bool)
+                            has_spc_lut = np.zeros((n_el, n_el), dtype=bool)
+                            spc_rgb_lut = np.zeros((n_el, n_el, 3), dtype=np.float32)
+                            for ea_s, eb_s in self.single_color_pairs:
+                                ia_e = e_to_id.get(ea_s)
+                                ib_e = e_to_id.get(eb_s)
+                                if ia_e is not None and ib_e is not None:
+                                    scp_lut[ia_e, ib_e] = True
+                                    scol = self.single_pair_colors.get((ea_s, eb_s))
+                                    if scol:
+                                        has_spc_lut[ia_e, ib_e] = True
+                                        spc_rgb_lut[ia_e, ib_e] = _hex_to_rgb01(scol)
+                            is_scp = scp_lut[ea_id, eb_id]
+                            if np.any(is_scp):
+                                split_ts[is_scp] = 0.5
+                                scp_idx = np.flatnonzero(is_scp)
+                                has_spc = has_spc_lut[ea_id[scp_idx], eb_id[scp_idx]]
+                                if np.any(has_spc):
+                                    m_spc = scp_idx[has_spc]
+                                    c_spc = spc_rgb_lut[ea_id[m_spc], eb_id[m_spc]]
+                                    rgb_a[m_spc] = c_spc
+                                    rgb_b[m_spc] = c_spc
+                                if np.any(~has_spc):
+                                    m_no = scp_idx[~has_spc]
+                                    same_elem = ea_id[m_no] == eb_id[m_no]
+                                    same_rgb = np.all(rgb_a[m_no] == rgb_b[m_no], axis=1)
+                                    fallback_mask = ~(same_elem & same_rgb)
+                                    if np.any(fallback_mask):
+                                        m_fb = m_no[fallback_mask]
+                                        single_rgb = np.asarray(_hex_to_rgb01(self.single_bond_color), dtype=np.float32)
+                                        rgb_a[m_fb] = single_rgb
+                                        rgb_b[m_fb] = single_rgb
+                    else:
+                        s_rgb = np.asarray(_hex_to_rgb01(self.single_bond_color), dtype=np.float32)
+                        rgb_a = np.broadcast_to(s_rgb, (n_k, 3)).copy()
+                        rgb_b = rgb_a.copy()
+                        split_ts = np.full(n_k, 0.5, dtype=np.float32)
+
+                    core = (p_start, p_end, bi_k, bj_k, rads, rgb_a, rgb_b, split_ts)
+            self._unified_bond_core_cache = (base_key, core)
+
+        if as_rgb:
+            return core
+
+        p_start, p_end, bi_k, bj_k, rads, _rgb_a, _rgb_b, split_ts = core
+        n_k = len(bi_k)
+        if n_k == 0:
+            data_str: tuple[Any, ...] = (p_start, p_end, bi_k, bj_k, rads, [], [], split_ts)
+        elif self.bond_color_mode != "bicolor":
             sc = self.single_bond_color
             cols_a = [sc] * n_k
             cols_b = [sc] * n_k
-            if self.pair_radii:
-                for m in range(n_k):
-                    rads[m] = self.pair_radii.get((self.symbols[int(bi_k[m])], self.symbols[int(bj_k[m])]), self.bond_radius)
-            else:
-                rads.fill(self.bond_radius)
+            data_str = (p_start, p_end, bi_k, bj_k, rads, cols_a, cols_b, split_ts)
+        else:
+            colors_list = self.colors
+            cols_a = [colors_list[i] for i in bi_k.tolist()]
+            cols_b = [colors_list[j] for j in bj_k.tolist()]
+            if self.single_color_pairs:
+                e_to_id, elem_ids = self._get_elem_ids()
+                n_el = len(e_to_id)
+                if n_el > 0:
+                    scp_lut = np.zeros((n_el, n_el), dtype=bool)
+                    for ea_s, eb_s in self.single_color_pairs:
+                        ia_e = e_to_id.get(ea_s)
+                        ib_e = e_to_id.get(eb_s)
+                        if ia_e is not None and ib_e is not None:
+                            scp_lut[ia_e, ib_e] = True
+                    is_scp = scp_lut[elem_ids[bi_k], elem_ids[bj_k]]
+                    if np.any(is_scp):
+                        bi_list = bi_k.tolist()
+                        bj_list = bj_k.tolist()
+                        syms = self.symbols
+                        spc = self.single_pair_colors
+                        s_def = self.single_bond_color
+                        for m in np.flatnonzero(is_scp).tolist():
+                            ia = bi_list[m]
+                            ib = bj_list[m]
+                            ea, eb = syms[ia], syms[ib]
+                            scol = spc.get((ea, eb))
+                            if not scol:
+                                scol = (
+                                    colors_list[ia]
+                                    if (ea == eb and colors_list[ia].strip().upper() == colors_list[ib].strip().upper())
+                                    else s_def
+                                )
+                            cols_a[m] = scol
+                            cols_b[m] = scol
+            data_str = (p_start, p_end, bi_k, bj_k, rads, cols_a, cols_b, split_ts)
 
-        data = (p_start, p_end, bi_k, bj_k, rads, cols_a, cols_b, split_ts)
-        self._unified_bond_cache_key = cache_key
-        self._unified_bond_cache_data = data
-        return data
+        self._unified_bond_cache_key = base_key
+        self._unified_bond_cache_data = data_str
+        return data_str
 
     def render_image(
         self,

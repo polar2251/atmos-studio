@@ -1686,6 +1686,26 @@ class TestAtmosStudio(unittest.TestCase):
                 ab_cli.build_standalone_exe(output_dir=Path(tmp), install_shortcuts=False)
 
         self.assertNotIn("atmos_studio.gui", captured_cmd)
+        collect_pairs = [
+            (captured_cmd[i], captured_cmd[i + 1])
+            for i in range(len(captured_cmd) - 1)
+            if captured_cmd[i] == "--collect-submodules"
+        ]
+        self.assertIn(("--collect-submodules", "atmos_studio.qt_gui"), collect_pairs)
+        hidden_imports = {
+            captured_cmd[i + 1]
+            for i in range(len(captured_cmd) - 1)
+            if captured_cmd[i] == "--hidden-import"
+        }
+        for mixin_mod in (
+            "atmos_studio.qt_gui.window",
+            "atmos_studio.qt_gui.ui_builders",
+            "atmos_studio.qt_gui.scene_controller",
+            "atmos_studio.qt_gui.render_controller",
+            "atmos_studio.qt_gui.agent_controller",
+            "atmos_studio.qt_gui.state_history",
+        ):
+            self.assertIn(mixin_mod, hidden_imports)
         self.assertEqual(len(captured_entry_src), 1)
         entry_src = captured_entry_src[0]
         self.assertNotIn("atmos_studio.gui", entry_src)
@@ -2173,6 +2193,179 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertTrue(any("05_neb_diffusion_5frames.xyz;examples" in row for row in bundled))
         self.assertTrue(any("04_perovskite_BaTiO3_2x2x2.cif;examples" in row for row in bundled))
         self.assertTrue(any("01_li2mno3_c2m.extxyz;examples/dilab_specimens/01_li2mno3_c2m" in row for row in bundled))
+
+    def test_layer1_vectorized_unified_bond_equivalence_and_setattr(self) -> None:
+        from atmos_studio.viewport3d import ViewportScene, _hex_to_rgb01
+
+        struct = {
+            "symbols": ["Pt", "C", "O", "C", "C", "Co", "N"],
+            "positions": [
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.85],
+                [0.0, 0.0, 3.00],
+                [3.0, 0.0, 0.0],
+                [4.4, 0.0, 0.0],
+                [8.0, 0.0, 0.0],
+                [9.9, 0.0, 0.0],
+            ],
+            "has_cell": False,
+            "bonds": [[0, 1], [1, 2], [3, 4], [5, 6]],
+            "site_labels": ["Pt_s", "", "", "", "", "Co_cat", ""],
+            "atom_colors": {1: "#22C55E", 4: "#EAB308"},
+            "atom_materials": {0: {"metallic": 0.9, "roughness": 0.15}},
+            "atom_styles": {2: "vdw"},
+            "radius_scales": [1.1, 1.0, 0.9, 1.0, 1.0, 1.2, 1.0],
+        }
+        style = {
+            "elements": {
+                "site_colors": {"Co_cat": "#050B8F"},
+                "site_radii": {"Co_cat": 0.72},
+            },
+            "bonds": {
+                "enabled": True,
+                "mode": "table",
+                "color_mode": "bicolor",
+                "bicolor_split": "surface",
+                "radius": 0.11,
+                "color": "#64748B",
+                "cutoffs": {"Pt-C": 2.2, "C-O": 1.6, "C-C": 1.6, "Co-N": 2.2},
+                "pair_radii": {"Pt-C": 0.14, "Co-N": 0.095},
+                "single_color_pairs": {"C-C": "", "Co-N": "#AA2244"},
+            },
+        }
+        for split_mode in ("surface", "center"):
+            st_cur = dict(style)
+            st_cur["bonds"] = dict(style["bonds"], bicolor_split=split_mode)
+            vp = ViewportScene.from_neutral_dict(struct, st_cur, bonds_mode="table", bond_color="bicolor")
+            p0, p1, ia, ib, rads, cols_a, cols_b, split_t = vp._get_unified_bond_instances(as_rgb=False)
+            p0_f, p1_f, ia_f, ib_f, rads_f, rgb_a, rgb_b, split_t_f = vp._get_unified_bond_instances_f32()
+            self.assertEqual(len(ia), 4)
+
+            np.testing.assert_allclose(p0, p0_f)
+            np.testing.assert_allclose(p1, p1_f)
+            np.testing.assert_array_equal(ia, ia_f)
+            np.testing.assert_array_equal(ib, ib_f)
+            np.testing.assert_allclose(rads, rads_f)
+            np.testing.assert_allclose(split_t, split_t_f)
+
+            # Verify against exact scalar reference formula
+            for m in range(len(ia)):
+                a_i, b_i = int(ia[m]), int(ib[m])
+                ea, eb = vp.symbols[a_i], vp.symbols[b_i]
+                self.assertAlmostEqual(float(rads[m]), float(vp.pair_radii.get((ea, eb), vp.bond_radius)), places=6)
+                dv = vp.positions[b_i] - vp.positions[a_i]
+                dist = float(np.linalg.norm(dv))
+                ti = min(0.55 * float(vp.radii[a_i]), dist * 0.45)
+                tj = min(0.55 * float(vp.radii[b_i]), dist * 0.45)
+                seg_len = max(1e-6, dist - ti - tj)
+                if (ea, eb) in vp.single_color_pairs:
+                    exp_col = vp.single_pair_colors.get((ea, eb))
+                    if not exp_col:
+                        exp_col = vp.colors[a_i] if (ea == eb and vp.colors[a_i] == vp.colors[b_i]) else vp.single_bond_color
+                    self.assertEqual(cols_a[m], exp_col)
+                    self.assertEqual(cols_b[m], exp_col)
+                    self.assertAlmostEqual(float(split_t[m]), 0.5, places=6)
+                else:
+                    self.assertEqual(cols_a[m], vp.colors[a_i])
+                    self.assertEqual(cols_b[m], vp.colors[b_i])
+                    if split_mode == "surface":
+                        dm = max(1e-6, dist)
+                        t_atom = max(0.22, min(0.78, (dm + float(vp.radii[a_i]) - float(vp.radii[b_i])) / (2.0 * dm)))
+                    else:
+                        t_atom = 0.5
+                    exp_split = max(0.05, min(0.95, (dist * t_atom - ti) / seg_len))
+                    self.assertAlmostEqual(float(split_t[m]), exp_split, places=6)
+                np.testing.assert_allclose(rgb_a[m], _hex_to_rgb01(cols_a[m]), atol=1e-6)
+                np.testing.assert_allclose(rgb_b[m], _hex_to_rgb01(cols_b[m]), atol=1e-6)
+
+        # __setattr__ version bumping & cache invalidation on radii and colors
+        vp_mut = ViewportScene.from_neutral_dict(struct, style, bonds_mode="table", bond_color="bicolor")
+        r_ver0 = vp_mut._radii_ver
+        c_ver0 = vp_mut._colors_ver
+        u0 = vp_mut._get_unified_bond_instances_f32()
+        t0 = vp_mut._get_trimmed_bond_segments()
+        vp_mut.radii = vp_mut.radii * 0.5
+        self.assertEqual(vp_mut._radii_ver, r_ver0 + 1)
+        self.assertIsNone(vp_mut._unified_bond_cache_key)
+        self.assertIsNone(vp_mut._bond_cache_key)
+        u1 = vp_mut._get_unified_bond_instances_f32()
+        t1 = vp_mut._get_trimmed_bond_segments()
+        self.assertFalse(np.allclose(u0[0], u1[0]))
+        self.assertFalse(np.allclose(t0[0], t1[0]))
+
+        vp_mut.colors = ["#112233"] * len(vp_mut.symbols)
+        self.assertEqual(vp_mut._colors_ver, c_ver0 + 1)
+        u2 = vp_mut._get_unified_bond_instances_f32()
+        np.testing.assert_allclose(u2[5][0], _hex_to_rgb01("#112233"), atol=1e-6)
+
+        # Mixed-case equivalent hex colors in single_color_pairs must agree between as_rgb=False and as_rgb=True
+        vp_hex = ViewportScene.from_neutral_dict(
+            {
+                "symbols": ["Pt", "Pt", "Pt"],
+                "positions": [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0], [5.0, 0.0, 0.0]],
+                "has_cell": False,
+                "bonds": [[0, 1], [1, 2]],
+                "atom_colors": {0: "#ff0000", 1: "#FF0000", 2: "#00FF00"},
+            },
+            style={
+                "bonds": {
+                    "enabled": True,
+                    "mode": "table",
+                    "color_mode": "bicolor",
+                    "color": "#9CA3AF",
+                    "cutoffs": {"Pt-Pt": 3.0},
+                    "single_color_pairs": {"Pt-Pt": ""},
+                }
+            },
+        )
+        _, _, _, _, _, cols_a_hex, cols_b_hex, _ = vp_hex._get_unified_bond_instances(as_rgb=False)
+        _, _, _, _, _, rgb_a_hex, rgb_b_hex, _ = vp_hex._get_unified_bond_instances(as_rgb=True)
+        self.assertEqual(cols_a_hex[0].upper(), "#FF0000")
+        self.assertEqual(cols_b_hex[0].upper(), "#FF0000")
+        self.assertEqual(cols_a_hex[1].upper(), "#9CA3AF")
+        self.assertEqual(cols_b_hex[1].upper(), "#9CA3AF")
+        np.testing.assert_allclose(rgb_a_hex[0], _hex_to_rgb01(cols_a_hex[0]), atol=1e-6)
+        np.testing.assert_allclose(rgb_b_hex[0], _hex_to_rgb01(cols_b_hex[0]), atol=1e-6)
+        np.testing.assert_allclose(rgb_a_hex[1], _hex_to_rgb01(cols_a_hex[1]), atol=1e-6)
+        np.testing.assert_allclose(rgb_b_hex[1], _hex_to_rgb01(cols_b_hex[1]), atol=1e-6)
+
+    def test_layer1_update_frame_positions(self) -> None:
+        from atmos_studio.viewport3d import ViewportScene
+
+        vp = ViewportScene.from_neutral_dict(
+            {
+                "symbols": ["Cu", "Cu"],
+                "positions": [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0]],
+                "cell": [[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+                "has_cell": True,
+            },
+            style={"bonds": {"enabled": True, "mode": "auto"}},
+        )
+        self.assertEqual(len(vp.bond_i), 1)
+        rgb_id = id(vp.atom_rgb_f32)
+        c_ver = vp._colors_ver
+        r_ver = vp._radii_ver
+        p_ver = vp._pos_ver
+        q_before = vp.quat
+
+        vp.update_frame_positions([[0.0, 0.0, 0.0], [4.5, 0.0, 0.0]], new_cell=[[6.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 6.0]], rebond=False)
+        self.assertEqual(vp._pos_ver, p_ver + 1)
+        self.assertEqual(vp._colors_ver, c_ver)
+        self.assertEqual(vp._radii_ver, r_ver)
+        self.assertEqual(id(vp.atom_rgb_f32), rgb_id)
+        self.assertEqual(vp.quat, q_before)
+        self.assertEqual(len(vp.bond_i), 1)
+        self.assertAlmostEqual(float(np.max(vp.cell_edges[:, :, 0])), 6.0)
+
+        vp.update_frame_positions([[0.0, 0.0, 0.0], [4.5, 0.0, 0.0]], rebond=True)
+        self.assertEqual(len(vp.bond_i), 0)
+
+        with self.assertRaises(ValueError):
+            vp.update_frame_positions([[0.0, 0.0, 0.0]], rebond=False)
+        with self.assertRaises(ValueError):
+            vp.update_frame_positions(np.zeros((3, 2)), rebond=False)
+        with self.assertRaises(ValueError):
+            vp.update_frame_positions([[0.0, 0.0, 0.0], [4.5, 0.0, 0.0]], new_cell=np.zeros((3, 2)), rebond=False)
 
 
 if __name__ == "__main__":

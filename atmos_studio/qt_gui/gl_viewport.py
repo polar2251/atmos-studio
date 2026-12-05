@@ -59,6 +59,23 @@ def _hex_to_rgb01(hex_col: str) -> tuple[float, float, float]:
         return (0.75, 0.78, 0.82)
 
 
+def _scene_atom_rgb_f32(scene: ViewportScene) -> np.ndarray:
+    n = len(scene.positions)
+    rgb_cached = getattr(scene, "atom_rgb_f32", None)
+    if isinstance(rgb_cached, np.ndarray) and rgb_cached.shape == (n, 3):
+        if rgb_cached.dtype == np.float32:
+            return rgb_cached
+        return np.asarray(rgb_cached, dtype=np.float32)
+    cols = getattr(scene, "colors", ())
+    if n == 0 or len(cols) != n:
+        return np.empty((0, 3), dtype=np.float32)
+    u_cols = list(dict.fromkeys(cols))
+    if len(u_cols) == 1:
+        return np.broadcast_to(np.asarray(_hex_to_rgb01(u_cols[0]), dtype=np.float32), (n, 3)).copy()
+    lut_rgb = {hx: _hex_to_rgb01(hx) for hx in u_cols}
+    return np.asarray([lut_rgb[hx] for hx in cols], dtype=np.float32)
+
+
 def _append_cone_tris(
     poly_verts: list[list[float]],
     base_pt: np.ndarray,
@@ -1058,6 +1075,7 @@ class _ViewportOverlay(QWidget):
                 az = rel @ back
                 alphas_ov = getattr(scene, "atom_alphas", None)
                 has_alphas_ov = alphas_ov is not None and len(alphas_ov) == len(scene.positions)
+                rgb_ov = _scene_atom_rgb_f32(scene) if (scene.show_labels and not vp.is_interacting) else None
                 for idx in sorted(range(len(scene.positions)), key=lambda i: float(az[i])):
                     if has_alphas_ov and float(alphas_ov[idx]) <= 0.005:
                         continue
@@ -1074,7 +1092,10 @@ class _ViewportOverlay(QWidget):
                         font = QFont("Segoe UI", int(round(pt_sz)))
                         font.setBold(True)
                         painter.setFont(font)
-                        r_c, g_c, b_c = _hex_to_rgb01(scene.colors[idx])
+                        if rgb_ov is not None and idx < len(rgb_ov):
+                            r_c, g_c, b_c = float(rgb_ov[idx, 0]), float(rgb_ov[idx, 1]), float(rgb_ov[idx, 2])
+                        else:
+                            r_c, g_c, b_c = _hex_to_rgb01(scene.colors[idx])
                         alum = 0.299 * r_c + 0.587 * g_c + 0.114 * b_c
                         fg_col = QColor(15, 23, 42, 245) if alum > 0.61 else QColor(248, 250, 252, 245)
                         painter.setPen(fg_col)
@@ -1531,15 +1552,20 @@ class AtomicGLViewport(QOpenGLWidget):
         self._vbo_sphere_trans_cap: int = 0
         self._vao_bond: int = 0
         self._vbo_bond: int = 0
+        self._vbo_bond_cap: int = 0
         self._vao_bond_trans: int = 0
         self._vbo_bond_trans: int = 0
+        self._vbo_bond_trans_cap: int = 0
         self._vao_lines: int = 0
         self._vbo_lines: int = 0
+        self._vbo_lines_cap: int = 0
         self._vao_poly: int = 0
         self._vbo_poly: int = 0
+        self._vbo_poly_cap: int = 0
         self._vao_bg: int = 0
         self._vao_glow: int = 0
         self._vbo_glow: int = 0
+        self._vbo_glow_cap: int = 0
         self._fbo_dof: int = 0
         self._tex_dof_color: int = 0
         self._tex_dof_depth: int = 0
@@ -1565,8 +1591,10 @@ class AtomicGLViewport(QOpenGLWidget):
         self._trans_sphere_arr: np.ndarray | None = None
         self._trans_bond_arr: np.ndarray | None = None
         self._trans_bond_mids: np.ndarray | None = None
+        self._trans_bonds_need_resort: bool = False
         self._poly_tri_arr: np.ndarray | None = None
         self._poly_tri_centroids: np.ndarray | None = None
+        self.adaptive_drag_lod: bool = True
 
         self._dragging: bool = False
         self._drag_mode: str | None = None
@@ -1677,22 +1705,49 @@ class AtomicGLViewport(QOpenGLWidget):
         self.update()
         self._overlay.update()
 
-    def mark_geometry_dirty(self) -> None:
+    def set_adaptive_drag_lod(self, enabled: bool) -> None:
+        self.adaptive_drag_lod = bool(enabled)
+        self.update()
+
+    def _is_drag_lod_active(self) -> bool:
+        return bool(
+            self.adaptive_drag_lod
+            and self._interacting
+            and (self._n_atoms + self._n_atoms_trans) > 20000
+            and (self._n_bonds + self._n_bonds_trans) > 50000
+        )
+
+    def mark_dirty(
+        self,
+        atoms: bool = False,
+        bonds: bool = False,
+        lines: bool = False,
+        poly: bool = False,
+        glows: bool = False,
+    ) -> None:
+        """Mark specific GPU buffer groups dirty for partial scene uploads."""
+        if not (atoms or bonds or lines or poly or glows):
+            return
+        if atoms:
+            self._dirty_atoms = True
+        if bonds:
+            self._dirty_bonds = True
+        if lines:
+            self._dirty_lines = True
+        if poly:
+            self._dirty_poly = True
+        if glows:
+            self._dirty_glows = True
         self._geom_dirty = True
-        self._dirty_atoms = True
-        self._dirty_bonds = True
-        self._dirty_lines = True
-        self._dirty_poly = True
-        self._dirty_glows = True
         if self._gl_failed:
             self._refresh_fallback_pixmap()
 
+    def mark_geometry_dirty(self) -> None:
+        self.mark_dirty(atoms=True, bonds=True, lines=True, poly=True, glows=True)
+
     def mark_atoms_dirty(self) -> None:
         """Mark only atom instance buffers dirty so selection/opacity updates skip bond/line rebuilds."""
-        self._dirty_atoms = True
-        self._geom_dirty = True
-        if self._gl_failed:
-            self._refresh_fallback_pixmap()
+        self.mark_dirty(atoms=True)
 
     def set_blender_preview(self, pil_img_or_pixmap: Any, *, baked_overlays: bool = False) -> None:
         if pil_img_or_pixmap is None:
@@ -1926,6 +1981,31 @@ class AtomicGLViewport(QOpenGLWidget):
             self._gl_ready = False
             self._refresh_fallback_pixmap()
 
+    def _upload_vbo(
+        self,
+        vbo_id: int,
+        cap_attr: str,
+        arr: np.ndarray | None,
+        usage: int | None = None,
+    ) -> int:
+        if arr is None or arr.size == 0:
+            return 0
+        arr_c = np.ascontiguousarray(arr, dtype=np.float32)
+        nbytes = int(arr_c.nbytes)
+        if nbytes == 0:
+            return 0
+        eff_usage = int(gl.GL_DYNAMIC_DRAW if usage is None else usage)
+        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, vbo_id)
+        cap = int(getattr(self, cap_attr, 0))
+        if nbytes <= cap:
+            gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, nbytes, arr_c)
+        else:
+            new_cap = max(nbytes, int(nbytes * 1.25))
+            gl.glBufferData(gl.GL_ARRAY_BUFFER, new_cap, None, eff_usage)
+            gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, nbytes, arr_c)
+            setattr(self, cap_attr, new_cap)
+        return int(arr_c.shape[0])
+
     def _upload_scene_buffers(self) -> None:
         self._geom_dirty = False
         dirty_atoms = self._dirty_atoms
@@ -1950,20 +2030,25 @@ class AtomicGLViewport(QOpenGLWidget):
             self._n_lights = 0
             self._vbo_sphere_cap = 0
             self._vbo_sphere_trans_cap = 0
+            self._vbo_bond_cap = 0
+            self._vbo_bond_trans_cap = 0
+            self._vbo_lines_cap = 0
+            self._vbo_poly_cap = 0
+            self._vbo_glow_cap = 0
+            self._trans_bonds_need_resort = False
             return
 
         scene = self.scene
         if len(scene.positions) > 0:
             rel_pos = scene.positions - scene.target
-            span = float(np.max(np.linalg.norm(rel_pos, axis=1)))
-            self._scene_bound_r = float(np.max(np.linalg.norm(rel_pos, axis=1) + scene.radii))
+            norms_rel = np.linalg.norm(rel_pos, axis=1)
+            span = float(np.max(norms_rel))
+            self._scene_bound_r = float(np.max(norms_rel + scene.radii))
             self._z_half_range = max(25.0, span * 2.5, scene.ortho_scale * 1.5)
         else:
             self._scene_bound_r = 10.0
             self._z_half_range = 50.0
         _, _, back = quat_to_axes(scene.quat)
-        if dirty_atoms or dirty_bonds or dirty_poly:
-            self._last_sort_back = back.copy()
 
         # 1. Atom instances (partitioned into opaque + depth-sorted translucent)
         if dirty_atoms:
@@ -1975,12 +2060,15 @@ class AtomicGLViewport(QOpenGLWidget):
                 r_def = rough_map.get(self.material_finish, 0.35)
                 m_def = metal_map.get(self.material_finish, 0.08)
 
-                lut_rgb = {hx: _hex_to_rgb01(hx) for hx in set(scene.colors)}
                 arr = np.zeros((n, 12), dtype=np.float32)
                 arr[:, 0:3] = scene.positions.astype(np.float32)
                 arr[:, 3] = scene.radii.astype(np.float32)
-                arr[:, 4:7] = np.asarray([lut_rgb[hx] for hx in scene.colors], dtype=np.float32)
-                alphas_arr = np.asarray(scene.atom_alphas, dtype=np.float32) if len(scene.atom_alphas) == n else np.ones(n, dtype=np.float32)
+                arr[:, 4:7] = _scene_atom_rgb_f32(scene)
+                alphas_arr = (
+                    np.asarray(scene.atom_alphas, dtype=np.float32)
+                    if len(scene.atom_alphas) == n
+                    else np.ones(n, dtype=np.float32)
+                )
                 arr[:, 7] = alphas_arr
                 if scene.atom_metallics is not None and len(scene.atom_metallics) == n:
                     arr[:, 8] = np.asarray(scene.atom_metallics, dtype=np.float32)
@@ -1998,20 +2086,17 @@ class AtomicGLViewport(QOpenGLWidget):
                 dark_keys = scene._dark_outline_symbols if scene.dark_backdrop else set()
                 if out_keys or dark_keys:
                     skeys = scene._sprite_keys if len(scene._sprite_keys) == n else scene.symbols
-                    mask_rim = np.asarray([(k in out_keys or k in dark_keys) for k in skeys], dtype=np.float32)
+                    mask_rim = np.fromiter(
+                        ((k in out_keys or k in dark_keys) for k in skeys),
+                        dtype=np.float32,
+                        count=n,
+                    )
                     arr[:, 11] = mask_rim
 
                 arr = arr[arr[:, 7] > 0.005]
                 trans_mask = arr[:, 7] < 0.99
-                opaque_arr = np.ascontiguousarray(arr[~trans_mask], dtype=np.float32)
-                if len(opaque_arr) > 0:
-                    gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere)
-                    if self._vbo_sphere_cap == opaque_arr.nbytes:
-                        gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, opaque_arr.nbytes, opaque_arr)
-                    else:
-                        gl.glBufferData(gl.GL_ARRAY_BUFFER, opaque_arr.nbytes, opaque_arr, gl.GL_DYNAMIC_DRAW)
-                        self._vbo_sphere_cap = int(opaque_arr.nbytes)
-                self._n_atoms = int(len(opaque_arr))
+                opaque_arr = arr[~trans_mask]
+                self._n_atoms = self._upload_vbo(self._vbo_sphere, "_vbo_sphere_cap", opaque_arr, gl.GL_DYNAMIC_DRAW)
 
                 trans_arr = arr[trans_mask]
                 if len(trans_arr) > 0:
@@ -2022,122 +2107,140 @@ class AtomicGLViewport(QOpenGLWidget):
                         scene.target,
                         back,
                     )
-                    gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans)
-                    if self._vbo_sphere_trans_cap == trans_sorted.nbytes:
-                        gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, trans_sorted.nbytes, trans_sorted)
-                    else:
-                        gl.glBufferData(gl.GL_ARRAY_BUFFER, trans_sorted.nbytes, trans_sorted, gl.GL_DYNAMIC_DRAW)
-                        self._vbo_sphere_trans_cap = int(trans_sorted.nbytes)
-                    self._n_atoms_trans = int(len(trans_sorted))
+                    self._n_atoms_trans = self._upload_vbo(
+                        self._vbo_sphere_trans,
+                        "_vbo_sphere_trans_cap",
+                        trans_sorted,
+                        gl.GL_DYNAMIC_DRAW,
+                    )
                 else:
                     self._n_atoms_trans = 0
-                    self._vbo_sphere_trans_cap = 0
             else:
                 self._n_atoms = 0
                 self._n_atoms_trans = 0
-                self._vbo_sphere_cap = 0
-                self._vbo_sphere_trans_cap = 0
+
+        has_vecs = (
+            scene.show_atoms
+            and getattr(scene, "vector_mode", "none") != "none"
+            and getattr(scene, "vectors", None) is not None
+            and len(scene.positions) > 0
+        )
+        v_starts = np.zeros((0, 3), dtype=np.float64)
+        v_ends: np.ndarray | None = None
+        v_bases: np.ndarray | None = None
+        if has_vecs and (dirty_bonds or dirty_poly):
+            vecs_eff = np.asarray(scene.vectors, dtype=np.float64)
+            if len(scene.atom_alphas) == len(scene.positions) and len(vecs_eff) == len(scene.positions):
+                aa_v = np.asarray(scene.atom_alphas, dtype=np.float64)
+                vecs_eff = np.where((aa_v > 0.005)[:, None], vecs_eff, 0.0)
+            v_starts, v_ends, v_bases = compute_vector_arrows(
+                scene.positions,
+                vecs_eff,
+                scale=float(getattr(scene, "vector_scale", 1.0)),
+            )
 
         # 2. Single-instance 2-color bond instances (partitioned into opaque + back-to-front translucent)
         if dirty_bonds:
             self._trans_bond_arr = None
             self._trans_bond_mids = None
-            v_ends: np.ndarray | None = None
-            v_bases: np.ndarray | None = None
-            has_vecs = (
-                scene.show_atoms
-                and getattr(scene, "vector_mode", "none") != "none"
-                and getattr(scene, "vectors", None) is not None
-                and len(scene.positions) > 0
-            )
-            if has_vecs and (dirty_bonds or dirty_lines or dirty_poly):
-                vecs_eff = np.asarray(scene.vectors, dtype=np.float64)
-                if len(scene.atom_alphas) == len(scene.positions) and len(vecs_eff) == len(scene.positions):
-                    aa_v = np.asarray(scene.atom_alphas, dtype=np.float64)
-                    vecs_eff = np.where((aa_v > 0.005)[:, None], vecs_eff, 0.0)
-                v_starts, v_ends, v_bases = compute_vector_arrows(
-                    scene.positions,
-                    vecs_eff,
-                    scale=float(getattr(scene, "vector_scale", 1.0)),
-                )
-            else:
-                v_starts = np.zeros((0, 3), dtype=np.float64)
-
-            if dirty_bonds:
-                barr_parts: list[np.ndarray] = []
-                if scene.show_atoms and len(scene.bond_i) > 0:
-                    seg_p0, seg_p1, seg_a, seg_b, seg_rads, seg_ca, seg_cb, seg_split = scene._get_unified_bond_instances()
-                    nb = len(seg_p0)
-                    if nb > 0:
-                        lut_b = {hx: _hex_to_rgb01(hx) for hx in (set(seg_ca) | set(seg_cb))}
-                        barr_bonds = np.zeros((nb, 15), dtype=np.float32)
-                        barr_bonds[:, 0:3] = seg_p0.astype(np.float32)
-                        barr_bonds[:, 3:6] = seg_p1.astype(np.float32)
-                        barr_bonds[:, 6] = seg_rads.astype(np.float32)
-                        barr_bonds[:, 7] = seg_split.astype(np.float32)
-                        barr_bonds[:, 8:11] = np.asarray([lut_b[hx] for hx in seg_ca], dtype=np.float32)
-                        if len(scene.atom_alphas) == len(scene.positions):
-                            aa = np.asarray(scene.atom_alphas, dtype=np.float32)
-                            barr_bonds[:, 11] = np.minimum(aa[seg_a], aa[seg_b])
-                        else:
-                            barr_bonds[:, 11] = 1.0
-                        barr_bonds[:, 12:15] = np.asarray([lut_b[hx] for hx in seg_cb], dtype=np.float32)
-                        barr_parts.append(barr_bonds)
-
-                if has_vecs and len(v_starts) > 0 and v_bases is not None:
-                    nv = len(v_starts)
-                    vr, vg, vb = _hex_to_rgb01(str(getattr(scene, "vector_color", "#F43F5E")))
-                    barr_vec = np.zeros((nv, 15), dtype=np.float32)
-                    barr_vec[:, 0:3] = v_starts.astype(np.float32)
-                    barr_vec[:, 3:6] = v_bases.astype(np.float32)
-                    barr_vec[:, 6] = float(max(0.05, scene.bond_radius * 0.72))
-                    barr_vec[:, 7] = 0.5
-                    barr_vec[:, 8:11] = (vr, vg, vb)
-                    barr_vec[:, 11] = 1.0
-                    barr_vec[:, 12:15] = (vr, vg, vb)
-                    barr_parts.append(barr_vec)
-
-                if barr_parts:
-                    barr = np.vstack(barr_parts) if len(barr_parts) > 1 else barr_parts[0]
-                    barr = barr[barr[:, 11] > 0.005]
-                    b_trans_mask = barr[:, 11] < 0.99
-                    b_opaque = np.ascontiguousarray(barr[~b_trans_mask], dtype=np.float32)
-                    if len(b_opaque) > 0:
-                        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond)
-                        gl.glBufferData(gl.GL_ARRAY_BUFFER, b_opaque.nbytes, b_opaque, gl.GL_STATIC_DRAW)
-                    self._n_bonds = int(len(b_opaque))
-
-                    b_trans = barr[b_trans_mask]
-                    if len(b_trans) > 0:
-                        self._trans_bond_arr = np.ascontiguousarray(b_trans, dtype=np.float32)
-                        self._trans_bond_mids = np.ascontiguousarray(0.5 * (b_trans[:, 0:3] + b_trans[:, 3:6]), dtype=np.float32)
-                        b_sorted = sort_translucent_by_depth(
-                            self._trans_bond_arr,
-                            self._trans_bond_mids,
-                            scene.target,
-                            back,
-                        )
-                        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond_trans)
-                        gl.glBufferData(gl.GL_ARRAY_BUFFER, b_sorted.nbytes, b_sorted, gl.GL_DYNAMIC_DRAW)
-                        self._n_bonds_trans = int(len(b_sorted))
-                    else:
-                        self._n_bonds_trans = 0
+            self._trans_bonds_need_resort = False
+            barr_parts: list[np.ndarray] = []
+            if scene.show_atoms and len(scene.bond_i) > 0:
+                if hasattr(scene, "_get_unified_bond_instances_f32"):
+                    seg_p0, seg_p1, seg_a, seg_b, seg_rads, seg_ca_f32, seg_cb_f32, seg_split = (
+                        scene._get_unified_bond_instances_f32()
+                    )
                 else:
-                    self._n_bonds = 0
+                    seg_p0, seg_p1, seg_a, seg_b, seg_rads, seg_ca, seg_cb, seg_split = (
+                        scene._get_unified_bond_instances()
+                    )
+                    if len(seg_p0) > 0:
+                        lut_b = {hx: _hex_to_rgb01(hx) for hx in (set(seg_ca) | set(seg_cb))}
+                        seg_ca_f32 = np.asarray([lut_b[hx] for hx in seg_ca], dtype=np.float32)
+                        seg_cb_f32 = np.asarray([lut_b[hx] for hx in seg_cb], dtype=np.float32)
+                    else:
+                        seg_ca_f32 = np.empty((0, 3), dtype=np.float32)
+                        seg_cb_f32 = np.empty((0, 3), dtype=np.float32)
+                nb = len(seg_p0)
+                if nb > 0:
+                    barr_bonds = np.empty((nb, 15), dtype=np.float32)
+                    barr_bonds[:, 0:3] = seg_p0
+                    barr_bonds[:, 3:6] = seg_p1
+                    barr_bonds[:, 6] = seg_rads
+                    barr_bonds[:, 7] = seg_split
+                    barr_bonds[:, 8:11] = seg_ca_f32
+                    if len(scene.atom_alphas) == len(scene.positions):
+                        aa = np.asarray(scene.atom_alphas, dtype=np.float32)
+                        barr_bonds[:, 11] = np.minimum(aa[seg_a], aa[seg_b])
+                    else:
+                        barr_bonds[:, 11] = 1.0
+                    barr_bonds[:, 12:15] = seg_cb_f32
+                    barr_parts.append(barr_bonds)
+
+            if has_vecs and len(v_starts) > 0 and v_bases is not None:
+                nv = len(v_starts)
+                vr, vg, vb = _hex_to_rgb01(str(getattr(scene, "vector_color", "#F43F5E")))
+                barr_vec = np.zeros((nv, 15), dtype=np.float32)
+                barr_vec[:, 0:3] = v_starts.astype(np.float32)
+                barr_vec[:, 3:6] = v_bases.astype(np.float32)
+                barr_vec[:, 6] = float(max(0.05, scene.bond_radius * 0.72))
+                barr_vec[:, 7] = 0.5
+                barr_vec[:, 8:11] = (vr, vg, vb)
+                barr_vec[:, 11] = 1.0
+                barr_vec[:, 12:15] = (vr, vg, vb)
+                barr_parts.append(barr_vec)
+
+            if barr_parts:
+                barr = np.vstack(barr_parts) if len(barr_parts) > 1 else barr_parts[0]
+                barr = barr[barr[:, 11] > 0.005]
+                b_trans_mask = barr[:, 11] < 0.99
+                b_opaque = barr[~b_trans_mask]
+                self._n_bonds = self._upload_vbo(self._vbo_bond, "_vbo_bond_cap", b_opaque, gl.GL_STATIC_DRAW)
+
+                b_trans = barr[b_trans_mask]
+                if len(b_trans) > 0:
+                    self._trans_bond_arr = np.ascontiguousarray(b_trans, dtype=np.float32)
+                    self._trans_bond_mids = np.ascontiguousarray(
+                        0.5 * (b_trans[:, 0:3] + b_trans[:, 3:6]), dtype=np.float32
+                    )
+                    b_sorted = sort_translucent_by_depth(
+                        self._trans_bond_arr,
+                        self._trans_bond_mids,
+                        scene.target,
+                        back,
+                    )
+                    self._n_bonds_trans = self._upload_vbo(
+                        self._vbo_bond_trans,
+                        "_vbo_bond_trans_cap",
+                        b_sorted,
+                        gl.GL_DYNAMIC_DRAW,
+                    )
+                else:
                     self._n_bonds_trans = 0
+            else:
+                self._n_bonds = 0
+                self._n_bonds_trans = 0
 
         # 3. Line segments & coordination polyhedra + 3D arrowheads
         if dirty_lines or dirty_poly:
+            line_chunks: list[np.ndarray] = []
+            poly_chunks: list[np.ndarray] = []
             line_verts: list[list[float]] = []
             poly_verts: list[list[float]] = []
-            if len(scene.cell_edges) > 0:
+
+            if dirty_lines and len(scene.cell_edges) > 0:
                 cr, cg, cb = _hex_to_rgb01(scene.cell_color)
                 lum = 0.299 * cr + 0.587 * cg + 0.114 * cb
                 if scene.dark_backdrop and lum < 0.25:
                     cr, cg, cb = (0.79, 0.84, 0.88)
-                for edge in scene.cell_edges:
-                    line_verts.append([float(edge[0, 0]), float(edge[0, 1]), float(edge[0, 2]), cr, cg, cb, 0.90])
-                    line_verts.append([float(edge[1, 0]), float(edge[1, 1]), float(edge[1, 2]), cr, cg, cb, 0.90])
+                ce_pts = np.asarray(scene.cell_edges, dtype=np.float32).reshape(-1, 3)
+                ce_arr = np.empty((len(ce_pts), 7), dtype=np.float32)
+                ce_arr[:, 0:3] = ce_pts
+                ce_arr[:, 3] = cr
+                ce_arr[:, 4] = cg
+                ce_arr[:, 5] = cb
+                ce_arr[:, 6] = 0.90
+                line_chunks.append(ce_arr)
 
             if scene.has_cell and scene.show_cell_vectors and len(scene.cell_edges) > 0:
                 vec_defs = (
@@ -2151,17 +2254,19 @@ class AtomicGLViewport(QOpenGLWidget):
                         continue
                     tip = scene.origin + vec * min(0.45, 2.8 / max(1e-3, vlen))
                     shaft_tip = scene.origin + (tip - scene.origin) * 0.78
-                    line_verts.append([float(scene.origin[0]), float(scene.origin[1]), float(scene.origin[2]), vr, vg, vb, 0.95])
-                    line_verts.append([float(shaft_tip[0]), float(shaft_tip[1]), float(shaft_tip[2]), vr, vg, vb, 0.95])
-                    _append_cone_tris(poly_verts, shaft_tip, tip, 0.14, (vr, vg, vb), alpha=0.98, sides=8)
+                    if dirty_lines:
+                        line_verts.append([float(scene.origin[0]), float(scene.origin[1]), float(scene.origin[2]), vr, vg, vb, 0.95])
+                        line_verts.append([float(shaft_tip[0]), float(shaft_tip[1]), float(shaft_tip[2]), vr, vg, vb, 0.95])
+                    if dirty_poly:
+                        _append_cone_tris(poly_verts, shaft_tip, tip, 0.14, (vr, vg, vb), alpha=0.98, sides=8)
 
-            if has_vecs and v_bases is not None and v_ends is not None:
+            if dirty_poly and has_vecs and v_bases is not None and v_ends is not None:
                 v_rgb = _hex_to_rgb01(str(getattr(scene, "vector_color", "#F43F5E")))
                 head_r = float(max(0.095, scene.bond_radius * 1.65))
                 for vb_pt, ve_pt in zip(v_bases, v_ends):
                     _append_cone_tris(poly_verts, vb_pt, ve_pt, head_r, v_rgb, alpha=1.0, sides=8)
 
-            if scene.show_atoms and scene.dashed_pairs and len(scene.positions) > 0:
+            if dirty_lines and scene.show_atoms and scene.dashed_pairs and len(scene.positions) > 0:
                 dr, dg, db = _hex_to_rgb01(scene.dashed_color)
                 for ia, ib in scene.dashed_pairs:
                     if 0 <= ia < len(scene.positions) and 0 <= ib < len(scene.positions):
@@ -2176,81 +2281,145 @@ class AtomicGLViewport(QOpenGLWidget):
                             line_verts.append([float(q1[0]), float(q1[1]), float(q1[2]), dr, dg, db, 0.90])
 
             if scene.polyhedra:
+                hex_lut: dict[str, tuple[float, float, float]] = {}
+                tri_pts_list: list[np.ndarray] = []
+                tri_rgba_list: list[tuple[int, float, float, float, float]] = []
+                edge_pts_list: list[np.ndarray] = []
+                edge_rgba_list: list[tuple[int, float, float, float]] = []
                 for poly in scene.polyhedra:
                     verts = poly.get("vertices", [])
-                    faces = poly.get("faces", [])
-                    edges = poly.get("edges", [])
-                    if not verts:
+                    if verts is None or len(verts) == 0:
                         continue
-                    pr, pg, pb = _hex_to_rgb01(str(poly.get("color", "#38BDF8")))
-                    pa = float(poly.get("alpha", 0.36))
-                    inset = float(poly.get("inset_scale", 0.997))
-                    if abs(inset - 1.0) > 1e-5 and len(verts) > 0:
-                        cx_p = sum(float(v[0]) for v in verts) / len(verts)
-                        cy_p = sum(float(v[1]) for v in verts) / len(verts)
-                        cz_p = sum(float(v[2]) for v in verts) / len(verts)
-                        f_verts = [
-                            (
-                                cx_p + (float(v[0]) - cx_p) * inset,
-                                cy_p + (float(v[1]) - cy_p) * inset,
-                                cz_p + (float(v[2]) - cz_p) * inset,
-                            )
-                            for v in verts
-                        ]
-                    else:
-                        f_verts = [(float(v[0]), float(v[1]), float(v[2])) for v in verts]
-                    for f in faces:
-                        if len(f) == 3:
-                            p0 = f_verts[int(f[0])]
-                            p1 = f_verts[int(f[1])]
-                            p2 = f_verts[int(f[2])]
-                            ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
-                            vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
-                            nx = uy * vz - uz * vy
-                            ny = uz * vx - ux * vz
-                            nz = ux * vy - uy * vx
-                            n_len = max(1e-6, math.sqrt(nx * nx + ny * ny + nz * nz))
-                            nx, ny, nz = nx / n_len, ny / n_len, nz / n_len
-                            for pt in (p0, p1, p2):
-                                poly_verts.append([pt[0], pt[1], pt[2], nx, ny, nz, pr, pg, pb, pa])
-                    e_hex = str(poly.get("edge_color", "") or "").strip()
-                    if e_hex.startswith("#") and len(e_hex) == 7:
-                        er, eg, eb = _hex_to_rgb01(e_hex)
-                    else:
-                        er, eg, eb = min(1.0, pr + 0.18), min(1.0, pg + 0.18), min(1.0, pb + 0.18)
-                    for e in edges:
-                        if len(e) == 2:
-                            pa_pt, pb_pt = verts[int(e[0])], verts[int(e[1])]
-                            line_verts.append([float(pa_pt[0]), float(pa_pt[1]), float(pa_pt[2]), er, eg, eb, 0.72])
-                            line_verts.append([float(pb_pt[0]), float(pb_pt[1]), float(pb_pt[2]), er, eg, eb, 0.72])
+                    v_arr = np.asarray(verts, dtype=np.float64)
+                    if v_arr.ndim != 2 or v_arr.shape[0] == 0 or v_arr.shape[1] < 3:
+                        continue
+                    v_xyz = v_arr[:, :3]
+                    p_hex = str(poly.get("color", "#38BDF8"))
+                    p_rgb = hex_lut.get(p_hex)
+                    if p_rgb is None:
+                        p_rgb = _hex_to_rgb01(p_hex)
+                        hex_lut[p_hex] = p_rgb
+                    pr, pg, pb = p_rgb
 
-            if line_verts:
-                larr = np.ascontiguousarray(np.asarray(line_verts, dtype=np.float32))
-                gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_lines)
-                gl.glBufferData(gl.GL_ARRAY_BUFFER, larr.nbytes, larr, gl.GL_STATIC_DRAW)
-                self._n_line_verts = len(line_verts)
-            else:
-                self._n_line_verts = 0
+                    if dirty_poly:
+                        faces = poly.get("faces", [])
+                        if faces is not None and len(faces) > 0:
+                            f_arr = faces if isinstance(faces, np.ndarray) else None
+                            if f_arr is None:
+                                try:
+                                    f_arr = np.asarray(faces, dtype=np.intp)
+                                except ValueError:
+                                    f_tri = [f for f in faces if len(f) == 3]
+                                    f_arr = np.asarray(f_tri, dtype=np.intp) if f_tri else np.empty((0, 3), dtype=np.intp)
+                            elif f_arr.dtype != np.intp:
+                                f_arr = f_arr.astype(np.intp, copy=False)
+                            if f_arr.ndim == 2 and f_arr.shape[1] == 3 and f_arr.shape[0] > 0:
+                                pa = float(poly.get("alpha", 0.36))
+                                inset = float(poly.get("inset_scale", 0.997))
+                                if abs(inset - 1.0) > 1e-5:
+                                    centroid = np.mean(v_xyz, axis=0, keepdims=True)
+                                    f_verts = centroid + (v_xyz - centroid) * inset
+                                else:
+                                    f_verts = v_xyz
+                                tri_pts_list.append(f_verts[f_arr])
+                                tri_rgba_list.append((int(f_arr.shape[0]), pr, pg, pb, pa))
 
-            self._poly_tri_arr = None
-            self._poly_tri_centroids = None
-            if poly_verts:
-                poly_tris = np.asarray(poly_verts, dtype=np.float32).reshape((-1, 3, 10))
-                poly_centroids = np.mean(poly_tris[:, :, 0:3], axis=1)
-                self._poly_tri_arr = np.ascontiguousarray(poly_tris, dtype=np.float32)
-                self._poly_tri_centroids = np.ascontiguousarray(poly_centroids, dtype=np.float32)
-                poly_sorted = sort_translucent_by_depth(
-                    self._poly_tri_arr,
-                    self._poly_tri_centroids,
-                    scene.target,
-                    back,
-                ).reshape((-1, 10))
-                parr = np.ascontiguousarray(poly_sorted, dtype=np.float32)
-                gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_poly)
-                gl.glBufferData(gl.GL_ARRAY_BUFFER, parr.nbytes, parr, gl.GL_DYNAMIC_DRAW)
-                self._n_poly_verts = len(poly_verts)
-            else:
-                self._n_poly_verts = 0
+                    if dirty_lines:
+                        edges = poly.get("edges", [])
+                        if edges is not None and len(edges) > 0:
+                            e_arr = edges if isinstance(edges, np.ndarray) else None
+                            if e_arr is None:
+                                try:
+                                    e_arr = np.asarray(edges, dtype=np.intp)
+                                except ValueError:
+                                    e_pairs = [e for e in edges if len(e) == 2]
+                                    e_arr = np.asarray(e_pairs, dtype=np.intp) if e_pairs else np.empty((0, 2), dtype=np.intp)
+                            elif e_arr.dtype != np.intp:
+                                e_arr = e_arr.astype(np.intp, copy=False)
+                            if e_arr.ndim == 2 and e_arr.shape[1] == 2 and e_arr.shape[0] > 0:
+                                e_hex = str(poly.get("edge_color", "") or "").strip()
+                                if e_hex.startswith("#") and len(e_hex) == 7:
+                                    e_rgb = hex_lut.get(e_hex)
+                                    if e_rgb is None:
+                                        e_rgb = _hex_to_rgb01(e_hex)
+                                        hex_lut[e_hex] = e_rgb
+                                    er, eg, eb = e_rgb
+                                else:
+                                    er, eg, eb = min(1.0, pr + 0.18), min(1.0, pg + 0.18), min(1.0, pb + 0.18)
+                                edge_pts_list.append(v_xyz[e_arr])
+                                edge_rgba_list.append((int(e_arr.shape[0]), er, eg, eb))
+
+                if dirty_poly and tri_pts_list:
+                    all_tris = np.concatenate(tri_pts_list, axis=0)
+                    norms = np.cross(all_tris[:, 1] - all_tris[:, 0], all_tris[:, 2] - all_tris[:, 0])
+                    n_len = np.maximum(1e-6, np.linalg.norm(norms, axis=1, keepdims=True))
+                    norms = norms / n_len
+                    block = np.empty((all_tris.shape[0], 3, 10), dtype=np.float32)
+                    block[:, :, 0:3] = all_tris
+                    block[:, :, 3:6] = norms[:, None, :]
+                    if len(tri_rgba_list) == 1:
+                        _, pr, pg, pb, pa = tri_rgba_list[0]
+                        block[:, :, 6] = pr
+                        block[:, :, 7] = pg
+                        block[:, :, 8] = pb
+                        block[:, :, 9] = pa
+                    else:
+                        rgba_arr = np.empty((all_tris.shape[0], 4), dtype=np.float32)
+                        pos_t = 0
+                        for cnt_t, pr, pg, pb, pa in tri_rgba_list:
+                            rgba_arr[pos_t : pos_t + cnt_t] = (pr, pg, pb, pa)
+                            pos_t += cnt_t
+                        block[:, :, 6:10] = rgba_arr[:, None, :]
+                    poly_chunks.append(block.reshape((-1, 10)))
+
+                if dirty_lines and edge_pts_list:
+                    all_edges = np.concatenate(edge_pts_list, axis=0)
+                    eblock = np.empty((all_edges.shape[0], 2, 7), dtype=np.float32)
+                    eblock[:, :, 0:3] = all_edges
+                    if len(edge_rgba_list) == 1:
+                        _, er, eg, eb = edge_rgba_list[0]
+                        eblock[:, :, 3] = er
+                        eblock[:, :, 4] = eg
+                        eblock[:, :, 5] = eb
+                    else:
+                        ergb_arr = np.empty((all_edges.shape[0], 3), dtype=np.float32)
+                        pos_e = 0
+                        for cnt_e, er, eg, eb in edge_rgba_list:
+                            ergb_arr[pos_e : pos_e + cnt_e] = (er, eg, eb)
+                            pos_e += cnt_e
+                        eblock[:, :, 3:6] = ergb_arr[:, None, :]
+                    eblock[:, :, 6] = 0.72
+                    line_chunks.append(eblock.reshape((-1, 7)))
+
+            if dirty_lines:
+                if line_verts:
+                    line_chunks.append(np.asarray(line_verts, dtype=np.float32))
+                if line_chunks:
+                    larr = np.vstack(line_chunks) if len(line_chunks) > 1 else line_chunks[0]
+                    self._n_line_verts = self._upload_vbo(self._vbo_lines, "_vbo_lines_cap", larr, gl.GL_STATIC_DRAW)
+                else:
+                    self._n_line_verts = 0
+
+            if dirty_poly:
+                self._poly_tri_arr = None
+                self._poly_tri_centroids = None
+                if poly_verts:
+                    poly_chunks.append(np.asarray(poly_verts, dtype=np.float32))
+                if poly_chunks:
+                    p_all = np.vstack(poly_chunks) if len(poly_chunks) > 1 else poly_chunks[0]
+                    poly_tris = p_all.reshape((-1, 3, 10))
+                    poly_centroids = np.mean(poly_tris[:, :, 0:3], axis=1)
+                    self._poly_tri_arr = np.ascontiguousarray(poly_tris, dtype=np.float32)
+                    self._poly_tri_centroids = np.ascontiguousarray(poly_centroids, dtype=np.float32)
+                    poly_sorted = sort_translucent_by_depth(
+                        self._poly_tri_arr,
+                        self._poly_tri_centroids,
+                        scene.target,
+                        back,
+                    ).reshape((-1, 10))
+                    self._n_poly_verts = self._upload_vbo(self._vbo_poly, "_vbo_poly_cap", poly_sorted, gl.GL_DYNAMIC_DRAW)
+                else:
+                    self._n_poly_verts = 0
 
         # 4. Point lights & soft radial halo billboards for emitter atoms
         if dirty_glows:
@@ -2278,40 +2447,70 @@ class AtomicGLViewport(QOpenGLWidget):
                         glow_rows.append([float(pos3[0]), float(pos3[1]), float(pos3[2]), rad, r_halo, rc, gc, bc, peak_a])
             self._n_lights = n_lights
             if glow_rows:
-                garr = np.ascontiguousarray(np.asarray(glow_rows, dtype=np.float32))
-                gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_glow)
-                gl.glBufferData(gl.GL_ARRAY_BUFFER, garr.nbytes, garr, gl.GL_STATIC_DRAW)
-                self._n_glows = len(glow_rows)
+                garr = np.asarray(glow_rows, dtype=np.float32)
+                self._n_glows = self._upload_vbo(self._vbo_glow, "_vbo_glow_cap", garr, gl.GL_STATIC_DRAW)
             else:
                 self._n_glows = 0
+
+        has_trans_atoms = self._n_atoms_trans > 1
+        has_trans_bonds = self._n_bonds_trans > 1
+        has_trans_poly = (self._n_poly_verts // 3) > 1
+        all_trans_current = (
+            (dirty_atoms or not has_trans_atoms)
+            and (dirty_bonds or not has_trans_bonds)
+            and (dirty_poly or not has_trans_poly)
+        )
+        if self._last_sort_back is None or all_trans_current:
+            self._last_sort_back = back.copy()
 
         gl.glBindBuffer(gl.GL_ARRAY_BUFFER, 0)
 
     def _resort_translucent_if_needed(self, back: np.ndarray) -> None:
         if self.scene is None:
             return
-        if self._n_atoms_trans <= 1 and self._n_bonds_trans <= 1 and (self._n_poly_verts // 3) <= 1:
+        drag_lod = self._is_drag_lod_active()
+        has_atoms_t = self._n_atoms_trans > 1 and self._trans_sphere_arr is not None
+        has_bonds_t = self._n_bonds_trans > 1 and self._trans_bond_arr is not None and self._trans_bond_mids is not None
+        has_poly_t = (self._n_poly_verts // 3) > 1 and self._poly_tri_arr is not None and self._poly_tri_centroids is not None
+        if not (has_atoms_t or has_bonds_t or has_poly_t):
+            self._trans_bonds_need_resort = False
             return
-        if self._last_sort_back is not None and float(np.dot(back, self._last_sort_back)) >= 0.999:
+        dot_thresh = 0.990 if self._interacting else 0.9998
+        cam_unchanged = (
+            self._last_sort_back is not None
+            and float(np.dot(back, self._last_sort_back)) >= dot_thresh
+        )
+        if cam_unchanged and (drag_lod or not self._trans_bonds_need_resort):
             return
         target = self.scene.target
-        if self._n_atoms_trans > 1 and self._trans_sphere_arr is not None:
-            s_sorted = sort_translucent_by_depth(self._trans_sphere_arr, self._trans_sphere_arr[:, 0:3], target, back)
-            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans)
-            gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, s_sorted.nbytes, s_sorted)
-        if self._n_bonds_trans > 1 and self._trans_bond_arr is not None and self._trans_bond_mids is not None:
-            b_sorted = sort_translucent_by_depth(self._trans_bond_arr, self._trans_bond_mids, target, back)
-            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond_trans)
-            gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, b_sorted.nbytes, b_sorted)
-        if (self._n_poly_verts // 3) > 1 and self._poly_tri_arr is not None and self._poly_tri_centroids is not None:
-            p_sorted = np.ascontiguousarray(
-                sort_translucent_by_depth(self._poly_tri_arr, self._poly_tri_centroids, target, back).reshape((-1, 10)),
-                dtype=np.float32,
-            )
-            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_poly)
-            gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, p_sorted.nbytes, p_sorted)
+        if not cam_unchanged:
+            if has_atoms_t:
+                s_sorted = sort_translucent_by_depth(self._trans_sphere_arr, self._trans_sphere_arr[:, 0:3], target, back)
+                gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans)
+                gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, s_sorted.nbytes, s_sorted)
+            if has_poly_t:
+                p_sorted = np.ascontiguousarray(
+                    sort_translucent_by_depth(self._poly_tri_arr, self._poly_tri_centroids, target, back).reshape((-1, 10)),
+                    dtype=np.float32,
+                )
+                gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_poly)
+                gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, p_sorted.nbytes, p_sorted)
+            if has_bonds_t:
+                if drag_lod:
+                    self._trans_bonds_need_resort = True
+                else:
+                    b_sorted = sort_translucent_by_depth(self._trans_bond_arr, self._trans_bond_mids, target, back)
+                    gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond_trans)
+                    gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, b_sorted.nbytes, b_sorted)
+                    self._trans_bonds_need_resort = False
+            self._last_sort_back = back.copy()
+        elif not drag_lod and self._trans_bonds_need_resort:
+            if has_bonds_t:
+                b_sorted = sort_translucent_by_depth(self._trans_bond_arr, self._trans_bond_mids, target, back)
+                gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond_trans)
+                gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, b_sorted.nbytes, b_sorted)
+            self._trans_bonds_need_resort = False
         gl.glBindBuffer(gl.GL_ARRAY_BUFFER, 0)
-        self._last_sort_back = back.copy()
 
     def _set_common_uniforms(self, prog: int, px_per_a: float) -> None:
         assert self.scene is not None
@@ -2533,6 +2732,7 @@ class AtomicGLViewport(QOpenGLWidget):
         gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
 
         px_per_a = self._px_per_angstrom()
+        drag_lod = self._is_drag_lod_active()
 
         # 1. Cell / lines (opaque geometry pass)
         if self._n_line_verts > 0:
@@ -2542,7 +2742,7 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glDrawArrays(gl.GL_LINES, 0, self._n_line_verts)
 
         # 2. Opaque bonds
-        if self._n_bonds > 0:
+        if self._n_bonds > 0 and not drag_lod:
             gl.glUseProgram(self._prog_bond)
             self._set_common_uniforms(self._prog_bond, px_per_a)
             self._set_light_uniforms(self._prog_bond)
@@ -2568,7 +2768,7 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glDepthMask(gl.GL_TRUE)
 
         # 5. Back-to-front translucent bonds & atoms (depth write off so faded foreground never punches depth holes)
-        if self._n_bonds_trans > 0:
+        if self._n_bonds_trans > 0 and not drag_lod:
             gl.glDepthMask(gl.GL_FALSE)
             gl.glUseProgram(self._prog_bond)
             self._set_common_uniforms(self._prog_bond, px_per_a)
@@ -3013,7 +3213,10 @@ class AtomicGLViewport(QOpenGLWidget):
             self._vao_lines = self._vao_poly = self._vao_bg = self._vao_glow = 0
             self._vbo_sphere = self._vbo_sphere_trans = self._vbo_bond = self._vbo_bond_trans = 0
             self._vbo_sphere_cap = self._vbo_sphere_trans_cap = 0
+            self._vbo_bond_cap = self._vbo_bond_trans_cap = 0
             self._vbo_lines = self._vbo_poly = self._vbo_glow = 0
+            self._vbo_lines_cap = self._vbo_poly_cap = self._vbo_glow_cap = 0
+            self._trans_bonds_need_resort = False
             self._fbo_dof = self._tex_dof_color = self._tex_dof_depth = self._tex_custom_bg = 0
             self._dof_fbo_size = (0, 0)
             self._fbo_coc = self._tex_coc_tile = 0
