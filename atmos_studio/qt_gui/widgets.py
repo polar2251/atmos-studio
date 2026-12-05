@@ -317,7 +317,7 @@ class TonalToggleChip(QCheckBox):
         s = self._ui_scale
         f = _px_font(self.font(), max(10, round(13 * s)), QFont.Weight.Medium)
         fm = QFontMetrics(f)
-        return QSize(fm.horizontalAdvance(self.text()) + round(34 * s), max(28, round(34 * s)))
+        return QSize(fm.horizontalAdvance(self.text()) + round(28 * s), max(28, round(34 * s)))
 
     def paintEvent(self, _event: Any) -> None:
         p = QPainter(self)
@@ -590,10 +590,44 @@ class SegmentedControl(QWidget):
         if idx >= 0:
             self.setCurrentIndex(idx)
 
+    def _segment_rects(self) -> list[QRectF]:
+        if not self._items:
+            return []
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        s = self._ui_scale
+        pad = 2.5 * s
+        n = len(self._items)
+        avail = max(1.0, r.width() - pad * 2.0)
+        seg_h = max(1.0, r.height() - pad * 2.0)
+        equal_w = avail / n
+        f = _px_font(self.font(), max(10, round(13 * s)), QFont.Weight.DemiBold)
+        fm = QFontMetrics(f)
+        if any(fm.horizontalAdvance(disp) + 6.0 * s > equal_w for _, disp in self._items):
+            raw = [max(1.0, fm.horizontalAdvance(disp) + 12.0 * s) for _, disp in self._items]
+            total_raw = sum(raw)
+            widths = [avail * (w / total_raw) for w in raw]
+        else:
+            widths = [equal_w] * n
+        x = r.left() + pad
+        y = r.top() + pad
+        rects: list[QRectF] = []
+        for w in widths:
+            rects.append(QRectF(x, y, w, seg_h))
+            x += w
+        return rects
+
+    def _index_at(self, x: float) -> int:
+        rects = self._segment_rects()
+        if not rects:
+            return -1
+        for i, rect in enumerate(rects):
+            if x < rect.right():
+                return i
+        return len(rects) - 1
+
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        n = max(1, len(self._items))
-        idx = max(0, min(n - 1, int(event.position().x() / max(1.0, self.width() / n))))
-        if idx != self._hover_idx:
+        idx = self._index_at(event.position().x())
+        if idx >= 0 and idx != self._hover_idx:
             self._hover_idx = idx
             self.update()
         super().mouseMoveEvent(event)
@@ -605,9 +639,9 @@ class SegmentedControl(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self._items:
-            n = len(self._items)
-            idx = max(0, min(n - 1, int(event.position().x() / max(1.0, self.width() / n))))
-            self.setCurrentIndex(idx)
+            idx = self._index_at(event.position().x())
+            if idx >= 0:
+                self.setCurrentIndex(idx)
             event.accept()
             return
         super().mousePressEvent(event)
@@ -636,27 +670,34 @@ class SegmentedControl(QWidget):
         p.setBrush(QColor(PALETTE["well"]))
         p.drawRoundedRect(r, 8.0 * s, 8.0 * s)
 
-        n = len(self._items)
+        rects = self._segment_rects()
+        n = len(rects)
         pad = 2.5 * s
-        seg_w = (r.width() - pad * 2.0) / n
-        seg_h = r.height() - pad * 2.0
+        seg_h = max(1.0, r.height() - pad * 2.0)
 
         # Active sliding capsule
-        tx = r.left() + pad + self._thumb_pos * seg_w
+        pos = max(0.0, min(float(n - 1), self._thumb_pos))
+        i0 = int(pos)
+        i1 = min(n - 1, i0 + 1)
+        frac = pos - i0
+        r0 = rects[i0]
+        r1 = rects[i1]
+        tx = r0.left() + (r1.left() - r0.left()) * frac
+        tw = r0.width() + (r1.width() - r0.width()) * frac
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor("#27323D"))
-        p.drawRoundedRect(QRectF(tx, r.top() + pad, seg_w, seg_h), 6.5 * s, 6.5 * s)
+        p.drawRoundedRect(QRectF(tx, r.top() + pad, tw, seg_h), 6.5 * s, 6.5 * s)
 
         # Subtle vertical dividers between unselected adjacent items
         for i in range(1, n):
             if i != self._index and (i - 1) != self._index:
-                dx = r.left() + pad + i * seg_w
+                dx = rects[i].left()
                 p.setPen(QPen(QColor(255, 255, 255, 16), 1.0))
                 p.drawLine(QPointF(dx, r.top() + 7.0 * s), QPointF(dx, r.bottom() - 7.0 * s))
 
         f = _px_font(self.font(), max(10, round(13 * s)), QFont.Weight.Medium)
         for i, (_canon, disp) in enumerate(self._items):
-            cell = QRectF(r.left() + pad + i * seg_w, r.top() + pad, seg_w, seg_h)
+            cell = rects[i]
             if i == self._hover_idx and i != self._index:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QColor(255, 255, 255, 10))

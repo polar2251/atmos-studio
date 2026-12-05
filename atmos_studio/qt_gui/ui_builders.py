@@ -1639,7 +1639,7 @@ class UiBuildersMixin:
         self.sidebar.setMinimumWidth(316)
         self.sidebar.setMaximumWidth(380)
         sb_layout = QVBoxLayout(self.sidebar)
-        sb_layout.setContentsMargins(16, 14, 16, 14)
+        sb_layout.setContentsMargins(12, 12, 12, 12)
         sb_layout.setSpacing(10)
 
         # Top Scope Header (two-tone 'Scope: Scene' + subtle divider matching mockup_1)
@@ -2151,10 +2151,9 @@ class UiBuildersMixin:
         self.combo_bond_color.currentTextChanged.connect(self._on_display_control_changed)
         bond_grid.addWidget(lbl_b, 0, 0)
         bond_grid.addWidget(self.combo_bonds, 0, 1)
-        bond_grid.addWidget(lbl_bc, 0, 2)
-        bond_grid.addWidget(self.combo_bond_color, 0, 3)
+        bond_grid.addWidget(lbl_bc, 1, 0)
+        bond_grid.addWidget(self.combo_bond_color, 1, 1)
         bond_grid.setColumnStretch(1, 1)
-        bond_grid.setColumnStretch(3, 1)
         lay.addLayout(bond_grid)
 
         lay.addWidget(HairlineDivider())
@@ -2304,7 +2303,7 @@ class UiBuildersMixin:
         sup_l = QGridLayout()
         sup_l.setContentsMargins(0, 0, 0, 0)
         sup_l.setSpacing(6)
-        sup_l.addWidget(QLabel("Replicate"), 0, 0)
+        sup_l.addWidget(QLabel("Repeat"), 0, 0)
         rep_row = QHBoxLayout()
         rep_row.setContentsMargins(0, 0, 0, 0)
         rep_row.setSpacing(4)
@@ -2332,6 +2331,7 @@ class UiBuildersMixin:
         self.combo_crop_z.addItems(["none", "auto", "custom"])
         self.combo_crop_z.currentTextChanged.connect(self._on_crop_z_changed)
         self.entry_crop_z = QLineEdit("2.0,4.0")
+        self.entry_crop_z.setMinimumWidth(40)
         self.entry_crop_z.setEnabled(False)
         self.entry_crop_z.editingFinished.connect(lambda: self._rebuild_viewport(reset_camera=False, trigger_preview=True))
         crop_row.addWidget(self.combo_crop_z, 1)
@@ -2346,7 +2346,7 @@ class UiBuildersMixin:
     def _build_select_tab(self) -> QWidget:
         panel = QWidget()
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(4, 6, 4, 8)
+        lay.setContentsMargins(2, 6, 4, 8)
         lay.setSpacing(6)
 
         btn_row = QHBoxLayout()
@@ -2472,7 +2472,7 @@ class UiBuildersMixin:
         aa_grid.addWidget(QLabel("Style"), 0, 0)
         self.combo_sel_atom_style = QComboBox()
         self.combo_sel_atom_style.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.combo_sel_atom_style.setMinimumContentsLength(8)
+        self.combo_sel_atom_style.setMinimumContentsLength(4)
         self.combo_sel_atom_style.addItems(["Default", "Van der Waals", "Ball and Stick", "Licorice"])
         self.combo_sel_atom_style.setToolTip("Override display style for selected atom(s) only")
         self.combo_sel_atom_style.currentTextChanged.connect(self._on_sel_atom_style_changed)
@@ -2481,7 +2481,7 @@ class UiBuildersMixin:
         aa_grid.addWidget(QLabel("Material"), 1, 0)
         self.combo_sel_atom_material = QComboBox()
         self.combo_sel_atom_material.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.combo_sel_atom_material.setMinimumContentsLength(8)
+        self.combo_sel_atom_material.setMinimumContentsLength(4)
         self.combo_sel_atom_material.addItems(["Default", "Studio", "Chalk", "Flat", "Metallic", "Glossy"])
         self.combo_sel_atom_material.setToolTip("Override surface finish for selected atom(s) only")
         self.combo_sel_atom_material.currentTextChanged.connect(self._on_sel_atom_material_changed)
@@ -2490,6 +2490,7 @@ class UiBuildersMixin:
 
         aa_grid.addWidget(QLabel("Color"), 2, 0)
         self.btn_sel_atom_color = QPushButton("Element Default")
+        self.btn_sel_atom_color.setProperty("compact", "true")
         self.btn_sel_atom_color.setToolTip("Pick a custom RGB color for selected atom(s)")
         self.btn_sel_atom_color.clicked.connect(self._on_pick_sel_atom_color)
         self.btn_reset_atom_color = QPushButton("")
@@ -2541,6 +2542,7 @@ class UiBuildersMixin:
         lcol_row.setSpacing(4)
         lcol_row.addWidget(QLabel("Color"))
         self.btn_light_color = QPushButton("Color: Auto")
+        self.btn_light_color.setProperty("compact", "true")
         self.btn_light_color.setToolTip("Pick a custom emission/light color (defaults to the emitter atom color)")
         self.btn_light_color.clicked.connect(self._on_pick_light_color)
         self.btn_reset_light_color = QPushButton("")
@@ -2904,18 +2906,24 @@ class UiBuildersMixin:
         hdr_q.setObjectName("SectionHeader")
         ql.addWidget(hdr_q)
 
-        q_row = QHBoxLayout()
+        q_row = QGridLayout()
+        q_row.setContentsMargins(0, 0, 0, 0)
         q_row.setSpacing(4)
-        for label, prompt_txt in (
-            ("Studio", "Publication studio style with clean bicolor bonds and AgX contrast"),
-            ("Polyhedra", "Enable coordination polyhedra with crisp edges and glossy clearcoat"),
-            ("Glow+Bokeh", "Make focal or metal atoms glow with soft halo and enable subtle Bokeh focus"),
+        for idx_q, (label, prompt_txt) in enumerate(
+            (
+                ("Studio", "Publication studio style with clean bicolor bonds and AgX contrast"),
+                ("Polyhedra", "Enable coordination polyhedra with crisp edges and glossy clearcoat"),
+                ("Glow+Bokeh", "Make focal or metal atoms glow with soft halo and enable subtle Bokeh focus"),
+            )
         ):
             btn = QPushButton(label)
             btn.setProperty("compact", "true")
             btn.setToolTip(prompt_txt)
             btn.clicked.connect(lambda _ch=False, p=prompt_txt: self.send_ai_message(p))
-            q_row.addWidget(btn)
+            if idx_q < 2:
+                q_row.addWidget(btn, 0, idx_q)
+            else:
+                q_row.addWidget(btn, 1, 0, 1, 2)
         ql.addLayout(q_row)
         lay.addWidget(q_card)
 
