@@ -42,11 +42,14 @@ try:
     OpenGL.ERROR_CHECKING = False
     OpenGL.CONTEXT_CHECKING = False
     from OpenGL import GL as gl
+    from OpenGL.error import Error as _GLError
 
     _HAS_PYOPENGL = True
+    _GL_TEARDOWN_ERRORS: tuple[type[BaseException], ...] = (RuntimeError, _GLError)
 except Exception:
     gl = None  # type: ignore[assignment]
     _HAS_PYOPENGL = False
+    _GL_TEARDOWN_ERRORS = (RuntimeError,)
 
 
 def _hex_to_rgb01(hex_col: str) -> tuple[float, float, float]:
@@ -3161,18 +3164,26 @@ class AtomicGLViewport(QOpenGLWidget):
         self.camera_settled.emit()
 
     def cleanup_gl(self) -> None:
-        if not self._gl_ready and not any((
-            self._vao_sphere, self._vao_sphere_trans, self._vao_bond, self._vao_bond_trans,
-            self._vao_lines, self._vao_poly, self._vao_bg, self._vao_glow, self._fbo_dof, self._fbo_coc,
-            self._tex_custom_bg,
-            self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly, self._prog_bg,
-            self._prog_bg_img, self._prog_glow, self._prog_coc, self._prog_dof,
-        )):
+        if (
+            not self._gl_ready
+            and not self._uniform_locs
+            and not any((
+                self._vao_sphere, self._vao_sphere_trans, self._vao_bond, self._vao_bond_trans,
+                self._vao_lines, self._vao_poly, self._vao_bg, self._vao_glow,
+                self._vbo_sphere, self._vbo_sphere_trans, self._vbo_bond, self._vbo_bond_trans,
+                self._vbo_lines, self._vbo_poly, self._vbo_glow,
+                self._vbo_sphere_cap, self._vbo_sphere_trans_cap,
+                self._vbo_bond_cap, self._vbo_bond_trans_cap,
+                self._vbo_lines_cap, self._vbo_poly_cap, self._vbo_glow_cap,
+                self._fbo_dof, self._tex_dof_color, self._tex_dof_depth,
+                self._fbo_coc, self._tex_coc_tile, self._tex_custom_bg,
+                self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly, self._prog_bg,
+                self._prog_bg_img, self._prog_glow, self._prog_coc, self._prog_dof,
+            ))
+        ):
             return
         made_current = False
         try:
-            self.makeCurrent()
-            made_current = True
             vaos = [
                 v for v in (
                     self._vao_sphere, self._vao_sphere_trans, self._vao_bond, self._vao_bond_trans,
@@ -3187,27 +3198,39 @@ class AtomicGLViewport(QOpenGLWidget):
             ]
             fbos = [f for f in (self._fbo_dof, self._fbo_coc) if f]
             texs = [t for t in (self._tex_dof_color, self._tex_dof_depth, self._tex_coc_tile, self._tex_custom_bg) if t]
-            if fbos:
-                gl.glDeleteFramebuffers(len(fbos), fbos)
-            if texs:
-                gl.glDeleteTextures(len(texs), texs)
-            if vaos:
-                gl.glDeleteVertexArrays(len(vaos), vaos)
-            if vbos:
-                gl.glDeleteBuffers(len(vbos), vbos)
-            for prog in (
-                self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly,
-                self._prog_bg, self._prog_bg_img, self._prog_glow, self._prog_coc, self._prog_dof,
-            ):
-                if prog:
-                    gl.glDeleteProgram(prog)
-        except Exception:
-            pass
+            progs = [
+                p for p in (
+                    self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly,
+                    self._prog_bg, self._prog_bg_img, self._prog_glow, self._prog_coc, self._prog_dof,
+                ) if p
+            ]
+            has_gl_handles = bool(vaos or vbos or fbos or texs or progs)
+            if has_gl_handles and gl is not None:
+                try:
+                    has_valid_ctx = self.context() is not None and self.isValid()
+                except RuntimeError:
+                    has_valid_ctx = False
+                if has_valid_ctx:
+                    try:
+                        self.makeCurrent()
+                        made_current = True
+                        if fbos:
+                            gl.glDeleteFramebuffers(len(fbos), fbos)
+                        if texs:
+                            gl.glDeleteTextures(len(texs), texs)
+                        if vaos:
+                            gl.glDeleteVertexArrays(len(vaos), vaos)
+                        if vbos:
+                            gl.glDeleteBuffers(len(vbos), vbos)
+                        for prog in progs:
+                            gl.glDeleteProgram(prog)
+                    except _GL_TEARDOWN_ERRORS:
+                        pass
         finally:
             if made_current:
                 try:
                     self.doneCurrent()
-                except Exception:
+                except RuntimeError:
                     pass
             self._vao_sphere = self._vao_sphere_trans = self._vao_bond = self._vao_bond_trans = 0
             self._vao_lines = self._vao_poly = self._vao_bg = self._vao_glow = 0

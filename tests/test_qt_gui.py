@@ -2467,6 +2467,13 @@ class TestQtGui(unittest.TestCase):
             ):
                 self.assertEqual(getattr(vp, attr), 0)
         finally:
+            vp._vbo_sphere = vp._vbo_sphere_trans = vp._vbo_bond = vp._vbo_bond_trans = 0
+            vp._vbo_lines = vp._vbo_poly = vp._vbo_glow = 0
+            vp._vbo_sphere_cap = vp._vbo_sphere_trans_cap = 0
+            vp._vbo_bond_cap = vp._vbo_bond_trans_cap = 0
+            vp._vbo_lines_cap = vp._vbo_poly_cap = vp._vbo_glow_cap = 0
+            vp._gl_ready = False
+            vp._uniform_locs.clear()
             vp.close()
 
     def test_layer2_granular_mark_dirty_and_has_vecs_hoist(self) -> None:
@@ -2562,6 +2569,8 @@ class TestQtGui(unittest.TestCase):
                 vp._upload_scene_buffers()
                 np.testing.assert_allclose(vp._last_sort_back, poly_back0)
         finally:
+            vp._vbo_poly = vp._vbo_lines = vp._vbo_sphere = 0
+            vp._vbo_poly_cap = vp._vbo_lines_cap = vp._vbo_sphere_cap = 0
             vp._gl_ready = False
             vp._uniform_locs.clear()
             vp.close()
@@ -2703,6 +2712,8 @@ class TestQtGui(unittest.TestCase):
             np.testing.assert_allclose(got_nd[:, :, 6:10], ref_nd[:, :, 6:10], atol=1e-6)
             np.testing.assert_allclose(uploaded[201], ref_l_nd, atol=1e-5)
         finally:
+            vp._vbo_lines = vp._vbo_poly = 0
+            vp._vbo_lines_cap = vp._vbo_poly_cap = 0
             vp._gl_ready = False
             vp._uniform_locs.clear()
             vp.close()
@@ -2872,6 +2883,145 @@ class TestQtGui(unittest.TestCase):
                 self.assertIn(302, drawn_vaos)
                 self.assertIn(303, drawn_vaos)
         finally:
+            vp._vao_sphere = vp._vao_bond = vp._vao_bond_trans = 0
+            vp._prog_sphere = vp._prog_bond = 0
+            vp._n_atoms = vp._n_atoms_trans = vp._n_bonds = vp._n_bonds_trans = 0
+            vp._gl_ready = False
+            vp._uniform_locs.clear()
+            vp.close()
+
+    def test_layer2_cleanup_gl_skips_gl_calls_without_valid_context(self) -> None:
+        from unittest.mock import patch
+        from atmos_studio.qt_gui import gl_viewport as glv_mod
+        from atmos_studio.qt_gui.gl_viewport import AtomicGLViewport
+
+        handle_attrs = (
+            "_vao_sphere", "_vao_sphere_trans", "_vao_bond", "_vao_bond_trans",
+            "_vao_lines", "_vao_poly", "_vao_bg", "_vao_glow",
+            "_vbo_sphere", "_vbo_sphere_trans", "_vbo_bond", "_vbo_bond_trans",
+            "_vbo_lines", "_vbo_poly", "_vbo_glow",
+            "_vbo_sphere_cap", "_vbo_sphere_trans_cap",
+            "_vbo_bond_cap", "_vbo_bond_trans_cap",
+            "_vbo_lines_cap", "_vbo_poly_cap", "_vbo_glow_cap",
+            "_fbo_dof", "_tex_dof_color", "_tex_dof_depth",
+            "_fbo_coc", "_tex_coc_tile", "_tex_custom_bg",
+            "_prog_sphere", "_prog_bond", "_prog_flat", "_prog_poly",
+            "_prog_bg", "_prog_bg_img", "_prog_glow", "_prog_coc", "_prog_dof",
+        )
+
+        def _populate_fake_handles(vp_obj: AtomicGLViewport) -> None:
+            for idx, attr in enumerate(handle_attrs, start=1):
+                setattr(vp_obj, attr, idx + 100)
+            vp_obj._dof_fbo_size = (640, 480)
+            vp_obj._coc_fbo_size = (160, 120)
+            vp_obj._uniform_locs[(130, "uTarget")] = 1
+            vp_obj._trans_bonds_need_resort = True
+            vp_obj._gl_ready = True
+
+        delete_calls: list[tuple[str, Any]] = []
+
+        class _SpyGL:
+            @staticmethod
+            def glDeleteVertexArrays(n: int, ids: list[int]) -> None:
+                delete_calls.append(("glDeleteVertexArrays", (n, list(ids))))
+
+            @staticmethod
+            def glDeleteBuffers(n: int, ids: list[int]) -> None:
+                delete_calls.append(("glDeleteBuffers", (n, list(ids))))
+
+            @staticmethod
+            def glDeleteFramebuffers(n: int, ids: list[int]) -> None:
+                delete_calls.append(("glDeleteFramebuffers", (n, list(ids))))
+
+            @staticmethod
+            def glDeleteTextures(n: int, ids: list[int]) -> None:
+                delete_calls.append(("glDeleteTextures", (n, list(ids))))
+
+            @staticmethod
+            def glDeleteProgram(prog: int) -> None:
+                delete_calls.append(("glDeleteProgram", int(prog)))
+
+        vp = AtomicGLViewport()
+        try:
+            # 1. context() is None -> must NOT call makeCurrent/glDelete*, but MUST reset all handles
+            _populate_fake_handles(vp)
+            delete_calls.clear()
+            with (
+                patch.object(glv_mod, "gl", _SpyGL),
+                patch.object(vp, "context", return_value=None),
+                patch.object(vp, "isValid", return_value=True),
+                patch.object(vp, "makeCurrent") as mock_mc,
+                patch.object(vp, "doneCurrent") as mock_dc,
+            ):
+                vp.cleanup_gl()
+                self.assertEqual(mock_mc.call_count, 0)
+                self.assertEqual(mock_dc.call_count, 0)
+                self.assertEqual(delete_calls, [])
+            for attr in handle_attrs:
+                self.assertEqual(getattr(vp, attr), 0, f"{attr} was not reset to 0")
+            self.assertEqual(vp._dof_fbo_size, (0, 0))
+            self.assertEqual(vp._coc_fbo_size, (0, 0))
+            self.assertEqual(vp._uniform_locs, {})
+            self.assertFalse(vp._trans_bonds_need_resort)
+            self.assertFalse(vp._gl_ready)
+
+            # 2. context() is not None but isValid() is False -> must NOT call makeCurrent/glDelete*, MUST reset
+            _populate_fake_handles(vp)
+            delete_calls.clear()
+            with (
+                patch.object(glv_mod, "gl", _SpyGL),
+                patch.object(vp, "context", return_value=object()),
+                patch.object(vp, "isValid", return_value=False),
+                patch.object(vp, "makeCurrent") as mock_mc,
+                patch.object(vp, "doneCurrent") as mock_dc,
+            ):
+                vp.cleanup_gl()
+                self.assertEqual(mock_mc.call_count, 0)
+                self.assertEqual(mock_dc.call_count, 0)
+                self.assertEqual(delete_calls, [])
+            for attr in handle_attrs:
+                self.assertEqual(getattr(vp, attr), 0, f"{attr} was not reset to 0")
+            self.assertFalse(vp._gl_ready)
+
+            # 3. Valid context (context() is not None and isValid() is True) -> deletes GL objects & resets
+            _populate_fake_handles(vp)
+            delete_calls.clear()
+            with (
+                patch.object(glv_mod, "gl", _SpyGL),
+                patch.object(vp, "context", return_value=object()),
+                patch.object(vp, "isValid", return_value=True),
+                patch.object(vp, "makeCurrent") as mock_mc,
+                patch.object(vp, "doneCurrent") as mock_dc,
+            ):
+                vp.cleanup_gl()
+                self.assertEqual(mock_mc.call_count, 1)
+                self.assertEqual(mock_dc.call_count, 1)
+                op_names = [name for name, _ in delete_calls]
+                self.assertIn("glDeleteFramebuffers", op_names)
+                self.assertIn("glDeleteTextures", op_names)
+                self.assertIn("glDeleteVertexArrays", op_names)
+                self.assertIn("glDeleteBuffers", op_names)
+                self.assertIn("glDeleteProgram", op_names)
+            for attr in handle_attrs:
+                self.assertEqual(getattr(vp, attr), 0, f"{attr} was not reset to 0")
+            self.assertFalse(vp._gl_ready)
+
+            # 4. Shown vp.close() without valid context must not touch glDelete* and must reset handles
+            vp.show()
+            _populate_fake_handles(vp)
+            delete_calls.clear()
+            with (
+                patch.object(glv_mod, "gl", _SpyGL),
+                patch.object(vp, "context", return_value=None),
+            ):
+                vp.close()
+                self.assertEqual(delete_calls, [])
+            for attr in handle_attrs:
+                self.assertEqual(getattr(vp, attr), 0, f"{attr} was not reset to 0")
+            self.assertFalse(vp._gl_ready)
+        finally:
+            for attr in handle_attrs:
+                setattr(vp, attr, 0)
             vp._gl_ready = False
             vp._uniform_locs.clear()
             vp.close()
