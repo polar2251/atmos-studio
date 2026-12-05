@@ -833,6 +833,366 @@ class TestCoreModules(unittest.TestCase):
         self.assertTrue(any(a.get("action") == "set_display" and a.get("z_colormap") == "viridis" for a in acts))
         self.assertTrue(any(a.get("action") == "set_camera" and a.get("wrap") is False for a in acts))
 
+    def test_preview_worker_async_structure_snapshot_and_coalescing(self) -> None:
+        import json
+        import os
+        import queue
+        import tempfile
+        import threading
+        import time as _time
+        from atmos_studio.core.preview_worker import BlenderPreviewWorker
+
+        class _FakeStdin:
+            def __init__(self, out_q: queue.Queue[str | None]) -> None:
+                self._buf = ""
+                self.lines: list[str] = []
+                self._out_q = out_q
+
+            def write(self, data: str) -> int:
+                self._buf += data
+                while "\n" in self._buf:
+                    line, self._buf = self._buf.split("\n", 1)
+                    if not line.strip():
+                        continue
+                    self.lines.append(line)
+                    cmd = json.loads(line)
+                    if cmd.get("action") == "quit":
+                        self._out_q.put(None)
+                    elif cmd.get("action") == "render":
+                        self._out_q.put(f"PREVIEW_DONE {cmd['seq']} {cmd.get('out', 'out.png')}\n")
+                return len(data)
+
+            def flush(self) -> None:
+                pass
+
+            def close(self) -> None:
+                self._out_q.put(None)
+
+        class _FakeStdout:
+            def __init__(self, out_q: queue.Queue[str | None]) -> None:
+                self._out_q = out_q
+
+            def __iter__(self) -> _FakeStdout:
+                return self
+
+            def __next__(self) -> str:
+                item = self._out_q.get(timeout=3.0)
+                if item is None:
+                    raise StopIteration
+                return item
+
+            def close(self) -> None:
+                pass
+
+        class _FakeProc:
+            def __init__(self) -> None:
+                q: queue.Queue[str | None] = queue.Queue()
+                self.stdin = _FakeStdin(q)
+                self.stdout = _FakeStdout(q)
+                self.stderr = _FakeStdout(queue.Queue())
+
+            def poll(self) -> None:
+                return None
+
+            def kill(self) -> None:
+                pass
+
+            def wait(self, timeout: float = 0) -> int:
+                return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # Pre-populate 4 old structure files to test pruning keep_count=4
+            for old_v in range(1, 5):
+                old_p = tmp_dir / f"preview_structure_v{old_v}.json"
+                old_p.write_text("{}", encoding="utf-8")
+                os.utime(old_p, (1_700_000_000 + old_v, 1_700_000_000 + old_v))
+
+            struct_path = tmp_dir / "preview_structure_v5.json"
+            done_seqs: list[int] = []
+            errs: list[str] = []
+            ensure_entered = threading.Event()
+            release_ensure = threading.Event()
+            fake_proc = _FakeProc()
+
+            worker = BlenderPreviewWorker(
+                on_done=lambda seq, _p: done_seqs.append(seq),
+                on_error=lambda _seq, msg: errs.append(msg),
+            )
+
+            def _blocking_ensure(_exe: str) -> _FakeProc:
+                ensure_entered.set()
+                release_ensure.wait(timeout=3.0)
+                return fake_proc
+
+            worker._ensure_proc = _blocking_ensure  # type: ignore[method-assign]
+            try:
+                # 1. Queue request 0 to block _loop inside _ensure_proc
+                worker.request(
+                    {
+                        "action": "render",
+                        "seq": 1,
+                        "blender_exe": "blender",
+                        "structure": str(tmp_dir / "preview_structure_v4.json"),
+                        "out": str(tmp_dir / "out1.png"),
+                    }
+                )
+                self.assertTrue(ensure_entered.wait(timeout=2.0))
+
+                # 2. While _loop is busy, queue req 2 WITH structure_snapshot, then req 3 for SAME path WITHOUT snapshot
+                snap = {"symbols": ["Cu"], "positions": [[0.0, 0.0, 0.0]], "alphas": [1.0]}
+                worker.request(
+                    {
+                        "action": "render",
+                        "seq": 2,
+                        "blender_exe": "blender",
+                        "structure": str(struct_path),
+                        "structure_snapshot": snap,
+                        "structure_token": (5, 1),
+                        "structure_keep_count": 4,
+                        "out": str(tmp_dir / "out2.png"),
+                    }
+                )
+                worker.request(
+                    {
+                        "action": "render",
+                        "seq": 3,
+                        "blender_exe": "blender",
+                        "structure": str(struct_path),
+                        "out": str(tmp_dir / "out3.png"),
+                    }
+                )
+                release_ensure.set()
+
+                deadline = _time.monotonic() + 3.0
+                while len(done_seqs) < 2 and _time.monotonic() < deadline:
+                    _time.sleep(0.01)
+
+                self.assertEqual(errs, [])
+                self.assertIn(3, done_seqs)
+                self.assertNotIn(2, done_seqs)
+                self.assertTrue(struct_path.is_file())
+                self.assertEqual(json.loads(struct_path.read_text(encoding="utf-8")), snap)
+                self.assertEqual(list(tmp_dir.glob(".tmp_*")), [])
+                self.assertEqual(len(list(tmp_dir.glob("preview_structure_v*.json"))), 4)
+                self.assertFalse((tmp_dir / "preview_structure_v1.json").exists())
+
+                sent_cmds = [json.loads(ln) for ln in fake_proc.stdin.lines]
+                for sc in sent_cmds:
+                    for forbidden in ("blender_exe", "structure_snapshot", "structure_token", "structure_keep_count"):
+                        self.assertNotIn(forbidden, sc)
+            finally:
+                release_ensure.set()
+                worker.stop()
+
+    def test_preview_worker_has_structure_token_cancel_render_final_and_prepare_failure(self) -> None:
+        import json
+        import queue
+        import tempfile
+        import threading
+        import time as _time
+        from atmos_studio.core.preview_worker import BlenderPreviewWorker
+
+        class _FakeStdin:
+            def __init__(self, out_q: queue.Queue[str | None]) -> None:
+                self._buf = ""
+                self._out_q = out_q
+
+            def write(self, data: str) -> int:
+                self._buf += data
+                while "\n" in self._buf:
+                    line, self._buf = self._buf.split("\n", 1)
+                    if not line.strip():
+                        continue
+                    cmd = json.loads(line)
+                    if cmd.get("action") == "quit":
+                        self._out_q.put(None)
+                    elif cmd.get("action") == "render":
+                        self._out_q.put(f"PREVIEW_DONE {cmd['seq']} {cmd.get('out', 'out.png')}\n")
+                return len(data)
+
+            def flush(self) -> None:
+                pass
+
+            def close(self) -> None:
+                self._out_q.put(None)
+
+        class _FakeStdout:
+            def __init__(self, out_q: queue.Queue[str | None]) -> None:
+                self._out_q = out_q
+
+            def __iter__(self) -> _FakeStdout:
+                return self
+
+            def __next__(self) -> str:
+                item = self._out_q.get(timeout=3.0)
+                if item is None:
+                    raise StopIteration
+                return item
+
+            def close(self) -> None:
+                pass
+
+        class _FakeProc:
+            def __init__(self) -> None:
+                q: queue.Queue[str | None] = queue.Queue()
+                self.stdin = _FakeStdin(q)
+                self.stdout = _FakeStdout(q)
+                self.stderr = _FakeStdout(queue.Queue())
+
+            def poll(self) -> None:
+                return None
+
+            def kill(self) -> None:
+                pass
+
+            def wait(self, timeout: float = 0) -> int:
+                return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            done_seqs: list[int] = []
+            errs: list[tuple[int, str]] = []
+            ensure_entered = threading.Event()
+            release_ensure = threading.Event()
+            allow_block = True
+
+            worker = BlenderPreviewWorker(
+                on_done=lambda seq, _p: done_seqs.append(seq),
+                on_error=lambda seq, msg: errs.append((seq, msg)),
+            )
+
+            def _ensure(_exe: str) -> _FakeProc:
+                if allow_block:
+                    ensure_entered.set()
+                    release_ensure.wait(timeout=3.0)
+                return _FakeProc()
+
+            worker._ensure_proc = _ensure  # type: ignore[method-assign]
+            try:
+                # Block _loop inside _ensure_proc
+                worker.request(
+                    {
+                        "action": "render",
+                        "seq": 1,
+                        "blender_exe": "blender",
+                        "structure": str(tmp_dir / "preview_structure_v1.json"),
+                        "out": str(tmp_dir / "out1.png"),
+                    }
+                )
+                self.assertTrue(ensure_entered.wait(timeout=2.0))
+
+                # 1. cancel_active() clears unwritten pending snapshot -> has_structure_token becomes False
+                p2 = tmp_dir / "preview_structure_v2.json"
+                tok2 = (2, 1)
+                self.assertFalse(worker.has_structure_token(str(p2), tok2))
+                worker.request(
+                    {
+                        "action": "render",
+                        "seq": 2,
+                        "blender_exe": "blender",
+                        "structure": str(p2),
+                        "structure_snapshot": {"symbols": ["Cu"], "positions": [[0.0, 0.0, 0.0]]},
+                        "structure_token": tok2,
+                        "out": str(tmp_dir / "out2.png"),
+                    }
+                )
+                self.assertTrue(worker.has_structure_token(str(p2), tok2))
+                worker.cancel_active()
+                self.assertFalse(p2.exists())
+                self.assertFalse(worker.has_structure_token(str(p2), tok2))
+
+                # 2. Allow worker to write v2, verify has_structure_token True, and False if deleted
+                allow_block = False
+                release_ensure.set()
+                worker.request(
+                    {
+                        "action": "render",
+                        "seq": 3,
+                        "blender_exe": "blender",
+                        "structure": str(p2),
+                        "structure_snapshot": {"symbols": ["Cu"], "positions": [[0.0, 0.0, 0.0]]},
+                        "structure_token": tok2,
+                        "out": str(tmp_dir / "out3.png"),
+                    }
+                )
+                deadline = _time.monotonic() + 3.0
+                while 3 not in done_seqs and _time.monotonic() < deadline:
+                    _time.sleep(0.01)
+                self.assertIn(3, done_seqs)
+                self.assertTrue(p2.is_file())
+                self.assertTrue(worker.has_structure_token(str(p2), tok2))
+                p2.unlink()
+                self.assertFalse(worker.has_structure_token(str(p2), tok2))
+
+                # 3. render_final() preemption clears unwritten pending snapshot -> has_structure_token False
+                ensure_entered.clear()
+                release_ensure.clear()
+                allow_block = True
+                worker.request(
+                    {
+                        "action": "render",
+                        "seq": 4,
+                        "blender_exe": "blender",
+                        "structure": str(tmp_dir / "preview_structure_v1.json"),
+                        "out": str(tmp_dir / "out4.png"),
+                    }
+                )
+                self.assertTrue(ensure_entered.wait(timeout=2.0))
+                p3 = tmp_dir / "preview_structure_v3.json"
+                tok3 = (3, 0)
+                worker.request(
+                    {
+                        "action": "render",
+                        "seq": 5,
+                        "blender_exe": "blender",
+                        "structure": str(p3),
+                        "structure_snapshot": {"symbols": ["Pt"], "positions": [[0.0, 0.0, 0.0]]},
+                        "structure_token": tok3,
+                        "out": str(tmp_dir / "out5.png"),
+                    }
+                )
+                self.assertTrue(worker.has_structure_token(str(p3), tok3))
+                release_ensure.set()
+                allow_block = False
+                rc = worker.render_final(
+                    {
+                        "seq": 6,
+                        "blender_exe": "blender",
+                        "structure": str(tmp_dir / "final_struct.json"),
+                        "out": str(tmp_dir / "final.png"),
+                    }
+                )
+                self.assertEqual(rc, 0)
+                self.assertFalse(p3.exists())
+                self.assertFalse(worker.has_structure_token(str(p3), tok3))
+
+                # 4. _prepare_structure_file() failure leaves has_structure_token False and cleans .tmp files
+                p4 = tmp_dir / "preview_structure_v4.json"
+                tok4 = (4, 0)
+                errs.clear()
+                worker.request(
+                    {
+                        "action": "render",
+                        "seq": 7,
+                        "blender_exe": "blender",
+                        "structure": str(p4),
+                        "structure_snapshot": {"bad": object()},
+                        "structure_token": tok4,
+                        "out": str(tmp_dir / "out7.png"),
+                    }
+                )
+                deadline = _time.monotonic() + 3.0
+                while not errs and _time.monotonic() < deadline:
+                    _time.sleep(0.01)
+                self.assertTrue(errs)
+                self.assertFalse(p4.exists())
+                self.assertFalse(worker.has_structure_token(str(p4), tok4))
+                self.assertEqual(list(tmp_dir.glob(".tmp_*")), [])
+            finally:
+                release_ensure.set()
+                worker.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,2488 @@
+"""Scene, viewport, camera, selection, lighting, DoF, and trajectory controller mixin."""
+
+from __future__ import annotations
+
+from collections import Counter
+import copy
+import html
+import json
+from pathlib import Path
+import sys
+import threading
+import time
+from typing import Any
+
+import numpy as np
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QAction, QColor
+from PySide6.QtWidgets import (
+    QApplication,
+    QColorDialog,
+    QFileDialog,
+    QInputDialog,
+    QMenu,
+    QPushButton,
+)
+
+from atmos_studio.cli import package_dir, resolve_style_path
+from atmos_studio.core import (
+    compute_adsorbate_spotlight_alphas,
+    compute_atom_alphas,
+    compute_depth_fade_alphas,
+    compute_selection_measurement,
+    extract_input_path,
+    find_neighbor_atoms,
+    format_input_display,
+    JOURNAL_PRESETS,
+    MATERIAL_FINISH_PRESETS,
+)
+from atmos_studio.elements import (
+    ATOM_MATERIAL_PRESETS,
+    normalize_atom_style_name,
+    resolve_element_color,
+    resolve_style_light_sources,
+)
+from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
+from atmos_studio.viewport3d import (
+    atom_label,
+    compute_cell_parameters,
+    compute_slice_mask,
+    compute_z_colormap_colors,
+    find_coordination_polyhedra,
+    find_dashed_contacts,
+    normalize_annotations_list,
+    preset_to_quat,
+    quat_to_axes,
+    render_emitter_glow_underlay,
+    ViewportScene,
+)
+from atmos_studio.qt_gui.state_history import _deep_merge_dict
+from atmos_studio.qt_gui.ui_builders import _DEV_SAMPLE_PRESETS, _DEV_SAMPLE_SPECS
+
+
+def _win_attr(name: str, default: Any) -> Any:
+    """Resolve *name* from ``atmos_studio.qt_gui.window`` at call time for mock.patch compatibility."""
+    win_mod = sys.modules.get("atmos_studio.qt_gui.window")
+    if win_mod is not None and hasattr(win_mod, name):
+        return getattr(win_mod, name)
+    return default
+
+
+class SceneControllerMixin:
+    """Structure inspection, viewport scene building, camera, selection, lighting, DoF, and trajectory mixin."""
+
+    def _select_style_value(self, style_val: str) -> None:
+        val = str(style_val or "").strip()
+        if not val:
+            return
+        self.combo_style.blockSignals(True)
+        try:
+            if self.combo_style.findText(val) < 0:
+                self.combo_style.addItem(val)
+            self.combo_style.setCurrentText(val)
+        finally:
+            self.combo_style.blockSignals(False)
+
+    def _on_style_combo_changed(self, *_args: Any) -> None:
+        self._ai_style_overrides.clear()
+        raw_st = self._resolve_raw_style_dict()
+        syms = self._structure_cache.get("symbols", []) if self._structure_cache else []
+        sl = self._structure_cache.get("site_labels") if self._structure_cache else None
+        self._apply_loaded_style_state(raw_st, syms=syms, site_labels=sl, is_explicit_style=True)
+        self._rebuild_viewport(reset_camera=False, trigger_preview=True)
+
+    def _resolve_raw_style_dict(self) -> dict[str, Any]:
+        try:
+            sp = _win_attr("resolve_style_path", resolve_style_path)(self.combo_style.currentText().strip() or "default")
+            mtime_ns = int(sp.stat().st_mtime_ns) if sp.is_file() else 0
+            ck = (str(sp), mtime_ns)
+            base_data = self._style_file_cache.get(ck)
+            if base_data is None:
+                base_data = json.loads(sp.read_text(encoding="utf-8"))
+                self._style_file_cache[ck] = base_data
+            return copy.deepcopy(base_data)
+        except Exception:
+            return {}
+
+    def _apply_loaded_style_state(
+        self,
+        style_dict: dict[str, Any],
+        syms: list[str] | None = None,
+        site_labels: list[str] | None = None,
+        is_explicit_style: bool = False,
+    ) -> None:
+        """Synchronize GUI controls (polyhedra, lights, cell, bonds, background, samples) from ``style_dict``."""
+        if not isinstance(style_dict, dict):
+            return
+        poly_cfg = style_dict.get("polyhedra")
+        if isinstance(poly_cfg, dict):
+            self.chk_polyhedra.blockSignals(True)
+            self.chk_polyhedra.setChecked(bool(poly_cfg.get("enabled", False)))
+            self.chk_polyhedra.blockSignals(False)
+        elif is_explicit_style:
+            self.chk_polyhedra.blockSignals(True)
+            self.chk_polyhedra.setChecked(False)
+            self.chk_polyhedra.blockSignals(False)
+
+        if isinstance(style_dict.get("cell"), dict):
+            self.chk_show_cell.blockSignals(True)
+            self.chk_show_cell.setChecked(bool(style_dict["cell"].get("enabled", True)))
+            self.chk_show_cell.blockSignals(False)
+
+        if isinstance(style_dict.get("annotations"), list):
+            self._annotations = [dict(a) for a in style_dict["annotations"] if isinstance(a, dict)]
+
+        if is_explicit_style or isinstance(style_dict.get("polyhedra"), dict) or isinstance(style_dict.get("light_sources"), list):
+            explicit_rmode = str((style_dict.get("elements") or {}).get("radius_mode", "") or "").strip().lower()
+            self.combo_atom_style.blockSignals(True)
+            self.combo_atom_style.setCurrentText("Van der Waals" if explicit_rmode == "vdw" else "Ball and Stick")
+            self.combo_atom_style.blockSignals(False)
+            bonds_cfg = style_dict.get("bonds", {}) if isinstance(style_dict.get("bonds"), dict) else {}
+            b_enabled = bool(bonds_cfg.get("enabled", True)) and str(bonds_cfg.get("mode", "table")).lower() != "none"
+            self.combo_bonds.blockSignals(True)
+            self.combo_bonds.setCurrentText("style" if b_enabled else "none")
+            self.combo_bonds.blockSignals(False)
+            self.combo_bond_color.blockSignals(True)
+            self.combo_bond_color.setCurrentText("style")
+            self.combo_bond_color.blockSignals(False)
+            self.slider_scale.blockSignals(True)
+            self.slider_scale.setValue(100)
+            self.lbl_scale.setText("1.00×")
+            self.slider_scale.blockSignals(False)
+
+        ren_cfg = style_dict.get("render", {}) if isinstance(style_dict.get("render"), dict) else {}
+        if "samples" in ren_cfg and ren_cfg["samples"] is not None:
+            try:
+                self.spin_samples.blockSignals(True)
+                self.spin_samples.setValue(max(1, min(512, int(ren_cfg["samples"]))))
+                self.spin_samples.blockSignals(False)
+            except Exception:
+                pass
+
+        # Preserve the user's chosen viewport backdrop (Dark by default) instead of
+        # letting a companion .style.json render.background hijack the live canvas.
+        pref = self._user_backdrop_choice or "Dark"
+        if self.combo_backdrop.findText(pref) < 0:
+            pref = "Dark"
+        self.combo_backdrop.blockSignals(True)
+        self.combo_backdrop.setCurrentText(pref)
+        self.combo_backdrop.blockSignals(False)
+        mode = self.backdrop_mode
+        self.welcome_widget.set_backdrop_mode(mode)
+        self.viewport.set_backdrop_mode(mode)
+
+        ov_cfg = style_dict.get("overlays")
+        if isinstance(ov_cfg, dict):
+            for key, chk in (("axes", self.chk_show_axes), ("show_axes", self.chk_show_axes), ("scale_bar", self.chk_scale_bar), ("show_scale_bar", self.chk_scale_bar), ("labels", self.chk_labels), ("show_labels", self.chk_labels)):
+                if key in ov_cfg:
+                    chk.blockSignals(True)
+                    chk.setChecked(bool(ov_cfg[key]))
+                    chk.blockSignals(False)
+
+        if syms:
+            resolved_lights = resolve_style_light_sources(
+                symbols=syms,
+                style=style_dict,
+                existing_lights=None,
+                site_labels=site_labels,
+            )
+            if resolved_lights:
+                self._style_light_entries = list(resolved_lights)
+                self._light_atom_indices = {int(e["index"]) for e in resolved_lights}
+                first_col = str(resolved_lights[0].get("color", ""))
+                self._light_custom_color = first_col if all(str(e.get("color", "")) == first_col for e in resolved_lights) else ""
+                p_val = max(20, min(300, int(round(float(resolved_lights[0].get("intensity", 1.0)) * 100))))
+                h_val = max(0, min(250, int(round(float(resolved_lights[0].get("halo", 1.0)) * 100))))
+                self.slider_light_power.blockSignals(True)
+                self.slider_light_power.setValue(p_val)
+                self.lbl_light_power.setText(f"{p_val / 100.0:.1f}×")
+                self.slider_light_power.blockSignals(False)
+                self.slider_light_halo.blockSignals(True)
+                self.slider_light_halo.setValue(h_val)
+                self.lbl_light_halo.setText(f"{h_val}%")
+                self.slider_light_halo.blockSignals(False)
+                self._refresh_light_source_ui()
+            elif is_explicit_style:
+                self._style_light_entries = []
+                self._light_atom_indices.clear()
+                self._light_custom_color = ""
+                self._refresh_light_source_ui()
+
+    def _apply_loaded_view_state(self, view_path_str: str) -> None:
+        """Sync GUI resolution, DOF controls, and PERSP overlay behavior from a ``view.json`` file."""
+        vp_file = Path(view_path_str).expanduser()
+        if not vp_file.is_file():
+            return
+        try:
+            vd = json.loads(vp_file.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if not isinstance(vd, dict):
+            return
+        res = vd.get("resolution")
+        if isinstance(res, (list, tuple)) and len(res) == 2:
+            self._res_w = max(16, int(res[0]))
+            self._res_h = max(16, int(res[1]))
+        if "dof_enabled" in vd:
+            self.chk_dof.blockSignals(True)
+            self.chk_dof.setChecked(bool(vd.get("dof_enabled", False)))
+            self.chk_dof.blockSignals(False)
+        if "dof_focus_offset" in vd:
+            try:
+                sv = max(-300, min(300, int(round(float(vd["dof_focus_offset"]) * 10.0))))
+                self.slider_dof_focus.blockSignals(True)
+                self.slider_dof_focus.setValue(sv)
+                self.lbl_dof_focus.setText(f"{sv / 10.0:+.1f} Å")
+                self.slider_dof_focus.blockSignals(False)
+            except Exception:
+                pass
+        if "dof_aperture" in vd:
+            try:
+                bv = max(5, min(200, int(round(float(vd["dof_aperture"]) / 0.0012))))
+                self.slider_dof_blur.blockSignals(True)
+                self.slider_dof_blur.setValue(bv)
+                self.lbl_dof_blur.setText(f"{bv}%")
+                self.slider_dof_blur.blockSignals(False)
+            except Exception:
+                pass
+        if str(vd.get("camera_type", "ORTHO")).upper() == "PERSP":
+            raw_st = self._resolve_raw_style_dict()
+            ov = raw_st.get("overlays") if isinstance(raw_st.get("overlays"), dict) else {}
+            if "scale_bar" not in ov and "show_scale_bar" not in ov:
+                self.chk_scale_bar.blockSignals(True)
+                self.chk_scale_bar.setChecked(False)
+                self.chk_scale_bar.blockSignals(False)
+
+    def open_path(
+        self,
+        path_str: str,
+        style_override: str | None = None,
+        view_override: str | None = None,
+    ) -> None:
+        p = Path(extract_input_path(path_str)).expanduser()
+        self.entry_input.setText(format_input_display(str(p)))
+        if not self.entry_output.text().strip():
+            self.entry_output.setText(str(p.with_suffix(".png")))
+        is_lammps = p.suffix.lower() in (".lmp", ".data", ".lammps") or "dump" in p.name.lower()
+        self.lammps_row_widget.setVisible(bool(is_lammps or self.entry_type_map.text().strip()))
+
+        eff_style = str(style_override).strip() if style_override else ""
+        if not eff_style:
+            comp_style = p.parent / f"{p.stem}.style.json"
+            if comp_style.is_file():
+                eff_style = str(comp_style)
+        self._pending_style_path = eff_style or None
+
+        eff_view = str(view_override).strip() if view_override else ""
+        if not eff_view:
+            comp_view = p.parent / f"{p.stem}.view.json"
+            if comp_view.is_file():
+                eff_view = str(comp_view)
+        self._pending_view_path = eff_view if eff_view else ""
+        self._pending_dev_preset_actions = None
+        self._active_dev_sample_key = ""
+        self._refresh_dev_presets_card("")
+        self._schedule_inspect()
+
+    def load_builtin_sample(self, sample_key: str, *, apply_preset: bool = False) -> None:
+        """Load one of the built-in showcase structures cleanly from the Dev examples tab or Agent."""
+        rel_map = {k: rel for k, _lbl, rel, _tip in _DEV_SAMPLE_SPECS if rel}
+        rel = rel_map.get(sample_key, "")
+        target: Path | None = None
+        if rel:
+            cand_paths: list[Path] = []
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                cand_paths.append(Path(meipass) / "examples" / rel)
+            exe_dir = Path(sys.executable).resolve().parent
+            cand_paths.extend([
+                exe_dir / "_internal" / "examples" / rel,
+                exe_dir / "examples" / rel,
+                _win_attr("package_dir", package_dir)().parent / "examples" / rel,
+                Path.cwd() / "examples" / rel,
+            ])
+            target = next((p for p in cand_paths if p.is_file()), None)
+        if target is None:
+            fallback = {
+                "cu_bulk": {
+                    "symbols": ["Cu"] * 4,
+                    "positions": [[0.0, 0.0, 0.0], [0.0, 1.8075, 1.8075], [1.8075, 0.0, 1.8075], [1.8075, 1.8075, 0.0]],
+                    "cell": [[3.615, 0.0, 0.0], [0.0, 3.615, 0.0], [0.0, 0.0, 3.615]],
+                    "pbc": [True, True, True],
+                    "has_cell": True,
+                    "origin": [0.0, 0.0, 0.0],
+                },
+                "water_box": {
+                    "symbols": ["O", "H", "H"],
+                    "positions": [[3.0, 3.0, 3.0], [3.757, 3.586, 3.0], [2.243, 3.586, 3.0]],
+                    "cell": [[6.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 6.0]],
+                    "pbc": [True, True, True],
+                    "has_cell": True,
+                    "origin": [0.0, 0.0, 0.0],
+                },
+                "co_pt111": {
+                    "symbols": ["Pt"] * 9 + ["C", "O"],
+                    "positions": [
+                        [0.0, 0.0, 0.0], [2.77, 0.0, 0.0], [5.54, 0.0, 0.0],
+                        [1.385, 2.399, 0.0], [4.155, 2.399, 0.0], [6.925, 2.399, 0.0],
+                        [2.77, 4.798, 0.0], [5.54, 4.798, 0.0], [8.31, 4.798, 0.0],
+                        [4.155, 2.399, 1.85], [4.155, 2.399, 3.00],
+                    ],
+                    "cell": [[8.31, 0.0, 0.0], [4.155, 7.197, 0.0], [0.0, 0.0, 16.0]],
+                    "pbc": [True, True, False],
+                    "has_cell": True,
+                    "origin": [0.0, 0.0, 0.0],
+                },
+                "fe_forces_mag": {
+                    "symbols": ["Fe", "O", "O", "O", "O", "O", "O"],
+                    "positions": [
+                        [4.0, 4.0, 4.0],
+                        [5.95, 4.0, 4.0], [2.05, 4.0, 4.0],
+                        [4.0, 5.95, 4.0], [4.0, 2.05, 4.0],
+                        [4.0, 4.0, 5.95], [4.0, 4.0, 2.05],
+                    ],
+                    "cell": [[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 8.0]],
+                    "pbc": [True, True, True],
+                    "has_cell": True,
+                    "origin": [0.0, 0.0, 0.0],
+                    "forces": [
+                        [0.0, 0.0, 0.4],
+                        [1.2, 0.0, 0.15], [-1.2, 0.0, 0.15],
+                        [0.0, 1.2, 0.15], [0.0, -1.2, 0.15],
+                        [0.0, 0.0, 1.35], [0.0, 0.0, -1.05],
+                    ],
+                    "magmoms": [
+                        [0.0, 0.0, 3.2],
+                        [0.0, 0.0, -0.35], [0.0, 0.0, -0.35],
+                        [0.0, 0.0, -0.35], [0.0, 0.0, -0.35],
+                        [0.0, 0.0, 0.45], [0.0, 0.0, -0.45],
+                    ],
+                },
+            }
+            if sample_key not in fallback:
+                self.lbl_status.setText(f"Sample file not found: {rel or sample_key}")
+                return
+            out_json = Path(self._preview_tmp_dir.name) / f"sample_{sample_key}.json"
+            out_json.write_text(json.dumps(fallback[sample_key]), encoding="utf-8")
+            target = out_json
+
+        self.entry_output.setText(str(target.with_suffix(".png")))
+        self.open_path(str(target))
+        if apply_preset:
+            preset_entry = _DEV_SAMPLE_PRESETS.get(sample_key)
+            if preset_entry and isinstance(preset_entry.get("actions"), list):
+                self._pending_dev_preset_actions = copy.deepcopy(preset_entry["actions"])
+            self._active_dev_sample_key = sample_key
+            self._refresh_dev_presets_card(sample_key)
+        self.lbl_status.setText(f"Loading built-in sample: {target.name}")
+
+    def _on_input_entered(self) -> None:
+        raw = extract_input_path(self.entry_input.text())
+        if raw:
+            self.open_path(raw)
+
+    def _browse_input(self) -> None:
+        path, _ = _win_attr("QFileDialog", QFileDialog).getOpenFileName(
+            self,
+            "Select Atomic Structure",
+            "",
+            "Structure files (*.cif *.vasp *.xyz *.extxyz *.data *.lmp *.json POSCAR CONTCAR);;All files (*.*)",
+        )
+        if path:
+            self.entry_output.setText(str(Path(path).with_suffix(".png")))
+            self.open_path(path)
+
+    def _browse_output(self) -> None:
+        initial = self.entry_output.text().strip() or "render.png"
+        path, selected_filter = _win_attr("QFileDialog", QFileDialog).getSaveFileName(
+            self,
+            "Save Output PNG",
+            initial,
+            "PNG - Transparent (*.png);;PNG - Dark Background (*.png);;PNG - White Background (*.png)",
+        )
+        if path:
+            self.entry_output.setText(path)
+            flt = str(selected_filter or "").lower()
+            if "dark" in flt:
+                self.combo_save_bg.setCurrentText("Dark")
+            elif "white" in flt:
+                self.combo_save_bg.setCurrentText("White")
+            elif "transparent" in flt:
+                self.combo_save_bg.setCurrentText("Transparent")
+
+    def _browse_blender(self) -> None:
+        path, _ = _win_attr("QFileDialog", QFileDialog).getOpenFileName(self, "Select Blender Executable", "", "Executable (*.exe *);;All files (*.*)")
+        if path:
+            self.entry_blender.setText(path)
+
+    def _add_recent_file(self, path_str: str) -> None:
+        norm = str(Path(path_str).expanduser())
+        if norm in self._recent_files:
+            self._recent_files.remove(norm)
+        self._recent_files.insert(0, norm)
+        self._recent_files = self._recent_files[:8]
+        self._recent_menu.clear()
+        for item_p in self._recent_files:
+            act = QAction(Path(item_p).name, self)
+            act.setToolTip(item_p)
+            act.triggered.connect(lambda _ch=False, p=item_p: self.open_path(p))
+            self._recent_menu.addAction(act)
+
+    def _schedule_inspect(self) -> None:
+        path = extract_input_path(self.entry_input.text())
+        if not path:
+            return
+        self._welcome_cycles_worker.stop()
+        self._inspect_seq += 1
+        req_seq = self._inspect_seq
+        rep = (int(self.spin_rep_x.value()), int(self.spin_rep_y.value()), int(self.spin_rep_z.value()))
+        wrap = bool(self.chk_wrap.isChecked())
+        type_map_txt = self.entry_type_map.text().strip() or None if hasattr(self, "entry_type_map") else None
+
+        def worker() -> None:
+            try:
+                p = Path(path).expanduser()
+                if not p.is_file():
+                    self._bridge.inspect_done.emit(req_seq, path, f"File not found: {p.name}", None, "missing")
+                    return
+                from collections import Counter
+                from atmos_studio.convert import read_structure_frames
+
+                frames = read_structure_frames(p, type_map=type_map_txt, replicate=rep, wrap=wrap)
+                if frames:
+                    f0 = frames[0]
+                    syms0 = f0.get("symbols", [])
+                    counts = Counter(syms0)
+                    formula = "".join(f"{el}{cnt if cnt > 1 else ''}" for el, cnt in counts.items()) or "empty"
+                    has_cell0 = bool(f0.get("has_cell", False))
+                    if has_cell0:
+                        a_l, b_l, c_l, al, be, ga = compute_cell_parameters(f0["cell"])
+                        cell_txt = f" | cell {a_l:.2f}×{b_l:.2f}×{c_l:.2f} Å ({al:.1f}°, {be:.1f}°, {ga:.1f}°)"
+                    else:
+                        cell_txt = " | non-periodic"
+                    summary = f"{p.name} | {len(syms0)} atoms ({formula}){cell_txt}"
+                else:
+                    summary = f"{p.name} | 0 atoms"
+                if len(frames) > 1:
+                    summary = f"{summary} | {len(frames)} frames"
+                self._bridge.inspect_done.emit(req_seq, path, summary, frames, "")
+            except Exception as exc:
+                self._bridge.inspect_done.emit(req_seq, path, f"Inspect error: {exc}", None, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _ensure_viewport_mounted(self) -> None:
+        if self.canvas_stack.indexOf(self.viewport) < 0:
+            try:
+                from atmos_studio.qt_gui import _GL_WARMUP_LOCK
+
+                with _GL_WARMUP_LOCK:
+                    pass
+            except Exception:
+                pass
+            self.canvas_stack.addWidget(self.viewport)
+
+    def _on_inspect_done(self, req_seq: int, req_path: str, summary: str, frames_obj: Any, err: str) -> None:
+        cur_path = extract_input_path(self.entry_input.text())
+        if req_seq != self._inspect_seq or (cur_path and cur_path != req_path):
+            return
+        if err or not frames_obj:
+            self._flash_status(summary, 3600)
+            return
+
+        frames = [dict(f) for f in frames_obj]
+        self._structure_summary = summary
+        self._raw_preview_pil = None
+        self._atom_list_sig = None
+        self._elem_chips_sig = None
+        self._traj_rebond_pending = False
+        self._traj_bonds_stale = False
+        self._selected_atoms.clear()
+        self._selection_order.clear()
+        self._light_atom_indices.clear()
+        self._style_light_entries = []
+        self._light_custom_color = ""
+        self._ai_style_overrides.clear()
+        self._annotations.clear()
+        self._custom_atom_colors.clear()
+        self._custom_atom_materials.clear()
+        self._custom_atom_styles.clear()
+        self._refresh_atom_appearance_ui()
+        self._refresh_light_source_ui()
+        self._dof_focus_atoms.clear()
+        self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
+        self._trajectory_frames = frames
+        self._trajectory_index = 0
+        self._base_structure_cache = dict(frames[0])
+        self._structure_cache = dict(frames[0])
+        self._structure_version += 1
+        self._written_struct_version = -1
+        self._struct_edit_seq += 1
+        self._queued_struct_token = None
+        self._use_interactive_cam = False
+        self._history.clear()
+        self._add_recent_file(req_path)
+
+        pend_style = self._pending_style_path
+        self._pending_style_path = None
+        if pend_style:
+            self._select_style_value(pend_style)
+            self._explicit_style_active = True
+        else:
+            self._explicit_style_active = False
+
+        raw_style = self._resolve_raw_style_dict()
+        syms0 = self._structure_cache.get("symbols", [])
+        sl0 = self._structure_cache.get("site_labels")
+        self._apply_loaded_style_state(
+            raw_style,
+            syms=syms0,
+            site_labels=sl0,
+            is_explicit_style=self._explicit_style_active,
+        )
+
+        pend_view = self._pending_view_path
+        self._pending_view_path = None
+        if pend_view == "":
+            self._view_file_value = ""
+        elif pend_view and Path(pend_view).expanduser().is_file():
+            self._view_file_value = str(Path(pend_view).expanduser())
+            self._apply_loaded_view_state(self._view_file_value)
+
+        self._stop_traj_play()
+        if len(frames) > 1:
+            self.slider_frame.blockSignals(True)
+            self.slider_frame.setRange(0, len(frames) - 1)
+            self.slider_frame.setValue(0)
+            self.slider_frame.blockSignals(False)
+            self.lbl_frame.setText(f"Frame 1/{len(frames)}")
+            self.traj_bar.show()
+        else:
+            self.traj_bar.hide()
+
+        self._rebuild_viewport(reset_camera=True, trigger_preview=True)
+        self._update_document_pill()
+        pending_preset = self._pending_dev_preset_actions
+        self._pending_dev_preset_actions = None
+        if pending_preset:
+            self.apply_ai_actions(pending_preset)
+        self.lbl_status.setText(f"Loaded {Path(req_path).name} (GL 3D ready)")
+
+    @property
+    def backdrop_mode(self) -> str:
+        val = self.combo_backdrop.currentText().strip().lower()
+        if val in ("custom image...", "image"):
+            return "image"
+        return val if val in ("dark", "white", "transparent") else "dark"
+
+    @property
+    def save_bg_mode(self) -> str:
+        val = self.combo_save_bg.currentText().strip()
+        low = val.lower()
+        if low in ("custom image...", "image"):
+            return "image"
+        if low in ("transparent", "dark", "white"):
+            return low
+        if val.startswith("#") and len(val) == 7:
+            return val
+        return "transparent"
+
+    def _is_vdw_atom_style(self) -> bool:
+        return self.combo_atom_style.currentText().strip().lower() == "van der waals"
+
+    def _is_dark_backdrop(self) -> bool:
+        if self.backdrop_mode == "image":
+            return bool(getattr(self.viewport, "_custom_bg_is_dark", True))
+        return self.backdrop_mode != "white"
+
+    def _resolve_style_dict(self, for_dark_bg: bool | None = None) -> dict[str, Any]:
+        try:
+            sp = _win_attr("resolve_style_path", resolve_style_path)(self.combo_style.currentText().strip() or "default")
+            mtime_ns = int(sp.stat().st_mtime_ns) if sp.is_file() else 0
+            ck = (str(sp), mtime_ns)
+            base_data = self._style_file_cache.get(ck)
+            if base_data is None:
+                base_data = json.loads(sp.read_text(encoding="utf-8"))
+                self._style_file_cache[ck] = base_data
+            data = copy.deepcopy(base_data)
+        except Exception:
+            data = {}
+        pal_name = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
+        if pal_name and pal_name != "jmol":
+            elems = data.setdefault("elements", {})
+            elems["color_palette"] = pal_name
+            elems.pop("colors", None)
+        if self._custom_element_colors:
+            elems = data.setdefault("elements", {})
+            cols = elems.setdefault("colors", {})
+            cols.update(self._custom_element_colors)
+        if hasattr(self, "slider_poly_alpha"):
+            poly_a = round(self.slider_poly_alpha.value() / 100.0, 2)
+            if abs(poly_a - 0.36) > 0.01 or self.chk_polyhedra.isChecked():
+                poly_cfg = data.setdefault("polyhedra", {})
+                if isinstance(poly_cfg, dict):
+                    poly_cfg["alpha"] = poly_a
+        fin = self.combo_texture.currentText().strip().lower()
+        fin_overrides = MATERIAL_FINISH_PRESETS.get(fin)
+        if fin_overrides:
+            mat = data.setdefault("material", {})
+            mat.update(fin_overrides)
+            for sub_key in ("metal", "nonmetal"):
+                if isinstance(mat.get(sub_key), dict):
+                    for k, v in fin_overrides.items():
+                        if k != "ao_factor":
+                            mat[sub_key][k] = v
+        if self._ai_style_overrides:
+            _deep_merge_dict(data, self._ai_style_overrides)
+        ai_elems = self._ai_style_overrides.get("elements") if isinstance(self._ai_style_overrides.get("elements"), dict) else {}
+        if self._is_vdw_atom_style() and "radius_mode" not in ai_elems:
+            elems = data.setdefault("elements", {})
+            elems["radius_mode"] = "vdw"
+            if isinstance(ai_elems.get("radii"), dict):
+                vdw_ov = elems.setdefault("vdw_radii", {})
+                if isinstance(vdw_ov, dict):
+                    vdw_ov.update(ai_elems["radii"])
+            if isinstance(ai_elems.get("site_radii"), dict):
+                svdw_ov = elems.setdefault("site_vdw_radii", {})
+                if isinstance(svdw_ov, dict):
+                    svdw_ov.update(ai_elems["site_radii"])
+        if self._annotations:
+            data["annotations"] = copy.deepcopy(self._annotations)
+        else:
+            data.pop("annotations", None)
+        if hasattr(self, "chk_show_legend") and self.chk_show_legend.isChecked():
+            data.setdefault("overlays", {})["legend"] = True
+        if hasattr(self, "chk_depth_fog") and self.chk_depth_fog.isChecked():
+            data.setdefault("overlays", {})["depth_fog"] = True
+        if hasattr(self, "combo_vectors"):
+            v_mode = self.combo_vectors.currentText().strip().lower()
+            v_scale = round(self.slider_vector_scale.value() / 100.0, 2) if hasattr(self, "slider_vector_scale") else 1.0
+            if v_mode != "none" or abs(v_scale - 1.0) > 0.01:
+                vec_cfg = data.setdefault("vectors", {})
+                if isinstance(vec_cfg, dict):
+                    vec_cfg["mode"] = v_mode
+                    vec_cfg["scale"] = v_scale
+        if hasattr(self, "chk_show_cell"):
+            data.setdefault("cell", {})["enabled"] = bool(self.chk_show_cell.isChecked())
+        if self._key_light_azimuth is not None and self._key_light_elevation is not None:
+            sun_cfg = data.setdefault("lighting", {}).setdefault("sun", {})
+            if isinstance(sun_cfg, dict):
+                sun_cfg["key_light_azimuth"] = round(float(self._key_light_azimuth), 2)
+                sun_cfg["key_light_elevation"] = round(float(self._key_light_elevation), 2)
+        use_dark_cell = self._is_dark_backdrop() if for_dark_bg is None else bool(for_dark_bg)
+        if use_dark_cell:
+            cell_cfg = data.setdefault("cell", {})
+            cur_col = str(cell_cfg.get("color", "#111111")).strip().lstrip("#")
+            if len(cur_col) == 6:
+                try:
+                    lum = (0.299 * int(cur_col[0:2], 16) + 0.587 * int(cur_col[2:4], 16) + 0.114 * int(cur_col[4:6], 16))
+                    if lum < 75.0:
+                        cell_cfg["color"] = "#CBD5E1"
+                except Exception:
+                    pass
+        return data
+
+    def _effective_bonds_and_scale(self) -> tuple[float, str, str]:
+        return (
+            self.slider_scale.value() / 100.0,
+            self.combo_bonds.currentText().strip() or "style",
+            self.combo_bond_color.currentText().strip() or "style",
+        )
+
+    def _parse_crop_z_tuple(self) -> tuple[float, float] | None:
+        if self._crop_z_mode == "auto":
+            return (2.0, 4.0)
+        if self._crop_z_mode == "custom":
+            parts = [float(x.strip()) for x in self._crop_z_custom.split(",") if x.strip()]
+            if len(parts) == 1:
+                return (parts[0], parts[0])
+            if len(parts) == 2:
+                return (parts[0], parts[1])
+        return None
+
+    def _apply_view_to_viewport(self, vp: ViewportScene) -> None:
+        aspect = self._res_w / max(1, self._res_h)
+        crop_z = self._parse_crop_z_tuple()
+        if self._view_file_value and Path(self._view_file_value).is_file():
+            try:
+                vd = json.loads(Path(self._view_file_value).read_text(encoding="utf-8"))
+                vp.apply_view_dict(vd, aspect=aspect, crop_z=crop_z)
+                return
+            except Exception:
+                pass
+        cell = vp.cell_vecs if vp.has_cell else None
+        q = preset_to_quat(self._view_preset_value, cell)
+        vp.fit_camera(quat=q, aspect=aspect, crop_z=crop_z)
+
+    def _refresh_structure_annotations(
+        self, style: dict[str, Any]
+    ) -> tuple[tuple[np.ndarray, np.ndarray] | None, tuple[str, float, float] | None]:
+        if self._structure_cache is None:
+            return None, None
+        syms = self._structure_cache.get("symbols", [])
+        pos = self._structure_cache.get("positions", [])
+        n = len(syms)
+        precomputed_bonds: tuple[np.ndarray, np.ndarray] | None = None
+        cmap_info: tuple[str, float, float] | None = None
+        struct_mutated = False
+        cmap_name = self.combo_z_colormap.currentText().strip().lower() if hasattr(self, "combo_z_colormap") else "none"
+        if cmap_name in ("viridis", "coolwarm", "plasma") and n > 0 and len(pos) == n:
+            gs_raw = self._structure_cache.get("ghost_start_index")
+            main_cnt = int(gs_raw) if gs_raw is not None and 0 < int(gs_raw) <= n else n
+            cols_main, z_lo, z_hi = compute_z_colormap_colors(pos[:main_cnt], cmap_name)
+            new_cols = cols_main + (["#CBD5E1"] * (n - main_cnt) if main_cnt < n else [])
+            if self._structure_cache.get("colors") != new_cols:
+                self._structure_cache["colors"] = new_cols
+                self._written_struct_version = -1
+                struct_mutated = True
+            cmap_info = (cmap_name, z_lo, z_hi)
+        elif "colors" in self._structure_cache:
+            self._structure_cache.pop("colors", None)
+            self._written_struct_version = -1
+            struct_mutated = True
+
+        dashed: list[list[int]] = []
+        if self.chk_hbonds.isChecked() and n > 1 and len(pos) == n:
+            from atmos_studio.viewport3d import _find_bonds
+
+            bond_cfg = dict(style.get("bonds", {}))
+            b_mode = self.combo_bonds.currentText()
+            if b_mode != "style":
+                bond_cfg["mode"] = b_mode
+                bond_cfg["enabled"] = b_mode != "none"
+            pos_arr = np.asarray(pos, dtype=np.float64)
+            ghost_start = self._structure_cache.get("ghost_start_index")
+            bi, bj = _find_bonds(
+                syms,
+                pos_arr,
+                bond_cfg,
+                ghost_start_index=int(ghost_start) if ghost_start is not None else None,
+            )
+            precomputed_bonds = (bi, bj)
+            for ia, ib in find_dashed_contacts(syms, pos_arr, bond_i=bi, bond_j=bj, mode="hbond", d_min=1.55, d_max=2.55):
+                dashed.append([ia, ib])
+        if self._structure_cache.get("dashed_bonds", []) != dashed:
+            self._structure_cache["dashed_bonds"] = dashed
+            self._written_struct_version = -1
+            struct_mutated = True
+
+        if self.chk_polyhedra.isChecked() and n >= 5 and len(pos) == n:
+            polys = find_coordination_polyhedra(
+                syms,
+                pos,
+                style=style,
+                cell_vecs=self._structure_cache.get("cell") if self._structure_cache.get("has_cell") else None,
+                pbc=self._structure_cache.get("pbc"),
+            )
+            if self._structure_cache.get("polyhedra") != polys:
+                self._structure_cache["polyhedra"] = polys
+                self._written_struct_version = -1
+                struct_mutated = True
+        elif "polyhedra" in self._structure_cache:
+            self._structure_cache.pop("polyhedra", None)
+            self._written_struct_version = -1
+            struct_mutated = True
+
+        show_cvec = bool(self.chk_cell_vectors.isChecked())
+        if bool(self._structure_cache.get("show_cell_vectors", False)) != show_cvec:
+            if show_cvec:
+                self._structure_cache["show_cell_vectors"] = True
+            else:
+                self._structure_cache.pop("show_cell_vectors", None)
+            self._written_struct_version = -1
+            struct_mutated = True
+
+        lights = self._build_light_sources_list(style)
+        if self._structure_cache.get("light_sources", []) != lights:
+            if lights:
+                self._structure_cache["light_sources"] = lights
+            else:
+                self._structure_cache.pop("light_sources", None)
+            self._written_struct_version = -1
+            struct_mutated = True
+
+        for cache_key, src_map in (
+            ("atom_colors", self._custom_atom_colors),
+            ("atom_materials", self._custom_atom_materials),
+            ("atom_styles", self._custom_atom_styles),
+        ):
+            clean_map = {str(k): str(v) for k, v in sorted(src_map.items()) if 0 <= int(k) < n and v}
+            if clean_map:
+                if self._structure_cache.get(cache_key) != clean_map:
+                    self._structure_cache[cache_key] = clean_map
+                    self._written_struct_version = -1
+                    struct_mutated = True
+            elif cache_key in self._structure_cache:
+                self._structure_cache.pop(cache_key, None)
+                self._written_struct_version = -1
+                struct_mutated = True
+        if struct_mutated:
+            self._struct_edit_seq += 1
+        return precomputed_bonds, cmap_info
+
+    def _rebuild_viewport(
+        self,
+        reset_camera: bool = False,
+        trigger_preview: bool = False,
+        record_undo: bool = True,
+    ) -> None:
+        if self._structure_cache is None:
+            return
+        prev_cam = None
+        prev_axes_pos = None
+        prev_legend_pos = None
+        if not reset_camera and self._vp_scene is not None:
+            prev_axes_pos = tuple(self._vp_scene.axes_pos)
+            prev_legend_pos = tuple(self._vp_scene.legend_pos)
+            if self._use_interactive_cam:
+                prev_cam = (self._vp_scene.quat, self._vp_scene.target.copy(), self._vp_scene.ortho_scale)
+
+        style = self._resolve_style_dict()
+        precomputed_bonds, cmap_info = self._refresh_structure_annotations(style)
+        r_scale, b_mode, b_col = self._effective_bonds_and_scale()
+
+        _t_vp0 = time.perf_counter()
+        vp = ViewportScene.from_neutral_dict(
+            self._structure_cache,
+            style=style,
+            radius_scale=r_scale,
+            bonds_mode=b_mode,
+            bond_color=b_col,
+            show_cell=bool(self.chk_show_cell.isChecked()),
+            show_atoms=bool(self.chk_show_atoms.isChecked()),
+            show_labels=bool(self.chk_labels.isChecked()),
+            show_axes=bool(self.chk_show_axes.isChecked()),
+            axes_labels=True,
+            axes_pos=prev_axes_pos if prev_axes_pos is not None else (0.12, 0.86),
+            legend_pos=prev_legend_pos if prev_legend_pos is not None else (0.03, 0.03),
+            dark_backdrop=self._is_dark_backdrop(),
+            selected_atoms=set(self._selected_atoms),
+            show_selection_highlight=bool(self.chk_selection_outline.isChecked()),
+            show_scale_bar=bool(self.chk_scale_bar.isChecked()),
+            show_measure_overlay=bool(self.chk_selection_outline.isChecked()),
+            selection_order=list(self._selection_order),
+            colormap_info=cmap_info,
+            show_cell_vectors=bool(self.chk_cell_vectors.isChecked()),
+            show_legend=bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
+            depth_fog=bool(self.chk_depth_fog.isChecked()) if hasattr(self, "chk_depth_fog") else False,
+            precomputed_bonds=precomputed_bonds,
+        )
+        _vp_build_ms = (time.perf_counter() - _t_vp0) * 1000.0
+        if b_mode == "none" and len(vp.bond_i) == 0:
+            self._traj_last_rebond_ms = 0.0
+        else:
+            self._traj_last_rebond_ms = _vp_build_ms
+        self._traj_rebond_pending = False
+        self._traj_bonds_stale = False
+        raw_rs = self._structure_cache.get("radius_scales")
+        self._vp_radius_scales = list(raw_rs) if isinstance(raw_rs, list) else None
+        if prev_cam is not None:
+            vp.quat, vp.target, vp.ortho_scale = prev_cam
+        else:
+            self._apply_view_to_viewport(vp)
+        self._vp_scene = vp
+        self._vp_base_radii = vp.radii / max(1e-4, float(r_scale))
+        if self._key_light_azimuth is not None and self._key_light_elevation is not None:
+            vp.key_light_azimuth = float(self._key_light_azimuth)
+            vp.key_light_elevation = float(self._key_light_elevation)
+        if hasattr(self.combo_palette, "set_structure_symbols") and vp.symbols:
+            self.combo_palette.set_structure_symbols(list(vp.symbols))
+        if vp.camera_type == "PERSP" and vp.dof_fstop is not None:
+            self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
+            vp.dof_fstop = vp.dof_fstop
+        else:
+            self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
+
+        self._refresh_element_chips()
+        self._refresh_atom_list()
+        self._sync_selection_and_alphas(trigger_blender=False, sync_list=False)
+        self._update_measurement_label()
+        self._ensure_viewport_mounted()
+        self._preview_seq += 1
+        self._raw_preview_pil = None
+        self._review_active = False
+        self._last_highres_render = None
+        self.viewport.clear_blender_preview()
+        self.viewport.set_scene(
+            vp,
+            res_w=self._res_w,
+            res_h=self._res_h,
+            dark_backdrop=self._is_dark_backdrop(),
+            structure_summary=self._structure_summary,
+            material_finish=self.combo_texture.currentText().strip().lower(),
+            backdrop_mode=self.backdrop_mode,
+        )
+        if self.canvas_stack.currentWidget() is not self.viewport:
+            self.canvas_stack.setCurrentWidget(self.viewport)
+        self._sync_bottom_pills()
+        if record_undo:
+            self._record_history_snapshot()
+        if trigger_preview:
+            self._request_blender_preview()
+
+    def _sync_key_light_ui(self, az: float, el: float) -> None:
+        if hasattr(self, "key_light_hemisphere"):
+            self.key_light_hemisphere.set_angles(az, el, emit_signal=False)
+        if hasattr(self, "spin_key_azimuth"):
+            self.spin_key_azimuth.blockSignals(True)
+            self.spin_key_azimuth.setValue(float(az))
+            self.spin_key_azimuth.blockSignals(False)
+        if hasattr(self, "spin_key_elevation"):
+            self.spin_key_elevation.blockSignals(True)
+            self.spin_key_elevation.setValue(float(el))
+            self.spin_key_elevation.blockSignals(False)
+        if hasattr(self.combo_texture, "set_light_direction"):
+            self.combo_texture.set_light_direction(az, el)
+
+    def _apply_key_light_live(self, az: float, el: float) -> None:
+        self._key_light_azimuth = float(az) % 360.0
+        self._key_light_elevation = max(5.0, min(89.0, float(el)))
+        self._sync_key_light_ui(self._key_light_azimuth, self._key_light_elevation)
+        if self._vp_scene is not None:
+            self._vp_scene.key_light_azimuth = self._key_light_azimuth
+            self._vp_scene.key_light_elevation = self._key_light_elevation
+            self._preview_seq += 1
+            self._raw_preview_pil = None
+            self._review_active = False
+            self.viewport.clear_blender_preview()
+            self._sync_bottom_pills()
+            self.viewport.update()
+
+    def _on_key_light_dragged(self, az: float, el: float) -> None:
+        self._apply_key_light_live(az, el)
+
+    def _on_key_light_committed(self, az: float, el: float) -> None:
+        self._apply_key_light_live(az, el)
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
+    def _on_key_light_spin_changed(self, _val: float) -> None:
+        az = float(self.spin_key_azimuth.value())
+        el = float(self.spin_key_elevation.value())
+        self._apply_key_light_live(az, el)
+
+    def _on_key_light_spin_committed(self, _val: float) -> None:
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
+    def _on_key_light_reset(self) -> None:
+        self._key_light_azimuth = None
+        self._key_light_elevation = None
+        self._sync_key_light_ui(DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION)
+        if self._vp_scene is not None:
+            self._vp_scene.key_light_azimuth = None
+            self._vp_scene.key_light_elevation = None
+            self._preview_seq += 1
+            self._raw_preview_pil = None
+            self._review_active = False
+            self.viewport.clear_blender_preview()
+            self._sync_bottom_pills()
+            self.viewport.update()
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
+    def _on_atom_style_changed(self, style_text: str) -> None:
+        self.chk_show_atoms.blockSignals(True)
+        self.chk_show_atoms.setChecked(True)
+        self.chk_show_atoms.blockSignals(False)
+
+        self.slider_scale.blockSignals(True)
+        self.combo_bonds.blockSignals(True)
+        if style_text == "Van der Waals":
+            self.slider_scale.setValue(100)
+            self.lbl_scale.setText("1.00×")
+            self.combo_bonds.setCurrentText("none")
+        elif style_text == "Licorice":
+            self.slider_scale.setValue(45)
+            self.lbl_scale.setText("0.45×")
+            self.combo_bonds.setCurrentText("table")
+        else:
+            self.slider_scale.setValue(100)
+            self.lbl_scale.setText("1.00×")
+            self.combo_bonds.setCurrentText("style")
+        self.slider_scale.blockSignals(False)
+        self.combo_bonds.blockSignals(False)
+        self._rebuild_viewport(reset_camera=False, trigger_preview=True)
+
+    def _on_scale_slider_changed(self, val: int) -> None:
+        self.lbl_scale.setText(f"{val / 100.0:.2f}×")
+        if self._vp_scene is not None and self._vp_base_radii is not None and len(self._vp_base_radii) == len(self._vp_scene.radii):
+            self._vp_scene.radii = self._vp_base_radii * (val / 100.0)
+            self._vp_scene._bond_cache_key = None
+            self._preview_seq += 1
+            self._raw_preview_pil = None
+            self.viewport.clear_blender_preview()
+            self.viewport.mark_dirty(
+                atoms=True,
+                bonds=len(self._vp_scene.bond_i) > 0,
+                glows=bool(self._vp_scene.light_sources),
+            )
+            self.viewport.update()
+        else:
+            if self._structure_cache is None:
+                return
+            self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
+
+    def _on_scale_slider_released(self) -> None:
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
+    def _on_overlay_toggle_changed(self, *_args: Any) -> None:
+        if self._vp_scene is not None:
+            self._vp_scene.show_axes = bool(self.chk_show_axes.isChecked())
+            self._vp_scene.show_scale_bar = bool(self.chk_scale_bar.isChecked())
+            self._vp_scene.show_labels = bool(self.chk_labels.isChecked())
+            if hasattr(self, "chk_show_legend"):
+                self._vp_scene.show_legend = bool(self.chk_show_legend.isChecked())
+            if hasattr(self, "chk_depth_fog"):
+                self._vp_scene.depth_fog = bool(self.chk_depth_fog.isChecked())
+            self.viewport._overlay.update()
+            self.viewport.update()
+            self._record_history_snapshot()
+
+    def _on_annotation_moved(self) -> None:
+        if self._vp_scene is not None:
+            self._annotations = copy.deepcopy(getattr(self._vp_scene, "annotations", []))
+            self._record_history_snapshot()
+
+    def _on_vector_scale_changed(self, val: int) -> None:
+        self.lbl_vector_scale.setText(f"{val / 100.0:.2f}×")
+        if self._structure_cache is None:
+            return
+        if self._vp_scene is not None:
+            self._vp_scene.vector_scale = max(0.05, val / 100.0)
+            self._preview_seq += 1
+            self._raw_preview_pil = None
+            self.viewport.clear_blender_preview()
+            has_vecs = (
+                getattr(self._vp_scene, "vector_mode", "none") != "none"
+                and getattr(self._vp_scene, "vectors", None) is not None
+            )
+            if has_vecs:
+                self.viewport.mark_dirty(bonds=True, poly=True)
+                self.viewport.update()
+
+    def _on_vector_scale_released(self) -> None:
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
+    def _on_display_control_changed(self, *_args: Any) -> None:
+        self._rebuild_viewport(reset_camera=False, trigger_preview=True)
+
+    def _on_slice_control_changed(self, *_args: Any) -> None:
+        self._sync_selection_and_alphas(trigger_blender=True, sync_list=False)
+        self._record_history_snapshot()
+
+    def _on_slice_depth_changed(self, val: int) -> None:
+        self.lbl_slice_depth.setText(f"{val}%")
+        self._sync_selection_and_alphas(trigger_blender=False, sync_list=False)
+
+    def _on_slice_depth_released(self) -> None:
+        self._sync_selection_and_alphas(trigger_blender=True, sync_list=False)
+        self._record_history_snapshot()
+
+    def _on_poly_alpha_changed(self, val: int) -> None:
+        self.lbl_poly_alpha.setText(f"{val}%")
+        if self._structure_cache is None:
+            return
+        alpha_f = round(val / 100.0, 2)
+        changed = False
+        polys_cache = self._structure_cache.get("polyhedra")
+        if isinstance(polys_cache, list):
+            for p in polys_cache:
+                if isinstance(p, dict) and p.get("alpha") != alpha_f:
+                    p["alpha"] = alpha_f
+                    changed = True
+        if changed:
+            self._written_struct_version = -1
+            self._struct_edit_seq += 1
+        if self._vp_scene is not None:
+            for p in self._vp_scene.polyhedra:
+                if isinstance(p, dict):
+                    p["alpha"] = alpha_f
+            self._preview_seq += 1
+            self._raw_preview_pil = None
+            self.viewport.clear_blender_preview()
+            if self._vp_scene.polyhedra:
+                self.viewport.mark_dirty(poly=True)
+                self.viewport.update()
+
+    def _on_poly_alpha_released(self) -> None:
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
+    def set_custom_background_image(self, image_path: str | Path, *, target: str = "both") -> bool:
+        """Load a custom background image from ``image_path`` for the viewport and/or PNG export."""
+        p = Path(image_path).expanduser()
+        if not p.is_file():
+            self._flash_status(f"Background image not found: {p.name}", 3200)
+            return False
+        try:
+            from PIL import Image
+
+            rgba = Image.open(p).convert("RGBA")
+        except Exception as exc:
+            self._flash_status(f"Failed to load background image: {exc}", 3600)
+            return False
+
+        t_norm = str(target or "both").strip().lower()
+        if t_norm in ("both", "viewport"):
+            self._custom_bg_image_path = str(p)
+            self._custom_bg_pil = rgba
+            self.viewport.set_custom_bg_image(rgba)
+            self.welcome_widget.set_custom_bg_pixmap(
+                self.viewport._custom_bg_pixmap,
+                is_dark=bool(self.viewport._custom_bg_is_dark),
+            )
+            if not self._custom_save_bg_image_path:
+                self._custom_save_bg_image_path = str(p)
+                self._custom_save_bg_pil = rgba
+            self._user_backdrop_choice = "Custom Image..."
+            self.combo_backdrop.blockSignals(True)
+            self.combo_backdrop.setCurrentText("Custom Image...")
+            self.combo_backdrop.blockSignals(False)
+            self._apply_backdrop_mode("image", record_undo=True)
+        if t_norm in ("both", "export"):
+            self._custom_save_bg_image_path = str(p)
+            self._custom_save_bg_pil = rgba
+            self.combo_save_bg.blockSignals(True)
+            self.combo_save_bg.setCurrentText("Custom Image...")
+            self.combo_save_bg.blockSignals(False)
+            self._sync_save_bg_menu_checks()
+        self._flash_status(f"Custom background image loaded: {p.name}")
+        return True
+
+    def _browse_custom_bg_image(self, target: str) -> bool:
+        start_dir = ""
+        cur_p = self._custom_bg_image_path if target == "viewport" else (self._custom_save_bg_image_path or self._custom_bg_image_path)
+        if cur_p:
+            try:
+                start_dir = str(Path(cur_p).parent)
+            except Exception:
+                start_dir = ""
+        path, _ = _win_attr("QFileDialog", QFileDialog).getOpenFileName(
+            self,
+            "Select Custom Background Image",
+            start_dir,
+            "Image files (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff);;All files (*.*)",
+        )
+        if not path:
+            return False
+        return self.set_custom_background_image(path, target=target)
+
+    def _sync_backdrop_dots(self) -> None:
+        if not hasattr(self, "backdrop_dots"):
+            return
+        dot_map = {"dark": "Dark", "white": "White", "transparent": "Transparent"}
+        mapped = dot_map.get(str(self.backdrop_mode or "dark").strip().lower(), "")
+        if mapped:
+            self.backdrop_dots.setCurrentText(mapped)
+        else:
+            self.backdrop_dots.clearSelection()
+
+    def _apply_backdrop_mode(self, mode: str, *, record_undo: bool = True) -> None:
+        self.welcome_widget.set_backdrop_mode(mode)
+        self.viewport.set_backdrop_mode(mode)
+        self._sync_backdrop_dots()
+        if self._vp_scene is not None:
+            self._vp_scene.dark_backdrop = self._is_dark_backdrop()
+            self.viewport.dark_backdrop = self._is_dark_backdrop()
+            need_preview = bool(self.chk_show_cell.isChecked() and self._vp_scene.has_cell)
+            self.viewport.mark_geometry_dirty()
+            self.viewport.update()
+            self.viewport._overlay.update()
+            if record_undo:
+                self._record_history_snapshot()
+            if need_preview:
+                self._preview_seq += 1
+                self._raw_preview_pil = None
+                self.viewport.clear_blender_preview()
+                self._request_blender_preview()
+
+    def _on_backdrop_changed(self, text: str) -> None:
+        raw = str(text or "Dark").strip()
+        if raw.lower() == "custom image...":
+            if self._custom_bg_pil is None:
+                self._skip_next_bg_activated = True
+                if not self._browse_custom_bg_image("viewport"):
+                    fallback = self._user_backdrop_choice if self._user_backdrop_choice != "Custom Image..." else "Dark"
+                    self.combo_backdrop.blockSignals(True)
+                    self.combo_backdrop.setCurrentText(fallback)
+                    self.combo_backdrop.blockSignals(False)
+                    return
+                return
+            self._user_backdrop_choice = "Custom Image..."
+            self._apply_backdrop_mode("image", record_undo=True)
+            return
+        self._user_backdrop_choice = raw
+        if hasattr(self, "backdrop_dots"):
+            self.backdrop_dots.setCurrentText(raw)
+        mode = raw.lower()
+        self._apply_backdrop_mode(mode, record_undo=True)
+
+    def _on_backdrop_activated(self, _index: int) -> None:
+        if self._skip_next_bg_activated:
+            self._skip_next_bg_activated = False
+            return
+        if self.combo_backdrop.currentText().strip().lower() == "custom image...":
+            self._browse_custom_bg_image("viewport")
+
+    def _on_save_bg_changed(self, text: str) -> None:
+        if str(text or "").strip().lower() == "custom image...":
+            has_img = (self._custom_save_bg_pil is not None) or (self._custom_bg_pil is not None)
+            if not has_img:
+                self._skip_next_save_bg_activated = True
+                if not self._browse_custom_bg_image("export"):
+                    self.combo_save_bg.blockSignals(True)
+                    self.combo_save_bg.setCurrentText("Transparent")
+                    self.combo_save_bg.blockSignals(False)
+        self._sync_save_bg_menu_checks()
+
+    def _on_save_bg_activated(self, _index: int) -> None:
+        if self._skip_next_save_bg_activated:
+            self._skip_next_save_bg_activated = False
+            return
+        if self.combo_save_bg.currentText().strip().lower() == "custom image...":
+            self._browse_custom_bg_image("export")
+
+    def _on_crop_z_changed(self, mode: str) -> None:
+        self._crop_z_mode = mode
+        self.entry_crop_z.setEnabled(mode == "custom")
+        self._crop_z_custom = self.entry_crop_z.text().strip() or "2.0,4.0"
+        self._rebuild_viewport(reset_camera=not self._use_interactive_cam, trigger_preview=True)
+
+    def _on_res_preset_changed(self, preset_name: str) -> None:
+        w, h, dpi = JOURNAL_PRESETS.get(preset_name, (1400, 1400, 300))
+        self._set_resolution(w, h, dpi=dpi, trigger_preview=True)
+
+    def _set_resolution(self, w: int, h: int, dpi: int = 300, trigger_preview: bool = True) -> None:
+        self._res_w = max(16, int(w))
+        self._res_h = max(16, int(h))
+        self._target_dpi = max(72, int(dpi))
+        if self._vp_scene is not None and not self._use_interactive_cam:
+            self._apply_view_to_viewport(self._vp_scene)
+        if self._vp_scene is not None:
+            self.viewport.set_scene(
+                self._vp_scene,
+                res_w=self._res_w,
+                res_h=self._res_h,
+                dark_backdrop=self._is_dark_backdrop(),
+                structure_summary=self._structure_summary,
+                material_finish=self.combo_texture.currentText().strip().lower(),
+                backdrop_mode=self.backdrop_mode,
+            )
+            if trigger_preview:
+                self._request_blender_preview()
+        self.lbl_status.setText(f"Resolution {self._res_w}×{self._res_h} @ {self._target_dpi} DPI")
+
+    def _pick_view_preset(self, preset: str) -> None:
+        self._view_preset_value = preset
+        self._view_file_value = ""
+        self._use_interactive_cam = False
+        if self._vp_scene is not None:
+            self._apply_view_to_viewport(self._vp_scene)
+            self._sync_dof_state(trigger_blender=False, clear_preview=True, redraw=False)
+            self.viewport.clear_blender_preview()
+            self.viewport.mark_geometry_dirty()
+            self.viewport.update()
+            self._record_history_snapshot()
+            self._request_blender_preview()
+
+    def _refresh_bookmark_buttons(self) -> None:
+        if not hasattr(self, "btn_cam_bookmarks"):
+            return
+        for slot, btn in self.btn_cam_bookmarks.items():
+            saved = str(slot) in self._camera_bookmarks
+            btn.setText(f"Cam {slot} ●" if saved else f"Cam {slot}")
+
+    def save_camera_bookmark(self, slot: int) -> bool:
+        """Save current viewport camera framing into bookmark ``slot`` (1..3)."""
+        if self._vp_scene is None or slot not in (1, 2, 3):
+            return False
+        self._camera_bookmarks[str(slot)] = copy.deepcopy(self._vp_scene.to_view_dict(self._res_w, self._res_h))
+        self._refresh_bookmark_buttons()
+        self._flash_status(f"Saved Camera Bookmark {slot} (press {slot} to recall)")
+        return True
+
+    def recall_camera_bookmark(self, slot: int) -> bool:
+        """Restore camera framing from bookmark ``slot`` (1..3) if saved."""
+        bm = self._camera_bookmarks.get(str(slot))
+        if self._vp_scene is None or not isinstance(bm, dict):
+            return False
+        self._use_interactive_cam = True
+        aspect = float(self._res_w) / max(1.0, float(self._res_h))
+        crop_z = self._parse_crop_z_tuple()
+        self._vp_scene.apply_view_dict(bm, aspect=aspect, crop_z=crop_z, fit_override=False)
+        self._sync_dof_state(trigger_blender=False, clear_preview=True, redraw=False)
+        self._review_active = False
+        self.viewport.clear_blender_preview()
+        self._sync_bottom_pills()
+        self.viewport.mark_geometry_dirty()
+        self.viewport.update()
+        self.viewport._overlay.update()
+        self._record_history_snapshot()
+        self._request_blender_preview()
+        self._flash_status(f"Recalled Camera Bookmark {slot}")
+        return True
+
+    def _on_camera_bookmark_clicked(self, slot: int) -> None:
+        mods = _win_attr("QApplication", QApplication).keyboardModifiers()
+        if bool(mods & Qt.KeyboardModifier.ShiftModifier) or str(slot) not in self._camera_bookmarks:
+            self.save_camera_bookmark(slot)
+        else:
+            self.recall_camera_bookmark(slot)
+
+    def _on_fit_view(self) -> None:
+        self._view_file_value = ""
+        self._use_interactive_cam = False
+        if self._vp_scene is not None:
+            self._apply_view_to_viewport(self._vp_scene)
+            self._sync_dof_state(trigger_blender=False, clear_preview=True, redraw=False)
+            self._review_active = False
+            self.viewport.clear_blender_preview()
+            self._sync_bottom_pills()
+            self.viewport.update()
+            self._record_history_snapshot()
+            self._request_blender_preview()
+
+    def _on_gl_interaction_started(self) -> None:
+        self._preview_seq += 1
+        self._use_interactive_cam = True
+        self._review_active = False
+        self._last_highres_render = None
+        self._sync_bottom_pills()
+        if self._vp_scene is not None and self._vp_scene.camera_type == "PERSP":
+            # Keep PERSP projection and dof_fstop; clear fixed location so orbit recomputes loc dynamically
+            self._vp_scene.camera_location = None
+
+    def _on_gl_camera_changed(self) -> None:
+        self._use_interactive_cam = True
+        self._review_active = False
+        self._last_highres_render = None
+        self._sync_bottom_pills()
+        if self._dof_focus_atoms and self._vp_scene is not None:
+            self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
+
+    def _on_legend_moved(self) -> None:
+        self._recomposite_highres_overlay("legend")
+
+    def _on_axes_moved(self) -> None:
+        self._recomposite_highres_overlay("axes")
+
+    def _on_gl_camera_settled(self) -> None:
+        self._use_interactive_cam = True
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
+    def _on_gl_atom_clicked(self, idx: int, additive: bool) -> None:
+        if not additive:
+            if idx in self._selected_atoms:
+                self._selected_atoms.remove(idx)
+                self._selection_order = [i for i in self._selection_order if i != idx]
+            else:
+                self._selected_atoms.add(idx)
+                if idx not in self._selection_order:
+                    self._selection_order.append(idx)
+        else:
+            self._selected_atoms.add(idx)
+            if idx not in self._selection_order:
+                self._selection_order.append(idx)
+        self._sync_selection_and_alphas(trigger_blender=True)
+        self._record_history_snapshot()
+
+    def _refresh_element_chips(self) -> None:
+        if not hasattr(self, "_elem_chips_layout"):
+            return
+        if self._structure_cache is None:
+            while self._elem_chips_layout.count():
+                child = self._elem_chips_layout.takeAt(0)
+                w = child.widget() if child is not None else None
+                if w is not None:
+                    w.deleteLater()
+            self._elem_chip_buttons.clear()
+            self._elem_chips_sig = None
+            self._elem_chips_host.hide()
+            return
+        syms = self._structure_cache.get("symbols", [])
+        seen: list[str] = []
+        counts: dict[str, int] = {}
+        for s in syms:
+            st = str(s)
+            if st not in counts:
+                seen.append(st)
+            counts[st] = counts.get(st, 0) + 1
+        sig = tuple((el, counts[el]) for el in seen)
+        if self._elem_chips_sig == sig and (not seen or len(self._elem_chip_buttons) > 0):
+            return
+        while self._elem_chips_layout.count():
+            child = self._elem_chips_layout.takeAt(0)
+            w = child.widget() if child is not None else None
+            if w is not None:
+                w.deleteLater()
+        self._elem_chip_buttons.clear()
+        self._elem_chips_sig = sig
+        if not seen:
+            self._elem_chips_host.hide()
+            return
+        for el in seen[:8]:
+            btn = QPushButton(f"{el} ({counts[el]})")
+            btn.setToolTip(f"Select all {el} atoms (Ctrl+Click to add/toggle)")
+            btn.clicked.connect(lambda _ch=False, elem=el: self._on_element_chip_clicked(elem))
+            self._elem_chips_layout.addWidget(btn)
+            self._elem_chip_buttons.append(btn)
+        self._elem_chips_layout.addStretch(1)
+        self._elem_chips_host.show()
+
+    def _on_element_chip_clicked(self, element: str, additive: bool | None = None) -> None:
+        if self._structure_cache is None:
+            return
+        syms = self._structure_cache.get("symbols", [])
+        matches = {i for i, s in enumerate(syms) if str(s) == element}
+        if not matches:
+            return
+        if additive is None:
+            additive = bool(_win_attr("QApplication", QApplication).keyboardModifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
+        if additive:
+            if matches.issubset(self._selected_atoms):
+                self._selected_atoms -= matches
+            else:
+                self._selected_atoms |= matches
+            self._selection_order = [i for i in self._selection_order if i in self._selected_atoms] + sorted(self._selected_atoms - set(self._selection_order))
+        else:
+            self._selected_atoms = matches
+            self._selection_order = sorted(matches)
+        self._sync_selection_and_alphas(trigger_blender=True)
+        self._record_history_snapshot()
+        self._flash_status(f"Selected {len(self._selected_atoms)} atom(s) via chip '{element}'")
+
+    def _on_expand_shell(self) -> None:
+        if self._structure_cache is None or not self._selected_atoms:
+            self._flash_status("Select 1 or more seed atoms first to expand neighbor shell")
+            return
+        pos = self._structure_cache.get("positions", [])
+        cutoff = float(self.spin_shell_cutoff.value()) if hasattr(self, "spin_shell_cutoff") else 3.2
+        expanded = find_neighbor_atoms(pos, self._selected_atoms, cutoff_a=cutoff)
+        self._selected_atoms = set(expanded)
+        self._selection_order = [i for i in self._selection_order if i in expanded] + sorted(expanded - set(self._selection_order))
+        self._sync_selection_and_alphas(trigger_blender=True)
+        self._record_history_snapshot()
+        self._flash_status(f"Expanded shell ({cutoff:.1f} Å) -> {len(expanded)} atom(s)")
+
+    def _refresh_atom_list(self, force: bool = False) -> None:
+        if self._structure_cache is None:
+            self.atom_list.clear()
+            self._atom_list_sig = None
+            return
+        syms = self._structure_cache.get("symbols", [])
+        pos = self._structure_cache.get("positions", [])
+        head = tuple((round(float(xyz[0]), 3), round(float(xyz[1]), 3), round(float(xyz[2]), 3)) for xyz in pos[:32])
+        tail = tuple((round(float(xyz[0]), 3), round(float(xyz[1]), 3), round(float(xyz[2]), 3)) for xyz in pos[-8:]) if len(pos) > 32 else ()
+        vp_id = id(self._vp_scene) if self._vp_scene is not None else 0
+        vp_pos_ver = getattr(self._vp_scene, "_pos_ver", 0) if self._vp_scene is not None else 0
+        sig = (self._structure_version, vp_id, vp_pos_ver, len(syms), tuple(syms), head, tail)
+        if not force and self._atom_list_sig == sig and self.atom_list.count() == len(syms):
+            self.atom_list.set_selected_rows(self._selected_atoms)
+            return
+        self.atom_list.set_atoms(list(syms), pos)
+        self.atom_list.set_selected_rows(self._selected_atoms)
+        self._atom_list_sig = sig
+
+    def _on_atom_list_selection_changed(self, *_args: Any) -> None:
+        sel = self.atom_list.selected_rows()
+        self._selected_atoms = sel
+        self._selection_order = [i for i in self._selection_order if i in sel] + sorted(sel - set(self._selection_order))
+        self._sync_selection_and_alphas(trigger_blender=True, sync_list=False)
+
+    def _on_opacity_changed(self, val: int) -> None:
+        self.lbl_opacity.setText(f"{val}%")
+        self._sync_selection_and_alphas(trigger_blender=False, sync_list=False)
+
+    def _on_opacity_released(self) -> None:
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
+    def _on_selection_outline_toggled(self, checked: bool) -> None:
+        if self._vp_scene is not None:
+            self._vp_scene.show_selection_highlight = bool(checked)
+            self._vp_scene.show_measure_overlay = bool(checked)
+            self.viewport.mark_atoms_dirty()
+            self.viewport.update()
+            self.viewport._overlay.update()
+            self._record_history_snapshot()
+
+    def _on_fade_selected_toggled(self, checked: bool) -> None:
+        if checked and self.chk_fade_unselected.isChecked():
+            self.chk_fade_unselected.blockSignals(True)
+            self.chk_fade_unselected.setChecked(False)
+            self.chk_fade_unselected.blockSignals(False)
+        self._sync_selection_and_alphas(trigger_blender=True)
+        self._record_history_snapshot()
+
+    def _on_fade_unselected_toggled(self, checked: bool) -> None:
+        if checked and self.chk_fade_selected.isChecked():
+            self.chk_fade_selected.blockSignals(True)
+            self.chk_fade_selected.setChecked(False)
+            self.chk_fade_selected.blockSignals(False)
+        self._sync_selection_and_alphas(trigger_blender=True)
+        self._record_history_snapshot()
+
+    def _update_measurement_label(self) -> None:
+        if self._structure_cache is None:
+            self.lbl_measurement.setText("Click 1–4 atoms to measure distance / angle / dihedral")
+            if hasattr(self, "lbl_scope"):
+                self.lbl_scope.setText("Scope: Scene")
+            self._sync_bottom_pills()
+            return
+        syms = self._structure_cache.get("symbols", [])
+        pos = self._structure_cache.get("positions", [])
+        has_cell = bool(self._structure_cache.get("has_cell", False))
+        cell_v = self._structure_cache.get("cell") if has_cell else None
+        pbc_v = self._structure_cache.get("pbc") if has_cell else None
+        summary = compute_selection_measurement(syms, pos, self._selection_order, cell_vecs=cell_v, pbc=pbc_v)
+        self.lbl_measurement.setText(summary)
+        n_sel = len(self._selected_atoms)
+        if hasattr(self, "lbl_scope"):
+            self.lbl_scope.setText(f"Scope: Selected ({n_sel})" if n_sel > 0 else "Scope: Scene")
+        if hasattr(self, "selection_strip") and n_sel > 0:
+            n_ord = len(self._selection_order)
+            if n_ord in (2, 3, 4):
+                val_part = summary.split(": ", 1)[-1].split("  (", 1)[0]
+                kind_word = {2: "Distance", 3: "Angle", 4: "Dihedral"}.get(n_ord, "Measure")
+                pin_lbl = {2: "Pin Distance", 3: "Pin Angle", 4: "Pin Dihedral"}.get(n_ord, "Pin Measure")
+                self.btn_strip_pin.setText(pin_lbl)
+                short_html = (
+                    f'<span style="color:#EEF3F7; font-weight:600;">Selected ({n_sel})</span>'
+                    f'<span style="color:#8B98A5;"> &nbsp;·&nbsp; {html.escape(kind_word)} </span>'
+                    f'<span style="color:#EEF3F7; font-weight:600;">{html.escape(val_part)}</span>'
+                )
+            else:
+                short_html = f'<span style="color:#EEF3F7; font-weight:600;">Selected ({n_sel})</span>'
+            self.lbl_sel_strip.setText(short_html)
+            self.btn_strip_pin.setVisible(n_ord in (2, 3, 4))
+        self._sync_bottom_pills()
+
+    @staticmethod
+    def _annotation_dedup_key(item: dict[str, Any]) -> tuple[str, tuple[int, ...], str]:
+        kind = str(item.get("kind") or item.get("type") or "").strip().lower()
+        idx_list = [int(i) for i in item.get("indices", [])]
+        if kind == "caption":
+            return ("caption", tuple(sorted(idx_list)), "")
+        return (kind, tuple(idx_list), str(item.get("axis", "")))
+
+    def _upsert_annotation(self, item: dict[str, Any]) -> None:
+        key = self._annotation_dedup_key(item)
+        for idx, existing in enumerate(self._annotations):
+            if self._annotation_dedup_key(existing) == key:
+                self._annotations[idx] = dict(item)
+                return
+        self._annotations.append(dict(item))
+
+    def _on_pin_measure(self) -> None:
+        if self._structure_cache is None:
+            return
+        n_sel = len(self._selection_order)
+        kind_map = {2: "distance", 3: "angle", 4: "dihedral"}
+        kind = kind_map.get(n_sel)
+        if kind is None:
+            self._flash_status("Select 2–4 atoms first to pin distance, angle, or dihedral")
+            return
+        n_at = len(self._structure_cache.get("symbols", []))
+        norm = normalize_annotations_list([{"type": kind, "indices": list(self._selection_order)}], n_at)
+        if not norm:
+            return
+        self._upsert_annotation(norm[0])
+        self._rebuild_viewport(reset_camera=False, trigger_preview=True)
+        self._flash_status(f"Pinned {kind} annotation ({len(self._annotations)} total)")
+
+    def _on_pin_tilt(self) -> None:
+        if self._structure_cache is None or len(self._selection_order) != 2:
+            self._flash_status("Select exactly 2 atoms first to pin tilt angle from +z")
+            return
+        n_at = len(self._structure_cache.get("symbols", []))
+        norm = normalize_annotations_list(
+            [{"type": "tilt", "indices": list(self._selection_order), "axis": "z"}],
+            n_at,
+        )
+        if not norm:
+            return
+        self._upsert_annotation(norm[0])
+        self._rebuild_viewport(reset_camera=False, trigger_preview=True)
+        self._flash_status(f"Pinned tilt annotation ({len(self._annotations)} total)")
+
+    def _on_pin_caption(self, text_override: str | None = None, pos_override: str = "auto") -> None:
+        if self._structure_cache is None:
+            return
+        indices = list(self._selection_order) if self._selection_order else sorted(self._selected_atoms)
+        if not indices:
+            self._flash_status("Select 1 or more atoms first to add a caption callout")
+            return
+        syms = self._structure_cache.get("symbols", [])
+        n_at = len(syms)
+        valid_idx = [int(i) for i in indices if 0 <= int(i) < n_at]
+        if not valid_idx:
+            return
+        target_key = ("caption", tuple(sorted(valid_idx)), "")
+        existing_txt = ""
+        for ex in self._annotations:
+            if self._annotation_dedup_key(ex) == target_key:
+                existing_txt = str(ex.get("text") or ex.get("label") or "")
+                break
+        if text_override is None:
+            atom_desc = ", ".join(atom_label(i, syms[i]) for i in valid_idx[:4])
+            if len(valid_idx) > 4:
+                atom_desc += f" (+{len(valid_idx) - 4})"
+            txt, ok = _win_attr("QInputDialog", QInputDialog).getMultiLineText(
+                self,
+                "Add Atom Caption",
+                f"Description callout for {atom_desc}:",
+                existing_txt,
+            )
+            if not ok or not txt.strip():
+                return
+        else:
+            txt = str(text_override).strip()
+            if not txt:
+                return
+        spec = {"type": "caption", "indices": valid_idx, "text": txt.strip(), "pos": pos_override}
+        norm = normalize_annotations_list([spec], n_at)
+        if not norm:
+            return
+        self._upsert_annotation(norm[0])
+        self._rebuild_viewport(reset_camera=False, trigger_preview=True)
+        self._flash_status(f"Pinned caption annotation ({len(self._annotations)} total)")
+
+    def _on_viewport_context_menu(self, pos: QPoint) -> None:
+        if self._structure_cache is None or self._vp_scene is None:
+            return
+        picked = self.viewport.pick_atom(pos.x(), pos.y())
+        syms = self._structure_cache.get("symbols", [])
+        menu = QMenu(self)
+        if picked is not None and 0 <= picked < len(syms):
+            lbl = atom_label(picked, syms[picked])
+
+            def _caption_picked() -> None:
+                if picked not in self._selected_atoms:
+                    self._selected_atoms = {picked}
+                    self._selection_order = [picked]
+                    self._sync_selection_and_alphas(trigger_blender=False)
+                self._on_pin_caption()
+
+            menu.addAction(f"Add Caption to {lbl}...", _caption_picked)
+            if len(self._selected_atoms) > 1 and picked in self._selected_atoms:
+                menu.addAction(f"Add Caption to Selected ({len(self._selected_atoms)})...", lambda: self._on_pin_caption())
+        elif self._selected_atoms:
+            menu.addAction(f"Add Caption to Selected ({len(self._selected_atoms)})...", lambda: self._on_pin_caption())
+        if 2 <= len(self._selection_order) <= 4:
+            menu.addAction("Pin Measure", self._on_pin_measure)
+        if len(self._selection_order) == 2:
+            menu.addAction("Pin Tilt (+z)", self._on_pin_tilt)
+        if self._annotations:
+            menu.addAction("Clear Pinned Annotations", self._on_clear_annotations)
+        if not menu.isEmpty():
+            menu.addSeparator()
+        menu.addAction("Copy Image", self._on_copy_image)
+        menu.addAction("Fit View", self._on_fit_view)
+        menu.exec(self.viewport.mapToGlobal(pos))
+
+    def _on_clear_annotations(self) -> None:
+        if not self._annotations:
+            self._flash_status("No pinned annotations to clear")
+            return
+        self._annotations.clear()
+        self._rebuild_viewport(reset_camera=False, trigger_preview=True)
+        self._flash_status("Cleared pinned annotations")
+
+    def _sync_selection_and_alphas(
+        self,
+        trigger_blender: bool = False,
+        sync_list: bool = True,
+        alphas_override: list[float] | None = None,
+    ) -> None:
+        if self._structure_cache is None:
+            return
+        n = len(self._structure_cache.get("symbols", []))
+        if alphas_override is not None:
+            alphas = list(alphas_override)
+        elif self.chk_fade_unselected.isChecked() and self._selected_atoms:
+            alphas = compute_atom_alphas(
+                n,
+                self._selected_atoms,
+                self.slider_opacity.value() / 100.0,
+                invert=True,
+            )
+        elif self.chk_fade_selected.isChecked() and self._selected_atoms:
+            alphas = compute_atom_alphas(
+                n,
+                self._selected_atoms,
+                self.slider_opacity.value() / 100.0,
+                invert=False,
+            )
+        else:
+            alphas = [1.0] * n
+
+        pos = self._structure_cache.get("positions", [])
+        if alphas_override is None and hasattr(self, "chk_z_depth_fade") and self.chk_z_depth_fade.isChecked() and len(pos) == n and n > 0:
+            z_alphas = compute_depth_fade_alphas(pos, min_alpha=0.25, max_alpha=1.0)
+            alphas = [round(a * za, 3) for a, za in zip(alphas, z_alphas)]
+        if hasattr(self, "combo_slice_mode"):
+            s_mode = self.combo_slice_mode.currentText().strip().lower()
+            if s_mode != "none" and len(pos) == n and n > 0:
+                quat = self._vp_scene.quat if self._vp_scene is not None else (1.0, 0.0, 0.0, 0.0)
+                has_cell = bool(self._structure_cache.get("has_cell", False))
+                mask = compute_slice_mask(
+                    pos,
+                    mode=s_mode,
+                    depth_fraction=float(self.slider_slice_depth.value()) / 100.0,
+                    quat=quat,
+                    cell_vecs=self._structure_cache.get("cell") if has_cell else None,
+                    origin=self._structure_cache.get("origin") if has_cell else None,
+                )
+                alphas = [a if keep else 0.0 for a, keep in zip(alphas, mask)]
+
+        alphas_changed = self._structure_cache.get("alphas") != alphas
+        if alphas_changed:
+            self._structure_cache["alphas"] = alphas
+            self._written_struct_version = -1
+            self._struct_edit_seq += 1
+
+        if self._vp_scene is not None:
+            self._vp_scene.selected_atoms = set(self._selected_atoms)
+            self._vp_scene.selection_order = list(self._selection_order)
+            self._vp_scene.atom_alphas = np.clip(np.asarray(alphas, dtype=np.float64), 0.0, 1.0)
+            if alphas_changed:
+                self._preview_seq += 1
+                self._raw_preview_pil = None
+                self.viewport.clear_blender_preview()
+            has_vecs = (
+                getattr(self._vp_scene, "vector_mode", "none") != "none"
+                and getattr(self._vp_scene, "vectors", None) is not None
+            )
+            self.viewport.mark_dirty(
+                atoms=True,
+                bonds=bool(alphas_changed and (len(self._vp_scene.bond_i) > 0 or has_vecs)),
+                poly=bool(alphas_changed and has_vecs),
+            )
+            self.viewport.update()
+            self.viewport._overlay.update()
+
+        if sync_list:
+            self._refresh_atom_list()
+        self._update_measurement_label()
+        self._refresh_atom_appearance_ui()
+        if trigger_blender:
+            self._request_blender_preview()
+
+    def _select_all_atoms(self) -> None:
+        if self._structure_cache is None:
+            return
+        n = len(self._structure_cache.get("symbols", []))
+        self._selected_atoms = set(range(n))
+        self._selection_order = list(range(n))
+        self._sync_selection_and_alphas(trigger_blender=True)
+
+    def _invert_selection(self) -> None:
+        if self._structure_cache is None:
+            return
+        n = len(self._structure_cache.get("symbols", []))
+        self._selected_atoms = set(range(n)) - self._selected_atoms
+        self._selection_order = sorted(self._selected_atoms)
+        self._sync_selection_and_alphas(trigger_blender=True)
+
+    def _clear_selection(self) -> None:
+        self._selected_atoms.clear()
+        self._selection_order.clear()
+        self._sync_selection_and_alphas(trigger_blender=True)
+
+    def _apply_spotlight(self) -> None:
+        if self._structure_cache is None:
+            return
+        syms = self._structure_cache.get("symbols", [])
+        pos = self._structure_cache.get("positions", [])
+        focal, alphas = compute_adsorbate_spotlight_alphas(syms, pos, focal_indices=self._selected_atoms or None)
+        self._selected_atoms = set(focal)
+        self._selection_order = sorted(focal)
+        self._sync_selection_and_alphas(trigger_blender=True, alphas_override=alphas)
+        self._flash_status(f"Spotlight applied ({len(focal)} focal atoms)")
+
+    def _build_light_sources_list(self, style: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        if self._structure_cache is None or not self._light_atom_indices:
+            return []
+        syms = self._structure_cache.get("symbols", [])
+        sl_list = self._structure_cache.get("site_labels")
+        st = style if style is not None else self._resolve_style_dict()
+        power = round(self.slider_light_power.value() / 100.0, 3)
+        halo = round(self.slider_light_halo.value() / 100.0, 3)
+        style_map = {int(e["index"]): e for e in self._style_light_entries if "index" in e}
+        out: list[dict[str, Any]] = []
+        for idx in sorted(self._light_atom_indices):
+            if 0 <= idx < len(syms):
+                sl = str(sl_list[idx]) if (isinstance(sl_list, list) and idx < len(sl_list) and sl_list[idx]) else None
+                col = self._light_custom_color or str((style_map.get(idx) or {}).get("color") or resolve_element_color(str(syms[idx]), st, sl))
+                out.append({"index": int(idx), "color": col, "intensity": power, "halo": halo})
+        return out
+
+    def _refresh_light_source_ui(self) -> None:
+        if self._structure_cache is not None and self._light_atom_indices:
+            syms = self._structure_cache.get("symbols", [])
+            labels = [atom_label(i, str(syms[i])) for i in sorted(self._light_atom_indices) if 0 <= i < len(syms)]
+            self.lbl_light_sources.setText(f"Lights: {', '.join(labels)}" if labels else "Lights: None")
+        else:
+            self.lbl_light_sources.setText("Lights: None")
+        self.btn_light_color.setText(
+            f"Color: {self._light_custom_color}" if self._light_custom_color else "Color: Auto"
+        )
+
+    def _sync_light_sources(self, trigger_blender: bool = False, clear_preview: bool = True) -> None:
+        lights = self._build_light_sources_list()
+        if self._structure_cache is not None and self._structure_cache.get("light_sources", []) != lights:
+            if lights:
+                self._structure_cache["light_sources"] = lights
+            else:
+                self._structure_cache.pop("light_sources", None)
+            self._written_struct_version = -1
+            self._struct_edit_seq += 1
+        if self._vp_scene is not None:
+            self._vp_scene.light_sources = list(lights)
+            if clear_preview:
+                self._preview_seq += 1
+                self._raw_preview_pil = None
+                self.viewport.clear_blender_preview()
+            self.viewport.mark_dirty(glows=True)
+            self.viewport.update()
+        self._refresh_light_source_ui()
+        if trigger_blender:
+            self._request_blender_preview()
+
+    def _on_set_selected_as_light(self) -> None:
+        if self._structure_cache is None or not self._selected_atoms:
+            self._flash_status("Select 1 or more atoms first to set as light source")
+            return
+        chosen = sorted(self._selected_atoms)[:16]
+        truncated = len(self._selected_atoms) > 16
+        self._light_atom_indices = set(chosen)
+        self._selected_atoms.clear()
+        self._selection_order.clear()
+        self._sync_selection_and_alphas(trigger_blender=False)
+        self._sync_light_sources(trigger_blender=True)
+        self._record_history_snapshot()
+        msg = f"Atom light source set on {len(self._light_atom_indices)} atom(s)"
+        if truncated:
+            msg += " (capped at 16 max emitters)"
+        self._flash_status(msg)
+
+    def _on_clear_light_sources(self) -> None:
+        if not self._light_atom_indices:
+            return
+        self._light_atom_indices.clear()
+        self._sync_light_sources(trigger_blender=True)
+        self._record_history_snapshot()
+        self._flash_status("Cleared atom light sources")
+
+    def _on_pick_light_color(self) -> None:
+        init_col = QColor(self._light_custom_color or "#3B82F6")
+        col = _win_attr("QColorDialog", QColorDialog).getColor(init_col, self, "Choose Atom Light Color")
+        if col.isValid():
+            self._light_custom_color = col.name().upper()
+            self._sync_light_sources(trigger_blender=True)
+            self._record_history_snapshot()
+
+    def _on_reset_light_color(self) -> None:
+        if not self._light_custom_color:
+            return
+        self._light_custom_color = ""
+        self._sync_light_sources(trigger_blender=True)
+        self._record_history_snapshot()
+
+    def _refresh_atom_appearance_ui(self) -> None:
+        if not hasattr(self, "combo_sel_atom_style"):
+            return
+        sel = sorted(self._selected_atoms)
+        st_labels = {"": "Default", "vdw": "Van der Waals", "ball_stick": "Ball and Stick", "licorice": "Licorice"}
+        mat_labels = {
+            "": "Default",
+            "studio": "Studio",
+            "chalk": "Chalk",
+            "flat": "Flat",
+            "metallic": "Metallic",
+            "glossy": "Glossy",
+        }
+
+        cur_st_lbl = "Default"
+        cur_mat_lbl = "Default"
+        cur_col_lbl = "Element Default"
+        cur_col_ss = ""
+        if sel:
+            st_vals = {self._custom_atom_styles.get(i, "") for i in sel}
+            if len(st_vals) == 1:
+                cur_st_lbl = st_labels.get(next(iter(st_vals)), "Default")
+            mat_vals = {self._custom_atom_materials.get(i, "") for i in sel}
+            if len(mat_vals) == 1:
+                cur_mat_lbl = mat_labels.get(next(iter(mat_vals)), "Default")
+            col_vals = {self._custom_atom_colors.get(i, "") for i in sel}
+            if len(col_vals) == 1:
+                only_col = next(iter(col_vals))
+                if only_col:
+                    cur_col_lbl = only_col.upper()
+                    cur_col_ss = f"border-left: 6px solid {cur_col_lbl};"
+
+        for cb, txt in ((self.combo_sel_atom_style, cur_st_lbl), (self.combo_sel_atom_material, cur_mat_lbl)):
+            cb.blockSignals(True)
+            cb.setCurrentText(txt)
+            cb.blockSignals(False)
+        self.btn_sel_atom_color.setText(cur_col_lbl)
+        self.btn_sel_atom_color.setStyleSheet(cur_col_ss)
+
+        parts: list[str] = []
+        if self._custom_atom_styles:
+            parts.append(f"{len(self._custom_atom_styles)} style")
+        if self._custom_atom_materials:
+            parts.append(f"{len(self._custom_atom_materials)} material")
+        if self._custom_atom_colors:
+            parts.append(f"{len(self._custom_atom_colors)} color")
+        if parts:
+            self.lbl_atom_appearance.setText(f"Overrides: {', '.join(parts)}")
+        else:
+            self.lbl_atom_appearance.setText("Overrides: None (select atoms to customize)")
+
+    def _on_sel_atom_style_changed(self, text: str) -> None:
+        if self._restoring_history or self._structure_cache is None:
+            return
+        if not self._selected_atoms:
+            self._flash_status("Select atoms first to apply per-atom Style")
+            self._refresh_atom_appearance_ui()
+            return
+        norm = normalize_atom_style_name(text)
+        for idx in self._selected_atoms:
+            if norm:
+                self._custom_atom_styles[int(idx)] = norm
+            else:
+                self._custom_atom_styles.pop(int(idx), None)
+        self._refresh_atom_appearance_ui()
+        self._rebuild_viewport(reset_camera=False, trigger_preview=True, record_undo=True)
+        self._flash_status(f"Updated atom style ({text}) for {len(self._selected_atoms)} atom(s)")
+
+    def _on_sel_atom_material_changed(self, text: str) -> None:
+        if self._restoring_history or self._structure_cache is None:
+            return
+        if not self._selected_atoms:
+            self._flash_status("Select atoms first to apply per-atom Material")
+            self._refresh_atom_appearance_ui()
+            return
+        mat_low = str(text or "").strip().lower()
+        for idx in self._selected_atoms:
+            if mat_low in ATOM_MATERIAL_PRESETS:
+                self._custom_atom_materials[int(idx)] = mat_low
+            else:
+                self._custom_atom_materials.pop(int(idx), None)
+        self._refresh_atom_appearance_ui()
+        self._rebuild_viewport(reset_camera=False, trigger_preview=True, record_undo=True)
+        self._flash_status(f"Updated atom material ({text}) for {len(self._selected_atoms)} atom(s)")
+
+    def _on_pick_sel_atom_color(self) -> None:
+        if self._structure_cache is None or not self._selected_atoms:
+            self._flash_status("Select atoms first to pick a custom atom color")
+            return
+        first_idx = sorted(self._selected_atoms)[0]
+        syms = self._structure_cache.get("symbols", [])
+        sl_list = self._structure_cache.get("site_labels")
+        sl = sl_list[first_idx] if isinstance(sl_list, list) and first_idx < len(sl_list) else None
+        init_hex = self._custom_atom_colors.get(first_idx) or (
+            resolve_element_color(syms[first_idx], self._resolve_style_dict(), sl or None)
+            if first_idx < len(syms)
+            else "#38BDF8"
+        )
+        col = _win_attr("QColorDialog", QColorDialog).getColor(QColor(init_hex), self, "Choose Selected Atom(s) Color")
+        if not col.isValid():
+            return
+        hx = col.name().upper()
+        for idx in self._selected_atoms:
+            self._custom_atom_colors[int(idx)] = hx
+        self._refresh_atom_appearance_ui()
+        self._rebuild_viewport(reset_camera=False, trigger_preview=True, record_undo=True)
+        self._flash_status(f"Set color {hx} for {len(self._selected_atoms)} atom(s)")
+
+    def _on_reset_sel_atom_color(self) -> None:
+        if not self._custom_atom_colors:
+            return
+        changed = False
+        if self._selected_atoms:
+            for idx in self._selected_atoms:
+                if int(idx) in self._custom_atom_colors:
+                    self._custom_atom_colors.pop(int(idx), None)
+                    changed = True
+        else:
+            self._custom_atom_colors.clear()
+            changed = True
+        if changed:
+            self._refresh_atom_appearance_ui()
+            self._rebuild_viewport(reset_camera=False, trigger_preview=True, record_undo=True)
+            self._flash_status("Reset custom atom color override(s)")
+
+    def _on_clear_atom_appearance(self) -> None:
+        changed = False
+        if self._selected_atoms:
+            for idx in self._selected_atoms:
+                k = int(idx)
+                for d in (self._custom_atom_styles, self._custom_atom_materials, self._custom_atom_colors):
+                    if k in d:
+                        d.pop(k, None)
+                        changed = True
+        else:
+            if self._custom_atom_styles or self._custom_atom_materials or self._custom_atom_colors:
+                self._custom_atom_styles.clear()
+                self._custom_atom_materials.clear()
+                self._custom_atom_colors.clear()
+                changed = True
+        if changed:
+            self._refresh_atom_appearance_ui()
+            self._rebuild_viewport(reset_camera=False, trigger_preview=True, record_undo=True)
+            self._flash_status("Cleared per-atom appearance overrides")
+
+    def _on_light_power_changed(self, val: int) -> None:
+        self.lbl_light_power.setText(f"{val / 100.0:.1f}×")
+        self._sync_light_sources(trigger_blender=False, clear_preview=True)
+
+    def _on_light_halo_changed(self, val: int) -> None:
+        self.lbl_light_halo.setText(f"{val}%")
+        if self._raw_preview_pil is not None and self._vp_scene is not None and not self.viewport.is_interacting:
+            self._sync_light_sources(trigger_blender=False, clear_preview=False)
+            comp = render_emitter_glow_underlay(
+                self._raw_preview_pil.copy(),
+                self._vp_scene,
+                self._raw_preview_pil.width,
+                self._raw_preview_pil.height,
+            )
+            self.viewport.set_blender_preview(comp)
+        else:
+            self._sync_light_sources(trigger_blender=False, clear_preview=True)
+
+    def _on_light_slider_released(self) -> None:
+        self._request_blender_preview()
+        self._record_history_snapshot()
+
+    def _compute_dof_focus_point(self) -> list[float] | None:
+        if self._structure_cache is None or not self._dof_focus_atoms:
+            return None
+        pos = self._structure_cache.get("positions", [])
+        pts = [pos[i] for i in sorted(self._dof_focus_atoms) if 0 <= i < len(pos)]
+        if not pts:
+            return None
+        mean_pt = np.mean(np.asarray(pts, dtype=np.float64), axis=0)
+        return [float(mean_pt[0]), float(mean_pt[1]), float(mean_pt[2])]
+
+    def _current_dof_aperture(self) -> float:
+        return round(0.0012 * float(self.slider_dof_blur.value()), 5)
+
+    def _sync_dof_state(
+        self,
+        trigger_blender: bool = False,
+        clear_preview: bool = True,
+        redraw: bool = True,
+    ) -> None:
+        fp = self._compute_dof_focus_point()
+        if self._vp_scene is not None and fp is not None:
+            _, _, back = quat_to_axes(self._vp_scene.quat)
+            offset = float(np.dot(np.asarray(fp, dtype=np.float64) - self._vp_scene.target, back))
+            slider_val = max(-300, min(300, int(round(offset * 10.0))))
+            self.slider_dof_focus.blockSignals(True)
+            self.slider_dof_focus.setValue(slider_val)
+            self.slider_dof_focus.blockSignals(False)
+        else:
+            offset = self.slider_dof_focus.value() / 10.0
+
+        self.lbl_dof_focus.setText(f"{offset:+.1f} Å")
+        if self._structure_cache is not None and self._dof_focus_atoms:
+            syms = self._structure_cache.get("symbols", [])
+            labels = [atom_label(i, str(syms[i])) for i in sorted(self._dof_focus_atoms) if 0 <= i < len(syms)]
+            self.lbl_dof_target.setText(f"Focus: {', '.join(labels)} ({offset:+.1f} Å)")
+        elif abs(offset) < 0.05:
+            self.lbl_dof_target.setText("Focus Plane: Center (0.0 Å)")
+        else:
+            self.lbl_dof_target.setText(f"Focus Plane: {offset:+.1f} Å")
+
+        enabled = bool(self.chk_dof.isChecked())
+        aperture = self._current_dof_aperture()
+        if self._structure_cache is not None:
+            if enabled:
+                dof_dict: dict[str, Any] = {
+                    "enabled": True,
+                    "focus_offset": round(offset, 3),
+                    "aperture": aperture,
+                }
+                if fp is not None:
+                    dof_dict["focus_point"] = [round(v, 5) for v in fp]
+                if self._structure_cache.get("dof") != dof_dict:
+                    self._structure_cache["dof"] = dof_dict
+                    self._written_struct_version = -1
+                    self._struct_edit_seq += 1
+            elif "dof" in self._structure_cache:
+                self._structure_cache.pop("dof", None)
+                self._written_struct_version = -1
+                self._struct_edit_seq += 1
+
+        if self._vp_scene is not None:
+            self._vp_scene.dof_enabled = enabled
+            self._vp_scene.dof_focus_offset = float(offset)
+            self._vp_scene.dof_aperture = float(aperture)
+            if clear_preview:
+                self.viewport.clear_blender_preview()
+            if redraw:
+                self.viewport.update()
+
+        if trigger_blender:
+            self._request_blender_preview()
+
+    def _on_dof_toggled(self, _checked: bool) -> None:
+        self._sync_dof_state(trigger_blender=True)
+        self._record_history_snapshot()
+
+    def _on_dof_focus_selected(self) -> None:
+        if self._structure_cache is None or not self._selected_atoms:
+            self._flash_status("Select 1 or more atoms first to lock Bokeh focus")
+            return
+        self._dof_focus_atoms = set(self._selected_atoms)
+        self._selected_atoms.clear()
+        self._selection_order.clear()
+        self._sync_selection_and_alphas(trigger_blender=False)
+        if not self.chk_dof.isChecked():
+            self.chk_dof.blockSignals(True)
+            self.chk_dof.setChecked(True)
+            self.chk_dof.blockSignals(False)
+        self._sync_dof_state(trigger_blender=True)
+        self._record_history_snapshot()
+        self._flash_status(f"Bokeh focus locked on {len(self._dof_focus_atoms)} atom(s)")
+
+    def _on_dof_focus_reset(self) -> None:
+        self._dof_focus_atoms.clear()
+        self.slider_dof_focus.blockSignals(True)
+        self.slider_dof_focus.setValue(0)
+        self.slider_dof_focus.blockSignals(False)
+        self._sync_dof_state(trigger_blender=True)
+        self._record_history_snapshot()
+        self._flash_status("Bokeh focus reset to structure center")
+
+    def _on_dof_focus_slider_changed(self, _val: int) -> None:
+        self._dof_focus_atoms.clear()
+        self._sync_dof_state(trigger_blender=False)
+
+    def _on_dof_blur_slider_changed(self, val: int) -> None:
+        self.lbl_dof_blur.setText(f"{val}%")
+        self._sync_dof_state(trigger_blender=False)
+
+    def _on_dof_slider_released(self) -> None:
+        self._request_blender_preview()
+        self._record_history_snapshot()
+
+    def _step_frame(self, delta: int) -> None:
+        if not self._trajectory_frames:
+            return
+        idx = max(0, min(len(self._trajectory_frames) - 1, self._trajectory_index + delta))
+        if idx != self._trajectory_index:
+            self.slider_frame.setValue(idx)
+            self._request_blender_preview()
+
+    def _toggle_traj_play(self, playing: bool) -> None:
+        if not hasattr(self, "_traj_play_timer"):
+            return
+        if playing and len(self._trajectory_frames) > 1:
+            self.btn_play_traj.setText("Pause")
+            self._traj_play_timer.start()
+        else:
+            self._traj_play_timer.stop()
+            self.btn_play_traj.setText("Play")
+            if self.btn_play_traj.isChecked():
+                self.btn_play_traj.blockSignals(True)
+                self.btn_play_traj.setChecked(False)
+                self.btn_play_traj.blockSignals(False)
+            if self._traj_rebond_pending:
+                self._commit_pending_traj_rebond()
+            if self._trajectory_frames:
+                self._request_blender_preview()
+
+    def _on_traj_bond_mode_changed(self, text: str) -> None:
+        mode = str(text or "Auto").strip()
+        if mode not in ("Auto", "Dynamic", "Fixed"):
+            mode = "Auto"
+        self._traj_bond_mode = mode
+        if mode == "Fixed":
+            self._traj_rebond_pending = False
+        elif self._traj_rebond_pending or self._traj_bonds_stale:
+            self._commit_pending_traj_rebond()
+
+    def _commit_pending_traj_rebond(self) -> None:
+        if (
+            (not self._traj_rebond_pending and not self._traj_bonds_stale)
+            or self._structure_cache is None
+            or self._vp_scene is None
+        ):
+            self._traj_rebond_pending = False
+            self._traj_bonds_stale = False
+            return
+        pos = self._structure_cache.get("positions", [])
+        n = len(self._structure_cache.get("symbols", []))
+        if len(pos) != n or n != len(self._vp_scene.positions):
+            self._traj_rebond_pending = False
+            self._traj_bonds_stale = False
+            return
+        had_bonds = len(self._vp_scene.bond_i) > 0
+        t0 = time.perf_counter()
+        self._vp_scene.update_frame_positions(
+            pos,
+            rebond=True,
+            bond_cfg=self._vp_scene._bond_cfg,
+        )
+        self._traj_last_rebond_ms = (time.perf_counter() - t0) * 1000.0
+        self._traj_rebond_pending = False
+        self._traj_bonds_stale = False
+        had_dashed = bool(self._vp_scene.dashed_pairs)
+        dashed_list: list[list[int]] = []
+        if self.chk_hbonds.isChecked() and n > 1:
+            syms = self._structure_cache.get("symbols", [])
+            dashed_list = [
+                [ia, ib]
+                for ia, ib in find_dashed_contacts(
+                    syms,
+                    self._vp_scene.positions,
+                    bond_i=self._vp_scene.bond_i,
+                    bond_j=self._vp_scene.bond_j,
+                    mode="hbond",
+                    d_min=1.55,
+                    d_max=2.55,
+                )
+            ]
+        if self._structure_cache.get("dashed_bonds", []) != dashed_list:
+            self._structure_cache["dashed_bonds"] = dashed_list
+            self._written_struct_version = -1
+            self._struct_edit_seq += 1
+        self._vp_scene.dashed_pairs = [(p[0], p[1]) for p in dashed_list]
+        has_vecs = (
+            getattr(self._vp_scene, "vector_mode", "none") != "none"
+            and getattr(self._vp_scene, "vectors", None) is not None
+        )
+        self.viewport.mark_dirty(
+            bonds=bool(had_bonds or len(self._vp_scene.bond_i) > 0 or has_vecs),
+            lines=bool(self.chk_hbonds.isChecked() or had_dashed),
+        )
+        self.viewport.update()
+
+    def _on_frame_slider_released(self) -> None:
+        if self._traj_rebond_pending:
+            self._commit_pending_traj_rebond()
+        if hasattr(self, "tabs") and self.tabs.currentIndex() == 1 and self._structure_cache is not None:
+            self._refresh_atom_list()
+        self._request_blender_preview()
+
+    def _stop_traj_play(self) -> None:
+        if hasattr(self, "_traj_play_timer"):
+            self._traj_play_timer.stop()
+        if hasattr(self, "btn_play_traj"):
+            self.btn_play_traj.blockSignals(True)
+            self.btn_play_traj.setChecked(False)
+            self.btn_play_traj.setText("Play")
+            self.btn_play_traj.blockSignals(False)
+
+    def _advance_traj_play(self) -> None:
+        if len(self._trajectory_frames) <= 1:
+            self._stop_traj_play()
+            return
+        nxt = (self._trajectory_index + 1) % len(self._trajectory_frames)
+        self.slider_frame.setValue(nxt)
+
+    def _on_frame_slider_changed(self, idx: int) -> None:
+        if not (0 <= idx < len(self._trajectory_frames)):
+            return
+        self._trajectory_index = idx
+        frame = dict(self._trajectory_frames[idx])
+        self._structure_cache = frame
+        syms = frame.get("symbols", [])
+        pos = frame.get("positions", [])
+        n = len(syms)
+        self._selected_atoms = {i for i in self._selected_atoms if 0 <= i < n}
+        self._selection_order = [i for i in self._selection_order if i in self._selected_atoms]
+        self._light_atom_indices = {i for i in self._light_atom_indices if 0 <= i < n}
+        self._dof_focus_atoms = {i for i in self._dof_focus_atoms if 0 <= i < n}
+        self._structure_version += 1
+        self._written_struct_version = -1
+        self._struct_edit_seq += 1
+        self._queued_struct_token = None
+        self.lbl_frame.setText(f"Frame {idx + 1}/{len(self._trajectory_frames)}")
+
+        vp = self._vp_scene
+        can_fast_path = False
+        gs_raw = frame.get("ghost_start_index")
+        cmap_name = (
+            self.combo_z_colormap.currentText().strip().lower()
+            if hasattr(self, "combo_z_colormap")
+            else "none"
+        )
+        if vp is not None and len(pos) == n and n == len(vp.positions) and syms == vp.symbols:
+            raw_sl = frame.get("site_labels")
+            sl_norm = [str(x) for x in raw_sl] if (isinstance(raw_sl, list) and len(raw_sl) == n) else [""] * n
+            gs_norm = int(gs_raw) if gs_raw is not None else None
+            raw_rs = frame.get("radius_scales")
+            rs_norm = list(raw_rs) if isinstance(raw_rs, list) else None
+            has_frame_col_ov = (
+                (cmap_name not in ("viridis", "coolwarm", "plasma") and isinstance(frame.get("colors"), list))
+                or bool(frame.get("atom_colors"))
+                or bool(frame.get("atom_materials"))
+                or bool(frame.get("atom_styles"))
+            )
+            if (
+                sl_norm == list(getattr(vp, "site_labels", [""] * n))
+                and gs_norm == getattr(vp, "_ghost_start_index", None)
+                and rs_norm == getattr(self, "_vp_radius_scales", None)
+                and bool(frame.get("has_cell", True)) == bool(vp.has_cell)
+                and not has_frame_col_ov
+            ):
+                can_fast_path = True
+
+        if not can_fast_path:
+            self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
+            return
+
+        assert vp is not None
+        self._preview_seq += 1
+        self._raw_preview_pil = None
+        self._review_active = False
+        self._last_highres_render = None
+        self.viewport.clear_blender_preview()
+        self._sync_bottom_pills()
+
+        if self.chk_cell_vectors.isChecked():
+            frame["show_cell_vectors"] = True
+        if vp.light_sources:
+            frame["light_sources"] = copy.deepcopy(vp.light_sources)
+        for cache_key, src_map in (
+            ("atom_colors", self._custom_atom_colors),
+            ("atom_materials", self._custom_atom_materials),
+            ("atom_styles", self._custom_atom_styles),
+        ):
+            clean_map = {str(k): str(v) for k, v in sorted(src_map.items()) if 0 <= int(k) < n and v}
+            if clean_map:
+                frame[cache_key] = clean_map
+
+        mode = str(getattr(self, "_traj_bond_mode", "Auto") or "Auto")
+        if mode == "Fixed":
+            rebond = False
+            self._traj_rebond_pending = False
+        elif mode == "Dynamic":
+            rebond = True
+        else:
+            is_scrub_or_play = bool(
+                self.slider_frame.isSliderDown()
+                or (hasattr(self, "_traj_play_timer") and self._traj_play_timer.isActive())
+            )
+            if is_scrub_or_play and n > 3000 and (self._traj_last_rebond_ms > 8.0 or self._traj_last_rebond_ms <= 0.0):
+                rebond = False
+                self._traj_rebond_pending = True
+            else:
+                rebond = True
+
+        has_cell = bool(frame.get("has_cell", True))
+        new_cell = frame.get("cell") if has_cell else None
+        if has_cell and frame.get("origin") is not None:
+            vp.origin = np.asarray(frame["origin"], dtype=np.float64)
+
+        vec_mode = getattr(vp, "vector_mode", "none")
+        had_vecs = vec_mode != "none" and getattr(vp, "vectors", None) is not None
+        new_vectors = None
+        if vec_mode != "none":
+            raw_v = frame.get(vec_mode)
+            if isinstance(raw_v, (list, np.ndarray)) and len(raw_v) == n:
+                new_vectors = raw_v
+            else:
+                vp.vectors = None
+
+        had_poly = bool(vp.polyhedra)
+        new_polyhedra: list[dict[str, Any]] | None = None
+        if self.chk_polyhedra.isChecked() and n >= 5:
+            style = self._resolve_style_dict()
+            new_polyhedra = find_coordination_polyhedra(
+                syms,
+                pos,
+                style=style,
+                cell_vecs=new_cell,
+                pbc=frame.get("pbc"),
+            )
+            frame["polyhedra"] = new_polyhedra
+        elif had_poly:
+            new_polyhedra = []
+
+        if cmap_name in ("viridis", "coolwarm", "plasma") and n > 0:
+            main_cnt = int(gs_raw) if gs_raw is not None and 0 < int(gs_raw) <= n else n
+            cols_main, z_lo, z_hi = compute_z_colormap_colors(pos[:main_cnt], cmap_name)
+            new_cols = cols_main + (["#CBD5E1"] * (n - main_cnt) if main_cnt < n else [])
+            frame["colors"] = new_cols
+            vp.set_colors(new_cols)
+            vp.colormap_info = (cmap_name, z_lo, z_hi)
+
+        had_bonds = len(vp.bond_i) > 0
+        if rebond:
+            t_rb0 = time.perf_counter()
+            vp.update_frame_positions(
+                pos,
+                new_cell=new_cell,
+                rebond=True,
+                bond_cfg=vp._bond_cfg,
+                new_vectors=new_vectors,
+                new_polyhedra=new_polyhedra,
+            )
+            self._traj_last_rebond_ms = (time.perf_counter() - t_rb0) * 1000.0
+            self._traj_rebond_pending = False
+            self._traj_bonds_stale = False
+        else:
+            vp.update_frame_positions(
+                pos,
+                new_cell=new_cell,
+                rebond=False,
+                new_vectors=new_vectors,
+                new_polyhedra=new_polyhedra,
+            )
+            self._traj_bonds_stale = True
+
+        had_dashed = bool(vp.dashed_pairs)
+        if self.chk_hbonds.isChecked() and n > 1:
+            dashed_list = [
+                [ia, ib]
+                for ia, ib in find_dashed_contacts(
+                    syms,
+                    vp.positions,
+                    bond_i=vp.bond_i,
+                    bond_j=vp.bond_j,
+                    mode="hbond",
+                    d_min=1.55,
+                    d_max=2.55,
+                )
+            ]
+            frame["dashed_bonds"] = dashed_list
+            vp.dashed_pairs = [(p[0], p[1]) for p in dashed_list]
+        elif had_dashed:
+            vp.dashed_pairs = []
+
+        if self._dof_focus_atoms or self.chk_dof.isChecked():
+            self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
+
+        self._sync_selection_and_alphas(trigger_blender=False, sync_list=False)
+        has_vecs = vec_mode != "none" and getattr(vp, "vectors", None) is not None
+        self.viewport.mark_dirty(
+            atoms=True,
+            bonds=bool(had_bonds or len(vp.bond_i) > 0 or had_vecs or has_vecs),
+            lines=bool(
+                (new_cell is not None and vp.has_cell and len(vp.cell_edges) > 0)
+                or had_dashed
+                or bool(vp.dashed_pairs)
+                or had_poly
+                or bool(new_polyhedra)
+            ),
+            poly=bool(had_poly or bool(new_polyhedra) or had_vecs or has_vecs or (new_cell is not None and vp.show_cell_vectors)),
+            glows=bool(vp.light_sources),
+        )
+        self.viewport.update()
+        self.viewport._overlay.update()
+        self._update_document_pill()
+
+        chips_sig = tuple(Counter(str(s) for s in syms).items())
+        if self._elem_chips_sig != chips_sig:
+            self._refresh_element_chips()
+        if hasattr(self, "tabs") and self.tabs.currentIndex() == 1 and not self.slider_frame.isSliderDown():
+            self._refresh_atom_list()

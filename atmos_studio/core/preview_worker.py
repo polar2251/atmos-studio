@@ -15,6 +15,8 @@ from atmos_studio.cli import package_dir
 class BlenderPreviewWorker:
     """Coalescing persistent Blender subprocess for fast low-res camera previews."""
 
+    _STRIP_WIRE_KEYS = ("blender_exe", "structure_snapshot", "structure_token", "structure_keep_count")
+
     def __init__(self, on_done: Any, on_error: Any, on_status: Any = None) -> None:
         self._on_done = on_done
         self._on_error = on_error
@@ -22,6 +24,8 @@ class BlenderPreviewWorker:
         self._cond = threading.Condition()
         self._io_lock = threading.Lock()
         self._pending: dict[str, Any] | None = None
+        self._written_tokens: dict[str, Any] = {}
+        self._in_flight_struct: tuple[str, Any] | None = None
         self._stopped = False
         self._cancel_flag = False
         self._proc: subprocess.Popen[str] | None = None
@@ -36,8 +40,42 @@ class BlenderPreviewWorker:
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(target=self._loop, daemon=True)
                 self._thread.start()
-            self._pending = dict(payload)
+            new_cmd = dict(payload)
+            prev = self._pending
+            if (
+                prev is not None
+                and "structure_snapshot" in prev
+                and "structure_snapshot" not in new_cmd
+                and prev.get("structure") == new_cmd.get("structure")
+            ):
+                new_cmd["structure_snapshot"] = prev["structure_snapshot"]
+                if "structure_token" in prev:
+                    new_cmd["structure_token"] = prev["structure_token"]
+                if "structure_keep_count" in prev:
+                    new_cmd["structure_keep_count"] = prev["structure_keep_count"]
+            self._pending = new_cmd
             self._cond.notify_all()
+
+    def has_structure_token(self, struct_path: str, token: Any) -> bool:
+        """Return True iff ``struct_path`` with ``token`` is written on disk, queued, or in-flight."""
+        if token is None or not struct_path:
+            return False
+        key = str(Path(struct_path))
+        with self._cond:
+            if self._written_tokens.get(key) == token and Path(key).is_file():
+                return True
+            pending = self._pending
+            if (
+                pending is not None
+                and pending.get("structure") is not None
+                and str(Path(str(pending.get("structure")))) == key
+                and pending.get("structure_token") == token
+                and "structure_snapshot" in pending
+            ):
+                return True
+            if self._in_flight_struct == (key, token):
+                return True
+            return False
 
     @staticmethod
     def _cleanup_popen(proc: subprocess.Popen[str]) -> None:
@@ -122,6 +160,54 @@ class BlenderPreviewWorker:
         self._active_blender = blender_exe
         return proc
 
+    def _prepare_structure_file(self, cmd: dict[str, Any]) -> None:
+        snap = cmd.get("structure_snapshot")
+        struct_raw = cmd.get("structure")
+        if snap is None or not struct_raw:
+            return
+        struct_path = Path(str(struct_raw))
+        key = str(struct_path)
+        token = cmd.get("structure_token")
+        with self._cond:
+            if token is not None and self._written_tokens.get(key) == token and struct_path.is_file():
+                return
+            self._in_flight_struct = (key, token)
+        try:
+            struct_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = struct_path.with_name(f".tmp_{struct_path.name}.{os.getpid()}.{threading.get_ident()}")
+            try:
+                payload_txt = json.dumps(snap, separators=(",", ":"))
+                tmp_path.write_text(payload_txt, encoding="utf-8")
+                os.replace(tmp_path, struct_path)
+            except Exception:
+                with self._cond:
+                    self._written_tokens.pop(key, None)
+                raise
+            finally:
+                if tmp_path.exists():
+                    try:
+                        tmp_path.unlink()
+                    except OSError:
+                        pass
+            with self._cond:
+                if token is not None:
+                    self._written_tokens[key] = token
+        finally:
+            with self._cond:
+                if self._in_flight_struct == (key, token):
+                    self._in_flight_struct = None
+        keep_count = max(1, int(cmd.get("structure_keep_count", 4)))
+        old_structs = sorted(
+            (p for p in struct_path.parent.glob("preview_structure_v*.json") if p != struct_path),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for stale in old_structs[max(0, keep_count - 1) :]:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+
     def _loop(self) -> None:
         while True:
             with self._cond:
@@ -131,15 +217,35 @@ class BlenderPreviewWorker:
                     break
                 cmd = self._pending
                 self._pending = None
+                in_flight_key = (
+                    (str(Path(str(cmd["structure"]))), cmd.get("structure_token"))
+                    if (cmd is not None and "structure_snapshot" in cmd and cmd.get("structure"))
+                    else None
+                )
+                if in_flight_key is not None:
+                    self._in_flight_struct = in_flight_key
             assert cmd is not None
-            seq = int(cmd["seq"])
+            seq = int(cmd.get("seq", -1))
             try:
+                try:
+                    seq = int(cmd["seq"])
+                    self._prepare_structure_file(cmd)
+                finally:
+                    if in_flight_key is not None:
+                        with self._cond:
+                            if self._in_flight_struct == in_flight_key:
+                                self._in_flight_struct = None
+                with self._cond:
+                    if self._stopped:
+                        break
+                    if self._pending is not None:
+                        continue
                 if self._on_status is not None:
                     self._on_status(seq, "Rendering Blender preview...")
                 with self._io_lock:
                     proc = self._ensure_proc(str(cmd["blender_exe"]))
                     assert proc.stdin is not None and proc.stdout is not None
-                    wire_cmd = {k: v for k, v in cmd.items() if k != "blender_exe"}
+                    wire_cmd = {k: v for k, v in cmd.items() if k not in self._STRIP_WIRE_KEYS}
                     proc.stdin.write(json.dumps(wire_cmd) + "\n")
                     proc.stdin.flush()
 
@@ -182,7 +288,7 @@ class BlenderPreviewWorker:
                     return 1
                 proc = self._ensure_proc(str(payload["blender_exe"]))
                 assert proc.stdin is not None and proc.stdout is not None
-                wire_cmd = {k: v for k, v in payload.items() if k != "blender_exe"}
+                wire_cmd = {k: v for k, v in payload.items() if k not in self._STRIP_WIRE_KEYS}
                 wire_cmd["action"] = "render"
                 wire_cmd["mode"] = "final"
                 wire_cmd["seq"] = seq

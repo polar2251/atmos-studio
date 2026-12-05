@@ -1,0 +1,1301 @@
+"""Blender preview, high-resolution rendering, batch export, and clipboard mixin."""
+
+from __future__ import annotations
+
+import copy
+import html
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Any
+
+from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit, QMessageBox, QPlainTextEdit
+
+from atmos_studio.cli import find_blender_executable, resolve_style_path
+from atmos_studio.core import (
+    BlenderPreviewWorker,
+    build_render_cli_args,
+    composite_rgba_background,
+    compute_preview_resolution,
+    copy_pil_image_to_clipboard,
+    embed_png_dpi,
+    extract_input_path,
+    GuiRenderConfig,
+    open_folder as _open_folder,
+    resolve_batch_output_paths,
+    validate_gui_config,
+)
+from atmos_studio.viewport3d import (
+    compose_dual_view_panel,
+    preset_to_quat,
+    render_annotations_overlay,
+    render_atom_labels_and_selection_overlay,
+    render_emitter_glow_underlay,
+    render_legend_overlay,
+    render_reference_axes_overlay,
+    render_scale_bar_overlay,
+    ViewportScene,
+)
+
+
+def _win_attr(name: str, default: Any) -> Any:
+    """Resolve *name* from ``atmos_studio.qt_gui.window`` at call time for mock.patch compatibility."""
+    win_mod = sys.modules.get("atmos_studio.qt_gui.window")
+    if win_mod is not None and hasattr(win_mod, name):
+        return getattr(win_mod, name)
+    return default
+
+
+def composite_export_background(
+    pil_rgba: Any,
+    save_bg_mode: str = "transparent",
+    custom_bg_image: Any = None,
+) -> Any:
+    """Apply user-selected export background (``transparent``, ``dark``, ``white``, ``#RRGGBB``, or custom image)."""
+    mode = str(save_bg_mode or "transparent").strip().lower()
+    if mode in ("image", "custom image...") and custom_bg_image is not None:
+        from PIL import Image, ImageOps
+
+        fg = pil_rgba.convert("RGBA")
+        bg_src = (
+            Image.open(custom_bg_image).convert("RGBA")
+            if isinstance(custom_bg_image, (str, Path))
+            else custom_bg_image.convert("RGBA")
+        )
+        bg = ImageOps.fit(bg_src, fg.size, method=Image.Resampling.LANCZOS).convert("RGBA")
+        bg.alpha_composite(fg)
+        return bg
+    return composite_rgba_background(pil_rgba, save_bg_mode)
+
+
+class RenderControllerMixin:
+    """Blender preview, high-resolution render, dual-panel, and batch export mixin."""
+
+    def _on_back_to_live_3d(self) -> None:
+        self._review_active = False
+        self._last_highres_render = None
+        self.viewport.clear_blender_preview()
+        self._sync_bottom_pills()
+        self.viewport.update()
+
+    def _on_shortcut_copy(self) -> None:
+        fw = _win_attr("QApplication", QApplication).focusWidget()
+        if isinstance(fw, QPlainTextEdit):
+            if fw.textCursor().hasSelection():
+                fw.copy()
+                self._flash_status("Copied selected text to clipboard")
+            return
+        if isinstance(fw, QLineEdit):
+            if fw.hasSelectedText():
+                fw.copy()
+                self._flash_status("Copied selected text to clipboard")
+            return
+        for box in (getattr(self, "ai_chat_box", None), getattr(self, "log_box", None)):
+            if box is not None and box.isVisible() and box.textCursor().hasSelection():
+                box.copy()
+                self._flash_status("Copied selected text to clipboard")
+                return
+        self._on_copy_image()
+
+    def _on_copy_image(self) -> None:
+        rec = self._last_highres_render
+        img = rec.get("final_img").copy() if (isinstance(rec, dict) and rec.get("final_img") is not None) else None
+        if img is None and self._vp_scene is not None:
+            img = self.viewport.render_snapshot_pil()
+        if img is None:
+            self._flash_status("Load a structure first to copy image")
+            return
+        if _win_attr("copy_pil_image_to_clipboard", copy_pil_image_to_clipboard)(img):
+            self._flash_status("Copied image to clipboard")
+        else:
+            _win_attr("QMessageBox", QMessageBox).warning(self, "Copy Image", "Clipboard copy failed on this system.")
+
+    def _recomposite_highres_overlay(self, label: str) -> None:
+        self._record_history_snapshot()
+        rec = self._last_highres_render
+        if not isinstance(rec, dict) or self._vp_scene is None:
+            return
+        raw_img = rec.get("raw_img")
+        target_path = rec.get("target_path")
+        rs = rec.get("snap")
+        if raw_img is None or not isinstance(target_path, Path) or not isinstance(rs, dict):
+            return
+        rvp = rs.get("vp")
+        if rvp is not None:
+            rvp.legend_pos = tuple(self._vp_scene.legend_pos)
+            rvp.axes_pos = tuple(self._vp_scene.axes_pos)
+        try:
+            self._composite_and_save_highres(raw_img, target_path, rs)
+            self._flash_status(f"Updated {label} position & saved {target_path.name}")
+        except Exception as exc:
+            self._append_log(f"Re-composite warning: {exc}")
+
+    def _build_preview_cache_keys(
+        self,
+        *,
+        base_style_path: Path,
+        style_mtime: float,
+        r_scale: float,
+        b_mode: str,
+        b_col: str,
+        show_cell: bool,
+        dark_cell: bool,
+        crop_z: str | None,
+        fin_key: str,
+    ) -> tuple[str, str]:
+        """Build matching (geom_key, scene_key) cache identifiers for warm preview/final reuse."""
+        sc = self._structure_cache or {}
+        geom_lights = [
+            {"index": lc.get("index"), "color": lc.get("color"), "intensity": lc.get("intensity")}
+            for lc in sc.get("light_sources", [])
+        ]
+        pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
+        cmap_val = self.combo_z_colormap.currentText().strip().lower() if hasattr(self, "combo_z_colormap") else "none"
+        poly_alpha_val = int(self.slider_poly_alpha.value()) if hasattr(self, "slider_poly_alpha") else 36
+        vec_mode_val = self.combo_vectors.currentText().strip().lower() if hasattr(self, "combo_vectors") else "none"
+        vec_scale_val = int(self.slider_vector_scale.value()) if hasattr(self, "slider_vector_scale") else 100
+        geom_payload = [
+            self._structure_version,
+            str(base_style_path),
+            style_mtime,
+            sorted(self._custom_element_colors.items()),
+            sorted(self._custom_atom_colors.items()),
+            sorted(self._custom_atom_materials.items()),
+            sorted(self._custom_atom_styles.items()),
+            self.combo_atom_style.currentText(),
+            pal_val,
+            cmap_val,
+            poly_alpha_val,
+            vec_mode_val,
+            vec_scale_val,
+            b_mode,
+            b_col,
+            round(r_scale, 4),
+            bool(show_cell),
+            dark_cell,
+            crop_z,
+            [round(float(a), 3) for a in sc.get("alphas", [])],
+            list(sc.get("dashed_bonds", [])),
+            len(sc.get("polyhedra", [])),
+            bool(sc.get("show_cell_vectors", False)),
+            geom_lights,
+            json.dumps(self._ai_style_overrides, sort_keys=True),
+            (
+                round(float(self._key_light_azimuth), 2) if self._key_light_azimuth is not None else None,
+                round(float(self._key_light_elevation), 2) if self._key_light_elevation is not None else None,
+            ),
+        ]
+        geom_key = json.dumps(geom_payload)
+        scene_key = json.dumps(geom_payload + [fin_key])
+        return geom_key, scene_key
+
+    def _snapshot_structure_cache(self) -> dict[str, Any] | None:
+        if self._structure_cache is None:
+            return None
+        snap = dict(self._structure_cache)
+        for key in ("alphas", "colors"):
+            val = snap.get(key)
+            if isinstance(val, list):
+                snap[key] = list(val)
+        for key in (
+            "dashed_bonds",
+            "polyhedra",
+            "light_sources",
+            "atom_colors",
+            "atom_materials",
+            "atom_styles",
+            "dof",
+            "annotations",
+        ):
+            val = snap.get(key)
+            if val is not None:
+                snap[key] = copy.deepcopy(val)
+        return snap
+
+    def _request_blender_preview(self, *, stage_two: bool = False) -> None:
+        if getattr(self, "_closing", False) or not self.chk_auto_preview.isChecked():
+            return
+        if self._structure_cache is None or self._vp_scene is None:
+            return
+        tmp_root = Path(self._preview_tmp_dir.name)
+        if not tmp_root.is_dir():
+            return
+        blender_raw = self.entry_blender.text().strip()
+        if not blender_raw:
+            if self._blender_probe_failed:
+                return
+            try:
+                blender_raw = str(_win_attr("find_blender_executable", find_blender_executable)())
+                self._blender_probe_failed = False
+                self.entry_blender.setText(blender_raw)
+            except FileNotFoundError:
+                self._blender_probe_failed = True
+                return
+        blender_path = Path(blender_raw).expanduser()
+        if not blender_path.is_file():
+            return
+
+        self._preview_seq += 1
+        seq = self._preview_seq
+        slot = seq % 4
+        struct_json = tmp_root / f"preview_structure_v{self._structure_version}.json"
+        struct_token = (self._structure_version, self._struct_edit_seq)
+        worker = self._preview_worker
+        use_worker_state = (
+            isinstance(worker, _win_attr("BlenderPreviewWorker", BlenderPreviewWorker))
+            and hasattr(worker, "has_structure_token")
+            and "request" not in getattr(worker, "__dict__", {})
+        )
+        if use_worker_state:
+            need_struct_write = not worker.has_structure_token(str(struct_json), struct_token)
+        else:
+            need_struct_write = (
+                self._written_struct_version != self._structure_version
+                or self._queued_struct_token != struct_token
+            )
+
+        style_name = self.combo_style.currentText().strip() or "default"
+        style_path = _win_attr("resolve_style_path", resolve_style_path)(style_name)
+        style_mtime = style_path.stat().st_mtime if style_path.is_file() else 0.0
+        eff_style_path = style_path
+        fin_key = self.combo_texture.currentText().strip().lower()
+        dark_cell = self._is_dark_backdrop()
+        is_vdw = self._is_vdw_atom_style()
+        pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
+        poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
+        vec_mod = (
+            hasattr(self, "combo_vectors") and self.combo_vectors.currentText().strip().lower() != "none"
+        ) or (
+            hasattr(self, "slider_vector_scale") and self.slider_vector_scale.value() != 100
+        )
+        cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
+        key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
+        if self._custom_element_colors or self._ai_style_overrides or fin_key != "studio" or dark_cell or is_vdw or pal_val != "jmol" or poly_a_mod or vec_mod or cell_override or key_light_mod:
+            eff_style_path = tmp_root / f"preview_style_{slot}.json"
+            st_tmp = tmp_root / f".tmp_style_{slot}.json"
+            st_tmp.write_text(
+                json.dumps(self._resolve_style_dict(for_dark_bg=dark_cell), separators=(",", ":")),
+                encoding="utf-8",
+            )
+            os.replace(st_tmp, eff_style_path)
+
+        n_atoms = len(self._structure_cache.get("symbols", []))
+        use_draft_stage = (n_atoms > 300) and (not stage_two)
+        self._preview_stage_two_pending = use_draft_stage
+        max_side = 320 if use_draft_stage else 640
+        prev_w, prev_h = _win_attr("compute_preview_resolution", compute_preview_resolution)(self._res_w, self._res_h, max_side=max_side)
+        if use_draft_stage:
+            prev_samples = min(2, max(1, int(self.spin_samples.value())))
+        else:
+            prev_samples = (
+                min(16, max(4, int(self.spin_samples.value())))
+                if self._vp_scene.dof_enabled
+                else min(8, max(4, int(self.spin_samples.value())))
+            )
+        view_arg: str | dict[str, Any] = self._vp_scene.to_view_dict(prev_w, prev_h)
+        r_scale, b_mode, b_col = self._effective_bonds_and_scale()
+        crop_z = "auto" if self._crop_z_mode == "auto" else (self._crop_z_custom if self._crop_z_mode == "custom" else None)
+
+        geom_key, scene_key = self._build_preview_cache_keys(
+            base_style_path=style_path,
+            style_mtime=style_mtime,
+            r_scale=r_scale,
+            b_mode=b_mode,
+            b_col=b_col,
+            show_cell=bool(self.chk_show_cell.isChecked()),
+            dark_cell=dark_cell,
+            crop_z=crop_z,
+            fin_key=fin_key,
+        )
+
+        out_png = tmp_root / f"preview_{slot}.png"
+        if not self._busy:
+            self.lbl_status.setText(
+                "Rendering fast draft Blender preview..." if use_draft_stage else "Rendering fast Blender preview..."
+            )
+        payload: dict[str, Any] = {
+            "action": "render",
+            "seq": seq,
+            "draft_fast": bool(use_draft_stage),
+            "blender_exe": str(blender_path),
+            "geom_key": geom_key,
+            "scene_key": scene_key,
+            "structure": str(struct_json),
+            "style": str(eff_style_path),
+            "crop_z": crop_z,
+            "resolution": [prev_w, prev_h],
+            "samples": prev_samples,
+            "bonds": None if b_mode == "style" else b_mode,
+            "bond_color": None if b_col == "style" else b_col,
+            "radius_scale": float(r_scale),
+            "no_cell": not bool(self.chk_show_cell.isChecked()),
+            "fit_view": False,
+            "view": view_arg,
+            "out": str(out_png),
+        }
+        if need_struct_write:
+            snap = self._snapshot_structure_cache()
+            if snap is not None:
+                payload["structure_snapshot"] = snap
+                payload["structure_token"] = struct_token
+                payload["structure_keep_count"] = 4
+                self._written_struct_version = self._structure_version
+                self._queued_struct_token = struct_token
+        self._preview_worker.request(payload)
+
+    def _on_preview_status(self, seq: int, msg: str) -> None:
+        if seq == self._preview_seq and not self._busy:
+            self.lbl_status.setText(msg)
+
+    def _on_preview_done(self, seq: int, out_png_str: str) -> None:
+        if seq != self._preview_seq or self.viewport.is_interacting or not self.chk_auto_preview.isChecked():
+            return
+        png_path = Path(out_png_str)
+        if not png_path.is_file():
+            return
+        try:
+            from PIL import Image
+
+            raw_img = Image.open(png_path).convert("RGBA")
+            self._raw_preview_pil = raw_img
+            pil_img = raw_img
+            if self._vp_scene is not None and self._vp_scene.light_sources:
+                pil_img = render_emitter_glow_underlay(raw_img.copy(), self._vp_scene, raw_img.width, raw_img.height)
+            self.viewport.set_blender_preview(pil_img)
+            if self._preview_stage_two_pending:
+                self._preview_stage_two_pending = False
+                if not self._busy:
+                    self.lbl_status.setText("Draft preview ready — refining crisp settle pass...")
+                self._request_blender_preview(stage_two=True)
+            elif not self._busy:
+                self.lbl_status.setText("Blender preview ready (drag for 60fps GL 3D)")
+        except Exception as exc:
+            self._append_log(f"Preview decode warning: {exc}")
+
+    def _on_preview_err(self, seq: int, msg: str) -> None:
+        self._written_struct_version = -1
+        self._queued_struct_token = None
+        if seq == self._preview_seq:
+            self._append_log(f"Preview error: {msg}")
+            if not self._busy:
+                self.lbl_status.setText("GL 3D active (Blender preview failed)")
+
+    def _collect_config(self) -> GuiRenderConfig:
+        r_scale, b_mode, b_col = self._effective_bonds_and_scale()
+        rep = (int(self.spin_rep_x.value()), int(self.spin_rep_y.value()), int(self.spin_rep_z.value()))
+        if self._structure_cache is not None and not self._structure_cache.get("has_cell", False):
+            rep = (1, 1, 1)
+        return GuiRenderConfig(
+            input_path=extract_input_path(self.entry_input.text()),
+            output_path=self.entry_output.text().strip(),
+            style=self.combo_style.currentText().strip() or "default",
+            view_mode="file" if self._view_file_value else "preset",
+            view_preset=self._view_preset_value,
+            view_file=self._view_file_value,
+            fit_view=False,
+            type_map=self.entry_type_map.text().strip() if hasattr(self, "entry_type_map") else "",
+            replicate=rep,
+            wrap=bool(self.chk_wrap.isChecked()),
+            crop_z_mode=self._crop_z_mode,
+            crop_z_custom=self.entry_crop_z.text().strip() or "2.0,4.0",
+            bonds=b_mode,
+            bond_color=b_col,
+            radius_scale=r_scale,
+            show_cell=bool(self.chk_show_cell.isChecked()),
+            resolution=(self._res_w, self._res_h),
+            samples=int(self.spin_samples.value()),
+            blender_exe=self.entry_blender.text().strip(),
+        )
+
+    def _effective_cfg_for_cli(self, cfg: GuiRenderConfig) -> GuiRenderConfig:
+        eff_input = cfg.input_path
+        eff_rep = cfg.replicate
+        eff_style = cfg.style
+        fin_key = self.combo_texture.currentText().strip().lower()
+        save_dark_cell = self.save_bg_mode == "dark" or (self.save_bg_mode == "image" and self._is_dark_backdrop())
+        pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
+        poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
+        vec_mod = (
+            hasattr(self, "combo_vectors") and self.combo_vectors.currentText().strip().lower() != "none"
+        ) or (
+            hasattr(self, "slider_vector_scale") and self.slider_vector_scale.value() != 100
+        )
+        cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
+        key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
+        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or cell_override or key_light_mod:
+            tmp_fd, tmp_name = tempfile.mkstemp(prefix="atomic_qt_style_", suffix=".json")
+            os.close(tmp_fd)
+            sp = Path(tmp_name)
+            sp.write_text(json.dumps(self._resolve_style_dict(for_dark_bg=save_dark_cell), indent=2), encoding="utf-8")
+            self._temp_view_files.append(sp)
+            eff_style = str(sp)
+
+        if self._structure_cache is not None:
+            tmp_sfd, tmp_sname = tempfile.mkstemp(prefix="atomic_qt_struct_", suffix=".json")
+            os.close(tmp_sfd)
+            spath = Path(tmp_sname)
+            spath.write_text(json.dumps(self._structure_cache), encoding="utf-8")
+            self._temp_view_files.append(spath)
+            eff_input = str(spath)
+            eff_rep = (1, 1, 1)
+
+        if self._vp_scene is not None:
+            vd = self._vp_scene.to_view_dict(cfg.resolution[0], cfg.resolution[1])
+            tmp_vfd, tmp_vname = tempfile.mkstemp(prefix="atomic_qt_view_", suffix=".json")
+            os.close(tmp_vfd)
+            vp_path = Path(tmp_vname)
+            vp_path.write_text(json.dumps(vd, indent=2), encoding="utf-8")
+            self._temp_view_files.append(vp_path)
+            v_mode, v_file = "file", str(vp_path)
+        else:
+            v_mode, v_file = cfg.view_mode, cfg.view_file
+
+        return GuiRenderConfig(
+            input_path=eff_input,
+            output_path=cfg.output_path,
+            style=eff_style,
+            view_mode=v_mode,
+            view_preset=cfg.view_preset,
+            view_file=v_file,
+            fit_view=False,
+            type_map=cfg.type_map,
+            replicate=eff_rep,
+            wrap=cfg.wrap,
+            crop_z_mode=cfg.crop_z_mode,
+            crop_z_custom=cfg.crop_z_custom,
+            bonds=cfg.bonds,
+            bond_color=cfg.bond_color,
+            radius_scale=cfg.radius_scale,
+            show_cell=cfg.show_cell,
+            resolution=cfg.resolution,
+            samples=cfg.samples,
+            blender_exe=cfg.blender_exe,
+            save_blend=cfg.save_blend,
+        )
+
+    def _popen_cli(self, cli_args: list[str]) -> subprocess.Popen[str]:
+        cmd = [sys.executable, "-m", "atmos_studio.cli", *cli_args]
+        kwargs: dict[str, Any] = {
+            "stdout": _win_attr("subprocess", subprocess).PIPE,
+            "stderr": _win_attr("subprocess", subprocess).STDOUT,
+            "text": True,
+            "bufsize": 1,
+        }
+        flags = getattr(_win_attr("subprocess", subprocess), "CREATE_NO_WINDOW", 0)
+        if flags:
+            kwargs["creationflags"] = flags
+        return _win_attr("subprocess", subprocess).Popen(cmd, **kwargs)
+
+    def _set_busy(self, busy: bool, status_text: str) -> None:
+        self._busy = busy
+        self.btn_render.setEnabled(not busy)
+        if hasattr(self, "btn_render_menu"):
+            self.btn_render_menu.setEnabled(not busy)
+        for act_attr in ("_act_render_png", "_act_render_panel", "_act_render_batch", "_act_open_blender"):
+            act_obj = getattr(self, act_attr, None)
+            if act_obj is not None:
+                act_obj.setEnabled(not busy)
+        if busy:
+            self._toast_timer.stop()
+            self.lbl_status.setText(status_text)
+            self.render_progress.setRange(0, 0)
+            self.render_progress.show()
+            self.btn_cancel_render.show()
+            if hasattr(self, "status_toast"):
+                self.status_toast.show()
+                self._reposition_canvas_overlays()
+        else:
+            self.render_progress.hide()
+            self.btn_cancel_render.hide()
+            if status_text.strip():
+                self._flash_status(status_text, 2600)
+            elif hasattr(self, "status_toast"):
+                self.status_toast.hide()
+
+    def _on_cancel_render(self) -> None:
+        self._render_cancelled = True
+        self._written_struct_version = -1
+        self._queued_struct_token = None
+        proc = self._active_render_proc
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+            except Exception:
+                pass
+        if hasattr(self._preview_worker, "cancel_active"):
+            try:
+                self._preview_worker.cancel_active()
+            except Exception:
+                pass
+        self._append_log("Render cancelled by user.")
+        self.lbl_status.setText("Cancelling render...")
+
+    def _ensure_blender_ready(self) -> str | None:
+        raw = self.entry_blender.text().strip()
+        if raw and Path(raw).expanduser().is_file():
+            return str(Path(raw).expanduser())
+        try:
+            exe = str(_win_attr("find_blender_executable", find_blender_executable)())
+            self.entry_blender.setText(exe)
+            return exe
+        except FileNotFoundError:
+            _win_attr("QMessageBox", QMessageBox).warning(
+                self,
+                "Blender Not Found",
+                "Could not locate Blender executable. Set the Blender path in the Render tab first.",
+            )
+            return None
+
+    def _on_render(self) -> None:
+        blender_ready_exe = self._ensure_blender_ready()
+        if self._busy or blender_ready_exe is None:
+            return
+        try:
+            cfg = self._collect_config()
+            in_path = _win_attr("validate_gui_config", validate_gui_config)(cfg)
+            cli_cfg = self._effective_cfg_for_cli(cfg)
+        except Exception as exc:
+            _win_attr("QMessageBox", QMessageBox).critical(self, "Invalid Configuration", str(exc))
+            return
+
+        out_png = Path(cfg.output_path).expanduser() if cfg.output_path.strip() else in_path.with_suffix(".png")
+        self.entry_output.setText(str(out_png))
+        args = _win_attr("build_render_cli_args", build_render_cli_args)(cli_cfg, out_png=out_png)
+        if "--raw-rgba" not in args:
+            args.append("--raw-rgba")
+        snap_vp = None
+        if self._vp_scene is not None:
+            snap_vp = copy.copy(self._vp_scene)
+            snap_vp.quat = tuple(self._vp_scene.quat)
+            snap_vp.target = self._vp_scene.target.copy()
+            snap_vp.axes_pos = tuple(self._vp_scene.axes_pos)
+            snap_vp.legend_pos = tuple(self._vp_scene.legend_pos)
+            snap_vp.light_sources = [dict(lc) for lc in self._vp_scene.light_sources]
+            snap_vp.selected_atoms = set(self._vp_scene.selected_atoms)
+            snap_vp.selection_order = list(self._vp_scene.selection_order)
+            snap_vp.annotations = copy.deepcopy(self._vp_scene.annotations)
+        self._last_highres_render = None
+        self._render_snap = {
+            "vp": snap_vp,
+            "res_w": int(self._res_w),
+            "res_h": int(self._res_h),
+            "dpi": int(self._target_dpi),
+            "save_bg": self.save_bg_mode,
+            "custom_save_bg_image": self._custom_save_bg_pil if self._custom_save_bg_pil is not None else self._custom_bg_pil,
+            "dark_backdrop": self._is_dark_backdrop(),
+            "scale_bar": bool(self.chk_scale_bar.isChecked()),
+            "show_axes": bool(self.chk_show_axes.isChecked()),
+            "labels": bool(self.chk_labels.isChecked()),
+            "show_legend": bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
+            "sel_outline": bool(self._selected_atoms and self.chk_selection_outline.isChecked()),
+        }
+        self._task_start = time.monotonic()
+        self._render_cancelled = False
+        self._set_busy(True, "Running High-Res Cycles render...")
+        self._append_log(f"$ atmos {' '.join(args)}")
+
+        use_warm = (
+            isinstance(self._preview_worker, _win_attr("BlenderPreviewWorker", BlenderPreviewWorker))
+            and hasattr(self._preview_worker, "render_final")
+            and not cli_cfg.save_blend
+            and Path(cli_cfg.input_path).suffix.lower() == ".json"
+            and tuple(cli_cfg.replicate) == (1, 1, 1)
+        )
+        warm_payload: dict[str, Any] | None = None
+        if use_warm:
+            try:
+                style_arg = str(_win_attr("resolve_style_path", resolve_style_path)(cli_cfg.style))
+                base_style_path = _win_attr("resolve_style_path", resolve_style_path)(cfg.style)
+                base_style_mtime = base_style_path.stat().st_mtime if base_style_path.is_file() else 0.0
+                fin_key = self.combo_texture.currentText().strip().lower()
+                view_arg = cli_cfg.view_file if cli_cfg.view_mode == "file" else cli_cfg.view_preset
+                crop_z_val = (
+                    "auto"
+                    if cli_cfg.crop_z_mode == "auto"
+                    else (cli_cfg.crop_z_custom if cli_cfg.crop_z_mode == "custom" else None)
+                )
+                geom_key, scene_key = self._build_preview_cache_keys(
+                    base_style_path=base_style_path,
+                    style_mtime=base_style_mtime,
+                    r_scale=float(cli_cfg.radius_scale),
+                    b_mode=cli_cfg.bonds,
+                    b_col=cli_cfg.bond_color,
+                    show_cell=bool(cli_cfg.show_cell),
+                    dark_cell=(self.save_bg_mode == "dark"),
+                    crop_z=crop_z_val,
+                    fin_key=fin_key,
+                )
+                self._preview_seq += 1
+                warm_payload = {
+                    "action": "render",
+                    "mode": "final",
+                    "seq": self._preview_seq,
+                    "blender_exe": blender_ready_exe,
+                    "geom_key": geom_key,
+                    "scene_key": scene_key,
+                    "structure": str(Path(cli_cfg.input_path).resolve()),
+                    "style": style_arg,
+                    "crop_z": crop_z_val,
+                    "resolution": [int(cli_cfg.resolution[0]), int(cli_cfg.resolution[1])],
+                    "samples": int(cli_cfg.samples),
+                    "bonds": None if cli_cfg.bonds == "style" else cli_cfg.bonds,
+                    "bond_color": None if cli_cfg.bond_color == "style" else cli_cfg.bond_color,
+                    "radius_scale": float(cli_cfg.radius_scale),
+                    "no_cell": not bool(cli_cfg.show_cell),
+                    "fit_view": bool(cli_cfg.fit_view),
+                    "view": view_arg,
+                    "out": str(out_png.resolve()),
+                }
+            except Exception:
+                warm_payload = None
+
+        if warm_payload is not None:
+            self._written_struct_version = -1
+            self._queued_struct_token = None
+
+        def worker() -> None:
+            if warm_payload is not None:
+                rc = self._preview_worker.render_final(
+                    warm_payload,
+                    on_log=lambda line: self._bridge.render_log.emit(line),
+                )
+                self._bridge.render_done.emit("render", int(rc), str(out_png))
+                return
+            proc = self._popen_cli(args)
+            self._active_render_proc = proc
+            try:
+                assert proc.stdout is not None
+                for raw_line in proc.stdout:
+                    self._bridge.render_log.emit(raw_line.rstrip())
+                rc = proc.wait()
+            finally:
+                if proc.stdout is not None:
+                    try:
+                        proc.stdout.close()
+                    except Exception:
+                        pass
+                if self._active_render_proc is proc:
+                    self._active_render_proc = None
+            self._bridge.render_done.emit("render", int(rc), str(out_png))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _composite_and_save_highres(self, raw_img: Any, target_path: Path, rs: dict[str, Any]) -> None:
+        """Composite High-Res PNG overlays, save to disk, and display clean unbaked preview."""
+        rvp = rs.get("vp", self._vp_scene)
+        r_w = int(rs.get("res_w", self._res_w))
+        r_h = int(rs.get("res_h", self._res_h))
+        r_dpi = int(rs.get("dpi", self._target_dpi))
+        save_bg = str(rs.get("save_bg", self.save_bg_mode))
+        overlay_dark = (
+            (save_bg == "dark")
+            if save_bg in ("dark", "white")
+            else bool(rs.get("dark_backdrop", self._is_dark_backdrop()))
+        )
+
+        preview_base = raw_img.copy()
+        if rvp is not None and rvp.light_sources:
+            preview_base = render_emitter_glow_underlay(preview_base, rvp, preview_base.width, preview_base.height)
+
+        out_img = preview_base.copy()
+        if rs.get("scale_bar", self.chk_scale_bar.isChecked()) and rvp is not None:
+            render_scale_bar_overlay(out_img, rvp.ortho_scale, r_w, r_h, dark_backdrop=overlay_dark)
+        if rs.get("show_axes", self.chk_show_axes.isChecked()):
+            q = rvp.quat if rvp is not None else (1.0, 0.0, 0.0, 0.0)
+            cv = rvp.cell_vecs if (rvp is not None and rvp.has_cell) else None
+            ax_pos = tuple(rvp.axes_pos) if rvp is not None else (0.12, 0.86)
+            render_reference_axes_overlay(
+                out_img,
+                q,
+                axes_pos=ax_pos,
+                show_labels=True,
+                dark_backdrop=overlay_dark,
+                cell_vecs=cv,
+                show_disc=False,
+            )
+        draw_lbls = bool(rs.get("labels", self.chk_labels.isChecked()))
+        draw_sel = bool(rs.get("sel_outline", self._selected_atoms and self.chk_selection_outline.isChecked()))
+        if rvp is not None and (draw_lbls or draw_sel):
+            render_atom_labels_and_selection_overlay(
+                out_img,
+                rvp,
+                r_w,
+                r_h,
+                draw_labels=draw_lbls,
+                draw_selection=draw_sel,
+            )
+        if rvp is not None and getattr(rvp, "annotations", None):
+            render_annotations_overlay(
+                out_img,
+                rvp,
+                r_w,
+                r_h,
+                dark_backdrop=overlay_dark,
+            )
+        if rvp is not None and bool(rs.get("show_legend", False)):
+            render_legend_overlay(
+                out_img,
+                rvp,
+                r_w,
+                r_h,
+                dark_backdrop=overlay_dark,
+                legend_pos=getattr(rvp, "legend_pos", (0.03, 0.03)),
+            )
+        final_img = _win_attr("composite_export_background", composite_export_background)(
+            out_img,
+            save_bg,
+            custom_bg_image=rs.get("custom_save_bg_image"),
+        )
+        final_img.save(target_path, format="PNG", dpi=(r_dpi, r_dpi))
+        self.viewport.set_blender_preview(preview_base, baked_overlays=False)
+        self._last_highres_render = {
+            "raw_img": raw_img,
+            "final_img": final_img,
+            "target_path": target_path,
+            "snap": dict(rs),
+        }
+
+    def _on_render_done(self, mode: str, rc: int, target_str: str) -> None:
+        elapsed = time.monotonic() - self._task_start
+        target_path = Path(target_str)
+        if self._render_cancelled and rc != 0:
+            self._set_busy(False, f"Cancelled after {elapsed:.1f}s")
+            return
+        if rc != 0:
+            self._set_busy(False, f"Render failed (exit {rc}) after {elapsed:.1f}s")
+            _win_attr("QMessageBox", QMessageBox).critical(self, "Render Failed", f"Blender CLI exited with status {rc}. Open Log for details.")
+            return
+        if mode == "render":
+            self._preview_seq += 1
+            rs = dict(self._render_snap or {})
+            r_w = int(rs.get("res_w", self._res_w))
+            r_h = int(rs.get("res_h", self._res_h))
+            r_dpi = int(rs.get("dpi", self._target_dpi))
+            composed_ok = False
+            if target_path.is_file():
+                try:
+                    from PIL import Image
+
+                    raw_img = Image.open(target_path).convert("RGBA")
+                    self._composite_and_save_highres(raw_img, target_path, rs)
+                    composed_ok = True
+                except Exception as exc:
+                    self._append_log(f"Post-process warning: {exc}")
+                    self._flash_status(f"Post-process warning: {exc}", 3600)
+                finally:
+                    self._render_snap = None
+            self._set_busy(False, f"Rendered {target_path.name} in {elapsed:.1f}s ({r_dpi} DPI)")
+            if composed_ok and hasattr(self, "review_strip") and target_path.is_file():
+                self.lbl_review_info.setText(
+                    f'<span style="color:#8B98A5;">Saved </span>'
+                    f'<span style="color:#EEF3F7; font-weight:600;">{html.escape(target_path.name)}</span>'
+                    f'<span style="color:#8B98A5;"> &nbsp;·&nbsp; {r_w}×{r_h} &nbsp;·&nbsp; {r_dpi} DPI</span>'
+                )
+                self._review_active = True
+                self._sync_bottom_pills()
+        elif mode == "open_blender":
+            self._set_busy(False, f"Opening {target_path.name} in Blender...")
+            _win_attr("subprocess", subprocess).Popen([self._pending_blender_exe, str(target_path)])
+
+    def _on_render_top_side_panel(self) -> None:
+        if self._busy or self._ensure_blender_ready() is None:
+            return
+        try:
+            cfg = self._collect_config()
+            in_path = _win_attr("validate_gui_config", validate_gui_config)(cfg)
+            cli_cfg = self._effective_cfg_for_cli(cfg)
+        except Exception as exc:
+            _win_attr("QMessageBox", QMessageBox).critical(self, "Invalid Configuration", str(exc))
+            return
+
+        base_out = Path(cfg.output_path).expanduser() if cfg.output_path.strip() else in_path.with_suffix(".png")
+        panel_png = base_out.with_name(f"{base_out.stem}_panel.png")
+        save_bg = self.save_bg_mode
+        panel_custom_bg = self._custom_save_bg_pil if self._custom_save_bg_pil is not None else self._custom_bg_pil
+        dark_bg = (
+            bool(getattr(self.viewport, "_custom_bg_is_dark", True))
+            if save_bg == "image"
+            else (save_bg != "white")
+        )
+        transparent_panel = save_bg in ("transparent", "image")
+        panel_struct = dict(self._structure_cache) if self._structure_cache is not None else None
+        panel_style = self._resolve_style_dict(for_dark_bg=dark_bg) if panel_struct else None
+        panel_crop_z = self._parse_crop_z_tuple()
+        panel_scale_bar = bool(self.chk_scale_bar.isChecked())
+        panel_show_axes = bool(self.chk_show_axes.isChecked())
+        panel_labels = bool(self.chk_labels.isChecked())
+        panel_show_legend = bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False
+        panel_axes_pos = tuple(self._vp_scene.axes_pos) if self._vp_scene is not None else (0.12, 0.86)
+        panel_dpi = int(self._target_dpi)
+        panel_blender_exe = str(self._ensure_blender_ready() or "")
+        panel_geom_key = panel_scene_key = panel_style_arg = ""
+        use_warm_panel = (
+            isinstance(self._preview_worker, _win_attr("BlenderPreviewWorker", BlenderPreviewWorker))
+            and hasattr(self._preview_worker, "render_final")
+            and panel_struct is not None
+            and bool(panel_blender_exe)
+        )
+        if use_warm_panel:
+            try:
+                base_style_path = _win_attr("resolve_style_path", resolve_style_path)(cfg.style)
+                base_style_mtime = base_style_path.stat().st_mtime if base_style_path.is_file() else 0.0
+                fin_key = self.combo_texture.currentText().strip().lower()
+                crop_z_val = (
+                    "auto"
+                    if cli_cfg.crop_z_mode == "auto"
+                    else (cli_cfg.crop_z_custom if cli_cfg.crop_z_mode == "custom" else None)
+                )
+                panel_geom_key, panel_scene_key = self._build_preview_cache_keys(
+                    base_style_path=base_style_path,
+                    style_mtime=base_style_mtime,
+                    r_scale=float(cli_cfg.radius_scale),
+                    b_mode=cli_cfg.bonds,
+                    b_col=cli_cfg.bond_color,
+                    show_cell=bool(cli_cfg.show_cell),
+                    dark_cell=(save_bg == "dark"),
+                    crop_z=crop_z_val,
+                    fin_key=fin_key,
+                )
+                panel_style_arg = str(_win_attr("resolve_style_path", resolve_style_path)(cli_cfg.style))
+            except Exception:
+                use_warm_panel = False
+
+        if use_warm_panel:
+            self._written_struct_version = -1
+            self._queued_struct_token = None
+        self._task_start = time.monotonic()
+        self._render_cancelled = False
+        self._set_busy(True, "Rendering Top + Side panel...")
+
+        def worker() -> None:
+            from PIL import Image
+
+            with tempfile.TemporaryDirectory(prefix="atomic_qt_panel_") as tmp_dir:
+                tmp_p = Path(tmp_dir)
+                top_png, side_png = tmp_p / "top.png", tmp_p / "side.png"
+                warm_struct_path = tmp_p / "panel_struct.json"
+                if use_warm_panel and panel_struct is not None:
+                    warm_struct_path.write_text(json.dumps(panel_struct, separators=(",", ":")), encoding="utf-8")
+                crop_z_val = (
+                    "auto"
+                    if cli_cfg.crop_z_mode == "auto"
+                    else (cli_cfg.crop_z_custom if cli_cfg.crop_z_mode == "custom" else None)
+                )
+                for preset, out_p in (("c", top_png), ("side-oblique", side_png)):
+                    if self._render_cancelled:
+                        self._bridge.panel_done.emit(1, str(panel_png), "Cancelled")
+                        return
+                    rc = 1
+                    if use_warm_panel:
+                        self._preview_seq += 1
+                        rc = self._preview_worker.render_final(
+                            {
+                                "action": "render",
+                                "mode": "final",
+                                "seq": self._preview_seq,
+                                "blender_exe": panel_blender_exe,
+                                "geom_key": panel_geom_key,
+                                "scene_key": panel_scene_key,
+                                "structure": str(warm_struct_path),
+                                "style": panel_style_arg,
+                                "crop_z": crop_z_val,
+                                "resolution": [int(cli_cfg.resolution[0]), int(cli_cfg.resolution[1])],
+                                "samples": int(cli_cfg.samples),
+                                "bonds": None if cli_cfg.bonds == "style" else cli_cfg.bonds,
+                                "bond_color": None if cli_cfg.bond_color == "style" else cli_cfg.bond_color,
+                                "radius_scale": float(cli_cfg.radius_scale),
+                                "no_cell": not bool(cli_cfg.show_cell),
+                                "fit_view": True,
+                                "view": preset,
+                                "out": str(out_p.resolve()),
+                            },
+                            on_log=lambda line: self._bridge.render_log.emit(line),
+                        )
+                    if rc != 0 and not self._render_cancelled:
+                        c = GuiRenderConfig(
+                            input_path=cli_cfg.input_path,
+                            output_path=str(out_p),
+                            style=cli_cfg.style,
+                            view_mode="preset",
+                            view_preset=preset,
+                            fit_view=True,
+                            replicate=cli_cfg.replicate,
+                            wrap=cli_cfg.wrap,
+                            crop_z_mode=cli_cfg.crop_z_mode,
+                            crop_z_custom=cli_cfg.crop_z_custom,
+                            bonds=cli_cfg.bonds,
+                            bond_color=cli_cfg.bond_color,
+                            radius_scale=cli_cfg.radius_scale,
+                            show_cell=cli_cfg.show_cell,
+                            resolution=cli_cfg.resolution,
+                            samples=cli_cfg.samples,
+                            blender_exe=cli_cfg.blender_exe,
+                        )
+                        panel_args = _win_attr("build_render_cli_args", build_render_cli_args)(c, out_png=out_p)
+                        if "--raw-rgba" not in panel_args:
+                            panel_args.append("--raw-rgba")
+                        proc = self._popen_cli(panel_args)
+                        self._active_render_proc = proc
+                        try:
+                            assert proc.stdout is not None
+                            for line in proc.stdout:
+                                self._bridge.render_log.emit(line.rstrip())
+                            rc = proc.wait()
+                        finally:
+                            if proc.stdout is not None:
+                                try:
+                                    proc.stdout.close()
+                                except Exception:
+                                    pass
+                            if self._active_render_proc is proc:
+                                self._active_render_proc = None
+                    if rc != 0 or self._render_cancelled:
+                        msg = "Cancelled" if self._render_cancelled else f"Panel render exited with status {rc}"
+                        self._bridge.panel_done.emit(int(rc if rc != 0 else 1), str(panel_png), msg)
+                        return
+                top_img = Image.open(top_png).convert("RGBA")
+                side_img = Image.open(side_png).convert("RGBA")
+                need_panel_vp = (
+                    panel_struct is not None
+                    and panel_style is not None
+                    and (
+                        bool(panel_struct.get("light_sources"))
+                        or bool(panel_struct.get("annotations"))
+                        or bool(panel_style.get("annotations"))
+                        or panel_scale_bar
+                        or panel_show_axes
+                        or panel_labels
+                        or panel_show_legend
+                    )
+                )
+                if need_panel_vp and panel_struct is not None and panel_style is not None:
+                    for preset, img in (("c", top_img), ("side-oblique", side_img)):
+                        vp_p = ViewportScene.from_neutral_dict(
+                            panel_struct,
+                            style=panel_style,
+                            radius_scale=cli_cfg.radius_scale,
+                            bonds_mode="none",
+                            bond_color=cli_cfg.bond_color,
+                            show_cell=bool(cli_cfg.show_cell),
+                            dark_backdrop=dark_bg,
+                        )
+                        cell = vp_p.cell_vecs if vp_p.has_cell else None
+                        vp_p.fit_camera(
+                            quat=preset_to_quat(preset, cell),
+                            aspect=img.width / max(1, img.height),
+                            crop_z=panel_crop_z,
+                        )
+                        if vp_p.light_sources:
+                            img = render_emitter_glow_underlay(img, vp_p, img.width, img.height)
+                        if panel_scale_bar:
+                            render_scale_bar_overlay(img, vp_p.ortho_scale, img.width, img.height, dark_backdrop=dark_bg)
+                        if panel_show_axes:
+                            render_reference_axes_overlay(
+                                img,
+                                vp_p.quat,
+                                axes_pos=panel_axes_pos,
+                                show_labels=True,
+                                dark_backdrop=dark_bg,
+                                cell_vecs=vp_p.cell_vecs if vp_p.has_cell else None,
+                                show_disc=False,
+                            )
+                        if panel_labels:
+                            render_atom_labels_and_selection_overlay(
+                                img,
+                                vp_p,
+                                img.width,
+                                img.height,
+                                draw_labels=True,
+                                draw_selection=False,
+                            )
+                        if getattr(vp_p, "annotations", None):
+                            render_annotations_overlay(
+                                img,
+                                vp_p,
+                                img.width,
+                                img.height,
+                                dark_backdrop=dark_bg,
+                            )
+                        if panel_show_legend:
+                            render_legend_overlay(
+                                img,
+                                vp_p,
+                                img.width,
+                                img.height,
+                                dark_backdrop=dark_bg,
+                            )
+                        if preset == "c":
+                            top_img = img
+                        else:
+                            side_img = img
+                panel_img = compose_dual_view_panel(
+                    top_img,
+                    side_img,
+                    dark_backdrop=dark_bg,
+                    transparent_bg=transparent_panel,
+                )
+                _win_attr("composite_export_background", composite_export_background)(panel_img, save_bg, custom_bg_image=panel_custom_bg).save(
+                    panel_png,
+                    format="PNG",
+                    dpi=(panel_dpi, panel_dpi),
+                )
+                self._bridge.panel_done.emit(0, str(panel_png), "")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_panel_done(self, rc: int, panel_str: str, err: str) -> None:
+        elapsed = time.monotonic() - self._task_start
+        p = Path(panel_str)
+        if rc != 0:
+            self._set_busy(False, f"Panel failed after {elapsed:.1f}s")
+            _win_attr("QMessageBox", QMessageBox).critical(self, "Panel Render Failed", err)
+            return
+        self._set_busy(False, f"Saved panel {p.name} in {elapsed:.1f}s")
+        self._last_highres_render = None
+        panel_loaded = False
+        try:
+            from PIL import Image
+
+            panel_pil = Image.open(p).convert("RGBA")
+            self.viewport.set_blender_preview(panel_pil, baked_overlays=True)
+            self._last_highres_render = {"final_img": panel_pil, "target_path": p}
+            panel_loaded = True
+        except Exception as exc:
+            self._append_log(f"Panel preview warning: {exc}")
+        if panel_loaded and hasattr(self, "review_strip") and p.is_file():
+            self.lbl_review_info.setText(
+                f'<span style="color:#8B98A5;">Saved </span>'
+                f'<span style="color:#EEF3F7; font-weight:600;">{html.escape(p.name)}</span>'
+                f'<span style="color:#8B98A5;"> &nbsp;·&nbsp; Top+Side &nbsp;·&nbsp; {self._target_dpi} DPI</span>'
+            )
+            self._review_active = True
+            self._sync_bottom_pills()
+
+    def _on_batch_render(self) -> None:
+        if self._busy or self._ensure_blender_ready() is None:
+            return
+        files, _ = _win_attr("QFileDialog", QFileDialog).getOpenFileNames(
+            self,
+            "Select Structure Files for Batch Render",
+            "",
+            "Structure files (*.cif *.vasp *.xyz *.extxyz *.data *.lmp *.json);;All files (*.*)",
+        )
+        if not files:
+            return
+        out_dir = _win_attr("QFileDialog", QFileDialog).getExistingDirectory(self, "Select Batch Output Folder")
+        if not out_dir:
+            return
+        cfg = self._collect_config()
+        in_paths = [Path(f) for f in files]
+        out_paths = _win_attr("resolve_batch_output_paths", resolve_batch_output_paths)(in_paths, Path(out_dir))
+        self._task_start = time.monotonic()
+        self._render_cancelled = False
+        self._set_busy(True, f"Batch rendering 0/{len(in_paths)}...")
+
+        save_bg = self.save_bg_mode
+        batch_custom_bg = self._custom_save_bg_pil if self._custom_save_bg_pil is not None else self._custom_bg_pil
+        eff_style = cfg.style
+        fin_key = self.combo_texture.currentText().strip().lower()
+        save_dark_cell = save_bg == "dark" or (save_bg == "image" and self._is_dark_backdrop())
+        pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
+        poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
+        vec_mod = (
+            hasattr(self, "combo_vectors") and self.combo_vectors.currentText().strip().lower() != "none"
+        ) or (
+            hasattr(self, "slider_vector_scale") and self.slider_vector_scale.value() != 100
+        )
+        cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
+        key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
+        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or cell_override or key_light_mod:
+            st_p = Path(self._preview_tmp_dir.name) / "batch_style.json"
+            st_p.write_text(json.dumps(self._resolve_style_dict(for_dark_bg=save_dark_cell), indent=2), encoding="utf-8")
+            eff_style = str(st_p)
+
+        use_warm_batch = (
+            isinstance(self._preview_worker, _win_attr("BlenderPreviewWorker", BlenderPreviewWorker))
+            and hasattr(self._preview_worker, "render_final")
+            and bool(cfg.blender_exe)
+        )
+        batch_style_resolved = str(_win_attr("resolve_style_path", resolve_style_path)(eff_style)) if use_warm_batch else eff_style
+        batch_view_arg: str | dict[str, Any] = cfg.view_file if cfg.view_mode == "file" else cfg.view_preset
+        batch_crop_z = (
+            "auto"
+            if cfg.crop_z_mode == "auto"
+            else (cfg.crop_z_custom if cfg.crop_z_mode == "custom" else None)
+        )
+
+        if use_warm_batch:
+            self._written_struct_version = -1
+            self._queued_struct_token = None
+
+        def worker() -> None:
+            from PIL import Image
+
+            done_cnt = 0
+            last_png = ""
+            for b_idx, (inp, outp) in enumerate(zip(in_paths, out_paths)):
+                if self._render_cancelled:
+                    self._bridge.batch_done.emit(1, done_cnt, len(in_paths), last_png)
+                    return
+                rc = 1
+                if use_warm_batch:
+                    try:
+                        from atmos_studio.convert import convert_file
+
+                        b_json = Path(self._preview_tmp_dir.name) / f"batch_item_{b_idx}.json"
+                        convert_file(
+                            inp,
+                            b_json,
+                            type_map=cfg.type_map or None,
+                            replicate=cfg.replicate,
+                            wrap=cfg.wrap,
+                        )
+                        b_geom_key = f"batch:{inp.resolve()}:{b_idx}:{cfg.replicate}:{cfg.wrap}:{eff_style}"
+                        self._preview_seq += 1
+                        rc = self._preview_worker.render_final(
+                            {
+                                "action": "render",
+                                "mode": "final",
+                                "seq": self._preview_seq,
+                                "blender_exe": cfg.blender_exe,
+                                "geom_key": b_geom_key,
+                                "scene_key": b_geom_key,
+                                "structure": str(b_json),
+                                "style": batch_style_resolved,
+                                "crop_z": batch_crop_z,
+                                "resolution": [int(cfg.resolution[0]), int(cfg.resolution[1])],
+                                "samples": int(cfg.samples),
+                                "bonds": None if cfg.bonds == "style" else cfg.bonds,
+                                "bond_color": None if cfg.bond_color == "style" else cfg.bond_color,
+                                "radius_scale": float(cfg.radius_scale),
+                                "no_cell": not bool(cfg.show_cell),
+                                "fit_view": False,
+                                "view": batch_view_arg,
+                                "out": str(outp.resolve()),
+                            },
+                            on_log=lambda line: self._bridge.render_log.emit(line),
+                        )
+                    except Exception:
+                        rc = 1
+                if rc != 0 and not self._render_cancelled:
+                    c = GuiRenderConfig(
+                        input_path=str(inp),
+                        output_path=str(outp),
+                        style=eff_style,
+                        view_mode=cfg.view_mode,
+                        view_preset=cfg.view_preset,
+                        view_file=cfg.view_file,
+                        type_map=cfg.type_map,
+                        replicate=cfg.replicate,
+                        wrap=cfg.wrap,
+                        crop_z_mode=cfg.crop_z_mode,
+                        crop_z_custom=cfg.crop_z_custom,
+                        bonds=cfg.bonds,
+                        bond_color=cfg.bond_color,
+                        radius_scale=cfg.radius_scale,
+                        show_cell=cfg.show_cell,
+                        resolution=cfg.resolution,
+                        samples=cfg.samples,
+                        blender_exe=cfg.blender_exe,
+                    )
+                    batch_args = _win_attr("build_render_cli_args", build_render_cli_args)(c, out_png=outp)
+                    if "--raw-rgba" not in batch_args:
+                        batch_args.append("--raw-rgba")
+                    proc = self._popen_cli(batch_args)
+                    self._active_render_proc = proc
+                    try:
+                        assert proc.stdout is not None
+                        for line in proc.stdout:
+                            self._bridge.render_log.emit(line.rstrip())
+                        rc = proc.wait()
+                    finally:
+                        if proc.stdout is not None:
+                            try:
+                                proc.stdout.close()
+                            except Exception:
+                                pass
+                        if self._active_render_proc is proc:
+                            self._active_render_proc = None
+                if rc != 0 or self._render_cancelled:
+                    self._bridge.batch_done.emit(int(rc if rc != 0 else 1), done_cnt, len(in_paths), last_png)
+                    return
+                if outp.is_file():
+                    if save_bg != "transparent":
+                        _win_attr("composite_export_background", composite_export_background)(Image.open(outp), save_bg, custom_bg_image=batch_custom_bg).save(
+                            outp,
+                            format="PNG",
+                            dpi=(self._target_dpi, self._target_dpi),
+                        )
+                    else:
+                        _win_attr("embed_png_dpi", embed_png_dpi)(outp, self._target_dpi)
+                done_cnt += 1
+                last_png = str(outp)
+            self._bridge.batch_done.emit(0, done_cnt, len(in_paths), last_png)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_batch_done(self, rc: int, done_cnt: int, total_cnt: int, last_png: str) -> None:
+        elapsed = time.monotonic() - self._task_start
+        if rc != 0:
+            self._set_busy(False, f"Batch failed at {done_cnt + 1}/{total_cnt} after {elapsed:.1f}s")
+            _win_attr("QMessageBox", QMessageBox).critical(self, "Batch Render Failed", f"Stopped after {done_cnt}/{total_cnt} files.")
+            return
+        self._set_busy(False, f"Batch rendered {done_cnt}/{total_cnt} PNGs in {elapsed:.1f}s")
+        if last_png and Path(last_png).is_file():
+            try:
+                from PIL import Image
+
+                self.viewport.set_blender_preview(Image.open(last_png).convert("RGBA"))
+            except Exception:
+                pass
+
+    def _on_open_in_blender(self) -> None:
+        if self._busy:
+            return
+        exe = self._ensure_blender_ready()
+        if exe is None:
+            return
+        try:
+            cfg = self._collect_config()
+            in_path = _win_attr("validate_gui_config", validate_gui_config)(cfg)
+            cli_cfg = self._effective_cfg_for_cli(cfg)
+        except Exception as exc:
+            _win_attr("QMessageBox", QMessageBox).critical(self, "Cannot Open in Blender", str(exc))
+            return
+
+        base = Path(cfg.output_path).expanduser() if cfg.output_path.strip() else in_path
+        blend_path = base.with_suffix(".blend")
+        args = _win_attr("build_render_cli_args", build_render_cli_args)(cli_cfg, out_png=None, save_blend=blend_path)
+        self._pending_blender_exe = exe
+        self._task_start = time.monotonic()
+        self._set_busy(True, "Generating .blend scene...")
+
+        def worker() -> None:
+            proc = self._popen_cli(args)
+            self._active_render_proc = proc
+            try:
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    self._bridge.render_log.emit(line.rstrip())
+                rc = proc.wait()
+            finally:
+                if self._active_render_proc is proc:
+                    self._active_render_proc = None
+            self._bridge.render_done.emit("open_blender", int(rc), str(blend_path))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_open_folder(self) -> None:
+        target = self.entry_output.text().strip() or extract_input_path(self.entry_input.text())
+        if not target:
+            _win_attr("QMessageBox", QMessageBox).information(self, "Open Folder", "No input or output path selected yet.")
+            return
+        folder = Path(target).expanduser().resolve().parent
+        if folder.is_dir():
+            _win_attr("_open_folder", _open_folder)(folder)

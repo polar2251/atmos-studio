@@ -1031,19 +1031,67 @@ class TestQtGui(unittest.TestCase):
             vd_persp = win._vp_scene.to_view_dict(1400, 1400)
             self.assertEqual(vd_persp["camera_type"], "PERSP")
 
-            # 4. _written_struct_version prevents rewriting structure JSON on consecutive requests
+            # 4. Async structure JSON contract: UI queues snapshot without blocking, worker writes once per token
             with tempfile.TemporaryDirectory() as tmp:
+                import io as _io
+                import time as _time
+                from atmos_studio.core.preview_worker import BlenderPreviewWorker
+
                 fake_b = Path(tmp) / "blender_stub.exe"
                 fake_b.write_text("stub", encoding="utf-8")
                 win.entry_blender.setText(str(fake_b))
                 win.chk_auto_preview.setChecked(True)
+                win._written_struct_version = -1
+                win._queued_struct_token = None
+                reqs.clear()
                 win._request_blender_preview()
                 ver_path = Path(reqs[-1]["structure"])
-                self.assertTrue(ver_path.is_file())
-                # Wait briefly or set mtime sentinel to detect any rewrite
-                os.utime(ver_path, (1_700_000_000, 1_700_000_000))
+                self.assertFalse(ver_path.exists())
+                self.assertIn("structure_snapshot", reqs[-1])
+
                 win._request_blender_preview()
-                self.assertEqual(int(ver_path.stat().st_mtime), 1_700_000_000)
+                self.assertNotIn("structure_snapshot", reqs[-1])
+
+                class _FakePreviewProc:
+                    def __init__(self) -> None:
+                        self.stdin = _io.StringIO()
+                        self.stdout = _io.StringIO("PREVIEW_DONE 1 out.png\nPREVIEW_DONE 2 out.png\n")
+                        self.stderr = _io.StringIO()
+
+                    def poll(self) -> None:
+                        return None
+
+                    def kill(self) -> None:
+                        pass
+
+                    def wait(self, timeout: float = 0) -> int:
+                        return 0
+
+                done_seqs: list[int] = []
+                real_worker = BlenderPreviewWorker(
+                    on_done=lambda seq, _p: done_seqs.append(seq),
+                    on_error=lambda _seq, _m: None,
+                )
+                fake_p = _FakePreviewProc()
+                real_worker._ensure_proc = lambda _exe: fake_p  # type: ignore[method-assign]
+                try:
+                    p1 = dict(reqs[0])
+                    p1["seq"] = 1
+                    real_worker.request(p1)
+                    deadline = _time.monotonic() + 3.0
+                    while not ver_path.is_file() and _time.monotonic() < deadline:
+                        _time.sleep(0.01)
+                    self.assertTrue(ver_path.is_file())
+                    os.utime(ver_path, (1_700_000_000, 1_700_000_000))
+                    p2 = dict(reqs[1])
+                    p2["seq"] = 2
+                    real_worker.request(p2)
+                    deadline = _time.monotonic() + 3.0
+                    while len(done_seqs) < 2 and _time.monotonic() < deadline:
+                        _time.sleep(0.01)
+                    self.assertEqual(int(ver_path.stat().st_mtime), 1_700_000_000)
+                finally:
+                    real_worker.stop()
 
                 # 5. Dropped recipe JSON applies figure recipe instead of failing as structure
                 recipe_p = Path(tmp) / "fig.recipe.json"
@@ -2320,6 +2368,1369 @@ class TestQtGui(unittest.TestCase):
                 self.app.processEvents()
                 self.assertFalse(win.render_progress.isVisible())
                 self.assertFalse(win.btn_cancel_render.isVisible())
+            finally:
+                win.close()
+                self.app.processEvents()
+
+    def test_layer2_vbo_subdata_reuse_and_capacity_growth(self) -> None:
+        from unittest.mock import patch
+        import numpy as np
+        from atmos_studio.qt_gui import gl_viewport as glv_mod
+        from atmos_studio.qt_gui.gl_viewport import AtomicGLViewport
+
+        vp = AtomicGLViewport()
+        try:
+            vp._vbo_sphere = 101
+            vp._vbo_sphere_cap = 0
+            vp._vbo_sphere_trans = 102
+            vp._vbo_bond = 103
+            vp._vbo_bond_trans = 104
+            vp._vbo_lines = 105
+            vp._vbo_poly = 106
+            vp._vbo_glow = 107
+
+            data_calls: list[tuple[int, Any, int]] = []
+            sub_calls: list[tuple[int, int]] = []
+
+            class _FakeGL:
+                GL_ARRAY_BUFFER = 0x8892
+                GL_DYNAMIC_DRAW = 0x88E8
+                GL_STATIC_DRAW = 0x88E4
+
+                @staticmethod
+                def glBindBuffer(_tgt: int, _vbo: int) -> None:
+                    return None
+
+                @staticmethod
+                def glBufferData(_tgt: int, size: int, data: Any, usage: int) -> None:
+                    data_calls.append((int(size), data, int(usage)))
+
+                @staticmethod
+                def glBufferSubData(_tgt: int, offset: int, size: int, _data: Any) -> None:
+                    sub_calls.append((int(offset), int(size)))
+
+            with patch.object(glv_mod, "gl", _FakeGL):
+                arr1 = np.zeros((10, 12), dtype=np.float32)  # 480 B
+                cnt1 = vp._upload_vbo(vp._vbo_sphere, "_vbo_sphere_cap", arr1, _FakeGL.GL_DYNAMIC_DRAW)
+                self.assertEqual(cnt1, 10)
+                self.assertEqual(len(data_calls), 1)
+                self.assertIsNone(data_calls[0][1])
+                self.assertEqual(data_calls[0][0], int(arr1.nbytes * 1.25))
+                self.assertEqual(len(sub_calls), 1)
+                self.assertEqual(sub_calls[0], (0, arr1.nbytes))
+                self.assertEqual(vp._vbo_sphere_cap, int(arr1.nbytes * 1.25))
+
+                # Smaller/equal upload reuses capacity with glBufferSubData ONLY
+                arr2 = np.zeros((11, 12), dtype=np.float32)  # 528 B <= 600 B
+                cnt2 = vp._upload_vbo(vp._vbo_sphere, "_vbo_sphere_cap", arr2, _FakeGL.GL_DYNAMIC_DRAW)
+                self.assertEqual(cnt2, 11)
+                self.assertEqual(len(data_calls), 1)
+                self.assertEqual(len(sub_calls), 2)
+                self.assertEqual(vp._vbo_sphere_cap, int(arr1.nbytes * 1.25))
+
+                # Empty upload preserves capacity and executes zero GL calls
+                cnt0 = vp._upload_vbo(vp._vbo_sphere, "_vbo_sphere_cap", np.empty((0, 12), dtype=np.float32))
+                self.assertEqual(cnt0, 0)
+                self.assertEqual(len(data_calls), 1)
+                self.assertEqual(len(sub_calls), 2)
+                self.assertEqual(vp._vbo_sphere_cap, int(arr1.nbytes * 1.25))
+
+                # Larger upload grows by 1.25x
+                arr3 = np.zeros((30, 12), dtype=np.float32)  # 1440 B > 600 B
+                cnt3 = vp._upload_vbo(vp._vbo_sphere, "_vbo_sphere_cap", arr3, _FakeGL.GL_DYNAMIC_DRAW)
+                self.assertEqual(cnt3, 30)
+                self.assertEqual(len(data_calls), 2)
+                self.assertIsNone(data_calls[1][1])
+                self.assertEqual(vp._vbo_sphere_cap, int(arr3.nbytes * 1.25))
+
+            # cleanup_gl resets all 7 _vbo_*_cap attributes
+            for attr in (
+                "_vbo_sphere_cap",
+                "_vbo_sphere_trans_cap",
+                "_vbo_bond_cap",
+                "_vbo_bond_trans_cap",
+                "_vbo_lines_cap",
+                "_vbo_poly_cap",
+                "_vbo_glow_cap",
+            ):
+                setattr(vp, attr, 1024)
+            vp._gl_ready = True
+            vp.cleanup_gl()
+            for attr in (
+                "_vbo_sphere_cap",
+                "_vbo_sphere_trans_cap",
+                "_vbo_bond_cap",
+                "_vbo_bond_trans_cap",
+                "_vbo_lines_cap",
+                "_vbo_poly_cap",
+                "_vbo_glow_cap",
+            ):
+                self.assertEqual(getattr(vp, attr), 0)
+        finally:
+            vp._vbo_sphere = vp._vbo_sphere_trans = vp._vbo_bond = vp._vbo_bond_trans = 0
+            vp._vbo_lines = vp._vbo_poly = vp._vbo_glow = 0
+            vp._vbo_sphere_cap = vp._vbo_sphere_trans_cap = 0
+            vp._vbo_bond_cap = vp._vbo_bond_trans_cap = 0
+            vp._vbo_lines_cap = vp._vbo_poly_cap = vp._vbo_glow_cap = 0
+            vp._gl_ready = False
+            vp._uniform_locs.clear()
+            vp.close()
+
+    def test_layer2_granular_mark_dirty_and_has_vecs_hoist(self) -> None:
+        from unittest.mock import patch
+        import numpy as np
+        from atmos_studio.qt_gui import gl_viewport as glv_mod
+        from atmos_studio.qt_gui.gl_viewport import AtomicGLViewport
+        from atmos_studio.viewport3d import ViewportScene
+
+        vp = AtomicGLViewport()
+        try:
+            scene = ViewportScene.from_neutral_dict(
+                {
+                    "symbols": ["Fe", "O"],
+                    "positions": [[0.0, 0.0, 0.0], [1.9, 0.0, 0.0]],
+                    "has_cell": False,
+                    "forces": [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]],
+                    "polyhedra": [
+                        {
+                            "vertices": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                            "faces": [[0, 1, 2]],
+                            "edges": [[0, 1], [1, 2], [2, 0]],
+                            "color": "#356996",
+                            "alpha": 0.4,
+                        }
+                    ],
+                },
+                style={"vectors": {"mode": "forces", "scale": 1.0}},
+            )
+            vp.set_scene(scene)
+            vp._geom_dirty = False
+            vp._dirty_atoms = False
+            vp._dirty_bonds = False
+            vp._dirty_lines = False
+            vp._dirty_poly = False
+            vp._dirty_glows = False
+
+            # All-False mark_dirty is a no-op
+            vp.mark_dirty()
+            self.assertFalse(vp._geom_dirty)
+
+            # Single-flag mark_dirty(poly=True) sets only _dirty_poly
+            vp.mark_dirty(poly=True)
+            self.assertTrue(vp._geom_dirty)
+            self.assertTrue(vp._dirty_poly)
+            self.assertFalse(vp._dirty_atoms)
+            self.assertFalse(vp._dirty_bonds)
+            self.assertFalse(vp._dirty_lines)
+            self.assertFalse(vp._dirty_glows)
+
+            class _FakeGL:
+                GL_ARRAY_BUFFER = 0x8892
+                GL_DYNAMIC_DRAW = 0x88E8
+                GL_STATIC_DRAW = 0x88E4
+
+                @staticmethod
+                def glBindBuffer(_t: int, _v: int) -> None:
+                    return None
+
+                @staticmethod
+                def glBufferData(_t: int, _s: int, _d: Any, _u: int) -> None:
+                    return None
+
+                @staticmethod
+                def glBufferSubData(_t: int, _o: int, _s: int, _d: Any) -> None:
+                    return None
+
+            with patch.object(glv_mod, "gl", _FakeGL):
+                vp._gl_ready = True
+                vp._vbo_poly = 11
+                vp._vbo_lines = 12
+                vp._vbo_sphere = 13
+                # Both vector_mode="forces" and vector_mode="none" must succeed without UnboundLocalError
+                vp._upload_scene_buffers()
+                self.assertGreater(vp._n_poly_verts, 0)
+                self.assertEqual(vp._n_line_verts, 0)  # dirty_lines was False
+
+                scene.vector_mode = "none"
+                vp.mark_dirty(poly=True)
+                vp._upload_scene_buffers()
+                self.assertEqual(vp._n_poly_verts, 3)
+
+                # Partial dirty_atoms must NOT overwrite _last_sort_back when _n_poly_verts > 3
+                poly_back0 = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+                vp._last_sort_back = poly_back0.copy()
+                # Add a second triangle so _n_poly_verts // 3 > 1
+                scene.polyhedra[0]["faces"] = [[0, 1, 2], [0, 2, 1]]
+                vp.mark_dirty(poly=True)
+                vp._upload_scene_buffers()
+                self.assertEqual(vp._n_poly_verts, 6)
+                scene.orbit(0.5, 0.2)
+                vp.mark_dirty(atoms=True)
+                vp._upload_scene_buffers()
+                np.testing.assert_allclose(vp._last_sort_back, poly_back0)
+        finally:
+            vp._vbo_poly = vp._vbo_lines = vp._vbo_sphere = 0
+            vp._vbo_poly_cap = vp._vbo_lines_cap = vp._vbo_sphere_cap = 0
+            vp._gl_ready = False
+            vp._uniform_locs.clear()
+            vp.close()
+
+    def test_layer2_polyhedra_vectorization_equivalence(self) -> None:
+        from unittest.mock import patch
+        import math
+        import numpy as np
+        from atmos_studio.qt_gui import gl_viewport as glv_mod
+        from atmos_studio.qt_gui.gl_viewport import AtomicGLViewport, _hex_to_rgb01
+        from atmos_studio.viewport3d import ViewportScene
+
+        verts = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 4.0]]
+        faces = [[0, 1, 2], [0, 0, 0]]  # valid triangle + degenerate zero-area triangle
+        edges = [[0, 1], [1, 2], [2, 3]]
+
+        def _ref_poly(poly: dict) -> tuple[np.ndarray, np.ndarray]:
+            vs = poly["vertices"]
+            pr, pg, pb = _hex_to_rgb01(poly["color"])
+            pa = float(poly["alpha"])
+            inset = float(poly["inset_scale"])
+            if abs(inset - 1.0) > 1e-5:
+                cx = sum(v[0] for v in vs) / len(vs)
+                cy = sum(v[1] for v in vs) / len(vs)
+                cz = sum(v[2] for v in vs) / len(vs)
+                fvs = [(cx + (v[0] - cx) * inset, cy + (v[1] - cy) * inset, cz + (v[2] - cz) * inset) for v in vs]
+            else:
+                fvs = [(float(v[0]), float(v[1]), float(v[2])) for v in vs]
+            p_rows = []
+            for f in poly["faces"]:
+                p0, p1, p2 = fvs[f[0]], fvs[f[1]], fvs[f[2]]
+                ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+                vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+                nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+                nl = max(1e-6, math.sqrt(nx * nx + ny * ny + nz * nz))
+                nx, ny, nz = nx / nl, ny / nl, nz / nl
+                for pt in (p0, p1, p2):
+                    p_rows.append([pt[0], pt[1], pt[2], nx, ny, nz, pr, pg, pb, pa])
+            e_hex = str(poly.get("edge_color", "") or "").strip()
+            if e_hex.startswith("#") and len(e_hex) == 7:
+                er, eg, eb = _hex_to_rgb01(e_hex)
+            else:
+                er, eg, eb = min(1.0, pr + 0.18), min(1.0, pg + 0.18), min(1.0, pb + 0.18)
+            l_rows = []
+            for e in poly["edges"]:
+                a, b = vs[e[0]], vs[e[1]]
+                l_rows.append([a[0], a[1], a[2], er, eg, eb, 0.72])
+                l_rows.append([b[0], b[1], b[2], er, eg, eb, 0.72])
+            return np.asarray(p_rows, dtype=np.float32), np.asarray(l_rows, dtype=np.float32)
+
+        uploaded: dict[int, np.ndarray] = {}
+
+        class _CaptureGL:
+            GL_ARRAY_BUFFER = 0x8892
+            GL_DYNAMIC_DRAW = 0x88E8
+            GL_STATIC_DRAW = 0x88E4
+            _bound = 0
+
+            @classmethod
+            def glBindBuffer(cls, _t: int, vbo: int) -> None:
+                cls._bound = int(vbo)
+
+            @staticmethod
+            def glBufferData(_t: int, _s: int, _d: Any, _u: int) -> None:
+                return None
+
+            @classmethod
+            def glBufferSubData(cls, _t: int, _o: int, _s: int, data: Any) -> None:
+                uploaded[cls._bound] = np.array(data, copy=True)
+
+        vp = AtomicGLViewport()
+        try:
+            for inset_val in (0.997, 1.0, 0.0):
+                poly_cfg = {
+                    "vertices": verts,
+                    "faces": faces,
+                    "edges": edges,
+                    "color": "#1E7A56",
+                    "edge_color": "#356996" if inset_val == 0.0 else "",
+                    "alpha": 0.42,
+                    "inset_scale": inset_val,
+                }
+                scene = ViewportScene.from_neutral_dict(
+                    {"symbols": ["Cu"], "positions": [[0.0, 0.0, 0.0]], "has_cell": False, "polyhedra": [poly_cfg]},
+                    style={},
+                    show_atoms=False,
+                    show_cell=False,
+                )
+                ref_p, ref_l = _ref_poly(poly_cfg)
+                uploaded.clear()
+                with patch.object(glv_mod, "gl", _CaptureGL):
+                    vp._gl_ready = True
+                    vp._vbo_lines = 201
+                    vp._vbo_poly = 202
+                    vp.set_scene(scene)
+                    vp._upload_scene_buffers()
+                # Note: poly faces are depth-sorted, so compare as sorted whole (3, 10) triangle units
+                got_p = uploaded[202].reshape((-1, 3, 10))
+                ref_p_tris = ref_p.reshape((-1, 3, 10))
+
+                def _sort_tris(tris: np.ndarray) -> np.ndarray:
+                    keys = [tuple(np.round(tri[:, 0:6].ravel(), 5).tolist()) for tri in tris]
+                    order = sorted(range(len(keys)), key=keys.__getitem__)
+                    return tris[order]
+
+                got_sorted = _sort_tris(got_p)
+                ref_sorted = _sort_tris(ref_p_tris)
+                np.testing.assert_allclose(got_sorted[:, :, 0:6], ref_sorted[:, :, 0:6], atol=1e-5)
+                np.testing.assert_allclose(got_sorted[:, :, 6:10], ref_sorted[:, :, 6:10], atol=1e-6)
+                np.testing.assert_allclose(uploaded[201], ref_l, atol=1e-5)
+
+            # Verify np.ndarray-backed poly["vertices"] (as well as faces/edges) works cleanly
+            poly_nd = {
+                "vertices": np.asarray(verts, dtype=np.float64),
+                "faces": np.asarray(faces, dtype=np.intp),
+                "edges": np.asarray(edges, dtype=np.intp),
+                "color": "#1E7A56",
+                "edge_color": "",
+                "alpha": 0.42,
+                "inset_scale": 0.997,
+            }
+            scene_nd = ViewportScene.from_neutral_dict(
+                {"symbols": ["Cu"], "positions": [[0.0, 0.0, 0.0]], "has_cell": False, "polyhedra": [poly_nd]},
+                style={},
+                show_atoms=False,
+                show_cell=False,
+            )
+            ref_p_nd, ref_l_nd = _ref_poly(poly_nd)
+            uploaded.clear()
+            with patch.object(glv_mod, "gl", _CaptureGL):
+                vp._gl_ready = True
+                vp._vbo_lines = 201
+                vp._vbo_poly = 202
+                vp.set_scene(scene_nd)
+                vp._upload_scene_buffers()
+            got_nd = _sort_tris(uploaded[202].reshape((-1, 3, 10)))
+            ref_nd = _sort_tris(ref_p_nd.reshape((-1, 3, 10)))
+            np.testing.assert_allclose(got_nd[:, :, 0:6], ref_nd[:, :, 0:6], atol=1e-5)
+            np.testing.assert_allclose(got_nd[:, :, 6:10], ref_nd[:, :, 6:10], atol=1e-6)
+            np.testing.assert_allclose(uploaded[201], ref_l_nd, atol=1e-5)
+        finally:
+            vp._vbo_lines = vp._vbo_poly = 0
+            vp._vbo_lines_cap = vp._vbo_poly_cap = 0
+            vp._gl_ready = False
+            vp._uniform_locs.clear()
+            vp.close()
+
+    def test_layer2_depth_sort_hysteresis_and_adaptive_drag_lod(self) -> None:
+        from unittest.mock import patch
+        import numpy as np
+        from atmos_studio.qt_gui import gl_viewport as glv_mod
+        from atmos_studio.qt_gui.gl_viewport import AtomicGLViewport
+        from atmos_studio.viewport3d import ViewportScene
+
+        vp = AtomicGLViewport()
+        try:
+            self.assertTrue(vp.adaptive_drag_lod)
+            scene = ViewportScene.from_neutral_dict(
+                {"symbols": ["Cu", "Cu"], "positions": [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0]], "has_cell": False},
+                style={},
+            )
+            vp.scene = scene
+
+            # 1. Hysteresis threshold: 0.995 skips during _interacting=True, resorts on _interacting=False
+            vp._n_atoms_trans = 2
+            vp._trans_sphere_arr = np.array([[0.0, 0.0, -1.0, 1.0], [0.0, 0.0, 1.0, 1.0]], dtype=np.float32)
+            vp._last_sort_back = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            ang = float(np.arccos(0.995))
+            back_small = np.array([float(np.sin(ang)), 0.0, float(np.cos(ang))], dtype=np.float64)
+
+            sub_calls: list[int] = []
+
+            class _SortGL:
+                GL_ARRAY_BUFFER = 0x8892
+
+                @staticmethod
+                def glBindBuffer(_t: int, _v: int) -> None:
+                    return None
+
+                @staticmethod
+                def glBufferSubData(_t: int, _o: int, size: int, _d: Any) -> None:
+                    sub_calls.append(int(size))
+
+            with patch.object(glv_mod, "gl", _SortGL):
+                vp._interacting = True
+                vp._resort_translucent_if_needed(back_small)
+                self.assertEqual(len(sub_calls), 0)
+
+                vp._interacting = False
+                vp._resort_translucent_if_needed(back_small)
+                self.assertEqual(len(sub_calls), 1)
+
+            # 2. Adaptive Drag LOD draw-call skipping & release restore
+            drawn_vaos: list[int] = []
+
+            class _PaintGL:
+                GL_COLOR_BUFFER_BIT = 0x4000
+                GL_DEPTH_BUFFER_BIT = 0x0100
+                GL_DEPTH_TEST = 0x0B71
+                GL_LEQUAL = 0x0203
+                GL_BLEND = 0x0BE2
+                GL_SRC_ALPHA = 0x0302
+                GL_ONE_MINUS_SRC_ALPHA = 0x0303
+                GL_TRIANGLE_STRIP = 0x0005
+                GL_FALSE = 0
+                GL_TRUE = 1
+                _vao = 0
+
+                @staticmethod
+                def glClearColor(*_a: Any) -> None:
+                    return None
+
+                @staticmethod
+                def glClear(_m: int) -> None:
+                    return None
+
+                @staticmethod
+                def glEnable(_c: int) -> None:
+                    return None
+
+                @staticmethod
+                def glDepthFunc(_f: int) -> None:
+                    return None
+
+                @staticmethod
+                def glBlendFunc(_s: int, _d: int) -> None:
+                    return None
+
+                @staticmethod
+                def glDepthMask(_m: int) -> None:
+                    return None
+
+                @staticmethod
+                def glUseProgram(_p: int) -> None:
+                    return None
+
+                @classmethod
+                def glBindVertexArray(cls, vao: int) -> None:
+                    cls._vao = int(vao)
+
+                @classmethod
+                def glDrawArraysInstanced(cls, _m: int, _f: int, _c: int, _ic: int) -> None:
+                    drawn_vaos.append(cls._vao)
+
+                @staticmethod
+                def glUniform3f(*_a: Any) -> None:
+                    return None
+
+                @staticmethod
+                def glUniform1f(*_a: Any) -> None:
+                    return None
+
+                @staticmethod
+                def glUniform1i(*_a: Any) -> None:
+                    return None
+
+                @staticmethod
+                def glUniform2f(*_a: Any) -> None:
+                    return None
+
+                @staticmethod
+                def glUniform4fv(*_a: Any) -> None:
+                    return None
+
+                @staticmethod
+                def glUniform3fv(*_a: Any) -> None:
+                    return None
+
+                @staticmethod
+                def glGetUniformLocation(_p: int, _n: str) -> int:
+                    return 0
+
+            vp._gl_ready = True
+            vp._gl_failed = False
+            vp._geom_dirty = False
+            vp._vao_sphere = 301
+            vp._vao_bond = 302
+            vp._vao_bond_trans = 303
+            vp._prog_sphere = 401
+            vp._prog_bond = 402
+            vp._n_atoms = 25000
+            vp._n_atoms_trans = 0
+            vp._n_bonds = 60000
+            vp._n_bonds_trans = 10
+            vp._trans_bond_arr = np.zeros((10, 15), dtype=np.float32)
+            vp._trans_bond_mids = np.zeros((10, 3), dtype=np.float32)
+            vp._last_sort_back = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+
+            with patch.object(glv_mod, "gl", _PaintGL):
+                drawn_vaos.clear()
+                vp._interacting = True
+                vp.paintGL()
+                self.assertIn(301, drawn_vaos)
+                self.assertNotIn(302, drawn_vaos)
+                self.assertNotIn(303, drawn_vaos)
+
+                # Release restores bond draws immediately
+                drawn_vaos.clear()
+                vp._interacting = False
+                vp.paintGL()
+                self.assertIn(301, drawn_vaos)
+                self.assertIn(302, drawn_vaos)
+                self.assertIn(303, drawn_vaos)
+
+                # Disabling adaptive drag LOD also draws bonds during _interacting=True
+                drawn_vaos.clear()
+                vp.set_adaptive_drag_lod(False)
+                vp._interacting = True
+                vp.paintGL()
+                self.assertIn(302, drawn_vaos)
+                self.assertIn(303, drawn_vaos)
+        finally:
+            vp._vao_sphere = vp._vao_bond = vp._vao_bond_trans = 0
+            vp._prog_sphere = vp._prog_bond = 0
+            vp._n_atoms = vp._n_atoms_trans = vp._n_bonds = vp._n_bonds_trans = 0
+            vp._gl_ready = False
+            vp._uniform_locs.clear()
+            vp.close()
+
+    def test_layer2_cleanup_gl_skips_gl_calls_without_valid_context(self) -> None:
+        from unittest.mock import patch
+        from atmos_studio.qt_gui import gl_viewport as glv_mod
+        from atmos_studio.qt_gui.gl_viewport import AtomicGLViewport
+
+        handle_attrs = (
+            "_vao_sphere", "_vao_sphere_trans", "_vao_bond", "_vao_bond_trans",
+            "_vao_lines", "_vao_poly", "_vao_bg", "_vao_glow",
+            "_vbo_sphere", "_vbo_sphere_trans", "_vbo_bond", "_vbo_bond_trans",
+            "_vbo_lines", "_vbo_poly", "_vbo_glow",
+            "_vbo_sphere_cap", "_vbo_sphere_trans_cap",
+            "_vbo_bond_cap", "_vbo_bond_trans_cap",
+            "_vbo_lines_cap", "_vbo_poly_cap", "_vbo_glow_cap",
+            "_fbo_dof", "_tex_dof_color", "_tex_dof_depth",
+            "_fbo_coc", "_tex_coc_tile", "_tex_custom_bg",
+            "_prog_sphere", "_prog_bond", "_prog_flat", "_prog_poly",
+            "_prog_bg", "_prog_bg_img", "_prog_glow", "_prog_coc", "_prog_dof",
+        )
+
+        def _populate_fake_handles(vp_obj: AtomicGLViewport) -> None:
+            for idx, attr in enumerate(handle_attrs, start=1):
+                setattr(vp_obj, attr, idx + 100)
+            vp_obj._dof_fbo_size = (640, 480)
+            vp_obj._coc_fbo_size = (160, 120)
+            vp_obj._uniform_locs[(130, "uTarget")] = 1
+            vp_obj._trans_bonds_need_resort = True
+            vp_obj._gl_ready = True
+
+        delete_calls: list[tuple[str, Any]] = []
+
+        class _SpyGL:
+            @staticmethod
+            def glDeleteVertexArrays(n: int, ids: list[int]) -> None:
+                delete_calls.append(("glDeleteVertexArrays", (n, list(ids))))
+
+            @staticmethod
+            def glDeleteBuffers(n: int, ids: list[int]) -> None:
+                delete_calls.append(("glDeleteBuffers", (n, list(ids))))
+
+            @staticmethod
+            def glDeleteFramebuffers(n: int, ids: list[int]) -> None:
+                delete_calls.append(("glDeleteFramebuffers", (n, list(ids))))
+
+            @staticmethod
+            def glDeleteTextures(n: int, ids: list[int]) -> None:
+                delete_calls.append(("glDeleteTextures", (n, list(ids))))
+
+            @staticmethod
+            def glDeleteProgram(prog: int) -> None:
+                delete_calls.append(("glDeleteProgram", int(prog)))
+
+        vp = AtomicGLViewport()
+        try:
+            # 1. context() is None -> must NOT call makeCurrent/glDelete*, but MUST reset all handles
+            _populate_fake_handles(vp)
+            delete_calls.clear()
+            with (
+                patch.object(glv_mod, "gl", _SpyGL),
+                patch.object(vp, "context", return_value=None),
+                patch.object(vp, "isValid", return_value=True),
+                patch.object(vp, "makeCurrent") as mock_mc,
+                patch.object(vp, "doneCurrent") as mock_dc,
+            ):
+                vp.cleanup_gl()
+                self.assertEqual(mock_mc.call_count, 0)
+                self.assertEqual(mock_dc.call_count, 0)
+                self.assertEqual(delete_calls, [])
+            for attr in handle_attrs:
+                self.assertEqual(getattr(vp, attr), 0, f"{attr} was not reset to 0")
+            self.assertEqual(vp._dof_fbo_size, (0, 0))
+            self.assertEqual(vp._coc_fbo_size, (0, 0))
+            self.assertEqual(vp._uniform_locs, {})
+            self.assertFalse(vp._trans_bonds_need_resort)
+            self.assertFalse(vp._gl_ready)
+
+            # 2. context() is not None but isValid() is False -> must NOT call makeCurrent/glDelete*, MUST reset
+            _populate_fake_handles(vp)
+            delete_calls.clear()
+            with (
+                patch.object(glv_mod, "gl", _SpyGL),
+                patch.object(vp, "context", return_value=object()),
+                patch.object(vp, "isValid", return_value=False),
+                patch.object(vp, "makeCurrent") as mock_mc,
+                patch.object(vp, "doneCurrent") as mock_dc,
+            ):
+                vp.cleanup_gl()
+                self.assertEqual(mock_mc.call_count, 0)
+                self.assertEqual(mock_dc.call_count, 0)
+                self.assertEqual(delete_calls, [])
+            for attr in handle_attrs:
+                self.assertEqual(getattr(vp, attr), 0, f"{attr} was not reset to 0")
+            self.assertFalse(vp._gl_ready)
+
+            # 3. Valid context (context() is not None and isValid() is True) -> deletes GL objects & resets
+            _populate_fake_handles(vp)
+            delete_calls.clear()
+            with (
+                patch.object(glv_mod, "gl", _SpyGL),
+                patch.object(vp, "context", return_value=object()),
+                patch.object(vp, "isValid", return_value=True),
+                patch.object(vp, "makeCurrent") as mock_mc,
+                patch.object(vp, "doneCurrent") as mock_dc,
+            ):
+                vp.cleanup_gl()
+                self.assertEqual(mock_mc.call_count, 1)
+                self.assertEqual(mock_dc.call_count, 1)
+                op_names = [name for name, _ in delete_calls]
+                self.assertIn("glDeleteFramebuffers", op_names)
+                self.assertIn("glDeleteTextures", op_names)
+                self.assertIn("glDeleteVertexArrays", op_names)
+                self.assertIn("glDeleteBuffers", op_names)
+                self.assertIn("glDeleteProgram", op_names)
+            for attr in handle_attrs:
+                self.assertEqual(getattr(vp, attr), 0, f"{attr} was not reset to 0")
+            self.assertFalse(vp._gl_ready)
+
+            # 4. Shown vp.close() without valid context must not touch glDelete* and must reset handles
+            vp.show()
+            _populate_fake_handles(vp)
+            delete_calls.clear()
+            with (
+                patch.object(glv_mod, "gl", _SpyGL),
+                patch.object(vp, "context", return_value=None),
+            ):
+                vp.close()
+                self.assertEqual(delete_calls, [])
+            for attr in handle_attrs:
+                self.assertEqual(getattr(vp, attr), 0, f"{attr} was not reset to 0")
+            self.assertFalse(vp._gl_ready)
+        finally:
+            for attr in handle_attrs:
+                setattr(vp, attr, 0)
+            vp._gl_ready = False
+            vp._uniform_locs.clear()
+            vp.close()
+
+    def test_s2_slider_fast_paths_no_rebuild_and_release_undo(self) -> None:
+        import json
+        import tempfile
+        from unittest.mock import patch
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        with tempfile.TemporaryDirectory() as tmp:
+            xyz = Path(tmp) / "octa_forces.extxyz"
+            xyz.write_text(
+                "7\n"
+                'Lattice="12 0 0 0 12 0 0 0 12" Properties=species:S:1:pos:R:3:forces:R:3\n'
+                "Fe 6.0 6.0 6.0 0.0 0.0 0.5\n"
+                "O  8.0 6.0 6.0 0.1 0.0 0.0\n"
+                "O  4.0 6.0 6.0 -0.1 0.0 0.0\n"
+                "O  6.0 8.0 6.0 0.0 0.1 0.0\n"
+                "O  6.0 4.0 6.0 0.0 -0.1 0.0\n"
+                "O  6.0 6.0 8.0 0.0 0.0 0.1\n"
+                "O  6.0 6.0 4.0 0.0 0.0 -0.1\n",
+                encoding="utf-8",
+            )
+            fake_b = Path(tmp) / "blender.exe"
+            fake_b.write_text("stub", encoding="utf-8")
+
+            win = AtomicStudioQtWindow(
+                initial_input=str(xyz),
+                prompt_missing_blender=False,
+                enable_welcome_cycles=False,
+            )
+            reqs: list[dict[str, Any]] = []
+            win._preview_worker.request = lambda payload: reqs.append(payload)  # type: ignore[method-assign]
+            try:
+                ok = _process_until(
+                    self.app,
+                    lambda: win._structure_cache is not None and win._vp_scene is not None,
+                )
+                self.assertTrue(ok)
+                win.entry_blender.setText(str(fake_b))
+                win.chk_auto_preview.setChecked(True)
+                win.combo_atom_style.setCurrentText("Ball and Stick")
+                win.chk_polyhedra.setChecked(True)
+                win.combo_vectors.setCurrentText("forces")
+                win.combo_bonds.setCurrentText("auto")
+                win._selected_atoms = {0}
+                win._selection_order = [0]
+                win._on_set_selected_as_light()
+                self.app.processEvents()
+
+                assert win._vp_scene is not None and win._structure_cache is not None
+                self.assertGreater(len(win._vp_scene.polyhedra), 0)
+                self.assertGreater(len(win._vp_scene.bond_i), 0)
+                self.assertGreater(len(win._vp_scene.light_sources), 0)
+
+                dirty_calls: list[dict[str, bool]] = []
+                orig_mark_dirty = win.viewport.mark_dirty
+
+                def _spy_mark_dirty(
+                    atoms: bool = False,
+                    bonds: bool = False,
+                    lines: bool = False,
+                    poly: bool = False,
+                    glows: bool = False,
+                ) -> None:
+                    dirty_calls.append(
+                        {"atoms": atoms, "bonds": bonds, "lines": lines, "poly": poly, "glows": glows}
+                    )
+                    orig_mark_dirty(atoms=atoms, bonds=bonds, lines=lines, poly=poly, glows=glows)
+
+                with patch.object(win, "_rebuild_viewport", wraps=win._rebuild_viewport) as spy_rebuild, patch.object(
+                    win.viewport, "mark_dirty", side_effect=_spy_mark_dirty
+                ):
+                    # 1. Poly Alpha ticks + release
+                    undo_before = len(win._history)
+                    reqs.clear()
+                    dirty_calls.clear()
+                    for val in (48, 60, 72):
+                        win.slider_poly_alpha.setValue(val)
+                    self.assertEqual(spy_rebuild.call_count, 0)
+                    self.assertEqual(len(win._history), undo_before)
+                    self.assertEqual(len(reqs), 0)
+                    self.assertAlmostEqual(float(win._vp_scene.polyhedra[0]["alpha"]), 0.72, places=2)
+                    self.assertAlmostEqual(float(win._structure_cache["polyhedra"][0]["alpha"]), 0.72, places=2)
+                    self.assertEqual(win._written_struct_version, -1)
+                    self.assertTrue(all(d == {"atoms": False, "bonds": False, "lines": False, "poly": True, "glows": False} for d in dirty_calls))
+                    win.slider_poly_alpha.sliderReleased.emit()
+                    self.assertEqual(spy_rebuild.call_count, 0)
+                    self.assertEqual(len(win._history), undo_before + 1)
+                    self.assertEqual(len(reqs), 1)
+
+                    # 2. Vector Scale ticks + release (and vec_mod triggers style write on White backdrop)
+                    win.combo_backdrop.setCurrentText("White")
+                    undo_before = len(win._history)
+                    reqs.clear()
+                    dirty_calls.clear()
+                    for val in (130, 165, 190):
+                        win.slider_vector_scale.setValue(val)
+                    self.assertEqual(spy_rebuild.call_count, 0)
+                    self.assertEqual(len(win._history), undo_before)
+                    self.assertEqual(len(reqs), 0)
+                    self.assertAlmostEqual(win._vp_scene.vector_scale, 1.9, places=2)
+                    self.assertTrue(all(d == {"atoms": False, "bonds": True, "lines": False, "poly": True, "glows": False} for d in dirty_calls))
+                    win.slider_vector_scale.sliderReleased.emit()
+                    self.assertEqual(spy_rebuild.call_count, 0)
+                    self.assertEqual(len(win._history), undo_before + 1)
+                    self.assertEqual(len(reqs), 1)
+                    style_written = json.loads(Path(reqs[-1]["style"]).read_text(encoding="utf-8"))
+                    self.assertAlmostEqual(float(style_written["vectors"]["scale"]), 1.9, places=2)
+
+                    # 3. Scale ticks + release (atoms, bonds, glows dirty; lines & poly clean)
+                    undo_before = len(win._history)
+                    reqs.clear()
+                    dirty_calls.clear()
+                    for val in (110, 125, 140):
+                        win.slider_scale.setValue(val)
+                    self.assertEqual(spy_rebuild.call_count, 0)
+                    self.assertEqual(len(win._history), undo_before)
+                    self.assertEqual(len(reqs), 0)
+                    self.assertTrue(all(d == {"atoms": True, "bonds": True, "lines": False, "poly": False, "glows": True} for d in dirty_calls))
+                    win.slider_scale.sliderReleased.emit()
+                    self.assertEqual(spy_rebuild.call_count, 0)
+                    self.assertEqual(len(win._history), undo_before + 1)
+                    self.assertEqual(len(reqs), 1)
+
+                    # 4. Opacity & Slice Depth ticks + release commit undo with zero rebuilds
+                    win._selected_atoms = {1, 2}
+                    win._selection_order = [1, 2]
+                    win.chk_fade_unselected.setChecked(True)
+                    undo_before = len(win._history)
+                    reqs.clear()
+                    dirty_calls.clear()
+                    for val in (45, 25):
+                        win.slider_opacity.setValue(val)
+                    self.assertEqual(spy_rebuild.call_count, 0)
+                    self.assertEqual(len(win._history), undo_before)
+                    self.assertTrue(all(not d["lines"] and not d["glows"] and d["atoms"] and d["bonds"] and d["poly"] for d in dirty_calls))
+                    win.slider_opacity.sliderReleased.emit()
+                    self.assertEqual(len(win._history), undo_before + 1)
+                    self.assertEqual(len(reqs), 1)
+
+                    win.combo_slice_mode.setCurrentText("z")
+                    undo_before = len(win._history)
+                    reqs.clear()
+                    for val in (70, 55):
+                        win.slider_slice_depth.setValue(val)
+                    self.assertEqual(spy_rebuild.call_count, 0)
+                    self.assertEqual(len(win._history), undo_before)
+                    win.slider_slice_depth.sliderReleased.emit()
+                    self.assertEqual(spy_rebuild.call_count, 0)
+                    self.assertEqual(len(win._history), undo_before + 1)
+                    self.assertEqual(len(reqs), 1)
+
+                # 5. _on_scale_slider_changed with no structure loaded makes 0 _rebuild_viewport calls
+                win._structure_cache = None
+                win._vp_scene = None
+                with patch.object(win, "_rebuild_viewport", wraps=win._rebuild_viewport) as spy_empty:
+                    win.slider_scale.setValue(90)
+                    self.assertEqual(spy_empty.call_count, 0)
+            finally:
+                win.close()
+                self.app.processEvents()
+
+    def test_s2_trajectory_fast_path_bond_modes_and_layout(self) -> None:
+        import os
+        from unittest.mock import patch
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        win = AtomicStudioQtWindow(
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win.show()
+            win.load_builtin_sample("neb_diffusion")
+            ok = _process_until(self.app, lambda: len(win._trajectory_frames) == 5 and win._vp_scene is not None)
+            self.assertTrue(ok)
+            self.assertFalse(win.traj_bar.isHidden())
+            self.assertEqual(
+                [win.combo_traj_bond_mode.itemText(i) for i in range(win.combo_traj_bond_mode.count())],
+                ["Auto", "Dynamic", "Fixed"],
+            )
+            self.assertEqual(win.combo_traj_bond_mode.currentText(), "Auto")
+
+            # Verify zero clipping & zero splitter gap with traj_bar visible at 1024x768 & 1440x900
+            for w_px, h_px in ((1024, 768), (1440, 900)):
+                win.resize(w_px, h_px)
+                self.app.processEvents()
+                min_slider_w = 190 if (win.width() < 1024 or (os.environ.get("QT_QPA_PLATFORM") == "offscreen" and w_px <= 1024)) else 295
+                self.assertLessEqual(abs(win.splitter.sizes()[1] - win.sidebar.width()), 2)
+                self.assertGreaterEqual(win.slider_frame.width(), min_slider_w)
+                self.assertEqual((win.btn_prev_frame.width(), win.btn_prev_frame.height()), (26, 24))
+                self.assertEqual((win.btn_next_frame.width(), win.btn_next_frame.height()), (26, 24))
+                for ctrl in (
+                    win.slider_frame,
+                    win.btn_play_traj,
+                    win.lbl_traj_bonds,
+                    win.combo_traj_bond_mode,
+                    win.lbl_frame,
+                ):
+                    self.assertGreaterEqual(ctrl.width(), ctrl.sizeHint().width() - 1)
+                    self.assertGreaterEqual(ctrl.height(), ctrl.sizeHint().height() - 1)
+
+            # Frame step fast-path: 0 rebuilds, 1 _sync_selection_and_alphas per frame, 0 chip recreations, 0 atom_list resets while hidden
+            win.tabs.setCurrentIndex(0)
+            self.app.processEvents()
+            with (
+                patch.object(win, "_rebuild_viewport", wraps=win._rebuild_viewport) as spy_rb,
+                patch.object(win, "_sync_selection_and_alphas", wraps=win._sync_selection_and_alphas) as spy_sync,
+                patch.object(win, "_refresh_element_chips", wraps=win._refresh_element_chips) as spy_chips,
+                patch.object(win.atom_list, "set_atoms", wraps=win.atom_list.set_atoms) as spy_list,
+            ):
+                win.slider_frame.setValue(1)
+                win.slider_frame.setValue(2)
+                self.app.processEvents()
+                self.assertEqual(spy_rb.call_count, 0)
+                self.assertEqual(spy_sync.call_count, 2)
+                self.assertEqual(spy_chips.call_count, 0)
+                self.assertEqual(spy_list.call_count, 0)
+
+                # Entering Select tab refreshes atom_list for current frame
+                win.tabs.setCurrentIndex(1)
+                self.app.processEvents()
+                self.assertEqual(spy_list.call_count, 1)
+
+            # Test Auto / Fixed / Dynamic on >3,000-atom trajectory
+            n_big = 3050
+            xs = [float((i % 20) * 2.5) for i in range(n_big)]
+            ys = [float(((i // 20) % 20) * 2.5) for i in range(n_big)]
+            zs = [float((i // 400) * 2.5) for i in range(n_big)]
+            f0 = {
+                "symbols": ["Cu"] * n_big,
+                "positions": [[xs[i], ys[i], zs[i]] for i in range(n_big)],
+                "has_cell": False,
+            }
+            f1 = {
+                "symbols": ["Cu"] * n_big,
+                "positions": [[xs[i] + 0.05, ys[i], zs[i]] for i in range(n_big)],
+                "has_cell": False,
+            }
+            win.entry_input.setText("big_traj.xyz")
+            win._on_inspect_done(win._inspect_seq, "big_traj.xyz", f"big ({n_big} atoms)", [f0, f1], "")
+            self.app.processEvents()
+            assert win._vp_scene is not None
+
+            with patch.object(win._vp_scene, "update_frame_positions", wraps=win._vp_scene.update_frame_positions) as spy_upd:
+                # Auto + >3000 atoms + >8ms while scrubbing -> rebond=False + pending, then release commits rebond=True
+                win.combo_traj_bond_mode.setCurrentText("Auto")
+                win._traj_last_rebond_ms = 14.0
+                win.slider_frame.setSliderDown(True)
+                win.slider_frame.setValue(1)
+                self.assertEqual(spy_upd.call_count, 1)
+                self.assertFalse(spy_upd.call_args.kwargs.get("rebond", True))
+                self.assertTrue(win._traj_rebond_pending)
+
+                win.slider_frame.setSliderDown(False)
+                win.slider_frame.sliderReleased.emit()
+                self.assertEqual(spy_upd.call_count, 2)
+                self.assertTrue(spy_upd.call_args.kwargs.get("rebond", False))
+                self.assertFalse(win._traj_rebond_pending)
+
+                # Fixed -> never rebonds
+                spy_upd.reset_mock()
+                win.combo_traj_bond_mode.setCurrentText("Fixed")
+                win.slider_frame.setValue(0)
+                self.assertFalse(spy_upd.call_args.kwargs.get("rebond", True))
+                self.assertFalse(win._traj_rebond_pending)
+
+                # Dynamic -> always rebonds even while slider is down
+                spy_upd.reset_mock()
+                win.combo_traj_bond_mode.setCurrentText("Dynamic")
+                win.slider_frame.setSliderDown(True)
+                win.slider_frame.setValue(1)
+                win.slider_frame.setSliderDown(False)
+                self.assertTrue(spy_upd.call_args.kwargs.get("rebond", False))
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_s2_adaptive_lod_and_traj_bond_mode_settings_roundtrip(self) -> None:
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow, FACTORY_DEFAULTS
+
+        self.assertTrue(FACTORY_DEFAULTS["adaptive_drag_lod"])
+        self.assertEqual(FACTORY_DEFAULTS["traj_bond_mode"], "Auto")
+        win = AtomicStudioQtWindow(
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        try:
+            self.assertTrue(win.viewport.adaptive_drag_lod)
+            win.apply_settings_dict({"adaptive_drag_lod": False, "traj_bond_mode": "Fixed"}, persist=False)
+            self.assertFalse(win.viewport.adaptive_drag_lod)
+            self.assertEqual(win.combo_traj_bond_mode.currentText(), "Fixed")
+            self.assertFalse(win.capture_settings_dict()["adaptive_drag_lod"])
+            self.assertEqual(win.capture_settings_dict()["traj_bond_mode"], "Fixed")
+
+            sess = win.capture_session_dict()
+            self.assertFalse(sess["adaptive_drag_lod"])
+            self.assertEqual(sess["traj_bond_mode"], "Fixed")
+
+            dlg, collect_fn, reset_fn = win._build_settings_dialog()
+            try:
+                cur = collect_fn()
+                self.assertFalse(cur["adaptive_drag_lod"])
+                self.assertEqual(cur["traj_bond_mode"], "Fixed")
+                reset_fn()
+                self.app.processEvents()
+                reset_vals = collect_fn()
+                for k, v in FACTORY_DEFAULTS.items():
+                    self.assertEqual(reset_vals[k], v, f"Factory default mismatch for {k}")
+            finally:
+                dlg.close()
+
+            win2 = AtomicStudioQtWindow(
+                prompt_missing_blender=False,
+                enable_welcome_cycles=False,
+            )
+            try:
+                win2.apply_session_dict(sess)
+                self.assertFalse(win2.viewport.adaptive_drag_lod)
+                self.assertEqual(win2.combo_traj_bond_mode.currentText(), "Fixed")
+            finally:
+                win2.close()
+                self.app.processEvents()
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_s2_verifier_regression_fixes(self) -> None:
+        import io as _io
+        import json as _json
+        import queue
+        import tempfile
+        import threading
+        import time as _time
+        from pathlib import Path
+        from unittest.mock import patch
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        class _FakeStdin:
+            def __init__(self, out_q: queue.Queue[str | None]) -> None:
+                self._buf = ""
+                self._out_q = out_q
+
+            def write(self, data: str) -> int:
+                self._buf += data
+                while "\n" in self._buf:
+                    line, self._buf = self._buf.split("\n", 1)
+                    if not line.strip():
+                        continue
+                    cmd = _json.loads(line)
+                    if cmd.get("action") == "quit":
+                        self._out_q.put(None)
+                    elif cmd.get("action") == "render":
+                        self._out_q.put(f"PREVIEW_DONE {cmd['seq']} {cmd.get('out', 'out.png')}\n")
+                return len(data)
+
+            def flush(self) -> None:
+                pass
+
+            def close(self) -> None:
+                self._out_q.put(None)
+
+        class _FakeStdout:
+            def __init__(self, out_q: queue.Queue[str | None]) -> None:
+                self._out_q = out_q
+
+            def __iter__(self) -> _FakeStdout:
+                return self
+
+            def __next__(self) -> str:
+                item = self._out_q.get(timeout=3.0)
+                if item is None:
+                    raise StopIteration
+                return item
+
+            def close(self) -> None:
+                pass
+
+        class _FakeProc:
+            def __init__(self) -> None:
+                q: queue.Queue[str | None] = queue.Queue()
+                self.stdin = _FakeStdin(q)
+                self.stdout = _FakeStdout(q)
+                self.stderr = _io.StringIO()
+
+            def poll(self) -> None:
+                return None
+
+            def kill(self) -> None:
+                pass
+
+            def wait(self, timeout: float = 0) -> int:
+                return 0
+
+        # 1. Async snapshot token desync recovery (cancel_active, render_final, _prepare_structure_file failure)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_b = Path(tmp) / "blender_stub.exe"
+            fake_b.write_text("stub", encoding="utf-8")
+            win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+            ensure_entered = threading.Event()
+            release_ensure = threading.Event()
+            allow_block = True
+
+            def _ensure(_exe: str) -> _FakeProc:
+                if allow_block:
+                    ensure_entered.set()
+                    release_ensure.wait(timeout=3.0)
+                return _FakeProc()
+
+            win._preview_worker._ensure_proc = _ensure  # type: ignore[method-assign]
+            try:
+                win.show()
+                win.chk_auto_preview.setChecked(False)
+                win.load_builtin_sample("water_box")
+                ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
+                self.assertTrue(ok)
+                win.entry_blender.setText(str(fake_b))
+                win.chk_auto_preview.setChecked(True)
+
+                # Block worker inside _ensure_proc using an unrelated first request
+                win._preview_worker.request(
+                    {
+                        "action": "render",
+                        "seq": 0,
+                        "blender_exe": str(fake_b),
+                        "structure": str(Path(win._preview_tmp_dir.name) / "dummy_blocker.json"),
+                        "out": str(Path(win._preview_tmp_dir.name) / "dummy.png"),
+                    }
+                )
+                self.assertTrue(ensure_entered.wait(timeout=2.0))
+
+                win._request_blender_preview()
+                with win._preview_worker._cond:
+                    pend1 = dict(win._preview_worker._pending or {})
+                self.assertIn("structure_snapshot", pend1)
+                struct_p = Path(pend1["structure"])
+                self.assertFalse(struct_p.exists())
+
+                # cancel_active() clears _pending before snapshot is written -> next request re-attaches snapshot
+                win._preview_worker.cancel_active()
+                self.assertFalse(struct_p.exists())
+                win._request_blender_preview()
+                with win._preview_worker._cond:
+                    pend2 = dict(win._preview_worker._pending or {})
+                self.assertIn("structure_snapshot", pend2)
+
+                # render_final() preemption clears _pending -> next request re-attaches snapshot
+                allow_block = False
+                release_ensure.set()
+                rc = win._preview_worker.render_final(
+                    {
+                        "seq": 999,
+                        "blender_exe": str(fake_b),
+                        "structure": str(Path(win._preview_tmp_dir.name) / "final.json"),
+                        "out": str(Path(win._preview_tmp_dir.name) / "final.png"),
+                    }
+                )
+                self.assertEqual(rc, 0)
+                self.assertFalse(struct_p.exists())
+                win._request_blender_preview()
+                deadline = _time.monotonic() + 3.0
+                while not struct_p.is_file() and _time.monotonic() < deadline:
+                    _time.sleep(0.01)
+                self.assertTrue(struct_p.is_file())
+
+                # _prepare_structure_file() failure recovery on next structure version
+                win._structure_version += 1
+                win._written_struct_version = -1
+                win._queued_struct_token = None
+                assert win._structure_cache is not None
+                win._structure_cache["_bad_obj"] = object()
+                win._request_blender_preview()
+                fail_p = Path(win._preview_tmp_dir.name) / f"preview_structure_v{win._structure_version}.json"
+                deadline = _time.monotonic() + 3.0
+                while win._written_struct_version != -1 and _time.monotonic() < deadline:
+                    self.app.processEvents()
+                    _time.sleep(0.01)
+                self.app.processEvents()
+                self.assertFalse(fail_p.exists())
+
+                win._structure_cache.pop("_bad_obj", None)
+                win._struct_edit_seq += 1
+                win._request_blender_preview()
+                deadline = _time.monotonic() + 3.0
+                while not fail_p.is_file() and _time.monotonic() < deadline:
+                    _time.sleep(0.01)
+                self.assertTrue(fail_p.is_file())
+            finally:
+                release_ensure.set()
+                win.close()
+                self.app.processEvents()
+
+        # 2. Trajectory Fixed -> Dynamic / Auto rebond, n > 40 middle-atom Select tab refresh, dashed_bonds edit seq
+        win2 = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        win2._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win2.show()
+            win2.combo_atom_style.setCurrentText("Ball & Stick")
+            win2.combo_bonds.setCurrentText("all")
+            f0 = {
+                "symbols": ["C", "C"],
+                "positions": [[0.0, 0.0, 0.0], [1.5, 0.0, 0.0]],
+                "has_cell": False,
+            }
+            f1 = {
+                "symbols": ["C", "C"],
+                "positions": [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]],
+                "has_cell": False,
+            }
+            win2.entry_input.setText("bond_mode_traj.xyz")
+            win2._on_inspect_done(win2._inspect_seq, "bond_mode_traj.xyz", "C2 traj", [f0, f1], "")
+            self.app.processEvents()
+            assert win2._vp_scene is not None
+            self.assertEqual(len(win2._vp_scene.bond_i), 1)
+
+            # Fixed -> scrub to f1 keeps bonds; sliderReleased in Fixed keeps bonds; switch to Dynamic updates bonds
+            win2.combo_traj_bond_mode.setCurrentText("Fixed")
+            win2.slider_frame.setValue(1)
+            self.assertEqual(len(win2._vp_scene.bond_i), 1)
+            self.assertTrue(win2._traj_bonds_stale)
+            win2.slider_frame.sliderReleased.emit()
+            self.assertEqual(len(win2._vp_scene.bond_i), 1)
+            win2.combo_traj_bond_mode.setCurrentText("Dynamic")
+            self.assertEqual(len(win2._vp_scene.bond_i), 0)
+            self.assertFalse(win2._traj_bonds_stale)
+
+            # Fixed -> scrub to f0 keeps 0 bonds; switch to Auto updates to 1 bond
+            win2.combo_traj_bond_mode.setCurrentText("Fixed")
+            win2.slider_frame.setValue(0)
+            self.assertEqual(len(win2._vp_scene.bond_i), 0)
+            self.assertTrue(win2._traj_bonds_stale)
+            win2.combo_traj_bond_mode.setCurrentText("Auto")
+            self.assertEqual(len(win2._vp_scene.bond_i), 1)
+            self.assertFalse(win2._traj_bonds_stale)
+
+            # n > 40 middle-atom movement refreshes Select tab atom_list accurately
+            n_mid = 50
+            pos_a = [[float(i * 3.0), 0.0, 0.0] for i in range(n_mid)]
+            pos_b = [list(xyz) for xyz in pos_a]
+            pos_b[35] = [35.0 * 3.0, 4.5, 9.0]
+            mf0 = {"symbols": ["Cu"] * n_mid, "positions": pos_a, "has_cell": False}
+            mf1 = {"symbols": ["Cu"] * n_mid, "positions": pos_b, "has_cell": False}
+            win2.entry_input.setText("mid_atom_traj.xyz")
+            win2._on_inspect_done(win2._inspect_seq, "mid_atom_traj.xyz", "Cu50 traj", [mf0, mf1], "")
+            win2.tabs.setCurrentIndex(1)
+            self.app.processEvents()
+            txt0 = str(win2.atom_list.model().index(35, 0).data())
+            self.assertIn("0.00", txt0)
+
+            win2.tabs.setCurrentIndex(0)
+            self.app.processEvents()
+            win2.slider_frame.setValue(1)
+            win2.tabs.setCurrentIndex(1)
+            self.app.processEvents()
+            txt1 = str(win2.atom_list.model().index(35, 0).data())
+            self.assertIn("4.50", txt1)
+            self.assertIn("9.00", txt1)
+
+            # Switching away and back without frame change does not redundantly reset atom_list
+            with patch.object(win2.atom_list, "set_atoms", wraps=win2.atom_list.set_atoms) as spy_atoms:
+                win2.tabs.setCurrentIndex(0)
+                win2.tabs.setCurrentIndex(1)
+                self.app.processEvents()
+                self.assertEqual(spy_atoms.call_count, 0)
+
+            # _commit_pending_traj_rebond bumps _struct_edit_seq & resets _written_struct_version on dashed_bonds change
+            win2.chk_hbonds.setChecked(True)
+            hf0 = {
+                "symbols": ["O", "H", "O"],
+                "positions": [[0.0, 0.0, 0.0], [0.98, 0.0, 0.0], [2.00, 0.0, 0.0]],
+                "has_cell": False,
+            }
+            hf1 = {
+                "symbols": ["O", "H", "O"],
+                "positions": [[0.0, 0.0, 0.0], [0.98, 0.0, 0.0], [2.98, 0.0, 0.0]],
+                "has_cell": False,
+            }
+            win2.entry_input.setText("hbond_traj.xyz")
+            win2._on_inspect_done(win2._inspect_seq, "hbond_traj.xyz", "OHO traj", [hf0, hf1], "")
+            self.app.processEvents()
+            assert win2._structure_cache is not None
+            # In hf0, H-O2 (1.02 A) is covalently bonded, so 0 dashed H-bonds
+            self.assertEqual(win2._structure_cache.get("dashed_bonds", []), [])
+            win2.combo_traj_bond_mode.setCurrentText("Fixed")
+            win2.slider_frame.setValue(1)
+            # In Fixed mode, stale covalent bond (1, 2) still suppresses dashed H-bond
+            self.assertEqual(win2._structure_cache.get("dashed_bonds", []), [])
+            win2._written_struct_version = win2._structure_version
+            seq_before = win2._struct_edit_seq
+            # Switching Fixed -> Dynamic commits rebonding, removing covalent (1,2) and creating dashed [1,2]
+            win2.combo_traj_bond_mode.setCurrentText("Dynamic")
+            self.assertEqual(win2._structure_cache.get("dashed_bonds", []), [[1, 2]])
+            self.assertEqual(win2._written_struct_version, -1)
+            self.assertEqual(win2._struct_edit_seq, seq_before + 1)
+        finally:
+            win2.close()
+            self.app.processEvents()
+
+    def test_s3_window_mixin_split_mro_imports_and_patch_compat(self) -> None:
+        import subprocess
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMainWindow
+        import atmos_studio.qt_gui.window as win_mod
+        from atmos_studio.qt_gui.agent_controller import AgentControllerMixin
+        from atmos_studio.qt_gui.render_controller import RenderControllerMixin
+        from atmos_studio.qt_gui.scene_controller import SceneControllerMixin
+        from atmos_studio.qt_gui.state_history import StateHistoryMixin
+        from atmos_studio.qt_gui.ui_builders import UiBuildersMixin
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        repo_root = Path(__file__).resolve().parents[1]
+        qt_dir = repo_root / "atmos_studio" / "qt_gui"
+        mixin_names = (
+            "ui_builders",
+            "scene_controller",
+            "render_controller",
+            "agent_controller",
+            "state_history",
+        )
+        for mod_name in mixin_names:
+            self.assertTrue((qt_dir / f"{mod_name}.py").is_file(), f"Missing {mod_name}.py")
+
+        win_lines = len((qt_dir / "window.py").read_text(encoding="utf-8").splitlines())
+        self.assertLessEqual(win_lines, 1500, f"window.py has {win_lines} lines (>1500)")
+
+        mixins = (
+            UiBuildersMixin,
+            SceneControllerMixin,
+            RenderControllerMixin,
+            AgentControllerMixin,
+            StateHistoryMixin,
+        )
+        mro = AtomicStudioQtWindow.__mro__
+        qmw_idx = mro.index(QMainWindow)
+        for mx in mixins:
+            self.assertEqual(mx.__bases__, (object,), f"{mx.__name__} must inherit only object")
+            self.assertIn(mx, mro)
+            self.assertLess(mro.index(mx), qmw_idx)
+
+        for mod_path in ("atmos_studio.qt_gui.window", *(f"atmos_studio.qt_gui.{m}" for m in mixin_names)):
+            proc = subprocess.run(
+                [sys.executable, "-c", f"import {mod_path}"],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Subprocess import of {mod_path} failed: {proc.stderr}",
+            )
+
+        lazy_proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys, atmos_studio.qt_gui; assert 'ase' not in sys.modules and 'tkinter' not in sys.modules",
+            ],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(lazy_proc.returncode, 0, f"Lazy import guard failed: {lazy_proc.stderr}")
+
+        for sym in (
+            "AtomicStudioQtWindow",
+            "N_WELCOME_FRAMES",
+            "ENABLE_DEV_TAB",
+            "FACTORY_DEFAULTS",
+            "composite_export_background",
+            "find_blender_executable",
+            "inspect_structure_summary",
+            "run_ai_copilot_turn",
+            "copy_pil_image_to_clipboard",
+            "BlenderPreviewWorker",
+            "QFileDialog",
+            "QMessageBox",
+            "QInputDialog",
+            "QColorDialog",
+            "QTimer",
+            "subprocess",
+            "webbrowser",
+        ):
+            self.assertTrue(hasattr(win_mod, sym), f"window.py missing re-export {sym}")
+
+        with (
+            patch("atmos_studio.qt_gui.window.find_blender_executable", side_effect=FileNotFoundError("no blender")),
+            patch("atmos_studio.qt_gui.window.QMessageBox") as mock_msgbox,
+        ):
+            win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+            win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+            try:
+                self.assertIsNone(win._ensure_blender_ready())
+                self.assertEqual(mock_msgbox.warning.call_count, 1)
+                copied: list[object] = []
+                with patch(
+                    "atmos_studio.qt_gui.window.copy_pil_image_to_clipboard",
+                    side_effect=lambda im: (copied.append(im), True)[1],
+                ):
+                    from PIL import Image
+
+                    win._last_highres_render = {"final_img": Image.new("RGBA", (8, 8), (10, 20, 30, 255))}
+                    win._on_copy_image()
+                    self.assertEqual(len(copied), 1)
             finally:
                 win.close()
                 self.app.processEvents()
