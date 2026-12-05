@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from pathlib import Path
 import sys
 from typing import Any
 
 import numpy as np
+from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from atmos_studio.core import (
@@ -17,7 +19,18 @@ from atmos_studio.core import (
     load_gui_session,
     save_gui_session,
 )
+from atmos_studio.qt_gui.theme import normalize_ui_scale
 from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
+
+
+def _studio_qsettings() -> QSettings:
+    """Return QSettings honoring QSettings.defaultFormat() (for IniFormat test isolation)."""
+    return QSettings(
+        QSettings.defaultFormat(),
+        QSettings.Scope.UserScope,
+        "DILabPNU",
+        "ATMOS",
+    )
 
 
 def _win_attr(name: str, default: Any) -> Any:
@@ -28,12 +41,13 @@ def _win_attr(name: str, default: Any) -> Any:
     return default
 
 
-# Default visibility for the Examples tab (toggled interactively in Settings)
-ENABLE_DEV_TAB: bool = True
+# Retained for module export compatibility (Examples moved to DocumentPillButton & Welcome screen)
+ENABLE_DEV_TAB: bool = False
 
 
 FACTORY_DEFAULTS: dict[str, Any] = {
-    "show_examples_tab": bool(ENABLE_DEV_TAB),
+    "ui_scale": 1.0,
+    "show_fps_overlay": False,
     "backdrop": "Dark",
     "save_bg": "Transparent",
     "atom_style": "Van der Waals",
@@ -151,7 +165,8 @@ class StateHistoryMixin:
         if sb_cur not in ("Transparent", "Dark", "White"):
             sb_cur = "Transparent"
         return {
-            "show_examples_tab": bool(self._show_examples_tab),
+            "ui_scale": normalize_ui_scale(getattr(self, "_ui_scale", 1.0)),
+            "show_fps_overlay": bool(getattr(self.viewport, "show_fps_overlay", False)) if hasattr(self, "viewport") else False,
             "backdrop": bd_cur,
             "save_bg": sb_cur,
             "atom_style": self.combo_atom_style.currentText() if hasattr(self, "combo_atom_style") else _win_attr("FACTORY_DEFAULTS", FACTORY_DEFAULTS)["atom_style"],
@@ -170,7 +185,7 @@ class StateHistoryMixin:
         }
 
     def apply_settings_dict(self, cfg: dict[str, Any], *, persist: bool = False) -> None:
-        """Apply interface & Studio defaults to active controls, canvas, and optionally session file."""
+        """Apply interface & Studio defaults to active controls, canvas, and optionally session file / QSettings."""
         if not isinstance(cfg, dict):
             return
         self.apply_session_dict(cfg)
@@ -178,13 +193,15 @@ class StateHistoryMixin:
             self._rebuild_viewport(reset_camera=False, trigger_preview=True)
         if persist:
             self.save_session_to()
+            self._save_qsettings()
         self._flash_status("Settings applied")
 
     def capture_session_dict(self) -> dict[str, Any]:
         """Serialize persistent Studio UI preferences for cross-session continuity."""
         return {
             "version": 1,
-            "show_examples_tab": bool(self._show_examples_tab),
+            "ui_scale": normalize_ui_scale(getattr(self, "_ui_scale", 1.0)),
+            "show_fps_overlay": bool(getattr(self.viewport, "show_fps_overlay", False)) if hasattr(self, "viewport") else False,
             "style": self.combo_style.currentText(),
             "atom_style": self.combo_atom_style.currentText() if hasattr(self, "combo_atom_style") else "Van der Waals",
             "texture": self.combo_texture.currentText(),
@@ -234,8 +251,10 @@ class StateHistoryMixin:
         for w in widgets:
             w.blockSignals(True)
         try:
-            if "show_examples_tab" in data:
-                self.set_examples_tab_visible(bool(data["show_examples_tab"]))
+            if "ui_scale" in data and hasattr(self, "_apply_ui_scale"):
+                self._apply_ui_scale(data["ui_scale"], persist=False)
+            if "show_fps_overlay" in data and hasattr(self, "viewport"):
+                self.viewport.set_show_fps_overlay(bool(data["show_fps_overlay"]))
             st = str(data.get("style", "")).strip()
             if st and self.combo_style.findText(st) >= 0:
                 self.combo_style.setCurrentText(st)
@@ -351,6 +370,70 @@ class StateHistoryMixin:
         if data:
             self.apply_session_dict(data)
         return data
+
+    @staticmethod
+    def _parse_qsettings_bool(val: Any, default: bool) -> bool:
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, (int, float)):
+            return bool(val)
+        if isinstance(val, str):
+            low = val.strip().lower()
+            if low in ("1", "true", "yes", "on"):
+                return True
+            if low in ("0", "false", "no", "off"):
+                return False
+        return bool(default)
+
+    def _load_qsettings(self) -> None:
+        qs = _studio_qsettings()
+        if qs.contains("ui_scale") and hasattr(self, "_apply_ui_scale"):
+            self._apply_ui_scale(qs.value("ui_scale"), persist=False)
+        if qs.contains("adaptive_drag_lod") and hasattr(self, "viewport"):
+            self.viewport.set_adaptive_drag_lod(self._parse_qsettings_bool(qs.value("adaptive_drag_lod"), True))
+        if qs.contains("show_fps_overlay") and hasattr(self, "viewport"):
+            self.viewport.set_show_fps_overlay(self._parse_qsettings_bool(qs.value("show_fps_overlay"), False))
+        if qs.contains("traj_bond_mode"):
+            tbm = str(qs.value("traj_bond_mode", "Auto") or "Auto").strip()
+            if tbm in ("Auto", "Dynamic", "Fixed"):
+                self._traj_bond_mode = tbm
+                if hasattr(self, "combo_traj_bond_mode"):
+                    self.combo_traj_bond_mode.blockSignals(True)
+                    self.combo_traj_bond_mode.setCurrentText(tbm)
+                    self.combo_traj_bond_mode.blockSignals(False)
+        if qs.contains("inspector_width") and hasattr(self, "sidebar") and hasattr(self, "splitter"):
+            try:
+                raw_val = qs.value("inspector_width")
+                if isinstance(raw_val, bool):
+                    raise TypeError("bool is not a valid inspector_width")
+                raw_iw = float(raw_val)
+                if math.isfinite(raw_iw):
+                    iw = int(round(raw_iw))
+                    iw = max(self.sidebar.minimumWidth(), min(self.sidebar.maximumWidth(), iw))
+                    self._last_inspector_width = iw
+                    total = max(self.width(), 1024)
+                    self.splitter.setSizes([max(1, total - iw), iw])
+            except (TypeError, ValueError, OverflowError):
+                pass
+
+    def _save_qsettings(self) -> None:
+        qs = _studio_qsettings()
+        qs.setValue("ui_scale", normalize_ui_scale(getattr(self, "_ui_scale", 1.0)))
+        qs.setValue(
+            "adaptive_drag_lod",
+            bool(getattr(self.viewport, "adaptive_drag_lod", True)) if hasattr(self, "viewport") else True,
+        )
+        qs.setValue("traj_bond_mode", str(getattr(self, "_traj_bond_mode", "Auto")))
+        qs.setValue(
+            "show_fps_overlay",
+            bool(getattr(self.viewport, "show_fps_overlay", False)) if hasattr(self, "viewport") else False,
+        )
+        iw = int(getattr(self, "_last_inspector_width", 336))
+        if getattr(self, "_inspector_open", True) and hasattr(self, "sidebar") and self.sidebar.isVisible():
+            iw = max(self.sidebar.minimumWidth(), min(self.sidebar.maximumWidth(), int(self.sidebar.width())))
+            self._last_inspector_width = iw
+        qs.setValue("inspector_width", iw)
+        qs.sync()
 
     def _capture_undo_state(self) -> dict[str, Any]:
         snap: dict[str, Any] = {

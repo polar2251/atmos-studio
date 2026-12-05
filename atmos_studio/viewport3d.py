@@ -1662,19 +1662,32 @@ class ViewportScene:
         fh = max(4.0, float(frame_h_px))
         cx0 = fw * 0.5
         cy0 = fh * 0.5
-        px_per_a = (fw / max(1e-3, self.ortho_scale)) if res_w >= res_h else (fh / max(1e-3, self.ortho_scale))
         right, up, back = quat_to_axes(self.quat)
-        rel = self.positions - self.target
-        ax = cx0 + (rel @ right) * px_per_a
-        ay = cy0 - (rel @ up) * px_per_a
-        az = rel @ back
+        if self.camera_type == "PERSP":
+            cam_pos, focal_px = self.get_persp_camera_params(fw, fh, res_w, res_h)
+            rel_cam = self.positions - cam_pos
+            z_depth = -(rel_cam @ back)
+            valid_mask = z_depth > 1e-4
+            safe_z = np.where(valid_mask, z_depth, 1.0)
+            px_per_a_arr = focal_px / safe_z
+            ax = cx0 + (rel_cam @ right) * px_per_a_arr
+            ay = cy0 - (rel_cam @ up) * px_per_a_arr
+            az = -z_depth
+            r_px = np.maximum(7.0, self.radii * px_per_a_arr)
+        else:
+            px_per_a = (fw / max(1e-3, self.ortho_scale)) if res_w >= res_h else (fh / max(1e-3, self.ortho_scale))
+            rel = self.positions - self.target
+            ax = cx0 + (rel @ right) * px_per_a
+            ay = cy0 - (rel @ up) * px_per_a
+            az = rel @ back
+            valid_mask = np.ones(len(self.positions), dtype=bool)
+            r_px = np.maximum(7.0, self.radii * px_per_a)
 
         px = float(u_norm) * fw
         py = float(v_norm) * fh
-        r_px = np.maximum(7.0, self.radii * px_per_a)
         dx = px - ax
         dy = py - ay
-        hit_indices = np.flatnonzero(dx * dx + dy * dy <= r_px * r_px)
+        hit_indices = np.flatnonzero(valid_mask & (dx * dx + dy * dy <= r_px * r_px))
         if len(self.atom_alphas) == len(self.positions) and len(hit_indices) > 0:
             hit_indices = hit_indices[self.atom_alphas[hit_indices] > 0.01]
         if len(hit_indices) == 0:

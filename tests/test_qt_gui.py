@@ -27,11 +27,46 @@ def _process_until(app, predicate, timeout_s: float = 5.0) -> bool:
 class TestQtGui(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        import tempfile
+        from PySide6.QtCore import QSettings
         from PySide6.QtWidgets import QApplication
         from atmos_studio.qt_gui.theme import apply_studio_theme
 
+        cls._qs_tmp_dir = tempfile.TemporaryDirectory(prefix="atmos_qt_test_settings_")
+        cls._orig_qs_format = QSettings.defaultFormat()
+        QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+        QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, cls._qs_tmp_dir.name)
         cls.app = QApplication.instance() or QApplication([])
         apply_studio_theme(cls.app)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        from PySide6.QtCore import QSettings
+        from atmos_studio.qt_gui.state_history import _studio_qsettings
+
+        qs = _studio_qsettings()
+        qs.clear()
+        qs.sync()
+        QSettings.setDefaultFormat(cls._orig_qs_format)
+        cls._qs_tmp_dir.cleanup()
+
+    def setUp(self) -> None:
+        from atmos_studio.qt_gui.state_history import _studio_qsettings
+        from atmos_studio.qt_gui.theme import apply_studio_theme
+
+        qs = _studio_qsettings()
+        qs.clear()
+        qs.sync()
+        apply_studio_theme(self.app, 1.0)
+
+    def tearDown(self) -> None:
+        import gc
+        from PySide6.QtCore import QCoreApplication, QEvent
+
+        self.app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+        gc.collect()
 
     def test_qt_window_welcome_orbit_preview_undo_journal_and_clipping(self) -> None:
         from PySide6.QtCore import QPointF, Qt
@@ -50,11 +85,18 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Clean Welcome screen (samples moved into temporary Dev tab) + live OpenGL 4-atom emblem
+            # 1. Welcome screen quick-start pills (4) + Built-in Examples menu (12) + live OpenGL 4-atom emblem
             self.assertIs(win.canvas_stack.currentWidget(), win.welcome_widget)
-            self.assertEqual(win.welcome_widget.sample_buttons, {})
-            self.assertEqual(len(win.dev_sample_buttons), 12)
-            self.assertEqual([b.text() for b in list(win.dev_sample_buttons.values())[:3]], ["Cu Bulk", "Water Box", "CO / Pt(111)"])
+            self.assertEqual(len(win.welcome_widget.sample_buttons), 4)
+            self.assertEqual(
+                [b.text() for b in win.welcome_widget.sample_buttons.values()],
+                ["Cu Bulk", "Water Box", "CO / Pt(111)", "NEB Traj (5f)"],
+            )
+            self.assertEqual(len(win._example_actions), 12)
+            self.assertEqual(
+                [a.text() for a in list(win._example_actions.values())[:3]],
+                ["Cu Bulk", "Water Box", "CO / Pt(111)"],
+            )
             self.assertEqual(win.combo_backdrop.currentText(), "Dark")
             self.assertEqual(win.combo_save_bg.currentText(), "Transparent")
             self.assertIs(win.welcome_widget.emblem_box.currentWidget(), win.welcome_widget.emblem_box.gl_emblem)
@@ -74,9 +116,10 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(len(win._structure_cache["symbols"]), 108)
             self.assertGreater(len(preview_calls), 0)
 
-            # 3. Switch View / Select / Scene / Examples tabs
-            self.assertEqual(win.tabs.tabText(4), "Examples")
-            for tab_name, expected_idx in (("select", 1), ("scene", 2), ("examples", 4), ("view", 0)):
+            # 3. Switch 5 core tabs (Appearance/Selection/Lighting/Agent/Render) + graceful examples fallback
+            self.assertEqual(win.tabs.count(), 5)
+            self.assertEqual(win.tabs.tabText(4), "Render")
+            for tab_name, expected_idx in (("select", 1), ("scene", 2), ("render", 4), ("agent", 3), ("examples", 0), ("view", 0)):
                 win.switch_tab(tab_name)
                 self.app.processEvents()
                 self.assertEqual(win.tabs.currentIndex(), expected_idx)
@@ -145,24 +188,28 @@ class TestQtGui(unittest.TestCase):
             parsed = build_parser().parse_args(["gui", "--backend", "qt"])
             self.assertEqual(parsed.backend, "qt")
 
-            # 8. Zero widget clipping inside right inspector & top unified bar at 1024x768 and 1440x900
+            # 8. Zero widget clipping inside right inspector & top unified bar at 1024x768 and 1440x900 across all 3 ui_scale presets
             win.switch_tab("render")
             self.app.processEvents()
-            for width, height in ((1024, 768), (1440, 900)):
-                win.resize(width, height)
+            for ui_scale in (0.90, 1.00, 1.15):
+                win._apply_ui_scale(ui_scale, persist=False)
                 self.app.processEvents()
-                for btn in (win.btn_open, win.btn_render, win.btn_render_menu, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_more, win.btn_toggle_inspector):
-                    self.assertTrue(btn.isVisible())
-                    self.assertGreaterEqual(btn.width(), btn.sizeHint().width() - 4, f"Clipped width on {btn.text() or btn.toolTip()} at {width}x{height}")
-                    self.assertGreaterEqual(btn.height(), btn.sizeHint().height() - 2, f"Clipped height on {btn.text() or btn.toolTip()} at {width}x{height}")
-                for cmb in (win.combo_backdrop, win.combo_save_bg):
-                    self.assertTrue(cmb.isVisible())
-                    self.assertGreaterEqual(cmb.height(), cmb.sizeHint().height() - 2)
-                self.assertLessEqual(
-                    abs(win.splitter.sizes()[1] - win.sidebar.width()),
-                    2,
-                    f"Empty gap between right inspector and workspace at {width}x{height}",
-                )
+                for width, height in ((1024, 768), (1440, 900)):
+                    win.resize(width, height)
+                    self.app.processEvents()
+                    for btn in (win.btn_open, win.btn_render, win.btn_render_menu, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_more, win.btn_toggle_inspector):
+                        self.assertTrue(btn.isVisible())
+                        self.assertGreaterEqual(btn.width(), btn.sizeHint().width() - 4, f"Clipped width on {btn.text() or btn.toolTip()} at {width}x{height} scale={ui_scale}")
+                        self.assertGreaterEqual(btn.height(), btn.sizeHint().height() - 2, f"Clipped height on {btn.text() or btn.toolTip()} at {width}x{height} scale={ui_scale}")
+                    for cmb in (win.combo_backdrop, win.combo_save_bg):
+                        self.assertTrue(cmb.isVisible())
+                        self.assertGreaterEqual(cmb.height(), cmb.sizeHint().height() - 2)
+                    self.assertLessEqual(
+                        abs(win.splitter.sizes()[1] - win.sidebar.width()),
+                        2,
+                        f"Empty gap between right inspector and workspace at {width}x{height} scale={ui_scale}",
+                    )
+            win._apply_ui_scale(1.00, persist=False)
         finally:
             win.close()
             self.app.processEvents()
@@ -1382,10 +1429,14 @@ class TestQtGui(unittest.TestCase):
         win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
         win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
         try:
-            # 1. Load new Dev tab showcase samples (Fe-O forces/magmoms, BaTiO3 perovskite, and 5-frame NEB trajectory)
-            preset_html = win.lbl_dev_presets.text()
+            # 1. Built-in Examples menu (12) + Welcome showcase samples (Fe-O forces/magmoms, BaTiO3 perovskite, and 5-frame NEB trajectory)
+            self.assertEqual(len(win._example_actions), 12)
+            example_labels = [act.text() for act in win._example_actions.values()]
+            welcome_labels = [btn.text() for btn in win.welcome_widget.sample_buttons.values()]
             for expected_lbl in ("Cu Bulk", "BaTiO3 Crystal", "Fe-O Forces", "NEB Traj (5f)"):
-                self.assertIn(expected_lbl, preset_html)
+                self.assertIn(expected_lbl, example_labels)
+            for expected_quick in ("Cu Bulk", "Water Box", "CO / Pt(111)", "NEB Traj (5f)"):
+                self.assertIn(expected_quick, welcome_labels)
 
             win.load_builtin_sample("fe_forces_mag", apply_preset=True)
             self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and len(win._structure_cache.get("symbols", [])) == 7 and win.combo_vectors.currentText() == "forces"))
@@ -1565,23 +1616,26 @@ class TestQtGui(unittest.TestCase):
             enable_welcome_cycles=False,
         )
         try:
-            self.assertEqual(win.tabs.tabText(4), "Examples")
-            self.assertTrue(win.tabs.isTabVisible(4))
+            self.assertEqual(win.tabs.count(), 5)
+            self.assertEqual(win.tabs.tabText(4), "Render")
+            self.assertEqual(win._examples_tab_idx, -1)
+            self.assertEqual(len(win._example_actions), 12)
             self.assertTrue(hasattr(win, "btn_settings"))
 
-            # Hiding Examples while it is active safely switches back to View and hides tab 4
+            # Legacy examples tab APIs remain safe no-ops/fallbacks while Examples live in DocumentPillButton & Welcome
             win.switch_tab("examples")
-            self.assertEqual(win.tabs.currentIndex(), 4)
+            self.assertEqual(win.tabs.currentIndex(), 0)
             win.set_examples_tab_visible(False)
             self.app.processEvents()
-            self.assertFalse(win.tabs.isTabVisible(4))
-            self.assertEqual(win.tabs.currentIndex(), 0)
+            self.assertEqual(win.tabs.count(), 5)
             win.set_examples_tab_visible(True)
-            self.assertTrue(win.tabs.isTabVisible(4))
+            self.assertEqual(win.tabs.count(), 5)
 
-            # Settings apply + session round-trip
+            # Settings apply + session round-trip (including ui_scale, show_fps_overlay, and legacy show_examples_tab)
             custom_cfg = {
                 "show_examples_tab": False,
+                "ui_scale": 1.15,
+                "show_fps_overlay": True,
                 "backdrop": "White",
                 "save_bg": "Dark",
                 "atom_style": "Ball and Stick",
@@ -1598,7 +1652,8 @@ class TestQtGui(unittest.TestCase):
             }
             win.apply_settings_dict(custom_cfg, persist=False)
             self.app.processEvents()
-            self.assertFalse(win.tabs.isTabVisible(4))
+            self.assertAlmostEqual(win._ui_scale, 1.15, places=2)
+            self.assertTrue(win.viewport.show_fps_overlay)
             self.assertEqual(win.combo_backdrop.currentText(), "White")
             self.assertEqual(win.combo_save_bg.currentText(), "Dark")
             self.assertEqual(win.combo_atom_style.currentText(), "Ball and Stick")
@@ -1610,7 +1665,8 @@ class TestQtGui(unittest.TestCase):
             self.assertFalse(win.chk_selection_outline.isChecked())
 
             sess = win.capture_session_dict()
-            self.assertFalse(sess["show_examples_tab"])
+            self.assertAlmostEqual(float(sess["ui_scale"]), 1.15, places=2)
+            self.assertTrue(sess["show_fps_overlay"])
             self.assertEqual(sess["atom_style"], "Ball and Stick")
             self.assertTrue(sess["show_legend"])
             self.assertFalse(sess["show_selection_outline"])
@@ -1618,7 +1674,9 @@ class TestQtGui(unittest.TestCase):
             # Settings dialog builds cleanly & Reset to Factory Defaults restores defaults
             dlg, collect_fn, reset_fn = win._build_settings_dialog()
             try:
-                self.assertFalse(collect_fn()["show_examples_tab"])
+                collected = collect_fn()
+                self.assertAlmostEqual(float(collected["ui_scale"]), 1.15, places=2)
+                self.assertTrue(collected["show_fps_overlay"])
                 reset_fn()
                 self.app.processEvents()
                 reset_vals = collect_fn()
@@ -1633,7 +1691,8 @@ class TestQtGui(unittest.TestCase):
             )
             try:
                 win2.apply_session_dict(sess)
-                self.assertFalse(win2.tabs.isTabVisible(4))
+                self.assertAlmostEqual(win2._ui_scale, 1.15, places=2)
+                self.assertTrue(win2.viewport.show_fps_overlay)
                 self.assertEqual(win2.combo_backdrop.currentText(), "White")
                 self.assertEqual(win2.combo_atom_style.currentText(), "Ball and Stick")
                 self.assertTrue(win2.chk_show_legend.isChecked())
@@ -1803,10 +1862,17 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Deduplicated surfaces & tab index preservation
+            # 1. Deduplicated surfaces & 5-tab index preservation
+            self.assertEqual(win.tabs.count(), 5)
+            self.assertEqual(win.tabs.tabText(0), "View")
+            self.assertEqual(win.tabs.tabText(1), "Select")
+            self.assertEqual(win.tabs.tabText(2), "Scene")
             self.assertEqual(win.tabs.tabText(3), "Agent")
-            self.assertEqual(win.tabs.tabText(4), "Examples")
-            self.assertEqual(win.tabs.tabText(5), "Render")
+            self.assertEqual(win.tabs.tabText(4), "Render")
+            self.assertEqual(
+                [lbl for _i, lbl, _t in win.top_mode_bar._all_items],
+                ["Appearance", "Lighting", "Selection", "Render", "Agent"],
+            )
             for dead_attr in ("btn_recent", "btn_fit", "btn_save_view", "btn_shortcuts", "btn_log", "btn_save_pack", "btn_top_side", "btn_batch", "btn_blender", "btn_folder"):
                 self.assertFalse(hasattr(win, dead_attr), f"Duplicate widget {dead_attr} should be removed")
             more_titles = [a.text() for a in win._more_menu.actions() if a.text()]
@@ -1820,13 +1886,11 @@ class TestQtGui(unittest.TestCase):
             win._on_toast_timeout()
             self.assertTrue(win.status_toast.isHidden())
 
-            # Hidden Examples tab guard in switch_tab (B15)
-            win.set_examples_tab_visible(False)
+            # Legacy Examples tab guard in switch_tab (B15)
             win.toggle_inspector(False)
             win.switch_tab("examples")
             self.assertTrue(win._inspector_open)
             self.assertEqual(win.tabs.currentIndex(), 0)
-            win.set_examples_tab_visible(True)
 
             # 2. Backdrop dots, atom_style geometry sync, and figure recipe "White" fix (B8, B9, B10)
             win.apply_settings_dict({"backdrop": "White", "atom_style": "Licorice", "save_bg": "Dark"}, persist=False)
@@ -2475,6 +2539,8 @@ class TestQtGui(unittest.TestCase):
             vp._gl_ready = False
             vp._uniform_locs.clear()
             vp.close()
+            vp.deleteLater()
+            self.app.processEvents()
 
     def test_layer2_granular_mark_dirty_and_has_vecs_hoist(self) -> None:
         from unittest.mock import patch
@@ -2574,6 +2640,8 @@ class TestQtGui(unittest.TestCase):
             vp._gl_ready = False
             vp._uniform_locs.clear()
             vp.close()
+            vp.deleteLater()
+            self.app.processEvents()
 
     def test_layer2_polyhedra_vectorization_equivalence(self) -> None:
         from unittest.mock import patch
@@ -2717,6 +2785,8 @@ class TestQtGui(unittest.TestCase):
             vp._gl_ready = False
             vp._uniform_locs.clear()
             vp.close()
+            vp.deleteLater()
+            self.app.processEvents()
 
     def test_layer2_depth_sort_hysteresis_and_adaptive_drag_lod(self) -> None:
         from unittest.mock import patch
@@ -2889,6 +2959,8 @@ class TestQtGui(unittest.TestCase):
             vp._gl_ready = False
             vp._uniform_locs.clear()
             vp.close()
+            vp.deleteLater()
+            self.app.processEvents()
 
     def test_layer2_cleanup_gl_skips_gl_calls_without_valid_context(self) -> None:
         from unittest.mock import patch
@@ -3007,6 +3079,17 @@ class TestQtGui(unittest.TestCase):
             self.assertFalse(vp._gl_ready)
 
             # 4. Shown vp.close() without valid context must not touch glDelete* and must reset handles
+            #    and break timer/overlay reference cycles so weakref collects on main thread
+            import gc
+            import weakref
+            from PySide6.QtCore import QPointF
+
+            self.assertIsInstance(vp._overlay._vp_ref, weakref.ref)
+            self.assertIs(vp._overlay._vp, vp)
+            vp_weak = weakref.ref(vp)
+            vp._hover_pending_pos = QPointF(12.0, 18.0)
+            vp._hover_timer.start()
+            vp._wheel_settle_timer.start()
             vp.show()
             _populate_fake_handles(vp)
             delete_calls.clear()
@@ -3019,12 +3102,24 @@ class TestQtGui(unittest.TestCase):
             for attr in handle_attrs:
                 self.assertEqual(getattr(vp, attr), 0, f"{attr} was not reset to 0")
             self.assertFalse(vp._gl_ready)
+            self.assertFalse(vp._hover_timer.isActive())
+            self.assertFalse(vp._wheel_settle_timer.isActive())
+            self.assertIsNone(vp._hover_pending_pos)
         finally:
+            from PySide6.QtCore import QCoreApplication, QEvent
+
             for attr in handle_attrs:
                 setattr(vp, attr, 0)
             vp._gl_ready = False
             vp._uniform_locs.clear()
             vp.close()
+            vp.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.app.processEvents()
+        del vp
+        gc.collect()
+        self.app.processEvents()
+        self.assertIsNone(vp_weak())
 
     def test_s2_slider_fast_paths_no_rebuild_and_release_undo(self) -> None:
         import json
@@ -3734,6 +3829,854 @@ class TestQtGui(unittest.TestCase):
             finally:
                 win.close()
                 self.app.processEvents()
+
+    def test_layer5_typography_scale_presets_shortcuts_and_qsettings_persistence(self) -> None:
+        from PySide6.QtCore import QSettings
+        from atmos_studio.qt_gui.theme import (
+            DARK_STYLESHEET,
+            UI_SCALE_PRESETS,
+            build_dark_stylesheet,
+            get_scale_tokens,
+        )
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        self.assertEqual(UI_SCALE_PRESETS["Compact"], 0.90)
+        self.assertEqual(UI_SCALE_PRESETS["Standard"], 1.00)
+        self.assertEqual(UI_SCALE_PRESETS["Large"], 1.15)
+        self.assertEqual(DARK_STYLESHEET, build_dark_stylesheet(1.00))
+        t_small = get_scale_tokens(0.90)
+        t_large = get_scale_tokens(1.15)
+        self.assertLess(t_small["font_body"], t_large["font_body"])
+        self.assertLess(t_small["font_section"], t_large["font_section"])
+        self.assertNotEqual(build_dark_stylesheet(0.90), build_dark_stylesheet(1.15))
+
+        win = AtomicStudioQtWindow(
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win.resize(1280, 820)
+            win.show()
+            self.app.processEvents()
+
+            self.assertAlmostEqual(win._ui_scale, 1.00, places=2)
+            # Shortcut uniqueness + real QTest.keyClick for Ctrl++, Ctrl+Shift++, Ctrl+=, Ctrl+-, Ctrl+0
+            from PySide6.QtCore import Qt
+            from PySide6.QtGui import QKeySequence, QShortcut
+            from PySide6.QtTest import QTest
+
+            sc_keys = [
+                sc.key().toString(QKeySequence.SequenceFormat.PortableText)
+                for sc in win.findChildren(QShortcut)
+            ]
+            self.assertEqual(len(sc_keys), len(set(sc_keys)), f"Duplicate QShortcut keys: {sc_keys}")
+
+            QTest.keyClick(win, Qt.Key.Key_Plus, Qt.KeyboardModifier.ControlModifier)
+            self.app.processEvents()
+            self.assertAlmostEqual(win._ui_scale, 1.15, places=2)
+            self.assertAlmostEqual(win.viewport.ui_scale, 1.15, places=2)
+            self.assertAlmostEqual(win.top_mode_bar._ui_scale, 1.15, places=2)
+            self.assertAlmostEqual(win.sec_slicing._ui_scale, 1.15, places=2)
+
+            QTest.keyClick(win, Qt.Key.Key_Minus, Qt.KeyboardModifier.ControlModifier)
+            QTest.keyClick(win, Qt.Key.Key_Minus, Qt.KeyboardModifier.ControlModifier)
+            self.app.processEvents()
+            self.assertAlmostEqual(win._ui_scale, 0.90, places=2)
+
+            QTest.keyClick(win, Qt.Key.Key_Equal, Qt.KeyboardModifier.ControlModifier)
+            self.app.processEvents()
+            self.assertAlmostEqual(win._ui_scale, 1.00, places=2)
+
+            QTest.keyClick(win, Qt.Key.Key_Plus, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            self.app.processEvents()
+            self.assertAlmostEqual(win._ui_scale, 1.15, places=2)
+
+            QTest.keyClick(win, Qt.Key.Key_0, Qt.KeyboardModifier.ControlModifier)
+            self.app.processEvents()
+            self.assertAlmostEqual(win._ui_scale, 1.00, places=2)
+
+            # Configure preferences & inspector width, close to persist in QSettings
+            win.apply_settings_dict(
+                {
+                    "ui_scale": 1.15,
+                    "adaptive_drag_lod": False,
+                    "traj_bond_mode": "Fixed",
+                    "show_fps_overlay": True,
+                },
+                persist=True,
+            )
+            win.splitter.setSizes([900, 380])
+            self.app.processEvents()
+            expected_sidebar_w = win.sidebar.width()
+        finally:
+            win.close()
+            self.app.processEvents()
+
+        # Verify QSettings directly (IniFormat + temp dir isolation) and across a fresh window instance
+        from PySide6.QtCore import QSettings
+        from atmos_studio.qt_gui.state_history import _studio_qsettings
+
+        qs = _studio_qsettings()
+        self.assertEqual(qs.format(), QSettings.Format.IniFormat)
+        self.assertTrue(Path(qs.fileName()).resolve().is_relative_to(Path(self._qs_tmp_dir.name).resolve()))
+        self.assertAlmostEqual(float(qs.value("ui_scale", 1.0)), 1.15, places=2)
+        self.assertEqual(str(qs.value("traj_bond_mode", "")), "Fixed")
+
+        win2 = AtomicStudioQtWindow(
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        win2._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win2.resize(1280, 820)
+            win2.show()
+            self.app.processEvents()
+            self.assertAlmostEqual(win2._ui_scale, 1.15, places=2)
+            self.assertFalse(win2.viewport.adaptive_drag_lod)
+            self.assertEqual(win2.combo_traj_bond_mode.currentText(), "Fixed")
+            self.assertTrue(win2.viewport.show_fps_overlay)
+            self.assertGreater(expected_sidebar_w, 250)
+            self.assertLessEqual(abs(win2.sidebar.width() - expected_sidebar_w), 4)
+        finally:
+            win2.close()
+            self.app.processEvents()
+
+        # Corrupt / non-finite QSettings values must never raise OverflowError or ValueError
+        for bad_iw in ("inf", "-inf", "nan", None, True):
+            qs_bad = _studio_qsettings()
+            qs_bad.setValue("inspector_width", bad_iw)
+            qs_bad.setValue("ui_scale", "inf")
+            qs_bad.sync()
+            win_bad = AtomicStudioQtWindow(
+                prompt_missing_blender=False,
+                enable_welcome_cycles=False,
+            )
+            try:
+                self.assertAlmostEqual(win_bad._ui_scale, 1.00, places=2)
+            finally:
+                win_bad.close()
+                self.app.processEvents()
+
+    def test_layer5_5tab_consolidation_examples_menu_and_collapsible_sections(self) -> None:
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        win = AtomicStudioQtWindow(
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win.resize(1280, 820)
+            win.show()
+            self.app.processEvents()
+
+            self.assertEqual(win.tabs.count(), 5)
+            self.assertEqual(
+                [win.tabs.tabText(i) for i in range(5)],
+                ["View", "Select", "Scene", "Agent", "Render"],
+            )
+            self.assertEqual(
+                [lbl for _i, lbl, _t in win.top_mode_bar._all_items],
+                ["Appearance", "Lighting", "Selection", "Render", "Agent"],
+            )
+            self.assertEqual(len(win._example_actions), 12)
+            self.assertEqual(len(win.welcome_widget.sample_buttons), 4)
+
+            # Clicking a Welcome quick-start pill loads the sample directly
+            win.welcome_widget.sample_buttons["neb_diffusion"].click()
+            self.assertTrue(
+                _process_until(self.app, lambda: len(win._trajectory_frames) == 5 and win._vp_scene is not None)
+            )
+            self.assertIs(win.canvas_stack.currentWidget(), win.viewport)
+
+            # All 7 CollapsibleSections start collapsed cleanly with body hidden
+            sections = (
+                win.sec_slicing,
+                win.sec_vectors,
+                win.sec_isosurfaces,
+                win.sec_supercell,
+                win.sec_bokeh,
+                win.sec_per_atom,
+                win.sec_atom_lights,
+            )
+            self.assertIs(win.advanced_drawer, win.sec_slicing.body)
+            for sec in sections:
+                self.assertFalse(sec.is_expanded())
+                self.assertFalse(sec.body.isVisible())
+
+            # Toggle accordion open/closed synchronously
+            win.switch_tab("view")
+            self.app.processEvents()
+            win.sec_slicing.set_expanded(True, animate=False)
+            self.app.processEvents()
+            self.assertTrue(win.sec_slicing.is_expanded())
+            self.assertTrue(win.sec_slicing.body.isVisible())
+            self.assertTrue(win.advanced_drawer.isVisible())
+            win.sec_slicing.set_expanded(False, animate=False)
+            self.app.processEvents()
+            self.assertFalse(win.sec_slicing.body.isVisible())
+
+            # Isosurfaces placeholder stays strictly informational (no fake controls)
+            from PySide6.QtWidgets import QSlider, QDoubleSpinBox, QSpinBox
+
+            self.assertEqual(win.sec_isosurfaces.body.findChildren(QSlider), [])
+            self.assertEqual(win.sec_isosurfaces.body.findChildren(QDoubleSpinBox), [])
+            self.assertEqual(win.sec_isosurfaces.body.findChildren(QSpinBox), [])
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_layer5_hover_tooltip_camera_quick_bar_tab_fullscreen_and_atom_popover(self) -> None:
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QKeyEvent, QMouseEvent
+        from PySide6.QtWidgets import QLabel
+        from atmos_studio.qt_gui.widgets import ATOM_POPOVER_SWATCHES
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        cu_cif = Path(__file__).resolve().parents[1] / "examples" / "fcc_cu_bulk.cif"
+        win = AtomicStudioQtWindow(
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win.resize(1280, 820)
+            win.show()
+            self.app.processEvents()
+
+            win.open_path(str(cu_cif))
+            self.assertTrue(_process_until(self.app, lambda: win._vp_scene is not None and win._structure_cache is not None))
+            self.app.processEvents()
+
+            # 1. Camera Quick Bar mutual exclusion + zero btn_fit regression
+            self.assertFalse(hasattr(win, "btn_fit"))
+            self.assertEqual(list(win.cam_quick_buttons.keys()), ["a", "b", "c", "ISO", "Fit"])
+            self.assertFalse(win.camera_quick_bar.isHidden())
+            self.assertTrue(win.selection_strip.isHidden())
+            self.assertTrue(win.review_strip.isHidden())
+
+            # Clicking quick-bar buttons updates camera / resets cleanly
+            q_before = win._vp_scene.quat
+            win.cam_quick_buttons["b"].click()
+            self.app.processEvents()
+            self.assertNotEqual(win._vp_scene.quat, q_before)
+
+            # Showing selection_strip hides camera_quick_bar (zero overlap)
+            win._on_gl_atom_clicked(0, False)
+            self.app.processEvents()
+            self.assertFalse(win.selection_strip.isHidden())
+            self.assertTrue(win.camera_quick_bar.isHidden())
+
+            # Review strip also hides camera_quick_bar
+            from PIL import Image
+
+            win._clear_selection()
+            win.viewport.set_blender_preview(Image.new("RGBA", (32, 32), (10, 20, 30, 255)))
+            win._review_active = True
+            win._sync_bottom_pills()
+            self.app.processEvents()
+            self.assertFalse(win.review_strip.isHidden())
+            self.assertTrue(win.camera_quick_bar.isHidden())
+            win._on_back_to_live_3d()
+            self.app.processEvents()
+            self.assertFalse(win.camera_quick_bar.isHidden())
+
+            # 2. Tab 100% canvas toggle (from viewport AND sidebar controls without double-toggling; ignored in Shift+Tab & text inputs)
+            from PySide6.QtTest import QTest
+
+            self.assertTrue(win._inspector_open)
+            win.viewport.setFocus()
+            self.app.processEvents()
+            tab_ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier)
+            self.app.sendEvent(win.viewport, tab_ev)
+            self.app.processEvents()
+            self.assertFalse(win._inspector_open)
+            QTest.keyClick(win.viewport, Qt.Key.Key_Tab)
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open)
+            # focusNextPrevChild(True) alone (e.g. Qt hide_helper focus relocation) must NOT toggle inspector
+            win.focusNextPrevChild(True)
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open)
+
+            # Sidebar controls (chk_show_atoms, combo_bonds, btn_sel_clr) must toggle once without re-entrant reopen
+            for tab_idx_ctrl, ctrl in ((0, win.chk_show_atoms), (0, win.combo_bonds), (1, win.btn_sel_clr)):
+                win.toggle_inspector(True)
+                win.tabs.setCurrentIndex(tab_idx_ctrl)
+                ctrl.setFocus()
+                self.app.processEvents()
+                QTest.keyClick(ctrl, Qt.Key.Key_Tab)
+                self.app.processEvents()
+                self.assertFalse(win._inspector_open, f"Tab from {ctrl.objectName() or type(ctrl).__name__} failed to keep inspector closed")
+                win.toggle_inspector(True)
+                self.app.processEvents()
+
+            # Shift+Tab, entry_ai_prompt, and spin_rep_x must NOT toggle inspector
+            win.switch_tab("view")
+            win.sec_supercell.set_expanded(True, animate=False)
+            win.spin_rep_x.setFocus()
+            self.app.processEvents()
+            self.assertTrue(win._focus_is_text_input())
+            QTest.keyClick(win.spin_rep_x, Qt.Key.Key_Tab)
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open)
+
+            win.chk_show_atoms.setFocus()
+            self.app.processEvents()
+            QTest.keyClick(win.chk_show_atoms, Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open)
+            win.sec_supercell.set_expanded(False, animate=False)
+
+            # Switch to Agent tab & focus prompt input -> Tab must NOT toggle inspector
+            win.switch_tab("agent")
+            win.entry_ai_prompt.setFocus()
+            self.app.processEvents()
+            self.assertTrue(win._focus_is_text_input())
+            win.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier))
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open)
+
+            # 3. Atom Hover Tooltip (35 ms debounce, z = ... A, suppressed during interaction)
+            rect = win.viewport.frame_rect()
+            assert rect is not None
+            fx0, fy0, fw, fh = rect
+            pos0 = win._vp_scene.positions[0]
+            proj0 = win._vp_scene.project_point_px(pos0, fw, fh, win.viewport.res_w, win.viewport.res_h)
+            assert proj0 is not None
+            px = fx0 + proj0[0]
+            py = fy0 + proj0[1]
+            move_ev = QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(px, py),
+                QPointF(px, py),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            win.viewport.mouseMoveEvent(move_ev)
+            self.assertEqual(win.viewport._hover_timer.interval(), 35)
+            self.assertTrue(
+                _process_until(self.app, lambda: win.viewport._hovered_atom_idx is not None, timeout_s=1.0)
+            )
+            from PySide6.QtGui import QImage, QPainter
+
+            img = QImage(max(200, win.viewport.width()), max(200, win.viewport.height()), QImage.Format.Format_ARGB32)
+            img.fill(0)
+            p = QPainter(img)
+            win.viewport._overlay.paint_onto(p, img.width(), img.height())
+            p.end()
+            self.assertIn("z =", win.viewport._last_hover_chip_text)
+            self.assertIn("Å", win.viewport._last_hover_chip_text)
+            self.assertIsNotNone(win.viewport._hover_ring_rect)
+            self.assertIsNotNone(win.viewport._hover_chip_rect)
+
+            # Interaction suppresses hover immediately
+            win.viewport._interacting = True
+            win.viewport._on_hover_timer()
+            self.assertIsNone(win.viewport._hovered_atom_idx)
+            win.viewport._interacting = False
+
+            # 4. AtomContextPopover: calm swatches, z display, Glow, bounds clamping, and dismiss
+            win._on_gl_atom_clicked(0, False)
+            self.app.processEvents()
+            self.assertFalse(win.atom_popover.isHidden())
+            self.assertIn("z =", win.atom_popover.lbl_title.text())
+            self.assertEqual(len(win.atom_popover.swatch_buttons), 5)
+            swatches = {btn.property("swatch_hex"): btn for btn in win.atom_popover.swatch_buttons}
+            for hex_col in ATOM_POPOVER_SWATCHES:
+                self.assertIn(hex_col, swatches)
+            vp_rect = win.viewport.rect()
+            pop_geo = win.atom_popover.geometry()
+            self.assertTrue(vp_rect.contains(pop_geo))
+
+            first_swatch = ATOM_POPOVER_SWATCHES[0]
+            swatches[first_swatch].click()
+            self.assertEqual(win._custom_atom_colors.get(0), first_swatch)
+            win.atom_popover.btn_glow.click()
+            self.assertIn(0, win._light_atom_indices)
+
+            # Esc / _clear_selection dismisses popover
+            win._clear_selection()
+            self.app.processEvents()
+            self.assertTrue(win.atom_popover.isHidden())
+
+            # Re-open popover and dismiss via close button
+            win._on_gl_atom_clicked(1, False)
+            self.app.processEvents()
+            self.assertFalse(win.atom_popover.isHidden())
+            win.atom_popover.btn_close.click()
+            self.app.processEvents()
+            self.assertTrue(win.atom_popover.isHidden())
+
+            # 5. Zero horizontal overflow across ALL 5 tabs with all CollapsibleSections expanded & 6 element chips
+            from PySide6.QtGui import QFontMetrics
+            from PySide6.QtWidgets import QGridLayout, QScrollArea
+
+            win._structure_cache = {
+                "symbols": ["Cu", "Pt", "O", "C", "H", "N"],
+                "positions": [[float(i), 0.0, float(i) * 0.5] for i in range(6)],
+                "cell": [[12.0, 0.0, 0.0], [0.0, 12.0, 0.0], [0.0, 0.0, 12.0]],
+                "pbc": [True, True, True],
+                "has_cell": True,
+            }
+            win._elem_chips_sig = None
+            win._refresh_element_chips()
+            self.assertIsInstance(win._elem_chips_layout, QGridLayout)
+            self.assertEqual(len(win._elem_chip_buttons), 6)
+            self.assertGreaterEqual(win._elem_chips_layout.rowCount(), 2)
+            win.btn_open.set_document_info(
+                "very_long_surface_adsorption_trajectory_supercell_Pt111.traj",
+                "108 atoms",
+            )
+            for sec in (
+                win.sec_slicing,
+                win.sec_vectors,
+                win.sec_isosurfaces,
+                win.sec_supercell,
+                win.sec_bokeh,
+                win.sec_per_atom,
+                win.sec_atom_lights,
+            ):
+                sec.set_expanded(True, animate=False)
+            # Offscreen QPA on Windows uses a 2x-wider fallback bitmap font; enforce pixel-exact scroll bounds whenever real system fonts are active.
+            has_real_fonts = QFontMetrics(self.app.font()).horizontalAdvance("Appearance") < 90
+            for ui_scale in (0.90, 1.00, 1.15):
+                win._apply_ui_scale(ui_scale, persist=False)
+                for w_px, h_px in ((1024, 768), (1440, 900)):
+                    win.resize(w_px, h_px)
+                    for t_idx in range(win.tabs.count()):
+                        win.tabs.setCurrentIndex(t_idx)
+                        self.app.processEvents()
+                        page = win.tabs.widget(t_idx)
+                        self.assertIsInstance(page, QScrollArea)
+                        if has_real_fonts:
+                            self.assertFalse(
+                                page.horizontalScrollBar().isVisible(),
+                                f"Horizontal scrollbar visible on tab {t_idx} at {w_px}x{h_px} scale={ui_scale}",
+                            )
+                            self.assertLessEqual(
+                                page.widget().width(),
+                                page.viewport().width() + 2,
+                                f"Tab {t_idx} widget wider than viewport at {w_px}x{h_px} scale={ui_scale}",
+                            )
+                    if has_real_fonts and win.width() >= 1000:
+                        nat_sum = sum(x[3] for x in win.top_mode_bar._natural_segment_widths())
+                        tmb_ratio = (win.top_mode_bar.width() - 7.0 * ui_scale) / max(1.0, nat_sum)
+                        self.assertGreaterEqual(
+                            tmb_ratio,
+                            0.78,
+                            f"TopModeBar cramped (ratio={tmb_ratio:.3f}) at {w_px}x{h_px} scale={ui_scale}",
+                        )
+                        self.assertGreaterEqual(win.top_mode_bar.width(), win.top_mode_bar.minimumSizeHint().width() - 2)
+                    for btn in (win.btn_open, win.btn_render, win.btn_render_menu, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_more, win.btn_toggle_inspector):
+                        self.assertGreaterEqual(btn.width(), btn.sizeHint().width() - 4)
+            win._apply_ui_scale(1.00, persist=False)
+
+            # 6. Trajectory scrubbing with AtomContextPopover open updates z & hides when atom is hidden/shrunk
+            win.load_builtin_sample("neb_diffusion")
+            self.assertTrue(_process_until(self.app, lambda: len(win._trajectory_frames) == 5 and win._vp_scene is not None))
+            win._apply_ui_scale(1.15, persist=False)
+            win.resize(1024, 768)
+            self.app.processEvents()
+            if has_real_fonts and win.width() >= 1000:
+                self.assertGreaterEqual(win.slider_frame.width(), 190)
+            else:
+                self.assertGreater(win.slider_frame.width(), 50)
+            win._apply_ui_scale(1.00, persist=False)
+            win.resize(1280, 820)
+            self.app.processEvents()
+            # Pick last atom (diffusing adsorbate) which changes z across frames
+            adv_idx = len(win._vp_scene.positions) - 1
+            win._on_gl_atom_clicked(adv_idx, False)
+            self.app.processEvents()
+            self.assertFalse(win.atom_popover.isHidden())
+            z0 = float(win._vp_scene.positions[adv_idx][2])
+            self.assertIn(f"z = {z0:.2f}", win.atom_popover.lbl_title.text())
+
+            win.slider_frame.setValue(2)
+            self.app.processEvents()
+            z2 = float(win._vp_scene.positions[adv_idx][2])
+            self.assertFalse(win.atom_popover.isHidden())
+            self.assertIn(f"z = {z2:.2f}", win.atom_popover.lbl_title.text())
+            self.assertTrue(win.viewport.rect().contains(win.atom_popover.geometry()))
+
+            # Hiding atoms hides AtomContextPopover
+            win.chk_show_atoms.setChecked(False)
+            self.app.processEvents()
+            self.assertTrue(win.atom_popover.isHidden())
+            win.chk_show_atoms.setChecked(True)
+            self.app.processEvents()
+            self.assertFalse(win.atom_popover.isHidden())
+
+            # Fading atom to 0 opacity hides AtomContextPopover
+            win.slider_opacity.setValue(0)
+            win.chk_fade_selected.setChecked(True)
+            self.app.processEvents()
+            self.assertTrue(win.atom_popover.isHidden())
+            win.chk_fade_selected.setChecked(False)
+            self.app.processEvents()
+            self.assertFalse(win.atom_popover.isHidden())
+
+            # Variable atom count across frame scrub dismisses AtomContextPopover cleanly
+            short_frame = dict(win._trajectory_frames[1])
+            short_frame["symbols"] = list(short_frame["symbols"])[:-1]
+            short_frame["positions"] = list(short_frame["positions"])[:-1]
+            win._trajectory_frames[1] = short_frame
+            win.slider_frame.setValue(1)
+            self.app.processEvents()
+            self.assertTrue(win.atom_popover.isHidden())
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_layer5_scaled_contrast_safe_hud_fps_and_immediate_loading_toast(self) -> None:
+        from PySide6.QtGui import QImage, QPainter
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        cu_cif = Path(__file__).resolve().parents[1] / "examples" / "fcc_cu_bulk.cif"
+        win = AtomicStudioQtWindow(
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win.resize(1280, 820)
+            win.show()
+            self.app.processEvents()
+
+            # 1. Immediate loading toast on Welcome screen during _schedule_inspect
+            self.assertIs(win.canvas_stack.currentWidget(), win.welcome_widget)
+            self.assertIs(win.status_toast.parent(), win.canvas_stack)
+            win.open_path(str(cu_cif))
+            self.assertFalse(win.status_toast.isHidden())
+            self.assertIn("Loading fcc_cu_bulk.cif", win.lbl_status.text())
+            self.assertFalse(win.render_progress.isHidden())
+
+            self.assertTrue(_process_until(self.app, lambda: win._vp_scene is not None and win._structure_cache is not None))
+            self.app.processEvents()
+
+            # 2. Contrast-safe & ui_scale-bound HUD across Dark / White / Transparent + FPS badge
+            win.chk_show_legend.setChecked(True)
+            win.chk_show_axes.setChecked(True)
+            win.chk_scale_bar.setChecked(True)
+            win._vp_scene.annotations = [
+                {"kind": "caption", "text": "Surface Cu", "atom_indices": [0], "offset_frac": [0.08, -0.08]}
+            ]
+            win._vp_scene.measurement_callout = {"text": "d = 2.56 A", "world_pos": list(win._vp_scene.positions[0])}
+            win.viewport.set_show_fps_overlay(True)
+            win.viewport._fps_text = "60 FPS"
+
+            for scale in (0.90, 1.15):
+                win._apply_ui_scale(scale, persist=False)
+                for mode in ("Dark", "White", "Transparent"):
+                    win.combo_backdrop.setCurrentText(mode)
+                    self.app.processEvents()
+                    img = QImage(max(400, win.viewport.width()), max(300, win.viewport.height()), QImage.Format.Format_ARGB32)
+                    img.fill(0)
+                    p = QPainter(img)
+                    win.viewport._overlay.paint_onto(p, img.width(), img.height())
+                    p.end()
+                    self.assertIsNotNone(win.viewport._legend_hit_rect)
+                    self.assertIsNotNone(win.viewport._fps_badge_rect)
+                    # FPS badge sits cleanly above the scale bar region (bottom_pad >= 54 * scale)
+                    self.assertLessEqual(
+                        win.viewport._fps_badge_rect.bottom(),
+                        img.height() - 45.0 * scale,
+                    )
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_layer5_tab_toggle_event_filter_and_elem_chip_cleanup(self) -> None:
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QFontMetrics
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QMenu, QPushButton, QScrollArea
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        cu_cif = Path(__file__).resolve().parents[1] / "examples" / "fcc_cu_bulk.cif"
+        win = AtomicStudioQtWindow(
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win.resize(1280, 820)
+            win.show()
+            self.app.processEvents()
+
+            # 1. Tab toggles inspector cleanly on welcome_widget
+            self.assertIs(win.canvas_stack.currentWidget(), win.welcome_widget)
+            self.assertTrue(win._inspector_open)
+            win.welcome_widget.setFocus()
+            self.app.processEvents()
+            QTest.keyClick(win.welcome_widget, Qt.Key.Key_Tab)
+            self.app.processEvents()
+            self.assertFalse(win._inspector_open)
+            QTest.keyClick(win.welcome_widget, Qt.Key.Key_Tab)
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open)
+
+            # Load structure for viewport & sidebar control tests
+            win.open_path(str(cu_cif))
+            self.assertTrue(_process_until(self.app, lambda: win._vp_scene is not None and win._structure_cache is not None))
+            self.app.processEvents()
+
+            # 1b. Resize on viewport and canvas_stack must invoke _reposition_canvas_overlays once (single app-level filter)
+            from PySide6.QtGui import QResizeEvent
+
+            reposition_calls = 0
+            orig_reposition = win._reposition_canvas_overlays
+
+            def _counting_reposition() -> None:
+                nonlocal reposition_calls
+                reposition_calls += 1
+                orig_reposition()
+
+            win._reposition_canvas_overlays = _counting_reposition  # type: ignore[method-assign]
+            try:
+                QApplication.sendEvent(win.viewport, QResizeEvent(win.viewport.size(), win.viewport.size()))
+                self.assertEqual(reposition_calls, 1)
+                QApplication.sendEvent(win.canvas_stack, QResizeEvent(win.canvas_stack.size(), win.canvas_stack.size()))
+                self.assertEqual(reposition_calls, 2)
+            finally:
+                win._reposition_canvas_overlays = orig_reposition  # type: ignore[method-assign]
+
+            # 2. Tab toggles inspector on viewport and all target non-text sidebar controls
+            win.viewport.setFocus()
+            self.app.processEvents()
+            QTest.keyClick(win.viewport, Qt.Key.Key_Tab)
+            self.app.processEvents()
+            self.assertFalse(win._inspector_open)
+            QTest.keyClick(win.viewport, Qt.Key.Key_Tab)
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open)
+
+            for tab_idx_ctrl, ctrl in (
+                (0, win.chk_show_atoms),
+                (0, win.combo_bonds),
+                (0, win.slider_scale),
+                (1, win.btn_sel_clr),
+                (1, win.atom_list),
+                (2, win.combo_backdrop),
+            ):
+                win.toggle_inspector(True)
+                win.tabs.setCurrentIndex(tab_idx_ctrl)
+                ctrl.setFocus()
+                self.app.processEvents()
+                QTest.keyClick(ctrl, Qt.Key.Key_Tab)
+                self.app.processEvents()
+                self.assertFalse(
+                    win._inspector_open,
+                    f"Tab from {ctrl.objectName() or type(ctrl).__name__} failed to collapse inspector",
+                )
+            win.toggle_inspector(True)
+            self.app.processEvents()
+
+            # 3. Negative guards: Shift+Tab, entry_ai_prompt, spin_rep_x, editable QComboBox, active QMenu, modal QDialog
+            win.tabs.setCurrentIndex(0)
+            win.chk_show_atoms.setFocus()
+            self.app.processEvents()
+            QTest.keyClick(win.chk_show_atoms, Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open)
+
+            win.switch_tab("agent")
+            win.entry_ai_prompt.setFocus()
+            self.app.processEvents()
+            QTest.keyClick(win.entry_ai_prompt, Qt.Key.Key_Tab)
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open)
+
+            win.switch_tab("view")
+            win.sec_supercell.set_expanded(True, animate=False)
+            win.spin_rep_x.setFocus()
+            self.app.processEvents()
+            QTest.keyClick(win.spin_rep_x, Qt.Key.Key_Tab)
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open)
+
+            editable_combo = QComboBox(win.sidebar)
+            editable_combo.setEditable(True)
+            editable_combo.addItems(["a", "b"])
+            editable_combo.show()
+            editable_combo.setFocus()
+            self.app.processEvents()
+            self.assertTrue(win._focus_is_text_input())
+            QTest.keyClick(editable_combo, Qt.Key.Key_Tab)
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open)
+            editable_combo.hide()
+            editable_combo.setParent(None)
+            editable_combo.deleteLater()
+
+            menu = QMenu(win)
+            menu.addAction("Test Action")
+            menu.popup(win.geometry().center())
+            self.app.processEvents()
+            self.assertIsNotNone(QApplication.activePopupWidget())
+            QTest.keyClick(menu, Qt.Key.Key_Tab)
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open)
+            menu.close()
+            self.app.processEvents()
+
+            dlg = QDialog(win)
+            dlg.setModal(True)
+            dlg.show()
+            self.app.processEvents()
+            self.assertIsNotNone(QApplication.activeModalWidget())
+            QTest.keyClick(dlg, Qt.Key.Key_Tab)
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open)
+            dlg.close()
+            self.app.processEvents()
+
+            # 4. Qt hide_helper() focus relocation must NEVER collapse Right Inspector:
+            #    (a) Focusing chk_show_atoms and switching TopModeBar to "Lighting"
+            win.switch_tab("view")
+            self.app.processEvents()
+            QTest.mouseClick(win.chk_show_atoms, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            segs = {lbl: rect for _, lbl, _, rect in win.top_mode_bar._segment_rects()}
+            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["Lighting"].center().toPoint())
+            self.app.processEvents()
+            self.assertEqual(win.tabs.currentIndex(), 2)
+            self.assertTrue(win._inspector_open)
+
+            #    (b) Focusing btn_sel_clr and switching TopModeBar to "Appearance"
+            win.tabs.setCurrentIndex(1)
+            self.app.processEvents()
+            QTest.mouseClick(win.btn_sel_clr, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            segs = {lbl: rect for _, lbl, _, rect in win.top_mode_bar._segment_rects()}
+            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["Appearance"].center().toPoint())
+            self.app.processEvents()
+            self.assertEqual(win.tabs.currentIndex(), 0)
+            self.assertTrue(win._inspector_open)
+
+            #    (c) Selecting an atom and clicking btn_strip_clear (hides selection_strip)
+            win._on_gl_atom_clicked(0, False)
+            self.app.processEvents()
+            self.assertFalse(win.selection_strip.isHidden())
+            QTest.mouseClick(win.btn_strip_clear, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            self.assertTrue(win.selection_strip.isHidden())
+            self.assertTrue(win._inspector_open)
+
+            #    (d) Collapsing sec_supercell while combo_crop_z holds focus
+            win.switch_tab("view")
+            win.sec_supercell.set_expanded(True, animate=False)
+            win.combo_crop_z.setFocus()
+            self.app.processEvents()
+            win.sec_supercell.set_expanded(False, animate=False)
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open)
+
+            # 5. Stale element chip buttons must be detached & hidden when switching from neb_diffusion to 6-element structure
+            win.load_builtin_sample("neb_diffusion")
+            self.assertTrue(_process_until(self.app, lambda: len(win._trajectory_frames) == 5 and win._vp_scene is not None))
+            win.tabs.setCurrentIndex(1)
+            self.app.processEvents()
+            self.assertEqual([b.text() for b in win._elem_chip_buttons], ["Cu (27)", "O (1)"])
+
+            win._structure_cache = {
+                "symbols": ["Cu", "Pt", "O", "C", "H", "N"],
+                "positions": [[float(i), 0.0, float(i) * 0.5] for i in range(6)],
+                "cell": [[12.0, 0.0, 0.0], [0.0, 12.0, 0.0], [0.0, 0.0, 12.0]],
+                "pbc": [True, True, True],
+                "has_cell": True,
+            }
+            win._elem_chips_sig = None
+            win._refresh_element_chips()
+            self.app.processEvents()
+            self.assertEqual(len(win._elem_chip_buttons), 6)
+            host_btns = win._elem_chips_host.findChildren(QPushButton)
+            self.assertEqual(set(host_btns), set(win._elem_chip_buttons))
+            self.assertEqual(len(host_btns), 6)
+            for b in host_btns:
+                self.assertTrue(b.isVisible())
+            has_real_fonts = QFontMetrics(self.app.font()).horizontalAdvance("Appearance") < 90
+            if has_real_fonts:
+                tab1_scroll = win.tabs.widget(1)
+                self.assertIsInstance(tab1_scroll, QScrollArea)
+                self.assertFalse(tab1_scroll.horizontalScrollBar().isVisible())
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_layer5_combo_style_companion_path_no_render_tab_overflow(self) -> None:
+        from PySide6.QtGui import QFontMetrics
+        from PySide6.QtWidgets import QComboBox, QScrollArea
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        specimen = (
+            Path(__file__).resolve().parents[1]
+            / "examples"
+            / "dilab_specimens"
+            / "01_li2mno3_c2m"
+            / "01_li2mno3_c2m.extxyz"
+        )
+        self.assertTrue(specimen.is_file(), f"Missing specimen fixture: {specimen}")
+
+        win = AtomicStudioQtWindow(
+            prompt_missing_blender=False,
+            enable_welcome_cycles=False,
+        )
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win.resize(1280, 820)
+            win.show()
+            self.app.processEvents()
+
+            win.open_path(str(specimen))
+            self.assertTrue(_process_until(self.app, lambda: win._vp_scene is not None and win._structure_cache is not None))
+            self.app.processEvents()
+            self.assertIn("01_li2mno3_c2m.style.json", win.combo_style.currentText())
+
+            has_real_fonts = QFontMetrics(self.app.font()).horizontalAdvance("Appearance") < 90
+            for ui_scale in (1.15, 1.00):
+                win._apply_ui_scale(ui_scale, persist=False)
+                for w_px, h_px in ((1024, 768), (1440, 900)):
+                    win.resize(w_px, h_px)
+                    win.tabs.setCurrentIndex(4)
+                    self.app.processEvents()
+                    page = win.tabs.widget(4)
+                    self.assertIsInstance(page, QScrollArea)
+                    self.assertLess(
+                        win.combo_style.minimumSizeHint().width(),
+                        250,
+                        f"combo_style minimumSizeHint overflow at {w_px}x{h_px} scale={ui_scale}",
+                    )
+                    if has_real_fonts:
+                        self.assertLessEqual(
+                            page.widget().width(),
+                            page.viewport().width() + 2,
+                            f"Render tab widget wider than viewport at {w_px}x{h_px} scale={ui_scale}",
+                        )
+                        self.assertFalse(
+                            page.horizontalScrollBar().isVisible(),
+                            f"Render tab horizontal scrollbar visible at {w_px}x{h_px} scale={ui_scale}",
+                        )
+                    else:
+                        self.assertLess(
+                            page.widget().width(),
+                            450,
+                            f"Render tab widget unexpectedly wide even under offscreen bitmap font at {w_px}x{h_px} scale={ui_scale}",
+                        )
+                    for t_idx in range(win.tabs.count()):
+                        t_page = win.tabs.widget(t_idx)
+                        for cb in t_page.findChildren(QComboBox):
+                            self.assertLess(
+                                cb.minimumSizeHint().width(),
+                                250,
+                                f"ComboBox {cb.objectName() or type(cb).__name__} minSizeHint >= 250 on tab {t_idx}",
+                            )
+        finally:
+            win.close()
+            self.app.processEvents()
 
 
 if __name__ == "__main__":

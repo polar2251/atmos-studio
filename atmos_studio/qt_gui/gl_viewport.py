@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+from collections import deque
 import ctypes
 import math
 import sys
+import time
 from typing import Any
+import weakref
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetrics,
     QImage,
     QPainter,
     QPainterPath,
@@ -1000,9 +1004,13 @@ class _ViewportOverlay(QWidget):
 
     def __init__(self, viewport: AtomicGLViewport) -> None:
         super().__init__(viewport)
-        self._vp = viewport
+        self._vp_ref = weakref.ref(viewport)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+
+    @property
+    def _vp(self) -> AtomicGLViewport | None:
+        return self._vp_ref()
 
     def paintEvent(self, _event: Any) -> None:
         cw = max(1, self.width())
@@ -1019,12 +1027,16 @@ class _ViewportOverlay(QWidget):
         include_active_pixmap: bool = True,
     ) -> None:
         vp = self._vp
+        if vp is None:
+            return
         scene = vp.scene
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
         rect = vp.frame_rect()
         dark_bg = scene.dark_backdrop if scene is not None else vp.dark_backdrop
+        hud_dark_bg = bool(dark_bg and vp.backdrop_mode != "transparent")
+        sc = max(0.85, min(1.25, float(getattr(vp, "ui_scale", 1.0))))
 
         # 1. Fallback image or settled Blender Cycles Auto-Preview inside camera frame
         active_pm = vp.active_overlay_pixmap() if include_active_pixmap else None
@@ -1056,14 +1068,18 @@ class _ViewportOverlay(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(QRectF(fx0, fy0, fw - 1.0, fh - 1.0))
 
+        vp._hover_ring_rect = None
+        vp._hover_chip_rect = None
+        vp._fps_badge_rect = None
+
         if scene is None or (vp.has_blender_preview() and vp._preview_has_baked_overlays):
-            self._vp._ann_hit_rects = []
-            self._vp._legend_hit_rect = None
+            vp._ann_hit_rects = []
+            vp._legend_hit_rect = None
             return
 
         # 3. Atom labels + selection rings + measurement callout when showing live GL scene (or labels)
-        self._vp._ann_hit_rects = []
-        self._vp._legend_hit_rect = None
+        vp._ann_hit_rects = []
+        vp._legend_hit_rect = None
         if rect is not None:
             fx0, fy0, fw, fh = rect
             cx0 = fx0 + fw * 0.5
@@ -1091,8 +1107,9 @@ class _ViewportOverlay(QWidget):
                         painter.drawEllipse(QPointF(sx, sy), r_ring, r_ring)
                     if scene.show_labels and diam_px >= 10.0 and not vp.is_interacting:
                         lbl = atom_label(idx, scene.symbols[idx])
-                        pt_sz = max(7.0, min(11.0, diam_px * 0.24))
-                        font = QFont("Segoe UI", int(round(pt_sz)))
+                        px_sz = max(10, min(16, int(round(diam_px * 0.30 * sc))))
+                        font = QFont("Segoe UI")
+                        font.setPixelSize(px_sz)
                         font.setBold(True)
                         painter.setFont(font)
                         if rgb_ov is not None and idx < len(rgb_ov):
@@ -1102,24 +1119,169 @@ class _ViewportOverlay(QWidget):
                         alum = 0.299 * r_c + 0.587 * g_c + 0.114 * b_c
                         fg_col = QColor(15, 23, 42, 245) if alum > 0.61 else QColor(248, 250, 252, 245)
                         painter.setPen(fg_col)
-                        painter.drawText(QRectF(sx - 28, sy - 10, 56, 20), Qt.AlignmentFlag.AlignCenter, lbl)
+                        painter.drawText(QRectF(sx - 30.0 * sc, sy - 11.0 * sc, 60.0 * sc, 22.0 * sc), Qt.AlignmentFlag.AlignCenter, lbl)
 
             if scene.show_measure_overlay and len(scene.selection_order) in (2, 3, 4):
-                self._paint_measurement_callout(painter, scene, cx0, cy0, px_per_a, right, up, fx0, fy0, fw, fh, dark_bg)
+                self._paint_measurement_callout(painter, scene, cx0, cy0, px_per_a, right, up, fx0, fy0, fw, fh, hud_dark_bg, sc)
 
             if getattr(scene, "annotations", None):
-                self._paint_annotations(painter, scene, cx0, cy0, px_per_a, right, up, fx0, fy0, fw, fh, dark_bg)
+                self._paint_annotations(painter, scene, cx0, cy0, px_per_a, right, up, fx0, fy0, fw, fh, hud_dark_bg, sc)
 
             if scene.show_axes:
                 hx0, hy0, hw, hh = vp._hud_bounds()
-                self._paint_axes_gizmo(painter, scene, hx0, hy0, hw, hh, dark_bg)
+                self._paint_axes_gizmo(painter, scene, hx0, hy0, hw, hh, hud_dark_bg, sc)
 
             if getattr(scene, "show_legend", False):
                 hx0, hy0, hw, hh = vp._hud_bounds()
-                self._paint_legend(painter, scene, hx0, hy0, hw, hh, dark_bg)
+                self._paint_legend(painter, scene, hx0, hy0, hw, hh, hud_dark_bg, sc)
 
             if scene.show_scale_bar:
-                self._paint_scale_bar(painter, scene, fx0, fy0, fw, fh, px_per_a, dark_bg)
+                self._paint_scale_bar(painter, scene, fx0, fy0, fw, fh, px_per_a, hud_dark_bg, sc)
+
+            if include_active_pixmap and vp._hovered_atom_idx is not None and not vp._interacting and not vp._dragging and scene.show_atoms:
+                self._paint_hover_highlight_and_chip(painter, scene, fx0, fy0, fw, fh, cw, ch, hud_dark_bg, sc)
+
+            if include_active_pixmap and vp.show_fps_overlay and vp._fps_text:
+                self._paint_fps_badge(painter, scene, fx0, fy0, fw, fh, cw, ch, hud_dark_bg, sc)
+
+    def _paint_hover_highlight_and_chip(
+        self,
+        painter: QPainter,
+        scene: ViewportScene,
+        fx0: float,
+        fy0: float,
+        fw: float,
+        fh: float,
+        cw: int,
+        ch: int,
+        dark_bg: bool,
+        sc: float,
+    ) -> None:
+        vp = self._vp
+        if vp is None:
+            return
+        idx = vp._hovered_atom_idx
+        if idx is None or not (0 <= idx < len(scene.positions)):
+            return
+        alphas_ov = getattr(scene, "atom_alphas", None)
+        if alphas_ov is not None and idx < len(alphas_ov) and float(alphas_ov[idx]) <= 0.005:
+            return
+        proj = scene.project_point_px(scene.positions[idx], fw, fh, vp.res_w, vp.res_h)
+        if proj is None:
+            return
+        lx, ly, px_per_a, _dz = proj
+        sx = fx0 + lx
+        sy = fy0 + ly
+        r_px = max(7.0, float(scene.radii[idx]) * px_per_a)
+        ring_r = r_px + 3.0 * sc
+        vp._hover_ring_rect = QRectF(sx - ring_r, sy - ring_r, ring_r * 2.0, ring_r * 2.0)
+
+        painter.save()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(82, 155, 151, 95) if dark_bg else QColor(30, 122, 86, 85), 3.0 * sc))
+        painter.drawEllipse(QPointF(sx, sy), ring_r, ring_r)
+        painter.setPen(QPen(QColor(138, 230, 216, 228) if dark_bg else QColor(30, 122, 86, 230), 1.5 * sc))
+        painter.drawEllipse(QPointF(sx, sy), r_px + 2.2 * sc, r_px + 2.2 * sc)
+
+        sym = str(scene.symbols[idx])
+        lbl = atom_label(idx, sym)
+        x_a, y_a, z_a = (float(v) for v in scene.positions[idx])
+        line1 = f"{lbl} · #{idx} · z = {z_a:.2f} Å"
+        line2 = f"({x_a:.2f}, {y_a:.2f}, {z_a:.2f}) Å"
+        vp._last_hover_chip_text = f"{line1}\n{line2}"
+
+        f1 = QFont("Segoe UI")
+        f1.setPixelSize(max(10, round(12.0 * sc)))
+        f1.setWeight(QFont.Weight.DemiBold)
+        f1.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+        f2 = QFont("Segoe UI")
+        f2.setPixelSize(max(10, round(10.5 * sc)))
+        f2.setWeight(QFont.Weight.Normal)
+        f2.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+
+        fm1 = QFontMetrics(f1)
+        fm2 = QFontMetrics(f2)
+        pad_x = 10.0 * sc
+        pad_y = 6.0 * sc
+        gap_y = 2.0 * sc
+        chip_w = max(fm1.horizontalAdvance(line1), fm2.horizontalAdvance(line2)) + pad_x * 2.0
+        chip_h = fm1.height() + gap_y + fm2.height() + pad_y * 2.0
+
+        pref_x = sx + r_px + 12.0 * sc
+        if pref_x + chip_w > cw - 10.0 * sc:
+            pref_x = sx - r_px - 12.0 * sc - chip_w
+        bx = max(8.0 * sc, min(float(cw) - chip_w - 8.0 * sc, pref_x))
+        by = max(8.0 * sc, min(float(ch) - chip_h - 8.0 * sc, sy - chip_h * 0.5))
+        chip_rect = QRectF(bx, by, chip_w, chip_h)
+        vp._hover_chip_rect = chip_rect
+
+        bg = QColor(18, 24, 31, 236) if dark_bg else QColor(248, 250, 252, 242)
+        edge = QColor(255, 255, 255, 36) if dark_bg else QColor(15, 23, 42, 48)
+        fg1 = QColor("#F1F5F9" if dark_bg else "#0F172A")
+        fg2 = QColor("#9AA8B4" if dark_bg else "#334155")
+
+        painter.setPen(QPen(edge, 1.0))
+        painter.setBrush(bg)
+        painter.drawRoundedRect(chip_rect, 8.0 * sc, 8.0 * sc)
+
+        painter.setFont(f1)
+        painter.setPen(fg1)
+        painter.drawText(
+            QRectF(bx + pad_x, by + pad_y, chip_w - pad_x * 2.0, fm1.height()),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            line1,
+        )
+        painter.setFont(f2)
+        painter.setPen(fg2)
+        painter.drawText(
+            QRectF(bx + pad_x, by + pad_y + fm1.height() + gap_y, chip_w - pad_x * 2.0, fm2.height()),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            line2,
+        )
+        painter.restore()
+
+    def _paint_fps_badge(
+        self,
+        painter: QPainter,
+        scene: ViewportScene,
+        fx0: float,
+        fy0: float,
+        fw: float,
+        fh: float,
+        cw: int,
+        ch: int,
+        dark_bg: bool,
+        sc: float,
+    ) -> None:
+        vp = self._vp
+        if vp is None:
+            return
+        txt = vp._fps_text
+        if not txt:
+            return
+        painter.save()
+        font = QFont("Segoe UI")
+        font.setPixelSize(max(10, round(11.0 * sc)))
+        font.setWeight(QFont.Weight.DemiBold)
+        font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+        painter.setFont(font)
+        fm = painter.fontMetrics()
+        bw = fm.horizontalAdvance(txt) + 16.0 * sc
+        bh = fm.height() + 8.0 * sc
+        pad_x = 24.0 * sc
+        right_edge = (fx0 + fw - pad_x) if scene.show_output_mask else (float(cw) - pad_x)
+        bottom_anchor = (fy0 + fh) if scene.show_output_mask else float(ch)
+        bottom_pad = (54.0 * sc) if scene.show_scale_bar else (18.0 * sc)
+        bx = max(8.0 * sc, right_edge - bw)
+        by = max(8.0 * sc, bottom_anchor - bottom_pad - bh)
+        rect = QRectF(bx, by, bw, bh)
+        vp._fps_badge_rect = rect
+        painter.setPen(QPen(QColor(255, 255, 255, 26) if dark_bg else QColor(15, 23, 42, 36), 1.0))
+        painter.setBrush(QColor(20, 26, 33, 215) if dark_bg else QColor(248, 250, 252, 230))
+        painter.drawRoundedRect(rect, 6.0 * sc, 6.0 * sc)
+        painter.setPen(QColor("#CBD5E1" if dark_bg else "#0F172A"))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, txt)
+        painter.restore()
 
     def _paint_axes_gizmo(
         self,
@@ -1130,8 +1292,9 @@ class _ViewportOverlay(QWidget):
         fw: float,
         fh: float,
         dark_bg: bool,
+        sc: float = 1.0,
     ) -> None:
-        arm_len = max(24.0, min(36.0, min(fw, fh) * 0.072))
+        arm_len = max(24.0 * sc, min(36.0 * sc, min(fw, fh) * 0.072 * sc))
         margin_r = arm_len * 1.45
         cx = max(fx0 + margin_r, min(fx0 + fw - margin_r, fx0 + scene.axes_pos[0] * fw))
         cy = max(fy0 + margin_r, min(fy0 + fh - margin_r, fy0 + scene.axes_pos[1] * fh))
@@ -1139,16 +1302,25 @@ class _ViewportOverlay(QWidget):
         right, up, back = quat_to_axes(scene.quat)
         if scene.has_cell and is_tilted_cell(scene.cell_vecs):
             cv = np.asarray(scene.cell_vecs, dtype=np.float64).reshape(3, 3)
-            basis = (
-                ("a", cv[0] / max(1e-8, float(np.linalg.norm(cv[0]))), QColor(214, 96, 96), QColor(228, 160, 160)),
-                ("b", cv[1] / max(1e-8, float(np.linalg.norm(cv[1]))), QColor(88, 178, 134), QColor(156, 214, 184)),
-                ("c", cv[2] / max(1e-8, float(np.linalg.norm(cv[2]))), QColor(96, 152, 214), QColor(168, 198, 232)),
-            )
+            if dark_bg:
+                basis = (
+                    ("a", cv[0] / max(1e-8, float(np.linalg.norm(cv[0]))), QColor(214, 96, 96), QColor(228, 160, 160)),
+                    ("b", cv[1] / max(1e-8, float(np.linalg.norm(cv[1]))), QColor(88, 178, 134), QColor(156, 214, 184)),
+                    ("c", cv[2] / max(1e-8, float(np.linalg.norm(cv[2]))), QColor(96, 152, 214), QColor(168, 198, 232)),
+                )
+            else:
+                basis = (
+                    ("a", cv[0] / max(1e-8, float(np.linalg.norm(cv[0]))), QColor(184, 59, 59), QColor(150, 38, 38)),
+                    ("b", cv[1] / max(1e-8, float(np.linalg.norm(cv[1]))), QColor(30, 122, 86), QColor(20, 92, 64)),
+                    ("c", cv[2] / max(1e-8, float(np.linalg.norm(cv[2]))), QColor(42, 94, 150), QColor(30, 72, 120)),
+                )
         else:
+            col_xyz = QColor(168, 182, 196) if dark_bg else QColor(51, 65, 85)
+            tcol_xyz = QColor(186, 198, 210) if dark_bg else QColor(15, 23, 42)
             basis = (
-                ("x", np.array([1.0, 0.0, 0.0]), QColor(168, 182, 196) if dark_bg else QColor(71, 85, 105), QColor(186, 198, 210)),
-                ("y", np.array([0.0, 1.0, 0.0]), QColor(168, 182, 196) if dark_bg else QColor(71, 85, 105), QColor(186, 198, 210)),
-                ("z", np.array([0.0, 0.0, 1.0]), QColor(168, 182, 196) if dark_bg else QColor(71, 85, 105), QColor(186, 198, 210)),
+                ("x", np.array([1.0, 0.0, 0.0]), col_xyz, tcol_xyz),
+                ("y", np.array([0.0, 1.0, 0.0]), col_xyz, tcol_xyz),
+                ("z", np.array([0.0, 0.0, 1.0]), col_xyz, tcol_xyz),
             )
         projected = []
         for lbl, vec, col, tcol in basis:
@@ -1159,12 +1331,13 @@ class _ViewportOverlay(QWidget):
         projected.sort(key=lambda item: item[0])
 
         font = QFont()
-        font.setPixelSize(13)
-        font.setWeight(QFont.Weight.Medium)
+        font.setPixelSize(max(10, round(13 * sc)))
+        font.setWeight(QFont.Weight.DemiBold if not dark_bg else QFont.Weight.Medium)
         font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(font)
         shaft_w = max(1.5, arm_len * 0.065)
         head_w = max(3.0, arm_len * 0.115)
+        lbl_box = 22.0 * sc
         for _dz, lbl, dx, dy, col, tcol in projected:
             plen = math.hypot(dx, dy)
             tx = cx + dx * arm_len
@@ -1191,12 +1364,12 @@ class _ViewportOverlay(QWidget):
                 lx = cx + arm_len * 0.26
                 ly = cy - arm_len * 0.26
             if scene.axes_labels:
-                painter.setPen(tcol if dark_bg else col)
-                painter.drawText(QRectF(lx - 10, ly - 10, 20, 20), Qt.AlignmentFlag.AlignCenter, lbl)
+                painter.setPen(tcol)
+                painter.drawText(QRectF(lx - lbl_box * 0.5, ly - lbl_box * 0.5, lbl_box, lbl_box), Qt.AlignmentFlag.AlignCenter, lbl)
 
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(210, 222, 232, 220) if dark_bg else QColor(51, 65, 85, 220))
-        painter.drawEllipse(QPointF(cx, cy), 2.2, 2.2)
+        painter.setBrush(QColor(210, 222, 232, 220) if dark_bg else QColor(30, 41, 59, 230))
+        painter.drawEllipse(QPointF(cx, cy), 2.2 * sc, 2.2 * sc)
 
     def _paint_scale_bar(
         self,
@@ -1208,21 +1381,22 @@ class _ViewportOverlay(QWidget):
         fh: float,
         px_per_a: float,
         dark_bg: bool,
+        sc: float = 1.0,
     ) -> None:
         max_bar_a = (fw * 0.45) / max(1e-6, px_per_a)
         bar_a = choose_scale_bar_angstrom(scene.ortho_scale, max_angstrom=max_bar_a)
         bar_px = max(24.0, bar_a * px_per_a)
         label = f"{bar_a:g} Å"
         font = QFont()
-        font.setPixelSize(13)
-        font.setWeight(QFont.Weight.Medium)
+        font.setPixelSize(max(10, round(13 * sc)))
+        font.setWeight(QFont.Weight.DemiBold if not dark_bg else QFont.Weight.Medium)
         font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(font)
         fm = painter.fontMetrics()
         tw = fm.horizontalAdvance(label)
-        span_w = max(bar_px, tw + 8.0)
-        pad_x = 24.0
-        pad_y = 22.0
+        span_w = max(bar_px, tw + 8.0 * sc)
+        pad_x = 24.0 * sc
+        pad_y = 22.0 * sc
         if scene.show_output_mask:
             lx1 = fx0 + fw - pad_x
             ly = fy0 + fh - pad_y
@@ -1231,14 +1405,14 @@ class _ViewportOverlay(QWidget):
             ly = float(self.height()) - pad_y
         lx0 = lx1 - bar_px
 
-        fg = QColor(220, 230, 238, 225) if dark_bg else QColor(15, 23, 42, 235)
-        painter.setPen(QPen(fg, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+        fg = QColor(220, 230, 238, 225) if dark_bg else QColor(15, 23, 42, 240)
+        painter.setPen(QPen(fg, 1.5 * sc, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
         painter.drawLine(QPointF(lx0, ly), QPointF(lx1, ly))
-        painter.drawLine(QPointF(lx0, ly - 3.5), QPointF(lx0, ly + 1.5))
-        painter.drawLine(QPointF(lx1, ly - 3.5), QPointF(lx1, ly + 1.5))
+        painter.drawLine(QPointF(lx0, ly - 3.5 * sc), QPointF(lx0, ly + 1.5 * sc))
+        painter.drawLine(QPointF(lx1, ly - 3.5 * sc), QPointF(lx1, ly + 1.5 * sc))
         cx_bar = 0.5 * (lx0 + lx1)
         painter.drawText(
-            QRectF(cx_bar - span_w * 0.5, ly - fm.height() - 6.0, span_w, fm.height() + 2.0),
+            QRectF(cx_bar - span_w * 0.5, ly - fm.height() - 6.0 * sc, span_w, fm.height() + 2.0 * sc),
             Qt.AlignmentFlag.AlignCenter,
             label,
         )
@@ -1257,6 +1431,7 @@ class _ViewportOverlay(QWidget):
         fw: float,
         fh: float,
         dark_bg: bool,
+        sc: float = 1.0,
     ) -> None:
         order = [i for i in scene.selection_order if 0 <= i < len(scene.positions)]
         if len(order) not in (2, 3, 4):
@@ -1266,30 +1441,35 @@ class _ViewportOverlay(QWidget):
             rel = scene.positions[idx] - scene.target
             pts.append(QPointF(cx0 + float(np.dot(rel, right)) * px_per_a, cy0 - float(np.dot(rel, up)) * px_per_a))
 
-        pen = QPen(QColor(110, 200, 194, 215) if dark_bg else QColor(34, 128, 125, 235), 1.6, Qt.PenStyle.DashLine)
+        pen = QPen(QColor(110, 200, 194, 215) if dark_bg else QColor(22, 120, 114, 238), 1.6 * sc, Qt.PenStyle.DashLine)
         painter.setPen(pen)
         for k in range(len(pts) - 1):
             painter.drawLine(pts[k], pts[k + 1])
 
         # Translucent teal halo rings + numbered pick badges (1, 2, 3, 4) offset beside each picked atom
         num_font = QFont()
-        num_font.setPixelSize(11)
+        num_font.setPixelSize(max(10, round(11 * sc)))
         num_font.setBold(True)
         num_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(num_font)
+        halo_pen = QColor(102, 204, 198, 175) if dark_bg else QColor(22, 120, 114, 215)
+        halo_fill = QColor(79, 163, 160, 32) if dark_bg else QColor(22, 120, 114, 28)
+        badge_fill = QColor(79, 163, 160, 245) if dark_bg else QColor(22, 120, 114, 245)
+        badge_fg = QColor(7, 25, 24, 255) if dark_bg else QColor(248, 250, 252, 255)
+        badge_edge = QColor(14, 18, 22, 180) if dark_bg else QColor(248, 250, 252, 220)
         for num_i, (idx, pt) in enumerate(zip(order, pts), start=1):
             r_px = max(8.0, float(scene.radii[idx]) * px_per_a)
-            painter.setPen(QPen(QColor(102, 204, 198, 170), 2.0))
-            painter.setBrush(QColor(79, 163, 160, 32))
-            painter.drawEllipse(pt, r_px + 3.0, r_px + 3.0)
+            painter.setPen(QPen(halo_pen, 2.0 * sc))
+            painter.setBrush(halo_fill)
+            painter.drawEllipse(pt, r_px + 3.0 * sc, r_px + 3.0 * sc)
 
-            bx_n = pt.x() + min(28.0, r_px * 0.68 + 6.0)
-            by_n = pt.y() - min(28.0, r_px * 0.68 + 6.0)
-            badge_r = 9.0
-            painter.setPen(QPen(QColor(14, 18, 22, 180), 1.0))
-            painter.setBrush(QColor(79, 163, 160, 245))
+            bx_n = pt.x() + min(28.0 * sc, r_px * 0.68 + 6.0 * sc)
+            by_n = pt.y() - min(28.0 * sc, r_px * 0.68 + 6.0 * sc)
+            badge_r = 9.0 * sc
+            painter.setPen(QPen(badge_edge, 1.0))
+            painter.setBrush(badge_fill)
             painter.drawEllipse(QPointF(bx_n, by_n), badge_r, badge_r)
-            painter.setPen(QColor(7, 25, 24, 255))
+            painter.setPen(badge_fg)
             painter.drawText(
                 QRectF(bx_n - badge_r, by_n - badge_r, badge_r * 2.0, badge_r * 2.0),
                 Qt.AlignmentFlag.AlignCenter,
@@ -1302,26 +1482,26 @@ class _ViewportOverlay(QWidget):
         max_x = max(p.x() for p in pts)
         min_x = min(p.x() for p in pts)
         font = QFont()
-        font.setPixelSize(12)
+        font.setPixelSize(max(10, round(12 * sc)))
         font.setWeight(QFont.Weight.DemiBold)
         font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(font)
         fm = painter.fontMetrics()
-        bw = fm.horizontalAdvance(badge) + 22.0
-        bh = fm.height() + 12.0
+        bw = fm.horizontalAdvance(badge) + 22.0 * sc
+        bh = fm.height() + 12.0 * sc
         # Offset pill cleanly to the right (or left if near right edge) so it never occludes pick badges
-        pref_x = max_x + 42.0
-        if pref_x + bw > fx0 + fw - 12.0:
-            pref_x = min_x - bw - 42.0
-        bx = max(fx0 + 10.0, min(fx0 + fw - bw - 10.0, pref_x))
-        by = max(fy0 + 10.0, min(fy0 + fh - bh - 56.0, anchor.y() - bh * 0.5 - 12.0))
+        pref_x = max_x + 42.0 * sc
+        if pref_x + bw > fx0 + fw - 12.0 * sc:
+            pref_x = min_x - bw - 42.0 * sc
+        bx = max(fx0 + 10.0 * sc, min(fx0 + fw - bw - 10.0 * sc, pref_x))
+        by = max(fy0 + 10.0 * sc, min(fy0 + fh - bh - 56.0 * sc, anchor.y() - bh * 0.5 - 12.0 * sc))
         rect = QRectF(bx, by, bw, bh)
         # Subtle leader line connecting selection centroid to pill edge
         lead_x = rect.left() if rect.center().x() >= anchor.x() else rect.right()
-        painter.setPen(QPen(QColor(255, 255, 255, 42) if dark_bg else QColor(15, 23, 42, 48), 1.0))
+        painter.setPen(QPen(QColor(255, 255, 255, 42) if dark_bg else QColor(15, 23, 42, 64), 1.0))
         painter.drawLine(anchor, QPointF(lead_x, rect.center().y()))
-        painter.setPen(QPen(QColor(255, 255, 255, 26) if dark_bg else QColor(15, 23, 42, 32), 1.0))
-        painter.setBrush(QColor(22, 29, 36, 236) if dark_bg else QColor(248, 250, 252, 242))
+        painter.setPen(QPen(QColor(255, 255, 255, 26) if dark_bg else QColor(15, 23, 42, 42), 1.0))
+        painter.setBrush(QColor(22, 29, 36, 236) if dark_bg else QColor(248, 250, 252, 245))
         painter.drawRoundedRect(rect, bh * 0.5, bh * 0.5)
         painter.setPen(QColor(236, 242, 246, 255) if dark_bg else QColor(15, 23, 42, 255))
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, badge)
@@ -1340,15 +1520,21 @@ class _ViewportOverlay(QWidget):
         fw: float,
         fh: float,
         dark_bg: bool,
+        sc: float = 1.0,
     ) -> None:
-        font = QFont("Segoe UI", 8)
+        vp = self._vp
+        if vp is None:
+            return
+        font = QFont("Segoe UI")
+        font.setPixelSize(max(10, round(11 * sc)))
         font.setBold(True)
+        font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(font)
         fm = painter.fontMetrics()
-        bg_col = QColor(15, 23, 42, 225) if dark_bg else QColor(248, 250, 252, 238)
+        bg_col = QColor(15, 23, 42, 225) if dark_bg else QColor(248, 250, 252, 242)
         fg_col = QColor(248, 250, 252, 255) if dark_bg else QColor(15, 23, 42, 255)
-        vp_rw = int(self._vp.res_w)
-        vp_rh = int(self._vp.res_h)
+        vp_rw = int(vp.res_w)
+        vp_rh = int(vp.res_h)
         for ann_idx, ann in enumerate(getattr(scene, "annotations", [])):
             vis = compute_annotation_visual(
                 ann,
@@ -1389,25 +1575,25 @@ class _ViewportOverlay(QWidget):
                 for pt in arc_pts[1:]:
                     arc_path.lineTo(QPointF(pt[0], pt[1]))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.setPen(QPen(accent, 1.8, Qt.PenStyle.SolidLine))
+                painter.setPen(QPen(accent, 1.8 * sc, Qt.PenStyle.SolidLine))
                 painter.drawPath(arc_path)
-            painter.setPen(QPen(accent, 2, Qt.PenStyle.DashLine))
+            painter.setPen(QPen(accent, 2.0 * sc, Qt.PenStyle.DashLine))
             for p_a, p_b in segs:
                 painter.drawLine(QPointF(p_a[0], p_a[1]), QPointF(p_b[0], p_b[1]))
             if str(ann.get("kind") or "").strip().lower() == "caption" and segs:
                 painter.setPen(QPen(bg_col, 1))
                 painter.setBrush(accent)
-                painter.drawEllipse(QPointF(segs[0][0][0], segs[0][0][1]), 3.5, 3.5)
+                painter.drawEllipse(QPointF(segs[0][0][0], segs[0][0][1]), 3.5 * sc, 3.5 * sc)
             lines = badge.splitlines() or [badge]
-            bw = max((fm.horizontalAdvance(ln) for ln in lines), default=20) + 14.0
-            bh = fm.lineSpacing() * len(lines) + 8.0
-            bx = max(fx0 + 6.0, min(fx0 + fw - bw - 6.0, anchor[0] - bw * 0.5))
-            by = max(fy0 + 6.0, min(fy0 + fh - bh - 6.0, anchor[1] - bh * 0.5))
+            bw = max((fm.horizontalAdvance(ln) for ln in lines), default=20) + 14.0 * sc
+            bh = fm.lineSpacing() * len(lines) + 8.0 * sc
+            bx = max(fx0 + 6.0 * sc, min(fx0 + fw - bw - 6.0 * sc, anchor[0] - bw * 0.5))
+            by = max(fy0 + 6.0 * sc, min(fy0 + fh - bh - 6.0 * sc, anchor[1] - bh * 0.5))
             rect = QRectF(bx, by, bw, bh)
-            self._vp._ann_hit_rects.append((ann_idx, rect))
+            vp._ann_hit_rects.append((ann_idx, rect))
             painter.setPen(QPen(accent, 1))
             painter.setBrush(bg_col)
-            painter.drawRoundedRect(rect, 5, 5)
+            painter.drawRoundedRect(rect, 5.0 * sc, 5.0 * sc)
             painter.setPen(fg_col)
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, badge)
 
@@ -1420,26 +1606,30 @@ class _ViewportOverlay(QWidget):
         fw: float,
         fh: float,
         dark_bg: bool,
+        sc: float = 1.0,
     ) -> None:
+        vp = self._vp
+        if vp is None:
+            return
         items = [(lbl, col_hex) for lbl, col_hex, _cnt in collect_legend_entries(scene, max_items=10)]
         if not items:
             return
         painter.save()
         font_sym = QFont()
-        font_sym.setPixelSize(14)
+        font_sym.setPixelSize(max(10, round(14 * sc)))
         font_sym.setWeight(QFont.Weight.DemiBold)
         font_sym.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(font_sym)
         fm_sym = painter.fontMetrics()
 
-        dot_d = 11.5
-        gap_x = 12.0
-        pad_x = 16.0
-        pad_y = 12.0
-        row_h = 25.0
-        row_gap = 3.5
-        max_lbl_w = max((float(fm_sym.horizontalAdvance(lbl)) for lbl, _ in items), default=18.0)
-        card_w = max(68.0, pad_x * 2.0 + dot_d + gap_x + max_lbl_w + 2.0)
+        dot_d = 11.5 * sc
+        gap_x = 12.0 * sc
+        pad_x = 16.0 * sc
+        pad_y = 12.0 * sc
+        row_h = 25.0 * sc
+        row_gap = 3.5 * sc
+        max_lbl_w = max((float(fm_sym.horizontalAdvance(lbl)) for lbl, _ in items), default=18.0 * sc)
+        card_w = max(68.0 * sc, pad_x * 2.0 + dot_d + gap_x + max_lbl_w + 2.0 * sc)
         card_h = pad_y * 2.0 + len(items) * row_h + max(0, len(items) - 1) * row_gap
 
         pos_uv = getattr(scene, "legend_pos", (0.03, 0.03))
@@ -1448,30 +1638,30 @@ class _ViewportOverlay(QWidget):
         if (
             lu <= 0.05
             and lv <= 0.05
-            and not self._vp.has_blender_preview()
+            and not vp.has_blender_preview()
             and not scene.show_output_mask
         ):
-            x0 = fx0 + 18.0
-            y0 = fy0 + 16.0
+            x0 = fx0 + 18.0 * sc
+            y0 = fy0 + 16.0 * sc
         else:
-            x0 = max(fx0 + 10.0, min(max(fx0 + 10.0, fx0 + fw - card_w - 10.0), fx0 + lu * fw))
-            y0 = max(fy0 + 10.0, min(max(fy0 + 10.0, fy0 + fh - card_h - 10.0), fy0 + lv * fh))
-        self._vp._legend_hit_rect = QRectF(x0, y0, card_w, card_h)
+            x0 = max(fx0 + 10.0 * sc, min(max(fx0 + 10.0 * sc, fx0 + fw - card_w - 10.0 * sc), fx0 + lu * fw))
+            y0 = max(fy0 + 10.0 * sc, min(max(fy0 + 10.0 * sc, fy0 + fh - card_h - 10.0 * sc), fy0 + lv * fh))
+        vp._legend_hit_rect = QRectF(x0, y0, card_w, card_h)
 
         # Soft ambient drop shadow
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(0, 0, 0, 56 if dark_bg else 28))
-        painter.drawRoundedRect(QRectF(x0 + 1.0, y0 + 2.5, card_w, card_h), 11, 11)
+        painter.drawRoundedRect(QRectF(x0 + 1.0, y0 + 2.5, card_w, card_h), 11.0 * sc, 11.0 * sc)
 
-        bg = QColor(22, 29, 37, 220) if dark_bg else QColor(248, 250, 252, 224)
-        if self._vp._dragging and self._vp._drag_mode == "legend":
+        bg = QColor(22, 29, 37, 220) if dark_bg else QColor(248, 250, 252, 232)
+        if vp._dragging and vp._drag_mode == "legend":
             edge = QColor(82, 155, 151, 225)
         else:
-            edge = QColor(255, 255, 255, 22) if dark_bg else QColor(15, 23, 42, 34)
+            edge = QColor(255, 255, 255, 22) if dark_bg else QColor(15, 23, 42, 42)
         fg = QColor("#E8EEF4" if dark_bg else "#0F172A")
         painter.setPen(QPen(edge, 1.0))
         painter.setBrush(bg)
-        painter.drawRoundedRect(QRectF(x0, y0, card_w, card_h), 11, 11)
+        painter.drawRoundedRect(QRectF(x0, y0, card_w, card_h), 11.0 * sc, 11.0 * sc)
 
         cy = y0 + pad_y
         for lbl, col_hex in items:
@@ -1483,7 +1673,7 @@ class _ViewportOverlay(QWidget):
             tx = x0 + pad_x + dot_d + gap_x
             painter.setPen(fg)
             painter.drawText(
-                QRectF(tx, cy, max_lbl_w + 4.0, row_h),
+                QRectF(tx, cy, max_lbl_w + 4.0 * sc, row_h),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                 lbl,
             )
@@ -1610,6 +1800,22 @@ class AtomicGLViewport(QOpenGLWidget):
         self._drag_ann_idx: int = -1
         self._drag_ann_start_off: tuple[float, float] = (0.0, 0.0)
 
+        self.ui_scale: float = 1.0
+        self.show_fps_overlay: bool = False
+        self._fps_timestamps: deque[float] = deque(maxlen=30)
+        self._fps_text: str = ""
+        self._fps_badge_rect: QRectF | None = None
+
+        self._hovered_atom_idx: int | None = None
+        self._hover_pending_pos: QPointF | None = None
+        self._last_hover_chip_text: str = ""
+        self._hover_ring_rect: QRectF | None = None
+        self._hover_chip_rect: QRectF | None = None
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.setInterval(35)
+        self._hover_timer.timeout.connect(self._on_hover_timer)
+
         self._wheel_settle_timer = QTimer(self)
         self._wheel_settle_timer.setSingleShot(True)
         self._wheel_settle_timer.setInterval(250)
@@ -1619,6 +1825,53 @@ class AtomicGLViewport(QOpenGLWidget):
         self._overlay.setGeometry(self.rect())
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def set_ui_scale(self, scale: float) -> None:
+        try:
+            s = float(scale)
+        except (TypeError, ValueError):
+            s = 1.0
+        self.ui_scale = round(max(0.85, min(1.25, s)), 2)
+        self._overlay.update()
+
+    def set_show_fps_overlay(self, enabled: bool) -> None:
+        self.show_fps_overlay = bool(enabled)
+        if not self.show_fps_overlay:
+            self._fps_timestamps.clear()
+            self._fps_text = ""
+            self._fps_badge_rect = None
+        self._overlay.update()
+
+    def _clear_hover(self) -> None:
+        self._hover_timer.stop()
+        self._hover_pending_pos = None
+        if self._hovered_atom_idx is not None or self._hover_ring_rect is not None or self._hover_chip_rect is not None:
+            self._hovered_atom_idx = None
+            self._last_hover_chip_text = ""
+            self._hover_ring_rect = None
+            self._hover_chip_rect = None
+            self._overlay.update()
+
+    def _on_hover_timer(self) -> None:
+        if (
+            self._interacting
+            or self._dragging
+            or self.emblem_mode
+            or self.scene is None
+            or not self.scene.show_atoms
+            or self._preview_has_baked_overlays
+            or self._hover_pending_pos is None
+        ):
+            self._clear_hover()
+            return
+        idx = self.pick_atom(self._hover_pending_pos.x(), self._hover_pending_pos.y())
+        if idx != self._hovered_atom_idx:
+            self._hovered_atom_idx = idx
+            if idx is None:
+                self._last_hover_chip_text = ""
+                self._hover_ring_rect = None
+                self._hover_chip_rect = None
+            self._overlay.update()
 
     @property
     def gl_active(self) -> bool:
@@ -1661,6 +1914,11 @@ class AtomicGLViewport(QOpenGLWidget):
                 self.backdrop_mode = "dark" if self.dark_backdrop else "white"
         self.structure_summary = structure_summary
         self.material_finish = material_finish
+        if scene is None or self._hovered_atom_idx is None or self._hovered_atom_idx >= len(scene.positions):
+            self._hovered_atom_idx = None
+            self._last_hover_chip_text = ""
+            self._hover_ring_rect = None
+            self._hover_chip_rect = None
         self.mark_geometry_dirty()
         self.update()
         self._overlay.update()
@@ -1832,11 +2090,12 @@ class AtomicGLViewport(QOpenGLWidget):
         if self.scene is None or not self.scene.show_axes:
             return None
         fx0, fy0, fw, hh = self._hud_bounds()
-        arm_len = max(24.0, min(36.0, min(fw, hh) * 0.072))
+        sc = max(0.85, min(1.25, float(getattr(self, "ui_scale", 1.0))))
+        arm_len = max(24.0 * sc, min(36.0 * sc, min(fw, hh) * 0.072 * sc))
         margin_r = arm_len * 1.45
         cx = max(fx0 + margin_r, min(fx0 + fw - margin_r, fx0 + self.scene.axes_pos[0] * fw))
         cy = max(fy0 + margin_r, min(fy0 + hh - margin_r, fy0 + self.scene.axes_pos[1] * hh))
-        return (cx, cy, max(36.0, arm_len * 1.25))
+        return (cx, cy, max(36.0 * sc, arm_len * 1.25))
 
     def _refresh_fallback_pixmap(self) -> None:
         if self.scene is None:
@@ -2643,6 +2902,7 @@ class AtomicGLViewport(QOpenGLWidget):
     def paintGL(self) -> None:
         if not self._gl_ready or self._gl_failed:
             return
+        t_gl_start = time.perf_counter() if self.show_fps_overlay else 0.0
         mode = self.backdrop_mode
         dark_bg = (mode != "white") and (self.scene.dark_backdrop if self.scene is not None else self.dark_backdrop)
         if mode == "white":
@@ -2865,6 +3125,23 @@ class AtomicGLViewport(QOpenGLWidget):
         gl.glBindVertexArray(0)
         gl.glUseProgram(0)
 
+        if self.show_fps_overlay:
+            t_now = time.perf_counter()
+            self._fps_timestamps.append(t_now)
+            while len(self._fps_timestamps) > 2 and (t_now - self._fps_timestamps[0]) > 1.0:
+                self._fps_timestamps.popleft()
+            if len(self._fps_timestamps) >= 2:
+                span = max(1e-4, self._fps_timestamps[-1] - self._fps_timestamps[0])
+                fps = (len(self._fps_timestamps) - 1) / span
+            else:
+                dt = max(1e-4, t_now - t_gl_start)
+                fps = min(240.0, 1.0 / dt)
+            ms = max(0.1, (t_now - t_gl_start) * 1000.0)
+            new_txt = f"{fps:.0f} FPS ({ms:.1f} ms)"
+            if new_txt != self._fps_text:
+                self._fps_text = new_txt
+                self._overlay.update()
+
     def render_snapshot_pil(self) -> Any:
         """Return a PIL RGBA image of the current Blender preview or live OpenGL / fallback viewport with HUD."""
         from PIL import Image
@@ -2952,6 +3229,7 @@ class AtomicGLViewport(QOpenGLWidget):
         return None
 
     def mousePressEvent(self, event: Any) -> None:
+        self._clear_hover()
         if self.emblem_mode or self.scene is None:
             return
         pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
@@ -3017,6 +3295,18 @@ class AtomicGLViewport(QOpenGLWidget):
 
     def mouseMoveEvent(self, event: Any) -> None:
         if not self._dragging or self.scene is None:
+            if (
+                self._interacting
+                or self.emblem_mode
+                or self.scene is None
+                or not self.scene.show_atoms
+                or self._preview_has_baked_overlays
+            ):
+                self._clear_hover()
+                return
+            pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
+            self._hover_pending_pos = pos
+            self._hover_timer.start()
             return
         pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
         dx = pos.x() - self._last_pos.x()
@@ -3066,6 +3356,7 @@ class AtomicGLViewport(QOpenGLWidget):
             if self._total_drag_px < 4.0:
                 return
             self._cam_drag_started = True
+            self._clear_hover()
             self.clear_blender_preview()
             self._interacting = True
             self.interaction_started.emit()
@@ -3138,14 +3429,20 @@ class AtomicGLViewport(QOpenGLWidget):
         self._overlay.update()
         self.camera_settled.emit()
 
+    def leaveEvent(self, event: Any) -> None:
+        self._clear_hover()
+        super().leaveEvent(event)
+
     def wheelEvent(self, event: Any) -> None:
         if self.emblem_mode or self.scene is None:
             return
         delta = event.angleDelta().y() if hasattr(event, "angleDelta") else 0
         if delta == 0:
             return
+        self._clear_hover()
         self.clear_blender_preview()
         self._interacting = True
+        self.interaction_started.emit()
         factor = 0.9 if delta > 0 else 1.111
         self.scene.zoom(factor)
         if self._gl_failed:
@@ -3250,5 +3547,30 @@ class AtomicGLViewport(QOpenGLWidget):
             self._gl_ready = False
 
     def closeEvent(self, event: Any) -> None:
+        self._hover_pending_pos = None
+        self._hovered_atom_idx = None
+        for tmr, slot in (
+            (getattr(self, "_hover_timer", None), self._on_hover_timer),
+            (getattr(self, "_wheel_settle_timer", None), self._on_wheel_settled),
+        ):
+            if tmr is None:
+                continue
+            try:
+                tmr.stop()
+            except RuntimeError:
+                pass
+            try:
+                tmr.timeout.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        try:
+            ctx = self.context()
+        except RuntimeError:
+            ctx = None
         self.cleanup_gl()
+        if ctx is not None:
+            try:
+                ctx.aboutToBeDestroyed.disconnect(self.cleanup_gl)
+            except (RuntimeError, TypeError):
+                pass
         super().closeEvent(event)

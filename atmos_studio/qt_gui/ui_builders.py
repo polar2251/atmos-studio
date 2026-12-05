@@ -31,6 +31,7 @@ from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QColor,
+    QFont,
     QIcon,
     QKeySequence,
     QPainter,
@@ -85,11 +86,19 @@ from atmos_studio.qt_gui.gl_viewport import (
     draw_cover_pixmap,
     pil_to_qpixmap,
 )
-from atmos_studio.qt_gui.theme import PALETTE
+from atmos_studio.qt_gui.theme import (
+    apply_studio_theme,
+    normalize_ui_scale,
+    PALETTE,
+    UI_SCALE_PRESETS,
+    UI_SCALE_STEPS,
+)
 from atmos_studio.qt_gui.widgets import (
     AngleReadoutCard,
+    AtomContextPopover,
     BackdropDotPicker,
     ClickToEditValueLabel,
+    CollapsibleSection,
     DEFAULT_KEY_LIGHT_AZIMUTH,
     DEFAULT_KEY_LIGHT_ELEVATION,
     DocumentPillButton,
@@ -710,14 +719,6 @@ class _PromptHistoryLineEdit(QLineEdit):
             pop.setObjectName("AgentSlashPopup")
             pop.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             pop.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            pop.setStyleSheet(
-                "QListWidget#AgentSlashPopup {"
-                "  background-color: #161B22; color: #E6EDF3;"
-                "  border: 1px solid #30363D; border-radius: 6px; padding: 2px; font-size: 8.5pt;"
-                "}"
-                "QListWidget#AgentSlashPopup::item { padding: 4px 6px; border-radius: 4px; }"
-                "QListWidget#AgentSlashPopup::item:selected { background-color: #14B8A6; color: #0F172A; font-weight: 600; }"
-            )
             pop.hide()
             pop.itemClicked.connect(self._accept_slash_item)
             self._slash_popup = pop
@@ -1005,7 +1006,7 @@ class _WelcomeEmblemWidget(QStackedWidget):
 
 
 class _WelcomeScreen(QWidget):
-    """Branded landing screen with hybrid live 3D emblem, backdrop modes, and 3 quick sample pills."""
+    """Branded landing screen with hybrid live 3D emblem, backdrop modes, and quick sample pills."""
 
     sample_requested = Signal(str)
     open_requested = Signal()
@@ -1014,6 +1015,7 @@ class _WelcomeScreen(QWidget):
         super().__init__(parent)
         self.backdrop_mode: str = "dark"
         self.dark_backdrop: bool = True
+        self._ui_scale: float = 1.0
         self._custom_bg_pixmap: QPixmap | None = None
         self._custom_bg_is_dark: bool = True
 
@@ -1023,12 +1025,10 @@ class _WelcomeScreen(QWidget):
 
         self.lbl_brand = QLabel("ATMOS  ·  Atomic Modeling Studio")
         self.lbl_brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_brand.setStyleSheet(f"font-size: 11pt; font-weight: 600; color: {PALETTE['accent']};")
         layout.addWidget(self.lbl_brand)
 
         self.lbl_title = QLabel("Welcome")
         self.lbl_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_title.setStyleSheet(f"font-size: 32pt; font-weight: 600; color: {PALETTE['text']}; margin-bottom: 6px;")
         layout.addWidget(self.lbl_title)
 
         self.emblem_box = _WelcomeEmblemWidget(self)
@@ -1036,27 +1036,74 @@ class _WelcomeScreen(QWidget):
 
         self.lbl_prompt = QLabel("Drag & drop a structure file anywhere  ·  or click Open")
         self.lbl_prompt.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_prompt.setStyleSheet(f"font-size: 10pt; color: {PALETTE['text_muted']}; margin-top: 6px;")
         layout.addWidget(self.lbl_prompt)
 
         self.lbl_formats = QLabel("CIF  ·  POSCAR  ·  XYZ  ·  LAMMPS  ·  XSF  ·  view / style / recipe JSON")
         self.lbl_formats.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_formats.setStyleSheet(f"font-size: 8.5pt; color: {PALETTE['text_disabled']}; margin-bottom: 10px;")
         layout.addWidget(self.lbl_formats)
 
         self.sample_buttons: dict[str, QPushButton] = {}
+        pills_row = QHBoxLayout()
+        pills_row.setContentsMargins(0, 4, 0, 4)
+        pills_row.setSpacing(8)
+        pills_row.addStretch(1)
+        for key, label in (
+            ("cu_bulk", "Cu Bulk"),
+            ("water_box", "Water Box"),
+            ("co_pt111", "CO / Pt(111)"),
+            ("neb_diffusion", "NEB Traj (5f)"),
+        ):
+            btn = QPushButton(label, self)
+            btn.setProperty("pill", "true")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(f"Load built-in example: {label}")
+            btn.clicked.connect(lambda _c=False, k=key: self.sample_requested.emit(k))
+            pills_row.addWidget(btn)
+            self.sample_buttons[key] = btn
+        pills_row.addStretch(1)
+        layout.addLayout(pills_row)
 
         self.lbl_cite = QLabel("Using ATMOS in a publication? Please cite Lee & Kang, Data Intelligence Lab @ PNU")
         self.lbl_cite.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_cite.setStyleSheet(f"font-size: 8pt; color: {PALETTE['text_disabled']}; margin-top: 10px;")
         layout.addWidget(self.lbl_cite)
 
         layout.addStretch(3)
+        self._apply_typography()
 
         self._timer = _win_attr("QTimer", QTimer)(self)
         self._timer.setInterval(65)
         self._timer.timeout.connect(self._tick)
         self._timer.start()
+
+    def set_ui_scale(self, scale: float) -> None:
+        self._ui_scale = normalize_ui_scale(scale)
+        self._apply_typography()
+        for btn in self.sample_buttons.values():
+            f = QFont(btn.font())
+            f.setPixelSize(max(10, round(13 * self._ui_scale)))
+            btn.setFont(f)
+            btn.updateGeometry()
+        self.update()
+
+    def _apply_typography(self) -> None:
+        s = self._ui_scale
+        brand_px = max(12, round(15 * s))
+        title_px = max(30, round(42 * s))
+        prompt_px = max(11, round(14 * s))
+        formats_px = max(10, round(12 * s))
+        cite_px = max(10, round(11 * s))
+        if self.dark_backdrop:
+            self.lbl_brand.setStyleSheet(f"font-size: {brand_px}px; font-weight: 600; color: {PALETTE['accent']};")
+            self.lbl_title.setStyleSheet(f"font-size: {title_px}px; font-weight: 600; color: {PALETTE['text']}; margin-bottom: 6px;")
+            self.lbl_prompt.setStyleSheet(f"font-size: {prompt_px}px; color: {PALETTE['text_muted']}; margin-top: 6px;")
+            self.lbl_formats.setStyleSheet(f"font-size: {formats_px}px; color: {PALETTE['text_disabled']}; margin-bottom: 10px;")
+            self.lbl_cite.setStyleSheet(f"font-size: {cite_px}px; color: {PALETTE['text_disabled']}; margin-top: 10px;")
+        else:
+            self.lbl_brand.setStyleSheet(f"font-size: {brand_px}px; font-weight: 600; color: #2D7A78;")
+            self.lbl_title.setStyleSheet(f"font-size: {title_px}px; font-weight: 600; color: #0F172A; margin-bottom: 6px;")
+            self.lbl_prompt.setStyleSheet(f"font-size: {prompt_px}px; color: #334155; margin-top: 6px;")
+            self.lbl_formats.setStyleSheet(f"font-size: {formats_px}px; color: #475569; margin-bottom: 10px;")
+            self.lbl_cite.setStyleSheet(f"font-size: {cite_px}px; color: #475569; margin-top: 10px;")
 
     def _tick(self) -> None:
         if not self.isVisible():
@@ -1077,18 +1124,7 @@ class _WelcomeScreen(QWidget):
         self.dark_backdrop = (
             self._custom_bg_is_dark if self.backdrop_mode == "image" else (self.backdrop_mode == "dark")
         )
-        if self.dark_backdrop:
-            self.lbl_brand.setStyleSheet(f"font-size: 11pt; font-weight: 600; color: {PALETTE['accent']};")
-            self.lbl_title.setStyleSheet(f"font-size: 32pt; font-weight: 600; color: {PALETTE['text']}; margin-bottom: 6px;")
-            self.lbl_prompt.setStyleSheet(f"font-size: 10pt; color: {PALETTE['text_muted']}; margin-top: 6px;")
-            self.lbl_formats.setStyleSheet(f"font-size: 8.5pt; color: {PALETTE['text_disabled']}; margin-bottom: 10px;")
-            self.lbl_cite.setStyleSheet(f"font-size: 8pt; color: {PALETTE['text_disabled']}; margin-top: 10px;")
-        else:
-            self.lbl_brand.setStyleSheet("font-size: 11pt; font-weight: 600; color: #2D7A78;")
-            self.lbl_title.setStyleSheet("font-size: 32pt; font-weight: 600; color: #0F172A; margin-bottom: 6px;")
-            self.lbl_prompt.setStyleSheet("font-size: 10pt; color: #334155; margin-top: 6px;")
-            self.lbl_formats.setStyleSheet("font-size: 8.5pt; color: #475569; margin-bottom: 10px;")
-            self.lbl_cite.setStyleSheet("font-size: 8pt; color: #475569; margin-top: 10px;")
+        self._apply_typography()
         self.emblem_box.set_backdrop_mode(self.backdrop_mode)
         self.update()
 
@@ -1140,7 +1176,7 @@ class _CommandPaletteDialog(QDialog):
         lay.addWidget(self.list_widget, 1)
 
         hint = QLabel("Enter to run  ·  Up/Down to navigate  ·  Esc to close")
-        hint.setStyleSheet("color: #94A3B8; font-size: 11px;")
+        hint.setObjectName("HintLabel")
         lay.addWidget(hint)
 
         self._refilter("")
@@ -1190,6 +1226,7 @@ class UiBuildersMixin:
     """UI layout builders, dialogs, overlays, and tab navigation mixin."""
 
     def _build_ui(self) -> None:
+        self._scalable_widgets: list[Any] = []
         central = QWidget(self)
         self.setCentralWidget(central)
         root_layout = QVBoxLayout(central)
@@ -1207,28 +1244,38 @@ class UiBuildersMixin:
         tb.setObjectName("TopUnifiedBar")
         tb.setFixedHeight(58)
         tb_layout = QHBoxLayout(tb)
-        tb_layout.setContentsMargins(18, 7, 16, 7)
-        tb_layout.setSpacing(5)
+        tb_layout.setContentsMargins(10, 7, 10, 7)
+        tb_layout.setSpacing(3)
+        self._tb = tb
+        self._tb_layout = tb_layout
 
         lbl_brand = QLabel("ATMOS")
         lbl_brand.setObjectName("BrandLabel")
-        lbl_brand.setStyleSheet("color: #F2F6FA; font-size: 20px; font-weight: 700; letter-spacing: 0.7px;")
         tb_layout.addWidget(lbl_brand)
 
         sep_brand = QFrame(tb)
         sep_brand.setFixedSize(1, 26)
         sep_brand.setStyleSheet("background: rgba(255, 255, 255, 0.10); border: none;")
-        tb_layout.addSpacing(5)
+        self._sep_brand = sep_brand
         tb_layout.addWidget(sep_brand)
-        tb_layout.addSpacing(3)
 
         # Borderless 2-line stacked Document Block (filename over atom count + chevron)
         self.btn_open = DocumentPillButton(tb)
-        self.btn_open.setToolTip("Open structure file, switch recent files, or save view (Ctrl+O)")
+        self.btn_open.setToolTip("Open structure file, switch recent files, or load built-in examples (Ctrl+O)")
         self._doc_menu = QMenu(self.btn_open)
         self._recent_menu = QMenu("Recent Files", self._doc_menu)
+        self._examples_menu = QMenu("Built-in Examples", self._doc_menu)
+        self._example_actions: dict[str, QAction] = {}
+        for key, label, _rel, tip in _DEV_SAMPLE_SPECS:
+            p_sum = (_DEV_SAMPLE_PRESETS.get(key) or {}).get("summary", "")
+            act_ex = self._examples_menu.addAction(label)
+            act_ex.setToolTip(f"{tip}\nPreset: {p_sum}" if p_sum else tip)
+            act_ex.setStatusTip(p_sum or tip)
+            act_ex.triggered.connect(lambda _c=False, k=key: self.load_builtin_sample(k, apply_preset=True))
+            self._example_actions[key] = act_ex
         self._act_open_file = self._doc_menu.addAction("Open Structure File...\tCtrl+O", self._browse_input)
         self._doc_menu.addMenu(self._recent_menu)
+        self._doc_menu.addMenu(self._examples_menu)
         self._doc_menu.addSeparator()
         self._doc_menu.addAction("Save View (.view.json)...", self._on_save_view_json)
         self._doc_menu.addAction("Save Companion Pack (.style + .view)...", self._on_save_companion_pack)
@@ -1237,14 +1284,13 @@ class UiBuildersMixin:
 
         tb_layout.addStretch(1)
 
-        # Centered Recessed Segmented Mode Switcher (1:1 mockup mode hierarchy)
+        # Centered Recessed Segmented Mode Switcher (5 core studio modes)
         nav_specs = [
-            (0, "Appearance", "Finish, palette, representation, structure & advanced slicing/supercell"),
+            (0, "Appearance", "Finish, palette, representation, structure & advanced sections"),
             (2, "Lighting", "Key Light Hemisphere, camera presets & Bokeh depth of field"),
             (1, "Selection", "Atom selection, opacity, measurements & per-atom overrides"),
-            (5, "Render", "Resolution, DPI, samples, backdrop & Blender output settings"),
+            (4, "Render", "Resolution, DPI, samples, backdrop & Blender output settings"),
             (3, "Agent", "Studio Agent AI assistant"),
-            (4, "Ex", "Built-in example structures and presets"),
         ]
         self.top_mode_bar = TopModeBar(nav_specs, tb)
         self.top_mode_bar.mode_clicked.connect(self._on_nav_mode_clicked)
@@ -1260,11 +1306,12 @@ class UiBuildersMixin:
         sep_top = QFrame(tb)
         sep_top.setFixedSize(1, 20)
         sep_top.setStyleSheet("background: rgba(255, 255, 255, 0.10); border: none;")
+        self._sep_top = sep_top
         tb_layout.addWidget(sep_top)
 
-        self.btn_undo = VectorIconButton("undo", "Undo visual edit (Ctrl+Z)", size=34, parent=tb)
+        self.btn_undo = VectorIconButton("undo", "Undo visual edit (Ctrl+Z)", size=30, parent=tb)
         self.btn_undo.clicked.connect(self.undo)
-        self.btn_redo = VectorIconButton("redo", "Redo visual edit (Ctrl+Y)", size=34, parent=tb)
+        self.btn_redo = VectorIconButton("redo", "Redo visual edit (Ctrl+Y)", size=30, parent=tb)
         self.btn_redo.clicked.connect(self.redo)
         self.btn_copy = QPushButton("Copy", tb)
         self.btn_copy.setProperty("ghost", "true")
@@ -1311,7 +1358,7 @@ class UiBuildersMixin:
             self._save_bg_action_group.addAction(act_bg)
             self._save_bg_actions[bg_lbl] = act_bg
 
-        self.btn_more = VectorIconButton("more", "Fit View, Command Palette, Cycles Log, Help & Settings", size=34, parent=tb)
+        self.btn_more = VectorIconButton("more", "Fit View, Command Palette, Cycles Log, Help & Settings", size=30, parent=tb)
         self._more_menu = QMenu(self.btn_more)
         self._more_menu.addAction("Fit View\tR", self._on_fit_view)
         self._more_menu.addAction("Command Palette...\tCtrl+K", self.open_command_palette)
@@ -1326,7 +1373,7 @@ class UiBuildersMixin:
         self._more_menu.addAction("Settings...\tCtrl+,", self._show_settings_dialog)
         self.btn_more.clicked.connect(self._show_more_menu)
 
-        self.btn_toggle_inspector = VectorIconButton("inspector", "Show / Hide Right Inspector (Ctrl+\\)", size=34, parent=tb)
+        self.btn_toggle_inspector = VectorIconButton("inspector", "Show / Hide Right Inspector (Ctrl+\\)", size=30, parent=tb)
         self.btn_toggle_inspector.setCheckable(True)
         self.btn_toggle_inspector.setChecked(True)
         self.btn_toggle_inspector.clicked.connect(self.toggle_inspector)
@@ -1376,7 +1423,7 @@ class UiBuildersMixin:
 
         self.canvas_stack = QStackedWidget()
         self.welcome_widget = _WelcomeScreen()
-        self.welcome_widget.sample_requested.connect(self.load_builtin_sample)
+        self.welcome_widget.sample_requested.connect(lambda k: self.load_builtin_sample(k, apply_preset=True))
         self.welcome_widget.open_requested.connect(self._browse_input)
         self.viewport = AtomicGLViewport()
         self.viewport.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -1388,7 +1435,6 @@ class UiBuildersMixin:
         self.viewport.annotation_moved.connect(self._on_annotation_moved)
         self.viewport.atom_clicked.connect(self._on_gl_atom_clicked)
         self.viewport.interaction_started.connect(self._on_gl_interaction_started)
-        self.viewport.installEventFilter(self)
 
         self.canvas_stack.addWidget(self.welcome_widget)
         center_v.addWidget(self.canvas_stack, 1)
@@ -1401,8 +1447,8 @@ class UiBuildersMixin:
         sel_s_lay.setContentsMargins(18, 6, 14, 6)
         sel_s_lay.setSpacing(8)
         self.lbl_sel_strip = QLabel("")
+        self.lbl_sel_strip.setObjectName("PillText")
         self.lbl_sel_strip.setTextFormat(Qt.TextFormat.RichText)
-        self.lbl_sel_strip.setStyleSheet("font-size: 13.5px;")
         sel_s_lay.addWidget(self.lbl_sel_strip)
         sel_div = QFrame(self.selection_strip)
         sel_div.setFixedSize(1, 16)
@@ -1450,8 +1496,8 @@ class UiBuildersMixin:
         rev_lay.setContentsMargins(20, 6, 12, 6)
         rev_lay.setSpacing(10)
         self.lbl_review_info = QLabel("")
+        self.lbl_review_info.setObjectName("PillText")
         self.lbl_review_info.setTextFormat(Qt.TextFormat.RichText)
-        self.lbl_review_info.setStyleSheet("font-size: 13.5px;")
         rev_lay.addWidget(self.lbl_review_info)
         btn_rev_blender = QPushButton("Open in Blender")
         btn_rev_blender.setProperty("tonal", "true")
@@ -1466,14 +1512,49 @@ class UiBuildersMixin:
             rev_lay.addWidget(b)
         self.review_strip.hide()
 
-        # Floating Status Toast (only visible while busy rendering; replaces legacy QStatusBar)
-        self.status_toast = QFrame(self.viewport)
+        # Floating Centered Camera Quick Bar (idle 3D navigation; auto-hides when selection_strip / review_strip active)
+        self.camera_quick_bar = QFrame(self.viewport)
+        self.camera_quick_bar.setObjectName("FloatingPill")
+        self.camera_quick_bar.setMinimumHeight(40)
+        cam_qb_lay = QHBoxLayout(self.camera_quick_bar)
+        cam_qb_lay.setContentsMargins(12, 4, 12, 4)
+        cam_qb_lay.setSpacing(4)
+        self.cam_quick_buttons: dict[str, QPushButton] = {}
+        for lbl, tip, cb in (
+            ("a", "Align camera along a axis", lambda: self._pick_view_preset("a")),
+            ("b", "Align camera along b axis", lambda: self._pick_view_preset("b")),
+            ("c", "Align camera along c axis", lambda: self._pick_view_preset("c")),
+            ("ISO", "Isometric camera view", lambda: self._pick_view_preset("iso")),
+            ("Fit", "Fit view to structure (R)", self._on_fit_view),
+        ):
+            qb_btn = QPushButton(lbl, self.camera_quick_bar)
+            qb_btn.setProperty("ghost", "true")
+            qb_btn.setToolTip(tip)
+            qb_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            qb_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            qb_btn.clicked.connect(cb)
+            cam_qb_lay.addWidget(qb_btn)
+            self.cam_quick_buttons[lbl] = qb_btn
+        self.camera_quick_bar.hide()
+
+        # Floating Atom Selection Context Popover
+        self.atom_popover = AtomContextPopover(self.viewport)
+        self.atom_popover.color_selected.connect(self._apply_sel_atom_color)
+        self.atom_popover.expand_shell_requested.connect(self._on_expand_shell)
+        self.atom_popover.toggle_glow_requested.connect(self._toggle_selected_glow)
+        self.atom_popover.toggle_poly_requested.connect(lambda: self.chk_polyhedra.toggle())
+        self.atom_popover.pin_requested.connect(self._on_popover_pin_requested)
+        self.atom_popover.dismissed.connect(self._dismiss_atom_popover)
+        self.atom_popover.hide()
+
+        # Floating Status Toast (parented to canvas_stack so loading progress appears over Welcome screen too)
+        self.status_toast = QFrame(self.canvas_stack)
         self.status_toast.setObjectName("StatusToast")
         st_lay = QHBoxLayout(self.status_toast)
         st_lay.setContentsMargins(16, 7, 14, 7)
         st_lay.setSpacing(10)
         self.lbl_status = QLabel("Ready — OpenGL 3D + Auto Cycles Preview ready")
-        self.lbl_status.setStyleSheet(f"color: {PALETTE['text_muted']}; font-size: 13px;")
+        self.lbl_status.setObjectName("StatusToastLabel")
         st_lay.addWidget(self.lbl_status)
         self.render_progress = QProgressBar()
         self.render_progress.setRange(0, 0)
@@ -1494,6 +1575,7 @@ class UiBuildersMixin:
         traj_l = QHBoxLayout(self.traj_bar)
         traj_l.setContentsMargins(10, 4, 10, 4)
         traj_l.setSpacing(6)
+        self._traj_layout = traj_l
         self.btn_prev_frame = QPushButton("◀")
         self.btn_prev_frame.setProperty("ghost", "true")
         self.btn_prev_frame.setProperty("iconbtn", "true")
@@ -1557,7 +1639,7 @@ class UiBuildersMixin:
         self.sidebar.setMinimumWidth(316)
         self.sidebar.setMaximumWidth(380)
         sb_layout = QVBoxLayout(self.sidebar)
-        sb_layout.setContentsMargins(16, 14, 16, 14)
+        sb_layout.setContentsMargins(12, 12, 12, 12)
         sb_layout.setSpacing(10)
 
         # Top Scope Header (two-tone 'Scope: Scene' + subtle divider matching mockup_1)
@@ -1589,9 +1671,8 @@ class UiBuildersMixin:
         self.tabs.addTab(self._build_select_tab(), "Select")
         self.tabs.addTab(self._build_scene_tab(), "Scene")
         self.tabs.addTab(self._build_ai_tab(), "Agent")
-        self._examples_tab_idx = self.tabs.addTab(self._build_dev_tab(), "Examples")
+        self._examples_tab_idx = -1
         self._render_tab_idx = self.tabs.addTab(self._build_render_tab(), "Render")
-        self.tabs.setTabVisible(self._examples_tab_idx, self._show_examples_tab)
         self.tabs.tabBar().hide()
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
         sb_layout.addWidget(self.tabs, 1)
@@ -1666,9 +1747,12 @@ class UiBuildersMixin:
         if not hasattr(self, "review_strip") or not hasattr(self, "selection_strip"):
             return
         on_vp = hasattr(self, "canvas_stack") and (self.canvas_stack.currentWidget() is self.viewport)
+        cam_qb = getattr(self, "camera_quick_bar", None)
         if self._review_active and on_vp and self.viewport.has_blender_preview():
             self.review_strip.show()
             self.selection_strip.hide()
+            if cam_qb is not None:
+                cam_qb.hide()
             self._reposition_canvas_overlays()
             return
         self._review_active = False
@@ -1676,8 +1760,15 @@ class UiBuildersMixin:
         sel_tab_open = bool(self._inspector_open and hasattr(self, "tabs") and self.tabs.currentIndex() == 1)
         if len(self._selected_atoms) > 0 and on_vp and not sel_tab_open:
             self.selection_strip.show()
+            if cam_qb is not None:
+                cam_qb.hide()
         else:
             self.selection_strip.hide()
+            if cam_qb is not None:
+                if on_vp and self._vp_scene is not None:
+                    cam_qb.show()
+                else:
+                    cam_qb.hide()
         self._reposition_canvas_overlays()
 
     def _update_document_pill(self) -> None:
@@ -1694,10 +1785,15 @@ class UiBuildersMixin:
     def _reposition_canvas_overlays(self) -> None:
         if not hasattr(self, "viewport"):
             return
+        s = float(getattr(self, "_ui_scale", 1.0))
         vw = max(1, self.viewport.width())
         vh = max(1, self.viewport.height())
-        margin_bottom = 18
-        for pill in (getattr(self, "review_strip", None), getattr(self, "selection_strip", None)):
+        margin_bottom = max(12, round(18 * s))
+        for pill in (
+            getattr(self, "review_strip", None),
+            getattr(self, "selection_strip", None),
+            getattr(self, "camera_quick_bar", None),
+        ):
             if pill is not None and not pill.isHidden():
                 pill.adjustSize()
                 pw = min(max(120, pill.sizeHint().width()), max(120, vw - 32))
@@ -1708,13 +1804,90 @@ class UiBuildersMixin:
                 pill.raise_()
         toast = getattr(self, "status_toast", None)
         if toast is not None and not toast.isHidden():
+            host = toast.parentWidget()
+            hw = max(1, host.width()) if host is not None else vw
             toast.adjustSize()
-            tw = min(max(140, toast.sizeHint().width()), max(140, vw - 32))
+            tw = min(max(140, toast.sizeHint().width()), max(140, hw - 32))
             th = toast.sizeHint().height()
-            tx = max(16, (vw - tw) // 2)
-            ty = 14
+            tx = max(16, (hw - tw) // 2)
+            ty = max(10, round(14 * s))
             toast.setGeometry(tx, ty, tw, th)
             toast.raise_()
+        self._reposition_atom_popover()
+
+    def _reposition_atom_popover(self) -> None:
+        pop = getattr(self, "atom_popover", None)
+        if pop is None:
+            return
+        on_vp = hasattr(self, "canvas_stack") and (self.canvas_stack.currentWidget() is self.viewport)
+        if (
+            not on_vp
+            or self._vp_scene is None
+            or not getattr(self._vp_scene, "show_atoms", True)
+            or not self._selected_atoms
+            or getattr(self, "_atom_popover_dismissed", False)
+            or self.viewport.is_interacting
+            or self._review_active
+        ):
+            pop.hide()
+            return
+        rect = self.viewport.frame_rect()
+        if rect is None:
+            pop.hide()
+            return
+        anchor = (
+            self._selection_order[-1]
+            if self._selection_order and self._selection_order[-1] in self._selected_atoms
+            else sorted(self._selected_atoms)[-1]
+        )
+        sc = self._vp_scene
+        if not (0 <= anchor < len(sc.positions)):
+            pop.hide()
+            return
+        alphas_ov = getattr(sc, "atom_alphas", None)
+        if alphas_ov is not None and anchor < len(alphas_ov) and float(alphas_ov[anchor]) <= 0.005:
+            pop.hide()
+            return
+        fx0, fy0, fw, fh = rect
+        proj = sc.project_point_px(sc.positions[anchor], fw, fh, self.viewport.res_w, self.viewport.res_h)
+        if proj is None:
+            pop.hide()
+            return
+        lx, ly, px_per_a, _dz = proj
+        sx = fx0 + lx
+        sy = fy0 + ly
+        r_px = max(8.0, float(sc.radii[anchor]) * px_per_a)
+        sym = str(sc.symbols[anchor]) if anchor < len(sc.symbols) else ""
+        xyz = (float(sc.positions[anchor][0]), float(sc.positions[anchor][1]), float(sc.positions[anchor][2]))
+        active_col = self._custom_atom_colors.get(anchor, "")
+        glow_on = anchor in self._light_atom_indices
+        poly_on = bool(self.chk_polyhedra.isChecked()) if hasattr(self, "chk_polyhedra") else False
+        pop.set_atom_context(
+            atom_label(anchor, sym),
+            anchor,
+            xyz,
+            n_selected=len(self._selected_atoms),
+            active_color=active_col,
+            glow_active=glow_on,
+            poly_active=poly_on,
+        )
+        hint = pop.sizeHint()
+        pw, ph = max(140, hint.width()), max(60, hint.height())
+        vw = max(1, self.viewport.width())
+        vh = max(1, self.viewport.height())
+        s = float(getattr(self, "_ui_scale", 1.0))
+        bottom_reserved = round(18 * s)
+        for pill in (getattr(self, "selection_strip", None), getattr(self, "review_strip", None), getattr(self, "camera_quick_bar", None)):
+            if pill is not None and not pill.isHidden():
+                bottom_reserved = max(bottom_reserved, pill.height() + round(28 * s))
+        pref_x = sx + r_px + 14.0 * s
+        if pref_x + pw > vw - 12:
+            pref_x = sx - r_px - 14.0 * s - pw
+        px = max(12, min(max(12, vw - pw - 12), int(round(pref_x))))
+        py = max(12, min(max(12, vh - ph - bottom_reserved), int(round(sy - ph * 0.5))))
+        pop.setGeometry(px, py, pw, ph)
+        pop.show()
+        pop.raise_()
 
     def _clamp_inspector_splitter(self) -> None:
         if not hasattr(self, "splitter") or not hasattr(self, "sidebar"):
@@ -1736,19 +1909,37 @@ class UiBuildersMixin:
 
     def toggle_inspector(self, visible: bool | None = None) -> None:
         """Show or hide the collapsible Right Inspector so the 3D viewport can take 100% width."""
-        target = (not self._inspector_open) if visible is None else bool(visible)
-        self._inspector_open = target
-        self.sidebar.setVisible(target)
-        if hasattr(self, "btn_toggle_inspector"):
-            self.btn_toggle_inspector.blockSignals(True)
-            self.btn_toggle_inspector.setChecked(target)
-            self.btn_toggle_inspector.blockSignals(False)
-        if target:
-            total = max(self.width(), 1024)
-            w_ins = max(self.sidebar.minimumWidth(), min(self.sidebar.maximumWidth(), self._last_inspector_width))
-            self.splitter.setSizes([max(1, total - w_ins), w_ins])
-        self._sync_top_nav_pills()
-        self._sync_bottom_pills()
+        if getattr(self, "_toggling_inspector", False):
+            return
+        self._toggling_inspector = True
+        try:
+            target = (not self._inspector_open) if visible is None else bool(visible)
+            self._inspector_open = target
+            if not target and hasattr(self, "sidebar"):
+                fw = QApplication.focusWidget()
+                if fw is not None and (fw is self.sidebar or self.sidebar.isAncestorOf(fw)):
+                    if (
+                        hasattr(self, "viewport")
+                        and hasattr(self, "canvas_stack")
+                        and self.canvas_stack.currentWidget() is self.viewport
+                        and self.viewport.isVisible()
+                    ):
+                        self.viewport.setFocus(Qt.FocusReason.OtherFocusReason)
+                    else:
+                        fw.clearFocus()
+            self.sidebar.setVisible(target)
+            if hasattr(self, "btn_toggle_inspector"):
+                self.btn_toggle_inspector.blockSignals(True)
+                self.btn_toggle_inspector.setChecked(target)
+                self.btn_toggle_inspector.blockSignals(False)
+            if target:
+                total = max(self.width(), 1024)
+                w_ins = max(self.sidebar.minimumWidth(), min(self.sidebar.maximumWidth(), self._last_inspector_width))
+                self.splitter.setSizes([max(1, total - w_ins), w_ins])
+            self._sync_top_nav_pills()
+            self._sync_bottom_pills()
+        finally:
+            self._toggling_inspector = False
 
     def _on_nav_mode_clicked(self, tab_idx: int) -> None:
         if not self._inspector_open:
@@ -1760,8 +1951,100 @@ class UiBuildersMixin:
     def _sync_top_nav_pills(self) -> None:
         if not hasattr(self, "top_mode_bar"):
             return
-        self.top_mode_bar.set_tab_visible(self._examples_tab_idx, bool(self._show_examples_tab))
         self.top_mode_bar.set_active_tab(self.tabs.currentIndex(), self._inspector_open)
+
+    def _step_ui_scale(self, delta: int) -> None:
+        cur = normalize_ui_scale(getattr(self, "_ui_scale", 1.0))
+        idx = min(range(len(UI_SCALE_STEPS)), key=lambda i: abs(UI_SCALE_STEPS[i] - cur))
+        nxt = max(0, min(len(UI_SCALE_STEPS) - 1, idx + (1 if delta > 0 else -1)))
+        new_scale = self._apply_ui_scale(UI_SCALE_STEPS[nxt], persist=True)
+        self._flash_status(f"UI Scale: {int(round(new_scale * 100))}%", 1400)
+
+    def _apply_ui_scale(self, scale: Any, *, persist: bool = False) -> float:
+        s = normalize_ui_scale(scale)
+        self._ui_scale = s
+        app = _win_attr("QApplication", QApplication).instance()
+        if app is not None:
+            apply_studio_theme(app, ui_scale=s)
+
+        if hasattr(self, "_tb") and self._tb is not None:
+            self._tb.setFixedHeight(max(46, round(58 * s)))
+        if hasattr(self, "_tb_layout") and self._tb_layout is not None:
+            m_v = max(4, round(7 * s))
+            self._tb_layout.setContentsMargins(10, m_v, 10, m_v)
+            self._tb_layout.setSpacing(2 if s > 1.05 else 3)
+        if hasattr(self, "_sep_brand"):
+            self._sep_brand.setFixedSize(1, max(18, round(26 * s)))
+        if hasattr(self, "_sep_top"):
+            self._sep_top.setFixedSize(1, max(16, round(20 * s)))
+        if hasattr(self, "btn_copy"):
+            self.btn_copy.setFixedHeight(max(28, round(36 * s)))
+            self.btn_copy.adjustSize()
+        if hasattr(self, "btn_render"):
+            self.btn_render.setFixedHeight(max(30, round(38 * s)))
+            self.btn_render.adjustSize()
+
+        if hasattr(self, "sidebar"):
+            min_w = max(284, round(316 * max(1.0, min(1.12, s))))
+            max_w = max(350, round(380 * max(1.0, s)))
+            self.sidebar.setMinimumWidth(min_w)
+            self.sidebar.setMaximumWidth(max_w)
+
+        if hasattr(self, "traj_bar"):
+            btn_w = 26 if abs(s - 1.0) < 0.02 else max(22, round(26 * s))
+            btn_h = 24 if abs(s - 1.0) < 0.02 else max(20, round(24 * s))
+            if hasattr(self, "btn_prev_frame"):
+                self.btn_prev_frame.setFixedSize(btn_w, btn_h)
+            if hasattr(self, "btn_next_frame"):
+                self.btn_next_frame.setFixedSize(btn_w, btn_h)
+            if hasattr(self, "combo_traj_bond_mode"):
+                self.combo_traj_bond_mode.setMinimumWidth(max(70, round(82 * s)))
+            if hasattr(self, "_traj_layout"):
+                self._traj_layout.setContentsMargins(max(6, round(10 * s)), max(3, round(4 * s)), max(6, round(10 * s)), max(3, round(4 * s)))
+                self._traj_layout.setSpacing(max(4, round(6 * s)))
+
+        for pill, base_h in (
+            (getattr(self, "selection_strip", None), 44),
+            (getattr(self, "review_strip", None), 44),
+            (getattr(self, "camera_quick_bar", None), 40),
+        ):
+            if pill is not None:
+                pill.setMinimumHeight(max(34, round(base_h * s)))
+        if hasattr(self, "render_progress"):
+            self.render_progress.setFixedSize(max(96, round(120 * s)), max(5, round(6 * s)))
+        if hasattr(self, "btn_cancel_render"):
+            self.btn_cancel_render.setFixedHeight(max(22, round(26 * s)))
+
+        custom_list: list[Any] = [
+            getattr(self, "top_mode_bar", None),
+            getattr(self, "btn_open", None),
+            getattr(self, "backdrop_dots", None),
+            getattr(self, "btn_undo", None),
+            getattr(self, "btn_redo", None),
+            getattr(self, "btn_render_menu", None),
+            getattr(self, "btn_more", None),
+            getattr(self, "btn_toggle_inspector", None),
+            getattr(self, "btn_strip_more", None),
+            getattr(self, "lbl_scope", None),
+            getattr(self, "combo_texture", None),
+            getattr(self, "combo_palette", None),
+            getattr(self, "combo_atom_style", None),
+            getattr(self, "key_light_hemisphere", None),
+            getattr(self, "key_light_readout", None),
+            getattr(self, "welcome_widget", None),
+            getattr(self, "atom_popover", None),
+            getattr(self, "viewport", None),
+        ]
+        custom_list.extend(getattr(self, "_scalable_widgets", []))
+        for w in custom_list:
+            if w is not None and hasattr(w, "set_ui_scale"):
+                w.set_ui_scale(s)
+
+        self._clamp_inspector_splitter()
+        self._reposition_canvas_overlays()
+        if persist and hasattr(self, "_save_qsettings"):
+            self._save_qsettings()
+        return s
 
     def _wrap_scroll(self, inner: QWidget) -> QScrollArea:
         inner.setObjectName("TabScrollContent")
@@ -1772,6 +2055,11 @@ class UiBuildersMixin:
         scroll.setWidget(inner)
         return scroll
 
+    def _reg_scale(self, widget: Any) -> Any:
+        if hasattr(self, "_scalable_widgets"):
+            self._scalable_widgets.append(widget)
+        return widget
+
     def _build_view_tab(self) -> QScrollArea:
         inner = QWidget()
         lay = QVBoxLayout(inner)
@@ -1779,21 +2067,21 @@ class UiBuildersMixin:
         lay.setSpacing(12)
 
         # ---- Material Finish (5 real shaded spheres lit by live Key Light) ----
-        lay.addWidget(SectionHeader("Finish"))
+        lay.addWidget(self._reg_scale(SectionHeader("Finish")))
         self.combo_texture = FinishSpherePicker()
         self.combo_texture.setToolTip("Surface material finish for Cycles render & GL preview")
         self.combo_texture.currentTextChanged.connect(self._on_display_control_changed)
         lay.addWidget(self.combo_texture)
 
         # ---- Element Palette (unified 3-row card with live loaded-structure element dots) ----
-        lay.addWidget(SectionHeader("Palette"))
+        lay.addWidget(self._reg_scale(SectionHeader("Palette")))
         self.combo_palette = PaletteSwatchPicker()
         self.combo_palette.setToolTip("Element color palette (Jmol standard or colorblind-safe Okabe-Ito / Tol Muted)")
         self.combo_palette.currentTextChanged.connect(self._on_display_control_changed)
         lay.addWidget(self.combo_palette)
 
         # ---- Representation ----
-        lay.addWidget(SectionHeader("Representation"))
+        lay.addWidget(self._reg_scale(SectionHeader("Representation")))
 
         self.combo_atom_style = SegmentedControl(
             [("Van der Waals", "Van der Waals"), ("Ball and Stick", "Ball & Stick"), ("Licorice", "Licorice")]
@@ -1811,7 +2099,7 @@ class UiBuildersMixin:
         self.slider_scale.setValue(100)
         self.slider_scale.valueChanged.connect(self._on_scale_slider_changed)
         self.slider_scale.sliderReleased.connect(self._on_scale_slider_released)
-        self.lbl_scale = ClickToEditValueLabel("1.00×")
+        self.lbl_scale = self._reg_scale(ClickToEditValueLabel("1.00×"))
         self.lbl_scale.setMinimumWidth(44)
         self.lbl_scale.value_entered.connect(
             lambda v: (self.slider_scale.setValue(max(30, min(200, int(round(v * 100.0))))), self._on_scale_slider_released())
@@ -1825,19 +2113,19 @@ class UiBuildersMixin:
         lay.addWidget(HairlineDivider())
 
         # ---- Structure & Bonds ----
-        lay.addWidget(SectionHeader("Structure"))
+        lay.addWidget(self._reg_scale(SectionHeader("Structure")))
         struct_grid = QGridLayout()
         struct_grid.setHorizontalSpacing(6)
         struct_grid.setVerticalSpacing(5)
-        self.chk_show_atoms = TonalToggleChip("Atoms")
+        self.chk_show_atoms = self._reg_scale(TonalToggleChip("Atoms"))
         self.chk_show_atoms.setChecked(True)
         self.chk_show_atoms.toggled.connect(self._on_display_control_changed)
-        self.chk_show_cell = TonalToggleChip("Crystal Lattice")
+        self.chk_show_cell = self._reg_scale(TonalToggleChip("Crystal Lattice"))
         self.chk_show_cell.setChecked(True)
         self.chk_show_cell.toggled.connect(self._on_display_control_changed)
-        self.chk_cell_vectors = TonalToggleChip("Lattice (a,b,c)")
-        self.chk_polyhedra = TonalToggleChip("Polyhedra")
-        self.chk_hbonds = TonalToggleChip("H-Bonds")
+        self.chk_cell_vectors = self._reg_scale(TonalToggleChip("Lattice (a,b,c)"))
+        self.chk_polyhedra = self._reg_scale(TonalToggleChip("Polyhedra"))
+        self.chk_hbonds = self._reg_scale(TonalToggleChip("H-Bonds"))
         for chk in (self.chk_cell_vectors, self.chk_polyhedra, self.chk_hbonds):
             chk.toggled.connect(self._on_display_control_changed)
         struct_grid.addWidget(self.chk_show_atoms, 0, 0)
@@ -1863,25 +2151,24 @@ class UiBuildersMixin:
         self.combo_bond_color.currentTextChanged.connect(self._on_display_control_changed)
         bond_grid.addWidget(lbl_b, 0, 0)
         bond_grid.addWidget(self.combo_bonds, 0, 1)
-        bond_grid.addWidget(lbl_bc, 0, 2)
-        bond_grid.addWidget(self.combo_bond_color, 0, 3)
+        bond_grid.addWidget(lbl_bc, 1, 0)
+        bond_grid.addWidget(self.combo_bond_color, 1, 1)
         bond_grid.setColumnStretch(1, 1)
-        bond_grid.setColumnStretch(3, 1)
         lay.addLayout(bond_grid)
 
         lay.addWidget(HairlineDivider())
 
         # ---- Figure Overlays ----
-        lay.addWidget(SectionHeader("Overlays"))
+        lay.addWidget(self._reg_scale(SectionHeader("Overlays")))
         ov_grid = QGridLayout()
         ov_grid.setHorizontalSpacing(6)
         ov_grid.setVerticalSpacing(5)
-        self.chk_show_axes = TonalToggleChip("Ref Axes")
+        self.chk_show_axes = self._reg_scale(TonalToggleChip("Ref Axes"))
         self.chk_show_axes.setChecked(True)
-        self.chk_scale_bar = TonalToggleChip("Scale Bar (Å)")
+        self.chk_scale_bar = self._reg_scale(TonalToggleChip("Scale Bar (Å)"))
         self.chk_scale_bar.setChecked(True)
-        self.chk_show_legend = TonalToggleChip("Legend")
-        self.chk_labels = TonalToggleChip("Atom Labels")
+        self.chk_show_legend = self._reg_scale(TonalToggleChip("Legend"))
+        self.chk_labels = self._reg_scale(TonalToggleChip("Atom Labels"))
         for chk in (
             self.chk_show_axes,
             self.chk_scale_bar,
@@ -1898,28 +2185,22 @@ class UiBuildersMixin:
         lay.addWidget(HairlineDivider())
 
         # ---- Subsystem Toggles ----
-        self.chk_z_depth_fade = ToggleSwitch("Z-Depth Fade")
+        self.chk_z_depth_fade = self._reg_scale(ToggleSwitch("Z-Depth Fade"))
         self.chk_z_depth_fade.setChecked(False)
         self.chk_z_depth_fade.setToolTip("Apply smooth vertical depth-fade opacity attenuation across slab/cell height")
         self.chk_z_depth_fade.toggled.connect(lambda _c: self._sync_selection_and_alphas(trigger_blender=True))
         lay.addWidget(self.chk_z_depth_fade)
 
-        self.chk_auto_preview = ToggleSwitch("Auto Blender Preview")
+        self.chk_auto_preview = self._reg_scale(ToggleSwitch("Auto Blender Preview"))
         self.chk_auto_preview.setChecked(True)
         self.chk_auto_preview.setToolTip("Automatically render fast low-res Cycles preview when camera drag stops")
         lay.addWidget(self.chk_auto_preview)
 
-        self.btn_advanced_toggle = QPushButton("Advanced •••")
-        self.btn_advanced_toggle.setProperty("ghost", "true")
-        self.btn_advanced_toggle.setCheckable(True)
-        self.btn_advanced_toggle.setChecked(False)
-        self.btn_advanced_toggle.setToolTip("Show cross-section slicing, Z-colormap, and polyhedra opacity controls")
-        lay.addWidget(self.btn_advanced_toggle)
-
-        self.advanced_drawer = QFrame()
-        self.advanced_drawer.setObjectName("SurfaceCard")
-        adv_l = QGridLayout(self.advanced_drawer)
-        adv_l.setContentsMargins(10, 10, 10, 10)
+        # ---- Collapsible Accordion Sections (Slicing & Shading, Vectors, Isosurfaces, Supercell) ----
+        self.sec_slicing = self._reg_scale(CollapsibleSection("Slicing & Shading", expanded=False))
+        self.advanced_drawer = self.sec_slicing.body
+        adv_l = QGridLayout()
+        adv_l.setContentsMargins(0, 0, 0, 0)
         adv_l.setSpacing(6)
 
         adv_l.addWidget(QLabel("Slice"), 0, 0)
@@ -1935,7 +2216,7 @@ class UiBuildersMixin:
         self.slider_slice_depth.setValue(100)
         self.slider_slice_depth.valueChanged.connect(self._on_slice_depth_changed)
         self.slider_slice_depth.sliderReleased.connect(self._on_slice_depth_released)
-        self.lbl_slice_depth = ClickToEditValueLabel("100%")
+        self.lbl_slice_depth = self._reg_scale(ClickToEditValueLabel("100%"))
         self.lbl_slice_depth.setMinimumWidth(40)
         self.lbl_slice_depth.value_entered.connect(
             lambda v: (self.slider_slice_depth.setValue(max(5, min(100, int(round(v))))), self._on_slice_depth_released())
@@ -1959,7 +2240,7 @@ class UiBuildersMixin:
         self.slider_poly_alpha.setValue(36)
         self.slider_poly_alpha.valueChanged.connect(self._on_poly_alpha_changed)
         self.slider_poly_alpha.sliderReleased.connect(self._on_poly_alpha_released)
-        self.lbl_poly_alpha = ClickToEditValueLabel("36%")
+        self.lbl_poly_alpha = self._reg_scale(ClickToEditValueLabel("36%"))
         self.lbl_poly_alpha.setMinimumWidth(40)
         self.lbl_poly_alpha.value_entered.connect(
             lambda v: (self.slider_poly_alpha.setValue(max(10, min(90, int(round(v))))), self._on_poly_alpha_released())
@@ -1970,25 +2251,33 @@ class UiBuildersMixin:
         adv_l.addWidget(self.slider_poly_alpha, 3, 1)
         adv_l.addWidget(self.lbl_poly_alpha, 3, 2)
 
-        self.chk_depth_fog = ToggleSwitch("Depth Fog")
+        self.chk_depth_fog = self._reg_scale(ToggleSwitch("Depth Fog"))
         self.chk_depth_fog.setToolTip("Atmospheric depth fog fade in OpenGL 3D viewport")
         self.chk_depth_fog.toggled.connect(self._on_overlay_toggle_changed)
         adv_l.addWidget(self.chk_depth_fog, 4, 0, 1, 3)
+        self.sec_slicing.body_layout.addLayout(adv_l)
+        lay.addWidget(self.sec_slicing)
 
-        adv_l.addWidget(QLabel("Vectors"), 5, 0)
+        self.sec_vectors = self._reg_scale(CollapsibleSection("Vectors", expanded=False))
+        vec_l = QGridLayout()
+        vec_l.setContentsMargins(0, 0, 0, 0)
+        vec_l.setSpacing(6)
+        vec_l.addWidget(QLabel("Vectors"), 0, 0)
         self.combo_vectors = StyledComboBox()
+        self.combo_vectors.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_vectors.setMinimumContentsLength(8)
         self.combo_vectors.addItems(["none", "forces", "magmoms"])
         self.combo_vectors.setToolTip("Overlay 3D arrows for atomic forces or magnetic moments")
         self.combo_vectors.currentTextChanged.connect(self._on_display_control_changed)
-        adv_l.addWidget(self.combo_vectors, 5, 1, 1, 2)
+        vec_l.addWidget(self.combo_vectors, 0, 1, 1, 2)
 
-        adv_l.addWidget(QLabel("Vec Scale"), 6, 0)
+        vec_l.addWidget(QLabel("Vec Scale"), 1, 0)
         self.slider_vector_scale = SleekSlider(Qt.Orientation.Horizontal, default_value=100)
         self.slider_vector_scale.setRange(20, 300)
         self.slider_vector_scale.setValue(100)
         self.slider_vector_scale.valueChanged.connect(self._on_vector_scale_changed)
         self.slider_vector_scale.sliderReleased.connect(self._on_vector_scale_released)
-        self.lbl_vector_scale = ClickToEditValueLabel("1.00×")
+        self.lbl_vector_scale = self._reg_scale(ClickToEditValueLabel("1.00×"))
         self.lbl_vector_scale.setMinimumWidth(40)
         self.lbl_vector_scale.value_entered.connect(
             lambda v: (self.slider_vector_scale.setValue(max(20, min(300, int(round(v * 100.0))))), self._on_vector_scale_released())
@@ -1996,11 +2285,25 @@ class UiBuildersMixin:
         self.lbl_vector_scale.reset_requested.connect(
             lambda: (self.slider_vector_scale.setValue(100), self._on_vector_scale_released())
         )
-        adv_l.addWidget(self.slider_vector_scale, 6, 1)
-        adv_l.addWidget(self.lbl_vector_scale, 6, 2)
+        vec_l.addWidget(self.slider_vector_scale, 1, 1)
+        vec_l.addWidget(self.lbl_vector_scale, 1, 2)
+        self.sec_vectors.body_layout.addLayout(vec_l)
+        lay.addWidget(self.sec_vectors)
 
-        adv_l.addWidget(HairlineDivider(), 7, 0, 1, 3)
-        adv_l.addWidget(QLabel("Replicate"), 8, 0)
+        self.sec_isosurfaces = self._reg_scale(CollapsibleSection("Isosurfaces", expanded=False))
+        lbl_iso_info = QLabel(
+            "Volumetric .cube and VASP grid controls (CHGCAR / LOCPOT / ELFCAR) activate when volumetric grid data is loaded."
+        )
+        lbl_iso_info.setObjectName("MutedLabel")
+        lbl_iso_info.setWordWrap(True)
+        self.sec_isosurfaces.body_layout.addWidget(lbl_iso_info)
+        lay.addWidget(self.sec_isosurfaces)
+
+        self.sec_supercell = self._reg_scale(CollapsibleSection("Supercell", expanded=False))
+        sup_l = QGridLayout()
+        sup_l.setContentsMargins(0, 0, 0, 0)
+        sup_l.setSpacing(6)
+        sup_l.addWidget(QLabel("Repeat"), 0, 0)
         rep_row = QHBoxLayout()
         rep_row.setContentsMargins(0, 0, 0, 0)
         rep_row.setSpacing(4)
@@ -2010,16 +2313,17 @@ class UiBuildersMixin:
         for sp in (self.spin_rep_x, self.spin_rep_y, self.spin_rep_z):
             sp.setRange(1, 20)
             sp.setValue(1)
+            sp.setProperty("compact", "true")
             sp.valueChanged.connect(self._inspect_debounce.start)
             rep_row.addWidget(sp, 1)
-        adv_l.addLayout(rep_row, 8, 1, 1, 2)
+        sup_l.addLayout(rep_row, 0, 1, 1, 2)
 
-        self.chk_wrap = ToggleSwitch("Wrap PBC")
+        self.chk_wrap = self._reg_scale(ToggleSwitch("Wrap PBC"))
         self.chk_wrap.setChecked(True)
         self.chk_wrap.toggled.connect(self._schedule_inspect)
-        adv_l.addWidget(self.chk_wrap, 9, 0, 1, 3)
+        sup_l.addWidget(self.chk_wrap, 1, 0, 1, 3)
 
-        adv_l.addWidget(QLabel("Crop Z"), 10, 0)
+        sup_l.addWidget(QLabel("Crop Z"), 2, 0)
         crop_row = QHBoxLayout()
         crop_row.setContentsMargins(0, 0, 0, 0)
         crop_row.setSpacing(4)
@@ -2027,15 +2331,14 @@ class UiBuildersMixin:
         self.combo_crop_z.addItems(["none", "auto", "custom"])
         self.combo_crop_z.currentTextChanged.connect(self._on_crop_z_changed)
         self.entry_crop_z = QLineEdit("2.0,4.0")
+        self.entry_crop_z.setMinimumWidth(40)
         self.entry_crop_z.setEnabled(False)
         self.entry_crop_z.editingFinished.connect(lambda: self._rebuild_viewport(reset_camera=False, trigger_preview=True))
         crop_row.addWidget(self.combo_crop_z, 1)
         crop_row.addWidget(self.entry_crop_z, 1)
-        adv_l.addLayout(crop_row, 10, 1, 1, 2)
-
-        self.advanced_drawer.setVisible(False)
-        self.btn_advanced_toggle.toggled.connect(self.advanced_drawer.setVisible)
-        lay.addWidget(self.advanced_drawer)
+        sup_l.addLayout(crop_row, 2, 1, 1, 2)
+        self.sec_supercell.body_layout.addLayout(sup_l)
+        lay.addWidget(self.sec_supercell)
 
         lay.addStretch(1)
         return self._wrap_scroll(inner)
@@ -2043,7 +2346,7 @@ class UiBuildersMixin:
     def _build_select_tab(self) -> QWidget:
         panel = QWidget()
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setContentsMargins(2, 6, 4, 8)
         lay.setSpacing(6)
 
         btn_row = QHBoxLayout()
@@ -2057,11 +2360,12 @@ class UiBuildersMixin:
         self.btn_sel_clr.clicked.connect(self._clear_selection)
         self.btn_sel_spot.clicked.connect(self._apply_spotlight)
         for b in (self.btn_sel_all, self.btn_sel_inv, self.btn_sel_clr, self.btn_sel_spot):
+            b.setProperty("compact", "true")
             btn_row.addWidget(b, 1)
         lay.addLayout(btn_row)
 
         self._elem_chips_host = QWidget()
-        self._elem_chips_layout = QHBoxLayout(self._elem_chips_host)
+        self._elem_chips_layout = QGridLayout(self._elem_chips_host)
         self._elem_chips_layout.setContentsMargins(0, 0, 0, 0)
         self._elem_chips_layout.setSpacing(4)
         self._elem_chip_buttons: list[QPushButton] = []
@@ -2146,21 +2450,19 @@ class UiBuildersMixin:
         pin_grid.addWidget(self.btn_clear_annotations, 1, 1)
         lay.addLayout(pin_grid)
 
+        self.sec_per_atom = self._reg_scale(CollapsibleSection("Per-Atom Overrides", expanded=False))
         app_atom_card = QFrame()
         app_atom_card.setObjectName("CardGroup")
         aal = QVBoxLayout(app_atom_card)
-        aal.setContentsMargins(8, 8, 8, 8)
+        aal.setContentsMargins(2, 2, 2, 2)
         aal.setSpacing(6)
 
         aa_hdr_row = QHBoxLayout()
         aa_hdr_row.setSpacing(4)
-        aa_hdr = QLabel("ATOM APPEARANCE")
-        aa_hdr.setObjectName("SectionHeader")
         self.btn_clear_atom_app = QPushButton("Clear")
         self.btn_clear_atom_app.setMaximumWidth(70)
         self.btn_clear_atom_app.setToolTip("Clear per-atom Style/Material/Color overrides on selected atoms (or all)")
         self.btn_clear_atom_app.clicked.connect(self._on_clear_atom_appearance)
-        aa_hdr_row.addWidget(aa_hdr)
         aa_hdr_row.addStretch(1)
         aa_hdr_row.addWidget(self.btn_clear_atom_app)
         aal.addLayout(aa_hdr_row)
@@ -2169,6 +2471,8 @@ class UiBuildersMixin:
         aa_grid.setSpacing(4)
         aa_grid.addWidget(QLabel("Style"), 0, 0)
         self.combo_sel_atom_style = QComboBox()
+        self.combo_sel_atom_style.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_sel_atom_style.setMinimumContentsLength(4)
         self.combo_sel_atom_style.addItems(["Default", "Van der Waals", "Ball and Stick", "Licorice"])
         self.combo_sel_atom_style.setToolTip("Override display style for selected atom(s) only")
         self.combo_sel_atom_style.currentTextChanged.connect(self._on_sel_atom_style_changed)
@@ -2176,13 +2480,17 @@ class UiBuildersMixin:
 
         aa_grid.addWidget(QLabel("Material"), 1, 0)
         self.combo_sel_atom_material = QComboBox()
+        self.combo_sel_atom_material.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_sel_atom_material.setMinimumContentsLength(4)
         self.combo_sel_atom_material.addItems(["Default", "Studio", "Chalk", "Flat", "Metallic", "Glossy"])
         self.combo_sel_atom_material.setToolTip("Override surface finish for selected atom(s) only")
         self.combo_sel_atom_material.currentTextChanged.connect(self._on_sel_atom_material_changed)
         aa_grid.addWidget(self.combo_sel_atom_material, 1, 1, 1, 2)
+        aa_grid.setColumnStretch(1, 1)
 
         aa_grid.addWidget(QLabel("Color"), 2, 0)
         self.btn_sel_atom_color = QPushButton("Element Default")
+        self.btn_sel_atom_color.setProperty("compact", "true")
         self.btn_sel_atom_color.setToolTip("Pick a custom RGB color for selected atom(s)")
         self.btn_sel_atom_color.clicked.connect(self._on_pick_sel_atom_color)
         self.btn_reset_atom_color = QPushButton("")
@@ -2200,23 +2508,24 @@ class UiBuildersMixin:
         self.lbl_atom_appearance.setObjectName("MutedLabel")
         self.lbl_atom_appearance.setWordWrap(True)
         aal.addWidget(self.lbl_atom_appearance)
-        lay.addWidget(app_atom_card)
+        self.sec_per_atom.body_layout.addWidget(app_atom_card)
+        lay.addWidget(self.sec_per_atom)
 
+        self.sec_atom_lights = self._reg_scale(CollapsibleSection("Atom Light Source", expanded=False))
         light_card = QFrame()
         light_card.setObjectName("CardGroup")
         ll = QVBoxLayout(light_card)
-        ll.setContentsMargins(8, 8, 8, 8)
+        ll.setContentsMargins(2, 2, 2, 2)
         ll.setSpacing(6)
-        lhdr = QLabel("ATOM LIGHT SOURCE")
-        lhdr.setObjectName("SectionHeader")
-        ll.addWidget(lhdr)
 
         lbtn_row = QHBoxLayout()
         lbtn_row.setSpacing(4)
         self.btn_set_light = QPushButton("Set Selected as Light")
+        self.btn_set_light.setProperty("compact", "true")
         self.btn_set_light.setToolTip("Turn selected atom(s) into colored point lights with an optical radial halo")
         self.btn_set_light.clicked.connect(self._on_set_selected_as_light)
         self.btn_clear_lights = QPushButton("Clear")
+        self.btn_clear_lights.setProperty("compact", "true")
         self.btn_clear_lights.setMaximumWidth(70)
         self.btn_clear_lights.setToolTip("Remove all atom light sources")
         self.btn_clear_lights.clicked.connect(self._on_clear_light_sources)
@@ -2233,6 +2542,7 @@ class UiBuildersMixin:
         lcol_row.setSpacing(4)
         lcol_row.addWidget(QLabel("Color"))
         self.btn_light_color = QPushButton("Color: Auto")
+        self.btn_light_color.setProperty("compact", "true")
         self.btn_light_color.setToolTip("Pick a custom emission/light color (defaults to the emitter atom color)")
         self.btn_light_color.clicked.connect(self._on_pick_light_color)
         self.btn_reset_light_color = QPushButton("")
@@ -2272,7 +2582,8 @@ class UiBuildersMixin:
         lhalo_row.addWidget(self.lbl_light_halo)
         ll.addLayout(lhalo_row)
 
-        lay.addWidget(light_card)
+        self.sec_atom_lights.body_layout.addWidget(light_card)
+        lay.addWidget(self.sec_atom_lights)
         return self._wrap_scroll(panel)
 
     def _build_scene_tab(self) -> QScrollArea:
@@ -2283,7 +2594,7 @@ class UiBuildersMixin:
 
         # ---- Key Light Hemisphere (Camera-space GL + Cycles AtomicSun) ----
         kl_hdr_row = QHBoxLayout()
-        kl_hdr_row.addWidget(SectionHeader("Key Light"))
+        kl_hdr_row.addWidget(self._reg_scale(SectionHeader("Key Light")))
         kl_hdr_row.addStretch(1)
         self.btn_key_light_reset = QPushButton("Reset")
         self.btn_key_light_reset.setProperty("ghost", "true")
@@ -2316,7 +2627,7 @@ class UiBuildersMixin:
         lay.addWidget(HairlineDivider())
 
         # ---- Camera Presets ----
-        lay.addWidget(SectionHeader("Camera Presets"))
+        lay.addWidget(self._reg_scale(SectionHeader("Camera Presets")))
         p_grid = QGridLayout()
         p_grid.setSpacing(4)
         presets = [
@@ -2351,12 +2662,12 @@ class UiBuildersMixin:
         lay.addWidget(HairlineDivider())
 
         # ---- Depth of Field (Bokeh) ----
-        lay.addWidget(SectionHeader("Depth of Field (Bokeh)"))
-        self.chk_dof = ToggleSwitch("Enable Bokeh (DOF)")
+        self.sec_bokeh = self._reg_scale(CollapsibleSection("Bokeh (Depth of Field)", expanded=False))
+        self.chk_dof = self._reg_scale(ToggleSwitch("Enable Bokeh (DOF)"))
         self.chk_dof.setChecked(False)
         self.chk_dof.setToolTip("Enable depth-of-field Bokeh blur in 60fps GL preview and Blender Cycles")
         self.chk_dof.toggled.connect(self._on_dof_toggled)
-        lay.addWidget(self.chk_dof)
+        self.sec_bokeh.body_layout.addWidget(self.chk_dof)
 
         df_btn_row = QHBoxLayout()
         df_btn_row.setSpacing(6)
@@ -2369,12 +2680,12 @@ class UiBuildersMixin:
         self.btn_dof_focus_reset.clicked.connect(self._on_dof_focus_reset)
         df_btn_row.addWidget(self.btn_dof_focus_sel, 1)
         df_btn_row.addWidget(self.btn_dof_focus_reset)
-        lay.addLayout(df_btn_row)
+        self.sec_bokeh.body_layout.addLayout(df_btn_row)
 
         self.lbl_dof_target = QLabel("Focus Plane: Center (0.0 Å)")
         self.lbl_dof_target.setObjectName("MutedLabel")
         self.lbl_dof_target.setWordWrap(True)
-        lay.addWidget(self.lbl_dof_target)
+        self.sec_bokeh.body_layout.addWidget(self.lbl_dof_target)
 
         df_focus_row = QHBoxLayout()
         df_focus_row.setSpacing(6)
@@ -2384,7 +2695,7 @@ class UiBuildersMixin:
         self.slider_dof_focus.setValue(0)
         self.slider_dof_focus.valueChanged.connect(self._on_dof_focus_slider_changed)
         self.slider_dof_focus.sliderReleased.connect(self._on_dof_slider_released)
-        self.lbl_dof_focus = ClickToEditValueLabel("0.0 Å")
+        self.lbl_dof_focus = self._reg_scale(ClickToEditValueLabel("0.0 Å"))
         self.lbl_dof_focus.setMinimumWidth(46)
         self.lbl_dof_focus.value_entered.connect(
             lambda v: (self.slider_dof_focus.setValue(max(-300, min(300, int(round(v * 10.0))))), self._on_dof_slider_released())
@@ -2392,7 +2703,7 @@ class UiBuildersMixin:
         self.lbl_dof_focus.reset_requested.connect(self._on_dof_focus_reset)
         df_focus_row.addWidget(self.slider_dof_focus, 1)
         df_focus_row.addWidget(self.lbl_dof_focus)
-        lay.addLayout(df_focus_row)
+        self.sec_bokeh.body_layout.addLayout(df_focus_row)
 
         df_blur_row = QHBoxLayout()
         df_blur_row.setSpacing(6)
@@ -2402,7 +2713,7 @@ class UiBuildersMixin:
         self.slider_dof_blur.setValue(60)
         self.slider_dof_blur.valueChanged.connect(self._on_dof_blur_slider_changed)
         self.slider_dof_blur.sliderReleased.connect(self._on_dof_slider_released)
-        self.lbl_dof_blur = ClickToEditValueLabel("60%")
+        self.lbl_dof_blur = self._reg_scale(ClickToEditValueLabel("60%"))
         self.lbl_dof_blur.setMinimumWidth(46)
         self.lbl_dof_blur.value_entered.connect(
             lambda v: (self.slider_dof_blur.setValue(max(5, min(200, int(round(v))))), self._on_dof_slider_released())
@@ -2412,7 +2723,8 @@ class UiBuildersMixin:
         )
         df_blur_row.addWidget(self.slider_dof_blur, 1)
         df_blur_row.addWidget(self.lbl_dof_blur)
-        lay.addLayout(df_blur_row)
+        self.sec_bokeh.body_layout.addLayout(df_blur_row)
+        lay.addWidget(self.sec_bokeh)
 
         lay.addStretch(1)
         return self._wrap_scroll(inner)
@@ -2429,6 +2741,8 @@ class UiBuildersMixin:
 
         bg_grid.addWidget(QLabel("Canvas BG"), 0, 0)
         self.combo_backdrop = StyledComboBox()
+        self.combo_backdrop.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_backdrop.setMinimumContentsLength(8)
         self.combo_backdrop.addItems(["Dark", "White", "Transparent", "Custom Image..."])
         self.combo_backdrop.setMaxVisibleItems(8)
         self.combo_backdrop.view().setMinimumWidth(164)
@@ -2441,6 +2755,8 @@ class UiBuildersMixin:
 
         bg_grid.addWidget(QLabel("Save BG"), 1, 0)
         self.combo_save_bg = StyledComboBox()
+        self.combo_save_bg.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_save_bg.setMinimumContentsLength(8)
         self.combo_save_bg.addItems(["Transparent", "Dark", "White", "Custom Image..."])
         self.combo_save_bg.setMaxVisibleItems(8)
         self.combo_save_bg.view().setMinimumHeight(148)
@@ -2452,6 +2768,8 @@ class UiBuildersMixin:
 
         bg_grid.addWidget(QLabel("Style"), 2, 0)
         self.combo_style = StyledComboBox()
+        self.combo_style.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_style.setMinimumContentsLength(8)
         style_names = sorted(set(_win_attr("_collect_style_files", _collect_style_files)().keys()) | {"default", "studio", "matte", "ball_and_stick"})
         self.combo_style.addItems(style_names)
         self.combo_style.setCurrentText("default")
@@ -2468,6 +2786,8 @@ class UiBuildersMixin:
 
         rg.addWidget(QLabel("Resolution"), 0, 0)
         self.combo_resolution = StyledComboBox()
+        self.combo_resolution.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_resolution.setMinimumContentsLength(8)
         self.combo_resolution.addItems(list(JOURNAL_PRESETS.keys()))
         self.combo_resolution.setToolTip("Select output pixels and journal publication DPI metadata")
         self.combo_resolution.currentTextChanged.connect(self._on_res_preset_changed)
@@ -2508,14 +2828,14 @@ class UiBuildersMixin:
     def _build_ai_tab(self) -> QScrollArea:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setContentsMargins(2, 4, 4, 8)
         lay.setSpacing(8)
 
         # Provider Card (Google Gemini, ChatGPT Codex CLI, Claude Code CLI)
         prov_card = QFrame()
         prov_card.setObjectName("CardGroup")
         pl = QVBoxLayout(prov_card)
-        pl.setContentsMargins(8, 8, 8, 8)
+        pl.setContentsMargins(6, 8, 6, 8)
         pl.setSpacing(6)
 
         hdr_p = QLabel("ACCOUNT")
@@ -2526,7 +2846,7 @@ class UiBuildersMixin:
         row_p.setSpacing(4)
         self.combo_ai_provider = QComboBox()
         self.combo_ai_provider.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.combo_ai_provider.setMinimumContentsLength(8)
+        self.combo_ai_provider.setMinimumContentsLength(5)
         self.combo_ai_provider.setToolTip("Studio Agent backend — Google Gemini (Free / Pro / Ultra), ChatGPT Codex CLI, or Claude Code CLI")
         self.combo_ai_provider.currentIndexChanged.connect(self._on_ai_provider_changed)
         self.btn_ai_refresh = QPushButton("")
@@ -2537,6 +2857,7 @@ class UiBuildersMixin:
         self.btn_ai_refresh.setToolTip("Re-check Studio Agent authentication & available models")
         self.btn_ai_refresh.clicked.connect(self._on_ai_refresh_clicked)
         self.btn_ai_login = QPushButton("Sign In")
+        self.btn_ai_login.setProperty("compact", "true")
         self.btn_ai_login.setToolTip("Sign in or enter a $0 free API key")
         self.btn_ai_login.clicked.connect(self._on_ai_login_clicked)
         row_p.addWidget(self.combo_ai_provider, 1)
@@ -2550,10 +2871,11 @@ class UiBuildersMixin:
         lbl_m.setObjectName("MutedLabel")
         self.combo_ai_model = QComboBox()
         self.combo_ai_model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.combo_ai_model.setMinimumContentsLength(8)
+        self.combo_ai_model.setMinimumContentsLength(5)
         self.combo_ai_model.setToolTip("Model to use for Studio Agent requests (pick Extra models... to add hidden or custom models)")
         self.combo_ai_model.currentTextChanged.connect(self._on_ai_model_changed)
         self.btn_ai_key = QPushButton("Key")
+        self.btn_ai_key.setProperty("compact", "true")
         self.btn_ai_key.setMaximumWidth(56)
         self.btn_ai_key.setToolTip("Set or update free API key")
         self.btn_ai_key.clicked.connect(self._on_ai_key_clicked)
@@ -2578,23 +2900,30 @@ class UiBuildersMixin:
         q_card = QFrame()
         q_card.setObjectName("CardGroup")
         ql = QVBoxLayout(q_card)
-        ql.setContentsMargins(8, 8, 8, 8)
+        ql.setContentsMargins(6, 8, 6, 8)
         ql.setSpacing(6)
         hdr_q = QLabel("QUICK ACTIONS")
         hdr_q.setObjectName("SectionHeader")
         ql.addWidget(hdr_q)
 
-        q_row = QHBoxLayout()
+        q_row = QGridLayout()
+        q_row.setContentsMargins(0, 0, 0, 0)
         q_row.setSpacing(4)
-        for label, prompt_txt in (
-            ("Studio", "Publication studio style with clean bicolor bonds and AgX contrast"),
-            ("Polyhedra", "Enable coordination polyhedra with crisp edges and glossy clearcoat"),
-            ("Glow+Bokeh", "Make focal or metal atoms glow with soft halo and enable subtle Bokeh focus"),
+        for idx_q, (label, prompt_txt) in enumerate(
+            (
+                ("Studio", "Publication studio style with clean bicolor bonds and AgX contrast"),
+                ("Polyhedra", "Enable coordination polyhedra with crisp edges and glossy clearcoat"),
+                ("Glow+Bokeh", "Make focal or metal atoms glow with soft halo and enable subtle Bokeh focus"),
+            )
         ):
             btn = QPushButton(label)
+            btn.setProperty("compact", "true")
             btn.setToolTip(prompt_txt)
             btn.clicked.connect(lambda _ch=False, p=prompt_txt: self.send_ai_message(p))
-            q_row.addWidget(btn)
+            if idx_q < 2:
+                q_row.addWidget(btn, 0, idx_q)
+            else:
+                q_row.addWidget(btn, 1, 0, 1, 2)
         ql.addLayout(q_row)
         lay.addWidget(q_card)
 
@@ -2602,13 +2931,14 @@ class UiBuildersMixin:
         chat_card = QFrame()
         chat_card.setObjectName("CardGroup")
         chl = QVBoxLayout(chat_card)
-        chl.setContentsMargins(8, 8, 8, 8)
+        chl.setContentsMargins(6, 8, 6, 8)
         chl.setSpacing(6)
         hdr_c_row = QHBoxLayout()
         hdr_c_row.setSpacing(4)
         hdr_c = QLabel("STUDIO AGENT")
         hdr_c.setObjectName("SectionHeader")
         self.btn_ai_skill = QPushButton("Skill")
+        self.btn_ai_skill.setProperty("compact", "true")
         self.btn_ai_skill.setMaximumWidth(64)
         self.btn_ai_skill.setToolTip("Inspect the built-in Studio Skill & command manual passed to the Agent")
         self.btn_ai_skill.clicked.connect(self._show_agent_skill_dialog)
@@ -2645,8 +2975,10 @@ class UiBuildersMixin:
                     pass
         self.btn_ai_send = QPushButton("Send")
         self.btn_ai_send.setProperty("primary", "true")
+        self.btn_ai_send.setProperty("compact", "true")
         self.btn_ai_send.clicked.connect(self._on_ai_send_clicked)
         self.btn_ai_stop = QPushButton("Stop")
+        self.btn_ai_stop.setProperty("compact", "true")
         self.btn_ai_stop.setToolTip("Cancel active Studio Agent request")
         self.btn_ai_stop.clicked.connect(self._on_ai_stop_clicked)
         self.btn_ai_stop.hide()
@@ -2658,10 +2990,12 @@ class UiBuildersMixin:
         ai_act_row = QHBoxLayout()
         ai_act_row.setSpacing(4)
         self.btn_ai_retry_alt = QPushButton("Retry with Alt")
+        self.btn_ai_retry_alt.setProperty("compact", "true")
         self.btn_ai_retry_alt.setToolTip("Switch to the recommended alternative model and re-send the failed prompt")
         self.btn_ai_retry_alt.clicked.connect(self._on_ai_retry_alt_clicked)
         self.btn_ai_retry_alt.hide()
         self.btn_ai_undo_turn = QPushButton("Undo Turn")
+        self.btn_ai_undo_turn.setProperty("compact", "true")
         self.btn_ai_undo_turn.setToolTip("Undo the changes applied by the last Studio Agent turn")
         self.btn_ai_undo_turn.clicked.connect(self._on_ai_undo_turn_clicked)
         self.btn_ai_undo_turn.hide()
@@ -2732,7 +3066,7 @@ class UiBuildersMixin:
         self.lbl_dev_presets = QLabel()
         self.lbl_dev_presets.setWordWrap(True)
         self.lbl_dev_presets.setTextFormat(Qt.TextFormat.RichText)
-        self.lbl_dev_presets.setStyleSheet("font-size: 8pt; line-height: 1.35;")
+        self.lbl_dev_presets.setObjectName("MutedLabel")
         self._refresh_dev_presets_card("")
         pl.addWidget(self.lbl_dev_presets)
         lay.addWidget(preset_card)
@@ -2758,13 +3092,10 @@ class UiBuildersMixin:
         self.lbl_dev_presets.setText("".join(rows))
 
     def set_examples_tab_visible(self, visible: bool) -> None:
-        """Show or hide the Examples tab, switching away from it if currently active."""
-        self._show_examples_tab = bool(visible)
-        if self._examples_tab_idx < 0 or self._examples_tab_idx >= self.tabs.count():
-            return
-        if not self._show_examples_tab and self.tabs.currentIndex() == self._examples_tab_idx:
-            self.tabs.setCurrentIndex(0)
-        self.tabs.setTabVisible(self._examples_tab_idx, self._show_examples_tab)
+        """Retained no-op compatibility hook (Examples now live in DocumentPillButton & Welcome)."""
+        self._show_examples_tab = False
+        if self._examples_tab_idx >= 0 and self._examples_tab_idx < self.tabs.count():
+            self.tabs.setTabVisible(self._examples_tab_idx, False)
         self._sync_top_nav_pills()
         self._sync_bottom_pills()
 
@@ -2779,13 +3110,11 @@ class UiBuildersMixin:
             "agent": 3,
             "assist": 3,
             "ai": 3,
-            "dev": 4,
-            "examples": 4,
-            "render": getattr(self, "_render_tab_idx", 5),
+            "dev": 0,
+            "examples": 0,
+            "render": getattr(self, "_render_tab_idx", 4),
         }
         idx = min(max(0, self.tabs.count() - 1), mapping.get(name.strip().lower(), 0))
-        if idx == self._examples_tab_idx and not self._show_examples_tab:
-            idx = 0
         if not self._inspector_open:
             self.toggle_inspector(True)
         self.tabs.setCurrentIndex(idx)
@@ -2889,9 +3218,25 @@ class UiBuildersMixin:
         hdr_ui = QLabel("INTERFACE")
         hdr_ui.setObjectName("SectionHeader")
         ul.addWidget(hdr_ui)
-        chk_examples = QCheckBox("Show Examples tab in sidebar")
-        chk_examples.setToolTip("Show or hide the built-in showcase Examples tab")
-        ul.addWidget(chk_examples)
+
+        ui_grid = QGridLayout()
+        ui_grid.setHorizontalSpacing(10)
+        ui_grid.setVerticalSpacing(6)
+        lbl_ui_sc = QLabel("UI Scale")
+        lbl_ui_sc.setObjectName("MutedLabel")
+        cb_ui_scale = QComboBox()
+        cb_ui_scale.addItem("Compact (90%)", 0.90)
+        cb_ui_scale.addItem("Standard (100%)", 1.00)
+        cb_ui_scale.addItem("Large (115%)", 1.15)
+        cb_ui_scale.setToolTip("Scale interface typography, buttons, and viewport HUD (Ctrl++ / Ctrl+- / Ctrl+0)")
+        ui_grid.addWidget(lbl_ui_sc, 0, 0)
+        ui_grid.addWidget(cb_ui_scale, 0, 1)
+        ui_grid.setColumnStretch(1, 1)
+        ul.addLayout(ui_grid)
+
+        chk_show_fps_overlay = QCheckBox("Show Viewport FPS Overlay")
+        chk_show_fps_overlay.setToolTip("Display live OpenGL FPS & frame time badge in the bottom-right corner")
+        ul.addWidget(chk_show_fps_overlay)
         root.addWidget(ui_card)
 
         # Card 2: Studio Defaults
@@ -2962,7 +3307,13 @@ class UiBuildersMixin:
         root.addWidget(def_card)
 
         def _load_into_form(src: dict[str, Any]) -> None:
-            chk_examples.setChecked(bool(src.get("show_examples_tab", True)))
+            target_scale = normalize_ui_scale(src.get("ui_scale", 1.0))
+            best_i = min(
+                range(cb_ui_scale.count()),
+                key=lambda i: abs(float(cb_ui_scale.itemData(i)) - target_scale),
+            )
+            cb_ui_scale.setCurrentIndex(best_i)
+            chk_show_fps_overlay.setChecked(bool(src.get("show_fps_overlay", False)))
             for cb, k in (
                 (cb_backdrop, "backdrop"),
                 (cb_save_bg, "save_bg"),
@@ -2986,7 +3337,8 @@ class UiBuildersMixin:
 
         def _collect_from_form() -> dict[str, Any]:
             return {
-                "show_examples_tab": bool(chk_examples.isChecked()),
+                "ui_scale": float(cb_ui_scale.currentData() or 1.0),
+                "show_fps_overlay": bool(chk_show_fps_overlay.isChecked()),
                 "backdrop": cb_backdrop.currentText(),
                 "save_bg": cb_save_bg.currentText(),
                 "atom_style": cb_atom_style.currentText(),
