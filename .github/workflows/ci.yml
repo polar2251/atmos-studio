@@ -37,19 +37,23 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Upgrade pip and install build
+        run: python -m pip install --upgrade pip build
+
       - name: Install atmos-studio in editable mode
-        run: |
-          python -m pip install --upgrade pip build
-          pip install -e .
+        run: pip install -e .
 
       - name: Run full unittest suite
         run: python -m unittest discover -s tests -p "test_*.py" -v
 
-      - name: CLI and quick benchmark smoke checks
-        run: |
-          atmos styles
-          atmos inspect examples/fcc_cu_bulk.cif --json
-          python benchmarks/benchmark_atmos.py --quick --no-blender
+      - name: CLI smoke check (atmos styles)
+        run: atmos styles
+
+      - name: CLI smoke check (atmos inspect)
+        run: atmos inspect examples/fcc_cu_bulk.cif --json
+
+      - name: Quick benchmark smoke check
+        run: python benchmarks/benchmark_atmos.py --quick --no-blender
 
       - name: Build sdist and wheel package
         if: matrix.os == 'windows-latest' && matrix.python-version == '3.12'

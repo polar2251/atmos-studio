@@ -12,8 +12,6 @@ from urllib.parse import quote
 
 import numpy as np
 
-from atmos_studio.viewport3d import compute_cell_parameters
-
 JOURNAL_PRESETS: dict[str, tuple[int, int, int]] = {
     "1400×1400": (1400, 1400, 300),
     "700×700": (700, 700, 300),
@@ -384,6 +382,8 @@ def inspect_structure_summary(
         eff_rep = replicate if data.get("has_cell", False) else (1, 1, 1)
         n_atoms = len(syms) * max(1, eff_rep[0]) * max(1, eff_rep[1]) * max(1, eff_rep[2])
         if data.get("has_cell", False):
+            from atmos_studio.viewport3d import compute_cell_parameters
+
             vecs = data.get("cell", [[0, 0, 0], [0, 0, 0], [0, 0, 0]])
             la, lb, lc, alpha, beta, gamma = compute_cell_parameters(vecs)
             return (

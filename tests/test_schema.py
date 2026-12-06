@@ -653,6 +653,66 @@ class TestSchemaV1Freeze(unittest.TestCase):
             idx_pec = captured_blender_cmd.index("--python-exit-code")
             self.assertEqual(captured_blender_cmd[idx_pec + 1], "1")
 
+    def test_fresh_process_imports_and_cli_smoke_no_circular_import(self) -> None:
+        # 1. Importing viewport3d first in a fresh process must not hit a core/viewport3d circular import
+        proc_vp = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import atmos_studio.viewport3d as vp\n"
+                "assert hasattr(vp, 'compute_cell_parameters')\n"
+                "print('VP_FIRST_OK')\n",
+            ],
+            cwd=str(self.REPO_ROOT),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_vp.returncode, 0, msg=proc_vp.stdout + proc_vp.stderr)
+        self.assertIn("VP_FIRST_OK", proc_vp.stdout)
+
+        # 2. Importing core first must stay decoupled from higher-level modules and still allow viewport3d import
+        proc_core = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys, atmos_studio.core\n"
+                "banned = ('atmos_studio.viewport3d', 'atmos_studio.scene_builder', 'atmos_studio.convert', 'atmos_studio.cli')\n"
+                "for prefix in banned:\n"
+                "    assert not any(m == prefix or m.startswith(prefix + '.') for m in sys.modules), prefix\n"
+                "import atmos_studio.viewport3d as vp\n"
+                "assert hasattr(vp, 'ViewportScene')\n"
+                "print('CORE_THEN_VP_OK')\n",
+            ],
+            cwd=str(self.REPO_ROOT),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_core.returncode, 0, msg=proc_core.stdout + proc_core.stderr)
+        self.assertIn("CORE_THEN_VP_OK", proc_core.stdout)
+
+        # 3. `python -m atmos_studio.cli inspect examples/fcc_cu_bulk.cif --json` must exit 0 with valid JSON
+        proc_inspect = subprocess.run(
+            [sys.executable, "-m", "atmos_studio.cli", "inspect", "examples/fcc_cu_bulk.cif", "--json"],
+            cwd=str(self.REPO_ROOT),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_inspect.returncode, 0, msg=proc_inspect.stdout + proc_inspect.stderr)
+        inspect_data = json.loads(proc_inspect.stdout)
+        self.assertIsInstance(inspect_data, dict)
+        self.assertEqual(int(inspect_data.get("atom_count", 0)), 108)
+        self.assertEqual(inspect_data.get("formula"), "Cu108")
+
+        # 4. `python -m atmos_studio.cli styles` must exit 0
+        proc_styles = subprocess.run(
+            [sys.executable, "-m", "atmos_studio.cli", "styles"],
+            cwd=str(self.REPO_ROOT),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_styles.returncode, 0, msg=proc_styles.stdout + proc_styles.stderr)
+        self.assertIn("default", proc_styles.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

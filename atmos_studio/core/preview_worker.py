@@ -9,8 +9,6 @@ import subprocess
 import threading
 from typing import Any
 
-from atmos_studio.cli import package_dir
-
 
 class BlenderPreviewWorker:
     """Coalescing persistent Blender subprocess for fast low-res camera previews."""
@@ -119,6 +117,8 @@ class BlenderPreviewWorker:
         if self._proc is not None and self._proc.poll() is None and self._active_blender == blender_exe:
             return self._proc
         self._close_proc()
+        from atmos_studio.cli import package_dir
+
         pkg_dir = package_dir()
         scene_script = pkg_dir / "scene_builder.py"
         env = os.environ.copy()
