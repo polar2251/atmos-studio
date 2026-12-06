@@ -401,6 +401,19 @@ class StateHistoryMixin:
                     self.combo_traj_bond_mode.blockSignals(True)
                     self.combo_traj_bond_mode.setCurrentText(tbm)
                     self.combo_traj_bond_mode.blockSignals(False)
+        if qs.contains("favorite_toolbar_ids") and hasattr(self, "set_favorite_toolbar_ids"):
+            raw_fav = qs.value("favorite_toolbar_ids")
+            fav_ids: list[str] | None = None
+            if isinstance(raw_fav, (list, tuple)):
+                fav_ids = [str(x).strip() for x in raw_fav if str(x).strip()]
+            elif isinstance(raw_fav, str):
+                s_val = raw_fav.strip()
+                if s_val == "":
+                    fav_ids = []
+                else:
+                    fav_ids = [part.strip() for part in s_val.split(",") if part.strip()]
+            if fav_ids is not None:
+                self.set_favorite_toolbar_ids(fav_ids, persist=False)
         if qs.contains("inspector_width") and hasattr(self, "sidebar") and hasattr(self, "splitter"):
             try:
                 raw_val = qs.value("inspector_width")
@@ -432,6 +445,8 @@ class StateHistoryMixin:
         if getattr(self, "_inspector_open", True) and hasattr(self, "sidebar") and self.sidebar.isVisible():
             iw = max(self.sidebar.minimumWidth(), min(self.sidebar.maximumWidth(), int(self.sidebar.width())))
             self._last_inspector_width = iw
+        if hasattr(self, "_favorite_toolbar_ids"):
+            qs.setValue("favorite_toolbar_ids", ",".join(str(x) for x in self._favorite_toolbar_ids))
         qs.setValue("inspector_width", iw)
         qs.sync()
 

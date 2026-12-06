@@ -175,6 +175,17 @@ QFrame#FloatingPill QPushButton[ghost="true"]:hover {{
     color: {PALETTE["text"]};
 }}
 
+QFrame#FloatingPill QPushButton[ghost="true"]:checked {{
+    background-color: rgba(45, 212, 191, 0.16);
+    color: #5EEAD4;
+    font-weight: 600;
+}}
+
+QFrame#FloatingPill QPushButton[ghost="true"]:checked:hover {{
+    background-color: rgba(45, 212, 191, 0.24);
+    color: #99F6E4;
+}}
+
 QFrame#FloatingPill QPushButton[tonal="true"] {{
     background-color: #27313B;
     color: #E6EDF3;

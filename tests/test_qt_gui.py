@@ -1550,12 +1550,11 @@ class TestQtGui(unittest.TestCase):
                 self.app,
                 lambda: win._structure_cache is not None
                 and win._vp_scene is not None
-                and win._active_dev_sample_key == "ch3oh_cu111"
-                and not win.chk_selection_outline.isChecked(),
+                and win._active_dev_sample_key == "ch3oh_cu111",
             )
-            self.assertTrue(ok, "Dev preset should finish loading and disable selection outline")
-            self.assertFalse(win.chk_selection_outline.isChecked())
-            self.assertFalse(win._vp_scene.show_selection_highlight)
+            self.assertTrue(ok, "Dev preset should finish loading cleanly")
+            self.assertTrue(win.chk_selection_outline.isChecked())
+            self.assertTrue(win._vp_scene.show_selection_highlight)
             self.assertEqual(win.combo_backdrop.currentText(), "Dark")
 
             with tempfile.TemporaryDirectory() as tmp:
@@ -4380,10 +4379,14 @@ class TestQtGui(unittest.TestCase):
                     p.end()
                     self.assertIsNotNone(win.viewport._legend_hit_rect)
                     self.assertIsNotNone(win.viewport._fps_badge_rect)
-                    # FPS badge sits cleanly above the scale bar region (bottom_pad >= 54 * scale)
+                    # Frameless FPS sits cleanly in the top-right corner of the viewport
                     self.assertLessEqual(
-                        win.viewport._fps_badge_rect.bottom(),
-                        img.height() - 45.0 * scale,
+                        win.viewport._fps_badge_rect.top(),
+                        40.0 * scale,
+                    )
+                    self.assertGreaterEqual(
+                        win.viewport._fps_badge_rect.right(),
+                        img.width() - 40.0 * scale,
                     )
         finally:
             win.close()
@@ -4731,7 +4734,7 @@ class TestQtGui(unittest.TestCase):
             finally:
                 dlg.close()
 
-            # 2. Frameless FPS text without box background/border
+            # 2. Frameless FPS text at top-right without box background/border
             win.viewport.set_show_fps_overlay(True)
             win.viewport._fps_text = "60 FPS"
             img = QImage(max(400, win.viewport.width()), max(300, win.viewport.height()), QImage.Format.Format_ARGB32)
@@ -4741,6 +4744,8 @@ class TestQtGui(unittest.TestCase):
             p.end()
             rect = win.viewport._fps_badge_rect
             self.assertIsNotNone(rect)
+            self.assertLessEqual(rect.top(), 36.0)
+            self.assertGreaterEqual(rect.right(), img.width() - 36.0)
             # Top-left corner of frameless text rect must remain unpainted (no enclosing box/frame)
             tl_px = img.pixelColor(max(0, int(rect.left())), max(0, int(rect.top())))
             self.assertEqual(tl_px.alpha(), 0)
@@ -4838,6 +4843,53 @@ class TestQtGui(unittest.TestCase):
             win.toggle_inspector(True, animate=True)
             self.assertTrue(win._inspector_open)
             self.assertTrue(_process_until(self.app, lambda: not win.sidebar.isHidden(), timeout_s=2.0))
+
+            # 7. TradingView-style customizable bottom Favorites toolbar + QSettings persistence
+            from atmos_studio.qt_gui.ui_builders import DEFAULT_FAVORITE_TOOLBAR_IDS
+
+            self.assertEqual(list(win._favorite_toolbar_ids), list(DEFAULT_FAVORITE_TOOLBAR_IDS))
+            self.assertIn("a", win.cam_quick_buttons)
+            self.assertIn("Fit", win.cam_quick_buttons)
+            self.assertTrue(hasattr(win, "btn_favorites_customize"))
+
+            # Star Bokeh & Legend, unstar b -> live toolbar buttons & checkable state sync
+            win.toggle_favorite_tool("toggle_bokeh", True, persist=True)
+            win.toggle_favorite_tool("toggle_legend", True, persist=True)
+            win.toggle_favorite_tool("cam_b", False, persist=True)
+            self.app.processEvents()
+            self.assertIn("Bokeh", win.cam_quick_buttons)
+            self.assertIn("Legend", win.cam_quick_buttons)
+            self.assertNotIn("b", win.cam_quick_buttons)
+            self.assertTrue(win.cam_quick_buttons["Bokeh"].isCheckable())
+            self.assertEqual(win.cam_quick_buttons["Bokeh"].isChecked(), win.chk_dof.isChecked())
+
+            # Clicking starred Legend button toggles chk_show_legend cleanly
+            prev_leg = win.chk_show_legend.isChecked()
+            win.cam_quick_buttons["Legend"].click()
+            self.app.processEvents()
+            self.assertEqual(win.chk_show_legend.isChecked(), not prev_leg)
+            self.assertEqual(win.cam_quick_buttons["Legend"].isChecked(), not prev_leg)
+
+            # Star menu exposes Reset Default Favorites and restores defaults
+            fav_menu = win._build_favorites_menu()
+            reset_acts = [a for a in fav_menu.actions() if a.text() == "Reset Default Favorites"]
+            self.assertEqual(len(reset_acts), 1)
+
+            # Verify QSettings round-trip of custom favorite toolbar IDs
+            win2 = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+            win2._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+            try:
+                self.assertIn("toggle_bokeh", win2._favorite_toolbar_ids)
+                self.assertIn("toggle_legend", win2._favorite_toolbar_ids)
+                self.assertNotIn("cam_b", win2._favorite_toolbar_ids)
+                self.assertIn("Bokeh", win2.cam_quick_buttons)
+            finally:
+                win2.close()
+                self.app.processEvents()
+
+            reset_acts[0].trigger()
+            self.app.processEvents()
+            self.assertEqual(list(win._favorite_toolbar_ids), list(DEFAULT_FAVORITE_TOOLBAR_IDS))
         finally:
             win.close()
             self.app.processEvents()

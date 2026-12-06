@@ -262,6 +262,42 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
+DEFAULT_FAVORITE_TOOLBAR_IDS: tuple[str, ...] = (
+    "cam_a",
+    "cam_b",
+    "cam_c",
+    "cam_iso",
+    "cam_fit",
+)
+
+# (tool_id, label, category, tooltip, checkable_widget_attr_or_None)
+FAVORITE_TOOLBAR_CATALOG: tuple[tuple[str, str, str, str, str | None], ...] = (
+    ("cam_a", "a", "Camera", "Align camera along a axis", None),
+    ("cam_b", "b", "Camera", "Align camera along b axis", None),
+    ("cam_c", "c", "Camera", "Align camera along c axis", None),
+    ("cam_iso", "ISO", "Camera", "Isometric camera view", None),
+    ("cam_side", "Side", "Camera", "Side oblique camera view", None),
+    ("cam_fit", "Fit", "Camera", "Fit view to structure (R)", None),
+    ("toggle_atom_style", "VdW/B&S", "Display", "Toggle Van der Waals / Ball & Stick", None),
+    ("toggle_cell", "Cell", "Display", "Toggle Crystal Lattice", "chk_show_cell"),
+    ("toggle_poly", "Poly", "Display", "Toggle Coordination Polyhedra", "chk_polyhedra"),
+    ("toggle_hbonds", "H-Bonds", "Display", "Toggle Hydrogen Bonds", "chk_hbonds"),
+    ("toggle_bokeh", "Bokeh", "Display", "Toggle Depth of Field (Bokeh)", "chk_dof"),
+    ("toggle_fog", "Fog", "Display", "Toggle Depth Fog", "chk_depth_fog"),
+    ("toggle_axes", "Axes", "Overlays", "Toggle Reference Axes", "chk_show_axes"),
+    ("toggle_scale", "Scale", "Overlays", "Toggle Scale Bar (Å)", "chk_scale_bar"),
+    ("toggle_legend", "Legend", "Overlays", "Toggle Composition Legend", "chk_show_legend"),
+    ("toggle_labels", "Labels", "Overlays", "Toggle Atom Labels", "chk_labels"),
+    ("act_copy", "Copy", "Actions", "Copy Image (Ctrl+C)", None),
+    ("act_render", "Render", "Actions", "Render High-Res PNG (Ctrl+R)", None),
+    ("act_undo", "Undo", "Actions", "Undo (Ctrl+Z)", None),
+    ("act_inspector", "Panel", "Actions", "Show / Hide Right Inspector (Tab)", None),
+)
+_FAVORITE_TOOL_MAP: dict[str, tuple[str, str, str, str, str | None]] = {
+    entry[0]: entry for entry in FAVORITE_TOOLBAR_CATALOG
+}
+
+
 ATMOS_CITATION_TEXT = (
     "If you use ATMOS in a scientific publication, please cite:\n"
     "Huiyeol Lee and Joonhee Kang, ATMOS: Atomic Modeling Studio, "
@@ -1503,29 +1539,24 @@ class UiBuildersMixin:
             rev_lay.addWidget(b)
         self.review_strip.hide()
 
-        # Floating Centered Camera Quick Bar (idle 3D navigation; auto-hides when selection_strip / review_strip active)
+        # Floating Centered Favorites Quick Bar (TradingView-style pinnable quick tools; auto-hides during selection/review)
         self.camera_quick_bar = QFrame(self.viewport)
         self.camera_quick_bar.setObjectName("FloatingPill")
         self.camera_quick_bar.setMinimumHeight(40)
-        cam_qb_lay = QHBoxLayout(self.camera_quick_bar)
-        cam_qb_lay.setContentsMargins(12, 4, 12, 4)
-        cam_qb_lay.setSpacing(4)
+        self._cam_qb_layout = QHBoxLayout(self.camera_quick_bar)
+        self._cam_qb_layout.setContentsMargins(10, 4, 10, 4)
+        self._cam_qb_layout.setSpacing(4)
         self.cam_quick_buttons: dict[str, QPushButton] = {}
-        for lbl, tip, cb in (
-            ("a", "Align camera along a axis", lambda: self._pick_view_preset("a")),
-            ("b", "Align camera along b axis", lambda: self._pick_view_preset("b")),
-            ("c", "Align camera along c axis", lambda: self._pick_view_preset("c")),
-            ("ISO", "Isometric camera view", lambda: self._pick_view_preset("iso")),
-            ("Fit", "Fit view to structure (R)", self._on_fit_view),
-        ):
-            qb_btn = QPushButton(lbl, self.camera_quick_bar)
-            qb_btn.setProperty("ghost", "true")
-            qb_btn.setToolTip(tip)
-            qb_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            qb_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            qb_btn.clicked.connect(cb)
-            cam_qb_lay.addWidget(qb_btn)
-            self.cam_quick_buttons[lbl] = qb_btn
+        self._favorite_buttons_by_id: dict[str, QPushButton] = {}
+        if not hasattr(self, "_favorite_toolbar_ids") or not self._favorite_toolbar_ids:
+            self._favorite_toolbar_ids = list(DEFAULT_FAVORITE_TOOLBAR_IDS)
+        self.btn_favorites_customize = QPushButton("★", self.camera_quick_bar)
+        self.btn_favorites_customize.setProperty("ghost", "true")
+        self.btn_favorites_customize.setToolTip("Customize Favorites Toolbar — star or unstar frequently used tools")
+        self.btn_favorites_customize.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_favorites_customize.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_favorites_customize.clicked.connect(self._show_favorites_menu)
+        self._rebuild_favorites_toolbar()
         self.camera_quick_bar.hide()
 
         # Floating Atom Selection Context Popover
@@ -1667,6 +1698,8 @@ class UiBuildersMixin:
         self.tabs.tabBar().hide()
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
         sb_layout.addWidget(self.tabs, 1)
+        self._connect_favorite_state_signals()
+        self._sync_favorite_toolbar_states()
         self._sync_top_nav_pills()
         self._sync_bottom_pills()
 
@@ -1681,6 +1714,201 @@ class UiBuildersMixin:
 
         # Hide legacy QStatusBar so the 3D canvas extends cleanly to the bottom edge
         self.statusBar().hide()
+
+    def _toggle_atom_style_quick(self) -> None:
+        if not hasattr(self, "combo_atom_style"):
+            return
+        cur = self.combo_atom_style.currentText().strip().lower()
+        nxt = "Ball and Stick" if "van der waals" in cur else "Van der Waals"
+        self.combo_atom_style.setCurrentText(nxt)
+        self._sync_favorite_toolbar_states()
+
+    def _favorite_tool_callback(self, tool_id: str) -> Any:
+        if tool_id == "cam_a":
+            return lambda _c=False: self._pick_view_preset("a")
+        if tool_id == "cam_b":
+            return lambda _c=False: self._pick_view_preset("b")
+        if tool_id == "cam_c":
+            return lambda _c=False: self._pick_view_preset("c")
+        if tool_id == "cam_iso":
+            return lambda _c=False: self._pick_view_preset("iso")
+        if tool_id == "cam_side":
+            return lambda _c=False: self._pick_view_preset("side-oblique")
+        if tool_id == "cam_fit":
+            return lambda _c=False: self._on_fit_view()
+        if tool_id == "toggle_atom_style":
+            return lambda _c=False: self._toggle_atom_style_quick()
+        if tool_id == "act_copy":
+            return lambda _c=False: self._on_copy_image()
+        if tool_id == "act_render":
+            return lambda _c=False: self._on_render()
+        if tool_id == "act_undo":
+            return lambda _c=False: self.undo()
+        if tool_id == "act_inspector":
+            return lambda _c=False: self.toggle_inspector(animate=True)
+        entry = _FAVORITE_TOOL_MAP.get(tool_id)
+        chk_attr = entry[4] if entry is not None else None
+        if chk_attr:
+            def _toggle_chk(_checked: bool = False, attr: str = chk_attr) -> None:
+                w = getattr(self, attr, None)
+                if w is not None:
+                    w.toggle()
+            return _toggle_chk
+        return lambda _c=False: None
+
+    def _connect_favorite_state_signals(self) -> None:
+        for _tid, _lbl, _cat, _tip, chk_attr in FAVORITE_TOOLBAR_CATALOG:
+            if chk_attr:
+                w = getattr(self, chk_attr, None)
+                if w is not None and hasattr(w, "toggled"):
+                    w.toggled.connect(lambda _c=False: self._sync_favorite_toolbar_states())
+        if hasattr(self, "combo_atom_style"):
+            self.combo_atom_style.currentTextChanged.connect(lambda _t="": self._sync_favorite_toolbar_states())
+
+    def _sync_favorite_toolbar_states(self) -> None:
+        btns = getattr(self, "_favorite_buttons_by_id", None)
+        if not btns:
+            return
+        for tid, btn in btns.items():
+            entry = _FAVORITE_TOOL_MAP.get(tid)
+            if entry is None:
+                continue
+            chk_attr = entry[4]
+            if chk_attr:
+                w = getattr(self, chk_attr, None)
+                is_on = bool(w.isChecked()) if w is not None else False
+                btn.blockSignals(True)
+                btn.setChecked(is_on)
+                btn.blockSignals(False)
+            elif tid == "act_inspector":
+                btn.blockSignals(True)
+                btn.setChecked(bool(getattr(self, "_inspector_open", True)))
+                btn.blockSignals(False)
+            elif tid == "toggle_atom_style" and hasattr(self, "combo_atom_style"):
+                is_vdw = "van der waals" in self.combo_atom_style.currentText().strip().lower()
+                btn.setText("VdW" if is_vdw else "B&S")
+
+    def _rebuild_favorites_toolbar(self) -> None:
+        if not hasattr(self, "camera_quick_bar") or not hasattr(self, "_cam_qb_layout"):
+            return
+        lay = self._cam_qb_layout
+        # Detach customize button cleanly before clearing old tool buttons
+        lay.removeWidget(self.btn_favorites_customize)
+        while lay.count():
+            item = lay.takeAt(0)
+            w = item.widget()
+            if w is not None and w is not self.btn_favorites_customize:
+                w.setParent(None)
+                w.deleteLater()
+        self.cam_quick_buttons.clear()
+        self._favorite_buttons_by_id.clear()
+
+        seen: set[str] = set()
+        clean_ids: list[str] = []
+        for raw_id in getattr(self, "_favorite_toolbar_ids", list(DEFAULT_FAVORITE_TOOLBAR_IDS)):
+            tid = str(raw_id).strip()
+            if tid in _FAVORITE_TOOL_MAP and tid not in seen:
+                seen.add(tid)
+                clean_ids.append(tid)
+        self._favorite_toolbar_ids = clean_ids
+
+        for tid in clean_ids:
+            _id, lbl, _cat, tip, chk_attr = _FAVORITE_TOOL_MAP[tid]
+            qb_btn = QPushButton(lbl, self.camera_quick_bar)
+            qb_btn.setProperty("ghost", "true")
+            qb_btn.setToolTip(f"{tip} (Right-click to unstar)")
+            qb_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            qb_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            if chk_attr or tid == "act_inspector":
+                qb_btn.setCheckable(True)
+            qb_btn.clicked.connect(self._favorite_tool_callback(tid))
+            qb_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            qb_btn.customContextMenuRequested.connect(
+                lambda pos, b=qb_btn, t_id=tid: self._on_favorite_button_context_menu(b, t_id, pos)
+            )
+            lay.addWidget(qb_btn)
+            self.cam_quick_buttons[lbl] = qb_btn
+            self._favorite_buttons_by_id[tid] = qb_btn
+
+        if clean_ids:
+            sep = QFrame(self.camera_quick_bar)
+            sep.setFixedSize(1, 18)
+            sep.setStyleSheet("background: rgba(255, 255, 255, 26); border: none;")
+            lay.addWidget(sep)
+        lay.addWidget(self.btn_favorites_customize)
+        self._sync_favorite_toolbar_states()
+        self._reposition_canvas_overlays()
+
+    def set_favorite_toolbar_ids(self, tool_ids: list[str] | tuple[str, ...], *, persist: bool = True) -> list[str]:
+        seen: set[str] = set()
+        norm: list[str] = []
+        for raw_id in tool_ids:
+            tid = str(raw_id).strip()
+            if tid in _FAVORITE_TOOL_MAP and tid not in seen:
+                seen.add(tid)
+                norm.append(tid)
+        self._favorite_toolbar_ids = norm
+        self._rebuild_favorites_toolbar()
+        if persist and hasattr(self, "_save_qsettings"):
+            self._save_qsettings()
+        return list(self._favorite_toolbar_ids)
+
+    def toggle_favorite_tool(self, tool_id: str, enabled: bool | None = None, *, persist: bool = True) -> bool:
+        tid = str(tool_id).strip()
+        if tid not in _FAVORITE_TOOL_MAP:
+            return False
+        cur = list(getattr(self, "_favorite_toolbar_ids", list(DEFAULT_FAVORITE_TOOLBAR_IDS)))
+        want = (tid not in cur) if enabled is None else bool(enabled)
+        if want and tid not in cur:
+            cur.append(tid)
+        elif not want and tid in cur:
+            cur.remove(tid)
+        self.set_favorite_toolbar_ids(cur, persist=persist)
+        return want
+
+    def _build_favorites_menu(self) -> QMenu:
+        menu = QMenu(self)
+        active = set(getattr(self, "_favorite_toolbar_ids", list(DEFAULT_FAVORITE_TOOLBAR_IDS)))
+        by_cat: dict[str, list[tuple[str, str, str, str, str | None]]] = {}
+        for entry in FAVORITE_TOOLBAR_CATALOG:
+            by_cat.setdefault(entry[2], []).append(entry)
+        first = True
+        for cat, items in by_cat.items():
+            if not first:
+                menu.addSeparator()
+            first = False
+            hdr = menu.addAction(cat)
+            hdr.setEnabled(False)
+            for tid, lbl, _cat, tip, _chk in items:
+                starred = tid in active
+                act = menu.addAction(f"{'★' if starred else '☆'}  {lbl} — {tip}")
+                act.setCheckable(True)
+                act.setChecked(starred)
+                act.toggled.connect(lambda checked, t_id=tid: self.toggle_favorite_tool(t_id, checked, persist=True))
+        menu.addSeparator()
+        menu.addAction(
+            "Reset Default Favorites",
+            lambda: self.set_favorite_toolbar_ids(list(DEFAULT_FAVORITE_TOOLBAR_IDS), persist=True),
+        )
+        return menu
+
+    def _show_favorites_menu(self) -> None:
+        menu = self._build_favorites_menu()
+        anchor = self.btn_favorites_customize
+        sz = menu.sizeHint()
+        pt = anchor.mapToGlobal(QPoint(anchor.width() - sz.width(), -sz.height() - 6))
+        menu.exec(pt)
+
+    def _on_favorite_button_context_menu(self, btn: QPushButton, tool_id: str, pos: QPoint) -> None:
+        entry = _FAVORITE_TOOL_MAP.get(tool_id)
+        lbl = entry[1] if entry is not None else tool_id
+        menu = QMenu(self)
+        menu.addAction(
+            f"Remove '{lbl}' from Favorites",
+            lambda: self.toggle_favorite_tool(tool_id, False, persist=True),
+        )
+        menu.addAction("Customize Favorites...", self._show_favorites_menu)
+        menu.exec(btn.mapToGlobal(pos))
 
     def _show_doc_pill_menu(self) -> None:
         self._doc_menu.exec(self.btn_open.mapToGlobal(self.btn_open.rect().bottomLeft()))
@@ -1977,6 +2205,7 @@ class UiBuildersMixin:
                 self._inspector_anim = anim
                 anim.start()
 
+            self._sync_favorite_toolbar_states()
             self._sync_top_nav_pills()
             self._sync_bottom_pills()
         finally:
@@ -1988,6 +2217,7 @@ class UiBuildersMixin:
         prev_idx = self.tabs.currentIndex()
         self.tabs.setCurrentIndex(tab_idx)
         if prev_idx == tab_idx:
+            self._sync_favorite_toolbar_states()
             self._sync_top_nav_pills()
             self._sync_bottom_pills()
 
@@ -3332,7 +3562,7 @@ class UiBuildersMixin:
         ul.addLayout(ui_grid)
 
         chk_show_fps_overlay = QCheckBox("Show Viewport FPS Overlay")
-        chk_show_fps_overlay.setToolTip("Display live OpenGL FPS counter in the bottom-right corner")
+        chk_show_fps_overlay.setToolTip("Display live OpenGL FPS counter in the top-right corner")
         ul.addWidget(chk_show_fps_overlay)
         body_lay.addWidget(ui_card)
 

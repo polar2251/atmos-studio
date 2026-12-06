@@ -1268,13 +1268,15 @@ class _ViewportOverlay(QWidget):
         fm = painter.fontMetrics()
         bw = fm.horizontalAdvance(txt) + 4.0 * sc
         bh = fm.height() + 2.0 * sc
-        pad_x = 24.0 * sc
+        pad_x = 20.0 * sc
+        top_pad = 14.0 * sc
         right_edge = (fx0 + fw - pad_x) if scene.show_output_mask else (float(cw) - pad_x)
-        bottom_anchor = (fy0 + fh) if scene.show_output_mask else float(ch)
-        bottom_pad = (54.0 * sc) if scene.show_scale_bar else (18.0 * sc)
+        top_anchor = fy0 if scene.show_output_mask else 0.0
         bx = max(8.0 * sc, right_edge - bw)
-        by = max(8.0 * sc, bottom_anchor - bottom_pad - bh)
+        by = max(8.0 * sc, top_anchor + top_pad)
         rect = QRectF(bx, by, bw, bh)
+        if vp._legend_hit_rect is not None and vp._legend_hit_rect.intersects(rect):
+            rect = QRectF(bx, vp._legend_hit_rect.bottom() + 6.0 * sc, bw, bh)
         vp._fps_badge_rect = rect
         painter.setPen(QColor(0, 0, 0, 150) if dark_bg else QColor(255, 255, 255, 190))
         painter.drawText(rect.translated(1.0, 1.0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, txt)
