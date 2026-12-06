@@ -1266,8 +1266,8 @@ class _ViewportOverlay(QWidget):
         font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(font)
         fm = painter.fontMetrics()
-        bw = fm.horizontalAdvance(txt) + 16.0 * sc
-        bh = fm.height() + 8.0 * sc
+        bw = fm.horizontalAdvance(txt) + 4.0 * sc
+        bh = fm.height() + 2.0 * sc
         pad_x = 24.0 * sc
         right_edge = (fx0 + fw - pad_x) if scene.show_output_mask else (float(cw) - pad_x)
         bottom_anchor = (fy0 + fh) if scene.show_output_mask else float(ch)
@@ -1276,11 +1276,10 @@ class _ViewportOverlay(QWidget):
         by = max(8.0 * sc, bottom_anchor - bottom_pad - bh)
         rect = QRectF(bx, by, bw, bh)
         vp._fps_badge_rect = rect
-        painter.setPen(QPen(QColor(255, 255, 255, 26) if dark_bg else QColor(15, 23, 42, 36), 1.0))
-        painter.setBrush(QColor(20, 26, 33, 215) if dark_bg else QColor(248, 250, 252, 230))
-        painter.drawRoundedRect(rect, 6.0 * sc, 6.0 * sc)
+        painter.setPen(QColor(0, 0, 0, 150) if dark_bg else QColor(255, 255, 255, 190))
+        painter.drawText(rect.translated(1.0, 1.0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, txt)
         painter.setPen(QColor("#CBD5E1" if dark_bg else "#0F172A"))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, txt)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, txt)
         painter.restore()
 
     def _paint_axes_gizmo(
@@ -3136,8 +3135,7 @@ class AtomicGLViewport(QOpenGLWidget):
             else:
                 dt = max(1e-4, t_now - t_gl_start)
                 fps = min(240.0, 1.0 / dt)
-            ms = max(0.1, (t_now - t_gl_start) * 1000.0)
-            new_txt = f"{fps:.0f} FPS ({ms:.1f} ms)"
+            new_txt = f"{fps:.0f} FPS"
             if new_txt != self._fps_text:
                 self._fps_text = new_txt
                 self._overlay.update()

@@ -13,6 +13,7 @@ from PySide6.QtCore import (
     QRectF,
     QSize,
     Qt,
+    QTimer,
     Signal,
 )
 from PySide6.QtGui import (
@@ -20,12 +21,14 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QKeyEvent,
     QLinearGradient,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPen,
     QRadialGradient,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -363,7 +366,18 @@ class TonalToggleChip(QCheckBox):
 
 
 class SleekSlider(QSlider):
-    """Apple-style hairline slider supporting instant click-to-jump and double-click reset."""
+    """Apple-style hairline slider supporting instant click-to-jump, smooth drag, and double-click reset."""
+
+    _COMMIT_KEYS = (
+        Qt.Key.Key_Left,
+        Qt.Key.Key_Right,
+        Qt.Key.Key_Up,
+        Qt.Key.Key_Down,
+        Qt.Key.Key_PageUp,
+        Qt.Key.Key_PageDown,
+        Qt.Key.Key_Home,
+        Qt.Key.Key_End,
+    )
 
     def __init__(
         self,
@@ -373,26 +387,98 @@ class SleekSlider(QSlider):
     ) -> None:
         super().__init__(orientation, parent)
         self._default_value = default_value
+        self._dragging = False
+        self._wheel_commit_timer = QTimer(self)
+        self._wheel_commit_timer.setSingleShot(True)
+        self._wheel_commit_timer.setInterval(180)
+        self._wheel_commit_timer.timeout.connect(self._on_wheel_commit)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def _on_wheel_commit(self) -> None:
+        if not self._dragging and not self.isSliderDown():
+            self.sliderReleased.emit()
+
+    def _value_from_x(self, x: float) -> int:
+        span = max(1, self.width() - 14)
+        pos = max(0.0, min(float(span), float(x) - 7.0))
+        return int(
+            QStyle.sliderValueFromPosition(
+                self.minimum(),
+                self.maximum(),
+                int(round(pos)),
+                span,
+                self.invertedAppearance(),
+            )
+        )
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self.orientation() == Qt.Orientation.Horizontal:
-            span = max(1, self.width() - 14)
-            pos = max(0.0, min(float(span), float(event.position().x()) - 7.0))
-            val = QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), int(round(pos)), span)
-            self.setValue(val)
+            self._wheel_commit_timer.stop()
+            self._dragging = True
             self.setSliderDown(True)
+            val = self._value_from_x(event.position().x())
+            self.setValue(val)
+            self.sliderMoved.emit(val)
             event.accept()
             return
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._dragging and self.orientation() == Qt.Orientation.Horizontal:
+            val = self._value_from_x(event.position().x())
+            if val != self.value():
+                self.setValue(val)
+            self.sliderMoved.emit(val)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self._dragging and event.button() == Qt.MouseButton.LeftButton:
+            val = self._value_from_x(event.position().x())
+            if val != self.value():
+                self.setValue(val)
+            self._dragging = False
+            if self.isSliderDown():
+                self.setSliderDown(False)
+            else:
+                self.sliderReleased.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if self._default_value is not None and event.button() == Qt.MouseButton.LeftButton:
+            self._wheel_commit_timer.stop()
+            self._dragging = False
+            was_down = self.isSliderDown()
             self.setValue(self._default_value)
-            self.sliderReleased.emit()
+            if was_down:
+                self.setSliderDown(False)
+            else:
+                self.sliderReleased.emit()
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        if not self.hasFocus():
+            event.ignore()
+            return
+        before = self.value()
+        super().wheelEvent(event)
+        if self.value() != before and not self._dragging and not self.isSliderDown():
+            self._wheel_commit_timer.start()
+
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:
+        super().keyReleaseEvent(event)
+        if (
+            not event.isAutoRepeat()
+            and event.key() in self._COMMIT_KEYS
+            and not self._dragging
+            and not self.isSliderDown()
+        ):
+            self.sliderReleased.emit()
 
 
 class ClickToEditValueLabel(QLabel):

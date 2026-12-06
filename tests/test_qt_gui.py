@@ -4678,6 +4678,148 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
+    def test_checkpoint_polish_settings_scroll_frameless_fps_legend_menu_and_sliders(self) -> None:
+        from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+        from PySide6.QtGui import QImage, QMouseEvent, QPainter
+        from PySide6.QtWidgets import QPushButton, QScrollArea
+        from atmos_studio.qt_gui.widgets import SleekSlider
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        cu_cif = Path(__file__).resolve().parents[1] / "examples" / "fcc_cu_bulk.cif"
+        preview_calls: list[dict] = []
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        win._preview_worker.request = lambda payload: preview_calls.append(dict(payload))  # type: ignore[method-assign]
+        win.entry_blender.setText(str(cu_cif))
+
+        def _drag_slider(slider: SleekSlider, frac_start: float, frac_mid: float, frac_end: float) -> list[int]:
+            slider.resize(200, 24)
+            w = float(slider.width())
+            cy = float(slider.height()) * 0.5
+            vals: list[int] = []
+            for etype, btn, btns, frac in (
+                (QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, frac_start),
+                (QEvent.Type.MouseMove, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, frac_mid),
+                (QEvent.Type.MouseButtonRelease, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, frac_end),
+            ):
+                pt = QPointF(w * frac, cy)
+                ev = QMouseEvent(etype, pt, pt, btn, btns, Qt.KeyboardModifier.NoModifier)
+                self.app.sendEvent(slider, ev)
+                self.app.processEvents()
+                vals.append(slider.value())
+            return vals
+
+        try:
+            win.resize(1200, 760)
+            win.show()
+            win.open_path(str(cu_cif))
+            self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None, timeout_s=15.0))
+            self.app.processEvents()
+
+            # 1. Settings dialog is vertically resizable & scrollable on small displays
+            dlg, _collect_fn, _reset_fn = win._build_settings_dialog()
+            try:
+                self.assertLessEqual(dlg.minimumHeight(), 320)
+                scrolls = dlg.findChildren(QScrollArea)
+                self.assertTrue(scrolls, "Settings dialog must wrap cards in a QScrollArea")
+                dlg.resize(460, 340)
+                dlg.show()
+                self.app.processEvents()
+                self.assertLessEqual(dlg.height(), 360)
+                save_btns = [b for b in dlg.findChildren(QPushButton) if "Save" in b.text()]
+                self.assertTrue(save_btns)
+                self.assertLessEqual(save_btns[0].geometry().bottom(), dlg.height())
+            finally:
+                dlg.close()
+
+            # 2. Frameless FPS text without box background/border
+            win.viewport.set_show_fps_overlay(True)
+            win.viewport._fps_text = "60 FPS"
+            img = QImage(max(400, win.viewport.width()), max(300, win.viewport.height()), QImage.Format.Format_ARGB32)
+            img.fill(0)
+            p = QPainter(img)
+            win.viewport._overlay.paint_onto(p, img.width(), img.height())
+            p.end()
+            rect = win.viewport._fps_badge_rect
+            self.assertIsNotNone(rect)
+            # Top-left corner of frameless text rect must remain unpainted (no enclosing box/frame)
+            tl_px = img.pixelColor(max(0, int(rect.left())), max(0, int(rect.top())))
+            self.assertEqual(tl_px.alpha(), 0)
+
+            # 3. Viewport right-click context menu toggles Legend
+            win.chk_show_legend.setChecked(True)
+            self.app.processEvents()
+            menu_on = win._build_viewport_context_menu(QPoint(20, 20))
+            self.assertIsNotNone(menu_on)
+            hide_acts = [a for a in menu_on.actions() if a.text() == "Hide Legend"]
+            self.assertEqual(len(hide_acts), 1)
+            hide_acts[0].trigger()
+            self.app.processEvents()
+            self.assertFalse(win.chk_show_legend.isChecked())
+            self.assertFalse(win._vp_scene.show_legend)
+
+            menu_off = win._build_viewport_context_menu(QPoint(20, 20))
+            self.assertIsNotNone(menu_off)
+            show_acts = [a for a in menu_off.actions() if a.text() == "Show Legend"]
+            self.assertEqual(len(show_acts), 1)
+            show_acts[0].trigger()
+            self.app.processEvents()
+            self.assertTrue(win.chk_show_legend.isChecked())
+            self.assertTrue(win._vp_scene.show_legend)
+
+            # 4. Bokeh SleekSlider smooth drag + release emits sliderReleased & triggers Blender preview
+            win.chk_dof.setChecked(True)
+            win._vp_scene.dof_fstop = 1.4
+            self.app.processEvents()
+            released_count = 0
+
+            def _inc_rel() -> None:
+                nonlocal released_count
+                released_count += 1
+
+            win.slider_dof_blur.sliderReleased.connect(_inc_rel)
+            before_dof = len(preview_calls)
+            v_start, v_mid, v_end = _drag_slider(win.slider_dof_blur, 0.25, 0.60, 0.80)
+            self.assertLess(v_start, v_mid)
+            self.assertLess(v_mid, v_end)
+            self.assertFalse(win.slider_dof_blur.isSliderDown())
+            self.assertEqual(released_count, 1)
+            self.assertIsNone(win._vp_scene.dof_fstop)
+            self.assertGreater(len(preview_calls), before_dof)
+
+            before_focus = len(preview_calls)
+            f_start, f_mid, f_end = _drag_slider(win.slider_dof_focus, 0.20, 0.50, 0.75)
+            self.assertLess(f_start, f_mid)
+            self.assertLess(f_mid, f_end)
+            self.assertFalse(win.slider_dof_focus.isSliderDown())
+            self.assertGreater(len(preview_calls), before_focus)
+
+            # 5. Atom Light Power + Halo sliders never drop Cycles preview permanently
+            self.assertIsInstance(win.slider_light_power, SleekSlider)
+            self.assertIsInstance(win.slider_light_halo, SleekSlider)
+            win._on_gl_atom_clicked(0, False)
+            win.btn_set_light.click()
+            self.app.processEvents()
+            before_pow = len(preview_calls)
+            p0, p1, p2 = _drag_slider(win.slider_light_power, 0.25, 0.55, 0.75)
+            self.assertLess(p0, p1)
+            self.assertLess(p1, p2)
+            self.assertFalse(win.slider_light_power.isSliderDown())
+            self.assertGreater(len(preview_calls), before_pow)
+
+            # While Cycles preview is in-flight (_raw_preview_pil is None), adjusting Halo must NOT bump _preview_seq
+            win._raw_preview_pil = None
+            win.viewport.clear_blender_preview()
+            seq_before_halo = win._preview_seq
+            before_halo_rel = len(preview_calls)
+            h0, h1, h2 = _drag_slider(win.slider_light_halo, 0.20, 0.50, 0.80)
+            self.assertLess(h0, h1)
+            self.assertLess(h1, h2)
+            self.assertEqual(win._preview_seq, seq_before_halo + 1)  # bumped ONLY by _request_blender_preview on release
+            self.assertGreater(len(preview_calls), before_halo_rel)
+        finally:
+            win.close()
+            self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

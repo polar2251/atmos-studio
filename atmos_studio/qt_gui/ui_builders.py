@@ -2396,7 +2396,7 @@ class UiBuildersMixin:
 
         op_row = QHBoxLayout()
         op_row.addWidget(QLabel("Opacity"))
-        self.slider_opacity = QSlider(Qt.Orientation.Horizontal)
+        self.slider_opacity = SleekSlider(Qt.Orientation.Horizontal, default_value=30)
         self.slider_opacity.setRange(0, 100)
         self.slider_opacity.setValue(30)
         self.slider_opacity.valueChanged.connect(self._on_opacity_changed)
@@ -2558,7 +2558,7 @@ class UiBuildersMixin:
 
         lpow_row = QHBoxLayout()
         lpow_row.addWidget(QLabel("Power"))
-        self.slider_light_power = QSlider(Qt.Orientation.Horizontal)
+        self.slider_light_power = SleekSlider(Qt.Orientation.Horizontal, default_value=100)
         self.slider_light_power.setRange(20, 300)
         self.slider_light_power.setValue(100)
         self.slider_light_power.valueChanged.connect(self._on_light_power_changed)
@@ -2571,11 +2571,11 @@ class UiBuildersMixin:
 
         lhalo_row = QHBoxLayout()
         lhalo_row.addWidget(QLabel("Halo"))
-        self.slider_light_halo = QSlider(Qt.Orientation.Horizontal)
+        self.slider_light_halo = SleekSlider(Qt.Orientation.Horizontal, default_value=100)
         self.slider_light_halo.setRange(0, 250)
         self.slider_light_halo.setValue(100)
         self.slider_light_halo.valueChanged.connect(self._on_light_halo_changed)
-        self.slider_light_halo.sliderReleased.connect(self._record_history_snapshot)
+        self.slider_light_halo.sliderReleased.connect(self._on_light_halo_released)
         self.lbl_light_halo = QLabel("100%")
         self.lbl_light_halo.setMinimumWidth(38)
         lhalo_row.addWidget(self.slider_light_halo, 1)
@@ -3204,10 +3204,25 @@ class UiBuildersMixin:
         """Build the Settings dialog and return ``(dialog, collect_fn, reset_fn)``."""
         dlg = QDialog(self)
         dlg.setWindowTitle("Studio Settings")
-        dlg.resize(470, 540)
+        dlg.setMinimumSize(420, 300)
+        dlg.setSizeGripEnabled(True)
+        screen = self.screen() or _win_attr("QApplication", QApplication).primaryScreen()
+        avail_h = int(screen.availableGeometry().height()) if screen is not None else 768
+        init_h = min(620, max(360, int(avail_h * 0.82)))
+        dlg.resize(480, init_h)
         root = QVBoxLayout(dlg)
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(10)
+
+        scroll = QScrollArea(dlg)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        body = QWidget()
+        body_lay = QVBoxLayout(body)
+        body_lay.setContentsMargins(0, 0, 4, 0)
+        body_lay.setSpacing(10)
 
         # Card 1: Interface
         ui_card = QFrame()
@@ -3235,9 +3250,9 @@ class UiBuildersMixin:
         ul.addLayout(ui_grid)
 
         chk_show_fps_overlay = QCheckBox("Show Viewport FPS Overlay")
-        chk_show_fps_overlay.setToolTip("Display live OpenGL FPS & frame time badge in the bottom-right corner")
+        chk_show_fps_overlay.setToolTip("Display live OpenGL FPS counter in the bottom-right corner")
         ul.addWidget(chk_show_fps_overlay)
-        root.addWidget(ui_card)
+        body_lay.addWidget(ui_card)
 
         # Card 2: Studio Defaults
         def_card = QFrame()
@@ -3304,7 +3319,10 @@ class UiBuildersMixin:
         for c_idx, w_chk in enumerate((chk_cell, chk_axes, chk_scale, chk_legend, chk_auto_prev, chk_sel_out, chk_adaptive_lod)):
             chk_grid.addWidget(w_chk, c_idx // 2, c_idx % 2)
         dl.addLayout(chk_grid)
-        root.addWidget(def_card)
+        body_lay.addWidget(def_card)
+        body_lay.addStretch(1)
+        scroll.setWidget(body)
+        root.addWidget(scroll, 1)
 
         def _load_into_form(src: dict[str, Any]) -> None:
             target_scale = normalize_ui_scale(src.get("ui_scale", 1.0))
