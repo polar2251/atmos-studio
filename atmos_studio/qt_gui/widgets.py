@@ -35,7 +35,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFrame,
-    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -194,7 +193,7 @@ class ToggleSwitch(QCheckBox):
         self._ui_scale: float = 1.0
         self._thumb_pos: float = 0.0
         self._anim = QPropertyAnimation(self, b"thumb_pos", self)
-        self._anim.setDuration(140)
+        self._anim.setDuration(95)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.toggled.connect(self._animate_thumb)
 
@@ -298,7 +297,7 @@ class TonalToggleChip(QCheckBox):
         self._ui_scale: float = 1.0
         self._check_pos: float = 0.0
         self._anim = QPropertyAnimation(self, b"check_pos", self)
-        self._anim.setDuration(130)
+        self._anim.setDuration(95)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.toggled.connect(self._animate_check)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -863,7 +862,7 @@ class TopModeBar(QWidget):
         self._anim_end_x: float = 0.0
         self._anim_end_w: float = 84.0
         self._anim = QVariantAnimation(self)
-        self._anim.setDuration(140)
+        self._anim.setDuration(105)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(self._on_anim_step)
         self.setMouseTracking(True)
@@ -2129,12 +2128,9 @@ class CollapsibleSection(QFrame):
         root.addWidget(self.body)
 
         self._anim = QPropertyAnimation(self.body, b"maximumHeight", self)
-        self._anim.setDuration(150)
+        self._anim.setDuration(110)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._anim.valueChanged.connect(self._on_anim_value)
         self._anim.finished.connect(self._on_anim_finished)
-        self._anim_target_h: int = 1
-        self._body_opacity: QGraphicsOpacityEffect | None = None
 
         self._sync_header_text()
         if not self._expanded:
@@ -2155,18 +2151,7 @@ class CollapsibleSection(QFrame):
     def _on_header_clicked(self) -> None:
         self.set_expanded(not self._expanded, animate=True)
 
-    def _clear_body_opacity(self) -> None:
-        if self._body_opacity is not None:
-            self.body.setGraphicsEffect(None)
-            self._body_opacity = None
-
-    def _on_anim_value(self, val: Any) -> None:
-        if self._body_opacity is not None:
-            frac = max(0.0, min(1.0, float(val) / max(1.0, float(self._anim_target_h))))
-            self._body_opacity.setOpacity(0.15 + 0.85 * frac)
-
     def _on_anim_finished(self) -> None:
-        self._clear_body_opacity()
         if self._expanded:
             self.body.setMaximumHeight(16777215)
         else:
@@ -2194,7 +2179,6 @@ class CollapsibleSection(QFrame):
         self._anim.stop()
 
         if not animate or not self.isVisible():
-            self._clear_body_opacity()
             if target:
                 self.body.setMaximumHeight(16777215)
                 self.body.setVisible(True)
@@ -2202,28 +2186,20 @@ class CollapsibleSection(QFrame):
                 self.body.setVisible(False)
                 self.body.setMaximumHeight(0)
         else:
-            if self._body_opacity is None:
-                self._body_opacity = QGraphicsOpacityEffect(self.body)
-                self.body.setGraphicsEffect(self._body_opacity)
             if target:
                 cur_h = max(0, self.body.height()) if self.body.isVisible() else 0
                 target_h = self._measure_body_height()
-                self._anim_target_h = max(1, target_h)
                 self.body.setMaximumHeight(cur_h)
                 self.body.setVisible(True)
-                self._body_opacity.setOpacity(0.15 if cur_h == 0 else min(1.0, 0.15 + 0.85 * cur_h / self._anim_target_h))
                 self._anim.setStartValue(cur_h)
                 self._anim.setEndValue(target_h)
                 self._anim.start()
             else:
                 cur_h = max(0, self.body.height())
                 if cur_h <= 0:
-                    self._clear_body_opacity()
                     self.body.setVisible(False)
                     self.body.setMaximumHeight(0)
                 else:
-                    self._anim_target_h = max(1, cur_h)
-                    self._body_opacity.setOpacity(1.0)
                     self._anim.setStartValue(cur_h)
                     self._anim.setEndValue(0)
                     self._anim.start()

@@ -28,7 +28,6 @@ from PySide6.QtCore import (
     QSize,
     Qt,
     QTimer,
-    QVariantAnimation,
     Signal,
 )
 from PySide6.QtGui import (
@@ -52,7 +51,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QDoubleSpinBox,
     QFrame,
-    QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -1891,9 +1889,6 @@ class UiBuildersMixin:
     def _clamp_inspector_splitter(self) -> None:
         if not hasattr(self, "splitter") or not hasattr(self, "sidebar"):
             return
-        anim = getattr(self, "_inspector_anim", None)
-        if anim is not None and anim.state() == QVariantAnimation.State.Running:
-            return
         if not self.sidebar.isVisible():
             return
         sizes = self.splitter.sizes()
@@ -1911,8 +1906,12 @@ class UiBuildersMixin:
 
     def _stop_inspector_anim(self) -> None:
         anim = getattr(self, "_inspector_anim", None)
-        if anim is not None and anim.state() == QVariantAnimation.State.Running:
+        if anim is not None and anim.state() == QPropertyAnimation.State.Running:
             anim.stop()
+        if hasattr(self, "tabs") and self.tabs is not None:
+            rest = getattr(self, "_inspector_tabs_rest_pos", None)
+            if rest is not None:
+                self.tabs.move(rest)
 
     def _finish_inspector_anim(self, target: bool) -> None:
         if not hasattr(self, "sidebar") or not hasattr(self, "splitter"):
@@ -1955,49 +1954,28 @@ class UiBuildersMixin:
                 self.btn_toggle_inspector.setChecked(target)
                 self.btn_toggle_inspector.blockSignals(False)
 
-            can_animate = (
-                bool(animate)
+            # Resize splitter/GL viewport at most ONCE to avoid repeated WGL FBO reallocations.
+            self._finish_inspector_anim(target)
+
+            # Lightweight horizontal content slide on open (zero QGraphicsOpacityEffect / zero GL resize).
+            if (
+                target
+                and bool(animate)
                 and self.isVisible()
                 and os.environ.get("QT_QPA_PLATFORM", "").strip().lower() != "offscreen"
-                and hasattr(self, "sidebar")
-                and hasattr(self, "splitter")
-            )
-            min_w, max_w = self._inspector_width_bounds()
-            target_w = max(min_w, min(max_w, int(self._last_inspector_width)))
-            if can_animate:
-                cur_w = int(self.sidebar.width()) if self.sidebar.isVisible() else 0
-                start_w = cur_w
-                end_w = target_w if target else 0
-                if start_w == end_w:
-                    self._finish_inspector_anim(target)
-                else:
-                    if target and not self.sidebar.isVisible():
-                        self.sidebar.setMinimumWidth(0)
-                        self.sidebar.setMaximumWidth(max(1, start_w))
-                        self.sidebar.setVisible(True)
-                    else:
-                        self.sidebar.setMinimumWidth(0)
-                        self.sidebar.setMaximumWidth(max(0, start_w))
-                    anim = QVariantAnimation(self)
-                    anim.setDuration(145)
-                    anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-                    anim.setStartValue(float(start_w))
-                    anim.setEndValue(float(end_w))
-
-                    def _step_w(val: Any) -> None:
-                        w = max(0, int(round(float(val))))
-                        self.sidebar.setMinimumWidth(w)
-                        self.sidebar.setMaximumWidth(w)
-                        total_w = max(1, sum(self.splitter.sizes()) or self.width())
-                        self.splitter.setSizes([max(1, total_w - w), w])
-                        self._reposition_canvas_overlays()
-
-                    anim.valueChanged.connect(_step_w)
-                    anim.finished.connect(lambda tgt=target: self._finish_inspector_anim(tgt))
-                    self._inspector_anim = anim
-                    anim.start()
-            else:
-                self._finish_inspector_anim(target)
+                and hasattr(self, "tabs")
+            ):
+                rest = self.tabs.pos()
+                self._inspector_tabs_rest_pos = rest
+                start = QPoint(rest.x() + 20, rest.y())
+                self.tabs.move(start)
+                anim = QPropertyAnimation(self.tabs, b"pos", self)
+                anim.setDuration(105)
+                anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+                anim.setStartValue(start)
+                anim.setEndValue(rest)
+                self._inspector_anim = anim
+                anim.start()
 
             self._sync_top_nav_pills()
             self._sync_bottom_pills()
@@ -2014,6 +1992,7 @@ class UiBuildersMixin:
             self._sync_bottom_pills()
 
     def _animate_tab_fade_in(self, idx: int) -> None:
+        # Lightweight 10px horizontal content nudge without QGraphicsOpacityEffect software-pixmap overhead.
         if (
             not self.isVisible()
             or not self._inspector_open
@@ -2024,35 +2003,29 @@ class UiBuildersMixin:
         prev_anim = getattr(self, "_tab_fade_anim", None)
         if prev_anim is not None and prev_anim.state() == QPropertyAnimation.State.Running:
             prev_anim.stop()
-        prev_w = getattr(self, "_tab_fade_widget", None)
-        if prev_w is not None:
-            try:
-                prev_w.setGraphicsEffect(None)
-            except RuntimeError:
-                pass
-            self._tab_fade_widget = None
+            prev_w = getattr(self, "_tab_fade_widget", None)
+            prev_rest = getattr(self, "_tab_fade_rest_pos", None)
+            if prev_w is not None and prev_rest is not None:
+                try:
+                    prev_w.move(prev_rest)
+                except RuntimeError:
+                    pass
         page = self.tabs.widget(idx)
         if page is None:
             return
-        eff = QGraphicsOpacityEffect(page)
-        eff.setOpacity(0.35)
-        page.setGraphicsEffect(eff)
-        self._tab_fade_widget = page
-        anim = QPropertyAnimation(eff, b"opacity", self)
-        anim.setDuration(115)
+        inner = page.widget() if isinstance(page, QScrollArea) else page
+        if inner is None:
+            return
+        rest = inner.pos()
+        start = QPoint(rest.x() + 12, rest.y())
+        inner.move(start)
+        self._tab_fade_widget = inner
+        self._tab_fade_rest_pos = rest
+        anim = QPropertyAnimation(inner, b"pos", self)
+        anim.setDuration(95)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.setStartValue(0.35)
-        anim.setEndValue(1.0)
-
-        def _cleanup(w: QWidget = page) -> None:
-            if getattr(self, "_tab_fade_widget", None) is w:
-                self._tab_fade_widget = None
-            try:
-                w.setGraphicsEffect(None)
-            except RuntimeError:
-                pass
-
-        anim.finished.connect(_cleanup)
+        anim.setStartValue(start)
+        anim.setEndValue(rest)
         self._tab_fade_anim = anim
         anim.start()
 
