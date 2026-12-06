@@ -28,6 +28,12 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 
 from atmos_studio.core import compute_selection_measurement
+from atmos_studio.core.isosurface import (
+    DEFAULT_ISO_ALPHA,
+    DEFAULT_ISO_NEG_COLOR,
+    DEFAULT_ISO_POS_COLOR,
+    compute_two_sided_layer_alpha,
+)
 from atmos_studio.core.vectors import compute_vector_arrows_spec
 from atmos_studio.viewport3d import (
     ViewportScene,
@@ -883,6 +889,151 @@ void main() {
         col = mix(col, uFogColor, fogT);
     }
     FragColor = vec4(col, 1.0);
+}
+"""
+
+_ISO_VERT = """
+#version 330 core
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec4 aColor;
+layout(location = 3) in vec4 aParams;
+layout(location = 4) in float aTwoSided;
+
+uniform vec3 uTarget;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+uniform vec3 uCamBack;
+uniform float uPxPerA;
+uniform vec2 uHalfCanvasPx;
+uniform float uZHalfRange;
+uniform float uIsPersp;
+uniform vec3 uCamPos;
+uniform float uPerspFocalPx;
+
+out vec3 vWorldPos;
+out vec3 vWorldNorm;
+out vec4 vColor;
+out vec4 vParams;
+out float vTwoSided;
+out float vEyeDepth;
+
+void main() {
+    if (uIsPersp > 0.5) {
+        vec3 relCam = aPos - uCamPos;
+        float eyeDepth = -dot(relCam, uCamBack);
+        float sx = dot(relCam, uCamRight) * uPerspFocalPx;
+        float sy = dot(relCam, uCamUp) * uPerspFocalPx;
+        float zc = dot(aPos - uTarget, uCamBack);
+        float ndcZ = clamp(-zc / max(1.0, uZHalfRange), -0.999, 0.999);
+        gl_Position = vec4(sx / uHalfCanvasPx.x, sy / uHalfCanvasPx.y, ndcZ * eyeDepth, eyeDepth);
+        vEyeDepth = eyeDepth;
+    } else {
+        vec3 rel = aPos - uTarget;
+        float sx = dot(rel, uCamRight) * uPxPerA;
+        float sy = dot(rel, uCamUp) * uPxPerA;
+        float zc = dot(rel, uCamBack);
+        float ndcZ = clamp(-zc / max(1.0, uZHalfRange), -0.999, 0.999);
+        gl_Position = vec4(sx / uHalfCanvasPx.x, sy / uHalfCanvasPx.y, ndcZ, 1.0);
+        vEyeDepth = 1.0;
+    }
+    vWorldPos = aPos;
+    vWorldNorm = aNormal;
+    vColor = aColor;
+    vParams = aParams;
+    vTwoSided = aTwoSided;
+}
+"""
+
+_ISO_FRAG = """
+#version 330 core
+in vec3 vWorldPos;
+in vec3 vWorldNorm;
+in vec4 vColor;
+in vec4 vParams;
+in float vTwoSided;
+in float vEyeDepth;
+
+uniform vec3 uTarget;
+uniform vec3 uCamPos;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+uniform vec3 uCamBack;
+uniform float uZHalfRange;
+uniform float uIsPersp;
+uniform float uFogStrength;
+uniform vec3 uFogColor;
+uniform float uFogRadius;
+uniform int uNumLights;
+uniform vec4 uLightPosInt[16];
+uniform vec3 uLightCol[16];
+uniform vec3 uKeyLightDir;
+
+out vec4 FragColor;
+
+void main() {
+    if (uIsPersp > 0.5 && vEyeDepth <= 0.05) {
+        discard;
+    }
+    if (vColor.a < 0.005) {
+        discard;
+    }
+    if (vTwoSided < 0.5 && !gl_FrontFacing) {
+        discard;
+    }
+    vec3 nWorld = normalize(vWorldNorm + vec3(1e-6));
+    if (!gl_FrontFacing) {
+        nWorld = -nWorld;
+    }
+    vec3 nCam = normalize(vec3(dot(nWorld, uCamRight), dot(nWorld, uCamUp), dot(nWorld, uCamBack)));
+    vec3 vCam = vec3(0.0, 0.0, 1.0);
+    if (uIsPersp > 0.5) {
+        vec3 toCam = normalize(uCamPos - vWorldPos + vec3(1e-6));
+        vCam = normalize(vec3(dot(toCam, uCamRight), dot(toCam, uCamUp), dot(toCam, uCamBack)));
+    }
+    float ndotv = clamp(abs(dot(nCam, vCam)), 0.0, 1.0);
+    float fresnel = pow(1.0 - ndotv, 3.2);
+    float rimK = vParams.x;
+    float specPow = max(2.0, vParams.y);
+    float specStr = vParams.z;
+    float isFlat = vParams.w;
+
+    vec3 col;
+    if (isFlat > 0.5) {
+        col = clamp(vColor.rgb + vec3(0.22 * rimK) * fresnel, 0.0, 1.0);
+    } else {
+        vec3 L_key = (length(uKeyLightDir) > 0.01) ? normalize(uKeyLightDir) : normalize(vec3(-0.46, 0.64, 0.61));
+        vec3 L_fill = (length(uKeyLightDir) > 0.01)
+            ? normalize(vec3(-L_key.x * 0.85, -L_key.y * 0.45, max(0.35, L_key.z)))
+            : normalize(vec3(0.68, -0.24, 0.69));
+        float diffKey = max(0.0, dot(nCam, L_key));
+        float diffFill = max(0.0, dot(nCam, L_fill));
+        vec3 H_key = normalize(L_key + vCam);
+        float spec = pow(max(0.0, dot(nCam, H_key)), specPow) * specStr;
+        col = vColor.rgb * (0.38 + 0.54 * diffKey + 0.18 * diffFill) + vec3(spec) + vec3(0.24 * rimK) * fresnel;
+        if (uNumLights > 0) {
+            for (int li = 0; li < uNumLights; ++li) {
+                vec3 toL = uLightPosInt[li].xyz - vWorldPos;
+                float d = length(toL);
+                vec3 lDir = (d > 1e-4) ? (toL / d) : vec3(0.0, 0.0, 1.0);
+                float ndl = max(0.0, dot(nWorld, lDir));
+                float att = uLightPosInt[li].w / (1.0 + 0.16 * d * d);
+                col += uLightCol[li] * (vColor.rgb * att * 0.72 * (0.25 + 0.75 * ndl));
+            }
+        }
+        col = clamp(col, 0.0, 1.0);
+    }
+
+    float zc = dot(vWorldPos - uTarget, uCamBack);
+    float zNdc = clamp(-zc / max(1.0, uZHalfRange), -0.999, 0.999);
+    gl_FragDepth = 0.5 * zNdc + 0.5;
+
+    if (uFogStrength > 0.001) {
+        float fogT = clamp((-zc + uFogRadius) / max(1.0, 2.0 * uFogRadius), 0.0, 1.0) * uFogStrength;
+        col = mix(col, uFogColor, fogT);
+    }
+    float outAlpha = (vColor.a >= 0.995) ? 1.0 : clamp(vColor.a + (1.0 - vColor.a) * rimK * fresnel, 0.0, 0.97);
+    FragColor = vec4(col, outAlpha);
 }
 """
 
@@ -1908,12 +2059,14 @@ class AtomicGLViewport(QOpenGLWidget):
         self._dirty_lines: bool = True
         self._dirty_poly: bool = True
         self._dirty_glows: bool = True
+        self._dirty_isos: bool = True
 
         self._prog_sphere: int = 0
         self._prog_bond: int = 0
         self._prog_flat: int = 0
         self._prog_poly: int = 0
         self._prog_vec_mesh: int = 0
+        self._prog_iso: int = 0
         self._prog_bg: int = 0
         self._prog_bg_img: int = 0
         self._prog_glow: int = 0
@@ -1947,6 +2100,11 @@ class AtomicGLViewport(QOpenGLWidget):
         self._vao_poly: int = 0
         self._vbo_poly: int = 0
         self._vbo_poly_cap: int = 0
+        self._vao_iso: int = 0
+        self._vbo_iso: int = 0
+        self._ebo_iso: int = 0
+        self._vbo_iso_cap: int = 0
+        self._ebo_iso_cap: int = 0
         self._vao_bg: int = 0
         self._vao_glow: int = 0
         self._vbo_glow: int = 0
@@ -1968,11 +2126,13 @@ class AtomicGLViewport(QOpenGLWidget):
         self._n_vec_cones: int = 0
         self._n_line_verts: int = 0
         self._n_poly_verts: int = 0
+        self._n_iso_indices: int = 0
         self._n_glows: int = 0
         self._light_pos_int: np.ndarray = np.zeros((16, 4), dtype=np.float32)
         self._light_pos_int_f64: np.ndarray = np.zeros((16, 4), dtype=np.float64)
         self._light_col: np.ndarray = np.zeros((16, 3), dtype=np.float32)
         self._vec_origin_f64: np.ndarray = np.zeros(3, dtype=np.float64)
+        self._iso_origin_f64: np.ndarray = np.zeros(3, dtype=np.float64)
         self._n_lights: int = 0
         self._z_half_range: float = 50.0
         self._scene_bound_r: float = 10.0
@@ -1983,6 +2143,11 @@ class AtomicGLViewport(QOpenGLWidget):
         self._trans_bonds_need_resort: bool = False
         self._poly_tri_arr: np.ndarray | None = None
         self._poly_tri_centroids: np.ndarray | None = None
+        self._iso_faces_u32: np.ndarray | None = None
+        self._iso_centroids_f32: np.ndarray | None = None
+        self._iso_last_sort_back: np.ndarray | None = None
+        self._iso_needs_resort: bool = False
+        self._iso_all_opaque: bool = False
         self.adaptive_drag_lod: bool = True
 
         self._dragging: bool = False
@@ -2181,9 +2346,10 @@ class AtomicGLViewport(QOpenGLWidget):
         lines: bool = False,
         poly: bool = False,
         glows: bool = False,
+        isos: bool = False,
     ) -> None:
         """Mark specific GPU buffer groups dirty for partial scene uploads."""
-        if not (atoms or bonds or lines or poly or glows):
+        if not (atoms or bonds or lines or poly or glows or isos):
             return
         if atoms:
             self._dirty_atoms = True
@@ -2195,12 +2361,18 @@ class AtomicGLViewport(QOpenGLWidget):
             self._dirty_poly = True
         if glows:
             self._dirty_glows = True
+        if isos:
+            self._dirty_isos = True
         self._geom_dirty = True
         if self._gl_failed:
             self._refresh_fallback_pixmap()
 
     def mark_geometry_dirty(self) -> None:
-        self.mark_dirty(atoms=True, bonds=True, lines=True, poly=True, glows=True)
+        self._dirty_isos = True
+        try:
+            self.mark_dirty(atoms=True, bonds=True, lines=True, poly=True, glows=True, isos=True)
+        except TypeError:
+            self.mark_dirty(atoms=True, bonds=True, lines=True, poly=True, glows=True)
 
     def mark_atoms_dirty(self) -> None:
         """Mark only atom instance buffers dirty so selection/opacity updates skip bond/line rebuilds."""
@@ -2334,6 +2506,10 @@ class AtomicGLViewport(QOpenGLWidget):
                 self._prog_vec_mesh = _compile_program(_VEC_MESH_VERT, _VEC_MESH_FRAG)
             except Exception:
                 self._prog_vec_mesh = 0
+            try:
+                self._prog_iso = _compile_program(_ISO_VERT, _ISO_FRAG)
+            except Exception:
+                self._prog_iso = 0
             self._prog_bg = _compile_program(_CHECKER_VERT, _CHECKER_FRAG)
             try:
                 self._prog_bg_img = _compile_program(_BG_IMG_VERT, _BG_IMG_FRAG)
@@ -2419,6 +2595,17 @@ class AtomicGLViewport(QOpenGLWidget):
                 gl.glEnableVertexAttribArray(loc)
                 gl.glVertexAttribPointer(loc, cnt, gl.GL_FLOAT, gl.GL_FALSE, stride_p, ctypes.c_void_p(off))
 
+            self._vao_iso = int(gl.glGenVertexArrays(1))
+            self._vbo_iso = int(gl.glGenBuffers(1))
+            self._ebo_iso = int(gl.glGenBuffers(1))
+            gl.glBindVertexArray(self._vao_iso)
+            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_iso)
+            stride_iso = 15 * 4
+            for loc, cnt, off in ((0, 3, 0), (1, 3, 3 * 4), (2, 4, 6 * 4), (3, 4, 10 * 4), (4, 1, 14 * 4)):
+                gl.glEnableVertexAttribArray(loc)
+                gl.glVertexAttribPointer(loc, cnt, gl.GL_FLOAT, gl.GL_FALSE, stride_iso, ctypes.c_void_p(off))
+            gl.glBindBuffer(gl.GL_ELEMENT_ARRAY_BUFFER, self._ebo_iso)
+
             # Static unit meshes & instanced VAOs for opaque 3D vector shafts and cones
             cyl_mesh = _build_unit_cylinder_mesh_f32(16)
             self._n_unit_cyl_verts = int(cyl_mesh.shape[0])
@@ -2472,6 +2659,7 @@ class AtomicGLViewport(QOpenGLWidget):
             self._dirty_lines = True
             self._dirty_poly = True
             self._dirty_glows = True
+            self._dirty_isos = True
         except Exception:
             self.cleanup_gl()
             self._gl_failed = True
@@ -2503,6 +2691,31 @@ class AtomicGLViewport(QOpenGLWidget):
             setattr(self, cap_attr, new_cap)
         return int(arr_c.shape[0])
 
+    def _upload_ebo(
+        self,
+        ebo_id: int,
+        cap_attr: str,
+        arr: np.ndarray | None,
+        usage: int | None = None,
+    ) -> int:
+        if arr is None or arr.size == 0:
+            return 0
+        arr_c = np.ascontiguousarray(arr, dtype=np.uint32)
+        nbytes = int(arr_c.nbytes)
+        if nbytes == 0:
+            return 0
+        eff_usage = int(gl.GL_DYNAMIC_DRAW if usage is None else usage)
+        gl.glBindBuffer(gl.GL_ELEMENT_ARRAY_BUFFER, ebo_id)
+        cap = int(getattr(self, cap_attr, 0))
+        if nbytes <= cap:
+            gl.glBufferSubData(gl.GL_ELEMENT_ARRAY_BUFFER, 0, nbytes, arr_c)
+        else:
+            new_cap = max(nbytes, int(nbytes * 1.25))
+            gl.glBufferData(gl.GL_ELEMENT_ARRAY_BUFFER, new_cap, None, eff_usage)
+            gl.glBufferSubData(gl.GL_ELEMENT_ARRAY_BUFFER, 0, nbytes, arr_c)
+            setattr(self, cap_attr, new_cap)
+        return int(arr_c.size)
+
     def _upload_scene_buffers(self) -> None:
         self._geom_dirty = False
         dirty_atoms = self._dirty_atoms
@@ -2510,11 +2723,13 @@ class AtomicGLViewport(QOpenGLWidget):
         dirty_lines = self._dirty_lines
         dirty_poly = self._dirty_poly
         dirty_glows = self._dirty_glows
+        dirty_isos = self._dirty_isos
         self._dirty_atoms = False
         self._dirty_bonds = False
         self._dirty_lines = False
         self._dirty_poly = False
         self._dirty_glows = False
+        self._dirty_isos = False
 
         if not self._gl_ready or self.scene is None:
             self._n_atoms = 0
@@ -2525,6 +2740,7 @@ class AtomicGLViewport(QOpenGLWidget):
             self._n_vec_cones = 0
             self._n_line_verts = 0
             self._n_poly_verts = 0
+            self._n_iso_indices = 0
             self._n_glows = 0
             self._n_lights = 0
             self._vbo_sphere_cap = 0
@@ -2535,8 +2751,15 @@ class AtomicGLViewport(QOpenGLWidget):
             self._vbo_vec_cone_cap = 0
             self._vbo_lines_cap = 0
             self._vbo_poly_cap = 0
+            self._vbo_iso_cap = 0
+            self._ebo_iso_cap = 0
             self._vbo_glow_cap = 0
             self._trans_bonds_need_resort = False
+            self._iso_faces_u32 = None
+            self._iso_centroids_f32 = None
+            self._iso_last_sort_back = None
+            self._iso_needs_resort = False
+            self._iso_all_opaque = False
             return
 
         scene = self.scene
@@ -2971,6 +3194,122 @@ class AtomicGLViewport(QOpenGLWidget):
             else:
                 self._n_glows = 0
 
+        # 4b. Volumetric isosurface indexed VBO + depth-sorted uint32 EBO
+        if dirty_isos:
+            self._iso_faces_u32 = None
+            self._iso_centroids_f32 = None
+            self._iso_last_sort_back = None
+            self._iso_needs_resort = False
+            self._iso_all_opaque = False
+            raw_isos = getattr(scene, "isosurfaces", None) or []
+            iso_v_blocks: list[np.ndarray] = []
+            iso_f_blocks: list[np.ndarray] = []
+            iso_cent_blocks: list[np.ndarray] = []
+            vert_offset = 0
+            all_verts_f64: list[np.ndarray] = []
+            min_layer_a = 1.0
+            for iso_m in raw_isos:
+                if not isinstance(iso_m, dict):
+                    continue
+                v_raw = np.asarray(iso_m.get("vertices", []), dtype=np.float64)
+                n_raw = np.asarray(iso_m.get("normals", []), dtype=np.float32)
+                f_raw = np.asarray(iso_m.get("faces", []), dtype=np.uint32)
+                if v_raw.ndim != 2 or v_raw.shape[0] < 3 or f_raw.ndim != 2 or f_raw.shape[0] == 0:
+                    continue
+                if n_raw.shape != v_raw.shape:
+                    continue
+                all_verts_f64.append(v_raw)
+
+            if all_verts_f64:
+                merged_v64 = np.vstack(all_verts_f64) if len(all_verts_f64) > 1 else all_verts_f64[0]
+                iso_org = np.mean(merged_v64, axis=0, dtype=np.float64)
+                self._iso_origin_f64 = iso_org
+                style_spec_map = {
+                    "translucent": (0.35, 32.0, 0.25, 0.0),
+                    "glass": (0.60, 96.0, 0.60, 0.0),
+                    "matte": (0.10, 8.0, 0.04, 0.0),
+                    "glossy": (0.25, 64.0, 0.45, 0.0),
+                    "flat": (0.20, 8.0, 0.0, 1.0),
+                    "studio": (0.30, 32.0, 0.30, 0.0),
+                }
+                for iso_m in raw_isos:
+                    if not isinstance(iso_m, dict):
+                        continue
+                    v_raw = np.asarray(iso_m.get("vertices", []), dtype=np.float64)
+                    n_raw = np.asarray(iso_m.get("normals", []), dtype=np.float32)
+                    f_raw = np.asarray(iso_m.get("faces", []), dtype=np.uint32)
+                    if v_raw.ndim != 2 or v_raw.shape[0] < 3 or f_raw.ndim != 2 or f_raw.shape[0] == 0:
+                        continue
+                    if n_raw.shape != v_raw.shape:
+                        continue
+                    nv_m = int(v_raw.shape[0])
+                    iso_sign = int(iso_m.get("sign", 1))
+                    def_hex = DEFAULT_ISO_POS_COLOR if iso_sign >= 0 else DEFAULT_ISO_NEG_COLOR
+                    ir, ig, ib = _hex_to_rgb01(str(iso_m.get("color", def_hex)))
+                    vis_a = max(0.0, min(1.0, float(iso_m.get("alpha", DEFAULT_ISO_ALPHA))))
+                    if vis_a < 0.005:
+                        continue
+                    two_sided = bool(iso_m.get("two_sided", True))
+                    a_scale = float(iso_m.get("alpha_scale", 1.0))
+                    a_layer = compute_two_sided_layer_alpha(vis_a * a_scale, two_sided=two_sided)
+                    min_layer_a = min(min_layer_a, a_layer)
+                    st_name = str(iso_m.get("style", "translucent")).strip().lower()
+                    rim_def, spow_def, sstr_def, flat_def = style_spec_map.get(st_name, style_spec_map["translucent"])
+                    rim_k = float(iso_m.get("rim_strength", rim_def))
+                    rough_v = float(iso_m.get("roughness", 0.35))
+                    spec_v = float(iso_m.get("specular", 0.40))
+                    if st_name == "flat":
+                        spec_pow, spec_str, is_flat = spow_def, sstr_def, 1.0
+                    else:
+                        spec_pow = max(4.0, min(128.0, 4.0 + (1.0 - max(0.0, min(1.0, rough_v))) * 96.0))
+                        spec_str = max(0.0, min(1.0, spec_v * 1.1)) if "specular" in iso_m else sstr_def
+                        is_flat = flat_def
+
+                    v_rel = (v_raw - iso_org).astype(np.float32)
+                    v_blk = np.empty((nv_m, 15), dtype=np.float32)
+                    v_blk[:, 0:3] = v_rel
+                    v_blk[:, 3:6] = n_raw
+                    v_blk[:, 6] = ir
+                    v_blk[:, 7] = ig
+                    v_blk[:, 8] = ib
+                    v_blk[:, 9] = a_layer
+                    v_blk[:, 10] = rim_k
+                    v_blk[:, 11] = spec_pow
+                    v_blk[:, 12] = spec_str
+                    v_blk[:, 13] = is_flat
+                    v_blk[:, 14] = 1.0 if two_sided else 0.0
+                    iso_v_blocks.append(v_blk)
+
+                    f_shifted = f_raw + np.uint32(vert_offset)
+                    iso_f_blocks.append(f_shifted)
+                    iso_cent_blocks.append(np.mean(v_rel[f_raw], axis=1, dtype=np.float32))
+                    vert_offset += nv_m
+
+            if iso_v_blocks and iso_f_blocks:
+                all_iso_v = np.vstack(iso_v_blocks) if len(iso_v_blocks) > 1 else iso_v_blocks[0]
+                all_iso_f = np.vstack(iso_f_blocks) if len(iso_f_blocks) > 1 else iso_f_blocks[0]
+                all_iso_c = np.vstack(iso_cent_blocks) if len(iso_cent_blocks) > 1 else iso_cent_blocks[0]
+                self._upload_vbo(self._vbo_iso, "_vbo_iso_cap", all_iso_v, gl.GL_STATIC_DRAW)
+                self._iso_faces_u32 = np.ascontiguousarray(all_iso_f, dtype=np.uint32)
+                self._iso_centroids_f32 = np.ascontiguousarray(all_iso_c, dtype=np.float32)
+                self._iso_all_opaque = bool(min_layer_a >= 0.995)
+                rel_tgt_iso = np.asarray(scene.target, dtype=np.float64) - self._iso_origin_f64
+                if self._iso_all_opaque:
+                    sorted_f = self._iso_faces_u32
+                else:
+                    sorted_f = sort_translucent_by_depth(
+                        self._iso_faces_u32,
+                        self._iso_centroids_f32,
+                        rel_tgt_iso,
+                        back,
+                    )
+                self._n_iso_indices = self._upload_ebo(self._ebo_iso, "_ebo_iso_cap", sorted_f, gl.GL_DYNAMIC_DRAW)
+                self._iso_last_sort_back = back.copy()
+                gl.glBindBuffer(gl.GL_ELEMENT_ARRAY_BUFFER, 0)
+            else:
+                self._iso_origin_f64 = np.zeros(3, dtype=np.float64)
+                self._n_iso_indices = 0
+
         has_trans_atoms = self._n_atoms_trans > 1
         has_trans_bonds = self._n_bonds_trans > 1
         has_trans_poly = (self._n_poly_verts // 3) > 1
@@ -2991,45 +3330,87 @@ class AtomicGLViewport(QOpenGLWidget):
         has_atoms_t = self._n_atoms_trans > 1 and self._trans_sphere_arr is not None
         has_bonds_t = self._n_bonds_trans > 1 and self._trans_bond_arr is not None and self._trans_bond_mids is not None
         has_poly_t = (self._n_poly_verts // 3) > 1 and self._poly_tri_arr is not None and self._poly_tri_centroids is not None
+        has_iso_t = (
+            not self._iso_all_opaque
+            and (self._n_iso_indices // 3) > 1
+            and self._iso_faces_u32 is not None
+            and self._iso_centroids_f32 is not None
+        )
         if not (has_atoms_t or has_bonds_t or has_poly_t):
             self._trans_bonds_need_resort = False
-            return
-        dot_thresh = 0.990 if self._interacting else 0.9998
-        cam_unchanged = (
-            self._last_sort_back is not None
-            and float(np.dot(back, self._last_sort_back)) >= dot_thresh
-        )
-        if cam_unchanged and (drag_lod or not self._trans_bonds_need_resort):
+        if not has_iso_t:
+            self._iso_needs_resort = False
+        if not (has_atoms_t or has_bonds_t or has_poly_t or has_iso_t):
             return
         target = self.scene.target
-        if not cam_unchanged:
-            if has_atoms_t:
-                s_sorted = sort_translucent_by_depth(self._trans_sphere_arr, self._trans_sphere_arr[:, 0:3], target, back)
-                gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans)
-                gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, s_sorted.nbytes, s_sorted)
-            if has_poly_t:
-                p_sorted = np.ascontiguousarray(
-                    sort_translucent_by_depth(self._poly_tri_arr, self._poly_tri_centroids, target, back).reshape((-1, 10)),
-                    dtype=np.float32,
-                )
-                gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_poly)
-                gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, p_sorted.nbytes, p_sorted)
-            if has_bonds_t:
-                if drag_lod:
-                    self._trans_bonds_need_resort = True
-                else:
+        bound_vbo = False
+        if has_atoms_t or has_bonds_t or has_poly_t:
+            dot_thresh = 0.990 if self._interacting else 0.9998
+            cam_unchanged = (
+                self._last_sort_back is not None
+                and float(np.dot(back, self._last_sort_back)) >= dot_thresh
+            )
+            if not cam_unchanged:
+                if has_atoms_t:
+                    s_sorted = sort_translucent_by_depth(self._trans_sphere_arr, self._trans_sphere_arr[:, 0:3], target, back)
+                    gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans)
+                    gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, s_sorted.nbytes, s_sorted)
+                    bound_vbo = True
+                if has_poly_t:
+                    p_sorted = np.ascontiguousarray(
+                        sort_translucent_by_depth(self._poly_tri_arr, self._poly_tri_centroids, target, back).reshape((-1, 10)),
+                        dtype=np.float32,
+                    )
+                    gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_poly)
+                    gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, p_sorted.nbytes, p_sorted)
+                    bound_vbo = True
+                if has_bonds_t:
+                    if drag_lod:
+                        self._trans_bonds_need_resort = True
+                    else:
+                        b_sorted = sort_translucent_by_depth(self._trans_bond_arr, self._trans_bond_mids, target, back)
+                        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond_trans)
+                        gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, b_sorted.nbytes, b_sorted)
+                        bound_vbo = True
+                        self._trans_bonds_need_resort = False
+                self._last_sort_back = back.copy()
+            elif not drag_lod and self._trans_bonds_need_resort:
+                if has_bonds_t:
                     b_sorted = sort_translucent_by_depth(self._trans_bond_arr, self._trans_bond_mids, target, back)
                     gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond_trans)
                     gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, b_sorted.nbytes, b_sorted)
-                    self._trans_bonds_need_resort = False
-            self._last_sort_back = back.copy()
-        elif not drag_lod and self._trans_bonds_need_resort:
-            if has_bonds_t:
-                b_sorted = sort_translucent_by_depth(self._trans_bond_arr, self._trans_bond_mids, target, back)
-                gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond_trans)
-                gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, b_sorted.nbytes, b_sorted)
-            self._trans_bonds_need_resort = False
-        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, 0)
+                    bound_vbo = True
+                self._trans_bonds_need_resort = False
+        if bound_vbo:
+            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, 0)
+
+        # Independent depth-sort pass for volumetric isosurface triangles (uint32 EBO)
+        if has_iso_t:
+            n_iso_tri = int(self._iso_faces_u32.shape[0])
+            defer_huge = bool(self._interacting and n_iso_tri > 150_000)
+            iso_thresh = 0.990 if self._interacting else 0.9998
+            iso_cam_unchanged = (
+                self._iso_last_sort_back is not None
+                and float(np.dot(back, self._iso_last_sort_back)) >= iso_thresh
+            )
+            if (not iso_cam_unchanged and not defer_huge) or (not self._interacting and self._iso_needs_resort):
+                rel_tgt_iso = np.asarray(target, dtype=np.float64) - self._iso_origin_f64
+                f_sorted = np.ascontiguousarray(
+                    sort_translucent_by_depth(
+                        self._iso_faces_u32,
+                        self._iso_centroids_f32,
+                        rel_tgt_iso,
+                        back,
+                    ),
+                    dtype=np.uint32,
+                )
+                gl.glBindBuffer(gl.GL_ELEMENT_ARRAY_BUFFER, self._ebo_iso)
+                gl.glBufferSubData(gl.GL_ELEMENT_ARRAY_BUFFER, 0, f_sorted.nbytes, f_sorted)
+                gl.glBindBuffer(gl.GL_ELEMENT_ARRAY_BUFFER, 0)
+                self._iso_last_sort_back = back.copy()
+                self._iso_needs_resort = False
+            elif not iso_cam_unchanged and defer_huge:
+                self._iso_needs_resort = True
 
     def _set_common_uniforms(self, prog: int, px_per_a: float) -> None:
         assert self.scene is not None
@@ -3155,6 +3536,54 @@ class AtomicGLViewport(QOpenGLWidget):
         except Exception:
             gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
             return False
+
+    def _draw_iso_pass(self, px_per_a: float) -> None:
+        assert self.scene is not None
+        gl.glDepthMask(gl.GL_TRUE if self._iso_all_opaque else gl.GL_FALSE)
+        gl.glUseProgram(self._prog_iso)
+        self._set_common_uniforms(self._prog_iso, px_per_a)
+        self._set_light_uniforms(self._prog_iso)
+        iso_org = self._iso_origin_f64
+        rel_tgt_i = np.asarray(self.scene.target, dtype=np.float64) - iso_org
+        gl.glUniform3f(
+            self._uloc(self._prog_iso, "uTarget"),
+            float(rel_tgt_i[0]),
+            float(rel_tgt_i[1]),
+            float(rel_tgt_i[2]),
+        )
+        if self.scene.camera_type == "PERSP":
+            rect = self.frame_rect()
+            cw_i = max(1.0, float(self.width()))
+            ch_i = max(1.0, float(self.height()))
+            fw_i = rect[2] if rect is not None else cw_i
+            fh_i = rect[3] if rect is not None else ch_i
+            cam_pos_i, _ = self.scene.get_persp_camera_params(fw_i, fh_i, self.res_w, self.res_h)
+            rel_cam_i = np.asarray(cam_pos_i, dtype=np.float64) - iso_org
+            gl.glUniform3f(
+                self._uloc(self._prog_iso, "uCamPos"),
+                float(rel_cam_i[0]),
+                float(rel_cam_i[1]),
+                float(rel_cam_i[2]),
+            )
+        if self._n_lights > 0:
+            loc_pi = self._uloc(self._prog_iso, "uLightPosInt")
+            if loc_pi >= 0:
+                rel_lights_i = self._light_pos_int_f64[: self._n_lights].copy()
+                rel_lights_i[:, 0:3] -= iso_org
+                gl.glUniform4fv(loc_pi, self._n_lights, rel_lights_i.astype(np.float32))
+        gl.glBindVertexArray(self._vao_iso)
+        if self._iso_needs_resort and self._interacting and not self._iso_all_opaque:
+            gl.glEnable(gl.GL_CULL_FACE)
+            gl.glCullFace(gl.GL_FRONT)
+            gl.glDrawElements(gl.GL_TRIANGLES, self._n_iso_indices, gl.GL_UNSIGNED_INT, None)
+            gl.glCullFace(gl.GL_BACK)
+            gl.glDrawElements(gl.GL_TRIANGLES, self._n_iso_indices, gl.GL_UNSIGNED_INT, None)
+            gl.glDisable(gl.GL_CULL_FACE)
+        else:
+            gl.glDisable(gl.GL_CULL_FACE)
+            gl.glDrawElements(gl.GL_TRIANGLES, self._n_iso_indices, gl.GL_UNSIGNED_INT, None)
+        gl.glBindVertexArray(0)
+        gl.glDepthMask(gl.GL_TRUE)
 
     def paintGL(self) -> None:
         if not self._gl_ready or self._gl_failed:
@@ -3319,6 +3748,10 @@ class AtomicGLViewport(QOpenGLWidget):
                 gl.glBindVertexArray(self._vao_vec_cone)
                 gl.glDrawArraysInstanced(gl.GL_TRIANGLES, 0, self._n_unit_cone_verts, self._n_vec_cones)
 
+        # 3c. Opaque volumetric isosurfaces (when alpha >= 0.999)
+        if self._n_iso_indices > 0 and self._prog_iso and self._iso_all_opaque:
+            self._draw_iso_pass(px_per_a)
+
         # 4. Depth-tested radial glow billboards (depth write off; emitter center sits ahead of glow plane)
         if self._n_glows > 0 and self._prog_glow:
             gl.glDepthMask(gl.GL_FALSE)
@@ -3358,6 +3791,10 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glBindVertexArray(self._vao_poly)
             gl.glDrawArrays(gl.GL_TRIANGLES, 0, self._n_poly_verts)
             gl.glDepthMask(gl.GL_TRUE)
+
+        # 6b. Volumetric isosurfaces (two-sided depth-sorted translucent pass with float64 origin offset)
+        if self._n_iso_indices > 0 and self._prog_iso and not self._iso_all_opaque:
+            self._draw_iso_pass(px_per_a)
 
         # 7. Depth-of-Field (Bokeh) 1/4-res max-CoC tile prepass + fullscreen gather
         if fbo_bound and vp_rect is not None:
@@ -3765,17 +4202,17 @@ class AtomicGLViewport(QOpenGLWidget):
             and not any((
                 self._vao_sphere, self._vao_sphere_trans, self._vao_bond, self._vao_bond_trans,
                 self._vao_vec_shaft, self._vao_vec_cone,
-                self._vao_lines, self._vao_poly, self._vao_bg, self._vao_glow,
+                self._vao_lines, self._vao_poly, self._vao_iso, self._vao_bg, self._vao_glow,
                 self._vbo_sphere, self._vbo_sphere_trans, self._vbo_bond, self._vbo_bond_trans,
                 self._vbo_unit_cyl, self._vbo_unit_cone, self._vbo_vec_shaft, self._vbo_vec_cone,
-                self._vbo_lines, self._vbo_poly, self._vbo_glow,
+                self._vbo_lines, self._vbo_poly, self._vbo_iso, self._ebo_iso, self._vbo_glow,
                 self._vbo_sphere_cap, self._vbo_sphere_trans_cap,
                 self._vbo_bond_cap, self._vbo_bond_trans_cap,
                 self._vbo_vec_shaft_cap, self._vbo_vec_cone_cap,
-                self._vbo_lines_cap, self._vbo_poly_cap, self._vbo_glow_cap,
+                self._vbo_lines_cap, self._vbo_poly_cap, self._vbo_iso_cap, self._ebo_iso_cap, self._vbo_glow_cap,
                 self._fbo_dof, self._tex_dof_color, self._tex_dof_depth,
                 self._fbo_coc, self._tex_coc_tile, self._tex_custom_bg,
-                self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly, self._prog_vec_mesh, self._prog_bg,
+                self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly, self._prog_vec_mesh, self._prog_iso, self._prog_bg,
                 self._prog_bg_img, self._prog_glow, self._prog_coc, self._prog_dof,
             ))
         ):
@@ -3786,21 +4223,21 @@ class AtomicGLViewport(QOpenGLWidget):
                 v for v in (
                     self._vao_sphere, self._vao_sphere_trans, self._vao_bond, self._vao_bond_trans,
                     self._vao_vec_shaft, self._vao_vec_cone,
-                    self._vao_lines, self._vao_poly, self._vao_bg, self._vao_glow,
+                    self._vao_lines, self._vao_poly, self._vao_iso, self._vao_bg, self._vao_glow,
                 ) if v
             ]
             vbos = [
                 v for v in (
                     self._vbo_sphere, self._vbo_sphere_trans, self._vbo_bond, self._vbo_bond_trans,
                     self._vbo_unit_cyl, self._vbo_unit_cone, self._vbo_vec_shaft, self._vbo_vec_cone,
-                    self._vbo_lines, self._vbo_poly, self._vbo_glow,
+                    self._vbo_lines, self._vbo_poly, self._vbo_iso, self._ebo_iso, self._vbo_glow,
                 ) if v
             ]
             fbos = [f for f in (self._fbo_dof, self._fbo_coc) if f]
             texs = [t for t in (self._tex_dof_color, self._tex_dof_depth, self._tex_coc_tile, self._tex_custom_bg) if t]
             progs = [
                 p for p in (
-                    self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly, self._prog_vec_mesh,
+                    self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly, self._prog_vec_mesh, self._prog_iso,
                     self._prog_bg, self._prog_bg_img, self._prog_glow, self._prog_coc, self._prog_dof,
                 ) if p
             ]
@@ -3834,7 +4271,7 @@ class AtomicGLViewport(QOpenGLWidget):
                     pass
             self._vao_sphere = self._vao_sphere_trans = self._vao_bond = self._vao_bond_trans = 0
             self._vao_vec_shaft = self._vao_vec_cone = 0
-            self._vao_lines = self._vao_poly = self._vao_bg = self._vao_glow = 0
+            self._vao_lines = self._vao_poly = self._vao_iso = self._vao_bg = self._vao_glow = 0
             self._vbo_sphere = self._vbo_sphere_trans = self._vbo_bond = self._vbo_bond_trans = 0
             self._vbo_unit_cyl = self._vbo_unit_cone = self._vbo_vec_shaft = self._vbo_vec_cone = 0
             self._n_unit_cyl_verts = self._n_unit_cone_verts = 0
@@ -3842,14 +4279,20 @@ class AtomicGLViewport(QOpenGLWidget):
             self._vbo_sphere_cap = self._vbo_sphere_trans_cap = 0
             self._vbo_bond_cap = self._vbo_bond_trans_cap = 0
             self._vbo_vec_shaft_cap = self._vbo_vec_cone_cap = 0
-            self._vbo_lines = self._vbo_poly = self._vbo_glow = 0
-            self._vbo_lines_cap = self._vbo_poly_cap = self._vbo_glow_cap = 0
+            self._vbo_lines = self._vbo_poly = self._vbo_iso = self._ebo_iso = self._vbo_glow = 0
+            self._vbo_lines_cap = self._vbo_poly_cap = self._vbo_iso_cap = self._ebo_iso_cap = self._vbo_glow_cap = 0
+            self._n_iso_indices = 0
+            self._iso_faces_u32 = None
+            self._iso_centroids_f32 = None
+            self._iso_last_sort_back = None
+            self._iso_needs_resort = False
+            self._iso_all_opaque = False
             self._trans_bonds_need_resort = False
             self._fbo_dof = self._tex_dof_color = self._tex_dof_depth = self._tex_custom_bg = 0
             self._dof_fbo_size = (0, 0)
             self._fbo_coc = self._tex_coc_tile = 0
             self._coc_fbo_size = (0, 0)
-            self._prog_sphere = self._prog_bond = self._prog_flat = self._prog_poly = self._prog_vec_mesh = 0
+            self._prog_sphere = self._prog_bond = self._prog_flat = self._prog_poly = self._prog_vec_mesh = self._prog_iso = 0
             self._prog_bg = self._prog_bg_img = self._prog_glow = self._prog_coc = self._prog_dof = 0
             self._uniform_locs.clear()
             self._gl_ready = False

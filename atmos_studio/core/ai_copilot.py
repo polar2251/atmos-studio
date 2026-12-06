@@ -723,7 +723,8 @@ Allowed action objects:
 13. {"action": "step_trajectory", "frame": "first"|"last"|"next"|"prev"|int}
 14. {"action": "set_annotations", "clear": bool, "items": [{"type": "distance"|"angle"|"tilt"|"dihedral"|"caption", "indices": [0, 1], "axis": "z", "label": "optional", "text": "caption", "pos": "auto|top-right|top-left|bottom-right|bottom-left"}]}
 15. {"action": "load_sample", "sample": "cu_bulk"|"water_box"|"co_pt111"|"ch3oh_cu111"|"hbond_ring"|"batio3_perovskite"|"mos2_hex"|"neb_diffusion"|"li2mno3_specimen"|"lips_md"|"con4_sac"|"fe_forces_mag"}
-16. {"action": "undo"} / {"action": "redo"} / {"action": "copy_image"} / {"action": "render_high_res"} / {"action": "render_top_side"}"""
+16. {"action": "set_isosurface", "enabled": bool, "file": str, "source": str, "format": "auto"|"cube"|"chgcar"|"vasp"|"locpot"|"elfcar"|"aeccar", "isovalue": float, "dual": bool, "alpha": 0.0..1.0, "pos_color": "#RRGGBB", "neg_color": "#RRGGBB", "style": "translucent"|"glass"|"matte"|"glossy"|"flat"|"studio", "stride": int, "normalize_volume": bool}
+17. {"action": "undo"} / {"action": "redo"} / {"action": "copy_image"} / {"action": "render_high_res"} / {"action": "render_top_side"}"""
 
 
 def load_studio_agent_skill() -> str:
@@ -808,13 +809,18 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         "--vector-min-norm", "--vector-max-len", "--vector-shaft-radius", "--vector-head-radius",
         "--vector-head-fraction", "--vector-vmin", "--vector-vmax", "--slice", "--slice-depth",
         "--z-colormap", "--format", "--type-map", "--lammps-style", "--index", "--blender", "--backend",
+        "--isosurface", "--isovalue", "--iso-alpha", "--iso-pos-color", "--iso-neg-color",
+        "--iso-style", "--iso-source", "--iso-format", "--iso-stride", "--iso-step",
     }
     multi_opts = {
         "--center-element", "--focus-element", "--light-element",
         "--atom-color", "--atom-material", "--atom-style-override",
         "--measure", "--tilt", "--caption",
     }
-    flag_opts = {"--no-cell", "--fit-view", "--no-wrap", "--raw-rgba", "--legend", "--depth-fog", "--z-depth-fade"}
+    flag_opts = {
+        "--no-cell", "--fit-view", "--no-wrap", "--raw-rgba", "--legend", "--depth-fog", "--z-depth-fade",
+        "--iso-dual", "--no-iso-dual", "--iso-normalize-volume", "--no-iso-normalize-volume",
+    }
 
     pos_args: list[str] = []
     parsed_single: dict[str, str] = {}
@@ -1084,6 +1090,49 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         if len(vec_act) > 1:
             actions.append(vec_act)
 
+    iso_cli_keys = (
+        "--isosurface", "--isovalue", "--iso-alpha", "--iso-pos-color", "--iso-neg-color",
+        "--iso-style", "--iso-source", "--iso-format", "--iso-stride", "--iso-step",
+    )
+    iso_flag_keys = ("--iso-dual", "--no-iso-dual", "--iso-normalize-volume", "--no-iso-normalize-volume")
+    if any(k in parsed_single for k in iso_cli_keys) or any(k in flags for k in iso_flag_keys):
+        iso_act: dict[str, Any] = {"action": "set_isosurface"}
+        if "--isosurface" in parsed_single:
+            raw_ip = parsed_single["--isosurface"].strip()
+            if raw_ip.lower() == "none":
+                iso_act["enabled"] = False
+            else:
+                iso_act["enabled"] = True
+                iso_act["file"] = raw_ip
+        else:
+            iso_act["enabled"] = True
+        if "--isovalue" in parsed_single:
+            iso_act["isovalue"] = _parse_cli_finite_float(parsed_single["--isovalue"], "--isovalue")
+        if "--iso-alpha" in parsed_single:
+            iso_act["alpha"] = _parse_cli_finite_float(parsed_single["--iso-alpha"], "--iso-alpha")
+        if "--iso-pos-color" in parsed_single:
+            iso_act["pos_color"] = parsed_single["--iso-pos-color"].strip()
+        if "--iso-neg-color" in parsed_single:
+            iso_act["neg_color"] = parsed_single["--iso-neg-color"].strip()
+        if "--iso-style" in parsed_single:
+            iso_act["style"] = parsed_single["--iso-style"].strip().lower()
+        if "--iso-source" in parsed_single:
+            iso_act["source"] = parsed_single["--iso-source"].strip()
+        if "--iso-format" in parsed_single:
+            iso_act["format"] = parsed_single["--iso-format"].strip().lower()
+        for sk in ("--iso-stride", "--iso-step"):
+            if sk in parsed_single:
+                iso_act["stride"] = int(round(_parse_cli_finite_float(parsed_single[sk], sk)))
+        if "--iso-dual" in flags:
+            iso_act["dual"] = True
+        elif "--no-iso-dual" in flags:
+            iso_act["dual"] = False
+        if "--iso-normalize-volume" in flags:
+            iso_act["normalize_volume"] = True
+        elif "--no-iso-normalize-volume" in flags:
+            iso_act["normalize_volume"] = False
+        actions.append(iso_act)
+
     if "--measure" in parsed_multi or "--tilt" in parsed_multi or "--caption" in parsed_multi:
         from atmos_studio.core.measurements import parse_cli_annotation_specs
 
@@ -1316,6 +1365,34 @@ def validate_ai_actions_payload(actions: list[dict[str, Any]]) -> list[dict[str,
                 rf = act["frame"]
                 if str(rf).lower() not in ("first", "last", "next", "prev"):
                     _parse_action_int(rf, "step_trajectory.frame")
+        elif kind == "set_isosurface":
+            if "isovalue" in act and act["isovalue"] is not None:
+                iso_v = _parse_finite_action_float(act["isovalue"], "set_isosurface.isovalue")
+                if iso_v == 0.0:
+                    raise ValueError("Action field 'set_isosurface.isovalue' must be non-zero.")
+            if "alpha" in act and act["alpha"] is not None:
+                av = _parse_finite_action_float(act["alpha"], "set_isosurface.alpha")
+                if not (0.0 <= av <= 1.0):
+                    raise ValueError(f"Action field 'set_isosurface.alpha' must be in [0, 1], got {av}.")
+            for ck in ("pos_color", "color_pos", "neg_color", "color_neg"):
+                if ck in act and act[ck] is not None:
+                    cs = str(act[ck]).strip()
+                    if not _HEX_COLOR_RE.fullmatch(cs):
+                        raise ValueError(f"Action field 'set_isosurface.{ck}' must be #RRGGBB, got {act[ck]!r}.")
+            for sk in ("step", "stride", "downsample"):
+                if sk in act and act[sk] is not None:
+                    sv = _parse_action_int(act[sk], f"set_isosurface.{sk}")
+                    if sv < 1:
+                        raise ValueError(f"Action field 'set_isosurface.{sk}' must be >= 1, got {sv}.")
+            for st_k in ("style", "finish"):
+                if st_k in act and act[st_k] is not None:
+                    st_val = str(act[st_k]).strip().lower()
+                    if st_val not in ("translucent", "glass", "matte", "glossy", "flat", "studio"):
+                        raise ValueError(f"Unsupported isosurface style {act[st_k]!r}.")
+            if "format" in act and act["format"] is not None:
+                fmt_val = str(act["format"]).strip().lower()
+                if fmt_val not in ("auto", "cube", "chgcar", "vasp", "locpot", "elfcar", "aeccar"):
+                    raise ValueError(f"Unsupported volumetric format {act['format']!r}.")
         validated.append(act)
     return validated
 

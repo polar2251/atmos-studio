@@ -47,6 +47,7 @@ from PySide6.QtGui import (
     QValidator,
 )
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -80,7 +81,11 @@ from atmos_studio import __version__ as _ATMOS_VERSION
 from atmos_studio.cli import _collect_style_files
 from atmos_studio.core import (
     build_bug_report_payload,
+    DEFAULT_ISO_ALPHA,
+    DEFAULT_ISO_NEG_COLOR,
+    DEFAULT_ISO_POS_COLOR,
     extract_input_path,
+    ISO_STYLES,
     JOURNAL_PRESETS,
     parse_cycles_sample_progress,
     REPORT_EMAIL,
@@ -2908,12 +2913,138 @@ class UiBuildersMixin:
         lay.addWidget(self.sec_vectors)
 
         self.sec_isosurfaces = self._reg_scale(CollapsibleSection("Isosurfaces", expanded=False))
-        lbl_iso_info = QLabel(
-            "Volumetric .cube and VASP grid controls (CHGCAR / LOCPOT / ELFCAR) activate when volumetric grid data is loaded."
-        )
-        lbl_iso_info.setObjectName("MutedLabel")
-        lbl_iso_info.setWordWrap(True)
-        self.sec_isosurfaces.body_layout.addWidget(lbl_iso_info)
+        iso_l = QGridLayout()
+        iso_l.setContentsMargins(0, 0, 0, 0)
+        iso_l.setSpacing(5)
+        iso_l.setColumnStretch(1, 1)
+
+        iso_l.addWidget(QLabel("Grid"), 0, 0)
+        self.lbl_iso_file = QLabel("No grid loaded")
+        self.lbl_iso_file.setObjectName("MutedLabel")
+        self.lbl_iso_file.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lbl_iso_file.setMinimumWidth(0)
+        self.btn_iso_load = QPushButton("Load...")
+        self.btn_iso_load.setProperty("compact", "true")
+        self.btn_iso_load.setMinimumWidth(44)
+        self.btn_iso_load.setToolTip("Load volumetric .cube or VASP CHGCAR/AECCAR*/LOCPOT/ELFCAR grid")
+        self.btn_iso_load.clicked.connect(self._on_browse_iso_grid)
+        iso_l.addWidget(self.lbl_iso_file, 0, 1)
+        iso_l.addWidget(self.btn_iso_load, 0, 2)
+
+        self.lbl_iso_status = QLabel("Open .cube / CHGCAR or click Load...")
+        self.lbl_iso_status.setObjectName("MutedLabel")
+        self.lbl_iso_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lbl_iso_status.setMinimumWidth(0)
+        iso_l.addWidget(self.lbl_iso_status, 1, 0, 1, 3)
+
+        iso_l.addWidget(QLabel("Show"), 2, 0)
+        self.chk_iso_enabled = QCheckBox("Enabled")
+        self.chk_iso_enabled.setToolTip("Show volumetric isosurface mesh")
+        self.chk_iso_enabled.toggled.connect(self._on_iso_params_changed)
+        iso_l.addWidget(self.chk_iso_enabled, 2, 1, 1, 2)
+
+        iso_l.addWidget(QLabel("Source"), 3, 0)
+        self.combo_iso_source = StyledComboBox()
+        self.combo_iso_source.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_iso_source.setMinimumContentsLength(6)
+        self.combo_iso_source.addItems(["total"])
+        self.combo_iso_source.setToolTip("Scalar field channel (total, spin/diff, up, down, mx/my/mz, MO)")
+        self.combo_iso_source.currentTextChanged.connect(self._on_iso_params_changed)
+        iso_l.addWidget(self.combo_iso_source, 3, 1, 1, 2)
+
+        iso_l.addWidget(QLabel("Lobes"), 4, 0)
+        self.combo_iso_lobes = StyledComboBox()
+        self.combo_iso_lobes.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_iso_lobes.setMinimumContentsLength(6)
+        self.combo_iso_lobes.addItems(["+ only", "- only", "+/- dual"])
+        self.combo_iso_lobes.setToolTip("Render positive lobe, negative lobe, or dual +/- signed lobes")
+        self.combo_iso_lobes.currentTextChanged.connect(self._on_iso_params_changed)
+        iso_l.addWidget(self.combo_iso_lobes, 4, 1, 1, 2)
+
+        iso_l.addWidget(QLabel("Iso"), 5, 0)
+        self.spin_iso_value = QDoubleSpinBox()
+        self.spin_iso_value.setRange(1e-6, 1e6)
+        self.spin_iso_value.setDecimals(5)
+        self.spin_iso_value.setSingleStep(0.005)
+        self.spin_iso_value.setStepType(QAbstractSpinBox.StepType.AdaptiveDecimalStepType)
+        self.spin_iso_value.setValue(0.02)
+        self.spin_iso_value.setProperty("compact", "true")
+        self.spin_iso_value.setMinimumWidth(64)
+        self.spin_iso_value.setToolTip("Isovalue magnitude (e/A^3, eV, or a.u.)")
+        self.spin_iso_value.valueChanged.connect(self._on_iso_value_spin_changed)
+        iso_l.addWidget(self.spin_iso_value, 5, 1, 1, 2)
+
+        iso_l.addWidget(QLabel("Opacity"), 6, 0)
+        self.slider_iso_alpha = SleekSlider(Qt.Orientation.Horizontal, default_value=int(round(DEFAULT_ISO_ALPHA * 100)))
+        self.slider_iso_alpha.setRange(5, 100)
+        self.slider_iso_alpha.setValue(int(round(DEFAULT_ISO_ALPHA * 100)))
+        self.slider_iso_alpha.setMinimumWidth(60)
+        self.slider_iso_alpha.valueChanged.connect(self._on_iso_alpha_changed)
+        self.slider_iso_alpha.sliderReleased.connect(self._on_iso_alpha_released)
+        self.lbl_iso_alpha = self._reg_scale(ClickToEditValueLabel(f"{int(round(DEFAULT_ISO_ALPHA * 100))}%"))
+        self.lbl_iso_alpha.setMinimumWidth(40)
+        self.lbl_iso_alpha.value_entered.connect(self._on_iso_alpha_entered)
+        self.lbl_iso_alpha.reset_requested.connect(self._on_iso_alpha_reset)
+        iso_l.addWidget(self.slider_iso_alpha, 6, 1)
+        iso_l.addWidget(self.lbl_iso_alpha, 6, 2)
+
+        iso_l.addWidget(QLabel("+ Color"), 7, 0)
+        self.btn_iso_pos_color = QPushButton(DEFAULT_ISO_POS_COLOR)
+        self.btn_iso_pos_color.setProperty("compact", "true")
+        self.btn_iso_pos_color.setToolTip("Positive lobe color (#RRGGBB)")
+        self.btn_iso_pos_color.clicked.connect(self._on_pick_iso_pos_color)
+        self.btn_reset_iso_pos_color = QPushButton()
+        self.btn_reset_iso_pos_color.setProperty("compact", "true")
+        self.btn_reset_iso_pos_color.setFixedSize(26, 26)
+        self.btn_reset_iso_pos_color.setIcon(_make_circular_arrow_icon(14, clockwise=False))
+        self.btn_reset_iso_pos_color.setToolTip(f"Reset positive lobe color to {DEFAULT_ISO_POS_COLOR}")
+        self.btn_reset_iso_pos_color.clicked.connect(self._on_reset_iso_pos_color)
+        iso_l.addWidget(self.btn_iso_pos_color, 7, 1)
+        iso_l.addWidget(self.btn_reset_iso_pos_color, 7, 2)
+
+        iso_l.addWidget(QLabel("- Color"), 8, 0)
+        self.btn_iso_neg_color = QPushButton(DEFAULT_ISO_NEG_COLOR)
+        self.btn_iso_neg_color.setProperty("compact", "true")
+        self.btn_iso_neg_color.setToolTip("Negative lobe color (#RRGGBB)")
+        self.btn_iso_neg_color.clicked.connect(self._on_pick_iso_neg_color)
+        self.btn_reset_iso_neg_color = QPushButton()
+        self.btn_reset_iso_neg_color.setProperty("compact", "true")
+        self.btn_reset_iso_neg_color.setFixedSize(26, 26)
+        self.btn_reset_iso_neg_color.setIcon(_make_circular_arrow_icon(14, clockwise=False))
+        self.btn_reset_iso_neg_color.setToolTip(f"Reset negative lobe color to {DEFAULT_ISO_NEG_COLOR}")
+        self.btn_reset_iso_neg_color.clicked.connect(self._on_reset_iso_neg_color)
+        iso_l.addWidget(self.btn_iso_neg_color, 8, 1)
+        iso_l.addWidget(self.btn_reset_iso_neg_color, 8, 2)
+
+        iso_l.addWidget(QLabel("Finish"), 9, 0)
+        self.combo_iso_style = StyledComboBox()
+        self.combo_iso_style.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_iso_style.setMinimumContentsLength(6)
+        self.combo_iso_style.addItems(list(ISO_STYLES))
+        self.combo_iso_style.setToolTip("Isosurface surface shading preset")
+        self.combo_iso_style.currentTextChanged.connect(self._on_iso_appearance_changed)
+        iso_l.addWidget(self.combo_iso_style, 9, 1, 1, 2)
+
+        iso_l.addWidget(QLabel("Stride"), 10, 0)
+        iso_step_row = QHBoxLayout()
+        iso_step_row.setContentsMargins(0, 0, 0, 0)
+        iso_step_row.setSpacing(6)
+        self.spin_iso_stride = QSpinBox()
+        self.spin_iso_stride.setRange(1, 8)
+        self.spin_iso_stride.setValue(1)
+        self.spin_iso_stride.setProperty("compact", "true")
+        self.spin_iso_stride.setMinimumWidth(44)
+        self.spin_iso_stride.setToolTip("Grid downsample stride (>= 1)")
+        self.spin_iso_stride.valueChanged.connect(self._on_iso_params_changed)
+        self.chk_iso_norm_vol = QCheckBox("÷ Vol")
+        self.chk_iso_norm_vol.setChecked(True)
+        self.chk_iso_norm_vol.setToolTip("Divide volumetric scalar field by cell volume V_cell")
+        self.chk_iso_norm_vol.toggled.connect(self._on_iso_norm_vol_toggled)
+        iso_step_row.addWidget(self.spin_iso_stride, 1)
+        iso_step_row.addWidget(self.chk_iso_norm_vol, 0)
+        iso_l.addLayout(iso_step_row, 10, 1, 1, 2)
+
+        self.sec_isosurfaces.body_layout.addLayout(iso_l)
         lay.addWidget(self.sec_isosurfaces)
 
         self.sec_supercell = self._reg_scale(CollapsibleSection("Supercell", expanded=False))

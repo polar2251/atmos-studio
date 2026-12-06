@@ -158,6 +158,19 @@ class RenderControllerMixin:
         cmap_val = self.combo_z_colormap.currentText().strip().lower() if hasattr(self, "combo_z_colormap") else "none"
         poly_alpha_val = int(self.slider_poly_alpha.value()) if hasattr(self, "slider_poly_alpha") else 36
         vec_cfg_val = self._current_vectors_cfg() if hasattr(self, "_current_vectors_cfg") else {}
+        iso_cfg_val = self._current_isosurfaces_cfg() if hasattr(self, "_current_isosurfaces_cfg") else {}
+        iso_sig = [
+            (
+                int(m.get("sign", 1)),
+                int(m.get("vertex_count", len(m.get("vertices", [])))),
+                int(m.get("face_count", len(m.get("faces", [])))),
+                str(m.get("color", "")),
+                round(float(m.get("alpha", 0.45)), 3),
+                str(m.get("style", "")),
+            )
+            for m in (sc.get("isosurfaces") or [])
+            if isinstance(m, dict)
+        ]
         geom_payload = [
             self._structure_version,
             str(base_style_path),
@@ -171,6 +184,8 @@ class RenderControllerMixin:
             cmap_val,
             poly_alpha_val,
             vec_cfg_val,
+            iso_cfg_val,
+            iso_sig,
             b_mode,
             b_col,
             round(r_scale, 4),
@@ -210,6 +225,8 @@ class RenderControllerMixin:
             "dof",
             "annotations",
             "vectors",
+            "isosurfaces",
+            "volumetric",
         ):
             val = snap.get(key)
             if val is not None:
@@ -424,9 +441,14 @@ class RenderControllerMixin:
             if hasattr(self, "_has_nondefault_vectors_ui")
             else False
         )
+        iso_mod = (
+            (self._has_nondefault_isosurfaces_ui() or bool(getattr(self, "_loaded_style_had_isosurfaces", False)))
+            if hasattr(self, "_has_nondefault_isosurfaces_ui")
+            else False
+        )
         cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
         key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
-        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or cell_override or key_light_mod:
+        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or iso_mod or cell_override or key_light_mod:
             tmp_fd, tmp_name = tempfile.mkstemp(prefix="atomic_qt_style_", suffix=".json")
             os.close(tmp_fd)
             sp = Path(tmp_name)
@@ -1109,9 +1131,14 @@ class RenderControllerMixin:
             if hasattr(self, "_has_nondefault_vectors_ui")
             else False
         )
+        iso_mod = (
+            (self._has_nondefault_isosurfaces_ui() or bool(getattr(self, "_loaded_style_had_isosurfaces", False)))
+            if hasattr(self, "_has_nondefault_isosurfaces_ui")
+            else False
+        )
         cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
         key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
-        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or cell_override or key_light_mod:
+        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or iso_mod or cell_override or key_light_mod:
             st_p = Path(self._preview_tmp_dir.name) / "batch_style.json"
             st_p.write_text(json.dumps(self._resolve_style_dict(for_dark_bg=save_dark_cell), indent=2), encoding="utf-8")
             eff_style = str(st_p)

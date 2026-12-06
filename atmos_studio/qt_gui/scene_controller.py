@@ -31,15 +31,24 @@ from atmos_studio.core import (
     compute_atom_alphas,
     compute_depth_fade_alphas,
     compute_selection_measurement,
+    DEFAULT_ISO_ALPHA,
+    DEFAULT_ISO_NEG_COLOR,
+    DEFAULT_ISO_POS_COLOR,
     DEFAULT_MAGMOM_COLOR,
     DEFAULT_VECTOR_COLOR,
+    encode_isosurface_mesh_payload,
     extract_input_path,
+    extract_isosurfaces_from_grid,
     find_neighbor_atoms,
     format_input_display,
+    is_volumetric_file,
     JOURNAL_PRESETS,
+    load_volumetric_grid,
     MATERIAL_FINISH_PRESETS,
+    resolve_iso_style_params,
     resolve_vector_field_from_structure,
     SchemaValidationError,
+    tile_isosurface_meshes,
     upgrade_legacy_dict,
     validate_style_dict,
     validate_view_dict,
@@ -232,6 +241,26 @@ class SceneControllerMixin:
         elif is_explicit_style:
             self._apply_vectors_style_dict(None, partial=False)
 
+        raw_iso_cfg = style_dict.get("isosurfaces")
+        if isinstance(raw_iso_cfg, list):
+            iso_specs = [s for s in raw_iso_cfg if isinstance(s, dict)]
+            iso_cfg = next(
+                (s for s in iso_specs if bool(s.get("enabled", True))),
+                iso_specs[0] if iso_specs else None,
+            )
+        elif isinstance(raw_iso_cfg, dict):
+            iso_cfg = raw_iso_cfg
+        else:
+            iso_cfg = None
+        if is_explicit_style:
+            self._loaded_style_had_isosurfaces = isinstance(iso_cfg, dict)
+        elif isinstance(iso_cfg, dict):
+            self._loaded_style_had_isosurfaces = True
+        if isinstance(iso_cfg, dict):
+            self._apply_isosurfaces_style_dict(iso_cfg, partial=not is_explicit_style)
+        elif is_explicit_style:
+            self._apply_isosurfaces_style_dict(None, partial=False)
+
     def _apply_loaded_view_state(self, view_path_str: str) -> None:
         """Sync GUI resolution, DOF controls, and PERSP overlay behavior from a ``view.json`` file."""
         vp_file = Path(view_path_str).expanduser()
@@ -410,7 +439,7 @@ class SceneControllerMixin:
             self,
             "Select Atomic Structure",
             "",
-            "Structure files (*.cif *.vasp *.xyz *.extxyz *.data *.lmp *.json POSCAR CONTCAR);;All files (*.*)",
+            "Structure files (*.cif *.vasp *.xyz *.extxyz *.data *.lmp *.json *.cube *.cub POSCAR CONTCAR CHGCAR* AECCAR* LOCPOT* ELFCAR*);;All files (*.*)",
         )
         if path:
             self.entry_output.setText(str(Path(path).with_suffix(".png")))
@@ -543,6 +572,12 @@ class SceneControllerMixin:
         self._ai_style_overrides.clear()
         self._loaded_style_had_vectors = False
         self._apply_vectors_style_dict(None, partial=False)
+        self._loaded_style_had_isosurfaces = False
+        self._volumetric_grid = None
+        self._iso_file_path = ""
+        self._iso_style_extra = {}
+        self._preextracted_isosurfaces = []
+        self._apply_isosurfaces_style_dict(None, partial=False)
         self._annotations.clear()
         self._custom_atom_colors.clear()
         self._custom_atom_materials.clear()
@@ -555,6 +590,9 @@ class SceneControllerMixin:
         self._trajectory_index = 0
         self._base_structure_cache = dict(frames[0])
         self._structure_cache = dict(frames[0])
+        raw_pre_isos = frames[0].get("isosurfaces")
+        if isinstance(raw_pre_isos, list) and raw_pre_isos:
+            self._preextracted_isosurfaces = copy.deepcopy(raw_pre_isos)
         self._refresh_vector_sources_combo()
         self._structure_version += 1
         self._written_struct_version = -1
@@ -575,12 +613,35 @@ class SceneControllerMixin:
         raw_style = self._resolve_raw_style_dict()
         syms0 = self._structure_cache.get("symbols", [])
         sl0 = self._structure_cache.get("site_labels")
+        if is_volumetric_file(req_path) or isinstance(self._structure_cache.get("volumetric"), dict):
+            if is_volumetric_file(req_path):
+                self._load_volumetric_grid_into_state(req_path, enable_by_default=(raw_style.get("isosurfaces") is None))
         self._apply_loaded_style_state(
             raw_style,
             syms=syms0,
             site_labels=sl0,
             is_explicit_style=self._explicit_style_active,
         )
+        if self._volumetric_grid is None and isinstance(raw_style.get("isosurfaces"), (dict, list)):
+            st_iso = raw_style["isosurfaces"]
+            if isinstance(st_iso, list):
+                st_specs = [s for s in st_iso if isinstance(s, dict)]
+                first_st = next((s for s in st_specs if bool(s.get("enabled", True))), st_specs[0] if st_specs else {})
+            else:
+                first_st = st_iso if isinstance(st_iso, dict) else {}
+            st_file = str((first_st or {}).get("file") or "").strip()
+            if st_file:
+                cand_iso = Path(st_file).expanduser()
+                if not cand_iso.is_absolute():
+                    cand_iso = Path(req_path).expanduser().parent / cand_iso
+                if cand_iso.is_file():
+                    self._load_volumetric_grid_into_state(str(cand_iso), enable_by_default=bool(first_st.get("enabled", True)))
+        if self._volumetric_grid is None and self._preextracted_isosurfaces and raw_style.get("isosurfaces") is None and hasattr(self, "chk_iso_enabled"):
+            self.chk_iso_enabled.blockSignals(True)
+            self.chk_iso_enabled.setChecked(True)
+            self.chk_iso_enabled.blockSignals(False)
+            self._refresh_iso_ui_controls()
+        self._extract_isosurfaces_into_cache(refresh_vp=False)
 
         pend_view = self._pending_view_path
         self._pending_view_path = None
@@ -732,6 +793,30 @@ class SceneControllerMixin:
                         vec_cfg.pop("vmax", None)
                     if "source" not in cur_v:
                         vec_cfg.pop("source", None)
+        if hasattr(self, "chk_iso_enabled"):
+            had_base_isos = "isosurfaces" in data
+            if self._has_nondefault_isosurfaces_ui() or had_base_isos or bool(getattr(self, "_loaded_style_had_isosurfaces", False)):
+                cur_iso = self._current_isosurfaces_cfg()
+                if isinstance(data.get("isosurfaces"), list) and data["isosurfaces"]:
+                    t_idx = next(
+                        (i for i, item in enumerate(data["isosurfaces"]) if isinstance(item, dict) and bool(item.get("enabled", True))),
+                        0,
+                    )
+                    first_i = dict(data["isosurfaces"][t_idx]) if isinstance(data["isosurfaces"][t_idx], dict) else {}
+                    first_i.update(cur_iso)
+                    first_i.pop("step", None)
+                    first_i.pop("downsample", None)
+                    if not cur_iso.get("file"):
+                        first_i.pop("file", None)
+                    data["isosurfaces"][t_idx] = first_i
+                else:
+                    iso_cfg = dict(data.get("isosurfaces")) if isinstance(data.get("isosurfaces"), dict) else {}
+                    iso_cfg.update(cur_iso)
+                    iso_cfg.pop("step", None)
+                    iso_cfg.pop("downsample", None)
+                    if not cur_iso.get("file"):
+                        iso_cfg.pop("file", None)
+                    data["isosurfaces"] = iso_cfg
         if hasattr(self, "chk_show_cell"):
             data.setdefault("cell", {})["enabled"] = bool(self.chk_show_cell.isChecked())
         if self._key_light_azimuth is not None and self._key_light_elevation is not None:
@@ -1676,6 +1761,491 @@ class SceneControllerMixin:
     def _on_vector_scale_released(self) -> None:
         self._record_history_snapshot()
         self._request_blender_preview()
+
+    # ------------------------------------------------------------------
+    # Volumetric Isosurfaces UI & fast in-place mesh / appearance sync
+    # ------------------------------------------------------------------
+    def _has_nondefault_isosurfaces_ui(self) -> bool:
+        if not hasattr(self, "chk_iso_enabled"):
+            return False
+        if self.chk_iso_enabled.isChecked() or bool(getattr(self, "_iso_file_path", "").strip()):
+            return True
+        if getattr(self, "_volumetric_grid", None) is not None:
+            return True
+        if bool(getattr(self, "_iso_pos_color", "").strip()) or bool(getattr(self, "_iso_neg_color", "").strip()):
+            return True
+        if hasattr(self, "slider_iso_alpha") and self.slider_iso_alpha.value() != int(round(DEFAULT_ISO_ALPHA * 100)):
+            return True
+        if hasattr(self, "combo_iso_style") and self.combo_iso_style.currentText().strip().lower() != "translucent":
+            return True
+        if hasattr(self, "spin_iso_stride") and self.spin_iso_stride.value() != 1:
+            return True
+        return False
+
+    def _current_isosurfaces_cfg(self) -> dict[str, Any]:
+        enabled = bool(self.chk_iso_enabled.isChecked()) if hasattr(self, "chk_iso_enabled") else False
+        iso_mag = float(self.spin_iso_value.value()) if hasattr(self, "spin_iso_value") else 0.02
+        if iso_mag <= 0.0:
+            iso_mag = 1e-5
+        lobe_txt = self.combo_iso_lobes.currentText().strip() if hasattr(self, "combo_iso_lobes") else "+ only"
+        dual = lobe_txt == "+/- dual"
+        isovalue = -iso_mag if lobe_txt == "- only" else iso_mag
+        alpha = round(max(0.0, min(1.0, (self.slider_iso_alpha.value() / 100.0) if hasattr(self, "slider_iso_alpha") else DEFAULT_ISO_ALPHA)), 2)
+        pos_hex = str(getattr(self, "_iso_pos_color", "") or DEFAULT_ISO_POS_COLOR).strip().upper()
+        neg_hex = str(getattr(self, "_iso_neg_color", "") or DEFAULT_ISO_NEG_COLOR).strip().upper()
+        style_name = self.combo_iso_style.currentText().strip().lower() if hasattr(self, "combo_iso_style") else "translucent"
+        stride = max(1, int(self.spin_iso_stride.value())) if hasattr(self, "spin_iso_stride") else 1
+        src = self.combo_iso_source.currentText().strip() if hasattr(self, "combo_iso_source") else "total"
+        cfg: dict[str, Any] = {
+            "enabled": enabled,
+            "isovalue": float(isovalue),
+            "dual": dual,
+            "pos_color": pos_hex,
+            "neg_color": neg_hex,
+            "alpha": float(alpha),
+            "style": style_name or "translucent",
+            "stride": stride,
+            "transparent_shadow": bool(self._iso_style_extra.get("transparent_shadow", True)),
+            "two_sided": bool(self._iso_style_extra.get("two_sided", True)),
+        }
+        if src:
+            cfg["source"] = src
+        if hasattr(self, "chk_iso_norm_vol"):
+            cfg["normalize_volume"] = bool(self.chk_iso_norm_vol.isChecked())
+        iso_file = str(getattr(self, "_iso_file_path", "") or "").strip()
+        if iso_file:
+            cfg["file"] = iso_file
+        for opt_k in ("format", "roughness", "metallic", "specular", "ior", "transmission_weight"):
+            if opt_k in self._iso_style_extra and self._iso_style_extra[opt_k] is not None:
+                cfg[opt_k] = self._iso_style_extra[opt_k]
+        return cfg
+
+    def _refresh_iso_color_buttons(self) -> None:
+        pos_hx = str(getattr(self, "_iso_pos_color", "") or DEFAULT_ISO_POS_COLOR).upper()
+        neg_hx = str(getattr(self, "_iso_neg_color", "") or DEFAULT_ISO_NEG_COLOR).upper()
+        if hasattr(self, "btn_iso_pos_color"):
+            c_pos = QColor(pos_hx)
+            fg_pos = "#0F1419" if (0.299 * c_pos.red() + 0.587 * c_pos.green() + 0.114 * c_pos.blue()) > 150 else "#F8FAFC"
+            self.btn_iso_pos_color.setText(pos_hx)
+            self.btn_iso_pos_color.setStyleSheet(f"background-color: {pos_hx}; color: {fg_pos}; font-weight: 600;")
+        if hasattr(self, "btn_iso_neg_color"):
+            c_neg = QColor(neg_hx)
+            fg_neg = "#0F1419" if (0.299 * c_neg.red() + 0.587 * c_neg.green() + 0.114 * c_neg.blue()) > 150 else "#F8FAFC"
+            self.btn_iso_neg_color.setText(neg_hx)
+            self.btn_iso_neg_color.setStyleSheet(f"background-color: {neg_hx}; color: {fg_neg}; font-weight: 600;")
+
+    def _refresh_iso_ui_controls(self) -> None:
+        if not hasattr(self, "chk_iso_enabled"):
+            return
+        grid = getattr(self, "_volumetric_grid", None)
+        has_grid = grid is not None
+        has_meshes = bool(self._structure_cache and self._structure_cache.get("isosurfaces")) or bool(
+            getattr(self, "_preextracted_isosurfaces", None)
+        )
+        self.chk_iso_enabled.setEnabled(has_grid or has_meshes)
+        for w in (
+            getattr(self, "combo_iso_source", None),
+            getattr(self, "combo_iso_lobes", None),
+            getattr(self, "spin_iso_value", None),
+            getattr(self, "spin_iso_stride", None),
+            getattr(self, "chk_iso_norm_vol", None),
+        ):
+            if w is not None:
+                w.setEnabled(has_grid)
+        for w in (
+            getattr(self, "slider_iso_alpha", None),
+            getattr(self, "btn_iso_pos_color", None),
+            getattr(self, "btn_reset_iso_pos_color", None),
+            getattr(self, "btn_iso_neg_color", None),
+            getattr(self, "btn_reset_iso_neg_color", None),
+            getattr(self, "combo_iso_style", None),
+        ):
+            if w is not None:
+                w.setEnabled(has_grid or has_meshes)
+        if hasattr(self, "combo_iso_lobes") and has_grid:
+            lobe_mode = self.combo_iso_lobes.currentText().strip()
+            neg_active = lobe_mode in ("- only", "+/- dual")
+            self.btn_iso_neg_color.setEnabled(neg_active)
+            self.btn_reset_iso_neg_color.setEnabled(neg_active)
+        if grid is not None and hasattr(self, "lbl_iso_status"):
+            ch = self.combo_iso_source.currentText().strip() if hasattr(self, "combo_iso_source") else grid.default_channel
+            norm_v = bool(self.chk_iso_norm_vol.isChecked()) if hasattr(self, "chk_iso_norm_vol") else None
+            try:
+                summary = grid.to_summary_dict(channel=ch or None, normalize_volume=norm_v)
+            except Exception:
+                summary = grid.to_summary_dict()
+            gs = summary.get("grid_shape") or [0, 0, 0]
+            self.lbl_iso_status.setText(
+                f"{str(summary.get('format', '?')).upper()} · {gs[0]}×{gs[1]}×{gs[2]} · {summary.get('units', '')}"
+            )
+            if hasattr(self, "lbl_iso_file"):
+                fname = Path(self._iso_file_path or grid.source_path or "grid").name
+                self.lbl_iso_file.setText(fname)
+                self.lbl_iso_file.setToolTip(str(self._iso_file_path or grid.source_path or ""))
+        elif not has_meshes:
+            if hasattr(self, "lbl_iso_file"):
+                self.lbl_iso_file.setText("No grid loaded")
+                self.lbl_iso_file.setToolTip("")
+            if hasattr(self, "lbl_iso_status"):
+                self.lbl_iso_status.setText("Open .cube / CHGCAR or click Load...")
+        self._refresh_iso_color_buttons()
+
+    def _apply_isosurfaces_style_dict(self, iso_cfg: dict[str, Any] | None, *, partial: bool = False) -> None:
+        if not hasattr(self, "chk_iso_enabled"):
+            return
+        cfg = iso_cfg if isinstance(iso_cfg, dict) else {}
+        widgets = [
+            w
+            for w in (
+                self.chk_iso_enabled,
+                getattr(self, "combo_iso_source", None),
+                getattr(self, "combo_iso_lobes", None),
+                getattr(self, "spin_iso_value", None),
+                getattr(self, "slider_iso_alpha", None),
+                getattr(self, "combo_iso_style", None),
+                getattr(self, "spin_iso_stride", None),
+                getattr(self, "chk_iso_norm_vol", None),
+            )
+            if w is not None
+        ]
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            if not partial:
+                self._iso_style_extra = {}
+            for k in ("format", "roughness", "metallic", "specular", "ior", "transmission_weight", "transparent_shadow", "two_sided"):
+                if k in cfg:
+                    self._iso_style_extra[k] = cfg[k]
+            if not partial or "file" in cfg:
+                f_str = str(cfg.get("file") or "").strip()
+                if f_str:
+                    self._iso_file_path = f_str
+            if not partial or "enabled" in cfg:
+                if not partial and not cfg:
+                    self.chk_iso_enabled.setChecked(False)
+                else:
+                    self.chk_iso_enabled.setChecked(bool(cfg.get("enabled", True)))
+            if hasattr(self, "combo_iso_source") and (not partial or "source" in cfg):
+                src = str(cfg.get("source") or "").strip()
+                if src:
+                    idx = self.combo_iso_source.findText(src, Qt.MatchFlag.MatchFixedString)
+                    if idx < 0:
+                        self.combo_iso_source.addItem(src)
+                        idx = self.combo_iso_source.findText(src, Qt.MatchFlag.MatchFixedString)
+                    self.combo_iso_source.setCurrentIndex(max(0, idx))
+            if not partial or "isovalue" in cfg or "dual" in cfg or "signed_lobes" in cfg:
+                raw_iso = float(cfg.get("isovalue", 0.02)) if "isovalue" in cfg else float(self.spin_iso_value.value() if partial else 0.02)
+                if "isovalue" in cfg and abs(raw_iso) > 1e-12:
+                    self.spin_iso_value.setValue(max(1e-6, min(1e6, abs(raw_iso))))
+                elif not partial:
+                    self.spin_iso_value.setValue(0.02)
+                is_dual = bool(cfg["dual"]) if "dual" in cfg else (bool(cfg["signed_lobes"]) if "signed_lobes" in cfg else (False if not partial else (self.combo_iso_lobes.currentText() == "+/- dual")))
+                if is_dual:
+                    self.combo_iso_lobes.setCurrentText("+/- dual")
+                elif "isovalue" in cfg and raw_iso < 0.0:
+                    self.combo_iso_lobes.setCurrentText("- only")
+                else:
+                    self.combo_iso_lobes.setCurrentText("+ only")
+            if not partial or "alpha" in cfg:
+                a_pct = int(round(max(0.05, min(1.0, float(cfg.get("alpha", DEFAULT_ISO_ALPHA)))) * 100.0))
+                self.slider_iso_alpha.setValue(a_pct)
+                self.lbl_iso_alpha.setText(f"{a_pct}%")
+            if not partial or "pos_color" in cfg or "color_pos" in cfg:
+                pcol = str(cfg.get("pos_color") or cfg.get("color_pos") or "").strip().upper()
+                self._iso_pos_color = pcol if (pcol.startswith("#") and len(pcol) == 7) else ""
+            if not partial or "neg_color" in cfg or "color_neg" in cfg:
+                ncol = str(cfg.get("neg_color") or cfg.get("color_neg") or "").strip().upper()
+                self._iso_neg_color = ncol if (ncol.startswith("#") and len(ncol) == 7) else ""
+            if hasattr(self, "combo_iso_style") and (not partial or "style" in cfg or "finish" in cfg):
+                st_v = str(cfg.get("style") or cfg.get("finish") or "translucent").strip().lower()
+                si = self.combo_iso_style.findText(st_v, Qt.MatchFlag.MatchFixedString)
+                self.combo_iso_style.setCurrentIndex(max(0, si))
+            if hasattr(self, "spin_iso_stride") and (not partial or any(k in cfg for k in ("step", "stride", "downsample"))):
+                step_val = next(
+                    (cfg[k] for k in ("stride", "step", "downsample") if k in cfg and cfg[k] is not None),
+                    1,
+                )
+                st_n = max(1, min(8, int(step_val)))
+                self.spin_iso_stride.setValue(st_n)
+            if hasattr(self, "chk_iso_norm_vol") and (not partial or "normalize_volume" in cfg):
+                if "normalize_volume" in cfg:
+                    self.chk_iso_norm_vol.setChecked(bool(cfg["normalize_volume"]))
+                elif self._volumetric_grid is not None:
+                    self.chk_iso_norm_vol.setChecked(bool(self._volumetric_grid.volume_normalized))
+                else:
+                    self.chk_iso_norm_vol.setChecked(True)
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+        self._refresh_iso_ui_controls()
+
+    def _load_volumetric_grid_into_state(self, path_str: str, *, enable_by_default: bool = True) -> bool:
+        p = Path(path_str).expanduser()
+        if not p.is_file():
+            self._flash_status(f"Volumetric grid not found: {p.name}", 3200)
+            return False
+        ck = (str(p.resolve()), str(p.stat().st_mtime_ns))
+        grid = self._volumetric_grid_cache.get(ck)
+        if grid is None:
+            grid = load_volumetric_grid(p)
+            self._volumetric_grid_cache[ck] = grid
+        self._volumetric_grid = grid
+        self._iso_file_path = str(p)
+        if hasattr(self, "combo_iso_source"):
+            self.combo_iso_source.blockSignals(True)
+            self.combo_iso_source.clear()
+            self.combo_iso_source.addItems(grid.channels() or ["total"])
+            self.combo_iso_source.setCurrentText(grid.default_channel)
+            self.combo_iso_source.blockSignals(False)
+        if hasattr(self, "chk_iso_norm_vol"):
+            self.chk_iso_norm_vol.blockSignals(True)
+            self.chk_iso_norm_vol.setChecked(bool(grid.volume_normalized))
+            self.chk_iso_norm_vol.blockSignals(False)
+        summary = grid.to_summary_dict()
+        sug = float(summary.get("suggested_isovalue", 0.02))
+        if sug <= 1e-6:
+            sug = 0.02
+        if hasattr(self, "spin_iso_value"):
+            self.spin_iso_value.blockSignals(True)
+            self.spin_iso_value.setValue(max(1e-6, min(1e6, sug)))
+            self.spin_iso_value.blockSignals(False)
+        if hasattr(self, "combo_iso_lobes"):
+            has_neg = float(summary.get("value_min", 0.0)) < -1e-6 * max(1.0, abs(float(summary.get("value_max", 0.0))))
+            self.combo_iso_lobes.blockSignals(True)
+            self.combo_iso_lobes.setCurrentText("+/- dual" if (summary.get("has_spin_diff") or has_neg) else "+ only")
+            self.combo_iso_lobes.blockSignals(False)
+        if hasattr(self, "chk_iso_enabled") and enable_by_default:
+            self.chk_iso_enabled.blockSignals(True)
+            self.chk_iso_enabled.setChecked(True)
+            self.chk_iso_enabled.blockSignals(False)
+        if self._structure_cache is not None:
+            self._structure_cache["volumetric"] = summary
+        self._refresh_iso_ui_controls()
+        return True
+
+    def _extract_isosurfaces_into_cache(self, *, refresh_vp: bool = True) -> None:
+        if self._structure_cache is None or not hasattr(self, "chk_iso_enabled"):
+            return
+        grid = getattr(self, "_volumetric_grid", None)
+        if grid is None:
+            pre = list(getattr(self, "_preextracted_isosurfaces", None) or [])
+            cur_list = self._structure_cache.get("isosurfaces")
+            if not pre and isinstance(cur_list, list) and cur_list:
+                pre = copy.deepcopy(cur_list)
+                self._preextracted_isosurfaces = pre
+            if not self.chk_iso_enabled.isChecked():
+                if "isosurfaces" in self._structure_cache:
+                    self._structure_cache["isosurfaces"] = []
+                    self._written_struct_version = -1
+                    self._struct_edit_seq += 1
+                    if refresh_vp and self._vp_scene is not None:
+                        self._vp_scene.isosurfaces = []
+                        self._preview_seq += 1
+                        self._raw_preview_pil = None
+                        self.viewport.clear_blender_preview()
+                        self.viewport.mark_dirty(isos=True)
+                        self.viewport.update()
+                self._refresh_iso_ui_controls()
+            elif pre:
+                restored = copy.deepcopy(pre)
+                self._structure_cache["isosurfaces"] = restored
+                self._written_struct_version = -1
+                self._struct_edit_seq += 1
+                if refresh_vp and self._vp_scene is not None:
+                    from atmos_studio.core import decode_isosurface_mesh_payload
+
+                    self._vp_scene.isosurfaces = [decode_isosurface_mesh_payload(m) for m in restored]
+                    self._preview_seq += 1
+                    self._raw_preview_pil = None
+                    self.viewport.clear_blender_preview()
+                    self.viewport.mark_dirty(isos=True)
+                    self.viewport.update()
+                self._refresh_iso_ui_controls()
+            return
+        cfg = self._current_isosurfaces_cfg()
+        if not cfg.get("enabled", False):
+            encoded: list[dict[str, Any]] = []
+        else:
+            raw_meshes = extract_isosurfaces_from_grid(grid, cfg)
+            encoded = [encode_isosurface_mesh_payload(m) for m in raw_meshes]
+            rep = (
+                int(self.spin_rep_x.value()) if hasattr(self, "spin_rep_x") else 1,
+                int(self.spin_rep_y.value()) if hasattr(self, "spin_rep_y") else 1,
+                int(self.spin_rep_z.value()) if hasattr(self, "spin_rep_z") else 1,
+            )
+            if rep != (1, 1, 1) and bool(self._structure_cache.get("has_cell", False)):
+                encoded = tile_isosurface_meshes(encoded, grid.cell, rep)
+        self._structure_cache["isosurfaces"] = encoded
+        self._structure_cache["volumetric"] = grid.to_summary_dict(
+            channel=cfg.get("source"),
+            normalize_volume=cfg.get("normalize_volume"),
+        )
+        self._written_struct_version = -1
+        self._struct_edit_seq += 1
+        if refresh_vp and self._vp_scene is not None:
+            from atmos_studio.core import decode_isosurface_mesh_payload
+
+            self._vp_scene.isosurfaces = [decode_isosurface_mesh_payload(m) for m in encoded]
+            self._preview_seq += 1
+            self._raw_preview_pil = None
+            self.viewport.clear_blender_preview()
+            self.viewport.mark_dirty(isos=True)
+            self.viewport.update()
+        self._refresh_iso_ui_controls()
+
+    def _on_browse_iso_grid(self) -> None:
+        path, _ = _win_attr("QFileDialog", QFileDialog).getOpenFileName(
+            self,
+            "Select Volumetric Grid",
+            "",
+            "Volumetric files (*.cube *.cub CHGCAR* CHG AECCAR* LOCPOT* ELFCAR* PARCHG*);;All files (*.*)",
+        )
+        if not path:
+            return
+        try:
+            ok = self._load_volumetric_grid_into_state(path, enable_by_default=True)
+        except Exception as exc:
+            self._flash_status(f"Volumetric load error: {exc}", 3800)
+            return
+        if ok and self._structure_cache is not None:
+            self._extract_isosurfaces_into_cache(refresh_vp=True)
+            self._record_history_snapshot()
+            self._request_blender_preview()
+
+    def _on_iso_value_spin_changed(self, *_args: Any) -> None:
+        if self._restoring_history or self._structure_cache is None:
+            return
+        if hasattr(self, "_iso_reextract_timer"):
+            self._iso_reextract_timer.start()
+
+    def _on_iso_norm_vol_toggled(self, checked: bool) -> None:
+        grid = getattr(self, "_volumetric_grid", None)
+        if grid is not None and grid.cell_volume > 1e-12 and hasattr(self, "spin_iso_value"):
+            cur_v = float(self.spin_iso_value.value())
+            new_v = (cur_v / grid.cell_volume) if checked else (cur_v * grid.cell_volume)
+            self.spin_iso_value.blockSignals(True)
+            self.spin_iso_value.setValue(max(1e-6, min(1e6, new_v)))
+            self.spin_iso_value.blockSignals(False)
+        self._on_iso_params_changed()
+
+    def _on_iso_params_changed(self, *_args: Any) -> None:
+        if self._restoring_history or self._structure_cache is None:
+            self._refresh_iso_ui_controls()
+            return
+        self._extract_isosurfaces_into_cache(refresh_vp=True)
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
+    def _apply_iso_appearance_in_place(self) -> None:
+        if self._structure_cache is None:
+            return
+        cfg = self._current_isosurfaces_cfg()
+        resolved = resolve_iso_style_params(cfg)
+        for target_list in (
+            self._structure_cache.get("isosurfaces"),
+            getattr(self._vp_scene, "isosurfaces", None) if self._vp_scene is not None else None,
+        ):
+            if not isinstance(target_list, list):
+                continue
+            for item in target_list:
+                if not isinstance(item, dict):
+                    continue
+                sign_i = int(item.get("sign", 1))
+                item["color"] = resolved["pos_color"] if sign_i >= 0 else resolved["neg_color"]
+                item["alpha"] = float(resolved["alpha"])
+                for k_st in ("style", "roughness", "metallic", "specular", "ior", "transmission_weight", "coat_weight", "coat_roughness", "rim_strength", "alpha_scale"):
+                    item[k_st] = resolved[k_st]
+        self._written_struct_version = -1
+        self._struct_edit_seq += 1
+        self._preview_seq += 1
+        self._raw_preview_pil = None
+        self.viewport.clear_blender_preview()
+        if self._vp_scene is not None:
+            self.viewport.mark_dirty(isos=True)
+            self.viewport.update()
+
+    def _on_iso_alpha_changed(self, val: int) -> None:
+        self.lbl_iso_alpha.setText(f"{val}%")
+        if self._structure_cache is None:
+            return
+        alpha_f = round(max(0.0, min(1.0, val / 100.0)), 2)
+        changed = False
+        isos_cache = self._structure_cache.get("isosurfaces")
+        if isinstance(isos_cache, list):
+            for im in isos_cache:
+                if isinstance(im, dict) and im.get("alpha") != alpha_f:
+                    im["alpha"] = alpha_f
+                    changed = True
+        if changed:
+            self._written_struct_version = -1
+            self._struct_edit_seq += 1
+        if self._vp_scene is not None:
+            for im in self._vp_scene.isosurfaces:
+                if isinstance(im, dict):
+                    im["alpha"] = alpha_f
+            self._preview_seq += 1
+            self._raw_preview_pil = None
+            self.viewport.clear_blender_preview()
+            if self._vp_scene.isosurfaces:
+                self.viewport.mark_dirty(isos=True)
+                self.viewport.update()
+
+    def _on_iso_alpha_released(self) -> None:
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
+    def _on_iso_alpha_entered(self, val: float) -> None:
+        if not np.isfinite(val):
+            return
+        pct = max(5, min(100, int(round(val))))
+        self.slider_iso_alpha.blockSignals(True)
+        self.slider_iso_alpha.setValue(pct)
+        self.slider_iso_alpha.blockSignals(False)
+        self._on_iso_alpha_changed(pct)
+        self._on_iso_alpha_released()
+
+    def _on_iso_alpha_reset(self) -> None:
+        pct = int(round(DEFAULT_ISO_ALPHA * 100))
+        self.slider_iso_alpha.blockSignals(True)
+        self.slider_iso_alpha.setValue(pct)
+        self.slider_iso_alpha.blockSignals(False)
+        self._on_iso_alpha_changed(pct)
+        self._on_iso_alpha_released()
+
+    def _on_iso_appearance_changed(self, *_args: Any) -> None:
+        if self._restoring_history or self._structure_cache is None:
+            return
+        self._apply_iso_appearance_in_place()
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
+    def _on_pick_iso_pos_color(self) -> None:
+        init_col = QColor(self._iso_pos_color or DEFAULT_ISO_POS_COLOR)
+        col = _win_attr("QColorDialog", QColorDialog).getColor(init_col, self, "Choose Positive Isosurface Color")
+        if not col.isValid():
+            return
+        self._iso_pos_color = col.name().upper()
+        self._refresh_iso_color_buttons()
+        self._on_iso_appearance_changed()
+
+    def _on_reset_iso_pos_color(self) -> None:
+        self._iso_pos_color = ""
+        self._refresh_iso_color_buttons()
+        self._on_iso_appearance_changed()
+
+    def _on_pick_iso_neg_color(self) -> None:
+        init_col = QColor(self._iso_neg_color or DEFAULT_ISO_NEG_COLOR)
+        col = _win_attr("QColorDialog", QColorDialog).getColor(init_col, self, "Choose Negative Isosurface Color")
+        if not col.isValid():
+            return
+        self._iso_neg_color = col.name().upper()
+        self._refresh_iso_color_buttons()
+        self._on_iso_appearance_changed()
+
+    def _on_reset_iso_neg_color(self) -> None:
+        self._iso_neg_color = ""
+        self._refresh_iso_color_buttons()
+        self._on_iso_appearance_changed()
 
     def _on_display_control_changed(self, *_args: Any) -> None:
         self._rebuild_viewport(reset_camera=False, trigger_preview=True)
