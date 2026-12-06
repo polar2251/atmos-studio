@@ -198,10 +198,95 @@ def _transform_neutral_json_dict(
             [b[0] * ry, b[1] * ry, b[2] * ry],
             [c[0] * rz, c[1] * rz, c[2] * rz],
         ]
-        for list_key in ("alphas", "radius_scales", "colors"):
+        rep_factor = rx * ry * rz
+        non_vector_top_keys = frozenset({
+            "schema_version",
+            "source",
+            "symbols",
+            "positions",
+            "cell",
+            "pbc",
+            "has_cell",
+            "origin",
+            "energy_ev",
+            "ghost_start_index",
+            "ghost_tint",
+            "alphas",
+            "radius_scales",
+            "colors",
+            "site_labels",
+            "atom_colors",
+            "atom_materials",
+            "atom_styles",
+            "dashed_bonds",
+            "dashed_color",
+            "polyhedra",
+            "light_sources",
+            "dof",
+            "annotations",
+            "vectors",
+            "show_cell_vectors",
+            "vector_mode",
+            "isosurfaces",
+            "volumetric",
+        })
+
+        def _looks_like_top_level_vec(val: Any) -> bool:
+            if n_orig <= 0 or not isinstance(val, list) or len(val) != n_orig:
+                return False
+            first_non_none = next((x for x in val if x is not None), None)
+            if first_non_none is None:
+                return False
+            if isinstance(first_non_none, (list, tuple)):
+                for row in val:
+                    if row is None:
+                        continue
+                    if not isinstance(row, (list, tuple)) or len(row) != 3:
+                        return False
+                    for c in row:
+                        if c is not None and (isinstance(c, bool) or not isinstance(c, (int, float))):
+                            return False
+                return True
+            for item in val:
+                if item is None:
+                    continue
+                if isinstance(item, (bool, list, tuple)) or not isinstance(item, (int, float)):
+                    return False
+            return True
+
+        rep_top_keys = [
+            "alphas",
+            "radius_scales",
+            "colors",
+            "site_labels",
+            "forces",
+            "magmoms",
+            "momenta",
+            "displacement",
+            "initial_magmoms",
+        ]
+        raw_vecs = out.get("vectors")
+        if isinstance(raw_vecs, dict):
+            for vk in raw_vecs.keys():
+                vk_s = str(vk)
+                if vk_s not in rep_top_keys and vk_s not in non_vector_top_keys:
+                    rep_top_keys.append(vk_s)
+        for tk in list(out.keys()):
+            if tk not in rep_top_keys and tk not in non_vector_top_keys:
+                if _looks_like_top_level_vec(out.get(tk)):
+                    rep_top_keys.append(tk)
+        for list_key in rep_top_keys:
             raw_list = out.get(list_key)
             if isinstance(raw_list, list) and len(raw_list) == n_orig:
-                out[list_key] = list(raw_list) * (rx * ry * rz)
+                out[list_key] = [list(x) if isinstance(x, list) else x for x in (raw_list * rep_factor)]
+        if isinstance(raw_vecs, dict):
+            rep_vecs: dict[str, Any] = {}
+            for vk, v_rows in raw_vecs.items():
+                if isinstance(v_rows, list) and len(v_rows) == n_orig:
+                    rep_vecs[vk] = [list(r) if isinstance(r, list) else r for r in (v_rows * rep_factor)]
+                else:
+                    rep_vecs[vk] = v_rows
+            out["vectors"] = rep_vecs
 
     out["symbols"] = symbols
     out["positions"] = positions

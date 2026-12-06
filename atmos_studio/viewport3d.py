@@ -20,6 +20,21 @@ from atmos_studio.core.schema import (
     validate_style_dict,
     validate_view_dict,
 )
+from atmos_studio.core.vectors import (
+    _COLORMAP_STOPS,
+    DEFAULT_MAGMOM_COLOR,
+    DEFAULT_VECTOR_COLOR,
+    VECTOR_ANCHORS,
+    VECTOR_COLORMAPS,
+    VECTOR_NORMALIZATIONS,
+    VectorArrowSpec,
+    coerce_vector_array_f64,
+    compute_vector_arrows,
+    compute_vector_arrows_spec,
+    normalize_hex_color,
+    resolve_vector_field_from_structure,
+    sample_colormap_hex,
+)
 from atmos_studio.elements import (
     ALKALI_ALKALINE_METALS,
     COVALENT_RADII,
@@ -841,9 +856,21 @@ class ViewportScene:
     show_output_mask: bool = False
     show_legend: bool = False
     depth_fog: bool = False
+    vector_enabled: bool = False
     vector_mode: str = "none"
+    vector_source: str = ""
     vector_scale: float = 1.0
-    vector_color: str = "#F59E0B"
+    vector_min_norm: float = 1e-3
+    vector_max_len: float = 3.5
+    vector_normalization: str = "median"
+    vector_anchor: str = "tail"
+    vector_color: str = DEFAULT_VECTOR_COLOR
+    vector_colormap: str = "none"
+    vector_vmin: float | None = None
+    vector_vmax: float | None = None
+    vector_shaft_radius: float | None = None
+    vector_head_radius: float | None = None
+    vector_head_fraction: float = 0.28
     vectors: np.ndarray | None = None
     light_sources: list[dict[str, Any]] = field(default_factory=list)
     dof_enabled: bool = False
@@ -941,6 +968,30 @@ class ViewportScene:
     def set_colors(self, colors: list[str]) -> None:
         self.colors = list(colors)
 
+    def vector_cfg(self) -> dict[str, Any]:
+        """Build the unified ``vectors`` configuration dict for ``compute_vector_arrows_spec``."""
+        cfg: dict[str, Any] = {
+            "enabled": bool(self.vector_enabled),
+            "mode": str(self.vector_mode or "none").strip().lower(),
+            "scale": float(self.vector_scale),
+            "min_norm": float(self.vector_min_norm),
+            "max_len": float(self.vector_max_len),
+            "normalization": str(self.vector_normalization or "median").strip().lower(),
+            "anchor": str(self.vector_anchor or "tail").strip().lower(),
+            "color": str(self.vector_color or DEFAULT_VECTOR_COLOR),
+            "colormap": str(self.vector_colormap or "none").strip().lower(),
+            "vmin": self.vector_vmin,
+            "vmax": self.vector_vmax,
+            "head_fraction": float(self.vector_head_fraction),
+        }
+        if str(self.vector_source or "").strip():
+            cfg["source"] = str(self.vector_source).strip()
+        if self.vector_shaft_radius is not None:
+            cfg["shaft_radius"] = float(self.vector_shaft_radius)
+        if self.vector_head_radius is not None:
+            cfg["head_radius"] = float(self.vector_head_radius)
+        return cfg
+
     def update_frame_positions(
         self,
         new_pos: Any,
@@ -960,7 +1011,8 @@ class ViewportScene:
             raise ValueError(
                 f"update_frame_positions atom count/shape mismatch: expected ({n_atoms}, 3), got {pos_arr.shape}"
             )
-        self.positions = pos_arr
+        cell_arr: np.ndarray | None = None
+        new_cell_edges: np.ndarray | None = None
         if new_cell is not None:
             cell_arr = np.asarray(new_cell, dtype=np.float64)
             if cell_arr.ndim == 1 and cell_arr.size == 9:
@@ -969,9 +1021,8 @@ class ViewportScene:
                 raise ValueError(
                     f"update_frame_positions cell shape mismatch: expected (3, 3), got {cell_arr.shape}"
                 )
-            self.cell_vecs = cell_arr
             if self.has_cell and (self._show_cell_box or len(self.cell_edges) > 0):
-                a, b, c = self.cell_vecs[0], self.cell_vecs[1], self.cell_vecs[2]
+                a, b, c = cell_arr[0], cell_arr[1], cell_arr[2]
                 o = self.origin
                 corners = np.array(
                     [o, o + a, o + a + b, o + b, o + c, o + a + c, o + a + b + c, o + b + c],
@@ -982,7 +1033,13 @@ class ViewportScene:
                     (4, 5), (5, 6), (6, 7), (7, 4),
                     (0, 4), (1, 5), (2, 6), (3, 7),
                 )
-                self.cell_edges = np.array([[corners[i], corners[j]] for i, j in edge_idx], dtype=np.float64)
+                new_cell_edges = np.array([[corners[i], corners[j]] for i, j in edge_idx], dtype=np.float64)
+
+        coerced_vectors: np.ndarray | None = None
+        if new_vectors is not None:
+            coerced_vectors = coerce_vector_array_f64(new_vectors, n_atoms, key_name="vectors")
+
+        new_bonds: tuple[np.ndarray, np.ndarray] | None = None
         if rebond:
             eff_cfg = (
                 bond_cfg
@@ -991,26 +1048,30 @@ class ViewportScene:
             )
             bi, bj = _find_bonds(
                 self.symbols,
-                self.positions,
+                pos_arr,
                 eff_cfg,
                 ghost_start_index=self._ghost_start_index,
             )
-            if self._vdw_mask is not None and len(bi) > 0 and len(self._vdw_mask) == len(self.positions):
+            if self._vdw_mask is not None and len(bi) > 0 and len(self._vdw_mask) == n_atoms:
                 keep_mask = ~(self._vdw_mask[bi] & self._vdw_mask[bj])
                 bi = bi[keep_mask]
                 bj = bj[keep_mask]
-            self.bond_i = bi
-            self.bond_j = bj
-        if new_vectors is not None:
-            va = np.asarray(new_vectors, dtype=np.float64)
-            if va.ndim == 1 and len(va) == len(self.positions):
-                v_arr = np.zeros((len(self.positions), 3), dtype=np.float64)
-                v_arr[:, 2] = va
-                self.vectors = v_arr
-            elif va.ndim == 2 and len(va) == len(self.positions) and va.shape[1] >= 3:
-                self.vectors = va[:, :3].copy()
-        if new_polyhedra is not None:
-            self.polyhedra = list(new_polyhedra)
+            new_bonds = (bi, bj)
+
+        coerced_polyhedra = list(new_polyhedra) if new_polyhedra is not None else None
+
+        # Commit validated frame updates atomically
+        self.positions = pos_arr
+        if cell_arr is not None:
+            self.cell_vecs = cell_arr
+            if new_cell_edges is not None:
+                self.cell_edges = new_cell_edges
+        if new_bonds is not None:
+            self.bond_i, self.bond_j = new_bonds
+        if coerced_vectors is not None:
+            self.vectors = coerced_vectors
+        if coerced_polyhedra is not None:
+            self.polyhedra = coerced_polyhedra
         self._bond_cache_key = None
         self._unified_bond_cache_key = None
 
@@ -1408,25 +1469,54 @@ class ViewportScene:
             else bool(ov_cfg.get("depth_fog", ren_cfg.get("depth_fog", False)))
         )
         vec_cfg = style.get("vectors", {}) if isinstance(style.get("vectors"), dict) else {}
-        eff_vec_mode = str(vec_cfg.get("mode", structure.get("vector_mode", "none")) or "none").strip().lower()
-        if eff_vec_mode not in ("none", "forces", "magmoms"):
-            eff_vec_mode = "none"
-        eff_vec_scale = max(0.05, float(vec_cfg.get("scale", 1.0)))
-        default_vcol = "#38BDF8" if eff_vec_mode == "magmoms" else "#F59E0B"
-        eff_vec_col = str(vec_cfg.get("color", "") or default_vcol).strip() or default_vcol
-        eff_vectors: np.ndarray | None = None
-        if eff_vec_mode != "none":
-            raw_v = structure.get(eff_vec_mode)
-            if isinstance(raw_v, (list, np.ndarray)) and len(raw_v) == n_atoms:
-                try:
-                    va = np.asarray(raw_v, dtype=np.float64)
-                    if va.ndim == 1:
-                        eff_vectors = np.zeros((n_atoms, 3), dtype=np.float64)
-                        eff_vectors[:, 2] = va
-                    elif va.ndim == 2 and va.shape[1] >= 3:
-                        eff_vectors = va[:, :3].copy()
-                except Exception:
-                    eff_vectors = None
+        eff_vec_mode = str(vec_cfg.get("mode", structure.get("vector_mode", structure.get("vectors_mode", "none"))) or "none").strip().lower()
+        eff_vec_source = str(vec_cfg.get("source") or "").strip()
+        if eff_vec_mode not in ("none", "forces", "momenta", "magmoms", "displacement", "custom"):
+            nested_vs = structure.get("vectors")
+            if (isinstance(nested_vs, dict) and eff_vec_mode in nested_vs) or eff_vec_mode in structure:
+                if not eff_vec_source:
+                    eff_vec_source = eff_vec_mode
+                eff_vec_mode = "custom"
+            else:
+                eff_vec_mode = "none"
+        eff_vec_enabled = bool(vec_cfg["enabled"]) if "enabled" in vec_cfg else (eff_vec_mode != "none")
+        eff_vec_scale = max(1e-12, float(vec_cfg.get("scale", 1.0)))
+        eff_vec_min_norm = max(0.0, float(vec_cfg.get("min_norm", 1e-3)))
+        eff_vec_max_len = max(1e-12, float(vec_cfg.get("max_len", 3.5)))
+        eff_vec_norm = str(vec_cfg.get("normalization", "median") or "median").strip().lower()
+        if eff_vec_norm not in VECTOR_NORMALIZATIONS:
+            eff_vec_norm = "median"
+        eff_vec_anchor = str(vec_cfg.get("anchor", "tail") or "tail").strip().lower()
+        if eff_vec_anchor not in VECTOR_ANCHORS:
+            eff_vec_anchor = "tail"
+        is_magmom_field = eff_vec_mode == "magmoms" or eff_vec_source.lower() in ("magmoms", "initial_magmoms")
+        default_vcol = DEFAULT_MAGMOM_COLOR if is_magmom_field else DEFAULT_VECTOR_COLOR
+        eff_vec_col = normalize_hex_color(vec_cfg.get("color"), fallback=default_vcol)
+        eff_vec_cmap = str(vec_cfg.get("colormap", "none") or "none").strip().lower()
+        if eff_vec_cmap not in VECTOR_COLORMAPS:
+            eff_vec_cmap = "none"
+        eff_vec_vmin = float(vec_cfg["vmin"]) if vec_cfg.get("vmin") is not None else None
+        eff_vec_vmax = float(vec_cfg["vmax"]) if vec_cfg.get("vmax") is not None else None
+        eff_vec_shaft_r = float(vec_cfg["shaft_radius"]) if vec_cfg.get("shaft_radius") is not None else None
+        eff_vec_head_r = float(vec_cfg["head_radius"]) if vec_cfg.get("head_radius") is not None else None
+        eff_vec_head_frac = max(1e-9, min(1.0 - 1e-9, float(vec_cfg.get("head_fraction", 0.28))))
+        eff_vec_cfg: dict[str, Any] = {
+            "enabled": eff_vec_enabled,
+            "mode": eff_vec_mode,
+            "scale": eff_vec_scale,
+            "min_norm": eff_vec_min_norm,
+            "max_len": eff_vec_max_len,
+            "normalization": eff_vec_norm,
+            "anchor": eff_vec_anchor,
+            "color": eff_vec_col,
+            "colormap": eff_vec_cmap,
+            "vmin": eff_vec_vmin,
+            "vmax": eff_vec_vmax,
+            "head_fraction": eff_vec_head_frac,
+        }
+        if eff_vec_source:
+            eff_vec_cfg["source"] = eff_vec_source
+        eff_vectors, _resolved_vec_key = resolve_vector_field_from_structure(structure, eff_vec_cfg, n_atoms)
 
         raw_pbc = structure.get("pbc", [True, True, True])
         pbc_tuple = (
@@ -1478,9 +1568,21 @@ class ViewportScene:
             show_output_mask=show_output_mask,
             show_legend=eff_legend,
             depth_fog=eff_depth_fog,
+            vector_enabled=eff_vec_enabled,
             vector_mode=eff_vec_mode,
+            vector_source=eff_vec_source,
             vector_scale=eff_vec_scale,
+            vector_min_norm=eff_vec_min_norm,
+            vector_max_len=eff_vec_max_len,
+            vector_normalization=eff_vec_norm,
+            vector_anchor=eff_vec_anchor,
             vector_color=eff_vec_col,
+            vector_colormap=eff_vec_cmap,
+            vector_vmin=eff_vec_vmin,
+            vector_vmax=eff_vec_vmax,
+            vector_shaft_radius=eff_vec_shaft_r,
+            vector_head_radius=eff_vec_head_r,
+            vector_head_fraction=eff_vec_head_frac,
             vectors=eff_vectors,
             light_sources=norm_lights,
             dof_enabled=dof_enabled,
@@ -1525,6 +1627,7 @@ class ViewportScene:
         bucket: int = 0,
         interactive: bool = False,
     ) -> Any:
+        diameter_px = max(2, min(int(diameter_px), 4096))
         key = (symbol, diameter_px, int(interactive), self.dark_backdrop)
         cached = self._resized_sprites.get(key)
         if cached is not None:
@@ -2095,26 +2198,54 @@ class ViewportScene:
 
         px_per_a = (fw / max(1e-3, self.ortho_scale)) if res_w >= res_h else (fh / max(1e-3, self.ortho_scale))
         right, up, back = quat_to_axes(self.quat)
+        use_persp = str(self.camera_type or "ORTHO").upper() == "PERSP"
+        if use_persp:
+            cam_pos, focal_px = self.get_persp_camera_params(float(frame.width), float(frame.height), res_w, res_h)
+        else:
+            cam_pos = np.zeros(3, dtype=np.float64)
+            focal_px = 1.0
+
+        def _proj_pts(pts3: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+            pts_arr = np.asarray(pts3, dtype=np.float64).reshape(-1, 3)
+            if len(pts_arr) == 0:
+                empty = np.empty(0, dtype=np.float64)
+                return empty, empty, empty, empty, np.empty(0, dtype=bool)
+            if use_persp:
+                rc = pts_arr - cam_pos
+                zd = -(rc @ back)
+                val = zd > 0.02
+                sz_safe = np.where(val, zd, 1.0)
+                ps = focal_px / sz_safe
+                sx_o = cx0 + (rc @ right) * ps
+                sy_o = cy0 - (rc @ up) * ps
+                az_o = -zd
+                return sx_o, sy_o, az_o, ps, val
+            rel_o = pts_arr - self.target
+            ps = np.full(len(pts_arr), px_per_a, dtype=np.float64)
+            sx_o = cx0 + (rel_o @ right) * px_per_a
+            sy_o = cy0 - (rel_o @ up) * px_per_a
+            az_o = rel_o @ back
+            return sx_o, sy_o, az_o, ps, np.ones(len(pts_arr), dtype=bool)
 
         draw_items: list[tuple[float, int, Any]] = []
 
         # 1. Cell wireframe edges
         if len(self.cell_edges) > 0:
-            ce_rel = self.cell_edges - self.target
-            ce_x = cx0 + (ce_rel @ right) * px_per_a
-            ce_y = cy0 - (ce_rel @ up) * px_per_a
-            ce_z = ce_rel @ back
+            ce_x0, ce_y0, ce_z0, _ps0, ce_v0 = _proj_pts(self.cell_edges[:, 0, :])
+            ce_x1, ce_y1, ce_z1, _ps1, ce_v1 = _proj_pts(self.cell_edges[:, 1, :])
             cell_w = max(1, min(4, int(round(0.11 * px_per_a))))
             cr, cg, cb = _hex_to_rgb(self.cell_color)
             cell_lum = 0.299 * cr + 0.587 * cg + 0.114 * cb
             eff_cell_hex = "#CBD5E1" if (self.dark_backdrop and cell_lum < 60.0) else self.cell_color
             c_rgba = _shade_rgba_tuple(eff_cell_hex, 1.0)
             for idx in range(len(self.cell_edges)):
-                z_mid = float(0.5 * (ce_z[idx, 0] + ce_z[idx, 1]))
+                if not (ce_v0[idx] and ce_v1[idx]):
+                    continue
+                z_mid = float(0.5 * (ce_z0[idx] + ce_z1[idx]))
                 draw_items.append((
                     z_mid,
                     0,
-                    ("cell", float(ce_x[idx, 0]), float(ce_y[idx, 0]), float(ce_x[idx, 1]), float(ce_y[idx, 1]), cell_w, c_rgba),
+                    ("cell", float(ce_x0[idx]), float(ce_y0[idx]), float(ce_x1[idx]), float(ce_y1[idx]), cell_w, c_rgba),
                 ))
 
         # 1b. Unit-cell origin a, b, c lattice vector arrows
@@ -2124,21 +2255,19 @@ class ViewportScene:
                 ("b", self.cell_vecs[1], (34, 197, 94, 245)),
                 ("c", self.cell_vecs[2], (59, 130, 246, 245)),
             )
-            o_rel = self.origin - self.target
-            ox = float(cx0 + np.dot(o_rel, right) * px_per_a)
-            oy = float(cy0 - np.dot(o_rel, up) * px_per_a)
-            oz = float(np.dot(o_rel, back))
-            arr_w = max(2, min(6, int(round(0.16 * px_per_a))))
-            for v_lbl, vec, v_col in vec_defs:
-                v_len = float(np.linalg.norm(vec))
-                if v_len < 1e-6:
-                    continue
-                tip3 = self.origin + vec * min(0.45, 2.8 / max(1e-3, v_len))
-                t_rel = tip3 - self.target
-                tx = float(cx0 + np.dot(t_rel, right) * px_per_a)
-                ty = float(cy0 - np.dot(t_rel, up) * px_per_a)
-                tz = float(np.dot(t_rel, back))
-                draw_items.append((0.5 * (oz + tz), 3, ("cell_vec", ox, oy, tx, ty, arr_w, v_col, v_lbl)))
+            ox_a, oy_a, oz_a, ops_a, ov_a = _proj_pts(self.origin.reshape(1, 3))
+            if bool(ov_a[0]):
+                ox, oy, oz = float(ox_a[0]), float(oy_a[0]), float(oz_a[0])
+                arr_w = max(2, min(6, int(round(0.16 * float(ops_a[0])))))
+                for v_lbl, vec, v_col in vec_defs:
+                    v_len = float(np.linalg.norm(vec))
+                    if v_len < 1e-6:
+                        continue
+                    tip3 = self.origin + vec * min(0.45, 2.8 / max(1e-3, v_len))
+                    tx_a, ty_a, tz_a, _tps_a, tv_a = _proj_pts(tip3.reshape(1, 3))
+                    if not bool(tv_a[0]):
+                        continue
+                    draw_items.append((0.5 * (oz + float(tz_a[0])), 3, ("cell_vec", ox, oy, float(tx_a[0]), float(ty_a[0]), arr_w, v_col, v_lbl)))
 
         # 1c. Translucent coordination polyhedra faces & edges
         if self.polyhedra:
@@ -2148,10 +2277,7 @@ class ViewportScene:
                 edges = poly.get("edges", [])
                 if len(verts) < 3 or not faces:
                     continue
-                v_rel = verts - self.target
-                vx = cx0 + (v_rel @ right) * px_per_a
-                vy = cy0 - (v_rel @ up) * px_per_a
-                vz = v_rel @ back
+                vx, vy, vz, _vps, v_valid = _proj_pts(verts)
                 p_hex = str(poly.get("color", "#38BDF8"))
                 p_alpha = float(poly.get("alpha", 0.36))
                 pr, pg, pb = _hex_to_rgb(p_hex)
@@ -2159,6 +2285,8 @@ class ViewportScene:
                     if len(face) != 3:
                         continue
                     i0, i1, i2 = int(face[0]), int(face[1]), int(face[2])
+                    if not (v_valid[i0] and v_valid[i1] and v_valid[i2]):
+                        continue
                     p0, p1, p2 = verts[i0], verts[i1], verts[i2]
                     fn = np.cross(p1 - p0, p2 - p0)
                     fn_len = float(np.linalg.norm(fn))
@@ -2183,36 +2311,35 @@ class ViewportScene:
                     if len(edge) != 2:
                         continue
                     ea, eb = int(edge[0]), int(edge[1])
+                    if not (v_valid[ea] and v_valid[eb]):
+                        continue
                     ze = 0.5 * float(vz[ea] + vz[eb])
                     draw_items.append((ze, 1, ("poly_edge", float(vx[ea]), float(vy[ea]), float(vx[eb]), float(vy[eb]), edge_col)))
 
         # 2. Atoms & surface-trimmed, depth-subdivided shaded bonds
         if self.show_atoms and len(self.positions) > 0:
-            rel = self.positions - self.target
-            ax = cx0 + (rel @ right) * px_per_a
-            ay = cy0 - (rel @ up) * px_per_a
-            az = rel @ back
-            z_min, z_max = float(np.min(az)), float(np.max(az))
-            z_span = max(1e-3, z_max - z_min)
+            ax, ay, az, a_ps, a_valid = _proj_pts(self.positions)
+            valid_az = az[a_valid]
+            if len(valid_az) > 0:
+                z_min, z_max = float(np.min(valid_az)), float(np.max(valid_az))
+                z_span = max(1e-3, z_max - z_min)
+            else:
+                z_min, z_span = 0.0, 1.0
 
             if len(self.bond_i) > 0:
-                bond_w = max(3, min(26, int(round(2.7 * self.bond_radius * px_per_a))))
                 seg_p0, seg_p1, seg_a, seg_b, seg_colors = self._get_trimmed_bond_segments()
                 if len(seg_p0) > 0:
-                    r0 = seg_p0 - self.target
-                    r1 = seg_p1 - self.target
-                    sx0 = cx0 + (r0 @ right) * px_per_a
-                    sy0 = cy0 - (r0 @ up) * px_per_a
-                    sz0 = r0 @ back
-                    sx1 = cx0 + (r1 @ right) * px_per_a
-                    sy1 = cy0 - (r1 @ up) * px_per_a
-                    sz1 = r1 @ back
+                    sx0, sy0, sz0, bps0, bv0 = _proj_pts(seg_p0)
+                    sx1, sy1, sz1, bps1, bv1 = _proj_pts(seg_p1)
                     sz_mid = 0.5 * (sz0 + sz1)
                     if len(self.atom_alphas) == len(self.positions):
                         seg_alphas = np.minimum(self.atom_alphas[seg_a], self.atom_alphas[seg_b])
                     else:
                         seg_alphas = np.ones(len(seg_a), dtype=np.float64)
                     for k in range(len(seg_p0)):
+                        if not (bv0[k] and bv1[k]):
+                            continue
+                        bond_w = max(3, min(26, int(round(2.7 * self.bond_radius * 0.5 * (float(bps0[k]) + float(bps1[k]))))))
                         draw_items.append((
                             float(sz_mid[k]),
                             1,
@@ -2220,7 +2347,6 @@ class ViewportScene:
                         ))
 
             if len(self.dashed_pairs) > 0:
-                db_w = max(2, min(10, int(round(1.5 * self.bond_radius * px_per_a))))
                 dr, dg, db, _ = _shade_rgba_tuple(self.dashed_color, 1.0)
                 for i_idx, j_idx in self.dashed_pairs:
                     if not (0 <= i_idx < len(self.positions) and 0 <= j_idx < len(self.positions)):
@@ -2236,26 +2362,27 @@ class ViewportScene:
                     trim_j = min(0.55 * float(self.radii[j_idx]), dist3 * 0.42)
                     if dist3 - trim_i - trim_j <= 0.02:
                         continue
-                    r0 = (pi3 + d_hat * trim_i) - self.target
-                    r1 = (pj3 - d_hat * trim_j) - self.target
-                    sx0 = float(cx0 + np.dot(r0, right) * px_per_a)
-                    sy0 = float(cy0 - np.dot(r0, up) * px_per_a)
-                    sz0 = float(np.dot(r0, back))
-                    sx1 = float(cx0 + np.dot(r1, right) * px_per_a)
-                    sy1 = float(cy0 - np.dot(r1, up) * px_per_a)
-                    sz1 = float(np.dot(r1, back))
+                    dp0 = pi3 + d_hat * trim_i
+                    dp1 = pj3 - d_hat * trim_j
+                    dx_a, dy_a, dz_a, dps_a, dv_a = _proj_pts(np.vstack([dp0, dp1]))
+                    if not (dv_a[0] and dv_a[1]):
+                        continue
+                    db_w = max(2, min(10, int(round(1.5 * self.bond_radius * 0.5 * (float(dps_a[0]) + float(dps_a[1]))))))
                     a_db = min(
                         float(self.atom_alphas[i_idx]) if i_idx < len(self.atom_alphas) else 1.0,
                         float(self.atom_alphas[j_idx]) if j_idx < len(self.atom_alphas) else 1.0,
                     )
                     draw_items.append((
-                        0.5 * (sz0 + sz1),
+                        0.5 * float(dz_a[0] + dz_a[1]),
                         1,
-                        ("dashed_bond", sx0, sy0, sx1, sy1, db_w, (dr, dg, db, max(75, int(round(230 * a_db))))),
+                        ("dashed_bond", float(dx_a[0]), float(dy_a[0]), float(dx_a[1]), float(dy_a[1]), db_w, (dr, dg, db, max(75, int(round(230 * a_db))))),
                     ))
 
+            max_diam_px = max(64, max(rw, rh) * 2)
             for idx in range(len(self.positions)):
-                diam_px = max(2, int(round(2.0 * float(self.radii[idx]) * px_per_a)))
+                if not bool(a_valid[idx]):
+                    continue
+                diam_px = max(2, min(max_diam_px, int(round(2.0 * float(self.radii[idx]) * float(a_ps[idx])))))
                 if interactive:
                     diam_px = max(2, (diam_px + 1) & ~1)
                     bucket = 1
@@ -2263,6 +2390,106 @@ class ViewportScene:
                     z_norm = (float(az[idx]) - z_min) / z_span
                     bucket = min(2, max(0, int(z_norm * 2.999)))
                 draw_items.append((float(az[idx]), 2, ("atom", float(ax[idx]), float(ay[idx]), diam_px, idx, bucket)))
+
+            if (
+                bool(self.vector_enabled)
+                and (self.vector_mode != "none" or bool(self.vector_source))
+                and self.vectors is not None
+                and len(self.vectors) == len(self.positions)
+            ):
+                vec_spec = compute_vector_arrows_spec(
+                    self.positions,
+                    self.vectors,
+                    self.radii,
+                    cfg=self.vector_cfg(),
+                    alphas=self.atom_alphas,
+                    bond_radius=self.bond_radius,
+                )
+                if len(vec_spec.starts) > 0:
+                    if len(self.atom_alphas) == len(self.positions):
+                        opq_mask = (self.atom_alphas >= 0.99) & (self.radii > 0.0)
+                    else:
+                        opq_mask = self.radii > 0.0
+                    opq_pos = self.positions[opq_mask]
+                    opq_rad = self.radii[opq_mask]
+                    opq_r2 = opq_rad * opq_rad
+
+                    for vi in range(len(vec_spec.starts)):
+                        s_pt = vec_spec.starts[vi]
+                        d_vec = vec_spec.dirs[vi]
+                        L_tot = float(vec_spec.total_lens[vi])
+                        L_shaft = float(vec_spec.shaft_lens[vi])
+                        visible_spans: list[tuple[float, float]] = [(0.0, L_tot)]
+                        if len(opq_pos) > 0:
+                            diff = s_pt - opq_pos
+                            proj = diff @ d_vec
+                            perp2 = np.sum(diff * diff, axis=1) - proj * proj
+                            hit_idx = np.flatnonzero(perp2 < opq_r2 - 1e-8)
+                            for hi in hit_idx.tolist():
+                                hc = math.sqrt(max(0.0, float(opq_r2[hi] - perp2[hi])))
+                                t_in = -float(proj[hi]) - hc
+                                t_out = -float(proj[hi]) + hc
+                                if t_out <= 0.0 or t_in >= L_tot:
+                                    continue
+                                next_spans: list[tuple[float, float]] = []
+                                for sa_t, sb_t in visible_spans:
+                                    if t_out <= sa_t or t_in >= sb_t:
+                                        next_spans.append((sa_t, sb_t))
+                                    else:
+                                        if sa_t < t_in - 1e-5:
+                                            next_spans.append((sa_t, min(sb_t, t_in)))
+                                        if t_out + 1e-5 < sb_t:
+                                            next_spans.append((max(sa_t, t_out), sb_t))
+                                visible_spans = next_spans
+                                if not visible_spans:
+                                    break
+                        if not visible_spans:
+                            continue
+
+                        vr, vg, vb = _hex_to_rgb(vec_spec.hex_colors[vi])
+                        v_rgba = (vr, vg, vb, 255)
+                        for sa_t, sb_t in visible_spans:
+                            if sb_t - sa_t <= 1e-4:
+                                continue
+                            p_a3 = s_pt + d_vec * sa_t
+                            p_b3 = s_pt + d_vec * sb_t
+                            has_head = sb_t > L_shaft + 1e-4
+                            head_start_t = max(sa_t, L_shaft) if has_head else sb_t
+                            p_base3 = s_pt + d_vec * head_start_t
+                            pts_v = np.vstack([p_a3, p_base3, p_b3])
+                            vx_a, vy_a, vz_a, vps_a, vv_a = _proj_pts(pts_v)
+                            if not (vv_a[0] and vv_a[1] and vv_a[2]):
+                                continue
+                            ps_mid = 0.5 * (float(vps_a[0]) + float(vps_a[2]))
+                            has_shaft = (head_start_t - sa_t) > 1e-4
+                            sw_px = max(2, int(round(2.0 * float(vec_spec.shaft_radii[vi]) * ps_mid))) if has_shaft else 0
+                            if has_head:
+                                head_len_tot = max(1e-6, L_tot - L_shaft)
+                                head_r_full = float(vec_spec.head_radii[vi])
+                                frac_start = max(0.0, min(1.0, (L_tot - head_start_t) / head_len_tot))
+                                frac_tip = max(0.0, min(1.0, (L_tot - sb_t) / head_len_tot))
+                                hr_base_px = max(2.0, head_r_full * frac_start * float(vps_a[1]))
+                                hr_tip_px = max(0.0, head_r_full * frac_tip * float(vps_a[2]))
+                            else:
+                                hr_base_px = 0.0
+                                hr_tip_px = 0.0
+                            draw_items.append((
+                                float(0.5 * (vz_a[0] + vz_a[2])),
+                                3,
+                                (
+                                    "vec_arrow",
+                                    float(vx_a[0]),
+                                    float(vy_a[0]),
+                                    float(vx_a[1]),
+                                    float(vy_a[1]),
+                                    float(vx_a[2]),
+                                    float(vy_a[2]),
+                                    sw_px,
+                                    hr_base_px,
+                                    hr_tip_px,
+                                    v_rgba,
+                                ),
+                            ))
 
         draw_items.sort(key=lambda item: (item[0], item[1]))
 
@@ -2332,6 +2559,39 @@ class ViewportScene:
                 vfont = _load_overlay_font(max(11, aw * 4))
                 if vfont is not None:
                     draw.text((px1 + 5.0, py1 - 8.0), v_lbl, font=vfont, fill=v_rgba)
+            elif tag == "vec_arrow":
+                _, px0, py0, bx0, by0, tx0, ty0, sw_px, hr_base_px, hr_tip_px, v_rgba = payload
+                if sw_px > 0:
+                    draw.line((px0, py0, bx0, by0), fill=v_rgba, width=sw_px)
+                if hr_base_px > 0.0:
+                    dv2 = math.hypot(tx0 - bx0, ty0 - by0)
+                    if dv2 >= 1.5:
+                        ux, uy = (tx0 - bx0) / dv2, (ty0 - by0) / dv2
+                        perp_x, perp_y = -uy, ux
+                        if hr_tip_px > 0.25:
+                            draw.polygon(
+                                [
+                                    (bx0 + perp_x * hr_base_px, by0 + perp_y * hr_base_px),
+                                    (tx0 + perp_x * hr_tip_px, ty0 + perp_y * hr_tip_px),
+                                    (tx0 - perp_x * hr_tip_px, ty0 - perp_y * hr_tip_px),
+                                    (bx0 - perp_x * hr_base_px, by0 - perp_y * hr_base_px),
+                                ],
+                                fill=v_rgba,
+                            )
+                        else:
+                            draw.polygon(
+                                [
+                                    (tx0, ty0),
+                                    (bx0 + perp_x * hr_base_px, by0 + perp_y * hr_base_px),
+                                    (bx0 - perp_x * hr_base_px, by0 - perp_y * hr_base_px),
+                                ],
+                                fill=v_rgba,
+                            )
+                    else:
+                        r_end = max(hr_base_px, hr_tip_px)
+                        cx_e = 0.5 * (bx0 + tx0) if hr_tip_px > 0.25 else tx0
+                        cy_e = 0.5 * (by0 + ty0) if hr_tip_px > 0.25 else ty0
+                        draw.ellipse((cx_e - r_end, cy_e - r_end, cx_e + r_end, cy_e + r_end), fill=v_rgba)
             else:
                 _, sx, sy, diam_px, idx, bucket = payload
                 s_key = self._sprite_keys[idx] if idx < len(self._sprite_keys) else self.symbols[idx]
@@ -3122,38 +3382,6 @@ def render_measurement_callout_overlay(
     draw.text((bx0 + pad_x - tb[0], by0 + pad_y - tb[1]), badge, font=font, fill=(248, 250, 252, 255))
 
 
-def compute_vector_arrows(
-    positions: Any,
-    vectors: Any,
-    scale: float = 1.0,
-    min_norm: float = 1e-3,
-    max_len: float = 3.5,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Build 3D ``(starts, ends, head_bases)`` arrays for non-zero per-atom vector arrows."""
-    pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
-    vec = np.asarray(vectors, dtype=np.float64).reshape(-1, 3)
-    n = min(len(pos), len(vec))
-    if n == 0:
-        empty = np.empty((0, 3), dtype=np.float64)
-        return empty, empty, empty
-    norms = np.linalg.norm(vec[:n], axis=1)
-    keep = np.isfinite(norms) & (norms > float(min_norm))
-    if not np.any(keep):
-        empty = np.empty((0, 3), dtype=np.float64)
-        return empty, empty, empty
-    v_k = vec[:n][keep]
-    p_k = pos[:n][keep]
-    n_k = norms[keep]
-    med = float(np.median(n_k))
-    norm_scale = float(scale) * (1.25 / max(1e-6, med)) if med > 1e-6 else float(scale)
-    lengths = np.clip(n_k * norm_scale, 0.25, float(max_len))
-    dirs = v_k / n_k[:, None]
-    ends = p_k + dirs * lengths[:, None]
-    head_lens = np.minimum(lengths * 0.35, 0.42)
-    head_bases = ends - dirs * head_lens[:, None]
-    return p_k, ends, head_bases
-
-
 def _parse_offset_frac(item: dict[str, Any]) -> list[float] | None:
     raw = item.get("offset_frac")
     if isinstance(raw, (list, tuple)) and len(raw) == 2:
@@ -3770,45 +3998,6 @@ def render_emitter_glow_underlay(
     return underlay
 
 
-_COLORMAP_STOPS: dict[str, list[tuple[int, int, int]]] = {
-    "viridis": [
-        (68, 1, 84),
-        (59, 82, 139),
-        (33, 145, 140),
-        (94, 201, 98),
-        (253, 231, 37),
-    ],
-    "coolwarm": [
-        (59, 76, 192),
-        (124, 159, 249),
-        (221, 221, 221),
-        (244, 154, 123),
-        (180, 4, 38),
-    ],
-    "plasma": [
-        (13, 8, 135),
-        (126, 3, 168),
-        (204, 71, 120),
-        (248, 149, 64),
-        (240, 249, 33),
-    ],
-}
-
-
-def sample_colormap_hex(cmap_name: str, t: float) -> str:
-    """Sample a 5-stop scientific colormap at normalized ``t`` in ``[0, 1]`` as ``#RRGGBB``."""
-    stops = _COLORMAP_STOPS.get(str(cmap_name).lower(), _COLORMAP_STOPS["viridis"])
-    tt = max(0.0, min(1.0, float(t)))
-    scaled = tt * (len(stops) - 1)
-    idx = min(len(stops) - 2, int(math.floor(scaled)))
-    frac = scaled - idx
-    c0, c1 = stops[idx], stops[idx + 1]
-    r = int(round(c0[0] + (c1[0] - c0[0]) * frac))
-    g = int(round(c0[1] + (c1[1] - c0[1]) * frac))
-    b = int(round(c0[2] + (c1[2] - c0[2]) * frac))
-    return f"#{r:02X}{g:02X}{b:02X}"
-
-
 def compute_z_colormap_colors(
     positions: Any,
     cmap_name: str,
@@ -4012,6 +4201,26 @@ def merge_ghost_structure(
     raw_sls = main_struct.get("site_labels")
     if isinstance(raw_sls, list) and len(raw_sls) == n_main:
         merged["site_labels"] = [str(x) for x in raw_sls] + [""] * n_ghost
+    def _pad_ghost_vec_rows(raw_rows: Any, key_name: str) -> list[list[float | None]]:
+        arr = coerce_vector_array_f64(raw_rows, n_main, key_name=key_name)
+        out_rows: list[list[float | None]] = [
+            [float(r[0]), float(r[1]), float(r[2])] if np.all(np.isfinite(r)) else [None, None, None]
+            for r in arr
+        ]
+        out_rows.extend([0.0, 0.0, 0.0] for _ in range(n_ghost))
+        return out_rows
+
+    for top_vk in ("forces", "magmoms", "momenta", "displacement", "initial_magmoms"):
+        raw_vk = main_struct.get(top_vk)
+        if isinstance(raw_vk, list) and len(raw_vk) == n_main:
+            merged[top_vk] = _pad_ghost_vec_rows(raw_vk, top_vk)
+    raw_vecs = main_struct.get("vectors")
+    if isinstance(raw_vecs, dict):
+        merged_vecs: dict[str, Any] = {}
+        for vk, v_list in raw_vecs.items():
+            if isinstance(v_list, list) and len(v_list) == n_main:
+                merged_vecs[vk] = _pad_ghost_vec_rows(v_list, str(vk))
+        merged["vectors"] = merged_vecs
 
     disp_pairs: list[list[int]] = []
     if n_main == n_ghost and n_main > 0:

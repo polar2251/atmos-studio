@@ -85,13 +85,9 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Welcome screen quick-start pills (4) + Built-in Examples menu (12) + live OpenGL 4-atom emblem
+            # 1. Welcome screen has zero quick-start pills + Built-in Examples menu (12) + live OpenGL 4-atom emblem
             self.assertIs(win.canvas_stack.currentWidget(), win.welcome_widget)
-            self.assertEqual(len(win.welcome_widget.sample_buttons), 4)
-            self.assertEqual(
-                [b.text() for b in win.welcome_widget.sample_buttons.values()],
-                ["Cu Bulk", "Water Box", "CO / Pt(111)", "NEB Traj (5f)"],
-            )
+            self.assertEqual(len(win.welcome_widget.sample_buttons), 0)
             self.assertEqual(len(win._example_actions), 12)
             self.assertEqual(
                 [a.text() for a in list(win._example_actions.values())[:3]],
@@ -1429,14 +1425,12 @@ class TestQtGui(unittest.TestCase):
         win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
         win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
         try:
-            # 1. Built-in Examples menu (12) + Welcome showcase samples (Fe-O forces/magmoms, BaTiO3 perovskite, and 5-frame NEB trajectory)
+            # 1. Built-in Examples menu (12) + clean Welcome screen (0 quick pills)
             self.assertEqual(len(win._example_actions), 12)
+            self.assertEqual(len(win.welcome_widget.sample_buttons), 0)
             example_labels = [act.text() for act in win._example_actions.values()]
-            welcome_labels = [btn.text() for btn in win.welcome_widget.sample_buttons.values()]
-            for expected_lbl in ("Cu Bulk", "BaTiO3 Crystal", "Fe-O Forces", "NEB Traj (5f)"):
+            for expected_lbl in ("Cu Bulk", "Water Box", "CO / Pt(111)", "BaTiO3 Crystal", "Fe-O Forces", "NEB Traj (5f)"):
                 self.assertIn(expected_lbl, example_labels)
-            for expected_quick in ("Cu Bulk", "Water Box", "CO / Pt(111)", "NEB Traj (5f)"):
-                self.assertIn(expected_quick, welcome_labels)
 
             win.load_builtin_sample("fe_forces_mag", apply_preset=True)
             self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and len(win._structure_cache.get("symbols", [])) == 7 and win.combo_vectors.currentText() == "forces"))
@@ -3980,10 +3974,10 @@ class TestQtGui(unittest.TestCase):
                 ["Appearance", "Lighting", "Selection", "Render", "Agent"],
             )
             self.assertEqual(len(win._example_actions), 12)
-            self.assertEqual(len(win.welcome_widget.sample_buttons), 4)
+            self.assertEqual(len(win.welcome_widget.sample_buttons), 0)
 
-            # Clicking a Welcome quick-start pill loads the sample directly
-            win.welcome_widget.sample_buttons["neb_diffusion"].click()
+            # Triggering a Built-in Examples menu action loads the sample directly
+            win._example_actions["neb_diffusion"].trigger()
             self.assertTrue(
                 _process_until(self.app, lambda: len(win._trajectory_frames) == 5 and win._vp_scene is not None)
             )

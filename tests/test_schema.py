@@ -190,12 +190,16 @@ class TestSchemaV1Freeze(unittest.TestCase):
             with self.assertRaises(SchemaValidationError, msg=f"Should reject bool in {bad}"):
                 validate_view_dict(bad)
 
-        # NaN / Inf must be rejected
+        # NaN / Inf / float64-overflowing giant ints must be rejected with SchemaValidationError
         for nonfinite in (float("nan"), float("inf"), float("-inf")):
             with self.assertRaises(SchemaValidationError):
                 validate_style_dict({"schema_version": "1.0", "bonds": {"radius": nonfinite}})
             with self.assertRaises(SchemaValidationError):
                 validate_view_dict({"schema_version": "1.0", "ortho_scale": nonfinite})
+        with self.assertRaises(SchemaValidationError):
+            validate_style_dict({"schema_version": "1.0", "vectors": {"scale": 10**401}})
+        with self.assertRaises(SchemaValidationError):
+            validate_view_dict({"schema_version": "1.0", "ortho_scale": 10**401})
 
         # Negative / zero / out-of-bounds physical parameters
         bad_styles = [

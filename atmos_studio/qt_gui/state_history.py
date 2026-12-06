@@ -494,6 +494,23 @@ class StateHistoryMixin:
             "depth_fog": bool(self.chk_depth_fog.isChecked()) if hasattr(self, "chk_depth_fog") else False,
             "vectors": self.combo_vectors.currentText() if hasattr(self, "combo_vectors") else "none",
             "vector_scale": int(self.slider_vector_scale.value()) if hasattr(self, "slider_vector_scale") else 100,
+            "vector_norm": self.combo_vector_norm.currentText() if hasattr(self, "combo_vector_norm") else "median",
+            "vector_anchor": self.combo_vector_anchor.currentText() if hasattr(self, "combo_vector_anchor") else "tail",
+            "vector_min_norm": float(self.spin_vector_min_norm.value()) if hasattr(self, "spin_vector_min_norm") else 0.001,
+            "vector_max_len": float(self.spin_vector_max_len.value()) if hasattr(self, "spin_vector_max_len") else 3.5,
+            "vector_shaft_radius": int(self.slider_vector_shaft_radius.value()) if hasattr(self, "slider_vector_shaft_radius") else 10,
+            "vector_head_radius": int(self.slider_vector_head_radius.value()) if hasattr(self, "slider_vector_head_radius") else 20,
+            "vector_head_fraction": int(self.slider_vector_head_fraction.value()) if hasattr(self, "slider_vector_head_fraction") else 28,
+            "vector_color": str(getattr(self, "_vector_custom_color", "") or ""),
+            "vector_exact_scale": getattr(self, "_vector_exact_scale", None),
+            "vector_exact_min_norm": getattr(self, "_vector_exact_min_norm", None),
+            "vector_exact_max_len": getattr(self, "_vector_exact_max_len", None),
+            "vector_exact_shaft_radius": getattr(self, "_vector_exact_shaft_radius", None),
+            "vector_exact_head_radius": getattr(self, "_vector_exact_head_radius", None),
+            "vector_exact_head_fraction": getattr(self, "_vector_exact_head_fraction", None),
+            "vector_colormap": self.combo_vector_colormap.currentText() if hasattr(self, "combo_vector_colormap") else "none",
+            "vector_vmin": self.edit_vector_vmin.text().strip() if hasattr(self, "edit_vector_vmin") else "",
+            "vector_vmax": self.edit_vector_vmax.text().strip() if hasattr(self, "edit_vector_vmax") else "",
             "z_depth_fade": bool(self.chk_z_depth_fade.isChecked()) if hasattr(self, "chk_z_depth_fade") else False,
             "slice_mode": self.combo_slice_mode.currentText() if hasattr(self, "combo_slice_mode") else "none",
             "slice_depth": int(self.slider_slice_depth.value()) if hasattr(self, "slider_slice_depth") else 100,
@@ -522,6 +539,7 @@ class StateHistoryMixin:
             "custom_atom_materials": {int(k): str(v) for k, v in self._custom_atom_materials.items()},
             "custom_atom_styles": {int(k): str(v) for k, v in self._custom_atom_styles.items()},
             "ai_style_overrides": copy.deepcopy(self._ai_style_overrides),
+            "loaded_style_had_vectors": bool(getattr(self, "_loaded_style_had_vectors", False)),
             "annotations": copy.deepcopy(self._annotations),
             "key_light_azimuth": self._key_light_azimuth,
             "key_light_elevation": self._key_light_elevation,
@@ -571,6 +589,16 @@ class StateHistoryMixin:
                 self.chk_depth_fog,
                 self.combo_vectors,
                 self.slider_vector_scale,
+                self.combo_vector_norm,
+                self.combo_vector_anchor,
+                self.spin_vector_min_norm,
+                self.spin_vector_max_len,
+                self.slider_vector_shaft_radius,
+                self.slider_vector_head_radius,
+                self.slider_vector_head_fraction,
+                self.combo_vector_colormap,
+                self.edit_vector_vmin,
+                self.edit_vector_vmax,
                 self.chk_z_depth_fade,
                 self.combo_slice_mode,
                 self.slider_slice_depth,
@@ -611,9 +639,72 @@ class StateHistoryMixin:
             self.chk_labels.setChecked(bool(snap.get("show_labels", False)))
             self.chk_show_legend.setChecked(bool(snap.get("show_legend", False)))
             self.chk_depth_fog.setChecked(bool(snap.get("depth_fog", False)))
-            self.combo_vectors.setCurrentText(str(snap.get("vectors", "none")))
+            vec_txt = str(snap.get("vectors", "none"))
+            if self.combo_vectors.findText(vec_txt) < 0 and vec_txt:
+                self.combo_vectors.addItem(vec_txt)
+            self.combo_vectors.setCurrentText(vec_txt)
+            self._vector_exact_scale = snap.get("vector_exact_scale")
+            self._vector_exact_min_norm = snap.get("vector_exact_min_norm")
+            self._vector_exact_max_len = snap.get("vector_exact_max_len")
+            self._vector_exact_shaft_radius = snap.get("vector_exact_shaft_radius")
+            self._vector_exact_head_radius = snap.get("vector_exact_head_radius")
+            self._vector_exact_head_fraction = snap.get("vector_exact_head_fraction")
             self.slider_vector_scale.setValue(int(snap.get("vector_scale", 100)))
-            self.lbl_vector_scale.setText(f"{self.slider_vector_scale.value() / 100.0:.2f}×")
+            sc_disp = (
+                float(self._vector_exact_scale)
+                if self._vector_exact_scale is not None
+                else (self.slider_vector_scale.value() / 100.0)
+            )
+            self.lbl_vector_scale.setText(self._format_vector_scale_label(sc_disp) if hasattr(self, "_format_vector_scale_label") else f"{sc_disp:.2f}×")
+            if hasattr(self, "combo_vector_norm"):
+                self.combo_vector_norm.setCurrentText(str(snap.get("vector_norm", "median")))
+            if hasattr(self, "combo_vector_anchor"):
+                self.combo_vector_anchor.setCurrentText(str(snap.get("vector_anchor", "tail")))
+            if hasattr(self, "spin_vector_min_norm"):
+                self.spin_vector_min_norm.setValue(float(snap.get("vector_min_norm", 0.001)))
+            if hasattr(self, "spin_vector_max_len"):
+                self.spin_vector_max_len.setValue(float(snap.get("vector_max_len", 3.5)))
+            if hasattr(self, "slider_vector_shaft_radius"):
+                sr = int(snap.get("vector_shaft_radius", 10))
+                self.slider_vector_shaft_radius.setValue(sr)
+                if self._vector_exact_shaft_radius is not None:
+                    self.lbl_vector_shaft_radius.setText(
+                        self._format_vector_radius_label(float(self._vector_exact_shaft_radius))
+                        if hasattr(self, "_format_vector_radius_label")
+                        else f"{float(self._vector_exact_shaft_radius):.2f} Å"
+                    )
+                else:
+                    self.lbl_vector_shaft_radius.setText("Auto")
+            if hasattr(self, "slider_vector_head_radius"):
+                hr = int(snap.get("vector_head_radius", 20))
+                self.slider_vector_head_radius.setValue(hr)
+                if self._vector_exact_head_radius is not None:
+                    self.lbl_vector_head_radius.setText(
+                        self._format_vector_radius_label(float(self._vector_exact_head_radius))
+                        if hasattr(self, "_format_vector_radius_label")
+                        else f"{float(self._vector_exact_head_radius):.2f} Å"
+                    )
+                else:
+                    self.lbl_vector_head_radius.setText("Auto")
+            if hasattr(self, "slider_vector_head_fraction"):
+                hf = int(snap.get("vector_head_fraction", 28))
+                self.slider_vector_head_fraction.setValue(hf)
+                if self._vector_exact_head_fraction is not None:
+                    pct = float(self._vector_exact_head_fraction) * 100.0
+                    self.lbl_vector_head_fraction.setText(
+                        f"{int(round(pct))}%" if abs(pct - round(pct)) < 1e-4 else f"{pct:.3g}%"
+                    )
+                else:
+                    self.lbl_vector_head_fraction.setText(f"{hf}%")
+            self._vector_custom_color = str(snap.get("vector_color", "") or "")
+            if hasattr(self, "_refresh_vector_color_btn"):
+                self._refresh_vector_color_btn()
+            if hasattr(self, "combo_vector_colormap"):
+                self.combo_vector_colormap.setCurrentText(str(snap.get("vector_colormap", "none")))
+            if hasattr(self, "edit_vector_vmin"):
+                self.edit_vector_vmin.setText(str(snap.get("vector_vmin", "") or ""))
+            if hasattr(self, "edit_vector_vmax"):
+                self.edit_vector_vmax.setText(str(snap.get("vector_vmax", "") or ""))
             self.chk_z_depth_fade.setChecked(bool(snap.get("z_depth_fade", False)))
             self.combo_slice_mode.setCurrentText(str(snap.get("slice_mode", "none")))
             self.slider_slice_depth.setValue(int(snap.get("slice_depth", 100)))
@@ -675,6 +766,7 @@ class StateHistoryMixin:
             self._custom_atom_styles = {int(k): str(v) for k, v in (snap.get("custom_atom_styles") or {}).items()}
             raw_ai_ov = snap.get("ai_style_overrides")
             self._ai_style_overrides = copy.deepcopy(raw_ai_ov) if isinstance(raw_ai_ov, dict) else {}
+            self._loaded_style_had_vectors = bool(snap.get("loaded_style_had_vectors", False))
             raw_ann = snap.get("annotations")
             self._annotations = copy.deepcopy(raw_ann) if isinstance(raw_ann, list) else []
             kl_az = snap.get("key_light_azimuth")
