@@ -104,6 +104,15 @@ def _extract_colors_before_repeat(atoms) -> list[str] | None:
     return None
 
 
+from atmos_studio.core.isosurface import (
+    decode_isosurface_mesh_payload,
+    encode_isosurface_mesh_payload,
+    extract_isosurfaces_from_grid,
+    infer_volumetric_format,
+    is_volumetric_file,
+    load_volumetric_grid,
+    tile_isosurface_meshes,
+)
 from atmos_studio.core.vectors import coerce_vector_array_f64
 
 _KNOWN_3VECTOR_KEYS: tuple[str, ...] = ("forces", "momenta", "displacement")
@@ -569,6 +578,36 @@ def slice_neutral_dict(
             for p in out["dashed_bonds"]
             if isinstance(p, (list, tuple)) and len(p) >= 2 and int(p[0]) in old_to_new and int(p[1]) in old_to_new
         ]
+    if crop_z is not None and isinstance(out.get("isosurfaces"), list) and out["isosurfaces"]:
+        z_lo_c, z_hi_c = float(crop_z[0]), float(crop_z[1])
+        if z_hi_c < z_lo_c:
+            z_lo_c, z_hi_c = z_hi_c, z_lo_c
+        sliced_isos: list[dict[str, Any]] = []
+        for raw_iso in out["isosurfaces"]:
+            if not isinstance(raw_iso, dict):
+                continue
+            dec = decode_isosurface_mesh_payload(raw_iso)
+            v_arr = dec["vertices"]
+            n_arr = dec["normals"]
+            f_arr = dec["faces"]
+            if v_arr.shape[0] == 0 or f_arr.shape[0] == 0:
+                continue
+            tri_z = v_arr[f_arr, 2]
+            keep_tri = (np.max(tri_z, axis=1) >= z_lo_c) & (np.min(tri_z, axis=1) <= z_hi_c)
+            if np.all(keep_tri):
+                sliced_isos.append(raw_iso)
+                continue
+            kept_f = f_arr[keep_tri]
+            if kept_f.shape[0] == 0:
+                continue
+            used = np.unique(kept_f.ravel())
+            remap = np.full(v_arr.shape[0], -1, dtype=np.int64)
+            remap[used] = np.arange(used.size, dtype=np.int64)
+            dec["vertices"] = np.ascontiguousarray(v_arr[used], dtype=np.float32)
+            dec["normals"] = np.ascontiguousarray(n_arr[used], dtype=np.float32)
+            dec["faces"] = np.ascontiguousarray(remap[kept_f], dtype=np.uint32)
+            sliced_isos.append(encode_isosurface_mesh_payload(dec))
+        out["isosurfaces"] = sliced_isos
     return out
 
 
@@ -786,6 +825,7 @@ def transform_neutral_dict(
             if strict_nonperiodic_replicate:
                 raise ValueError("Cannot replicate a non-periodic structure without a 3D cell.")
         else:
+            orig_cell_mat = cell_mat.copy()
             shifts = [
                 ix * cell_mat[0] + iy * cell_mat[1] + iz * cell_mat[2]
                 for ix in range(rx)
@@ -848,6 +888,12 @@ def transform_neutral_dict(
                     out["forces"] = [list(r) for r in out["vectors"]["forces"]]
                 if "magmoms" in out["vectors"]:
                     out["magmoms"] = [list(r) for r in out["vectors"]["magmoms"]]
+            if isinstance(out.get("isosurfaces"), list) and out["isosurfaces"]:
+                out["isosurfaces"] = tile_isosurface_meshes(out["isosurfaces"], orig_cell_mat, (rx, ry, rz))
+            if isinstance(out.get("volumetric"), dict):
+                vol_m = dict(out["volumetric"])
+                vol_m["replicated"] = [rx, ry, rz]
+                out["volumetric"] = vol_m
 
     out["symbols"] = symbols
     out["positions"] = [[float(x), float(y), float(z)] for x, y, z in pos_arr]
@@ -857,6 +903,118 @@ def transform_neutral_dict(
     out["origin"] = [float(origin_arr[0]), float(origin_arr[1]), float(origin_arr[2])]
     if crop_z is not None:
         out = slice_neutral_dict(out, crop_z=crop_z)
+    return out
+
+
+_VOLUMETRIC_EXPLICIT_FMTS = frozenset({"cube", "cub", "chgcar", "chg", "aeccar", "locpot", "elfcar", "parchg"})
+
+
+def _is_volumetric_input(input_path: Path, fmt: str | None = None) -> bool:
+    if fmt is not None and str(fmt).strip().lower() in _VOLUMETRIC_EXPLICIT_FMTS:
+        return True
+    if fmt is None or str(fmt).strip().lower() == "auto":
+        return is_volumetric_file(input_path)
+    return False
+
+
+def volumetric_grid_to_neutral_dict(
+    grid,
+    *,
+    source: str = "",
+    replicate: tuple[int, int, int] = (1, 1, 1),
+    wrap: bool = True,
+    crop_z: tuple[float, float] | None = None,
+    iso_spec: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Convert a ``VolumetricGrid`` into a neutral JSON v1.0 dict (without raw 3D grid data)."""
+    has_cell = bool(abs(float(np.linalg.det(grid.cell))) > 1e-12)
+    pbc_flags = [bool(p) for p in grid.pbc]
+    channel = str(iso_spec.get("source") or "").strip() if isinstance(iso_spec, dict) else ""
+    norm_vol = iso_spec.get("normalize_volume") if isinstance(iso_spec, dict) else None
+    payload: dict[str, Any] = {
+        "schema_version": 1,
+        "source": source or grid.source_path,
+        "symbols": list(grid.symbols),
+        "positions": [[float(x), float(y), float(z)] for x, y, z in grid.positions],
+        "cell": [[float(x), float(y), float(z)] for x, y, z in grid.cell],
+        "pbc": pbc_flags,
+        "has_cell": has_cell,
+        "origin": [float(x) for x in grid.origin],
+        "volumetric": grid.to_summary_dict(channel=channel or None, normalize_volume=norm_vol),
+    }
+    if isinstance(iso_spec, dict) and bool(iso_spec.get("enabled", True)):
+        raw_meshes = extract_isosurfaces_from_grid(grid, iso_spec)
+        payload["isosurfaces"] = [encode_isosurface_mesh_payload(m) for m in raw_meshes]
+    return transform_neutral_dict(
+        payload,
+        replicate=replicate,
+        wrap=wrap,
+        strict_nonperiodic_replicate=True,
+        crop_z=crop_z,
+    )
+
+
+def attach_volumetric_isosurface_to_payload(
+    payload: dict[str, Any],
+    *,
+    grid=None,
+    iso_path: Path | str | None = None,
+    iso_spec: dict[str, Any] | list[dict[str, Any]] | None = None,
+    replicate: tuple[int, int, int] = (1, 1, 1),
+    crop_z: tuple[float, float] | None = None,
+) -> dict[str, Any]:
+    """Extract and attach compact isosurface meshes (and metadata) onto a neutral structure dict."""
+    out = dict(payload)
+    specs: list[dict[str, Any]]
+    if isinstance(iso_spec, list):
+        specs = [dict(s) for s in iso_spec if isinstance(s, dict)]
+    elif isinstance(iso_spec, dict):
+        specs = [dict(iso_spec)]
+    else:
+        specs = [{}]
+
+    active_grid = grid
+    encoded_meshes: list[dict[str, Any]] = []
+    first_meta: dict[str, Any] | None = None
+    grid_cache: dict[tuple[str, str, bool | None], Any] = {}
+
+    for sp_idx, sp in enumerate(specs):
+        if not bool(sp.get("enabled", True)):
+            continue
+        sp_file = str(sp.get("file") or "").strip()
+        target_path = Path(iso_path).expanduser() if iso_path else (Path(sp_file).expanduser() if sp_file else None)
+        sp_fmt = str(sp.get("format") or "auto").strip().lower()
+        sp_norm = sp.get("normalize_volume")
+        cur_grid = active_grid
+        if target_path is not None:
+            ck = (str(target_path), sp_fmt, sp_norm if sp_norm is None else bool(sp_norm))
+            cur_grid = grid_cache.get(ck)
+            if cur_grid is None:
+                cur_grid = load_volumetric_grid(target_path, fmt=sp_fmt, normalize_volume=sp_norm)
+                grid_cache[ck] = cur_grid
+        if cur_grid is None:
+            continue
+        if first_meta is None:
+            ch = str(sp.get("source") or "").strip() or None
+            first_meta = cur_grid.to_summary_dict(channel=ch, normalize_volume=sp_norm)
+        for m in extract_isosurfaces_from_grid(cur_grid, sp):
+            m_tagged = dict(m)
+            m_tagged["spec_index"] = sp_idx
+            encoded_meshes.append(encode_isosurface_mesh_payload(m_tagged))
+
+    if first_meta is not None:
+        out["volumetric"] = first_meta
+    if encoded_meshes:
+        rx, ry, rz = (int(replicate[0]), int(replicate[1]), int(replicate[2]))
+        if (rx, ry, rz) != (1, 1, 1) and bool(out.get("has_cell", False)):
+            cell_mat = np.asarray(out.get("cell", [[0.0] * 3] * 3), dtype=np.float64).reshape((3, 3))
+            base_cell = np.array([cell_mat[0] / rx, cell_mat[1] / ry, cell_mat[2] / rz], dtype=np.float64)
+            encoded_meshes = tile_isosurface_meshes(encoded_meshes, base_cell, (rx, ry, rz))
+        out["isosurfaces"] = encoded_meshes
+        if crop_z is not None:
+            out = slice_neutral_dict(out, crop_z=crop_z)
+    elif iso_spec is not None and all(not bool(s.get("enabled", True)) for s in specs):
+        out["isosurfaces"] = []
     return out
 
 
@@ -881,6 +1039,12 @@ def read_structure_frames(
             )
             for item in items
         ]
+
+    if _is_volumetric_input(input_path, fmt):
+        vfmt = infer_volumetric_format(input_path, fmt=fmt)
+        grid = load_volumetric_grid(input_path, fmt=vfmt)
+        eff_rep = replicate if abs(float(np.linalg.det(grid.cell))) > 1e-12 else (1, 1, 1)
+        return [volumetric_grid_to_neutral_dict(grid, source=str(input_path), replicate=eff_rep, wrap=wrap)]
 
     frames = read_structure(
         input_path=input_path,
@@ -907,7 +1071,7 @@ def convert_file(
     wrap: bool = True,
     index: int | str = -1,
 ) -> dict[str, Any]:
-    """Read structure file via ASE (or neutral JSON) and write neutral JSON to ``output_json``."""
+    """Read structure file via ASE (or volumetric grid / neutral JSON) and write neutral JSON to ``output_json``."""
     if input_path.suffix.lower() == ".json" and fmt is None:
         data = json.loads(input_path.read_text(encoding="utf-8"))
         if isinstance(data, list):
@@ -923,6 +1087,14 @@ def convert_file(
             wrap=wrap,
             strict_nonperiodic_replicate=True,
         )
+        output_json.parent.mkdir(parents=True, exist_ok=True)
+        output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return payload
+
+    if _is_volumetric_input(input_path, fmt):
+        vfmt = infer_volumetric_format(input_path, fmt=fmt)
+        grid = load_volumetric_grid(input_path, fmt=vfmt)
+        payload = volumetric_grid_to_neutral_dict(grid, source=str(input_path), replicate=replicate, wrap=wrap)
         output_json.parent.mkdir(parents=True, exist_ok=True)
         output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         return payload

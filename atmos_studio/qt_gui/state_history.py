@@ -540,6 +540,19 @@ class StateHistoryMixin:
             "custom_atom_styles": {int(k): str(v) for k, v in self._custom_atom_styles.items()},
             "ai_style_overrides": copy.deepcopy(self._ai_style_overrides),
             "loaded_style_had_vectors": bool(getattr(self, "_loaded_style_had_vectors", False)),
+            "loaded_style_had_isosurfaces": bool(getattr(self, "_loaded_style_had_isosurfaces", False)),
+            "iso_enabled": bool(self.chk_iso_enabled.isChecked()) if hasattr(self, "chk_iso_enabled") else False,
+            "iso_file": str(getattr(self, "_iso_file_path", "") or ""),
+            "iso_source": self.combo_iso_source.currentText() if hasattr(self, "combo_iso_source") else "total",
+            "iso_lobes": self.combo_iso_lobes.currentText() if hasattr(self, "combo_iso_lobes") else "+ only",
+            "iso_value": float(self.spin_iso_value.value()) if hasattr(self, "spin_iso_value") else 0.02,
+            "iso_alpha": int(self.slider_iso_alpha.value()) if hasattr(self, "slider_iso_alpha") else 45,
+            "iso_pos_color": str(getattr(self, "_iso_pos_color", "") or ""),
+            "iso_neg_color": str(getattr(self, "_iso_neg_color", "") or ""),
+            "iso_style": self.combo_iso_style.currentText() if hasattr(self, "combo_iso_style") else "translucent",
+            "iso_stride": int(self.spin_iso_stride.value()) if hasattr(self, "spin_iso_stride") else 1,
+            "iso_norm_vol": bool(self.chk_iso_norm_vol.isChecked()) if hasattr(self, "chk_iso_norm_vol") else True,
+            "iso_style_extra": copy.deepcopy(getattr(self, "_iso_style_extra", {})),
             "annotations": copy.deepcopy(self._annotations),
             "key_light_azimuth": self._key_light_azimuth,
             "key_light_elevation": self._key_light_elevation,
@@ -616,6 +629,18 @@ class StateHistoryMixin:
                 self.chk_dof,
                 self.slider_dof_focus,
                 self.slider_dof_blur,
+                *(
+                    [w for w in (
+                        getattr(self, "chk_iso_enabled", None),
+                        getattr(self, "combo_iso_source", None),
+                        getattr(self, "combo_iso_lobes", None),
+                        getattr(self, "spin_iso_value", None),
+                        getattr(self, "slider_iso_alpha", None),
+                        getattr(self, "combo_iso_style", None),
+                        getattr(self, "spin_iso_stride", None),
+                        getattr(self, "chk_iso_norm_vol", None),
+                    ) if w is not None]
+                ),
             )
             for w in widgets:
                 w.blockSignals(True)
@@ -767,6 +792,52 @@ class StateHistoryMixin:
             raw_ai_ov = snap.get("ai_style_overrides")
             self._ai_style_overrides = copy.deepcopy(raw_ai_ov) if isinstance(raw_ai_ov, dict) else {}
             self._loaded_style_had_vectors = bool(snap.get("loaded_style_had_vectors", False))
+            self._loaded_style_had_isosurfaces = bool(snap.get("loaded_style_had_isosurfaces", False))
+            if hasattr(self, "chk_iso_enabled"):
+                iso_file = str(snap.get("iso_file", "") or "")
+                if iso_file and iso_file != str(getattr(self, "_iso_file_path", "") or "") and Path(iso_file).is_file():
+                    self._load_volumetric_grid_into_state(iso_file, enable_by_default=False)
+                self._iso_file_path = iso_file
+                self._iso_pos_color = str(snap.get("iso_pos_color", "") or "")
+                self._iso_neg_color = str(snap.get("iso_neg_color", "") or "")
+                self._iso_style_extra = copy.deepcopy(snap.get("iso_style_extra") or {})
+                for w_iso in (
+                    self.chk_iso_enabled,
+                    self.combo_iso_source,
+                    self.combo_iso_lobes,
+                    self.spin_iso_value,
+                    self.slider_iso_alpha,
+                    self.combo_iso_style,
+                    self.spin_iso_stride,
+                    self.chk_iso_norm_vol,
+                ):
+                    w_iso.blockSignals(True)
+                self.chk_iso_enabled.setChecked(bool(snap.get("iso_enabled", False)))
+                iso_src = str(snap.get("iso_source", "total") or "total")
+                if self.combo_iso_source.findText(iso_src) < 0:
+                    self.combo_iso_source.addItem(iso_src)
+                self.combo_iso_source.setCurrentText(iso_src)
+                self.combo_iso_lobes.setCurrentText(str(snap.get("iso_lobes", "+ only")))
+                self.spin_iso_value.setValue(float(snap.get("iso_value", 0.02)))
+                ia = int(snap.get("iso_alpha", 45))
+                self.slider_iso_alpha.setValue(ia)
+                self.lbl_iso_alpha.setText(f"{ia}%")
+                self.combo_iso_style.setCurrentText(str(snap.get("iso_style", "translucent")))
+                self.spin_iso_stride.setValue(int(snap.get("iso_stride", 1)))
+                self.chk_iso_norm_vol.setChecked(bool(snap.get("iso_norm_vol", True)))
+                for w_iso in (
+                    self.chk_iso_enabled,
+                    self.combo_iso_source,
+                    self.combo_iso_lobes,
+                    self.spin_iso_value,
+                    self.slider_iso_alpha,
+                    self.combo_iso_style,
+                    self.spin_iso_stride,
+                    self.chk_iso_norm_vol,
+                ):
+                    w_iso.blockSignals(False)
+                if hasattr(self, "_extract_isosurfaces_into_cache"):
+                    self._extract_isosurfaces_into_cache(refresh_vp=False)
             raw_ann = snap.get("annotations")
             self._annotations = copy.deepcopy(raw_ann) if isinstance(raw_ann, list) else []
             kl_az = snap.get("key_light_azimuth")

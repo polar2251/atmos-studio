@@ -14,6 +14,15 @@ from typing import Any
 
 import numpy as np
 
+from atmos_studio.core.isosurface import (
+    DEFAULT_ISO_ALPHA,
+    DEFAULT_ISO_NEG_COLOR,
+    DEFAULT_ISO_POS_COLOR,
+    apply_iso_spec_overrides,
+    compute_two_sided_layer_alpha,
+    decode_isosurface_mesh_payload,
+    select_style_iso_specs,
+)
 from atmos_studio.core.schema import (
     SCHEMA_VERSION,
     upgrade_legacy_dict,
@@ -852,6 +861,7 @@ class ViewportScene:
     dashed_color: str = "#38BDF8"
     colormap_info: tuple[str, float, float] | None = None
     polyhedra: list[dict[str, Any]] = field(default_factory=list)
+    isosurfaces: list[dict[str, Any]] = field(default_factory=list)
     show_cell_vectors: bool = False
     show_output_mask: bool = False
     show_legend: bool = False
@@ -906,6 +916,7 @@ class ViewportScene:
     _pos_ver: int = field(default=0, repr=False)
     _bonds_ver: int = field(default=0, repr=False)
     _symbols_ver: int = field(default=0, repr=False)
+    _isos_ver: int = field(default=0, repr=False)
     _elem_lut_cache: Any = field(default=None, repr=False)
     _bond_cfg: dict[str, Any] | None = field(default=None, repr=False)
     _ghost_start_index: int | None = field(default=None, repr=False)
@@ -947,6 +958,8 @@ class ViewportScene:
             object.__setattr__(self, "_bonds_ver", int(self.__dict__.get("_bonds_ver", 0)) + 1)
             object.__setattr__(self, "_bond_cache_key", None)
             object.__setattr__(self, "_unified_bond_cache_key", None)
+        elif name == "isosurfaces":
+            object.__setattr__(self, "_isos_ver", int(self.__dict__.get("_isos_ver", 0)) + 1)
         elif name == "symbols":
             object.__setattr__(self, "_symbols_ver", int(self.__dict__.get("_symbols_ver", 0)) + 1)
             object.__setattr__(self, "_elem_lut_cache", None)
@@ -1524,6 +1537,23 @@ class ViewportScene:
             bool(raw_pbc[1]) if len(raw_pbc) > 1 else True,
             bool(raw_pbc[2]) if len(raw_pbc) > 2 else True,
         )
+        decoded_isos: list[dict[str, Any]] = []
+        raw_iso_list = structure.get("isosurfaces")
+        if isinstance(raw_iso_list, list) and raw_iso_list:
+            style_iso_enabled, style_iso_specs, enabled_iso_specs = select_style_iso_specs(style.get("isosurfaces"))
+            if style_iso_enabled:
+                for raw_im in raw_iso_list:
+                    if not isinstance(raw_im, dict):
+                        continue
+                    try:
+                        dec_im = decode_isosurface_mesh_payload(raw_im)
+                    except Exception:
+                        continue
+                    if dec_im["vertices"].shape[0] == 0 or dec_im["faces"].shape[0] == 0:
+                        continue
+                    if enabled_iso_specs:
+                        apply_iso_spec_overrides(dec_im, style_iso_specs, enabled_iso_specs, include_rim=True)
+                    decoded_isos.append(dec_im)
         return cls(
             symbols=symbols,
             positions=positions,
@@ -1564,6 +1594,7 @@ class ViewportScene:
             dashed_color=str(structure.get("dashed_color", "#38BDF8")),
             colormap_info=colormap_info,
             polyhedra=list(structure.get("polyhedra", [])),
+            isosurfaces=decoded_isos,
             show_cell_vectors=show_cell_vectors,
             show_output_mask=show_output_mask,
             show_legend=eff_legend,
@@ -2316,6 +2347,76 @@ class ViewportScene:
                     ze = 0.5 * float(vz[ea] + vz[eb])
                     draw_items.append((ze, 1, ("poly_edge", float(vx[ea]), float(vy[ea]), float(vx[eb]), float(vy[eb]), edge_col)))
 
+        # 1d. Translucent volumetric isosurface triangles (two-sided depth-sorted CPU fallback)
+        if self.isosurfaces:
+            for iso_m in self.isosurfaces:
+                verts = np.asarray(iso_m.get("vertices", []), dtype=np.float64)
+                faces = np.asarray(iso_m.get("faces", []), dtype=np.int64)
+                if verts.ndim != 2 or verts.shape[0] < 3 or faces.ndim != 2 or faces.shape[0] == 0:
+                    continue
+                norms = np.asarray(iso_m.get("normals", []), dtype=np.float64)
+                has_vn = norms.shape == verts.shape
+                vx, vy, vz, _vps, v_valid = _proj_pts(verts)
+                iso_sign = int(iso_m.get("sign", 1))
+                def_hex = DEFAULT_ISO_POS_COLOR if iso_sign >= 0 else DEFAULT_ISO_NEG_COLOR
+                i_hex = str(iso_m.get("color", def_hex))
+                i_alpha_vis = max(0.0, min(1.0, float(iso_m.get("alpha", DEFAULT_ISO_ALPHA))))
+                if i_alpha_vis < 0.01:
+                    continue
+                i_two_sided = bool(iso_m.get("two_sided", True))
+                a_scale = float(iso_m.get("alpha_scale", 1.0))
+                a_layer = compute_two_sided_layer_alpha(i_alpha_vis * a_scale, two_sided=i_two_sided)
+                ir, ig, ib = _hex_to_rgb(i_hex)
+                f0 = faces[:, 0]
+                f1 = faces[:, 1]
+                f2 = faces[:, 2]
+                valid_f = v_valid[f0] & v_valid[f1] & v_valid[f2]
+                if not np.any(valid_f):
+                    continue
+                vf0 = f0[valid_f]
+                vf1 = f1[valid_f]
+                vf2 = f2[valid_f]
+                if has_vn:
+                    fn_arr = (norms[vf0] + norms[vf1] + norms[vf2]) / 3.0
+                else:
+                    fn_arr = np.cross(verts[vf1] - verts[vf0], verts[vf2] - verts[vf0])
+                fn_len = np.maximum(1e-8, np.linalg.norm(fn_arr, axis=1))
+                ndotv = (fn_arr @ back) / fn_len
+                if not i_two_sided:
+                    keep_front = ndotv >= 0.0
+                    if not np.any(keep_front):
+                        continue
+                    vf0 = vf0[keep_front]
+                    vf1 = vf1[keep_front]
+                    vf2 = vf2[keep_front]
+                    ndotv = ndotv[keep_front]
+                abs_nv = np.abs(ndotv)
+                fresnel = np.power(np.clip(1.0 - abs_nv, 0.0, 1.0), 3.0)
+                rim_k = float(iso_m.get("rim_strength", 0.35))
+                if str(iso_m.get("style", "translucent")).lower() == "flat":
+                    shade = np.ones_like(abs_nv)
+                else:
+                    shade = 0.42 + 0.56 * abs_nv
+                r_arr = np.clip(np.rint(ir * shade + 60.0 * fresnel * rim_k), 0, 255).astype(np.int32)
+                g_arr = np.clip(np.rint(ig * shade + 60.0 * fresnel * rim_k), 0, 255).astype(np.int32)
+                b_arr = np.clip(np.rint(ib * shade + 60.0 * fresnel * rim_k), 0, 255).astype(np.int32)
+                a_arr = np.clip(np.rint(255.0 * (a_layer + (1.0 - a_layer) * rim_k * fresnel)), 8, 245).astype(np.int32)
+                zf_arr = (vz[vf0] + vz[vf1] + vz[vf2]) / 3.0
+                vx0, vy0 = vx[vf0], vy[vf0]
+                vx1, vy1 = vx[vf1], vy[vf1]
+                vx2, vy2 = vx[vf2], vy[vf2]
+                for ti in range(len(vf0)):
+                    poly2d = [
+                        (float(vx0[ti]), float(vy0[ti])),
+                        (float(vx1[ti]), float(vy1[ti])),
+                        (float(vx2[ti]), float(vy2[ti])),
+                    ]
+                    draw_items.append((
+                        float(zf_arr[ti]),
+                        4,
+                        ("iso_face", poly2d, (int(r_arr[ti]), int(g_arr[ti]), int(b_arr[ti]), int(a_arr[ti]))),
+                    ))
+
         # 2. Atoms & surface-trimmed, depth-subdivided shaded bonds
         if self.show_atoms and len(self.positions) > 0:
             ax, ay, az, a_ps, a_valid = _proj_pts(self.positions)
@@ -2533,7 +2634,7 @@ class ViewportScene:
                     draw.line((px0, py0, px1, py1), fill=d_rgba, width=bw)
                 else:
                     _draw_dashed_segment(draw, (px0, py0), (px1, py1), fill=d_rgba, width=bw, dash_px=7.0, gap_px=5.0)
-            elif tag == "poly_face":
+            elif tag == "poly_face" or tag == "iso_face":
                 _, poly2d, f_rgba = payload
                 draw.polygon(poly2d, fill=f_rgba)
             elif tag == "poly_edge":

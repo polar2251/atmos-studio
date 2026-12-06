@@ -118,6 +118,50 @@ else:
     compute_vector_arrows_spec = _vec_mod.compute_vector_arrows_spec
     resolve_vector_field_from_structure = _vec_mod.resolve_vector_field_from_structure
 
+if __package__:
+    if (_SCENE_BUILDER_DIR / "core" / "isosurface.py").is_file():
+        from .core.isosurface import (  # type: ignore[import-not-found,no-redef]
+            DEFAULT_ISO_ALPHA,
+            DEFAULT_ISO_NEG_COLOR,
+            DEFAULT_ISO_POS_COLOR,
+            apply_iso_spec_overrides,
+            compute_two_sided_layer_alpha,
+            decode_isosurface_mesh_payload,
+            extract_isosurfaces_from_grid,
+            load_volumetric_grid,
+            select_style_iso_specs,
+        )
+    else:
+        from .isosurface import (  # type: ignore[import-not-found,no-redef]
+            DEFAULT_ISO_ALPHA,
+            DEFAULT_ISO_NEG_COLOR,
+            DEFAULT_ISO_POS_COLOR,
+            apply_iso_spec_overrides,
+            compute_two_sided_layer_alpha,
+            decode_isosurface_mesh_payload,
+            extract_isosurfaces_from_grid,
+            load_volumetric_grid,
+            select_style_iso_specs,
+        )
+else:
+    _core_iso_path = _SCENE_BUILDER_DIR / "core" / "isosurface.py"
+    _flat_iso_path = _SCENE_BUILDER_DIR / "isosurface.py"
+    if _core_iso_path.is_file():
+        _iso_mod = _load_local_sibling_module("_atmos_scene_isosurface", _core_iso_path)
+    elif _flat_iso_path.is_file():
+        _iso_mod = _load_local_sibling_module("_atmos_scene_isosurface", _flat_iso_path)
+    else:
+        import atmos_studio.core.isosurface as _iso_mod  # type: ignore[no-redef]
+    DEFAULT_ISO_ALPHA = _iso_mod.DEFAULT_ISO_ALPHA
+    DEFAULT_ISO_NEG_COLOR = _iso_mod.DEFAULT_ISO_NEG_COLOR
+    DEFAULT_ISO_POS_COLOR = _iso_mod.DEFAULT_ISO_POS_COLOR
+    apply_iso_spec_overrides = _iso_mod.apply_iso_spec_overrides
+    compute_two_sided_layer_alpha = _iso_mod.compute_two_sided_layer_alpha
+    decode_isosurface_mesh_payload = _iso_mod.decode_isosurface_mesh_payload
+    extract_isosurfaces_from_grid = _iso_mod.extract_isosurfaces_from_grid
+    load_volumetric_grid = _iso_mod.load_volumetric_grid
+    select_style_iso_specs = _iso_mod.select_style_iso_specs
+
 COLLECTION_NAME = "ATMOS"
 
 
@@ -252,6 +296,117 @@ def make_material(
     return mat
 
 
+def _make_isosurface_material(
+    name: str,
+    hex_color: str,
+    *,
+    alpha: float = DEFAULT_ISO_ALPHA,
+    style_name: str = "translucent",
+    roughness: float = 0.35,
+    metallic: float = 0.0,
+    specular: float = 0.40,
+    ior: float = 1.45,
+    transmission_weight: float = 0.0,
+    coat_weight: float = 0.0,
+    coat_roughness: float = 0.10,
+    transparent_shadow: bool = True,
+    two_sided: bool = True,
+    alpha_scale: float = 1.0,
+) -> bpy.types.Material:
+    """Create a locale-safe Principled BSDF isosurface material with optional Transparent Shadow."""
+    mat = bpy.data.materials.new(name)
+    if mat.node_tree is None and hasattr(mat, "use_nodes"):
+        mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+
+    rgba = srgb_hex_to_linear_rgba(hex_color)
+    eff_alpha = compute_two_sided_layer_alpha(max(0.0, min(1.0, float(alpha))) * float(alpha_scale), two_sided=two_sided)
+
+    if style_name == "flat":
+        bsdf.inputs["Base Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+        bsdf.inputs["Roughness"].default_value = 1.0
+        if "Metallic" in bsdf.inputs:
+            bsdf.inputs["Metallic"].default_value = 0.0
+        if "Specular IOR Level" in bsdf.inputs:
+            bsdf.inputs["Specular IOR Level"].default_value = 0.0
+        elif "Specular" in bsdf.inputs:
+            bsdf.inputs["Specular"].default_value = 0.0
+        if "Emission Color" in bsdf.inputs:
+            bsdf.inputs["Emission Color"].default_value = rgba
+        elif "Emission" in bsdf.inputs:
+            bsdf.inputs["Emission"].default_value = rgba
+        if "Emission Strength" in bsdf.inputs:
+            bsdf.inputs["Emission Strength"].default_value = 1.0
+    else:
+        bsdf.inputs["Base Color"].default_value = rgba
+        bsdf.inputs["Roughness"].default_value = float(roughness)
+        if "Metallic" in bsdf.inputs:
+            bsdf.inputs["Metallic"].default_value = float(metallic)
+        if "Specular IOR Level" in bsdf.inputs:
+            bsdf.inputs["Specular IOR Level"].default_value = float(specular)
+        elif "Specular" in bsdf.inputs:
+            bsdf.inputs["Specular"].default_value = float(specular)
+        if "IOR" in bsdf.inputs:
+            bsdf.inputs["IOR"].default_value = float(ior)
+        if float(transmission_weight) > 0.0:
+            if "Transmission Weight" in bsdf.inputs:
+                bsdf.inputs["Transmission Weight"].default_value = float(transmission_weight)
+            elif "Transmission" in bsdf.inputs:
+                bsdf.inputs["Transmission"].default_value = float(transmission_weight)
+        if float(coat_weight) > 0.0:
+            if "Coat Weight" in bsdf.inputs:
+                bsdf.inputs["Coat Weight"].default_value = float(coat_weight)
+            elif "Clearcoat" in bsdf.inputs:
+                bsdf.inputs["Clearcoat"].default_value = float(coat_weight)
+            if "Coat Roughness" in bsdf.inputs:
+                bsdf.inputs["Coat Roughness"].default_value = float(coat_roughness)
+            elif "Clearcoat Roughness" in bsdf.inputs:
+                bsdf.inputs["Clearcoat Roughness"].default_value = float(coat_roughness)
+
+    if "Alpha" in bsdf.inputs:
+        bsdf.inputs["Alpha"].default_value = eff_alpha
+
+    cur_socket = bsdf.outputs["BSDF"]
+    if not two_sided:
+        geom_node = nt.nodes.new("ShaderNodeNewGeometry")
+        transp_back = nt.nodes.new("ShaderNodeBsdfTransparent")
+        transp_back.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+        mix_back = nt.nodes.new("ShaderNodeMixShader")
+        nt.links.new(geom_node.outputs["Backfacing"], mix_back.inputs[0])
+        nt.links.new(cur_socket, mix_back.inputs[1])
+        nt.links.new(transp_back.outputs["BSDF"], mix_back.inputs[2])
+        cur_socket = mix_back.outputs["Shader"]
+
+    if transparent_shadow:
+        lp_node = nt.nodes.new("ShaderNodeLightPath")
+        transp_shadow = nt.nodes.new("ShaderNodeBsdfTransparent")
+        transp_shadow.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+        mix_shadow = nt.nodes.new("ShaderNodeMixShader")
+        nt.links.new(lp_node.outputs["Is Shadow Ray"], mix_shadow.inputs[0])
+        nt.links.new(cur_socket, mix_shadow.inputs[1])
+        nt.links.new(transp_shadow.outputs["BSDF"], mix_shadow.inputs[2])
+        cur_socket = mix_shadow.outputs["Shader"]
+
+    nt.links.new(cur_socket, out.inputs["Surface"])
+
+    if eff_alpha < 0.995:
+        if hasattr(mat, "surface_render_method"):
+            try:
+                mat.surface_render_method = "BLENDED"
+            except Exception:
+                pass
+        elif hasattr(mat, "blend_method"):
+            try:
+                mat.blend_method = "BLEND"
+            except Exception:
+                pass
+    return mat
+
+
 def _element_material_kwargs(
     elem: str,
     style: dict[str, Any],
@@ -275,6 +430,7 @@ def _purge_unused_scene_datablocks(
         "bond_",
         "cell_",
         "poly_",
+        "iso_",
         "cellvec_",
         "vec_arrow_",
         "mat_",
@@ -1048,11 +1204,19 @@ def configure_render_and_world(scene: bpy.types.Scene, style: dict[str, Any]) ->
         if hasattr(c, "adaptive_threshold"):
             c.adaptive_threshold = float(render_cfg.get("adaptive_threshold", 0.015))
         poly_enabled = bool((style.get("polyhedra") or {}).get("enabled", False)) if isinstance(style.get("polyhedra"), dict) else False
-        c.max_bounces = int(render_cfg.get("max_bounces", 10 if poly_enabled else 4))
-        c.diffuse_bounces = int(render_cfg.get("diffuse_bounces", 4 if poly_enabled else 2))
-        c.glossy_bounces = int(render_cfg.get("glossy_bounces", 4 if poly_enabled else 2))
-        c.transmission_bounces = int(render_cfg.get("transmission_bounces", 8 if poly_enabled else 3))
-        c.transparent_max_bounces = int(render_cfg.get("transparent_max_bounces", 16 if poly_enabled else 6))
+        raw_iso_st = style.get("isosurfaces")
+        if isinstance(raw_iso_st, list):
+            iso_enabled = any(isinstance(x, dict) and bool(x.get("enabled", True)) for x in raw_iso_st)
+        elif isinstance(raw_iso_st, dict):
+            iso_enabled = bool(raw_iso_st.get("enabled", True))
+        else:
+            iso_enabled = False
+        has_translucent_shells = poly_enabled or iso_enabled
+        c.max_bounces = int(render_cfg.get("max_bounces", 10 if has_translucent_shells else 4))
+        c.diffuse_bounces = int(render_cfg.get("diffuse_bounces", 4 if has_translucent_shells else 2))
+        c.glossy_bounces = int(render_cfg.get("glossy_bounces", 4 if has_translucent_shells else 2))
+        c.transmission_bounces = int(render_cfg.get("transmission_bounces", 8 if has_translucent_shells else 3))
+        c.transparent_max_bounces = int(render_cfg.get("transparent_max_bounces", 16 if has_translucent_shells else 6))
         if hasattr(c, "light_sampling_threshold"):
             c.light_sampling_threshold = float(render_cfg.get("light_sampling_threshold", 0.02))
         if hasattr(c, "caustics_reflective"):
@@ -2026,6 +2190,105 @@ def build_scene(
                     vh_obj.scale = (head_rad, head_rad, head_len)
                     col.objects.link(vh_obj)
 
+    # Volumetric isosurfaces (pre-extracted neutral meshes and/or on-demand style.isosurfaces extraction)
+    iso_items: list[dict[str, Any]] = []
+    raw_struct_isos = structure.get("isosurfaces")
+    style_iso_enabled, style_iso_specs, enabled_iso_specs = select_style_iso_specs(style.get("isosurfaces"))
+    if isinstance(raw_struct_isos, list) and raw_struct_isos:
+        if style_iso_enabled:
+            for raw_im in raw_struct_isos:
+                if not isinstance(raw_im, dict):
+                    continue
+                dec_im = decode_isosurface_mesh_payload(raw_im)
+                if enabled_iso_specs:
+                    apply_iso_spec_overrides(dec_im, style_iso_specs, enabled_iso_specs, include_rim=False)
+                iso_items.append(dec_im)
+    elif style_iso_specs:
+        grid_cache: dict[tuple[str, str, bool | None], Any] = {}
+        for sp in style_iso_specs:
+            if not bool(sp.get("enabled", True)):
+                continue
+            sp_file = str(sp.get("file") or "").strip()
+            if not sp_file:
+                continue
+            sp_fmt = str(sp.get("format") or "auto").strip().lower()
+            sp_norm = sp.get("normalize_volume")
+            ck = (sp_file, sp_fmt, sp_norm if sp_norm is None else bool(sp_norm))
+            grid = grid_cache.get(ck)
+            if grid is None:
+                grid = load_volumetric_grid(sp_file, fmt=sp_fmt, normalize_volume=sp_norm)
+                grid_cache[ck] = grid
+            iso_items.extend(extract_isosurfaces_from_grid(grid, sp))
+
+    if iso_items:
+        iso_mats: dict[tuple[Any, ...], bpy.types.Material] = {}
+        for i_idx, iso_m in enumerate(iso_items):
+            verts = iso_m.get("vertices")
+            faces = iso_m.get("faces")
+            if verts is None or faces is None or len(verts) < 3 or len(faces) == 0:
+                continue
+            norms = iso_m.get("normals")
+            sign_i = int(iso_m.get("sign", 1))
+            def_hex = DEFAULT_ISO_POS_COLOR if sign_i >= 0 else DEFAULT_ISO_NEG_COLOR
+            i_hex = str(iso_m.get("color", def_hex))
+            i_alpha = round(max(0.0, min(1.0, float(iso_m.get("alpha", DEFAULT_ISO_ALPHA)))), 3)
+            if i_alpha < 0.005:
+                continue
+            i_style = str(iso_m.get("style", "translucent")).strip().lower()
+            i_rough = round(float(iso_m.get("roughness", 0.35)), 4)
+            i_met = round(float(iso_m.get("metallic", 0.0)), 4)
+            i_spec = round(float(iso_m.get("specular", 0.40)), 4)
+            i_ior = round(float(iso_m.get("ior", 1.45)), 4)
+            i_trans = round(float(iso_m.get("transmission_weight", 0.0)), 4)
+            i_coat = round(float(iso_m.get("coat_weight", 0.0)), 4)
+            i_coat_r = round(float(iso_m.get("coat_roughness", 0.10)), 4)
+            i_tshadow = bool(iso_m.get("transparent_shadow", True))
+            i_twosided = bool(iso_m.get("two_sided", True))
+            i_ascale = round(float(iso_m.get("alpha_scale", 1.0)), 4)
+
+            mat_k = (i_hex, i_alpha, i_style, i_rough, i_met, i_spec, i_ior, i_trans, i_coat, i_coat_r, i_tshadow, i_twosided, i_ascale)
+            imat = iso_mats.get(mat_k)
+            if imat is None:
+                imat = _make_isosurface_material(
+                    f"mat_iso_{len(iso_mats)}_{i_hex.lstrip('#')}_{int(round(i_alpha * 1000))}",
+                    i_hex,
+                    alpha=i_alpha,
+                    style_name=i_style,
+                    roughness=i_rough,
+                    metallic=i_met,
+                    specular=i_spec,
+                    ior=i_ior,
+                    transmission_weight=i_trans,
+                    coat_weight=i_coat,
+                    coat_roughness=i_coat_r,
+                    transparent_shadow=i_tshadow,
+                    two_sided=i_twosided,
+                    alpha_scale=i_ascale,
+                )
+                iso_mats[mat_k] = imat
+
+            imesh = bpy.data.meshes.new(f"iso_{i_idx}_mesh")
+            imesh.from_pydata(verts.tolist(), [], faces.tolist())
+            if len(imesh.polygons) > 0:
+                imesh.polygons.foreach_set("use_smooth", [True] * len(imesh.polygons))
+            imesh.update()
+            if norms is not None and len(norms) == len(verts) and hasattr(imesh, "normals_split_custom_set_from_vertices"):
+                try:
+                    imesh.normals_split_custom_set_from_vertices(norms.tolist())
+                except Exception:
+                    pass
+            imesh.materials.append(imat)
+            sign_lbl = "pos" if sign_i >= 0 else "neg"
+            iobj = bpy.data.objects.new(f"iso_{i_idx}_{sign_lbl}", imesh)
+            if i_style == "flat":
+                for vis_attr in ("visible_diffuse", "visible_glossy", "visible_transmission"):
+                    if hasattr(iobj, vis_attr):
+                        setattr(iobj, vis_attr, False)
+            col.objects.link(iobj)
+
+        if scene.render.engine == "CYCLES":
+            scene.cycles.transparent_max_bounces = max(int(scene.cycles.transparent_max_bounces), 16)
+
     # Framing & camera
     target, pts_frame = compute_framing_points(
         positions=positions,
@@ -2101,7 +2364,8 @@ def _apply_final_cycles_settings(scene: bpy.types.Scene, style: dict[str, Any]) 
     c.diffuse_bounces = 4
     c.glossy_bounces = 4
     c.transmission_bounces = 12
-    c.transparent_max_bounces = 8
+    has_iso_objs = any(o.name.startswith(("iso_", "poly_")) for o in bpy.data.objects)
+    c.transparent_max_bounces = max(16 if has_iso_objs else 8, int(render_cfg.get("transparent_max_bounces", 8)))
     c.use_adaptive_sampling = True
     c.adaptive_threshold = 0.01
     c.filter_width = 1.5
@@ -2154,7 +2418,17 @@ def _update_scene_materials_in_place(scene: bpy.types.Scene, style: dict[str, An
     mat_cfg = style.get("material", {})
     if isinstance(mat_cfg, dict) and (mat_cfg.get("by_element") or mat_cfg.get("by_site")):
         return False
-    skip_prefixes = ("mat_bond_", "mat_cell", "mat_cellvec_", "mat_poly_", "mat_dashed_", "mat_arrow_", "mat_vec_arrow")
+    raw_iso_st = style.get("isosurfaces")
+    iso_specs_st = (
+        raw_iso_st
+        if isinstance(raw_iso_st, list)
+        else ([raw_iso_st] if isinstance(raw_iso_st, dict) else [])
+    )
+    if any(isinstance(x, dict) and bool(x.get("enabled", True)) for x in iso_specs_st) or any(
+        m.name.startswith("mat_iso_") for m in bpy.data.materials
+    ):
+        return False
+    skip_prefixes = ("mat_bond_", "mat_cell", "mat_cellvec_", "mat_poly_", "mat_iso_", "mat_dashed_", "mat_arrow_", "mat_vec_arrow")
     atom_mats = [m for m in bpy.data.materials if m.name.startswith("mat_") and not m.name.startswith(skip_prefixes)]
     if not atom_mats or any(m.get("atomic_has_override") for m in atom_mats):
         return False
@@ -2327,6 +2601,8 @@ def run_preview_server() -> None:
                     scene.cycles.glossy_bounces = 1
                     scene.cycles.transmission_bounces = 2
                     scene.cycles.use_denoising = True
+                    if any(o.name.startswith(("iso_", "poly_")) for o in bpy.data.objects):
+                        scene.cycles.transparent_max_bounces = max(int(scene.cycles.transparent_max_bounces), 16)
             else:
                 _apply_final_cycles_settings(scene, style)
 

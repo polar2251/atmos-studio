@@ -4010,12 +4010,34 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
             self.assertFalse(win.sec_slicing.body.isVisible())
 
-            # Isosurfaces placeholder stays strictly informational (no fake controls)
-            from PySide6.QtWidgets import QSlider, QDoubleSpinBox, QSpinBox
+            # Isosurfaces section exposes real volumetric controls (PR-4)
+            from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QPushButton, QSlider, QSpinBox
 
-            self.assertEqual(win.sec_isosurfaces.body.findChildren(QSlider), [])
-            self.assertEqual(win.sec_isosurfaces.body.findChildren(QDoubleSpinBox), [])
-            self.assertEqual(win.sec_isosurfaces.body.findChildren(QSpinBox), [])
+            sliders = win.sec_isosurfaces.body.findChildren(QSlider)
+            doubles = win.sec_isosurfaces.body.findChildren(QDoubleSpinBox)
+            spins = win.sec_isosurfaces.body.findChildren(QSpinBox)
+            combos = win.sec_isosurfaces.body.findChildren(QComboBox)
+            checks = win.sec_isosurfaces.body.findChildren(QCheckBox)
+            buttons = win.sec_isosurfaces.body.findChildren(QPushButton)
+            self.assertIn(win.slider_iso_alpha, sliders)
+            self.assertIn(win.spin_iso_value, doubles)
+            self.assertIn(win.spin_iso_stride, spins)
+            self.assertIn(win.combo_iso_source, combos)
+            self.assertIn(win.combo_iso_lobes, combos)
+            self.assertIn(win.combo_iso_style, combos)
+            self.assertIn(win.chk_iso_enabled, checks)
+            self.assertIn(win.chk_iso_norm_vol, checks)
+            self.assertIn(win.btn_iso_load, buttons)
+            self.assertIn(win.btn_iso_pos_color, buttons)
+            self.assertIn(win.btn_iso_neg_color, buttons)
+            win.sec_isosurfaces.set_expanded(True, animate=False)
+            self.app.processEvents()
+            self.assertLessEqual(
+                win.sec_isosurfaces.body.minimumSizeHint().width(),
+                max(200, win.sec_isosurfaces.body.width() + 2),
+            )
+            win.sec_isosurfaces.set_expanded(False, animate=False)
+            self.app.processEvents()
         finally:
             win.close()
             self.app.processEvents()

@@ -539,7 +539,131 @@ def cmd_render(args: argparse.Namespace) -> int:
             style_dict = validate_style_dict(style_dict)
             style_dirty = True
 
+        iso_path_arg = getattr(args, "isosurface", None)
+        iso_val_arg = getattr(args, "isovalue", None)
+        iso_dual_arg = getattr(args, "iso_dual", None)
+        iso_alpha_arg = getattr(args, "iso_alpha", None)
+        iso_pos_col_arg = getattr(args, "iso_pos_color", None)
+        iso_neg_col_arg = getattr(args, "iso_neg_color", None)
+        iso_style_arg = getattr(args, "iso_style", None)
+        iso_source_arg = getattr(args, "iso_source", None)
+        iso_format_arg = getattr(args, "iso_format", None)
+        iso_stride_arg = getattr(args, "iso_stride", None)
+        iso_norm_vol_arg = getattr(args, "iso_normalize_volume", None)
+        has_iso_cli_override = any(
+            v is not None
+            for v in (
+                iso_path_arg,
+                iso_val_arg,
+                iso_dual_arg,
+                iso_alpha_arg,
+                iso_pos_col_arg,
+                iso_neg_col_arg,
+                iso_style_arg,
+                iso_source_arg,
+                iso_format_arg,
+                iso_stride_arg,
+                iso_norm_vol_arg,
+            )
+        )
+        if has_iso_cli_override:
+            raw_iso_cfg = style_dict.get("isosurfaces")
+            target_idx = 0
+            if isinstance(raw_iso_cfg, list):
+                enabled_idx = next(
+                    (i for i, item in enumerate(raw_iso_cfg) if isinstance(item, dict) and bool(item.get("enabled", True))),
+                    0,
+                )
+                target_idx = enabled_idx
+                iso_cfg = (
+                    dict(raw_iso_cfg[target_idx])
+                    if (raw_iso_cfg and isinstance(raw_iso_cfg[target_idx], dict))
+                    else {}
+                )
+            elif isinstance(raw_iso_cfg, dict):
+                iso_cfg = dict(raw_iso_cfg)
+            else:
+                iso_cfg = {}
+
+            if iso_path_arg is not None:
+                raw_ip = str(iso_path_arg).strip()
+                if raw_ip.lower() == "none":
+                    iso_cfg["enabled"] = False
+                else:
+                    iso_cfg["enabled"] = True
+                    iso_cfg["file"] = raw_ip
+            elif "enabled" not in iso_cfg:
+                iso_cfg["enabled"] = True
+
+            if iso_val_arg is not None:
+                iso_cfg["isovalue"] = float(iso_val_arg)
+            if iso_dual_arg is not None:
+                iso_cfg["dual"] = bool(iso_dual_arg)
+            if iso_alpha_arg is not None:
+                iso_cfg["alpha"] = float(iso_alpha_arg)
+            if iso_pos_col_arg is not None:
+                iso_cfg["pos_color"] = str(iso_pos_col_arg).strip()
+            if iso_neg_col_arg is not None:
+                iso_cfg["neg_color"] = str(iso_neg_col_arg).strip()
+            if iso_style_arg is not None:
+                iso_cfg["style"] = str(iso_style_arg).strip().lower()
+            if iso_source_arg is not None:
+                iso_cfg["source"] = str(iso_source_arg).strip()
+            if iso_format_arg is not None:
+                iso_cfg["format"] = str(iso_format_arg).strip().lower()
+            if iso_stride_arg is not None:
+                iso_cfg["stride"] = int(iso_stride_arg)
+                iso_cfg.pop("step", None)
+                iso_cfg.pop("downsample", None)
+            if iso_norm_vol_arg is not None:
+                iso_cfg["normalize_volume"] = bool(iso_norm_vol_arg)
+
+            if isinstance(raw_iso_cfg, list) and raw_iso_cfg:
+                new_list = list(raw_iso_cfg)
+                new_list[target_idx] = iso_cfg
+                style_dict["isosurfaces"] = new_list
+            else:
+                style_dict["isosurfaces"] = iso_cfg
+            style_dict = validate_style_dict(style_dict)
+            style_dirty = True
+
         payload_dirty = False
+        iso_style_block = style_dict.get("isosurfaces")
+        if iso_style_block is not None:
+            from atmos_studio.convert import attach_volumetric_isosurface_to_payload
+            from atmos_studio.core.isosurface import is_volumetric_file
+
+            if isinstance(iso_style_block, list):
+                iso_specs_list = [s for s in iso_style_block if isinstance(s, dict)]
+                first_iso_sp = next(
+                    (s for s in iso_specs_list if bool(s.get("enabled", True))),
+                    iso_specs_list[0] if iso_specs_list else {},
+                )
+                has_any_iso_file = any(str(s.get("file") or "").strip() for s in iso_specs_list)
+            elif isinstance(iso_style_block, dict):
+                first_iso_sp = iso_style_block
+                has_any_iso_file = bool(str(iso_style_block.get("file") or "").strip())
+            else:
+                first_iso_sp = {}
+                has_any_iso_file = False
+
+            eff_iso_file: Path | None = None
+            if iso_path_arg is not None and str(iso_path_arg).strip().lower() != "none":
+                eff_iso_file = Path(str(iso_path_arg).strip()).expanduser()
+            elif not str(first_iso_sp.get("file") or "").strip() and (
+                is_volumetric_file(args.input)
+                or (args.format and str(args.format).strip().lower() in ("cube", "cub", "chgcar", "chg", "aeccar", "locpot", "elfcar", "parchg"))
+            ):
+                eff_iso_file = args.input
+
+            if eff_iso_file is not None or has_any_iso_file or payload.get("volumetric"):
+                payload = attach_volumetric_isosurface_to_payload(
+                    payload,
+                    iso_path=eff_iso_file,
+                    iso_spec=iso_style_block,
+                    replicate=tuple(args.replicate),
+                )
+                payload_dirty = True
         atom_color_specs = getattr(args, "atom_color", None)
         atom_mat_specs = getattr(args, "atom_material", None)
         atom_style_specs = getattr(args, "atom_style_override", None)
@@ -908,6 +1032,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         "cell_angles": cell_angles,
         "z_min": round(min(zs), 4) if zs else 0.0,
         "z_max": round(max(zs), 4) if zs else 0.0,
+        "volumetric": payload.get("volumetric"),
         "companion_style": str(comp_style) if comp_style.is_file() else None,
         "companion_view": str(comp_view) if comp_view.is_file() else None,
     }
@@ -921,6 +1046,17 @@ def cmd_inspect(args: argparse.Namespace) -> int:
             print(f"  site_labels: {', '.join(unique_sites)}")
         if vec_fields:
             print(f"  vectors: {', '.join(vec_fields)}")
+        vol_meta = info.get("volumetric")
+        if isinstance(vol_meta, dict):
+            gshape = vol_meta.get("grid_shape") or []
+            gstr = "x".join(str(v) for v in gshape) if gshape else "?"
+            vmin_v = vol_meta.get("value_min", 0.0)
+            vmax_v = vol_meta.get("value_max", 0.0)
+            print(
+                f"  volumetric: {vol_meta.get('format', '?')} | grid={gstr} | "
+                f"units={vol_meta.get('units', '?')} | range=[{vmin_v:.4g}, {vmax_v:.4g}] | "
+                f"spin_diff={bool(vol_meta.get('has_spin_diff', False))}"
+            )
         if info["companion_style"] or info["companion_view"]:
             print(f"  companions: style={info['companion_style']} view={info['companion_view']}")
     return 0
@@ -1001,6 +1137,9 @@ def _stage_addon_bundle(target_dir: Path) -> None:
     vectors_py = pkg / "core" / "vectors.py"
     if vectors_py.is_file():
         shutil.copy2(vectors_py, target_dir / "vectors.py")
+    isosurface_py = pkg / "core" / "isosurface.py"
+    if isosurface_py.is_file():
+        shutil.copy2(isosurface_py, target_dir / "isosurface.py")
     schemas_src = pkg / "schemas"
     if schemas_src.is_dir():
         schemas_dst = target_dir / "schemas"
@@ -1597,7 +1736,7 @@ def _resolve_gui_exe(target_exe: Path | None = None) -> Path:
 
 def _collect_bundled_example_entries(ex_dir: Path, sep: str = os.pathsep) -> list[str]:
     """Collect structure and companion files under ``examples/`` for PyInstaller ``--add-data``."""
-    allowed_exts = {".cif", ".vasp", ".xyz", ".extxyz", ".json"}
+    allowed_exts = {".cif", ".vasp", ".xyz", ".extxyz", ".json", ".cube"}
     entries: list[str] = []
     if not ex_dir.is_dir():
         return entries
@@ -1622,6 +1761,8 @@ def _standalone_add_data_entries(pkg: Path, root: Path, sep: str = os.pathsep) -
         add_data_entries.append(f"{pkg / 'core' / 'schema.py'}{sep}atmos_studio/core")
     if (pkg / "core" / "vectors.py").is_file():
         add_data_entries.append(f"{pkg / 'core' / 'vectors.py'}{sep}atmos_studio/core")
+    if (pkg / "core" / "isosurface.py").is_file():
+        add_data_entries.append(f"{pkg / 'core' / 'isosurface.py'}{sep}atmos_studio/core")
     for legal_name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         for base in (root, pkg, Path.cwd()):
             lp = base / legal_name
@@ -1759,6 +1900,10 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "atmos_studio.core.ai_copilot",
             "--hidden-import",
             "atmos_studio.core.schema",
+            "--hidden-import",
+            "atmos_studio.core.vectors",
+            "--hidden-import",
+            "atmos_studio.core.isosurface",
             "--hidden-import",
             "atmos_studio.qt_gui",
             "--collect-submodules",
@@ -2359,6 +2504,90 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["none", "viridis", "coolwarm", "plasma"],
         default=None,
         help="Color atoms along Z height using a scientific colormap",
+    )
+    p_ren.add_argument(
+        "--isosurface",
+        type=str,
+        default=None,
+        help="Path to volumetric .cube or VASP CHGCAR/AECCAR*/LOCPOT/ELFCAR file (or 'none' to disable)",
+    )
+    p_ren.add_argument(
+        "--isovalue",
+        type=float,
+        default=None,
+        help="Volumetric isosurface contour level (must be non-zero)",
+    )
+    p_ren.add_argument(
+        "--iso-dual",
+        dest="iso_dual",
+        action="store_true",
+        default=None,
+        help="Render both +isovalue and -isovalue volumetric lobes",
+    )
+    p_ren.add_argument(
+        "--no-iso-dual",
+        dest="iso_dual",
+        action="store_false",
+        help="Render only the single signed isovalue lobe",
+    )
+    p_ren.add_argument(
+        "--iso-alpha",
+        type=float,
+        default=None,
+        help="Volumetric isosurface opacity in [0.0, 1.0]",
+    )
+    p_ren.add_argument(
+        "--iso-pos-color",
+        type=str,
+        default=None,
+        help="Hex color #RRGGBB for positive isosurface lobe (default #2B8C9E)",
+    )
+    p_ren.add_argument(
+        "--iso-neg-color",
+        type=str,
+        default=None,
+        help="Hex color #RRGGBB for negative isosurface lobe (default #A63A50)",
+    )
+    p_ren.add_argument(
+        "--iso-style",
+        type=str.lower,
+        choices=["translucent", "glass", "matte", "glossy", "flat", "studio"],
+        default=None,
+        help="Surface shader preset for volumetric isosurfaces",
+    )
+    p_ren.add_argument(
+        "--iso-source",
+        type=str,
+        default=None,
+        help="Volumetric scalar channel/component (e.g. total, spin, mag, diff, up, down, mx, my, mz, mo_1)",
+    )
+    p_ren.add_argument(
+        "--iso-format",
+        type=str.lower,
+        choices=["auto", "cube", "chgcar", "vasp", "locpot", "elfcar", "aeccar"],
+        default=None,
+        help="Explicit volumetric grid format override",
+    )
+    p_ren.add_argument(
+        "--iso-stride",
+        "--iso-step",
+        dest="iso_stride",
+        type=int,
+        default=None,
+        help="Integer voxel downsample stride (>= 1) for marching cubes",
+    )
+    p_ren.add_argument(
+        "--iso-normalize-volume",
+        dest="iso_normalize_volume",
+        action="store_true",
+        default=None,
+        help="Divide volumetric grid values by cell volume V_cell",
+    )
+    p_ren.add_argument(
+        "--no-iso-normalize-volume",
+        dest="iso_normalize_volume",
+        action="store_false",
+        help="Disable cell-volume division on volumetric grid values",
     )
     p_ren.set_defaults(func=cmd_render)
 

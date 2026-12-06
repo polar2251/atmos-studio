@@ -593,6 +593,10 @@ class AgentControllerMixin:
             "vector_keys": sorted(str(k) for k in (self._structure_cache.get("vectors") or {}).keys())
             if isinstance(self._structure_cache.get("vectors"), dict)
             else [],
+            "volumetric": copy.deepcopy(self._structure_cache.get("volumetric"))
+            if isinstance(self._structure_cache.get("volumetric"), dict)
+            else None,
+            "isosurfaces": self._current_isosurfaces_cfg() if hasattr(self, "_current_isosurfaces_cfg") else {"enabled": False},
             "bond_cutoffs": bond_cutoffs,
             "display": {
                 "style": self.combo_style.currentText(),
@@ -1075,6 +1079,16 @@ class AgentControllerMixin:
                 vw_d = pre_act.get("view")
                 if isinstance(vw_d, dict):
                     validate_view_dict(upgrade_legacy_dict(vw_d, kind="view"))
+            elif pre_kind == "set_isosurface":
+                iso_file_req = str(pre_act.get("file") or "").strip()
+                if iso_file_req:
+                    cand_iso = Path(iso_file_req).expanduser()
+                    if not cand_iso.is_absolute():
+                        raw_in = extract_input_path(self.entry_input.text())
+                        if raw_in:
+                            cand_iso = Path(raw_in).expanduser().parent / cand_iso
+                    if not cand_iso.is_file():
+                        raise FileNotFoundError(f"Isosurface grid file not found: {cand_iso}")
 
         if len(self._history) == 0 and self._structure_cache is not None:
             self._record_history_snapshot()
@@ -1146,6 +1160,18 @@ class AgentControllerMixin:
             self.spin_samples,
             self.chk_wrap,
             self.combo_crop_z,
+            *(
+                [w for w in (
+                    getattr(self, "chk_iso_enabled", None),
+                    getattr(self, "combo_iso_source", None),
+                    getattr(self, "combo_iso_lobes", None),
+                    getattr(self, "spin_iso_value", None),
+                    getattr(self, "slider_iso_alpha", None),
+                    getattr(self, "combo_iso_style", None),
+                    getattr(self, "spin_iso_stride", None),
+                    getattr(self, "chk_iso_norm_vol", None),
+                ) if w is not None]
+            ),
         )
         for w in widgets:
             w.blockSignals(True)
@@ -1206,6 +1232,30 @@ class AgentControllerMixin:
                         post_view_dict = validate_view_dict(upgrade_legacy_dict(act["view"], kind="view"))
                         need_rebuild = True
                         applied += 1
+                    continue
+
+                if kind == "set_isosurface":
+                    if hasattr(self, "_apply_isosurfaces_style_dict"):
+                        iso_file_req = str(act.get("file") or "").strip()
+                        if iso_file_req:
+                            cand_iso = Path(iso_file_req).expanduser()
+                            if not cand_iso.is_absolute():
+                                raw_in = extract_input_path(self.entry_input.text())
+                                if raw_in:
+                                    cand_iso = Path(raw_in).expanduser().parent / cand_iso
+                            if not cand_iso.is_file():
+                                raise FileNotFoundError(f"Isosurface grid file not found: {cand_iso}")
+                            self._load_volumetric_grid_into_state(str(cand_iso), enable_by_default=bool(act.get("enabled", True)))
+                            for w in widgets:
+                                w.blockSignals(True)
+                        self._apply_isosurfaces_style_dict(act, partial=True)
+                        for w in widgets:
+                            w.blockSignals(True)
+                        if self._structure_cache is not None and hasattr(self, "_extract_isosurfaces_into_cache"):
+                            self._extract_isosurfaces_into_cache(refresh_vp=False)
+                        self._loaded_style_had_isosurfaces = True
+                        need_rebuild = True
+                    applied += 1
                     continue
 
                 if kind == "undo":

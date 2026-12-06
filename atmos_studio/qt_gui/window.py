@@ -395,6 +395,18 @@ class AtomicStudioQtWindow(
         self._vector_exact_shaft_radius: float | None = None
         self._vector_exact_head_radius: float | None = None
         self._vector_exact_head_fraction: float | None = None
+        self._volumetric_grid_cache: dict[tuple[str, str], Any] = {}
+        self._volumetric_grid: Any = None
+        self._iso_file_path: str = ""
+        self._iso_pos_color: str = ""
+        self._iso_neg_color: str = ""
+        self._loaded_style_had_isosurfaces: bool = False
+        self._iso_style_extra: dict[str, Any] = {}
+        self._preextracted_isosurfaces: list[dict[str, Any]] = []
+        self._iso_reextract_timer = QTimer(self)
+        self._iso_reextract_timer.setSingleShot(True)
+        self._iso_reextract_timer.setInterval(65)
+        self._iso_reextract_timer.timeout.connect(self._on_iso_params_changed)
         self._ai_style_overrides: dict[str, Any] = {}
         self._annotations: list[dict[str, Any]] = []
         self._camera_bookmarks: dict[str, dict[str, Any]] = {}
@@ -807,7 +819,7 @@ class AtomicStudioQtWindow(
                 app.removeEventFilter(self)
             except Exception:
                 pass
-        for tmr_attr in ("_key_preview_timer", "_inspect_debounce", "_traj_play_timer", "_inspector_anim", "_tab_fade_anim"):
+        for tmr_attr in ("_key_preview_timer", "_inspect_debounce", "_iso_reextract_timer", "_traj_play_timer", "_inspector_anim", "_tab_fade_anim"):
             tmr = getattr(self, tmr_attr, None)
             if tmr is not None:
                 try:

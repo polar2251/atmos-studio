@@ -934,7 +934,7 @@ if hasattr(bpy.types, "FileHandler"):
         bl_idname = "ATOMIC_STUDIO_FH_drop"
         bl_label = "ATMOS Drop Handler"
         bl_import_operator = "atmos_studio.drop_file"
-        bl_file_extensions = ".cif;.vasp;.poscar;.contcar;.xyz;.extxyz;.data;.lmp;.json"
+        bl_file_extensions = ".cif;.vasp;.poscar;.contcar;.xyz;.extxyz;.data;.lmp;.cube;.json"
 
         @classmethod
         def poll_drop(cls, context):
