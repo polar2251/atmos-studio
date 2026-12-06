@@ -155,9 +155,9 @@ QFrame#ContextStrip {{
 }}
 
 QFrame#FloatingPill {{
-    background-color: rgba(22, 28, 36, 240);
-    border: 1px solid rgba(255, 255, 255, 22);
-    border-radius: {t["r_pill"]}px;
+    background-color: rgba(20, 26, 34, 186);
+    border: 1px solid rgba(255, 255, 255, 26);
+    border-radius: {t["r_lg"]}px;
 }}
 
 QFrame#FloatingPill QPushButton[ghost="true"] {{

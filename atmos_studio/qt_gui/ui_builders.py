@@ -309,7 +309,20 @@ class _DraggableFloatingPill(QFrame):
         self._dragging = False
         self._drag_origin_global = QPoint()
         self._drag_origin_pos = QPoint()
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAutoFillBackground(False)
+        self.setStyleSheet("QFrame#FloatingPill { background: transparent; border: none; }")
         self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    def paintEvent(self, _event: Any) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(0.75, 0.75, -0.75, -0.75)
+        rad = min(12.0, r.height() * 0.34)
+        p.setBrush(QColor(20, 26, 34, 178))
+        p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
+        p.drawRoundedRect(r, rad, rad)
+        p.end()
 
     def _begin_drag(self, global_pos: QPoint) -> None:
         self._dragging = True
