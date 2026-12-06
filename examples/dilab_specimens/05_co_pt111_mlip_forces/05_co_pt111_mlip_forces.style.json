@@ -1,0 +1,129 @@
+{
+  "schema_version": "1.0",
+  "name": "di_lab_co_pt111_mlip_forces",
+  "description": "38-atom CO/Pt(111) relaxation snapshot with MLIP per-atom force vectors and frozen bottom slab layers.",
+  "elements": {
+    "colors": {
+      "Pt": "#7A828A",
+      "C": "#3F3F46",
+      "O": "#A63A50"
+    },
+    "radii": {
+      "Pt": 0.88,
+      "C": 0.46,
+      "O": 0.44
+    },
+    "radius_scale": 1.0
+  },
+  "material": {
+    "metallic": 0.22,
+    "roughness": 0.28,
+    "specular": 0.52,
+    "coat_weight": 0.16,
+    "coat_roughness": 0.04,
+    "ao_factor": 0.15,
+    "metal": {
+      "metallic": 0.38,
+      "roughness": 0.24,
+      "specular": 0.58,
+      "coat_weight": 0.14,
+      "coat_roughness": 0.05
+    },
+    "nonmetal": {
+      "metallic": 0.02,
+      "roughness": 0.26,
+      "specular": 0.52,
+      "coat_weight": 0.22,
+      "coat_roughness": 0.04
+    }
+  },
+  "atom_mesh": {
+    "segments": 36,
+    "ring_count": 18,
+    "smooth": true
+  },
+  "bonds": {
+    "enabled": true,
+    "mode": "auto",
+    "color_mode": "bicolor",
+    "bicolor_split": "surface",
+    "radius": 0.10,
+    "roughness": 0.28,
+    "specular": 0.48,
+    "segments": 16,
+    "smooth": true,
+    "skip_pbc": true,
+    "covalent_tolerance": 1.2
+  },
+  "cell": {
+    "enabled": true,
+    "color": "#5B6470",
+    "radius": 0.035,
+    "roughness": 0.45,
+    "specular": 0.15,
+    "segments": 12,
+    "smooth": true
+  },
+  "polyhedra": {
+    "enabled": false
+  },
+  "vectors": {
+    "enabled": true,
+    "mode": "forces",
+    "source": "forces",
+    "scale": 1.8,
+    "min_norm": 0.02,
+    "max_len": 3.5,
+    "normalization": "max",
+    "anchor": "tail",
+    "colormap": "teal_burgundy",
+    "shaft_radius": 0.045,
+    "head_radius": 0.11,
+    "head_fraction": 0.28
+  },
+  "camera": {
+    "type": "ORTHO",
+    "default_preset": "side-oblique",
+    "default_resolution": [1200, 1200]
+  },
+  "lighting": {
+    "sun": {
+      "enabled": true,
+      "energy": 2.9,
+      "angle_deg": 4.0,
+      "rotation_deg": [35.0, -20.0, 30.0]
+    },
+    "fill": {
+      "enabled": true,
+      "type": "AREA",
+      "energy": 3200.0,
+      "size": 36.0,
+      "azimuth_deg": -45.0,
+      "elevation_deg": 25.0,
+      "distance": 42.0
+    },
+    "rim": {
+      "enabled": true,
+      "type": "AREA",
+      "energy": 2100.0,
+      "size": 28.0,
+      "azimuth_deg": 145.0,
+      "elevation_deg": 35.0,
+      "distance": 40.0
+    }
+  },
+  "world": {
+    "color": [0.94, 0.96, 0.98, 1.0],
+    "strength": 0.45
+  },
+  "render": {
+    "engine": "CYCLES",
+    "device_priority": ["OPTIX", "CUDA", "HIP", "ONEAPI", "METAL", "CPU"],
+    "samples": 64,
+    "use_denoising": true,
+    "film_transparent": true,
+    "background": "white",
+    "view_transform": "AgX",
+    "look": "AgX - Medium High Contrast"
+  }
+}

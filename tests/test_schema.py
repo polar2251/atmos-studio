@@ -108,8 +108,8 @@ class TestSchemaV1Freeze(unittest.TestCase):
 
         self.assertEqual(len(root_styles), 4)
         self.assertEqual(len(pkg_styles), 4)
-        self.assertEqual(len(spec_styles), 3)
-        self.assertEqual(len(spec_views), 3)
+        self.assertEqual(len(spec_styles), 5)
+        self.assertEqual(len(spec_views), 5)
 
         for p1, p2 in zip(root_styles, pkg_styles):
             self.assertEqual(p1.name, p2.name)
@@ -502,7 +502,7 @@ class TestSchemaV1Freeze(unittest.TestCase):
             text=True,
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
-        self.assertEqual(len([ln for ln in proc.stdout.splitlines() if ln.startswith("OK: ")]), 14)
+        self.assertEqual(len([ln for ln in proc.stdout.splitlines() if ln.startswith("OK: ")]), 18)
 
     def test_scene_builder_direct_and_meipass_isolation_against_stale_addon(self) -> None:
         scene_script = self.REPO_ROOT / "atmos_studio" / "scene_builder.py"

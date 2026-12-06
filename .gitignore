@@ -24,6 +24,7 @@ build/
 *.dump
 *.lammpstrj
 *.cube
+!examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube
 *.xsf
 *.data
 !examples/*.cif

@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "camera_type": "ORTHO",
+  "sensor_fit": "AUTO",
+  "sensor_width": 36.0,
+  "sensor_height": 24.0,
+  "preset": "side-oblique",
+  "clip_start": 0.5,
+  "clip_end": 500.0,
+  "resolution": [1200, 1200],
+  "fit_to_scene": true,
+  "dof_enabled": false
+}

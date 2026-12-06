@@ -142,17 +142,22 @@ N_WELCOME_FRAMES = 48
 
 
 _DEV_SAMPLE_SPECS: tuple[tuple[str, str, str, str], ...] = (
-    ("cu_bulk", "Cu Bulk", "fcc_cu_bulk.cif", "FCC Cu metal bulk (Slice & VdW)"),
+    ("li2mno3_specimen", "Li2MnO3 · Polyhedra", "dilab_specimens/01_li2mno3_c2m/01_li2mno3_c2m.extxyz", "Cathode specimen (.style + .view, MnO6 polyhedra & site colors)"),
+    ("co_pt111_chgdiff", "CO/Pt(111) · Δρ", "dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube", "CO/Pt(111) volumetric Δρ (+/-) isosurface + Bokeh DOF"),
+    ("co_pt111_mlip_forces", "CO/Pt(111) · Forces", "dilab_specimens/05_co_pt111_mlip_forces/05_co_pt111_mlip_forces.extxyz", "CO/Pt(111) MLIP 3D force vector arrows"),
+    ("con4_sac", "Co-N4 SAC · Emitter", "dilab_specimens/03_con4_graphene_sac/03_con4_graphene_sac.extxyz", "Co-N4 graphene optical atom light emitter & halo"),
+    ("neb_diffusion", "NEB Trajectory (5f)", "05_neb_diffusion_5frames.xyz", "5-frame NEB diffusion trajectory + depth fog"),
+    ("cu_bulk", "Cu Bulk · Cutaway", "fcc_cu_bulk.cif", "FCC Cu bulk cutaway Z-slice, Z-depth fade & metallic VdW"),
+)
+
+_LEGACY_SAMPLE_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("water_box", "Water Box", "water_box.xyz", "Liquid water box (H-Bonds & VdW)"),
     ("co_pt111", "CO / Pt(111)", "co_on_pt111.vasp", "CO adsorption on Pt(111) slab"),
     ("ch3oh_cu111", "CH3OH / Cu(111)", "01_adsorbate_spotlight_CH3OH_Cu111.vasp", "Methanol on Cu(111) spotlight"),
     ("hbond_ring", "H-Bond Ring", "02_hbond_ring_water_ammonia.xyz", "Water-ammonia H-bond network"),
     ("batio3_perovskite", "BaTiO3 Crystal", "04_perovskite_BaTiO3_2x2x2.cif", "BaTiO3 2x2x2 (TiO6 polyhedra)"),
     ("mos2_hex", "MoS2 Hexagonal", "06_tilted_hexagonal_MoS2_3x3.cif", "2D MoS2 tilted hexagonal slab"),
-    ("neb_diffusion", "NEB Traj (5f)", "05_neb_diffusion_5frames.xyz", "5-frame NEB diffusion trajectory"),
-    ("li2mno3_specimen", "Li2MnO3 Site", "dilab_specimens/01_li2mno3_c2m/01_li2mno3_c2m.extxyz", "Cathode specimen (.style + .view, MnO6)"),
     ("lips_md", "Li-P-S MD", "dilab_specimens/02_lips_synthesis_md/02_lips_synthesis_md.extxyz", "Amorphous Li-P-S solid electrolyte"),
-    ("con4_sac", "Co-N4 SAC", "dilab_specimens/03_con4_graphene_sac/03_con4_graphene_sac.extxyz", "Co-N4 graphene emitter + DOF"),
     ("fe_forces_mag", "Fe-O Forces", "", "Octahedral FeO6 cluster with forces & magmoms"),
 )
 
@@ -244,9 +249,9 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         ],
     },
     "neb_diffusion": {
-        "summary": "Ball & Stick · Side Oblique · 5-Frame Trajectory Bar · Legend",
+        "summary": "Ball & Stick · Side Oblique · Depth Fog · 5-Frame Trajectory · Legend",
         "actions": [
-            {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto"},
+            {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "depth_fog": True},
             {"action": "set_camera", "preset": "side-oblique"},
             {"action": "set_dof", "enabled": False},
         ],
@@ -257,6 +262,18 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
             {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "show_legend": True},
         ],
     },
+    "co_pt111_chgdiff": {
+        "summary": "Companion (.style+.view) · Dual Δρ Isosurface (+/-) · Bokeh DOF · Legend",
+        "actions": [
+            {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "show_legend": True},
+        ],
+    },
+    "co_pt111_mlip_forces": {
+        "summary": "Companion (.style+.view) · 3D MLIP Force Vectors · Legend",
+        "actions": [
+            {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "show_legend": True},
+        ],
+    },
     "lips_md": {
         "summary": "Companion (.style+.view) · Depth Fog · Legend",
         "actions": [
@@ -264,7 +281,7 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         ],
     },
     "con4_sac": {
-        "summary": "Companion (.style+.view) · Co Emitter Halo · Bokeh DOF · Legend",
+        "summary": "Companion (.style+.view) · Co Emitter Halo · Legend",
         "actions": [
             {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "show_legend": True},
         ],
@@ -299,6 +316,8 @@ FAVORITE_TOOLBAR_CATALOG: tuple[tuple[str, str, str, str, str | None], ...] = (
     ("toggle_atom_style", "VdW/B&S", "Display", "Toggle Van der Waals / Ball & Stick", None),
     ("toggle_cell", "Cell", "Display", "Toggle Crystal Lattice", "chk_show_cell"),
     ("toggle_poly", "Poly", "Display", "Toggle Coordination Polyhedra", "chk_polyhedra"),
+    ("toggle_vectors", "Vectors", "Display", "Toggle 3D Atomic Vector Arrows", None),
+    ("toggle_isosurface", "Isosurface", "Display", "Toggle Volumetric Isosurface", "chk_iso_enabled"),
     ("toggle_hbonds", "H-Bonds", "Display", "Toggle Hydrogen Bonds", "chk_hbonds"),
     ("toggle_bokeh", "Bokeh", "Display", "Toggle Depth of Field (Bokeh)", "chk_dof"),
     ("toggle_fog", "Fog", "Display", "Toggle Depth Fog", "chk_depth_fog"),
@@ -835,6 +854,9 @@ class _CyclesEmblemCanvas(QWidget):
 
 AGENT_SLASH_COMMANDS: tuple[tuple[str, str, str], ...] = (
     ("/polyhedra", "배위 다면체 켜기/꾸미기", "배위 다면체를 켜고 반투명 유리 질감과 모서리를 강조해줘"),
+    ("/vectors", "3D 벡터 화살표 (힘/자기모멘트)", "원자별 3D 힘/자기모멘트 벡터 화살표를 켜고 크기와 컬러맵을 조절해줘"),
+    ("/isosurface", "등치면(Isosurface) 시각화", "체적 데이터(.cube/CHGCAR) 양/음 등치면을 켜고 투명도와 색상을 설정해줘"),
+    ("/validate", "스타일/뷰 스키마 v1.0 검증", "현재 .style.json / .view.json 스키마 v1.0 호환성을 검증해줘"),
     ("/glow", "특정 원자 발광·헤일로", "중심 금속(또는 선택한) 원자를 발광시키고 부드러운 빛 번짐을 추가해줘"),
     ("/bokeh", "초점·심도(Bokeh) 처리", "선택한(또는 특정) 원소에 초점을 맞추고 배경을 보케 블러 처리해줘"),
     ("/zoom", "확대·카메라 구도 조정", "주요 원소 중심으로 1.6배 확대하고 입체적인 구도로 맞춰줘"),
@@ -1666,7 +1688,10 @@ class UiBuildersMixin:
         # Floating Draggable Favorites Quick Bar (TradingView-style pinnable quick tools; auto-hides during selection/review)
         self.camera_quick_bar = _DraggableFloatingPill(self.viewport)
         self.camera_quick_bar.setObjectName("FloatingPill")
-        self.camera_quick_bar.setMinimumHeight(40)
+        self.camera_quick_bar.setMinimumSize(40, 40)
+        self.camera_quick_bar.setToolTip("Drag to move · Double-click to reset · Right-click to customize Favorites")
+        self.camera_quick_bar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.camera_quick_bar.customContextMenuRequested.connect(self._on_favorites_bar_context_menu)
         self.camera_quick_bar.position_changed.connect(self._on_favorites_bar_moved)
         self.camera_quick_bar.reset_position_requested.connect(self._reset_favorites_bar_position)
         self._cam_qb_layout = QHBoxLayout(self.camera_quick_bar)
@@ -1679,16 +1704,12 @@ class UiBuildersMixin:
             self._favorite_toolbar_ids = list(DEFAULT_FAVORITE_TOOLBAR_IDS)
         self._favorites_drag_grip = QLabel("⋮⋮", self.camera_quick_bar)
         self._favorites_drag_grip.setObjectName("MutedLabel")
-        self._favorites_drag_grip.setToolTip("Drag to move toolbar · Double-click to reset to bottom center")
+        self._favorites_drag_grip.setMinimumWidth(16)
+        self._favorites_drag_grip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._favorites_drag_grip.setToolTip("Drag to move · Double-click to reset · Right-click to customize Favorites")
         self._favorites_drag_grip.setCursor(Qt.CursorShape.OpenHandCursor)
         self._favorites_drag_grip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._favorites_drag_grip.setContentsMargins(2, 0, 4, 0)
-        self.btn_favorites_customize = QPushButton("★", self.camera_quick_bar)
-        self.btn_favorites_customize.setProperty("ghost", "true")
-        self.btn_favorites_customize.setToolTip("Customize Favorites Toolbar — star or unstar frequently used tools")
-        self.btn_favorites_customize.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_favorites_customize.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_favorites_customize.clicked.connect(self._show_favorites_menu)
         self._rebuild_favorites_toolbar()
         self.camera_quick_bar.hide()
 
@@ -1856,6 +1877,35 @@ class UiBuildersMixin:
         self.combo_atom_style.setCurrentText(nxt)
         self._sync_favorite_toolbar_states()
 
+    def _toggle_vectors_quick(self) -> None:
+        if not hasattr(self, "combo_vectors"):
+            return
+        cur = self.combo_vectors.currentText().strip()
+        if cur.lower() not in ("", "none"):
+            self._last_non_none_vector_source = cur
+            self.combo_vectors.setCurrentText("none")
+        else:
+            target = str(getattr(self, "_last_non_none_vector_source", "") or "").strip()
+            if not target or target.lower() == "none":
+                sc = getattr(self, "_structure_cache", None)
+                if isinstance(sc, dict):
+                    nested = sc.get("vectors")
+                    if isinstance(nested, dict) and nested:
+                        if "forces" in nested:
+                            target = "forces"
+                        elif "magmoms" in nested:
+                            target = "magmoms"
+                        else:
+                            target = str(next(iter(nested.keys())))
+                    elif sc.get("forces"):
+                        target = "forces"
+                    elif sc.get("magmoms"):
+                        target = "magmoms"
+            if not target or self.combo_vectors.findText(target, Qt.MatchFlag.MatchFixedString) < 0:
+                target = "forces"
+            self.combo_vectors.setCurrentText(target)
+        self._sync_favorite_toolbar_states()
+
     def _favorite_tool_callback(self, tool_id: str) -> Any:
         if tool_id == "cam_a":
             return lambda _c=False: self._pick_view_preset("a")
@@ -1871,6 +1921,8 @@ class UiBuildersMixin:
             return lambda _c=False: self._on_fit_view()
         if tool_id == "toggle_atom_style":
             return lambda _c=False: self._toggle_atom_style_quick()
+        if tool_id == "toggle_vectors":
+            return lambda _c=False: self._toggle_vectors_quick()
         if tool_id == "act_copy":
             return lambda _c=False: self._on_copy_image()
         if tool_id == "act_render":
@@ -1884,8 +1936,14 @@ class UiBuildersMixin:
         if chk_attr:
             def _toggle_chk(_checked: bool = False, attr: str = chk_attr) -> None:
                 w = getattr(self, attr, None)
-                if w is not None:
-                    w.toggle()
+                if w is None:
+                    return
+                if not w.isEnabled():
+                    if attr == "chk_iso_enabled" and hasattr(self, "_flash_status"):
+                        self._flash_status("Load a volumetric grid (.cube / CHGCAR) to toggle isosurface", 2600)
+                    self._sync_favorite_toolbar_states()
+                    return
+                w.toggle()
             return _toggle_chk
         return lambda _c=False: None
 
@@ -1897,6 +1955,8 @@ class UiBuildersMixin:
                     w.toggled.connect(lambda _c=False: self._sync_favorite_toolbar_states())
         if hasattr(self, "combo_atom_style"):
             self.combo_atom_style.currentTextChanged.connect(lambda _t="": self._sync_favorite_toolbar_states())
+        if hasattr(self, "combo_vectors"):
+            self.combo_vectors.currentTextChanged.connect(lambda _t="": self._sync_favorite_toolbar_states())
 
     def _sync_favorite_toolbar_states(self) -> None:
         btns = getattr(self, "_favorite_buttons_by_id", None)
@@ -1910,6 +1970,11 @@ class UiBuildersMixin:
             if chk_attr:
                 w = getattr(self, chk_attr, None)
                 is_on = bool(w.isChecked()) if w is not None else False
+                btn.blockSignals(True)
+                btn.setChecked(is_on)
+                btn.blockSignals(False)
+            elif tid == "toggle_vectors" and hasattr(self, "combo_vectors"):
+                is_on = self.combo_vectors.currentText().strip().lower() not in ("", "none")
                 btn.blockSignals(True)
                 btn.setChecked(is_on)
                 btn.blockSignals(False)
@@ -1937,7 +2002,7 @@ class UiBuildersMixin:
             return
         lay = self._cam_qb_layout
         keep_widgets = {
-            w for w in (getattr(self, "_favorites_drag_grip", None), getattr(self, "btn_favorites_customize", None))
+            w for w in (getattr(self, "_favorites_drag_grip", None),)
             if w is not None
         }
         for kw in keep_widgets:
@@ -1969,10 +2034,10 @@ class UiBuildersMixin:
             _id, lbl, _cat, tip, chk_attr = _FAVORITE_TOOL_MAP[tid]
             qb_btn = QPushButton(lbl, self.camera_quick_bar)
             qb_btn.setProperty("ghost", "true")
-            qb_btn.setToolTip(f"{tip} (Right-click to unstar)")
+            qb_btn.setToolTip(f"{tip} (Right-click for Favorites menu)")
             qb_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             qb_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            if chk_attr or tid == "act_inspector":
+            if chk_attr or tid in ("act_inspector", "toggle_vectors"):
                 qb_btn.setCheckable(True)
             qb_btn.clicked.connect(self._favorite_tool_callback(tid))
             qb_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -1984,14 +2049,6 @@ class UiBuildersMixin:
             self.cam_quick_buttons[lbl] = qb_btn
             self._favorite_buttons_by_id[tid] = qb_btn
 
-        if clean_ids:
-            sep = QFrame(self.camera_quick_bar)
-            sep.setFixedSize(1, 18)
-            sep.setStyleSheet("background: rgba(255, 255, 255, 26); border: none;")
-            lay.addWidget(sep)
-            sep.show()
-        lay.addWidget(self.btn_favorites_customize)
-        self.btn_favorites_customize.show()
         lay.activate()
         self.camera_quick_bar.updateGeometry()
         self._sync_favorite_toolbar_states()
@@ -2024,8 +2081,15 @@ class UiBuildersMixin:
         self.set_favorite_toolbar_ids(cur, persist=persist)
         return want
 
-    def _build_favorites_menu(self) -> QMenu:
+    def _build_favorites_menu(self, remove_tool_id: str | None = None) -> QMenu:
         menu = QMenu(self)
+        if remove_tool_id and remove_tool_id in _FAVORITE_TOOL_MAP:
+            lbl_rm = _FAVORITE_TOOL_MAP[remove_tool_id][1]
+            menu.addAction(
+                f"Remove '{lbl_rm}' from Favorites",
+                lambda _c=False, t_id=remove_tool_id: self.toggle_favorite_tool(t_id, False, persist=True),
+            )
+            menu.addSeparator()
         active = set(getattr(self, "_favorite_toolbar_ids", list(DEFAULT_FAVORITE_TOOLBAR_IDS)))
         by_cat: dict[str, list[tuple[str, str, str, str, str | None]]] = {}
         for entry in FAVORITE_TOOLBAR_CATALOG:
@@ -2051,31 +2115,33 @@ class UiBuildersMixin:
         menu.addAction("Reset Toolbar Position", self._reset_favorites_bar_position)
         return menu
 
-    def _show_favorites_menu(self) -> None:
-        menu = self._build_favorites_menu()
-        anchor = self.btn_favorites_customize
+    def _show_favorites_menu(self, global_pos: QPoint | None = None, *, remove_tool_id: str | None = None) -> None:
+        menu = self._build_favorites_menu(remove_tool_id=remove_tool_id)
         sz = menu.sizeHint()
-        pt = anchor.mapToGlobal(QPoint(anchor.width() - sz.width(), -sz.height() - 6))
+        if global_pos is not None:
+            pt = QPoint(global_pos.x(), global_pos.y() - sz.height() - 6)
+        else:
+            anchor = self.camera_quick_bar
+            pt = anchor.mapToGlobal(QPoint(max(0, (anchor.width() - sz.width()) // 2), -sz.height() - 6))
         screen = self.screen() or _win_attr("QApplication", QApplication).primaryScreen()
         if screen is not None:
             ag = screen.availableGeometry()
             if pt.y() < ag.top() + 8:
-                pt = anchor.mapToGlobal(QPoint(anchor.width() - sz.width(), anchor.height() + 6))
+                if global_pos is not None:
+                    pt = QPoint(global_pos.x(), global_pos.y() + 6)
+                else:
+                    anchor = self.camera_quick_bar
+                    pt = anchor.mapToGlobal(QPoint(max(0, (anchor.width() - sz.width()) // 2), anchor.height() + 6))
             px = max(ag.left() + 8, min(ag.right() - sz.width() - 8, pt.x()))
             py = max(ag.top() + 8, min(ag.bottom() - sz.height() - 8, pt.y()))
             pt = QPoint(px, py)
         menu.exec(pt)
 
+    def _on_favorites_bar_context_menu(self, pos: QPoint) -> None:
+        self._show_favorites_menu(self.camera_quick_bar.mapToGlobal(pos))
+
     def _on_favorite_button_context_menu(self, btn: QPushButton, tool_id: str, pos: QPoint) -> None:
-        entry = _FAVORITE_TOOL_MAP.get(tool_id)
-        lbl = entry[1] if entry is not None else tool_id
-        menu = QMenu(self)
-        menu.addAction(
-            f"Remove '{lbl}' from Favorites",
-            lambda: self.toggle_favorite_tool(tool_id, False, persist=True),
-        )
-        menu.addAction("Customize Favorites...", self._show_favorites_menu)
-        menu.exec(btn.mapToGlobal(pos))
+        self._show_favorites_menu(btn.mapToGlobal(pos), remove_tool_id=tool_id)
 
     def _show_doc_pill_menu(self) -> None:
         self._doc_menu.exec(self.btn_open.mapToGlobal(self.btn_open.rect().bottomLeft()))

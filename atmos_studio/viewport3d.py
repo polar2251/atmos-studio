@@ -21,6 +21,8 @@ from atmos_studio.core.isosurface import (
     apply_iso_spec_overrides,
     compute_two_sided_layer_alpha,
     decode_isosurface_mesh_payload,
+    extract_isosurfaces_from_grid,
+    load_volumetric_grid,
     select_style_iso_specs,
 )
 from atmos_studio.core.schema import (
@@ -834,6 +836,7 @@ class ViewportScene:
     has_cell: bool
     origin: np.ndarray  # (3,)
     cell_vecs: np.ndarray  # (3, 3)
+    cell_radius: float = 0.06
     pbc: tuple[bool, bool, bool] = (True, True, True)
     quat: Quat = (1.0, 0.0, 0.0, 0.0)
     target: np.ndarray = None  # type: ignore[assignment]
@@ -886,6 +889,7 @@ class ViewportScene:
     dof_enabled: bool = False
     dof_focus_offset: float = 0.0
     dof_aperture: float = 0.072
+    dof_focus_point: tuple[float, float, float] | None = None
     site_labels: list[str] = field(default_factory=list)
     bicolor_split: str = "center"
     pair_radii: dict[tuple[str, str], float] = field(default_factory=dict)
@@ -899,6 +903,7 @@ class ViewportScene:
     camera_sensor_fit: str = "AUTO"
     camera_sensor_width: float = 36.0
     camera_sensor_height: float = 24.0
+    camera_clip_start: float = 0.5
     dof_fstop: float | None = None
     key_light_azimuth: float | None = None
     key_light_elevation: float | None = None
@@ -1461,6 +1466,14 @@ class ViewportScene:
             dof_cfg = style["camera"]["dof"]
         dof_enabled = bool(dof_cfg.get("enabled", False))
         dof_focus_offset = float(dof_cfg.get("focus_offset", 0.0))
+        raw_fp = dof_cfg.get("focus_point")
+        dof_focus_point: tuple[float, float, float] | None = None
+        if (
+            isinstance(raw_fp, (list, tuple))
+            and len(raw_fp) == 3
+            and "focus_offset" not in dof_cfg
+        ):
+            dof_focus_point = (float(raw_fp[0]), float(raw_fp[1]), float(raw_fp[2]))
         dof_aperture = max(0.0, float(dof_cfg.get("aperture", 0.072)))
         raw_fstop = dof_cfg.get("fstop", dof_cfg.get("aperture_fstop"))
         dof_fstop = float(raw_fstop) if raw_fstop is not None else None
@@ -1539,8 +1552,8 @@ class ViewportScene:
         )
         decoded_isos: list[dict[str, Any]] = []
         raw_iso_list = structure.get("isosurfaces")
+        style_iso_enabled, style_iso_specs, enabled_iso_specs = select_style_iso_specs(style.get("isosurfaces"))
         if isinstance(raw_iso_list, list) and raw_iso_list:
-            style_iso_enabled, style_iso_specs, enabled_iso_specs = select_style_iso_specs(style.get("isosurfaces"))
             if style_iso_enabled:
                 for raw_im in raw_iso_list:
                     if not isinstance(raw_im, dict):
@@ -1554,6 +1567,59 @@ class ViewportScene:
                     if enabled_iso_specs:
                         apply_iso_spec_overrides(dec_im, style_iso_specs, enabled_iso_specs, include_rim=True)
                     decoded_isos.append(dec_im)
+        elif style_iso_specs:
+            grid_cache: dict[tuple[str, str, bool | None], Any] = {}
+            for sp in style_iso_specs:
+                if not bool(sp.get("enabled", True)):
+                    continue
+                sp_file = str(sp.get("file") or "").strip()
+                if not sp_file:
+                    continue
+                sp_fmt = str(sp.get("format") or "auto").strip().lower()
+                sp_norm = sp.get("normalize_volume")
+                ck = (sp_file, sp_fmt, sp_norm if sp_norm is None else bool(sp_norm))
+                grid = grid_cache.get(ck)
+                if grid is None:
+                    try:
+                        grid = load_volumetric_grid(sp_file, fmt=sp_fmt, normalize_volume=sp_norm)
+                    except Exception:
+                        grid = None
+                    grid_cache[ck] = grid
+                if grid is None:
+                    continue
+                for dec_im in extract_isosurfaces_from_grid(grid, sp):
+                    if dec_im["vertices"].shape[0] == 0 or dec_im["faces"].shape[0] == 0:
+                        continue
+                    apply_iso_spec_overrides(dec_im, [sp], [sp], include_rim=True)
+                    decoded_isos.append(dec_im)
+
+        poly_cfg = style.get("polyhedra", {}) if isinstance(style.get("polyhedra"), dict) else {}
+        norm_polys: list[dict[str, Any]] = []
+        for raw_p in structure.get("polyhedra", []):
+            if not isinstance(raw_p, dict):
+                continue
+            p_copy = dict(raw_p)
+            for pk in (
+                "color",
+                "alpha",
+                "roughness",
+                "coat_weight",
+                "coat_roughness",
+                "ior",
+                "specular",
+                "metallic",
+                "edge_radius",
+                "edge_color",
+                "edge_metallic",
+                "edge_roughness",
+                "show_center_bonds",
+                "center_bond_radius",
+                "bevel_width",
+                "inset_scale",
+            ):
+                if pk not in p_copy and pk in poly_cfg:
+                    p_copy[pk] = poly_cfg[pk]
+            norm_polys.append(p_copy)
         return cls(
             symbols=symbols,
             positions=positions,
@@ -1568,6 +1634,7 @@ class ViewportScene:
             bond_radius=bond_radius,
             cell_edges=cell_edges,
             cell_color=str(cell_cfg.get("color", "#111111")),
+            cell_radius=float(cell_cfg.get("radius", 0.06)),
             has_cell=has_cell,
             origin=origin,
             cell_vecs=cell_vecs,
@@ -1593,7 +1660,7 @@ class ViewportScene:
             dashed_pairs=dashed_pairs,
             dashed_color=str(structure.get("dashed_color", "#38BDF8")),
             colormap_info=colormap_info,
-            polyhedra=list(structure.get("polyhedra", [])),
+            polyhedra=norm_polys,
             isosurfaces=decoded_isos,
             show_cell_vectors=show_cell_vectors,
             show_output_mask=show_output_mask,
@@ -1619,6 +1686,7 @@ class ViewportScene:
             dof_enabled=dof_enabled,
             dof_focus_offset=dof_focus_offset,
             dof_aperture=dof_aperture,
+            dof_focus_point=dof_focus_point,
             site_labels=site_labels,
             bicolor_split=bicolor_split,
             pair_radii=pair_radii,
@@ -1627,6 +1695,11 @@ class ViewportScene:
             atom_metallics=atom_metallics,
             atom_roughnesses=atom_roughnesses,
             camera_type=str(cam_cfg.get("type", "ORTHO")).upper(),
+            camera_lens=max(1.0, float(cam_cfg.get("lens", 50.0))),
+            camera_sensor_fit=str(cam_cfg.get("sensor_fit", "AUTO")).upper(),
+            camera_sensor_width=max(1.0, float(cam_cfg.get("sensor_width", 36.0))),
+            camera_sensor_height=max(1.0, float(cam_cfg.get("sensor_height", 24.0))),
+            camera_clip_start=max(0.05, float(cam_cfg.get("clip_start", 0.5))),
             dof_fstop=dof_fstop,
             key_light_azimuth=(
                 float(style.get("lighting", {}).get("sun", {})["key_light_azimuth"])
@@ -1696,10 +1769,46 @@ class ViewportScene:
         self._resized_sprites[key] = resized
         return resized
 
+    def _is_vertical_sensor_fit(self, aspect_or_w: float, h: float | None = None) -> bool:
+        sfit = str(self.camera_sensor_fit or "AUTO").upper()
+        if sfit == "VERTICAL":
+            return True
+        if sfit == "HORIZONTAL":
+            return False
+        aspect = (float(aspect_or_w) / max(1.0, float(h))) if h is not None else float(aspect_or_w)
+        return aspect < 1.0
+
+    def ortho_px_per_a(self, fw: float, fh: float, res_w: int, res_h: int) -> float:
+        is_vert = self._is_vertical_sensor_fit(float(max(1, int(res_w))), float(max(1, int(res_h))))
+        span = float(fh) if is_vert else float(fw)
+        return span / max(1e-3, self.ortho_scale)
+
+    def _extra_framing_vertices(self) -> np.ndarray | None:
+        chunks: list[np.ndarray] = []
+        for poly in self.polyhedra:
+            if not isinstance(poly, dict):
+                continue
+            verts = poly.get("vertices")
+            if verts is not None and len(verts) > 0:
+                v_arr = np.asarray(verts, dtype=np.float64)
+                if v_arr.ndim == 2 and v_arr.shape[1] >= 3:
+                    chunks.append(v_arr[:, :3])
+        for iso_m in self.isosurfaces:
+            if not isinstance(iso_m, dict):
+                continue
+            verts = iso_m.get("vertices")
+            if verts is not None and len(verts) > 0:
+                v_arr = np.asarray(verts, dtype=np.float64)
+                if v_arr.ndim == 2 and v_arr.shape[1] >= 3:
+                    chunks.append(v_arr[:, :3])
+        if not chunks:
+            return None
+        return np.vstack(chunks) if len(chunks) > 1 else chunks[0]
+
     def _framing_points(self, crop_z: tuple[float, float] | None) -> tuple[np.ndarray, np.ndarray]:
         if self.has_cell:
             a, b, c = self.cell_vecs[0], self.cell_vecs[1], self.cell_vecs[2]
-            if crop_z is not None and len(self.positions) > 0:
+            if crop_z is not None and self.show_atoms and len(self.positions) > 0:
                 pad_bot, pad_top = crop_z
                 zs = self.positions[:, 2]
                 zmin = float(np.min(zs) - pad_bot)
@@ -1728,14 +1837,26 @@ class ViewportScene:
             ], dtype=np.float64)
             return self.origin + 0.5 * (a + b + c), corners
 
-        if len(self.positions) == 0:
+        min_parts: list[np.ndarray] = []
+        max_parts: list[np.ndarray] = []
+        if self.show_atoms and len(self.positions) > 0:
+            a_mins = np.min(self.positions - self.radii[:, None], axis=0)
+            a_maxs = np.max(self.positions + self.radii[:, None], axis=0)
+            if crop_z is not None:
+                a_mins[2] = float(np.min(self.positions[:, 2]) - crop_z[0])
+                a_maxs[2] = float(np.max(self.positions[:, 2]) + crop_z[1])
+            min_parts.append(a_mins)
+            max_parts.append(a_maxs)
+        extra_v = self._extra_framing_vertices()
+        if extra_v is not None and len(extra_v) > 0:
+            min_parts.append(np.min(extra_v, axis=0))
+            max_parts.append(np.max(extra_v, axis=0))
+
+        if not min_parts:
             return np.zeros(3, dtype=np.float64), np.zeros((1, 3), dtype=np.float64)
 
-        mins = np.min(self.positions - self.radii[:, None], axis=0)
-        maxs = np.max(self.positions + self.radii[:, None], axis=0)
-        if crop_z is not None:
-            mins[2] = float(np.min(self.positions[:, 2]) - crop_z[0])
-            maxs[2] = float(np.max(self.positions[:, 2]) + crop_z[1])
+        mins = np.min(np.vstack(min_parts), axis=0)
+        maxs = np.max(np.vstack(max_parts), axis=0)
         target = 0.5 * (mins + maxs)
         pts = np.array(
             [[x, y, z] for x in (mins[0], maxs[0]) for y in (mins[1], maxs[1]) for z in (mins[2], maxs[2])],
@@ -1749,34 +1870,91 @@ class ViewportScene:
         aspect: float = 1.0,
         crop_z: tuple[float, float] | None = None,
     ) -> None:
-        """Compute exact target and ``ortho_scale`` matching Blender's framing."""
+        """Compute exact target and ``ortho_scale`` (and ``camera_location`` for PERSP) matching Blender's framing."""
         if quat is not None:
             self.quat = quat_normalize(quat)
         target, pts = self._framing_points(crop_z)
         self.target = target
-        right, up, _ = quat_to_axes(self.quat)
+        right, up, back = quat_to_axes(self.quat)
         rel = pts - target
         xs_c = float(np.max(np.abs(rel @ right))) if len(pts) else 1.0
         ys_c = float(np.max(np.abs(rel @ up))) if len(pts) else 1.0
+        z_front = float(np.max(rel @ back)) if len(pts) else 0.0
         if self.show_atoms and len(self.positions) > 0 and crop_z is None:
             atom_rel = self.positions - target
             xs_c = max(xs_c, float(np.max(np.abs(atom_rel @ right) + self.radii)))
             ys_c = max(ys_c, float(np.max(np.abs(atom_rel @ up) + self.radii)))
+            z_front = max(z_front, float(np.max(atom_rel @ back + self.radii)))
+        if self.has_cell:
+            extra_v = self._extra_framing_vertices()
+            if extra_v is not None and len(extra_v) > 0:
+                ex_rel = extra_v - target
+                xs_c = max(xs_c, float(np.max(np.abs(ex_rel @ right))))
+                ys_c = max(ys_c, float(np.max(np.abs(ex_rel @ up))))
+                z_front = max(z_front, float(np.max(ex_rel @ back)))
         half_w = max(xs_c, 0.5) * self.margin
         half_h = max(ys_c, 0.5) * self.margin
-        self.ortho_scale = max(2.0 * half_w, 2.0 * half_h * max(0.05, aspect))
+        eff_aspect = max(0.05, float(aspect))
+        is_vert = self._is_vertical_sensor_fit(eff_aspect)
+        if is_vert:
+            self.ortho_scale = max(2.0 * half_h, 2.0 * half_w / eff_aspect)
+        else:
+            self.ortho_scale = max(2.0 * half_w, 2.0 * half_h * eff_aspect)
+
+        if str(self.camera_type or "ORTHO").upper() == "PERSP":
+            lens = max(1.0, float(self.camera_lens))
+            sw = max(1.0, float(self.camera_sensor_width))
+            sh = max(1.0, float(self.camera_sensor_height))
+            sfit = str(self.camera_sensor_fit or "AUTO").upper()
+            sensor = sh if sfit == "VERTICAL" else sw
+            if is_vert:
+                dist_h = half_h * (2.0 * lens / sensor)
+                dist_w = half_w * (2.0 * lens / (sensor * eff_aspect))
+            else:
+                dist_w = half_w * (2.0 * lens / sensor)
+                dist_h = half_h * (2.0 * lens * eff_aspect / sensor)
+            dist = max(0.5, max(half_w, half_h, dist_w, dist_h) + z_front * 0.5)
+            self.camera_location = self.target + back * dist
+        else:
+            self.camera_location = None
+        if self.dof_focus_point is not None:
+            self.dof_focus_offset = float(
+                np.dot(np.asarray(self.dof_focus_point, dtype=np.float64) - self.target, back)
+            )
+
+    def _sync_camera_location_after_view_change(self, prev_dist: float | None) -> None:
+        if self.camera_location is not None and prev_dist is not None:
+            _, _, back = quat_to_axes(self.quat)
+            self.camera_location = self.target + back * max(0.5, prev_dist)
 
     def orbit(self, d_yaw_rad: float, d_pitch_rad: float) -> None:
+        prev_dist = None
+        if self.camera_location is not None:
+            _, _, old_back = quat_to_axes(self.quat)
+            prev_dist = max(0.5, float(np.dot(self.camera_location - self.target, old_back)))
         self.quat = orbit_quat(self.quat, d_yaw_rad, d_pitch_rad)
+        self._sync_camera_location_after_view_change(prev_dist)
 
     def roll(self, d_roll_rad: float) -> None:
+        prev_dist = None
+        if self.camera_location is not None:
+            _, _, old_back = quat_to_axes(self.quat)
+            prev_dist = max(0.5, float(np.dot(self.camera_location - self.target, old_back)))
         _, _, back = quat_to_axes(self.quat)
         q_roll = quat_from_axis_angle(back, -d_roll_rad)
         self.quat = quat_mul(q_roll, self.quat)
+        self._sync_camera_location_after_view_change(prev_dist)
 
     def pan(self, dx_angstrom: float, dy_angstrom: float) -> None:
-        right, up, _ = quat_to_axes(self.quat)
+        right, up, back = quat_to_axes(self.quat)
+        prev_dist = (
+            max(0.5, float(np.dot(self.camera_location - self.target, back)))
+            if self.camera_location is not None
+            else None
+        )
         self.target = self.target - right * dx_angstrom + up * dy_angstrom
+        if prev_dist is not None:
+            self.camera_location = self.target + back * prev_dist
 
     def zoom(self, factor: float) -> None:
         prev_scale = float(self.ortho_scale)
@@ -1816,7 +1994,7 @@ class ViewportScene:
             az = -z_depth
             r_px = np.maximum(7.0, self.radii * px_per_a_arr)
         else:
-            px_per_a = (fw / max(1e-3, self.ortho_scale)) if res_w >= res_h else (fh / max(1e-3, self.ortho_scale))
+            px_per_a = self.ortho_px_per_a(fw, fh, res_w, res_h)
             rel = self.positions - self.target
             ax = cx0 + (rel @ right) * px_per_a
             ay = cy0 - (rel @ up) * px_per_a
@@ -2227,7 +2405,7 @@ class ViewportScene:
         cx0 = frame.width * 0.5
         cy0 = frame.height * 0.5
 
-        px_per_a = (fw / max(1e-3, self.ortho_scale)) if res_w >= res_h else (fh / max(1e-3, self.ortho_scale))
+        px_per_a = self.ortho_px_per_a(fw, fh, res_w, res_h)
         right, up, back = quat_to_axes(self.quat)
         use_persp = str(self.camera_type or "ORTHO").upper() == "PERSP"
         if use_persp:
@@ -2850,6 +3028,10 @@ class ViewportScene:
             self.camera_sensor_width = max(1.0, float(vd["sensor_width"]))
         if "sensor_height" in vd:
             self.camera_sensor_height = max(1.0, float(vd["sensor_height"]))
+        if "clip_start" in vd:
+            self.camera_clip_start = max(0.05, float(vd["clip_start"]))
+        elif cam_type == "PERSP":
+            self.camera_clip_start = 0.5
         if "dof_fstop" in vd:
             self.dof_fstop = float(vd["dof_fstop"])
 
@@ -2862,6 +3044,7 @@ class ViewportScene:
             q = self.quat
 
         fit_flag = bool(fit_override or vd.get("fit_to_scene", False))
+        dof_active_in_vd = bool(vd.get("dof_enabled", False))
         if fit_flag or "location" not in vd:
             self.camera_location = None
             self.fit_camera(quat=q, aspect=aspect, crop_z=crop_z)
@@ -2870,67 +3053,87 @@ class ViewportScene:
             loc = np.asarray(vd["location"], dtype=np.float64).reshape((3,))
             self.camera_location = loc
             _, _, back = quat_to_axes(self.quat)
+            center_pts, _ = self._framing_points(crop_z)
             if cam_type == "PERSP":
-                # Focus plane or structure center defines visual target and effective ortho_scale for GL/overlays
-                center_pts, _ = self._framing_points(crop_z)
-                cam_dist = float(vd.get("dof_focus_distance", float(np.dot(loc - center_pts, back))))
+                # Focus plane (only when DOF enabled) or structure center defines visual target and effective ortho_scale
+                if dof_active_in_vd and "dof_focus_distance" in vd:
+                    cam_dist = float(vd["dof_focus_distance"]) + float(vd.get("dof_focus_offset", 0.0))
+                else:
+                    cam_dist = float(np.dot(loc - center_pts, back))
                 if cam_dist < 0.5:
                     cam_dist = max(5.0, float(np.dot(loc - center_pts, back)))
                 self.target = loc - back * cam_dist
                 sw = max(1e-3, self.camera_sensor_width)
                 sh = max(1e-3, self.camera_sensor_height)
-                sfit = self.camera_sensor_fit
-                if sfit == "VERTICAL" or (sfit == "AUTO" and aspect < 1.0):
-                    eff_h = cam_dist * (sh / max(1e-3, self.camera_lens))
-                    self.ortho_scale = eff_h * max(aspect, 1.0)
-                else:
-                    eff_w = cam_dist * (sw / max(1e-3, self.camera_lens))
-                    self.ortho_scale = eff_w / min(aspect, 1.0) if aspect < 1.0 else eff_w
+                sensor = sh if str(self.camera_sensor_fit or "AUTO").upper() == "VERTICAL" else sw
+                self.ortho_scale = cam_dist * (sensor / max(1e-3, self.camera_lens))
                 if "ortho_scale" in vd:
                     self.ortho_scale = float(vd["ortho_scale"])
             else:
                 self.ortho_scale = float(vd.get("ortho_scale", self.ortho_scale))
-                if "dof_focus_distance" in vd and "dof_focus_offset" in vd:
+                if dof_active_in_vd and "dof_focus_distance" in vd and "dof_focus_offset" in vd:
                     cam_dist = float(vd["dof_focus_distance"]) + float(vd["dof_focus_offset"])
-                elif len(self.positions) > 0:
-                    max_ext = max(float(np.max(np.linalg.norm(self.positions, axis=1))), self.ortho_scale * 0.6)
-                    cam_dist = max(200.0, max_ext * 4.0)
                 else:
-                    cam_dist = max(10.0, float(vd.get("clip_end", 1000.0)) * 0.25)
+                    proj_dist = float(np.dot(loc - center_pts, back))
+                    if proj_dist >= 0.5 and (
+                        len(self.positions) > 0
+                        or len(self.polyhedra) > 0
+                        or len(self.isosurfaces) > 0
+                        or self.has_cell
+                    ):
+                        cam_dist = proj_dist
+                    elif len(self.positions) > 0:
+                        max_ext = max(float(np.max(np.linalg.norm(self.positions, axis=1))), self.ortho_scale * 0.6)
+                        cam_dist = max(200.0, max_ext * 4.0)
+                    else:
+                        cam_dist = max(10.0, float(vd.get("clip_end", 1000.0)) * 0.25)
                 self.target = loc - back * cam_dist
 
         if "dof_enabled" in vd:
             self.dof_enabled = bool(vd["dof_enabled"])
         if "dof_focus_offset" in vd:
             self.dof_focus_offset = float(vd["dof_focus_offset"])
+            self.dof_focus_point = None
+        elif (
+            not fit_flag
+            and dof_active_in_vd
+            and "dof_focus_distance" in vd
+            and "location" in vd
+        ):
+            _, _, back_v = quat_to_axes(self.quat)
+            cur_dist = float(np.dot(np.asarray(vd["location"], dtype=np.float64).reshape((3,)) - self.target, back_v))
+            self.dof_focus_offset = float(cur_dist - float(vd["dof_focus_distance"]))
+            self.dof_focus_point = None
+        elif self.dof_focus_point is not None:
+            _, _, back_v = quat_to_axes(self.quat)
+            self.dof_focus_offset = float(
+                np.dot(np.asarray(self.dof_focus_point, dtype=np.float64) - self.target, back_v)
+            )
         if "dof_aperture" in vd:
             self.dof_aperture = max(0.0, float(vd["dof_aperture"]))
+        elif "dof_fstop" in vd and float(vd["dof_fstop"]) > 0.0:
+            _, _, back_v = quat_to_axes(self.quat)
+            if self.camera_location is not None:
+                cur_dist = max(0.5, float(np.dot(self.camera_location - self.target, back_v)))
+            else:
+                sw = max(1e-3, self.camera_sensor_width)
+                sh = max(1e-3, self.camera_sensor_height)
+                sensor = sh if str(self.camera_sensor_fit or "AUTO").upper() == "VERTICAL" else sw
+                cur_dist = max(0.5, self.ortho_scale * max(1e-3, self.camera_lens) / sensor)
+            d_focus = max(0.5, cur_dist - float(self.dof_focus_offset))
+            self.dof_aperture = 0.5 * (self.camera_lens * 1e-3) / (float(vd["dof_fstop"]) * d_focus)
 
     def get_persp_camera_params(self, fw: float, fh: float, res_w: int, res_h: int) -> tuple[np.ndarray, float]:
         """Return ``(camera_location, focal_px)`` matching Blender Cycles PERSP framing."""
         _, _, back = quat_to_axes(self.quat)
+        sfit = str(self.camera_sensor_fit or "AUTO").upper()
+        sensor_span = self.camera_sensor_height if sfit == "VERTICAL" else self.camera_sensor_width
         if self.camera_location is not None:
             cam_pos = np.asarray(self.camera_location, dtype=np.float64)
         else:
-            aspect = float(res_x := max(1, int(res_w))) / max(1, int(res_h))
-            _ = res_x
-            sw = max(1e-3, self.camera_sensor_width)
-            sh = max(1e-3, self.camera_sensor_height)
-            sfit = self.camera_sensor_fit
-            if sfit == "VERTICAL" or (sfit == "AUTO" and aspect < 1.0):
-                eff_h = self.ortho_scale / max(aspect, 1.0)
-                dist = max(0.5, eff_h * max(1e-3, self.camera_lens) / sh)
-            else:
-                eff_w = self.ortho_scale * min(aspect, 1.0) if aspect < 1.0 else self.ortho_scale
-                dist = max(0.5, eff_w * max(1e-3, self.camera_lens) / sw)
+            dist = max(0.5, self.ortho_scale * max(1e-3, self.camera_lens) / max(1e-3, sensor_span))
             cam_pos = self.target + back * dist
-        sfit = self.camera_sensor_fit
-        if sfit == "VERTICAL" or (sfit == "AUTO" and res_h > res_w):
-            sensor_span = self.camera_sensor_height
-            px_span = float(fh)
-        else:
-            sensor_span = self.camera_sensor_width
-            px_span = float(fw)
+        px_span = float(fh) if self._is_vertical_sensor_fit(float(res_w), float(res_h)) else float(fw)
         focal_px = (self.camera_lens / max(1e-3, sensor_span)) * px_span
         return cam_pos, focal_px
 
@@ -2958,7 +3161,7 @@ class ViewportScene:
             dz_focus = float(np.dot(np.asarray(pt3, dtype=np.float64) - self.target, back)) - float(self.dof_focus_offset)
             return sx, sy, px_per_a, dz_focus
 
-        px_per_a = (fw / max(1e-3, self.ortho_scale)) if res_w >= res_h else (fh / max(1e-3, self.ortho_scale))
+        px_per_a = self.ortho_px_per_a(fw, fh, res_w, res_h)
         rel = np.asarray(pt3, dtype=np.float64) - self.target
         sx = fw * 0.5 + float(np.dot(rel, right)) * px_per_a
         sy = fh * 0.5 - float(np.dot(rel, up)) * px_per_a
@@ -2979,16 +3182,10 @@ class ViewportScene:
                 loc = self.camera_location
                 dist = max(0.5, float(np.dot(loc - self.target, back)))
             else:
-                aspect = float(res_x) / max(1, int(res_y))
                 sw = max(1e-3, self.camera_sensor_width)
                 sh = max(1e-3, self.camera_sensor_height)
-                sfit = self.camera_sensor_fit
-                if sfit == "VERTICAL" or (sfit == "AUTO" and aspect < 1.0):
-                    eff_h = self.ortho_scale / max(aspect, 1.0)
-                    dist = max(0.5, eff_h * max(1e-3, self.camera_lens) / sh)
-                else:
-                    eff_w = self.ortho_scale * min(aspect, 1.0) if aspect < 1.0 else self.ortho_scale
-                    dist = max(0.5, eff_w * max(1e-3, self.camera_lens) / sw)
+                sensor = sh if str(self.camera_sensor_fit or "AUTO").upper() == "VERTICAL" else sw
+                dist = max(0.5, self.ortho_scale * max(1e-3, self.camera_lens) / sensor)
                 loc = self.target + back * dist
             focus_dist = max(0.5, float(dist - self.dof_focus_offset))
             out: dict[str, Any] = {
@@ -3000,7 +3197,7 @@ class ViewportScene:
                 "sensor_fit": str(self.camera_sensor_fit),
                 "sensor_width": float(self.camera_sensor_width),
                 "sensor_height": float(self.camera_sensor_height),
-                "clip_start": 0.5,
+                "clip_start": float(max(0.05, self.camera_clip_start)),
                 "clip_end": float(max(base_clip_end, dist * 4.0)),
                 "resolution": [int(res_x), int(res_y)],
                 "fit_to_scene": False,
