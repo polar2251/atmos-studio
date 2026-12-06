@@ -14,6 +14,12 @@ from typing import Any
 
 import numpy as np
 
+from atmos_studio.core.schema import (
+    SCHEMA_VERSION,
+    upgrade_legacy_dict,
+    validate_style_dict,
+    validate_view_dict,
+)
 from atmos_studio.elements import (
     ALKALI_ALKALINE_METALS,
     COVALENT_RADII,
@@ -1040,6 +1046,7 @@ class ViewportScene:
         symbols = list(structure["symbols"])
         positions = np.asarray(structure["positions"], dtype=np.float64).reshape(-1, 3)
         n_atoms = len(symbols)
+        style = validate_style_dict(upgrade_legacy_dict(style or {}, kind="style"))
         raw_sl = structure.get("site_labels")
         has_site_labels = isinstance(raw_sl, list) and len(raw_sl) == n_atoms and any(raw_sl)
         site_labels = [str(x) for x in raw_sl] if (isinstance(raw_sl, list) and len(raw_sl) == n_atoms) else [""] * n_atoms
@@ -2471,6 +2478,7 @@ class ViewportScene:
         fit_override: bool = False,
     ) -> None:
         """Apply an ORTHO or PERSP ``view.json`` dictionary onto this ``ViewportScene``."""
+        vd = validate_view_dict(upgrade_legacy_dict(vd, kind="view"))
         cam_type = str(vd.get("camera_type", self.camera_type or "ORTHO")).upper()
         self.camera_type = cam_type
         if "lens" in vd:
@@ -2623,7 +2631,7 @@ class ViewportScene:
                 loc = self.target + back * dist
             focus_dist = max(0.5, float(dist - self.dof_focus_offset))
             out: dict[str, Any] = {
-                "schema_version": 1,
+                "schema_version": SCHEMA_VERSION,
                 "camera_type": "PERSP",
                 "location": [float(loc[0]), float(loc[1]), float(loc[2])],
                 "rotation_quaternion": [float(v) for v in self.quat],
@@ -2653,7 +2661,7 @@ class ViewportScene:
         loc = self.target + back * dist
         focus_dist = max(0.5, float(dist - self.dof_focus_offset))
         out = {
-            "schema_version": 1,
+            "schema_version": SCHEMA_VERSION,
             "camera_type": "ORTHO",
             "location": [float(loc[0]), float(loc[1]), float(loc[2])],
             "rotation_quaternion": [float(v) for v in self.quat],

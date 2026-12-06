@@ -303,7 +303,9 @@ def _postprocess_rendered_png(
         view_raw = str(getattr(args, "view", "iso"))
         vp_path = Path(view_raw)
         if vp_path.is_file():
-            vd = json.loads(vp_path.read_text(encoding="utf-8"))
+            from atmos_studio.core.schema import upgrade_legacy_dict, validate_view_dict
+
+            vd = validate_view_dict(upgrade_legacy_dict(json.loads(vp_path.read_text(encoding="utf-8")), kind="view"))
             vp.apply_view_dict(vd, aspect=aspect, crop_z=crop_z, fit_override=bool(getattr(args, "fit_view", False)))
         else:
             q = preset_to_quat(view_raw, vp.cell_vecs if vp.has_cell else None)
@@ -348,7 +350,29 @@ def cmd_render(args: argparse.Namespace) -> int:
     explicit_dpi = getattr(args, "dpi", None)
     eff_dpi = int(explicit_dpi) if explicit_dpi is not None else inferred_dpi
     style_path = resolve_style_path(args.style)
-    style_dict = copy.deepcopy(json.loads(style_path.read_text(encoding="utf-8")))
+    from atmos_studio.core.schema import SchemaValidationError, upgrade_legacy_dict, validate_style_dict, validate_view_dict
+    from atmos_studio.elements import VIEW_PRESETS
+
+    try:
+        raw_style_json = json.loads(style_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise SchemaValidationError(str(style_path), f"Invalid JSON syntax: {exc}") from exc
+    style_dict = validate_style_dict(
+        upgrade_legacy_dict(raw_style_json, kind="style")
+    )
+
+    raw_view_arg = str(getattr(args, "view", "iso") or "iso")
+    pre_view_dict: dict[str, Any] | None = None
+    if raw_view_arg.lower() not in VIEW_PRESETS:
+        view_p_check = Path(raw_view_arg)
+        if not view_p_check.is_file():
+            raise FileNotFoundError(f"Unknown preset or missing view file: {raw_view_arg}")
+        try:
+            raw_view_json = json.loads(view_p_check.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise SchemaValidationError(str(view_p_check), f"Invalid JSON syntax: {exc}") from exc
+        pre_view_dict = validate_view_dict(upgrade_legacy_dict(raw_view_json, kind="view"))
+
     blender_exe = find_blender_executable(args.blender)
     scene_script = package_dir() / "scene_builder.py"
 
@@ -632,10 +656,8 @@ def cmd_render(args: argparse.Namespace) -> int:
                 bond_color=args.bond_color,
                 show_cell=not args.no_cell,
             )
-            view_p = Path(eff_view_arg)
-            if view_p.is_file():
-                vd = json.loads(view_p.read_text(encoding="utf-8"))
-                vp.apply_view_dict(vd, aspect=aspect, crop_z=crop_z, fit_override=eff_fit_view)
+            if pre_view_dict is not None:
+                vp.apply_view_dict(pre_view_dict, aspect=aspect, crop_z=crop_z, fit_override=eff_fit_view)
             else:
                 q = preset_to_quat(eff_view_arg, vp.cell_vecs if vp.has_cell else None)
                 vp.fit_camera(quat=q, aspect=aspect, crop_z=crop_z)
@@ -710,6 +732,8 @@ def cmd_render(args: argparse.Namespace) -> int:
             str(blender_exe),
             "--background",
             "--factory-startup",
+            "--python-exit-code",
+            "1",
             "--python",
             str(scene_script),
             "--",
@@ -856,6 +880,40 @@ def cmd_styles(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_validate(args: argparse.Namespace) -> int:
+    """Validate one or more ``.style.json`` / ``.view.json`` files against v1.0 schemas."""
+    from atmos_studio.core.schema import SchemaValidationError, validate_file
+
+    if getattr(args, "upgrade", False) and getattr(args, "strict", False):
+        print("ERROR: --upgrade and --strict cannot be used together.", file=sys.stderr)
+        return 1
+
+    eff_upgrade = bool(getattr(args, "upgrade", False)) and not bool(getattr(args, "strict", False))
+    kind = str(getattr(args, "kind", "auto") or "auto")
+
+    expanded_paths: list[Path] = []
+    for raw in args.files:
+        raw_str = str(raw)
+        if any(ch in raw_str for ch in "*?["):
+            matches = sorted(glob.glob(raw_str))
+            if not matches:
+                print(f"ERROR: No files matched pattern: {raw_str}", file=sys.stderr)
+                return 1
+            expanded_paths.extend(Path(m) for m in matches)
+        else:
+            expanded_paths.append(Path(raw_str))
+
+    failures = 0
+    for file_path in expanded_paths:
+        try:
+            validate_file(file_path, kind=kind, upgrade=eff_upgrade)
+            print(f"OK: {file_path}")
+        except (SchemaValidationError, OSError) as exc:
+            print(f"ERROR: {file_path}: {exc}", file=sys.stderr)
+            failures += 1
+    return 1 if failures else 0
+
+
 def _stage_addon_bundle(target_dir: Path) -> None:
     """Populate ``target_dir`` with a self-contained ``atmos_studio`` addon."""
     pkg = package_dir()
@@ -864,6 +922,15 @@ def _stage_addon_bundle(target_dir: Path) -> None:
     shutil.copy2(_find_addon_init(), target_dir / "__init__.py")
     shutil.copy2(pkg / "elements.py", target_dir / "elements.py")
     shutil.copy2(pkg / "scene_builder.py", target_dir / "scene_builder.py")
+    schema_py = pkg / "core" / "schema.py"
+    if schema_py.is_file():
+        shutil.copy2(schema_py, target_dir / "schema.py")
+    schemas_src = pkg / "schemas"
+    if schemas_src.is_dir():
+        schemas_dst = target_dir / "schemas"
+        schemas_dst.mkdir(exist_ok=True)
+        for sp_schema in sorted(schemas_src.glob("*.json")):
+            shutil.copy2(sp_schema, schemas_dst / sp_schema.name)
     for legal_name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         for base in (root, pkg, Path.cwd()):
             src = base / legal_name
@@ -908,6 +975,8 @@ def cmd_install_addon(args: argparse.Namespace) -> int:
                 str(blender_exe),
                 "--background",
                 "--factory-startup",
+                "--python-exit-code",
+                "1",
                 "--python-expr",
                 "import bpy; print('ADDONS_DIR=' + bpy.utils.user_resource('SCRIPTS', path='addons'))",
             ],
@@ -932,6 +1001,8 @@ def cmd_install_addon(args: argparse.Namespace) -> int:
             [
                 str(blender_exe),
                 "--background",
+                "--python-exit-code",
+                "1",
                 "--python-expr",
                 "import bpy; bpy.ops.preferences.addon_enable(module='atmos_studio'); bpy.ops.wm.save_userpref()",
             ],
@@ -1041,6 +1112,8 @@ def render_app_logo_with_blender(
                 str(blender),
                 "--background",
                 "--factory-startup",
+                "--python-exit-code",
+                "1",
                 "--python",
                 str(scene_script),
                 "--",
@@ -1325,6 +1398,8 @@ for s_idx, style in enumerate(styles):
                 str(blender),
                 "--background",
                 "--factory-startup",
+                "--python-exit-code",
+                "1",
                 "--python",
                 str(driver_py),
                 "--",
@@ -1458,6 +1533,36 @@ def _collect_bundled_example_entries(ex_dir: Path, sep: str = os.pathsep) -> lis
     return entries
 
 
+def _standalone_add_data_entries(pkg: Path, root: Path, sep: str = os.pathsep) -> list[str]:
+    """Return PyInstaller ``--add-data`` entries required by ``AtmosStudio.exe`` and its Blender workers."""
+    add_data_entries = [
+        f"{pkg / 'styles'}{sep}atmos_studio/styles",
+        f"{pkg / 'addon' / 'atmos_studio' / '__init__.py'}{sep}atmos_studio/addon/atmos_studio",
+        f"{pkg / 'scene_builder.py'}{sep}atmos_studio",
+        f"{pkg / 'elements.py'}{sep}atmos_studio",
+        f"{pkg / '__init__.py'}{sep}atmos_studio",
+    ]
+    if (pkg / "core" / "schema.py").is_file():
+        add_data_entries.append(f"{pkg / 'core' / 'schema.py'}{sep}atmos_studio/core")
+    for legal_name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        for base in (root, pkg, Path.cwd()):
+            lp = base / legal_name
+            if lp.is_file():
+                add_data_entries.append(f"{lp}{sep}LICENSES")
+                break
+    if (pkg / "assets").is_dir():
+        add_data_entries.append(f"{pkg / 'assets'}{sep}atmos_studio/assets")
+    if (pkg / "schemas").is_dir():
+        add_data_entries.append(f"{pkg / 'schemas'}{sep}atmos_studio/schemas")
+    if (pkg / "skills").is_dir():
+        add_data_entries.append(f"{pkg / 'skills'}{sep}atmos_studio/skills")
+    for ex_dir in (pkg.parent / "examples", root / "examples", Path.cwd() / "examples"):
+        if ex_dir.is_dir():
+            add_data_entries.extend(_collect_bundled_example_entries(ex_dir, sep=sep))
+            break
+    return add_data_entries
+
+
 def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool = True) -> Path:
     """Build a standalone windowless Windows ``AtmosStudio.exe`` bundle via PyInstaller."""
     if output_dir is not None:
@@ -1471,28 +1576,7 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
     ico_path = ensure_app_icon()
     pkg = package_dir()
     root = package_root()
-    sep = os.pathsep
-    add_data_entries = [
-        f"{pkg / 'styles'}{sep}atmos_studio/styles",
-        f"{pkg / 'addon' / 'atmos_studio' / '__init__.py'}{sep}atmos_studio/addon/atmos_studio",
-        f"{pkg / 'scene_builder.py'}{sep}atmos_studio",
-        f"{pkg / 'elements.py'}{sep}atmos_studio",
-        f"{pkg / '__init__.py'}{sep}atmos_studio",
-    ]
-    for legal_name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
-        for base in (root, pkg, Path.cwd()):
-            lp = base / legal_name
-            if lp.is_file():
-                add_data_entries.append(f"{lp}{sep}LICENSES")
-                break
-    if (pkg / "assets").is_dir():
-        add_data_entries.append(f"{pkg / 'assets'}{sep}atmos_studio/assets")
-    if (pkg / "skills").is_dir():
-        add_data_entries.append(f"{pkg / 'skills'}{sep}atmos_studio/skills")
-    for ex_dir in (pkg.parent / "examples", root / "examples", Path.cwd() / "examples"):
-        if ex_dir.is_dir():
-            add_data_entries.extend(_collect_bundled_example_entries(ex_dir, sep=sep))
-            break
+    add_data_entries = _standalone_add_data_entries(pkg, root, sep=os.pathsep)
 
     with tempfile.TemporaryDirectory(prefix="atmos_pyinstaller_") as tmpdir:
         tmp_path = Path(tmpdir)
@@ -1595,6 +1679,8 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "atmos_studio.core",
             "--hidden-import",
             "atmos_studio.core.ai_copilot",
+            "--hidden-import",
+            "atmos_studio.core.schema",
             "--hidden-import",
             "atmos_studio.qt_gui",
             "--collect-submodules",
@@ -2147,6 +2233,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_sty = sub.add_parser("styles", help="List available built-in styles")
     p_sty.set_defaults(func=cmd_styles)
+
+    p_val = sub.add_parser("validate", help="Validate style.json or view.json files against v1.0 schemas")
+    p_val.add_argument("files", nargs="+", help="Style/view JSON file paths (or glob patterns)")
+    p_val.add_argument("--kind", choices=["auto", "style", "view"], default="auto", help="Schema kind (default: auto)")
+    p_val.add_argument("--upgrade", action="store_true", help="Upgrade legacy v0.1/v1/unversioned dicts in memory before validating")
+    p_val.add_argument("--strict", action="store_true", help="Require strict v1.0 schema_version and canonical keys (default)")
+    p_val.set_defaults(func=cmd_validate)
 
     p_inst = sub.add_parser("install-addon", help="Install the GUI N-panel addon into Blender")
     p_inst.add_argument("--blender", default=None, help="Path to blender executable")

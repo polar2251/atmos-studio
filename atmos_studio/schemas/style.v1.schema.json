@@ -1,0 +1,550 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://atmos-studio.org/schemas/style.v1.schema.json",
+  "title": "ATMOS Studio Style v1.0",
+  "description": "Declarative v1.0 visualization style configuration for ATMOS OpenGL 3.3 and Blender Cycles.",
+  "type": "object",
+  "required": ["schema_version"],
+  "additionalProperties": false,
+  "$defs": {
+    "hex_color": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "hex_color_or_empty": {
+      "type": "string",
+      "pattern": "^(#[0-9A-Fa-f]{6}|)$"
+    },
+    "positive_number": {
+      "type": "number",
+      "exclusiveMinimum": 0.0
+    },
+    "non_negative_number": {
+      "type": "number",
+      "minimum": 0.0
+    },
+    "unit_interval": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "vec3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "number"
+      }
+    },
+    "rgb_or_rgba": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 4,
+      "items": {
+        "$ref": "#/$defs/unit_interval"
+      }
+    },
+    "rgb_or_hex": {
+      "oneOf": [
+        { "$ref": "#/$defs/hex_color" },
+        { "$ref": "#/$defs/rgb_or_rgba" }
+      ]
+    },
+    "resolution_pair": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "integer",
+        "minimum": 16
+      }
+    },
+    "view_preset": {
+      "type": "string",
+      "enum": ["iso", "side-oblique", "a", "b", "c", "a*", "b*", "c*"]
+    },
+    "finish_preset": {
+      "type": "string",
+      "enum": ["studio", "chalk", "flat", "metallic", "glossy"]
+    },
+    "material_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preset": { "$ref": "#/$defs/finish_preset" },
+        "finish": { "$ref": "#/$defs/finish_preset" },
+        "roughness": { "$ref": "#/$defs/unit_interval" },
+        "specular": { "$ref": "#/$defs/unit_interval" },
+        "metallic": { "$ref": "#/$defs/unit_interval" },
+        "subsurface_weight": { "$ref": "#/$defs/unit_interval" },
+        "subsurface_scale": { "$ref": "#/$defs/non_negative_number" },
+        "coat_weight": { "$ref": "#/$defs/unit_interval" },
+        "coat_roughness": { "$ref": "#/$defs/unit_interval" },
+        "ao_factor": { "$ref": "#/$defs/unit_interval" },
+        "ao_distance": { "$ref": "#/$defs/non_negative_number" }
+      }
+    },
+    "scene_light": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "name": { "type": "string", "minLength": 1 },
+        "type": { "type": "string", "enum": ["AREA", "SPOT", "POINT", "SUN"] },
+        "energy": { "$ref": "#/$defs/non_negative_number" },
+        "size": { "$ref": "#/$defs/positive_number" },
+        "size_x": { "$ref": "#/$defs/positive_number" },
+        "size_y": { "$ref": "#/$defs/positive_number" },
+        "azimuth_deg": { "type": "number" },
+        "elevation_deg": { "type": "number" },
+        "distance": { "$ref": "#/$defs/positive_number" },
+        "color": { "$ref": "#/$defs/rgb_or_hex" },
+        "target": { "$ref": "#/$defs/vec3" },
+        "location": { "$ref": "#/$defs/vec3" },
+        "offset": { "$ref": "#/$defs/vec3" },
+        "rotation_deg": { "$ref": "#/$defs/vec3" },
+        "spot_size_deg": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 180.0 },
+        "spot_blend": { "$ref": "#/$defs/unit_interval" },
+        "shadow_soft_size": { "$ref": "#/$defs/non_negative_number" },
+        "angle_deg": { "$ref": "#/$defs/positive_number" }
+      }
+    },
+    "isosurface_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "file": { "type": "string" },
+        "source": { "type": "string" },
+        "format": { "type": "string", "enum": ["auto", "cube", "chgcar", "vasp", "locpot", "elfcar", "aeccar"] },
+        "isovalue": { "type": "number" },
+        "dual": { "type": "boolean" },
+        "signed_lobes": { "type": "boolean" },
+        "pos_color": { "$ref": "#/$defs/hex_color" },
+        "color_pos": { "$ref": "#/$defs/hex_color" },
+        "neg_color": { "$ref": "#/$defs/hex_color" },
+        "color_neg": { "$ref": "#/$defs/hex_color" },
+        "alpha": { "$ref": "#/$defs/unit_interval" },
+        "style": { "type": "string", "enum": ["translucent", "glass", "matte", "glossy", "flat", "studio"] },
+        "finish": { "type": "string", "enum": ["translucent", "glass", "matte", "glossy", "flat", "studio"] },
+        "roughness": { "$ref": "#/$defs/unit_interval" },
+        "metallic": { "$ref": "#/$defs/unit_interval" },
+        "specular": { "$ref": "#/$defs/unit_interval" },
+        "ior": { "type": "number", "minimum": 1.0 },
+        "transmission_weight": { "$ref": "#/$defs/unit_interval" },
+        "transparent_shadow": { "type": "boolean" },
+        "normalize_volume": { "type": "boolean" },
+        "two_sided": { "type": "boolean" },
+        "step": { "type": "integer", "minimum": 1 },
+        "stride": { "type": "integer", "minimum": 1 },
+        "downsample": { "type": "integer", "minimum": 1 }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "elements": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "colors": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/hex_color" }
+        },
+        "site_colors": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/hex_color" }
+        },
+        "color_fallback": {
+          "type": "string",
+          "minLength": 1
+        },
+        "color_palette": {
+          "type": "string",
+          "enum": ["", "jmol", "okabe_ito", "tol_muted"]
+        },
+        "radii": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/positive_number" }
+        },
+        "site_radii": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/positive_number" }
+        },
+        "vdw_radii": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/positive_number" }
+        },
+        "site_vdw_radii": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/positive_number" }
+        },
+        "radius_mode": {
+          "type": "string",
+          "enum": ["", "covalent", "vdw"]
+        },
+        "radius_scale": { "$ref": "#/$defs/positive_number" },
+        "radius_fallback": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "transition_metal": { "$ref": "#/$defs/positive_number" },
+            "covalent_scale": { "$ref": "#/$defs/positive_number" },
+            "default": { "$ref": "#/$defs/positive_number" }
+          }
+        }
+      }
+    },
+    "material": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "roughness": { "$ref": "#/$defs/unit_interval" },
+        "specular": { "$ref": "#/$defs/unit_interval" },
+        "metallic": { "$ref": "#/$defs/unit_interval" },
+        "subsurface_weight": { "$ref": "#/$defs/unit_interval" },
+        "subsurface_scale": { "$ref": "#/$defs/non_negative_number" },
+        "coat_weight": { "$ref": "#/$defs/unit_interval" },
+        "coat_roughness": { "$ref": "#/$defs/unit_interval" },
+        "ao_factor": { "$ref": "#/$defs/unit_interval" },
+        "ao_distance": { "$ref": "#/$defs/non_negative_number" },
+        "metal": { "$ref": "#/$defs/material_profile" },
+        "nonmetal": { "$ref": "#/$defs/material_profile" },
+        "by_element": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              { "$ref": "#/$defs/finish_preset" },
+              { "$ref": "#/$defs/material_profile" }
+            ]
+          }
+        },
+        "by_site": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              { "$ref": "#/$defs/finish_preset" },
+              { "$ref": "#/$defs/material_profile" }
+            ]
+          }
+        }
+      }
+    },
+    "atom_mesh": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "segments": { "type": "integer", "minimum": 3 },
+        "ring_count": { "type": "integer", "minimum": 3 },
+        "smooth": { "type": "boolean" }
+      }
+    },
+    "bonds": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["table", "auto", "none"] },
+        "color_mode": { "type": "string", "enum": ["single", "bicolor"] },
+        "bicolor_split": { "type": "string", "enum": ["center", "surface"] },
+        "color": { "$ref": "#/$defs/hex_color" },
+        "radius": { "$ref": "#/$defs/positive_number" },
+        "roughness": { "$ref": "#/$defs/unit_interval" },
+        "specular": { "$ref": "#/$defs/unit_interval" },
+        "segments": { "type": "integer", "minimum": 3 },
+        "smooth": { "type": "boolean" },
+        "skip_pbc": { "type": "boolean" },
+        "covalent_tolerance": { "$ref": "#/$defs/positive_number" },
+        "cutoffs": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/positive_number" }
+        },
+        "pair_radii": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/positive_number" }
+        },
+        "single_color_pairs": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/hex_color_or_empty" }
+            }
+          ]
+        }
+      }
+    },
+    "cell": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "color": { "$ref": "#/$defs/hex_color" },
+        "radius": { "$ref": "#/$defs/positive_number" },
+        "roughness": { "$ref": "#/$defs/unit_interval" },
+        "specular": { "$ref": "#/$defs/unit_interval" },
+        "segments": { "type": "integer", "minimum": 3 },
+        "smooth": { "type": "boolean" }
+      }
+    },
+    "polyhedra": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "centers": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "ligands": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "cutoff": { "$ref": "#/$defs/positive_number" },
+        "min_vertices": { "type": "integer", "minimum": 3 },
+        "max_vertices": { "type": "integer", "minimum": 3 },
+        "color": { "$ref": "#/$defs/hex_color" },
+        "colors": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/hex_color" }
+        },
+        "alpha": { "$ref": "#/$defs/unit_interval" },
+        "roughness": { "$ref": "#/$defs/unit_interval" },
+        "specular": { "$ref": "#/$defs/unit_interval" },
+        "metallic": { "$ref": "#/$defs/unit_interval" },
+        "coat_weight": { "$ref": "#/$defs/unit_interval" },
+        "coat_roughness": { "$ref": "#/$defs/unit_interval" },
+        "ior": { "type": "number", "minimum": 1.0 },
+        "bevel_width": { "$ref": "#/$defs/non_negative_number" },
+        "bevel_segments": { "type": "integer", "minimum": 0 },
+        "inset_scale": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
+        "edge_radius": { "$ref": "#/$defs/non_negative_number" },
+        "edge_color": { "$ref": "#/$defs/hex_color_or_empty" },
+        "edge_metallic": { "$ref": "#/$defs/unit_interval" },
+        "edge_roughness": { "$ref": "#/$defs/unit_interval" },
+        "show_center_bonds": { "type": "boolean" },
+        "center_bond_radius": { "$ref": "#/$defs/non_negative_number" }
+      }
+    },
+    "light_sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "element": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              { "type": "array", "items": { "type": "string", "minLength": 1 } }
+            ]
+          },
+          "site_label": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              { "type": "array", "items": { "type": "string", "minLength": 1 } }
+            ]
+          },
+          "index": {
+            "oneOf": [
+              { "type": "integer", "minimum": 0 },
+              { "type": "array", "items": { "type": "integer", "minimum": 0 } }
+            ]
+          },
+          "color": {
+            "oneOf": [
+              { "$ref": "#/$defs/hex_color_or_empty" },
+              { "const": "auto" }
+            ]
+          },
+          "intensity": { "$ref": "#/$defs/positive_number" },
+          "halo": { "$ref": "#/$defs/non_negative_number" }
+        }
+      }
+    },
+    "camera": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "enum": ["ORTHO", "PERSP"] },
+        "distance": { "$ref": "#/$defs/positive_number" },
+        "clip_start": { "$ref": "#/$defs/positive_number" },
+        "clip_end": { "$ref": "#/$defs/positive_number" },
+        "margin": { "$ref": "#/$defs/positive_number" },
+        "default_preset": { "$ref": "#/$defs/view_preset" },
+        "default_resolution": { "$ref": "#/$defs/resolution_pair" },
+        "lens": { "$ref": "#/$defs/positive_number" },
+        "sensor_fit": { "type": "string", "enum": ["AUTO", "HORIZONTAL", "VERTICAL"] },
+        "sensor_width": { "$ref": "#/$defs/positive_number" },
+        "sensor_height": { "$ref": "#/$defs/positive_number" },
+        "dof": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "focus_offset": { "type": "number" },
+            "focus_point": { "$ref": "#/$defs/vec3" },
+            "aperture": { "$ref": "#/$defs/non_negative_number" },
+            "fstop": { "$ref": "#/$defs/positive_number" },
+            "blades": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "lighting": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sun": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "energy": { "$ref": "#/$defs/non_negative_number" },
+            "angle_deg": { "$ref": "#/$defs/positive_number" },
+            "color": { "$ref": "#/$defs/rgb_or_hex" },
+            "rotation_deg": { "$ref": "#/$defs/vec3" },
+            "offset": { "$ref": "#/$defs/vec3" },
+            "key_light_azimuth": { "type": "number" },
+            "key_light_elevation": { "type": "number", "minimum": -90.0, "maximum": 90.0 }
+          }
+        },
+        "fill": { "$ref": "#/$defs/scene_light" },
+        "rim": { "$ref": "#/$defs/scene_light" },
+        "extra_lights": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/scene_light" }
+        }
+      }
+    },
+    "world": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": { "$ref": "#/$defs/rgb_or_rgba" },
+        "strength": { "$ref": "#/$defs/non_negative_number" }
+      }
+    },
+    "render": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engine": { "type": "string", "enum": ["CYCLES", "BLENDER_EEVEE", "BLENDER_EEVEE_NEXT"] },
+        "device_priority": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["OPTIX", "CUDA", "METAL", "HIP", "ONEAPI", "CPU"]
+          }
+        },
+        "metalrt": { "type": "string", "enum": ["AUTO", "OFF", "ON"] },
+        "kernel_optimization_level": { "type": "string", "enum": ["FULL", "ON", "OFF"] },
+        "samples": { "type": "integer", "minimum": 1 },
+        "use_denoising": { "type": "boolean" },
+        "denoising_prefilter": { "type": "string", "enum": ["FAST", "ACCURATE", "NONE"] },
+        "denoising_use_gpu": { "type": "boolean" },
+        "use_adaptive_sampling": { "type": "boolean" },
+        "adaptive_threshold": { "$ref": "#/$defs/non_negative_number" },
+        "light_sampling_threshold": { "$ref": "#/$defs/non_negative_number" },
+        "use_persistent_data": { "type": "boolean" },
+        "max_bounces": { "type": "integer", "minimum": 0 },
+        "diffuse_bounces": { "type": "integer", "minimum": 0 },
+        "glossy_bounces": { "type": "integer", "minimum": 0 },
+        "transmission_bounces": { "type": "integer", "minimum": 0 },
+        "transparent_max_bounces": { "type": "integer", "minimum": 0 },
+        "film_transparent": { "type": "boolean" },
+        "file_format": { "type": "string", "enum": ["PNG", "OPEN_EXR", "TIFF", "JPEG"] },
+        "color_mode": { "type": "string", "enum": ["RGBA", "RGB", "BW"] },
+        "color_depth": { "type": "string", "enum": ["8", "16", "32"] },
+        "view_transform": { "type": "string", "minLength": 1 },
+        "look": { "type": "string" },
+        "exposure": { "type": "number", "minimum": -20.0, "maximum": 20.0 },
+        "background": {
+          "oneOf": [
+            { "type": "string", "enum": ["transparent", "white", "dark"] },
+            { "$ref": "#/$defs/hex_color" }
+          ]
+        },
+        "depth_fog": { "type": "boolean" }
+      }
+    },
+    "overlays": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "legend": { "type": "boolean" },
+        "depth_fog": { "type": "boolean" },
+        "axes": { "type": "boolean" },
+        "scale_bar": { "type": "boolean" },
+        "labels": { "type": "boolean" }
+      }
+    },
+    "annotations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "type": "string", "enum": ["distance", "angle", "tilt", "dihedral", "caption"] },
+          "indices": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "integer", "minimum": 0 }
+          },
+          "axis": { "type": "string", "enum": ["x", "y", "z", "-z", "c", "X", "Y", "Z", "-Z", "C"] },
+          "label": { "type": "string" },
+          "text": { "type": "string" },
+          "pos": { "type": "string", "enum": ["auto", "top-right", "top-left", "bottom-right", "bottom-left", "top", "bottom"] },
+          "color": { "$ref": "#/$defs/hex_color" },
+          "offset_frac": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "number", "minimum": -1.0, "maximum": 1.0 }
+          }
+        }
+      }
+    },
+    "vectors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["none", "forces", "momenta", "magmoms", "displacement", "custom"] },
+        "source": { "type": "string", "minLength": 1, "pattern": "^[\\s\\S]*\\S[\\s\\S]*$" },
+        "scale": { "$ref": "#/$defs/positive_number" },
+        "min_norm": { "$ref": "#/$defs/non_negative_number" },
+        "max_len": { "$ref": "#/$defs/positive_number" },
+        "normalization": { "type": "string", "enum": ["none", "raw", "unit", "log", "sqrt", "median", "max", "percentile"] },
+        "anchor": { "type": "string", "enum": ["tail", "center"] },
+        "color": { "$ref": "#/$defs/hex_color" },
+        "colormap": { "type": "string", "enum": ["none", "viridis", "coolwarm", "plasma", "cividis", "teal_burgundy"] },
+        "vmin": { "type": ["number", "null"] },
+        "vmax": { "type": ["number", "null"] },
+        "shaft_radius": { "$ref": "#/$defs/positive_number" },
+        "head_radius": { "$ref": "#/$defs/positive_number" },
+        "head_fraction": { "type": "number", "exclusiveMinimum": 0.0, "exclusiveMaximum": 1.0 }
+      }
+    },
+    "isosurfaces": {
+      "oneOf": [
+        { "$ref": "#/$defs/isosurface_spec" },
+        {
+          "type": "array",
+          "items": { "$ref": "#/$defs/isosurface_spec" }
+        }
+      ]
+    }
+  }
+}

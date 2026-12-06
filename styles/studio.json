@@ -1,4 +1,5 @@
 {
+  "schema_version": "1.0",
   "name": "studio",
   "description": "MolecularNodes-inspired studio shader: AO contact shadows, subtle SSS on non-metals, metallic slabs, 3-point rim lighting, and bicolor bonds.",
   "elements": {

@@ -8,6 +8,7 @@ Blender's embedded Python interpreter (both headless CLI and GUI addon).
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import math
 import sys
@@ -18,8 +19,22 @@ from typing import Any
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
-try:
-    from atmos_studio.elements import (
+_SCENE_BUILDER_DIR = Path(__file__).resolve().parent
+
+
+def _load_local_sibling_module(mod_name: str, file_path: Path) -> Any:
+    """Load a sibling module directly from ``file_path`` so stale addons never shadow it."""
+    spec = importlib.util.spec_from_file_location(mod_name, str(file_path))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load {mod_name} from {file_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+if __package__:
+    from .elements import (
         COVALENT_RADII,
         METAL_ELEMENTS,
         VIEW_PRESETS,
@@ -31,36 +46,54 @@ try:
         resolve_per_atom_override,
         resolve_style_light_sources,
     )
-except ImportError:
-    if __package__:
-        from .elements import (  # type: ignore[no-redef]
-            COVALENT_RADII,
-            METAL_ELEMENTS,
-            VIEW_PRESETS,
-            normalize_atom_style_name,
-            resolve_atom_material_kwargs,
-            resolve_atom_radius_for_style,
-            resolve_element_color,
-            resolve_element_radius,
-            resolve_per_atom_override,
-            resolve_style_light_sources,
+else:
+    _elements_path = _SCENE_BUILDER_DIR / "elements.py"
+    if _elements_path.is_file():
+        _elements_mod = _load_local_sibling_module("_atmos_scene_elements", _elements_path)
+    else:
+        import atmos_studio.elements as _elements_mod  # type: ignore[no-redef]
+    COVALENT_RADII = _elements_mod.COVALENT_RADII
+    METAL_ELEMENTS = _elements_mod.METAL_ELEMENTS
+    VIEW_PRESETS = _elements_mod.VIEW_PRESETS
+    normalize_atom_style_name = _elements_mod.normalize_atom_style_name
+    resolve_atom_material_kwargs = _elements_mod.resolve_atom_material_kwargs
+    resolve_atom_radius_for_style = _elements_mod.resolve_atom_radius_for_style
+    resolve_element_color = _elements_mod.resolve_element_color
+    resolve_element_radius = _elements_mod.resolve_element_radius
+    resolve_per_atom_override = _elements_mod.resolve_per_atom_override
+    resolve_style_light_sources = _elements_mod.resolve_style_light_sources
+
+if __package__:
+    if (_SCENE_BUILDER_DIR / "core" / "schema.py").is_file():
+        from .core.schema import (  # type: ignore[import-not-found,no-redef]
+            SCHEMA_VERSION,
+            SchemaValidationError,
+            upgrade_legacy_dict,
+            validate_style_dict,
+            validate_view_dict,
         )
     else:
-        _here = str(Path(__file__).resolve().parent)
-        if _here not in sys.path:
-            sys.path.insert(0, _here)
-        from elements import (  # type: ignore[import-not-found,no-redef]
-            COVALENT_RADII,
-            METAL_ELEMENTS,
-            VIEW_PRESETS,
-            normalize_atom_style_name,
-            resolve_atom_material_kwargs,
-            resolve_atom_radius_for_style,
-            resolve_element_color,
-            resolve_element_radius,
-            resolve_per_atom_override,
-            resolve_style_light_sources,
+        from .schema import (  # type: ignore[import-not-found,no-redef]
+            SCHEMA_VERSION,
+            SchemaValidationError,
+            upgrade_legacy_dict,
+            validate_style_dict,
+            validate_view_dict,
         )
+else:
+    _core_schema_path = _SCENE_BUILDER_DIR / "core" / "schema.py"
+    _flat_schema_path = _SCENE_BUILDER_DIR / "schema.py"
+    if _core_schema_path.is_file():
+        _schema_mod = _load_local_sibling_module("_atmos_scene_schema", _core_schema_path)
+    elif _flat_schema_path.is_file():
+        _schema_mod = _load_local_sibling_module("_atmos_scene_schema", _flat_schema_path)
+    else:
+        import atmos_studio.core.schema as _schema_mod  # type: ignore[no-redef]
+    SCHEMA_VERSION = _schema_mod.SCHEMA_VERSION
+    SchemaValidationError = _schema_mod.SchemaValidationError
+    upgrade_legacy_dict = _schema_mod.upgrade_legacy_dict
+    validate_style_dict = _schema_mod.validate_style_dict
+    validate_view_dict = _schema_mod.validate_view_dict
 
 COLLECTION_NAME = "ATMOS"
 
@@ -871,7 +904,7 @@ def export_camera_view(scene: bpy.types.Scene, cam_obj: bpy.types.Object) -> dic
     loc = cam_obj.location
     dof = getattr(cam_obj.data, "dof", None)
     out = {
-        "schema_version": 1,
+        "schema_version": SCHEMA_VERSION,
         "camera_type": cam_obj.data.type,
         "location": [float(loc.x), float(loc.y), float(loc.z)],
         "rotation_quaternion": [float(q.w), float(q.x), float(q.y), float(q.z)],
@@ -1254,6 +1287,9 @@ def build_scene(
     use_geonodes: bool = True,
 ) -> dict[str, Any]:
     """Build atoms, bonds, cell wireframe, lighting, and camera from neutral structure JSON."""
+    style = validate_style_dict(upgrade_legacy_dict(style or {}, kind="style"))
+    if isinstance(view, dict):
+        view = validate_view_dict(upgrade_legacy_dict(view, kind="view"))
     if reset_factory:
         bpy.ops.wm.read_factory_settings(use_empty=True)
 
@@ -1984,13 +2020,13 @@ def _parse_crop_z(val: str | None) -> tuple[float, float] | None:
 
 def _resolve_view_arg(view_val: str | dict[str, Any]) -> str | dict[str, Any]:
     if isinstance(view_val, dict):
-        return view_val
+        return validate_view_dict(upgrade_legacy_dict(view_val, kind="view"))
     view_str = str(view_val)
     if view_str.lower() in VIEW_PRESETS:
         return view_str.lower()
     view_path = Path(view_str)
     if view_path.is_file():
-        return json.loads(view_path.read_text(encoding="utf-8"))
+        return validate_view_dict(upgrade_legacy_dict(json.loads(view_path.read_text(encoding="utf-8")), kind="view"))
     raise FileNotFoundError(f"Unknown preset or missing view file: {view_str}")
 
 
@@ -2178,7 +2214,9 @@ def run_preview_server() -> None:
             draft_fast = bool(cmd.get("draft_fast", False))
             scene_key = str(cmd["scene_key"])
             geom_key = str(cmd.get("geom_key") or scene_key)
-            style = json.loads(Path(cmd["style"]).read_text(encoding="utf-8"))
+            style = validate_style_dict(
+                upgrade_legacy_dict(json.loads(Path(cmd["style"]).read_text(encoding="utf-8")), kind="style")
+            )
             if cmd.get("samples") is not None:
                 style.setdefault("render", {})["samples"] = int(cmd["samples"])
             res = tuple(int(x) for x in cmd["resolution"])
@@ -2285,7 +2323,9 @@ def main() -> None:
         parser.error("--structure and --style are required unless --preview-server is set.")
 
     structure = json.loads(args.structure.read_text(encoding="utf-8"))
-    style = json.loads(args.style.read_text(encoding="utf-8"))
+    style = validate_style_dict(
+        upgrade_legacy_dict(json.loads(args.style.read_text(encoding="utf-8")), kind="style")
+    )
     if args.samples is not None:
         style.setdefault("render", {})["samples"] = int(args.samples)
 

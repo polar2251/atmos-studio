@@ -494,7 +494,10 @@ class ATOMIC_STUDIO_OT_load_structure(Operator):
                 replicate=tuple(props.replicate),
                 wrap=props.wrap_atoms,
             )
-            style = json.loads(style_file.read_text(encoding="utf-8"))
+            sb = _import_scene_builder()
+            style = sb.validate_style_dict(
+                sb.upgrade_legacy_dict(json.loads(style_file.read_text(encoding="utf-8")), kind="style")
+            )
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
@@ -524,7 +527,14 @@ class ATOMIC_STUDIO_OT_update_style(Operator):
             return {"CANCELLED"}
 
         structure = json.loads(raw_struct)
-        style = json.loads(style_file.read_text(encoding="utf-8"))
+        sb = _import_scene_builder()
+        try:
+            style = sb.validate_style_dict(
+                sb.upgrade_legacy_dict(json.loads(style_file.read_text(encoding="utf-8")), kind="style")
+            )
+        except Exception as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
         _build_from_props(context, structure, style, preserve_camera=True)
         self.report({"INFO"}, f"Applied style '{props.style_preset}' (camera preserved)")
         return {"FINISHED"}
@@ -547,7 +557,13 @@ class ATOMIC_STUDIO_OT_apply_preset(Operator):
         style = {}
         sf = _resolve_style_file(props.style_preset, props.style_path)
         if sf is not None:
-            style = json.loads(sf.read_text(encoding="utf-8"))
+            try:
+                style = sb.validate_style_dict(
+                    sb.upgrade_legacy_dict(json.loads(sf.read_text(encoding="utf-8")), kind="style")
+                )
+            except Exception as exc:
+                self.report({"ERROR"}, str(exc))
+                return {"CANCELLED"}
         scene.render.resolution_x = int(props.res_x)
         scene.render.resolution_y = int(props.res_y)
         framing = _load_framing_metadata(scene)
@@ -664,7 +680,13 @@ class ATOMIC_STUDIO_OT_load_view(Operator):
             self.report({"ERROR"}, f"View JSON not found: {in_path}")
             return {"CANCELLED"}
         sb = _import_scene_builder()
-        view_data = json.loads(in_path.read_text(encoding="utf-8"))
+        try:
+            view_data = sb.validate_view_dict(
+                sb.upgrade_legacy_dict(json.loads(in_path.read_text(encoding="utf-8")), kind="view")
+            )
+        except Exception as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
         framing = _load_framing_metadata(scene)
         sb.apply_camera_view(scene, cam, view_data, framing_data=framing)
         props.res_x = int(scene.render.resolution_x)

@@ -8,7 +8,6 @@ from typing import Any
 import numpy as np
 
 from atmos_studio.elements import METAL_ELEMENTS
-from atmos_studio.viewport3d import atom_label, minimum_image_vector
 
 
 def compute_atom_alphas(
@@ -159,6 +158,8 @@ def compute_selection_measurement(
     if count == 0:
         return "Double-click 1–4 atoms for coords / distance / angle / dihedral"
 
+    from atmos_studio.viewport3d import atom_label, minimum_image_vector
+
     pos = np.asarray(positions, dtype=np.float64)
     labels = [atom_label(i, symbols[i]) for i in order]
 
@@ -229,6 +230,8 @@ def summarize_structure_geometry(
     nonmetal_idx = [i for i in range(n) if str(symbols[i]) not in METAL_ELEMENTS]
     ads_set = auto_detect_adsorbate_indices(symbols[:n], pos) if (metal_idx and nonmetal_idx) else set()
     if 0 < len(ads_set) < n:
+        from atmos_studio.viewport3d import atom_label, minimum_image_vector
+
         ads_sorted = sorted(ads_set)
         sub_sorted = [i for i in range(n) if i not in ads_set]
         out["adsorbate_indices"] = ads_sorted[:24]

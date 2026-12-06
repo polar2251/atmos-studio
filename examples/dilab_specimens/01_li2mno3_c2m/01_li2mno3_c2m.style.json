@@ -1,4 +1,5 @@
 {
+  "schema_version": "1.0",
   "name": "di_lab_li2mno3_c2m",
   "description": "ATMOS Cycles visualization of monoclinic Li2MnO3 (C2/m) coordinates (Chem. Mater. 2024, 36, 11065) with Wyckoff site colors and beveled MnO6 octahedra.",
   "elements": {

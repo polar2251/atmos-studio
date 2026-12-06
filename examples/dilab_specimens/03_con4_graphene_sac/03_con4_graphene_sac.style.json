@@ -1,4 +1,5 @@
 {
+  "schema_version": "1.0",
   "name": "di_lab_con4_graphene_sac",
   "description": "ATMOS Cycles visualization of planar Co-N4 single-atom catalyst on graphene coordinates (Nanoscale 2026, 18, 8720) with radial glow underlay and surface-split bicolor bonds.",
   "elements": {

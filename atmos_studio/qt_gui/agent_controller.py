@@ -50,6 +50,9 @@ from atmos_studio.core import (
     save_ai_key,
     summarize_structure_geometry,
     translate_cli_to_actions,
+    upgrade_legacy_dict,
+    validate_style_dict,
+    validate_view_dict,
 )
 from atmos_studio.elements import (
     ATOM_MATERIAL_PRESETS,
@@ -965,6 +968,7 @@ class AgentControllerMixin:
                 if kind == "apply_style_json":
                     st_dict = act.get("style")
                     if isinstance(st_dict, dict) and st_dict:
+                        st_dict = validate_style_dict(upgrade_legacy_dict(st_dict, kind="style"))
                         _deep_merge_dict(self._ai_style_overrides, st_dict)
                         syms_s = self._structure_cache.get("symbols", []) if self._structure_cache else []
                         sl_s = self._structure_cache.get("site_labels") if self._structure_cache else None
@@ -988,7 +992,7 @@ class AgentControllerMixin:
 
                 if kind == "apply_view_json":
                     if isinstance(act.get("view"), dict):
-                        post_view_dict = dict(act["view"])
+                        post_view_dict = validate_view_dict(upgrade_legacy_dict(act["view"], kind="view"))
                         need_rebuild = True
                         applied += 1
                     continue
