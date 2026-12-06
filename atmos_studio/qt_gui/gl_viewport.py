@@ -678,6 +678,7 @@ in float vCamZ;
 uniform vec3 uCamRight;
 uniform vec3 uCamUp;
 uniform vec3 uCamBack;
+uniform vec3 uKeyLightDir;
 uniform float uFogStrength;
 uniform vec3 uFogColor;
 uniform float uFogRadius;
@@ -3057,6 +3058,7 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glDepthMask(gl.GL_FALSE)
             gl.glUseProgram(poly_prog)
             self._set_common_uniforms(poly_prog, px_per_a)
+            self._set_light_uniforms(poly_prog)
             gl.glBindVertexArray(self._vao_poly)
             gl.glDrawArrays(gl.GL_TRIANGLES, 0, self._n_poly_verts)
             gl.glDepthMask(gl.GL_TRUE)

@@ -4917,6 +4917,25 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
             self.assertEqual(list(win._favorite_toolbar_ids), list(DEFAULT_FAVORITE_TOOLBAR_IDS))
             self.assertIsNone(win._favorites_bar_pos)
+
+            # 8. Every OpenGL shader program (especially _prog_poly) compiles cleanly with > 0
+            if win.viewport._gl_ready and not win.viewport._gl_failed:
+                for prog_attr in (
+                    "_prog_sphere",
+                    "_prog_bond",
+                    "_prog_flat",
+                    "_prog_poly",
+                    "_prog_glow",
+                    "_prog_bg",
+                    "_prog_bg_img",
+                    "_prog_coc",
+                    "_prog_dof",
+                ):
+                    self.assertGreater(
+                        int(getattr(win.viewport, prog_attr, 0)),
+                        0,
+                        f"OpenGL shader {prog_attr} failed to compile",
+                    )
         finally:
             win.close()
             self.app.processEvents()
