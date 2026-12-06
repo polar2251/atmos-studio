@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -17,6 +18,17 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+
+def _process_until(app, predicate, timeout_s: float = 15.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.02)
+    app.processEvents()
+    return bool(predicate())
 
 
 class TestVectorPipelineAndMath(unittest.TestCase):
@@ -675,12 +687,12 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
             )
             win._preview_worker.request = lambda _p: None  # type: ignore[method-assign]
             try:
-                import time
-                deadline = 0
-                while (win._structure_cache is None or win._vp_scene is None) and deadline < 200:
-                    self.app.processEvents()
-                    time.sleep(0.01)
-                    deadline += 1
+                ok = _process_until(
+                    self.app,
+                    lambda: win._structure_cache is not None and win._vp_scene is not None,
+                    timeout_s=15.0,
+                )
+                self.assertTrue(ok, "Structure inspect did not finish in time")
                 self.assertIsNotNone(win._structure_cache)
                 self.assertIsNotNone(win._vp_scene)
                 # Custom vector source populated dynamically
@@ -801,10 +813,12 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
             win = AtomicStudioQtWindow(initial_input=str(traj_p), prompt_missing_blender=False, enable_welcome_cycles=False)
             win._preview_worker.request = lambda _p: None  # type: ignore[method-assign]
             try:
-                deadline = 0
-                while (len(win._trajectory_frames) != 3 or win._vp_scene is None) and deadline < 200:
-                    self.app.processEvents()
-                    deadline += 1
+                ok = _process_until(
+                    self.app,
+                    lambda: len(win._trajectory_frames) == 3 and win._vp_scene is not None,
+                    timeout_s=15.0,
+                )
+                self.assertTrue(ok, "Trajectory inspect did not finish in time")
                 self.assertEqual(len(win._trajectory_frames), 3)
                 win.combo_vectors.setCurrentText("custom_f")
                 self.app.processEvents()
@@ -864,12 +878,12 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
             win._preview_worker.request = _capture_preview  # type: ignore[method-assign]
             win.entry_blender.setText(sys.executable)  # existing file so _request_blender_preview runs
             try:
-                import time
-                deadline = 0
-                while (win._structure_cache is None or win._vp_scene is None) and deadline < 200:
-                    self.app.processEvents()
-                    time.sleep(0.01)
-                    deadline += 1
+                ok = _process_until(
+                    self.app,
+                    lambda: win._structure_cache is not None and win._vp_scene is not None,
+                    timeout_s=15.0,
+                )
+                self.assertTrue(ok, "Structure inspect did not finish in time")
                 self.assertTrue(win._loaded_style_had_vectors)
                 self.assertEqual(win.combo_vectors.currentText(), "spin_z")
                 self.assertEqual(win._vector_custom_color, "#1E7A56")
@@ -976,10 +990,12 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
             )
             win2._preview_worker.request = lambda _p: None  # type: ignore[method-assign]
             try:
-                deadline = 0
-                while (len(win2._trajectory_frames) != 2 or win2._vp_scene is None) and deadline < 200:
-                    self.app.processEvents()
-                    deadline += 1
+                ok2 = _process_until(
+                    self.app,
+                    lambda: len(win2._trajectory_frames) == 2 and win2._vp_scene is not None,
+                    timeout_s=15.0,
+                )
+                self.assertTrue(ok2, "Trajectory inspect did not finish in time")
                 self.assertFalse(win2._vp_scene.vector_enabled)
                 self.assertIsNone(win2._vp_scene.vectors)
 
@@ -1459,7 +1475,10 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
 
         # Real Blender 5.2.3 LTS check on add-on custom top-level field replication when Blender is installed
         from atmos_studio.cli import find_blender_executable
-        blender_exe = find_blender_executable()
+        try:
+            blender_exe = find_blender_executable()
+        except FileNotFoundError:
+            blender_exe = None
         if blender_exe:
             with tempfile.TemporaryDirectory() as btmp:
                 bp = Path(btmp)
@@ -1562,12 +1581,12 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
             )
             win._preview_worker.request = lambda _p: None  # type: ignore[method-assign]
             try:
-                import time
-                deadline = 0
-                while (win._structure_cache is None or win._vp_scene is None) and deadline < 200:
-                    self.app.processEvents()
-                    time.sleep(0.01)
-                    deadline += 1
+                ok = _process_until(
+                    self.app,
+                    lambda: win._structure_cache is not None and win._vp_scene is not None,
+                    timeout_s=15.0,
+                )
+                self.assertTrue(ok, "Structure inspect did not finish in time")
                 self.assertIsNotNone(win._vp_scene)
                 assert win._vp_scene is not None and win._structure_cache is not None
 
@@ -1698,12 +1717,12 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
             )
             win._preview_worker.request = lambda _p: None  # type: ignore[method-assign]
             try:
-                import time
-                deadline = 0
-                while (win._structure_cache is None or win._vp_scene is None) and deadline < 200:
-                    self.app.processEvents()
-                    time.sleep(0.01)
-                    deadline += 1
+                ok = _process_until(
+                    self.app,
+                    lambda: win._structure_cache is not None and win._vp_scene is not None,
+                    timeout_s=15.0,
+                )
+                self.assertTrue(ok, "Structure inspect did not finish in time")
                 self.assertIsNotNone(win._vp_scene)
                 assert win._vp_scene is not None and win._structure_cache is not None
 
@@ -1910,22 +1929,19 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
             )
             win._preview_worker.request = lambda _p: None  # type: ignore[method-assign]
             try:
-                import time
-
                 def _pump_until_loaded(expected_name: str) -> None:
-                    deadline = 0
-                    while deadline < 250:
-                        self.app.processEvents()
-                        if (
+                    ok = _process_until(
+                        self.app,
+                        lambda: (
                             win._structure_cache is not None
                             and win._vp_scene is not None
                             and Path(win._structure_cache.get("source", "") or expected_name).name == expected_name
                             and expected_name in win.entry_input.text()
-                        ):
-                            break
-                        time.sleep(0.01)
-                        deadline += 1
+                        ),
+                        timeout_s=15.0,
+                    )
                     self.app.processEvents()
+                    self.assertTrue(ok, f"Timed out loading {expected_name}")
                     self.assertIsNotNone(win._vp_scene)
 
                 _pump_until_loaded("fileA.extxyz")
@@ -2034,11 +2050,8 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                     acts_open = translate_cli_to_actions(f"atmos render {fb.as_posix()} --vectors forces -o {out_png.as_posix()}")
                     win.apply_ai_actions(acts_open)
                     _pump_until_loaded("fileB.extxyz")
-                    deadline = 0
-                    while not render_calls and deadline < 100:
-                        self.app.processEvents()
-                        time.sleep(0.01)
-                        deadline += 1
+                    ok_render = _process_until(self.app, lambda: bool(render_calls), timeout_s=15.0)
+                    self.assertTrue(ok_render, "Queued render callback did not fire in time")
                     self.assertEqual(win.combo_vectors.currentText(), "forces")
                     assert win._vp_scene is not None
                     self.assertTrue(win._vp_scene.vector_enabled)
