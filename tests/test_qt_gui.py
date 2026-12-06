@@ -4852,7 +4852,10 @@ class TestQtGui(unittest.TestCase):
             self.assertIn("Fit", win.cam_quick_buttons)
             self.assertTrue(hasattr(win, "btn_favorites_customize"))
 
-            # Star Bokeh & Legend, unstar b -> live toolbar buttons & checkable state sync
+            # Star Bokeh & Legend, unstar b while toolbar is VISIBLE -> all remaining buttons MUST stay visible!
+            win._clear_selection()
+            self.app.processEvents()
+            self.assertFalse(win.camera_quick_bar.isHidden())
             win.toggle_favorite_tool("toggle_bokeh", True, persist=True)
             win.toggle_favorite_tool("toggle_legend", True, persist=True)
             win.toggle_favorite_tool("cam_b", False, persist=True)
@@ -4860,8 +4863,27 @@ class TestQtGui(unittest.TestCase):
             self.assertIn("Bokeh", win.cam_quick_buttons)
             self.assertIn("Legend", win.cam_quick_buttons)
             self.assertNotIn("b", win.cam_quick_buttons)
+            self.assertFalse(win.camera_quick_bar.isHidden())
+            self.assertFalse(win.btn_favorites_customize.isHidden())
+            for lbl_b, btn_b in win.cam_quick_buttons.items():
+                self.assertFalse(btn_b.isHidden(), f"Favorite button '{lbl_b}' stayed hidden after live rebuild")
             self.assertTrue(win.cam_quick_buttons["Bokeh"].isCheckable())
             self.assertEqual(win.cam_quick_buttons["Bokeh"].isChecked(), win.chk_dof.isChecked())
+
+            # Dragging the floating toolbar repositions it & persists via QSettings
+            orig_pos = win.camera_quick_bar.pos()
+            g0 = win.camera_quick_bar.mapToGlobal(QPoint(6, 6))
+            g1 = QPoint(g0.x() - 80, g0.y() - 120)
+            for etype, btn_m, btns_m, gpt in (
+                (QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, g0),
+                (QEvent.Type.MouseMove, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, g1),
+                (QEvent.Type.MouseButtonRelease, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, g1),
+            ):
+                ev = QMouseEvent(etype, QPointF(6, 6), QPointF(gpt), btn_m, btns_m, Qt.KeyboardModifier.NoModifier)
+                self.app.sendEvent(win.camera_quick_bar, ev)
+                self.app.processEvents()
+            self.assertNotEqual(win.camera_quick_bar.pos(), orig_pos)
+            self.assertIsNotNone(win._favorites_bar_pos)
 
             # Clicking starred Legend button toggles chk_show_legend cleanly
             prev_leg = win.chk_show_legend.isChecked()
@@ -4870,12 +4892,14 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.chk_show_legend.isChecked(), not prev_leg)
             self.assertEqual(win.cam_quick_buttons["Legend"].isChecked(), not prev_leg)
 
-            # Star menu exposes Reset Default Favorites and restores defaults
+            # Star menu exposes Reset Default Favorites and Reset Toolbar Position
             fav_menu = win._build_favorites_menu()
             reset_acts = [a for a in fav_menu.actions() if a.text() == "Reset Default Favorites"]
             self.assertEqual(len(reset_acts), 1)
+            reset_pos_acts = [a for a in fav_menu.actions() if a.text() == "Reset Toolbar Position"]
+            self.assertEqual(len(reset_pos_acts), 1)
 
-            # Verify QSettings round-trip of custom favorite toolbar IDs
+            # Verify QSettings round-trip of custom favorite toolbar IDs and dragged position
             win2 = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
             win2._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
             try:
@@ -4883,13 +4907,16 @@ class TestQtGui(unittest.TestCase):
                 self.assertIn("toggle_legend", win2._favorite_toolbar_ids)
                 self.assertNotIn("cam_b", win2._favorite_toolbar_ids)
                 self.assertIn("Bokeh", win2.cam_quick_buttons)
+                self.assertIsNotNone(win2._favorites_bar_pos)
             finally:
                 win2.close()
                 self.app.processEvents()
 
             reset_acts[0].trigger()
+            reset_pos_acts[0].trigger()
             self.app.processEvents()
             self.assertEqual(list(win._favorite_toolbar_ids), list(DEFAULT_FAVORITE_TOOLBAR_IDS))
+            self.assertIsNone(win._favorites_bar_pos)
         finally:
             win.close()
             self.app.processEvents()

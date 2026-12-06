@@ -298,6 +298,85 @@ _FAVORITE_TOOL_MAP: dict[str, tuple[str, str, str, str, str | None]] = {
 }
 
 
+class _DraggableFloatingPill(QFrame):
+    """Draggable TradingView-style floating toolbar pill clamped inside its parent viewport."""
+
+    position_changed = Signal(float, float)
+    reset_position_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._dragging = False
+        self._drag_origin_global = QPoint()
+        self._drag_origin_pos = QPoint()
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    def _begin_drag(self, global_pos: QPoint) -> None:
+        self._dragging = True
+        self._drag_origin_global = QPoint(global_pos)
+        self._drag_origin_pos = self.pos()
+        self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        self.raise_()
+
+    def _move_drag(self, global_pos: QPoint) -> None:
+        if not self._dragging:
+            return
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        delta = global_pos - self._drag_origin_global
+        max_x = max(12, parent.width() - self.width() - 12)
+        max_y = max(12, parent.height() - self.height() - 12)
+        nx = max(12, min(max_x, self._drag_origin_pos.x() + delta.x()))
+        ny = max(12, min(max_y, self._drag_origin_pos.y() + delta.y()))
+        self.move(nx, ny)
+
+    def _end_drag(self) -> None:
+        if not self._dragging:
+            return
+        self._dragging = False
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        span_x = max(1, parent.width() - self.width())
+        span_y = max(1, parent.height() - self.height())
+        u = max(0.0, min(1.0, float(self.x()) / float(span_x)))
+        v = max(0.0, min(1.0, float(self.y()) / float(span_y)))
+        self.position_changed.emit(u, v)
+
+    def mousePressEvent(self, event: Any) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._begin_drag(event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: Any) -> None:
+        if self._dragging:
+            self._move_drag(event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: Any) -> None:
+        if self._dragging and event.button() == Qt.MouseButton.LeftButton:
+            self._move_drag(event.globalPosition().toPoint())
+            self._end_drag()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event: Any) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.reset_position_requested.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
 ATMOS_CITATION_TEXT = (
     "If you use ATMOS in a scientific publication, please cite:\n"
     "Huiyeol Lee and Joonhee Kang, ATMOS: Atomic Modeling Studio, "
@@ -1539,17 +1618,26 @@ class UiBuildersMixin:
             rev_lay.addWidget(b)
         self.review_strip.hide()
 
-        # Floating Centered Favorites Quick Bar (TradingView-style pinnable quick tools; auto-hides during selection/review)
-        self.camera_quick_bar = QFrame(self.viewport)
+        # Floating Draggable Favorites Quick Bar (TradingView-style pinnable quick tools; auto-hides during selection/review)
+        self.camera_quick_bar = _DraggableFloatingPill(self.viewport)
         self.camera_quick_bar.setObjectName("FloatingPill")
         self.camera_quick_bar.setMinimumHeight(40)
+        self.camera_quick_bar.position_changed.connect(self._on_favorites_bar_moved)
+        self.camera_quick_bar.reset_position_requested.connect(self._reset_favorites_bar_position)
         self._cam_qb_layout = QHBoxLayout(self.camera_quick_bar)
         self._cam_qb_layout.setContentsMargins(10, 4, 10, 4)
         self._cam_qb_layout.setSpacing(4)
         self.cam_quick_buttons: dict[str, QPushButton] = {}
         self._favorite_buttons_by_id: dict[str, QPushButton] = {}
+        self._favorites_bar_pos: tuple[float, float] | None = None
         if not hasattr(self, "_favorite_toolbar_ids") or not self._favorite_toolbar_ids:
             self._favorite_toolbar_ids = list(DEFAULT_FAVORITE_TOOLBAR_IDS)
+        self._favorites_drag_grip = QLabel("⋮⋮", self.camera_quick_bar)
+        self._favorites_drag_grip.setObjectName("MutedLabel")
+        self._favorites_drag_grip.setToolTip("Drag to move toolbar · Double-click to reset to bottom center")
+        self._favorites_drag_grip.setCursor(Qt.CursorShape.OpenHandCursor)
+        self._favorites_drag_grip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._favorites_drag_grip.setContentsMargins(2, 0, 4, 0)
         self.btn_favorites_customize = QPushButton("★", self.camera_quick_bar)
         self.btn_favorites_customize.setProperty("ghost", "true")
         self.btn_favorites_customize.setToolTip("Customize Favorites Toolbar — star or unstar frequently used tools")
@@ -1788,16 +1876,32 @@ class UiBuildersMixin:
                 is_vdw = "van der waals" in self.combo_atom_style.currentText().strip().lower()
                 btn.setText("VdW" if is_vdw else "B&S")
 
+    def _on_favorites_bar_moved(self, u: float, v: float) -> None:
+        self._favorites_bar_pos = (max(0.0, min(1.0, float(u))), max(0.0, min(1.0, float(v))))
+        if hasattr(self, "_save_qsettings"):
+            self._save_qsettings()
+
+    def _reset_favorites_bar_position(self) -> None:
+        self._favorites_bar_pos = None
+        self._reposition_canvas_overlays()
+        if hasattr(self, "_save_qsettings"):
+            self._save_qsettings()
+
     def _rebuild_favorites_toolbar(self) -> None:
         if not hasattr(self, "camera_quick_bar") or not hasattr(self, "_cam_qb_layout"):
             return
         lay = self._cam_qb_layout
-        # Detach customize button cleanly before clearing old tool buttons
-        lay.removeWidget(self.btn_favorites_customize)
+        keep_widgets = {
+            w for w in (getattr(self, "_favorites_drag_grip", None), getattr(self, "btn_favorites_customize", None))
+            if w is not None
+        }
+        for kw in keep_widgets:
+            lay.removeWidget(kw)
         while lay.count():
             item = lay.takeAt(0)
             w = item.widget()
-            if w is not None and w is not self.btn_favorites_customize:
+            if w is not None and w not in keep_widgets:
+                w.hide()
                 w.setParent(None)
                 w.deleteLater()
         self.cam_quick_buttons.clear()
@@ -1811,6 +1915,10 @@ class UiBuildersMixin:
                 seen.add(tid)
                 clean_ids.append(tid)
         self._favorite_toolbar_ids = clean_ids
+
+        if hasattr(self, "_favorites_drag_grip") and self._favorites_drag_grip is not None:
+            lay.addWidget(self._favorites_drag_grip)
+            self._favorites_drag_grip.show()
 
         for tid in clean_ids:
             _id, lbl, _cat, tip, chk_attr = _FAVORITE_TOOL_MAP[tid]
@@ -1827,6 +1935,7 @@ class UiBuildersMixin:
                 lambda pos, b=qb_btn, t_id=tid: self._on_favorite_button_context_menu(b, t_id, pos)
             )
             lay.addWidget(qb_btn)
+            qb_btn.show()
             self.cam_quick_buttons[lbl] = qb_btn
             self._favorite_buttons_by_id[tid] = qb_btn
 
@@ -1835,7 +1944,11 @@ class UiBuildersMixin:
             sep.setFixedSize(1, 18)
             sep.setStyleSheet("background: rgba(255, 255, 255, 26); border: none;")
             lay.addWidget(sep)
+            sep.show()
         lay.addWidget(self.btn_favorites_customize)
+        self.btn_favorites_customize.show()
+        lay.activate()
+        self.camera_quick_bar.updateGeometry()
         self._sync_favorite_toolbar_states()
         self._reposition_canvas_overlays()
 
@@ -1890,6 +2003,7 @@ class UiBuildersMixin:
             "Reset Default Favorites",
             lambda: self.set_favorite_toolbar_ids(list(DEFAULT_FAVORITE_TOOLBAR_IDS), persist=True),
         )
+        menu.addAction("Reset Toolbar Position", self._reset_favorites_bar_position)
         return menu
 
     def _show_favorites_menu(self) -> None:
@@ -1897,6 +2011,14 @@ class UiBuildersMixin:
         anchor = self.btn_favorites_customize
         sz = menu.sizeHint()
         pt = anchor.mapToGlobal(QPoint(anchor.width() - sz.width(), -sz.height() - 6))
+        screen = self.screen() or _win_attr("QApplication", QApplication).primaryScreen()
+        if screen is not None:
+            ag = screen.availableGeometry()
+            if pt.y() < ag.top() + 8:
+                pt = anchor.mapToGlobal(QPoint(anchor.width() - sz.width(), anchor.height() + 6))
+            px = max(ag.left() + 8, min(ag.right() - sz.width() - 8, pt.x()))
+            py = max(ag.top() + 8, min(ag.bottom() - sz.height() - 8, pt.y()))
+            pt = QPoint(px, py)
         menu.exec(pt)
 
     def _on_favorite_button_context_menu(self, btn: QPushButton, tool_id: str, pos: QPoint) -> None:
@@ -2015,10 +2137,21 @@ class UiBuildersMixin:
         ):
             if pill is not None and not pill.isHidden():
                 pill.adjustSize()
-                pw = min(max(120, pill.sizeHint().width()), max(120, vw - 32))
+                min_pw = 72 if pill is getattr(self, "camera_quick_bar", None) else 120
+                pw = min(max(min_pw, pill.sizeHint().width()), max(min_pw, vw - 24))
                 ph = pill.sizeHint().height()
-                px = max(16, (vw - pw) // 2)
-                py = max(16, vh - ph - margin_bottom)
+                custom_pos = (
+                    getattr(self, "_favorites_bar_pos", None)
+                    if pill is getattr(self, "camera_quick_bar", None)
+                    else None
+                )
+                if custom_pos is not None:
+                    u, v = custom_pos
+                    px = max(12, min(max(12, vw - pw - 12), int(round(u * max(1, vw - pw)))))
+                    py = max(12, min(max(12, vh - ph - 12), int(round(v * max(1, vh - ph)))))
+                else:
+                    px = max(16, (vw - pw) // 2)
+                    py = max(16, vh - ph - margin_bottom)
                 pill.setGeometry(px, py, pw, ph)
                 pill.raise_()
         toast = getattr(self, "status_toast", None)
