@@ -1,4 +1,5 @@
 {
+  "schema_version": "1.0",
   "name": "matte",
   "description": "Soft clay / Goodsell-inspired illustrative style with strong AO contact shading, even ambient lighting, and bicolor bonds.",
   "elements": {

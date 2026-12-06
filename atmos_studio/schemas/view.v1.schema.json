@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://atmos-studio.org/schemas/view.v1.schema.json",
+  "title": "ATMOS Studio View v1.0",
+  "description": "Declarative v1.0 camera transform, lens/sensor, resolution, and depth-of-field specification.",
+  "type": "object",
+  "required": ["schema_version"],
+  "additionalProperties": false,
+  "$defs": {
+    "positive_number": {
+      "type": "number",
+      "exclusiveMinimum": 0.0
+    },
+    "non_negative_number": {
+      "type": "number",
+      "minimum": 0.0
+    },
+    "vec3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "number"
+      }
+    },
+    "quat4": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "number"
+      }
+    },
+    "resolution_pair": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "integer",
+        "minimum": 16
+      }
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "camera_type": {
+      "type": "string",
+      "enum": ["ORTHO", "PERSP"]
+    },
+    "location": { "$ref": "#/$defs/vec3" },
+    "rotation_quaternion": { "$ref": "#/$defs/quat4" },
+    "preset": {
+      "type": "string",
+      "enum": ["iso", "side-oblique", "a", "b", "c", "a*", "b*", "c*"]
+    },
+    "ortho_scale": { "$ref": "#/$defs/positive_number" },
+    "lens": { "$ref": "#/$defs/positive_number" },
+    "sensor_fit": {
+      "type": "string",
+      "enum": ["AUTO", "HORIZONTAL", "VERTICAL"]
+    },
+    "sensor_width": { "$ref": "#/$defs/positive_number" },
+    "sensor_height": { "$ref": "#/$defs/positive_number" },
+    "clip_start": { "$ref": "#/$defs/positive_number" },
+    "clip_end": { "$ref": "#/$defs/positive_number" },
+    "resolution": { "$ref": "#/$defs/resolution_pair" },
+    "fit_to_scene": { "type": "boolean" },
+    "dof_enabled": { "type": "boolean" },
+    "dof_focus_distance": { "$ref": "#/$defs/positive_number" },
+    "dof_focus_offset": { "type": "number" },
+    "dof_aperture": { "$ref": "#/$defs/non_negative_number" },
+    "dof_fstop": { "$ref": "#/$defs/positive_number" },
+    "dof_blades": { "type": "integer", "minimum": 0 }
+  }
+}

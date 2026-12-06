@@ -1,4 +1,5 @@
 {
+  "schema_version": "1.0",
   "name": "ball_and_stick",
   "description": "Compact ball-and-stick representation with auto covalent bonds, bicolor split cylinders, and glossy studio shading.",
   "elements": {

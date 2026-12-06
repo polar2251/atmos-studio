@@ -53,6 +53,16 @@ from atmos_studio.core.measurements import (
     summarize_structure_geometry,
 )
 from atmos_studio.core.preview_worker import BlenderPreviewWorker
+from atmos_studio.core.schema import (
+    SCHEMA_VERSION,
+    SchemaValidationError,
+    load_schema,
+    upgrade_legacy_dict,
+    validate_dict,
+    validate_file,
+    validate_style_dict,
+    validate_view_dict,
+)
 
 __all__ = [
     "AiProviderInfo",
@@ -62,6 +72,8 @@ __all__ = [
     "MATERIAL_FINISH_PRESETS",
     "REPORT_EMAIL",
     "REPORT_GITHUB_ISSUES_URL",
+    "SCHEMA_VERSION",
+    "SchemaValidationError",
     "UndoHistory",
     "auto_detect_adsorbate_indices",
     "build_ai_prompt",
@@ -89,6 +101,7 @@ __all__ = [
     "launch_provider_login",
     "load_gui_session",
     "load_saved_ai_keys",
+    "load_schema",
     "load_studio_agent_skill",
     "open_folder",
     "parse_ai_response",
@@ -102,5 +115,10 @@ __all__ = [
     "select_path_strip_indices",
     "summarize_structure_geometry",
     "translate_cli_to_actions",
+    "upgrade_legacy_dict",
+    "validate_dict",
+    "validate_file",
     "validate_gui_config",
+    "validate_style_dict",
+    "validate_view_dict",
 ]

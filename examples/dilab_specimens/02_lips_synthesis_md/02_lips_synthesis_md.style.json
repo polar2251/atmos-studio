@@ -1,4 +1,5 @@
 {
+  "schema_version": "1.0",
   "name": "di_lab_lips_synthesis_md",
   "description": "ATMOS Cycles visualization of Li2S nanocrystal + melted PxSy MLIP MD coordinates (Chem. Eng. J. 2026, 549, 183130).",
   "elements": {

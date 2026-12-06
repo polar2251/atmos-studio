@@ -134,6 +134,8 @@ class BlenderPreviewWorker:
                 blender_exe,
                 "--background",
                 "--factory-startup",
+                "--python-exit-code",
+                "1",
                 "--python",
                 str(scene_script),
                 "--",

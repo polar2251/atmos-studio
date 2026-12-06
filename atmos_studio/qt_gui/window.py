@@ -260,6 +260,8 @@ class _WelcomeCyclesWorker:
                     blender_exe,
                     "--background",
                     "--factory-startup",
+                    "--python-exit-code",
+                    "1",
                     "--python",
                     str(driver_py),
                     "--",

@@ -18,6 +18,9 @@ from atmos_studio.core import (
     JOURNAL_PRESETS,
     load_gui_session,
     save_gui_session,
+    upgrade_legacy_dict,
+    validate_style_dict,
+    validate_view_dict,
 )
 from atmos_studio.qt_gui.theme import normalize_ui_scale
 from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
@@ -117,8 +120,10 @@ class StateHistoryMixin:
         stem = in_path.stem or "structure"
         style_path = target_dir / f"{stem}.style.json"
         view_path = target_dir / f"{stem}.view.json"
-        style_dict = self._resolve_style_dict(for_dark_bg=(self.save_bg_mode == "dark"))
-        view_dict = self._vp_scene.to_view_dict(self._res_w, self._res_h)
+        style_dict = validate_style_dict(
+            upgrade_legacy_dict(self._resolve_style_dict(for_dark_bg=(self.save_bg_mode == "dark")), kind="style")
+        )
+        view_dict = validate_view_dict(self._vp_scene.to_view_dict(self._res_w, self._res_h))
         style_path.write_text(json.dumps(style_dict, indent=2, ensure_ascii=False), encoding="utf-8")
         view_path.write_text(json.dumps(view_dict, indent=2, ensure_ascii=False), encoding="utf-8")
 

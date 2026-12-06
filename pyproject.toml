@@ -69,4 +69,4 @@ AtmosStudio = "atmos_studio.cli:gui_main"
 include = ["atmos_studio*"]
 
 [tool.setuptools.package-data]
-atmos_studio = ["styles/*.json", "addon/atmos_studio/*.py", "assets/*", "skills/*/*.md", "skills/*/*/*.yaml"]
+atmos_studio = ["styles/*.json", "schemas/*.json", "addon/atmos_studio/*.py", "assets/*", "skills/*/*.md", "skills/*/*/*.yaml"]

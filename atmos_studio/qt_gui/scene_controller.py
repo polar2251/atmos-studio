@@ -35,6 +35,10 @@ from atmos_studio.core import (
     format_input_display,
     JOURNAL_PRESETS,
     MATERIAL_FINISH_PRESETS,
+    SchemaValidationError,
+    upgrade_legacy_dict,
+    validate_style_dict,
+    validate_view_dict,
 )
 from atmos_studio.elements import (
     ATOM_MATERIAL_PRESETS,
@@ -94,15 +98,21 @@ class SceneControllerMixin:
     def _resolve_raw_style_dict(self) -> dict[str, Any]:
         try:
             sp = _win_attr("resolve_style_path", resolve_style_path)(self.combo_style.currentText().strip() or "default")
-            mtime_ns = int(sp.stat().st_mtime_ns) if sp.is_file() else 0
-            ck = (str(sp), mtime_ns)
-            base_data = self._style_file_cache.get(ck)
-            if base_data is None:
-                base_data = json.loads(sp.read_text(encoding="utf-8"))
-                self._style_file_cache[ck] = base_data
-            return copy.deepcopy(base_data)
         except Exception:
             return {}
+        if not sp.is_file():
+            return {}
+        mtime_ns = int(sp.stat().st_mtime_ns)
+        ck = (str(sp), mtime_ns)
+        base_data = self._style_file_cache.get(ck)
+        if base_data is None:
+            try:
+                raw_data = json.loads(sp.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                raise SchemaValidationError(str(sp), f"Invalid JSON syntax: {exc}") from exc
+            base_data = validate_style_dict(upgrade_legacy_dict(raw_data, kind="style"))
+            self._style_file_cache[ck] = base_data
+        return copy.deepcopy(base_data)
 
     def _apply_loaded_style_state(
         self,
@@ -214,11 +224,10 @@ class SceneControllerMixin:
         if not vp_file.is_file():
             return
         try:
-            vd = json.loads(vp_file.read_text(encoding="utf-8"))
-        except Exception:
-            return
-        if not isinstance(vd, dict):
-            return
+            raw_vd = json.loads(vp_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise SchemaValidationError(str(vp_file), f"Invalid JSON syntax: {exc}") from exc
+        vd = validate_view_dict(upgrade_legacy_dict(raw_vd, kind="view"))
         res = vd.get("resolution")
         if isinstance(res, (list, tuple)) and len(res) == 2:
             self._res_w = max(16, int(res[0]))
@@ -613,14 +622,21 @@ class SceneControllerMixin:
     def _resolve_style_dict(self, for_dark_bg: bool | None = None) -> dict[str, Any]:
         try:
             sp = _win_attr("resolve_style_path", resolve_style_path)(self.combo_style.currentText().strip() or "default")
-            mtime_ns = int(sp.stat().st_mtime_ns) if sp.is_file() else 0
+        except Exception:
+            sp = None
+        if sp is not None and sp.is_file():
+            mtime_ns = int(sp.stat().st_mtime_ns)
             ck = (str(sp), mtime_ns)
             base_data = self._style_file_cache.get(ck)
             if base_data is None:
-                base_data = json.loads(sp.read_text(encoding="utf-8"))
+                try:
+                    raw_data = json.loads(sp.read_text(encoding="utf-8"))
+                except json.JSONDecodeError as exc:
+                    raise SchemaValidationError(str(sp), f"Invalid JSON syntax: {exc}") from exc
+                base_data = validate_style_dict(upgrade_legacy_dict(raw_data, kind="style"))
                 self._style_file_cache[ck] = base_data
             data = copy.deepcopy(base_data)
-        except Exception:
+        else:
             data = {}
         pal_name = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         if pal_name and pal_name != "jmol":
@@ -719,12 +735,14 @@ class SceneControllerMixin:
         aspect = self._res_w / max(1, self._res_h)
         crop_z = self._parse_crop_z_tuple()
         if self._view_file_value and Path(self._view_file_value).is_file():
+            vp_file = Path(self._view_file_value)
             try:
-                vd = json.loads(Path(self._view_file_value).read_text(encoding="utf-8"))
-                vp.apply_view_dict(vd, aspect=aspect, crop_z=crop_z)
-                return
-            except Exception:
-                pass
+                raw_vd = json.loads(vp_file.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                raise SchemaValidationError(str(vp_file), f"Invalid JSON syntax: {exc}") from exc
+            vd = validate_view_dict(upgrade_legacy_dict(raw_vd, kind="view"))
+            vp.apply_view_dict(vd, aspect=aspect, crop_z=crop_z)
+            return
         cell = vp.cell_vecs if vp.has_cell else None
         q = preset_to_quat(self._view_preset_value, cell)
         vp.fit_camera(quat=q, aspect=aspect, crop_z=crop_z)

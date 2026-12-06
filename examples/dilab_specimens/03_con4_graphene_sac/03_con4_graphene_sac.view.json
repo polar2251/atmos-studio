@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": "1.0",
   "camera_type": "ORTHO",
   "ortho_scale": 12.72,
   "sensor_fit": "VERTICAL",

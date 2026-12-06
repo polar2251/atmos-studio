@@ -1,4 +1,5 @@
 {
+  "schema_version": "1.0",
   "name": "default",
   "description": "Default publication style (Principled BSDF, orthographic, Cycles 64 samples, transparent RGBA PNG).",
   "elements": {
