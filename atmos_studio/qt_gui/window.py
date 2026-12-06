@@ -544,7 +544,7 @@ class AtomicStudioQtWindow(
             ):
                 event.accept()
                 if etype == QEvent.Type.KeyPress:
-                    self.toggle_inspector()
+                    self.toggle_inspector(animate=True)
                 return True
         elif etype == QEvent.Type.Resize and obj in (
             getattr(self, "viewport", None),
@@ -594,7 +594,7 @@ class AtomicStudioQtWindow(
         _add_shortcut("Ctrl+R", self._on_render)
         _add_shortcut("Ctrl+C", self._on_shortcut_copy)
         _add_shortcut("Ctrl+K", self.open_command_palette)
-        _add_shortcut("Ctrl+\\", self.toggle_inspector)
+        _add_shortcut("Ctrl+\\", lambda: self.toggle_inspector(animate=True))
         _add_shortcut("Ctrl+,", self._show_settings_dialog)
         _add_shortcut(Qt.Key.Key_F1, self._show_shortcuts_dialog)
         _add_shortcut(Qt.Key.Key_Escape, self._clear_selection)
@@ -638,7 +638,7 @@ class AtomicStudioQtWindow(
                 and QApplication.activePopupWidget() is None
                 and QApplication.activeModalWidget() is None
             ):
-                self.toggle_inspector()
+                self.toggle_inspector(animate=True)
                 event.accept()
                 return
             if key == Qt.Key.Key_R:
@@ -796,7 +796,7 @@ class AtomicStudioQtWindow(
                 app.removeEventFilter(self)
             except Exception:
                 pass
-        for tmr_attr in ("_key_preview_timer", "_inspect_debounce", "_traj_play_timer"):
+        for tmr_attr in ("_key_preview_timer", "_inspect_debounce", "_traj_play_timer", "_inspector_anim", "_tab_fade_anim"):
             tmr = getattr(self, tmr_attr, None)
             if tmr is not None:
                 try:

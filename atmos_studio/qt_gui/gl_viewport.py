@@ -678,6 +678,7 @@ in float vCamZ;
 uniform vec3 uCamRight;
 uniform vec3 uCamUp;
 uniform vec3 uCamBack;
+uniform vec3 uKeyLightDir;
 uniform float uFogStrength;
 uniform vec3 uFogColor;
 uniform float uFogRadius;
@@ -1266,21 +1267,22 @@ class _ViewportOverlay(QWidget):
         font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(font)
         fm = painter.fontMetrics()
-        bw = fm.horizontalAdvance(txt) + 16.0 * sc
-        bh = fm.height() + 8.0 * sc
-        pad_x = 24.0 * sc
+        bw = fm.horizontalAdvance(txt) + 4.0 * sc
+        bh = fm.height() + 2.0 * sc
+        pad_x = 20.0 * sc
+        top_pad = 14.0 * sc
         right_edge = (fx0 + fw - pad_x) if scene.show_output_mask else (float(cw) - pad_x)
-        bottom_anchor = (fy0 + fh) if scene.show_output_mask else float(ch)
-        bottom_pad = (54.0 * sc) if scene.show_scale_bar else (18.0 * sc)
+        top_anchor = fy0 if scene.show_output_mask else 0.0
         bx = max(8.0 * sc, right_edge - bw)
-        by = max(8.0 * sc, bottom_anchor - bottom_pad - bh)
+        by = max(8.0 * sc, top_anchor + top_pad)
         rect = QRectF(bx, by, bw, bh)
+        if vp._legend_hit_rect is not None and vp._legend_hit_rect.intersects(rect):
+            rect = QRectF(bx, vp._legend_hit_rect.bottom() + 6.0 * sc, bw, bh)
         vp._fps_badge_rect = rect
-        painter.setPen(QPen(QColor(255, 255, 255, 26) if dark_bg else QColor(15, 23, 42, 36), 1.0))
-        painter.setBrush(QColor(20, 26, 33, 215) if dark_bg else QColor(248, 250, 252, 230))
-        painter.drawRoundedRect(rect, 6.0 * sc, 6.0 * sc)
+        painter.setPen(QColor(0, 0, 0, 150) if dark_bg else QColor(255, 255, 255, 190))
+        painter.drawText(rect.translated(1.0, 1.0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, txt)
         painter.setPen(QColor("#CBD5E1" if dark_bg else "#0F172A"))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, txt)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, txt)
         painter.restore()
 
     def _paint_axes_gizmo(
@@ -3056,6 +3058,7 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glDepthMask(gl.GL_FALSE)
             gl.glUseProgram(poly_prog)
             self._set_common_uniforms(poly_prog, px_per_a)
+            self._set_light_uniforms(poly_prog)
             gl.glBindVertexArray(self._vao_poly)
             gl.glDrawArrays(gl.GL_TRIANGLES, 0, self._n_poly_verts)
             gl.glDepthMask(gl.GL_TRUE)
@@ -3136,8 +3139,7 @@ class AtomicGLViewport(QOpenGLWidget):
             else:
                 dt = max(1e-4, t_now - t_gl_start)
                 fps = min(240.0, 1.0 / dt)
-            ms = max(0.1, (t_now - t_gl_start) * 1000.0)
-            new_txt = f"{fps:.0f} FPS ({ms:.1f} ms)"
+            new_txt = f"{fps:.0f} FPS"
             if new_txt != self._fps_text:
                 self._fps_text = new_txt
                 self._overlay.update()

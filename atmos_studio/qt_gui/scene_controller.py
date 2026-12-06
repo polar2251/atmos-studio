@@ -1711,9 +1711,9 @@ class SceneControllerMixin:
         self._rebuild_viewport(reset_camera=False, trigger_preview=True)
         self._flash_status(f"Pinned caption annotation ({len(self._annotations)} total)")
 
-    def _on_viewport_context_menu(self, pos: QPoint) -> None:
+    def _build_viewport_context_menu(self, pos: QPoint) -> QMenu | None:
         if self._structure_cache is None or self._vp_scene is None:
-            return
+            return None
         picked = self.viewport.pick_atom(pos.x(), pos.y())
         syms = self._structure_cache.get("symbols", [])
         menu = QMenu(self)
@@ -1740,9 +1740,20 @@ class SceneControllerMixin:
             menu.addAction("Clear Pinned Annotations", self._on_clear_annotations)
         if not menu.isEmpty():
             menu.addSeparator()
+        if hasattr(self, "chk_show_legend"):
+            legend_on = bool(self.chk_show_legend.isChecked())
+            menu.addAction(
+                "Hide Legend" if legend_on else "Show Legend",
+                lambda checked=False, nxt=not legend_on: self.chk_show_legend.setChecked(nxt),
+            )
         menu.addAction("Copy Image", self._on_copy_image)
         menu.addAction("Fit View", self._on_fit_view)
-        menu.exec(self.viewport.mapToGlobal(pos))
+        return menu
+
+    def _on_viewport_context_menu(self, pos: QPoint) -> None:
+        menu = self._build_viewport_context_menu(pos)
+        if menu is not None:
+            menu.exec(self.viewport.mapToGlobal(pos))
 
     def _on_clear_annotations(self) -> None:
         if not self._annotations:
@@ -2103,10 +2114,12 @@ class SceneControllerMixin:
 
     def _on_light_power_changed(self, val: int) -> None:
         self.lbl_light_power.setText(f"{val / 100.0:.1f}×")
-        self._sync_light_sources(trigger_blender=False, clear_preview=True)
+        self._sync_light_sources(trigger_blender=False, clear_preview=bool(self._light_atom_indices))
 
     def _on_light_halo_changed(self, val: int) -> None:
         self.lbl_light_halo.setText(f"{val}%")
+        if not self._light_atom_indices:
+            return
         if self._raw_preview_pil is not None and self._vp_scene is not None and not self.viewport.is_interacting:
             self._sync_light_sources(trigger_blender=False, clear_preview=False)
             comp = render_emitter_glow_underlay(
@@ -2117,10 +2130,17 @@ class SceneControllerMixin:
             )
             self.viewport.set_blender_preview(comp)
         else:
-            self._sync_light_sources(trigger_blender=False, clear_preview=True)
+            # Keep any in-flight Cycles preview request intact; _on_preview_done composites the latest halo.
+            self._sync_light_sources(trigger_blender=False, clear_preview=False)
 
     def _on_light_slider_released(self) -> None:
-        self._request_blender_preview()
+        if self._light_atom_indices:
+            self._request_blender_preview()
+        self._record_history_snapshot()
+
+    def _on_light_halo_released(self) -> None:
+        if self._light_atom_indices and not self.viewport.has_blender_preview():
+            self._request_blender_preview()
         self._record_history_snapshot()
 
     def _compute_dof_focus_point(self) -> list[float] | None:
@@ -2188,6 +2208,8 @@ class SceneControllerMixin:
             self._vp_scene.dof_focus_offset = float(offset)
             self._vp_scene.dof_aperture = float(aperture)
             if clear_preview:
+                self._preview_seq += 1
+                self._raw_preview_pil = None
                 self.viewport.clear_blender_preview()
             if redraw:
                 self.viewport.update()
@@ -2226,14 +2248,17 @@ class SceneControllerMixin:
 
     def _on_dof_focus_slider_changed(self, _val: int) -> None:
         self._dof_focus_atoms.clear()
-        self._sync_dof_state(trigger_blender=False)
+        self._sync_dof_state(trigger_blender=False, clear_preview=bool(self.chk_dof.isChecked()))
 
     def _on_dof_blur_slider_changed(self, val: int) -> None:
         self.lbl_dof_blur.setText(f"{val}%")
-        self._sync_dof_state(trigger_blender=False)
+        if self._vp_scene is not None:
+            self._vp_scene.dof_fstop = None
+        self._sync_dof_state(trigger_blender=False, clear_preview=bool(self.chk_dof.isChecked()))
 
     def _on_dof_slider_released(self) -> None:
-        self._request_blender_preview()
+        if self.chk_dof.isChecked():
+            self._request_blender_preview()
         self._record_history_snapshot()
 
     def _step_frame(self, delta: int) -> None:

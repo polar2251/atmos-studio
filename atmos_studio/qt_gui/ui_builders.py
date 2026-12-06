@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 from pathlib import Path
 import platform
 import sys
@@ -14,6 +15,7 @@ import webbrowser
 import numpy as np
 from PySide6.QtCore import (
     QAbstractListModel,
+    QEasingCurve,
     QEvent,
     QItemSelection,
     QItemSelectionModel,
@@ -21,6 +23,7 @@ from PySide6.QtCore import (
     QObject,
     QPoint,
     QPointF,
+    QPropertyAnimation,
     QRectF,
     QSize,
     Qt,
@@ -173,7 +176,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "VdW · Metallic · Z-Fade · Slice Z=65% · Legend",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Van der Waals", "bonds": "none", "texture": "Metallic", "z_depth_fade": True, "slice_mode": "z", "slice_depth": 0.65},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": False},
         ],
     },
@@ -181,7 +183,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "VdW · Glossy · H-Bonds · Depth Fog · Legend",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Van der Waals", "bonds": "none", "texture": "Glossy", "show_hbonds": True, "depth_fog": True},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": False},
         ],
     },
@@ -189,7 +190,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "Ball & Stick (Auto/Bicolor) · Side View · Zoom 1.25× · Bokeh O",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "bond_color": "bicolor"},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_camera", "preset": "side-oblique", "zoom": 1.25},
             {"action": "set_dof", "enabled": True, "focus_elements": ["O"], "blur": 0.55},
         ],
@@ -199,7 +199,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "bond_color": "bicolor", "show_hbonds": True},
             {"action": "select_atoms", "mode": "spotlight"},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": True, "focus_elements": ["O"], "blur": 0.5},
         ],
     },
@@ -207,7 +206,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "Ball & Stick · Glossy · H-Bonds · No Cell · Legend",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "texture": "Glossy", "show_hbonds": True, "show_cell": False},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": False},
         ],
     },
@@ -216,7 +214,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "show_polyhedra": True, "poly_alpha": 0.36},
             {"action": "set_polyhedra", "enabled": True, "centers": ["Ti"], "ligands": ["O"], "alpha": 0.36},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": False},
         ],
     },
@@ -224,7 +221,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "Ball & Stick · Top c* · Lattice (a,b,c) · Tol Palette",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "palette": "tol_muted", "show_cell_vectors": True},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_camera", "preset": "c*"},
             {"action": "set_dof", "enabled": False},
         ],
@@ -233,7 +229,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "Ball & Stick · Side Oblique · 5-Frame Trajectory Bar · Legend",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto"},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_camera", "preset": "side-oblique"},
             {"action": "set_dof", "enabled": False},
         ],
@@ -242,21 +237,18 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "Companion (.style+.view) · Site Colors · MnO6 Polyhedra · Legend",
         "actions": [
             {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "show_legend": True},
-            {"action": "set_opacity", "show_selection_outline": False},
         ],
     },
     "lips_md": {
         "summary": "Companion (.style+.view) · Depth Fog · Legend",
         "actions": [
             {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "depth_fog": True, "show_legend": True},
-            {"action": "set_opacity", "show_selection_outline": False},
         ],
     },
     "con4_sac": {
         "summary": "Companion (.style+.view) · Co Emitter Halo · Bokeh DOF · Legend",
         "actions": [
             {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "show_legend": True},
-            {"action": "set_opacity", "show_selection_outline": False},
         ],
     },
     "fe_forces_mag": {
@@ -264,11 +256,138 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "vectors": "forces", "vector_scale": 1.2, "show_polyhedra": True, "poly_alpha": 0.32},
             {"action": "set_polyhedra", "enabled": True, "centers": ["Fe"], "ligands": ["O"], "alpha": 0.32},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": False},
         ],
     },
 }
+
+
+DEFAULT_FAVORITE_TOOLBAR_IDS: tuple[str, ...] = (
+    "cam_a",
+    "cam_b",
+    "cam_c",
+    "cam_iso",
+    "cam_fit",
+)
+
+# (tool_id, label, category, tooltip, checkable_widget_attr_or_None)
+FAVORITE_TOOLBAR_CATALOG: tuple[tuple[str, str, str, str, str | None], ...] = (
+    ("cam_a", "a", "Camera", "Align camera along a axis", None),
+    ("cam_b", "b", "Camera", "Align camera along b axis", None),
+    ("cam_c", "c", "Camera", "Align camera along c axis", None),
+    ("cam_iso", "ISO", "Camera", "Isometric camera view", None),
+    ("cam_side", "Side", "Camera", "Side oblique camera view", None),
+    ("cam_fit", "Fit", "Camera", "Fit view to structure (R)", None),
+    ("toggle_atom_style", "VdW/B&S", "Display", "Toggle Van der Waals / Ball & Stick", None),
+    ("toggle_cell", "Cell", "Display", "Toggle Crystal Lattice", "chk_show_cell"),
+    ("toggle_poly", "Poly", "Display", "Toggle Coordination Polyhedra", "chk_polyhedra"),
+    ("toggle_hbonds", "H-Bonds", "Display", "Toggle Hydrogen Bonds", "chk_hbonds"),
+    ("toggle_bokeh", "Bokeh", "Display", "Toggle Depth of Field (Bokeh)", "chk_dof"),
+    ("toggle_fog", "Fog", "Display", "Toggle Depth Fog", "chk_depth_fog"),
+    ("toggle_axes", "Axes", "Overlays", "Toggle Reference Axes", "chk_show_axes"),
+    ("toggle_scale", "Scale", "Overlays", "Toggle Scale Bar (Å)", "chk_scale_bar"),
+    ("toggle_legend", "Legend", "Overlays", "Toggle Composition Legend", "chk_show_legend"),
+    ("toggle_labels", "Labels", "Overlays", "Toggle Atom Labels", "chk_labels"),
+    ("act_copy", "Copy", "Actions", "Copy Image (Ctrl+C)", None),
+    ("act_render", "Render", "Actions", "Render High-Res PNG (Ctrl+R)", None),
+    ("act_undo", "Undo", "Actions", "Undo (Ctrl+Z)", None),
+    ("act_inspector", "Panel", "Actions", "Show / Hide Right Inspector (Tab)", None),
+)
+_FAVORITE_TOOL_MAP: dict[str, tuple[str, str, str, str, str | None]] = {
+    entry[0]: entry for entry in FAVORITE_TOOLBAR_CATALOG
+}
+
+
+class _DraggableFloatingPill(QFrame):
+    """Draggable TradingView-style floating toolbar pill clamped inside its parent viewport."""
+
+    position_changed = Signal(float, float)
+    reset_position_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._dragging = False
+        self._drag_origin_global = QPoint()
+        self._drag_origin_pos = QPoint()
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAutoFillBackground(False)
+        self.setStyleSheet("QFrame#FloatingPill { background: transparent; border: none; }")
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    def paintEvent(self, _event: Any) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(0.75, 0.75, -0.75, -0.75)
+        rad = min(12.0, r.height() * 0.34)
+        p.setBrush(QColor(20, 26, 34, 178))
+        p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
+        p.drawRoundedRect(r, rad, rad)
+        p.end()
+
+    def _begin_drag(self, global_pos: QPoint) -> None:
+        self._dragging = True
+        self._drag_origin_global = QPoint(global_pos)
+        self._drag_origin_pos = self.pos()
+        self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        self.raise_()
+
+    def _move_drag(self, global_pos: QPoint) -> None:
+        if not self._dragging:
+            return
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        delta = global_pos - self._drag_origin_global
+        max_x = max(12, parent.width() - self.width() - 12)
+        max_y = max(12, parent.height() - self.height() - 12)
+        nx = max(12, min(max_x, self._drag_origin_pos.x() + delta.x()))
+        ny = max(12, min(max_y, self._drag_origin_pos.y() + delta.y()))
+        self.move(nx, ny)
+
+    def _end_drag(self) -> None:
+        if not self._dragging:
+            return
+        self._dragging = False
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        span_x = max(1, parent.width() - self.width())
+        span_y = max(1, parent.height() - self.height())
+        u = max(0.0, min(1.0, float(self.x()) / float(span_x)))
+        v = max(0.0, min(1.0, float(self.y()) / float(span_y)))
+        self.position_changed.emit(u, v)
+
+    def mousePressEvent(self, event: Any) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._begin_drag(event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: Any) -> None:
+        if self._dragging:
+            self._move_drag(event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: Any) -> None:
+        if self._dragging and event.button() == Qt.MouseButton.LeftButton:
+            self._move_drag(event.globalPosition().toPoint())
+            self._end_drag()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event: Any) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.reset_position_requested.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
 
 ATMOS_CITATION_TEXT = (
@@ -1376,7 +1495,7 @@ class UiBuildersMixin:
         self.btn_toggle_inspector = VectorIconButton("inspector", "Show / Hide Right Inspector (Ctrl+\\)", size=30, parent=tb)
         self.btn_toggle_inspector.setCheckable(True)
         self.btn_toggle_inspector.setChecked(True)
-        self.btn_toggle_inspector.clicked.connect(self.toggle_inspector)
+        self.btn_toggle_inspector.clicked.connect(lambda _c=False: self.toggle_inspector(animate=True))
 
         # Keep lightweight hidden compatibility hooks verified by test suite
         self.btn_cite = QPushButton("Cite", tb)
@@ -1512,29 +1631,33 @@ class UiBuildersMixin:
             rev_lay.addWidget(b)
         self.review_strip.hide()
 
-        # Floating Centered Camera Quick Bar (idle 3D navigation; auto-hides when selection_strip / review_strip active)
-        self.camera_quick_bar = QFrame(self.viewport)
+        # Floating Draggable Favorites Quick Bar (TradingView-style pinnable quick tools; auto-hides during selection/review)
+        self.camera_quick_bar = _DraggableFloatingPill(self.viewport)
         self.camera_quick_bar.setObjectName("FloatingPill")
         self.camera_quick_bar.setMinimumHeight(40)
-        cam_qb_lay = QHBoxLayout(self.camera_quick_bar)
-        cam_qb_lay.setContentsMargins(12, 4, 12, 4)
-        cam_qb_lay.setSpacing(4)
+        self.camera_quick_bar.position_changed.connect(self._on_favorites_bar_moved)
+        self.camera_quick_bar.reset_position_requested.connect(self._reset_favorites_bar_position)
+        self._cam_qb_layout = QHBoxLayout(self.camera_quick_bar)
+        self._cam_qb_layout.setContentsMargins(10, 4, 10, 4)
+        self._cam_qb_layout.setSpacing(4)
         self.cam_quick_buttons: dict[str, QPushButton] = {}
-        for lbl, tip, cb in (
-            ("a", "Align camera along a axis", lambda: self._pick_view_preset("a")),
-            ("b", "Align camera along b axis", lambda: self._pick_view_preset("b")),
-            ("c", "Align camera along c axis", lambda: self._pick_view_preset("c")),
-            ("ISO", "Isometric camera view", lambda: self._pick_view_preset("iso")),
-            ("Fit", "Fit view to structure (R)", self._on_fit_view),
-        ):
-            qb_btn = QPushButton(lbl, self.camera_quick_bar)
-            qb_btn.setProperty("ghost", "true")
-            qb_btn.setToolTip(tip)
-            qb_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            qb_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            qb_btn.clicked.connect(cb)
-            cam_qb_lay.addWidget(qb_btn)
-            self.cam_quick_buttons[lbl] = qb_btn
+        self._favorite_buttons_by_id: dict[str, QPushButton] = {}
+        self._favorites_bar_pos: tuple[float, float] | None = None
+        if not hasattr(self, "_favorite_toolbar_ids") or not self._favorite_toolbar_ids:
+            self._favorite_toolbar_ids = list(DEFAULT_FAVORITE_TOOLBAR_IDS)
+        self._favorites_drag_grip = QLabel("⋮⋮", self.camera_quick_bar)
+        self._favorites_drag_grip.setObjectName("MutedLabel")
+        self._favorites_drag_grip.setToolTip("Drag to move toolbar · Double-click to reset to bottom center")
+        self._favorites_drag_grip.setCursor(Qt.CursorShape.OpenHandCursor)
+        self._favorites_drag_grip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._favorites_drag_grip.setContentsMargins(2, 0, 4, 0)
+        self.btn_favorites_customize = QPushButton("★", self.camera_quick_bar)
+        self.btn_favorites_customize.setProperty("ghost", "true")
+        self.btn_favorites_customize.setToolTip("Customize Favorites Toolbar — star or unstar frequently used tools")
+        self.btn_favorites_customize.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_favorites_customize.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_favorites_customize.clicked.connect(self._show_favorites_menu)
+        self._rebuild_favorites_toolbar()
         self.camera_quick_bar.hide()
 
         # Floating Atom Selection Context Popover
@@ -1676,6 +1799,8 @@ class UiBuildersMixin:
         self.tabs.tabBar().hide()
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
         sb_layout.addWidget(self.tabs, 1)
+        self._connect_favorite_state_signals()
+        self._sync_favorite_toolbar_states()
         self._sync_top_nav_pills()
         self._sync_bottom_pills()
 
@@ -1690,6 +1815,235 @@ class UiBuildersMixin:
 
         # Hide legacy QStatusBar so the 3D canvas extends cleanly to the bottom edge
         self.statusBar().hide()
+
+    def _toggle_atom_style_quick(self) -> None:
+        if not hasattr(self, "combo_atom_style"):
+            return
+        cur = self.combo_atom_style.currentText().strip().lower()
+        nxt = "Ball and Stick" if "van der waals" in cur else "Van der Waals"
+        self.combo_atom_style.setCurrentText(nxt)
+        self._sync_favorite_toolbar_states()
+
+    def _favorite_tool_callback(self, tool_id: str) -> Any:
+        if tool_id == "cam_a":
+            return lambda _c=False: self._pick_view_preset("a")
+        if tool_id == "cam_b":
+            return lambda _c=False: self._pick_view_preset("b")
+        if tool_id == "cam_c":
+            return lambda _c=False: self._pick_view_preset("c")
+        if tool_id == "cam_iso":
+            return lambda _c=False: self._pick_view_preset("iso")
+        if tool_id == "cam_side":
+            return lambda _c=False: self._pick_view_preset("side-oblique")
+        if tool_id == "cam_fit":
+            return lambda _c=False: self._on_fit_view()
+        if tool_id == "toggle_atom_style":
+            return lambda _c=False: self._toggle_atom_style_quick()
+        if tool_id == "act_copy":
+            return lambda _c=False: self._on_copy_image()
+        if tool_id == "act_render":
+            return lambda _c=False: self._on_render()
+        if tool_id == "act_undo":
+            return lambda _c=False: self.undo()
+        if tool_id == "act_inspector":
+            return lambda _c=False: self.toggle_inspector(animate=True)
+        entry = _FAVORITE_TOOL_MAP.get(tool_id)
+        chk_attr = entry[4] if entry is not None else None
+        if chk_attr:
+            def _toggle_chk(_checked: bool = False, attr: str = chk_attr) -> None:
+                w = getattr(self, attr, None)
+                if w is not None:
+                    w.toggle()
+            return _toggle_chk
+        return lambda _c=False: None
+
+    def _connect_favorite_state_signals(self) -> None:
+        for _tid, _lbl, _cat, _tip, chk_attr in FAVORITE_TOOLBAR_CATALOG:
+            if chk_attr:
+                w = getattr(self, chk_attr, None)
+                if w is not None and hasattr(w, "toggled"):
+                    w.toggled.connect(lambda _c=False: self._sync_favorite_toolbar_states())
+        if hasattr(self, "combo_atom_style"):
+            self.combo_atom_style.currentTextChanged.connect(lambda _t="": self._sync_favorite_toolbar_states())
+
+    def _sync_favorite_toolbar_states(self) -> None:
+        btns = getattr(self, "_favorite_buttons_by_id", None)
+        if not btns:
+            return
+        for tid, btn in btns.items():
+            entry = _FAVORITE_TOOL_MAP.get(tid)
+            if entry is None:
+                continue
+            chk_attr = entry[4]
+            if chk_attr:
+                w = getattr(self, chk_attr, None)
+                is_on = bool(w.isChecked()) if w is not None else False
+                btn.blockSignals(True)
+                btn.setChecked(is_on)
+                btn.blockSignals(False)
+            elif tid == "act_inspector":
+                btn.blockSignals(True)
+                btn.setChecked(bool(getattr(self, "_inspector_open", True)))
+                btn.blockSignals(False)
+            elif tid == "toggle_atom_style" and hasattr(self, "combo_atom_style"):
+                is_vdw = "van der waals" in self.combo_atom_style.currentText().strip().lower()
+                btn.setText("VdW" if is_vdw else "B&S")
+
+    def _on_favorites_bar_moved(self, u: float, v: float) -> None:
+        self._favorites_bar_pos = (max(0.0, min(1.0, float(u))), max(0.0, min(1.0, float(v))))
+        if hasattr(self, "_save_qsettings"):
+            self._save_qsettings()
+
+    def _reset_favorites_bar_position(self) -> None:
+        self._favorites_bar_pos = None
+        self._reposition_canvas_overlays()
+        if hasattr(self, "_save_qsettings"):
+            self._save_qsettings()
+
+    def _rebuild_favorites_toolbar(self) -> None:
+        if not hasattr(self, "camera_quick_bar") or not hasattr(self, "_cam_qb_layout"):
+            return
+        lay = self._cam_qb_layout
+        keep_widgets = {
+            w for w in (getattr(self, "_favorites_drag_grip", None), getattr(self, "btn_favorites_customize", None))
+            if w is not None
+        }
+        for kw in keep_widgets:
+            lay.removeWidget(kw)
+        while lay.count():
+            item = lay.takeAt(0)
+            w = item.widget()
+            if w is not None and w not in keep_widgets:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        self.cam_quick_buttons.clear()
+        self._favorite_buttons_by_id.clear()
+
+        seen: set[str] = set()
+        clean_ids: list[str] = []
+        for raw_id in getattr(self, "_favorite_toolbar_ids", list(DEFAULT_FAVORITE_TOOLBAR_IDS)):
+            tid = str(raw_id).strip()
+            if tid in _FAVORITE_TOOL_MAP and tid not in seen:
+                seen.add(tid)
+                clean_ids.append(tid)
+        self._favorite_toolbar_ids = clean_ids
+
+        if hasattr(self, "_favorites_drag_grip") and self._favorites_drag_grip is not None:
+            lay.addWidget(self._favorites_drag_grip)
+            self._favorites_drag_grip.show()
+
+        for tid in clean_ids:
+            _id, lbl, _cat, tip, chk_attr = _FAVORITE_TOOL_MAP[tid]
+            qb_btn = QPushButton(lbl, self.camera_quick_bar)
+            qb_btn.setProperty("ghost", "true")
+            qb_btn.setToolTip(f"{tip} (Right-click to unstar)")
+            qb_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            qb_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            if chk_attr or tid == "act_inspector":
+                qb_btn.setCheckable(True)
+            qb_btn.clicked.connect(self._favorite_tool_callback(tid))
+            qb_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            qb_btn.customContextMenuRequested.connect(
+                lambda pos, b=qb_btn, t_id=tid: self._on_favorite_button_context_menu(b, t_id, pos)
+            )
+            lay.addWidget(qb_btn)
+            qb_btn.show()
+            self.cam_quick_buttons[lbl] = qb_btn
+            self._favorite_buttons_by_id[tid] = qb_btn
+
+        if clean_ids:
+            sep = QFrame(self.camera_quick_bar)
+            sep.setFixedSize(1, 18)
+            sep.setStyleSheet("background: rgba(255, 255, 255, 26); border: none;")
+            lay.addWidget(sep)
+            sep.show()
+        lay.addWidget(self.btn_favorites_customize)
+        self.btn_favorites_customize.show()
+        lay.activate()
+        self.camera_quick_bar.updateGeometry()
+        self._sync_favorite_toolbar_states()
+        self._reposition_canvas_overlays()
+
+    def set_favorite_toolbar_ids(self, tool_ids: list[str] | tuple[str, ...], *, persist: bool = True) -> list[str]:
+        seen: set[str] = set()
+        norm: list[str] = []
+        for raw_id in tool_ids:
+            tid = str(raw_id).strip()
+            if tid in _FAVORITE_TOOL_MAP and tid not in seen:
+                seen.add(tid)
+                norm.append(tid)
+        self._favorite_toolbar_ids = norm
+        self._rebuild_favorites_toolbar()
+        if persist and hasattr(self, "_save_qsettings"):
+            self._save_qsettings()
+        return list(self._favorite_toolbar_ids)
+
+    def toggle_favorite_tool(self, tool_id: str, enabled: bool | None = None, *, persist: bool = True) -> bool:
+        tid = str(tool_id).strip()
+        if tid not in _FAVORITE_TOOL_MAP:
+            return False
+        cur = list(getattr(self, "_favorite_toolbar_ids", list(DEFAULT_FAVORITE_TOOLBAR_IDS)))
+        want = (tid not in cur) if enabled is None else bool(enabled)
+        if want and tid not in cur:
+            cur.append(tid)
+        elif not want and tid in cur:
+            cur.remove(tid)
+        self.set_favorite_toolbar_ids(cur, persist=persist)
+        return want
+
+    def _build_favorites_menu(self) -> QMenu:
+        menu = QMenu(self)
+        active = set(getattr(self, "_favorite_toolbar_ids", list(DEFAULT_FAVORITE_TOOLBAR_IDS)))
+        by_cat: dict[str, list[tuple[str, str, str, str, str | None]]] = {}
+        for entry in FAVORITE_TOOLBAR_CATALOG:
+            by_cat.setdefault(entry[2], []).append(entry)
+        first = True
+        for cat, items in by_cat.items():
+            if not first:
+                menu.addSeparator()
+            first = False
+            hdr = menu.addAction(cat)
+            hdr.setEnabled(False)
+            for tid, lbl, _cat, tip, _chk in items:
+                starred = tid in active
+                act = menu.addAction(f"{'★' if starred else '☆'}  {lbl} — {tip}")
+                act.setCheckable(True)
+                act.setChecked(starred)
+                act.toggled.connect(lambda checked, t_id=tid: self.toggle_favorite_tool(t_id, checked, persist=True))
+        menu.addSeparator()
+        menu.addAction(
+            "Reset Default Favorites",
+            lambda: self.set_favorite_toolbar_ids(list(DEFAULT_FAVORITE_TOOLBAR_IDS), persist=True),
+        )
+        menu.addAction("Reset Toolbar Position", self._reset_favorites_bar_position)
+        return menu
+
+    def _show_favorites_menu(self) -> None:
+        menu = self._build_favorites_menu()
+        anchor = self.btn_favorites_customize
+        sz = menu.sizeHint()
+        pt = anchor.mapToGlobal(QPoint(anchor.width() - sz.width(), -sz.height() - 6))
+        screen = self.screen() or _win_attr("QApplication", QApplication).primaryScreen()
+        if screen is not None:
+            ag = screen.availableGeometry()
+            if pt.y() < ag.top() + 8:
+                pt = anchor.mapToGlobal(QPoint(anchor.width() - sz.width(), anchor.height() + 6))
+            px = max(ag.left() + 8, min(ag.right() - sz.width() - 8, pt.x()))
+            py = max(ag.top() + 8, min(ag.bottom() - sz.height() - 8, pt.y()))
+            pt = QPoint(px, py)
+        menu.exec(pt)
+
+    def _on_favorite_button_context_menu(self, btn: QPushButton, tool_id: str, pos: QPoint) -> None:
+        entry = _FAVORITE_TOOL_MAP.get(tool_id)
+        lbl = entry[1] if entry is not None else tool_id
+        menu = QMenu(self)
+        menu.addAction(
+            f"Remove '{lbl}' from Favorites",
+            lambda: self.toggle_favorite_tool(tool_id, False, persist=True),
+        )
+        menu.addAction("Customize Favorites...", self._show_favorites_menu)
+        menu.exec(btn.mapToGlobal(pos))
 
     def _show_doc_pill_menu(self) -> None:
         self._doc_menu.exec(self.btn_open.mapToGlobal(self.btn_open.rect().bottomLeft()))
@@ -1796,10 +2150,21 @@ class UiBuildersMixin:
         ):
             if pill is not None and not pill.isHidden():
                 pill.adjustSize()
-                pw = min(max(120, pill.sizeHint().width()), max(120, vw - 32))
+                min_pw = 72 if pill is getattr(self, "camera_quick_bar", None) else 120
+                pw = min(max(min_pw, pill.sizeHint().width()), max(min_pw, vw - 24))
                 ph = pill.sizeHint().height()
-                px = max(16, (vw - pw) // 2)
-                py = max(16, vh - ph - margin_bottom)
+                custom_pos = (
+                    getattr(self, "_favorites_bar_pos", None)
+                    if pill is getattr(self, "camera_quick_bar", None)
+                    else None
+                )
+                if custom_pos is not None:
+                    u, v = custom_pos
+                    px = max(12, min(max(12, vw - pw - 12), int(round(u * max(1, vw - pw)))))
+                    py = max(12, min(max(12, vh - ph - 12), int(round(v * max(1, vh - ph)))))
+                else:
+                    px = max(16, (vw - pw) // 2)
+                    py = max(16, vh - ph - margin_bottom)
                 pill.setGeometry(px, py, pw, ph)
                 pill.raise_()
         toast = getattr(self, "status_toast", None)
@@ -1889,6 +2254,12 @@ class UiBuildersMixin:
         pop.show()
         pop.raise_()
 
+    def _inspector_width_bounds(self) -> tuple[int, int]:
+        s = float(getattr(self, "_ui_scale", 1.0))
+        min_w = max(284, round(316 * max(1.0, min(1.12, s))))
+        max_w = max(350, round(380 * max(1.0, s)))
+        return min_w, max_w
+
     def _clamp_inspector_splitter(self) -> None:
         if not hasattr(self, "splitter") or not hasattr(self, "sidebar"):
             return
@@ -1907,7 +2278,31 @@ class UiBuildersMixin:
             self.splitter.setSizes([max(1, total - ins_w), ins_w])
         self._last_inspector_width = ins_w
 
-    def toggle_inspector(self, visible: bool | None = None) -> None:
+    def _stop_inspector_anim(self) -> None:
+        anim = getattr(self, "_inspector_anim", None)
+        if anim is not None and anim.state() == QPropertyAnimation.State.Running:
+            anim.stop()
+        if hasattr(self, "tabs") and self.tabs is not None:
+            rest = getattr(self, "_inspector_tabs_rest_pos", None)
+            if rest is not None:
+                self.tabs.move(rest)
+
+    def _finish_inspector_anim(self, target: bool) -> None:
+        if not hasattr(self, "sidebar") or not hasattr(self, "splitter"):
+            return
+        min_w, max_w = self._inspector_width_bounds()
+        self.sidebar.setMinimumWidth(min_w)
+        self.sidebar.setMaximumWidth(max_w)
+        if target:
+            self.sidebar.setVisible(True)
+            total = max(self.width(), 1024)
+            w_ins = max(min_w, min(max_w, int(self._last_inspector_width)))
+            self.splitter.setSizes([max(1, total - w_ins), w_ins])
+        else:
+            self.sidebar.setVisible(False)
+        self._reposition_canvas_overlays()
+
+    def toggle_inspector(self, visible: bool | None = None, *, animate: bool = False) -> None:
         """Show or hide the collapsible Right Inspector so the 3D viewport can take 100% width."""
         if getattr(self, "_toggling_inspector", False):
             return
@@ -1915,6 +2310,7 @@ class UiBuildersMixin:
         try:
             target = (not self._inspector_open) if visible is None else bool(visible)
             self._inspector_open = target
+            self._stop_inspector_anim()
             if not target and hasattr(self, "sidebar"):
                 fw = QApplication.focusWidget()
                 if fw is not None and (fw is self.sidebar or self.sidebar.isAncestorOf(fw)):
@@ -1927,15 +2323,35 @@ class UiBuildersMixin:
                         self.viewport.setFocus(Qt.FocusReason.OtherFocusReason)
                     else:
                         fw.clearFocus()
-            self.sidebar.setVisible(target)
             if hasattr(self, "btn_toggle_inspector"):
                 self.btn_toggle_inspector.blockSignals(True)
                 self.btn_toggle_inspector.setChecked(target)
                 self.btn_toggle_inspector.blockSignals(False)
-            if target:
-                total = max(self.width(), 1024)
-                w_ins = max(self.sidebar.minimumWidth(), min(self.sidebar.maximumWidth(), self._last_inspector_width))
-                self.splitter.setSizes([max(1, total - w_ins), w_ins])
+
+            # Resize splitter/GL viewport at most ONCE to avoid repeated WGL FBO reallocations.
+            self._finish_inspector_anim(target)
+
+            # Lightweight horizontal content slide on open (zero QGraphicsOpacityEffect / zero GL resize).
+            if (
+                target
+                and bool(animate)
+                and self.isVisible()
+                and os.environ.get("QT_QPA_PLATFORM", "").strip().lower() != "offscreen"
+                and hasattr(self, "tabs")
+            ):
+                rest = self.tabs.pos()
+                self._inspector_tabs_rest_pos = rest
+                start = QPoint(rest.x() + 20, rest.y())
+                self.tabs.move(start)
+                anim = QPropertyAnimation(self.tabs, b"pos", self)
+                anim.setDuration(105)
+                anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+                anim.setStartValue(start)
+                anim.setEndValue(rest)
+                self._inspector_anim = anim
+                anim.start()
+
+            self._sync_favorite_toolbar_states()
             self._sync_top_nav_pills()
             self._sync_bottom_pills()
         finally:
@@ -1943,10 +2359,51 @@ class UiBuildersMixin:
 
     def _on_nav_mode_clicked(self, tab_idx: int) -> None:
         if not self._inspector_open:
-            self.toggle_inspector(True)
+            self.toggle_inspector(True, animate=True)
+        prev_idx = self.tabs.currentIndex()
         self.tabs.setCurrentIndex(tab_idx)
-        self._sync_top_nav_pills()
-        self._sync_bottom_pills()
+        if prev_idx == tab_idx:
+            self._sync_favorite_toolbar_states()
+            self._sync_top_nav_pills()
+            self._sync_bottom_pills()
+
+    def _animate_tab_fade_in(self, idx: int) -> None:
+        # Lightweight 10px horizontal content nudge without QGraphicsOpacityEffect software-pixmap overhead.
+        if (
+            not self.isVisible()
+            or not self._inspector_open
+            or os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen"
+            or not hasattr(self, "tabs")
+        ):
+            return
+        prev_anim = getattr(self, "_tab_fade_anim", None)
+        if prev_anim is not None and prev_anim.state() == QPropertyAnimation.State.Running:
+            prev_anim.stop()
+            prev_w = getattr(self, "_tab_fade_widget", None)
+            prev_rest = getattr(self, "_tab_fade_rest_pos", None)
+            if prev_w is not None and prev_rest is not None:
+                try:
+                    prev_w.move(prev_rest)
+                except RuntimeError:
+                    pass
+        page = self.tabs.widget(idx)
+        if page is None:
+            return
+        inner = page.widget() if isinstance(page, QScrollArea) else page
+        if inner is None:
+            return
+        rest = inner.pos()
+        start = QPoint(rest.x() + 12, rest.y())
+        inner.move(start)
+        self._tab_fade_widget = inner
+        self._tab_fade_rest_pos = rest
+        anim = QPropertyAnimation(inner, b"pos", self)
+        anim.setDuration(95)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim.setStartValue(start)
+        anim.setEndValue(rest)
+        self._tab_fade_anim = anim
+        anim.start()
 
     def _sync_top_nav_pills(self) -> None:
         if not hasattr(self, "top_mode_bar"):
@@ -2396,7 +2853,7 @@ class UiBuildersMixin:
 
         op_row = QHBoxLayout()
         op_row.addWidget(QLabel("Opacity"))
-        self.slider_opacity = QSlider(Qt.Orientation.Horizontal)
+        self.slider_opacity = SleekSlider(Qt.Orientation.Horizontal, default_value=30)
         self.slider_opacity.setRange(0, 100)
         self.slider_opacity.setValue(30)
         self.slider_opacity.valueChanged.connect(self._on_opacity_changed)
@@ -2558,7 +3015,7 @@ class UiBuildersMixin:
 
         lpow_row = QHBoxLayout()
         lpow_row.addWidget(QLabel("Power"))
-        self.slider_light_power = QSlider(Qt.Orientation.Horizontal)
+        self.slider_light_power = SleekSlider(Qt.Orientation.Horizontal, default_value=100)
         self.slider_light_power.setRange(20, 300)
         self.slider_light_power.setValue(100)
         self.slider_light_power.valueChanged.connect(self._on_light_power_changed)
@@ -2571,11 +3028,11 @@ class UiBuildersMixin:
 
         lhalo_row = QHBoxLayout()
         lhalo_row.addWidget(QLabel("Halo"))
-        self.slider_light_halo = QSlider(Qt.Orientation.Horizontal)
+        self.slider_light_halo = SleekSlider(Qt.Orientation.Horizontal, default_value=100)
         self.slider_light_halo.setRange(0, 250)
         self.slider_light_halo.setValue(100)
         self.slider_light_halo.valueChanged.connect(self._on_light_halo_changed)
-        self.slider_light_halo.sliderReleased.connect(self._record_history_snapshot)
+        self.slider_light_halo.sliderReleased.connect(self._on_light_halo_released)
         self.lbl_light_halo = QLabel("100%")
         self.lbl_light_halo.setMinimumWidth(38)
         lhalo_row.addWidget(self.slider_light_halo, 1)
@@ -3011,6 +3468,7 @@ class UiBuildersMixin:
     def _on_main_tab_changed(self, idx: int) -> None:
         self._sync_top_nav_pills()
         self._sync_bottom_pills()
+        self._animate_tab_fade_in(idx)
         if idx == 1 and self._structure_cache is not None:
             self._refresh_atom_list()
         if idx == 3 and not self._ai_auth_probed_once:
@@ -3204,10 +3662,25 @@ class UiBuildersMixin:
         """Build the Settings dialog and return ``(dialog, collect_fn, reset_fn)``."""
         dlg = QDialog(self)
         dlg.setWindowTitle("Studio Settings")
-        dlg.resize(470, 540)
+        dlg.setMinimumSize(420, 300)
+        dlg.setSizeGripEnabled(True)
+        screen = self.screen() or _win_attr("QApplication", QApplication).primaryScreen()
+        avail_h = int(screen.availableGeometry().height()) if screen is not None else 768
+        init_h = min(620, max(360, int(avail_h * 0.82)))
+        dlg.resize(480, init_h)
         root = QVBoxLayout(dlg)
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(10)
+
+        scroll = QScrollArea(dlg)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        body = QWidget()
+        body_lay = QVBoxLayout(body)
+        body_lay.setContentsMargins(0, 0, 4, 0)
+        body_lay.setSpacing(10)
 
         # Card 1: Interface
         ui_card = QFrame()
@@ -3235,9 +3708,9 @@ class UiBuildersMixin:
         ul.addLayout(ui_grid)
 
         chk_show_fps_overlay = QCheckBox("Show Viewport FPS Overlay")
-        chk_show_fps_overlay.setToolTip("Display live OpenGL FPS & frame time badge in the bottom-right corner")
+        chk_show_fps_overlay.setToolTip("Display live OpenGL FPS counter in the top-right corner")
         ul.addWidget(chk_show_fps_overlay)
-        root.addWidget(ui_card)
+        body_lay.addWidget(ui_card)
 
         # Card 2: Studio Defaults
         def_card = QFrame()
@@ -3304,7 +3777,10 @@ class UiBuildersMixin:
         for c_idx, w_chk in enumerate((chk_cell, chk_axes, chk_scale, chk_legend, chk_auto_prev, chk_sel_out, chk_adaptive_lod)):
             chk_grid.addWidget(w_chk, c_idx // 2, c_idx % 2)
         dl.addLayout(chk_grid)
-        root.addWidget(def_card)
+        body_lay.addWidget(def_card)
+        body_lay.addStretch(1)
+        scroll.setWidget(body)
+        root.addWidget(scroll, 1)
 
         def _load_into_form(src: dict[str, Any]) -> None:
             target_scale = normalize_ui_scale(src.get("ui_scale", 1.0))

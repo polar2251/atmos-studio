@@ -1550,12 +1550,11 @@ class TestQtGui(unittest.TestCase):
                 self.app,
                 lambda: win._structure_cache is not None
                 and win._vp_scene is not None
-                and win._active_dev_sample_key == "ch3oh_cu111"
-                and not win.chk_selection_outline.isChecked(),
+                and win._active_dev_sample_key == "ch3oh_cu111",
             )
-            self.assertTrue(ok, "Dev preset should finish loading and disable selection outline")
-            self.assertFalse(win.chk_selection_outline.isChecked())
-            self.assertFalse(win._vp_scene.show_selection_highlight)
+            self.assertTrue(ok, "Dev preset should finish loading cleanly")
+            self.assertTrue(win.chk_selection_outline.isChecked())
+            self.assertTrue(win._vp_scene.show_selection_highlight)
             self.assertEqual(win.combo_backdrop.currentText(), "Dark")
 
             with tempfile.TemporaryDirectory() as tmp:
@@ -4380,10 +4379,14 @@ class TestQtGui(unittest.TestCase):
                     p.end()
                     self.assertIsNotNone(win.viewport._legend_hit_rect)
                     self.assertIsNotNone(win.viewport._fps_badge_rect)
-                    # FPS badge sits cleanly above the scale bar region (bottom_pad >= 54 * scale)
+                    # Frameless FPS sits cleanly in the top-right corner of the viewport
                     self.assertLessEqual(
-                        win.viewport._fps_badge_rect.bottom(),
-                        img.height() - 45.0 * scale,
+                        win.viewport._fps_badge_rect.top(),
+                        40.0 * scale,
+                    )
+                    self.assertGreaterEqual(
+                        win.viewport._fps_badge_rect.right(),
+                        img.width() - 40.0 * scale,
                     )
         finally:
             win.close()
@@ -4674,6 +4677,265 @@ class TestQtGui(unittest.TestCase):
                                 250,
                                 f"ComboBox {cb.objectName() or type(cb).__name__} minSizeHint >= 250 on tab {t_idx}",
                             )
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_checkpoint_polish_settings_scroll_frameless_fps_legend_menu_and_sliders(self) -> None:
+        from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+        from PySide6.QtGui import QImage, QMouseEvent, QPainter
+        from PySide6.QtWidgets import QPushButton, QScrollArea
+        from atmos_studio.qt_gui.widgets import SleekSlider
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        cu_cif = Path(__file__).resolve().parents[1] / "examples" / "fcc_cu_bulk.cif"
+        preview_calls: list[dict] = []
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        win._preview_worker.request = lambda payload: preview_calls.append(dict(payload))  # type: ignore[method-assign]
+        win.entry_blender.setText(str(cu_cif))
+
+        def _drag_slider(slider: SleekSlider, frac_start: float, frac_mid: float, frac_end: float) -> list[int]:
+            slider.resize(200, 24)
+            w = float(slider.width())
+            cy = float(slider.height()) * 0.5
+            vals: list[int] = []
+            for etype, btn, btns, frac in (
+                (QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, frac_start),
+                (QEvent.Type.MouseMove, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, frac_mid),
+                (QEvent.Type.MouseButtonRelease, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, frac_end),
+            ):
+                pt = QPointF(w * frac, cy)
+                ev = QMouseEvent(etype, pt, pt, btn, btns, Qt.KeyboardModifier.NoModifier)
+                self.app.sendEvent(slider, ev)
+                self.app.processEvents()
+                vals.append(slider.value())
+            return vals
+
+        try:
+            win.resize(1200, 760)
+            win.show()
+            win.open_path(str(cu_cif))
+            self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None, timeout_s=15.0))
+            self.app.processEvents()
+
+            # 1. Settings dialog is vertically resizable & scrollable on small displays
+            dlg, _collect_fn, _reset_fn = win._build_settings_dialog()
+            try:
+                self.assertLessEqual(dlg.minimumHeight(), 320)
+                scrolls = dlg.findChildren(QScrollArea)
+                self.assertTrue(scrolls, "Settings dialog must wrap cards in a QScrollArea")
+                dlg.resize(460, 340)
+                dlg.show()
+                self.app.processEvents()
+                self.assertLessEqual(dlg.height(), 360)
+                save_btns = [b for b in dlg.findChildren(QPushButton) if "Save" in b.text()]
+                self.assertTrue(save_btns)
+                self.assertLessEqual(save_btns[0].geometry().bottom(), dlg.height())
+            finally:
+                dlg.close()
+
+            # 2. Frameless FPS text at top-right without box background/border
+            win.viewport.set_show_fps_overlay(True)
+            win.viewport._fps_text = "60 FPS"
+            img = QImage(max(400, win.viewport.width()), max(300, win.viewport.height()), QImage.Format.Format_ARGB32)
+            img.fill(0)
+            p = QPainter(img)
+            win.viewport._overlay.paint_onto(p, img.width(), img.height())
+            p.end()
+            rect = win.viewport._fps_badge_rect
+            self.assertIsNotNone(rect)
+            self.assertLessEqual(rect.top(), 36.0)
+            self.assertGreaterEqual(rect.right(), img.width() - 36.0)
+            # Top-left corner of frameless text rect must remain unpainted (no enclosing box/frame)
+            tl_px = img.pixelColor(max(0, int(rect.left())), max(0, int(rect.top())))
+            self.assertEqual(tl_px.alpha(), 0)
+
+            # 3. Viewport right-click context menu toggles Legend
+            win.chk_show_legend.setChecked(True)
+            self.app.processEvents()
+            menu_on = win._build_viewport_context_menu(QPoint(20, 20))
+            self.assertIsNotNone(menu_on)
+            hide_acts = [a for a in menu_on.actions() if a.text() == "Hide Legend"]
+            self.assertEqual(len(hide_acts), 1)
+            hide_acts[0].trigger()
+            self.app.processEvents()
+            self.assertFalse(win.chk_show_legend.isChecked())
+            self.assertFalse(win._vp_scene.show_legend)
+
+            menu_off = win._build_viewport_context_menu(QPoint(20, 20))
+            self.assertIsNotNone(menu_off)
+            show_acts = [a for a in menu_off.actions() if a.text() == "Show Legend"]
+            self.assertEqual(len(show_acts), 1)
+            show_acts[0].trigger()
+            self.app.processEvents()
+            self.assertTrue(win.chk_show_legend.isChecked())
+            self.assertTrue(win._vp_scene.show_legend)
+
+            # 4. Bokeh SleekSlider smooth drag + release emits sliderReleased & triggers Blender preview
+            win.chk_dof.setChecked(True)
+            win._vp_scene.dof_fstop = 1.4
+            self.app.processEvents()
+            released_count = 0
+
+            def _inc_rel() -> None:
+                nonlocal released_count
+                released_count += 1
+
+            win.slider_dof_blur.sliderReleased.connect(_inc_rel)
+            before_dof = len(preview_calls)
+            v_start, v_mid, v_end = _drag_slider(win.slider_dof_blur, 0.25, 0.60, 0.80)
+            self.assertLess(v_start, v_mid)
+            self.assertLess(v_mid, v_end)
+            self.assertFalse(win.slider_dof_blur.isSliderDown())
+            self.assertEqual(released_count, 1)
+            self.assertIsNone(win._vp_scene.dof_fstop)
+            self.assertGreater(len(preview_calls), before_dof)
+
+            before_focus = len(preview_calls)
+            f_start, f_mid, f_end = _drag_slider(win.slider_dof_focus, 0.20, 0.50, 0.75)
+            self.assertLess(f_start, f_mid)
+            self.assertLess(f_mid, f_end)
+            self.assertFalse(win.slider_dof_focus.isSliderDown())
+            self.assertGreater(len(preview_calls), before_focus)
+
+            # 5. Atom Light Power + Halo sliders never drop Cycles preview permanently
+            self.assertIsInstance(win.slider_light_power, SleekSlider)
+            self.assertIsInstance(win.slider_light_halo, SleekSlider)
+            win._on_gl_atom_clicked(0, False)
+            win.btn_set_light.click()
+            self.app.processEvents()
+            before_pow = len(preview_calls)
+            p0, p1, p2 = _drag_slider(win.slider_light_power, 0.25, 0.55, 0.75)
+            self.assertLess(p0, p1)
+            self.assertLess(p1, p2)
+            self.assertFalse(win.slider_light_power.isSliderDown())
+            self.assertGreater(len(preview_calls), before_pow)
+
+            # While Cycles preview is in-flight (_raw_preview_pil is None), adjusting Halo must NOT bump _preview_seq
+            win._raw_preview_pil = None
+            win.viewport.clear_blender_preview()
+            seq_before_halo = win._preview_seq
+            before_halo_rel = len(preview_calls)
+            h0, h1, h2 = _drag_slider(win.slider_light_halo, 0.20, 0.50, 0.80)
+            self.assertLess(h0, h1)
+            self.assertLess(h1, h2)
+            self.assertEqual(win._preview_seq, seq_before_halo + 1)  # bumped ONLY by _request_blender_preview on release
+            self.assertGreater(len(preview_calls), before_halo_rel)
+
+            # 6. Selection Outline stays ON by default across built-in example presets & smooth transitions
+            from atmos_studio.qt_gui.ui_builders import _DEV_SAMPLE_PRESETS
+
+            self.assertTrue(win.chk_selection_outline.isChecked())
+            for preset_key, preset_def in _DEV_SAMPLE_PRESETS.items():
+                for act in preset_def.get("actions", []):
+                    self.assertNotEqual(
+                        act.get("show_selection_outline"),
+                        False,
+                        f"Built-in example '{preset_key}' should not disable show_selection_outline by default",
+                    )
+
+            # TonalToggleChip has smooth check_pos animation & TopModeBar interpolates both x and width
+            self.assertTrue(hasattr(win.chk_show_legend, "_anim"))
+            self.assertTrue(hasattr(win.top_mode_bar, "_anim_end_w"))
+            win.toggle_inspector(False, animate=True)
+            self.assertFalse(win._inspector_open)
+            self.assertTrue(_process_until(self.app, lambda: win.sidebar.isHidden(), timeout_s=2.0))
+            win.toggle_inspector(True, animate=True)
+            self.assertTrue(win._inspector_open)
+            self.assertTrue(_process_until(self.app, lambda: not win.sidebar.isHidden(), timeout_s=2.0))
+
+            # 7. TradingView-style customizable bottom Favorites toolbar + QSettings persistence
+            from atmos_studio.qt_gui.ui_builders import DEFAULT_FAVORITE_TOOLBAR_IDS
+
+            self.assertEqual(list(win._favorite_toolbar_ids), list(DEFAULT_FAVORITE_TOOLBAR_IDS))
+            self.assertIn("a", win.cam_quick_buttons)
+            self.assertIn("Fit", win.cam_quick_buttons)
+            self.assertTrue(hasattr(win, "btn_favorites_customize"))
+
+            # Star Bokeh & Legend, unstar b while toolbar is VISIBLE -> all remaining buttons MUST stay visible!
+            win._clear_selection()
+            self.app.processEvents()
+            self.assertFalse(win.camera_quick_bar.isHidden())
+            win.toggle_favorite_tool("toggle_bokeh", True, persist=True)
+            win.toggle_favorite_tool("toggle_legend", True, persist=True)
+            win.toggle_favorite_tool("cam_b", False, persist=True)
+            self.app.processEvents()
+            self.assertIn("Bokeh", win.cam_quick_buttons)
+            self.assertIn("Legend", win.cam_quick_buttons)
+            self.assertNotIn("b", win.cam_quick_buttons)
+            self.assertFalse(win.camera_quick_bar.isHidden())
+            self.assertFalse(win.btn_favorites_customize.isHidden())
+            for lbl_b, btn_b in win.cam_quick_buttons.items():
+                self.assertFalse(btn_b.isHidden(), f"Favorite button '{lbl_b}' stayed hidden after live rebuild")
+            self.assertTrue(win.cam_quick_buttons["Bokeh"].isCheckable())
+            self.assertEqual(win.cam_quick_buttons["Bokeh"].isChecked(), win.chk_dof.isChecked())
+
+            # Dragging the floating toolbar repositions it & persists via QSettings
+            orig_pos = win.camera_quick_bar.pos()
+            g0 = win.camera_quick_bar.mapToGlobal(QPoint(6, 6))
+            g1 = QPoint(g0.x() - 80, g0.y() - 120)
+            for etype, btn_m, btns_m, gpt in (
+                (QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, g0),
+                (QEvent.Type.MouseMove, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, g1),
+                (QEvent.Type.MouseButtonRelease, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, g1),
+            ):
+                ev = QMouseEvent(etype, QPointF(6, 6), QPointF(gpt), btn_m, btns_m, Qt.KeyboardModifier.NoModifier)
+                self.app.sendEvent(win.camera_quick_bar, ev)
+                self.app.processEvents()
+            self.assertNotEqual(win.camera_quick_bar.pos(), orig_pos)
+            self.assertIsNotNone(win._favorites_bar_pos)
+
+            # Clicking starred Legend button toggles chk_show_legend cleanly
+            prev_leg = win.chk_show_legend.isChecked()
+            win.cam_quick_buttons["Legend"].click()
+            self.app.processEvents()
+            self.assertEqual(win.chk_show_legend.isChecked(), not prev_leg)
+            self.assertEqual(win.cam_quick_buttons["Legend"].isChecked(), not prev_leg)
+
+            # Star menu exposes Reset Default Favorites and Reset Toolbar Position
+            fav_menu = win._build_favorites_menu()
+            reset_acts = [a for a in fav_menu.actions() if a.text() == "Reset Default Favorites"]
+            self.assertEqual(len(reset_acts), 1)
+            reset_pos_acts = [a for a in fav_menu.actions() if a.text() == "Reset Toolbar Position"]
+            self.assertEqual(len(reset_pos_acts), 1)
+
+            # Verify QSettings round-trip of custom favorite toolbar IDs and dragged position
+            win2 = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+            win2._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+            try:
+                self.assertIn("toggle_bokeh", win2._favorite_toolbar_ids)
+                self.assertIn("toggle_legend", win2._favorite_toolbar_ids)
+                self.assertNotIn("cam_b", win2._favorite_toolbar_ids)
+                self.assertIn("Bokeh", win2.cam_quick_buttons)
+                self.assertIsNotNone(win2._favorites_bar_pos)
+            finally:
+                win2.close()
+                self.app.processEvents()
+
+            reset_acts[0].trigger()
+            reset_pos_acts[0].trigger()
+            self.app.processEvents()
+            self.assertEqual(list(win._favorite_toolbar_ids), list(DEFAULT_FAVORITE_TOOLBAR_IDS))
+            self.assertIsNone(win._favorites_bar_pos)
+
+            # 8. Every OpenGL shader program (especially _prog_poly) compiles cleanly with > 0
+            if win.viewport._gl_ready and not win.viewport._gl_failed:
+                for prog_attr in (
+                    "_prog_sphere",
+                    "_prog_bond",
+                    "_prog_flat",
+                    "_prog_poly",
+                    "_prog_glow",
+                    "_prog_bg",
+                    "_prog_bg_img",
+                    "_prog_coc",
+                    "_prog_dof",
+                ):
+                    self.assertGreater(
+                        int(getattr(win.viewport, prog_attr, 0)),
+                        0,
+                        f"OpenGL shader {prog_attr} failed to compile",
+                    )
         finally:
             win.close()
             self.app.processEvents()

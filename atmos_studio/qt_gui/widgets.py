@@ -13,6 +13,8 @@ from PySide6.QtCore import (
     QRectF,
     QSize,
     Qt,
+    QTimer,
+    QVariantAnimation,
     Signal,
 )
 from PySide6.QtGui import (
@@ -20,12 +22,14 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QKeyEvent,
     QLinearGradient,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPen,
     QRadialGradient,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -189,7 +193,7 @@ class ToggleSwitch(QCheckBox):
         self._ui_scale: float = 1.0
         self._thumb_pos: float = 0.0
         self._anim = QPropertyAnimation(self, b"thumb_pos", self)
-        self._anim.setDuration(140)
+        self._anim.setDuration(95)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.toggled.connect(self._animate_thumb)
 
@@ -284,15 +288,49 @@ class ToggleSwitch(QCheckBox):
 
 
 class TonalToggleChip(QCheckBox):
-    """Compact borderless toggle chip with a subtle seafoam-teal status dot when active."""
+    """Compact borderless toggle chip with smoothly animated tonal fill and status dot."""
 
     def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._hovered = False
         self._ui_scale: float = 1.0
+        self._check_pos: float = 0.0
+        self._anim = QPropertyAnimation(self, b"check_pos", self)
+        self._anim.setDuration(95)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.toggled.connect(self._animate_check)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setFixedHeight(34)
+
+    def _get_check_pos(self) -> float:
+        return self._check_pos
+
+    def _set_check_pos(self, val: float) -> None:
+        self._check_pos = float(val)
+        self.update()
+
+    check_pos = Property(float, _get_check_pos, _set_check_pos)
+
+    def _animate_check(self, checked: bool) -> None:
+        target = 1.0 if checked else 0.0
+        if not self.isVisible():
+            self._anim.stop()
+            self._check_pos = target
+            self.update()
+            return
+        self._anim.stop()
+        self._anim.setStartValue(self._check_pos)
+        self._anim.setEndValue(target)
+        self._anim.start()
+
+    def setChecked(self, checked: bool) -> None:
+        super().setChecked(checked)
+        target = 1.0 if checked else 0.0
+        if not self.isVisible():
+            self._anim.stop()
+            self._check_pos = target
+            self.update()
 
     def set_ui_scale(self, scale: float) -> None:
         self._ui_scale = normalize_ui_scale(scale)
@@ -319,24 +357,36 @@ class TonalToggleChip(QCheckBox):
         fm = QFontMetrics(f)
         return QSize(fm.horizontalAdvance(self.text()) + round(28 * s), max(28, round(34 * s)))
 
+    @staticmethod
+    def _lerp_color(c0: QColor, c1: QColor, t: float) -> QColor:
+        u = max(0.0, min(1.0, float(t)))
+        return QColor(
+            int(round(c0.red() + (c1.red() - c0.red()) * u)),
+            int(round(c0.green() + (c1.green() - c0.green()) * u)),
+            int(round(c0.blue() + (c1.blue() - c0.blue()) * u)),
+            int(round(c0.alpha() + (c1.alpha() - c0.alpha()) * u)),
+        )
+
     def paintEvent(self, _event: Any) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         s = self._ui_scale
         checked = self.isChecked()
+        t = self._check_pos
 
-        if checked:
-            bg = QColor(PALETTE["surface_hover"] if self._hovered else PALETTE["surface"])
-            txt = QColor(PALETTE["text"])
-            dot = QColor(PALETTE["accent"])
-        else:
-            bg = QColor(PALETTE["card"] if self._hovered else PALETTE["well"])
-            if not self._hovered:
-                bg = QColor(255, 255, 255, 8)
-            txt = QColor(PALETTE["text"] if self._hovered else PALETTE["text_muted"])
-            dot = QColor(PALETTE["text_disabled"])
-            dot.setAlpha(130)
+        bg_off = QColor(PALETTE["card"]) if self._hovered else QColor(255, 255, 255, 8)
+        bg_on = QColor(PALETTE["surface_hover"] if self._hovered else PALETTE["surface"])
+        bg = self._lerp_color(bg_off, bg_on, t)
+
+        txt_off = QColor(PALETTE["text"] if self._hovered else PALETTE["text_muted"])
+        txt_on = QColor(PALETTE["text"])
+        txt = self._lerp_color(txt_off, txt_on, t)
+
+        dot_off = QColor(PALETTE["text_disabled"])
+        dot_off.setAlpha(130)
+        dot_on = QColor(PALETTE["accent"])
+        dot = self._lerp_color(dot_off, dot_on, t)
 
         if not self.isEnabled():
             txt = QColor(PALETTE["text_disabled"])
@@ -346,10 +396,11 @@ class TonalToggleChip(QCheckBox):
         p.setBrush(bg)
         p.drawRoundedRect(r, 8.0 * s, 8.0 * s)
 
-        # Status dot
+        # Status dot (subtle pulse growth when active)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(dot)
-        p.drawEllipse(QPointF(r.left() + 12.0 * s, r.center().y()), 3.2 * s, 3.2 * s)
+        dot_r = (2.8 + 0.5 * t) * s
+        p.drawEllipse(QPointF(r.left() + 12.0 * s, r.center().y()), dot_r, dot_r)
 
         # Text
         f = _px_font(self.font(), max(10, round(13 * s)), QFont.Weight.DemiBold if checked else QFont.Weight.Medium)
@@ -363,7 +414,18 @@ class TonalToggleChip(QCheckBox):
 
 
 class SleekSlider(QSlider):
-    """Apple-style hairline slider supporting instant click-to-jump and double-click reset."""
+    """Apple-style hairline slider supporting instant click-to-jump, smooth drag, and double-click reset."""
+
+    _COMMIT_KEYS = (
+        Qt.Key.Key_Left,
+        Qt.Key.Key_Right,
+        Qt.Key.Key_Up,
+        Qt.Key.Key_Down,
+        Qt.Key.Key_PageUp,
+        Qt.Key.Key_PageDown,
+        Qt.Key.Key_Home,
+        Qt.Key.Key_End,
+    )
 
     def __init__(
         self,
@@ -373,26 +435,98 @@ class SleekSlider(QSlider):
     ) -> None:
         super().__init__(orientation, parent)
         self._default_value = default_value
+        self._dragging = False
+        self._wheel_commit_timer = QTimer(self)
+        self._wheel_commit_timer.setSingleShot(True)
+        self._wheel_commit_timer.setInterval(180)
+        self._wheel_commit_timer.timeout.connect(self._on_wheel_commit)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def _on_wheel_commit(self) -> None:
+        if not self._dragging and not self.isSliderDown():
+            self.sliderReleased.emit()
+
+    def _value_from_x(self, x: float) -> int:
+        span = max(1, self.width() - 14)
+        pos = max(0.0, min(float(span), float(x) - 7.0))
+        return int(
+            QStyle.sliderValueFromPosition(
+                self.minimum(),
+                self.maximum(),
+                int(round(pos)),
+                span,
+                self.invertedAppearance(),
+            )
+        )
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self.orientation() == Qt.Orientation.Horizontal:
-            span = max(1, self.width() - 14)
-            pos = max(0.0, min(float(span), float(event.position().x()) - 7.0))
-            val = QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), int(round(pos)), span)
-            self.setValue(val)
+            self._wheel_commit_timer.stop()
+            self._dragging = True
             self.setSliderDown(True)
+            val = self._value_from_x(event.position().x())
+            self.setValue(val)
+            self.sliderMoved.emit(val)
             event.accept()
             return
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._dragging and self.orientation() == Qt.Orientation.Horizontal:
+            val = self._value_from_x(event.position().x())
+            if val != self.value():
+                self.setValue(val)
+            self.sliderMoved.emit(val)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self._dragging and event.button() == Qt.MouseButton.LeftButton:
+            val = self._value_from_x(event.position().x())
+            if val != self.value():
+                self.setValue(val)
+            self._dragging = False
+            if self.isSliderDown():
+                self.setSliderDown(False)
+            else:
+                self.sliderReleased.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if self._default_value is not None and event.button() == Qt.MouseButton.LeftButton:
+            self._wheel_commit_timer.stop()
+            self._dragging = False
+            was_down = self.isSliderDown()
             self.setValue(self._default_value)
-            self.sliderReleased.emit()
+            if was_down:
+                self.setSliderDown(False)
+            else:
+                self.sliderReleased.emit()
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        if not self.hasFocus():
+            event.ignore()
+            return
+        before = self.value()
+        super().wheelEvent(event)
+        if self.value() != before and not self._dragging and not self.isSliderDown():
+            self._wheel_commit_timer.start()
+
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:
+        super().keyReleaseEvent(event)
+        if (
+            not event.isAutoRepeat()
+            and event.key() in self._COMMIT_KEYS
+            and not self._dragging
+            and not self.isSliderDown()
+        ):
+            self.sliderReleased.emit()
 
 
 class ClickToEditValueLabel(QLabel):
@@ -723,14 +857,25 @@ class TopModeBar(QWidget):
         self._ui_scale: float = 1.0
         self._anim_x: float = 0.0
         self._anim_w: float = 84.0
-        self._anim = QPropertyAnimation(self, b"thumb_x", self)
-        self._anim.setDuration(150)
+        self._anim_start_x: float = 0.0
+        self._anim_start_w: float = 84.0
+        self._anim_end_x: float = 0.0
+        self._anim_end_w: float = 84.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(105)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.valueChanged.connect(self._on_anim_step)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setFixedHeight(40)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+
+    def _on_anim_step(self, val: Any) -> None:
+        t = max(0.0, min(1.0, float(val)))
+        self._anim_x = self._anim_start_x + (self._anim_end_x - self._anim_start_x) * t
+        self._anim_w = self._anim_start_w + (self._anim_end_w - self._anim_start_w) * t
+        self.update()
 
     def set_ui_scale(self, scale: float) -> None:
         self._ui_scale = normalize_ui_scale(scale)
@@ -741,6 +886,8 @@ class TopModeBar(QWidget):
         if active_seg is not None:
             self._anim_x = active_seg.left()
             self._anim_w = active_seg.width()
+            self._anim_end_x = self._anim_x
+            self._anim_end_w = self._anim_w
         self.updateGeometry()
         self.update()
 
@@ -815,19 +962,35 @@ class TopModeBar(QWidget):
         self.update()
 
     def set_active_tab(self, tab_idx: int, inspector_open: bool = True) -> None:
-        self._active_idx = int(tab_idx)
-        self._inspector_open = bool(inspector_open)
+        new_idx = int(tab_idx)
+        new_open = bool(inspector_open)
+        same_target = (new_idx == self._active_idx and new_open == self._inspector_open)
+        self._active_idx = new_idx
+        self._inspector_open = new_open
         segs = self._segment_rects()
         target_rect = next((rect for idx, _, _, rect in segs if idx == self._active_idx), None)
         if target_rect is not None:
-            self._anim_w = target_rect.width()
+            if (
+                same_target
+                and self._anim.state() == QVariantAnimation.State.Running
+                and abs(self._anim_end_x - target_rect.left()) < 0.5
+                and abs(self._anim_end_w - target_rect.width()) < 0.5
+            ):
+                return
             if not self.isVisible() or not self._inspector_open:
                 self._anim.stop()
                 self._anim_x = target_rect.left()
+                self._anim_w = target_rect.width()
+                self._anim_end_x = self._anim_x
+                self._anim_end_w = self._anim_w
             else:
                 self._anim.stop()
-                self._anim.setStartValue(self._anim_x)
-                self._anim.setEndValue(target_rect.left())
+                self._anim_start_x = self._anim_x
+                self._anim_start_w = self._anim_w
+                self._anim_end_x = target_rect.left()
+                self._anim_end_w = target_rect.width()
+                self._anim.setStartValue(0.0)
+                self._anim.setEndValue(1.0)
                 self._anim.start()
         self.update()
 
@@ -1965,7 +2128,7 @@ class CollapsibleSection(QFrame):
         root.addWidget(self.body)
 
         self._anim = QPropertyAnimation(self.body, b"maximumHeight", self)
-        self._anim.setDuration(140)
+        self._anim.setDuration(110)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.finished.connect(self._on_anim_finished)
 
@@ -1995,9 +2158,18 @@ class CollapsibleSection(QFrame):
             self.body.setVisible(False)
             self.body.setMaximumHeight(0)
 
+    def _measure_body_height(self) -> int:
+        w = max(180, self.body.width() or self.width())
+        self.body.setMaximumHeight(16777215)
+        self.body_layout.activate()
+        h_hint = self.body.sizeHint().height()
+        h_lay = self.body_layout.sizeHint().height()
+        h_fw = self.body.heightForWidth(w) if self.body.hasHeightForWidth() else 0
+        return max(24, h_hint, h_lay, h_fw)
+
     def set_expanded(self, expanded: bool, animate: bool = False) -> None:
         target = bool(expanded)
-        if target == self._expanded and self.body.isVisible() == target:
+        if target == self._expanded and self.body.isVisible() == target and self._anim.state() != QPropertyAnimation.State.Running:
             return
         self._expanded = target
         self.header_btn.blockSignals(True)
@@ -2015,11 +2187,11 @@ class CollapsibleSection(QFrame):
                 self.body.setMaximumHeight(0)
         else:
             if target:
-                self.body.setMaximumHeight(0)
+                cur_h = max(0, self.body.height()) if self.body.isVisible() else 0
+                target_h = self._measure_body_height()
+                self.body.setMaximumHeight(cur_h)
                 self.body.setVisible(True)
-                self.body.adjustSize()
-                target_h = max(24, self.body.sizeHint().height())
-                self._anim.setStartValue(0)
+                self._anim.setStartValue(cur_h)
                 self._anim.setEndValue(target_h)
                 self._anim.start()
             else:
