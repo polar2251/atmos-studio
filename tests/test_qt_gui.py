@@ -4816,6 +4816,28 @@ class TestQtGui(unittest.TestCase):
             self.assertLess(h1, h2)
             self.assertEqual(win._preview_seq, seq_before_halo + 1)  # bumped ONLY by _request_blender_preview on release
             self.assertGreater(len(preview_calls), before_halo_rel)
+
+            # 6. Selection Outline stays ON by default across built-in example presets & smooth transitions
+            from atmos_studio.qt_gui.ui_builders import _DEV_SAMPLE_PRESETS
+
+            self.assertTrue(win.chk_selection_outline.isChecked())
+            for preset_key, preset_def in _DEV_SAMPLE_PRESETS.items():
+                for act in preset_def.get("actions", []):
+                    self.assertNotEqual(
+                        act.get("show_selection_outline"),
+                        False,
+                        f"Built-in example '{preset_key}' should not disable show_selection_outline by default",
+                    )
+
+            # TonalToggleChip has smooth check_pos animation & TopModeBar interpolates both x and width
+            self.assertTrue(hasattr(win.chk_show_legend, "_anim"))
+            self.assertTrue(hasattr(win.top_mode_bar, "_anim_end_w"))
+            win.toggle_inspector(False, animate=True)
+            self.assertFalse(win._inspector_open)
+            self.assertTrue(_process_until(self.app, lambda: win.sidebar.isHidden(), timeout_s=2.0))
+            win.toggle_inspector(True, animate=True)
+            self.assertTrue(win._inspector_open)
+            self.assertTrue(_process_until(self.app, lambda: not win.sidebar.isHidden(), timeout_s=2.0))
         finally:
             win.close()
             self.app.processEvents()

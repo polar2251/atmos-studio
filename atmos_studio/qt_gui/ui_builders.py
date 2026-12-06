@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 from pathlib import Path
 import platform
 import sys
@@ -14,6 +15,7 @@ import webbrowser
 import numpy as np
 from PySide6.QtCore import (
     QAbstractListModel,
+    QEasingCurve,
     QEvent,
     QItemSelection,
     QItemSelectionModel,
@@ -21,10 +23,12 @@ from PySide6.QtCore import (
     QObject,
     QPoint,
     QPointF,
+    QPropertyAnimation,
     QRectF,
     QSize,
     Qt,
     QTimer,
+    QVariantAnimation,
     Signal,
 )
 from PySide6.QtGui import (
@@ -48,6 +52,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDoubleSpinBox,
     QFrame,
+    QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -173,7 +178,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "VdW · Metallic · Z-Fade · Slice Z=65% · Legend",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Van der Waals", "bonds": "none", "texture": "Metallic", "z_depth_fade": True, "slice_mode": "z", "slice_depth": 0.65},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": False},
         ],
     },
@@ -181,7 +185,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "VdW · Glossy · H-Bonds · Depth Fog · Legend",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Van der Waals", "bonds": "none", "texture": "Glossy", "show_hbonds": True, "depth_fog": True},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": False},
         ],
     },
@@ -189,7 +192,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "Ball & Stick (Auto/Bicolor) · Side View · Zoom 1.25× · Bokeh O",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "bond_color": "bicolor"},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_camera", "preset": "side-oblique", "zoom": 1.25},
             {"action": "set_dof", "enabled": True, "focus_elements": ["O"], "blur": 0.55},
         ],
@@ -199,7 +201,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "bond_color": "bicolor", "show_hbonds": True},
             {"action": "select_atoms", "mode": "spotlight"},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": True, "focus_elements": ["O"], "blur": 0.5},
         ],
     },
@@ -207,7 +208,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "Ball & Stick · Glossy · H-Bonds · No Cell · Legend",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "texture": "Glossy", "show_hbonds": True, "show_cell": False},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": False},
         ],
     },
@@ -216,7 +216,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "show_polyhedra": True, "poly_alpha": 0.36},
             {"action": "set_polyhedra", "enabled": True, "centers": ["Ti"], "ligands": ["O"], "alpha": 0.36},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": False},
         ],
     },
@@ -224,7 +223,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "Ball & Stick · Top c* · Lattice (a,b,c) · Tol Palette",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "palette": "tol_muted", "show_cell_vectors": True},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_camera", "preset": "c*"},
             {"action": "set_dof", "enabled": False},
         ],
@@ -233,7 +231,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "Ball & Stick · Side Oblique · 5-Frame Trajectory Bar · Legend",
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto"},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_camera", "preset": "side-oblique"},
             {"action": "set_dof", "enabled": False},
         ],
@@ -242,21 +239,18 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "summary": "Companion (.style+.view) · Site Colors · MnO6 Polyhedra · Legend",
         "actions": [
             {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "show_legend": True},
-            {"action": "set_opacity", "show_selection_outline": False},
         ],
     },
     "lips_md": {
         "summary": "Companion (.style+.view) · Depth Fog · Legend",
         "actions": [
             {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "depth_fog": True, "show_legend": True},
-            {"action": "set_opacity", "show_selection_outline": False},
         ],
     },
     "con4_sac": {
         "summary": "Companion (.style+.view) · Co Emitter Halo · Bokeh DOF · Legend",
         "actions": [
             {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "show_legend": True},
-            {"action": "set_opacity", "show_selection_outline": False},
         ],
     },
     "fe_forces_mag": {
@@ -264,7 +258,6 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         "actions": [
             {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "vectors": "forces", "vector_scale": 1.2, "show_polyhedra": True, "poly_alpha": 0.32},
             {"action": "set_polyhedra", "enabled": True, "centers": ["Fe"], "ligands": ["O"], "alpha": 0.32},
-            {"action": "set_opacity", "show_selection_outline": False},
             {"action": "set_dof", "enabled": False},
         ],
     },
@@ -1376,7 +1369,7 @@ class UiBuildersMixin:
         self.btn_toggle_inspector = VectorIconButton("inspector", "Show / Hide Right Inspector (Ctrl+\\)", size=30, parent=tb)
         self.btn_toggle_inspector.setCheckable(True)
         self.btn_toggle_inspector.setChecked(True)
-        self.btn_toggle_inspector.clicked.connect(self.toggle_inspector)
+        self.btn_toggle_inspector.clicked.connect(lambda _c=False: self.toggle_inspector(animate=True))
 
         # Keep lightweight hidden compatibility hooks verified by test suite
         self.btn_cite = QPushButton("Cite", tb)
@@ -1889,8 +1882,17 @@ class UiBuildersMixin:
         pop.show()
         pop.raise_()
 
+    def _inspector_width_bounds(self) -> tuple[int, int]:
+        s = float(getattr(self, "_ui_scale", 1.0))
+        min_w = max(284, round(316 * max(1.0, min(1.12, s))))
+        max_w = max(350, round(380 * max(1.0, s)))
+        return min_w, max_w
+
     def _clamp_inspector_splitter(self) -> None:
         if not hasattr(self, "splitter") or not hasattr(self, "sidebar"):
+            return
+        anim = getattr(self, "_inspector_anim", None)
+        if anim is not None and anim.state() == QVariantAnimation.State.Running:
             return
         if not self.sidebar.isVisible():
             return
@@ -1907,7 +1909,27 @@ class UiBuildersMixin:
             self.splitter.setSizes([max(1, total - ins_w), ins_w])
         self._last_inspector_width = ins_w
 
-    def toggle_inspector(self, visible: bool | None = None) -> None:
+    def _stop_inspector_anim(self) -> None:
+        anim = getattr(self, "_inspector_anim", None)
+        if anim is not None and anim.state() == QVariantAnimation.State.Running:
+            anim.stop()
+
+    def _finish_inspector_anim(self, target: bool) -> None:
+        if not hasattr(self, "sidebar") or not hasattr(self, "splitter"):
+            return
+        min_w, max_w = self._inspector_width_bounds()
+        self.sidebar.setMinimumWidth(min_w)
+        self.sidebar.setMaximumWidth(max_w)
+        if target:
+            self.sidebar.setVisible(True)
+            total = max(self.width(), 1024)
+            w_ins = max(min_w, min(max_w, int(self._last_inspector_width)))
+            self.splitter.setSizes([max(1, total - w_ins), w_ins])
+        else:
+            self.sidebar.setVisible(False)
+        self._reposition_canvas_overlays()
+
+    def toggle_inspector(self, visible: bool | None = None, *, animate: bool = False) -> None:
         """Show or hide the collapsible Right Inspector so the 3D viewport can take 100% width."""
         if getattr(self, "_toggling_inspector", False):
             return
@@ -1915,6 +1937,7 @@ class UiBuildersMixin:
         try:
             target = (not self._inspector_open) if visible is None else bool(visible)
             self._inspector_open = target
+            self._stop_inspector_anim()
             if not target and hasattr(self, "sidebar"):
                 fw = QApplication.focusWidget()
                 if fw is not None and (fw is self.sidebar or self.sidebar.isAncestorOf(fw)):
@@ -1927,15 +1950,55 @@ class UiBuildersMixin:
                         self.viewport.setFocus(Qt.FocusReason.OtherFocusReason)
                     else:
                         fw.clearFocus()
-            self.sidebar.setVisible(target)
             if hasattr(self, "btn_toggle_inspector"):
                 self.btn_toggle_inspector.blockSignals(True)
                 self.btn_toggle_inspector.setChecked(target)
                 self.btn_toggle_inspector.blockSignals(False)
-            if target:
-                total = max(self.width(), 1024)
-                w_ins = max(self.sidebar.minimumWidth(), min(self.sidebar.maximumWidth(), self._last_inspector_width))
-                self.splitter.setSizes([max(1, total - w_ins), w_ins])
+
+            can_animate = (
+                bool(animate)
+                and self.isVisible()
+                and os.environ.get("QT_QPA_PLATFORM", "").strip().lower() != "offscreen"
+                and hasattr(self, "sidebar")
+                and hasattr(self, "splitter")
+            )
+            min_w, max_w = self._inspector_width_bounds()
+            target_w = max(min_w, min(max_w, int(self._last_inspector_width)))
+            if can_animate:
+                cur_w = int(self.sidebar.width()) if self.sidebar.isVisible() else 0
+                start_w = cur_w
+                end_w = target_w if target else 0
+                if start_w == end_w:
+                    self._finish_inspector_anim(target)
+                else:
+                    if target and not self.sidebar.isVisible():
+                        self.sidebar.setMinimumWidth(0)
+                        self.sidebar.setMaximumWidth(max(1, start_w))
+                        self.sidebar.setVisible(True)
+                    else:
+                        self.sidebar.setMinimumWidth(0)
+                        self.sidebar.setMaximumWidth(max(0, start_w))
+                    anim = QVariantAnimation(self)
+                    anim.setDuration(145)
+                    anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+                    anim.setStartValue(float(start_w))
+                    anim.setEndValue(float(end_w))
+
+                    def _step_w(val: Any) -> None:
+                        w = max(0, int(round(float(val))))
+                        self.sidebar.setMinimumWidth(w)
+                        self.sidebar.setMaximumWidth(w)
+                        total_w = max(1, sum(self.splitter.sizes()) or self.width())
+                        self.splitter.setSizes([max(1, total_w - w), w])
+                        self._reposition_canvas_overlays()
+
+                    anim.valueChanged.connect(_step_w)
+                    anim.finished.connect(lambda tgt=target: self._finish_inspector_anim(tgt))
+                    self._inspector_anim = anim
+                    anim.start()
+            else:
+                self._finish_inspector_anim(target)
+
             self._sync_top_nav_pills()
             self._sync_bottom_pills()
         finally:
@@ -1943,10 +2006,55 @@ class UiBuildersMixin:
 
     def _on_nav_mode_clicked(self, tab_idx: int) -> None:
         if not self._inspector_open:
-            self.toggle_inspector(True)
+            self.toggle_inspector(True, animate=True)
+        prev_idx = self.tabs.currentIndex()
         self.tabs.setCurrentIndex(tab_idx)
-        self._sync_top_nav_pills()
-        self._sync_bottom_pills()
+        if prev_idx == tab_idx:
+            self._sync_top_nav_pills()
+            self._sync_bottom_pills()
+
+    def _animate_tab_fade_in(self, idx: int) -> None:
+        if (
+            not self.isVisible()
+            or not self._inspector_open
+            or os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen"
+            or not hasattr(self, "tabs")
+        ):
+            return
+        prev_anim = getattr(self, "_tab_fade_anim", None)
+        if prev_anim is not None and prev_anim.state() == QPropertyAnimation.State.Running:
+            prev_anim.stop()
+        prev_w = getattr(self, "_tab_fade_widget", None)
+        if prev_w is not None:
+            try:
+                prev_w.setGraphicsEffect(None)
+            except RuntimeError:
+                pass
+            self._tab_fade_widget = None
+        page = self.tabs.widget(idx)
+        if page is None:
+            return
+        eff = QGraphicsOpacityEffect(page)
+        eff.setOpacity(0.35)
+        page.setGraphicsEffect(eff)
+        self._tab_fade_widget = page
+        anim = QPropertyAnimation(eff, b"opacity", self)
+        anim.setDuration(115)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim.setStartValue(0.35)
+        anim.setEndValue(1.0)
+
+        def _cleanup(w: QWidget = page) -> None:
+            if getattr(self, "_tab_fade_widget", None) is w:
+                self._tab_fade_widget = None
+            try:
+                w.setGraphicsEffect(None)
+            except RuntimeError:
+                pass
+
+        anim.finished.connect(_cleanup)
+        self._tab_fade_anim = anim
+        anim.start()
 
     def _sync_top_nav_pills(self) -> None:
         if not hasattr(self, "top_mode_bar"):
@@ -3011,6 +3119,7 @@ class UiBuildersMixin:
     def _on_main_tab_changed(self, idx: int) -> None:
         self._sync_top_nav_pills()
         self._sync_bottom_pills()
+        self._animate_tab_fade_in(idx)
         if idx == 1 and self._structure_cache is not None:
             self._refresh_atom_list()
         if idx == 3 and not self._ai_auth_probed_once:
