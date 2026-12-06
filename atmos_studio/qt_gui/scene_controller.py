@@ -6,6 +6,7 @@ from collections import Counter
 import copy
 import html
 import json
+import math
 from pathlib import Path
 import sys
 import threading
@@ -30,11 +31,14 @@ from atmos_studio.core import (
     compute_atom_alphas,
     compute_depth_fade_alphas,
     compute_selection_measurement,
+    DEFAULT_MAGMOM_COLOR,
+    DEFAULT_VECTOR_COLOR,
     extract_input_path,
     find_neighbor_atoms,
     format_input_display,
     JOURNAL_PRESETS,
     MATERIAL_FINISH_PRESETS,
+    resolve_vector_field_from_structure,
     SchemaValidationError,
     upgrade_legacy_dict,
     validate_style_dict,
@@ -218,6 +222,16 @@ class SceneControllerMixin:
                 self._light_custom_color = ""
                 self._refresh_light_source_ui()
 
+        vec_cfg = style_dict.get("vectors")
+        if is_explicit_style:
+            self._loaded_style_had_vectors = isinstance(vec_cfg, dict)
+        elif isinstance(vec_cfg, dict):
+            self._loaded_style_had_vectors = True
+        if isinstance(vec_cfg, dict):
+            self._apply_vectors_style_dict(vec_cfg, partial=not is_explicit_style)
+        elif is_explicit_style:
+            self._apply_vectors_style_dict(None, partial=False)
+
     def _apply_loaded_view_state(self, view_path_str: str) -> None:
         """Sync GUI resolution, DOF controls, and PERSP overlay behavior from a ``view.json`` file."""
         vp_file = Path(view_path_str).expanduser()
@@ -289,6 +303,7 @@ class SceneControllerMixin:
                 eff_view = str(comp_view)
         self._pending_view_path = eff_view if eff_view else ""
         self._pending_dev_preset_actions = None
+        self._pending_ai_actions_after_inspect = None
         self._active_dev_sample_key = ""
         self._refresh_dev_presets_card("")
         self._schedule_inspect()
@@ -506,6 +521,8 @@ class SceneControllerMixin:
         if req_seq != self._inspect_seq or (cur_path and cur_path != req_path):
             return
         if err or not frames_obj:
+            self._pending_dev_preset_actions = None
+            self._pending_ai_actions_after_inspect = None
             if not self._busy and hasattr(self, "render_progress"):
                 self.render_progress.hide()
             self._flash_status(summary, 3600)
@@ -524,6 +541,8 @@ class SceneControllerMixin:
         self._style_light_entries = []
         self._light_custom_color = ""
         self._ai_style_overrides.clear()
+        self._loaded_style_had_vectors = False
+        self._apply_vectors_style_dict(None, partial=False)
         self._annotations.clear()
         self._custom_atom_colors.clear()
         self._custom_atom_materials.clear()
@@ -536,6 +555,7 @@ class SceneControllerMixin:
         self._trajectory_index = 0
         self._base_structure_cache = dict(frames[0])
         self._structure_cache = dict(frames[0])
+        self._refresh_vector_sources_combo()
         self._structure_version += 1
         self._written_struct_version = -1
         self._struct_edit_seq += 1
@@ -587,6 +607,14 @@ class SceneControllerMixin:
         self._pending_dev_preset_actions = None
         if pending_preset:
             self.apply_ai_actions(pending_preset)
+        pending_ai = getattr(self, "_pending_ai_actions_after_inspect", None)
+        self._pending_ai_actions_after_inspect = None
+        if pending_ai:
+            try:
+                self.apply_ai_actions(pending_ai)
+            except Exception as exc:
+                self._last_error_message = str(exc)
+                self._flash_status(f"Post-load action failed: {exc}", 3600)
         if not self._busy:
             self._flash_status(f"Loaded {Path(req_path).name} (GL 3D ready)", 1800)
         else:
@@ -686,13 +714,24 @@ class SceneControllerMixin:
         if hasattr(self, "chk_depth_fog") and self.chk_depth_fog.isChecked():
             data.setdefault("overlays", {})["depth_fog"] = True
         if hasattr(self, "combo_vectors"):
-            v_mode = self.combo_vectors.currentText().strip().lower()
-            v_scale = round(self.slider_vector_scale.value() / 100.0, 2) if hasattr(self, "slider_vector_scale") else 1.0
-            if v_mode != "none" or abs(v_scale - 1.0) > 0.01:
+            had_base_vectors = isinstance(data.get("vectors"), dict)
+            if self._has_nondefault_vectors_ui() or had_base_vectors or bool(getattr(self, "_loaded_style_had_vectors", False)):
                 vec_cfg = data.setdefault("vectors", {})
                 if isinstance(vec_cfg, dict):
-                    vec_cfg["mode"] = v_mode
-                    vec_cfg["scale"] = v_scale
+                    cur_v = self._current_vectors_cfg()
+                    vec_cfg.update(cur_v)
+                    if "color" not in cur_v:
+                        vec_cfg.pop("color", None)
+                    if "shaft_radius" not in cur_v:
+                        vec_cfg.pop("shaft_radius", None)
+                    if "head_radius" not in cur_v:
+                        vec_cfg.pop("head_radius", None)
+                    if "vmin" not in cur_v:
+                        vec_cfg.pop("vmin", None)
+                    if "vmax" not in cur_v:
+                        vec_cfg.pop("vmax", None)
+                    if "source" not in cur_v:
+                        vec_cfg.pop("source", None)
         if hasattr(self, "chk_show_cell"):
             data.setdefault("cell", {})["enabled"] = bool(self.chk_show_cell.isChecked())
         if self._key_light_azimuth is not None and self._key_light_elevation is not None:
@@ -724,7 +763,12 @@ class SceneControllerMixin:
         if self._crop_z_mode == "auto":
             return (2.0, 4.0)
         if self._crop_z_mode == "custom":
-            parts = [float(x.strip()) for x in self._crop_z_custom.split(",") if x.strip()]
+            try:
+                parts = [float(x.strip()) for x in self._crop_z_custom.split(",") if x.strip()]
+            except ValueError:
+                return None
+            if not all(math.isfinite(v) for v in parts):
+                return None
             if len(parts) == 1:
                 return (parts[0], parts[0])
             if len(parts) == 2:
@@ -1045,9 +1089,10 @@ class SceneControllerMixin:
             self._preview_seq += 1
             self._raw_preview_pil = None
             self.viewport.clear_blender_preview()
+            has_vecs = self._is_vp_vectors_active()
             self.viewport.mark_dirty(
                 atoms=True,
-                bonds=len(self._vp_scene.bond_i) > 0,
+                bonds=bool(len(self._vp_scene.bond_i) > 0 or has_vecs),
                 glows=bool(self._vp_scene.light_sources),
             )
             self.viewport.update()
@@ -1078,22 +1123,555 @@ class SceneControllerMixin:
             self._annotations = copy.deepcopy(getattr(self._vp_scene, "annotations", []))
             self._record_history_snapshot()
 
+    def _refresh_vector_sources_combo(self, *, preserve_existing: bool = False) -> None:
+        if not hasattr(self, "combo_vectors"):
+            return
+        cur = self.combo_vectors.currentText().strip()
+        std_items = ["none", "forces", "magmoms", "momenta", "displacement"]
+        std_low = {s.lower() for s in std_items}
+        custom_items: list[str] = []
+        if preserve_existing:
+            for i in range(self.combo_vectors.count()):
+                ks = self.combo_vectors.itemText(i).strip()
+                if ks and ks.lower() not in std_low and ks not in custom_items:
+                    custom_items.append(ks)
+        frames_to_scan: list[dict[str, Any]] = []
+        if isinstance(self._structure_cache, dict):
+            frames_to_scan.append(self._structure_cache)
+        if not preserve_existing and isinstance(getattr(self, "_trajectory_frames", None), list):
+            frames_to_scan.extend(f for f in self._trajectory_frames if isinstance(f, dict))
+        for src_frame in frames_to_scan:
+            nested = src_frame.get("vectors")
+            if isinstance(nested, dict):
+                for k in nested.keys():
+                    ks = str(k).strip()
+                    if ks and ks.lower() not in std_low and ks not in custom_items:
+                        custom_items.append(ks)
+        all_items = std_items + sorted(custom_items)
+        self.combo_vectors.blockSignals(True)
+        self.combo_vectors.clear()
+        self.combo_vectors.addItems(all_items)
+        if cur:
+            idx = self.combo_vectors.findText(cur, Qt.MatchFlag.MatchFixedString)
+            if idx >= 0:
+                self.combo_vectors.setCurrentIndex(idx)
+            else:
+                self.combo_vectors.setCurrentIndex(0)
+        self.combo_vectors.blockSignals(False)
+
+    def _refresh_vector_color_btn(self) -> None:
+        if not hasattr(self, "btn_vector_color"):
+            return
+        hx = str(getattr(self, "_vector_custom_color", "") or "").strip()
+        if hx.startswith("#") and len(hx) == 7:
+            self.btn_vector_color.setText(hx.upper())
+            self.btn_vector_color.setStyleSheet(f"border-left: 6px solid {hx.upper()};")
+        else:
+            self.btn_vector_color.setText("Auto")
+            self.btn_vector_color.setStyleSheet("")
+
+    @staticmethod
+    def _parse_optional_float(widget: Any) -> float | None:
+        if widget is None:
+            return None
+        txt = str(widget.text() or "").strip()
+        if not txt:
+            return None
+        try:
+            val = float(txt)
+        except ValueError:
+            return None
+        return val if np.isfinite(val) else None
+
+    @staticmethod
+    def _format_vector_scale_label(val: float) -> str:
+        if abs(val - round(val, 2)) < 1e-6 and 0.01 <= val < 100.0:
+            return f"{val:.2f}×"
+        return f"{val:.4g}×"
+
+    @staticmethod
+    def _format_vector_radius_label(val: float) -> str:
+        if abs(val - round(val, 2)) < 1e-6 and 0.01 <= val < 100.0:
+            return f"{val:.2f} Å"
+        return f"{val:.4g} Å"
+
+    def _has_nondefault_vectors_ui(self) -> bool:
+        if not hasattr(self, "combo_vectors"):
+            return False
+        if self.combo_vectors.currentText().strip().lower() != "none":
+            return True
+        ex_sc = getattr(self, "_vector_exact_scale", None)
+        if ex_sc is not None:
+            if abs(float(ex_sc) - 1.0) > 1e-12:
+                return True
+        elif hasattr(self, "slider_vector_scale") and self.slider_vector_scale.value() != 100:
+            return True
+        if hasattr(self, "combo_vector_norm") and self.combo_vector_norm.currentText().strip().lower() != "median":
+            return True
+        if hasattr(self, "combo_vector_anchor") and self.combo_vector_anchor.currentText().strip().lower() != "tail":
+            return True
+        ex_mn = getattr(self, "_vector_exact_min_norm", None)
+        if ex_mn is not None:
+            if abs(float(ex_mn) - 0.001) > 1e-12:
+                return True
+        elif hasattr(self, "spin_vector_min_norm") and abs(float(self.spin_vector_min_norm.value()) - 0.001) > 1e-4:
+            return True
+        ex_ml = getattr(self, "_vector_exact_max_len", None)
+        if ex_ml is not None:
+            if abs(float(ex_ml) - 3.5) > 1e-12:
+                return True
+        elif hasattr(self, "spin_vector_max_len") and abs(float(self.spin_vector_max_len.value()) - 3.5) > 1e-2:
+            return True
+        if getattr(self, "_vector_exact_shaft_radius", None) is not None:
+            return True
+        if getattr(self, "_vector_exact_head_radius", None) is not None:
+            return True
+        ex_hf = getattr(self, "_vector_exact_head_fraction", None)
+        if ex_hf is not None:
+            if abs(float(ex_hf) - 0.28) > 1e-12:
+                return True
+        elif hasattr(self, "slider_vector_head_fraction") and self.slider_vector_head_fraction.value() != 28:
+            return True
+        if str(getattr(self, "_vector_custom_color", "") or "").strip():
+            return True
+        if hasattr(self, "combo_vector_colormap") and self.combo_vector_colormap.currentText().strip().lower() != "none":
+            return True
+        if self._parse_optional_float(getattr(self, "edit_vector_vmin", None)) is not None:
+            return True
+        if self._parse_optional_float(getattr(self, "edit_vector_vmax", None)) is not None:
+            return True
+        return False
+
+    def _current_vectors_cfg(self) -> dict[str, Any]:
+        raw_src = self.combo_vectors.currentText().strip() if hasattr(self, "combo_vectors") else "none"
+        low_src = raw_src.lower() or "none"
+        ex_sc = getattr(self, "_vector_exact_scale", None)
+        if ex_sc is not None:
+            eff_scale = float(ex_sc)
+        elif hasattr(self, "slider_vector_scale"):
+            eff_scale = round(self.slider_vector_scale.value() / 100.0, 2)
+        else:
+            eff_scale = 1.0
+        cfg: dict[str, Any] = {
+            "enabled": low_src != "none",
+            "scale": eff_scale,
+        }
+        if low_src in ("none", "forces", "magmoms", "momenta", "displacement"):
+            cfg["mode"] = low_src
+        else:
+            cfg["mode"] = "custom"
+            cfg["source"] = raw_src
+        if hasattr(self, "combo_vector_norm"):
+            cfg["normalization"] = self.combo_vector_norm.currentText().strip().lower() or "median"
+        if hasattr(self, "combo_vector_anchor"):
+            cfg["anchor"] = self.combo_vector_anchor.currentText().strip().lower() or "tail"
+        ex_mn = getattr(self, "_vector_exact_min_norm", None)
+        if ex_mn is not None:
+            cfg["min_norm"] = float(ex_mn)
+        elif hasattr(self, "spin_vector_min_norm"):
+            cfg["min_norm"] = round(max(0.0, float(self.spin_vector_min_norm.value())), 4)
+        ex_ml = getattr(self, "_vector_exact_max_len", None)
+        if ex_ml is not None:
+            cfg["max_len"] = float(ex_ml)
+        elif hasattr(self, "spin_vector_max_len"):
+            cfg["max_len"] = round(max(0.10, float(self.spin_vector_max_len.value())), 2)
+        ex_sr = getattr(self, "_vector_exact_shaft_radius", None)
+        if ex_sr is not None:
+            cfg["shaft_radius"] = float(ex_sr)
+        ex_hr = getattr(self, "_vector_exact_head_radius", None)
+        if ex_hr is not None:
+            cfg["head_radius"] = float(ex_hr)
+        ex_hf = getattr(self, "_vector_exact_head_fraction", None)
+        if ex_hf is not None:
+            cfg["head_fraction"] = float(ex_hf)
+        elif hasattr(self, "slider_vector_head_fraction"):
+            cfg["head_fraction"] = round(max(0.05, min(0.95, self.slider_vector_head_fraction.value() / 100.0)), 2)
+        hx = str(getattr(self, "_vector_custom_color", "") or "").strip()
+        if hx.startswith("#") and len(hx) == 7:
+            cfg["color"] = hx.upper()
+        if hasattr(self, "combo_vector_colormap"):
+            cfg["colormap"] = self.combo_vector_colormap.currentText().strip().lower() or "none"
+        vmin = self._parse_optional_float(getattr(self, "edit_vector_vmin", None))
+        vmax = self._parse_optional_float(getattr(self, "edit_vector_vmax", None))
+        if vmin is not None and vmax is not None and vmax < vmin:
+            vmax = vmin
+            edit_vmax = getattr(self, "edit_vector_vmax", None)
+            if edit_vmax is not None:
+                edit_vmax.blockSignals(True)
+                edit_vmax.setText(str(vmax))
+                edit_vmax.blockSignals(False)
+        if vmin is not None:
+            cfg["vmin"] = float(vmin)
+        if vmax is not None:
+            cfg["vmax"] = float(vmax)
+        return cfg
+
+    def _apply_vectors_style_dict(self, vec_cfg: dict[str, Any] | None, *, partial: bool = False) -> None:
+        if not hasattr(self, "combo_vectors"):
+            return
+        cfg = vec_cfg if isinstance(vec_cfg, dict) else {}
+        widgets = [
+            w
+            for w in (
+                self.combo_vectors,
+                getattr(self, "slider_vector_scale", None),
+                getattr(self, "combo_vector_norm", None),
+                getattr(self, "combo_vector_anchor", None),
+                getattr(self, "spin_vector_min_norm", None),
+                getattr(self, "spin_vector_max_len", None),
+                getattr(self, "slider_vector_shaft_radius", None),
+                getattr(self, "slider_vector_head_radius", None),
+                getattr(self, "slider_vector_head_fraction", None),
+                getattr(self, "combo_vector_colormap", None),
+                getattr(self, "edit_vector_vmin", None),
+                getattr(self, "edit_vector_vmax", None),
+            )
+            if w is not None
+        ]
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            if not partial or any(k in cfg for k in ("enabled", "mode", "source")):
+                enabled = cfg.get("enabled")
+                mode = str(cfg.get("mode", "none" if not partial else "") or "").strip().lower()
+                source = str(cfg.get("source") or "").strip()
+                if enabled is False or (enabled is None and mode == "none"):
+                    target_sel = "none"
+                elif source:
+                    target_sel = source
+                elif mode in ("forces", "momenta", "magmoms", "displacement"):
+                    target_sel = mode
+                elif mode == "custom":
+                    nested_v = self._structure_cache.get("vectors") if isinstance(self._structure_cache, dict) else None
+                    if isinstance(nested_v, dict) and nested_v:
+                        target_sel = str(next(iter(nested_v.keys())))
+                    else:
+                        target_sel = "none"
+                elif enabled is True and partial:
+                    cur_txt = self.combo_vectors.currentText().strip()
+                    if cur_txt and cur_txt.lower() != "none":
+                        target_sel = cur_txt
+                    else:
+                        nested_v = self._structure_cache.get("vectors") if isinstance(self._structure_cache, dict) else None
+                        target_sel = str(next(iter(nested_v.keys()))) if (isinstance(nested_v, dict) and nested_v) else "none"
+                else:
+                    target_sel = "none"
+                idx = self.combo_vectors.findText(target_sel, Qt.MatchFlag.MatchFixedString)
+                if idx < 0 and target_sel and target_sel.lower() != "none":
+                    self.combo_vectors.addItem(target_sel)
+                    idx = self.combo_vectors.findText(target_sel, Qt.MatchFlag.MatchFixedString)
+                self.combo_vectors.setCurrentIndex(max(0, idx))
+
+            if not partial or "scale" in cfg:
+                if "scale" in cfg and cfg["scale"] is not None:
+                    sc_f = max(1e-12, float(cfg["scale"]))
+                    self._vector_exact_scale = sc_f
+                    v_scale = max(20, min(300, int(round(max(0.2, min(3.0, sc_f)) * 100.0))))
+                    self.slider_vector_scale.setValue(v_scale)
+                    self.lbl_vector_scale.setText(self._format_vector_scale_label(sc_f))
+                else:
+                    self._vector_exact_scale = None
+                    self.slider_vector_scale.setValue(100)
+                    self.lbl_vector_scale.setText("1.00×")
+
+            if hasattr(self, "combo_vector_norm") and (not partial or "normalization" in cfg):
+                n_val = str(cfg.get("normalization", "median") or "median").strip().lower()
+                ni = self.combo_vector_norm.findText(n_val, Qt.MatchFlag.MatchFixedString)
+                self.combo_vector_norm.setCurrentIndex(max(0, ni))
+            if hasattr(self, "combo_vector_anchor") and (not partial or "anchor" in cfg):
+                a_val = str(cfg.get("anchor", "tail") or "tail").strip().lower()
+                ai = self.combo_vector_anchor.findText(a_val, Qt.MatchFlag.MatchFixedString)
+                self.combo_vector_anchor.setCurrentIndex(max(0, ai))
+            if hasattr(self, "spin_vector_min_norm") and (not partial or "min_norm" in cfg):
+                if "min_norm" in cfg and cfg["min_norm"] is not None:
+                    mn_f = max(0.0, float(cfg["min_norm"]))
+                    self._vector_exact_min_norm = mn_f
+                    self.spin_vector_min_norm.setValue(max(0.0, min(100.0, mn_f)))
+                else:
+                    self._vector_exact_min_norm = None
+                    self.spin_vector_min_norm.setValue(0.001)
+            if hasattr(self, "spin_vector_max_len") and (not partial or "max_len" in cfg):
+                if "max_len" in cfg and cfg["max_len"] is not None:
+                    ml_f = max(1e-12, float(cfg["max_len"]))
+                    self._vector_exact_max_len = ml_f
+                    self.spin_vector_max_len.setValue(max(0.10, min(50.0, ml_f)))
+                else:
+                    self._vector_exact_max_len = None
+                    self.spin_vector_max_len.setValue(3.5)
+            if hasattr(self, "slider_vector_shaft_radius") and (not partial or "shaft_radius" in cfg):
+                if "shaft_radius" in cfg and cfg["shaft_radius"] is not None:
+                    sr_f = max(1e-6, float(cfg["shaft_radius"]))
+                    self._vector_exact_shaft_radius = sr_f
+                    sr = max(2, min(30, int(round(max(0.02, min(0.30, sr_f)) * 100.0))))
+                    self.slider_vector_shaft_radius.setValue(sr)
+                    self.lbl_vector_shaft_radius.setText(self._format_vector_radius_label(sr_f))
+                else:
+                    self._vector_exact_shaft_radius = None
+                    self.slider_vector_shaft_radius.setValue(10)
+                    self.lbl_vector_shaft_radius.setText("Auto")
+            if hasattr(self, "slider_vector_head_radius") and (not partial or "head_radius" in cfg):
+                if "head_radius" in cfg and cfg["head_radius"] is not None:
+                    hr_f = max(1e-6, float(cfg["head_radius"]))
+                    self._vector_exact_head_radius = hr_f
+                    hr = max(4, min(60, int(round(max(0.04, min(0.60, hr_f)) * 100.0))))
+                    self.slider_vector_head_radius.setValue(hr)
+                    self.lbl_vector_head_radius.setText(self._format_vector_radius_label(hr_f))
+                else:
+                    self._vector_exact_head_radius = None
+                    self.slider_vector_head_radius.setValue(20)
+                    self.lbl_vector_head_radius.setText("Auto")
+            if hasattr(self, "slider_vector_head_fraction") and (not partial or "head_fraction" in cfg):
+                if "head_fraction" in cfg and cfg["head_fraction"] is not None:
+                    hf_f = max(1e-9, min(1.0 - 1e-9, float(cfg["head_fraction"])))
+                    self._vector_exact_head_fraction = hf_f
+                    hf = max(10, min(60, int(round(max(0.10, min(0.60, hf_f)) * 100.0))))
+                    self.slider_vector_head_fraction.setValue(hf)
+                    pct = hf_f * 100.0
+                    self.lbl_vector_head_fraction.setText(
+                        f"{int(round(pct))}%" if abs(pct - round(pct)) < 1e-4 else f"{pct:.3g}%"
+                    )
+                else:
+                    self._vector_exact_head_fraction = None
+                    self.slider_vector_head_fraction.setValue(28)
+                    self.lbl_vector_head_fraction.setText("28%")
+            if not partial or "color" in cfg:
+                raw_col = str(cfg.get("color", "") or "").strip().upper()
+                self._vector_custom_color = raw_col if (raw_col.startswith("#") and len(raw_col) == 7) else ""
+                self._refresh_vector_color_btn()
+            if hasattr(self, "combo_vector_colormap") and (not partial or "colormap" in cfg):
+                cm_val = str(cfg.get("colormap", "none") or "none").strip().lower()
+                ci = self.combo_vector_colormap.findText(cm_val, Qt.MatchFlag.MatchFixedString)
+                self.combo_vector_colormap.setCurrentIndex(max(0, ci))
+            if hasattr(self, "edit_vector_vmin") and (not partial or "vmin" in cfg):
+                vmin = cfg.get("vmin")
+                self.edit_vector_vmin.setText("" if vmin is None else str(vmin))
+            if hasattr(self, "edit_vector_vmax") and (not partial or "vmax" in cfg):
+                vmax = cfg.get("vmax")
+                self.edit_vector_vmax.setText("" if vmax is None else str(vmax))
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+
+    def _is_vp_vectors_active(self) -> bool:
+        if self._vp_scene is None or getattr(self._vp_scene, "vectors", None) is None:
+            return False
+        if not bool(getattr(self._vp_scene, "vector_enabled", False)):
+            return False
+        vm = str(getattr(self._vp_scene, "vector_mode", "none") or "none").strip().lower()
+        vs = str(getattr(self._vp_scene, "vector_source", "") or "").strip()
+        return vm != "none" or bool(vs)
+
+    def _mark_vector_dirty(self) -> None:
+        self._preview_seq += 1
+        self._raw_preview_pil = None
+        self.viewport.clear_blender_preview()
+        if self._is_vp_vectors_active():
+            self.viewport.mark_dirty(bonds=True, poly=True)
+            self.viewport.update()
+
     def _on_vector_scale_changed(self, val: int) -> None:
-        self.lbl_vector_scale.setText(f"{val / 100.0:.2f}×")
+        sc = round(max(1e-12, val / 100.0), 2)
+        self._vector_exact_scale = sc
+        self.lbl_vector_scale.setText(self._format_vector_scale_label(sc))
         if self._structure_cache is None:
             return
         if self._vp_scene is not None:
-            self._vp_scene.vector_scale = max(0.05, val / 100.0)
+            self._vp_scene.vector_scale = max(1e-12, sc)
+            self._mark_vector_dirty()
+
+    def _on_vector_scale_entered(self, val: float) -> None:
+        if not np.isfinite(val) or val <= 0.0:
+            return
+        sc = float(val)
+        self._vector_exact_scale = sc
+        self.slider_vector_scale.blockSignals(True)
+        self.slider_vector_scale.setValue(max(20, min(300, int(round(max(0.2, min(3.0, sc)) * 100.0)))))
+        self.slider_vector_scale.blockSignals(False)
+        self.lbl_vector_scale.setText(self._format_vector_scale_label(sc))
+        if self._structure_cache is not None and self._vp_scene is not None:
+            self._vp_scene.vector_scale = sc
+            self._mark_vector_dirty()
+        self._on_vector_scale_released()
+
+    def _on_vector_scale_reset(self) -> None:
+        self._vector_exact_scale = None
+        self.slider_vector_scale.blockSignals(True)
+        self.slider_vector_scale.setValue(100)
+        self.slider_vector_scale.blockSignals(False)
+        self.lbl_vector_scale.setText("1.00×")
+        if self._structure_cache is not None and self._vp_scene is not None:
+            self._vp_scene.vector_scale = 1.0
+            self._mark_vector_dirty()
+        self._on_vector_scale_released()
+
+    def _on_vector_shaft_radius_changed(self, val: int) -> None:
+        r = round(max(0.01, val / 100.0), 2)
+        self._vector_exact_shaft_radius = r
+        self.lbl_vector_shaft_radius.setText(self._format_vector_radius_label(r))
+        if self._structure_cache is None or self._vp_scene is None:
+            return
+        self._vp_scene.vector_shaft_radius = r
+        self._mark_vector_dirty()
+
+    def _on_vector_shaft_radius_entered(self, val: float) -> None:
+        if not np.isfinite(val) or val <= 0.0:
+            return
+        r = float(val)
+        self._vector_exact_shaft_radius = r
+        self.slider_vector_shaft_radius.blockSignals(True)
+        self.slider_vector_shaft_radius.setValue(max(2, min(30, int(round(max(0.02, min(0.30, r)) * 100.0)))))
+        self.slider_vector_shaft_radius.blockSignals(False)
+        self.lbl_vector_shaft_radius.setText(self._format_vector_radius_label(r))
+        if self._structure_cache is not None and self._vp_scene is not None:
+            self._vp_scene.vector_shaft_radius = r
+            self._mark_vector_dirty()
+        self._on_vector_scale_released()
+
+    def _on_vector_shaft_radius_reset(self) -> None:
+        self._vector_exact_shaft_radius = None
+        self.slider_vector_shaft_radius.blockSignals(True)
+        self.slider_vector_shaft_radius.setValue(10)
+        self.slider_vector_shaft_radius.blockSignals(False)
+        self.lbl_vector_shaft_radius.setText("Auto")
+        if self._structure_cache is not None and self._vp_scene is not None:
+            self._vp_scene.vector_shaft_radius = None
+            self._mark_vector_dirty()
+        self._on_vector_scale_released()
+
+    def _on_vector_head_radius_changed(self, val: int) -> None:
+        r = round(max(0.02, val / 100.0), 2)
+        self._vector_exact_head_radius = r
+        self.lbl_vector_head_radius.setText(self._format_vector_radius_label(r))
+        if self._structure_cache is None or self._vp_scene is None:
+            return
+        self._vp_scene.vector_head_radius = r
+        self._mark_vector_dirty()
+
+    def _on_vector_head_radius_entered(self, val: float) -> None:
+        if not np.isfinite(val) or val <= 0.0:
+            return
+        r = float(val)
+        self._vector_exact_head_radius = r
+        self.slider_vector_head_radius.blockSignals(True)
+        self.slider_vector_head_radius.setValue(max(4, min(60, int(round(max(0.04, min(0.60, r)) * 100.0)))))
+        self.slider_vector_head_radius.blockSignals(False)
+        self.lbl_vector_head_radius.setText(self._format_vector_radius_label(r))
+        if self._structure_cache is not None and self._vp_scene is not None:
+            self._vp_scene.vector_head_radius = r
+            self._mark_vector_dirty()
+        self._on_vector_scale_released()
+
+    def _on_vector_head_radius_reset(self) -> None:
+        self._vector_exact_head_radius = None
+        self.slider_vector_head_radius.blockSignals(True)
+        self.slider_vector_head_radius.setValue(20)
+        self.slider_vector_head_radius.blockSignals(False)
+        self.lbl_vector_head_radius.setText("Auto")
+        if self._structure_cache is not None and self._vp_scene is not None:
+            self._vp_scene.vector_head_radius = None
+            self._mark_vector_dirty()
+        self._on_vector_scale_released()
+
+    def _on_vector_head_fraction_changed(self, val: int) -> None:
+        frac = round(max(0.05, min(0.95, val / 100.0)), 2)
+        self._vector_exact_head_fraction = frac
+        self.lbl_vector_head_fraction.setText(f"{val}%")
+        if self._structure_cache is None or self._vp_scene is None:
+            return
+        self._vp_scene.vector_head_fraction = frac
+        self._mark_vector_dirty()
+
+    def _on_vector_head_fraction_entered(self, val: float) -> None:
+        if not np.isfinite(val):
+            return
+        frac = float(val) if val <= 1.0 else float(val) / 100.0
+        if not (0.0 < frac < 1.0):
+            return
+        self._vector_exact_head_fraction = frac
+        self.slider_vector_head_fraction.blockSignals(True)
+        self.slider_vector_head_fraction.setValue(max(10, min(60, int(round(max(0.10, min(0.60, frac)) * 100.0)))))
+        self.slider_vector_head_fraction.blockSignals(False)
+        pct = frac * 100.0
+        self.lbl_vector_head_fraction.setText(
+            f"{int(round(pct))}%" if abs(pct - round(pct)) < 1e-4 else f"{pct:.3g}%"
+        )
+        if self._structure_cache is not None and self._vp_scene is not None:
+            self._vp_scene.vector_head_fraction = frac
+            self._mark_vector_dirty()
+        self._on_vector_scale_released()
+
+    def _on_vector_head_fraction_reset(self) -> None:
+        self._vector_exact_head_fraction = None
+        self.slider_vector_head_fraction.blockSignals(True)
+        self.slider_vector_head_fraction.setValue(28)
+        self.slider_vector_head_fraction.blockSignals(False)
+        self.lbl_vector_head_fraction.setText("28%")
+        if self._structure_cache is not None and self._vp_scene is not None:
+            self._vp_scene.vector_head_fraction = 0.28
+            self._mark_vector_dirty()
+        self._on_vector_scale_released()
+
+    def _on_vector_min_norm_changed(self, val: float) -> None:
+        self._vector_exact_min_norm = max(0.0, float(val))
+        self._on_vector_geom_value_changed()
+
+    def _on_vector_max_len_changed(self, val: float) -> None:
+        self._vector_exact_max_len = max(1e-12, float(val))
+        self._on_vector_geom_value_changed()
+
+    def _on_vector_geom_value_changed(self, *_args: Any) -> None:
+        if self._restoring_history or self._structure_cache is None:
+            return
+        if self._vp_scene is not None:
+            ex_mn = getattr(self, "_vector_exact_min_norm", None)
+            ex_ml = getattr(self, "_vector_exact_max_len", None)
+            self._vp_scene.vector_min_norm = (
+                float(ex_mn) if ex_mn is not None else max(0.0, float(self.spin_vector_min_norm.value()))
+            )
+            self._vp_scene.vector_max_len = (
+                float(ex_ml) if ex_ml is not None else max(1e-12, float(self.spin_vector_max_len.value()))
+            )
+            self._mark_vector_dirty()
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
+    def _on_pick_vector_color(self) -> None:
+        init_col = QColor(self._vector_custom_color or DEFAULT_VECTOR_COLOR)
+        col = _win_attr("QColorDialog", QColorDialog).getColor(init_col, self, "Choose Vector Arrow Color")
+        if not col.isValid():
+            return
+        self._vector_custom_color = col.name().upper()
+        self._refresh_vector_color_btn()
+        if self._vp_scene is not None:
+            self._vp_scene.vector_color = self._vector_custom_color
             self._preview_seq += 1
             self._raw_preview_pil = None
             self.viewport.clear_blender_preview()
-            has_vecs = (
-                getattr(self._vp_scene, "vector_mode", "none") != "none"
-                and getattr(self._vp_scene, "vectors", None) is not None
-            )
-            if has_vecs:
+            if self._is_vp_vectors_active():
                 self.viewport.mark_dirty(bonds=True, poly=True)
                 self.viewport.update()
+        self._record_history_snapshot()
+        self._request_blender_preview()
+
+    def _on_reset_vector_color(self) -> None:
+        if not self._vector_custom_color:
+            return
+        self._vector_custom_color = ""
+        self._refresh_vector_color_btn()
+        if self._vp_scene is not None:
+            vm = str(getattr(self._vp_scene, "vector_mode", "none") or "none").strip().lower()
+            vs = str(getattr(self._vp_scene, "vector_source", "") or "").strip().lower()
+            self._vp_scene.vector_color = (
+                DEFAULT_MAGMOM_COLOR if (vm == "magmoms" or vs in ("magmoms", "initial_magmoms")) else DEFAULT_VECTOR_COLOR
+            )
+            self._preview_seq += 1
+            self._raw_preview_pil = None
+            self.viewport.clear_blender_preview()
+            if self._is_vp_vectors_active():
+                self.viewport.mark_dirty(bonds=True, poly=True)
+                self.viewport.update()
+        self._record_history_snapshot()
+        self._request_blender_preview()
 
     def _on_vector_scale_released(self) -> None:
         self._record_history_snapshot()
@@ -1842,10 +2420,7 @@ class SceneControllerMixin:
                 self._preview_seq += 1
                 self._raw_preview_pil = None
                 self.viewport.clear_blender_preview()
-            has_vecs = (
-                getattr(self._vp_scene, "vector_mode", "none") != "none"
-                and getattr(self._vp_scene, "vectors", None) is not None
-            )
+            has_vecs = self._is_vp_vectors_active()
             self.viewport.mark_dirty(
                 atoms=True,
                 bonds=bool(alphas_changed and (len(self._vp_scene.bond_i) > 0 or has_vecs)),
@@ -2361,10 +2936,7 @@ class SceneControllerMixin:
             self._written_struct_version = -1
             self._struct_edit_seq += 1
         self._vp_scene.dashed_pairs = [(p[0], p[1]) for p in dashed_list]
-        has_vecs = (
-            getattr(self._vp_scene, "vector_mode", "none") != "none"
-            and getattr(self._vp_scene, "vectors", None) is not None
-        )
+        has_vecs = self._is_vp_vectors_active()
         self.viewport.mark_dirty(
             bonds=bool(had_bonds or len(self._vp_scene.bond_i) > 0 or has_vecs),
             lines=bool(self.chk_hbonds.isChecked() or had_dashed),
@@ -2491,13 +3063,15 @@ class SceneControllerMixin:
         if has_cell and frame.get("origin") is not None:
             vp.origin = np.asarray(frame["origin"], dtype=np.float64)
 
-        vec_mode = getattr(vp, "vector_mode", "none")
-        had_vecs = vec_mode != "none" and getattr(vp, "vectors", None) is not None
+        if hasattr(self, "combo_vectors"):
+            self._refresh_vector_sources_combo(preserve_existing=True)
+        vec_mode = str(getattr(vp, "vector_mode", "none") or "none").strip().lower()
+        had_vecs = self._is_vp_vectors_active()
         new_vectors = None
-        if vec_mode != "none":
-            raw_v = frame.get(vec_mode)
-            if isinstance(raw_v, (list, np.ndarray)) and len(raw_v) == n:
-                new_vectors = raw_v
+        if bool(getattr(vp, "vector_enabled", False)) and (vec_mode != "none" or bool(getattr(vp, "vector_source", ""))):
+            resolved_v, _ = resolve_vector_field_from_structure(frame, vp.vector_cfg(), n)
+            if resolved_v is not None:
+                new_vectors = resolved_v
             else:
                 vp.vectors = None
 
@@ -2571,7 +3145,7 @@ class SceneControllerMixin:
             self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
 
         self._sync_selection_and_alphas(trigger_blender=False, sync_list=False)
-        has_vecs = vec_mode != "none" and getattr(vp, "vectors", None) is not None
+        has_vecs = self._is_vp_vectors_active()
         self.viewport.mark_dirty(
             atoms=True,
             bonds=bool(had_bonds or len(vp.bond_i) > 0 or had_vecs or has_vecs),

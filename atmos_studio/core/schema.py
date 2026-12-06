@@ -144,7 +144,11 @@ def _matches_json_type(value: Any, expected_type: str, path: str) -> bool:
     if expected_type == "number":
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return False
-        if not math.isfinite(float(value)):
+        try:
+            fval = float(value)
+        except OverflowError as exc:
+            raise SchemaValidationError(path, f"Numeric value overflows float64: {value!r}.") from exc
+        if not math.isfinite(fval):
             raise SchemaValidationError(path, f"Numeric value must be finite (no NaN/Inf), got {value!r}.")
         return True
     if expected_type == "null":
@@ -232,7 +236,10 @@ def _validate_node(value: Any, schema: dict[str, Any], root_schema: dict[str, An
             raise SchemaValidationError(path, f"String {value!r} does not match required pattern {schema['pattern']!r}.")
 
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        fval = float(value)
+        try:
+            fval = float(value)
+        except OverflowError as exc:
+            raise SchemaValidationError(path, f"Numeric value overflows float64: {value!r}.") from exc
         if not math.isfinite(fval):
             raise SchemaValidationError(path, f"Numeric value must be finite (no NaN/Inf), got {value!r}.")
         if "minimum" in schema and fval < float(schema["minimum"]):

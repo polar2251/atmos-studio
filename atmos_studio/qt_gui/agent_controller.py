@@ -6,6 +6,7 @@ import copy
 from dataclasses import replace as _dc_replace
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import threading
@@ -51,6 +52,7 @@ from atmos_studio.core import (
     summarize_structure_geometry,
     translate_cli_to_actions,
     upgrade_legacy_dict,
+    validate_ai_actions_payload,
     validate_style_dict,
     validate_view_dict,
 )
@@ -588,6 +590,9 @@ class AgentControllerMixin:
             "annotations": list(self._annotations),
             "has_forces": bool(self._structure_cache.get("forces")),
             "has_magmoms": bool(self._structure_cache.get("magmoms")),
+            "vector_keys": sorted(str(k) for k in (self._structure_cache.get("vectors") or {}).keys())
+            if isinstance(self._structure_cache.get("vectors"), dict)
+            else [],
             "bond_cutoffs": bond_cutoffs,
             "display": {
                 "style": self.combo_style.currentText(),
@@ -613,7 +618,40 @@ class AgentControllerMixin:
                 "z_colormap": self.combo_z_colormap.currentText() if hasattr(self, "combo_z_colormap") else "none",
                 "depth_fog": bool(self.chk_depth_fog.isChecked()) if hasattr(self, "chk_depth_fog") else False,
                 "vectors": self.combo_vectors.currentText() if hasattr(self, "combo_vectors") else "none",
-                "vector_scale": round(self.slider_vector_scale.value() / 100.0, 2) if hasattr(self, "slider_vector_scale") else 1.0,
+                "vector_scale": (
+                    float(self._vector_exact_scale)
+                    if getattr(self, "_vector_exact_scale", None) is not None
+                    else (round(self.slider_vector_scale.value() / 100.0, 2) if hasattr(self, "slider_vector_scale") else 1.0)
+                ),
+                "vector_normalization": self.combo_vector_norm.currentText() if hasattr(self, "combo_vector_norm") else "median",
+                "vector_anchor": self.combo_vector_anchor.currentText() if hasattr(self, "combo_vector_anchor") else "tail",
+                "vector_colormap": self.combo_vector_colormap.currentText() if hasattr(self, "combo_vector_colormap") else "none",
+                "vector_color": str(getattr(self, "_vector_custom_color", "") or "auto"),
+                "vector_min_norm": (
+                    float(self._vector_exact_min_norm)
+                    if getattr(self, "_vector_exact_min_norm", None) is not None
+                    else (float(self.spin_vector_min_norm.value()) if hasattr(self, "spin_vector_min_norm") else 0.001)
+                ),
+                "vector_max_len": (
+                    float(self._vector_exact_max_len)
+                    if getattr(self, "_vector_exact_max_len", None) is not None
+                    else (float(self.spin_vector_max_len.value()) if hasattr(self, "spin_vector_max_len") else 3.5)
+                ),
+                "vector_shaft_radius": (
+                    float(self._vector_exact_shaft_radius)
+                    if getattr(self, "_vector_exact_shaft_radius", None) is not None
+                    else "auto"
+                ),
+                "vector_head_radius": (
+                    float(self._vector_exact_head_radius)
+                    if getattr(self, "_vector_exact_head_radius", None) is not None
+                    else "auto"
+                ),
+                "vector_head_fraction": (
+                    float(self._vector_exact_head_fraction)
+                    if getattr(self, "_vector_exact_head_fraction", None) is not None
+                    else (round(self.slider_vector_head_fraction.value() / 100.0, 2) if hasattr(self, "slider_vector_head_fraction") else 0.28)
+                ),
                 "backdrop": self.combo_backdrop.currentText(),
                 "save_bg": self.combo_save_bg.currentText(),
             },
@@ -843,12 +881,140 @@ class AgentControllerMixin:
             targets |= {i for i in range(min(n, len(sl_list))) if str(sl_list[i] or "").strip() in s_set}
         return True, targets
 
+    _VECTOR_SET_DISPLAY_KEYS: tuple[str, ...] = (
+        "vectors",
+        "vector_source",
+        "vector_scale",
+        "vector_norm",
+        "vector_normalization",
+        "vector_anchor",
+        "vector_colormap",
+        "vector_color",
+        "vector_min_norm",
+        "vector_max_len",
+        "vector_shaft_radius",
+        "vector_head_radius",
+        "vector_head_fraction",
+        "vector_vmin",
+        "vector_vmax",
+    )
+    _VECTOR_OPTIONAL_KEYS: tuple[str, ...] = ("vmin", "vmax", "color", "shaft_radius", "head_radius", "source")
+
+    def _resolve_open_path_action(self, act: dict[str, Any]) -> tuple[Path | None, bool]:
+        """Resolve ``open_path`` target and return ``(candidate_path, is_noop)``."""
+        raw_p = str(act.get("path") or "").strip()
+        cand = Path(raw_p).expanduser() if raw_p else None
+        if cand is not None and not cand.is_file():
+            for base_ex in (
+                _win_attr("package_dir", package_dir)().parent / "examples",
+                Path.cwd() / "examples",
+                _win_attr("package_dir", package_dir)().parent,
+            ):
+                if (base_ex / raw_p).is_file():
+                    cand = base_ex / raw_p
+                    break
+        if cand is None or not cand.is_file():
+            return None, True
+        cur_raw = extract_input_path(self.entry_input.text())
+        if self._structure_cache is not None and cur_raw and not act.get("style") and not act.get("view"):
+            cur_abs = os.path.normcase(os.path.abspath(str(Path(cur_raw).expanduser())))
+            cand_abs = os.path.normcase(os.path.abspath(str(cand)))
+            same_path = cur_abs == cand_abs
+            if not same_path:
+                try:
+                    same_path = Path(cur_raw).expanduser().resolve() == cand.resolve()
+                except Exception:
+                    same_path = False
+            if same_path:
+                return cand, True
+        return cand, False
+
+    @classmethod
+    def _sync_vectors_dict_from_live(cls, dst_vec: dict[str, Any], live_vec: dict[str, Any]) -> None:
+        """Synchronize simulated/override ``vectors`` dict with live UI values and cleared Auto fields."""
+        for k, v in live_vec.items():
+            dst_vec[k] = v
+        for opt_k in cls._VECTOR_OPTIONAL_KEYS:
+            if opt_k not in live_vec:
+                dst_vec.pop(opt_k, None)
+
+    def _simulate_set_display_vectors(self, pre_act: dict[str, Any], target_v: dict[str, Any]) -> None:
+        """Apply simulated ``set_display`` vector property updates matching live execution."""
+        has_vec_arg = "vectors" in pre_act and pre_act.get("vectors") is not None
+        has_vec_src = "vector_source" in pre_act and str(pre_act.get("vector_source") or "").strip() != ""
+        if has_vec_src or has_vec_arg:
+            if has_vec_arg and str(pre_act.get("vectors") or "").strip().lower() == "none":
+                vt = "none"
+            elif has_vec_src:
+                vt = str(pre_act.get("vector_source") or "").strip()
+            else:
+                vt = str(pre_act.get("vectors") or "").strip()
+                if vt.lower() == "custom":
+                    nested_v = self._structure_cache.get("vectors") if isinstance(self._structure_cache, dict) else None
+                    vt = str(next(iter(nested_v.keys()))).strip() if (isinstance(nested_v, dict) and nested_v) else "none"
+            if vt:
+                low_vt = vt.lower()
+                target_v["enabled"] = low_vt != "none"
+                if low_vt in ("none", "forces", "magmoms", "momenta", "displacement"):
+                    target_v["mode"] = low_vt
+                    target_v.pop("source", None)
+                else:
+                    target_v["mode"] = "custom"
+                    target_v["source"] = vt
+        if "vector_scale" in pre_act:
+            target_v["scale"] = max(1e-12, float(pre_act["vector_scale"]))
+        if "vector_norm" in pre_act or "vector_normalization" in pre_act:
+            vn = str(pre_act.get("vector_normalization", pre_act.get("vector_norm", "median"))).strip().lower()
+            if vn in ("none", "raw", "unit", "log", "sqrt", "median", "max", "percentile"):
+                target_v["normalization"] = vn
+        if "vector_anchor" in pre_act:
+            va = str(pre_act["vector_anchor"]).strip().lower()
+            if va in ("tail", "center"):
+                target_v["anchor"] = va
+        if "vector_colormap" in pre_act:
+            vcmap = str(pre_act["vector_colormap"]).strip().lower()
+            if vcmap in ("none", "viridis", "coolwarm", "plasma", "cividis", "teal_burgundy"):
+                target_v["colormap"] = vcmap
+        if "vector_color" in pre_act:
+            vc_str = str(pre_act["vector_color"] or "").strip().upper()
+            if vc_str.startswith("#") and len(vc_str) == 7:
+                target_v["color"] = vc_str
+            else:
+                target_v.pop("color", None)
+        if "vector_min_norm" in pre_act:
+            target_v["min_norm"] = max(0.0, float(pre_act["vector_min_norm"]))
+        if "vector_max_len" in pre_act:
+            target_v["max_len"] = max(1e-12, float(pre_act["vector_max_len"]))
+        if "vector_shaft_radius" in pre_act:
+            raw_sr = pre_act["vector_shaft_radius"]
+            if raw_sr is None or (isinstance(raw_sr, str) and raw_sr.strip().lower() == "auto"):
+                target_v.pop("shaft_radius", None)
+            else:
+                target_v["shaft_radius"] = max(1e-6, float(raw_sr))
+        if "vector_head_radius" in pre_act:
+            raw_hr = pre_act["vector_head_radius"]
+            if raw_hr is None or (isinstance(raw_hr, str) and raw_hr.strip().lower() == "auto"):
+                target_v.pop("head_radius", None)
+            else:
+                target_v["head_radius"] = max(1e-6, float(raw_hr))
+        if "vector_head_fraction" in pre_act:
+            target_v["head_fraction"] = max(1e-9, min(1.0 - 1e-9, float(pre_act["vector_head_fraction"])))
+        for k_ov, k_act in (("vmin", "vector_vmin"), ("vmax", "vector_vmax")):
+            if k_act not in pre_act:
+                continue
+            av = pre_act[k_act]
+            is_auto = av is None or (isinstance(av, str) and av.strip().lower() == "auto")
+            if is_auto:
+                target_v.pop(k_ov, None)
+            else:
+                target_v[k_ov] = float(av)
+        if target_v.get("vmin") is not None and target_v.get("vmax") is not None and float(target_v["vmax"]) < float(target_v["vmin"]):
+            target_v["vmax"] = target_v["vmin"]
+
     def apply_ai_actions(self, actions: list[dict[str, Any]]) -> int:
         """Apply validated AI studio action objects atomically as a single undoable step."""
         if not actions:
             return 0
-        if len(self._history) == 0 and self._structure_cache is not None:
-            self._record_history_snapshot()
 
         raw_list: list[dict[str, Any]] = []
         for item in actions:
@@ -859,6 +1025,59 @@ class AgentControllerMixin:
                 raw_list.extend(_win_attr("translate_cli_to_actions", translate_cli_to_actions)(item.get("cmd") or item.get("args") or ""))
             else:
                 raw_list.append(item)
+
+        # Up-front validation before mutating ANY UI widget, history, or scene state
+        raw_list = validate_ai_actions_payload(raw_list)
+        sim_overrides = copy.deepcopy(self._ai_style_overrides)
+        cur_v_live = (
+            self._current_vectors_cfg()
+            if (self._structure_cache is not None and hasattr(self, "combo_vectors"))
+            else None
+        )
+        if isinstance(sim_overrides.get("vectors"), dict) and cur_v_live is not None:
+            self._sync_vectors_dict_from_live(sim_overrides["vectors"], cur_v_live)
+        sim_effective: dict[str, Any] | None = (
+            copy.deepcopy(self._resolve_style_dict()) if self._structure_cache is not None else None
+        )
+        for pre_act in raw_list:
+            pre_kind = str(pre_act.get("action") or pre_act.get("type") or pre_act.get("op") or "").strip().lower()
+            if pre_kind == "open_path":
+                _, is_noop = self._resolve_open_path_action(pre_act)
+                if not is_noop:
+                    sim_overrides = {}
+                    sim_effective = None
+            elif pre_kind == "load_sample":
+                sim_overrides = {}
+                sim_effective = None
+            elif pre_kind == "set_display":
+                if any(vk in pre_act for vk in self._VECTOR_SET_DISPLAY_KEYS):
+                    if not isinstance(sim_overrides.get("vectors"), dict):
+                        sim_overrides["vectors"] = {}
+                    self._simulate_set_display_vectors(pre_act, sim_overrides["vectors"])
+                    if isinstance(sim_effective, dict):
+                        if not isinstance(sim_effective.get("vectors"), dict):
+                            sim_effective["vectors"] = (
+                                copy.deepcopy(cur_v_live)
+                                if cur_v_live is not None
+                                else {"enabled": False, "mode": "none"}
+                            )
+                        self._simulate_set_display_vectors(pre_act, sim_effective["vectors"])
+            elif pre_kind == "apply_style_json":
+                st_d = pre_act.get("style")
+                if isinstance(st_d, dict) and st_d:
+                    st_norm = validate_style_dict(upgrade_legacy_dict(st_d, kind="style"))
+                    _deep_merge_dict(sim_overrides, st_norm)
+                    validate_style_dict(upgrade_legacy_dict(sim_overrides, kind="style"))
+                    if sim_effective is not None:
+                        _deep_merge_dict(sim_effective, st_norm)
+                        validate_style_dict(upgrade_legacy_dict(sim_effective, kind="style"))
+            elif pre_kind == "apply_view_json":
+                vw_d = pre_act.get("view")
+                if isinstance(vw_d, dict):
+                    validate_view_dict(upgrade_legacy_dict(vw_d, kind="view"))
+
+        if len(self._history) == 0 and self._structure_cache is not None:
+            self._record_history_snapshot()
 
         applied = 0
         need_rebuild = False
@@ -903,6 +1122,16 @@ class AgentControllerMixin:
             self.combo_z_colormap,
             self.combo_vectors,
             self.slider_vector_scale,
+            getattr(self, "combo_vector_norm", self.combo_vectors),
+            getattr(self, "combo_vector_anchor", self.combo_vectors),
+            getattr(self, "spin_vector_min_norm", self.combo_vectors),
+            getattr(self, "spin_vector_max_len", self.combo_vectors),
+            getattr(self, "slider_vector_shaft_radius", self.combo_vectors),
+            getattr(self, "slider_vector_head_radius", self.combo_vectors),
+            getattr(self, "slider_vector_head_fraction", self.combo_vectors),
+            getattr(self, "combo_vector_colormap", self.combo_vectors),
+            getattr(self, "edit_vector_vmin", self.combo_vectors),
+            getattr(self, "edit_vector_vmax", self.combo_vectors),
             self.combo_backdrop,
             self.combo_save_bg,
             self.slider_opacity,
@@ -921,7 +1150,7 @@ class AgentControllerMixin:
         for w in widgets:
             w.blockSignals(True)
         try:
-            for act in raw_list:
+            for act_idx, act in enumerate(raw_list):
                 if not isinstance(act, dict):
                     continue
                 kind = str(act.get("action") or act.get("type") or act.get("op") or "").strip().lower()
@@ -929,34 +1158,16 @@ class AgentControllerMixin:
                     continue
 
                 if kind == "open_path":
-                    raw_p = str(act.get("path") or "").strip()
-                    cand = Path(raw_p).expanduser() if raw_p else None
-                    if cand is not None and not cand.is_file():
-                        for base_ex in (_win_attr("package_dir", package_dir)().parent / "examples", Path.cwd() / "examples", _win_attr("package_dir", package_dir)().parent):
-                            if (base_ex / raw_p).is_file():
-                                cand = base_ex / raw_p
-                                break
-                    if cand is not None and cand.is_file():
-                        cur_raw = extract_input_path(self.entry_input.text())
-                        cur_resolved = None
-                        if cur_raw:
-                            try:
-                                cur_resolved = Path(cur_raw).expanduser().resolve()
-                            except Exception:
-                                cur_resolved = None
-                        if (
-                            self._structure_cache is not None
-                            and cur_resolved is not None
-                            and cur_resolved == cand.resolve()
-                            and not act.get("style")
-                            and not act.get("view")
-                        ):
-                            continue
-                        for w in widgets:
-                            w.blockSignals(False)
-                        self.open_path(str(cand), style_override=act.get("style"), view_override=act.get("view"))
-                        return applied + 1
-                    continue
+                    cand, is_noop = self._resolve_open_path_action(act)
+                    if is_noop or cand is None:
+                        continue
+                    for w in widgets:
+                        w.blockSignals(False)
+                    trailing = copy.deepcopy(raw_list[act_idx + 1 :])
+                    self.open_path(str(cand), style_override=act.get("style"), view_override=act.get("view"))
+                    if trailing:
+                        self._pending_ai_actions_after_inspect = trailing
+                    return applied + 1
 
                 if kind == "run_cli_raw":
                     argv = [str(x) for x in (act.get("argv") or []) if str(x).strip()]
@@ -1011,7 +1222,10 @@ class AgentControllerMixin:
                     samp = str(act.get("sample", "cu_bulk")).strip()
                     for w in widgets:
                         w.blockSignals(False)
+                    trailing = copy.deepcopy(raw_list[act_idx + 1 :])
                     self.load_builtin_sample(samp)
+                    if trailing:
+                        self._pending_ai_actions_after_inspect = trailing
                     return applied + 1
                 if kind == "render_high_res":
                     pending_render = True
@@ -1070,7 +1284,8 @@ class AgentControllerMixin:
                     if "texture" in act:
                         self._set_combo_case_insensitive(self.combo_texture, str(act["texture"]))
                     if "scale" in act:
-                        sv = max(30, min(200, int(round(float(act["scale"]) * 100))))
+                        sc_atom = max(0.3, min(2.0, float(act["scale"])))
+                        sv = max(30, min(200, int(round(sc_atom * 100.0))))
                         self.slider_scale.setValue(sv)
                         self.lbl_scale.setText(f"{sv / 100.0:.2f}×")
                     if "bonds" in act:
@@ -1091,12 +1306,108 @@ class AgentControllerMixin:
                     ):
                         if k in act:
                             chk.setChecked(bool(act[k]))
-                    if "vectors" in act and hasattr(self, "combo_vectors"):
-                        self._set_combo_case_insensitive(self.combo_vectors, str(act["vectors"]))
+                    has_vec_src = "vector_source" in act and str(act.get("vector_source") or "").strip() != ""
+                    has_vec_arg = "vectors" in act and act.get("vectors") is not None
+                    if (has_vec_src or has_vec_arg) and hasattr(self, "combo_vectors"):
+                        if has_vec_arg and str(act.get("vectors") or "").strip().lower() == "none":
+                            vt = "none"
+                        elif has_vec_src:
+                            vt = str(act.get("vector_source") or "").strip()
+                        else:
+                            vt = str(act.get("vectors") or "").strip()
+                            if vt.lower() == "custom":
+                                nested_v = self._structure_cache.get("vectors") if isinstance(self._structure_cache, dict) else None
+                                if isinstance(nested_v, dict) and nested_v:
+                                    vt = str(next(iter(nested_v.keys()))).strip()
+                                else:
+                                    vt = "none"
+                        if vt:
+                            if not self._set_combo_case_insensitive(self.combo_vectors, vt):
+                                self.combo_vectors.addItem(vt)
+                                self.combo_vectors.setCurrentText(vt)
                     if "vector_scale" in act and hasattr(self, "slider_vector_scale"):
-                        vs = max(20, min(300, int(round(float(act["vector_scale"]) * 100))))
+                        sc_f = max(1e-12, float(act["vector_scale"]))
+                        self._vector_exact_scale = sc_f
+                        vs = max(20, min(300, int(round(max(0.2, min(3.0, sc_f)) * 100.0))))
                         self.slider_vector_scale.setValue(vs)
-                        self.lbl_vector_scale.setText(f"{vs / 100.0:.2f}×")
+                        self.lbl_vector_scale.setText(self._format_vector_scale_label(sc_f) if hasattr(self, "_format_vector_scale_label") else f"{sc_f:.2f}×")
+                    if "vector_norm" in act or "vector_normalization" in act:
+                        vn = str(act.get("vector_normalization", act.get("vector_norm", "median"))).strip().lower()
+                        if hasattr(self, "combo_vector_norm"):
+                            self._set_combo_case_insensitive(self.combo_vector_norm, vn)
+                    if "vector_anchor" in act and hasattr(self, "combo_vector_anchor"):
+                        self._set_combo_case_insensitive(self.combo_vector_anchor, str(act["vector_anchor"]).strip().lower())
+                    if "vector_colormap" in act and hasattr(self, "combo_vector_colormap"):
+                        self._set_combo_case_insensitive(self.combo_vector_colormap, str(act["vector_colormap"]).strip().lower())
+                    if "vector_color" in act:
+                        vc_str = str(act["vector_color"] or "").strip().upper()
+                        self._vector_custom_color = vc_str if (vc_str.startswith("#") and len(vc_str) == 7) else ""
+                        if isinstance(self._ai_style_overrides.get("vectors"), dict):
+                            if self._vector_custom_color:
+                                self._ai_style_overrides["vectors"]["color"] = self._vector_custom_color
+                            else:
+                                self._ai_style_overrides["vectors"].pop("color", None)
+                        if hasattr(self, "_refresh_vector_color_btn"):
+                            self._refresh_vector_color_btn()
+                    if "vector_min_norm" in act and hasattr(self, "spin_vector_min_norm"):
+                        mn_f = max(0.0, float(act["vector_min_norm"]))
+                        self._vector_exact_min_norm = mn_f
+                        self.spin_vector_min_norm.setValue(max(0.0, min(100.0, mn_f)))
+                    if "vector_max_len" in act and hasattr(self, "spin_vector_max_len"):
+                        ml_f = max(1e-12, float(act["vector_max_len"]))
+                        self._vector_exact_max_len = ml_f
+                        self.spin_vector_max_len.setValue(max(0.10, min(50.0, ml_f)))
+                    if "vector_shaft_radius" in act and hasattr(self, "slider_vector_shaft_radius"):
+                        raw_sr = act["vector_shaft_radius"]
+                        if raw_sr is None or (isinstance(raw_sr, str) and raw_sr.strip().lower() == "auto"):
+                            self._vector_exact_shaft_radius = None
+                            self.slider_vector_shaft_radius.setValue(10)
+                            self.lbl_vector_shaft_radius.setText("Auto")
+                            if isinstance(self._ai_style_overrides.get("vectors"), dict):
+                                self._ai_style_overrides["vectors"].pop("shaft_radius", None)
+                        else:
+                            sr_f = max(1e-6, float(raw_sr))
+                            self._vector_exact_shaft_radius = sr_f
+                            sr = max(2, min(30, int(round(max(0.02, min(0.30, sr_f)) * 100.0))))
+                            self.slider_vector_shaft_radius.setValue(sr)
+                            self.lbl_vector_shaft_radius.setText(self._format_vector_radius_label(sr_f) if hasattr(self, "_format_vector_radius_label") else f"{sr_f:.2f} Å")
+                    if "vector_head_radius" in act and hasattr(self, "slider_vector_head_radius"):
+                        raw_hr = act["vector_head_radius"]
+                        if raw_hr is None or (isinstance(raw_hr, str) and raw_hr.strip().lower() == "auto"):
+                            self._vector_exact_head_radius = None
+                            self.slider_vector_head_radius.setValue(20)
+                            self.lbl_vector_head_radius.setText("Auto")
+                            if isinstance(self._ai_style_overrides.get("vectors"), dict):
+                                self._ai_style_overrides["vectors"].pop("head_radius", None)
+                        else:
+                            hr_f = max(1e-6, float(raw_hr))
+                            self._vector_exact_head_radius = hr_f
+                            hr = max(4, min(60, int(round(max(0.04, min(0.60, hr_f)) * 100.0))))
+                            self.slider_vector_head_radius.setValue(hr)
+                            self.lbl_vector_head_radius.setText(self._format_vector_radius_label(hr_f) if hasattr(self, "_format_vector_radius_label") else f"{hr_f:.2f} Å")
+                    if "vector_head_fraction" in act and hasattr(self, "slider_vector_head_fraction"):
+                        hf_f = max(1e-9, min(1.0 - 1e-9, float(act["vector_head_fraction"])))
+                        self._vector_exact_head_fraction = hf_f
+                        hf = max(10, min(60, int(round(max(0.10, min(0.60, hf_f)) * 100.0))))
+                        self.slider_vector_head_fraction.setValue(hf)
+                        pct = hf_f * 100.0
+                        self.lbl_vector_head_fraction.setText(f"{int(round(pct))}%" if abs(pct - round(pct)) < 1e-4 else f"{pct:.3g}%")
+                    if "vector_vmin" in act and hasattr(self, "edit_vector_vmin"):
+                        vv = act["vector_vmin"]
+                        is_auto = vv is None or (isinstance(vv, str) and vv.strip().lower() == "auto")
+                        self.edit_vector_vmin.setText("" if is_auto else str(vv))
+                        if is_auto and isinstance(self._ai_style_overrides.get("vectors"), dict):
+                            self._ai_style_overrides["vectors"].pop("vmin", None)
+                    if "vector_vmax" in act and hasattr(self, "edit_vector_vmax"):
+                        vv = act["vector_vmax"]
+                        is_auto = vv is None or (isinstance(vv, str) and vv.strip().lower() == "auto")
+                        self.edit_vector_vmax.setText("" if is_auto else str(vv))
+                        if is_auto and isinstance(self._ai_style_overrides.get("vectors"), dict):
+                            self._ai_style_overrides["vectors"].pop("vmax", None)
+                    if any(vk in act for vk in self._VECTOR_SET_DISPLAY_KEYS) and hasattr(self, "combo_vectors"):
+                        cur_v_after = self._current_vectors_cfg()
+                        if isinstance(self._ai_style_overrides.get("vectors"), dict):
+                            self._sync_vectors_dict_from_live(self._ai_style_overrides["vectors"], cur_v_after)
                     if "palette" in act and hasattr(self, "combo_palette"):
                         pal_val = str(act["palette"]).strip().lower()
                         if self._set_combo_case_insensitive(self.combo_palette, pal_val):
@@ -1112,7 +1423,8 @@ class AgentControllerMixin:
                             need_sync_alphas = True
                     if "slice_depth" in act and hasattr(self, "slider_slice_depth"):
                         raw_sd = float(act["slice_depth"])
-                        sd_pct = max(5, min(100, int(round(raw_sd * 100.0 if raw_sd <= 1.0 else raw_sd))))
+                        sd_val = max(5.0, min(100.0, raw_sd * 100.0 if raw_sd <= 1.0 else raw_sd))
+                        sd_pct = max(5, min(100, int(round(sd_val))))
                         self.slider_slice_depth.setValue(sd_pct)
                         self.lbl_slice_depth.setText(f"{sd_pct}%")
                         need_sync_alphas = True
@@ -1120,7 +1432,8 @@ class AgentControllerMixin:
                         self._set_combo_case_insensitive(self.combo_z_colormap, str(act["z_colormap"]).strip().lower())
                     if "poly_alpha" in act and hasattr(self, "slider_poly_alpha"):
                         raw_pa = float(act["poly_alpha"])
-                        pa_pct = max(10, min(90, int(round(raw_pa * 100.0 if raw_pa <= 1.0 else raw_pa))))
+                        pa_val = max(10.0, min(90.0, raw_pa * 100.0 if raw_pa <= 1.0 else raw_pa))
+                        pa_pct = max(10, min(90, int(round(pa_val))))
                         self.slider_poly_alpha.setValue(pa_pct)
                         self.lbl_poly_alpha.setText(f"{pa_pct}%")
                     if "backdrop" in act and self._set_combo_case_insensitive(self.combo_backdrop, str(act["backdrop"])):
@@ -1192,7 +1505,8 @@ class AgentControllerMixin:
                             poly_ov[k] = copy.deepcopy(act[k])
                     if "alpha" in act and hasattr(self, "slider_poly_alpha"):
                         raw_pa = float(act["alpha"])
-                        pa_pct = max(10, min(90, int(round(raw_pa * 100.0 if raw_pa <= 1.0 else raw_pa))))
+                        pa_val = max(10.0, min(90.0, raw_pa * 100.0 if raw_pa <= 1.0 else raw_pa))
+                        pa_pct = max(10, min(90, int(round(pa_val))))
                         self.slider_poly_alpha.setValue(pa_pct)
                         self.lbl_poly_alpha.setText(f"{pa_pct}%")
                     need_rebuild = True
@@ -1266,7 +1580,8 @@ class AgentControllerMixin:
                 elif kind == "set_opacity":
                     if "opacity" in act:
                         raw_op = float(act["opacity"])
-                        op_pct = max(0, min(100, int(round(raw_op * 100.0 if raw_op <= 1.0 else raw_op))))
+                        op_val = max(0.0, min(100.0, raw_op * 100.0 if raw_op <= 1.0 else raw_op))
+                        op_pct = max(0, min(100, int(round(op_val))))
                         self.slider_opacity.setValue(op_pct)
                         self.lbl_opacity.setText(f"{op_pct}%")
                     if "fade_selected" in act:
@@ -1303,12 +1618,14 @@ class AgentControllerMixin:
                         col_val = str(act["color"] or "").strip()
                         self._light_custom_color = "" if col_val.lower() in ("", "auto") else col_val.upper()
                     if "power" in act:
-                        pv = max(20, min(300, int(round(float(act["power"]) * 100.0))))
+                        p_val = max(0.2, min(3.0, float(act["power"])))
+                        pv = max(20, min(300, int(round(p_val * 100.0))))
                         self.slider_light_power.setValue(pv)
                         self.lbl_light_power.setText(f"{pv / 100.0:.1f}×")
                     if "halo" in act:
                         raw_h = float(act["halo"])
-                        hv = max(0, min(250, int(round(raw_h * 100.0 if raw_h <= 3.0 else raw_h))))
+                        h_val = max(0.0, min(250.0, raw_h * 100.0 if raw_h <= 3.0 else raw_h))
+                        hv = max(0, min(250, int(round(h_val))))
                         self.slider_light_halo.setValue(hv)
                         self.lbl_light_halo.setText(f"{hv}%")
                     need_sync_lights = True
@@ -1330,11 +1647,13 @@ class AgentControllerMixin:
                             self.chk_dof.setChecked(True)
                     if "focus_offset" in act:
                         self._dof_focus_atoms.clear()
-                        sv = max(-300, min(300, int(round(float(act["focus_offset"]) * 10.0))))
+                        fo_val = max(-30.0, min(30.0, float(act["focus_offset"])))
+                        sv = max(-300, min(300, int(round(fo_val * 10.0))))
                         self.slider_dof_focus.setValue(sv)
                     if "blur" in act:
                         raw_b = float(act["blur"])
-                        bv = max(5, min(200, int(round(raw_b * 100.0 if raw_b <= 2.5 else raw_b))))
+                        b_val = max(5.0, min(200.0, raw_b * 100.0 if raw_b <= 2.5 else raw_b))
+                        bv = max(5, min(200, int(round(b_val))))
                         self.slider_dof_blur.setValue(bv)
                         self.lbl_dof_blur.setText(f"{bv}%")
                     need_sync_dof = True
@@ -1364,9 +1683,10 @@ class AgentControllerMixin:
                         need_rebuild = True
                     if "crop_z" in act:
                         cz = str(act["crop_z"]).strip()
-                        if cz in ("none", "auto"):
-                            self._crop_z_mode = cz
-                            self.combo_crop_z.setCurrentText(cz)
+                        cz_low = cz.lower()
+                        if cz_low in ("none", "auto"):
+                            self._crop_z_mode = cz_low
+                            self.combo_crop_z.setCurrentText(cz_low)
                             self.entry_crop_z.setEnabled(False)
                         else:
                             self._crop_z_mode = "custom"

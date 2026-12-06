@@ -157,8 +157,7 @@ class RenderControllerMixin:
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         cmap_val = self.combo_z_colormap.currentText().strip().lower() if hasattr(self, "combo_z_colormap") else "none"
         poly_alpha_val = int(self.slider_poly_alpha.value()) if hasattr(self, "slider_poly_alpha") else 36
-        vec_mode_val = self.combo_vectors.currentText().strip().lower() if hasattr(self, "combo_vectors") else "none"
-        vec_scale_val = int(self.slider_vector_scale.value()) if hasattr(self, "slider_vector_scale") else 100
+        vec_cfg_val = self._current_vectors_cfg() if hasattr(self, "_current_vectors_cfg") else {}
         geom_payload = [
             self._structure_version,
             str(base_style_path),
@@ -171,8 +170,7 @@ class RenderControllerMixin:
             pal_val,
             cmap_val,
             poly_alpha_val,
-            vec_mode_val,
-            vec_scale_val,
+            vec_cfg_val,
             b_mode,
             b_col,
             round(r_scale, 4),
@@ -211,6 +209,7 @@ class RenderControllerMixin:
             "atom_styles",
             "dof",
             "annotations",
+            "vectors",
         ):
             val = snap.get(key)
             if val is not None:
@@ -269,9 +268,9 @@ class RenderControllerMixin:
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
         vec_mod = (
-            hasattr(self, "combo_vectors") and self.combo_vectors.currentText().strip().lower() != "none"
-        ) or (
-            hasattr(self, "slider_vector_scale") and self.slider_vector_scale.value() != 100
+            (self._has_nondefault_vectors_ui() or bool(getattr(self, "_loaded_style_had_vectors", False)))
+            if hasattr(self, "_has_nondefault_vectors_ui")
+            else False
         )
         cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
         key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
@@ -421,9 +420,9 @@ class RenderControllerMixin:
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
         vec_mod = (
-            hasattr(self, "combo_vectors") and self.combo_vectors.currentText().strip().lower() != "none"
-        ) or (
-            hasattr(self, "slider_vector_scale") and self.slider_vector_scale.value() != 100
+            (self._has_nondefault_vectors_ui() or bool(getattr(self, "_loaded_style_had_vectors", False)))
+            if hasattr(self, "_has_nondefault_vectors_ui")
+            else False
         )
         cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
         key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
@@ -1106,9 +1105,9 @@ class RenderControllerMixin:
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
         vec_mod = (
-            hasattr(self, "combo_vectors") and self.combo_vectors.currentText().strip().lower() != "none"
-        ) or (
-            hasattr(self, "slider_vector_scale") and self.slider_vector_scale.value() != 100
+            (self._has_nondefault_vectors_ui() or bool(getattr(self, "_loaded_style_had_vectors", False)))
+            if hasattr(self, "_has_nondefault_vectors_ui")
+            else False
         )
         cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
         key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None

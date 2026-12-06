@@ -464,16 +464,79 @@ def cmd_render(args: argparse.Namespace) -> int:
                 style_dirty = True
 
         vec_mode_arg = getattr(args, "vectors", None)
+        vec_source_arg = getattr(args, "vector_source", None)
         vec_scale_arg = getattr(args, "vector_scale", None)
-        if vec_mode_arg is not None or vec_scale_arg is not None:
+        vec_color_arg = getattr(args, "vector_color", None)
+        vec_cmap_arg = getattr(args, "vector_colormap", None)
+        vec_anchor_arg = getattr(args, "vector_anchor", None)
+        vec_norm_arg = getattr(args, "vector_normalization", None)
+        vec_min_norm_arg = getattr(args, "vector_min_norm", None)
+        vec_max_len_arg = getattr(args, "vector_max_len", None)
+        vec_shaft_r_arg = getattr(args, "vector_shaft_radius", None)
+        vec_head_r_arg = getattr(args, "vector_head_radius", None)
+        vec_head_frac_arg = getattr(args, "vector_head_fraction", None)
+        vec_vmin_arg = getattr(args, "vector_vmin", None)
+        vec_vmax_arg = getattr(args, "vector_vmax", None)
+        if any(
+            v is not None
+            for v in (
+                vec_mode_arg,
+                vec_source_arg,
+                vec_scale_arg,
+                vec_color_arg,
+                vec_cmap_arg,
+                vec_anchor_arg,
+                vec_norm_arg,
+                vec_min_norm_arg,
+                vec_max_len_arg,
+                vec_shaft_r_arg,
+                vec_head_r_arg,
+                vec_head_frac_arg,
+                vec_vmin_arg,
+                vec_vmax_arg,
+            )
+        ):
             vec_cfg = style_dict.setdefault("vectors", {})
             if not isinstance(vec_cfg, dict):
                 vec_cfg = {}
                 style_dict["vectors"] = vec_cfg
             if vec_mode_arg is not None:
-                vec_cfg["mode"] = str(vec_mode_arg).strip().lower()
+                m_low = str(vec_mode_arg).strip().lower()
+                vec_cfg["mode"] = m_low
+                vec_cfg["enabled"] = m_low != "none"
+                if m_low != "custom" and vec_source_arg is None:
+                    vec_cfg.pop("source", None)
+            if vec_source_arg is not None:
+                vec_cfg["source"] = str(vec_source_arg).strip()
+                if str(vec_cfg.get("mode", "none")).strip().lower() == "none":
+                    vec_cfg["mode"] = "custom"
+                if vec_mode_arg is None:
+                    vec_cfg["enabled"] = True
             if vec_scale_arg is not None:
                 vec_cfg["scale"] = float(vec_scale_arg)
+            if vec_color_arg is not None:
+                vec_cfg["color"] = str(vec_color_arg).strip()
+            if vec_cmap_arg is not None:
+                vec_cfg["colormap"] = str(vec_cmap_arg).strip().lower()
+            if vec_anchor_arg is not None:
+                vec_cfg["anchor"] = str(vec_anchor_arg).strip().lower()
+            if vec_norm_arg is not None:
+                vec_cfg["normalization"] = str(vec_norm_arg).strip().lower()
+            if vec_min_norm_arg is not None:
+                vec_cfg["min_norm"] = float(vec_min_norm_arg)
+            if vec_max_len_arg is not None:
+                vec_cfg["max_len"] = float(vec_max_len_arg)
+            if vec_shaft_r_arg is not None:
+                vec_cfg["shaft_radius"] = float(vec_shaft_r_arg)
+            if vec_head_r_arg is not None:
+                vec_cfg["head_radius"] = float(vec_head_r_arg)
+            if vec_head_frac_arg is not None:
+                vec_cfg["head_fraction"] = float(vec_head_frac_arg)
+            if vec_vmin_arg is not None:
+                vec_cfg["vmin"] = float(vec_vmin_arg)
+            if vec_vmax_arg is not None:
+                vec_cfg["vmax"] = float(vec_vmax_arg)
+            style_dict = validate_style_dict(style_dict)
             style_dirty = True
 
         payload_dirty = False
@@ -721,6 +784,7 @@ def cmd_render(args: argparse.Namespace) -> int:
             eff_fit_view = False
 
         if style_dirty:
+            style_dict = validate_style_dict(style_dict)
             eff_style_path = tmp_path / "cli_style.json"
             eff_style_path.write_text(json.dumps(style_dict, indent=2), encoding="utf-8")
 
@@ -825,12 +889,19 @@ def cmd_inspect(args: argparse.Namespace) -> int:
 
     comp_style = in_path.with_suffix(".style.json")
     comp_view = in_path.with_suffix(".view.json")
+    vec_fields: list[str] = []
+    if isinstance(payload.get("vectors"), dict):
+        vec_fields.extend(str(k) for k in payload["vectors"].keys())
+    for legacy_vk in ("forces", "magmoms"):
+        if payload.get(legacy_vk) is not None and legacy_vk not in vec_fields:
+            vec_fields.append(legacy_vk)
     info = {
         "input": str(in_path),
         "formula": formula,
         "atom_count": len(syms),
         "element_counts": counts,
         "unique_site_labels": unique_sites,
+        "vector_fields": vec_fields,
         "has_cell": has_cell,
         "pbc": list(payload.get("pbc", [False, False, False])),
         "cell_lengths": cell_lengths,
@@ -848,6 +919,8 @@ def cmd_inspect(args: argparse.Namespace) -> int:
             print(f"  cell: a={cell_lengths[0]} b={cell_lengths[1]} c={cell_lengths[2]} Å | angles={cell_angles}°")
         if unique_sites:
             print(f"  site_labels: {', '.join(unique_sites)}")
+        if vec_fields:
+            print(f"  vectors: {', '.join(vec_fields)}")
         if info["companion_style"] or info["companion_view"]:
             print(f"  companions: style={info['companion_style']} view={info['companion_view']}")
     return 0
@@ -925,6 +998,9 @@ def _stage_addon_bundle(target_dir: Path) -> None:
     schema_py = pkg / "core" / "schema.py"
     if schema_py.is_file():
         shutil.copy2(schema_py, target_dir / "schema.py")
+    vectors_py = pkg / "core" / "vectors.py"
+    if vectors_py.is_file():
+        shutil.copy2(vectors_py, target_dir / "vectors.py")
     schemas_src = pkg / "schemas"
     if schemas_src.is_dir():
         schemas_dst = target_dir / "schemas"
@@ -1544,6 +1620,8 @@ def _standalone_add_data_entries(pkg: Path, root: Path, sep: str = os.pathsep) -
     ]
     if (pkg / "core" / "schema.py").is_file():
         add_data_entries.append(f"{pkg / 'core' / 'schema.py'}{sep}atmos_studio/core")
+    if (pkg / "core" / "vectors.py").is_file():
+        add_data_entries.append(f"{pkg / 'core' / 'vectors.py'}{sep}atmos_studio/core")
     for legal_name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         for base in (root, pkg, Path.cwd()):
             lp = base / legal_name
@@ -2172,15 +2250,90 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument(
         "--vectors",
         type=str.lower,
-        choices=["none", "forces", "magmoms"],
+        choices=["none", "forces", "momenta", "magmoms", "displacement", "custom"],
         default=None,
-        help="Render 3D arrows for atomic forces or magnetic moments",
+        help="Render 3D arrows for atomic vector fields (forces, momenta, magmoms, displacement, custom)",
+    )
+    p_ren.add_argument(
+        "--vector-source",
+        type=str,
+        default=None,
+        help="Vector array key in structure.vectors (e.g. forces, momenta, magmoms, displacement, or custom key)",
     )
     p_ren.add_argument(
         "--vector-scale",
         type=float,
         default=None,
-        help="Scale multiplier for 3D force/magmom vector arrows",
+        help="Scale multiplier for 3D vector arrows",
+    )
+    p_ren.add_argument(
+        "--vector-color",
+        type=str,
+        default=None,
+        help="Hex color #RRGGBB for 3D vector arrows",
+    )
+    p_ren.add_argument(
+        "--vector-colormap",
+        type=str.lower,
+        choices=["none", "viridis", "coolwarm", "plasma", "cividis", "teal_burgundy"],
+        default=None,
+        help="Magnitude colormap for 3D vector arrows",
+    )
+    p_ren.add_argument(
+        "--vector-anchor",
+        type=str.lower,
+        choices=["tail", "center"],
+        default=None,
+        help="Arrow placement anchor (tail outside atom surface, or center piercing atom)",
+    )
+    p_ren.add_argument(
+        "--vector-normalization",
+        type=str.lower,
+        choices=["none", "raw", "unit", "log", "sqrt", "median", "max", "percentile"],
+        default=None,
+        help="Length normalization mode for 3D vector arrows",
+    )
+    p_ren.add_argument(
+        "--vector-min-norm",
+        type=float,
+        default=None,
+        help="Minimum vector magnitude threshold (vectors <= min_norm are omitted)",
+    )
+    p_ren.add_argument(
+        "--vector-max-len",
+        type=float,
+        default=None,
+        help="Maximum rendered arrow length in Angstroms",
+    )
+    p_ren.add_argument(
+        "--vector-shaft-radius",
+        type=float,
+        default=None,
+        help="Arrow shaft radius in Angstroms",
+    )
+    p_ren.add_argument(
+        "--vector-head-radius",
+        type=float,
+        default=None,
+        help="Arrow cone head radius in Angstroms",
+    )
+    p_ren.add_argument(
+        "--vector-head-fraction",
+        type=float,
+        default=None,
+        help="Fraction of arrow length occupied by the cone head (0 < f < 1)",
+    )
+    p_ren.add_argument(
+        "--vector-vmin",
+        type=float,
+        default=None,
+        help="Lower magnitude bound for vector colormap",
+    )
+    p_ren.add_argument(
+        "--vector-vmax",
+        type=float,
+        default=None,
+        help="Upper magnitude bound for vector colormap",
     )
     p_ren.add_argument(
         "--slice",

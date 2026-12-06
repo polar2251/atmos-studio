@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 import glob
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -707,7 +708,7 @@ Respond ONLY with a single JSON object (no extra text outside the JSON):
 {"reply": "<concise helpful explanation in the user's language>", "actions": [<0 or more action objects>]}
 
 Allowed action objects:
-1. {"action": "set_display", "atom_style": "Van der Waals"|"Ball and Stick"|"Licorice"|"Default", "indices": [0], "elements": ["C"], "sites": ["Site"], "use_selected": bool, "texture": "Studio"|"Chalk"|"Flat"|"Metallic"|"Glossy", "scale": 0.3..2.0, "bonds": "none"|"style"|"table"|"auto", "bond_color": "style"|"bicolor"|"single", "palette": "jmol"|"okabe_ito"|"tol_muted", "z_depth_fade": bool, "slice_mode": "none"|"x"|"y"|"z"|"camera", "slice_depth": 0.05..1.0, "z_colormap": "none"|"viridis"|"coolwarm"|"plasma", "poly_alpha": 0.1..0.9, "show_atoms": bool, "show_cell": bool, "show_axes": bool, "show_cell_vectors": bool, "show_polyhedra": bool, "show_scale_bar": bool, "show_hbonds": bool, "show_labels": bool, "show_legend": bool, "depth_fog": bool, "vectors": "none"|"forces"|"magmoms", "vector_scale": float, "backdrop": "Dark"|"White"|"Transparent", "save_bg": "Transparent"|"Dark"|"White"|"#RRGGBB", "reset_atom_styles": bool}
+1. {"action": "set_display", "atom_style": "Van der Waals"|"Ball and Stick"|"Licorice"|"Default", "indices": [0], "elements": ["C"], "sites": ["Site"], "use_selected": bool, "texture": "Studio"|"Chalk"|"Flat"|"Metallic"|"Glossy", "scale": 0.3..2.0, "bonds": "none"|"style"|"table"|"auto", "bond_color": "style"|"bicolor"|"single", "palette": "jmol"|"okabe_ito"|"tol_muted", "z_depth_fade": bool, "slice_mode": "none"|"x"|"y"|"z"|"camera", "slice_depth": 0.05..1.0, "z_colormap": "none"|"viridis"|"coolwarm"|"plasma", "poly_alpha": 0.1..0.9, "show_atoms": bool, "show_cell": bool, "show_axes": bool, "show_cell_vectors": bool, "show_polyhedra": bool, "show_scale_bar": bool, "show_hbonds": bool, "show_labels": bool, "show_legend": bool, "depth_fog": bool, "vectors": "none"|"forces"|"momenta"|"magmoms"|"displacement"|"custom", "vector_source": str, "vector_scale": float, "vector_color": "#RRGGBB", "vector_colormap": "none"|"viridis"|"coolwarm"|"plasma"|"cividis"|"teal_burgundy", "vector_anchor": "tail"|"center", "vector_normalization": "none"|"raw"|"unit"|"log"|"sqrt"|"median"|"max"|"percentile", "vector_min_norm": float, "vector_max_len": float, "vector_shaft_radius": float, "vector_head_radius": float, "vector_head_fraction": float, "vector_vmin": float, "vector_vmax": float, "backdrop": "Dark"|"White"|"Transparent", "save_bg": "Transparent"|"Dark"|"White"|"#RRGGBB", "reset_atom_styles": bool}
 2. {"action": "set_element_colors", "colors": {"El": "#RRGGBB"}, "atom_colors": {"0": "#RRGGBB"}, "indices": [0], "color": "#RRGGBB", "use_selected": bool, "site_colors": {"SiteLabel": "#RRGGBB"}, "radii": {"El": float}, "site_radii": {"SiteLabel": float}, "reset": bool}
 3. {"action": "set_polyhedra", "enabled": bool, "centers": ["Mn"], "ligands": ["O"], "cutoff": float, "min_vertices": int, "max_vertices": int, "color": "#RRGGBB", "alpha": 0.05..0.95, "roughness": float, "coat_weight": float, "coat_roughness": float, "ior": float, "edge_radius": float, "edge_color": "#RRGGBB", "show_center_bonds": bool, "center_bond_radius": float, "bevel_width": float, "inset_scale": float}
 4. {"action": "set_bonds_style", "mode": "table"|"auto"|"none"|"style", "color_mode": "bicolor"|"single"|"style", "color": "#RRGGBB", "radius": float, "bicolor_split": "center"|"surface", "pair_radii": {"A-B": float}, "single_color_pairs": ["C-C"], "cutoffs": {"A-B": float}}
@@ -802,7 +803,10 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         "--style", "--atom-style", "--texture", "--palette", "--radius-scale", "--bonds", "--bond-color",
         "--polyhedra", "--background", "--view", "--crop-z", "--zoom", "--samples",
         "--out", "-o", "--save-blend", "--light-color", "--light-power", "--light-halo",
-        "--dof-blur", "--dof-fstop", "--vectors", "--vector-scale", "--slice", "--slice-depth",
+        "--dof-blur", "--dof-fstop", "--vectors", "--vector-source", "--vector-scale",
+        "--vector-color", "--vector-colormap", "--vector-anchor", "--vector-normalization",
+        "--vector-min-norm", "--vector-max-len", "--vector-shaft-radius", "--vector-head-radius",
+        "--vector-head-fraction", "--vector-vmin", "--vector-vmax", "--slice", "--slice-depth",
         "--z-colormap", "--format", "--type-map", "--lammps-style", "--index", "--blender", "--backend",
     }
     multi_opts = {
@@ -902,10 +906,7 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
     if "--texture" in parsed_single:
         disp_act["texture"] = parsed_single["--texture"].strip().capitalize()
     if "--radius-scale" in parsed_single:
-        try:
-            disp_act["scale"] = float(parsed_single["--radius-scale"])
-        except ValueError:
-            pass
+        disp_act["scale"] = _parse_cli_finite_float(parsed_single["--radius-scale"], "--radius-scale")
     if "--bonds" in parsed_single:
         disp_act["bonds"] = parsed_single["--bonds"].strip().lower()
     if "--bond-color" in parsed_single:
@@ -934,17 +935,14 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         elif view_val.lower().endswith(".json"):
             cam_act["view_file"] = view_val
     if "--crop-z" in parsed_single:
-        cam_act["crop_z"] = parsed_single["--crop-z"].strip()
+        cam_act["crop_z"] = _validate_crop_z_spec(parsed_single["--crop-z"], "--crop-z")
     if "--zoom" in parsed_single:
-        try:
-            cam_act["zoom"] = float(parsed_single["--zoom"])
-        except ValueError:
-            pass
+        cam_act["zoom"] = _parse_cli_finite_float(parsed_single["--zoom"], "--zoom")
     if "--orbit" in parsed_multi:
-        try:
-            cam_act["orbit_deg"] = [float(parsed_multi["--orbit"][0]), float(parsed_multi["--orbit"][1])]
-        except ValueError:
-            pass
+        cam_act["orbit_deg"] = [
+            _parse_cli_finite_float(parsed_multi["--orbit"][0], "--orbit"),
+            _parse_cli_finite_float(parsed_multi["--orbit"][1], "--orbit"),
+        ]
     if "--replicate" in parsed_multi:
         try:
             cam_act["replicate"] = [int(x) for x in parsed_multi["--replicate"][:3]]
@@ -1005,15 +1003,9 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         if "--light-color" in parsed_single:
             lt_act["color"] = parsed_single["--light-color"]
         if "--light-power" in parsed_single:
-            try:
-                lt_act["power"] = float(parsed_single["--light-power"])
-            except ValueError:
-                pass
+            lt_act["power"] = _parse_cli_finite_float(parsed_single["--light-power"], "--light-power")
         if "--light-halo" in parsed_single:
-            try:
-                lt_act["halo"] = float(parsed_single["--light-halo"])
-            except ValueError:
-                pass
+            lt_act["halo"] = _parse_cli_finite_float(parsed_single["--light-halo"], "--light-halo")
         actions.append(lt_act)
 
     if "--focus-element" in parsed_multi or "--dof-blur" in parsed_single or "--dof-fstop" in parsed_single:
@@ -1021,16 +1013,10 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         if "--focus-element" in parsed_multi:
             dof_act["focus_elements"] = parsed_multi["--focus-element"]
         if "--dof-blur" in parsed_single:
-            try:
-                dof_act["blur"] = float(parsed_single["--dof-blur"])
-            except ValueError:
-                pass
+            dof_act["blur"] = _parse_cli_finite_float(parsed_single["--dof-blur"], "--dof-blur")
         elif "--dof-fstop" in parsed_single:
-            try:
-                fstop = float(parsed_single["--dof-fstop"])
-                dof_act["blur"] = round(max(0.15, min(2.0, 2.4 / max(0.5, fstop))), 3)
-            except ValueError:
-                pass
+            fstop = _parse_cli_finite_float(parsed_single["--dof-fstop"], "--dof-fstop")
+            dof_act["blur"] = round(max(0.15, min(2.0, 2.4 / max(0.5, fstop))), 3)
         actions.append(dof_act)
 
     if "--palette" in parsed_single:
@@ -1056,23 +1042,45 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
             if sm in ("none", "x", "y", "z", "camera"):
                 sl_act["slice_mode"] = sm
         if "--slice-depth" in parsed_single:
-            try:
-                sl_act["slice_depth"] = float(parsed_single["--slice-depth"])
-            except ValueError:
-                pass
+            sl_act["slice_depth"] = _parse_cli_finite_float(parsed_single["--slice-depth"], "--slice-depth")
         if len(sl_act) > 1:
             actions.append(sl_act)
-    if "--vectors" in parsed_single or "--vector-scale" in parsed_single:
+    vec_cli_keys = (
+        "--vectors", "--vector-source", "--vector-scale", "--vector-color", "--vector-colormap",
+        "--vector-anchor", "--vector-normalization", "--vector-min-norm", "--vector-max-len",
+        "--vector-shaft-radius", "--vector-head-radius", "--vector-head-fraction",
+        "--vector-vmin", "--vector-vmax",
+    )
+    if any(k in parsed_single for k in vec_cli_keys):
         vec_act: dict[str, Any] = {"action": "set_display"}
         if "--vectors" in parsed_single:
-            v_mode = parsed_single["--vectors"].strip().lower()
-            if v_mode in ("none", "forces", "magmoms"):
-                vec_act["vectors"] = v_mode
-        if "--vector-scale" in parsed_single:
-            try:
-                vec_act["vector_scale"] = float(parsed_single["--vector-scale"])
-            except ValueError:
-                pass
+            v_mode = parsed_single["--vectors"].strip()
+            if v_mode:
+                vec_act["vectors"] = v_mode.lower() if v_mode.lower() in ("none", "forces", "momenta", "magmoms", "displacement", "custom") else v_mode
+        if "--vector-source" in parsed_single:
+            v_src = parsed_single["--vector-source"].strip()
+            if v_src:
+                vec_act["vector_source"] = v_src
+        if "--vector-color" in parsed_single:
+            vec_act["vector_color"] = parsed_single["--vector-color"].strip()
+        if "--vector-colormap" in parsed_single:
+            vec_act["vector_colormap"] = parsed_single["--vector-colormap"].strip().lower()
+        if "--vector-anchor" in parsed_single:
+            vec_act["vector_anchor"] = parsed_single["--vector-anchor"].strip().lower()
+        if "--vector-normalization" in parsed_single:
+            vec_act["vector_normalization"] = parsed_single["--vector-normalization"].strip().lower()
+        for cli_k, act_k in (
+            ("--vector-scale", "vector_scale"),
+            ("--vector-min-norm", "vector_min_norm"),
+            ("--vector-max-len", "vector_max_len"),
+            ("--vector-shaft-radius", "vector_shaft_radius"),
+            ("--vector-head-radius", "vector_head_radius"),
+            ("--vector-head-fraction", "vector_head_fraction"),
+            ("--vector-vmin", "vector_vmin"),
+            ("--vector-vmax", "vector_vmax"),
+        ):
+            if cli_k in parsed_single:
+                vec_act[act_k] = _parse_cli_finite_float(parsed_single[cli_k], cli_k)
         if len(vec_act) > 1:
             actions.append(vec_act)
 
@@ -1112,6 +1120,204 @@ def build_ai_prompt(
     parts.append(f"USER REQUEST: {user_message}")
     parts.append('Return valid JSON {"reply": ..., "cli": ["atmos ..."], "actions": [...]} only:')
     return "\n".join(parts)
+
+
+def _reject_nonfinite_json_constant(const: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant {const!r} is not allowed.")
+
+
+def _assert_finite_json_tree(val: Any, path: str = "$") -> None:
+    if isinstance(val, bool) or val is None or isinstance(val, str):
+        return
+    if isinstance(val, (int, float)):
+        try:
+            fval = float(val)
+        except OverflowError as exc:
+            raise ValueError(f"Numeric value overflows float64 at {path}: {val!r}.") from exc
+        if not math.isfinite(fval):
+            raise ValueError(f"Non-finite numeric value at {path}: {val!r}.")
+        return
+    if isinstance(val, (list, tuple)):
+        for i, item in enumerate(val):
+            _assert_finite_json_tree(item, f"{path}[{i}]")
+        return
+    if isinstance(val, dict):
+        for k, v in val.items():
+            _assert_finite_json_tree(v, f"{path}.{k}")
+
+
+def _parse_cli_finite_float(raw: Any, flag_name: str) -> float:
+    if isinstance(raw, bool):
+        raise ValueError(f"CLI flag {flag_name} requires a finite number, got bool.")
+    try:
+        val = float(raw)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"CLI flag {flag_name} requires a finite number, got {raw!r}.") from exc
+    if not math.isfinite(val):
+        raise ValueError(f"CLI flag {flag_name} must be finite, got {raw!r}.")
+    return val
+
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_SAFE_ACTION_FLOAT_ABS_MAX = 1e100
+
+
+def _is_auto_or_none(val: Any) -> bool:
+    return val is None or (isinstance(val, str) and val.strip().lower() == "auto")
+
+
+def _validate_crop_z_spec(raw: Any, field_name: str = "--crop-z") -> str:
+    if raw is None or isinstance(raw, bool):
+        raise ValueError(f"{field_name} must be 'none', 'auto', or 'bot,top', got {raw!r}.")
+    txt = str(raw).strip()
+    low = txt.lower()
+    if low in ("none", "auto"):
+        return low
+    raw_parts = [p.strip() for p in txt.split(",")]
+    if len(raw_parts) not in (1, 2) or any(p == "" for p in raw_parts):
+        raise ValueError(f"{field_name} must be 'none', 'auto', 'margin', or 'bot,top', got {raw!r}.")
+    for part in raw_parts:
+        _parse_cli_finite_float(part, field_name)
+    return txt
+
+
+def _parse_finite_action_float(val: Any, field_name: str) -> float:
+    if isinstance(val, bool):
+        raise ValueError(f"Action field {field_name!r} must be numeric, got bool.")
+    try:
+        out = float(val)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"Action field {field_name!r} must be numeric, got {val!r}.") from exc
+    if not math.isfinite(out):
+        raise ValueError(f"Action field {field_name!r} must be finite, got {val!r}.")
+    return out
+
+
+def _parse_action_int(val: Any, field_name: str) -> int:
+    if isinstance(val, bool):
+        raise ValueError(f"Action field {field_name!r} must be integer, got bool.")
+    if isinstance(val, float) and not math.isfinite(val):
+        raise ValueError(f"Action field {field_name!r} must be finite integer, got {val!r}.")
+    try:
+        return int(val)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"Action field {field_name!r} must be integer, got {val!r}.") from exc
+
+
+def validate_ai_actions_payload(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Validate all AI action payloads, numeric finiteness, and types before mutating UI state."""
+    validated: list[dict[str, Any]] = []
+    for idx, act in enumerate(actions):
+        if not isinstance(act, dict):
+            continue
+        _assert_finite_json_tree(act, f"actions[{idx}]")
+        kind = str(act.get("action") or act.get("type") or act.get("op") or "").strip().lower()
+        if not kind:
+            continue
+        if kind == "set_display":
+            for nk in (
+                "scale",
+                "slice_depth",
+                "poly_alpha",
+                "vector_scale",
+                "vector_min_norm",
+                "vector_max_len",
+                "vector_shaft_radius",
+                "vector_head_radius",
+                "vector_head_fraction",
+                "vector_vmin",
+                "vector_vmax",
+            ):
+                if nk not in act:
+                    continue
+                if nk in ("vector_shaft_radius", "vector_head_radius", "vector_vmin", "vector_vmax") and _is_auto_or_none(act[nk]):
+                    continue
+                fv = _parse_finite_action_float(act[nk], f"set_display.{nk}")
+                if nk in (
+                    "scale",
+                    "vector_scale",
+                    "vector_min_norm",
+                    "vector_max_len",
+                    "vector_shaft_radius",
+                    "vector_head_radius",
+                    "vector_vmin",
+                    "vector_vmax",
+                ) and abs(fv) > _SAFE_ACTION_FLOAT_ABS_MAX:
+                    raise ValueError(f"Action field 'set_display.{nk}' exceeds safe float bounds (<= 1e100), got {fv}.")
+                if nk in ("scale", "vector_scale", "vector_max_len", "vector_shaft_radius", "vector_head_radius") and fv <= 0.0:
+                    raise ValueError(f"Action field 'set_display.{nk}' must be > 0, got {fv}.")
+                if nk == "vector_min_norm" and fv < 0.0:
+                    raise ValueError(f"Action field 'set_display.vector_min_norm' must be >= 0, got {fv}.")
+                if nk == "vector_head_fraction" and not (0.0 < fv < 1.0):
+                    raise ValueError(f"Action field 'set_display.vector_head_fraction' must be in (0, 1), got {fv}.")
+            if "vector_color" in act:
+                vc_raw = act["vector_color"]
+                if vc_raw is not None:
+                    if not isinstance(vc_raw, str):
+                        raise ValueError(f"Action field 'set_display.vector_color' must be a #RRGGBB string or 'auto', got {vc_raw!r}.")
+                    vc_s = vc_raw.strip()
+                    if vc_s and vc_s.lower() != "auto" and not _HEX_COLOR_RE.fullmatch(vc_s):
+                        raise ValueError(f"Action field 'set_display.vector_color' must match ^#[0-9A-Fa-f]{{6}}$ or 'auto', got {vc_raw!r}.")
+            vmin_v = act.get("vector_vmin")
+            vmax_v = act.get("vector_vmax")
+            if not _is_auto_or_none(vmin_v) and not _is_auto_or_none(vmax_v):
+                if _parse_finite_action_float(vmax_v, "set_display.vector_vmax") < _parse_finite_action_float(vmin_v, "set_display.vector_vmin"):
+                    raise ValueError("Action field 'set_display.vector_vmax' must be >= 'set_display.vector_vmin'.")
+        elif kind == "set_polyhedra":
+            if "alpha" in act:
+                _parse_finite_action_float(act["alpha"], "set_polyhedra.alpha")
+        elif kind == "select_atoms":
+            for nk in ("cutoff", "z_min", "z_max"):
+                if nk in act:
+                    _parse_finite_action_float(act[nk], f"select_atoms.{nk}")
+            if "indices" in act and act["indices"] is not None:
+                if not isinstance(act["indices"], (list, tuple)):
+                    raise ValueError("Action field 'select_atoms.indices' must be a list.")
+                for i, elem in enumerate(act["indices"]):
+                    _parse_action_int(elem, f"select_atoms.indices[{i}]")
+        elif kind == "set_opacity":
+            if "opacity" in act:
+                _parse_finite_action_float(act["opacity"], "set_opacity.opacity")
+        elif kind == "set_light_source":
+            for nk in ("power", "halo"):
+                if nk in act:
+                    _parse_finite_action_float(act[nk], f"set_light_source.{nk}")
+        elif kind == "set_dof":
+            for nk in ("focus_offset", "blur"):
+                if nk in act:
+                    _parse_finite_action_float(act[nk], f"set_dof.{nk}")
+        elif kind == "set_camera":
+            for pk in ("orbit_deg", "pan"):
+                if pk in act and act[pk] is not None:
+                    pair = act[pk]
+                    if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                        raise ValueError(f"Action field 'set_camera.{pk}' must be a 2-element sequence.")
+                    _parse_finite_action_float(pair[0], f"set_camera.{pk}[0]")
+                    _parse_finite_action_float(pair[1], f"set_camera.{pk}[1]")
+            if "zoom" in act:
+                _parse_finite_action_float(act["zoom"], "set_camera.zoom")
+            if "crop_z" in act and act["crop_z"] is not None:
+                _validate_crop_z_spec(act["crop_z"], "set_camera.crop_z")
+            if "replicate" in act and act["replicate"] is not None:
+                rep = act["replicate"]
+                if not isinstance(rep, (list, tuple)) or len(rep) != 3:
+                    raise ValueError("Action field 'set_camera.replicate' must be a 3-element sequence.")
+                for ri, rv in enumerate(rep):
+                    _parse_action_int(rv, f"set_camera.replicate[{ri}]")
+        elif kind == "set_lighting":
+            for lk in ("sun_energy", "fill_energy", "rim_energy"):
+                if lk in act:
+                    _parse_finite_action_float(act[lk], f"set_lighting.{lk}")
+        elif kind == "set_render_settings":
+            if "samples" in act:
+                _parse_action_int(act["samples"], "set_render_settings.samples")
+        elif kind == "step_trajectory":
+            if "frame" in act:
+                rf = act["frame"]
+                if str(rf).lower() not in ("first", "last", "next", "prev"):
+                    _parse_action_int(rf, "step_trajectory.frame")
+        validated.append(act)
+    return validated
 
 
 def _expand_cli_actions_list(raw_cli: Any) -> list[dict[str, Any]]:
@@ -1182,34 +1388,42 @@ def parse_ai_response(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
         obj: Any = None
         for attempt in (cand, re.sub(r",\s*([}\]])", r"\1", cand)):
             try:
-                obj = json.loads(attempt)
+                obj = json.loads(attempt, parse_constant=_reject_nonfinite_json_constant)
                 break
             except Exception:
                 obj = None
         if not isinstance(obj, dict):
             continue
+        try:
+            _assert_finite_json_tree(obj, "$")
+        except ValueError:
+            continue
         reply = str(obj.get("reply") or obj.get("message") or "").strip()
         actions: list[dict[str, Any]] = []
-        if "cli" in obj:
-            actions.extend(_expand_cli_actions_list(obj.get("cli")))
-        if isinstance(obj.get("style"), dict) and obj["style"]:
-            actions.append({"action": "apply_style_json", "style": obj["style"]})
-        if isinstance(obj.get("view"), dict) and obj["view"]:
-            actions.append({"action": "apply_view_json", "view": obj["view"]})
-        raw_actions = obj.get("actions", [])
-        if isinstance(raw_actions, list):
-            for item in raw_actions:
-                if not isinstance(item, dict):
-                    continue
-                act_name = str(item.get("action") or item.get("type") or item.get("op") or "").strip()
-                if not act_name:
-                    continue
-                if act_name.lower() == "cli":
-                    actions.extend(translate_cli_to_actions(item.get("cmd") or item.get("args") or ""))
-                    continue
-                clean = dict(item)
-                clean["action"] = act_name
-                actions.append(clean)
+        try:
+            if "cli" in obj:
+                actions.extend(_expand_cli_actions_list(obj.get("cli")))
+            if isinstance(obj.get("style"), dict) and obj["style"]:
+                actions.append({"action": "apply_style_json", "style": obj["style"]})
+            if isinstance(obj.get("view"), dict) and obj["view"]:
+                actions.append({"action": "apply_view_json", "view": obj["view"]})
+            raw_actions = obj.get("actions", [])
+            if isinstance(raw_actions, list):
+                for item in raw_actions:
+                    if not isinstance(item, dict):
+                        continue
+                    act_name = str(item.get("action") or item.get("type") or item.get("op") or "").strip()
+                    if not act_name:
+                        continue
+                    if act_name.lower() == "cli":
+                        actions.extend(translate_cli_to_actions(item.get("cmd") or item.get("args") or ""))
+                        continue
+                    clean = dict(item)
+                    clean["action"] = act_name
+                    actions.append(clean)
+            actions = validate_ai_actions_payload(actions)
+        except ValueError:
+            continue
         if not reply and actions:
             reply = f"Applied {len(actions)} action(s)."
         if any(k in obj for k in ("reply", "actions", "cli", "style", "view", "message")):
@@ -1235,7 +1449,11 @@ def parse_ai_response(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
             if s.startswith(prefixes):
                 cli_cmds.append(s)
     if cli_cmds:
-        return cleaned, _expand_cli_actions_list(cli_cmds)
+        try:
+            expanded_cli = validate_ai_actions_payload(_expand_cli_actions_list(cli_cmds))
+        except ValueError:
+            return cleaned, []
+        return cleaned, expanded_cli
     return cleaned, []
 
 

@@ -34,6 +34,7 @@ from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QColor,
+    QDoubleValidator,
     QFont,
     QIcon,
     QKeySequence,
@@ -43,6 +44,7 @@ from PySide6.QtGui import (
     QPixmap,
     QPolygonF,
     QRadialGradient,
+    QValidator,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -166,6 +168,17 @@ _DEV_DISPLAY_RESET: dict[str, Any] = {
     "depth_fog": False,
     "vectors": "none",
     "vector_scale": 1.0,
+    "vector_norm": "median",
+    "vector_anchor": "tail",
+    "vector_colormap": "none",
+    "vector_color": "",
+    "vector_min_norm": 0.001,
+    "vector_max_len": 3.5,
+    "vector_shaft_radius": None,
+    "vector_head_radius": None,
+    "vector_head_fraction": 0.28,
+    "vector_vmin": None,
+    "vector_vmax": None,
     "palette": "jmol",
     "texture": "Studio",
 }
@@ -293,6 +306,39 @@ FAVORITE_TOOLBAR_CATALOG: tuple[tuple[str, str, str, str, str | None], ...] = (
     ("act_undo", "Undo", "Actions", "Undo (Ctrl+Z)", None),
     ("act_inspector", "Panel", "Actions", "Show / Hide Right Inspector (Tab)", None),
 )
+class _OptionalFiniteFloatValidator(QValidator):
+    """Validator accepting empty/whitespace strings ('Auto') or finite floats while rejecting NaN/Inf."""
+
+    def validate(self, text: str, pos: int) -> tuple[QValidator.State, str, int]:
+        s = str(text or "").strip()
+        if not s:
+            return (QValidator.State.Acceptable, text, pos)
+        low = s.lower()
+        if low in ("+", "-", ".", "+.", "-."):
+            return (QValidator.State.Intermediate, text, pos)
+        if low.endswith(("e", "e+", "e-")):
+            prefix = low[:-1] if low.endswith("e") else low[:-2]
+            if prefix in ("+", "-", ".", "+.", "-."):
+                return (QValidator.State.Intermediate, text, pos)
+            try:
+                pv = float(prefix)
+                if math.isfinite(pv):
+                    return (QValidator.State.Intermediate, text, pos)
+            except (TypeError, ValueError, OverflowError):
+                pass
+            return (QValidator.State.Invalid, text, pos)
+        try:
+            val = float(s)
+        except (TypeError, ValueError, OverflowError):
+            return (QValidator.State.Invalid, text, pos)
+        if not math.isfinite(val):
+            return (QValidator.State.Invalid, text, pos)
+        return (QValidator.State.Acceptable, text, pos)
+
+    def fixup(self, text: str) -> str:
+        return str(text or "").strip()
+
+
 _FAVORITE_TOOL_MAP: dict[str, tuple[str, str, str, str, str | None]] = {
     entry[0]: entry for entry in FAVORITE_TOOLBAR_CATALOG
 }
@@ -1125,7 +1171,7 @@ class _WelcomeEmblemWidget(QStackedWidget):
 
 
 class _WelcomeScreen(QWidget):
-    """Branded landing screen with hybrid live 3D emblem, backdrop modes, and quick sample pills."""
+    """Branded landing screen with hybrid live 3D emblem and backdrop modes."""
 
     sample_requested = Signal(str)
     open_requested = Signal()
@@ -1162,25 +1208,6 @@ class _WelcomeScreen(QWidget):
         layout.addWidget(self.lbl_formats)
 
         self.sample_buttons: dict[str, QPushButton] = {}
-        pills_row = QHBoxLayout()
-        pills_row.setContentsMargins(0, 4, 0, 4)
-        pills_row.setSpacing(8)
-        pills_row.addStretch(1)
-        for key, label in (
-            ("cu_bulk", "Cu Bulk"),
-            ("water_box", "Water Box"),
-            ("co_pt111", "CO / Pt(111)"),
-            ("neb_diffusion", "NEB Traj (5f)"),
-        ):
-            btn = QPushButton(label, self)
-            btn.setProperty("pill", "true")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip(f"Load built-in example: {label}")
-            btn.clicked.connect(lambda _c=False, k=key: self.sample_requested.emit(k))
-            pills_row.addWidget(btn)
-            self.sample_buttons[key] = btn
-        pills_row.addStretch(1)
-        layout.addLayout(pills_row)
 
         self.lbl_cite = QLabel("Using ATMOS in a publication? Please cite Lee & Kang, Data Intelligence Lab @ PNU")
         self.lbl_cite.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -2718,32 +2745,165 @@ class UiBuildersMixin:
         self.sec_vectors = self._reg_scale(CollapsibleSection("Vectors", expanded=False))
         vec_l = QGridLayout()
         vec_l.setContentsMargins(0, 0, 0, 0)
-        vec_l.setSpacing(6)
-        vec_l.addWidget(QLabel("Vectors"), 0, 0)
+        vec_l.setSpacing(5)
+        vec_l.setColumnStretch(1, 1)
+
+        vec_l.addWidget(QLabel("Source"), 0, 0)
         self.combo_vectors = StyledComboBox()
         self.combo_vectors.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.combo_vectors.setMinimumContentsLength(8)
-        self.combo_vectors.addItems(["none", "forces", "magmoms"])
-        self.combo_vectors.setToolTip("Overlay 3D arrows for atomic forces or magnetic moments")
+        self.combo_vectors.setMinimumContentsLength(6)
+        self.combo_vectors.addItems(["none", "forces", "magmoms", "momenta", "displacement"])
+        self.combo_vectors.setToolTip("Overlay 3D arrows for atomic forces, magnetic moments, momenta, displacement, or custom vectors")
         self.combo_vectors.currentTextChanged.connect(self._on_display_control_changed)
         vec_l.addWidget(self.combo_vectors, 0, 1, 1, 2)
 
-        vec_l.addWidget(QLabel("Vec Scale"), 1, 0)
+        vec_l.addWidget(QLabel("Scale"), 1, 0)
         self.slider_vector_scale = SleekSlider(Qt.Orientation.Horizontal, default_value=100)
         self.slider_vector_scale.setRange(20, 300)
         self.slider_vector_scale.setValue(100)
+        self.slider_vector_scale.setMinimumWidth(60)
         self.slider_vector_scale.valueChanged.connect(self._on_vector_scale_changed)
         self.slider_vector_scale.sliderReleased.connect(self._on_vector_scale_released)
         self.lbl_vector_scale = self._reg_scale(ClickToEditValueLabel("1.00×"))
         self.lbl_vector_scale.setMinimumWidth(40)
-        self.lbl_vector_scale.value_entered.connect(
-            lambda v: (self.slider_vector_scale.setValue(max(20, min(300, int(round(v * 100.0))))), self._on_vector_scale_released())
-        )
-        self.lbl_vector_scale.reset_requested.connect(
-            lambda: (self.slider_vector_scale.setValue(100), self._on_vector_scale_released())
-        )
+        self.lbl_vector_scale.value_entered.connect(self._on_vector_scale_entered)
+        self.lbl_vector_scale.reset_requested.connect(self._on_vector_scale_reset)
         vec_l.addWidget(self.slider_vector_scale, 1, 1)
         vec_l.addWidget(self.lbl_vector_scale, 1, 2)
+
+        vec_l.addWidget(QLabel("Norm"), 2, 0)
+        self.combo_vector_norm = StyledComboBox()
+        self.combo_vector_norm.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_vector_norm.setMinimumContentsLength(6)
+        self.combo_vector_norm.addItems(["median", "max", "percentile", "raw", "none", "unit", "log", "sqrt"])
+        self.combo_vector_norm.setToolTip("Vector length normalization mode")
+        self.combo_vector_norm.currentTextChanged.connect(self._on_display_control_changed)
+        vec_l.addWidget(self.combo_vector_norm, 2, 1, 1, 2)
+
+        vec_l.addWidget(QLabel("Anchor"), 3, 0)
+        self.combo_vector_anchor = StyledComboBox()
+        self.combo_vector_anchor.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_vector_anchor.setMinimumContentsLength(6)
+        self.combo_vector_anchor.addItems(["tail", "center"])
+        self.combo_vector_anchor.setToolTip("tail: starts outside atom surface; center: centered on atom")
+        self.combo_vector_anchor.currentTextChanged.connect(self._on_display_control_changed)
+        vec_l.addWidget(self.combo_vector_anchor, 3, 1, 1, 2)
+
+        vec_l.addWidget(QLabel("Min / Max"), 4, 0)
+        minmax_row = QHBoxLayout()
+        minmax_row.setContentsMargins(0, 0, 0, 0)
+        minmax_row.setSpacing(4)
+        self.spin_vector_min_norm = QDoubleSpinBox()
+        self.spin_vector_min_norm.setRange(0.0, 100.0)
+        self.spin_vector_min_norm.setDecimals(3)
+        self.spin_vector_min_norm.setSingleStep(0.01)
+        self.spin_vector_min_norm.setValue(0.001)
+        self.spin_vector_min_norm.setProperty("compact", "true")
+        self.spin_vector_min_norm.setMinimumWidth(42)
+        self.spin_vector_min_norm.setToolTip("Minimum vector magnitude threshold")
+        self.spin_vector_min_norm.valueChanged.connect(self._on_vector_min_norm_changed)
+        self.spin_vector_max_len = QDoubleSpinBox()
+        self.spin_vector_max_len.setRange(0.10, 50.0)
+        self.spin_vector_max_len.setDecimals(2)
+        self.spin_vector_max_len.setSingleStep(0.25)
+        self.spin_vector_max_len.setValue(3.50)
+        self.spin_vector_max_len.setProperty("compact", "true")
+        self.spin_vector_max_len.setMinimumWidth(42)
+        self.spin_vector_max_len.setToolTip("Maximum rendered arrow length (Å)")
+        self.spin_vector_max_len.valueChanged.connect(self._on_vector_max_len_changed)
+        minmax_row.addWidget(self.spin_vector_min_norm, 1)
+        minmax_row.addWidget(self.spin_vector_max_len, 1)
+        vec_l.addLayout(minmax_row, 4, 1, 1, 2)
+
+        vec_l.addWidget(QLabel("Shaft R"), 5, 0)
+        self.slider_vector_shaft_radius = SleekSlider(Qt.Orientation.Horizontal, default_value=10)
+        self.slider_vector_shaft_radius.setRange(2, 30)
+        self.slider_vector_shaft_radius.setValue(10)
+        self.slider_vector_shaft_radius.setMinimumWidth(60)
+        self.slider_vector_shaft_radius.valueChanged.connect(self._on_vector_shaft_radius_changed)
+        self.slider_vector_shaft_radius.sliderReleased.connect(self._on_vector_scale_released)
+        self.lbl_vector_shaft_radius = self._reg_scale(ClickToEditValueLabel("Auto"))
+        self.lbl_vector_shaft_radius.setMinimumWidth(40)
+        self.lbl_vector_shaft_radius.value_entered.connect(self._on_vector_shaft_radius_entered)
+        self.lbl_vector_shaft_radius.reset_requested.connect(self._on_vector_shaft_radius_reset)
+        vec_l.addWidget(self.slider_vector_shaft_radius, 5, 1)
+        vec_l.addWidget(self.lbl_vector_shaft_radius, 5, 2)
+
+        vec_l.addWidget(QLabel("Head R"), 6, 0)
+        self.slider_vector_head_radius = SleekSlider(Qt.Orientation.Horizontal, default_value=20)
+        self.slider_vector_head_radius.setRange(4, 60)
+        self.slider_vector_head_radius.setValue(20)
+        self.slider_vector_head_radius.setMinimumWidth(60)
+        self.slider_vector_head_radius.valueChanged.connect(self._on_vector_head_radius_changed)
+        self.slider_vector_head_radius.sliderReleased.connect(self._on_vector_scale_released)
+        self.lbl_vector_head_radius = self._reg_scale(ClickToEditValueLabel("Auto"))
+        self.lbl_vector_head_radius.setMinimumWidth(40)
+        self.lbl_vector_head_radius.value_entered.connect(self._on_vector_head_radius_entered)
+        self.lbl_vector_head_radius.reset_requested.connect(self._on_vector_head_radius_reset)
+        vec_l.addWidget(self.slider_vector_head_radius, 6, 1)
+        vec_l.addWidget(self.lbl_vector_head_radius, 6, 2)
+
+        vec_l.addWidget(QLabel("Head %"), 7, 0)
+        self.slider_vector_head_fraction = SleekSlider(Qt.Orientation.Horizontal, default_value=28)
+        self.slider_vector_head_fraction.setRange(10, 60)
+        self.slider_vector_head_fraction.setValue(28)
+        self.slider_vector_head_fraction.setMinimumWidth(60)
+        self.slider_vector_head_fraction.valueChanged.connect(self._on_vector_head_fraction_changed)
+        self.slider_vector_head_fraction.sliderReleased.connect(self._on_vector_scale_released)
+        self.lbl_vector_head_fraction = self._reg_scale(ClickToEditValueLabel("28%"))
+        self.lbl_vector_head_fraction.setMinimumWidth(40)
+        self.lbl_vector_head_fraction.value_entered.connect(self._on_vector_head_fraction_entered)
+        self.lbl_vector_head_fraction.reset_requested.connect(self._on_vector_head_fraction_reset)
+        vec_l.addWidget(self.slider_vector_head_fraction, 7, 1)
+        vec_l.addWidget(self.lbl_vector_head_fraction, 7, 2)
+
+        vec_l.addWidget(QLabel("Color"), 8, 0)
+        vcol_row = QHBoxLayout()
+        vcol_row.setContentsMargins(0, 0, 0, 0)
+        vcol_row.setSpacing(4)
+        self.btn_vector_color = QPushButton("Auto")
+        self.btn_vector_color.setProperty("compact", "true")
+        self.btn_vector_color.setToolTip("Pick fixed arrow color (used when Colormap is none)")
+        self.btn_vector_color.clicked.connect(self._on_pick_vector_color)
+        self.btn_reset_vector_color = QPushButton()
+        self.btn_reset_vector_color.setProperty("compact", "true")
+        self.btn_reset_vector_color.setFixedSize(26, 26)
+        self.btn_reset_vector_color.setIcon(_make_circular_arrow_icon(14, clockwise=False))
+        self.btn_reset_vector_color.setToolTip("Reset arrow color to calm academic default")
+        self.btn_reset_vector_color.clicked.connect(self._on_reset_vector_color)
+        vcol_row.addWidget(self.btn_vector_color, 1)
+        vcol_row.addWidget(self.btn_reset_vector_color)
+        vec_l.addLayout(vcol_row, 8, 1, 1, 2)
+
+        vec_l.addWidget(QLabel("Cmap"), 9, 0)
+        self.combo_vector_colormap = StyledComboBox()
+        self.combo_vector_colormap.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_vector_colormap.setMinimumContentsLength(6)
+        self.combo_vector_colormap.addItems(["none", "viridis", "coolwarm", "plasma", "cividis", "teal_burgundy"])
+        self.combo_vector_colormap.setToolTip("Magnitude-mapped colormap for vector arrows")
+        self.combo_vector_colormap.currentTextChanged.connect(self._on_display_control_changed)
+        vec_l.addWidget(self.combo_vector_colormap, 9, 1, 1, 2)
+
+        vec_l.addWidget(QLabel("vmin/max"), 10, 0)
+        vlim_row = QHBoxLayout()
+        vlim_row.setContentsMargins(0, 0, 0, 0)
+        vlim_row.setSpacing(4)
+        self.edit_vector_vmin = QLineEdit()
+        self.edit_vector_vmin.setPlaceholderText("Auto")
+        self.edit_vector_vmin.setProperty("compact", "true")
+        self.edit_vector_vmin.setMinimumWidth(42)
+        self.edit_vector_vmin.setValidator(_OptionalFiniteFloatValidator(self.edit_vector_vmin))
+        self.edit_vector_vmin.editingFinished.connect(self._on_display_control_changed)
+        self.edit_vector_vmax = QLineEdit()
+        self.edit_vector_vmax.setPlaceholderText("Auto")
+        self.edit_vector_vmax.setProperty("compact", "true")
+        self.edit_vector_vmax.setMinimumWidth(42)
+        self.edit_vector_vmax.setValidator(_OptionalFiniteFloatValidator(self.edit_vector_vmax))
+        self.edit_vector_vmax.editingFinished.connect(self._on_display_control_changed)
+        vlim_row.addWidget(self.edit_vector_vmin, 1)
+        vlim_row.addWidget(self.edit_vector_vmax, 1)
+        vec_l.addLayout(vlim_row, 10, 1, 1, 2)
+
         self.sec_vectors.body_layout.addLayout(vec_l)
         lay.addWidget(self.sec_vectors)
 

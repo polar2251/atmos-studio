@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 from pathlib import Path
 from typing import Any
@@ -103,67 +104,472 @@ def _extract_colors_before_repeat(atoms) -> list[str] | None:
     return None
 
 
-def _extract_forces_before_repeat(atoms) -> list[list[float]] | None:
+from atmos_studio.core.vectors import coerce_vector_array_f64
+
+_KNOWN_3VECTOR_KEYS: tuple[str, ...] = ("forces", "momenta", "displacement")
+_KNOWN_MAGMOM_KEYS: tuple[str, ...] = ("magmoms", "initial_magmoms")
+_NEUTRAL_NON_VECTOR_TOP_KEYS: frozenset[str] = frozenset({
+    "schema_version",
+    "source",
+    "symbols",
+    "positions",
+    "cell",
+    "pbc",
+    "has_cell",
+    "origin",
+    "energy_ev",
+    "ghost_start_index",
+    "ghost_tint",
+    "alphas",
+    "radius_scales",
+    "colors",
+    "site_labels",
+    "atom_colors",
+    "atom_materials",
+    "atom_styles",
+    "dashed_bonds",
+    "dashed_color",
+    "polyhedra",
+    "light_sources",
+    "dof",
+    "annotations",
+    "vectors",
+    "show_cell_vectors",
+    "vector_mode",
+    "isosurfaces",
+    "volumetric",
+})
+
+
+def _looks_like_top_level_vector_field(val: Any, n_atoms: int) -> bool:
+    """Return True if *val* is a top-level per-atom 3-vector or 1D scalar numeric list/array of length ``n_atoms``."""
+    if n_atoms <= 0:
+        return False
+    if isinstance(val, np.ndarray):
+        if val.dtype == np.bool_ or val.dtype.kind not in ("i", "u", "f"):
+            return False
+        return (val.ndim == 2 and val.shape == (n_atoms, 3)) or (val.ndim == 1 and val.shape == (n_atoms,))
+    if not isinstance(val, (list, tuple)) or len(val) != n_atoms:
+        return False
+    first_non_none = next((x for x in val if x is not None), None)
+    if first_non_none is None:
+        return False
+    if isinstance(first_non_none, (list, tuple, np.ndarray)):
+        for row in val:
+            if row is None:
+                continue
+            if not isinstance(row, (list, tuple, np.ndarray)) or len(row) != 3:
+                return False
+            for c in row:
+                if c is not None and (isinstance(c, bool) or not isinstance(c, (int, float, np.number))):
+                    return False
+        return True
+    for item in val:
+        if item is None:
+            continue
+        if isinstance(item, (bool, list, tuple, np.ndarray)) or not isinstance(item, (int, float, np.number)):
+            return False
+    return True
+_RESERVED_ARRAY_KEYS: frozenset[str] = frozenset({
+    "positions",
+    "numbers",
+    "color",
+    "colors",
+    "masses",
+    "tags",
+    "initial_charges",
+    "spacegroup_kinds",
+    "site_label",
+    "site_labels",
+    "label",
+    "id",
+    "atom_id",
+    "type",
+    "mol-id",
+    "mol_id",
+    "resid",
+    "residuenumbers",
+    "occupancies",
+    "bfactors",
+    "forces",
+    "momenta",
+    "displacement",
+    "magmoms",
+    "initial_magmoms",
+})
+_INFO_TENSOR_EXCLUSIONS: frozenset[str] = frozenset({
+    "stress",
+    "virial",
+    "cell",
+    "lattice",
+    "dipole",
+    "quadrupole",
+    "rotation",
+    "matrix",
+    "vectors",
+    "vector_keys",
+    "site_labels",
+    "site_label",
+    "colors",
+    "color",
+    "_atom_site_label",
+    "energy",
+    "free_energy",
+    "E",
+    "dft_energy",
+})
+_INFO_TENSOR_EXCLUSIONS_LOW: frozenset[str] = frozenset(k.lower() for k in _INFO_TENSOR_EXCLUSIONS)
+_INFO_TENSOR_EXCLUSION_SUBSTRINGS: tuple[str, ...] = (
+    "stress",
+    "virial",
+    "dipole",
+    "quadrupole",
+    "polarizability",
+)
+
+
+def _is_excluded_info_key(key_name: str) -> bool:
+    k_low = str(key_name).lower()
+    return k_low in _INFO_TENSOR_EXCLUSIONS_LOW or any(sub in k_low for sub in _INFO_TENSOR_EXCLUSION_SUBSTRINGS)
+
+
+def _is_valid_per_atom_info_vector(raw: Any, n_atoms: int, *, allow_scalar: bool) -> bool:
+    """Return True if *raw* from ``atoms.info`` has a valid per-atom vector shape and numeric dtype."""
+    if n_atoms <= 0 or not isinstance(raw, (list, tuple, np.ndarray)):
+        return False
+    if isinstance(raw, np.ndarray):
+        if raw.dtype == np.bool_ or np.issubdtype(raw.dtype, np.complexfloating) or raw.dtype.kind not in ("i", "u", "f"):
+            return False
+        if raw.ndim == 2 and raw.shape == (n_atoms, 3):
+            return True
+        if allow_scalar and raw.ndim == 1 and raw.shape == (n_atoms,):
+            return True
+        return False
+    if len(raw) != n_atoms:
+        return False
+    first_non_none = next((x for x in raw if x is not None), None)
+    if first_non_none is None:
+        return False
+    if isinstance(first_non_none, (list, tuple, np.ndarray)):
+        for row in raw:
+            if row is None:
+                continue
+            if not isinstance(row, (list, tuple, np.ndarray)) or len(row) != 3:
+                return False
+            for c in row:
+                if c is not None and (isinstance(c, (bool, str, bytes)) or not isinstance(c, (int, float, np.number))):
+                    return False
+        return True
+    if not allow_scalar:
+        return False
+    for val in raw:
+        if val is None:
+            continue
+        if isinstance(val, (bool, str, bytes, list, tuple, np.ndarray)) or not isinstance(val, (int, float, np.number)):
+            return False
+    return True
+
+
+def _serialize_vector_array(
+    raw: Any,
+    n_atoms: int,
+    key_name: str,
+    *,
+    allow_scalar: bool = False,
+) -> list[list[float | None]]:
+    """Validate shape/dtype and serialize per-atom vectors, mapping non-finite rows to ``[None, None, None]``."""
+    if isinstance(raw, np.ndarray):
+        if raw.dtype == np.bool_ or np.issubdtype(raw.dtype, np.complexfloating) or raw.dtype.kind in ("U", "S"):
+            raise ValueError(f"Vector field {key_name!r} must have numeric dtype, got {raw.dtype}.")
+        if raw.ndim == 0 or raw.ndim > 2:
+            raise ValueError(f"Vector field {key_name!r} has unsupported ndim={raw.ndim} (shape {raw.shape}).")
+        if len(raw) != n_atoms:
+            raise ValueError(f"Vector field {key_name!r} length {len(raw)} != atom count {n_atoms}.")
+        if raw.ndim == 1 and not allow_scalar:
+            raise ValueError(f"Vector field {key_name!r} must have shape ({n_atoms}, 3), got {raw.shape}.")
+        if raw.ndim == 2 and raw.shape[1] != 3:
+            raise ValueError(f"Vector field {key_name!r} must have shape ({n_atoms}, 3), got {raw.shape}.")
+
+    if isinstance(raw, (list, tuple)) and len(raw) > 0:
+        first_non_none = next((x for x in raw if x is not None), None)
+        if not allow_scalar and not isinstance(first_non_none, (list, tuple, np.ndarray)):
+            raise ValueError(f"Vector field {key_name!r} must contain 3-component rows for {n_atoms} atoms.")
+
+    arr = coerce_vector_array_f64(raw, n_atoms, key_name=key_name)
+    out: list[list[float | None]] = []
+    for row in arr:
+        if np.all(np.isfinite(row)):
+            out.append([float(row[0]), float(row[1]), float(row[2])])
+        else:
+            out.append([None, None, None])
+    return out
+
+
+def _is_auto_discoverable_numeric_array(raw: Any, n_atoms: int, *, from_info: bool = False) -> tuple[bool, bool]:
+    """Return ``(should_extract, allow_scalar)`` for auto-discovered custom array keys."""
+    try:
+        arr = np.asarray(raw)
+    except Exception:
+        return False, False
+    if arr.dtype == np.bool_ or np.issubdtype(arr.dtype, np.complexfloating):
+        return False, False
+    if arr.dtype.kind not in ("i", "u", "f"):
+        return False, False
+    if arr.ndim == 2 and arr.shape == (n_atoms, 3):
+        return True, False
+    if arr.ndim == 1 and arr.shape == (n_atoms,) and not from_info:
+        return True, True
+    if arr.ndim == 1 and arr.shape == (n_atoms,) and from_info and np.issubdtype(arr.dtype, np.floating):
+        return True, True
+    return False, False
+
+
+def _extract_vectors_before_repeat(
+    atoms,
+    vector_sources: list[str] | tuple[str, ...] | None = None,
+) -> dict[str, list[list[float | None]]]:
+    """Extract all per-atom 3D vector fields (``forces``, ``momenta``, ``magmoms``, ``displacement``, custom)."""
+    n = len(atoms)
+    if n <= 0:
+        return {}
+    vectors: dict[str, list[list[float | None]]] = {}
+    calc = getattr(atoms, "_calc", None)
+    calc_results = getattr(calc, "results", {}) if calc is not None else {}
+    if not isinstance(calc_results, dict):
+        calc_results = {}
+
+    requested = {str(s).strip() for s in (vector_sources or []) if str(s).strip()}
+    info_vec_keys = atoms.info.get("vector_keys")
+    if isinstance(info_vec_keys, (list, tuple, set)):
+        requested.update(str(s).strip() for s in info_vec_keys if str(s).strip())
+
+    # 1. Known 3-vector fields (arrays -> calc_results -> valid per-atom atoms.info)
+    for key in _KNOWN_3VECTOR_KEYS:
+        raw = atoms.arrays.get(key)
+        if raw is None and key in calc_results:
+            raw = calc_results.get(key)
+        if raw is None:
+            info_cand = atoms.info.get(key)
+            if info_cand is not None and _is_valid_per_atom_info_vector(info_cand, n, allow_scalar=False):
+                raw = info_cand
+        if raw is not None:
+            vectors[key] = _serialize_vector_array(raw, n, key, allow_scalar=False)
+
+    # 2. Magnetic moments: final `magmoms` (arrays -> calc -> valid info) then `initial_magmoms` fallback
+    raw_mag = atoms.arrays.get("magmoms")
+    if raw_mag is None:
+        raw_mag = calc_results.get("magmoms")
+    info_mag_valid = False
+    if raw_mag is None:
+        info_mag = atoms.info.get("magmoms")
+        if info_mag is not None and _is_valid_per_atom_info_vector(info_mag, n, allow_scalar=True):
+            raw_mag = info_mag
+            info_mag_valid = True
+    if raw_mag is None:
+        raw_mag = atoms.arrays.get("initial_magmoms")
+    if raw_mag is None:
+        info_imag = atoms.info.get("initial_magmoms")
+        if info_imag is not None and _is_valid_per_atom_info_vector(info_imag, n, allow_scalar=True):
+            raw_mag = info_imag
+    if raw_mag is not None:
+        vectors["magmoms"] = _serialize_vector_array(raw_mag, n, "magmoms", allow_scalar=True)
+
+    # Validate & preserve explicit initial_magmoms if final magmoms came from arrays, calc, or valid info
+    raw_init_mag = atoms.arrays.get("initial_magmoms")
+    if raw_init_mag is None:
+        info_imag = atoms.info.get("initial_magmoms")
+        if info_imag is not None and _is_valid_per_atom_info_vector(info_imag, n, allow_scalar=True):
+            raw_init_mag = info_imag
+    if raw_init_mag is not None and (
+        atoms.arrays.get("magmoms") is not None
+        or calc_results.get("magmoms") is not None
+        or info_mag_valid
+    ):
+        vectors["initial_magmoms"] = _serialize_vector_array(raw_init_mag, n, "initial_magmoms", allow_scalar=True)
+
+    # 3. Explicit per-atom `atoms.info["vectors"]` mapping
+    info_vecs = atoms.info.get("vectors")
+    if isinstance(info_vecs, dict):
+        for k_raw, raw_v in info_vecs.items():
+            k = str(k_raw).strip()
+            if not k:
+                continue
+            allow_sc = k in _KNOWN_MAGMOM_KEYS or k not in _KNOWN_3VECTOR_KEYS
+            vectors[k] = _serialize_vector_array(raw_v, n, k, allow_scalar=allow_sc)
+
+    # 4. Custom keys in `atoms.arrays`
+    for k, raw_arr in atoms.arrays.items():
+        if k.startswith("_") or k in _RESERVED_ARRAY_KEYS or k in vectors:
+            continue
+        if k in requested:
+            vectors[k] = _serialize_vector_array(raw_arr, n, k, allow_scalar=True)
+            continue
+        ok, allow_sc = _is_auto_discoverable_numeric_array(raw_arr, n, from_info=False)
+        if ok:
+            vectors[k] = _serialize_vector_array(raw_arr, n, k, allow_scalar=allow_sc)
+
+    # 5. Custom per-atom arrays in `atoms.info`
+    for k, raw_info in atoms.info.items():
+        k_str = str(k)
+        if k_str.startswith("_") or k_str in _RESERVED_ARRAY_KEYS or k_str in vectors or k_str == "vectors":
+            continue
+        if k_str in requested:
+            vectors[k_str] = _serialize_vector_array(raw_info, n, k_str, allow_scalar=True)
+            continue
+        if _is_excluded_info_key(k_str):
+            continue
+        if isinstance(raw_info, (list, tuple, np.ndarray)):
+            ok, allow_sc = _is_auto_discoverable_numeric_array(raw_info, n, from_info=True)
+            if ok:
+                vectors[k_str] = _serialize_vector_array(raw_info, n, k_str, allow_scalar=allow_sc)
+
+    # Ensure any remaining explicitly requested sources are validated if present in calc_results
+    for req_k in sorted(requested):
+        if req_k in vectors:
+            continue
+        if req_k in calc_results and calc_results[req_k] is not None:
+            vectors[req_k] = _serialize_vector_array(calc_results[req_k], n, req_k, allow_scalar=True)
+
+    return vectors
+
+
+def _extract_forces_before_repeat(atoms) -> list[list[float | None]] | None:
     """Extract per-atom ``(N, 3)`` force vectors from ASE arrays or cached calculator results."""
-    n = len(atoms)
-    if n <= 0:
-        return None
-    raw = atoms.arrays.get("forces")
-    if raw is None and getattr(atoms, "_calc", None) is not None:
-        try:
-            res = getattr(atoms._calc, "results", {})
-            if isinstance(res, dict):
-                raw = res.get("forces")
-        except Exception:
-            raw = None
-    if raw is None:
-        return None
-    try:
-        arr = np.asarray(raw, dtype=float)
-    except Exception:
-        return None
-    if arr.shape != (n, 3) or not np.all(np.isfinite(arr)):
-        return None
-    if float(np.max(np.linalg.norm(arr, axis=1))) <= 1e-6:
-        return None
-    return [[float(x), float(y), float(z)] for x, y, z in arr]
+    vecs = _extract_vectors_before_repeat(atoms)
+    return vecs.get("forces")
 
 
-def _extract_magmoms_before_repeat(atoms) -> list[list[float]] | None:
+def _extract_magmoms_before_repeat(atoms) -> list[list[float | None]] | None:
     """Extract per-atom ``(N, 3)`` spin/magnetic vectors (promoting scalar moments along +z)."""
-    n = len(atoms)
-    if n <= 0:
-        return None
-    raw = None
-    for key in ("initial_magmoms", "magmoms"):
-        cand = atoms.arrays.get(key)
-        if cand is not None:
-            raw = cand
-            break
-    if raw is None and getattr(atoms, "_calc", None) is not None:
-        try:
-            res = getattr(atoms._calc, "results", {})
-            if isinstance(res, dict):
-                raw = res.get("magmoms")
-        except Exception:
-            raw = None
-    if raw is None:
-        return None
-    try:
-        arr = np.asarray(raw, dtype=float)
-    except Exception:
-        return None
-    if not np.all(np.isfinite(arr)):
-        return None
-    if arr.shape == (n,):
-        if float(np.max(np.abs(arr))) <= 1e-4:
-            return None
-        return [[0.0, 0.0, float(m)] for m in arr]
-    if arr.shape == (n, 3):
-        if float(np.max(np.linalg.norm(arr, axis=1))) <= 1e-4:
-            return None
-        return [[float(x), float(y), float(z)] for x, y, z in arr]
-    return None
+    vecs = _extract_vectors_before_repeat(atoms)
+    return vecs.get("magmoms")
+
+
+def slice_neutral_dict(
+    payload: dict[str, Any],
+    mask: list[bool] | np.ndarray | None = None,
+    *,
+    crop_z: tuple[float, float] | None = None,
+) -> dict[str, Any]:
+    """Slice a neutral structure dict consistently across all per-atom arrays and ``vectors``."""
+    out = dict(payload)
+    symbols = list(out.get("symbols", []))
+    pos = list(out.get("positions", []))
+    n = len(symbols)
+    if n == 0:
+        return out
+    if mask is not None:
+        keep_mask = np.asarray(mask, dtype=bool)
+        if keep_mask.shape != (n,):
+            raise ValueError(f"Slice mask shape {keep_mask.shape} != ({n},).")
+    elif crop_z is not None:
+        z_lo, z_hi = float(crop_z[0]), float(crop_z[1])
+        if z_hi < z_lo:
+            z_lo, z_hi = z_hi, z_lo
+        z_vals = np.asarray([float(p[2]) for p in pos], dtype=np.float64)
+        keep_mask = (z_vals >= z_lo) & (z_vals <= z_hi)
+    else:
+        return out
+
+    keep_indices = [int(i) for i in np.nonzero(keep_mask)[0]]
+    old_to_new = {old_i: new_i for new_i, old_i in enumerate(keep_indices)}
+
+    out["symbols"] = [symbols[i] for i in keep_indices]
+    out["positions"] = [pos[i] for i in keep_indices]
+    raw_vecs = out.get("vectors")
+    slice_top_keys: list[str] = [
+        "alphas",
+        "radius_scales",
+        "colors",
+        "site_labels",
+        "forces",
+        "magmoms",
+        "momenta",
+        "displacement",
+        "initial_magmoms",
+    ]
+    if isinstance(raw_vecs, dict):
+        for vk in raw_vecs.keys():
+            vk_s = str(vk)
+            if vk_s not in slice_top_keys and vk_s not in _NEUTRAL_NON_VECTOR_TOP_KEYS:
+                slice_top_keys.append(vk_s)
+    for tk in list(out.keys()):
+        if tk not in slice_top_keys and tk not in _NEUTRAL_NON_VECTOR_TOP_KEYS:
+            if _looks_like_top_level_vector_field(out.get(tk), n):
+                slice_top_keys.append(tk)
+
+    for list_key in slice_top_keys:
+        raw_list = out.get(list_key)
+        if isinstance(raw_list, (list, tuple)) and len(raw_list) == n:
+            out[list_key] = [raw_list[i] for i in keep_indices]
+        elif isinstance(raw_list, np.ndarray) and len(raw_list) == n:
+            out[list_key] = raw_list[keep_indices].tolist()
+
+    if isinstance(raw_vecs, dict):
+        new_vecs: dict[str, Any] = {}
+        for vk, v_list in raw_vecs.items():
+            if isinstance(v_list, (list, tuple)) and len(v_list) == n:
+                new_vecs[vk] = [
+                    list(v_list[i]) if isinstance(v_list[i], (list, tuple, np.ndarray)) else v_list[i]
+                    for i in keep_indices
+                ]
+            elif isinstance(v_list, np.ndarray) and len(v_list) == n:
+                new_vecs[vk] = v_list[keep_indices].tolist()
+        out["vectors"] = new_vecs
+
+    for map_key in ("atom_colors", "atom_materials", "atom_styles"):
+        raw_map = out.get(map_key)
+        if isinstance(raw_map, dict):
+            remapped: dict[str, Any] = {}
+            for k_idx, val in raw_map.items():
+                try:
+                    oi = int(k_idx)
+                except (TypeError, ValueError):
+                    continue
+                if oi in old_to_new:
+                    remapped[str(old_to_new[oi])] = val
+            out[map_key] = remapped
+
+    if isinstance(out.get("light_sources"), list):
+        new_lights: list[Any] = []
+        for entry in out["light_sources"]:
+            if not isinstance(entry, dict):
+                continue
+            if "index" in entry and entry["index"] is not None:
+                raw_idx = entry["index"]
+                if isinstance(raw_idx, (list, tuple)):
+                    kept_idx: list[int] = []
+                    for sub_i in raw_idx:
+                        try:
+                            oi = int(sub_i)
+                        except (TypeError, ValueError):
+                            continue
+                        if oi in old_to_new:
+                            kept_idx.append(old_to_new[oi])
+                    if kept_idx:
+                        ent_copy = copy.deepcopy(entry)
+                        ent_copy["index"] = kept_idx
+                        new_lights.append(ent_copy)
+                else:
+                    try:
+                        oi = int(raw_idx)
+                    except (TypeError, ValueError):
+                        continue
+                    if oi in old_to_new:
+                        ent_copy = copy.deepcopy(entry)
+                        ent_copy["index"] = old_to_new[oi]
+                        new_lights.append(ent_copy)
+            else:
+                new_lights.append(copy.deepcopy(entry))
+        out["light_sources"] = new_lights
+
+    if isinstance(out.get("dashed_bonds"), list):
+        out["dashed_bonds"] = [
+            [old_to_new[int(p[0])], old_to_new[int(p[1])]]
+            for p in out["dashed_bonds"]
+            if isinstance(p, (list, tuple)) and len(p) >= 2 and int(p[0]) in old_to_new and int(p[1]) in old_to_new
+        ]
+    return out
 
 
 def read_structure(
@@ -214,12 +620,13 @@ def atoms_to_neutral_dict(
     source: str = "",
     replicate: tuple[int, int, int] = (1, 1, 1),
     wrap: bool = True,
+    vector_sources: list[str] | tuple[str, ...] | None = None,
+    crop_z: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     """Convert an ``ase.Atoms`` instance to a neutral JSON-serializable dictionary."""
     base_site_labels = _extract_site_labels_before_repeat(atoms)
     base_colors = _extract_colors_before_repeat(atoms)
-    base_forces = _extract_forces_before_repeat(atoms)
-    base_magmoms = _extract_magmoms_before_repeat(atoms)
+    base_vectors = _extract_vectors_before_repeat(atoms, vector_sources=vector_sources)
 
     work = atoms.copy()
     rx, ry, rz = (int(replicate[0]), int(replicate[1]), int(replicate[2]))
@@ -233,13 +640,12 @@ def atoms_to_neutral_dict(
 
     site_labels = list(base_site_labels) if base_site_labels is not None else None
     colors = list(base_colors) if base_colors is not None else None
-    forces = list(base_forces) if base_forces is not None else None
-    magmoms = list(base_magmoms) if base_magmoms is not None else None
+    vectors = {k: [list(row) for row in rows] for k, rows in base_vectors.items()}
     if (rx, ry, rz) != (1, 1, 1):
         if not has_cell:
             raise ValueError("Cannot replicate a non-periodic structure without a 3D cell.")
         n_base = len(work)
-        if n_base > 0 and any(x is not None for x in (base_site_labels, base_colors, base_forces, base_magmoms)):
+        if n_base > 0 and (base_site_labels is not None or base_colors is not None or bool(base_vectors)):
             work.arrays["_ab_idx"] = np.arange(n_base, dtype=np.int64)
         work = work.repeat((rx, ry, rz))
         if wrap and any(pbc_flags):
@@ -250,10 +656,11 @@ def atoms_to_neutral_dict(
                 site_labels = [base_site_labels[int(k)] for k in idx_map]
             if base_colors is not None:
                 colors = [base_colors[int(k)] for k in idx_map]
-            if base_forces is not None:
-                forces = [base_forces[int(k)] for k in idx_map]
-            if base_magmoms is not None:
-                magmoms = [base_magmoms[int(k)] for k in idx_map]
+            if base_vectors:
+                vectors = {
+                    vk: [list(base_rows[int(k)]) for k in idx_map]
+                    for vk, base_rows in base_vectors.items()
+                }
 
     energy_ev: float | None = None
     for e_key in ("energy", "free_energy", "E", "dft_energy"):
@@ -271,6 +678,7 @@ def atoms_to_neutral_dict(
         except Exception:
             pass
 
+    n_out = len(work)
     payload: dict[str, Any] = {
         "schema_version": 1,
         "source": source,
@@ -281,16 +689,22 @@ def atoms_to_neutral_dict(
         "has_cell": has_cell,
         "origin": [0.0, 0.0, 0.0],
     }
-    if site_labels is not None and len(site_labels) == len(payload["symbols"]):
+    if site_labels is not None and len(site_labels) == n_out:
         payload["site_labels"] = site_labels
-    if colors is not None and len(colors) == len(payload["symbols"]):
+    if colors is not None and len(colors) == n_out:
         payload["colors"] = colors
-    if forces is not None and len(forces) == len(payload["symbols"]):
-        payload["forces"] = forces
-    if magmoms is not None and len(magmoms) == len(payload["symbols"]):
-        payload["magmoms"] = magmoms
+    if vectors:
+        aligned_vectors = {vk: v_rows for vk, v_rows in vectors.items() if len(v_rows) == n_out}
+        if aligned_vectors:
+            payload["vectors"] = aligned_vectors
+            if "forces" in aligned_vectors:
+                payload["forces"] = [list(r) for r in aligned_vectors["forces"]]
+            if "magmoms" in aligned_vectors:
+                payload["magmoms"] = [list(r) for r in aligned_vectors["magmoms"]]
     if energy_ev is not None:
         payload["energy_ev"] = energy_ev
+    if crop_z is not None:
+        payload = slice_neutral_dict(payload, crop_z=crop_z)
     return payload
 
 
@@ -299,6 +713,7 @@ def transform_neutral_dict(
     replicate: tuple[int, int, int] = (1, 1, 1),
     wrap: bool = True,
     strict_nonperiodic_replicate: bool = True,
+    crop_z: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     """Apply axis-wise periodic wrapping and supercell replication directly to a neutral dict."""
     rx, ry, rz = (int(replicate[0]), int(replicate[1]), int(replicate[2]))
@@ -307,12 +722,55 @@ def transform_neutral_dict(
 
     out = dict(payload)
     symbols = list(out.get("symbols", []))
+    n_orig = len(symbols)
     pos_arr = np.asarray(out.get("positions", []), dtype=float).reshape((-1, 3))
     cell_mat = np.asarray(out.get("cell", [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]), dtype=float).reshape((3, 3))
     origin_arr = np.asarray(out.get("origin", [0.0, 0.0, 0.0]), dtype=float).reshape((3,))
     has_cell = bool(out.get("has_cell", False))
     raw_pbc = out.get("pbc", [has_cell, has_cell, has_cell])
     pbc_flags = [bool(raw_pbc[k]) if k < len(raw_pbc) else has_cell for k in range(3)]
+
+    # Normalize & validate all incoming vector fields without mutating caller's nested dicts
+    canon_vectors: dict[str, list[list[float | None]]] = {}
+    raw_nested_vecs = out.get("vectors")
+    if raw_nested_vecs is not None:
+        if not isinstance(raw_nested_vecs, dict):
+            raise ValueError(f"Payload 'vectors' must be a dict, got {type(raw_nested_vecs).__name__}.")
+        for vk, v_raw in raw_nested_vecs.items():
+            if v_raw is None:
+                continue
+            allow_sc = str(vk) in _KNOWN_MAGMOM_KEYS or str(vk) not in _KNOWN_3VECTOR_KEYS
+            canon_vectors[str(vk)] = _serialize_vector_array(v_raw, n_orig, str(vk), allow_scalar=allow_sc)
+    known_top_specs = (
+        ("forces", False),
+        ("momenta", False),
+        ("displacement", False),
+        ("magmoms", True),
+        ("initial_magmoms", True),
+    )
+    known_top_names = {tk for tk, _ in known_top_specs}
+    for top_k, allow_sc in known_top_specs:
+        top_v = out.get(top_k)
+        if top_v is not None:
+            ser = _serialize_vector_array(top_v, n_orig, top_k, allow_scalar=allow_sc)
+            out[top_k] = ser
+            canon_vectors.setdefault(top_k, [list(r) for r in ser])
+    for tk in list(out.keys()):
+        if tk in _NEUTRAL_NON_VECTOR_TOP_KEYS or tk in known_top_names:
+            continue
+        top_v = out.get(tk)
+        if top_v is None:
+            continue
+        if tk in canon_vectors or _looks_like_top_level_vector_field(top_v, n_orig):
+            ser = _serialize_vector_array(top_v, n_orig, tk, allow_scalar=True)
+            out[tk] = ser
+            canon_vectors.setdefault(tk, [list(r) for r in ser])
+    if canon_vectors:
+        out["vectors"] = canon_vectors
+        if "forces" in canon_vectors and out.get("forces") is None:
+            out["forces"] = [list(r) for r in canon_vectors["forces"]]
+        if "magmoms" in canon_vectors and out.get("magmoms") is None:
+            out["magmoms"] = [list(r) for r in canon_vectors["magmoms"]]
 
     det = float(np.linalg.det(cell_mat)) if has_cell else 0.0
     if wrap and has_cell and any(pbc_flags) and abs(det) > 1e-12 and len(pos_arr) > 0:
@@ -328,7 +786,6 @@ def transform_neutral_dict(
             if strict_nonperiodic_replicate:
                 raise ValueError("Cannot replicate a non-periodic structure without a 3D cell.")
         else:
-            n_orig = len(symbols)
             shifts = [
                 ix * cell_mat[0] + iy * cell_mat[1] + iz * cell_mat[2]
                 for ix in range(rx)
@@ -344,10 +801,53 @@ def transform_neutral_dict(
             symbols = rep_symbols
             pos_arr = np.vstack(rep_pos_blocks) if rep_pos_blocks else pos_arr
             cell_mat = np.array([cell_mat[0] * rx, cell_mat[1] * ry, cell_mat[2] * rz], dtype=float)
-            for list_key in ("alphas", "radius_scales", "colors", "site_labels", "forces", "magmoms"):
+            rep_factor = rx * ry * rz
+            rep_top_keys = [
+                "alphas",
+                "radius_scales",
+                "colors",
+                "site_labels",
+                "forces",
+                "magmoms",
+                "momenta",
+                "displacement",
+                "initial_magmoms",
+            ]
+            for vk in canon_vectors.keys():
+                if vk not in rep_top_keys and vk not in _NEUTRAL_NON_VECTOR_TOP_KEYS:
+                    rep_top_keys.append(vk)
+            for list_key in rep_top_keys:
                 raw_list = out.get(list_key)
                 if isinstance(raw_list, list) and len(raw_list) == n_orig:
-                    out[list_key] = list(raw_list) * (rx * ry * rz)
+                    out[list_key] = [list(x) if isinstance(x, list) else x for x in (raw_list * rep_factor)]
+            for map_key in ("atom_colors", "atom_materials", "atom_styles"):
+                raw_map = out.get(map_key)
+                if isinstance(raw_map, (list, tuple)) and len(raw_map) == n_orig:
+                    out[map_key] = [
+                        copy.deepcopy(x) if isinstance(x, (list, dict)) else x
+                        for x in (list(raw_map) * rep_factor)
+                    ]
+                elif isinstance(raw_map, dict):
+                    remapped_map: dict[str, Any] = {}
+                    for rep_i in range(rep_factor):
+                        base_off = rep_i * n_orig
+                        for k_idx, val in raw_map.items():
+                            try:
+                                oi = int(k_idx)
+                            except (TypeError, ValueError):
+                                continue
+                            if 0 <= oi < n_orig:
+                                remapped_map[str(base_off + oi)] = copy.deepcopy(val)
+                    out[map_key] = remapped_map
+            if canon_vectors:
+                out["vectors"] = {
+                    vk: [list(row) for row in (v_rows * rep_factor)]
+                    for vk, v_rows in canon_vectors.items()
+                }
+                if "forces" in out["vectors"]:
+                    out["forces"] = [list(r) for r in out["vectors"]["forces"]]
+                if "magmoms" in out["vectors"]:
+                    out["magmoms"] = [list(r) for r in out["vectors"]["magmoms"]]
 
     out["symbols"] = symbols
     out["positions"] = [[float(x), float(y), float(z)] for x, y, z in pos_arr]
@@ -355,6 +855,8 @@ def transform_neutral_dict(
     out["pbc"] = pbc_flags
     out["has_cell"] = has_cell
     out["origin"] = [float(origin_arr[0]), float(origin_arr[1]), float(origin_arr[2])]
+    if crop_z is not None:
+        out = slice_neutral_dict(out, crop_z=crop_z)
     return out
 
 

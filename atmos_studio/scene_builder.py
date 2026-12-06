@@ -95,6 +95,29 @@ else:
     validate_style_dict = _schema_mod.validate_style_dict
     validate_view_dict = _schema_mod.validate_view_dict
 
+if __package__:
+    if (_SCENE_BUILDER_DIR / "core" / "vectors.py").is_file():
+        from .core.vectors import (  # type: ignore[import-not-found,no-redef]
+            compute_vector_arrows_spec,
+            resolve_vector_field_from_structure,
+        )
+    else:
+        from .vectors import (  # type: ignore[import-not-found,no-redef]
+            compute_vector_arrows_spec,
+            resolve_vector_field_from_structure,
+        )
+else:
+    _core_vec_path = _SCENE_BUILDER_DIR / "core" / "vectors.py"
+    _flat_vec_path = _SCENE_BUILDER_DIR / "vectors.py"
+    if _core_vec_path.is_file():
+        _vec_mod = _load_local_sibling_module("_atmos_scene_vectors", _core_vec_path)
+    elif _flat_vec_path.is_file():
+        _vec_mod = _load_local_sibling_module("_atmos_scene_vectors", _flat_vec_path)
+    else:
+        import atmos_studio.core.vectors as _vec_mod  # type: ignore[no-redef]
+    compute_vector_arrows_spec = _vec_mod.compute_vector_arrows_spec
+    resolve_vector_field_from_structure = _vec_mod.resolve_vector_field_from_structure
+
 COLLECTION_NAME = "ATMOS"
 
 
@@ -366,9 +389,9 @@ def _create_unit_cylinder_proto_mesh(
     name: str,
     segments: int,
     smooth: bool,
-    mat: bpy.types.Material,
+    mat: bpy.types.Material | None,
 ) -> bpy.types.Mesh:
-    """Create a unit-radius, unit-depth Z-aligned cylinder prototype mesh for fast bond instancing."""
+    """Create a unit-radius, unit-depth Z-aligned cylinder prototype mesh for fast instancing."""
     import bmesh
 
     mesh = bpy.data.meshes.new(name)
@@ -386,7 +409,38 @@ def _create_unit_cylinder_proto_mesh(
     bm.free()
     if smooth:
         for poly in mesh.polygons:
-            poly.use_smooth = True
+            if abs(poly.normal.z) < 0.9:
+                poly.use_smooth = True
+    mesh.materials.append(mat)
+    return mesh
+
+
+def _create_unit_cone_proto_mesh(
+    name: str,
+    segments: int,
+    smooth: bool,
+    mat: bpy.types.Material | None,
+) -> bpy.types.Mesh:
+    """Create a unit-base-radius, unit-depth +Z cone prototype mesh centered on Z in [-0.5, +0.5]."""
+    import bmesh
+
+    mesh = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    bmesh.ops.create_cone(
+        bm,
+        cap_ends=True,
+        cap_tris=False,
+        segments=segments,
+        radius1=1.0,
+        radius2=0.0,
+        depth=1.0,
+    )
+    bm.to_mesh(mesh)
+    bm.free()
+    if smooth:
+        for poly in mesh.polygons:
+            if poly.normal.z > -0.5:
+                poly.use_smooth = True
     mesh.materials.append(mat)
     return mesh
 
@@ -1907,67 +1961,70 @@ def build_scene(
                                 proto_mesh=e_proto,
                             )
 
-    # 3D force / magnetic moment vector arrows
-    vec_cfg = style.get("vectors", {})
-    if not isinstance(vec_cfg, dict):
-        vec_cfg = {}
-    vec_mode = str(vec_cfg.get("mode", structure.get("vector_mode", "none")) or "none").strip().lower()
-    if bool(structure.get("show_atoms", True)) and vec_mode in ("forces", "magmoms"):
-        raw_vecs = structure.get(vec_mode)
-        if isinstance(raw_vecs, list) and len(raw_vecs) == len(positions):
-            import bmesh
+    # 3D atomic vector field arrows (unified math + instanced shaft & cone prototypes)
+    raw_vec_cfg = style.get("vectors", {})
+    vec_cfg = dict(raw_vec_cfg) if isinstance(raw_vec_cfg, dict) else {}
+    if "mode" not in vec_cfg:
+        legacy_mode = structure.get("vector_mode", structure.get("vectors_mode"))
+        if legacy_mode is not None and str(legacy_mode).strip():
+            vec_cfg["mode"] = str(legacy_mode).strip().lower()
+    if bool(structure.get("show_atoms", True)):
+        raw_vecs, _vec_key = resolve_vector_field_from_structure(structure, vec_cfg, len(positions))
+        if raw_vecs is not None:
+            if _vec_key and "source" not in vec_cfg:
+                vec_cfg["source"] = _vec_key
+            vec_spec = compute_vector_arrows_spec(
+                [tuple(p) for p in positions],
+                raw_vecs,
+                atom_radii,
+                cfg=vec_cfg,
+                alphas=alphas,
+                bond_radius=b_rad,
+            )
+            if len(vec_spec.starts) > 0:
+                vec_mats: dict[str, bpy.types.Material] = {}
+                shaft_proto = _create_unit_cylinder_proto_mesh("proto_vec_arrow_shaft", segments=16, smooth=True, mat=None)
+                head_proto = _create_unit_cone_proto_mesh("proto_vec_arrow_head", segments=16, smooth=True, mat=None)
+                for v_idx in range(len(vec_spec.starts)):
+                    hx = vec_spec.hex_colors[v_idx]
+                    vec_mat = vec_mats.get(hx)
+                    if vec_mat is None:
+                        vec_mat = make_material(
+                            f"mat_vec_arrow_{hx.lstrip('#')}",
+                            hx,
+                            roughness=0.28,
+                            metallic=0.10,
+                            specular=0.45,
+                        )
+                        vec_mats[hx] = vec_mat
 
-            vec_scale = max(0.05, float(vec_cfg.get("scale", 1.0)))
-            vec_hex = str(vec_cfg.get("color", "#F43F5E"))
-            vec_mat = make_material("mat_vec_arrow", vec_hex, roughness=0.28, metallic=0.10, specular=0.45)
-            shaft_rad = max(0.05, b_rad * 0.72)
-            head_rad = max(0.095, b_rad * 1.65)
-            shaft_proto = _create_unit_cylinder_proto_mesh("proto_vec_arrow_shaft", segments=14, smooth=True, mat=vec_mat)
-            for v_idx, (p0, raw_v) in enumerate(zip(positions, raw_vecs)):
-                if alphas[v_idx] <= 0.005:
-                    continue
-                if not (isinstance(raw_v, (list, tuple)) and len(raw_v) == 3):
-                    continue
-                vec3 = Vector((float(raw_v[0]), float(raw_v[1]), float(raw_v[2])))
-                v_norm = vec3.length
-                if v_norm < 1e-3:
-                    continue
-                total_len = min(3.5, v_norm * vec_scale)
-                head_len = min(total_len * 0.35, max(0.18, total_len * 0.25))
-                shaft_len = max(0.02, total_len - head_len)
-                v_dir = vec3.normalized()
-                base_pt = p0 + v_dir * shaft_len
-                tip_pt = p0 + v_dir * total_len
-                _create_cylinder_mesh(
-                    p0,
-                    base_pt,
-                    shaft_rad,
-                    vec_mat,
-                    f"vec_arrow_shaft_{v_idx}",
-                    col,
-                    segments=14,
-                    smooth=True,
-                    proto_mesh=shaft_proto,
-                )
-                cone_mesh = bpy.data.meshes.new(f"vec_arrow_head_mesh_{v_idx}")
-                bm_vh = bmesh.new()
-                bmesh.ops.create_cone(
-                    bm_vh,
-                    cap_ends=True,
-                    cap_tris=False,
-                    segments=14,
-                    radius1=head_rad,
-                    radius2=0.0,
-                    depth=head_len,
-                )
-                bm_vh.to_mesh(cone_mesh)
-                bm_vh.free()
-                cone_mesh.materials.append(vec_mat)
-                vh_obj = bpy.data.objects.new(f"vec_arrow_head_{v_idx}", cone_mesh)
-                vh_obj.location = (base_pt + tip_pt) * 0.5
-                vh_obj.rotation_mode = "QUATERNION"
-                vh_obj.rotation_quaternion = v_dir.to_track_quat("Z", "Y")
-                col.objects.link(vh_obj)
+                    start_pt = Vector((float(vec_spec.starts[v_idx, 0]), float(vec_spec.starts[v_idx, 1]), float(vec_spec.starts[v_idx, 2])))
+                    base_pt = Vector((float(vec_spec.bases[v_idx, 0]), float(vec_spec.bases[v_idx, 1]), float(vec_spec.bases[v_idx, 2])))
+                    tip_pt = Vector((float(vec_spec.tips[v_idx, 0]), float(vec_spec.tips[v_idx, 1]), float(vec_spec.tips[v_idx, 2])))
+                    v_dir = Vector((float(vec_spec.dirs[v_idx, 0]), float(vec_spec.dirs[v_idx, 1]), float(vec_spec.dirs[v_idx, 2]))).normalized()
+                    q_rot = v_dir.to_track_quat("Z", "Y")
+                    shaft_rad = float(vec_spec.shaft_radii[v_idx])
+                    head_rad = float(vec_spec.head_radii[v_idx])
+                    shaft_len = float(vec_spec.shaft_lens[v_idx])
+                    head_len = float(vec_spec.head_lens[v_idx])
+
+                    vs_obj = bpy.data.objects.new(f"vec_arrow_shaft_{v_idx}", shaft_proto)
+                    vs_obj.material_slots[0].link = "OBJECT"
+                    vs_obj.material_slots[0].material = vec_mat
+                    vs_obj.location = (start_pt + base_pt) * 0.5
+                    vs_obj.rotation_mode = "QUATERNION"
+                    vs_obj.rotation_quaternion = q_rot
+                    vs_obj.scale = (shaft_rad, shaft_rad, shaft_len)
+                    col.objects.link(vs_obj)
+
+                    vh_obj = bpy.data.objects.new(f"vec_arrow_head_{v_idx}", head_proto)
+                    vh_obj.material_slots[0].link = "OBJECT"
+                    vh_obj.material_slots[0].material = vec_mat
+                    vh_obj.location = (base_pt + tip_pt) * 0.5
+                    vh_obj.rotation_mode = "QUATERNION"
+                    vh_obj.rotation_quaternion = q_rot
+                    vh_obj.scale = (head_rad, head_rad, head_len)
+                    col.objects.link(vh_obj)
 
     # Framing & camera
     target, pts_frame = compute_framing_points(
@@ -2097,7 +2154,7 @@ def _update_scene_materials_in_place(scene: bpy.types.Scene, style: dict[str, An
     mat_cfg = style.get("material", {})
     if isinstance(mat_cfg, dict) and (mat_cfg.get("by_element") or mat_cfg.get("by_site")):
         return False
-    skip_prefixes = ("mat_bond_", "mat_cell", "mat_cellvec_", "mat_poly_", "mat_dashed_", "mat_arrow_")
+    skip_prefixes = ("mat_bond_", "mat_cell", "mat_cellvec_", "mat_poly_", "mat_dashed_", "mat_arrow_", "mat_vec_arrow")
     atom_mats = [m for m in bpy.data.materials if m.name.startswith("mat_") and not m.name.startswith(skip_prefixes)]
     if not atom_mats or any(m.get("atomic_has_override") for m in atom_mats):
         return False
