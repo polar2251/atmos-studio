@@ -3835,7 +3835,7 @@ class UiBuildersMixin:
         self.combo_sel_atom_style = StyledComboBox()
         self.combo_sel_atom_style.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_sel_atom_style.setMinimumContentsLength(4)
-        self.combo_sel_atom_style.addItems(["Default", "Van der Waals", "Ball and Stick", "Licorice"])
+        self.combo_sel_atom_style.addItems(["Default", "Space-Filling", "Ball & Stick", "Licorice"])
         self.combo_sel_atom_style.setToolTip("Override display style for selected atom(s) only")
         self.combo_sel_atom_style.currentTextChanged.connect(self._on_sel_atom_style_changed)
         aa_grid.addWidget(self.combo_sel_atom_style, 0, 1, 1, 2)

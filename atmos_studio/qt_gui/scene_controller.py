@@ -3276,7 +3276,7 @@ class SceneControllerMixin:
         if not hasattr(self, "combo_sel_atom_style"):
             return
         sel = sorted(self._selected_atoms)
-        st_labels = {"": "Default", "vdw": "Van der Waals", "ball_stick": "Ball and Stick", "licorice": "Licorice"}
+        st_labels = {"": "Default", "vdw": "Space-Filling", "ball_stick": "Ball & Stick", "licorice": "Licorice"}
         mat_labels = {
             "": "Default",
             "studio": "Studio",

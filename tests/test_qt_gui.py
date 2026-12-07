@@ -932,7 +932,7 @@ class TestQtGui(unittest.TestCase):
             win._selection_order = [100, 101]
             win._sync_selection_and_alphas(trigger_blender=False, sync_list=True)
 
-            win.combo_sel_atom_style.setCurrentText("Ball and Stick")
+            win.combo_sel_atom_style.setCurrentText("Ball & Stick")
             win.combo_sel_atom_material.setCurrentText("Glossy")
             win._custom_atom_colors[100] = "#22AAFF"
             win._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=True)
@@ -945,6 +945,15 @@ class TestQtGui(unittest.TestCase):
             self.assertGreaterEqual(len(win._vp_scene.bond_i), 1)
             self.assertLess(float(win._vp_scene.atom_roughnesses[100]), 0.15)
             self.assertGreater(float(win._vp_scene.atom_roughnesses[0]), 0.25)
+
+            # Verify per-atom style override changes radii even when style JSON defines explicit radii/vdw_radii
+            from atmos_studio.elements import resolve_atom_radius_for_style
+
+            explicit_style = {"elements": {"radii": {"Pt": 1.38}, "vdw_radii": {"Pt": 1.38}, "radius_mode": "vdw"}}
+            self.assertGreater(
+                resolve_atom_radius_for_style("Pt", explicit_style, atom_style="Space-Filling"),
+                resolve_atom_radius_for_style("Pt", explicit_style, atom_style="Ball & Stick") * 1.2,
+            )
 
             # Undo restores previous atom overrides cleanly
             win.undo()
