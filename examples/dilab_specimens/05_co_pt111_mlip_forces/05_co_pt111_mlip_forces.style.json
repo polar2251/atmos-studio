@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "name": "di_lab_co_pt111_mlip_forces",
-  "description": "38-atom CO/Pt(111) relaxation snapshot with MLIP per-atom force vectors and frozen bottom slab layers.",
+  "description": "66-atom flat orthogonal (4x4) CO/Pt(111) relaxation snapshot with MLIP per-atom force vectors and frozen bottom slab layers.",
   "elements": {
     "colors": {
       "Pt": "#7A828A",
@@ -9,7 +9,7 @@
       "O": "#A63A50"
     },
     "radii": {
-      "Pt": 0.88,
+      "Pt": 0.78,
       "C": 0.46,
       "O": 0.44
     },
@@ -47,7 +47,7 @@
     "mode": "auto",
     "color_mode": "bicolor",
     "bicolor_split": "surface",
-    "radius": 0.10,
+    "radius": 0.1,
     "roughness": 0.28,
     "specular": 0.48,
     "segments": 16,
@@ -56,7 +56,7 @@
     "covalent_tolerance": 1.2
   },
   "cell": {
-    "enabled": true,
+    "enabled": false,
     "color": "#5B6470",
     "radius": 0.035,
     "roughness": 0.45,
@@ -71,27 +71,34 @@
     "enabled": true,
     "mode": "forces",
     "source": "forces",
-    "scale": 1.8,
+    "scale": 2.6,
     "min_norm": 0.02,
     "max_len": 3.5,
     "normalization": "max",
     "anchor": "tail",
     "colormap": "teal_burgundy",
-    "shaft_radius": 0.045,
-    "head_radius": 0.11,
-    "head_fraction": 0.28
+    "shaft_radius": 0.06,
+    "head_radius": 0.14,
+    "head_fraction": 0.3
   },
   "camera": {
     "type": "ORTHO",
     "default_preset": "side-oblique",
-    "default_resolution": [1200, 1200]
+    "default_resolution": [
+      1200,
+      1200
+    ]
   },
   "lighting": {
     "sun": {
       "enabled": true,
       "energy": 2.9,
       "angle_deg": 4.0,
-      "rotation_deg": [35.0, -20.0, 30.0]
+      "rotation_deg": [
+        35.0,
+        -20.0,
+        30.0
+      ]
     },
     "fill": {
       "enabled": true,
@@ -113,12 +120,24 @@
     }
   },
   "world": {
-    "color": [0.94, 0.96, 0.98, 1.0],
+    "color": [
+      0.94,
+      0.96,
+      0.98,
+      1.0
+    ],
     "strength": 0.45
   },
   "render": {
     "engine": "CYCLES",
-    "device_priority": ["OPTIX", "CUDA", "HIP", "ONEAPI", "METAL", "CPU"],
+    "device_priority": [
+      "OPTIX",
+      "CUDA",
+      "HIP",
+      "ONEAPI",
+      "METAL",
+      "CPU"
+    ],
     "samples": 64,
     "use_denoising": true,
     "film_transparent": true,

@@ -251,7 +251,7 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
     "neb_diffusion": {
         "summary": "Ball & Stick · Side Oblique · Depth Fog · 5-Frame Trajectory · Legend",
         "actions": [
-            {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "depth_fog": True},
+            {**_DEV_DISPLAY_RESET, "atom_style": "Ball and Stick", "bonds": "auto", "show_cell": False, "depth_fog": True},
             {"action": "set_camera", "preset": "side-oblique"},
             {"action": "set_dof", "enabled": False},
         ],
