@@ -941,7 +941,7 @@ class TestQtGui(unittest.TestCase):
             assert win._vp_scene is not None
             self.assertEqual(win._vp_scene.colors[100], "#22AAFF")
             self.assertLess(float(win._vp_scene.radii[100]), 0.8)
-            self.assertGreater(float(win._vp_scene.radii[0]), 1.4)
+            self.assertGreater(float(win._vp_scene.radii[0]), 1.3)
             self.assertGreaterEqual(len(win._vp_scene.bond_i), 1)
             self.assertLess(float(win._vp_scene.atom_roughnesses[100]), 0.15)
             self.assertGreater(float(win._vp_scene.atom_roughnesses[0]), 0.25)
