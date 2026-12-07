@@ -2631,12 +2631,11 @@ class UiBuildersMixin:
         self.combo_texture.currentTextChanged.connect(self._on_display_control_changed)
         lay.addWidget(self.combo_texture)
 
-        # ---- Element Palette (unified 3-row card with live loaded-structure element dots) ----
-        lay.addWidget(self._reg_scale(SectionHeader("Palette")))
-        self.combo_palette = PaletteSwatchPicker()
-        self.combo_palette.setToolTip("Element color palette (Jmol standard or colorblind-safe Okabe-Ito / Tol Muted)")
+        # ---- Element Palette (managed in Settings; hidden backing picker keeps sessions/CLI/AI synced) ----
+        self.combo_palette = PaletteSwatchPicker(self)
+        self.combo_palette.setToolTip("Element color palette (configured in Settings)")
         self.combo_palette.currentTextChanged.connect(self._on_display_control_changed)
-        lay.addWidget(self.combo_palette)
+        self.combo_palette.hide()
 
         # ---- Representation ----
         lay.addWidget(self._reg_scale(SectionHeader("Representation")))
@@ -4096,7 +4095,15 @@ class UiBuildersMixin:
         cb_save_bg = _make_combo(["Transparent", "Dark", "White"])
         cb_atom_style = _make_combo(["Van der Waals", "Ball and Stick"])
         cb_texture = _make_combo(["Studio", "Chalk", "Flat", "Metallic", "Glossy"])
-        cb_palette = _make_combo(["jmol", "cpk", "okabe_ito", "tol_muted", "pastel"])
+        cb_palette = QComboBox()
+        cb_palette.setMaxVisibleItems(8)
+        for p_key, p_lbl in (
+            ("jmol", "Jmol (Standard CPK · ASE)"),
+            ("okabe_ito", "Okabe-Ito (Colorblind-safe)"),
+            ("tol_muted", "Tol Muted (Academic Muted)"),
+        ):
+            cb_palette.addItem(p_lbl, p_key)
+        cb_palette.setToolTip("Default element color palette applied when no companion .style.json overrides colors")
         cb_res = _make_combo(list(JOURNAL_PRESETS.keys()))
         sp_samples = QSpinBox()
         sp_samples.setRange(1, 512)
@@ -4120,6 +4127,29 @@ class UiBuildersMixin:
             grid.addWidget(w_ctrl, r_idx, 1)
         grid.setColumnStretch(1, 1)
         dl.addLayout(grid)
+
+        # Live interactive palette swatch preview right inside Settings
+        dlg_palette_picker = PaletteSwatchPicker(def_card)
+        dlg_palette_picker.set_ui_scale(getattr(self, "_ui_scale", 1.0))
+        if hasattr(self, "combo_palette") and getattr(self.combo_palette, "_symbols", None):
+            dlg_palette_picker.set_structure_symbols(list(self.combo_palette._symbols))
+
+        def _sync_cb_to_swatch(_idx: int = -1) -> None:
+            pk = str(cb_palette.currentData() or "jmol")
+            dlg_palette_picker.blockSignals(True)
+            dlg_palette_picker.setCurrentText(pk)
+            dlg_palette_picker.blockSignals(False)
+
+        def _sync_swatch_to_cb(pk: str) -> None:
+            idx_p = cb_palette.findData(str(pk or "jmol").strip().lower())
+            if idx_p >= 0:
+                cb_palette.blockSignals(True)
+                cb_palette.setCurrentIndex(idx_p)
+                cb_palette.blockSignals(False)
+
+        cb_palette.currentIndexChanged.connect(_sync_cb_to_swatch)
+        dlg_palette_picker.currentTextChanged.connect(_sync_swatch_to_cb)
+        dl.addWidget(dlg_palette_picker)
 
         chk_cell = QCheckBox("Crystal Lattice")
         chk_axes = QCheckBox("Ref Axes")
@@ -4155,13 +4185,16 @@ class UiBuildersMixin:
                 (cb_save_bg, "save_bg"),
                 (cb_atom_style, "atom_style"),
                 (cb_texture, "texture"),
-                (cb_palette, "palette"),
                 (cb_res, "resolution_preset"),
                 (cb_traj_bond_mode, "traj_bond_mode"),
             ):
                 val = str(src.get(k, "")).strip()
                 if val and cb.findText(val) >= 0:
                     cb.setCurrentText(val)
+            pal_val = str(src.get("palette", "jmol") or "jmol").strip().lower()
+            pal_idx = cb_palette.findData(pal_val)
+            cb_palette.setCurrentIndex(pal_idx if pal_idx >= 0 else 0)
+            _sync_cb_to_swatch()
             sp_samples.setValue(max(1, min(512, int(src.get("samples", 64)))))
             chk_cell.setChecked(bool(src.get("show_cell", True)))
             chk_axes.setChecked(bool(src.get("show_axes", True)))
@@ -4179,7 +4212,7 @@ class UiBuildersMixin:
                 "save_bg": cb_save_bg.currentText(),
                 "atom_style": cb_atom_style.currentText(),
                 "texture": cb_texture.currentText(),
-                "palette": cb_palette.currentText(),
+                "palette": str(cb_palette.currentData() or "jmol"),
                 "resolution_preset": cb_res.currentText(),
                 "samples": int(sp_samples.value()),
                 "show_cell": bool(chk_cell.isChecked()),

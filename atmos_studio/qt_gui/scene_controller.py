@@ -589,7 +589,6 @@ class SceneControllerMixin:
             ("combo_slice", "none"),
             ("combo_z_colormap", "none"),
             ("combo_texture", "Studio"),
-            ("combo_palette", "jmol"),
             ("combo_bonds", "style"),
             ("combo_bond_color", "style"),
             ("combo_atom_style", "Van der Waals"),

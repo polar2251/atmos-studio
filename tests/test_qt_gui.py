@@ -4762,6 +4762,7 @@ class TestQtGui(unittest.TestCase):
                 dlg.close()
 
             # 2. Frameless FPS text at top-right without box background/border
+            win.viewport.set_show_render_frame(False)
             win.viewport.set_show_fps_overlay(True)
             win.viewport._fps_text = "60 FPS"
             img = QImage(max(400, win.viewport.width()), max(300, win.viewport.height()), QImage.Format.Format_ARGB32)
@@ -4776,6 +4777,9 @@ class TestQtGui(unittest.TestCase):
             # Top-left corner of frameless text rect must remain unpainted (no enclosing box/frame)
             tl_px = img.pixelColor(max(0, int(rect.left())), max(0, int(rect.top())))
             self.assertEqual(tl_px.alpha(), 0)
+            win.viewport.set_show_render_frame(True)
+            # Palette picker is managed in Settings rather than cluttering Tab 1
+            self.assertTrue(win.combo_palette.isHidden())
 
             # 3. Viewport right-click context menu toggles Legend
             win.chk_show_legend.setChecked(True)
