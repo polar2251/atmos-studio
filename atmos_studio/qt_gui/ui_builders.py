@@ -146,18 +146,18 @@ _DEV_SAMPLE_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("co_pt111_chgdiff", "CO/Pt(111) · Δρ", "dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube", "CO/Pt(111) volumetric Δρ (+/-) isosurface + Bokeh DOF"),
     ("co_pt111_mlip_forces", "CO/Pt(111) · Forces", "dilab_specimens/05_co_pt111_mlip_forces/05_co_pt111_mlip_forces.extxyz", "CO/Pt(111) MLIP 3D force vector arrows"),
     ("con4_sac", "Co-N4 SAC · Emitter", "dilab_specimens/03_con4_graphene_sac/03_con4_graphene_sac.extxyz", "Co-N4 graphene optical atom light emitter & halo"),
-    ("neb_diffusion", "NEB Trajectory (5f)", "05_neb_diffusion_5frames.xyz", "5-frame NEB diffusion trajectory + depth fog"),
-    ("cu_bulk", "Cu Bulk · Cutaway", "fcc_cu_bulk.cif", "FCC Cu bulk cutaway Z-slice, Z-depth fade & metallic VdW"),
+    ("neb_diffusion", "NEB Trajectory (5f)", "05_neb_diffusion_5frames.xyz", "5-frame O/Ag(111) NEB diffusion trajectory + depth fog"),
+    ("lips_md", "Li-P-S MD · Synthesis", "dilab_specimens/02_lips_synthesis_md/02_lips_synthesis_md.extxyz", "Amorphous Li-P-S solid electrolyte MD (.style + .view, depth fog)"),
 )
 
 _LEGACY_SAMPLE_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("cu_bulk", "Cu Bulk · Cutaway", "fcc_cu_bulk.cif", "FCC Cu bulk cutaway Z-slice, Z-depth fade & metallic VdW"),
     ("water_box", "Water Box", "water_box.xyz", "Liquid water box (H-Bonds & VdW)"),
     ("co_pt111", "CO / Pt(111)", "co_on_pt111.vasp", "CO adsorption on Pt(111) slab"),
     ("ch3oh_cu111", "CH3OH / Cu(111)", "01_adsorbate_spotlight_CH3OH_Cu111.vasp", "Methanol on Cu(111) spotlight"),
     ("hbond_ring", "H-Bond Ring", "02_hbond_ring_water_ammonia.xyz", "Water-ammonia H-bond network"),
     ("batio3_perovskite", "BaTiO3 Crystal", "04_perovskite_BaTiO3_2x2x2.cif", "BaTiO3 2x2x2 (TiO6 polyhedra)"),
     ("mos2_hex", "MoS2 Hexagonal", "06_tilted_hexagonal_MoS2_3x3.cif", "2D MoS2 tilted hexagonal slab"),
-    ("lips_md", "Li-P-S MD", "dilab_specimens/02_lips_synthesis_md/02_lips_synthesis_md.extxyz", "Amorphous Li-P-S solid electrolyte"),
     ("fe_forces_mag", "Fe-O Forces", "", "Octahedral FeO6 cluster with forces & magmoms"),
 )
 
@@ -249,9 +249,10 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         ],
     },
     "neb_diffusion": {
-        "summary": "VdW · Metallic · Side Oblique · Depth Fog · 5-Frame Trajectory · Legend",
+        "summary": "Hybrid VdW Ag(111) + B&S O · Dynamic Bonds · Studio · Depth Fog · 5-Frame Trajectory",
         "actions": [
-            {**_DEV_DISPLAY_RESET, "atom_style": "Van der Waals", "bonds": "none", "texture": "Metallic", "show_cell": True, "depth_fog": True},
+            {**_DEV_DISPLAY_RESET, "atom_style": "Van der Waals", "bonds": "auto", "texture": "Studio", "show_cell": True, "depth_fog": True},
+            {"action": "set_display", "elements": ["O"], "atom_style": "Ball and Stick"},
             {"action": "set_camera", "preset": "side-oblique"},
             {"action": "set_dof", "enabled": False},
         ],
@@ -263,15 +264,17 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         ],
     },
     "co_pt111_chgdiff": {
-        "summary": "Companion (.style+.view) · Dual Δρ Isosurface (+/-) · Bokeh DOF · Legend",
+        "summary": "Hybrid VdW Pt(111) + B&S CO · Dual Δρ Isosurface (+/-) · Bokeh DOF · Legend",
         "actions": [
             {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "show_legend": True},
+            {"action": "set_display", "elements": ["C", "O"], "atom_style": "Ball and Stick"},
         ],
     },
     "co_pt111_mlip_forces": {
-        "summary": "Companion (.style+.view) · 3D MLIP Force Vectors · Legend",
+        "summary": "Hybrid VdW Pt(111) + B&S CO · 3D MLIP Force Vectors · Legend",
         "actions": [
             {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "show_legend": True},
+            {"action": "set_display", "elements": ["C", "O"], "atom_style": "Ball and Stick"},
         ],
     },
     "lips_md": {

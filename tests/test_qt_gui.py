@@ -1435,7 +1435,7 @@ class TestQtGui(unittest.TestCase):
                 "CO/Pt(111) · Forces",
                 "Co-N4 SAC · Emitter",
                 "NEB Trajectory (5f)",
-                "Cu Bulk · Cutaway",
+                "Li-P-S MD · Synthesis",
             ):
                 self.assertIn(expected_lbl, example_labels)
 
@@ -4610,7 +4610,7 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(_process_until(self.app, lambda: len(win._trajectory_frames) == 5 and win._vp_scene is not None))
             win.tabs.setCurrentIndex(1)
             self.app.processEvents()
-            self.assertEqual([b.text() for b in win._elem_chip_buttons], ["Cu (48)", "O (1)"])
+            self.assertEqual([b.text() for b in win._elem_chip_buttons], ["Ag (48)", "O (1)"])
 
             win._structure_cache = {
                 "symbols": ["Cu", "Pt", "O", "C", "H", "N"],
@@ -5024,7 +5024,12 @@ class TestQtGui(unittest.TestCase):
             if pill is not None:
                 fx0, fy0, fw, fh = rect
                 # Pill must lie strictly outside the render frame interior
-                self.assertTrue(pill.right() <= fx0 + 1.0 or pill.bottom() <= fy0 + 1.0)
+                self.assertTrue(
+                    pill.left() >= fx0 + fw - 1.0
+                    or pill.top() >= fy0 + fh - 1.0
+                    or pill.bottom() <= fy0 + 1.0
+                    or pill.right() <= fx0 + 1.0
+                )
 
             # Export paint_onto must not paint the passepartout guide or pill
             img_exp = QImage(win.viewport.width(), win.viewport.height(), QImage.Format.Format_ARGB32)
@@ -5051,6 +5056,39 @@ class TestQtGui(unittest.TestCase):
             show_acts[0].trigger()
             self.app.processEvents()
             self.assertTrue(win.viewport.show_render_frame)
+
+            # Switching between built-in examples resets per-structure settings cleanly without cross-bleeding
+            v_before = win._structure_version
+            win.load_builtin_sample("co_pt111_mlip_forces", apply_preset=True)
+            self.assertTrue(
+                _process_until(
+                    self.app,
+                    lambda: win._structure_version > v_before
+                    and win._pending_dev_preset_actions is None
+                    and win._vp_scene is not None,
+                    timeout_s=15.0,
+                )
+            )
+            self.assertFalse(win.chk_iso_enabled.isChecked())
+            self.assertFalse(win.chk_dof.isChecked())
+            self.assertEqual(win.combo_vectors.currentText(), "forces")
+            self.assertEqual(len(win._vp_scene.bond_i), 2)
+
+            v_before2 = win._structure_version
+            win.load_builtin_sample("neb_diffusion", apply_preset=True)
+            self.assertTrue(
+                _process_until(
+                    self.app,
+                    lambda: win._structure_version > v_before2
+                    and win._pending_dev_preset_actions is None
+                    and win._vp_scene is not None,
+                    timeout_s=15.0,
+                )
+            )
+            self.assertEqual(win.combo_vectors.currentText(), "none")
+            self.assertTrue(win.chk_depth_fog.isChecked())
+            self.assertEqual((win._res_w, win._res_h), (1200, 1200))
+            self.assertGreaterEqual(len(win._vp_scene.bond_i), 1)
         finally:
             QSettings("DILabPNU", "AtmosStudio").remove("show_render_frame")
             win.close()

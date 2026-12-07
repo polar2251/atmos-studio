@@ -419,6 +419,17 @@ class SceneControllerMixin:
             out_json.write_text(json.dumps(fallback[sample_key]), encoding="utf-8")
             target = out_json
 
+        for sp_name in ("spin_rep_x", "spin_rep_y", "spin_rep_z"):
+            sp = getattr(self, sp_name, None)
+            if sp is not None:
+                sp.blockSignals(True)
+                sp.setValue(1)
+                sp.blockSignals(False)
+        if hasattr(self, "chk_wrap"):
+            self.chk_wrap.blockSignals(True)
+            self.chk_wrap.setChecked(False)
+            self.chk_wrap.blockSignals(False)
+
         self.entry_output.setText(str(target.with_suffix(".png")))
         self.open_path(str(target))
         if apply_preset:
@@ -545,6 +556,80 @@ class SceneControllerMixin:
                 pass
             self.canvas_stack.addWidget(self.viewport)
 
+    def _reset_per_structure_display_state(self, *, reset_named_style: bool = False) -> None:
+        """Reset per-structure visual controls so switching examples/files never bleeds state."""
+        if hasattr(self, "_custom_element_colors"):
+            self._custom_element_colors.clear()
+        if hasattr(self, "_custom_atom_opacities"):
+            self._custom_atom_opacities.clear()
+        if hasattr(self, "_custom_atom_radii"):
+            self._custom_atom_radii.clear()
+        self._dof_fstop = None
+        self._dof_focus_point = None
+
+        chk_defaults = (
+            ("chk_show_atoms", True),
+            ("chk_show_cell", True),
+            ("chk_show_cell_vectors", False),
+            ("chk_polyhedra", False),
+            ("chk_hbonds", False),
+            ("chk_labels", False),
+            ("chk_depth_fog", False),
+            ("chk_z_fade", False),
+            ("chk_dof", False),
+        )
+        for attr, val in chk_defaults:
+            w = getattr(self, attr, None)
+            if w is not None:
+                w.blockSignals(True)
+                w.setChecked(val)
+                w.blockSignals(False)
+
+        combo_defaults = (
+            ("combo_slice", "none"),
+            ("combo_z_colormap", "none"),
+            ("combo_texture", "Studio"),
+            ("combo_palette", "jmol"),
+            ("combo_bonds", "style"),
+            ("combo_bond_color", "style"),
+            ("combo_atom_style", "Van der Waals"),
+        )
+        for attr, txt in combo_defaults:
+            w = getattr(self, attr, None)
+            if w is not None:
+                w.blockSignals(True)
+                if hasattr(w, "setCurrentText"):
+                    w.setCurrentText(txt)
+                w.blockSignals(False)
+
+        if hasattr(self, "slider_scale"):
+            self.slider_scale.blockSignals(True)
+            self.slider_scale.setValue(100)
+            self.slider_scale.blockSignals(False)
+            if hasattr(self, "lbl_scale"):
+                self.lbl_scale.setText("1.00×")
+        if hasattr(self, "slider_slice_depth"):
+            self.slider_slice_depth.blockSignals(True)
+            self.slider_slice_depth.setValue(100)
+            self.slider_slice_depth.blockSignals(False)
+            if hasattr(self, "lbl_slice_depth"):
+                self.lbl_slice_depth.setText("100%")
+        if hasattr(self, "slider_dof_blur"):
+            self.slider_dof_blur.blockSignals(True)
+            self.slider_dof_blur.setValue(50)
+            self.slider_dof_blur.blockSignals(False)
+            if hasattr(self, "lbl_dof_blur"):
+                self.lbl_dof_blur.setText("50%")
+        if hasattr(self, "slider_poly_alpha"):
+            self.slider_poly_alpha.blockSignals(True)
+            self.slider_poly_alpha.setValue(36)
+            self.slider_poly_alpha.blockSignals(False)
+        if reset_named_style and hasattr(self, "combo_style"):
+            self._select_style_value("default")
+        if reset_named_style:
+            self._res_w = 1200
+            self._res_h = 1200
+
     def _on_inspect_done(self, req_seq: int, req_path: str, summary: str, frames_obj: Any, err: str) -> None:
         cur_path = extract_input_path(self.entry_input.text())
         if req_seq != self._inspect_seq or (cur_path and cur_path != req_path):
@@ -582,6 +667,13 @@ class SceneControllerMixin:
         self._custom_atom_colors.clear()
         self._custom_atom_materials.clear()
         self._custom_atom_styles.clear()
+
+        prev_path = str(getattr(self, "_last_loaded_structure_path", "") or "")
+        is_new_structure = (not prev_path) or (prev_path != str(req_path)) or bool(self._pending_dev_preset_actions)
+        self._last_loaded_structure_path = str(req_path)
+        if is_new_structure:
+            self._reset_per_structure_display_state(reset_named_style=bool(self._pending_dev_preset_actions))
+
         self._refresh_atom_appearance_ui()
         self._refresh_light_source_ui()
         self._dof_focus_atoms.clear()
@@ -608,6 +700,9 @@ class SceneControllerMixin:
             self._select_style_value(pend_style)
             self._explicit_style_active = True
         else:
+            cur_st = self.combo_style.currentText().strip() if hasattr(self, "combo_style") else ""
+            if is_new_structure and (bool(self._pending_dev_preset_actions) or Path(cur_st).suffix.lower() == ".json"):
+                self._select_style_value("default")
             self._explicit_style_active = False
 
         raw_style = self._resolve_raw_style_dict()

@@ -464,8 +464,8 @@ void main() {
 
     float diffKey = max(dot(N, L_key), 0.0);
     float diffFill = max(dot(N, L_fill), 0.0);
-    float specPow = mix(180.0, 10.0, rough * rough);
-    float specScale = (1.0 - flatMask) * mix(1.08, 0.08, smoothstep(0.06, 0.90, rough));
+    float specPow = mix(96.0, 12.0, rough * rough);
+    float specScale = (1.0 - flatMask) * mix(0.68, 0.05, smoothstep(0.06, 0.88, rough));
 
     vec3 H_key = normalize(L_key + V);
     float specKey = pow(max(dot(N, H_key), 0.0), specPow) * specScale;
@@ -1871,7 +1871,7 @@ class _ViewportOverlay(QWidget):
             painter.drawLine(QPointF(bx1, by1), QPointF(bx1 - arm, by1))
             painter.drawLine(QPointF(bx1, by1), QPointF(bx1, by1 - arm))
 
-            # 4. Compact resolution pill tucked strictly outside the render frame (when margin allows)
+            # 4. Compact resolution pill tucked strictly outside bottom-right of the render frame (avoids top-left Legend & top-right FPS)
             label = f"{int(vp.res_w)} × {int(vp.res_h)}"
             font = QFont("Segoe UI")
             font.setPixelSize(max(10, int(round(11.0 * sc))))
@@ -1881,10 +1881,14 @@ class _ViewportOverlay(QWidget):
             pill_w = float(fm.horizontalAdvance(label)) + 14.0 * sc
             pill_h = float(fm.height()) + 6.0 * sc
             pill_rect: QRectF | None = None
-            if fx0 >= pill_w + 14.0 * sc:
-                pill_rect = QRectF(fx0 - pill_w - 8.0 * sc, max(6.0, fy0), pill_w, pill_h)
+            right_margin = cw_f - (fx0 + fw)
+            bottom_margin = ch_f - (fy0 + fh)
+            if right_margin >= pill_w + 14.0 * sc:
+                pill_rect = QRectF(fx0 + fw + 8.0 * sc, min(ch_f - pill_h - 6.0, fy0 + fh - pill_h), pill_w, pill_h)
+            elif bottom_margin >= pill_h + 10.0 * sc:
+                pill_rect = QRectF(min(cw_f - pill_w - 6.0, fx0 + fw - pill_w), fy0 + fh + 6.0 * sc, pill_w, pill_h)
             elif fy0 >= pill_h + 10.0 * sc:
-                pill_rect = QRectF(max(6.0, fx0), fy0 - pill_h - 6.0 * sc, pill_w, pill_h)
+                pill_rect = QRectF(min(cw_f - pill_w - 6.0, fx0 + fw - pill_w), fy0 - pill_h - 6.0 * sc, pill_w, pill_h)
             if pill_rect is not None:
                 vp._render_frame_pill_rect = pill_rect
                 pill_bg = QColor(12, 17, 23, 220) if is_dark else QColor(248, 250, 252, 235)
