@@ -1591,7 +1591,7 @@ class _WelcomeScreen(QWidget):
         prompt_px = max(11, round(14 * s))
         formats_px = max(10, round(12 * s))
         cite_px = max(10, round(11 * s))
-        display_fam = '"Segoe UI Variable Display", "SF Pro Display", "Inter", "Segoe UI", sans-serif'
+        display_fam = '"Gill Sans MT", "Gill Sans", "Segoe UI Variable Display", "SF Pro Display", sans-serif'
         if self.dark_backdrop:
             self.lbl_brand.setStyleSheet(
                 f"font-family: {display_fam}; font-size: {brand_px}px; font-weight: 500; letter-spacing: 1.2px; color: {PALETTE['accent']};"
