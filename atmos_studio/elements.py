@@ -155,7 +155,7 @@ def resolve_element_color(symbol: str, style: dict[str, Any], site_label: str | 
 
 
 def resolve_element_radius(symbol: str, style: dict[str, Any], site_label: str | None = None) -> float:
-    """Return display sphere radius (Angstrom), supporting ``radius_mode='vdw'`` or style/covalent radii."""
+    """Return display sphere radius (Angstrom), supporting ``radius_mode='vdw'`` (Space-Filling) or Ball & Stick radii."""
     elem_cfg = style.get("elements", {})
     radius_mode = str(elem_cfg.get("radius_mode", "") or "").strip().lower()
     if radius_mode == "vdw":
@@ -166,13 +166,15 @@ def resolve_element_radius(symbol: str, style: dict[str, Any], site_label: str |
         vdw_cfg = elem_cfg.get("vdw_radii", {})
         if isinstance(vdw_cfg, dict) and symbol in vdw_cfg:
             return float(vdw_cfg[symbol])
+        # Space-Filling default: published Cordero et al. (Dalton Trans. 2008, 2832-2838) 1.0x close-packed atomic/covalent radii
+        # (min 0.45 A for H/He; clean OVITO-like close-packed metals/oxides without Alvarez 2.4+ A bloat)
+        cov = COVALENT_RADII.get(symbol)
+        if cov is not None:
+            return max(0.45, float(cov))
         if symbol in VDW_RADII:
             return float(VDW_RADII[symbol])
         fb = elem_cfg.get("radius_fallback", {})
-        cov = COVALENT_RADII.get(symbol)
-        if cov is not None:
-            return max(1.20, cov + 0.80)
-        return float(fb.get("default", 1.80))
+        return float(fb.get("default", 1.25))
 
     if site_label:
         site_radii = elem_cfg.get("site_radii", {})

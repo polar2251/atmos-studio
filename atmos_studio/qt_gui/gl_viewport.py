@@ -1884,9 +1884,10 @@ class _ViewportOverlay(QWidget):
             right_margin = cw_f - (fx0 + fw)
             bottom_margin = ch_f - (fy0 + fh)
             if right_margin >= pill_w + 14.0 * sc:
-                pill_rect = QRectF(fx0 + fw + 8.0 * sc, min(ch_f - pill_h - 6.0, fy0 + fh - pill_h), pill_w, pill_h)
+                y_top = (fy0 + 38.0 * sc) if getattr(vp, "show_fps_overlay", False) else max(6.0, fy0)
+                pill_rect = QRectF(fx0 + fw + 8.0 * sc, y_top, pill_w, pill_h)
             elif bottom_margin >= pill_h + 10.0 * sc:
-                pill_rect = QRectF(min(cw_f - pill_w - 6.0, fx0 + fw - pill_w), fy0 + fh + 6.0 * sc, pill_w, pill_h)
+                pill_rect = QRectF(max(6.0, fx0), fy0 + fh + 6.0 * sc, pill_w, pill_h)
             elif fy0 >= pill_h + 10.0 * sc:
                 pill_rect = QRectF(min(cw_f - pill_w - 6.0, fx0 + fw - pill_w), fy0 - pill_h - 6.0 * sc, pill_w, pill_h)
             if pill_rect is not None:

@@ -1987,7 +1987,7 @@ class UiBuildersMixin:
                 btn.blockSignals(False)
             elif tid == "toggle_atom_style" and hasattr(self, "combo_atom_style"):
                 is_vdw = "van der waals" in self.combo_atom_style.currentText().strip().lower()
-                btn.setText("VdW" if is_vdw else "B&S")
+                btn.setText("Space" if is_vdw else "B&S")
 
     def _on_favorites_bar_moved(self, u: float, v: float) -> None:
         self._favorites_bar_pos = (max(0.0, min(1.0, float(u))), max(0.0, min(1.0, float(v))))
@@ -2641,7 +2641,7 @@ class UiBuildersMixin:
         lay.addWidget(self._reg_scale(SectionHeader("Representation")))
 
         self.combo_atom_style = SegmentedControl(
-            [("Van der Waals", "Van der Waals"), ("Ball and Stick", "Ball & Stick"), ("Licorice", "Licorice")]
+            [("Van der Waals", "Space-Filling"), ("Ball and Stick", "Ball & Stick"), ("Licorice", "Licorice")]
         )
         self.combo_atom_style.setCurrentText("Van der Waals")
         self.combo_atom_style.currentTextChanged.connect(self._on_atom_style_changed)

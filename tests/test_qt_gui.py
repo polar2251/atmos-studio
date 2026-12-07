@@ -783,8 +783,8 @@ class TestQtGui(unittest.TestCase):
             assert vp is not None
             o_idx = next(i for i, s in enumerate(vp.symbols) if s == "O")
             h_idx = next(i for i, s in enumerate(vp.symbols) if s == "H")
-            self.assertAlmostEqual(float(vp.radii[o_idx]), 1.52, places=3)
-            self.assertAlmostEqual(float(vp.radii[h_idx]), 1.20, places=3)
+            self.assertAlmostEqual(float(vp.radii[o_idx]), 0.66, places=3)
+            self.assertAlmostEqual(float(vp.radii[h_idx]), 0.45, places=3)
             self.assertGreater(float(vp.radii[o_idx] + vp.radii[h_idx]), 0.97)
 
             # 2. Switch to Ball and Stick -> compact covalent/style radii + bonds
@@ -802,8 +802,8 @@ class TestQtGui(unittest.TestCase):
             vp_vdw = win._vp_scene
             assert vp_vdw is not None
             self.assertEqual(win.slider_scale.value(), 100)
-            self.assertAlmostEqual(float(vp_vdw.radii[o_idx]), 1.52, places=3)
-            self.assertAlmostEqual(float(vp_vdw.radii[h_idx]), 1.20, places=3)
+            self.assertAlmostEqual(float(vp_vdw.radii[o_idx]), 0.66, places=3)
+            self.assertAlmostEqual(float(vp_vdw.radii[h_idx]), 0.45, places=3)
 
             # 4. Loading an explicit companion .style.json switches atom_style cleanly & preserves site_radii
             with tempfile.TemporaryDirectory() as tmp:
