@@ -291,9 +291,10 @@ QFrame#HairlineDivider {{
 
 QLabel#BrandLabel {{
     color: #F2F6FA;
+    font-family: "Gill Sans MT", "Gill Sans", "Segoe UI Variable Display", "SF Pro Display", sans-serif;
     font-size: {t["font_brand"]}px;
-    font-weight: 700;
-    letter-spacing: 0.7px;
+    font-weight: 400;
+    letter-spacing: 2.2px;
 }}
 
 QLabel#SectionHeader {{

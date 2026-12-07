@@ -1591,15 +1591,24 @@ class _WelcomeScreen(QWidget):
         prompt_px = max(11, round(14 * s))
         formats_px = max(10, round(12 * s))
         cite_px = max(10, round(11 * s))
+        display_fam = '"Gill Sans MT", "Gill Sans", "Segoe UI Variable Display", "SF Pro Display", sans-serif'
         if self.dark_backdrop:
-            self.lbl_brand.setStyleSheet(f"font-size: {brand_px}px; font-weight: 600; color: {PALETTE['accent']};")
-            self.lbl_title.setStyleSheet(f"font-size: {title_px}px; font-weight: 600; color: {PALETTE['text']}; margin-bottom: 6px;")
+            self.lbl_brand.setStyleSheet(
+                f"font-family: {display_fam}; font-size: {brand_px}px; font-weight: 500; letter-spacing: 1.2px; color: {PALETTE['accent']};"
+            )
+            self.lbl_title.setStyleSheet(
+                f"font-family: {display_fam}; font-size: {title_px}px; font-weight: 400; letter-spacing: 0.4px; color: {PALETTE['text']}; margin-bottom: 6px;"
+            )
             self.lbl_prompt.setStyleSheet(f"font-size: {prompt_px}px; color: {PALETTE['text_muted']}; margin-top: 6px;")
             self.lbl_formats.setStyleSheet(f"font-size: {formats_px}px; color: {PALETTE['text_disabled']}; margin-bottom: 10px;")
             self.lbl_cite.setStyleSheet(f"font-size: {cite_px}px; color: {PALETTE['text_disabled']}; margin-top: 10px;")
         else:
-            self.lbl_brand.setStyleSheet(f"font-size: {brand_px}px; font-weight: 600; color: #2D7A78;")
-            self.lbl_title.setStyleSheet(f"font-size: {title_px}px; font-weight: 600; color: #0F172A; margin-bottom: 6px;")
+            self.lbl_brand.setStyleSheet(
+                f"font-family: {display_fam}; font-size: {brand_px}px; font-weight: 500; letter-spacing: 1.2px; color: #2D7A78;"
+            )
+            self.lbl_title.setStyleSheet(
+                f"font-family: {display_fam}; font-size: {title_px}px; font-weight: 400; letter-spacing: 0.4px; color: #0F172A; margin-bottom: 6px;"
+            )
             self.lbl_prompt.setStyleSheet(f"font-size: {prompt_px}px; color: #334155; margin-top: 6px;")
             self.lbl_formats.setStyleSheet(f"font-size: {formats_px}px; color: #475569; margin-bottom: 10px;")
             self.lbl_cite.setStyleSheet(f"font-size: {cite_px}px; color: #475569; margin-top: 10px;")
