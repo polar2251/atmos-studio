@@ -102,6 +102,19 @@ def launch_qt_gui(
         prompt_missing_blender=True,
     )
     win.show()
+    if sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM", "").lower() not in ("offscreen", "minimal"):
+        try:
+            import ctypes
+
+            hwnd = int(win.winId())
+            if hwnd > 0:
+                user32 = ctypes.windll.user32
+                # Override inherited ConPTY/IDE terminal STARTUPINFO(SW_HIDE) honored by Qt's first ShowWindow(SW_SHOWDEFAULT)
+                if not user32.IsWindowVisible(hwnd):
+                    user32.ShowWindow(hwnd, 5)  # SW_SHOW
+                user32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
     win.raise_()
     win.activateWindow()
     if initial_input is None and not _GL_WARMED:
