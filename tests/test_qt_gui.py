@@ -5098,6 +5098,98 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
+    def test_settings_toggle_visual_sync_and_favorites_popover_multiselect_reorder(self) -> None:
+        """Settings apply syncs animated toggle visuals; Favorites popover supports multi-select & reordering."""
+        from PySide6.QtCore import QSettings, Qt
+        from atmos_studio.qt_gui.ui_builders import DEFAULT_FAVORITE_TOOLBAR_IDS
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        qs = QSettings("DILabPNU", "AtmosStudio")
+        qs.remove("favorite_toolbar_ids")
+        qs.remove("favorite_toolbar_pos")
+
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        try:
+            win.resize(1360, 860)
+            win.show()
+            self.app.processEvents()
+
+            # 1. Favorites popover: Popup window (click-outside dismiss), multi-select without closing, ↑/↓ reorder
+            pop = win._show_favorites_popover()
+            self.app.processEvents()
+            self.assertTrue(pop.isVisible())
+            self.assertTrue(bool(pop.windowFlags() & Qt.WindowType.Popup))
+
+            for tid in ("toggle_legend", "toggle_scale", "toggle_bokeh"):
+                pop.tool_checks[tid].setChecked(True)
+                self.app.processEvents()
+                self.assertTrue(pop.isVisible(), f"Popover closed unexpectedly after toggling {tid}")
+                self.assertIn(tid, win._favorite_toolbar_ids)
+
+            idx_before = win._favorite_toolbar_ids.index("toggle_legend")
+            self.assertGreater(idx_before, 0)
+            btn_up, _btn_dn, _btn_rm = pop._row_buttons["toggle_legend"]
+            btn_up.click()
+            self.app.processEvents()
+            self.assertTrue(pop.isVisible(), "Popover closed unexpectedly after ↑ reorder")
+            self.assertEqual(win._favorite_toolbar_ids.index("toggle_legend"), idx_before - 1)
+
+            # Move toggle_legend all the way to index 0 and verify QSettings persistence
+            self.assertTrue(win.move_favorite_tool("toggle_legend", -10, persist=True))
+            self.assertEqual(win._favorite_toolbar_ids[0], "toggle_legend")
+            pop.btn_done.click()
+            self.app.processEvents()
+            self.assertFalse(pop.isVisible())
+
+            # 2. Applying settings on a visible window must visually sync TonalToggleChip, ToggleSwitch,
+            #    SegmentedControl, and Favorites toolbar buttons even when signals are blocked during apply.
+            self.assertFalse(win.chk_show_legend.isChecked())
+            self.assertAlmostEqual(win.chk_show_legend._check_pos, 0.0, places=3)
+            self.assertTrue(win.chk_scale_bar.isChecked())
+            self.assertAlmostEqual(win.chk_scale_bar._check_pos, 1.0, places=3)
+            self.assertFalse(win.chk_z_depth_fade.isChecked())
+            self.assertAlmostEqual(win.chk_z_depth_fade._thumb_pos, 0.0, places=3)
+
+            win.apply_settings_dict(
+                {
+                    "show_legend": True,
+                    "show_scale_bar": False,
+                    "z_depth_fade": True,
+                    "atom_style": "Ball and Stick",
+                },
+                persist=False,
+            )
+            self.app.processEvents()
+
+            self.assertTrue(win.chk_show_legend.isChecked())
+            self.assertAlmostEqual(win.chk_show_legend._check_pos, 1.0, places=3)
+            self.assertFalse(win.chk_scale_bar.isChecked())
+            self.assertAlmostEqual(win.chk_scale_bar._check_pos, 0.0, places=3)
+            self.assertTrue(win.chk_z_depth_fade.isChecked())
+            self.assertAlmostEqual(win.chk_z_depth_fade._thumb_pos, 1.0, places=3)
+            self.assertAlmostEqual(
+                win.combo_atom_style._thumb_pos,
+                float(win.combo_atom_style.currentIndex()),
+                places=3,
+            )
+            self.assertTrue(win._favorite_buttons_by_id["toggle_legend"].isChecked())
+            self.assertFalse(win._favorite_buttons_by_id["toggle_scale"].isChecked())
+
+            # 3. Verify Favorites custom order round-trips through QSettings
+            win2 = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+            try:
+                self.assertEqual(win2._favorite_toolbar_ids[0], "toggle_legend")
+                self.assertIn("toggle_bokeh", win2._favorite_toolbar_ids)
+            finally:
+                win2.close()
+                self.app.processEvents()
+        finally:
+            win.set_favorite_toolbar_ids(list(DEFAULT_FAVORITE_TOOLBAR_IDS), persist=False)
+            qs.remove("favorite_toolbar_ids")
+            qs.remove("favorite_toolbar_pos")
+            win.close()
+            self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

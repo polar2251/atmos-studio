@@ -631,6 +631,8 @@ class SceneControllerMixin:
         if reset_named_style:
             self._res_w = 1200
             self._res_h = 1200
+        if hasattr(self, "_sync_favorite_toolbar_states"):
+            self._sync_favorite_toolbar_states()
 
     def _on_inspect_done(self, req_seq: int, req_path: str, summary: str, frames_obj: Any, err: str) -> None:
         cur_path = extract_input_path(self.entry_input.text())
@@ -1174,6 +1176,8 @@ class SceneControllerMixin:
         if self.canvas_stack.currentWidget() is not self.viewport:
             self.canvas_stack.setCurrentWidget(self.viewport)
         self._sync_bottom_pills()
+        if hasattr(self, "_sync_favorite_toolbar_states"):
+            self._sync_favorite_toolbar_states()
         if record_undo:
             self._record_history_snapshot()
         if trigger_preview:
@@ -3017,7 +3021,13 @@ class SceneControllerMixin:
             )
         menu.addAction("Copy Image", self._on_copy_image)
         menu.addAction("Fit View", self._on_fit_view)
-        if hasattr(self, "_build_favorites_menu"):
+        if hasattr(self, "_show_favorites_popover"):
+            menu.addSeparator()
+            menu.addAction(
+                "Customize Favorites Toolbar...",
+                lambda _c=False, p=pos: self._show_favorites_popover(self.viewport.mapToGlobal(p)),
+            )
+        elif hasattr(self, "_build_favorites_menu"):
             menu.addSeparator()
             fav_sub = self._build_favorites_menu()
             fav_sub.setTitle("Customize Favorites Toolbar...")

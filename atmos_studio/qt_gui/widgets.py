@@ -226,8 +226,9 @@ class ToggleSwitch(QCheckBox):
 
     def setChecked(self, checked: bool) -> None:
         super().setChecked(checked)
-        target = 1.0 if checked else 0.0
-        if not self.isVisible():
+        target = 1.0 if bool(checked) else 0.0
+        if not self.isVisible() or self.signalsBlocked():
+            self._anim.stop()
             self._thumb_pos = target
             self.update()
 
@@ -257,6 +258,8 @@ class ToggleSwitch(QCheckBox):
         tw, th = 34.0 * s, 19.0 * s
         tx = float(r.width()) - tw - 2.0
         ty = (float(r.height()) - th) * 0.5
+        if self._anim.state() != QPropertyAnimation.State.Running:
+            self._thumb_pos = 1.0 if self.isChecked() else 0.0
         t = self._thumb_pos
 
         off_c = QColor(PALETTE["surface"])
@@ -326,8 +329,8 @@ class TonalToggleChip(QCheckBox):
 
     def setChecked(self, checked: bool) -> None:
         super().setChecked(checked)
-        target = 1.0 if checked else 0.0
-        if not self.isVisible():
+        target = 1.0 if bool(checked) else 0.0
+        if not self.isVisible() or self.signalsBlocked():
             self._anim.stop()
             self._check_pos = target
             self.update()
@@ -373,6 +376,8 @@ class TonalToggleChip(QCheckBox):
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         s = self._ui_scale
         checked = self.isChecked()
+        if self._anim.state() != QPropertyAnimation.State.Running:
+            self._check_pos = 1.0 if checked else 0.0
         t = self._check_pos
 
         bg_off = QColor(PALETTE["card"]) if self._hovered else QColor(255, 255, 255, 8)
@@ -706,7 +711,7 @@ class SegmentedControl(QWidget):
             return
         changed = index != self._index
         self._index = index
-        if not self.isVisible():
+        if not self.isVisible() or self.signalsBlocked():
             self._anim.stop()
             self._thumb_pos = float(index)
             self.update()
@@ -810,6 +815,8 @@ class SegmentedControl(QWidget):
         seg_h = max(1.0, r.height() - pad * 2.0)
 
         # Active sliding capsule
+        if self._anim.state() != QPropertyAnimation.State.Running:
+            self._thumb_pos = float(self._index)
         pos = max(0.0, min(float(n - 1), self._thumb_pos))
         i0 = int(pos)
         i1 = min(n - 1, i0 + 1)

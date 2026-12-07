@@ -366,6 +366,8 @@ class StateHistoryMixin:
         finally:
             for w in widgets:
                 w.blockSignals(False)
+        if hasattr(self, "_sync_favorite_toolbar_states"):
+            self._sync_favorite_toolbar_states()
 
     def save_session_to(self, path: Path | None = None) -> bool:
         return _win_attr("save_gui_session", save_gui_session)(self.capture_session_dict(), path=path)
@@ -974,6 +976,8 @@ class StateHistoryMixin:
         finally:
             for w in widgets:
                 w.blockSignals(False)
+        if hasattr(self, "_sync_favorite_toolbar_states"):
+            self._sync_favorite_toolbar_states()
 
         if "dark_backdrop" in recipe:
             self.welcome_widget.set_backdrop_mode(self.backdrop_mode)
