@@ -9,11 +9,17 @@
       "O": "#A63A50"
     },
     "radii": {
-      "Pt": 0.88,
-      "C": 0.46,
-      "O": 0.44
+      "Pt": 1.38,
+      "C": 0.48,
+      "O": 0.45
     },
-    "radius_scale": 1.0
+    "radius_scale": 1.0,
+    "radius_mode": "vdw",
+    "vdw_radii": {
+      "Pt": 1.38,
+      "C": 0.48,
+      "O": 0.45
+    }
   },
   "material": {
     "metallic": 0.22,
@@ -44,7 +50,7 @@
   },
   "bonds": {
     "enabled": true,
-    "mode": "auto",
+    "mode": "table",
     "color_mode": "bicolor",
     "bicolor_split": "surface",
     "radius": 0.1,
@@ -53,10 +59,13 @@
     "segments": 16,
     "smooth": true,
     "skip_pbc": true,
-    "covalent_tolerance": 1.2
+    "cutoffs": {
+      "Pt-C": 2.3,
+      "C-O": 1.5
+    }
   },
   "cell": {
-    "enabled": false,
+    "enabled": true,
     "color": "#5B6470",
     "radius": 0.035,
     "roughness": 0.45,
