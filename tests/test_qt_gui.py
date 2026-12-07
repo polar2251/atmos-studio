@@ -4996,6 +4996,66 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
+    def test_render_frame_passepartout_guide_toggle_and_export_purity(self) -> None:
+        from PySide6.QtCore import QPoint, QSettings
+        from PySide6.QtGui import QImage, QPainter
+
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+
+        QSettings("DILabPNU", "AtmosStudio").remove("show_render_frame")
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win.resize(1280, 800)
+            win.show()
+            win.load_builtin_sample("co_pt111_chgdiff")
+            self.assertTrue(_process_until(self.app, lambda: win._vp_scene is not None and win.viewport.frame_rect() is not None, timeout_s=15.0))
+            self.assertTrue(win.viewport.show_render_frame)
+
+            # On-screen paint_onto draws outside frame_rect and places the resolution pill cleanly outside
+            img_screen = QImage(win.viewport.width(), win.viewport.height(), QImage.Format.Format_ARGB32)
+            img_screen.fill(0)
+            p1 = QPainter(img_screen)
+            win.viewport._overlay.paint_onto(p1, win.viewport.width(), win.viewport.height(), include_active_pixmap=False, for_export=False)
+            p1.end()
+            pill = win.viewport._render_frame_pill_rect
+            rect = win.viewport.frame_rect()
+            assert rect is not None
+            if pill is not None:
+                fx0, fy0, fw, fh = rect
+                # Pill must lie strictly outside the render frame interior
+                self.assertTrue(pill.right() <= fx0 + 1.0 or pill.bottom() <= fy0 + 1.0)
+
+            # Export paint_onto must not paint the passepartout guide or pill
+            img_exp = QImage(win.viewport.width(), win.viewport.height(), QImage.Format.Format_ARGB32)
+            img_exp.fill(0)
+            p2 = QPainter(img_exp)
+            win.viewport._overlay.paint_onto(p2, win.viewport.width(), win.viewport.height(), include_active_pixmap=False, for_export=True)
+            p2.end()
+            self.assertIsNone(win.viewport._render_frame_pill_rect)
+            # Outer passepartout pixel (2, 2) must be painted on screen but transparent on export
+            self.assertGreater(img_screen.pixelColor(2, 2).alpha(), 100)
+            self.assertEqual(img_exp.pixelColor(2, 2).alpha(), 0)
+
+            # Right-click viewport context menu toggles Hide/Show Render Frame & persists in QSettings
+            menu = win._build_viewport_context_menu(QPoint(10, 10))
+            hide_acts = [a for a in menu.actions() if a.text() == "Hide Render Frame"]
+            self.assertEqual(len(hide_acts), 1)
+            hide_acts[0].trigger()
+            self.app.processEvents()
+            self.assertFalse(win.viewport.show_render_frame)
+
+            menu2 = win._build_viewport_context_menu(QPoint(10, 10))
+            show_acts = [a for a in menu2.actions() if a.text() == "Show Render Frame"]
+            self.assertEqual(len(show_acts), 1)
+            show_acts[0].trigger()
+            self.app.processEvents()
+            self.assertTrue(win.viewport.show_render_frame)
+        finally:
+            QSettings("DILabPNU", "AtmosStudio").remove("show_render_frame")
+            win.close()
+            self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

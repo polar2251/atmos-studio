@@ -13,6 +13,7 @@ import weakref
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QFont,
     QFontMetrics,
@@ -1679,6 +1680,7 @@ class _ViewportOverlay(QWidget):
         ch: int,
         *,
         include_active_pixmap: bool = True,
+        for_export: bool = False,
     ) -> None:
         vp = self._vp
         if vp is None:
@@ -1710,17 +1712,14 @@ class _ViewportOverlay(QWidget):
         if vp.emblem_mode:
             return
 
-        # 2. Output aspect-ratio crop mask (only drawn when explicitly enabled)
-        if rect is not None and scene is not None and scene.show_output_mask:
-            fx0, fy0, fw, fh = rect
-            mask_col = QColor(10, 12, 16, 155)
-            painter.fillRect(QRectF(0, 0, cw, fy0), mask_col)
-            painter.fillRect(QRectF(0, fy0 + fh, cw, ch - (fy0 + fh)), mask_col)
-            painter.fillRect(QRectF(0, fy0, fx0, fh), mask_col)
-            painter.fillRect(QRectF(fx0 + fw, fy0, cw - (fx0 + fw), fh), mask_col)
-            painter.setPen(QPen(QColor(79, 163, 160, 215), 2))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRect(QRectF(fx0, fy0, fw - 1.0, fh - 1.0))
+        # 2. Studio render-frame passepartout & viewfinder border (strictly outside frame_rect; never exported)
+        vp._render_frame_pill_rect = None
+        if (
+            rect is not None
+            and not for_export
+            and (bool(getattr(vp, "show_render_frame", True)) or (scene is not None and scene.show_output_mask))
+        ):
+            self._paint_render_frame_guide(painter, vp, rect, cw, ch, dark_bg, sc)
 
         vp._hover_ring_rect = None
         vp._hover_chip_rect = None
@@ -1808,6 +1807,96 @@ class _ViewportOverlay(QWidget):
 
             if include_active_pixmap and vp.show_fps_overlay and vp._fps_text:
                 self._paint_fps_badge(painter, scene, fx0, fy0, fw, fh, cw, ch, hud_dark_bg, sc)
+
+    def _paint_render_frame_guide(
+        self,
+        painter: QPainter,
+        vp: AtomicGLViewport,
+        rect: tuple[float, float, float, float],
+        cw: int,
+        ch: int,
+        dark_bg: bool,
+        sc: float,
+    ) -> None:
+        fx0, fy0, fw, fh = rect
+        cw_f = float(cw)
+        ch_f = float(ch)
+        painter.save()
+        try:
+            # 1. Dimmed outer passepartout matte + subtle diagonal drafting hatch strictly outside frame_rect
+            is_dark = bool(dark_bg and vp.backdrop_mode == "dark")
+            mask_col = QColor(4, 6, 9, 215) if is_dark else QColor(15, 20, 28, 140)
+            hatch_brush = QBrush(
+                QColor(175, 200, 220, 18) if is_dark else QColor(255, 255, 255, 18),
+                Qt.BrushStyle.BDiagPattern,
+            )
+            strips = (
+                QRectF(0.0, 0.0, cw_f, max(0.0, fy0)),
+                QRectF(0.0, fy0 + fh, cw_f, max(0.0, ch_f - (fy0 + fh))),
+                QRectF(0.0, fy0, max(0.0, fx0), fh),
+                QRectF(fx0 + fw, fy0, max(0.0, cw_f - (fx0 + fw)), fh),
+            )
+            for strip in strips:
+                if strip.width() > 0.5 and strip.height() > 0.5:
+                    painter.fillRect(strip, mask_col)
+                    painter.fillRect(strip, hatch_brush)
+
+            # 2. Crisp outer frame border (drawn strictly outside [fx0, fx0+fw] x [fy0, fy0+fh])
+            outer_rect = QRectF(fx0 - 1.0, fy0 - 1.0, fw + 2.0, fh + 2.0)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(0, 0, 0, 135), 3.0))
+            painter.drawRect(outer_rect)
+            border_col = QColor(92, 204, 198, 225) if is_dark else QColor(43, 140, 158, 235)
+            painter.setPen(QPen(border_col, 1.5))
+            painter.drawRect(outer_rect)
+
+            # 3. Viewfinder L-shaped corner brackets strictly outside the 4 corners
+            arm = max(10.0, min(16.0 * sc, min(fw, fh) * 0.12))
+            bx0, by0 = fx0 - 1.5, fy0 - 1.5
+            bx1, by1 = fx0 + fw + 1.5, fy0 + fh + 1.5
+            bracket_col = QColor(148, 238, 230, 245) if is_dark else QColor(28, 114, 130, 245)
+            bpen = QPen(bracket_col, 2.4)
+            bpen.setCapStyle(Qt.PenCapStyle.SquareCap)
+            painter.setPen(bpen)
+            # Top-left
+            painter.drawLine(QPointF(bx0, by0), QPointF(bx0 + arm, by0))
+            painter.drawLine(QPointF(bx0, by0), QPointF(bx0, by0 + arm))
+            # Top-right
+            painter.drawLine(QPointF(bx1, by0), QPointF(bx1 - arm, by0))
+            painter.drawLine(QPointF(bx1, by0), QPointF(bx1, by0 + arm))
+            # Bottom-left
+            painter.drawLine(QPointF(bx0, by1), QPointF(bx0 + arm, by1))
+            painter.drawLine(QPointF(bx0, by1), QPointF(bx0, by1 - arm))
+            # Bottom-right
+            painter.drawLine(QPointF(bx1, by1), QPointF(bx1 - arm, by1))
+            painter.drawLine(QPointF(bx1, by1), QPointF(bx1, by1 - arm))
+
+            # 4. Compact resolution pill tucked strictly outside the render frame (when margin allows)
+            label = f"{int(vp.res_w)} × {int(vp.res_h)}"
+            font = QFont("Segoe UI")
+            font.setPixelSize(max(10, int(round(11.0 * sc))))
+            font.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(font)
+            fm = painter.fontMetrics()
+            pill_w = float(fm.horizontalAdvance(label)) + 14.0 * sc
+            pill_h = float(fm.height()) + 6.0 * sc
+            pill_rect: QRectF | None = None
+            if fx0 >= pill_w + 14.0 * sc:
+                pill_rect = QRectF(fx0 - pill_w - 8.0 * sc, max(6.0, fy0), pill_w, pill_h)
+            elif fy0 >= pill_h + 10.0 * sc:
+                pill_rect = QRectF(max(6.0, fx0), fy0 - pill_h - 6.0 * sc, pill_w, pill_h)
+            if pill_rect is not None:
+                vp._render_frame_pill_rect = pill_rect
+                pill_bg = QColor(12, 17, 23, 220) if is_dark else QColor(248, 250, 252, 235)
+                pill_edge = QColor(92, 204, 198, 175) if is_dark else QColor(43, 140, 158, 185)
+                pill_fg = QColor("#B7ECE6") if is_dark else QColor("#184E5A")
+                painter.setPen(QPen(pill_edge, 1.0))
+                painter.setBrush(pill_bg)
+                painter.drawRoundedRect(pill_rect, 5.0 * sc, 5.0 * sc)
+                painter.setPen(pill_fg)
+                painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, label)
+        finally:
+            painter.restore()
 
     def _paint_hover_highlight_and_chip(
         self,
@@ -2506,6 +2595,8 @@ class AtomicGLViewport(QOpenGLWidget):
         self._drag_ann_start_off: tuple[float, float] = (0.0, 0.0)
 
         self.ui_scale: float = 1.0
+        self.show_render_frame: bool = True
+        self._render_frame_pill_rect: QRectF | None = None
         self.show_fps_overlay: bool = False
         self._fps_timestamps: deque[float] = deque(maxlen=30)
         self._fps_text: str = ""
@@ -2537,6 +2628,12 @@ class AtomicGLViewport(QOpenGLWidget):
         except (TypeError, ValueError):
             s = 1.0
         self.ui_scale = round(max(0.85, min(1.25, s)), 2)
+        self._overlay.update()
+
+    def set_show_render_frame(self, enabled: bool) -> None:
+        self.show_render_frame = bool(enabled)
+        if not self.show_render_frame:
+            self._render_frame_pill_rect = None
         self._overlay.update()
 
     def set_show_fps_overlay(self, enabled: bool) -> None:
@@ -4495,7 +4592,13 @@ class AtomicGLViewport(QOpenGLWidget):
             dpr = max(1.0, float(qimg.width()) / max(1.0, float(self.width())))
             qimg.setDevicePixelRatio(dpr)
             painter = QPainter(qimg)
-            self._overlay.paint_onto(painter, max(1, self.width()), max(1, self.height()), include_active_pixmap=False)
+            self._overlay.paint_onto(
+                painter,
+                max(1, self.width()),
+                max(1, self.height()),
+                include_active_pixmap=False,
+                for_export=True,
+            )
             painter.end()
             bits = bytes(qimg.constBits())
             return Image.frombytes("RGBA", (qimg.width(), qimg.height()), bits, "raw", "RGBA")
@@ -4506,7 +4609,7 @@ class AtomicGLViewport(QOpenGLWidget):
             qimg = QImage(cw, ch, QImage.Format.Format_RGBA8888)
             qimg.fill(QColor(14, 18, 22, 255) if self.backdrop_mode == "dark" else (QColor(255, 255, 255, 255) if self.backdrop_mode == "white" else QColor(0, 0, 0, 0)))
             painter = QPainter(qimg)
-            self._overlay.paint_onto(painter, cw, ch, include_active_pixmap=True)
+            self._overlay.paint_onto(painter, cw, ch, include_active_pixmap=True, for_export=True)
             painter.end()
             bits = bytes(qimg.constBits())
             return Image.frombytes("RGBA", (qimg.width(), qimg.height()), bits, "raw", "RGBA")

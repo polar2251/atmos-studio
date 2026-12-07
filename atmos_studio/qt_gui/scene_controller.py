@@ -2912,6 +2912,12 @@ class SceneControllerMixin:
                 "Hide Legend" if legend_on else "Show Legend",
                 lambda checked=False, nxt=not legend_on: self.chk_show_legend.setChecked(nxt),
             )
+        if hasattr(self, "viewport") and hasattr(self.viewport, "show_render_frame"):
+            rf_on = bool(self.viewport.show_render_frame)
+            menu.addAction(
+                "Hide Render Frame" if rf_on else "Show Render Frame",
+                lambda checked=False, nxt=not rf_on: self._set_render_frame_visible(nxt),
+            )
         menu.addAction("Copy Image", self._on_copy_image)
         menu.addAction("Fit View", self._on_fit_view)
         if hasattr(self, "_build_favorites_menu"):
@@ -2925,6 +2931,13 @@ class SceneControllerMixin:
         menu = self._build_viewport_context_menu(pos)
         if menu is not None:
             menu.exec(self.viewport.mapToGlobal(pos))
+
+    def _set_render_frame_visible(self, visible: bool) -> None:
+        if hasattr(self, "viewport") and hasattr(self.viewport, "set_show_render_frame"):
+            self.viewport.set_show_render_frame(bool(visible))
+        if hasattr(self, "_save_qsettings"):
+            self._save_qsettings()
+        self._flash_status("Render frame guide shown" if visible else "Render frame guide hidden")
 
     def _on_clear_annotations(self) -> None:
         if not self._annotations:

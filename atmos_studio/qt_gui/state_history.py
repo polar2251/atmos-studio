@@ -398,6 +398,8 @@ class StateHistoryMixin:
             self.viewport.set_adaptive_drag_lod(self._parse_qsettings_bool(qs.value("adaptive_drag_lod"), True))
         if qs.contains("show_fps_overlay") and hasattr(self, "viewport"):
             self.viewport.set_show_fps_overlay(self._parse_qsettings_bool(qs.value("show_fps_overlay"), False))
+        if qs.contains("show_render_frame") and hasattr(self, "viewport") and hasattr(self.viewport, "set_show_render_frame"):
+            self.viewport.set_show_render_frame(self._parse_qsettings_bool(qs.value("show_render_frame"), True))
         if qs.contains("traj_bond_mode"):
             tbm = str(qs.value("traj_bond_mode", "Auto") or "Auto").strip()
             if tbm in ("Auto", "Dynamic", "Fixed"):
@@ -457,6 +459,10 @@ class StateHistoryMixin:
         qs.setValue(
             "show_fps_overlay",
             bool(getattr(self.viewport, "show_fps_overlay", False)) if hasattr(self, "viewport") else False,
+        )
+        qs.setValue(
+            "show_render_frame",
+            bool(getattr(self.viewport, "show_render_frame", True)) if hasattr(self, "viewport") else True,
         )
         iw = int(getattr(self, "_last_inspector_width", 336))
         if getattr(self, "_inspector_open", True) and hasattr(self, "sidebar") and self.sidebar.isVisible():
