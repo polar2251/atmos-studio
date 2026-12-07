@@ -2802,15 +2802,22 @@ class SceneControllerMixin:
             return
         syms = self._structure_cache.get("symbols", [])
         pos = self._structure_cache.get("positions", [])
+        has_cell = bool(self._structure_cache.get("has_cell", False))
+        cell = self._structure_cache.get("cell") if has_cell else None
+        cell_sig = (
+            tuple(round(float(v), 4) for row in cell for v in row)
+            if (has_cell and cell is not None)
+            else None
+        )
         head = tuple((round(float(xyz[0]), 3), round(float(xyz[1]), 3), round(float(xyz[2]), 3)) for xyz in pos[:32])
         tail = tuple((round(float(xyz[0]), 3), round(float(xyz[1]), 3), round(float(xyz[2]), 3)) for xyz in pos[-8:]) if len(pos) > 32 else ()
         vp_id = id(self._vp_scene) if self._vp_scene is not None else 0
         vp_pos_ver = getattr(self._vp_scene, "_pos_ver", 0) if self._vp_scene is not None else 0
-        sig = (self._structure_version, vp_id, vp_pos_ver, len(syms), tuple(syms), head, tail)
+        sig = (self._structure_version, vp_id, vp_pos_ver, len(syms), tuple(syms), head, tail, cell_sig)
         if not force and self._atom_list_sig == sig and self.atom_list.count() == len(syms):
             self.atom_list.set_selected_rows(self._selected_atoms)
             return
-        self.atom_list.set_atoms(list(syms), pos)
+        self.atom_list.set_atoms(list(syms), pos, cell=cell)
         self.atom_list.set_selected_rows(self._selected_atoms)
         self._atom_list_sig = sig
 
@@ -2855,7 +2862,9 @@ class SceneControllerMixin:
 
     def _update_measurement_label(self) -> None:
         if self._structure_cache is None:
-            self.lbl_measurement.setText("Click 1–4 atoms to measure distance / angle / dihedral")
+            self.lbl_measurement.setText("")
+            if hasattr(self, "viewport") and hasattr(self.viewport, "set_measurement_hud_text"):
+                self.viewport.set_measurement_hud_text("")
             if hasattr(self, "lbl_scope"):
                 self.lbl_scope.setText("Scope: Scene")
             self._sync_bottom_pills()
@@ -2865,8 +2874,16 @@ class SceneControllerMixin:
         has_cell = bool(self._structure_cache.get("has_cell", False))
         cell_v = self._structure_cache.get("cell") if has_cell else None
         pbc_v = self._structure_cache.get("pbc") if has_cell else None
-        summary = compute_selection_measurement(syms, pos, self._selection_order, cell_vecs=cell_v, pbc=pbc_v)
+        n_ord = len(self._selection_order)
+        if 1 <= n_ord <= 4:
+            summary = compute_selection_measurement(syms, pos, self._selection_order, cell_vecs=cell_v, pbc=pbc_v)
+            hud_text = summary
+        else:
+            summary = ""
+            hud_text = ""
         self.lbl_measurement.setText(summary)
+        if hasattr(self, "viewport") and hasattr(self.viewport, "set_measurement_hud_text"):
+            self.viewport.set_measurement_hud_text(hud_text)
         n_sel = len(self._selected_atoms)
         if hasattr(self, "lbl_scope"):
             self.lbl_scope.setText(f"Scope: Selected ({n_sel})" if n_sel > 0 else "Scope: Scene")
@@ -3259,7 +3276,7 @@ class SceneControllerMixin:
         if not hasattr(self, "combo_sel_atom_style"):
             return
         sel = sorted(self._selected_atoms)
-        st_labels = {"": "Default", "vdw": "Van der Waals", "ball_stick": "Ball and Stick", "licorice": "Licorice"}
+        st_labels = {"": "Default", "vdw": "Space-Filling", "ball_stick": "Ball & Stick", "licorice": "Licorice"}
         mat_labels = {
             "": "Default",
             "studio": "Studio",

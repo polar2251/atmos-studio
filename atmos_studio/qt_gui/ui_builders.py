@@ -15,6 +15,7 @@ import webbrowser
 import numpy as np
 from PySide6.QtCore import (
     QAbstractListModel,
+    QAbstractTableModel,
     QEasingCurve,
     QEvent,
     QItemSelection,
@@ -56,6 +57,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListView,
@@ -72,6 +74,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QSplitter,
     QStackedWidget,
+    QTableView,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -94,6 +97,7 @@ from atmos_studio.qt_gui.gl_viewport import (
     AtomicGLViewport,
     draw_checkerboard,
     draw_cover_pixmap,
+    normalize_viewport_quality,
     pil_to_qpixmap,
 )
 from atmos_studio.qt_gui.theme import (
@@ -121,6 +125,8 @@ from atmos_studio.qt_gui.widgets import (
     SegmentedControl,
     SleekSlider,
     StyledComboBox,
+    StyledDoubleSpinBox,
+    StyledSpinBox,
     ToggleSwitch,
     TonalToggleChip,
     TopModeBar,
@@ -412,13 +418,16 @@ class _FavoritesPopover(QFrame):
             "  border-radius: 5px;"
             "  margin: 1px 0px;"
             "}"
+            "QListWidget#FavActiveList::item:hover {"
+            "  background-color: rgba(82, 155, 151, 0.24);"
+            "}"
             "QListWidget#FavActiveList::item:selected {"
-            "  background-color: rgba(43, 140, 158, 0.18);"
+            "  background-color: rgba(82, 155, 151, 0.34);"
             "}"
             "QScrollArea#FavCatalogScroll { background: transparent; border: 1px solid #232B36; border-radius: 7px; }"
             "QWidget#FavCatalogBody { background-color: #10151B; }"
             "QCheckBox#FavToolCheck { color: #D8E0E8; font-size: 12px; spacing: 7px; padding: 2px 4px; background: transparent; }"
-            "QCheckBox#FavToolCheck:hover { color: #FFFFFF; background-color: rgba(255, 255, 255, 0.05); border-radius: 4px; }"
+            "QCheckBox#FavToolCheck:hover { color: #FFFFFF; background-color: rgba(82, 155, 151, 0.24); border-radius: 4px; }"
             "QPushButton#FavRowBtn {"
             "  background-color: transparent;"
             "  color: #9AA5B1;"
@@ -428,8 +437,9 @@ class _FavoritesPopover(QFrame):
             "  padding: 0px;"
             "}"
             "QPushButton#FavRowBtn:hover {"
-            "  background-color: rgba(255, 255, 255, 0.09);"
-            "  color: #E6EDF3;"
+            "  background-color: rgba(82, 155, 151, 0.28);"
+            "  border: 1px solid #4E9794;"
+            "  color: #FFFFFF;"
             "}"
             "QPushButton#FavRowBtn:disabled { color: #3D4652; }"
             "QPushButton#FavFooterBtn {"
@@ -440,7 +450,7 @@ class _FavoritesPopover(QFrame):
             "  font-size: 11px;"
             "  padding: 4px 9px;"
             "}"
-            "QPushButton#FavFooterBtn:hover { background-color: #283242; color: #FFFFFF; }"
+            "QPushButton#FavFooterBtn:hover { background-color: #314250; border: 1px solid #4E9794; color: #FFFFFF; }"
             "QPushButton#FavDoneBtn {"
             "  background-color: #2B8C9E;"
             "  color: #FFFFFF;"
@@ -1356,25 +1366,57 @@ class _PromptHistoryLineEdit(QLineEdit):
         super().keyPressEvent(event)
 
 
-class _AtomListModel(QAbstractListModel):
-    """Lightweight virtualized list model formatting visible atom rows lazily."""
+class _AtomListModel(QAbstractTableModel):
+    """Lightweight virtualized 4-column table model (Atom, Cartesian X/Y/Z or Fractional a/b/c)."""
+
+    _CART_HEADERS = ("Atom", "X (Å)", "Y (Å)", "Z (Å)")
+    _FRAC_HEADERS = ("Atom", "a", "b", "c")
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._symbols: list[str] = []
         self._positions: np.ndarray = np.empty((0, 3), dtype=np.float64)
+        self._frac_positions: np.ndarray | None = None
+        self._coord_mode: str = "cartesian"
 
-    def set_atoms(self, symbols: list[str], positions: Any) -> None:
+    def set_atoms(self, symbols: list[str], positions: Any, cell: Any = None) -> None:
         self.beginResetModel()
         self._symbols = list(symbols)
         pos_arr = np.asarray(positions, dtype=np.float64)
         self._positions = pos_arr.reshape(-1, 3) if pos_arr.size else np.empty((0, 3), dtype=np.float64)
+        self._frac_positions = None
+        if cell is not None and self._positions.size:
+            try:
+                cell_arr = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+                det = float(np.linalg.det(cell_arr))
+                if math.isfinite(det) and abs(det) > 1e-8:
+                    self._frac_positions = self._positions @ np.linalg.inv(cell_arr)
+            except Exception:
+                self._frac_positions = None
         self.endResetModel()
+
+    def set_coord_mode(self, mode: str) -> str:
+        norm = "fractional" if str(mode or "").strip().lower().startswith("frac") else "cartesian"
+        if norm == self._coord_mode:
+            return norm
+        self._coord_mode = norm
+        self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, 3)
+        n = self.rowCount()
+        if n > 0:
+            self.dataChanged.emit(self.index(0, 1), self.index(n - 1, 3))
+        return norm
+
+    def coord_mode(self) -> str:
+        return self._coord_mode
+
+    def has_fractional(self) -> bool:
+        return self._frac_positions is not None
 
     def clear(self) -> None:
         self.beginResetModel()
         self._symbols = []
         self._positions = np.empty((0, 3), dtype=np.float64)
+        self._frac_positions = None
         self.endResetModel()
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # type: ignore[override]
@@ -1382,31 +1424,86 @@ class _AtomListModel(QAbstractListModel):
             return 0
         return min(len(self._symbols), len(self._positions))
 
+    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:  # type: ignore[override]
+        if parent.isValid():
+            return 0
+        return 4
+
+    def headerData(  # type: ignore[override]
+        self,
+        section: int,
+        orientation: Qt.Orientation,
+        role: int = int(Qt.ItemDataRole.DisplayRole),
+    ) -> Any:
+        if orientation == Qt.Orientation.Horizontal:
+            hdrs = self._FRAC_HEADERS if self._coord_mode == "fractional" else self._CART_HEADERS
+            if role == int(Qt.ItemDataRole.DisplayRole) and 0 <= section < 4:
+                return hdrs[section]
+            if role == int(Qt.ItemDataRole.TextAlignmentRole):
+                if section == 0:
+                    return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+                return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        return None
+
     def data(self, index: QModelIndex, role: int = int(Qt.ItemDataRole.DisplayRole)) -> Any:  # type: ignore[override]
         if not index.isValid():
             return None
         row = index.row()
-        if row < 0 or row >= self.rowCount():
+        col = index.column()
+        if row < 0 or row >= self.rowCount() or col < 0 or col >= 4:
             return None
         if role == int(Qt.ItemDataRole.DisplayRole):
-            sym = self._symbols[row]
-            xyz = self._positions[row]
-            return f"{atom_label(row, sym):<5} ({xyz[0]:6.2f}, {xyz[1]:6.2f}, {xyz[2]:6.2f})"
+            if col == 0:
+                return atom_label(row, self._symbols[row])
+            if self._coord_mode == "fractional":
+                if self._frac_positions is None:
+                    return "—"
+                return f"{float(self._frac_positions[row, col - 1]):.4f}"
+            return f"{float(self._positions[row, col - 1]):.2f}"
+        if role == int(Qt.ItemDataRole.TextAlignmentRole):
+            if col == 0:
+                return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         return None
 
 
-class _AtomListView(QListView):
-    """Virtualized ``QListView`` supporting 10k+ atoms without QListWidget item allocation."""
+class _AtomListView(QTableView):
+    """Virtualized Excel-like ``QTableView`` (Atom | X/Y/Z or a/b/c) supporting 10k+ atoms smoothly."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setObjectName("AtomCoordTable")
         self._model = _AtomListModel(self)
         self.setModel(self._model)
-        self.setUniformItemSizes(True)
-        self.setSelectionMode(QListView.SelectionMode.ExtendedSelection)
+        self.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
+        self.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
+        self.setShowGrid(True)
+        self.setAlternatingRowColors(True)
+        self.setWordWrap(False)
+        self.setMouseTracking(True)
+        self.verticalHeader().setVisible(False)
+        self.verticalHeader().setDefaultSectionSize(23)
+        self.verticalHeader().setMinimumSectionSize(20)
+        hdr = self.horizontalHeader()
+        hdr.setHighlightSections(False)
+        hdr.setStretchLastSection(False)
+        hdr.setMinimumSectionSize(44)
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        for col in (1, 2, 3):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
 
-    def set_atoms(self, symbols: list[str], positions: Any) -> None:
-        self._model.set_atoms(symbols, positions)
+    def set_atoms(self, symbols: list[str], positions: Any, cell: Any = None) -> None:
+        self._model.set_atoms(symbols, positions, cell=cell)
+
+    def set_coord_mode(self, mode: str) -> str:
+        return self._model.set_coord_mode(mode)
+
+    def coord_mode(self) -> str:
+        return self._model.coord_mode()
+
+    def has_fractional(self) -> bool:
+        return self._model.has_fractional()
 
     def clear(self) -> None:
         self._model.clear()
@@ -1434,9 +1531,9 @@ class _AtomListView(QListView):
                 if r == prev + 1:
                     prev = r
                 else:
-                    sel.select(self._model.index(start, 0), self._model.index(prev, 0))
+                    sel.select(self._model.index(start, 0), self._model.index(prev, 3))
                     start = prev = r
-            sel.select(self._model.index(start, 0), self._model.index(prev, 0))
+            sel.select(self._model.index(start, 0), self._model.index(prev, 3))
         sm.blockSignals(True)
         try:
             sm.select(sel, QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows)
@@ -1792,12 +1889,11 @@ class UiBuildersMixin:
 
         tb_layout.addStretch(1)
 
-        # Centered Recessed Segmented Mode Switcher (5 core studio modes)
+        # Centered Recessed Segmented Mode Switcher (4 editing modes; Render settings live in the Render split-button ⌄)
         nav_specs = [
-            (0, "Appearance", "Finish, palette, representation, structure & advanced sections"),
+            (0, "Appearance", "Representation, structure, overlays, finish & advanced sections"),
             (2, "Lighting", "Key Light Hemisphere, camera presets & Bokeh depth of field"),
-            (1, "Selection", "Atom selection, opacity, measurements & per-atom overrides"),
-            (4, "Render", "Resolution, DPI, samples, backdrop & Blender output settings"),
+            (1, "Selection", "Atom selection, coordinates, opacity & per-atom overrides"),
             (3, "Agent", "Studio Agent AI assistant"),
         ]
         self.top_mode_bar = TopModeBar(nav_specs, tb)
@@ -1828,22 +1924,74 @@ class UiBuildersMixin:
         self.btn_copy.setToolTip("Copy current viewport or composited render to clipboard (Ctrl+C)")
         self.btn_copy.clicked.connect(self._on_copy_image)
 
-        self.btn_render = QPushButton("Render", tb)
+        self._render_split_group = QFrame(tb)
+        self._render_split_group.setObjectName("RenderSplitGroup")
+        self._render_split_group.setFixedHeight(40)
+        self._render_split_group.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        rs_lay = QHBoxLayout(self._render_split_group)
+        rs_lay.setContentsMargins(0, 0, 0, 0)
+        rs_lay.setSpacing(0)
+
+        self.btn_render = QPushButton("Render", self._render_split_group)
+        self.btn_render.setObjectName("RenderPrimaryPart")
         self.btn_render.setProperty("primary", "true")
+        self.btn_render.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_render.setFixedHeight(38)
         self.btn_render.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.btn_render.setToolTip("Render publication-grade PNG in Blender Cycles (Ctrl+R · Click ▾ or right-click for Top+Side & Batch)")
+        self.btn_render.setToolTip("Render publication-grade PNG in Blender Cycles (Ctrl+R · Right-click for Top+Side & Batch)")
         self.btn_render.clicked.connect(self._on_render)
         self.btn_render.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.btn_render.customContextMenuRequested.connect(self._show_render_dropdown_menu)
 
-        self.btn_render_menu = VectorIconButton(
-            "chevron_down",
-            "Render & export options (Top+Side, Batch, Blender, Folder, Export BG)",
-            size=24,
-            parent=tb,
-        )
-        self.btn_render_menu.clicked.connect(self._show_render_dropdown_menu)
+        class _RenderSplitChevron(QPushButton):
+            def __init__(self, parent: QWidget | None = None) -> None:
+                super().__init__("", parent)
+                self._ui_scale: float = 1.0
+                self.setObjectName("RenderChevronPart")
+                self.setCheckable(True)
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                self.setFixedSize(30, 38)
+
+            def set_ui_scale(self, scale: float) -> None:
+                self._ui_scale = normalize_ui_scale(scale)
+                self.setFixedSize(max(24, round(30 * min(1.06, self._ui_scale))), max(30, round(38 * min(1.06, self._ui_scale))))
+                self.updateGeometry()
+                self.update()
+
+            def sizeHint(self) -> QSize:
+                return QSize(max(24, round(30 * min(1.06, self._ui_scale))), max(30, round(38 * min(1.06, self._ui_scale))))
+
+            def minimumSizeHint(self) -> QSize:
+                return self.sizeHint()
+
+            def paintEvent(self, event: Any) -> None:
+                super().paintEvent(event)
+                p = QPainter(self)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                sc = min(1.06, self._ui_scale)
+                cx = self.width() * 0.5
+                cy = self.height() * 0.5
+                path = QPainterPath()
+                if self.isChecked():
+                    path.moveTo(cx - 4.0 * sc, cy + 1.6 * sc)
+                    path.lineTo(cx, cy - 2.4 * sc)
+                    path.lineTo(cx + 4.0 * sc, cy + 1.6 * sc)
+                else:
+                    path.moveTo(cx - 4.0 * sc, cy - 1.6 * sc)
+                    path.lineTo(cx, cy + 2.4 * sc)
+                    path.lineTo(cx + 4.0 * sc, cy - 1.6 * sc)
+                p.setPen(QPen(QColor("#F4F9F9"), 1.65, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawPath(path)
+
+        self.btn_render_menu = _RenderSplitChevron(self._render_split_group)
+        self.btn_render_menu.setToolTip("Open / close Render & Export settings panel (Right-click for quick export menu)")
+        self.btn_render_menu.clicked.connect(lambda _c=False: self._on_nav_mode_clicked(4))
+        self.btn_render_menu.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.btn_render_menu.customContextMenuRequested.connect(self._show_render_dropdown_menu)
+        rs_lay.addWidget(self.btn_render)
+        rs_lay.addWidget(self.btn_render_menu)
 
         self._render_menu = QMenu(self.btn_render)
         self._act_render_png = self._render_menu.addAction("Render High-Res PNG\tCtrl+R", self._on_render)
@@ -1901,8 +2049,7 @@ class UiBuildersMixin:
             self.btn_undo,
             self.btn_redo,
             self.btn_copy,
-            self.btn_render,
-            self.btn_render_menu,
+            self._render_split_group,
             self.btn_more,
             self.btn_toggle_inspector,
         ):
@@ -2878,7 +3025,18 @@ class UiBuildersMixin:
     def _sync_top_nav_pills(self) -> None:
         if not hasattr(self, "top_mode_bar"):
             return
-        self.top_mode_bar.set_active_tab(self.tabs.currentIndex(), self._inspector_open)
+        cur_idx = self.tabs.currentIndex()
+        self.top_mode_bar.set_active_tab(cur_idx, self._inspector_open)
+        render_open = bool(self._inspector_open and cur_idx == 4)
+        if hasattr(self, "btn_render_menu") and self.btn_render_menu.isCheckable():
+            self.btn_render_menu.blockSignals(True)
+            self.btn_render_menu.setChecked(render_open)
+            self.btn_render_menu.blockSignals(False)
+            self.btn_render_menu.update()
+        if hasattr(self, "_render_split_group"):
+            self._render_split_group.setProperty("render_open", "true" if render_open else "false")
+            self._render_split_group.style().unpolish(self._render_split_group)
+            self._render_split_group.style().polish(self._render_split_group)
 
     def _step_ui_scale(self, delta: int) -> None:
         cur = normalize_ui_scale(getattr(self, "_ui_scale", 1.0))
@@ -2908,8 +3066,11 @@ class UiBuildersMixin:
             self.btn_copy.setFixedHeight(max(28, round(36 * s)))
             self.btn_copy.adjustSize()
         if hasattr(self, "btn_render"):
-            self.btn_render.setFixedHeight(max(30, round(38 * s)))
+            rh = max(30, round(38 * min(1.06, s)))
+            self.btn_render.setFixedHeight(rh)
             self.btn_render.adjustSize()
+            if hasattr(self, "_render_split_group"):
+                self._render_split_group.setFixedHeight(rh + 2)
 
         if hasattr(self, "sidebar"):
             min_w = max(284, round(316 * max(1.0, min(1.12, s))))
@@ -2992,13 +3153,6 @@ class UiBuildersMixin:
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(2, 4, 4, 12)
         lay.setSpacing(12)
-
-        # ---- Material Finish (5 real shaded spheres lit by live Key Light) ----
-        lay.addWidget(self._reg_scale(SectionHeader("Finish")))
-        self.combo_texture = FinishSpherePicker()
-        self.combo_texture.setToolTip("Surface material finish for Cycles render & GL preview")
-        self.combo_texture.currentTextChanged.connect(self._on_display_control_changed)
-        lay.addWidget(self.combo_texture)
 
         # ---- Element Palette (managed in Settings; hidden backing picker keeps sessions/CLI/AI synced) ----
         self.combo_palette = PaletteSwatchPicker(self)
@@ -3107,6 +3261,15 @@ class UiBuildersMixin:
         ov_grid.addWidget(self.chk_show_legend, 1, 0)
         ov_grid.addWidget(self.chk_labels, 1, 1)
         lay.addLayout(ov_grid)
+
+        lay.addWidget(HairlineDivider())
+
+        # ---- Material Finish (5 real shaded spheres lit by live Key Light) ----
+        lay.addWidget(self._reg_scale(SectionHeader("Finish")))
+        self.combo_texture = FinishSpherePicker()
+        self.combo_texture.setToolTip("Surface material finish for Cycles render & GL preview")
+        self.combo_texture.currentTextChanged.connect(self._on_display_control_changed)
+        lay.addWidget(self.combo_texture)
 
         lay.addWidget(HairlineDivider())
 
@@ -3235,7 +3398,7 @@ class UiBuildersMixin:
         minmax_row = QHBoxLayout()
         minmax_row.setContentsMargins(0, 0, 0, 0)
         minmax_row.setSpacing(4)
-        self.spin_vector_min_norm = QDoubleSpinBox()
+        self.spin_vector_min_norm = StyledDoubleSpinBox()
         self.spin_vector_min_norm.setRange(0.0, 100.0)
         self.spin_vector_min_norm.setDecimals(3)
         self.spin_vector_min_norm.setSingleStep(0.01)
@@ -3244,7 +3407,7 @@ class UiBuildersMixin:
         self.spin_vector_min_norm.setMinimumWidth(42)
         self.spin_vector_min_norm.setToolTip("Minimum vector magnitude threshold")
         self.spin_vector_min_norm.valueChanged.connect(self._on_vector_min_norm_changed)
-        self.spin_vector_max_len = QDoubleSpinBox()
+        self.spin_vector_max_len = StyledDoubleSpinBox()
         self.spin_vector_max_len.setRange(0.10, 50.0)
         self.spin_vector_max_len.setDecimals(2)
         self.spin_vector_max_len.setSingleStep(0.25)
@@ -3399,7 +3562,7 @@ class UiBuildersMixin:
         iso_l.addWidget(self.combo_iso_lobes, 4, 1, 1, 2)
 
         iso_l.addWidget(QLabel("Iso"), 5, 0)
-        self.spin_iso_value = QDoubleSpinBox()
+        self.spin_iso_value = StyledDoubleSpinBox()
         self.spin_iso_value.setRange(1e-6, 1e6)
         self.spin_iso_value.setDecimals(5)
         self.spin_iso_value.setSingleStep(0.005)
@@ -3466,7 +3629,7 @@ class UiBuildersMixin:
         iso_step_row = QHBoxLayout()
         iso_step_row.setContentsMargins(0, 0, 0, 0)
         iso_step_row.setSpacing(6)
-        self.spin_iso_stride = QSpinBox()
+        self.spin_iso_stride = StyledSpinBox()
         self.spin_iso_stride.setRange(1, 8)
         self.spin_iso_stride.setValue(1)
         self.spin_iso_stride.setProperty("compact", "true")
@@ -3492,9 +3655,9 @@ class UiBuildersMixin:
         rep_row = QHBoxLayout()
         rep_row.setContentsMargins(0, 0, 0, 0)
         rep_row.setSpacing(4)
-        self.spin_rep_x = QSpinBox()
-        self.spin_rep_y = QSpinBox()
-        self.spin_rep_z = QSpinBox()
+        self.spin_rep_x = StyledSpinBox()
+        self.spin_rep_y = StyledSpinBox()
+        self.spin_rep_z = StyledSpinBox()
         for sp in (self.spin_rep_x, self.spin_rep_y, self.spin_rep_z):
             sp.setRange(1, 20)
             sp.setValue(1)
@@ -3513,6 +3676,8 @@ class UiBuildersMixin:
         crop_row.setContentsMargins(0, 0, 0, 0)
         crop_row.setSpacing(4)
         self.combo_crop_z = StyledComboBox()
+        self.combo_crop_z.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_crop_z.setMinimumContentsLength(4)
         self.combo_crop_z.addItems(["none", "auto", "custom"])
         self.combo_crop_z.currentTextChanged.connect(self._on_crop_z_changed)
         self.entry_crop_z = QLineEdit("2.0,4.0")
@@ -3562,7 +3727,7 @@ class UiBuildersMixin:
         self.btn_expand_shell = QPushButton("Expand Shell")
         self.btn_expand_shell.setToolTip("Expand selection to neighboring atoms within cutoff distance (Å)")
         self.btn_expand_shell.clicked.connect(self._on_expand_shell)
-        self.spin_shell_cutoff = QDoubleSpinBox()
+        self.spin_shell_cutoff = StyledDoubleSpinBox()
         self.spin_shell_cutoff.setRange(1.0, 8.0)
         self.spin_shell_cutoff.setSingleStep(0.2)
         self.spin_shell_cutoff.setValue(3.2)
@@ -3571,6 +3736,16 @@ class UiBuildersMixin:
         shell_row.addWidget(self.btn_expand_shell, 1)
         shell_row.addWidget(self.spin_shell_cutoff)
         lay.addLayout(shell_row)
+
+        self.seg_atom_coords = self._reg_scale(
+            SegmentedControl(
+                [("cartesian", "Cartesian (Å)"), ("fractional", "Fractional (a,b,c)")],
+                parent=panel,
+            )
+        )
+        self.seg_atom_coords.setToolTip("Switch atom coordinate table between Cartesian (Å) and Fractional (a, b, c) coordinates")
+        self.seg_atom_coords.currentTextChanged.connect(self._on_atom_coord_mode_changed)
+        lay.addWidget(self.seg_atom_coords)
 
         self.atom_list = _AtomListView()
         self.atom_list.setMinimumHeight(130)
@@ -3581,12 +3756,12 @@ class UiBuildersMixin:
 
         op_row = QHBoxLayout()
         op_row.addWidget(QLabel("Opacity"))
-        self.slider_opacity = SleekSlider(Qt.Orientation.Horizontal, default_value=30)
+        self.slider_opacity = SleekSlider(Qt.Orientation.Horizontal, default_value=0)
         self.slider_opacity.setRange(0, 100)
-        self.slider_opacity.setValue(30)
+        self.slider_opacity.setValue(0)
         self.slider_opacity.valueChanged.connect(self._on_opacity_changed)
         self.slider_opacity.sliderReleased.connect(self._on_opacity_released)
-        self.lbl_opacity = QLabel("30%")
+        self.lbl_opacity = QLabel("0%")
         self.lbl_opacity.setMinimumWidth(34)
         op_row.addWidget(self.slider_opacity, 1)
         op_row.addWidget(self.lbl_opacity)
@@ -3610,9 +3785,11 @@ class UiBuildersMixin:
         self.chk_selection_outline.toggled.connect(self._on_selection_outline_toggled)
         lay.addWidget(self.chk_selection_outline)
 
-        self.lbl_measurement = QLabel("Click 1–4 atoms to measure distance / angle / dihedral")
+        # Hidden backing label (live measurement readout is displayed cleanly in the viewport top-right HUD)
+        self.lbl_measurement = QLabel("")
         self.lbl_measurement.setObjectName("MeasureLabel")
         self.lbl_measurement.setWordWrap(True)
+        self.lbl_measurement.hide()
         lay.addWidget(self.lbl_measurement)
 
         pin_grid = QGridLayout()
@@ -3655,16 +3832,16 @@ class UiBuildersMixin:
         aa_grid = QGridLayout()
         aa_grid.setSpacing(4)
         aa_grid.addWidget(QLabel("Style"), 0, 0)
-        self.combo_sel_atom_style = QComboBox()
+        self.combo_sel_atom_style = StyledComboBox()
         self.combo_sel_atom_style.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_sel_atom_style.setMinimumContentsLength(4)
-        self.combo_sel_atom_style.addItems(["Default", "Van der Waals", "Ball and Stick", "Licorice"])
+        self.combo_sel_atom_style.addItems(["Default", "Space-Filling", "Ball & Stick", "Licorice"])
         self.combo_sel_atom_style.setToolTip("Override display style for selected atom(s) only")
         self.combo_sel_atom_style.currentTextChanged.connect(self._on_sel_atom_style_changed)
         aa_grid.addWidget(self.combo_sel_atom_style, 0, 1, 1, 2)
 
         aa_grid.addWidget(QLabel("Material"), 1, 0)
-        self.combo_sel_atom_material = QComboBox()
+        self.combo_sel_atom_material = StyledComboBox()
         self.combo_sel_atom_material.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_sel_atom_material.setMinimumContentsLength(4)
         self.combo_sel_atom_material.addItems(["Default", "Studio", "Chalk", "Flat", "Metallic", "Glossy"])
@@ -3979,7 +4156,7 @@ class UiBuildersMixin:
         rg.addWidget(self.combo_resolution, 0, 1, 1, 2)
 
         rg.addWidget(QLabel("Samples"), 1, 0)
-        self.spin_samples = QSpinBox()
+        self.spin_samples = StyledSpinBox()
         self.spin_samples.setRange(1, 512)
         self.spin_samples.setValue(64)
         rg.addWidget(self.spin_samples, 1, 1, 1, 2)
@@ -4007,6 +4184,33 @@ class UiBuildersMixin:
         rg.setColumnStretch(1, 1)
 
         lay.addLayout(rg)
+
+        lay.addWidget(HairlineDivider())
+        lay.addWidget(SectionHeader("Export Actions"))
+        exp_grid = QGridLayout()
+        exp_grid.setSpacing(6)
+        btn_exp_panel = QPushButton("Top + Side")
+        btn_exp_panel.setToolTip("Render Top + Side publication panel")
+        btn_exp_panel.setProperty("compact", "true")
+        btn_exp_panel.clicked.connect(self._on_render_top_side_panel)
+        btn_exp_batch = QPushButton("Batch...")
+        btn_exp_batch.setToolTip("Batch render a folder of structures")
+        btn_exp_batch.setProperty("compact", "true")
+        btn_exp_batch.clicked.connect(self._on_batch_render)
+        btn_exp_blender = QPushButton("Blender")
+        btn_exp_blender.setToolTip("Open current scene in Blender")
+        btn_exp_blender.setProperty("compact", "true")
+        btn_exp_blender.clicked.connect(self._on_open_in_blender)
+        btn_exp_folder = QPushButton("Folder")
+        btn_exp_folder.setToolTip("Show output folder")
+        btn_exp_folder.setProperty("compact", "true")
+        btn_exp_folder.clicked.connect(self._on_open_folder)
+        exp_grid.addWidget(btn_exp_panel, 0, 0)
+        exp_grid.addWidget(btn_exp_batch, 0, 1)
+        exp_grid.addWidget(btn_exp_blender, 1, 0)
+        exp_grid.addWidget(btn_exp_folder, 1, 1)
+        lay.addLayout(exp_grid)
+
         lay.addStretch(1)
         return self._wrap_scroll(inner)
 
@@ -4023,38 +4227,49 @@ class UiBuildersMixin:
         pl.setContentsMargins(6, 8, 6, 8)
         pl.setSpacing(6)
 
+        hdr_p_row = QHBoxLayout()
+        hdr_p_row.setContentsMargins(0, 0, 0, 0)
+        hdr_p_row.setSpacing(6)
         hdr_p = QLabel("ACCOUNT")
         hdr_p.setObjectName("SectionHeader")
-        pl.addWidget(hdr_p)
+        self.lbl_ai_account_hdr = hdr_p
+        self.btn_ai_refresh = QPushButton("")
+        self.btn_ai_refresh.setIcon(_make_circular_arrow_icon(15, clockwise=True))
+        self.btn_ai_refresh.setIconSize(QSize(15, 15))
+        self.btn_ai_refresh.setProperty("iconbtn", "true")
+        self.btn_ai_refresh.setFixedSize(26, 26)
+        self.btn_ai_refresh.setToolTip("Re-check Studio Agent authentication & available models")
+        self.btn_ai_refresh.clicked.connect(self._on_ai_refresh_clicked)
+        hdr_p_row.addWidget(hdr_p)
+        hdr_p_row.addWidget(self.btn_ai_refresh)
+        hdr_p_row.addStretch(1)
+        pl.addLayout(hdr_p_row)
 
-        row_p = QHBoxLayout()
-        row_p.setSpacing(4)
-        self.combo_ai_provider = QComboBox()
+        acct_grid = QGridLayout()
+        acct_grid.setContentsMargins(0, 0, 0, 0)
+        acct_grid.setHorizontalSpacing(6)
+        acct_grid.setVerticalSpacing(6)
+        acct_grid.setColumnStretch(1, 1)
+
+        lbl_a = QLabel("Agent")
+        lbl_a.setObjectName("MutedLabel")
+        self.lbl_ai_agent = lbl_a
+        self.combo_ai_provider = StyledComboBox()
         self.combo_ai_provider.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_ai_provider.setMinimumContentsLength(5)
         self.combo_ai_provider.setToolTip("Studio Agent backend — Google Gemini (Free / Pro / Ultra), ChatGPT Codex CLI, or Claude Code CLI")
         self.combo_ai_provider.currentIndexChanged.connect(self._on_ai_provider_changed)
-        self.btn_ai_refresh = QPushButton("")
-        self.btn_ai_refresh.setIcon(_make_circular_arrow_icon(16, clockwise=True))
-        self.btn_ai_refresh.setIconSize(QSize(16, 16))
-        self.btn_ai_refresh.setProperty("iconbtn", "true")
-        self.btn_ai_refresh.setFixedSize(32, 32)
-        self.btn_ai_refresh.setToolTip("Re-check Studio Agent authentication & available models")
-        self.btn_ai_refresh.clicked.connect(self._on_ai_refresh_clicked)
         self.btn_ai_login = QPushButton("Sign In")
         self.btn_ai_login.setProperty("compact", "true")
         self.btn_ai_login.setToolTip("Sign in or enter a $0 free API key")
         self.btn_ai_login.clicked.connect(self._on_ai_login_clicked)
-        row_p.addWidget(self.combo_ai_provider, 1)
-        row_p.addWidget(self.btn_ai_refresh)
-        row_p.addWidget(self.btn_ai_login)
-        pl.addLayout(row_p)
+        acct_grid.addWidget(lbl_a, 0, 0)
+        acct_grid.addWidget(self.combo_ai_provider, 0, 1)
+        acct_grid.addWidget(self.btn_ai_login, 0, 2)
 
-        row_m = QHBoxLayout()
-        row_m.setSpacing(4)
         lbl_m = QLabel("Model")
         lbl_m.setObjectName("MutedLabel")
-        self.combo_ai_model = QComboBox()
+        self.combo_ai_model = StyledComboBox()
         self.combo_ai_model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_ai_model.setMinimumContentsLength(5)
         self.combo_ai_model.setToolTip("Model to use for Studio Agent requests (pick Extra models... to add hidden or custom models)")
@@ -4065,20 +4280,20 @@ class UiBuildersMixin:
         self.btn_ai_key.setToolTip("Set or update free API key")
         self.btn_ai_key.clicked.connect(self._on_ai_key_clicked)
         self.btn_ai_key.hide()
-        row_m.addWidget(lbl_m)
-        row_m.addWidget(self.combo_ai_model, 1)
-        row_m.addWidget(self.btn_ai_key)
-        pl.addLayout(row_m)
-
-        self.lbl_ai_status = QLabel("Checking free & subscription backends...")
-        self.lbl_ai_status.setObjectName("MutedLabel")
-        self.lbl_ai_status.setWordWrap(True)
-        pl.addWidget(self.lbl_ai_status)
+        acct_grid.addWidget(lbl_m, 1, 0)
+        acct_grid.addWidget(self.combo_ai_model, 1, 1)
+        acct_grid.addWidget(self.btn_ai_key, 1, 2)
+        pl.addLayout(acct_grid)
 
         self.chk_ai_attach_view = QCheckBox("Attach Viewport Image")
         self.chk_ai_attach_view.setChecked(True)
         self.chk_ai_attach_view.setToolTip("Send current viewport snapshot to vision-capable backends")
         pl.addWidget(self.chk_ai_attach_view)
+
+        self.lbl_ai_status = QLabel("Checking free & subscription backends...")
+        self.lbl_ai_status.setObjectName("MutedLabel")
+        self.lbl_ai_status.setWordWrap(True)
+        pl.addWidget(self.lbl_ai_status)
         lay.addWidget(prov_card)
 
         # Quick Commands Card
@@ -4193,10 +4408,19 @@ class UiBuildersMixin:
         self._refresh_ai_providers()
         return self._wrap_scroll(inner)
 
+    def _on_atom_coord_mode_changed(self, mode: str) -> None:
+        if not hasattr(self, "atom_list"):
+            return
+        norm = self.atom_list.set_coord_mode(mode)
+        if norm == "fractional" and not self.atom_list.has_fractional() and self._structure_cache is not None:
+            self._flash_status("No periodic unit cell — fractional coordinates unavailable", 2600)
+
     def _on_main_tab_changed(self, idx: int) -> None:
         self._sync_top_nav_pills()
         self._sync_bottom_pills()
         self._animate_tab_fade_in(idx)
+        if hasattr(self, "viewport") and hasattr(self.viewport, "set_atom_selection_enabled"):
+            self.viewport.set_atom_selection_enabled(idx == 1)
         if idx == 1 and self._structure_cache is not None:
             self._refresh_atom_list()
         if idx == 3 and not self._ai_auth_probed_once:
@@ -4425,13 +4649,25 @@ class UiBuildersMixin:
         ui_grid.setVerticalSpacing(6)
         lbl_ui_sc = QLabel("UI Scale")
         lbl_ui_sc.setObjectName("MutedLabel")
-        cb_ui_scale = QComboBox()
+        cb_ui_scale = StyledComboBox()
         cb_ui_scale.addItem("Compact (90%)", 0.90)
         cb_ui_scale.addItem("Standard (100%)", 1.00)
         cb_ui_scale.addItem("Large (115%)", 1.15)
         cb_ui_scale.setToolTip("Scale interface typography, buttons, and viewport HUD (Ctrl++ / Ctrl+- / Ctrl+0)")
         ui_grid.addWidget(lbl_ui_sc, 0, 0)
         ui_grid.addWidget(cb_ui_scale, 0, 1)
+
+        lbl_vp_q = QLabel("Viewport Quality")
+        lbl_vp_q.setObjectName("MutedLabel")
+        cb_vp_quality = StyledComboBox()
+        cb_vp_quality.addItem("Low (Fast)", "Low")
+        cb_vp_quality.addItem("Medium (Balanced)", "Medium")
+        cb_vp_quality.addItem("High (Studio)", "High")
+        cb_vp_quality.setToolTip(
+            "OpenGL viewport rendering quality (mesh detail, MSAA, Bokeh DOF & drag LOD; does not affect Cycles export)"
+        )
+        ui_grid.addWidget(lbl_vp_q, 1, 0)
+        ui_grid.addWidget(cb_vp_quality, 1, 1)
         ui_grid.setColumnStretch(1, 1)
         ul.addLayout(ui_grid)
 
@@ -4455,14 +4691,14 @@ class UiBuildersMixin:
         grid.setVerticalSpacing(6)
 
         def _make_combo(items: list[str]) -> QComboBox:
-            cb = QComboBox()
+            cb = StyledComboBox()
             cb.addItems(items)
             cb.setMaxVisibleItems(8)
             return cb
 
         cb_backdrop = _make_combo(["Dark", "White", "Transparent"])
         cb_save_bg = _make_combo(["Transparent", "Dark", "White"])
-        cb_atom_style = QComboBox()
+        cb_atom_style = StyledComboBox()
         cb_atom_style.setMaxVisibleItems(8)
         for a_key, a_lbl in (
             ("Van der Waals", "Space-Filling"),
@@ -4470,7 +4706,7 @@ class UiBuildersMixin:
         ):
             cb_atom_style.addItem(a_lbl, a_key)
         cb_texture = _make_combo(["Studio", "Chalk", "Flat", "Metallic", "Glossy"])
-        cb_palette = QComboBox()
+        cb_palette = StyledComboBox()
         cb_palette.setMaxVisibleItems(8)
         for p_key, p_lbl in (
             ("jmol", "Jmol (Standard CPK · ASE)"),
@@ -4480,7 +4716,7 @@ class UiBuildersMixin:
             cb_palette.addItem(p_lbl, p_key)
         cb_palette.setToolTip("Default element color palette applied when no companion .style.json overrides colors")
         cb_res = _make_combo(list(JOURNAL_PRESETS.keys()))
-        sp_samples = QSpinBox()
+        sp_samples = StyledSpinBox()
         sp_samples.setRange(1, 512)
         sp_samples.setSingleStep(16)
         cb_traj_bond_mode = _make_combo(["Auto", "Dynamic", "Fixed"])
@@ -4554,6 +4790,9 @@ class UiBuildersMixin:
                 key=lambda i: abs(float(cb_ui_scale.itemData(i)) - target_scale),
             )
             cb_ui_scale.setCurrentIndex(best_i)
+            vq_val = normalize_viewport_quality(src.get("viewport_quality", "High"))
+            vq_idx = cb_vp_quality.findData(vq_val)
+            cb_vp_quality.setCurrentIndex(vq_idx if vq_idx >= 0 else 2)
             chk_show_fps_overlay.setChecked(bool(src.get("show_fps_overlay", False)))
             for cb, k in (
                 (cb_backdrop, "backdrop"),
@@ -4584,6 +4823,7 @@ class UiBuildersMixin:
         def _collect_from_form() -> dict[str, Any]:
             return {
                 "ui_scale": float(cb_ui_scale.currentData() or 1.0),
+                "viewport_quality": str(cb_vp_quality.currentData() or "High"),
                 "show_fps_overlay": bool(chk_show_fps_overlay.isChecked()),
                 "backdrop": cb_backdrop.currentText(),
                 "save_bg": cb_save_bg.currentText(),
@@ -4700,7 +4940,7 @@ class UiBuildersMixin:
         row_cat = QHBoxLayout()
         row_cat.setSpacing(6)
         lbl_cat = QLabel("Category")
-        combo_cat = QComboBox()
+        combo_cat = StyledComboBox()
         combo_cat.addItems(
             [
                 "Bug Report",

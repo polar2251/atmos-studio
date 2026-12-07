@@ -368,6 +368,8 @@ def resolve_atom_radius_for_style(
             return max(0.06, float(bond_cfg["radius"]))
         return 0.14
     elem_cfg = dict(style.get("elements", {}) or {})
+    for k_rad in ("radii", "site_radii", "vdw_radii", "site_vdw_radii"):
+        elem_cfg.pop(k_rad, None)
     elem_cfg["radius_mode"] = "vdw" if norm == "vdw" else "covalent"
     tmp_style = dict(style)
     tmp_style["elements"] = elem_cfg

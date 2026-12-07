@@ -590,6 +590,8 @@ class AtomicStudioQtWindow(
 
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
+        if hasattr(self, "btn_open"):
+            self.btn_open.updateGeometry()
         self._clamp_inspector_splitter()
         self._reposition_canvas_overlays()
 
