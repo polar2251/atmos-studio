@@ -143,6 +143,53 @@ def _append_cone_tris(
             poly_verts.append([vx, vy, vz, bnx, bny, bnz, rr, gg, bb, aa])
 
 
+VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
+    "Low": {
+        "mesh_segments": 8,
+        "enable_multisample": False,
+        "enable_dof": False,
+        "dof_scale": 0.5,
+        "drag_lod_atom_threshold": 2000,
+        "drag_lod_bond_threshold": 5000,
+        "sort_dot_idle": 0.996,
+        "sort_dot_drag": 0.960,
+        "iso_defer_tri_threshold": 30000,
+    },
+    "Medium": {
+        "mesh_segments": 16,
+        "enable_multisample": True,
+        "enable_dof": True,
+        "dof_scale": 0.75,
+        "drag_lod_atom_threshold": 10000,
+        "drag_lod_bond_threshold": 25000,
+        "sort_dot_idle": 0.999,
+        "sort_dot_drag": 0.985,
+        "iso_defer_tri_threshold": 100000,
+    },
+    "High": {
+        "mesh_segments": 32,
+        "enable_multisample": True,
+        "enable_dof": True,
+        "dof_scale": 1.0,
+        "drag_lod_atom_threshold": 20000,
+        "drag_lod_bond_threshold": 50000,
+        "sort_dot_idle": 0.9998,
+        "sort_dot_drag": 0.990,
+        "iso_defer_tri_threshold": 150000,
+    },
+}
+
+
+def normalize_viewport_quality(quality: Any) -> str:
+    """Normalize viewport quality preset name to ``'Low'``, ``'Medium'``, or ``'High'``."""
+    raw = str(quality or "").strip().lower()
+    if raw.startswith("low"):
+        return "Low"
+    if raw.startswith("med"):
+        return "Medium"
+    return "High"
+
+
 def _build_unit_cylinder_mesh_f32(segments: int = 16) -> np.ndarray:
     """Build capped unit cylinder along Z in [-0.5, +0.5], radius 1.0, layout (x,y,z,nx,ny,nz)."""
     verts: list[list[float]] = []
@@ -1849,57 +1896,7 @@ class _ViewportOverlay(QWidget):
             border_col = QColor(92, 204, 198, 225) if is_dark else QColor(43, 140, 158, 235)
             painter.setPen(QPen(border_col, 1.5))
             painter.drawRect(outer_rect)
-
-            # 3. Viewfinder L-shaped corner brackets strictly outside the 4 corners
-            arm = max(10.0, min(16.0 * sc, min(fw, fh) * 0.12))
-            bx0, by0 = fx0 - 1.5, fy0 - 1.5
-            bx1, by1 = fx0 + fw + 1.5, fy0 + fh + 1.5
-            bracket_col = QColor(148, 238, 230, 245) if is_dark else QColor(28, 114, 130, 245)
-            bpen = QPen(bracket_col, 2.4)
-            bpen.setCapStyle(Qt.PenCapStyle.SquareCap)
-            painter.setPen(bpen)
-            # Top-left
-            painter.drawLine(QPointF(bx0, by0), QPointF(bx0 + arm, by0))
-            painter.drawLine(QPointF(bx0, by0), QPointF(bx0, by0 + arm))
-            # Top-right
-            painter.drawLine(QPointF(bx1, by0), QPointF(bx1 - arm, by0))
-            painter.drawLine(QPointF(bx1, by0), QPointF(bx1, by0 + arm))
-            # Bottom-left
-            painter.drawLine(QPointF(bx0, by1), QPointF(bx0 + arm, by1))
-            painter.drawLine(QPointF(bx0, by1), QPointF(bx0, by1 - arm))
-            # Bottom-right
-            painter.drawLine(QPointF(bx1, by1), QPointF(bx1 - arm, by1))
-            painter.drawLine(QPointF(bx1, by1), QPointF(bx1, by1 - arm))
-
-            # 4. Compact resolution pill tucked strictly outside bottom-right of the render frame (avoids top-left Legend & top-right FPS)
-            label = f"{int(vp.res_w)} × {int(vp.res_h)}"
-            font = QFont("Segoe UI")
-            font.setPixelSize(max(10, int(round(11.0 * sc))))
-            font.setWeight(QFont.Weight.DemiBold)
-            painter.setFont(font)
-            fm = painter.fontMetrics()
-            pill_w = float(fm.horizontalAdvance(label)) + 14.0 * sc
-            pill_h = float(fm.height()) + 6.0 * sc
-            pill_rect: QRectF | None = None
-            right_margin = cw_f - (fx0 + fw)
-            bottom_margin = ch_f - (fy0 + fh)
-            if right_margin >= pill_w + 14.0 * sc:
-                y_top = (fy0 + 38.0 * sc) if getattr(vp, "show_fps_overlay", False) else max(6.0, fy0)
-                pill_rect = QRectF(fx0 + fw + 8.0 * sc, y_top, pill_w, pill_h)
-            elif bottom_margin >= pill_h + 10.0 * sc:
-                pill_rect = QRectF(max(6.0, fx0), fy0 + fh + 6.0 * sc, pill_w, pill_h)
-            elif fy0 >= pill_h + 10.0 * sc:
-                pill_rect = QRectF(min(cw_f - pill_w - 6.0, fx0 + fw - pill_w), fy0 - pill_h - 6.0 * sc, pill_w, pill_h)
-            if pill_rect is not None:
-                vp._render_frame_pill_rect = pill_rect
-                pill_bg = QColor(12, 17, 23, 220) if is_dark else QColor(248, 250, 252, 235)
-                pill_edge = QColor(92, 204, 198, 175) if is_dark else QColor(43, 140, 158, 185)
-                pill_fg = QColor("#B7ECE6") if is_dark else QColor("#184E5A")
-                painter.setPen(QPen(pill_edge, 1.0))
-                painter.setBrush(pill_bg)
-                painter.drawRoundedRect(pill_rect, 5.0 * sc, 5.0 * sc)
-                painter.setPen(pill_fg)
-                painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, label)
+            vp._render_frame_pill_rect = None
         finally:
             painter.restore()
 
@@ -2587,6 +2584,9 @@ class AtomicGLViewport(QOpenGLWidget):
         self._iso_needs_resort: bool = False
         self._iso_all_opaque: bool = False
         self.adaptive_drag_lod: bool = True
+        self.viewport_quality: str = "High"
+        self._unit_mesh_segments: int = int(VIEWPORT_QUALITY_PRESETS["High"]["mesh_segments"])
+        self._unit_meshes_dirty: bool = False
 
         self._dragging: bool = False
         self._drag_mode: str | None = None
@@ -2600,6 +2600,7 @@ class AtomicGLViewport(QOpenGLWidget):
         self._drag_ann_start_off: tuple[float, float] = (0.0, 0.0)
 
         self.ui_scale: float = 1.0
+        self.atom_selection_enabled: bool = False
         self.show_render_frame: bool = True
         self._render_frame_pill_rect: QRectF | None = None
         self.show_fps_overlay: bool = False
@@ -2634,6 +2635,10 @@ class AtomicGLViewport(QOpenGLWidget):
             s = 1.0
         self.ui_scale = round(max(0.85, min(1.25, s)), 2)
         self._overlay.update()
+
+    def set_atom_selection_enabled(self, enabled: bool) -> None:
+        """Enable or disable viewport left-click atom selection (active on Selection tab only)."""
+        self.atom_selection_enabled = bool(enabled)
 
     def set_show_render_frame(self, enabled: bool) -> None:
         self.show_render_frame = bool(enabled)
@@ -2777,12 +2782,43 @@ class AtomicGLViewport(QOpenGLWidget):
         self.adaptive_drag_lod = bool(enabled)
         self.update()
 
+    def set_viewport_quality(self, quality: str) -> str:
+        """Apply viewport GPU rendering quality preset ('Low', 'Medium', 'High')."""
+        norm = normalize_viewport_quality(quality)
+        self.viewport_quality = norm
+        target_seg = int(VIEWPORT_QUALITY_PRESETS[norm]["mesh_segments"])
+        if target_seg != self._unit_mesh_segments:
+            self._unit_mesh_segments = target_seg
+            self._unit_meshes_dirty = True
+        self.update()
+        return norm
+
+    def _quality_preset(self) -> dict[str, Any]:
+        return VIEWPORT_QUALITY_PRESETS.get(self.viewport_quality, VIEWPORT_QUALITY_PRESETS["High"])
+
+    def _upload_unit_meshes(self) -> None:
+        if not self._vbo_unit_cyl or not self._vbo_unit_cone:
+            return
+        seg = max(6, int(self._unit_mesh_segments))
+        cyl_mesh = _build_unit_cylinder_mesh_f32(seg)
+        self._n_unit_cyl_verts = int(cyl_mesh.shape[0])
+        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_unit_cyl)
+        gl.glBufferData(gl.GL_ARRAY_BUFFER, cyl_mesh.nbytes, cyl_mesh, gl.GL_STATIC_DRAW)
+
+        cone_mesh = _build_unit_cone_mesh_f32(seg)
+        self._n_unit_cone_verts = int(cone_mesh.shape[0])
+        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_unit_cone)
+        gl.glBufferData(gl.GL_ARRAY_BUFFER, cone_mesh.nbytes, cone_mesh, gl.GL_STATIC_DRAW)
+        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, 0)
+        self._unit_meshes_dirty = False
+
     def _is_drag_lod_active(self) -> bool:
+        qp = self._quality_preset()
         return bool(
             self.adaptive_drag_lod
             and self._interacting
-            and (self._n_atoms + self._n_atoms_trans) > 20000
-            and (self._n_bonds + self._n_bonds_trans) > 50000
+            and (self._n_atoms + self._n_atoms_trans) > int(qp["drag_lod_atom_threshold"])
+            and (self._n_bonds + self._n_bonds_trans) > int(qp["drag_lod_bond_threshold"])
         )
 
     def mark_dirty(
@@ -3055,17 +3091,19 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glBindBuffer(gl.GL_ELEMENT_ARRAY_BUFFER, self._ebo_iso)
 
             # Static unit meshes & instanced VAOs for opaque 3D vector shafts and cones
-            cyl_mesh = _build_unit_cylinder_mesh_f32(16)
+            init_seg = max(6, int(self._unit_mesh_segments))
+            cyl_mesh = _build_unit_cylinder_mesh_f32(init_seg)
             self._n_unit_cyl_verts = int(cyl_mesh.shape[0])
             self._vbo_unit_cyl = int(gl.glGenBuffers(1))
             gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_unit_cyl)
             gl.glBufferData(gl.GL_ARRAY_BUFFER, cyl_mesh.nbytes, cyl_mesh, gl.GL_STATIC_DRAW)
 
-            cone_mesh = _build_unit_cone_mesh_f32(16)
+            cone_mesh = _build_unit_cone_mesh_f32(init_seg)
             self._n_unit_cone_verts = int(cone_mesh.shape[0])
             self._vbo_unit_cone = int(gl.glGenBuffers(1))
             gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_unit_cone)
             gl.glBufferData(gl.GL_ARRAY_BUFFER, cone_mesh.nbytes, cone_mesh, gl.GL_STATIC_DRAW)
+            self._unit_meshes_dirty = False
 
             stride_mesh = 6 * 4
             stride_vec_inst = 10 * 4
@@ -3877,8 +3915,9 @@ class AtomicGLViewport(QOpenGLWidget):
             return
         target = self.scene.target
         bound_vbo = False
+        qp = self._quality_preset()
         if has_atoms_t or has_bonds_t or has_poly_t:
-            dot_thresh = 0.990 if self._interacting else 0.9998
+            dot_thresh = float(qp["sort_dot_drag"]) if self._interacting else float(qp["sort_dot_idle"])
             cam_unchanged = (
                 self._last_sort_back is not None
                 and float(np.dot(back, self._last_sort_back)) >= dot_thresh
@@ -3920,8 +3959,8 @@ class AtomicGLViewport(QOpenGLWidget):
         # Independent depth-sort pass for volumetric isosurface triangles (uint32 EBO)
         if has_iso_t:
             n_iso_tri = int(self._iso_faces_u32.shape[0])
-            defer_huge = bool(self._interacting and n_iso_tri > 150_000)
-            iso_thresh = 0.990 if self._interacting else 0.9998
+            defer_huge = bool(self._interacting and n_iso_tri > int(qp["iso_defer_tri_threshold"]))
+            iso_thresh = float(qp["sort_dot_drag"]) if self._interacting else float(qp["sort_dot_idle"])
             iso_cam_unchanged = (
                 self._iso_last_sort_back is not None
                 and float(np.dot(back, self._iso_last_sort_back)) >= iso_thresh
@@ -4165,10 +4204,21 @@ class AtomicGLViewport(QOpenGLWidget):
         if self.scene is None:
             return
 
+        if self._unit_meshes_dirty:
+            self._upload_unit_meshes()
         if self._geom_dirty:
             self._upload_scene_buffers()
         _, _, back_cam = quat_to_axes(self.scene.quat)
         self._resort_translucent_if_needed(back_cam)
+
+        qp = self._quality_preset()
+        try:
+            if bool(qp["enable_multisample"]):
+                gl.glEnable(gl.GL_MULTISAMPLE)
+            else:
+                gl.glDisable(gl.GL_MULTISAMPLE)
+        except Exception:
+            pass
 
         px_per_a = self._px_per_angstrom()
         if self.scene.camera_type == "PERSP":
@@ -4183,10 +4233,19 @@ class AtomicGLViewport(QOpenGLWidget):
         else:
             dof_px_per_a = px_per_a
         eff_dof_aperture = self._effective_dof_aperture()
-        dof_candidate = bool(self.scene.dof_enabled and eff_dof_aperture > 1e-5 and self._prog_dof and not self._interacting)
+        dof_candidate = bool(
+            qp["enable_dof"]
+            and self.scene.dof_enabled
+            and eff_dof_aperture > 1e-5
+            and self._prog_dof
+            and not self._interacting
+        )
         vp_rect = gl.glGetIntegerv(gl.GL_VIEWPORT) if dof_candidate else None
-        fb_w = max(16, int(vp_rect[2])) if vp_rect is not None else max(16, int(self.width()))
-        fb_h = max(16, int(vp_rect[3])) if vp_rect is not None else max(16, int(self.height()))
+        dof_scale = float(qp["dof_scale"])
+        orig_fb_w = max(16, int(vp_rect[2])) if vp_rect is not None else max(16, int(self.width()))
+        orig_fb_h = max(16, int(vp_rect[3])) if vp_rect is not None else max(16, int(self.height()))
+        fb_w = max(16, int(round(orig_fb_w * dof_scale))) if dof_candidate else orig_fb_w
+        fb_h = max(16, int(round(orig_fb_h * dof_scale))) if dof_candidate else orig_fb_h
         dpr_eff = fb_w / max(1.0, float(self.width()))
         dof_px_per_a_dpr = dof_px_per_a * dpr_eff
         max_coc_px = 28.0 * dpr_eff
@@ -4806,6 +4865,8 @@ class AtomicGLViewport(QOpenGLWidget):
             return
 
         if was_click:
+            if not self.atom_selection_enabled:
+                return
             idx = self.pick_atom(pos.x(), pos.y())
             if idx is not None:
                 additive = bool(event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))

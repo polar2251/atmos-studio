@@ -32,8 +32,10 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -41,7 +43,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSlider,
+    QSpinBox,
     QStyle,
+    QStyleOptionSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -163,7 +167,11 @@ class StyledComboBox(QComboBox):
         path.moveTo(cx - 3.6, cy - 1.6)
         path.lineTo(cx, cy + 2.2)
         path.lineTo(cx + 3.6, cy - 1.6)
-        col = QColor(PALETTE["text_muted"] if self.isEnabled() else PALETTE["text_disabled"])
+        col = QColor(
+            "#E6FBF9"
+            if (self.isEnabled() and self.underMouse())
+            else (PALETTE["text_muted"] if self.isEnabled() else PALETTE["text_disabled"])
+        )
         p.setPen(QPen(col, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
@@ -184,6 +192,129 @@ class StyledComboBox(QComboBox):
             pass
 
 
+def _paint_spinbox_chevrons(widget: QAbstractSpinBox, hover_sub: str = "") -> None:
+    """Draw crisp antialiased ∧/∨ chevrons inside inset spinbox up/down sub-controls."""
+    opt = QStyleOptionSpinBox()
+    widget.initStyleOption(opt)
+    st = widget.style()
+    if st is None:
+        return
+    up_rect = st.subControlRect(
+        QStyle.ComplexControl.CC_SpinBox, opt, QStyle.SubControl.SC_SpinBoxUp, widget
+    )
+    dn_rect = st.subControlRect(
+        QStyle.ComplexControl.CC_SpinBox, opt, QStyle.SubControl.SC_SpinBoxDown, widget
+    )
+    if not up_rect.isValid() or not dn_rect.isValid():
+        return
+
+    step_flags = widget.stepEnabled()
+    can_up = bool(widget.isEnabled() and (step_flags & QAbstractSpinBox.StepEnabledFlag.StepUpEnabled))
+    can_dn = bool(widget.isEnabled() and (step_flags & QAbstractSpinBox.StepEnabledFlag.StepDownEnabled))
+
+    p = QPainter(widget)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+
+    for rect, direction, enabled, is_hov in (
+        (up_rect, -1.0, can_up, hover_sub == "up"),
+        (dn_rect, 1.0, can_dn, hover_sub == "down"),
+    ):
+        cx = rect.center().x() + 0.5
+        cy = rect.center().y() + 0.5
+        half_w = min(3.2, max(2.2, rect.width() * 0.17))
+        half_h = min(1.8, max(1.2, rect.height() * 0.15))
+        path = QPainterPath()
+        path.moveTo(cx - half_w, cy - direction * half_h)
+        path.lineTo(cx, cy + direction * half_h)
+        path.lineTo(cx + half_w, cy - direction * half_h)
+        if not enabled:
+            col = QColor(PALETTE["text_disabled"])
+        elif is_hov:
+            col = QColor("#E6FBF9")
+        else:
+            col = QColor(PALETTE["text_muted"])
+        p.setPen(
+            QPen(
+                col,
+                1.45 if is_hov else 1.3,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
+        )
+        p.drawPath(path)
+
+
+def _spinbox_hit_sub(widget: QAbstractSpinBox, pos: Any) -> str:
+    opt = QStyleOptionSpinBox()
+    widget.initStyleOption(opt)
+    st = widget.style()
+    if st is None:
+        return ""
+    pt = pos.toPoint() if hasattr(pos, "toPoint") else pos
+    sub = st.hitTestComplexControl(QStyle.ComplexControl.CC_SpinBox, opt, pt, widget)
+    if sub == QStyle.SubControl.SC_SpinBoxUp:
+        return "up"
+    if sub == QStyle.SubControl.SC_SpinBoxDown:
+        return "down"
+    return ""
+
+
+class StyledSpinBox(QSpinBox):
+    """Borderless QSpinBox with flat inset stepper sub-buttons and crisp ∧/∨ chevrons."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setProperty("styled_spin", "true")
+        self.setMouseTracking(True)
+        self._hover_sub: str = ""
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        sub = _spinbox_hit_sub(self, event.position())
+        if sub != self._hover_sub:
+            self._hover_sub = sub
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:
+        if self._hover_sub:
+            self._hover_sub = ""
+            self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event: Any) -> None:
+        super().paintEvent(event)
+        _paint_spinbox_chevrons(self, self._hover_sub)
+
+
+class StyledDoubleSpinBox(QDoubleSpinBox):
+    """Borderless QDoubleSpinBox with flat inset stepper sub-buttons and crisp ∧/∨ chevrons."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setProperty("styled_spin", "true")
+        self.setMouseTracking(True)
+        self._hover_sub: str = ""
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        sub = _spinbox_hit_sub(self, event.position())
+        if sub != self._hover_sub:
+            self._hover_sub = sub
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:
+        if self._hover_sub:
+            self._hover_sub = ""
+            self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event: Any) -> None:
+        super().paintEvent(event)
+        _paint_spinbox_chevrons(self, self._hover_sub)
+
+
 class ToggleSwitch(QCheckBox):
     """Compact macOS-style pill toggle switch subclassing QCheckBox for full API compatibility."""
 
@@ -191,6 +322,7 @@ class ToggleSwitch(QCheckBox):
         super().__init__(text, parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._ui_scale: float = 1.0
+        self._hovered: bool = False
         self._thumb_pos: float = 0.0
         self._anim = QPropertyAnimation(self, b"thumb_pos", self)
         self._anim.setDuration(95)
@@ -241,29 +373,49 @@ class ToggleSwitch(QCheckBox):
     def hitButton(self, pos: Any) -> bool:
         return self.rect().contains(pos)
 
+    def enterEvent(self, event: Any) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
     def paintEvent(self, _event: Any) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = self.rect()
         s = self._ui_scale
 
+        if self._hovered and self.isEnabled():
+            p.setPen(QPen(QColor(104, 198, 193, 120), 1.0))
+            p.setBrush(QColor(82, 155, 151, 40))
+            p.drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 7.0 * s, 7.0 * s)
+
         # Left label
-        text_col = QColor(PALETTE["text"] if self.isEnabled() else PALETTE["text_disabled"])
+        text_col = QColor(
+            "#F6FAFA"
+            if (self._hovered and self.isEnabled())
+            else (PALETTE["text"] if self.isEnabled() else PALETTE["text_disabled"])
+        )
         p.setPen(text_col)
         p.setFont(self.font())
-        label_rect = QRectF(0, 0, max(0.0, r.width() - 44.0 * s), r.height())
+        pad_x = 4.0 * s if self._hovered else 0.0
+        label_rect = QRectF(pad_x, 0, max(0.0, r.width() - 44.0 * s - pad_x), r.height())
         p.drawText(label_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
 
         # Right pill track (scaled from 34x19)
         tw, th = 34.0 * s, 19.0 * s
-        tx = float(r.width()) - tw - 2.0
+        tx = float(r.width()) - tw - (4.0 * s if self._hovered else 2.0)
         ty = (float(r.height()) - th) * 0.5
         if self._anim.state() != QPropertyAnimation.State.Running:
             self._thumb_pos = 1.0 if self.isChecked() else 0.0
         t = self._thumb_pos
 
-        off_c = QColor(PALETTE["surface"])
-        on_c = QColor(PALETTE["accent"])
+        off_c = QColor(PALETTE["surface_hover"] if (self._hovered and self.isEnabled()) else PALETTE["surface"])
+        on_c = QColor(PALETTE["accent_hover"] if (self._hovered and self.isEnabled()) else PALETTE["accent"])
         track_c = QColor(
             int(off_c.red() + (on_c.red() - off_c.red()) * t),
             int(off_c.green() + (on_c.green() - off_c.green()) * t),
@@ -272,7 +424,11 @@ class ToggleSwitch(QCheckBox):
         if not self.isEnabled():
             track_c.setAlpha(110)
 
-        p.setPen(Qt.PenStyle.NoPen)
+        p.setPen(
+            QPen(QColor(104, 198, 193, 165), 1.2)
+            if (self._hovered and self.isEnabled() and not self.hasFocus())
+            else Qt.PenStyle.NoPen
+        )
         p.setBrush(track_c)
         p.drawRoundedRect(QRectF(tx, ty, tw, th), th * 0.5, th * 0.5)
 
@@ -380,24 +536,30 @@ class TonalToggleChip(QCheckBox):
             self._check_pos = 1.0 if checked else 0.0
         t = self._check_pos
 
-        bg_off = QColor(PALETTE["card"]) if self._hovered else QColor(255, 255, 255, 8)
-        bg_on = QColor(PALETTE["surface_hover"] if self._hovered else PALETTE["surface"])
+        bg_off = QColor("#293946") if (self._hovered and self.isEnabled()) else QColor(255, 255, 255, 8)
+        bg_on = QColor(PALETTE["surface_hover"] if (self._hovered and self.isEnabled()) else PALETTE["surface"])
         bg = self._lerp_color(bg_off, bg_on, t)
 
-        txt_off = QColor(PALETTE["text"] if self._hovered else PALETTE["text_muted"])
-        txt_on = QColor(PALETTE["text"])
+        txt_off = QColor("#F6FAFA" if (self._hovered and self.isEnabled()) else PALETTE["text_muted"])
+        txt_on = QColor("#FFFFFF" if (self._hovered and self.isEnabled()) else PALETTE["text"])
         txt = self._lerp_color(txt_off, txt_on, t)
 
-        dot_off = QColor(PALETTE["text_disabled"])
-        dot_off.setAlpha(130)
-        dot_on = QColor(PALETTE["accent"])
+        dot_off = QColor("#8DA7B8" if (self._hovered and self.isEnabled()) else PALETTE["text_disabled"])
+        dot_off.setAlpha(190 if (self._hovered and self.isEnabled()) else 130)
+        dot_on = QColor(PALETTE["accent_hover"] if (self._hovered and self.isEnabled()) else PALETTE["accent"])
         dot = self._lerp_color(dot_off, dot_on, t)
 
         if not self.isEnabled():
             txt = QColor(PALETTE["text_disabled"])
             dot = QColor(PALETTE["text_disabled"])
 
-        p.setPen(QPen(QColor(PALETTE["accent"]), 1.6) if self.hasFocus() else Qt.PenStyle.NoPen)
+        if self.hasFocus():
+            pen = QPen(QColor(PALETTE["accent"]), 1.6)
+        elif self._hovered and self.isEnabled():
+            pen = QPen(QColor(104, 198, 193, 160), 1.35)
+        else:
+            pen = Qt.PenStyle.NoPen
+        p.setPen(pen)
         p.setBrush(bg)
         p.drawRoundedRect(r, 8.0 * s, 8.0 * s)
 
@@ -578,8 +740,8 @@ class ClickToEditValueLabel(QLabel):
         if self._hovered:
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, 16))
+            p.setPen(QPen(QColor(104, 198, 193, 140), 1.1))
+            p.setBrush(QColor(82, 155, 151, 56))
             p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 5.0, 5.0)
         super().paintEvent(event)
 
@@ -839,13 +1001,18 @@ class SegmentedControl(QWidget):
         f = _px_font(self.font(), max(10, round(13 * s)), QFont.Weight.Medium)
         for i, (_canon, disp) in enumerate(self._items):
             cell = rects[i]
-            if i == self._hover_idx and i != self._index:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(255, 255, 255, 10))
-                p.drawRoundedRect(cell, 7.0 * s, 7.0 * s)
+            hovered = i == self._hover_idx
+            if hovered and i != self._index:
+                p.setPen(QPen(QColor(104, 198, 193, 145), 1.1))
+                p.setBrush(QColor(82, 155, 151, 56))
+                p.drawRoundedRect(cell.adjusted(0.5, 0.5, -0.5, -0.5), 6.5 * s, 6.5 * s)
+            elif hovered and i == self._index:
+                p.setPen(QPen(QColor(104, 198, 193, 145), 1.1))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(cell.adjusted(0.5, 0.5, -0.5, -0.5), 6.5 * s, 6.5 * s)
             f.setWeight(QFont.Weight.DemiBold if i == self._index else QFont.Weight.Medium)
             p.setFont(f)
-            p.setPen(QColor(PALETTE["text"] if i == self._index else PALETTE["text_muted"]))
+            p.setPen(QColor("#FFFFFF" if (i == self._index or hovered) else PALETTE["text_muted"]))
             p.drawText(cell, Qt.AlignmentFlag.AlignCenter, disp)
 
 
@@ -1059,13 +1226,18 @@ class TopModeBar(QWidget):
         f = _px_font(self.font(), px_sz, QFont.Weight.Medium)
         for i, (idx, label, _tip, rect) in enumerate(segs):
             selected = self._inspector_open and idx == self._active_idx
-            if i == self._hover_pos and not selected:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(255, 255, 255, 10))
-                p.drawRoundedRect(rect, 8.0 * s, 8.0 * s)
+            hovered = i == self._hover_pos
+            if hovered and not selected:
+                p.setPen(QPen(QColor(104, 198, 193, 145), 1.1))
+                p.setBrush(QColor(82, 155, 151, 56))
+                p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 7.5 * s, 7.5 * s)
+            elif hovered and selected:
+                p.setPen(QPen(QColor(104, 198, 193, 145), 1.1))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 7.5 * s, 7.5 * s)
             f.setWeight(QFont.Weight.DemiBold if selected else QFont.Weight.Medium)
             p.setFont(f)
-            p.setPen(QColor(PALETTE["text"] if selected else PALETTE["text_muted"]))
+            p.setPen(QColor("#FFFFFF" if (selected or hovered) else PALETTE["text_muted"]))
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
 
 
@@ -1370,8 +1542,8 @@ class _AngleValueCell(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         s = self._ui_scale
         if self._hovered:
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, 8))
+            p.setPen(QPen(QColor(104, 198, 193, 145), 1.1))
+            p.setBrush(QColor(82, 155, 151, 52))
             p.drawRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2), 7.0 * s, 7.0 * s)
 
         f_lbl = _px_font(self.font(), max(10, round(12 * s)), QFont.Weight.Medium)
@@ -1536,9 +1708,9 @@ class BackdropDotPicker(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawEllipse(QPointF(cx, cy), r + 3.4 * s, r + 3.4 * s)
             elif hovered:
-                p.setPen(QPen(QColor(255, 255, 255, 76), 1.1))
+                p.setPen(QPen(QColor(104, 198, 193, 210), 1.6))
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawEllipse(QPointF(cx, cy), r + 2.8 * s, r + 2.8 * s)
+                p.drawEllipse(QPointF(cx, cy), r + 3.0 * s, r + 3.0 * s)
 
             if spec == "checker":
                 path = QPainterPath()
@@ -1607,15 +1779,15 @@ class VectorIconButton(QPushButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
         if self.isDown():
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(PALETTE["surface_hover"]))
+            p.setPen(QPen(QColor(104, 198, 193, 185), 1.2))
+            p.setBrush(QColor(82, 155, 151, 88))
             p.drawRoundedRect(r, 7.0, 7.0)
         elif self._hovered and self.isEnabled():
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(PALETTE["surface"]))
+            p.setPen(QPen(QColor(104, 198, 193, 150), 1.15))
+            p.setBrush(QColor(82, 155, 151, 58))
             p.drawRoundedRect(r, 7.0, 7.0)
 
-        col = QColor(PALETTE["text"] if (self._hovered and self.isEnabled()) else (PALETTE["text_muted"] if self.isEnabled() else PALETTE["text_disabled"]))
+        col = QColor("#F6FAFA" if (self._hovered and self.isEnabled()) else (PALETTE["text_muted"] if self.isEnabled() else PALETTE["text_disabled"]))
         sc = max(0.82, self._size / 28.0)
         pen = QPen(col, max(1.45, 1.5 * sc), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
         p.setPen(pen)
@@ -1667,7 +1839,8 @@ class DocumentPillButton(QPushButton):
         self._hovered: bool = False
         self._ui_scale: float = 1.0
         self.setFixedHeight(44)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setMaximumWidth(270)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0px; }")
@@ -1675,6 +1848,7 @@ class DocumentPillButton(QPushButton):
     def set_ui_scale(self, scale: float) -> None:
         self._ui_scale = normalize_ui_scale(scale)
         self.setFixedHeight(max(36, round(44 * self._ui_scale)))
+        self.setMaximumWidth(round(270 * min(1.08, self._ui_scale)))
         self.updateGeometry()
         self.update()
 
@@ -1688,10 +1862,27 @@ class DocumentPillButton(QPushButton):
         s = self._ui_scale
         fm_top = QFontMetrics(_px_font(self.font(), max(12, round(15 * min(1.08, s))), QFont.Weight.Medium))
         fm_sub = QFontMetrics(_px_font(self.font(), max(10, round(12 * min(1.08, s))), QFont.Weight.Normal))
-        w_top = fm_top.horizontalAdvance(self._filename) + round(14 * s)
-        w_sub = (fm_sub.horizontalAdvance(self._subtitle) + round(24 * s)) if self._subtitle else round(24 * s)
-        max_w = round(136 * min(1.02, s))
+        w_top = fm_top.horizontalAdvance(self._filename) + round(18 * s)
+        w_sub = (fm_sub.horizontalAdvance(self._subtitle) + round(26 * s)) if self._subtitle else round(26 * s)
+        max_w = round(264 * min(1.08, s))
         min_w = round(92 * min(1.02, s))
+        parent = self.parentWidget()
+        if parent is not None and parent.width() > 200 and parent.layout() is not None:
+            lay = parent.layout()
+            m = lay.contentsMargins()
+            sp = max(0, lay.spacing())
+            used = m.left() + m.right()
+            n_vis = 0
+            for idx in range(lay.count()):
+                it = lay.itemAt(idx)
+                w_it = it.widget() if it is not None else None
+                if w_it is None or w_it is self or not w_it.isVisible():
+                    continue
+                used += w_it.sizeHint().width()
+                n_vis += 1
+            used += sp * (n_vis + 2)
+            avail = max(min_w, parent.width() - used - 10)
+            max_w = min(max_w, avail)
         return QSize(max(min_w, min(max_w, max(w_top, w_sub))), max(36, round(44 * s)))
 
     def minimumSizeHint(self) -> QSize:
@@ -1714,8 +1905,8 @@ class DocumentPillButton(QPushButton):
         r = QRectF(self.rect())
         s = self._ui_scale
         if self.isDown() or self._hovered:
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, 18 if self.isDown() else 12))
+            p.setPen(QPen(QColor(104, 198, 193, 175 if self.isDown() else 135), 1.1))
+            p.setBrush(QColor(82, 155, 151, 76 if self.isDown() else 48))
             p.drawRoundedRect(r.adjusted(0.5, 1.0, -0.5, -1.0), 8.0 * s, 8.0 * s)
 
         f_top = _px_font(self.font(), max(12, round(15 * min(1.08, s))), QFont.Weight.Medium)
@@ -1870,8 +2061,8 @@ class FinishSpherePicker(QWidget):
             hovered = i == self._hover_idx
 
             if hovered and not selected:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(255, 255, 255, 10))
+                p.setPen(QPen(QColor(104, 198, 193, 145), 1.15))
+                p.setBrush(QColor(82, 155, 151, 48))
                 p.drawRoundedRect(QRectF(i * cell_w + 2.0, 1.0, cell_w - 4.0, self.height() - 2.0), 8.0 * s, 8.0 * s)
 
             # Match ATMOS roughness/metallic material character
@@ -1919,7 +2110,7 @@ class FinishSpherePicker(QWidget):
 
             f.setWeight(QFont.Weight.DemiBold if selected else QFont.Weight.Normal)
             p.setFont(f)
-            p.setPen(QColor(PALETTE["text"] if selected else PALETTE["text_muted"]))
+            p.setPen(QColor("#FFFFFF" if (selected or hovered) else PALETTE["text_muted"]))
             p.drawText(
                 QRectF(i * cell_w, cy + sph_r + 4.0 * s, cell_w, 18.0 * s),
                 Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
@@ -2054,11 +2245,11 @@ class PaletteSwatchPicker(QWidget):
 
             if selected:
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(PALETTE["surface"]))
+                p.setBrush(QColor(82, 155, 151, 88 if hovered else 68))
                 p.drawRect(rect)
             elif hovered:
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(255, 255, 255, 10))
+                p.setBrush(QColor(82, 155, 151, 56))
                 p.drawRect(rect)
 
             if i > 0:
@@ -2076,7 +2267,7 @@ class PaletteSwatchPicker(QWidget):
 
             f.setWeight(QFont.Weight.DemiBold if selected else QFont.Weight.Medium)
             p.setFont(f)
-            p.setPen(QColor("#EDF2F7" if selected else PALETTE["text_muted"]))
+            p.setPen(QColor("#FFFFFF" if (selected or hovered) else PALETTE["text_muted"]))
             p.drawText(
                 QRectF(rect.left() + 25.0 * s, rect.top(), 96.0 * s, rect.height()),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,

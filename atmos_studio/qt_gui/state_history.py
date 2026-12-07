@@ -22,6 +22,7 @@ from atmos_studio.core import (
     validate_style_dict,
     validate_view_dict,
 )
+from atmos_studio.qt_gui.gl_viewport import normalize_viewport_quality
 from atmos_studio.qt_gui.theme import normalize_ui_scale
 from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
 
@@ -50,6 +51,7 @@ ENABLE_DEV_TAB: bool = False
 
 FACTORY_DEFAULTS: dict[str, Any] = {
     "ui_scale": 1.0,
+    "viewport_quality": "High",
     "show_fps_overlay": False,
     "backdrop": "Dark",
     "save_bg": "Transparent",
@@ -171,6 +173,7 @@ class StateHistoryMixin:
             sb_cur = "Transparent"
         return {
             "ui_scale": normalize_ui_scale(getattr(self, "_ui_scale", 1.0)),
+            "viewport_quality": normalize_viewport_quality(getattr(self.viewport, "viewport_quality", "High")) if hasattr(self, "viewport") else "High",
             "show_fps_overlay": bool(getattr(self.viewport, "show_fps_overlay", False)) if hasattr(self, "viewport") else False,
             "backdrop": bd_cur,
             "save_bg": sb_cur,
@@ -206,6 +209,7 @@ class StateHistoryMixin:
         return {
             "version": 1,
             "ui_scale": normalize_ui_scale(getattr(self, "_ui_scale", 1.0)),
+            "viewport_quality": normalize_viewport_quality(getattr(self.viewport, "viewport_quality", "High")) if hasattr(self, "viewport") else "High",
             "show_fps_overlay": bool(getattr(self.viewport, "show_fps_overlay", False)) if hasattr(self, "viewport") else False,
             "style": self.combo_style.currentText(),
             "atom_style": self.combo_atom_style.currentText() if hasattr(self, "combo_atom_style") else "Van der Waals",
@@ -258,6 +262,8 @@ class StateHistoryMixin:
         try:
             if "ui_scale" in data and hasattr(self, "_apply_ui_scale"):
                 self._apply_ui_scale(data["ui_scale"], persist=False)
+            if "viewport_quality" in data and hasattr(self, "viewport") and hasattr(self.viewport, "set_viewport_quality"):
+                self.viewport.set_viewport_quality(str(data["viewport_quality"]))
             if "show_fps_overlay" in data and hasattr(self, "viewport"):
                 self.viewport.set_show_fps_overlay(bool(data["show_fps_overlay"]))
             st = str(data.get("style", "")).strip()
@@ -396,6 +402,8 @@ class StateHistoryMixin:
         qs = _studio_qsettings()
         if qs.contains("ui_scale") and hasattr(self, "_apply_ui_scale"):
             self._apply_ui_scale(qs.value("ui_scale"), persist=False)
+        if qs.contains("viewport_quality") and hasattr(self, "viewport") and hasattr(self.viewport, "set_viewport_quality"):
+            self.viewport.set_viewport_quality(str(qs.value("viewport_quality", "High") or "High"))
         if qs.contains("adaptive_drag_lod") and hasattr(self, "viewport"):
             self.viewport.set_adaptive_drag_lod(self._parse_qsettings_bool(qs.value("adaptive_drag_lod"), True))
         if qs.contains("show_fps_overlay") and hasattr(self, "viewport"):
@@ -453,6 +461,10 @@ class StateHistoryMixin:
     def _save_qsettings(self) -> None:
         qs = _studio_qsettings()
         qs.setValue("ui_scale", normalize_ui_scale(getattr(self, "_ui_scale", 1.0)))
+        qs.setValue(
+            "viewport_quality",
+            normalize_viewport_quality(getattr(self.viewport, "viewport_quality", "High")) if hasattr(self, "viewport") else "High",
+        )
         qs.setValue(
             "adaptive_drag_lod",
             bool(getattr(self.viewport, "adaptive_drag_lod", True)) if hasattr(self, "viewport") else True,

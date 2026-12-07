@@ -3670,17 +3670,20 @@ class TestQtGui(unittest.TestCase):
             win2._on_inspect_done(win2._inspect_seq, "mid_atom_traj.xyz", "Cu50 traj", [mf0, mf1], "")
             win2.tabs.setCurrentIndex(1)
             self.app.processEvents()
-            txt0 = str(win2.atom_list.model().index(35, 0).data())
-            self.assertIn("0.00", txt0)
+            row0_vals = [str(win2.atom_list.model().index(35, c).data()) for c in range(4)]
+            self.assertEqual(row0_vals[0], "Cu36")
+            self.assertEqual(row0_vals[2], "0.00")
+            self.assertEqual(row0_vals[3], "0.00")
 
             win2.tabs.setCurrentIndex(0)
             self.app.processEvents()
             win2.slider_frame.setValue(1)
             win2.tabs.setCurrentIndex(1)
             self.app.processEvents()
-            txt1 = str(win2.atom_list.model().index(35, 0).data())
-            self.assertIn("4.50", txt1)
-            self.assertIn("9.00", txt1)
+            row1_vals = [str(win2.atom_list.model().index(35, c).data()) for c in range(4)]
+            self.assertEqual(row1_vals[0], "Cu36")
+            self.assertEqual(row1_vals[2], "4.50")
+            self.assertEqual(row1_vals[3], "9.00")
 
             # Switching away and back without frame change does not redundantly reset atom_list
             with patch.object(win2.atom_list, "set_atoms", wraps=win2.atom_list.set_atoms) as spy_atoms:
@@ -5016,24 +5019,13 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(_process_until(self.app, lambda: win._vp_scene is not None and win.viewport.frame_rect() is not None, timeout_s=15.0))
             self.assertTrue(win.viewport.show_render_frame)
 
-            # On-screen paint_onto draws outside frame_rect and places the resolution pill cleanly outside
+            # On-screen paint_onto draws clean passepartout without resolution pill
             img_screen = QImage(win.viewport.width(), win.viewport.height(), QImage.Format.Format_ARGB32)
             img_screen.fill(0)
             p1 = QPainter(img_screen)
             win.viewport._overlay.paint_onto(p1, win.viewport.width(), win.viewport.height(), include_active_pixmap=False, for_export=False)
             p1.end()
-            pill = win.viewport._render_frame_pill_rect
-            rect = win.viewport.frame_rect()
-            assert rect is not None
-            if pill is not None:
-                fx0, fy0, fw, fh = rect
-                # Pill must lie strictly outside the render frame interior
-                self.assertTrue(
-                    pill.left() >= fx0 + fw - 1.0
-                    or pill.top() >= fy0 + fh - 1.0
-                    or pill.bottom() <= fy0 + 1.0
-                    or pill.right() <= fx0 + 1.0
-                )
+            self.assertIsNone(win.viewport._render_frame_pill_rect)
 
             # Export paint_onto must not paint the passepartout guide or pill
             img_exp = QImage(win.viewport.width(), win.viewport.height(), QImage.Format.Format_ARGB32)
@@ -5187,6 +5179,136 @@ class TestQtGui(unittest.TestCase):
             win.set_favorite_toolbar_ids(list(DEFAULT_FAVORITE_TOOLBAR_IDS), persist=False)
             qs.remove("favorite_toolbar_ids")
             qs.remove("favorite_toolbar_pos")
+            win.close()
+            self.app.processEvents()
+
+    def test_ui_polish_spinbox_hover_table_agent_and_viewport_quality(self) -> None:
+        """Verify inset spinboxes, longer doc pill, Agent layout, 4-col atom table, and viewport quality."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QStyle, QStyleOptionSpinBox
+
+        from atmos_studio.qt_gui.gl_viewport import VIEWPORT_QUALITY_PRESETS
+        from atmos_studio.qt_gui.state_history import _studio_qsettings
+        from atmos_studio.qt_gui.theme import PALETTE, build_dark_stylesheet
+        from atmos_studio.qt_gui.widgets import StyledDoubleSpinBox, StyledSpinBox
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        qs = _studio_qsettings()
+        qs.remove("viewport_quality")
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        try:
+            win.resize(1360, 860)
+            win.show()
+            self.app.processEvents()
+
+            # 1. Spinboxes use StyledSpinBox / StyledDoubleSpinBox with inset subcontrols inside border
+            self.assertIsInstance(win.spin_samples, StyledSpinBox)
+            self.assertIsInstance(win.spin_shell_cutoff, StyledDoubleSpinBox)
+            opt = QStyleOptionSpinBox()
+            win.spin_samples.initStyleOption(opt)
+            up_r = win.spin_samples.style().subControlRect(
+                QStyle.ComplexControl.CC_SpinBox, opt, QStyle.SubControl.SC_SpinBoxUp, win.spin_samples
+            )
+            dn_r = win.spin_samples.style().subControlRect(
+                QStyle.ComplexControl.CC_SpinBox, opt, QStyle.SubControl.SC_SpinBoxDown, win.spin_samples
+            )
+            self.assertTrue(win.spin_samples.rect().contains(up_r))
+            self.assertTrue(win.spin_samples.rect().contains(dn_r))
+
+            # 2. Hybrid hover tokens present in stylesheet
+            qss = build_dark_stylesheet(1.0)
+            self.assertIn(PALETTE["hover_ring"], qss)
+            self.assertIn(PALETTE["hover_band"], qss)
+            self.assertIn('font-family: "Segoe UI"', qss)
+
+            # 3. DocumentPillButton expands generously for long filenames
+            win.btn_open.set_document_info("04_co_pt111_chgdiff.cube", "66 atoms")
+            self.assertGreaterEqual(win.btn_open.sizeHint().width(), 170)
+
+            # 4. Agent tab ACCOUNT layout: Refresh left of provider combo; Attach Viewport above status label
+            win.tabs.setCurrentIndex(3)
+            self.app.processEvents()
+            self.assertLess(
+                win.btn_ai_refresh.geometry().left(),
+                win.combo_ai_provider.geometry().left(),
+            )
+            self.assertGreater(
+                win.chk_ai_attach_view.geometry().top(),
+                win.combo_ai_model.geometry().top(),
+            )
+            self.assertLess(
+                win.chk_ai_attach_view.geometry().top(),
+                win.lbl_ai_status.geometry().top(),
+            )
+
+            # 5. Excel-like 4-column Cartesian & Fractional coordinate table in Selection tab
+            win.atom_list.set_atoms(
+                ["Pt", "C", "O"],
+                [[0.0, 1.25, 2.0], [2.5, 5.0, 4.0], [2.5, 5.0, 6.0]],
+                cell=[[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 20.0]],
+            )
+            model = win.atom_list.model()
+            self.assertEqual(model.columnCount(), 4)
+            headers = [str(model.headerData(c, Qt.Orientation.Horizontal)) for c in range(4)]
+            self.assertEqual(headers, ["Atom", "X (Å)", "Y (Å)", "Z (Å)"])
+            self.assertEqual(str(model.index(0, 0).data()), "Pt1")
+            self.assertEqual(str(model.index(0, 1).data()), "0.00")
+            self.assertEqual(str(model.index(0, 2).data()), "1.25")
+            self.assertEqual(str(model.index(0, 3).data()), "2.00")
+
+            win.seg_atom_coords.setCurrentText("fractional")
+            self.app.processEvents()
+            frac_headers = [str(model.headerData(c, Qt.Orientation.Horizontal)) for c in range(4)]
+            self.assertEqual(frac_headers, ["Atom", "a", "b", "c"])
+            self.assertEqual(str(model.index(1, 0).data()), "C2")
+            self.assertEqual(str(model.index(1, 1).data()), "0.2500")
+            self.assertEqual(str(model.index(1, 2).data()), "0.5000")
+            self.assertEqual(str(model.index(1, 3).data()), "0.2000")
+
+            # Non-periodic structure shows dash placeholder in fractional mode
+            win.atom_list.set_atoms(["H", "O"], [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]], cell=None)
+            self.assertEqual(str(model.index(0, 1).data()), "—")
+            win.seg_atom_coords.setCurrentText("cartesian")
+
+            # 5b. Viewport left-click atom selection is restricted strictly to Selection tab (index 1)
+            win.tabs.setCurrentIndex(0)
+            self.app.processEvents()
+            self.assertFalse(win.viewport.atom_selection_enabled)
+            win.tabs.setCurrentIndex(2)
+            self.app.processEvents()
+            self.assertFalse(win.viewport.atom_selection_enabled)
+            win.tabs.setCurrentIndex(1)
+            self.app.processEvents()
+            self.assertTrue(win.viewport.atom_selection_enabled)
+            win.tabs.setCurrentIndex(4)
+            self.app.processEvents()
+            self.assertFalse(win.viewport.atom_selection_enabled)
+
+            # 6. Viewport Quality Low / Medium / High changes real GPU preset parameters & persists
+            self.assertEqual(win.viewport.viewport_quality, "High")
+            self.assertEqual(win.viewport._unit_mesh_segments, VIEWPORT_QUALITY_PRESETS["High"]["mesh_segments"])
+            win.apply_settings_dict({"viewport_quality": "Low"}, persist=True)
+            self.assertEqual(win.viewport.viewport_quality, "Low")
+            self.assertEqual(win.viewport._unit_mesh_segments, VIEWPORT_QUALITY_PRESETS["Low"]["mesh_segments"])
+            self.assertFalse(win.viewport._quality_preset()["enable_dof"])
+            self.assertFalse(win.viewport._quality_preset()["enable_multisample"])
+
+            dlg, collect_fn, reset_fn = win._build_settings_dialog()
+            try:
+                self.assertEqual(collect_fn()["viewport_quality"], "Low")
+                reset_fn()
+                self.assertEqual(collect_fn()["viewport_quality"], "High")
+            finally:
+                dlg.close()
+
+            win2 = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+            try:
+                self.assertEqual(win2.viewport.viewport_quality, "Low")
+            finally:
+                win2.close()
+                self.app.processEvents()
+        finally:
+            qs.remove("viewport_quality")
             win.close()
             self.app.processEvents()
 

@@ -72,6 +72,7 @@ def get_scale_tokens(ui_scale: float = 1.0) -> dict[str, Any]:
         "slider_handle": _px(13.0, 10),
         "slider_margin": _px(5.0, 3),
         "combo_drop_w": _px(22.0, 16),
+        "spin_btn_w": _px(20.0, 16),
     }
 
 
@@ -82,16 +83,19 @@ PALETTE = {
     "card": "#1B232B",
     "well": "#10151A",
     "surface": "#232D36",
-    "surface_hover": "#2B3742",
-    "surface_pressed": "#33414D",
+    "surface_hover": "#314250",
+    "surface_pressed": "#3B4F60",
     "border": "#232D36",
     "hairline": "rgba(255, 255, 255, 0.06)",
     "hairline_strong": "rgba(255, 255, 255, 0.10)",
     "accent": "#529B97",
-    "accent_hover": "#5FA9A5",
+    "accent_hover": "#65B5B0",
     "accent_pressed": "#438380",
-    "accent_soft": "rgba(82, 155, 151, 0.18)",
-    "accent_ring": "rgba(82, 155, 151, 0.65)",
+    "accent_soft": "rgba(82, 155, 151, 0.22)",
+    "accent_ring": "rgba(94, 226, 214, 0.85)",
+    "hover_ring": "rgba(104, 198, 193, 0.58)",
+    "hover_band": "rgba(82, 155, 151, 0.24)",
+    "hover_band_strong": "rgba(82, 155, 151, 0.36)",
     "text": "#E8EEF2",
     "text_muted": "#9AA8B4",
     "text_disabled": "#66737F",
@@ -114,11 +118,14 @@ def build_dark_stylesheet(ui_scale: float = 1.0) -> str:
     primary_h = max(10, int(round(12 * min(1.00, s))))
     scroll_w = max(5, int(round(7 * s)))
     scroll_min = max(20, int(round(28 * s)))
+    spin_btn_w = t["spin_btn_w"]
+    spin_compact_btn_w = max(14, int(round(16 * s)))
+    spin_inner_r = max(4, t["r_md"] - 2)
     return f"""
 QMainWindow, QDialog {{
     background-color: {PALETTE["bg"]};
     color: {PALETTE["text"]};
-    font-family: "Inter", "SF Pro Display", "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    font-family: "Segoe UI", "SF Pro Text", "Helvetica Neue", "Inter", sans-serif;
     font-size: {t["font_body"]}px;
 }}
 
@@ -163,7 +170,7 @@ QFrame#FloatingPill {{
 QFrame#FloatingPill QPushButton[ghost="true"] {{
     background-color: transparent;
     color: {PALETTE["text_muted"]};
-    border: none;
+    border: 1px solid transparent;
     border-radius: {t["r_md"]}px;
     padding: {btn_pad_v}px {t["pad_h"]}px;
     font-size: {t["font_control"]}px;
@@ -171,25 +178,28 @@ QFrame#FloatingPill QPushButton[ghost="true"] {{
 }}
 
 QFrame#FloatingPill QPushButton[ghost="true"]:hover {{
-    background-color: rgba(255, 255, 255, 0.08);
-    color: {PALETTE["text"]};
+    background-color: {PALETTE["hover_band"]};
+    border: 1px solid {PALETTE["hover_ring"]};
+    color: #F4F9F9;
 }}
 
 QFrame#FloatingPill QPushButton[ghost="true"]:checked {{
-    background-color: rgba(45, 212, 191, 0.16);
+    background-color: rgba(45, 212, 191, 0.18);
+    border: 1px solid rgba(94, 234, 212, 0.42);
     color: #5EEAD4;
     font-weight: 600;
 }}
 
 QFrame#FloatingPill QPushButton[ghost="true"]:checked:hover {{
-    background-color: rgba(45, 212, 191, 0.24);
+    background-color: rgba(45, 212, 191, 0.28);
+    border: 1px solid rgba(94, 234, 212, 0.72);
     color: #99F6E4;
 }}
 
 QFrame#FloatingPill QPushButton[tonal="true"] {{
     background-color: #27313B;
     color: #E6EDF3;
-    border: none;
+    border: 1px solid transparent;
     border-radius: {t["r_md"]}px;
     padding: {btn_pad_v}px {max(10, int(round(14 * s)))}px;
     font-size: {t["font_muted"]}px;
@@ -198,6 +208,8 @@ QFrame#FloatingPill QPushButton[tonal="true"] {{
 
 QFrame#FloatingPill QPushButton[tonal="true"]:hover {{
     background-color: {PALETTE["surface_hover"]};
+    border: 1px solid {PALETTE["hover_ring"]};
+    color: #F4F9F9;
 }}
 
 QFrame#FloatingPill QPushButton[primary="true"] {{
@@ -238,6 +250,8 @@ QFrame#AtomContextPopover QPushButton[popover_act="true"] {{
 
 QFrame#AtomContextPopover QPushButton[popover_act="true"]:hover {{
     background-color: {PALETTE["surface_hover"]};
+    border: 1px solid {PALETTE["hover_ring"]};
+    color: #F4F9F9;
 }}
 
 QFrame#AtomContextPopover QPushButton[popover_act="true"]:checked {{
@@ -266,7 +280,7 @@ QFrame#CollapsibleSection {{
 QPushButton#CollapsibleHeader {{
     background-color: rgba(255, 255, 255, 0.03);
     color: {PALETTE["text"]};
-    border: none;
+    border: 1px solid transparent;
     border-radius: {t["r_sm"]}px;
     padding: {max(4, int(round(6 * s)))}px {max(8, int(round(10 * s)))}px;
     font-size: {t["font_control"]}px;
@@ -275,11 +289,19 @@ QPushButton#CollapsibleHeader {{
 }}
 
 QPushButton#CollapsibleHeader:hover {{
-    background-color: rgba(255, 255, 255, 0.07);
+    background-color: {PALETTE["hover_band"]};
+    border: 1px solid {PALETTE["hover_ring"]};
+    color: #F4F9F9;
 }}
 
 QPushButton#CollapsibleHeader:checked {{
     background-color: {PALETTE["surface"]};
+}}
+
+QPushButton#CollapsibleHeader:checked:hover {{
+    background-color: {PALETTE["surface_hover"]};
+    border: 1px solid {PALETTE["hover_ring"]};
+    color: #F4F9F9;
 }}
 
 QFrame#HairlineDivider {{
@@ -373,8 +395,8 @@ QTabBar::tab:selected {{
 }}
 
 QTabBar::tab:hover:!selected {{
-    background-color: rgba(255, 255, 255, 0.06);
-    color: {PALETTE["text"]};
+    background-color: {PALETTE["hover_band"]};
+    color: #F4F9F9;
 }}
 
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
@@ -389,12 +411,68 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     selection-color: #F4F9F9;
 }}
 
+QSpinBox, QDoubleSpinBox {{
+    padding-right: {spin_btn_w + 4}px;
+}}
+
 QSpinBox[compact="true"], QDoubleSpinBox[compact="true"] {{
-    padding: {btn_pad_v}px {pad_sm}px;
+    padding: {btn_pad_v}px {spin_compact_btn_w + 3}px {btn_pad_v}px {pad_sm}px;
+}}
+
+QSpinBox::up-button, QDoubleSpinBox::up-button {{
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: {spin_btn_w}px;
+    margin-top: 2px;
+    margin-right: 2px;
+    margin-bottom: 0px;
+    border: none;
+    border-left: 1px solid rgba(255, 255, 255, 0.08);
+    border-top-right-radius: {spin_inner_r}px;
+    border-bottom-right-radius: 0px;
+    background-color: transparent;
+}}
+
+QSpinBox::down-button, QDoubleSpinBox::down-button {{
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: {spin_btn_w}px;
+    margin-top: 0px;
+    margin-right: 2px;
+    margin-bottom: 2px;
+    border: none;
+    border-left: 1px solid rgba(255, 255, 255, 0.08);
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    border-top-right-radius: 0px;
+    border-bottom-right-radius: {spin_inner_r}px;
+    background-color: transparent;
+}}
+
+QSpinBox[compact="true"]::up-button, QDoubleSpinBox[compact="true"]::up-button,
+QSpinBox[compact="true"]::down-button, QDoubleSpinBox[compact="true"]::down-button {{
+    width: {spin_compact_btn_w}px;
+}}
+
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
+    background-color: {PALETTE["hover_band"]};
+}}
+
+QSpinBox::up-button:pressed, QDoubleSpinBox::up-button:pressed,
+QSpinBox::down-button:pressed, QDoubleSpinBox::down-button:pressed {{
+    background-color: {PALETTE["hover_band_strong"]};
+}}
+
+QSpinBox[styled_spin="true"]::up-arrow, QDoubleSpinBox[styled_spin="true"]::up-arrow,
+QSpinBox[styled_spin="true"]::down-arrow, QDoubleSpinBox[styled_spin="true"]::down-arrow {{
+    image: none;
+    width: 0px;
+    height: 0px;
 }}
 
 QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {{
     background-color: {PALETTE["surface_hover"]};
+    border: 2px solid {PALETTE["hover_ring"]};
 }}
 
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
@@ -410,7 +488,8 @@ QLineEdit#DocPathInput {{
 }}
 
 QLineEdit#DocPathInput:hover {{
-    background-color: {PALETTE["surface"]};
+    background-color: {PALETTE["surface_hover"]};
+    border: 2px solid {PALETTE["hover_ring"]};
 }}
 
 QComboBox::drop-down {{
@@ -443,7 +522,13 @@ QComboBox QAbstractItemView::item {{
 }}
 
 QComboBox QAbstractItemView::item:hover {{
-    background-color: rgba(255, 255, 255, 0.07);
+    background-color: {PALETTE["hover_band"]};
+    color: #F4F9F9;
+}}
+
+QComboBox QAbstractItemView::item:selected {{
+    background-color: {PALETTE["hover_band_strong"]};
+    color: #FFFFFF;
 }}
 
 QPushButton, QToolButton {{
@@ -462,6 +547,8 @@ QPushButton[compact="true"] {{
 
 QPushButton:hover, QToolButton:hover {{
     background-color: {PALETTE["surface_hover"]};
+    border: 2px solid {PALETTE["hover_ring"]};
+    color: #F4F9F9;
 }}
 
 QPushButton:pressed, QToolButton:pressed {{
@@ -492,13 +579,15 @@ QPushButton[ghost="true"], QToolButton[ghost="true"] {{
 }}
 
 QPushButton[ghost="true"]:hover, QToolButton[ghost="true"]:hover {{
-    background-color: rgba(255, 255, 255, 0.07);
-    color: {PALETTE["text"]};
+    background-color: {PALETTE["hover_band"]};
+    border: 2px solid {PALETTE["hover_ring"]};
+    color: #F4F9F9;
 }}
 
 QPushButton[ghost="true"]:pressed, QToolButton[ghost="true"]:pressed {{
-    background-color: rgba(255, 255, 255, 0.12);
-    color: {PALETTE["text"]};
+    background-color: {PALETTE["hover_band_strong"]};
+    border: 2px solid {PALETTE["accent_ring"]};
+    color: #FFFFFF;
 }}
 
 QPushButton[ghost="true"]:checked, QToolButton[ghost="true"]:checked {{
@@ -517,8 +606,9 @@ QPushButton[navtab="true"] {{
 }}
 
 QPushButton[navtab="true"]:hover {{
-    background-color: rgba(255, 255, 255, 0.06);
-    color: {PALETTE["text"]};
+    background-color: {PALETTE["hover_band"]};
+    border: 2px solid {PALETTE["hover_ring"]};
+    color: #F4F9F9;
 }}
 
 QPushButton[navtab="true"]:checked {{
@@ -595,7 +685,8 @@ QFrame#TopUnifiedBar QComboBox {{
 }}
 
 QFrame#TopUnifiedBar QComboBox:hover {{
-    background-color: {PALETTE["surface"]};
+    background-color: {PALETTE["surface_hover"]};
+    border: 2px solid {PALETTE["hover_ring"]};
 }}
 
 QPushButton[iconbtn="true"], QToolButton[iconbtn="true"] {{
@@ -647,13 +738,15 @@ QPushButton[pill="true"] {{
 }}
 
 QPushButton[pill="true"]:hover {{
-    background-color: {PALETTE["surface"]};
-    color: {PALETTE["text"]};
+    background-color: {PALETTE["surface_hover"]};
+    border: 2px solid {PALETTE["hover_ring"]};
+    color: #F4F9F9;
 }}
 
 QPushButton[preset="true"] {{
     background-color: {PALETTE["card"]};
     color: {PALETTE["text"]};
+    border: 2px solid transparent;
     border-radius: {max(6, int(round(8 * s)))}px;
     padding: {btn_pad_v}px {max(6, int(round(8 * s)))}px;
     min-width: {max(22, int(round(28 * s)))}px;
@@ -662,6 +755,8 @@ QPushButton[preset="true"] {{
 
 QPushButton[preset="true"]:hover {{
     background-color: {PALETTE["surface_hover"]};
+    border: 2px solid {PALETTE["hover_ring"]};
+    color: #F4F9F9;
 }}
 
 QCheckBox {{
@@ -670,16 +765,21 @@ QCheckBox {{
     font-size: {t["font_control"]}px;
 }}
 
+QCheckBox:hover {{
+    color: #F4F9F9;
+}}
+
 QCheckBox::indicator {{
     width: {t["chk_ind"]}px;
     height: {t["chk_ind"]}px;
     border-radius: {t["r_xs"]}px;
-    border: none;
+    border: 1px solid transparent;
     background-color: {PALETTE["surface"]};
 }}
 
 QCheckBox::indicator:hover {{
     background-color: {PALETTE["surface_hover"]};
+    border: 1px solid {PALETTE["hover_ring"]};
 }}
 
 QCheckBox::indicator:checked {{
@@ -723,12 +823,70 @@ QListWidget::item, QListView::item {{
 }}
 
 QListWidget::item:hover, QListView::item:hover {{
-    background-color: rgba(255, 255, 255, 0.05);
+    background-color: {PALETTE["hover_band"]};
+    color: #F4F9F9;
 }}
 
 QListWidget::item:selected, QListView::item:selected {{
-    background-color: {PALETTE["accent_soft"]};
+    background-color: {PALETTE["hover_band_strong"]};
+    color: #FFFFFF;
+}}
+
+QListWidget::item:selected:hover, QListView::item:selected:hover {{
+    background-color: rgba(82, 155, 151, 0.46);
+    color: #FFFFFF;
+}}
+
+QTableView#AtomCoordTable {{
+    background-color: {PALETTE["well"]};
+    alternate-background-color: rgba(255, 255, 255, 0.025);
     color: {PALETTE["text"]};
+    border: 1px solid {PALETTE["hairline"]};
+    border-radius: {max(6, int(round(8 * s)))}px;
+    gridline-color: rgba(255, 255, 255, 0.07);
+    outline: 0px;
+    font-size: {t["font_muted"]}px;
+    selection-background-color: {PALETTE["hover_band_strong"]};
+    selection-color: #FFFFFF;
+}}
+
+QTableView#AtomCoordTable::item {{
+    padding: 2px 5px;
+}}
+
+QTableView#AtomCoordTable::item:hover {{
+    background-color: {PALETTE["hover_band"]};
+    color: #F4F9F9;
+}}
+
+QTableView#AtomCoordTable::item:selected {{
+    background-color: {PALETTE["hover_band_strong"]};
+    color: #FFFFFF;
+}}
+
+QTableView#AtomCoordTable::item:selected:hover {{
+    background-color: rgba(82, 155, 151, 0.46);
+    color: #FFFFFF;
+}}
+
+QTableView#AtomCoordTable QHeaderView::section {{
+    background-color: {PALETTE["card"]};
+    color: {PALETTE["text_muted"]};
+    border: none;
+    border-right: 1px solid rgba(255, 255, 255, 0.07);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    padding: 4px 5px;
+    font-size: {t["font_micro"]}px;
+    font-weight: 600;
+}}
+
+QTableView#AtomCoordTable QHeaderView::section:last {{
+    border-right: none;
+}}
+
+QTableView#AtomCoordTable QTableCornerButton::section {{
+    background-color: {PALETTE["card"]};
+    border: none;
 }}
 
 QListWidget#AgentSlashPopup {{
@@ -864,8 +1022,8 @@ QMenu::item {{
 }}
 
 QMenu::item:selected {{
-    background-color: {PALETTE["accent_soft"]};
-    color: {PALETTE["text"]};
+    background-color: {PALETTE["hover_band_strong"]};
+    color: #FFFFFF;
 }}
 
 QMenu::separator {{
@@ -923,14 +1081,19 @@ def apply_studio_theme(app: Any, ui_scale: float = 1.0) -> float:
         app.setStyle("Fusion")
 
     installed_families = set(QFontDatabase.families())
+    preferred_families = (
+        ("SF Pro Text", "Helvetica Neue", "Segoe UI", "Inter")
+        if sys.platform == "darwin"
+        else ("Segoe UI", "SF Pro Text", "Inter", "Segoe UI Variable Text")
+    )
     chosen_family = next(
-        (fam for fam in ("Inter", "SF Pro Text", "Segoe UI Variable Text", "Segoe UI") if fam in installed_families),
+        (fam for fam in preferred_families if fam in installed_families),
         app.font().family(),
     )
     base_font = QFont(chosen_family)
     base_font.setPixelSize(int(tokens["font_body"]))
     base_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
-    base_font.setHintingPreference(QFont.HintingPreference.PreferVerticalHinting)
+    base_font.setHintingPreference(QFont.HintingPreference.PreferDefaultHinting)
     app.setFont(base_font)
 
     pal = QPalette()
