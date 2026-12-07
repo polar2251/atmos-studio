@@ -1895,7 +1895,7 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.tabs.tabText(4), "Render")
             self.assertEqual(
                 [lbl for _i, lbl, _t in win.top_mode_bar._all_items],
-                ["Appearance", "Lighting", "Selection", "Agent"],
+                ["View", "Lighting", "Selection", "Agent"],
             )
             for dead_attr in ("btn_recent", "btn_fit", "btn_save_view", "btn_shortcuts", "btn_log", "btn_save_pack", "btn_top_side", "btn_batch", "btn_blender", "btn_folder"):
                 self.assertFalse(hasattr(win, dead_attr), f"Duplicate widget {dead_attr} should be removed")
@@ -4009,7 +4009,7 @@ class TestQtGui(unittest.TestCase):
             )
             self.assertEqual(
                 [lbl for _i, lbl, _t in win.top_mode_bar._all_items],
-                ["Appearance", "Lighting", "Selection", "Agent"],
+                ["View", "Lighting", "Selection", "Agent"],
             )
             self.assertEqual(len(win._example_actions), 6)
             self.assertEqual(len(win.welcome_widget.sample_buttons), 0)
@@ -4609,7 +4609,7 @@ class TestQtGui(unittest.TestCase):
             QTest.mouseClick(win.btn_sel_clr, Qt.MouseButton.LeftButton)
             self.app.processEvents()
             segs = {lbl: rect for _, lbl, _, rect in win.top_mode_bar._segment_rects()}
-            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["Appearance"].center().toPoint())
+            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["View"].center().toPoint())
             self.app.processEvents()
             self.assertEqual(win.tabs.currentIndex(), 0)
             self.assertTrue(win._inspector_open)

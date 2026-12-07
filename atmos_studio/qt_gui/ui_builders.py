@@ -1970,7 +1970,7 @@ class UiBuildersMixin:
 
         # Centered Recessed Segmented Mode Switcher (4 editing modes; Render settings live in the Render split-button ⌄)
         nav_specs = [
-            (0, "Appearance", "Representation, structure, overlays, finish & advanced sections"),
+            (0, "View", "Representation, structure, overlays, finish & advanced sections"),
             (2, "Lighting", "Key Light Hemisphere, camera presets & Bokeh depth of field"),
             (1, "Selection", "Atom selection, coordinates, opacity & per-atom overrides"),
             (3, "Agent", "Studio Agent AI assistant"),
