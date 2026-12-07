@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "name": "di_lab_co_pt111_chgdiff",
-  "description": "CO adsorption on 4-layer (3x3) Pt(111) with differential charge density (Delta rho) +/- lobes.",
+  "description": "CO adsorption on flat orthogonal (4x4) 4-layer Pt(111) slab with differential charge density (Delta rho) +/- lobes.",
   "elements": {
     "colors": {
       "Pt": "#7A828A",
@@ -47,7 +47,7 @@
     "mode": "auto",
     "color_mode": "bicolor",
     "bicolor_split": "surface",
-    "radius": 0.10,
+    "radius": 0.1,
     "roughness": 0.28,
     "specular": 0.48,
     "segments": 16,
@@ -56,7 +56,7 @@
     "covalent_tolerance": 1.2
   },
   "cell": {
-    "enabled": true,
+    "enabled": false,
     "color": "#5B6470",
     "radius": 0.035,
     "roughness": 0.45,
@@ -73,19 +73,26 @@
     "dual": true,
     "pos_color": "#2B8C9E",
     "neg_color": "#A63A50",
-    "alpha": 0.48,
+    "alpha": 0.5,
     "style": "translucent",
     "transparent_shadow": true,
     "two_sided": true
   },
   "camera": {
     "type": "PERSP",
-    "lens": 45.0,
+    "lens": 50.0,
     "default_preset": "side-oblique",
-    "default_resolution": [1200, 1200],
+    "default_resolution": [
+      1200,
+      1200
+    ],
     "dof": {
       "enabled": true,
-      "focus_point": [1.55, 0.85, 19.0],
+      "focus_point": [
+        5.549,
+        4.806,
+        11.302
+      ],
       "fstop": 4.0
     }
   },
@@ -94,7 +101,11 @@
       "enabled": true,
       "energy": 2.9,
       "angle_deg": 4.0,
-      "rotation_deg": [35.0, -20.0, 30.0]
+      "rotation_deg": [
+        35.0,
+        -20.0,
+        30.0
+      ]
     },
     "fill": {
       "enabled": true,
@@ -116,12 +127,24 @@
     }
   },
   "world": {
-    "color": [0.94, 0.96, 0.98, 1.0],
+    "color": [
+      0.94,
+      0.96,
+      0.98,
+      1.0
+    ],
     "strength": 0.45
   },
   "render": {
     "engine": "CYCLES",
-    "device_priority": ["OPTIX", "CUDA", "HIP", "ONEAPI", "METAL", "CPU"],
+    "device_priority": [
+      "OPTIX",
+      "CUDA",
+      "HIP",
+      "ONEAPI",
+      "METAL",
+      "CPU"
+    ],
     "samples": 64,
     "use_denoising": true,
     "max_bounces": 12,

@@ -4610,7 +4610,7 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(_process_until(self.app, lambda: len(win._trajectory_frames) == 5 and win._vp_scene is not None))
             win.tabs.setCurrentIndex(1)
             self.app.processEvents()
-            self.assertEqual([b.text() for b in win._elem_chip_buttons], ["Cu (27)", "O (1)"])
+            self.assertEqual([b.text() for b in win._elem_chip_buttons], ["Cu (48)", "O (1)"])
 
             win._structure_cache = {
                 "symbols": ["Cu", "Pt", "O", "C", "H", "N"],

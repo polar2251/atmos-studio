@@ -597,7 +597,7 @@ def _build_parity_cases() -> list[dict]:
         "res": (720, 720),
         "view": spec04_view,
         "show_atoms": True,
-        "show_cell": True,
+        "show_cell": bool((spec04_style.get("cell") or {}).get("enabled", True)),
         "backdrop": "white",
         "structure": spec04_struct,
         "style": spec04_style,
@@ -615,7 +615,7 @@ def _build_parity_cases() -> list[dict]:
         "res": (720, 720),
         "view": spec05_view,
         "show_atoms": True,
-        "show_cell": True,
+        "show_cell": bool((spec05_style.get("cell") or {}).get("enabled", True)),
         "backdrop": "white",
         "structure": spec05_struct,
         "style": spec05_style,
@@ -791,7 +791,8 @@ class TestViewportCyclesParity(unittest.TestCase):
         self.assertTrue(sc.dof_enabled)
         self.assertAlmostEqual(float(sc.dof_fstop or 0.0), 4.0, places=4)
         _, _, back = quat_to_axes(sc.quat)
-        expected_offset = float(np.dot(np.array([1.55, 0.85, 19.0]) - sc.target, back))
+        focus_pt = np.array(style["camera"]["dof"]["focus_point"], dtype=np.float64)
+        expected_offset = float(np.dot(focus_pt - sc.target, back))
         self.assertAlmostEqual(sc.dof_focus_offset, expected_offset, places=5)
         self.assertGreater(abs(sc.dof_focus_offset), 0.5)
 

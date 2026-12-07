@@ -1,11 +1,11 @@
 # 04 — CO / Pt(111) Differential Charge Density (Δρ)
 
-Showcase specimen pairing a 38-atom `(3×3)` 4-layer `Pt(111)` slab + atop/bridge `CO` adsorbate with a compact `(32×32×64)` Gaussian `.cube` differential charge density grid.
+Showcase specimen pairing a 66-atom flat orthogonal `(4×4)` 4-layer `Pt(111)` slab + vertical atop `CO` adsorbate with a `(40×36×56)` Gaussian `.cube` differential charge density grid.
 
 ## Highlights
 - Dual `+/-` volumetric isosurfaces (`isovalue = ±0.015`, `#2B8C9E` teal accumulation / `#A63A50` burgundy depletion, two-sided translucent with `Transparent Shadow`)
 - Surface-split bicolor bonds (`bicolor_split: "surface"`) and metallic Pt / glossy adsorbate materials
-- Perspective camera (`PERSP`, `side-oblique`) with depth-of-field focused on the `CO` adsorbate (`f/4.0`)
+- Perspective camera (`PERSP`, `50 mm`, `side-oblique`) with depth-of-field focused on the `CO` adsorbate (`f/4.0`)
 
 ## Quick Reproduce
 
