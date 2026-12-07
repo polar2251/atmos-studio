@@ -335,6 +335,8 @@ class SceneControllerMixin:
         self._pending_ai_actions_after_inspect = None
         self._active_dev_sample_key = ""
         self._refresh_dev_presets_card("")
+        prev_loaded = str(getattr(self, "_last_loaded_structure_path", "") or "")
+        self._reset_display_on_next_inspect = bool(prev_loaded) and (prev_loaded != str(p))
         self._schedule_inspect()
 
     def load_builtin_sample(self, sample_key: str, *, apply_preset: bool = False) -> None:
@@ -432,6 +434,7 @@ class SceneControllerMixin:
 
         self.entry_output.setText(str(target.with_suffix(".png")))
         self.open_path(str(target))
+        self._reset_display_on_next_inspect = True
         if apply_preset:
             preset_entry = _DEV_SAMPLE_PRESETS.get(sample_key)
             if preset_entry and isinstance(preset_entry.get("actions"), list):
@@ -667,10 +670,10 @@ class SceneControllerMixin:
         self._custom_atom_materials.clear()
         self._custom_atom_styles.clear()
 
-        prev_path = str(getattr(self, "_last_loaded_structure_path", "") or "")
-        is_new_structure = (not prev_path) or (prev_path != str(req_path)) or bool(self._pending_dev_preset_actions)
+        want_reset = bool(getattr(self, "_reset_display_on_next_inspect", False)) or bool(self._pending_dev_preset_actions)
+        self._reset_display_on_next_inspect = False
         self._last_loaded_structure_path = str(req_path)
-        if is_new_structure:
+        if want_reset:
             self._reset_per_structure_display_state(reset_named_style=bool(self._pending_dev_preset_actions))
 
         self._refresh_atom_appearance_ui()
@@ -700,7 +703,7 @@ class SceneControllerMixin:
             self._explicit_style_active = True
         else:
             cur_st = self.combo_style.currentText().strip() if hasattr(self, "combo_style") else ""
-            if is_new_structure and (bool(self._pending_dev_preset_actions) or Path(cur_st).suffix.lower() == ".json"):
+            if want_reset and (bool(self._pending_dev_preset_actions) or Path(cur_st).suffix.lower() == ".json"):
                 self._select_style_value("default")
             self._explicit_style_active = False
 
