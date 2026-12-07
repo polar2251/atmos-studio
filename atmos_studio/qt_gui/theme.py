@@ -92,8 +92,8 @@ PALETTE = {
     "accent_hover": "#65B5B0",
     "accent_pressed": "#438380",
     "accent_soft": "rgba(82, 155, 151, 0.22)",
-    "accent_ring": "rgba(94, 226, 214, 0.85)",
-    "hover_ring": "rgba(104, 198, 193, 0.58)",
+    "accent_ring": "#5CD2C8",
+    "hover_ring": "#4E9794",
     "hover_band": "rgba(82, 155, 151, 0.24)",
     "hover_band_strong": "rgba(82, 155, 151, 0.36)",
     "text": "#E8EEF2",
@@ -119,13 +119,13 @@ def build_dark_stylesheet(ui_scale: float = 1.0) -> str:
     scroll_w = max(5, int(round(7 * s)))
     scroll_min = max(20, int(round(28 * s)))
     spin_btn_w = t["spin_btn_w"]
-    spin_compact_btn_w = max(14, int(round(16 * s)))
+    spin_compact_btn_w = max(13, int(round(14 * s)))
     spin_inner_r = max(4, t["r_md"] - 2)
     return f"""
 QMainWindow, QDialog {{
     background-color: {PALETTE["bg"]};
     color: {PALETTE["text"]};
-    font-family: "Segoe UI", "SF Pro Text", "Helvetica Neue", "Inter", sans-serif;
+    font-family: "Segoe UI", "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
     font-size: {t["font_body"]}px;
 }}
 
@@ -411,12 +411,8 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     selection-color: #F4F9F9;
 }}
 
-QSpinBox, QDoubleSpinBox {{
-    padding-right: {spin_btn_w + 4}px;
-}}
-
 QSpinBox[compact="true"], QDoubleSpinBox[compact="true"] {{
-    padding: {btn_pad_v}px {spin_compact_btn_w + 3}px {btn_pad_v}px {pad_sm}px;
+    padding: {btn_pad_v}px {pad_sm}px;
 }}
 
 QSpinBox::up-button, QDoubleSpinBox::up-button {{
@@ -662,6 +658,63 @@ QFrame#TopUnifiedBar QPushButton[primary="true"]:hover {{
 
 QFrame#TopUnifiedBar QPushButton[primary="true"]:pressed {{
     background-color: {PALETTE["accent_pressed"]};
+}}
+
+QFrame#RenderSplitGroup {{
+    background-color: {PALETTE["accent"]};
+    border: 1px solid #63B3AE;
+    border-radius: {t["r_md"]}px;
+}}
+
+QFrame#RenderSplitGroup[render_open="true"] {{
+    border: 1px solid #7DE2DA;
+}}
+
+QFrame#TopUnifiedBar QPushButton#RenderPrimaryPart {{
+    background-color: transparent;
+    color: #F4F9F9;
+    border: none;
+    border-top-left-radius: {max(4, t["r_md"] - 1)}px;
+    border-bottom-left-radius: {max(4, t["r_md"] - 1)}px;
+    border-top-right-radius: 0px;
+    border-bottom-right-radius: 0px;
+    font-weight: 600;
+    font-size: {max(12, int(round(15.5 * min(1.06, s))))}px;
+    padding: {max(5, int(round(7 * min(1.06, s))))}px {max(14, int(round(18 * min(1.04, s))))}px;
+}}
+
+QFrame#TopUnifiedBar QPushButton#RenderPrimaryPart:hover {{
+    background-color: {PALETTE["accent_hover"]};
+    border: none;
+}}
+
+QFrame#TopUnifiedBar QPushButton#RenderPrimaryPart:pressed {{
+    background-color: {PALETTE["accent_pressed"]};
+    border: none;
+}}
+
+QFrame#TopUnifiedBar QPushButton#RenderChevronPart {{
+    background-color: transparent;
+    color: #F4F9F9;
+    border: none;
+    border-left: 1px solid rgba(255, 255, 255, 0.24);
+    border-top-left-radius: 0px;
+    border-bottom-left-radius: 0px;
+    border-top-right-radius: {max(4, t["r_md"] - 1)}px;
+    border-bottom-right-radius: {max(4, t["r_md"] - 1)}px;
+    padding: 0px;
+}}
+
+QFrame#TopUnifiedBar QPushButton#RenderChevronPart:hover {{
+    background-color: {PALETTE["accent_hover"]};
+    border: none;
+    border-left: 1px solid rgba(255, 255, 255, 0.30);
+}}
+
+QFrame#TopUnifiedBar QPushButton#RenderChevronPart:checked {{
+    background-color: {PALETTE["accent_pressed"]};
+    border: none;
+    border-left: 1px solid rgba(255, 255, 255, 0.32);
 }}
 
 QFrame#InspectorNavTrack {{
@@ -1082,7 +1135,7 @@ def apply_studio_theme(app: Any, ui_scale: float = 1.0) -> float:
 
     installed_families = set(QFontDatabase.families())
     preferred_families = (
-        ("SF Pro Text", "Helvetica Neue", "Segoe UI", "Inter")
+        ("SF Pro Text", "SF Pro Display", "Segoe UI", "Inter")
         if sys.platform == "darwin"
         else ("Segoe UI", "SF Pro Text", "Inter", "Segoe UI Variable Text")
     )

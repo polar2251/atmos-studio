@@ -2862,7 +2862,9 @@ class SceneControllerMixin:
 
     def _update_measurement_label(self) -> None:
         if self._structure_cache is None:
-            self.lbl_measurement.setText("Click 1–4 atoms to measure distance / angle / dihedral")
+            self.lbl_measurement.setText("")
+            if hasattr(self, "viewport") and hasattr(self.viewport, "set_measurement_hud_text"):
+                self.viewport.set_measurement_hud_text("")
             if hasattr(self, "lbl_scope"):
                 self.lbl_scope.setText("Scope: Scene")
             self._sync_bottom_pills()
@@ -2872,8 +2874,16 @@ class SceneControllerMixin:
         has_cell = bool(self._structure_cache.get("has_cell", False))
         cell_v = self._structure_cache.get("cell") if has_cell else None
         pbc_v = self._structure_cache.get("pbc") if has_cell else None
-        summary = compute_selection_measurement(syms, pos, self._selection_order, cell_vecs=cell_v, pbc=pbc_v)
+        n_ord = len(self._selection_order)
+        if 1 <= n_ord <= 4:
+            summary = compute_selection_measurement(syms, pos, self._selection_order, cell_vecs=cell_v, pbc=pbc_v)
+            hud_text = summary
+        else:
+            summary = ""
+            hud_text = ""
         self.lbl_measurement.setText(summary)
+        if hasattr(self, "viewport") and hasattr(self.viewport, "set_measurement_hud_text"):
+            self.viewport.set_measurement_hud_text(hud_text)
         n_sel = len(self._selected_atoms)
         if hasattr(self, "lbl_scope"):
             self.lbl_scope.setText(f"Scope: Selected ({n_sel})" if n_sel > 0 else "Scope: Scene")

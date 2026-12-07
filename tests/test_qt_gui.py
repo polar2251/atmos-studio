@@ -161,14 +161,14 @@ class TestQtGui(unittest.TestCase):
 
             win.chk_fade_selected.setChecked(True)
             self.app.processEvents()
-            self.assertAlmostEqual(float(win._vp_scene.atom_alphas[0]), 0.30, places=2)
+            self.assertAlmostEqual(float(win._vp_scene.atom_alphas[0]), 0.0, places=2)
             self.assertAlmostEqual(float(win._vp_scene.atom_alphas[1]), 1.0, places=3)
 
             win.chk_fade_unselected.setChecked(True)
             self.app.processEvents()
             self.assertFalse(win.chk_fade_selected.isChecked())
             self.assertAlmostEqual(float(win._vp_scene.atom_alphas[0]), 1.0, places=3)
-            self.assertAlmostEqual(float(win._vp_scene.atom_alphas[1]), 0.30, places=2)
+            self.assertAlmostEqual(float(win._vp_scene.atom_alphas[1]), 0.0, places=2)
             win.chk_fade_unselected.setChecked(False)
             self.app.processEvents()
 
@@ -1871,7 +1871,7 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.tabs.tabText(4), "Render")
             self.assertEqual(
                 [lbl for _i, lbl, _t in win.top_mode_bar._all_items],
-                ["Appearance", "Lighting", "Selection", "Render", "Agent"],
+                ["Appearance", "Lighting", "Selection", "Agent"],
             )
             for dead_attr in ("btn_recent", "btn_fit", "btn_save_view", "btn_shortcuts", "btn_log", "btn_save_pack", "btn_top_side", "btn_batch", "btn_blender", "btn_folder"):
                 self.assertFalse(hasattr(win, dead_attr), f"Duplicate widget {dead_attr} should be removed")
@@ -3985,7 +3985,7 @@ class TestQtGui(unittest.TestCase):
             )
             self.assertEqual(
                 [lbl for _i, lbl, _t in win.top_mode_bar._all_items],
-                ["Appearance", "Lighting", "Selection", "Render", "Agent"],
+                ["Appearance", "Lighting", "Selection", "Agent"],
             )
             self.assertEqual(len(win._example_actions), 6)
             self.assertEqual(len(win.welcome_widget.sample_buttons), 0)
@@ -5215,21 +5215,46 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(win.spin_samples.rect().contains(up_r))
             self.assertTrue(win.spin_samples.rect().contains(dn_r))
 
-            # 2. Hybrid hover tokens present in stylesheet
+            # 2. Hybrid hover tokens present in stylesheet (opaque hex hover_ring avoids QSS corner seam artifacts)
             qss = build_dark_stylesheet(1.0)
+            self.assertTrue(PALETTE["hover_ring"].startswith("#"))
             self.assertIn(PALETTE["hover_ring"], qss)
             self.assertIn(PALETTE["hover_band"], qss)
             self.assertIn('font-family: "Segoe UI"', qss)
+
+            # 2b. Appearance tab places Finish below Overlays
+            win.tabs.setCurrentIndex(0)
+            self.app.processEvents()
+            self.assertGreater(
+                win.combo_texture.mapTo(win, win.combo_texture.rect().topLeft()).y(),
+                win.chk_show_legend.mapTo(win, win.chk_show_legend.rect().bottomLeft()).y(),
+            )
+
+            # 2c. Opacity defaults to 0% and lbl_measurement hint is hidden from sidebar
+            self.assertEqual(win.slider_opacity.value(), 0)
+            self.assertEqual(win.lbl_opacity.text(), "0%")
+            self.assertTrue(win.lbl_measurement.isHidden())
+
+            # 2d. Unified Render split-button chevron opens Render settings tab (index 4)
+            win.btn_render_menu.click()
+            self.app.processEvents()
+            self.assertEqual(win.tabs.currentIndex(), 4)
+            self.assertTrue(win.btn_render_menu.isChecked())
 
             # 3. DocumentPillButton expands generously for long filenames
             win.btn_open.set_document_info("04_co_pt111_chgdiff.cube", "66 atoms")
             self.assertGreaterEqual(win.btn_open.sizeHint().width(), 170)
 
-            # 4. Agent tab ACCOUNT layout: Refresh left of provider combo; Attach Viewport above status label
+            # 4. Agent tab ACCOUNT layout: Refresh to right of ACCOUNT header; Agent label left of combo; Attach Viewport above status
             win.tabs.setCurrentIndex(3)
             self.app.processEvents()
-            self.assertLess(
+            self.assertGreater(
                 win.btn_ai_refresh.geometry().left(),
+                win.lbl_ai_account_hdr.geometry().left(),
+            )
+            self.assertEqual(win.lbl_ai_agent.text(), "Agent")
+            self.assertLess(
+                win.lbl_ai_agent.geometry().left(),
                 win.combo_ai_provider.geometry().left(),
             )
             self.assertGreater(

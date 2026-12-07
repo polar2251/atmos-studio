@@ -1855,6 +1855,9 @@ class _ViewportOverlay(QWidget):
             if include_active_pixmap and vp.show_fps_overlay and vp._fps_text:
                 self._paint_fps_badge(painter, scene, fx0, fy0, fw, fh, cw, ch, hud_dark_bg, sc)
 
+            if include_active_pixmap and not for_export and vp._measurement_hud_text:
+                self._paint_measurement_hud(painter, vp, cw, ch, hud_dark_bg, sc)
+
     def _paint_render_frame_guide(
         self,
         painter: QPainter,
@@ -2193,33 +2196,37 @@ class _ViewportOverlay(QWidget):
         order = [i for i in scene.selection_order if 0 <= i < len(scene.positions)]
         if len(order) not in (2, 3, 4):
             return
-        pts = []
+        vp = self._vp
+        res_w = vp.res_w if vp is not None else max(1, int(round(fw)))
+        res_h = vp.res_h if vp is not None else max(1, int(round(fh)))
+        pts: list[QPointF] = []
+        r_pxs: list[float] = []
         for idx in order:
-            rel = scene.positions[idx] - scene.target
-            pts.append(QPointF(cx0 + float(np.dot(rel, right)) * px_per_a, cy0 - float(np.dot(rel, up)) * px_per_a))
+            proj = scene.project_point_px(scene.positions[idx], fw, fh, res_w, res_h)
+            if proj is not None:
+                lx, ly, loc_px_per_a, _dz = proj
+                pts.append(QPointF(fx0 + lx, fy0 + ly))
+                r_pxs.append(max(8.0, float(scene.radii[idx]) * loc_px_per_a))
+            else:
+                rel = scene.positions[idx] - scene.target
+                pts.append(QPointF(cx0 + float(np.dot(rel, right)) * px_per_a, cy0 - float(np.dot(rel, up)) * px_per_a))
+                r_pxs.append(max(8.0, float(scene.radii[idx]) * px_per_a))
 
         pen = QPen(QColor(110, 200, 194, 215) if dark_bg else QColor(22, 120, 114, 238), 1.6 * sc, Qt.PenStyle.DashLine)
         painter.setPen(pen)
         for k in range(len(pts) - 1):
             painter.drawLine(pts[k], pts[k + 1])
 
-        # Translucent teal halo rings + numbered pick badges (1, 2, 3, 4) offset beside each picked atom
-        num_font = QFont()
+        # Numbered pick badges (1, 2, 3, 4) positioned on each atom rim (no duplicate 2D halo ring)
+        num_font = QFont("Segoe UI")
         num_font.setPixelSize(max(10, round(11 * sc)))
         num_font.setBold(True)
         num_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(num_font)
-        halo_pen = QColor(102, 204, 198, 175) if dark_bg else QColor(22, 120, 114, 215)
-        halo_fill = QColor(79, 163, 160, 32) if dark_bg else QColor(22, 120, 114, 28)
         badge_fill = QColor(79, 163, 160, 245) if dark_bg else QColor(22, 120, 114, 245)
         badge_fg = QColor(7, 25, 24, 255) if dark_bg else QColor(248, 250, 252, 255)
         badge_edge = QColor(14, 18, 22, 180) if dark_bg else QColor(248, 250, 252, 220)
-        for num_i, (idx, pt) in enumerate(zip(order, pts), start=1):
-            r_px = max(8.0, float(scene.radii[idx]) * px_per_a)
-            painter.setPen(QPen(halo_pen, 2.0 * sc))
-            painter.setBrush(halo_fill)
-            painter.drawEllipse(pt, r_px + 3.0 * sc, r_px + 3.0 * sc)
-
+        for num_i, (pt, r_px) in enumerate(zip(pts, r_pxs), start=1):
             bx_n = pt.x() + min(28.0 * sc, r_px * 0.68 + 6.0 * sc)
             by_n = pt.y() - min(28.0 * sc, r_px * 0.68 + 6.0 * sc)
             badge_r = 9.0 * sc
@@ -2233,35 +2240,49 @@ class _ViewportOverlay(QWidget):
                 str(num_i),
             )
 
-        summary = compute_selection_measurement(scene.symbols, scene.positions, order)
-        badge = summary.split(": ", 1)[-1].split("  (", 1)[0]
-        anchor = QPointF(sum(p.x() for p in pts) / len(pts), sum(p.y() for p in pts) / len(pts))
-        max_x = max(p.x() for p in pts)
-        min_x = min(p.x() for p in pts)
-        font = QFont()
-        font.setPixelSize(max(10, round(12 * sc)))
-        font.setWeight(QFont.Weight.DemiBold)
-        font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
-        painter.setFont(font)
-        fm = painter.fontMetrics()
-        bw = fm.horizontalAdvance(badge) + 22.0 * sc
-        bh = fm.height() + 12.0 * sc
-        # Offset pill cleanly to the right (or left if near right edge) so it never occludes pick badges
-        pref_x = max_x + 42.0 * sc
-        if pref_x + bw > fx0 + fw - 12.0 * sc:
-            pref_x = min_x - bw - 42.0 * sc
-        bx = max(fx0 + 10.0 * sc, min(fx0 + fw - bw - 10.0 * sc, pref_x))
-        by = max(fy0 + 10.0 * sc, min(fy0 + fh - bh - 56.0 * sc, anchor.y() - bh * 0.5 - 12.0 * sc))
-        rect = QRectF(bx, by, bw, bh)
-        # Subtle leader line connecting selection centroid to pill edge
-        lead_x = rect.left() if rect.center().x() >= anchor.x() else rect.right()
-        painter.setPen(QPen(QColor(255, 255, 255, 42) if dark_bg else QColor(15, 23, 42, 64), 1.0))
-        painter.drawLine(anchor, QPointF(lead_x, rect.center().y()))
-        painter.setPen(QPen(QColor(255, 255, 255, 26) if dark_bg else QColor(15, 23, 42, 42), 1.0))
-        painter.setBrush(QColor(22, 29, 36, 236) if dark_bg else QColor(248, 250, 252, 245))
-        painter.drawRoundedRect(rect, bh * 0.5, bh * 0.5)
-        painter.setPen(QColor(236, 242, 246, 255) if dark_bg else QColor(15, 23, 42, 255))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, badge)
+    def _paint_measurement_hud(
+        self,
+        painter: QPainter,
+        vp: AtomicGLViewport,
+        cw: int,
+        ch: int,
+        dark_bg: bool,
+        sc: float = 1.0,
+    ) -> None:
+        text = str(vp._measurement_hud_text or "").strip()
+        if not text:
+            vp._measurement_hud_rect = None
+            return
+        painter.save()
+        try:
+            font = QFont("Segoe UI")
+            font.setPixelSize(max(11, round(12.5 * sc)))
+            font.setWeight(QFont.Weight.DemiBold)
+            font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+            painter.setFont(font)
+            fm = painter.fontMetrics()
+            pad_x = 12.0 * sc
+            pad_y = 7.0 * sc
+            max_w = max(160.0, float(cw) * 0.56)
+            elided = fm.elidedText(text, Qt.TextElideMode.ElideRight, int(max_w - 2.0 * pad_x))
+            bw = float(fm.horizontalAdvance(elided)) + 2.0 * pad_x
+            bh = float(fm.height()) + 2.0 * pad_y
+            margin = 14.0 * sc
+            top_y = margin
+            if vp.show_fps_overlay and vp._fps_badge_rect is not None:
+                top_y = max(top_y, float(vp._fps_badge_rect.bottom()) + 8.0 * sc)
+            rect = QRectF(max(margin, float(cw) - bw - margin), top_y, bw, bh)
+            vp._measurement_hud_rect = rect
+            bg_col = QColor(16, 22, 29, 232) if dark_bg else QColor(248, 250, 252, 244)
+            edge_col = QColor("#4E9794") if dark_bg else QColor(22, 120, 114, 210)
+            fg_col = QColor("#EEF6F7") if dark_bg else QColor("#0F172A")
+            painter.setPen(QPen(edge_col, 1.2))
+            painter.setBrush(bg_col)
+            painter.drawRoundedRect(rect, 8.0 * sc, 8.0 * sc)
+            painter.setPen(fg_col)
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, elided)
+        finally:
+            painter.restore()
 
     def _paint_annotations(
         self,
@@ -2607,6 +2628,8 @@ class AtomicGLViewport(QOpenGLWidget):
         self._fps_timestamps: deque[float] = deque(maxlen=30)
         self._fps_text: str = ""
         self._fps_badge_rect: QRectF | None = None
+        self._measurement_hud_text: str = ""
+        self._measurement_hud_rect: QRectF | None = None
 
         self._hovered_atom_idx: int | None = None
         self._hover_pending_pos: QPointF | None = None
@@ -2639,6 +2662,15 @@ class AtomicGLViewport(QOpenGLWidget):
     def set_atom_selection_enabled(self, enabled: bool) -> None:
         """Enable or disable viewport left-click atom selection (active on Selection tab only)."""
         self.atom_selection_enabled = bool(enabled)
+
+    def set_measurement_hud_text(self, text: str) -> None:
+        """Set or clear the top-right viewport measurement HUD readout (non-exported)."""
+        clean = str(text or "").strip()
+        if clean != self._measurement_hud_text:
+            self._measurement_hud_text = clean
+            if not clean:
+                self._measurement_hud_rect = None
+            self._overlay.update()
 
     def set_show_render_frame(self, enabled: bool) -> None:
         self.show_render_frame = bool(enabled)

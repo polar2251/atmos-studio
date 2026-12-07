@@ -438,7 +438,7 @@ class _FavoritesPopover(QFrame):
             "}"
             "QPushButton#FavRowBtn:hover {"
             "  background-color: rgba(82, 155, 151, 0.28);"
-            "  border: 1px solid rgba(104, 198, 193, 0.58);"
+            "  border: 1px solid #4E9794;"
             "  color: #FFFFFF;"
             "}"
             "QPushButton#FavRowBtn:disabled { color: #3D4652; }"
@@ -450,7 +450,7 @@ class _FavoritesPopover(QFrame):
             "  font-size: 11px;"
             "  padding: 4px 9px;"
             "}"
-            "QPushButton#FavFooterBtn:hover { background-color: #314250; border: 1px solid rgba(104, 198, 193, 0.58); color: #FFFFFF; }"
+            "QPushButton#FavFooterBtn:hover { background-color: #314250; border: 1px solid #4E9794; color: #FFFFFF; }"
             "QPushButton#FavDoneBtn {"
             "  background-color: #2B8C9E;"
             "  color: #FFFFFF;"
@@ -1889,12 +1889,11 @@ class UiBuildersMixin:
 
         tb_layout.addStretch(1)
 
-        # Centered Recessed Segmented Mode Switcher (5 core studio modes)
+        # Centered Recessed Segmented Mode Switcher (4 editing modes; Render settings live in the Render split-button ⌄)
         nav_specs = [
-            (0, "Appearance", "Finish, palette, representation, structure & advanced sections"),
+            (0, "Appearance", "Representation, structure, overlays, finish & advanced sections"),
             (2, "Lighting", "Key Light Hemisphere, camera presets & Bokeh depth of field"),
-            (1, "Selection", "Atom selection, opacity, measurements & per-atom overrides"),
-            (4, "Render", "Resolution, DPI, samples, backdrop & Blender output settings"),
+            (1, "Selection", "Atom selection, coordinates, opacity & per-atom overrides"),
             (3, "Agent", "Studio Agent AI assistant"),
         ]
         self.top_mode_bar = TopModeBar(nav_specs, tb)
@@ -1925,22 +1924,74 @@ class UiBuildersMixin:
         self.btn_copy.setToolTip("Copy current viewport or composited render to clipboard (Ctrl+C)")
         self.btn_copy.clicked.connect(self._on_copy_image)
 
-        self.btn_render = QPushButton("Render", tb)
+        self._render_split_group = QFrame(tb)
+        self._render_split_group.setObjectName("RenderSplitGroup")
+        self._render_split_group.setFixedHeight(40)
+        self._render_split_group.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        rs_lay = QHBoxLayout(self._render_split_group)
+        rs_lay.setContentsMargins(0, 0, 0, 0)
+        rs_lay.setSpacing(0)
+
+        self.btn_render = QPushButton("Render", self._render_split_group)
+        self.btn_render.setObjectName("RenderPrimaryPart")
         self.btn_render.setProperty("primary", "true")
+        self.btn_render.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_render.setFixedHeight(38)
         self.btn_render.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.btn_render.setToolTip("Render publication-grade PNG in Blender Cycles (Ctrl+R · Click ▾ or right-click for Top+Side & Batch)")
+        self.btn_render.setToolTip("Render publication-grade PNG in Blender Cycles (Ctrl+R · Right-click for Top+Side & Batch)")
         self.btn_render.clicked.connect(self._on_render)
         self.btn_render.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.btn_render.customContextMenuRequested.connect(self._show_render_dropdown_menu)
 
-        self.btn_render_menu = VectorIconButton(
-            "chevron_down",
-            "Render & export options (Top+Side, Batch, Blender, Folder, Export BG)",
-            size=24,
-            parent=tb,
-        )
-        self.btn_render_menu.clicked.connect(self._show_render_dropdown_menu)
+        class _RenderSplitChevron(QPushButton):
+            def __init__(self, parent: QWidget | None = None) -> None:
+                super().__init__("", parent)
+                self._ui_scale: float = 1.0
+                self.setObjectName("RenderChevronPart")
+                self.setCheckable(True)
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                self.setFixedSize(30, 38)
+
+            def set_ui_scale(self, scale: float) -> None:
+                self._ui_scale = normalize_ui_scale(scale)
+                self.setFixedSize(max(24, round(30 * min(1.06, self._ui_scale))), max(30, round(38 * min(1.06, self._ui_scale))))
+                self.updateGeometry()
+                self.update()
+
+            def sizeHint(self) -> QSize:
+                return QSize(max(24, round(30 * min(1.06, self._ui_scale))), max(30, round(38 * min(1.06, self._ui_scale))))
+
+            def minimumSizeHint(self) -> QSize:
+                return self.sizeHint()
+
+            def paintEvent(self, event: Any) -> None:
+                super().paintEvent(event)
+                p = QPainter(self)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                sc = min(1.06, self._ui_scale)
+                cx = self.width() * 0.5
+                cy = self.height() * 0.5
+                path = QPainterPath()
+                if self.isChecked():
+                    path.moveTo(cx - 4.0 * sc, cy + 1.6 * sc)
+                    path.lineTo(cx, cy - 2.4 * sc)
+                    path.lineTo(cx + 4.0 * sc, cy + 1.6 * sc)
+                else:
+                    path.moveTo(cx - 4.0 * sc, cy - 1.6 * sc)
+                    path.lineTo(cx, cy + 2.4 * sc)
+                    path.lineTo(cx + 4.0 * sc, cy - 1.6 * sc)
+                p.setPen(QPen(QColor("#F4F9F9"), 1.65, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawPath(path)
+
+        self.btn_render_menu = _RenderSplitChevron(self._render_split_group)
+        self.btn_render_menu.setToolTip("Open / close Render & Export settings panel (Right-click for quick export menu)")
+        self.btn_render_menu.clicked.connect(lambda _c=False: self._on_nav_mode_clicked(4))
+        self.btn_render_menu.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.btn_render_menu.customContextMenuRequested.connect(self._show_render_dropdown_menu)
+        rs_lay.addWidget(self.btn_render)
+        rs_lay.addWidget(self.btn_render_menu)
 
         self._render_menu = QMenu(self.btn_render)
         self._act_render_png = self._render_menu.addAction("Render High-Res PNG\tCtrl+R", self._on_render)
@@ -1998,8 +2049,7 @@ class UiBuildersMixin:
             self.btn_undo,
             self.btn_redo,
             self.btn_copy,
-            self.btn_render,
-            self.btn_render_menu,
+            self._render_split_group,
             self.btn_more,
             self.btn_toggle_inspector,
         ):
@@ -2975,7 +3025,18 @@ class UiBuildersMixin:
     def _sync_top_nav_pills(self) -> None:
         if not hasattr(self, "top_mode_bar"):
             return
-        self.top_mode_bar.set_active_tab(self.tabs.currentIndex(), self._inspector_open)
+        cur_idx = self.tabs.currentIndex()
+        self.top_mode_bar.set_active_tab(cur_idx, self._inspector_open)
+        render_open = bool(self._inspector_open and cur_idx == 4)
+        if hasattr(self, "btn_render_menu") and self.btn_render_menu.isCheckable():
+            self.btn_render_menu.blockSignals(True)
+            self.btn_render_menu.setChecked(render_open)
+            self.btn_render_menu.blockSignals(False)
+            self.btn_render_menu.update()
+        if hasattr(self, "_render_split_group"):
+            self._render_split_group.setProperty("render_open", "true" if render_open else "false")
+            self._render_split_group.style().unpolish(self._render_split_group)
+            self._render_split_group.style().polish(self._render_split_group)
 
     def _step_ui_scale(self, delta: int) -> None:
         cur = normalize_ui_scale(getattr(self, "_ui_scale", 1.0))
@@ -3005,8 +3066,11 @@ class UiBuildersMixin:
             self.btn_copy.setFixedHeight(max(28, round(36 * s)))
             self.btn_copy.adjustSize()
         if hasattr(self, "btn_render"):
-            self.btn_render.setFixedHeight(max(30, round(38 * s)))
+            rh = max(30, round(38 * min(1.06, s)))
+            self.btn_render.setFixedHeight(rh)
             self.btn_render.adjustSize()
+            if hasattr(self, "_render_split_group"):
+                self._render_split_group.setFixedHeight(rh + 2)
 
         if hasattr(self, "sidebar"):
             min_w = max(284, round(316 * max(1.0, min(1.12, s))))
@@ -3089,13 +3153,6 @@ class UiBuildersMixin:
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(2, 4, 4, 12)
         lay.setSpacing(12)
-
-        # ---- Material Finish (5 real shaded spheres lit by live Key Light) ----
-        lay.addWidget(self._reg_scale(SectionHeader("Finish")))
-        self.combo_texture = FinishSpherePicker()
-        self.combo_texture.setToolTip("Surface material finish for Cycles render & GL preview")
-        self.combo_texture.currentTextChanged.connect(self._on_display_control_changed)
-        lay.addWidget(self.combo_texture)
 
         # ---- Element Palette (managed in Settings; hidden backing picker keeps sessions/CLI/AI synced) ----
         self.combo_palette = PaletteSwatchPicker(self)
@@ -3204,6 +3261,15 @@ class UiBuildersMixin:
         ov_grid.addWidget(self.chk_show_legend, 1, 0)
         ov_grid.addWidget(self.chk_labels, 1, 1)
         lay.addLayout(ov_grid)
+
+        lay.addWidget(HairlineDivider())
+
+        # ---- Material Finish (5 real shaded spheres lit by live Key Light) ----
+        lay.addWidget(self._reg_scale(SectionHeader("Finish")))
+        self.combo_texture = FinishSpherePicker()
+        self.combo_texture.setToolTip("Surface material finish for Cycles render & GL preview")
+        self.combo_texture.currentTextChanged.connect(self._on_display_control_changed)
+        lay.addWidget(self.combo_texture)
 
         lay.addWidget(HairlineDivider())
 
@@ -3610,6 +3676,8 @@ class UiBuildersMixin:
         crop_row.setContentsMargins(0, 0, 0, 0)
         crop_row.setSpacing(4)
         self.combo_crop_z = StyledComboBox()
+        self.combo_crop_z.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_crop_z.setMinimumContentsLength(4)
         self.combo_crop_z.addItems(["none", "auto", "custom"])
         self.combo_crop_z.currentTextChanged.connect(self._on_crop_z_changed)
         self.entry_crop_z = QLineEdit("2.0,4.0")
@@ -3688,12 +3756,12 @@ class UiBuildersMixin:
 
         op_row = QHBoxLayout()
         op_row.addWidget(QLabel("Opacity"))
-        self.slider_opacity = SleekSlider(Qt.Orientation.Horizontal, default_value=30)
+        self.slider_opacity = SleekSlider(Qt.Orientation.Horizontal, default_value=0)
         self.slider_opacity.setRange(0, 100)
-        self.slider_opacity.setValue(30)
+        self.slider_opacity.setValue(0)
         self.slider_opacity.valueChanged.connect(self._on_opacity_changed)
         self.slider_opacity.sliderReleased.connect(self._on_opacity_released)
-        self.lbl_opacity = QLabel("30%")
+        self.lbl_opacity = QLabel("0%")
         self.lbl_opacity.setMinimumWidth(34)
         op_row.addWidget(self.slider_opacity, 1)
         op_row.addWidget(self.lbl_opacity)
@@ -3717,9 +3785,11 @@ class UiBuildersMixin:
         self.chk_selection_outline.toggled.connect(self._on_selection_outline_toggled)
         lay.addWidget(self.chk_selection_outline)
 
-        self.lbl_measurement = QLabel("Click 1–4 atoms to measure distance / angle / dihedral")
+        # Hidden backing label (live measurement readout is displayed cleanly in the viewport top-right HUD)
+        self.lbl_measurement = QLabel("")
         self.lbl_measurement.setObjectName("MeasureLabel")
         self.lbl_measurement.setWordWrap(True)
+        self.lbl_measurement.hide()
         lay.addWidget(self.lbl_measurement)
 
         pin_grid = QGridLayout()
@@ -4114,6 +4184,29 @@ class UiBuildersMixin:
         rg.setColumnStretch(1, 1)
 
         lay.addLayout(rg)
+
+        lay.addWidget(HairlineDivider())
+        lay.addWidget(SectionHeader("Export Actions"))
+        exp_grid = QGridLayout()
+        exp_grid.setSpacing(6)
+        btn_exp_panel = QPushButton("Top + Side Panel")
+        btn_exp_panel.setProperty("compact", "true")
+        btn_exp_panel.clicked.connect(self._on_render_top_side_panel)
+        btn_exp_batch = QPushButton("Batch Folder...")
+        btn_exp_batch.setProperty("compact", "true")
+        btn_exp_batch.clicked.connect(self._on_batch_render)
+        btn_exp_blender = QPushButton("Open in Blender")
+        btn_exp_blender.setProperty("compact", "true")
+        btn_exp_blender.clicked.connect(self._on_open_in_blender)
+        btn_exp_folder = QPushButton("Output Folder")
+        btn_exp_folder.setProperty("compact", "true")
+        btn_exp_folder.clicked.connect(self._on_open_folder)
+        exp_grid.addWidget(btn_exp_panel, 0, 0)
+        exp_grid.addWidget(btn_exp_batch, 0, 1)
+        exp_grid.addWidget(btn_exp_blender, 1, 0)
+        exp_grid.addWidget(btn_exp_folder, 1, 1)
+        lay.addLayout(exp_grid)
+
         lay.addStretch(1)
         return self._wrap_scroll(inner)
 
@@ -4130,35 +4223,46 @@ class UiBuildersMixin:
         pl.setContentsMargins(6, 8, 6, 8)
         pl.setSpacing(6)
 
+        hdr_p_row = QHBoxLayout()
+        hdr_p_row.setContentsMargins(0, 0, 0, 0)
+        hdr_p_row.setSpacing(6)
         hdr_p = QLabel("ACCOUNT")
         hdr_p.setObjectName("SectionHeader")
-        pl.addWidget(hdr_p)
+        self.lbl_ai_account_hdr = hdr_p
+        self.btn_ai_refresh = QPushButton("")
+        self.btn_ai_refresh.setIcon(_make_circular_arrow_icon(15, clockwise=True))
+        self.btn_ai_refresh.setIconSize(QSize(15, 15))
+        self.btn_ai_refresh.setProperty("iconbtn", "true")
+        self.btn_ai_refresh.setFixedSize(26, 26)
+        self.btn_ai_refresh.setToolTip("Re-check Studio Agent authentication & available models")
+        self.btn_ai_refresh.clicked.connect(self._on_ai_refresh_clicked)
+        hdr_p_row.addWidget(hdr_p)
+        hdr_p_row.addWidget(self.btn_ai_refresh)
+        hdr_p_row.addStretch(1)
+        pl.addLayout(hdr_p_row)
 
-        row_p = QHBoxLayout()
-        row_p.setSpacing(4)
+        acct_grid = QGridLayout()
+        acct_grid.setContentsMargins(0, 0, 0, 0)
+        acct_grid.setHorizontalSpacing(6)
+        acct_grid.setVerticalSpacing(6)
+        acct_grid.setColumnStretch(1, 1)
+
+        lbl_a = QLabel("Agent")
+        lbl_a.setObjectName("MutedLabel")
+        self.lbl_ai_agent = lbl_a
         self.combo_ai_provider = StyledComboBox()
         self.combo_ai_provider.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_ai_provider.setMinimumContentsLength(5)
         self.combo_ai_provider.setToolTip("Studio Agent backend — Google Gemini (Free / Pro / Ultra), ChatGPT Codex CLI, or Claude Code CLI")
         self.combo_ai_provider.currentIndexChanged.connect(self._on_ai_provider_changed)
-        self.btn_ai_refresh = QPushButton("")
-        self.btn_ai_refresh.setIcon(_make_circular_arrow_icon(16, clockwise=True))
-        self.btn_ai_refresh.setIconSize(QSize(16, 16))
-        self.btn_ai_refresh.setProperty("iconbtn", "true")
-        self.btn_ai_refresh.setFixedSize(32, 32)
-        self.btn_ai_refresh.setToolTip("Re-check Studio Agent authentication & available models")
-        self.btn_ai_refresh.clicked.connect(self._on_ai_refresh_clicked)
         self.btn_ai_login = QPushButton("Sign In")
         self.btn_ai_login.setProperty("compact", "true")
         self.btn_ai_login.setToolTip("Sign in or enter a $0 free API key")
         self.btn_ai_login.clicked.connect(self._on_ai_login_clicked)
-        row_p.addWidget(self.btn_ai_refresh)
-        row_p.addWidget(self.combo_ai_provider, 1)
-        row_p.addWidget(self.btn_ai_login)
-        pl.addLayout(row_p)
+        acct_grid.addWidget(lbl_a, 0, 0)
+        acct_grid.addWidget(self.combo_ai_provider, 0, 1)
+        acct_grid.addWidget(self.btn_ai_login, 0, 2)
 
-        row_m = QHBoxLayout()
-        row_m.setSpacing(4)
         lbl_m = QLabel("Model")
         lbl_m.setObjectName("MutedLabel")
         self.combo_ai_model = StyledComboBox()
@@ -4172,10 +4276,10 @@ class UiBuildersMixin:
         self.btn_ai_key.setToolTip("Set or update free API key")
         self.btn_ai_key.clicked.connect(self._on_ai_key_clicked)
         self.btn_ai_key.hide()
-        row_m.addWidget(lbl_m)
-        row_m.addWidget(self.combo_ai_model, 1)
-        row_m.addWidget(self.btn_ai_key)
-        pl.addLayout(row_m)
+        acct_grid.addWidget(lbl_m, 1, 0)
+        acct_grid.addWidget(self.combo_ai_model, 1, 1)
+        acct_grid.addWidget(self.btn_ai_key, 1, 2)
+        pl.addLayout(acct_grid)
 
         self.chk_ai_attach_view = QCheckBox("Attach Viewport Image")
         self.chk_ai_attach_view.setChecked(True)

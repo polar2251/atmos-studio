@@ -267,8 +267,15 @@ class StyledSpinBox(QSpinBox):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setProperty("styled_spin", "true")
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.setMouseTracking(True)
         self._hover_sub: str = ""
+
+    def minimumSizeHint(self) -> QSize:
+        sz = super().minimumSizeHint()
+        if str(self.property("compact") or "").lower() == "true":
+            return QSize(min(sz.width(), 48), sz.height())
+        return sz
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         sub = _spinbox_hit_sub(self, event.position())
@@ -294,8 +301,15 @@ class StyledDoubleSpinBox(QDoubleSpinBox):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setProperty("styled_spin", "true")
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.setMouseTracking(True)
         self._hover_sub: str = ""
+
+    def minimumSizeHint(self) -> QSize:
+        sz = super().minimumSizeHint()
+        if str(self.property("compact") or "").lower() == "true":
+            return QSize(min(sz.width(), 56), sz.height())
+        return sz
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         sub = _spinbox_hit_sub(self, event.position())
