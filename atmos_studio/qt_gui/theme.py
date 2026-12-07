@@ -870,6 +870,27 @@ QListWidget, QListView, QPlainTextEdit {{
     font-size: {t["font_muted"]}px;
 }}
 
+QPlainTextEdit#AgentPromptInput {{
+    background-color: {PALETTE["surface"]};
+    color: {PALETTE["text"]};
+    border: 2px solid transparent;
+    border-radius: {t["r_md"]}px;
+    padding: {pad_sm}px {max(6, int(round(8 * s)))}px;
+    font-size: {t["font_control"]}px;
+    selection-background-color: {PALETTE["accent"]};
+    selection-color: #F4F9F9;
+}}
+
+QPlainTextEdit#AgentPromptInput:hover {{
+    background-color: {PALETTE["surface_hover"]};
+    border: 2px solid {PALETTE["hover_ring"]};
+}}
+
+QPlainTextEdit#AgentPromptInput:focus {{
+    background-color: {PALETTE["surface"]};
+    border: 2px solid {PALETTE["accent_ring"]};
+}}
+
 QListWidget::item, QListView::item {{
     padding: {pad_xs}px {max(5, int(round(7 * s)))}px;
     border-radius: {max(4, int(round(5 * s)))}px;

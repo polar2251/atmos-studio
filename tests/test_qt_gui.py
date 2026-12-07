@@ -740,6 +740,21 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(sent_flag, [])
             self.assertIn("보케", win.entry_ai_prompt.text())
 
+            # 3b. Multi-line word-wrapped prompt auto-grows vertically so long prompts stay visible
+            h_single = win.entry_ai_prompt.height()
+            win.entry_ai_prompt.setText(
+                "Please render this slab with publication-grade matte lighting, subtle teal charge-density lobes, "
+                "high-contrast specular accents on the top-layer metal atoms, and a clean transparent background."
+            )
+            self.app.processEvents()
+            self.assertGreater(win.entry_ai_prompt.height(), h_single)
+            win.entry_ai_prompt.setText("line1")
+            QTest.keyClick(win.entry_ai_prompt, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+            QTest.keyClicks(win.entry_ai_prompt, "line2")
+            self.app.processEvents()
+            self.assertEqual(win.entry_ai_prompt.text(), "line1\nline2")
+            self.assertEqual(sent_flag, [])
+
             # 4. Ctrl+Z while focused inside entry_ai_prompt triggers Studio undo(), not text undo
             win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
             win.load_builtin_sample("cu_bulk")

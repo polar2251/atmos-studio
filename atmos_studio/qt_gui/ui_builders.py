@@ -45,6 +45,7 @@ from PySide6.QtGui import (
     QPixmap,
     QPolygonF,
     QRadialGradient,
+    QTextCursor,
     QValidator,
 )
 from PySide6.QtWidgets import (
@@ -1211,17 +1212,70 @@ AGENT_SLASH_COMMANDS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-class _PromptHistoryLineEdit(QLineEdit):
-    """Single-line prompt input with Up/Down command history, Ctrl+Z pass-through, and '/' slash menu."""
+class _PromptHistoryLineEdit(QPlainTextEdit):
+    """Auto-growing multi-line prompt composer with word-wrap, Up/Down history, Ctrl+Z pass-through, and '/' slash menu."""
+
+    returnPressed = Signal()
 
     def __init__(self, parent: QWidget | None = None, max_history: int = 100) -> None:
         super().__init__(parent)
+        self.setObjectName("AgentPromptInput")
         self._max_history = max(1, int(max_history))
         self._history: list[str] = []
         self._hist_idx: int = 0
         self._draft: str = ""
         self._slash_popup: QListWidget | None = None
-        self.textChanged.connect(self._on_text_changed_for_slash)
+        self._min_h: int = 38
+        self._max_h: int = 128
+        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setTabChangesFocus(False)
+        self.document().setDocumentMargin(2.0)
+        self.setFixedHeight(self._min_h)
+        self.textChanged.connect(self._on_plain_text_changed)
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, text: str) -> None:
+        self.setPlainText(str(text or ""))
+        self.end(False)
+        self._sync_auto_height()
+
+    def end(self, _mark: bool = False) -> None:
+        cur = self.textCursor()
+        cur.movePosition(QTextCursor.MoveOperation.End)
+        self.setTextCursor(cur)
+
+    def _sync_auto_height(self) -> None:
+        doc = self.document()
+        vw = self.viewport().width()
+        if vw > 20:
+            doc.setTextWidth(float(vw))
+        fm = self.fontMetrics()
+        line_h = max(16, fm.lineSpacing())
+        total_lines = 0
+        blk = doc.begin()
+        while blk.isValid():
+            lay = blk.layout()
+            n_l = lay.lineCount() if lay is not None and lay.lineCount() > 0 else 1
+            total_lines += n_l
+            blk = blk.next()
+        total_lines = max(1, total_lines)
+        chrome = 18
+        target_h = max(self._min_h, min(self._max_h, total_lines * line_h + chrome))
+        if self.height() != target_h:
+            self.setFixedHeight(target_h)
+            self.updateGeometry()
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._sync_auto_height()
+
+    def _on_plain_text_changed(self) -> None:
+        self._sync_auto_height()
+        self._on_text_changed_for_slash(self.toPlainText())
 
     def load_history(self, items: list[str]) -> None:
         cleaned = [str(x).strip() for x in items if str(x or "").strip()][-self._max_history :]
@@ -1268,7 +1322,7 @@ class _PromptHistoryLineEdit(QLineEdit):
 
     def _on_text_changed_for_slash(self, text: str) -> None:
         raw = str(text or "")
-        if not raw.startswith("/") or " " in raw:
+        if not raw.startswith("/") or " " in raw or "\n" in raw:
             self._hide_slash_popup()
             return
         query = raw[1:].strip().lower()
@@ -1318,6 +1372,26 @@ class _PromptHistoryLineEdit(QLineEdit):
         self._hide_slash_popup()
         super().focusOutEvent(event)
 
+    def _cursor_on_first_line(self) -> bool:
+        cur = self.textCursor()
+        if cur.blockNumber() > 0:
+            return False
+        lay = cur.block().layout()
+        if lay is not None and lay.lineCount() > 1:
+            line = lay.lineForTextPosition(cur.positionInBlock())
+            return line.lineNumber() == 0
+        return True
+
+    def _cursor_on_last_line(self) -> bool:
+        cur = self.textCursor()
+        if cur.blockNumber() < self.document().blockCount() - 1:
+            return False
+        lay = cur.block().layout()
+        if lay is not None and lay.lineCount() > 1:
+            line = lay.lineForTextPosition(cur.positionInBlock())
+            return line.lineNumber() >= lay.lineCount() - 1
+        return True
+
     def keyPressEvent(self, event: Any) -> None:
         mods = event.modifiers()
         plain_mods = mods in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)
@@ -1344,7 +1418,12 @@ class _PromptHistoryLineEdit(QLineEdit):
                 event.accept()
                 return
 
-        if plain_mods and key == Qt.Key.Key_Up and self._history:
+        if plain_mods and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.accept()
+            self.returnPressed.emit()
+            return
+
+        if plain_mods and key == Qt.Key.Key_Up and self._history and self._cursor_on_first_line():
             if self._hist_idx == len(self._history):
                 self._draft = self.text()
             if self._hist_idx > 0:
@@ -1353,7 +1432,7 @@ class _PromptHistoryLineEdit(QLineEdit):
                 self.end(False)
             event.accept()
             return
-        if plain_mods and key == Qt.Key.Key_Down and self._history:
+        if plain_mods and key == Qt.Key.Key_Down and self._history and self._cursor_on_last_line():
             if self._hist_idx < len(self._history):
                 self._hist_idx += 1
                 if self._hist_idx == len(self._history):
@@ -4361,8 +4440,8 @@ class UiBuildersMixin:
         in_row = QHBoxLayout()
         in_row.setSpacing(4)
         self.entry_ai_prompt = _PromptHistoryLineEdit()
-        self.entry_ai_prompt.setPlaceholderText("Type / for features, or ask... (↑/↓ history)")
-        self.entry_ai_prompt.setToolTip("Type / to browse features, Enter to send, ↑/↓ for command history")
+        self.entry_ai_prompt.setPlaceholderText("Type / for features, or ask... (Enter send · Shift+Enter newline)")
+        self.entry_ai_prompt.setToolTip("Type / to browse features, Enter to send, Shift+Enter for newline, ↑/↓ for command history")
         self.entry_ai_prompt.returnPressed.connect(self._on_ai_send_clicked)
         if self._prompt_missing_blender:
             hist_p = Path.home() / ".atmos" / "agent_history.json"
@@ -4383,8 +4462,8 @@ class UiBuildersMixin:
         self.btn_ai_stop.clicked.connect(self._on_ai_stop_clicked)
         self.btn_ai_stop.hide()
         in_row.addWidget(self.entry_ai_prompt, 1)
-        in_row.addWidget(self.btn_ai_send)
-        in_row.addWidget(self.btn_ai_stop)
+        in_row.addWidget(self.btn_ai_send, 0, Qt.AlignmentFlag.AlignBottom)
+        in_row.addWidget(self.btn_ai_stop, 0, Qt.AlignmentFlag.AlignBottom)
         chl.addLayout(in_row)
 
         ai_act_row = QHBoxLayout()
