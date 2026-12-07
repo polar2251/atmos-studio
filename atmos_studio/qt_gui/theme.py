@@ -233,8 +233,8 @@ QFrame#StatusToast {{
 }}
 
 QFrame#AtomContextPopover {{
-    background-color: rgba(20, 26, 33, 244);
-    border: 1px solid rgba(255, 255, 255, 28);
+    background-color: rgba(16, 22, 29, 178);
+    border: 1px solid rgba(255, 255, 255, 32);
     border-radius: {t["r_lg"]}px;
 }}
 
