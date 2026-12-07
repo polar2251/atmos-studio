@@ -783,8 +783,8 @@ class TestQtGui(unittest.TestCase):
             assert vp is not None
             o_idx = next(i for i, s in enumerate(vp.symbols) if s == "O")
             h_idx = next(i for i, s in enumerate(vp.symbols) if s == "H")
-            self.assertAlmostEqual(float(vp.radii[o_idx]), 1.52, places=3)
-            self.assertAlmostEqual(float(vp.radii[h_idx]), 1.20, places=3)
+            self.assertAlmostEqual(float(vp.radii[o_idx]), 0.66, places=3)
+            self.assertAlmostEqual(float(vp.radii[h_idx]), 0.45, places=3)
             self.assertGreater(float(vp.radii[o_idx] + vp.radii[h_idx]), 0.97)
 
             # 2. Switch to Ball and Stick -> compact covalent/style radii + bonds
@@ -802,8 +802,8 @@ class TestQtGui(unittest.TestCase):
             vp_vdw = win._vp_scene
             assert vp_vdw is not None
             self.assertEqual(win.slider_scale.value(), 100)
-            self.assertAlmostEqual(float(vp_vdw.radii[o_idx]), 1.52, places=3)
-            self.assertAlmostEqual(float(vp_vdw.radii[h_idx]), 1.20, places=3)
+            self.assertAlmostEqual(float(vp_vdw.radii[o_idx]), 0.66, places=3)
+            self.assertAlmostEqual(float(vp_vdw.radii[h_idx]), 0.45, places=3)
 
             # 4. Loading an explicit companion .style.json switches atom_style cleanly & preserves site_radii
             with tempfile.TemporaryDirectory() as tmp:
@@ -941,7 +941,7 @@ class TestQtGui(unittest.TestCase):
             assert win._vp_scene is not None
             self.assertEqual(win._vp_scene.colors[100], "#22AAFF")
             self.assertLess(float(win._vp_scene.radii[100]), 0.8)
-            self.assertGreater(float(win._vp_scene.radii[0]), 1.4)
+            self.assertGreater(float(win._vp_scene.radii[0]), 1.3)
             self.assertGreaterEqual(len(win._vp_scene.bond_i), 1)
             self.assertLess(float(win._vp_scene.atom_roughnesses[100]), 0.15)
             self.assertGreater(float(win._vp_scene.atom_roughnesses[0]), 0.25)
@@ -1435,7 +1435,7 @@ class TestQtGui(unittest.TestCase):
                 "CO/Pt(111) · Forces",
                 "Co-N4 SAC · Emitter",
                 "NEB Trajectory (5f)",
-                "Cu Bulk · Cutaway",
+                "Li-P-S MD · Synthesis",
             ):
                 self.assertIn(expected_lbl, example_labels)
 
@@ -4610,7 +4610,7 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(_process_until(self.app, lambda: len(win._trajectory_frames) == 5 and win._vp_scene is not None))
             win.tabs.setCurrentIndex(1)
             self.app.processEvents()
-            self.assertEqual([b.text() for b in win._elem_chip_buttons], ["Cu (48)", "O (1)"])
+            self.assertEqual([b.text() for b in win._elem_chip_buttons], ["Ag (48)", "O (1)"])
 
             win._structure_cache = {
                 "symbols": ["Cu", "Pt", "O", "C", "H", "N"],
@@ -4762,6 +4762,7 @@ class TestQtGui(unittest.TestCase):
                 dlg.close()
 
             # 2. Frameless FPS text at top-right without box background/border
+            win.viewport.set_show_render_frame(False)
             win.viewport.set_show_fps_overlay(True)
             win.viewport._fps_text = "60 FPS"
             img = QImage(max(400, win.viewport.width()), max(300, win.viewport.height()), QImage.Format.Format_ARGB32)
@@ -4776,6 +4777,9 @@ class TestQtGui(unittest.TestCase):
             # Top-left corner of frameless text rect must remain unpainted (no enclosing box/frame)
             tl_px = img.pixelColor(max(0, int(rect.left())), max(0, int(rect.top())))
             self.assertEqual(tl_px.alpha(), 0)
+            win.viewport.set_show_render_frame(True)
+            # Palette picker is managed in Settings rather than cluttering Tab 1
+            self.assertTrue(win.combo_palette.isHidden())
 
             # 3. Viewport right-click context menu toggles Legend
             win.chk_show_legend.setChecked(True)
@@ -4993,6 +4997,196 @@ class TestQtGui(unittest.TestCase):
                         f"OpenGL shader {prog_attr} failed to compile",
                     )
         finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_render_frame_passepartout_guide_toggle_and_export_purity(self) -> None:
+        from PySide6.QtCore import QPoint, QSettings
+        from PySide6.QtGui import QImage, QPainter
+
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+
+        QSettings("DILabPNU", "AtmosStudio").remove("show_render_frame")
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win.resize(1280, 800)
+            win.show()
+            win.load_builtin_sample("co_pt111_chgdiff")
+            self.assertTrue(_process_until(self.app, lambda: win._vp_scene is not None and win.viewport.frame_rect() is not None, timeout_s=15.0))
+            self.assertTrue(win.viewport.show_render_frame)
+
+            # On-screen paint_onto draws outside frame_rect and places the resolution pill cleanly outside
+            img_screen = QImage(win.viewport.width(), win.viewport.height(), QImage.Format.Format_ARGB32)
+            img_screen.fill(0)
+            p1 = QPainter(img_screen)
+            win.viewport._overlay.paint_onto(p1, win.viewport.width(), win.viewport.height(), include_active_pixmap=False, for_export=False)
+            p1.end()
+            pill = win.viewport._render_frame_pill_rect
+            rect = win.viewport.frame_rect()
+            assert rect is not None
+            if pill is not None:
+                fx0, fy0, fw, fh = rect
+                # Pill must lie strictly outside the render frame interior
+                self.assertTrue(
+                    pill.left() >= fx0 + fw - 1.0
+                    or pill.top() >= fy0 + fh - 1.0
+                    or pill.bottom() <= fy0 + 1.0
+                    or pill.right() <= fx0 + 1.0
+                )
+
+            # Export paint_onto must not paint the passepartout guide or pill
+            img_exp = QImage(win.viewport.width(), win.viewport.height(), QImage.Format.Format_ARGB32)
+            img_exp.fill(0)
+            p2 = QPainter(img_exp)
+            win.viewport._overlay.paint_onto(p2, win.viewport.width(), win.viewport.height(), include_active_pixmap=False, for_export=True)
+            p2.end()
+            self.assertIsNone(win.viewport._render_frame_pill_rect)
+            # Outer passepartout pixel (2, 2) must be painted on screen but transparent on export
+            self.assertGreater(img_screen.pixelColor(2, 2).alpha(), 100)
+            self.assertEqual(img_exp.pixelColor(2, 2).alpha(), 0)
+
+            # Right-click viewport context menu toggles Hide/Show Render Frame & persists in QSettings
+            menu = win._build_viewport_context_menu(QPoint(10, 10))
+            hide_acts = [a for a in menu.actions() if a.text() == "Hide Render Frame"]
+            self.assertEqual(len(hide_acts), 1)
+            hide_acts[0].trigger()
+            self.app.processEvents()
+            self.assertFalse(win.viewport.show_render_frame)
+
+            menu2 = win._build_viewport_context_menu(QPoint(10, 10))
+            show_acts = [a for a in menu2.actions() if a.text() == "Show Render Frame"]
+            self.assertEqual(len(show_acts), 1)
+            show_acts[0].trigger()
+            self.app.processEvents()
+            self.assertTrue(win.viewport.show_render_frame)
+
+            # Switching between built-in examples resets per-structure settings cleanly without cross-bleeding
+            v_before = win._structure_version
+            win.load_builtin_sample("co_pt111_mlip_forces", apply_preset=True)
+            self.assertTrue(
+                _process_until(
+                    self.app,
+                    lambda: win._structure_version > v_before
+                    and win._pending_dev_preset_actions is None
+                    and win._vp_scene is not None,
+                    timeout_s=15.0,
+                )
+            )
+            self.assertFalse(win.chk_iso_enabled.isChecked())
+            self.assertFalse(win.chk_dof.isChecked())
+            self.assertEqual(win.combo_vectors.currentText(), "forces")
+            self.assertEqual(len(win._vp_scene.bond_i), 2)
+
+            v_before2 = win._structure_version
+            win.load_builtin_sample("neb_diffusion", apply_preset=True)
+            self.assertTrue(
+                _process_until(
+                    self.app,
+                    lambda: win._structure_version > v_before2
+                    and win._pending_dev_preset_actions is None
+                    and win._vp_scene is not None,
+                    timeout_s=15.0,
+                )
+            )
+            self.assertEqual(win.combo_vectors.currentText(), "none")
+            self.assertTrue(win.chk_depth_fog.isChecked())
+            self.assertEqual((win._res_w, win._res_h), (1200, 1200))
+            self.assertGreaterEqual(len(win._vp_scene.bond_i), 1)
+        finally:
+            QSettings("DILabPNU", "AtmosStudio").remove("show_render_frame")
+            win.close()
+            self.app.processEvents()
+
+    def test_settings_toggle_visual_sync_and_favorites_popover_multiselect_reorder(self) -> None:
+        """Settings apply syncs animated toggle visuals; Favorites popover supports multi-select & reordering."""
+        from PySide6.QtCore import QSettings, Qt
+        from atmos_studio.qt_gui.ui_builders import DEFAULT_FAVORITE_TOOLBAR_IDS
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        qs = QSettings("DILabPNU", "AtmosStudio")
+        qs.remove("favorite_toolbar_ids")
+        qs.remove("favorite_toolbar_pos")
+
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        try:
+            win.resize(1360, 860)
+            win.show()
+            self.app.processEvents()
+
+            # 1. Favorites popover: Popup window (click-outside dismiss), multi-select without closing, ↑/↓ reorder
+            pop = win._show_favorites_popover()
+            self.app.processEvents()
+            self.assertTrue(pop.isVisible())
+            self.assertTrue(bool(pop.windowFlags() & Qt.WindowType.Popup))
+
+            for tid in ("toggle_legend", "toggle_scale", "toggle_bokeh"):
+                pop.tool_checks[tid].setChecked(True)
+                self.app.processEvents()
+                self.assertTrue(pop.isVisible(), f"Popover closed unexpectedly after toggling {tid}")
+                self.assertIn(tid, win._favorite_toolbar_ids)
+
+            idx_before = win._favorite_toolbar_ids.index("toggle_legend")
+            self.assertGreater(idx_before, 0)
+            btn_up, _btn_dn, _btn_rm = pop._row_buttons["toggle_legend"]
+            btn_up.click()
+            self.app.processEvents()
+            self.assertTrue(pop.isVisible(), "Popover closed unexpectedly after ↑ reorder")
+            self.assertEqual(win._favorite_toolbar_ids.index("toggle_legend"), idx_before - 1)
+
+            # Move toggle_legend all the way to index 0 and verify QSettings persistence
+            self.assertTrue(win.move_favorite_tool("toggle_legend", -10, persist=True))
+            self.assertEqual(win._favorite_toolbar_ids[0], "toggle_legend")
+            pop.btn_done.click()
+            self.app.processEvents()
+            self.assertFalse(pop.isVisible())
+
+            # 2. Applying settings on a visible window must visually sync TonalToggleChip, ToggleSwitch,
+            #    SegmentedControl, and Favorites toolbar buttons even when signals are blocked during apply.
+            self.assertFalse(win.chk_show_legend.isChecked())
+            self.assertAlmostEqual(win.chk_show_legend._check_pos, 0.0, places=3)
+            self.assertTrue(win.chk_scale_bar.isChecked())
+            self.assertAlmostEqual(win.chk_scale_bar._check_pos, 1.0, places=3)
+            self.assertFalse(win.chk_z_depth_fade.isChecked())
+            self.assertAlmostEqual(win.chk_z_depth_fade._thumb_pos, 0.0, places=3)
+
+            win.apply_settings_dict(
+                {
+                    "show_legend": True,
+                    "show_scale_bar": False,
+                    "z_depth_fade": True,
+                    "atom_style": "Ball and Stick",
+                },
+                persist=False,
+            )
+            self.app.processEvents()
+
+            self.assertTrue(win.chk_show_legend.isChecked())
+            self.assertAlmostEqual(win.chk_show_legend._check_pos, 1.0, places=3)
+            self.assertFalse(win.chk_scale_bar.isChecked())
+            self.assertAlmostEqual(win.chk_scale_bar._check_pos, 0.0, places=3)
+            self.assertTrue(win.chk_z_depth_fade.isChecked())
+            self.assertAlmostEqual(win.chk_z_depth_fade._thumb_pos, 1.0, places=3)
+            self.assertAlmostEqual(
+                win.combo_atom_style._thumb_pos,
+                float(win.combo_atom_style.currentIndex()),
+                places=3,
+            )
+            self.assertTrue(win._favorite_buttons_by_id["toggle_legend"].isChecked())
+            self.assertFalse(win._favorite_buttons_by_id["toggle_scale"].isChecked())
+
+            # 3. Verify Favorites custom order round-trips through QSettings
+            win2 = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+            try:
+                self.assertEqual(win2._favorite_toolbar_ids[0], "toggle_legend")
+                self.assertIn("toggle_bokeh", win2._favorite_toolbar_ids)
+            finally:
+                win2.close()
+                self.app.processEvents()
+        finally:
+            win.set_favorite_toolbar_ids(list(DEFAULT_FAVORITE_TOOLBAR_IDS), persist=False)
+            qs.remove("favorite_toolbar_ids")
+            qs.remove("favorite_toolbar_pos")
             win.close()
             self.app.processEvents()
 

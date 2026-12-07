@@ -1307,9 +1307,12 @@ class TestAtmosStudio(unittest.TestCase):
         vdw_style["elements"]["radius_mode"] = "vdw"
         r_o = resolve_element_radius("O", vdw_style)
         r_h = resolve_element_radius("H", vdw_style)
-        self.assertAlmostEqual(r_o, 1.52)
-        self.assertAlmostEqual(r_h, 1.20)
-        # Water O-H bond ~0.97 A must strongly overlap in Van der Waals mode
+        # Space-Filling uses published Cordero (2008) 1.0x close-packed atomic/covalent radii (0.45 A min for H)
+        self.assertAlmostEqual(r_o, 0.66)
+        self.assertAlmostEqual(r_h, 0.45)
+        self.assertAlmostEqual(resolve_element_radius("Pt", vdw_style), 1.36)
+        self.assertAlmostEqual(resolve_element_radius("Cu", vdw_style), 1.32)
+        # Water O-H bond ~0.97 A still overlaps cleanly in Space-Filling mode
         self.assertGreater(r_o + r_h, 0.97)
         # Custom site/element vdw override works too
         vdw_style["elements"]["vdw_radii"] = {"H": 1.10}
@@ -1446,7 +1449,7 @@ class TestAtmosStudio(unittest.TestCase):
         r_vdw = resolve_atom_radius_for_style("O", {}, atom_style="vdw")
         r_bs = resolve_atom_radius_for_style("O", {}, atom_style="ball_stick")
         r_lic = resolve_atom_radius_for_style("O", {"bonds": {"radius": 0.14}}, atom_style="licorice")
-        self.assertGreater(r_vdw, r_bs * 2.0)
+        self.assertGreater(r_vdw, r_bs * 1.25)
         self.assertAlmostEqual(r_lic, 0.14)
 
         parser = build_parser()

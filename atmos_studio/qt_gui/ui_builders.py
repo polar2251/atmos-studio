@@ -146,18 +146,18 @@ _DEV_SAMPLE_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("co_pt111_chgdiff", "CO/Pt(111) · Δρ", "dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube", "CO/Pt(111) volumetric Δρ (+/-) isosurface + Bokeh DOF"),
     ("co_pt111_mlip_forces", "CO/Pt(111) · Forces", "dilab_specimens/05_co_pt111_mlip_forces/05_co_pt111_mlip_forces.extxyz", "CO/Pt(111) MLIP 3D force vector arrows"),
     ("con4_sac", "Co-N4 SAC · Emitter", "dilab_specimens/03_con4_graphene_sac/03_con4_graphene_sac.extxyz", "Co-N4 graphene optical atom light emitter & halo"),
-    ("neb_diffusion", "NEB Trajectory (5f)", "05_neb_diffusion_5frames.xyz", "5-frame NEB diffusion trajectory + depth fog"),
-    ("cu_bulk", "Cu Bulk · Cutaway", "fcc_cu_bulk.cif", "FCC Cu bulk cutaway Z-slice, Z-depth fade & metallic VdW"),
+    ("neb_diffusion", "NEB Trajectory (5f)", "05_neb_diffusion_5frames.xyz", "5-frame O/Ag(111) NEB diffusion trajectory + depth fog"),
+    ("lips_md", "Li-P-S MD · Synthesis", "dilab_specimens/02_lips_synthesis_md/02_lips_synthesis_md.extxyz", "Amorphous Li-P-S solid electrolyte MD (.style + .view, depth fog)"),
 )
 
 _LEGACY_SAMPLE_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("cu_bulk", "Cu Bulk · Cutaway", "fcc_cu_bulk.cif", "FCC Cu bulk cutaway Z-slice, Z-depth fade & metallic VdW"),
     ("water_box", "Water Box", "water_box.xyz", "Liquid water box (H-Bonds & VdW)"),
     ("co_pt111", "CO / Pt(111)", "co_on_pt111.vasp", "CO adsorption on Pt(111) slab"),
     ("ch3oh_cu111", "CH3OH / Cu(111)", "01_adsorbate_spotlight_CH3OH_Cu111.vasp", "Methanol on Cu(111) spotlight"),
     ("hbond_ring", "H-Bond Ring", "02_hbond_ring_water_ammonia.xyz", "Water-ammonia H-bond network"),
     ("batio3_perovskite", "BaTiO3 Crystal", "04_perovskite_BaTiO3_2x2x2.cif", "BaTiO3 2x2x2 (TiO6 polyhedra)"),
     ("mos2_hex", "MoS2 Hexagonal", "06_tilted_hexagonal_MoS2_3x3.cif", "2D MoS2 tilted hexagonal slab"),
-    ("lips_md", "Li-P-S MD", "dilab_specimens/02_lips_synthesis_md/02_lips_synthesis_md.extxyz", "Amorphous Li-P-S solid electrolyte"),
     ("fe_forces_mag", "Fe-O Forces", "", "Octahedral FeO6 cluster with forces & magmoms"),
 )
 
@@ -249,9 +249,10 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         ],
     },
     "neb_diffusion": {
-        "summary": "VdW · Metallic · Side Oblique · Depth Fog · 5-Frame Trajectory · Legend",
+        "summary": "Hybrid VdW Ag(111) + B&S O · Dynamic Bonds · Studio · Depth Fog · 5-Frame Trajectory",
         "actions": [
-            {**_DEV_DISPLAY_RESET, "atom_style": "Van der Waals", "bonds": "none", "texture": "Metallic", "show_cell": True, "depth_fog": True},
+            {**_DEV_DISPLAY_RESET, "atom_style": "Van der Waals", "bonds": "auto", "texture": "Studio", "show_cell": True, "depth_fog": True},
+            {"action": "set_display", "elements": ["O"], "atom_style": "Ball and Stick"},
             {"action": "set_camera", "preset": "side-oblique"},
             {"action": "set_dof", "enabled": False},
         ],
@@ -263,15 +264,17 @@ _DEV_SAMPLE_PRESETS: dict[str, dict[str, Any]] = {
         ],
     },
     "co_pt111_chgdiff": {
-        "summary": "Companion (.style+.view) · Dual Δρ Isosurface (+/-) · Bokeh DOF · Legend",
+        "summary": "Hybrid VdW Pt(111) + B&S CO · Dual Δρ Isosurface (+/-) · Bokeh DOF · Legend",
         "actions": [
             {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "vectors": "none", "show_legend": True},
+            {"action": "set_display", "elements": ["C", "O"], "atom_style": "Ball and Stick"},
         ],
     },
     "co_pt111_mlip_forces": {
-        "summary": "Companion (.style+.view) · 3D MLIP Force Vectors · Legend",
+        "summary": "Hybrid VdW Pt(111) + B&S CO · 3D MLIP Force Vectors · Legend",
         "actions": [
             {"action": "set_display", "slice_mode": "none", "z_colormap": "none", "z_depth_fade": False, "show_legend": True},
+            {"action": "set_display", "elements": ["C", "O"], "atom_style": "Ball and Stick"},
         ],
     },
     "lips_md": {
@@ -313,7 +316,7 @@ FAVORITE_TOOLBAR_CATALOG: tuple[tuple[str, str, str, str, str | None], ...] = (
     ("cam_iso", "ISO", "Camera", "Isometric camera view", None),
     ("cam_side", "Side", "Camera", "Side oblique camera view", None),
     ("cam_fit", "Fit", "Camera", "Fit view to structure (R)", None),
-    ("toggle_atom_style", "VdW/B&S", "Display", "Toggle Van der Waals / Ball & Stick", None),
+    ("toggle_atom_style", "Space/B&S", "Display", "Toggle Space-Filling / Ball & Stick", None),
     ("toggle_cell", "Cell", "Display", "Toggle Crystal Lattice", "chk_show_cell"),
     ("toggle_poly", "Poly", "Display", "Toggle Coordination Polyhedra", "chk_polyhedra"),
     ("toggle_vectors", "Vectors", "Display", "Toggle 3D Atomic Vector Arrows", None),
@@ -366,6 +369,329 @@ class _OptionalFiniteFloatValidator(QValidator):
 _FAVORITE_TOOL_MAP: dict[str, tuple[str, str, str, str, str | None]] = {
     entry[0]: entry for entry in FAVORITE_TOOLBAR_CATALOG
 }
+
+
+class _FavoritesPopover(QFrame):
+    """Multi-select, drag-and-drop & ↑/↓ reorderable Favorites popover that auto-closes on outside click."""
+
+    def __init__(
+        self,
+        owner: Any,
+        parent: QWidget | None = None,
+        *,
+        focus_tool_id: str | None = None,
+    ) -> None:
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self._owner = owner
+        self._syncing = False
+        self._row_buttons: dict[str, tuple[QPushButton, QPushButton, QPushButton]] = {}
+        self.tool_checks: dict[str, QCheckBox] = {}
+
+        self.setObjectName("FavoritesPopover")
+        self.setFixedWidth(346)
+        self.setStyleSheet(
+            "QFrame#FavoritesPopover {"
+            "  background-color: #151A21;"
+            "  border: 1px solid #2D3744;"
+            "  border-radius: 10px;"
+            "}"
+            "QLabel#FavTitle { color: #E6EDF3; font-size: 13px; font-weight: 600; background: transparent; }"
+            "QLabel#FavCount { color: #8B949E; font-size: 11px; background: transparent; }"
+            "QLabel#FavSection { color: #7D8794; font-size: 10px; font-weight: 600; letter-spacing: 0.6px; background: transparent; }"
+            "QLabel#FavCat { color: #8B949E; font-size: 11px; font-weight: 600; padding-top: 4px; background: transparent; }"
+            "QLabel#FavEmpty { color: #6E7781; font-size: 11px; padding: 8px 4px; background: transparent; }"
+            "QListWidget#FavActiveList {"
+            "  background-color: #10151B;"
+            "  border: 1px solid #232B36;"
+            "  border-radius: 7px;"
+            "  padding: 3px;"
+            "  outline: none;"
+            "}"
+            "QListWidget#FavActiveList::item {"
+            "  background: transparent;"
+            "  border-radius: 5px;"
+            "  margin: 1px 0px;"
+            "}"
+            "QListWidget#FavActiveList::item:selected {"
+            "  background-color: rgba(43, 140, 158, 0.18);"
+            "}"
+            "QScrollArea#FavCatalogScroll { background: transparent; border: 1px solid #232B36; border-radius: 7px; }"
+            "QWidget#FavCatalogBody { background-color: #10151B; }"
+            "QCheckBox#FavToolCheck { color: #D8E0E8; font-size: 12px; spacing: 7px; padding: 2px 4px; background: transparent; }"
+            "QCheckBox#FavToolCheck:hover { color: #FFFFFF; background-color: rgba(255, 255, 255, 0.05); border-radius: 4px; }"
+            "QPushButton#FavRowBtn {"
+            "  background-color: transparent;"
+            "  color: #9AA5B1;"
+            "  border: 1px solid transparent;"
+            "  border-radius: 4px;"
+            "  font-size: 11px;"
+            "  padding: 0px;"
+            "}"
+            "QPushButton#FavRowBtn:hover {"
+            "  background-color: rgba(255, 255, 255, 0.09);"
+            "  color: #E6EDF3;"
+            "}"
+            "QPushButton#FavRowBtn:disabled { color: #3D4652; }"
+            "QPushButton#FavFooterBtn {"
+            "  background-color: #1F2733;"
+            "  color: #D0D7DE;"
+            "  border: 1px solid #2E3846;"
+            "  border-radius: 6px;"
+            "  font-size: 11px;"
+            "  padding: 4px 9px;"
+            "}"
+            "QPushButton#FavFooterBtn:hover { background-color: #283242; color: #FFFFFF; }"
+            "QPushButton#FavDoneBtn {"
+            "  background-color: #2B8C9E;"
+            "  color: #FFFFFF;"
+            "  border: none;"
+            "  border-radius: 6px;"
+            "  font-size: 11px;"
+            "  font-weight: 600;"
+            "  padding: 4px 12px;"
+            "}"
+            "QPushButton#FavDoneBtn:hover { background-color: #34A1B5; }"
+        )
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(8)
+
+        hdr_row = QHBoxLayout()
+        hdr_row.setContentsMargins(0, 0, 0, 0)
+        hdr_row.setSpacing(6)
+        lbl_title = QLabel("Favorites Toolbar", self)
+        lbl_title.setObjectName("FavTitle")
+        self.lbl_count = QLabel("", self)
+        self.lbl_count.setObjectName("FavCount")
+        btn_close = QPushButton("×", self)
+        btn_close.setObjectName("FavRowBtn")
+        btn_close.setFixedSize(22, 22)
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_close.setToolTip("Close (or click outside)")
+        btn_close.clicked.connect(self.close)
+        hdr_row.addWidget(lbl_title)
+        hdr_row.addWidget(self.lbl_count)
+        hdr_row.addStretch(1)
+        hdr_row.addWidget(btn_close)
+        root.addLayout(hdr_row)
+
+        sec_active = QLabel("ACTIVE ORDER  ·  DRAG OR ↑ ↓", self)
+        sec_active.setObjectName("FavSection")
+        root.addWidget(sec_active)
+
+        self.active_list = QListWidget(self)
+        self.active_list.setObjectName("FavActiveList")
+        self.active_list.setDragDropMode(QListWidget.DragDropMode.InternalMove)
+        self.active_list.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.active_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        self.active_list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.active_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.active_list.setSpacing(1)
+        self.active_list.setMinimumHeight(88)
+        self.active_list.setMaximumHeight(168)
+        self.active_list.model().rowsMoved.connect(self._on_rows_moved)
+        root.addWidget(self.active_list)
+
+        self.lbl_empty = QLabel("No active tools — check items below to add", self)
+        self.lbl_empty.setObjectName("FavEmpty")
+        self.lbl_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_empty.hide()
+        root.addWidget(self.lbl_empty)
+
+        sec_catalog = QLabel("TOOLS  ·  MULTI-SELECT", self)
+        sec_catalog.setObjectName("FavSection")
+        root.addWidget(sec_catalog)
+
+        scroll = QScrollArea(self)
+        scroll.setObjectName("FavCatalogScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setMaximumHeight(204)
+        body = QWidget(scroll)
+        body.setObjectName("FavCatalogBody")
+        body_lay = QVBoxLayout(body)
+        body_lay.setContentsMargins(8, 6, 8, 8)
+        body_lay.setSpacing(3)
+
+        by_cat: dict[str, list[tuple[str, str, str, str, str | None]]] = {}
+        for entry in FAVORITE_TOOLBAR_CATALOG:
+            by_cat.setdefault(entry[2], []).append(entry)
+        for cat, items in by_cat.items():
+            lbl_cat = QLabel(cat, body)
+            lbl_cat.setObjectName("FavCat")
+            body_lay.addWidget(lbl_cat)
+            for tid, lbl, _cat, tip, _chk in items:
+                cb = QCheckBox(f"{lbl}  —  {tip}", body)
+                cb.setObjectName("FavToolCheck")
+                cb.setCursor(Qt.CursorShape.PointingHandCursor)
+                cb.toggled.connect(lambda checked, t_id=tid: self._on_check_toggled(t_id, checked))
+                body_lay.addWidget(cb)
+                self.tool_checks[tid] = cb
+        body_lay.addStretch(1)
+        scroll.setWidget(body)
+        root.addWidget(scroll)
+
+        foot = QHBoxLayout()
+        foot.setContentsMargins(0, 2, 0, 0)
+        foot.setSpacing(6)
+        self.btn_reset_default = QPushButton("Reset Default", self)
+        self.btn_reset_default.setObjectName("FavFooterBtn")
+        self.btn_reset_default.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_reset_default.clicked.connect(self._on_reset_default)
+
+        self.btn_reset_pos = QPushButton("Reset Pos", self)
+        self.btn_reset_pos.setObjectName("FavFooterBtn")
+        self.btn_reset_pos.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_reset_pos.clicked.connect(self._on_reset_pos)
+
+        self.btn_done = QPushButton("Done", self)
+        self.btn_done.setObjectName("FavDoneBtn")
+        self.btn_done.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_done.clicked.connect(self.close)
+
+        foot.addWidget(self.btn_reset_default)
+        foot.addWidget(self.btn_reset_pos)
+        foot.addStretch(1)
+        foot.addWidget(self.btn_done)
+        root.addLayout(foot)
+
+        self.refresh(select_tool_id=focus_tool_id)
+
+    def keyPressEvent(self, event: Any) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _on_check_toggled(self, tool_id: str, checked: bool) -> None:
+        if self._syncing:
+            return
+        self._owner.toggle_favorite_tool(tool_id, bool(checked), persist=True)
+        self.refresh(select_tool_id=tool_id if checked else None)
+
+    def _move_tool(self, tool_id: str, delta: int) -> None:
+        if self._owner.move_favorite_tool(tool_id, delta, persist=True):
+            self.refresh(select_tool_id=tool_id)
+
+    def _remove_tool(self, tool_id: str) -> None:
+        self._owner.toggle_favorite_tool(tool_id, False, persist=True)
+        self.refresh()
+
+    def _on_reset_default(self) -> None:
+        self._owner.set_favorite_toolbar_ids(list(DEFAULT_FAVORITE_TOOLBAR_IDS), persist=True)
+        self.refresh()
+
+    def _on_reset_pos(self) -> None:
+        self._owner._reset_favorites_bar_position()
+
+    def _on_rows_moved(self, *_args: Any) -> None:
+        if self._syncing:
+            return
+        new_ids: list[str] = []
+        for i in range(self.active_list.count()):
+            it = self.active_list.item(i)
+            tid = str(it.data(Qt.ItemDataRole.UserRole) or "").strip() if it is not None else ""
+            if tid in _FAVORITE_TOOL_MAP and tid not in new_ids:
+                new_ids.append(tid)
+        cur_it = self.active_list.currentItem()
+        sel_tid = str(cur_it.data(Qt.ItemDataRole.UserRole) or "").strip() if cur_it is not None else None
+        self._owner.set_favorite_toolbar_ids(new_ids, persist=True)
+        QTimer.singleShot(0, lambda t=sel_tid: self.refresh(select_tool_id=t))
+
+    def refresh(self, *, select_tool_id: str | None = None) -> None:
+        self._syncing = True
+        try:
+            active_ids = list(getattr(self._owner, "_favorite_toolbar_ids", list(DEFAULT_FAVORITE_TOOLBAR_IDS)))
+            active_set = set(active_ids)
+            self.lbl_count.setText(f"({len(active_ids)} active)")
+
+            for tid, cb in self.tool_checks.items():
+                cb.blockSignals(True)
+                cb.setChecked(tid in active_set)
+                cb.blockSignals(False)
+
+            self.active_list.clear()
+            self._row_buttons.clear()
+            if not active_ids:
+                self.active_list.hide()
+                self.lbl_empty.show()
+                return
+            self.lbl_empty.hide()
+            self.active_list.show()
+
+            sel_row = -1
+            n_active = len(active_ids)
+            for idx, tid in enumerate(active_ids):
+                entry = _FAVORITE_TOOL_MAP.get(tid)
+                if entry is None:
+                    continue
+                _id, lbl, _cat, tip, _chk = entry
+                item = QListWidgetItem(self.active_list)
+                item.setData(Qt.ItemDataRole.UserRole, tid)
+                item.setSizeHint(QSize(0, 28))
+
+                row_w = QWidget(self.active_list)
+                row_w.setStyleSheet("background: transparent;")
+                rl = QHBoxLayout(row_w)
+                rl.setContentsMargins(6, 2, 4, 2)
+                rl.setSpacing(6)
+
+                grip = QLabel("⋮⋮", row_w)
+                grip.setStyleSheet("color: #626E7C; font-size: 11px; background: transparent;")
+                grip.setFixedWidth(12)
+
+                badge = QLabel(lbl, row_w)
+                badge.setStyleSheet(
+                    "background-color: #1F2833; color: #E6EDF3; border: 1px solid #303B4A;"
+                    "border-radius: 4px; padding: 1px 6px; font-size: 11px; font-weight: 600;"
+                )
+
+                desc = QLabel(tip, row_w)
+                desc.setStyleSheet("color: #9AA5B1; font-size: 11px; background: transparent;")
+                desc.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+                btn_up = QPushButton("↑", row_w)
+                btn_up.setObjectName("FavRowBtn")
+                btn_up.setFixedSize(21, 21)
+                btn_up.setEnabled(idx > 0)
+                btn_up.setToolTip("Move earlier on toolbar")
+                btn_up.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_up.clicked.connect(lambda _c=False, t_id=tid: self._move_tool(t_id, -1))
+
+                btn_dn = QPushButton("↓", row_w)
+                btn_dn.setObjectName("FavRowBtn")
+                btn_dn.setFixedSize(21, 21)
+                btn_dn.setEnabled(idx < n_active - 1)
+                btn_dn.setToolTip("Move later on toolbar")
+                btn_dn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_dn.clicked.connect(lambda _c=False, t_id=tid: self._move_tool(t_id, 1))
+
+                btn_rm = QPushButton("×", row_w)
+                btn_rm.setObjectName("FavRowBtn")
+                btn_rm.setFixedSize(21, 21)
+                btn_rm.setToolTip(f"Remove '{lbl}'")
+                btn_rm.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_rm.clicked.connect(lambda _c=False, t_id=tid: self._remove_tool(t_id))
+
+                rl.addWidget(grip)
+                rl.addWidget(badge)
+                rl.addWidget(desc, 1)
+                rl.addWidget(btn_up)
+                rl.addWidget(btn_dn)
+                rl.addWidget(btn_rm)
+
+                self.active_list.addItem(item)
+                self.active_list.setItemWidget(item, row_w)
+                self._row_buttons[tid] = (btn_up, btn_dn, btn_rm)
+                if select_tool_id and tid == select_tool_id:
+                    sel_row = idx
+
+            if sel_row >= 0:
+                self.active_list.setCurrentRow(sel_row)
+        finally:
+            self._syncing = False
 
 
 class _DraggableFloatingPill(QFrame):
@@ -1984,7 +2310,7 @@ class UiBuildersMixin:
                 btn.blockSignals(False)
             elif tid == "toggle_atom_style" and hasattr(self, "combo_atom_style"):
                 is_vdw = "van der waals" in self.combo_atom_style.currentText().strip().lower()
-                btn.setText("VdW" if is_vdw else "B&S")
+                btn.setText("Space" if is_vdw else "B&S")
 
     def _on_favorites_bar_moved(self, u: float, v: float) -> None:
         self._favorites_bar_pos = (max(0.0, min(1.0, float(u))), max(0.0, min(1.0, float(v))))
@@ -2081,6 +2407,62 @@ class UiBuildersMixin:
         self.set_favorite_toolbar_ids(cur, persist=persist)
         return want
 
+    def move_favorite_tool(self, tool_id: str, delta: int, *, persist: bool = True) -> bool:
+        tid = str(tool_id).strip()
+        cur = list(getattr(self, "_favorite_toolbar_ids", list(DEFAULT_FAVORITE_TOOLBAR_IDS)))
+        if tid not in cur:
+            return False
+        idx = cur.index(tid)
+        new_idx = max(0, min(len(cur) - 1, idx + int(delta)))
+        if new_idx == idx:
+            return False
+        cur.insert(new_idx, cur.pop(idx))
+        self.set_favorite_toolbar_ids(cur, persist=persist)
+        return True
+
+    def reorder_favorite_tools(self, ordered_ids: list[str] | tuple[str, ...], *, persist: bool = True) -> list[str]:
+        return self.set_favorite_toolbar_ids(ordered_ids, persist=persist)
+
+    def _build_favorites_popover(self, *, focus_tool_id: str | None = None) -> _FavoritesPopover:
+        pop = _FavoritesPopover(self, self, focus_tool_id=focus_tool_id)
+        self._favorites_popover = pop
+        return pop
+
+    def _show_favorites_popover(self, global_pos: QPoint | None = None, *, focus_tool_id: str | None = None) -> _FavoritesPopover:
+        prev = getattr(self, "_favorites_popover", None)
+        if prev is not None:
+            try:
+                prev.close()
+                prev.deleteLater()
+            except Exception:
+                pass
+        pop = self._build_favorites_popover(focus_tool_id=focus_tool_id)
+        pop.adjustSize()
+        sz = pop.sizeHint()
+        w_pop = max(pop.width(), sz.width())
+        h_pop = max(pop.height(), sz.height())
+        if global_pos is not None:
+            pt = QPoint(global_pos.x() - w_pop // 2, global_pos.y() - h_pop - 8)
+        else:
+            anchor = self.camera_quick_bar
+            pt = anchor.mapToGlobal(QPoint(max(0, (anchor.width() - w_pop) // 2), -h_pop - 8))
+        screen = self.screen() or _win_attr("QApplication", QApplication).primaryScreen()
+        if screen is not None:
+            ag = screen.availableGeometry()
+            if pt.y() < ag.top() + 8:
+                if global_pos is not None:
+                    pt = QPoint(global_pos.x() - w_pop // 2, global_pos.y() + 8)
+                else:
+                    anchor = self.camera_quick_bar
+                    pt = anchor.mapToGlobal(QPoint(max(0, (anchor.width() - w_pop) // 2), anchor.height() + 8))
+            px = max(ag.left() + 8, min(ag.right() - w_pop - 8, pt.x()))
+            py = max(ag.top() + 8, min(ag.bottom() - h_pop - 8, pt.y()))
+            pt = QPoint(px, py)
+        pop.move(pt)
+        pop.show()
+        pop.raise_()
+        return pop
+
     def _build_favorites_menu(self, remove_tool_id: str | None = None) -> QMenu:
         menu = QMenu(self)
         if remove_tool_id and remove_tool_id in _FAVORITE_TOOL_MAP:
@@ -2116,32 +2498,13 @@ class UiBuildersMixin:
         return menu
 
     def _show_favorites_menu(self, global_pos: QPoint | None = None, *, remove_tool_id: str | None = None) -> None:
-        menu = self._build_favorites_menu(remove_tool_id=remove_tool_id)
-        sz = menu.sizeHint()
-        if global_pos is not None:
-            pt = QPoint(global_pos.x(), global_pos.y() - sz.height() - 6)
-        else:
-            anchor = self.camera_quick_bar
-            pt = anchor.mapToGlobal(QPoint(max(0, (anchor.width() - sz.width()) // 2), -sz.height() - 6))
-        screen = self.screen() or _win_attr("QApplication", QApplication).primaryScreen()
-        if screen is not None:
-            ag = screen.availableGeometry()
-            if pt.y() < ag.top() + 8:
-                if global_pos is not None:
-                    pt = QPoint(global_pos.x(), global_pos.y() + 6)
-                else:
-                    anchor = self.camera_quick_bar
-                    pt = anchor.mapToGlobal(QPoint(max(0, (anchor.width() - sz.width()) // 2), anchor.height() + 6))
-            px = max(ag.left() + 8, min(ag.right() - sz.width() - 8, pt.x()))
-            py = max(ag.top() + 8, min(ag.bottom() - sz.height() - 8, pt.y()))
-            pt = QPoint(px, py)
-        menu.exec(pt)
+        self._show_favorites_popover(global_pos, focus_tool_id=remove_tool_id)
 
     def _on_favorites_bar_context_menu(self, pos: QPoint) -> None:
-        self._show_favorites_menu(self.camera_quick_bar.mapToGlobal(pos))
+        self._show_favorites_popover(self.camera_quick_bar.mapToGlobal(pos))
 
     def _on_favorite_button_context_menu(self, btn: QPushButton, tool_id: str, pos: QPoint) -> None:
-        self._show_favorites_menu(btn.mapToGlobal(pos), remove_tool_id=tool_id)
+        self._show_favorites_popover(btn.mapToGlobal(pos), focus_tool_id=tool_id)
 
     def _show_doc_pill_menu(self) -> None:
         self._doc_menu.exec(self.btn_open.mapToGlobal(self.btn_open.rect().bottomLeft()))
@@ -2628,18 +2991,17 @@ class UiBuildersMixin:
         self.combo_texture.currentTextChanged.connect(self._on_display_control_changed)
         lay.addWidget(self.combo_texture)
 
-        # ---- Element Palette (unified 3-row card with live loaded-structure element dots) ----
-        lay.addWidget(self._reg_scale(SectionHeader("Palette")))
-        self.combo_palette = PaletteSwatchPicker()
-        self.combo_palette.setToolTip("Element color palette (Jmol standard or colorblind-safe Okabe-Ito / Tol Muted)")
+        # ---- Element Palette (managed in Settings; hidden backing picker keeps sessions/CLI/AI synced) ----
+        self.combo_palette = PaletteSwatchPicker(self)
+        self.combo_palette.setToolTip("Element color palette (configured in Settings)")
         self.combo_palette.currentTextChanged.connect(self._on_display_control_changed)
-        lay.addWidget(self.combo_palette)
+        self.combo_palette.hide()
 
         # ---- Representation ----
         lay.addWidget(self._reg_scale(SectionHeader("Representation")))
 
         self.combo_atom_style = SegmentedControl(
-            [("Van der Waals", "Van der Waals"), ("Ball and Stick", "Ball & Stick"), ("Licorice", "Licorice")]
+            [("Van der Waals", "Space-Filling"), ("Ball and Stick", "Ball & Stick"), ("Licorice", "Licorice")]
         )
         self.combo_atom_style.setCurrentText("Van der Waals")
         self.combo_atom_style.currentTextChanged.connect(self._on_atom_style_changed)
@@ -4091,9 +4453,23 @@ class UiBuildersMixin:
 
         cb_backdrop = _make_combo(["Dark", "White", "Transparent"])
         cb_save_bg = _make_combo(["Transparent", "Dark", "White"])
-        cb_atom_style = _make_combo(["Van der Waals", "Ball and Stick"])
+        cb_atom_style = QComboBox()
+        cb_atom_style.setMaxVisibleItems(8)
+        for a_key, a_lbl in (
+            ("Van der Waals", "Space-Filling"),
+            ("Ball and Stick", "Ball & Stick"),
+        ):
+            cb_atom_style.addItem(a_lbl, a_key)
         cb_texture = _make_combo(["Studio", "Chalk", "Flat", "Metallic", "Glossy"])
-        cb_palette = _make_combo(["jmol", "cpk", "okabe_ito", "tol_muted", "pastel"])
+        cb_palette = QComboBox()
+        cb_palette.setMaxVisibleItems(8)
+        for p_key, p_lbl in (
+            ("jmol", "Jmol (Standard CPK · ASE)"),
+            ("okabe_ito", "Okabe-Ito (Colorblind-safe)"),
+            ("tol_muted", "Tol Muted (Academic Muted)"),
+        ):
+            cb_palette.addItem(p_lbl, p_key)
+        cb_palette.setToolTip("Default element color palette applied when no companion .style.json overrides colors")
         cb_res = _make_combo(list(JOURNAL_PRESETS.keys()))
         sp_samples = QSpinBox()
         sp_samples.setRange(1, 512)
@@ -4117,6 +4493,29 @@ class UiBuildersMixin:
             grid.addWidget(w_ctrl, r_idx, 1)
         grid.setColumnStretch(1, 1)
         dl.addLayout(grid)
+
+        # Live interactive palette swatch preview right inside Settings
+        dlg_palette_picker = PaletteSwatchPicker(def_card)
+        dlg_palette_picker.set_ui_scale(getattr(self, "_ui_scale", 1.0))
+        if hasattr(self, "combo_palette") and getattr(self.combo_palette, "_symbols", None):
+            dlg_palette_picker.set_structure_symbols(list(self.combo_palette._symbols))
+
+        def _sync_cb_to_swatch(_idx: int = -1) -> None:
+            pk = str(cb_palette.currentData() or "jmol")
+            dlg_palette_picker.blockSignals(True)
+            dlg_palette_picker.setCurrentText(pk)
+            dlg_palette_picker.blockSignals(False)
+
+        def _sync_swatch_to_cb(pk: str) -> None:
+            idx_p = cb_palette.findData(str(pk or "jmol").strip().lower())
+            if idx_p >= 0:
+                cb_palette.blockSignals(True)
+                cb_palette.setCurrentIndex(idx_p)
+                cb_palette.blockSignals(False)
+
+        cb_palette.currentIndexChanged.connect(_sync_cb_to_swatch)
+        dlg_palette_picker.currentTextChanged.connect(_sync_swatch_to_cb)
+        dl.addWidget(dlg_palette_picker)
 
         chk_cell = QCheckBox("Crystal Lattice")
         chk_axes = QCheckBox("Ref Axes")
@@ -4150,15 +4549,20 @@ class UiBuildersMixin:
             for cb, k in (
                 (cb_backdrop, "backdrop"),
                 (cb_save_bg, "save_bg"),
-                (cb_atom_style, "atom_style"),
                 (cb_texture, "texture"),
-                (cb_palette, "palette"),
                 (cb_res, "resolution_preset"),
                 (cb_traj_bond_mode, "traj_bond_mode"),
             ):
                 val = str(src.get(k, "")).strip()
                 if val and cb.findText(val) >= 0:
                     cb.setCurrentText(val)
+            as_val = str(src.get("atom_style", "Van der Waals") or "Van der Waals").strip()
+            as_idx = cb_atom_style.findData(as_val)
+            cb_atom_style.setCurrentIndex(as_idx if as_idx >= 0 else 0)
+            pal_val = str(src.get("palette", "jmol") or "jmol").strip().lower()
+            pal_idx = cb_palette.findData(pal_val)
+            cb_palette.setCurrentIndex(pal_idx if pal_idx >= 0 else 0)
+            _sync_cb_to_swatch()
             sp_samples.setValue(max(1, min(512, int(src.get("samples", 64)))))
             chk_cell.setChecked(bool(src.get("show_cell", True)))
             chk_axes.setChecked(bool(src.get("show_axes", True)))
@@ -4174,9 +4578,9 @@ class UiBuildersMixin:
                 "show_fps_overlay": bool(chk_show_fps_overlay.isChecked()),
                 "backdrop": cb_backdrop.currentText(),
                 "save_bg": cb_save_bg.currentText(),
-                "atom_style": cb_atom_style.currentText(),
+                "atom_style": str(cb_atom_style.currentData() or "Van der Waals"),
                 "texture": cb_texture.currentText(),
-                "palette": cb_palette.currentText(),
+                "palette": str(cb_palette.currentData() or "jmol"),
                 "resolution_preset": cb_res.currentText(),
                 "samples": int(sp_samples.value()),
                 "show_cell": bool(chk_cell.isChecked()),

@@ -1361,7 +1361,19 @@ class ViewportScene:
             if np.any(eff_st_bool):
                 vdw_mask = eff_st_bool
         elif global_atom_style == "vdw" and n_atoms > 0:
-            vdw_mask = np.ones(n_atoms, dtype=bool)
+            # Pure VdW suppresses implicit bonds unless the user/style explicitly enabled auto/table bonds
+            raw_b_mode = str(
+                (style.get("bonds") or {}).get("mode", "none")
+                if bonds_mode in (None, "", "style")
+                else bonds_mode
+            ).strip().lower()
+            raw_b_enabled = bool((style.get("bonds") or {}).get("enabled", True))
+            explicit_vdw_bonds = (
+                (bonds_mode is not None and bonds_mode not in ("", "style", "none"))
+                or (bonds_mode in (None, "", "style") and raw_b_enabled and raw_b_mode in ("auto", "table"))
+            )
+            if not explicit_vdw_bonds:
+                vdw_mask = np.ones(n_atoms, dtype=bool)
 
         bond_cfg = dict(style.get("bonds", {}))
         if bonds_mode and bonds_mode != "style":

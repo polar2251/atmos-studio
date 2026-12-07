@@ -1831,10 +1831,22 @@ def build_scene(
         bond_cfg,
         ghost_start_index=int(ghost_start) if ghost_start is not None else None,
     )
-    if any(st == "vdw" for st in eff_atom_styles):
+    has_any_style_override = any(atom_style_overrides)
+    if has_any_style_override and any(st == "vdw" for st in eff_atom_styles):
         bond_pairs = [
             (i, j) for (i, j) in bond_pairs if not (eff_atom_styles[i] == "vdw" and eff_atom_styles[j] == "vdw")
         ]
+    elif (not has_any_style_override) and global_atom_style == "vdw":
+        explicit_vdw_bonds = (
+            (bonds_mode_override is not None and bonds_mode_override not in ("", "style", "none"))
+            or (
+                bonds_mode_override in (None, "", "style")
+                and bool(bond_cfg.get("enabled", True))
+                and str(bond_cfg.get("mode", "none")).strip().lower() in ("auto", "table")
+            )
+        )
+        if not explicit_vdw_bonds:
+            bond_pairs = []
     b_rad = float(bond_cfg.get("radius", 0.12))
     b_seg = int(bond_cfg.get("segments", 14))
     b_smooth = bool(bond_cfg.get("smooth", True))
