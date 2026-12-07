@@ -5300,7 +5300,7 @@ class TestQtGui(unittest.TestCase):
             model = win.atom_list.model()
             self.assertEqual(model.columnCount(), 4)
             headers = [str(model.headerData(c, Qt.Orientation.Horizontal)) for c in range(4)]
-            self.assertEqual(headers, ["Atom", "X (Å)", "Y (Å)", "Z (Å)"])
+            self.assertEqual(headers, ["Atom ▾", "X (Å)", "Y (Å)", "Z (Å)"])
             self.assertEqual(str(model.index(0, 0).data()), "Pt1")
             self.assertEqual(str(model.index(0, 1).data()), "0.00")
             self.assertEqual(str(model.index(0, 2).data()), "1.25")
@@ -5309,11 +5309,21 @@ class TestQtGui(unittest.TestCase):
             win.seg_atom_coords.setCurrentText("fractional")
             self.app.processEvents()
             frac_headers = [str(model.headerData(c, Qt.Orientation.Horizontal)) for c in range(4)]
-            self.assertEqual(frac_headers, ["Atom", "a", "b", "c"])
+            self.assertEqual(frac_headers, ["Atom ▾", "a", "b", "c"])
             self.assertEqual(str(model.index(1, 0).data()), "C2")
             self.assertEqual(str(model.index(1, 1).data()), "0.2500")
             self.assertEqual(str(model.index(1, 2).data()), "0.5000")
             self.assertEqual(str(model.index(1, 3).data()), "0.2000")
+
+            # Element filter on Atom ▾ header filters rows while preserving real atom indices
+            win.atom_list.set_element_filter("C")
+            self.assertEqual(win.atom_list.count(), 1)
+            self.assertEqual(str(model.headerData(0, Qt.Orientation.Horizontal)), "C (1) ▾")
+            self.assertEqual(str(model.index(0, 0).data()), "C2")
+            win.atom_list.set_selected_rows({1})
+            self.assertEqual(win.atom_list.selected_rows(), {1})
+            win.atom_list.set_element_filter(None)
+            self.assertEqual(win.atom_list.count(), 3)
 
             # Non-periodic structure shows dash placeholder in fractional mode
             win.atom_list.set_atoms(["H", "O"], [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]], cell=None)

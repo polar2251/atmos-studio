@@ -919,7 +919,7 @@ QTableView#AtomCoordTable {{
     border-radius: {max(6, int(round(8 * s)))}px;
     gridline-color: rgba(255, 255, 255, 0.07);
     outline: 0px;
-    font-size: {t["font_muted"]}px;
+    font-size: {t["font_control"]}px;
     selection-background-color: {PALETTE["hover_band_strong"]};
     selection-color: #FFFFFF;
 }}
@@ -945,13 +945,18 @@ QTableView#AtomCoordTable::item:selected:hover {{
 
 QTableView#AtomCoordTable QHeaderView::section {{
     background-color: {PALETTE["card"]};
-    color: {PALETTE["text_muted"]};
+    color: {PALETTE["text"]};
     border: none;
     border-right: 1px solid rgba(255, 255, 255, 0.07);
     border-bottom: 1px solid rgba(255, 255, 255, 0.10);
-    padding: 4px 5px;
-    font-size: {t["font_micro"]}px;
+    padding: 5px 6px;
+    font-size: {t["font_control"]}px;
     font-weight: 600;
+}}
+
+QTableView#AtomCoordTable QHeaderView::section:hover {{
+    background-color: {PALETTE["surface_hover"]};
+    color: #FFFFFF;
 }}
 
 QTableView#AtomCoordTable QHeaderView::section:last {{
