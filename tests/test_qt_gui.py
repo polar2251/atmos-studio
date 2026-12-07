@@ -85,13 +85,13 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Welcome screen has zero quick-start pills + Built-in Examples menu (12) + live OpenGL 4-atom emblem
+            # 1. Welcome screen has zero quick-start pills + Built-in Examples menu (6 curated) + live OpenGL 4-atom emblem
             self.assertIs(win.canvas_stack.currentWidget(), win.welcome_widget)
             self.assertEqual(len(win.welcome_widget.sample_buttons), 0)
-            self.assertEqual(len(win._example_actions), 12)
+            self.assertEqual(len(win._example_actions), 6)
             self.assertEqual(
                 [a.text() for a in list(win._example_actions.values())[:3]],
-                ["Cu Bulk", "Water Box", "CO / Pt(111)"],
+                ["Li2MnO3 · Polyhedra", "CO/Pt(111) · Δρ", "CO/Pt(111) · Forces"],
             )
             self.assertEqual(win.combo_backdrop.currentText(), "Dark")
             self.assertEqual(win.combo_save_bg.currentText(), "Transparent")
@@ -1425,11 +1425,18 @@ class TestQtGui(unittest.TestCase):
         win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
         win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
         try:
-            # 1. Built-in Examples menu (12) + clean Welcome screen (0 quick pills)
-            self.assertEqual(len(win._example_actions), 12)
+            # 1. Built-in Examples menu (6 curated) + clean Welcome screen (0 quick pills)
+            self.assertEqual(len(win._example_actions), 6)
             self.assertEqual(len(win.welcome_widget.sample_buttons), 0)
             example_labels = [act.text() for act in win._example_actions.values()]
-            for expected_lbl in ("Cu Bulk", "Water Box", "CO / Pt(111)", "BaTiO3 Crystal", "Fe-O Forces", "NEB Traj (5f)"):
+            for expected_lbl in (
+                "Li2MnO3 · Polyhedra",
+                "CO/Pt(111) · Δρ",
+                "CO/Pt(111) · Forces",
+                "Co-N4 SAC · Emitter",
+                "NEB Trajectory (5f)",
+                "Cu Bulk · Cutaway",
+            ):
                 self.assertIn(expected_lbl, example_labels)
 
             win.load_builtin_sample("fe_forces_mag", apply_preset=True)
@@ -1612,7 +1619,7 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.tabs.count(), 5)
             self.assertEqual(win.tabs.tabText(4), "Render")
             self.assertEqual(win._examples_tab_idx, -1)
-            self.assertEqual(len(win._example_actions), 12)
+            self.assertEqual(len(win._example_actions), 6)
             self.assertTrue(hasattr(win, "btn_settings"))
 
             # Legacy examples tab APIs remain safe no-ops/fallbacks while Examples live in DocumentPillButton & Welcome
@@ -2674,13 +2681,17 @@ class TestQtGui(unittest.TestCase):
             if e_hex.startswith("#") and len(e_hex) == 7:
                 er, eg, eb = _hex_to_rgb01(e_hex)
             else:
-                er, eg, eb = min(1.0, pr + 0.18), min(1.0, pg + 0.18), min(1.0, pb + 0.18)
-            l_rows = []
-            for e in poly["edges"]:
-                a, b = vs[e[0]], vs[e[1]]
-                l_rows.append([a[0], a[1], a[2], er, eg, eb, 0.72])
-                l_rows.append([b[0], b[1], b[2], er, eg, eb, 0.72])
-            return np.asarray(p_rows, dtype=np.float32), np.asarray(l_rows, dtype=np.float32)
+                er, eg, eb = pr * 0.45, pg * 0.45, pb * 0.45
+            edge_rad = float(poly.get("edge_radius", 0.035))
+            e_starts = np.asarray([vs[e[0]] for e in poly["edges"]], dtype=np.float64)
+            e_ends = np.asarray([vs[e[1]] for e in poly["edges"]], dtype=np.float64)
+            poly_org = np.mean(e_starts, axis=0, dtype=np.float64)
+            c_rows = np.empty((len(e_starts), 10), dtype=np.float32)
+            c_rows[:, 0:3] = (e_starts - poly_org).astype(np.float32)
+            c_rows[:, 3:6] = (e_ends - poly_org).astype(np.float32)
+            c_rows[:, 6] = edge_rad
+            c_rows[:, 7:10] = (er, eg, eb)
+            return np.asarray(p_rows, dtype=np.float32), c_rows
 
         uploaded: dict[int, np.ndarray] = {}
 
@@ -2724,7 +2735,7 @@ class TestQtGui(unittest.TestCase):
                 uploaded.clear()
                 with patch.object(glv_mod, "gl", _CaptureGL):
                     vp._gl_ready = True
-                    vp._vbo_lines = 201
+                    vp._vbo_poly_cyl = 201
                     vp._vbo_poly = 202
                     vp.set_scene(scene)
                     vp._upload_scene_buffers()
@@ -2763,7 +2774,7 @@ class TestQtGui(unittest.TestCase):
             uploaded.clear()
             with patch.object(glv_mod, "gl", _CaptureGL):
                 vp._gl_ready = True
-                vp._vbo_lines = 201
+                vp._vbo_poly_cyl = 201
                 vp._vbo_poly = 202
                 vp.set_scene(scene_nd)
                 vp._upload_scene_buffers()
@@ -2773,8 +2784,8 @@ class TestQtGui(unittest.TestCase):
             np.testing.assert_allclose(got_nd[:, :, 6:10], ref_nd[:, :, 6:10], atol=1e-6)
             np.testing.assert_allclose(uploaded[201], ref_l_nd, atol=1e-5)
         finally:
-            vp._vbo_lines = vp._vbo_poly = 0
-            vp._vbo_lines_cap = vp._vbo_poly_cap = 0
+            vp._vbo_poly_cyl = vp._vbo_lines = vp._vbo_poly = 0
+            vp._vbo_poly_cyl_cap = vp._vbo_lines_cap = vp._vbo_poly_cap = 0
             vp._gl_ready = False
             vp._uniform_locs.clear()
             vp.close()
@@ -2962,12 +2973,12 @@ class TestQtGui(unittest.TestCase):
 
         handle_attrs = (
             "_vao_sphere", "_vao_sphere_trans", "_vao_bond", "_vao_bond_trans",
-            "_vao_lines", "_vao_poly", "_vao_bg", "_vao_glow",
+            "_vao_lines", "_vao_poly", "_vao_poly_cyl", "_vao_cell_cyl", "_vao_bg", "_vao_glow",
             "_vbo_sphere", "_vbo_sphere_trans", "_vbo_bond", "_vbo_bond_trans",
-            "_vbo_lines", "_vbo_poly", "_vbo_glow",
+            "_vbo_lines", "_vbo_poly", "_vbo_poly_cyl", "_vbo_cell_cyl", "_vbo_glow",
             "_vbo_sphere_cap", "_vbo_sphere_trans_cap",
             "_vbo_bond_cap", "_vbo_bond_trans_cap",
-            "_vbo_lines_cap", "_vbo_poly_cap", "_vbo_glow_cap",
+            "_vbo_lines_cap", "_vbo_poly_cap", "_vbo_poly_cyl_cap", "_vbo_cell_cyl_cap", "_vbo_glow_cap",
             "_fbo_dof", "_tex_dof_color", "_tex_dof_depth",
             "_fbo_coc", "_tex_coc_tile", "_tex_custom_bg",
             "_prog_sphere", "_prog_bond", "_prog_flat", "_prog_poly",
@@ -3973,7 +3984,7 @@ class TestQtGui(unittest.TestCase):
                 [lbl for _i, lbl, _t in win.top_mode_bar._all_items],
                 ["Appearance", "Lighting", "Selection", "Render", "Agent"],
             )
-            self.assertEqual(len(win._example_actions), 12)
+            self.assertEqual(len(win._example_actions), 6)
             self.assertEqual(len(win.welcome_widget.sample_buttons), 0)
 
             # Triggering a Built-in Examples menu action loads the sample directly
@@ -4860,31 +4871,44 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(win._inspector_open)
             self.assertTrue(_process_until(self.app, lambda: not win.sidebar.isHidden(), timeout_s=2.0))
 
-            # 7. TradingView-style customizable bottom Favorites toolbar + QSettings persistence
+            # 7. TradingView-style customizable bottom Favorites toolbar (right-click context menu, no star button) + QSettings persistence
             from atmos_studio.qt_gui.ui_builders import DEFAULT_FAVORITE_TOOLBAR_IDS
 
             self.assertEqual(list(win._favorite_toolbar_ids), list(DEFAULT_FAVORITE_TOOLBAR_IDS))
             self.assertIn("a", win.cam_quick_buttons)
             self.assertIn("Fit", win.cam_quick_buttons)
-            self.assertTrue(hasattr(win, "btn_favorites_customize"))
+            self.assertFalse(hasattr(win, "btn_favorites_customize"))
+            self.assertEqual(win.camera_quick_bar.contextMenuPolicy(), Qt.ContextMenuPolicy.CustomContextMenu)
+            self.assertEqual(win.cam_quick_buttons["a"].contextMenuPolicy(), Qt.ContextMenuPolicy.CustomContextMenu)
 
-            # Star Bokeh & Legend, unstar b while toolbar is VISIBLE -> all remaining buttons MUST stay visible!
+            # Star Bokeh, Legend, Vectors, Isosurface; unstar b while toolbar is VISIBLE -> remaining buttons stay visible!
             win._clear_selection()
             self.app.processEvents()
             self.assertFalse(win.camera_quick_bar.isHidden())
             win.toggle_favorite_tool("toggle_bokeh", True, persist=True)
             win.toggle_favorite_tool("toggle_legend", True, persist=True)
+            win.toggle_favorite_tool("toggle_vectors", True, persist=True)
+            win.toggle_favorite_tool("toggle_isosurface", True, persist=True)
             win.toggle_favorite_tool("cam_b", False, persist=True)
             self.app.processEvents()
             self.assertIn("Bokeh", win.cam_quick_buttons)
             self.assertIn("Legend", win.cam_quick_buttons)
+            self.assertIn("Vectors", win.cam_quick_buttons)
+            self.assertIn("Isosurface", win.cam_quick_buttons)
             self.assertNotIn("b", win.cam_quick_buttons)
             self.assertFalse(win.camera_quick_bar.isHidden())
-            self.assertFalse(win.btn_favorites_customize.isHidden())
             for lbl_b, btn_b in win.cam_quick_buttons.items():
                 self.assertFalse(btn_b.isHidden(), f"Favorite button '{lbl_b}' stayed hidden after live rebuild")
+                self.assertEqual(btn_b.contextMenuPolicy(), Qt.ContextMenuPolicy.CustomContextMenu)
             self.assertTrue(win.cam_quick_buttons["Bokeh"].isCheckable())
             self.assertEqual(win.cam_quick_buttons["Bokeh"].isChecked(), win.chk_dof.isChecked())
+            self.assertTrue(win.cam_quick_buttons["Vectors"].isCheckable())
+            self.assertTrue(win.cam_quick_buttons["Isosurface"].isCheckable())
+            # Clicking Isosurface favorite when chk_iso_enabled is disabled safely no-ops without toggling
+            win.chk_iso_enabled.setEnabled(False)
+            win.cam_quick_buttons["Isosurface"].click()
+            self.app.processEvents()
+            self.assertFalse(win.chk_iso_enabled.isChecked())
 
             # Dragging the floating toolbar repositions it & persists via QSettings
             orig_pos = win.camera_quick_bar.pos()
@@ -4908,12 +4932,28 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.chk_show_legend.isChecked(), not prev_leg)
             self.assertEqual(win.cam_quick_buttons["Legend"].isChecked(), not prev_leg)
 
-            # Star menu exposes Reset Default Favorites and Reset Toolbar Position
+            # Right-click context menu exposes Vectors, Isosurface, per-button Remove action, Reset Defaults, and Viewport submenu
             fav_menu = win._build_favorites_menu()
+            fav_texts = [a.text() for a in fav_menu.actions()]
+            self.assertTrue(any("Vectors" in t for t in fav_texts))
+            self.assertTrue(any("Isosurface" in t for t in fav_texts))
             reset_acts = [a for a in fav_menu.actions() if a.text() == "Reset Default Favorites"]
             self.assertEqual(len(reset_acts), 1)
             reset_pos_acts = [a for a in fav_menu.actions() if a.text() == "Reset Toolbar Position"]
             self.assertEqual(len(reset_pos_acts), 1)
+
+            btn_fav_menu = win._build_favorites_menu(remove_tool_id="cam_a")
+            self.assertTrue(btn_fav_menu.actions()[0].text().startswith("Remove 'a' from Favorites"))
+            btn_fav_menu.actions()[0].trigger()
+            self.app.processEvents()
+            self.assertNotIn("cam_a", win._favorite_toolbar_ids)
+            self.assertNotIn("a", win.cam_quick_buttons)
+
+            vp_ctx_menu = win._build_viewport_context_menu(QPoint(10, 10))
+            self.assertTrue(
+                any(a.text() == "Customize Favorites Toolbar..." for a in vp_ctx_menu.actions()),
+                "Viewport right-click menu missing Customize Favorites Toolbar... submenu",
+            )
 
             # Verify QSettings round-trip of custom favorite toolbar IDs and dragged position
             win2 = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)

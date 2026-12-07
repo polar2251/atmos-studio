@@ -171,6 +171,7 @@ class RenderControllerMixin:
             for m in (sc.get("isosurfaces") or [])
             if isinstance(m, dict)
         ]
+        show_atoms_val = bool(self.chk_show_atoms.isChecked()) if hasattr(self, "chk_show_atoms") else True
         geom_payload = [
             self._structure_version,
             str(base_style_path),
@@ -189,6 +190,7 @@ class RenderControllerMixin:
             b_mode,
             b_col,
             round(r_scale, 4),
+            show_atoms_val,
             bool(show_cell),
             dark_cell,
             crop_z,
@@ -211,6 +213,8 @@ class RenderControllerMixin:
         if self._structure_cache is None:
             return None
         snap = dict(self._structure_cache)
+        if hasattr(self, "chk_show_atoms"):
+            snap["show_atoms"] = bool(self.chk_show_atoms.isChecked())
         for key in ("alphas", "colors"):
             val = snap.get(key)
             if isinstance(val, list):
@@ -460,7 +464,10 @@ class RenderControllerMixin:
             tmp_sfd, tmp_sname = tempfile.mkstemp(prefix="atomic_qt_struct_", suffix=".json")
             os.close(tmp_sfd)
             spath = Path(tmp_sname)
-            spath.write_text(json.dumps(self._structure_cache), encoding="utf-8")
+            struct_out = dict(self._structure_cache)
+            if hasattr(self, "chk_show_atoms"):
+                struct_out["show_atoms"] = bool(self.chk_show_atoms.isChecked())
+            spath.write_text(json.dumps(struct_out), encoding="utf-8")
             self._temp_view_files.append(spath)
             eff_input = str(spath)
             eff_rep = (1, 1, 1)

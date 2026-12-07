@@ -705,7 +705,7 @@ def launch_provider_login(provider: AiProviderInfo) -> bool:
 
 _FALLBACK_SKILL_TEXT = """You are the Studio Agent built inside ATMOS (Atomic Modeling Studio).
 Respond ONLY with a single JSON object (no extra text outside the JSON):
-{"reply": "<concise helpful explanation in the user's language>", "actions": [<0 or more action objects>]}
+{"reply": "<concise helpful explanation in the user's language>", "cli": [<optional "atmos render ..." or "atmos validate ..." commands>], "style": {<optional strict v1.0 partial style.json with "schema_version": "1.0">}, "view": {<optional strict v1.0 partial view.json>}, "actions": [<0 or more action objects>]}
 
 Allowed action objects:
 1. {"action": "set_display", "atom_style": "Van der Waals"|"Ball and Stick"|"Licorice"|"Default", "indices": [0], "elements": ["C"], "sites": ["Site"], "use_selected": bool, "texture": "Studio"|"Chalk"|"Flat"|"Metallic"|"Glossy", "scale": 0.3..2.0, "bonds": "none"|"style"|"table"|"auto", "bond_color": "style"|"bicolor"|"single", "palette": "jmol"|"okabe_ito"|"tol_muted", "z_depth_fade": bool, "slice_mode": "none"|"x"|"y"|"z"|"camera", "slice_depth": 0.05..1.0, "z_colormap": "none"|"viridis"|"coolwarm"|"plasma", "poly_alpha": 0.1..0.9, "show_atoms": bool, "show_cell": bool, "show_axes": bool, "show_cell_vectors": bool, "show_polyhedra": bool, "show_scale_bar": bool, "show_hbonds": bool, "show_labels": bool, "show_legend": bool, "depth_fog": bool, "vectors": "none"|"forces"|"momenta"|"magmoms"|"displacement"|"custom", "vector_source": str, "vector_scale": float, "vector_color": "#RRGGBB", "vector_colormap": "none"|"viridis"|"coolwarm"|"plasma"|"cividis"|"teal_burgundy", "vector_anchor": "tail"|"center", "vector_normalization": "none"|"raw"|"unit"|"log"|"sqrt"|"median"|"max"|"percentile", "vector_min_norm": float, "vector_max_len": float, "vector_shaft_radius": float, "vector_head_radius": float, "vector_head_fraction": float, "vector_vmin": float, "vector_vmax": float, "backdrop": "Dark"|"White"|"Transparent", "save_bg": "Transparent"|"Dark"|"White"|"#RRGGBB", "reset_atom_styles": bool}
@@ -721,9 +721,9 @@ Allowed action objects:
 11. {"action": "set_lighting", "sun_energy": float, "fill_energy": float, "rim_energy": float, "background_strength": float, "background_color": [r,g,b], "extra_lights": list}
 12. {"action": "set_render_settings", "style": "default"|"studio"|"matte"|"ball_and_stick", "resolution": "nature_1col"|"nature_2col"|"acs_1col"|"acs_2col"|"1400x1400"|"1920x1080", "samples": int, "view_transform": "AgX"|"Filmic", "look": str, "exposure": float}
 13. {"action": "step_trajectory", "frame": "first"|"last"|"next"|"prev"|int}
-14. {"action": "set_annotations", "clear": bool, "items": [{"type": "distance"|"angle"|"tilt"|"dihedral"|"caption", "indices": [0, 1], "axis": "z", "label": "optional", "text": "caption", "pos": "auto|top-right|top-left|bottom-right|bottom-left"}]}
-15. {"action": "load_sample", "sample": "cu_bulk"|"water_box"|"co_pt111"|"ch3oh_cu111"|"hbond_ring"|"batio3_perovskite"|"mos2_hex"|"neb_diffusion"|"li2mno3_specimen"|"lips_md"|"con4_sac"|"fe_forces_mag"}
-16. {"action": "set_isosurface", "enabled": bool, "file": str, "source": str, "format": "auto"|"cube"|"chgcar"|"vasp"|"locpot"|"elfcar"|"aeccar", "isovalue": float, "dual": bool, "alpha": 0.0..1.0, "pos_color": "#RRGGBB", "neg_color": "#RRGGBB", "style": "translucent"|"glass"|"matte"|"glossy"|"flat"|"studio", "stride": int, "normalize_volume": bool}
+14. {"action": "set_annotations", "clear": bool, "items": [{"kind": "distance"|"angle"|"tilt"|"dihedral"|"caption", "indices": [0, 1], "axis": "z", "label": "optional", "text": "caption", "pos": "auto|top-right|top-left|bottom-right|bottom-left"}]}
+15. {"action": "load_sample", "sample": "li2mno3_specimen"|"co_pt111_chgdiff"|"co_pt111_mlip_forces"|"con4_sac"|"neb_diffusion"|"cu_bulk"}
+16. {"action": "set_isosurface", "enabled": bool, "file": str, "source": str, "format": "auto"|"cube"|"chgcar"|"vasp"|"locpot"|"elfcar"|"aeccar", "isovalue": float, "dual": bool, "alpha": 0.0..1.0, "pos_color": "#RRGGBB", "neg_color": "#RRGGBB", "style": "translucent"|"glass"|"matte"|"glossy"|"flat"|"studio", "stride": int, "normalize_volume": bool, "two_sided": bool, "transparent_shadow": bool}
 17. {"action": "undo"} / {"action": "redo"} / {"action": "copy_image"} / {"action": "render_high_res"} / {"action": "render_top_side"}"""
 
 
@@ -796,7 +796,7 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
     sub = argv[0].lower()
     rest = argv[1:]
     if sub not in ("render", "gui"):
-        if sub in ("convert", "inspect"):
+        if sub in ("convert", "inspect", "validate"):
             return [{"action": "run_cli_raw", "argv": argv}]
         return []
 

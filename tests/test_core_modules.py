@@ -1193,6 +1193,62 @@ class TestCoreModules(unittest.TestCase):
                 release_ensure.set()
                 worker.stop()
 
+    def test_skill_parity_validate_cli_and_slash_commands(self) -> None:
+        import hashlib
+        from pathlib import Path
+        from atmos_studio import core
+
+        root = Path(__file__).resolve().parents[1]
+        root_skill = root / "skills" / "atmos" / "SKILL.md"
+        pkg_skill = root / "atmos_studio" / "skills" / "atmos" / "SKILL.md"
+        self.assertTrue(root_skill.is_file())
+        self.assertTrue(pkg_skill.is_file())
+        h1 = hashlib.sha256(root_skill.read_bytes()).hexdigest()
+        h2 = hashlib.sha256(pkg_skill.read_bytes()).hexdigest()
+        self.assertEqual(h1, h2, "Root and packaged SKILL.md must be byte-identical")
+
+        skill_txt = root_skill.read_text(encoding="utf-8")
+        for needle in (
+            "atmos validate",
+            '"schema_version": "1.0"',
+            '"kind"',
+            '"axes"',
+            '"scale_bar"',
+            '"legend"',
+            '"labels"',
+            "dof_enabled",
+            "world",
+            "--vectors",
+            "--vector-colormap",
+            "--isosurface",
+            "--iso-dual",
+            "set_isosurface",
+            "co_pt111_chgdiff",
+            "co_pt111_mlip_forces",
+        ):
+            self.assertIn(needle, skill_txt)
+
+        # translate_cli_to_actions handles atmos validate cleanly via run_cli_raw
+        self.assertEqual(
+            core.translate_cli_to_actions("atmos validate --strict foo.style.json"),
+            [{"action": "run_cli_raw", "argv": ["validate", "--strict", "foo.style.json"]}],
+        )
+
+        # _FALLBACK_SKILL_TEXT reflects v1.0 schema and curated 6 sample keys
+        from atmos_studio.core import ai_copilot
+        self.assertIn("atmos validate", ai_copilot._FALLBACK_SKILL_TEXT)
+        self.assertIn("co_pt111_chgdiff", ai_copilot._FALLBACK_SKILL_TEXT)
+        self.assertIn("co_pt111_mlip_forces", ai_copilot._FALLBACK_SKILL_TEXT)
+        self.assertIn('"kind"', ai_copilot._FALLBACK_SKILL_TEXT)
+
+        # AGENT_SLASH_COMMANDS exposes /vectors, /isosurface, /validate
+        from atmos_studio.qt_gui.ui_builders import AGENT_SLASH_COMMANDS
+        cmds = {c: (d, t) for c, d, t in AGENT_SLASH_COMMANDS}
+        for k in ("/vectors", "/isosurface", "/validate"):
+            self.assertIn(k, cmds)
+            self.assertTrue(bool(cmds[k][0].strip()))
+            self.assertTrue(bool(cmds[k][1].strip()))
+
 
 if __name__ == "__main__":
     unittest.main()

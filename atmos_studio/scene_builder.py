@@ -831,6 +831,24 @@ def resolve_preset_orientation(
     raise ValueError(f"Unknown view preset {preset!r}. Expected one of {VIEW_PRESETS}.")
 
 
+def _collect_extra_framing_vectors(
+    polyhedra: list[dict[str, Any]] | None,
+    isosurfaces: list[dict[str, Any]] | None,
+) -> list[Vector]:
+    extra: list[Vector] = []
+    for coll in (polyhedra or (), isosurfaces or ()):
+        for item in coll:
+            if not isinstance(item, dict):
+                continue
+            verts = item.get("vertices")
+            if verts is None:
+                continue
+            for v in verts:
+                if len(v) >= 3:
+                    extra.append(Vector((float(v[0]), float(v[1]), float(v[2]))))
+    return extra
+
+
 def compute_framing_points(
     positions: list[Vector],
     radii: list[float],
@@ -838,12 +856,16 @@ def compute_framing_points(
     origin: Vector,
     cell_vecs: list[Vector],
     crop_z: tuple[float, float] | None,
+    *,
+    show_atoms: bool = True,
+    polyhedra: list[dict[str, Any]] | None = None,
+    isosurfaces: list[dict[str, Any]] | None = None,
 ) -> tuple[Vector, list[Vector]]:
-    """Compute target center and 8 bounding points for orthographic framing."""
+    """Compute target center and 8 bounding points for orthographic/perspective framing."""
     if has_cell:
         a, b, c = cell_vecs
         corners = compute_cell_corners(origin, cell_vecs)
-        if crop_z is not None and positions:
+        if crop_z is not None and show_atoms and positions:
             pad_bot, pad_top = crop_z
             zs = [p.z for p in positions]
             zmin = min(zs) - pad_bot
@@ -858,35 +880,33 @@ def compute_framing_points(
             target = sum(pts_frame, Vector((0.0, 0.0, 0.0))) * (1.0 / len(pts_frame))
             return target, pts_frame
         target = origin + 0.5 * (a + b + c)
-        pts_frame = list(corners)
-        if positions:
-            xs_a = [p.x - r for p, r in zip(positions, radii)] + [p.x + r for p, r in zip(positions, radii)]
-            ys_a = [p.y - r for p, r in zip(positions, radii)] + [p.y + r for p, r in zip(positions, radii)]
-            zs_a = [p.z - r for p, r in zip(positions, radii)] + [p.z + r for p, r in zip(positions, radii)]
-            ax0, ax1 = min(xs_a), max(xs_a)
-            ay0, ay1 = min(ys_a), max(ys_a)
-            az0, az1 = min(zs_a), max(zs_a)
-            pts_frame.extend(
-                Vector((px, py, pz))
-                for px in (ax0, ax1)
-                for py in (ay0, ay1)
-                for pz in (az0, az1)
-            )
-        return target, pts_frame
+        return target, list(corners)
 
-    if not positions:
+    xs: list[float] = []
+    ys: list[float] = []
+    zs: list[float] = []
+    if show_atoms and positions:
+        xs.extend(p.x - r for p, r in zip(positions, radii))
+        xs.extend(p.x + r for p, r in zip(positions, radii))
+        ys.extend(p.y - r for p, r in zip(positions, radii))
+        ys.extend(p.y + r for p, r in zip(positions, radii))
+        if crop_z is not None:
+            raw_zs = [p.z for p in positions]
+            zs.extend([min(raw_zs) - crop_z[0], max(raw_zs) + crop_z[1]])
+        else:
+            zs.extend(p.z - r for p, r in zip(positions, radii))
+            zs.extend(p.z + r for p, r in zip(positions, radii))
+    for ev in _collect_extra_framing_vectors(polyhedra, isosurfaces):
+        xs.append(ev.x)
+        ys.append(ev.y)
+        zs.append(ev.z)
+
+    if not xs:
         return Vector((0.0, 0.0, 0.0)), [Vector((0.0, 0.0, 0.0))]
 
-    xs = [p.x - r for p, r in zip(positions, radii)] + [p.x + r for p, r in zip(positions, radii)]
-    ys = [p.y - r for p, r in zip(positions, radii)] + [p.y + r for p, r in zip(positions, radii)]
-    zs = [p.z - r for p, r in zip(positions, radii)] + [p.z + r for p, r in zip(positions, radii)]
     xmin, xmax = min(xs), max(xs)
     ymin, ymax = min(ys), max(ys)
     zmin, zmax = min(zs), max(zs)
-    if crop_z is not None:
-        raw_zs = [p.z for p in positions]
-        zmin = min(raw_zs) - crop_z[0]
-        zmax = max(raw_zs) + crop_z[1]
     target = Vector((0.5 * (xmin + xmax), 0.5 * (ymin + ymax), 0.5 * (zmin + zmax)))
     pts_frame = [
         Vector((px, py, pz))
@@ -906,6 +926,10 @@ def fit_camera_to_points(
     margin: float = 1.08,
     base_distance: float = 200.0,
     base_clip_end: float = 1000.0,
+    *,
+    atom_spheres: tuple[list[Vector], list[float]] | None = None,
+    extra_points: list[Vector] | None = None,
+    crop_z: tuple[float, float] | None = None,
 ) -> None:
     """Position camera along ``rot_quat`` looking at ``target`` and fit ORTHO scale or PERSP distance."""
     view_dir = (rot_quat @ Vector((0.0, 0.0, 1.0))).normalized()
@@ -917,23 +941,46 @@ def fit_camera_to_points(
         xs_c.append(abs(pc.x))
         ys_c.append(abs(pc.y))
         zs_c.append(pc.z)
-    half_w = max(xs_c, default=1.0) * margin
-    half_h = max(ys_c, default=1.0) * margin
-    ortho_req = max(2.0 * half_w, 2.0 * half_h * aspect)
+    if atom_spheres is not None and crop_z is None:
+        a_pos, a_rad = atom_spheres
+        for p, r in zip(a_pos, a_rad):
+            pc = cam_rot_inv @ (p - target)
+            xs_c.append(abs(pc.x) + r)
+            ys_c.append(abs(pc.y) + r)
+            zs_c.append(pc.z + r)
+            max_extent = max(max_extent, (p - target).length + r)
+    if extra_points:
+        for p in extra_points:
+            pc = cam_rot_inv @ (p - target)
+            xs_c.append(abs(pc.x))
+            ys_c.append(abs(pc.y))
+            zs_c.append(pc.z)
+            max_extent = max(max_extent, (p - target).length)
+    half_w = max(xs_c, default=0.5)
+    half_h = max(ys_c, default=0.5)
+    half_w = max(half_w, 0.5) * margin
+    half_h = max(half_h, 0.5) * margin
+    eff_aspect = max(0.05, float(aspect))
+    sfit = str(cam_obj.data.sensor_fit).upper()
+    is_vert = (sfit == "VERTICAL") or (sfit == "AUTO" and eff_aspect < 1.0)
+    if is_vert:
+        ortho_req = max(2.0 * half_h, 2.0 * half_w / eff_aspect)
+    else:
+        ortho_req = max(2.0 * half_w, 2.0 * half_h * eff_aspect)
 
     if str(cam_obj.data.type).upper() == "PERSP":
         lens = max(1.0, float(cam_obj.data.lens))
         sw = max(1.0, float(cam_obj.data.sensor_width))
         sh = max(1.0, float(cam_obj.data.sensor_height))
-        sfit = str(cam_obj.data.sensor_fit).upper()
-        if sfit == "VERTICAL" or (sfit == "AUTO" and aspect < 1.0):
-            dist_h = half_h * (2.0 * lens / sh)
-            dist_w = half_w * (2.0 * lens / (sh * max(0.05, aspect)))
+        sensor = sh if sfit == "VERTICAL" else sw
+        if is_vert:
+            dist_h = half_h * (2.0 * lens / sensor)
+            dist_w = half_w * (2.0 * lens / (sensor * eff_aspect))
         else:
-            dist_w = half_w * (2.0 * lens / sw)
-            dist_h = half_h * (2.0 * lens * max(0.05, aspect) / sw)
+            dist_w = half_w * (2.0 * lens / sensor)
+            dist_h = half_h * (2.0 * lens * eff_aspect / sensor)
         z_front = max(zs_c, default=0.0)
-        dist = max(half_w, half_h, dist_w, dist_h) + z_front * 0.5
+        dist = max(0.5, max(half_w, half_h, dist_w, dist_h) + z_front * 0.5)
         cam_obj.location = target + view_dir * dist
         cam_obj.rotation_mode = "QUATERNION"
         cam_obj.rotation_quaternion = rot_quat
@@ -962,6 +1009,7 @@ def _apply_camera_dof(
     if dof is None:
         return
 
+    dof_cfg = (framing_data or {}).get("dof") or ((style or {}).get("camera", {}) or {}).get("dof")
     if isinstance(view, dict) and "dof_enabled" in view:
         if not bool(view.get("dof_enabled")):
             dof.use_dof = False
@@ -972,24 +1020,40 @@ def _apply_camera_dof(
         cam_dist = float((cam_obj.location - tgt).dot(back))
         if "dof_focus_distance" in view and not bool(view.get("fit_to_scene", False)):
             d_focus = max(0.5, float(view["dof_focus_distance"]))
-        else:
-            offset = float(view.get("dof_focus_offset", 0.0))
+        elif "dof_focus_offset" in view:
+            offset = float(view["dof_focus_offset"])
             d_focus = max(0.5, cam_dist - offset)
-        aperture = max(1e-4, float(view.get("dof_aperture", 0.072)))
+        elif isinstance(dof_cfg, dict):
+            fp = dof_cfg.get("focus_point")
+            if isinstance(fp, (list, tuple)) and len(fp) == 3:
+                offset = float((Vector((float(fp[0]), float(fp[1]), float(fp[2]))) - tgt).dot(back))
+            else:
+                offset = float(dof_cfg.get("focus_offset", 0.0))
+            d_focus = max(0.5, cam_dist - offset)
+        else:
+            d_focus = max(0.5, cam_dist)
+        raw_ap = view.get("dof_aperture")
+        if raw_ap is None and isinstance(dof_cfg, dict):
+            raw_ap = dof_cfg.get("aperture")
+        aperture = max(1e-4, float(raw_ap if raw_ap is not None else 0.072))
         dof.use_dof = True
         dof.focus_distance = d_focus
         raw_fstop = view.get("dof_fstop", view.get("fstop"))
+        if raw_fstop is None and isinstance(dof_cfg, dict):
+            raw_fstop = dof_cfg.get("fstop", dof_cfg.get("aperture_fstop"))
         if raw_fstop is not None and float(raw_fstop) > 0.0:
             dof.aperture_fstop = float(raw_fstop)
             cam_obj.data["atomic_dof_fstop"] = float(raw_fstop)
         else:
             dof.aperture_fstop = max(0.0005, 1.0 / (2.0 * aperture * d_focus))
-        dof.aperture_blades = int(view.get("dof_blades", 0))
+        raw_blades = view.get("dof_blades")
+        if raw_blades is None and isinstance(dof_cfg, dict):
+            raw_blades = dof_cfg.get("blades")
+        dof.aperture_blades = int(raw_blades if raw_blades is not None else 0)
         cam_obj.data["atomic_dof_aperture"] = float(aperture)
         cam_obj.data["atomic_dof_focus_offset"] = float(cam_dist - d_focus)
         return
 
-    dof_cfg = (framing_data or {}).get("dof") or ((style or {}).get("camera", {}) or {}).get("dof")
     if isinstance(dof_cfg, dict) and bool(dof_cfg.get("enabled", False)):
         cam_obj.rotation_mode = "QUATERNION"
         back = (cam_obj.rotation_quaternion @ Vector((0.0, 0.0, 1.0))).normalized()
@@ -1033,6 +1097,14 @@ def apply_camera_view(
     aspect = scene.render.resolution_x / max(1, scene.render.resolution_y)
 
     if isinstance(view, str):
+        if "sensor_fit" in cam_cfg:
+            cam_obj.data.sensor_fit = str(cam_cfg.get("sensor_fit", "AUTO")).upper()
+        if "sensor_width" in cam_cfg:
+            cam_obj.data.sensor_width = float(cam_cfg.get("sensor_width", 36.0))
+        if "sensor_height" in cam_cfg:
+            cam_obj.data.sensor_height = float(cam_cfg.get("sensor_height", 24.0))
+        if "lens" in cam_cfg:
+            cam_obj.data.lens = float(cam_cfg.get("lens", 50.0))
         cell_vecs = framing_data.get("cell_vecs") if framing_data else None
         rot_quat = resolve_preset_orientation(view, cell_vecs)
         if framing_data is not None:
@@ -1045,6 +1117,9 @@ def apply_camera_view(
                 margin=margin,
                 base_distance=base_dist,
                 base_clip_end=base_clip_end,
+                atom_spheres=framing_data.get("atom_spheres"),
+                extra_points=framing_data.get("extra_points"),
+                crop_z=framing_data.get("crop_z"),
             )
         else:
             cam_obj.rotation_mode = "QUATERNION"
@@ -1089,6 +1164,9 @@ def apply_camera_view(
             margin=margin,
             base_distance=base_dist,
             base_clip_end=base_clip_end,
+            atom_spheres=framing_data.get("atom_spheres"),
+            extra_points=framing_data.get("extra_points"),
+            crop_z=framing_data.get("crop_z"),
         )
         _apply_camera_dof(cam_obj, view, framing_data=framing_data, style=style)
         return
@@ -1540,6 +1618,7 @@ def build_scene(
     else:
         r_scales = [1.0] * len(symbols)
     has_cell = bool(structure.get("has_cell", True))
+    show_atoms = bool(structure.get("show_atoms", True))
     origin = Vector(structure.get("origin", [0.0, 0.0, 0.0]))
     cell_vecs = [Vector(v) for v in structure.get("cell", [[0, 0, 0], [0, 0, 0], [0, 0, 0]])]
 
@@ -1646,7 +1725,7 @@ def build_scene(
     )
     emitter_map: dict[int, dict[str, Any]] = {int(entry["index"]): entry for entry in resolved_lights}
 
-    if use_geonodes and len(symbols) > 300 and hasattr(bpy.types, "GeometryNodeTree"):
+    if show_atoms and use_geonodes and len(symbols) > 300 and hasattr(bpy.types, "GeometryNodeTree"):
         grouped_coords: dict[tuple[Any, ...], list[Vector]] = defaultdict(list)
         emitter_indices: list[int] = []
         for idx, (elem, pos, a_raw, rad_raw, col_h, m_sig) in enumerate(
@@ -1674,7 +1753,7 @@ def build_scene(
             obj = bpy.data.objects.new(f"atom_{idx}_{elem}", proto_meshes[pkey])
             obj.location = positions[idx]
             col.objects.link(obj)
-    else:
+    elif show_atoms:
         for idx, (elem, pos, a_raw, rad_raw, col_h, m_sig) in enumerate(
             zip(symbols, positions, alphas, atom_radii, atom_colors, atom_mat_sigs)
         ):
@@ -1686,7 +1765,7 @@ def build_scene(
             obj.location = pos
             col.objects.link(obj)
 
-    if emitter_map:
+    if show_atoms and emitter_map:
         for l_idx, lcfg in sorted(emitter_map.items()):
             if alphas[l_idx] <= 0.005:
                 continue
@@ -1786,7 +1865,7 @@ def build_scene(
                 single_color_pairs.add((parts[0], parts[1]))
                 single_color_pairs.add((parts[1], parts[0]))
 
-    if bond_pairs:
+    if show_atoms and bond_pairs:
         color_mode = (
             bond_color_override
             if bond_color_override and bond_color_override != "style"
@@ -1900,7 +1979,7 @@ def build_scene(
                 )
 
     raw_dashed = structure.get("dashed_bonds", [])
-    if isinstance(raw_dashed, list) and raw_dashed:
+    if show_atoms and isinstance(raw_dashed, list) and raw_dashed:
         dashed_hex = str(structure.get("dashed_color", "#38BDF8"))
         dashed_mat = make_material("mat_dashed_contact", dashed_hex, roughness=0.35, specular=0.2, alpha=0.9)
         d_rad = max(0.03, b_rad * 0.52)
@@ -2290,6 +2369,7 @@ def build_scene(
             scene.cycles.transparent_max_bounces = max(int(scene.cycles.transparent_max_bounces), 16)
 
     # Framing & camera
+    poly_list = raw_poly if isinstance(raw_poly, list) else []
     target, pts_frame = compute_framing_points(
         positions=positions,
         radii=atom_radii,
@@ -2297,13 +2377,20 @@ def build_scene(
         origin=origin,
         cell_vecs=cell_vecs,
         crop_z=crop_z,
+        show_atoms=show_atoms,
+        polyhedra=poly_list,
+        isosurfaces=iso_items,
     )
+    extra_pts = _collect_extra_framing_vectors(poly_list, iso_items) if has_cell else []
     framing_data = {
         "target": target,
         "pts_frame": pts_frame,
+        "atom_spheres": (positions, atom_radii) if (has_cell and show_atoms and positions) else None,
+        "extra_points": extra_pts or None,
+        "crop_z": crop_z,
         "cell_vecs": cell_vecs if has_cell else None,
-        "n_atoms": len(symbols),
-        "n_bonds": len(bond_pairs),
+        "n_atoms": len(symbols) if show_atoms else 0,
+        "n_bonds": len(bond_pairs) if show_atoms else 0,
         "dof": structure.get("dof"),
     }
 

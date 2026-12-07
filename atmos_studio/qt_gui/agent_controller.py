@@ -933,6 +933,49 @@ class AgentControllerMixin:
                 return cand, True
         return cand, False
 
+    def _resolve_sample_file_path(self, sample_key: str) -> Path | None:
+        from atmos_studio.qt_gui import ui_builders as _ub
+
+        all_specs = tuple(getattr(_ub, "_DEV_SAMPLE_SPECS", ())) + tuple(getattr(_ub, "_LEGACY_SAMPLE_SPECS", ()))
+        rel = next((r for k, _lbl, r, _tip in all_specs if k == sample_key and r), "")
+        if not rel:
+            return None
+        cand_paths: list[Path] = []
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            cand_paths.append(Path(meipass) / "examples" / rel)
+        exe_dir = Path(sys.executable).resolve().parent
+        cand_paths.extend([
+            exe_dir / "_internal" / "examples" / rel,
+            exe_dir / "examples" / rel,
+            _win_attr("package_dir", package_dir)().parent / "examples" / rel,
+            Path.cwd() / "examples" / rel,
+        ])
+        return next((p for p in cand_paths if p.is_file()), None)
+
+    def _resolve_isosurface_file_path(self, iso_file_req: str, base_input_path: str = "") -> Path:
+        raw_req = str(iso_file_req or "").strip()
+        cand = Path(raw_req).expanduser()
+        if cand.is_absolute():
+            if not cand.is_file():
+                raise FileNotFoundError(f"Isosurface grid file not found: {cand}")
+            return cand
+        candidates: list[Path] = []
+        if base_input_path:
+            candidates.append(Path(base_input_path).expanduser().parent / cand)
+        candidates.append(cand)
+        pkg_root = _win_attr("package_dir", package_dir)().parent
+        candidates.extend([
+            pkg_root / "examples" / cand,
+            Path.cwd() / "examples" / cand,
+            pkg_root / cand,
+        ])
+        for c in candidates:
+            if c.is_file():
+                return c
+        primary = candidates[0] if candidates else cand
+        raise FileNotFoundError(f"Isosurface grid file not found: {primary}")
+
     @classmethod
     def _sync_vectors_dict_from_live(cls, dst_vec: dict[str, Any], live_vec: dict[str, Any]) -> None:
         """Synchronize simulated/override ``vectors`` dict with live UI values and cleared Auto fields."""
@@ -1043,16 +1086,21 @@ class AgentControllerMixin:
         sim_effective: dict[str, Any] | None = (
             copy.deepcopy(self._resolve_style_dict()) if self._structure_cache is not None else None
         )
+        sim_input_path = extract_input_path(self.entry_input.text())
         for pre_act in raw_list:
             pre_kind = str(pre_act.get("action") or pre_act.get("type") or pre_act.get("op") or "").strip().lower()
             if pre_kind == "open_path":
-                _, is_noop = self._resolve_open_path_action(pre_act)
+                cand_open, is_noop = self._resolve_open_path_action(pre_act)
+                if cand_open is not None:
+                    sim_input_path = str(cand_open)
                 if not is_noop:
                     sim_overrides = {}
                     sim_effective = None
             elif pre_kind == "load_sample":
                 sim_overrides = {}
                 sim_effective = None
+                samp_path = self._resolve_sample_file_path(str(pre_act.get("sample") or "").strip())
+                sim_input_path = str(samp_path) if samp_path is not None else ""
             elif pre_kind == "set_display":
                 if any(vk in pre_act for vk in self._VECTOR_SET_DISPLAY_KEYS):
                     if not isinstance(sim_overrides.get("vectors"), dict):
@@ -1082,13 +1130,7 @@ class AgentControllerMixin:
             elif pre_kind == "set_isosurface":
                 iso_file_req = str(pre_act.get("file") or "").strip()
                 if iso_file_req:
-                    cand_iso = Path(iso_file_req).expanduser()
-                    if not cand_iso.is_absolute():
-                        raw_in = extract_input_path(self.entry_input.text())
-                        if raw_in:
-                            cand_iso = Path(raw_in).expanduser().parent / cand_iso
-                    if not cand_iso.is_file():
-                        raise FileNotFoundError(f"Isosurface grid file not found: {cand_iso}")
+                    self._resolve_isosurface_file_path(iso_file_req, base_input_path=sim_input_path)
 
         if len(self._history) == 0 and self._structure_cache is not None:
             self._record_history_snapshot()
@@ -1238,13 +1280,10 @@ class AgentControllerMixin:
                     if hasattr(self, "_apply_isosurfaces_style_dict"):
                         iso_file_req = str(act.get("file") or "").strip()
                         if iso_file_req:
-                            cand_iso = Path(iso_file_req).expanduser()
-                            if not cand_iso.is_absolute():
-                                raw_in = extract_input_path(self.entry_input.text())
-                                if raw_in:
-                                    cand_iso = Path(raw_in).expanduser().parent / cand_iso
-                            if not cand_iso.is_file():
-                                raise FileNotFoundError(f"Isosurface grid file not found: {cand_iso}")
+                            cand_iso = self._resolve_isosurface_file_path(
+                                iso_file_req,
+                                base_input_path=extract_input_path(self.entry_input.text()),
+                            )
                             self._load_volumetric_grid_into_state(str(cand_iso), enable_by_default=bool(act.get("enabled", True)))
                             for w in widgets:
                                 w.blockSignals(True)

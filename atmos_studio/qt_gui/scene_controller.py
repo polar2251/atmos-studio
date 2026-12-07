@@ -74,7 +74,7 @@ from atmos_studio.viewport3d import (
     ViewportScene,
 )
 from atmos_studio.qt_gui.state_history import _deep_merge_dict
-from atmos_studio.qt_gui.ui_builders import _DEV_SAMPLE_PRESETS, _DEV_SAMPLE_SPECS
+from atmos_studio.qt_gui.ui_builders import _DEV_SAMPLE_PRESETS, _DEV_SAMPLE_SPECS, _LEGACY_SAMPLE_SPECS
 
 
 def _win_attr(name: str, default: Any) -> Any:
@@ -339,7 +339,7 @@ class SceneControllerMixin:
 
     def load_builtin_sample(self, sample_key: str, *, apply_preset: bool = False) -> None:
         """Load one of the built-in showcase structures cleanly from the Dev examples tab or Agent."""
-        rel_map = {k: rel for k, _lbl, rel, _tip in _DEV_SAMPLE_SPECS if rel}
+        rel_map = {k: rel for k, _lbl, rel, _tip in (*_DEV_SAMPLE_SPECS, *_LEGACY_SAMPLE_SPECS) if rel}
         rel = rel_map.get(sample_key, "")
         target: Path | None = None
         if rel:
@@ -2914,6 +2914,11 @@ class SceneControllerMixin:
             )
         menu.addAction("Copy Image", self._on_copy_image)
         menu.addAction("Fit View", self._on_fit_view)
+        if hasattr(self, "_build_favorites_menu"):
+            menu.addSeparator()
+            fav_sub = self._build_favorites_menu()
+            fav_sub.setTitle("Customize Favorites Toolbar...")
+            menu.addMenu(fav_sub)
         return menu
 
     def _on_viewport_context_menu(self, pos: QPoint) -> None:
@@ -3326,6 +3331,8 @@ class SceneControllerMixin:
         redraw: bool = True,
     ) -> None:
         fp = self._compute_dof_focus_point()
+        if fp is None and self._vp_scene is not None and self._vp_scene.dof_focus_point is not None:
+            fp = [float(v) for v in self._vp_scene.dof_focus_point]
         if self._vp_scene is not None and fp is not None:
             _, _, back = quat_to_axes(self._vp_scene.quat)
             offset = float(np.dot(np.asarray(fp, dtype=np.float64) - self._vp_scene.target, back))
@@ -3402,6 +3409,8 @@ class SceneControllerMixin:
 
     def _on_dof_focus_reset(self) -> None:
         self._dof_focus_atoms.clear()
+        if self._vp_scene is not None:
+            self._vp_scene.dof_focus_point = None
         self.slider_dof_focus.blockSignals(True)
         self.slider_dof_focus.setValue(0)
         self.slider_dof_focus.blockSignals(False)
@@ -3411,6 +3420,8 @@ class SceneControllerMixin:
 
     def _on_dof_focus_slider_changed(self, _val: int) -> None:
         self._dof_focus_atoms.clear()
+        if self._vp_scene is not None:
+            self._vp_scene.dof_focus_point = None
         self._sync_dof_state(trigger_blender=False, clear_preview=bool(self.chk_dof.isChecked()))
 
     def _on_dof_blur_slider_changed(self, val: int) -> None:
