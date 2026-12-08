@@ -99,7 +99,7 @@ def plot_benchmarks(results_path: Path, out_dir: Path) -> tuple[Path, Path]:
     )
     ax_a.errorbar(
         n_cu, t_bond, yerr=_iqr_yerr(atomistic, "bonds_stats", "bonds_ms"),
-        fmt="-s", color=FOREST_GREEN, elinewidth=0.6, capsize=1.8, label="Cu spatial-hash bonds", zorder=3,
+        fmt="-s", color=FOREST_GREEN, elinewidth=0.6, capsize=1.8, label="Cu bond detection", zorder=3,
     )
     if lips:
         n_li = np.array([r["n_atoms"] for r in lips], dtype=float)
@@ -175,6 +175,16 @@ def plot_benchmarks(results_path: Path, out_dir: Path) -> tuple[Path, Path]:
         orb_q25 = float(orb.get("q25_ms", orb_med))
         orb_q75 = float(orb.get("q75_ms", orb_med))
 
+        v0_runs = []
+        if wd.get("startup_stats") and wd.get("view_0_stats"):
+            s_runs = wd["startup_stats"].get("runs_ms", [])
+            v_runs = wd["view_0_stats"].get("runs_ms", [])
+            v0_runs = [a + b for a, b in zip(s_runs, v_runs)]
+        if len(v0_runs) >= 2:
+            boot_q25, boot_q75 = np.percentile(np.asarray(v0_runs, dtype=float), [25.0, 75.0])
+        else:
+            boot_q25, boot_q75 = boot_v0, boot_v0
+
         n_cold = len(cold.get("runs_ms", [])) or 5
         n_warm_sess = int(cycles.get("warm_repeats", 1))
         n_orb = len(orb.get("runs_ms", [])) or 9
@@ -184,8 +194,8 @@ def plot_benchmarks(results_path: Path, out_dir: Path) -> tuple[Path, Path]:
             f"Warm daemon\n(orbit 1–9, n={n_orb})",
         ]
         vals = [cold_med, boot_v0, orb_med]
-        yerr_low = [max(0.0, cold_med - cold_q25), 0.0, max(0.0, orb_med - orb_q25)]
-        yerr_high = [max(0.0, cold_q75 - cold_med), 0.0, max(0.0, orb_q75 - orb_med)]
+        yerr_low = [max(0.0, cold_med - cold_q25), max(0.0, boot_v0 - float(boot_q25)), max(0.0, orb_med - orb_q25)]
+        yerr_high = [max(0.0, cold_q75 - cold_med), max(0.0, float(boot_q75) - boot_v0), max(0.0, orb_q75 - orb_med)]
         cols = [COOL_GRAY, SLATE_BLUE, FOREST_GREEN]
         xs = np.arange(len(labels))
 
@@ -196,25 +206,25 @@ def plot_benchmarks(results_path: Path, out_dir: Path) -> tuple[Path, Path]:
 
         # Overlay raw individual runs
         rng = np.random.default_rng(0)
-        v0_runs = []
-        if wd.get("startup_stats") and wd.get("view_0_stats"):
-            s_runs = wd["startup_stats"].get("runs_ms", [])
-            v_runs = wd["view_0_stats"].get("runs_ms", [])
-            v0_runs = [a + b for a, b in zip(s_runs, v_runs)]
-        for xi, raw_pts in ((0, cold.get("runs_ms", [])), (1, v0_runs), (2, orb.get("runs_ms", []))):
+        raw_pts_list = [cold.get("runs_ms", []), v0_runs, orb.get("runs_ms", [])]
+        for xi, raw_pts in enumerate(raw_pts_list):
             if raw_pts:
                 jitter = rng.uniform(-0.10, 0.10, size=len(raw_pts))
                 ax_c.scatter(np.full(len(raw_pts), xi) + jitter, raw_pts, s=6, color="#111111", alpha=0.60, zorder=4)
 
-        top_ref = max(v + eh for v, eh in zip(vals, yerr_high))
-        for idx_b, (bar, val, eh) in enumerate(zip(bars, vals, yerr_high)):
+        bar_tops = [
+            max([v + eh] + [float(p) for p in rpts])
+            for v, eh, rpts in zip(vals, yerr_high, raw_pts_list)
+        ]
+        top_ref = max(bar_tops)
+        for idx_b, (bar, val, b_top) in enumerate(zip(bars, vals, bar_tops)):
             if idx_b == 0:
                 txt = f"{val:.0f} ms\n(1.0x)"
             elif idx_b == 1:
                 txt = f"{val:.0f} ms\n(1st view)"
             else:
                 txt = f"{val:.0f} ms\n({wd['per_orbit_speedup_vs_cold']:.1f}x)"
-            ax_c.text(bar.get_x() + bar.get_width() * 0.5, val + eh + top_ref * 0.03, txt, ha="center", va="bottom", fontsize=5.8)
+            ax_c.text(bar.get_x() + bar.get_width() * 0.5, b_top + top_ref * 0.03, txt, ha="center", va="bottom", fontsize=5.8)
 
         ax_c.set_xticks(xs)
         ax_c.set_xticklabels(labels, fontsize=5.6)
@@ -262,7 +272,7 @@ def plot_benchmarks(results_path: Path, out_dir: Path) -> tuple[Path, Path]:
                     el = max(0.0, val_s - q25_s)
                     eh = max(0.0, q75_s - val_s)
                     all_vals.append(val_s)
-                    is_partial = bool(t_res.get("capability_note"))
+                    is_partial = (t_key == "ase_matplotlib") or bool(t_res.get("capability_note"))
                     if is_partial:
                         xs_part.append(float(s_i) + dx)
                         ys_part.append(val_s)
@@ -285,16 +295,16 @@ def plot_benchmarks(results_path: Path, out_dir: Path) -> tuple[Path, Path]:
                     xs_part, ys_part, yerr=[lo_part, hi_part],
                     fmt=marker, color=t_col, markerfacecolor="none", markeredgecolor=t_col,
                     markeredgewidth=0.95, markersize=4.6, elinewidth=0.6, capsize=1.6,
-                    label=f"{t_lbl} (2D only)" if not xs_full else None, zorder=3,
+                    label="ASE 2D (CPU, partial)" if not xs_full else None, zorder=3,
                 )
 
-        # Annotate ASE missing / timed-out points honestly
+        # Annotate ASE missing / timed-out points cleanly in left-half upper area (clear of upper-right legend)
         for s_i, sc_row in enumerate(scenes):
             ase_res = sc_row.get("tools", {}).get("ase_matplotlib", {})
             st = ase_res.get("status", "")
             if st and st != "ok":
-                note = ">180s" if "warm_timed_out" in st else ">45s/f"
-                ax_d.text(float(s_i) + 0.24, 48.0, note, ha="center", va="bottom", fontsize=5.2, color=COOL_GRAY, rotation=90)
+                note = "TO: >180s" if "warm_timed_out" in st else "TO: >45s/f"
+                ax_d.text(float(s_i) + 0.24, 110.0, note, ha="center", va="bottom", fontsize=5.0, color=COOL_GRAY, rotation=90)
 
         if all_vals:
             ax_d.set_yscale("log")
@@ -310,8 +320,8 @@ def plot_benchmarks(results_path: Path, out_dir: Path) -> tuple[Path, Path]:
             ax_d.set_xticklabels([label_map.get(s["id"], s["id"]) for s in scenes], fontsize=5.6)
             ax_d.set_xlim(-0.5, len(scenes) - 0.5)
             ax_d.set_ylabel("10-orbit subprocess time (s)")
-            ax_d.set_ylim(0.5, max(900.0, max(all_vals) * 8.0))
-            ax_d.legend(loc="upper left", ncol=2, fontsize=5.2, columnspacing=0.6, handletextpad=0.3)
+            ax_d.set_ylim(0.5, max(1600.0, max(all_vals) * 15.0))
+            ax_d.legend(loc="upper right", ncol=2, fontsize=5.0, columnspacing=0.6, handletextpad=0.3)
         else:
             ax_d.text(0.5, 0.5, "External tool runs skipped", ha="center", va="center", transform=ax_d.transAxes)
             ax_d.set_axis_off()
