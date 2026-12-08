@@ -304,19 +304,24 @@ class RenderControllerMixin:
             )
             os.replace(st_tmp, eff_style_path)
 
+        from atmos_studio.qt_gui.gl_viewport import VIEWPORT_QUALITY_PRESETS, normalize_viewport_quality
+
+        vq_key = normalize_viewport_quality(
+            getattr(self.viewport, "viewport_quality", "High") if hasattr(self, "viewport") else "High"
+        )
+        vq_preset = VIEWPORT_QUALITY_PRESETS[vq_key]
+
         n_atoms = len(self._structure_cache.get("symbols", []))
         use_draft_stage = (n_atoms > 300) and (not stage_two)
         self._preview_stage_two_pending = use_draft_stage
-        max_side = 320 if use_draft_stage else 640
+        max_side = int(vq_preset["stage1_long_edge"]) if use_draft_stage else int(vq_preset["preview_long_edge"])
         prev_w, prev_h = _win_attr("compute_preview_resolution", compute_preview_resolution)(self._res_w, self._res_h, max_side=max_side)
+        user_spp = max(1, int(self.spin_samples.value()))
         if use_draft_stage:
-            prev_samples = min(2, max(1, int(self.spin_samples.value())))
+            prev_samples = min(int(vq_preset["stage1_samples"]), user_spp)
         else:
-            prev_samples = (
-                min(16, max(4, int(self.spin_samples.value())))
-                if self._vp_scene.dof_enabled
-                else min(8, max(4, int(self.spin_samples.value())))
-            )
+            target_spp = int(vq_preset["preview_dof_samples" if self._vp_scene.dof_enabled else "preview_samples"])
+            prev_samples = min(target_spp, user_spp)
         view_arg: str | dict[str, Any] = self._vp_scene.to_view_dict(prev_w, prev_h)
         r_scale, b_mode, b_col = self._effective_bonds_and_scale()
         crop_z = "auto" if self._crop_z_mode == "auto" else (self._crop_z_custom if self._crop_z_mode == "custom" else None)

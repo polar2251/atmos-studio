@@ -154,6 +154,11 @@ VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
         "sort_dot_idle": 0.996,
         "sort_dot_drag": 0.960,
         "iso_defer_tri_threshold": 30000,
+        "preview_long_edge": 320,
+        "preview_samples": 4,
+        "preview_dof_samples": 6,
+        "stage1_long_edge": 240,
+        "stage1_samples": 2,
     },
     "Medium": {
         "mesh_segments": 16,
@@ -165,6 +170,11 @@ VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
         "sort_dot_idle": 0.999,
         "sort_dot_drag": 0.985,
         "iso_defer_tri_threshold": 100000,
+        "preview_long_edge": 640,
+        "preview_samples": 8,
+        "preview_dof_samples": 12,
+        "stage1_long_edge": 320,
+        "stage1_samples": 2,
     },
     "High": {
         "mesh_segments": 32,
@@ -176,6 +186,11 @@ VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
         "sort_dot_idle": 0.9998,
         "sort_dot_drag": 0.990,
         "iso_defer_tri_threshold": 150000,
+        "preview_long_edge": 960,
+        "preview_samples": 16,
+        "preview_dof_samples": 24,
+        "stage1_long_edge": 480,
+        "stage1_samples": 4,
     },
 }
 

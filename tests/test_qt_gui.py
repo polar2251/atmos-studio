@@ -5344,9 +5344,15 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
             self.assertFalse(win.viewport.atom_selection_enabled)
 
-            # 6. Viewport Quality Low / Medium / High changes real GPU preset parameters & persists
+            # 6. Viewport Quality Low / Medium / High changes real GPU + Cycles Auto Preview preset parameters & persists
             self.assertEqual(win.viewport.viewport_quality, "High")
             self.assertEqual(win.viewport._unit_mesh_segments, VIEWPORT_QUALITY_PRESETS["High"]["mesh_segments"])
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Low"]["preview_long_edge"], 320)
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Medium"]["preview_long_edge"], 640)
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["High"]["preview_long_edge"], 960)
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Low"]["preview_samples"], 4)
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Medium"]["preview_samples"], 8)
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["High"]["preview_samples"], 16)
             win.apply_settings_dict({"viewport_quality": "Low"}, persist=True)
             self.assertEqual(win.viewport.viewport_quality, "Low")
             self.assertEqual(win.viewport._unit_mesh_segments, VIEWPORT_QUALITY_PRESETS["Low"]["mesh_segments"])

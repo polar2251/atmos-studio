@@ -4831,11 +4831,11 @@ class UiBuildersMixin:
         lbl_vp_q = QLabel("Viewport Quality")
         lbl_vp_q.setObjectName("MutedLabel")
         cb_vp_quality = StyledComboBox()
-        cb_vp_quality.addItem("Low (Fast)", "Low")
-        cb_vp_quality.addItem("Medium (Balanced)", "Medium")
+        cb_vp_quality.addItem("Low (Laptop)", "Low")
+        cb_vp_quality.addItem("Medium (Standard)", "Medium")
         cb_vp_quality.addItem("High (Studio)", "High")
         cb_vp_quality.setToolTip(
-            "OpenGL viewport rendering quality (mesh detail, MSAA, Bokeh DOF & drag LOD; does not affect Cycles export)"
+            "OpenGL viewport & Cycles Auto Preview quality (mesh detail, MSAA, Bokeh DOF, preview resolution/samples; does not affect final Render export)"
         )
         ui_grid.addWidget(lbl_vp_q, 1, 0)
         ui_grid.addWidget(cb_vp_quality, 1, 1)
