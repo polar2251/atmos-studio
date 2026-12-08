@@ -4532,7 +4532,7 @@ class UiBuildersMixin:
         in_row = QHBoxLayout()
         in_row.setSpacing(4)
         self.entry_ai_prompt = _PromptHistoryLineEdit()
-        self.entry_ai_prompt.setPlaceholderText("Type / for features, or ask... (Enter send · Shift+Enter newline)")
+        self.entry_ai_prompt.setPlaceholderText("Type / for features, or ask...")
         self.entry_ai_prompt.setToolTip("Type / to browse features, Enter to send, Shift+Enter for newline, ↑/↓ for command history")
         self.entry_ai_prompt.returnPressed.connect(self._on_ai_send_clicked)
         if self._prompt_missing_blender:
