@@ -1829,7 +1829,7 @@ class _WelcomeScreen(QWidget):
 
         self.sample_buttons: dict[str, QPushButton] = {}
 
-        self.lbl_cite = QLabel("Using ATMOS in a publication? Please cite Lee & Kang, Data Intelligence Lab @ PNU")
+        self.lbl_cite = QLabel("Using ATMOS in a publication? Please cite Lee & Kang, Data Intelligence Lab @ Pusan National University")
         self.lbl_cite.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.lbl_cite)
 
