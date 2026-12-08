@@ -154,6 +154,11 @@ VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
         "sort_dot_idle": 0.996,
         "sort_dot_drag": 0.960,
         "iso_defer_tri_threshold": 30000,
+        "preview_long_edge": 320,
+        "preview_samples": 4,
+        "preview_dof_samples": 6,
+        "stage1_long_edge": 240,
+        "stage1_samples": 2,
     },
     "Medium": {
         "mesh_segments": 16,
@@ -165,6 +170,11 @@ VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
         "sort_dot_idle": 0.999,
         "sort_dot_drag": 0.985,
         "iso_defer_tri_threshold": 100000,
+        "preview_long_edge": 640,
+        "preview_samples": 8,
+        "preview_dof_samples": 12,
+        "stage1_long_edge": 320,
+        "stage1_samples": 2,
     },
     "High": {
         "mesh_segments": 32,
@@ -176,6 +186,11 @@ VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
         "sort_dot_idle": 0.9998,
         "sort_dot_drag": 0.990,
         "iso_defer_tri_threshold": 150000,
+        "preview_long_edge": 960,
+        "preview_samples": 16,
+        "preview_dof_samples": 24,
+        "stage1_long_edge": 480,
+        "stage1_samples": 4,
     },
 }
 
@@ -444,12 +459,12 @@ void main() {
         float d2 = dot(Cperp, Cperp);
         r = sqrt(max(0.0, d2)) / R;
         r_aa = max(0.002, fwidth(r));
-        if (selected > 0.5 && r > 0.96 && r <= 1.09) {
+        if (selected > 0.5 && r > 0.985 && r <= 1.045) {
             if (b * D.z <= uPerspNear) {
                 discard;
             }
-            float rimAlpha = (1.0 - smoothstep(1.04, 1.09, r)) * smoothstep(0.95, 0.99, r);
-            FragColor = vec4(0.176, 0.831, 0.749, 0.95 * rimAlpha);
+            float rimAlpha = (1.0 - smoothstep(1.028, 1.045, r)) * smoothstep(0.980, 0.998, r);
+            FragColor = vec4(0.176, 0.831, 0.749, 0.92 * rimAlpha);
             float zcRim = vZcCenter + (vCamCenter.z - b * D.z) + 0.15 * R;
             float zNdcRim = clamp(-zcRim / max(1.0, uZHalfRange), -0.999, 0.999);
             gl_FragDepth = 0.5 * zNdcRim + 0.5;
@@ -482,9 +497,9 @@ void main() {
     } else {
         float r2 = dot(vQuad, vQuad);
         r = sqrt(max(r2, 0.0));
-        if (selected > 0.5 && r > 0.96 && r <= 1.09) {
-            float rimAlpha = (1.0 - smoothstep(1.04, 1.09, r)) * smoothstep(0.95, 0.99, r);
-            FragColor = vec4(0.176, 0.831, 0.749, 0.95 * rimAlpha);
+        if (selected > 0.5 && r > 0.985 && r <= 1.045) {
+            float rimAlpha = (1.0 - smoothstep(1.028, 1.045, r)) * smoothstep(0.980, 0.998, r);
+            FragColor = vec4(0.176, 0.831, 0.749, 0.92 * rimAlpha);
             float zNdc = clamp(vNdcZCenter - 0.15 * vNdcZRadius, -0.999, 0.999);
             gl_FragDepth = 0.5 * zNdc + 0.5;
             return;
@@ -1812,8 +1827,8 @@ class _ViewportOverlay(QWidget):
                         eff_ppa = px_per_a
                     diam_px = max(2.0, 2.0 * float(scene.radii[idx]) * eff_ppa)
                     if vp.has_blender_preview() and scene.show_selection_highlight and idx in scene.selected_atoms and diam_px >= 6.0:
-                        r_ring = diam_px * 0.5 + 1.5
-                        painter.setPen(QPen(QColor(45, 212, 191, 240), max(2.0, min(4.0, diam_px * 0.08))))
+                        r_ring = diam_px * 0.5 + 1.0
+                        painter.setPen(QPen(QColor(45, 212, 191, 235), max(1.2, min(2.2, diam_px * 0.035))))
                         painter.setBrush(Qt.BrushStyle.NoBrush)
                         painter.drawEllipse(QPointF(sx, sy), r_ring, r_ring)
                     if scene.show_labels and diam_px >= 10.0 and not vp.is_interacting:
@@ -1945,7 +1960,7 @@ class _ViewportOverlay(QWidget):
         sym = str(scene.symbols[idx])
         lbl = atom_label(idx, sym)
         x_a, y_a, z_a = (float(v) for v in scene.positions[idx])
-        line1 = f"{lbl} · #{idx} · z = {z_a:.2f} Å"
+        line1 = f"{lbl} · #{idx}"
         line2 = f"({x_a:.2f}, {y_a:.2f}, {z_a:.2f}) Å"
         vp._last_hover_chip_text = f"{line1}\n{line2}"
 
@@ -1974,7 +1989,7 @@ class _ViewportOverlay(QWidget):
         chip_rect = QRectF(bx, by, chip_w, chip_h)
         vp._hover_chip_rect = chip_rect
 
-        bg = QColor(18, 24, 31, 236) if dark_bg else QColor(248, 250, 252, 242)
+        bg = QColor(16, 22, 29, 176) if dark_bg else QColor(248, 250, 252, 188)
         edge = QColor(255, 255, 255, 36) if dark_bg else QColor(15, 23, 42, 48)
         fg1 = QColor("#F1F5F9" if dark_bg else "#0F172A")
         fg2 = QColor("#9AA8B4" if dark_bg else "#334155")

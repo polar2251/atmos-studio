@@ -233,8 +233,8 @@ QFrame#StatusToast {{
 }}
 
 QFrame#AtomContextPopover {{
-    background-color: rgba(20, 26, 33, 244);
-    border: 1px solid rgba(255, 255, 255, 28);
+    background-color: rgba(16, 22, 29, 178);
+    border: 1px solid rgba(255, 255, 255, 32);
     border-radius: {t["r_lg"]}px;
 }}
 
@@ -870,6 +870,27 @@ QListWidget, QListView, QPlainTextEdit {{
     font-size: {t["font_muted"]}px;
 }}
 
+QPlainTextEdit#AgentPromptInput {{
+    background-color: {PALETTE["surface"]};
+    color: {PALETTE["text"]};
+    border: 2px solid transparent;
+    border-radius: {t["r_md"]}px;
+    padding: {pad_sm}px {max(6, int(round(8 * s)))}px;
+    font-size: {t["font_control"]}px;
+    selection-background-color: {PALETTE["accent"]};
+    selection-color: #F4F9F9;
+}}
+
+QPlainTextEdit#AgentPromptInput:hover {{
+    background-color: {PALETTE["surface_hover"]};
+    border: 2px solid {PALETTE["hover_ring"]};
+}}
+
+QPlainTextEdit#AgentPromptInput:focus {{
+    background-color: {PALETTE["surface"]};
+    border: 2px solid {PALETTE["accent_ring"]};
+}}
+
 QListWidget::item, QListView::item {{
     padding: {pad_xs}px {max(5, int(round(7 * s)))}px;
     border-radius: {max(4, int(round(5 * s)))}px;
@@ -898,7 +919,7 @@ QTableView#AtomCoordTable {{
     border-radius: {max(6, int(round(8 * s)))}px;
     gridline-color: rgba(255, 255, 255, 0.07);
     outline: 0px;
-    font-size: {t["font_muted"]}px;
+    font-size: {t["font_control"]}px;
     selection-background-color: {PALETTE["hover_band_strong"]};
     selection-color: #FFFFFF;
 }}
@@ -924,13 +945,18 @@ QTableView#AtomCoordTable::item:selected:hover {{
 
 QTableView#AtomCoordTable QHeaderView::section {{
     background-color: {PALETTE["card"]};
-    color: {PALETTE["text_muted"]};
+    color: {PALETTE["text"]};
     border: none;
     border-right: 1px solid rgba(255, 255, 255, 0.07);
     border-bottom: 1px solid rgba(255, 255, 255, 0.10);
-    padding: 4px 5px;
-    font-size: {t["font_micro"]}px;
+    padding: 5px 6px;
+    font-size: {t["font_control"]}px;
     font-weight: 600;
+}}
+
+QTableView#AtomCoordTable QHeaderView::section:hover {{
+    background-color: {PALETTE["surface_hover"]};
+    color: #FFFFFF;
 }}
 
 QTableView#AtomCoordTable QHeaderView::section:last {{

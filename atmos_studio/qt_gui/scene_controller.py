@@ -2758,7 +2758,8 @@ class SceneControllerMixin:
             btn.clicked.connect(lambda _ch=False, elem=el: self._on_element_chip_clicked(elem))
             self._elem_chips_layout.addWidget(btn, idx // 3, idx % 3)
             self._elem_chip_buttons.append(btn)
-        self._elem_chips_host.show()
+        # Element filtering & quick-selection now live in the AtomCoordTable column-0 header dropdown
+        self._elem_chips_host.hide()
 
     def _on_element_chip_clicked(self, element: str, additive: bool | None = None) -> None:
         if self._structure_cache is None:

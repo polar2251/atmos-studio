@@ -740,6 +740,21 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(sent_flag, [])
             self.assertIn("보케", win.entry_ai_prompt.text())
 
+            # 3b. Multi-line word-wrapped prompt auto-grows vertically so long prompts stay visible
+            h_single = win.entry_ai_prompt.height()
+            win.entry_ai_prompt.setText(
+                "Please render this slab with publication-grade matte lighting, subtle teal charge-density lobes, "
+                "high-contrast specular accents on the top-layer metal atoms, and a clean transparent background."
+            )
+            self.app.processEvents()
+            self.assertGreater(win.entry_ai_prompt.height(), h_single)
+            win.entry_ai_prompt.setText("line1")
+            QTest.keyClick(win.entry_ai_prompt, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+            QTest.keyClicks(win.entry_ai_prompt, "line2")
+            self.app.processEvents()
+            self.assertEqual(win.entry_ai_prompt.text(), "line1\nline2")
+            self.assertEqual(sent_flag, [])
+
             # 4. Ctrl+Z while focused inside entry_ai_prompt triggers Studio undo(), not text undo
             win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
             win.load_builtin_sample("cu_bulk")
@@ -1880,7 +1895,7 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.tabs.tabText(4), "Render")
             self.assertEqual(
                 [lbl for _i, lbl, _t in win.top_mode_bar._all_items],
-                ["Appearance", "Lighting", "Selection", "Agent"],
+                ["View", "Lighting", "Selection", "Agent"],
             )
             for dead_attr in ("btn_recent", "btn_fit", "btn_save_view", "btn_shortcuts", "btn_log", "btn_save_pack", "btn_top_side", "btn_batch", "btn_blender", "btn_folder"):
                 self.assertFalse(hasattr(win, dead_attr), f"Duplicate widget {dead_attr} should be removed")
@@ -2085,11 +2100,11 @@ class TestQtGui(unittest.TestCase):
                 win._rebuild_viewport(reset_camera=True, trigger_preview=True)
                 self.app.processEvents()
 
-                # 2. Auto-preview resolution=[640, 549], samples=8, _on_preview_done, stale seq discard, drag coalescing, geom_key vs scene_key
+                # 2. Auto-preview resolution=[960, 823], samples=16 (default High viewport quality), _on_preview_done, stale seq discard, drag coalescing, geom_key vs scene_key
                 self.assertEqual(len(preview_calls), 1)
                 req1 = preview_calls[0]
-                self.assertEqual(req1["resolution"], [640, 549])
-                self.assertEqual(req1["samples"], 8)
+                self.assertEqual(req1["resolution"], [960, 823])
+                self.assertEqual(req1["samples"], 16)
                 seq1 = int(req1["seq"])
 
                 win._on_preview_done(seq1, str(fake_png))
@@ -3994,7 +4009,7 @@ class TestQtGui(unittest.TestCase):
             )
             self.assertEqual(
                 [lbl for _i, lbl, _t in win.top_mode_bar._all_items],
-                ["Appearance", "Lighting", "Selection", "Agent"],
+                ["View", "Lighting", "Selection", "Agent"],
             )
             self.assertEqual(len(win._example_actions), 6)
             self.assertEqual(len(win.welcome_widget.sample_buttons), 0)
@@ -4205,7 +4220,8 @@ class TestQtGui(unittest.TestCase):
             p = QPainter(img)
             win.viewport._overlay.paint_onto(p, img.width(), img.height())
             p.end()
-            self.assertIn("z =", win.viewport._last_hover_chip_text)
+            self.assertIn("#", win.viewport._last_hover_chip_text)
+            self.assertNotIn("z =", win.viewport._last_hover_chip_text)
             self.assertIn("Å", win.viewport._last_hover_chip_text)
             self.assertIsNotNone(win.viewport._hover_ring_rect)
             self.assertIsNotNone(win.viewport._hover_chip_rect)
@@ -4594,7 +4610,7 @@ class TestQtGui(unittest.TestCase):
             QTest.mouseClick(win.btn_sel_clr, Qt.MouseButton.LeftButton)
             self.app.processEvents()
             segs = {lbl: rect for _, lbl, _, rect in win.top_mode_bar._segment_rects()}
-            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["Appearance"].center().toPoint())
+            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["View"].center().toPoint())
             self.app.processEvents()
             self.assertEqual(win.tabs.currentIndex(), 0)
             self.assertTrue(win._inspector_open)
@@ -4638,8 +4654,7 @@ class TestQtGui(unittest.TestCase):
             host_btns = win._elem_chips_host.findChildren(QPushButton)
             self.assertEqual(set(host_btns), set(win._elem_chip_buttons))
             self.assertEqual(len(host_btns), 6)
-            for b in host_btns:
-                self.assertTrue(b.isVisible())
+            self.assertTrue(win._elem_chips_host.isHidden())
             has_real_fonts = QFontMetrics(self.app.font()).horizontalAdvance("Appearance") < 90
             if has_real_fonts:
                 tab1_scroll = win.tabs.widget(1)
@@ -5284,7 +5299,7 @@ class TestQtGui(unittest.TestCase):
             model = win.atom_list.model()
             self.assertEqual(model.columnCount(), 4)
             headers = [str(model.headerData(c, Qt.Orientation.Horizontal)) for c in range(4)]
-            self.assertEqual(headers, ["Atom", "X (Å)", "Y (Å)", "Z (Å)"])
+            self.assertEqual(headers, ["Atom ▾", "X (Å)", "Y (Å)", "Z (Å)"])
             self.assertEqual(str(model.index(0, 0).data()), "Pt1")
             self.assertEqual(str(model.index(0, 1).data()), "0.00")
             self.assertEqual(str(model.index(0, 2).data()), "1.25")
@@ -5293,11 +5308,21 @@ class TestQtGui(unittest.TestCase):
             win.seg_atom_coords.setCurrentText("fractional")
             self.app.processEvents()
             frac_headers = [str(model.headerData(c, Qt.Orientation.Horizontal)) for c in range(4)]
-            self.assertEqual(frac_headers, ["Atom", "a", "b", "c"])
+            self.assertEqual(frac_headers, ["Atom ▾", "a", "b", "c"])
             self.assertEqual(str(model.index(1, 0).data()), "C2")
             self.assertEqual(str(model.index(1, 1).data()), "0.2500")
             self.assertEqual(str(model.index(1, 2).data()), "0.5000")
             self.assertEqual(str(model.index(1, 3).data()), "0.2000")
+
+            # Element filter on Atom ▾ header filters rows while preserving real atom indices
+            win.atom_list.set_element_filter("C")
+            self.assertEqual(win.atom_list.count(), 1)
+            self.assertEqual(str(model.headerData(0, Qt.Orientation.Horizontal)), "C (1) ▾")
+            self.assertEqual(str(model.index(0, 0).data()), "C2")
+            win.atom_list.set_selected_rows({1})
+            self.assertEqual(win.atom_list.selected_rows(), {1})
+            win.atom_list.set_element_filter(None)
+            self.assertEqual(win.atom_list.count(), 3)
 
             # Non-periodic structure shows dash placeholder in fractional mode
             win.atom_list.set_atoms(["H", "O"], [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]], cell=None)
@@ -5318,9 +5343,15 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
             self.assertFalse(win.viewport.atom_selection_enabled)
 
-            # 6. Viewport Quality Low / Medium / High changes real GPU preset parameters & persists
+            # 6. Viewport Quality Low / Medium / High changes real GPU + Cycles Auto Preview preset parameters & persists
             self.assertEqual(win.viewport.viewport_quality, "High")
             self.assertEqual(win.viewport._unit_mesh_segments, VIEWPORT_QUALITY_PRESETS["High"]["mesh_segments"])
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Low"]["preview_long_edge"], 320)
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Medium"]["preview_long_edge"], 640)
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["High"]["preview_long_edge"], 960)
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Low"]["preview_samples"], 4)
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Medium"]["preview_samples"], 8)
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["High"]["preview_samples"], 16)
             win.apply_settings_dict({"viewport_quality": "Low"}, persist=True)
             self.assertEqual(win.viewport.viewport_quality, "Low")
             self.assertEqual(win.viewport._unit_mesh_segments, VIEWPORT_QUALITY_PRESETS["Low"]["mesh_segments"])

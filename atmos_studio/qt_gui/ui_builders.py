@@ -45,6 +45,7 @@ from PySide6.QtGui import (
     QPixmap,
     QPolygonF,
     QRadialGradient,
+    QTextCursor,
     QValidator,
 )
 from PySide6.QtWidgets import (
@@ -1211,17 +1212,70 @@ AGENT_SLASH_COMMANDS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-class _PromptHistoryLineEdit(QLineEdit):
-    """Single-line prompt input with Up/Down command history, Ctrl+Z pass-through, and '/' slash menu."""
+class _PromptHistoryLineEdit(QPlainTextEdit):
+    """Auto-growing multi-line prompt composer with word-wrap, Up/Down history, Ctrl+Z pass-through, and '/' slash menu."""
+
+    returnPressed = Signal()
 
     def __init__(self, parent: QWidget | None = None, max_history: int = 100) -> None:
         super().__init__(parent)
+        self.setObjectName("AgentPromptInput")
         self._max_history = max(1, int(max_history))
         self._history: list[str] = []
         self._hist_idx: int = 0
         self._draft: str = ""
         self._slash_popup: QListWidget | None = None
-        self.textChanged.connect(self._on_text_changed_for_slash)
+        self._min_h: int = 38
+        self._max_h: int = 128
+        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setTabChangesFocus(False)
+        self.document().setDocumentMargin(2.0)
+        self.setFixedHeight(self._min_h)
+        self.textChanged.connect(self._on_plain_text_changed)
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, text: str) -> None:
+        self.setPlainText(str(text or ""))
+        self.end(False)
+        self._sync_auto_height()
+
+    def end(self, _mark: bool = False) -> None:
+        cur = self.textCursor()
+        cur.movePosition(QTextCursor.MoveOperation.End)
+        self.setTextCursor(cur)
+
+    def _sync_auto_height(self) -> None:
+        doc = self.document()
+        vw = self.viewport().width()
+        if vw > 20:
+            doc.setTextWidth(float(vw))
+        fm = self.fontMetrics()
+        line_h = max(16, fm.lineSpacing())
+        total_lines = 0
+        blk = doc.begin()
+        while blk.isValid():
+            lay = blk.layout()
+            n_l = lay.lineCount() if lay is not None and lay.lineCount() > 0 else 1
+            total_lines += n_l
+            blk = blk.next()
+        total_lines = max(1, total_lines)
+        chrome = 18
+        target_h = max(self._min_h, min(self._max_h, total_lines * line_h + chrome))
+        if self.height() != target_h:
+            self.setFixedHeight(target_h)
+            self.updateGeometry()
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._sync_auto_height()
+
+    def _on_plain_text_changed(self) -> None:
+        self._sync_auto_height()
+        self._on_text_changed_for_slash(self.toPlainText())
 
     def load_history(self, items: list[str]) -> None:
         cleaned = [str(x).strip() for x in items if str(x or "").strip()][-self._max_history :]
@@ -1268,7 +1322,7 @@ class _PromptHistoryLineEdit(QLineEdit):
 
     def _on_text_changed_for_slash(self, text: str) -> None:
         raw = str(text or "")
-        if not raw.startswith("/") or " " in raw:
+        if not raw.startswith("/") or " " in raw or "\n" in raw:
             self._hide_slash_popup()
             return
         query = raw[1:].strip().lower()
@@ -1318,6 +1372,26 @@ class _PromptHistoryLineEdit(QLineEdit):
         self._hide_slash_popup()
         super().focusOutEvent(event)
 
+    def _cursor_on_first_line(self) -> bool:
+        cur = self.textCursor()
+        if cur.blockNumber() > 0:
+            return False
+        lay = cur.block().layout()
+        if lay is not None and lay.lineCount() > 1:
+            line = lay.lineForTextPosition(cur.positionInBlock())
+            return line.lineNumber() == 0
+        return True
+
+    def _cursor_on_last_line(self) -> bool:
+        cur = self.textCursor()
+        if cur.blockNumber() < self.document().blockCount() - 1:
+            return False
+        lay = cur.block().layout()
+        if lay is not None and lay.lineCount() > 1:
+            line = lay.lineForTextPosition(cur.positionInBlock())
+            return line.lineNumber() >= lay.lineCount() - 1
+        return True
+
     def keyPressEvent(self, event: Any) -> None:
         mods = event.modifiers()
         plain_mods = mods in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)
@@ -1344,7 +1418,12 @@ class _PromptHistoryLineEdit(QLineEdit):
                 event.accept()
                 return
 
-        if plain_mods and key == Qt.Key.Key_Up and self._history:
+        if plain_mods and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.accept()
+            self.returnPressed.emit()
+            return
+
+        if plain_mods and key == Qt.Key.Key_Up and self._history and self._cursor_on_first_line():
             if self._hist_idx == len(self._history):
                 self._draft = self.text()
             if self._hist_idx > 0:
@@ -1353,7 +1432,7 @@ class _PromptHistoryLineEdit(QLineEdit):
                 self.end(False)
             event.accept()
             return
-        if plain_mods and key == Qt.Key.Key_Down and self._history:
+        if plain_mods and key == Qt.Key.Key_Down and self._history and self._cursor_on_last_line():
             if self._hist_idx < len(self._history):
                 self._hist_idx += 1
                 if self._hist_idx == len(self._history):
@@ -1367,10 +1446,10 @@ class _PromptHistoryLineEdit(QLineEdit):
 
 
 class _AtomListModel(QAbstractTableModel):
-    """Lightweight virtualized 4-column table model (Atom, Cartesian X/Y/Z or Fractional a/b/c)."""
+    """Lightweight virtualized 4-column table model (Atom, Cartesian X/Y/Z or Fractional a/b/c) with element filter."""
 
-    _CART_HEADERS = ("Atom", "X (Å)", "Y (Å)", "Z (Å)")
-    _FRAC_HEADERS = ("Atom", "a", "b", "c")
+    _CART_HEADERS = ("Atom ▾", "X (Å)", "Y (Å)", "Z (Å)")
+    _FRAC_HEADERS = ("Atom ▾", "a", "b", "c")
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -1378,6 +1457,15 @@ class _AtomListModel(QAbstractTableModel):
         self._positions: np.ndarray = np.empty((0, 3), dtype=np.float64)
         self._frac_positions: np.ndarray | None = None
         self._coord_mode: str = "cartesian"
+        self._element_filter: str | None = None
+        self._visible_indices: list[int] = []
+
+    def _rebuild_visible_indices(self) -> None:
+        n = min(len(self._symbols), len(self._positions))
+        if self._element_filter:
+            self._visible_indices = [i for i in range(n) if self._symbols[i] == self._element_filter]
+        else:
+            self._visible_indices = list(range(n))
 
     def set_atoms(self, symbols: list[str], positions: Any, cell: Any = None) -> None:
         self.beginResetModel()
@@ -1393,7 +1481,40 @@ class _AtomListModel(QAbstractTableModel):
                     self._frac_positions = self._positions @ np.linalg.inv(cell_arr)
             except Exception:
                 self._frac_positions = None
+        if self._element_filter and self._element_filter not in self._symbols:
+            self._element_filter = None
+        self._rebuild_visible_indices()
         self.endResetModel()
+
+    def set_element_filter(self, symbol: str | None) -> str | None:
+        clean = str(symbol).strip() if symbol else None
+        if clean == self._element_filter:
+            return clean
+        self.beginResetModel()
+        self._element_filter = clean
+        self._rebuild_visible_indices()
+        self.endResetModel()
+        self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, 0)
+        return clean
+
+    def element_filter(self) -> str | None:
+        return self._element_filter
+
+    def element_counts(self) -> list[tuple[str, int]]:
+        counts: dict[str, int] = {}
+        order: list[str] = []
+        n = min(len(self._symbols), len(self._positions))
+        for sym in self._symbols[:n]:
+            if sym not in counts:
+                counts[sym] = 0
+                order.append(sym)
+            counts[sym] += 1
+        return [(el, counts[el]) for el in order]
+
+    def atom_index_for_row(self, row: int) -> int:
+        if 0 <= row < len(self._visible_indices):
+            return self._visible_indices[row]
+        return -1
 
     def set_coord_mode(self, mode: str) -> str:
         norm = "fractional" if str(mode or "").strip().lower().startswith("frac") else "cartesian"
@@ -1417,12 +1538,14 @@ class _AtomListModel(QAbstractTableModel):
         self._symbols = []
         self._positions = np.empty((0, 3), dtype=np.float64)
         self._frac_positions = None
+        self._element_filter = None
+        self._visible_indices = []
         self.endResetModel()
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # type: ignore[override]
         if parent.isValid():
             return 0
-        return min(len(self._symbols), len(self._positions))
+        return len(self._visible_indices)
 
     def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:  # type: ignore[override]
         if parent.isValid():
@@ -1438,6 +1561,8 @@ class _AtomListModel(QAbstractTableModel):
         if orientation == Qt.Orientation.Horizontal:
             hdrs = self._FRAC_HEADERS if self._coord_mode == "fractional" else self._CART_HEADERS
             if role == int(Qt.ItemDataRole.DisplayRole) and 0 <= section < 4:
+                if section == 0 and self._element_filter:
+                    return f"{self._element_filter} ({len(self._visible_indices)}) ▾"
                 return hdrs[section]
             if role == int(Qt.ItemDataRole.TextAlignmentRole):
                 if section == 0:
@@ -1450,16 +1575,17 @@ class _AtomListModel(QAbstractTableModel):
             return None
         row = index.row()
         col = index.column()
-        if row < 0 or row >= self.rowCount() or col < 0 or col >= 4:
+        if row < 0 or row >= len(self._visible_indices) or col < 0 or col >= 4:
             return None
+        atom_idx = self._visible_indices[row]
         if role == int(Qt.ItemDataRole.DisplayRole):
             if col == 0:
-                return atom_label(row, self._symbols[row])
+                return atom_label(atom_idx, self._symbols[atom_idx])
             if self._coord_mode == "fractional":
                 if self._frac_positions is None:
                     return "—"
-                return f"{float(self._frac_positions[row, col - 1]):.4f}"
-            return f"{float(self._positions[row, col - 1]):.2f}"
+                return f"{float(self._frac_positions[atom_idx, col - 1]):.4f}"
+            return f"{float(self._positions[atom_idx, col - 1]):.2f}"
         if role == int(Qt.ItemDataRole.TextAlignmentRole):
             if col == 0:
                 return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -1468,7 +1594,9 @@ class _AtomListModel(QAbstractTableModel):
 
 
 class _AtomListView(QTableView):
-    """Virtualized Excel-like ``QTableView`` (Atom | X/Y/Z or a/b/c) supporting 10k+ atoms smoothly."""
+    """Virtualized Excel-like ``QTableView`` (Atom ▾ | X/Y/Z or a/b/c) with element filter header menu."""
+
+    element_select_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1483,18 +1611,56 @@ class _AtomListView(QTableView):
         self.setWordWrap(False)
         self.setMouseTracking(True)
         self.verticalHeader().setVisible(False)
-        self.verticalHeader().setDefaultSectionSize(23)
-        self.verticalHeader().setMinimumSectionSize(20)
+        self.verticalHeader().setDefaultSectionSize(26)
+        self.verticalHeader().setMinimumSectionSize(22)
         hdr = self.horizontalHeader()
         hdr.setHighlightSections(False)
+        hdr.setSectionsClickable(True)
         hdr.setStretchLastSection(False)
         hdr.setMinimumSectionSize(44)
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         for col in (1, 2, 3):
             hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
+        hdr.sectionClicked.connect(self._on_header_section_clicked)
+
+    def _on_header_section_clicked(self, section: int) -> None:
+        if section != 0:
+            return
+        elem_counts = self._model.element_counts()
+        if not elem_counts:
+            return
+        total_n = sum(c for _, c in elem_counts)
+        cur_f = self._model.element_filter()
+        menu = QMenu(self)
+        act_all = menu.addAction(f"All ({total_n})")
+        act_all.setCheckable(True)
+        act_all.setChecked(cur_f is None)
+        act_all.triggered.connect(lambda _c=False: self.set_element_filter(None))
+        menu.addSeparator()
+        for el, cnt in elem_counts:
+            act_el = menu.addAction(f"{el} ({cnt})")
+            act_el.setCheckable(True)
+            act_el.setChecked(cur_f == el)
+            act_el.triggered.connect(lambda _c=False, sym=el: self.set_element_filter(sym))
+        menu.addSeparator()
+        for el, cnt in elem_counts:
+            act_sel = menu.addAction(f"Select {el} ({cnt})")
+            act_sel.triggered.connect(lambda _c=False, sym=el: self.element_select_requested.emit(sym))
+        hdr = self.horizontalHeader()
+        pos = hdr.mapToGlobal(QPoint(hdr.sectionViewportPosition(0), hdr.height()))
+        menu.exec(pos)
 
     def set_atoms(self, symbols: list[str], positions: Any, cell: Any = None) -> None:
         self._model.set_atoms(symbols, positions, cell=cell)
+
+    def set_element_filter(self, symbol: str | None) -> str | None:
+        selected = self.selected_rows()
+        res = self._model.set_element_filter(symbol)
+        self.set_selected_rows(selected)
+        return res
+
+    def element_filter(self) -> str | None:
+        return self._model.element_filter()
 
     def set_coord_mode(self, mode: str) -> str:
         return self._model.set_coord_mode(mode)
@@ -1515,19 +1681,23 @@ class _AtomListView(QTableView):
         sm = self.selectionModel()
         if sm is None:
             return set()
-        return {idx.row() for idx in sm.selectedRows()}
+        out: set[int] = set()
+        for idx in sm.selectedRows():
+            ai = self._model.atom_index_for_row(idx.row())
+            if ai >= 0:
+                out.add(ai)
+        return out
 
     def set_selected_rows(self, rows: set[int]) -> None:
         sm = self.selectionModel()
         if sm is None:
             return
-        n = self._model.rowCount()
+        vis = self._model._visible_indices
+        row_positions = [r_i for r_i, atom_i in enumerate(vis) if atom_i in rows]
         sel = QItemSelection()
-        sorted_valid = sorted(r for r in rows if 0 <= r < n)
-        if sorted_valid:
-            # Group contiguous rows into QItemSelection ranges for O(runs) selection cost
-            start = prev = sorted_valid[0]
-            for r in sorted_valid[1:]:
+        if row_positions:
+            start = prev = row_positions[0]
+            for r in row_positions[1:]:
                 if r == prev + 1:
                     prev = r
                 else:
@@ -1659,7 +1829,7 @@ class _WelcomeScreen(QWidget):
 
         self.sample_buttons: dict[str, QPushButton] = {}
 
-        self.lbl_cite = QLabel("Using ATMOS in a publication? Please cite Lee & Kang, Data Intelligence Lab @ PNU")
+        self.lbl_cite = QLabel("Using ATMOS in a publication? Please cite Lee & Kang, Data Intelligence Lab @ Pusan National University")
         self.lbl_cite.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.lbl_cite)
 
@@ -1891,7 +2061,7 @@ class UiBuildersMixin:
 
         # Centered Recessed Segmented Mode Switcher (4 editing modes; Render settings live in the Render split-button ⌄)
         nav_specs = [
-            (0, "Appearance", "Representation, structure, overlays, finish & advanced sections"),
+            (0, "View", "Representation, structure, overlays, finish & advanced sections"),
             (2, "Lighting", "Key Light Hemisphere, camera presets & Bokeh depth of field"),
             (1, "Selection", "Atom selection, coordinates, opacity & per-atom overrides"),
             (3, "Agent", "Studio Agent AI assistant"),
@@ -3749,6 +3919,7 @@ class UiBuildersMixin:
 
         self.atom_list = _AtomListView()
         self.atom_list.setMinimumHeight(130)
+        self.atom_list.element_select_requested.connect(self._on_element_chip_clicked)
         sel_model = self.atom_list.selectionModel()
         if sel_model is not None:
             sel_model.selectionChanged.connect(self._on_atom_list_selection_changed)
@@ -4361,8 +4532,8 @@ class UiBuildersMixin:
         in_row = QHBoxLayout()
         in_row.setSpacing(4)
         self.entry_ai_prompt = _PromptHistoryLineEdit()
-        self.entry_ai_prompt.setPlaceholderText("Type / for features, or ask... (↑/↓ history)")
-        self.entry_ai_prompt.setToolTip("Type / to browse features, Enter to send, ↑/↓ for command history")
+        self.entry_ai_prompt.setPlaceholderText("Type / for features, or ask...")
+        self.entry_ai_prompt.setToolTip("Type / to browse features, Enter to send, Shift+Enter for newline, ↑/↓ for command history")
         self.entry_ai_prompt.returnPressed.connect(self._on_ai_send_clicked)
         if self._prompt_missing_blender:
             hist_p = Path.home() / ".atmos" / "agent_history.json"
@@ -4383,8 +4554,8 @@ class UiBuildersMixin:
         self.btn_ai_stop.clicked.connect(self._on_ai_stop_clicked)
         self.btn_ai_stop.hide()
         in_row.addWidget(self.entry_ai_prompt, 1)
-        in_row.addWidget(self.btn_ai_send)
-        in_row.addWidget(self.btn_ai_stop)
+        in_row.addWidget(self.btn_ai_send, 0, Qt.AlignmentFlag.AlignBottom)
+        in_row.addWidget(self.btn_ai_stop, 0, Qt.AlignmentFlag.AlignBottom)
         chl.addLayout(in_row)
 
         ai_act_row = QHBoxLayout()
@@ -4660,11 +4831,11 @@ class UiBuildersMixin:
         lbl_vp_q = QLabel("Viewport Quality")
         lbl_vp_q.setObjectName("MutedLabel")
         cb_vp_quality = StyledComboBox()
-        cb_vp_quality.addItem("Low (Fast)", "Low")
-        cb_vp_quality.addItem("Medium (Balanced)", "Medium")
+        cb_vp_quality.addItem("Low (Laptop)", "Low")
+        cb_vp_quality.addItem("Medium (Standard)", "Medium")
         cb_vp_quality.addItem("High (Studio)", "High")
         cb_vp_quality.setToolTip(
-            "OpenGL viewport rendering quality (mesh detail, MSAA, Bokeh DOF & drag LOD; does not affect Cycles export)"
+            "OpenGL viewport & Cycles Auto Preview quality (mesh detail, MSAA, Bokeh DOF, preview resolution/samples; does not affect final Render export)"
         )
         ui_grid.addWidget(lbl_vp_q, 1, 0)
         ui_grid.addWidget(cb_vp_quality, 1, 1)

@@ -2460,20 +2460,16 @@ class AtomContextPopover(QFrame):
         lay.setSpacing(6)
         self._root_layout = lay
 
-        hdr_row = QHBoxLayout()
-        hdr_row.setContentsMargins(0, 0, 0, 0)
-        hdr_row.setSpacing(6)
-        self.lbl_title = QLabel("Atom")
+        # Hidden backing title label kept for API compatibility (hover tooltip already shows atom info)
+        self.lbl_title = QLabel("Atom", self)
         self.lbl_title.setObjectName("PillText")
+        self.lbl_title.hide()
         self.btn_close = QPushButton("×", self)
         self.btn_close.setProperty("ghost", "true")
         self.btn_close.setToolTip("Close popover (Esc)")
         self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_close.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_close.clicked.connect(self.dismissed.emit)
-        hdr_row.addWidget(self.lbl_title, 1)
-        hdr_row.addWidget(self.btn_close)
-        lay.addLayout(hdr_row)
 
         swatch_row = QHBoxLayout()
         swatch_row.setContentsMargins(0, 0, 0, 0)
@@ -2490,6 +2486,7 @@ class AtomContextPopover(QFrame):
             swatch_row.addWidget(sb)
             self.swatch_buttons.append(sb)
         swatch_row.addStretch(1)
+        swatch_row.addWidget(self.btn_close)
         lay.addLayout(swatch_row)
 
         act_row = QHBoxLayout()
