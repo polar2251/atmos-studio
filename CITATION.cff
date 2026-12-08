@@ -13,8 +13,8 @@ authors:
 repository-code: "https://github.com/polar2251/atmos-studio"
 url: "https://github.com/dilab-pnu/atmos"
 license: MIT
-version: "0.1.0"
-date-released: "2026-12-01"
+version: "1.0.0"
+date-released: "2026-12-09"
 keywords:
   - atomic visualization
   - crystal structure

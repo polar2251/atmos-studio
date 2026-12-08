@@ -2130,7 +2130,7 @@ def install_agent_skills(
             manifest = {
                 "name": str(root_manifest.get("name") or "atmos-studio"),
                 "displayName": str(root_manifest.get("displayName") or "ATMOS"),
-                "version": str(root_manifest.get("version") or "0.1.0"),
+                "version": str(root_manifest.get("version") or "1.0.0"),
                 "description": str(
                     root_manifest.get("description")
                     or "ATMOS — Scriptable Blender Cycles and 60 Hz-targeted OpenGL atomic structure renderer for crystals, slabs, catalysts, and trajectories."
