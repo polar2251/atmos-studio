@@ -57,13 +57,35 @@ def _get_qapp():
     if app is None:
         fmt = QSurfaceFormat()
         fmt.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
-        fmt.setVersion(3, 3)
+        if sys.platform == "darwin":
+            fmt.setVersion(4, 1)
+            fmt.setStencilBufferSize(8)
+        else:
+            fmt.setVersion(3, 3)
         fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+        fmt.setDepthBufferSize(24)
         if os.environ.get("QT_QPA_PLATFORM", "").lower() != "offscreen":
             fmt.setSamples(4)
         QSurfaceFormat.setDefaultFormat(fmt)
         app = QApplication([])
     return app
+
+
+def _apply_msaa_surface_format(vp: "AtomicGLViewport") -> None:
+    if os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen":
+        return
+    fmt = QSurfaceFormat(vp.format())
+    fmt.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
+    if sys.platform == "darwin":
+        fmt.setVersion(4, 1)
+        fmt.setStencilBufferSize(8)
+    else:
+        fmt.setVersion(3, 3)
+    fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+    fmt.setDepthBufferSize(max(24, fmt.depthBufferSize()))
+    if fmt.samples() < 4:
+        fmt.setSamples(4)
+    vp.setFormat(fmt)
 
 
 def _make_mno6_poly_dict(
@@ -872,6 +894,7 @@ class TestViewportCyclesParity(unittest.TestCase):
         self.assertGreater(sc.ortho_scale, 3.0)
 
         vp = AtomicGLViewport()
+        _apply_msaa_surface_format(vp)
         vp.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
         vp.resize(200, 200)
         try:
@@ -916,6 +939,7 @@ class TestViewportCyclesParity(unittest.TestCase):
 
         # Probe whether live OpenGL context is available (skips cleanly under QT_QPA_PLATFORM=offscreen)
         probe_vp = AtomicGLViewport()
+        _apply_msaa_surface_format(probe_vp)
         probe_vp.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
         probe_vp.resize(120, 120)
         try:
@@ -1035,8 +1059,10 @@ for item in items:
                     scene.fit_camera(quat=preset_to_quat(str(c["view"]), scene.cell_vecs if scene.has_cell else None), aspect=rw / max(1, rh))
 
                 vp = AtomicGLViewport()
+                _apply_msaa_surface_format(vp)
                 vp.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
-                vp.resize(rw + 14, rh + 14)
+                ss = 2 if float(vp.devicePixelRatioF()) < 1.5 else 1
+                vp.resize(rw * ss + 14, rh * ss + 14)
                 try:
                     vp.set_scene(
                         scene,

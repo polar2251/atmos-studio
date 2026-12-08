@@ -7,6 +7,7 @@
 *.blend1
 *.blend2
 !examples/renders/*.png
+!paper/figures/*.png
 !atmos_studio/assets/logo.png
 
 # Python

@@ -1,0 +1,86 @@
+# ATMOS CLI & Declarative Schema v1.0 Reference
+
+All headless workflows, automated agent actions, and saved studio presets share the `atmos` CLI and the strict **v1.0 JSON Schema** contract.
+
+---
+
+## 1. CLI Subcommands
+
+### `atmos render <input> [options]`
+Converts an atomic structure or volumetric file via ASE/NumPy and renders a publication-grade image or `.blend` file using Blender Cycles (`--out` or `--save-blend` required).
+
+| Category | Flags & Values |
+|---|---|
+| **Style & View** | `--style <default\|studio\|matte\|ball_and_stick\|path.json>`, `--view <iso\|side-oblique\|a\|b\|c\|a*\|b*\|c*\|view.json>`, `--fit-view` |
+| **Output** | `-o, --out FILE.png`, `--save-blend FILE.blend`, `--resolution W H \| nature_1col \| nature_2col \| acs_1col \| acs_2col`, `--dpi N`, `--samples N`, `--background <transparent\|white\|dark\|#RRGGBB>`, `--blender PATH` |
+| **Atoms & Materials** | `--atom-style <vdw\|ball-and-stick\|licorice>`, `--texture <studio\|chalk\|flat\|metallic\|glossy>`, `--radius-scale F`, `--palette <jmol\|okabe_ito\|tol_muted>`, `--atom-color SPEC...`, `--atom-material SPEC...`, `--atom-style-override SPEC...` |
+| **Bonds & Polyhedra** | `--bonds <table\|auto\|none>`, `--bond-color <style\|single\|bicolor>`, `--polyhedra <style\|auto\|none>`, `--no-cell` |
+| **3D Vectors** | `--vectors <none\|forces\|momenta\|magmoms\|displacement\|custom>`, `--vector-source KEY`, `--vector-scale F`, `--vector-color #RRGGBB`, `--vector-colormap <none\|viridis\|coolwarm\|plasma\|cividis\|teal_burgundy>`, `--vector-anchor <tail\|center>`, `--vector-normalization <none\|raw\|unit\|log\|sqrt\|median\|max\|percentile>`, `--vector-min-norm F`, `--vector-max-len F`, `--vector-shaft-radius R`, `--vector-head-radius R`, `--vector-head-fraction F`, `--vector-vmin F`, `--vector-vmax F` |
+| **Volumetric Isosurfaces** | `--isosurface FILE`, `--isovalue VAL`, `--iso-dual` / `--no-iso-dual`, `--iso-alpha A`, `--iso-pos-color #RRGGBB`, `--iso-neg-color #RRGGBB`, `--iso-style <translucent\|glass\|matte\|glossy\|flat\|studio>`, `--iso-source CH`, `--iso-format <auto\|cube\|chgcar\|vasp\|locpot\|elfcar\|aeccar>`, `--iso-stride N`, `--iso-normalize-volume` / `--no-iso-normalize-volume` |
+| **Camera, DOF & Lights** | `--zoom F`, `--orbit YAW PITCH`, `--center-element EL...`, `--focus-element EL...`, `--dof-blur F`, `--dof-fstop F`, `--light-element EL...`, `--light-color COL`, `--light-power F`, `--light-halo F` |
+| **Annotations & Slicing** | `--measure SPEC...`, `--tilt SPEC...`, `--caption SPEC...`, `--legend`, `--depth-fog`, `--slice <none\|x\|y\|z\|camera>`, `--slice-depth F`, `--z-depth-fade`, `--z-colormap <none\|viridis\|coolwarm\|plasma>` |
+| **Structure / ASE** | `--replicate NX NY NZ`, `--crop-z auto\|BOT,TOP`, `--no-wrap`, `--index IDX`, `--format FMT`, `--type-map MAP`, `--lammps-style ST` |
+
+### `atmos validate <files...> [--kind auto|style|view] [--upgrade] [--strict]`
+Validates `.style.json` and `.view.json` files (or glob patterns) against `style.v1.schema.json` and `view.v1.schema.json`.
+
+- `--strict` (default): Requires `"schema_version": "1.0"`, rejects unknown/typo keys (`additionalProperties: false`), enforces exact types, enum values, hex color syntax (`^#[0-9A-Fa-f]{6}$`), and physical bounds (`radii > 0`, `alpha in [0, 1]`, `ior >= 1.0`, non-zero `isovalue`).
+- `--upgrade`: Runs `upgrade_legacy_dict(...)` in memory (mapping `0.1` / `1` / unversioned dicts to `"1.0"`) before validating. Mutually exclusive with `--strict`.
+
+```bash
+atmos validate --strict examples/dilab_specimens/*/*.json
+```
+
+### `atmos inspect <input> [--json] [--replicate NX NY NZ] [--type-map MAP]`
+Prints chemical formula, atom counts, `site_label` tags, unit cell lengths/angles, Z bounds, available `vectors` keys, volumetric grid metadata (`grid_shape`, `value_range`, `voxel_size`, `channels`), and detected companion `.style.json` / `.view.json` paths.
+
+### `atmos convert <input> -o <output.json> [--replicate NX NY NZ] [--no-wrap] [--index IDX]`
+Converts any ASE-supported structure (and embedded `forces`, `momenta`, `magmoms`, `displacement`, or volumetric grids) into ATMOS neutral JSON.
+
+### `atmos styles`
+Lists built-in style presets (`default`, `studio`, `matte`, `ball_and_stick`).
+
+### `atmos install-addon` / `atmos install-desktop` / `atmos install-skill`
+- `atmos install-addon [--zip out.zip] [--blender PATH]` — Installs or exports the Blender N-panel add-on (`View3D > Sidebar (N) > Atomic Studio`).
+- `atmos install-desktop [--build-exe] [--no-desktop] [--no-start-menu]` — Builds the standalone `dist/AtmosStudio/AtmosStudio.exe` PyInstaller bundle (Windows) and/or creates Desktop and Start Menu shortcuts.
+- `atmos install-skill [--target all|antigravity|claude|codex]` — Installs `skills/atmos/SKILL.md` into detected AI agent runtimes.
+
+---
+
+## 2. Declarative Schema v1.0 (`atmos_studio/schemas/`)
+
+### `style.v1.schema.json`
+Top-level keys (strictly closed; unknown keys raise `SchemaValidationError`):
+
+- `schema_version` (**required**, const `"1.0"`), `name`, `description`
+- `elements`: `colors`, `site_colors`, `color_fallback`, `color_palette` (`""`, `"jmol"`, `"okabe_ito"`, `"tol_muted"`), `radii`, `site_radii`, `vdw_radii`, `site_vdw_radii`, `radius_mode` (`""`, `"covalent"`, `"vdw"`), `radius_scale`, `radius_fallback`
+- `material`: global Principled BSDF parameters (`roughness`, `specular`, `metallic`, `subsurface_weight`, `subsurface_scale`, `coat_weight`, `coat_roughness`, `ao_factor`, `ao_distance`), `metal` / `nonmetal` profiles, `by_element`, `by_site`
+- `atom_mesh`: `segments`, `ring_count`, `smooth`
+- `bonds`: `enabled`, `mode` (`table|auto|none`), `color_mode` (`single|bicolor`), `bicolor_split` (`center|surface`), `color`, `radius`, `roughness`, `specular`, `segments`, `smooth`, `skip_pbc`, `covalent_tolerance`, `cutoffs`, `pair_radii`, `single_color_pairs`
+- `cell`: `enabled`, `color`, `radius`, `roughness`, `specular`, `segments`, `smooth`
+- `polyhedra`: `enabled`, `centers`, `ligands`, `cutoff`, `min_vertices`, `max_vertices`, `color`, `colors`, `alpha`, `roughness`, `specular`, `metallic`, `coat_weight`, `coat_roughness`, `ior`, `bevel_width`, `bevel_segments`, `inset_scale`, `edge_radius`, `edge_color`, `edge_metallic`, `edge_roughness`, `show_center_bonds`, `center_bond_radius`
+- `light_sources`: list of `{element, site_label, index, color, intensity, halo}`
+- `camera`: `type` (`ORTHO|PERSP`), `distance`, `clip_start`, `clip_end`, `margin`, `default_preset`, `default_resolution`, `lens`, `sensor_fit`, `sensor_width`, `sensor_height`, `dof` (`enabled`, `focus_offset`, `focus_point`, `aperture`, `fstop`, `blades`)
+- `lighting`: `sun`, `fill`, `rim`, `extra_lights`
+- `world`: `color`, `strength`
+- `render`: `engine`, `device_priority`, `metalrt`, `kernel_optimization_level`, `samples`, `use_denoising`, `denoising_prefilter`, `denoising_use_gpu`, `use_adaptive_sampling`, `adaptive_threshold`, `light_sampling_threshold`, `use_persistent_data`, `max_bounces`, `diffuse_bounces`, `glossy_bounces`, `transmission_bounces`, `transparent_max_bounces`, `film_transparent`, `file_format`, `color_mode`, `color_depth`, `view_transform`, `look`, `exposure`, `background`, `depth_fog`
+- `overlays`: `legend`, `depth_fog`, `axes`, `scale_bar`, `labels`
+- `annotations`: list of `{kind, indices, axis, label, text, pos, color, offset_frac}`
+- `vectors`: `enabled`, `mode`, `source`, `scale`, `min_norm`, `max_len`, `normalization`, `anchor`, `color`, `colormap`, `vmin`, `vmax`, `shaft_radius`, `head_radius`, `head_fraction`
+- `isosurfaces`: single `isosurface_spec` object or array (`enabled`, `file`, `source`, `format`, `isovalue`, `dual`, `signed_lobes`, `pos_color`, `neg_color`, `alpha`, `style`, `finish`, `roughness`, `metallic`, `specular`, `ior`, `transmission_weight`, `transparent_shadow`, `normalize_volume`, `two_sided`, `step`/`stride`/`downsample`)
+
+### `view.v1.schema.json`
+Top-level keys (strictly closed):
+- `schema_version` (**required**, const `"1.0"`)
+- `camera_type` (`ORTHO|PERSP`), `location` (`[x, y, z]`), `rotation_quaternion` (`[w, x, y, z]`), `preset`
+- `ortho_scale`, `lens`, `sensor_fit` (`AUTO|HORIZONTAL|VERTICAL`), `sensor_width`, `sensor_height`, `clip_start`, `clip_end`, `resolution` (`[W, H]`), `fit_to_scene`
+- `dof_enabled`, `dof_focus_distance`, `dof_focus_offset`, `dof_aperture`, `dof_fstop`, `dof_blades`
+
+### Programmatic Validation in Python
+
+```python
+from atmos_studio.core.schema import SchemaValidationError, upgrade_legacy_dict, validate_style_dict
+
+raw = upgrade_legacy_dict(user_dict, kind="style")
+validated = validate_style_dict(raw)  # raises SchemaValidationError on invalid keys/types/values
+```

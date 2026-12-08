@@ -1,6 +1,7 @@
 {
   "title": "ATMOS: Atomic Modeling Studio for Scriptable Crystal and Atomistic Visualization",
   "upload_type": "software",
+  "version": "1.0.0",
   "license": "MIT",
   "creators": [
     {

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 import ctypes
 import math
+import os
 import sys
 import time
 from typing import Any
@@ -24,6 +25,7 @@ from PySide6.QtGui import (
     QPixmap,
     QPolygonF,
     QRadialGradient,
+    QSurfaceFormat,
 )
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
@@ -2488,6 +2490,30 @@ class AtomicGLViewport(QOpenGLWidget):
     def __init__(self, parent: QWidget | None = None, emblem_mode: bool = False) -> None:
         super().__init__(parent)
         self.emblem_mode: bool = bool(emblem_mode)
+        if not self.emblem_mode and os.environ.get("QT_QPA_PLATFORM", "").lower() != "offscreen":
+            fmt = QSurfaceFormat(self.format())
+            changed = False
+            if fmt.renderableType() != QSurfaceFormat.RenderableType.OpenGL:
+                fmt.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
+                changed = True
+            target_ver = (4, 1) if sys.platform == "darwin" else (3, 3)
+            if (fmt.majorVersion(), fmt.minorVersion()) < target_ver:
+                fmt.setVersion(*target_ver)
+                changed = True
+            if sys.platform == "darwin" and fmt.stencilBufferSize() < 8:
+                fmt.setStencilBufferSize(8)
+                changed = True
+            if fmt.profile() != QSurfaceFormat.OpenGLContextProfile.CoreProfile:
+                fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+                changed = True
+            if fmt.depthBufferSize() < 24:
+                fmt.setDepthBufferSize(24)
+                changed = True
+            if fmt.samples() < 4:
+                fmt.setSamples(4)
+                changed = True
+            if changed:
+                self.setFormat(fmt)
         if not self.emblem_mode and sys.platform == "win32":
             # Isolate GL inside a child HWND so QMainWindow keeps RasterSurface and never recreates its HWND.
             self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors, True)

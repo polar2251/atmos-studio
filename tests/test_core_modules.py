@@ -233,7 +233,7 @@ class TestCoreModules(unittest.TestCase):
     def test_translate_cli_to_actions_and_unified_response(self) -> None:
         import atmos_studio
 
-        self.assertEqual(atmos_studio.__version__, "0.1.0")
+        self.assertEqual(atmos_studio.__version__, "1.0.0")
         cli_actions = core.translate_cli_to_actions(
             "atmos render --atom-style ball-and-stick --radius-scale 1.35 "
             "--zoom 1.5 --orbit 15 -10 --focus-element O --dof-blur 0.75 "
@@ -566,7 +566,7 @@ class TestCoreModules(unittest.TestCase):
             category="AI Agent / Model Issue",
             summary="Gemini 503 with key AIzaSySecretToken1234567890",
             details="Also tested sk-projSecretToken9876543210abcdef",
-            diagnostics={"atmos_version": "0.1.0", "last_error": "HTTP 503"},
+            diagnostics={"atmos_version": "1.0.0", "last_error": "HTTP 503"},
             include_diagnostics=True,
         )
         self.assertEqual(payload["recipient"], "yeol.research@gmail.com")
@@ -585,7 +585,7 @@ class TestCoreModules(unittest.TestCase):
             category="Bug Report",
             summary="No diag test",
             details="Details",
-            diagnostics={"atmos_version": "0.1.0"},
+            diagnostics={"atmos_version": "1.0.0"},
             include_diagnostics=False,
         )
         self.assertNotIn("Environment Diagnostics", payload_no_diag["body"])

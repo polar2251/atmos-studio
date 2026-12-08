@@ -5,13 +5,15 @@
 <h1 align="center">ATMOS</h1>
 
 <p align="center">
-  <strong>Atomic Modeling Studio</strong> (<code>atmos-studio</code>) &mdash; scriptable atomic &amp; crystal structure studio combining a <strong>60 Hz-targeted PySide6 + OpenGL 3.3</strong> interactive viewport, a <strong>warm headless Blender Cycles</strong> raytracing engine, an embedded natural-language <strong>Studio Agent</strong>, and reproducible JSON style/camera pipelines.<br>
+  <strong>Atomic Modeling Studio</strong> (<code>atmos-studio</code> v1.0.0) &mdash; 100% open-source scriptable atomic &amp; crystal structure studio combining a <strong>60 Hz-targeted PySide6 + OpenGL 3.3</strong> interactive viewport, a <strong>persistent headless Blender Cycles</strong> raytracing engine, <strong>3D atomic vector fields</strong>, <strong>pure-NumPy volumetric isosurfaces</strong>, strict <strong>v1.0 JSON schemas</strong>, and an embedded <strong>Studio Agent</strong>.<br>
   <sub>Maintained at <a href="https://github.com/polar2251/atmos-studio">polar2251/atmos-studio</a> &middot; DI Lab Organization Mirror: <a href="https://github.com/dilab-pnu/atmos">dilab-pnu/atmos</a></sub>
 </p>
 
 <p align="center">
   <a href="https://github.com/polar2251/atmos-studio/actions/workflows/ci.yml"><img src="https://github.com/polar2251/atmos-studio/actions/workflows/ci.yml/badge.svg" alt="CI Status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1E7A56.svg" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/Version-1.0.0-356996.svg" alt="Version 1.0.0">
+  <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS-2B8C9E.svg" alt="Windows | macOS">
   <img src="https://img.shields.io/badge/Python-3.10%2B-356996.svg" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/Blender-4.x%20%7C%205.x-2B8C9E.svg" alt="Blender 4.x | 5.x">
 </p>
@@ -22,16 +24,22 @@
   <img src="examples/renders/co_on_pt111.png" width="30%" alt="CO on Pt(111) slab">
 </p>
 
-## Featured Journal Specimens ([DI Lab @ PNU](https://dilab-pnu.github.io/))
+## Documentation
 
-The showcase presets in [`examples/dilab_specimens/`](examples/dilab_specimens/) generate deterministic Cycles renders from raw atomic coordinates reported in published Data Intelligence Lab studies:
+- **[Documentation Index](docs/README.md)** &middot; **[Desktop Studio User Guide](docs/user-guide.md)** &middot; **[CLI & Schema v1.0 Reference](docs/cli-and-schema.md)** &middot; **[Architecture & Benchmarks](docs/architecture.md)** &middot; **[Changelog](CHANGELOG.md)**
+
+---
+
+## Featured Specimens ([DI Lab @ PNU](https://dilab-pnu.github.io/))
+
+The showcase presets in [`examples/dilab_specimens/`](examples/dilab_specimens/) produce deterministic Cycles renders and OpenGL 3.3 previews from validated `.style.json` + `.view.json` pairs:
 
 <table>
   <tr>
     <td align="center" width="33%">
       <img src="examples/renders/specimen_01_li2mno3.png" width="100%" alt="Monoclinic Li2MnO3 (C2/m)"><br>
       <strong>01 · Li<sub>2</sub>MnO<sub>3</sub> (C2/m)</strong><br>
-      <sub>Wyckoff <code>site_colors</code>, beveled <code>MnO<sub>6</sub></code> octahedra + edges, grazing rim strips, <code>PERSP</code> DoF</sub>
+      <sub>Wyckoff <code>site_colors</code>, beveled <code>MnO<sub>6</sub></code> octahedra + edges, grazing rim lighting, <code>PERSP</code> DoF</sub>
     </td>
     <td align="center" width="33%">
       <img src="examples/renders/specimen_02_lips_md.png" width="100%" alt="Li2S + PxSy Reactive Melt Synthesis MD"><br>
@@ -44,64 +52,71 @@ The showcase presets in [`examples/dilab_specimens/`](examples/dilab_specimens/)
       <sub>Co point light + radial glow halo, <code>bicolor_split: "surface"</code>, <code>pair_radii</code>, pinpoint spot</sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="examples/renders/specimen_04_co_pt111_chgdiff.png" width="76%" alt="CO/Pt(111) Differential Charge Density Isosurface"><br>
+      <strong>04 · CO/Pt(111) &Delta;&rho; Isosurface</strong><br>
+      <sub>Dual <code>&plusmn;0.015</code> e/Bohr<sup>3</sup> Marching Cubes lobes (<code>#2B8C9E</code> / <code>#A63A50</code>), <code>Transparent Shadow</code>, <code>PERSP</code> f/4.0 DoF</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="examples/renders/specimen_05_co_pt111_mlip_forces.png" width="76%" alt="CO/Pt(111) MLIP 3D Force Vectors"><br>
+      <strong>05 · CO/Pt(111) MLIP Force Vectors</strong><br>
+      <sub>3D force arrows (<code>teal_burgundy</code>, <code>tail</code> anchor), hybrid VdW slab + Ball-and-Stick CO</sub>
+    </td>
+  </tr>
 </table>
 
 ```bash
-# Launch any homepage specimen interactively in the Desktop GUI (companion .style.json & .view.json auto-load)
-atmos gui examples/dilab_specimens/01_li2mno3_c2m/01_li2mno3_c2m.extxyz
+# Launch any specimen interactively in the Desktop GUI (companion .style.json & .view.json auto-load)
+atmos gui examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube
 
-# Or reproduce the exact Cycles figure headlessly
-atmos render examples/dilab_specimens/03_con4_graphene_sac/03_con4_graphene_sac.extxyz \
-  --style examples/dilab_specimens/03_con4_graphene_sac/03_con4_graphene_sac.style.json \
-  --view examples/dilab_specimens/03_con4_graphene_sac/03_con4_graphene_sac.view.json \
-  --no-cell -o con4_sac.png
+# Or validate schemas and reproduce the Cycles figure headlessly
+atmos validate --strict examples/dilab_specimens/05_co_pt111_mlip_forces/*.json
+atmos render examples/dilab_specimens/05_co_pt111_mlip_forces/05_co_pt111_mlip_forces.extxyz \
+  --style examples/dilab_specimens/05_co_pt111_mlip_forces/05_co_pt111_mlip_forces.style.json \
+  --view examples/dilab_specimens/05_co_pt111_mlip_forces/05_co_pt111_mlip_forces.view.json \
+  -o co_pt111_forces.png
 ```
 
 ---
 
-## Core Capabilities
+## Core Capabilities (`v1.0.0` — 100% Open & Free)
 
-- **60 Hz-Targeted OpenGL 3.3 Viewport + Live Cycles Preview**: Instanced shaded sphere impostors with crisp Hydrogen outlines, surface-balanced cylinders, draggable `Ref Axes` gizmo, scale bar (Å), H-bonds, and a warm headless Blender Cycles preview server that updates whenever camera movement settles.
-- **Physical Van der Waals (`Bondi/Mantina/Alvarez`) & Display Modes**: Switch globally or per selected atom (`ATOM APPEARANCE`) between true space-filling **Van der Waals** (`VDW_RADII` for Z = 1–109), **Ball and Stick**, and **Licorice** representations, plus per-atom surface finishes (**Studio**, **Chalk**, **Flat**, **Metallic**, **Glossy**) and custom colors across both OpenGL and Blender Cycles. Default export `Save BG` stays `Transparent` RGBA.
-- **Coordination Polyhedra (`--polyhedra`)**: Automatic transition-metal polyhedra detection (excluding Group 1/2 alkali/alkaline-earth ions by default) with beveled faces, clearcoat/IOR gloss, dark edge cylinders, and internal metal–ligand bonds.
-- **Site-Label Overrides & Surface-Split Bonds**: Per-site coloring and sizing (`site_label` -> `site_colors` / `site_radii`), surface-split bicolor bonds (`bicolor_split: "surface"`), bond-pair radii (`pair_radii`), and monochrome pair overrides (`single_color_pairs`).
-- **Atom Light Sources, Radial Halo & Bokeh DOF**: Turn selected atoms or elements into colored Cycles point lights with screen-space radial glow halos, adjust aperture f-stop / focus atom planes in `PERSP` or `ORTHO` cameras, and render with `AgX` tone mapping.
-- **Embedded Studio Agent (`Agent` Tab)**: Control rendering styles, selection, per-atom overrides, lighting, Bokeh, cameras, trajectory frames, and exports in natural language — via **Google Gemini** (Recommended Free `$0` via AI Studio key or Gemini CLI) or local CLI tools (**ChatGPT Codex CLI**, **Claude Code CLI**) with dynamic model discovery + custom model entry, `/` slash-command picker, `Up`/`Down` prompt history, viewport vision snapshots, and single-step `Ctrl+Z` undo/redo. Note: invoking cloud/CLI agents sends your prompt, active style summary, and optional viewport snapshots to the chosen external provider.
-- **Companion Auto-Load & Multi-Drop**: Dropping or opening `<name>.<ext>` automatically detects and loads sibling `<name>.style.json` and `<name>.view.json`, or drop structure + style + view files together.
-- **Universal Format Support (`ASE -> JSON`)**: Reads `POSCAR`/`CONTCAR`/`.vasp`, `.cif`, `.xyz`/`.extxyz` (including multi-frame NEB/MD trajectories and `site_label`/`color` columns), LAMMPS `.data`/`.lmp` (`--type-map`), and `.json` without needing `ase` inside Blender's Python.
+- **60 Hz OpenGL 3.3 Viewport ↔ Blender Cycles Parity**: Instanced quadric sphere and cylinder impostors with `4x MSAA`, Adaptive Drag LOD (`>20k` atoms & `>50k` bonds), and a persistent warm Blender Cycles `--preview-server` daemon. Across 17 automated geometry, camera, vector, and isosurface tests (`tests/test_viewport_cycles_parity.py`), OpenGL and Cycles match with **IoU = 0.9732–1.0000** and **centroid error <= 0.40 px**.
+- **Strict Declarative Schema v1.0 & `atmos validate`**: Closed JSON Schema Draft 2020-12 contracts (`style.v1.schema.json`, `view.v1.schema.json`) validated by a zero-dependency fail-fast validator (`atmos_studio/core/schema.py`, `atmos validate --strict`), with explicit `upgrade_legacy_dict` migration from `v0.1`.
+- **3D Atomic Vector Field Arrows**: Serializes `forces`, `momenta`, `magmoms` (promoting scalars to `[0, 0, m]`), `displacement`, and custom arrays across supercell `repeat` and `crop_z`, rendering synchronized shaft-plus-cone arrows in OpenGL 3.3 and Blender Cycles with `tail`/`center` anchors, normalization modes, and academic colormaps (`teal_burgundy`, `viridis`, `coolwarm`, `plasma`, `cividis`).
+- **Pure-NumPy Volumetric Isosurfaces**: Self-contained vectorized Lorensen–Cline Marching Cubes (`atmos_studio/core/isosurface.py`, zero `scikit-image` dependency so it runs inside Blender's embedded Python) supporting Gaussian `.cube`/`.cub` and VASP `CHGCAR`/`AECCAR*`/`LOCPOT`/`ELFCAR` (`rho(r) = data / V_cell` volume normalization), dual `+/-` translucent lobes, and Cycles `Transparent Shadow`.
+- **Coordination Polyhedra, VdW Modes & Surface-Split Bonds**: Transition-metal coordination polyhedra (`--polyhedra`) with beveled faces, dark edges, and internal center bonds; global and per-atom **Van der Waals** (Cordero 2008 / Bondi–Mantina–Alvarez), **Ball and Stick**, and **Licorice** modes; surface finishes (**Studio**, **Chalk**, **Flat**, **Metallic**, **Glossy**); site-label overrides; and surface-split bicolor bonds.
+- **Atom Light Sources, Radial Halo & Bokeh DOF**: Colored per-atom/element Cycles point lights with optical radial halos, focal plane locking (`PERSP` or `ORTHO`), `AgX` tone mapping, **Top + Side Dual-View** stitching, and **Batch Folder Render**.
+- **Embedded Studio Agent & Unified Skill (`SKILL.md`)**: Natural-language control via **Google Gemini**, **ChatGPT Codex CLI**, or **Claude Code CLI** with dynamic model discovery, viewport vision snapshots, slash commands (`/vectors`, `/isosurface`, `/validate`, `/polyhedra`, `/render`, `/topside`, etc.), and single-step `Ctrl+Z` undo/redo.
+- **Universal Format Support (`ASE -> JSON`)**: Reads `POSCAR`/`CONTCAR`/`.vasp`, `.cif`, `.xyz`/`.extxyz` (including multi-frame NEB/MD trajectories with `Auto`/`Dynamic`/`Fixed` trajectory bonding), LAMMPS `.data`/`.lmp` (`--type-map`), Gaussian `.cube`, VASP volumetric grids, and neutral `.json`.
 
 ---
 
-## Requirements
+## Requirements & Supported Platforms
 
-- **Python** `>= 3.10` (tested through Python 3.13/3.14 & `pip >= 25/26`) with `ase >= 3.22`, `numpy`, `pillow`, `PySide6 >= 6.6` (bundled by default), and `PyOpenGL >= 3.1.7`.
-- **Blender** `4.x` or `5.x` (tested on Blender 4.x / 5.x LTS with Cycles OptiX / CUDA / Apple Metal / CPU) — optional if you only need the 60 Hz-targeted OpenGL viewport, required for Cycles raytracing and `.blend` export.
+- **Supported Desktop & CI Platforms**: **Windows 10/11** (`PySide6 + Desktop OpenGL 3.3`) and **macOS** (`PySide6 + OpenGL 4.1 CoreProfile`). GitHub Actions CI validates `windows-latest` (Python 3.10 & 3.12) and `macos-latest` (Python 3.12).
+- **Python**: `>= 3.10` with `ase >= 3.22`, `numpy >= 1.22`, `pillow >= 9.0`, `PySide6 >= 6.6`, and `PyOpenGL >= 3.1.7`.
+- **Blender**: `4.x` or `5.x` (tested on Blender `5.2.3 LTS` with Cycles OptiX / CUDA / Apple Metal / CPU) — optional for interactive OpenGL 3.3 exploration, required for Cycles raytracing and `.blend` export.
 
 ## Installation
-
-Install directly via `pip` (modern `pip >= 25/26` compatible; desktop GUI included by default):
 
 ```bash
 pip install git+https://github.com/polar2251/atmos-studio.git
 # or from the DI Lab organization mirror:
 pip install git+https://github.com/dilab-pnu/atmos.git
-# or PEP 508 explicit extra syntax:
-pip install "atmos-studio[qt] @ git+https://github.com/dilab-pnu/atmos.git"
 ```
 
 Or clone and install locally:
 
 ```bash
 git clone https://github.com/polar2251/atmos-studio.git
-# (or: git clone https://github.com/dilab-pnu/atmos.git)
 cd atmos-studio
-pip install .                # standard self-contained install (includes Qt + OpenGL GUI)
+pip install .                # standard install (includes Qt + OpenGL GUI)
 # or: pip install -e ".[qt]" # editable development install
 ```
 
-> CLI entry points `atmos`, `atmos-studio`, `atmos-gui`, and `import atmos_studio` are installed automatically (ensure `atmos` / `atmos-studio` is on `PATH`).
-
-Blender is auto-detected across **Windows** (`Program Files\Blender Foundation\Blender*` and `%LOCALAPPDATA%`), **macOS** (`/Applications/Blender.app`), **Linux** (`/usr/bin/blender`, `/usr/local/bin/blender`, `/snap/bin/blender`, `/opt/blender*`), and `PATH`. If Blender is installed in a custom path, set `BLENDER_EXE` or pass `--blender`:
+Blender is auto-detected on **Windows** (`Program Files\Blender Foundation\Blender*`, `%LOCALAPPDATA%`), **macOS** (`/Applications/Blender.app`), and `PATH`. Override with `BLENDER_EXE` or `--blender`:
 
 ```powershell
 $env:BLENDER_EXE = "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe"
@@ -109,35 +124,24 @@ $env:BLENDER_EXE = "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe"
 
 ### Standalone Windows `.exe` & Desktop Shortcuts
 
-Build a self-contained windowless Windows desktop bundle (`dist\AtmosStudio\AtmosStudio.exe`) and register Desktop + Start Menu shortcuts (`ATMOS.lnk`):
+Build a self-contained windowless Windows bundle (`dist\AtmosStudio\AtmosStudio.exe`) and register Desktop + Start Menu shortcuts (`ATMOS.lnk`; requires `pip install pyinstaller`):
 
 ```bash
 atmos install-desktop --build-exe
 ```
 
-*(Requires PyInstaller in your active environment: `pip install pyinstaller`.)*
+### Installing the Blender GUI Add-on
 
-### Installing the Blender GUI Addon
-
-Install and enable the N-panel addon (`View3D > Sidebar (N) > Atomic Studio`) directly into Blender:
+Install and enable the N-panel add-on (`View3D > Sidebar (N) > Atomic Studio`) into Blender (or export a `.zip` for manual installation):
 
 ```bash
 atmos install-addon
-```
-
-To export a standalone `.zip` archive for **Edit > Preferences > Add-ons > Install from Disk**:
-
-```bash
 atmos install-addon --zip atmos_studio.zip
 ```
-
-> **Note on Blender addon naming**: ATMOS registers its addon module under **`atmos_studio`**, display name **`ATMOS — Atomic Modeling Studio (for Blender)`**, N-panel tab **`Atomic Studio`**, and operator namespace **`atmos_studio.*`** so it coexists cleanly with Blender's built-in `io_mesh_atomic` importer.
 
 ---
 
 ## Desktop Studio (`atmos gui`)
-
-Launch the PySide6 + OpenGL 3.3 desktop studio:
 
 ```bash
 atmos gui [optional_structure] [--style <name|style.json>] [--view <view.json>]
@@ -149,138 +153,90 @@ atmos-gui [optional_structure]
   <img src="examples/renders/gui_welcome_screen.png" width="92%" alt="ATMOS Startup Welcome Screen">
 </p>
 
-### Studio Tabs & Workflow
+### Live Studio Interface & Workflow
 
-| Tab | Controls & Tools |
-|---|---|
-| **View** | Display mode (**Van der Waals**, **Ball and Stick**, **Licorice**), **Crystal Lattice**, **Ref Axes**, **Lattice (a,b,c)** vectors, **Polyhedra**, **Scale Bar (Å)**, **H-Bonds**, **Atom Labels**, surface **Texture** (**Studio**, **Chalk**, **Flat**, **Metallic**, **Glossy**), atom **Scale**, **Bond** mode & color (**style**, **bicolor**, **single**), and **Auto Blender Preview**. |
-| **Select** | Filterable atom list (`All`, `Invert`, `Clear`, **Spotlight**), real-time distance / angle / dihedral measurements, **Fade Selected / Unselected** opacity slider, per-atom **ATOM APPEARANCE** overrides (`Style`, `Material`, custom `Color`), and **Atom Light Source** (`Set Selected as Light`, custom emission color, `Power`, optical `Halo`). |
-| **Scene** | Camera presets (`ISO`, `Side`, `a/b/c`, `a*/b*/c*`), **Depth of Field (Bokeh)** (`Focus Selected`, focal plane offset, blur), supercell **Replicate**, **Wrap PBC**, **Crop Z**, built-in/custom **Style**, journal DPI **Resolution** presets (`Nature`/`ACS` 300–600 DPI), **Samples**, output & Blender paths. |
-| **Agent** | Provider selector (**Google Gemini** Recommended Free `$0`, **ChatGPT Codex CLI**, **Claude Code CLI**), dynamically discovered model picker (`Custom model...` option), `Sign In` / `Free Key`, `Skill` manual viewer, `/` slash-command picker, `Up`/`Down` command history, `Ctrl+C` transcript copy, and `Ctrl+Z` / `Ctrl+Y` single-step scene undo/redo. |
-
-### Mouse & Keyboard Shortcuts
-
-- **Orbit / Pan / Zoom**: `Left-Drag` orbit, `Right-Drag` / `Middle-Drag` / `Shift+Left-Drag` pan, `Scroll` zoom, `Click` atom to toggle selection.
-- **Shortcuts**: `Ctrl+O` Open, `Ctrl+R` Render High-Res PNG, `Ctrl+C` Copy image (or selected text in `Agent`/`Log`), `Ctrl+Z` / `Ctrl+Y` Undo / Redo, `R` Fit view, `Esc` Clear selection, `F1` / `?` Shortcuts dialog.
-- **Exports**: **Render High-Res PNG** (default `Save BG`: `Transparent`), **Top+Side** dual-view stitched panel, **Batch...** multi-file render, **Save View** (`view.json`), and **Blender** (`.blend` export).
+- **Top Bar (`TopModeBar` + `DocumentPillButton` + `Render | ⌄` Split Button)**:
+  - **Left (`DocumentPillButton`)**: Displays active filename and atom count; opens **Open Structure File...** (`Ctrl+O`), **Recent Files**, **Built-in Examples** (6 curated showcase specimens), and `.view.json` / companion pack save actions.
+  - **Center (`TopModeBar`)**: 4 centered editing tabs — **`View`**, **`Lighting`**, **`Selection`**, and **`Agent`**.
+  - **Right**: Backdrop selector dots (**Dark**, **White**, **Transparent**), **Undo / Redo**, **Copy** (`Ctrl+C`), and the **`Render | ⌄`** split button. Clicking **`Render`** starts Cycles rendering (`Ctrl+R`); clicking the **`⌄`** chevron opens/closes the **5th inspector view (`Render`)**; right-clicking opens quick export actions (**Render High-Res PNG**, **Render Top + Side Panel**, **Batch Render Folder...**, **Open in Blender**, **Show Output Folder**, **Export Background**).
+- **Inspector Tabs & `CollapsibleSection` Accordions**:
+  - **`View`**: Atom style, scale, bonds, surface finish, structural overlays, and collapsible **`Slicing & Shading`**, **`Vectors`**, **`Isosurfaces`**, and **`Supercell`** sections.
+  - **`Lighting`**: Key Light Hemisphere, sun/fill/rim lighting, camera presets (`ISO`, `Side`, `a/b/c`, `a*/b*/c*`), `ORTHO`/`PERSP` projection, and collapsible **`Bokeh (Depth of Field)`**.
+  - **`Selection`**: 4-column **Cart/Frac** coordinate table with filter header, real-time distance/angle/dihedral/tilt measurements, opacity fade slider, collapsible **`Per-Atom Overrides`** and **`Atom Light Source`**, plus on-canvas **`AtomContextPopover`** when clicking atoms in Selection mode.
+  - **`Agent`**: **Google Gemini**, **ChatGPT Codex CLI**, and **Claude Code CLI** integration, dynamic model picker, `/` slash-command menu (`/vectors`, `/isosurface`, `/validate`, etc.), vision snapshots, and `Ctrl+Z` undo/redo.
+  - **`Render` Panel**: Built-in/custom `.style.json`, journal DPI presets (`nature_1col`, `nature_2col`, `acs_1col`, `acs_2col`), Cycles samples, Viewport Quality (`Low`/`Medium`/`High`), batch/dual-view export, and `Preferences` (`UI Scale` `90%`/`100%`/`115%`, `Adaptive Drag LOD`, optional `FPS` overlay persisted via `QSettings`).
+- **Draggable Right-Click `Favorites` Hotbar**: Bottom translucent pill (`⋮⋮` drag grip + pinned camera/display/overlay toggles). Drag the grip to reposition; right-click the bar or any button to add, remove, reorder, or reset favorites.
+- **Keyboard Shortcuts**: `Ctrl+O` Open, `Ctrl+R` Render PNG, `Ctrl+C` Copy, `Ctrl+Z` / `Ctrl+Y` Undo/Redo, `R` Fit view, `Tab` Fullscreen canvas toggle (hide/show inspector), `Ctrl++` / `Ctrl+-` / `Ctrl+0` UI scale, `Esc` Clear selection, `F1` / `?` Shortcuts dialog.
 
 ---
 
 ## Headless CLI Usage
 
-### Render & Convert
-
 ```bash
-# Quick sample CIF in any empty directory
-python -c "from ase.build import bulk; import ase.io; ase.io.write('fcc_cu_bulk.cif', bulk('Cu', 'fcc', a=3.615, cubic=True).repeat((3, 3, 3)))"
+# Validate style and view JSON files against strict v1.0 schemas
+atmos validate --strict examples/dilab_specimens/04_co_pt111_chgdiff/*.json
 
-# Default isometric view (azimuth 35°, elevation 20°)
-atmos render fcc_cu_bulk.cif --style default --view iso --out cu.png
+# Render volumetric charge density difference (.cube) with dual +/- lobes and Bokeh DOF
+atmos render examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube \
+  --isovalue 0.015 --iso-dual --iso-alpha 0.48 --focus-element C O --dof-fstop 4.0 \
+  -o chgdiff.png
 
-# Slab with large vacuum: side-oblique preset + automatic Z-range cropping
-atmos render examples/co_on_pt111.vasp --style default --view side-oblique --crop-z auto --resolution 1400 1200 --out slab.png
+# Render 3D force vectors with teal_burgundy magnitude colormap
+atmos render examples/dilab_specimens/05_co_pt111_mlip_forces/05_co_pt111_mlip_forces.extxyz \
+  --vectors forces --vector-colormap teal_burgundy --vector-anchor tail -o mlip_forces.png
 
-# Highlight adsorbate atoms (indices 100,101) in Ball-and-Stick + Glossy over a VdW Pt(111) slab
-atmos render examples/co_on_pt111.vasp --atom-style vdw --atom-style-override 100,101=ball-and-stick --atom-material 100,101=glossy --out co_hybrid.png
+# Highlight adsorbate atoms (100,101) in Ball-and-Stick + Glossy over a VdW Pt(111) slab
+atmos render examples/co_on_pt111.vasp --atom-style vdw \
+  --atom-style-override 100,101=ball-and-stick --atom-material 100,101=glossy \
+  --view side-oblique --crop-z auto -o co_hybrid.png
 
 # Oxide crystal with automatic transition-metal polyhedra and dark composite background
-atmos render examples/04_perovskite_BaTiO3_2x2x2.cif --polyhedra auto --background "#0F172A" --out batio3.png
+atmos render examples/04_perovskite_BaTiO3_2x2x2.cif --polyhedra auto --background "#0F172A" -o batio3.png
 
-# Supercell replication + saving an editable .blend file
-atmos render examples/water_box.xyz --replicate 2 2 1 --view iso --out water_221.png --save-blend water_221.blend
-
-# LAMMPS data file with explicit type mapping
-atmos render structure.data --type-map "1:Al,2:C,3:H" --view side-oblique --crop-z auto --out slab.png
+# Inspect structure, vector keys, and volumetric grid metadata as JSON
+atmos inspect examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube --json
 ```
 
-### View Presets & Flags
-
-| Option | Values / Effect |
-|---|---|
-| `--view` | `iso` (`35°/20°`), `side-oblique` (`25°/10°`), `a`, `b`, `c`, `a*`, `b*`, `c*`, or `<path/to/view.json>` (with optional `--fit-view`) |
-| `--polyhedra` | `style` (follow JSON), `auto` (detect coordination polyhedra excluding Group 1/2), `none` |
-| `--bonds` | `table`, `auto`, `none` (`--bond-color`: `style`, `single`, `bicolor`) |
-| `--background` | `transparent`, `white`, `dark`, or `#RRGGBB` final PNG background compositing |
-| `--atom-style` / `--texture` | `vdw` \| `ball-and-stick` \| `licorice` and `studio` \| `chalk` \| `flat` \| `metallic` \| `glossy` |
-| `--atom-color` / `--atom-material` / `--atom-style-override` | Per-element (`Pt=#D0D0E0`) or per-index (`0,1=glossy`, `100-101=ball-and-stick`) overrides |
-| `--zoom` / `--orbit` / `--center-element` | Magnify camera, orbit `[yaw, pitch]` deg, or center camera on element(s) |
-| `--focus-element` / `--dof-blur` / `--dof-fstop` | Lock Bokeh DOF onto element(s) with controllable blur (`0.05..2.0`) or f-stop |
-| `--light-element` / `--light-color` / `--light-power` / `--light-halo` | Turn element(s) into colored point lights with optical glow halo |
-| `--radius-scale` | Continuous sphere radius multiplier (e.g., `0.78`) |
-| `--crop-z` | `auto` or `bot,top` Å margin around slab atoms |
-| `--no-cell` / `--no-wrap` | Hide periodic cell wireframe / keep coordinates unwrapped |
-| `atmos inspect` | Print formula, element counts, `site_label` values, cell parameters, and companion files (`--json`) |
-| `atmos convert` | Export structure directly to neutral JSON via ASE (`-o structure.json`) |
-| `atmos styles` | List built-in styles (`default`, `studio`, `matte`, `ball_and_stick`) |
+See **[docs/cli-and-schema.md](docs/cli-and-schema.md)** for the full flag and JSON Schema v1.0 reference.
 
 ---
 
-## External AI Agents & Unified Skill (`Antigravity` · `Claude Code` · `Codex` · In-App `Agent`)
+## Built-in Examples & Specimen Packs
 
-**One unified skill and one CLI drive everything**: both external AI agents (**Google Antigravity**, **Claude Code**, **OpenAI Codex**) and the Studio's embedded **Agent** tab share [`skills/atmos/SKILL.md`](skills/atmos/SKILL.md) and the same `atmos` CLI flags (`inspect`, `render --atom-style --atom-material --atom-color --zoom --focus-element --dof-blur --light-element`, `.style.json`/`.view.json`). Inside the Desktop GUI, CLI responses from the embedded Agent apply live to the OpenGL 3D + Cycles preview as a single undoable (`Ctrl+Z`) step.
+- **In-App Curated Showcase (`DocumentPillButton -> Built-in Examples`)**:
+  1. `Li2MnO3 · Polyhedra` (`examples/dilab_specimens/01_li2mno3_c2m/`)
+  2. `CO/Pt(111) · Δρ` (`examples/dilab_specimens/04_co_pt111_chgdiff/`)
+  3. `CO/Pt(111) · Forces` (`examples/dilab_specimens/05_co_pt111_mlip_forces/`)
+  4. `Co-N4 SAC · Emitter` (`examples/dilab_specimens/03_con4_graphene_sac/`)
+  5. `NEB Trajectory (5f)` (`examples/05_neb_diffusion_5frames.xyz`)
+  6. `Li-P-S MD · Synthesis` (`examples/dilab_specimens/02_lips_synthesis_md/`)
+- **Additional Repository Examples**: `examples/fcc_cu_bulk.cif`, `examples/water_box.xyz`, `examples/co_on_pt111.vasp`, `examples/01`–`06` tutorials, and [`examples/dilab_specimens/README.md`](examples/dilab_specimens/README.md).
 
-Install the third-party skill/plugin into all detected agent runtimes with one command:
+---
+
+## External AI Agents & Unified Skill (`Antigravity` · `Claude Code` · `Codex`)
+
+External terminal agents and the embedded Studio `Agent` tab share [`skills/atmos/SKILL.md`](skills/atmos/SKILL.md) and the same `atmos` CLI / v1.0 schema contract. Install the skill into all detected agent runtimes:
 
 ```bash
-# Install into Antigravity (~/.gemini/config/plugins/atmos-studio),
-# Claude Code (~/.claude/skills/atmos), and Codex (~/.codex/skills/atmos)
 atmos install-skill
-
-# Or install selectively (--target antigravity | claude | codex) or directly from GitHub:
+# Or selectively (--target antigravity | claude | codex) or via npx:
 npx skills add polar2251/atmos-studio
-# Codex: python ~/.codex/skills/.system/skill-installer/scripts/install-skill-from-github.py --repo polar2251/atmos-studio --path skills/atmos
 ```
 
 ---
 
-## Customizing Styles
+## Performance Benchmarks (`v1.0.0`)
 
-Built-in styles live in `styles/*.json` (`default`, `studio`, `matte`, `ball_and_stick`) and mirror into `atmos_studio/styles/`:
+Measured under a pre-locked protocol ([`benchmarks/protocol.json`](benchmarks/protocol.json), `git_commit = 6284a49`, [`benchmarks/results/benchmark_summary.json`](benchmarks/results/benchmark_summary.json)) on Windows 11 (`AMD Ryzen 7 7800X3D`, `31.06 GiB` RAM, `NVIDIA GeForce RTX 5070 Ti`, Python `3.10.0`, NumPy `2.2.6`, SciPy `1.15.3`, PySide6 `6.12.0`, ASE `3.29.0`, Blender `5.2.3 LTS` `OPTIX`, OVITO `3.16.0` in an isolated `uv` environment; **6/6 Kill Criteria PASS**):
 
-- `elements`: `colors`, `site_colors`, `radii`, `site_radii`, `radius_mode` (`"vdw"` optional), `radius_scale`, and `radius_fallback`.
-- `material`: Principled BSDF controls plus `metal` / `nonmetal` / `by_element` / `by_site` profiles (`roughness`, `metallic`, `specular`, `coat_weight`, `subsurface_weight`, `ao_factor`, or preset names including `"glossy"`).
-- `bonds`: `mode`, `color_mode`, `bicolor_split` (`"center"` / `"surface"`), `radius`, `pair_radii`, `single_color_pairs`, `cutoffs`, `skip_pbc`.
-- `polyhedra`: `enabled`, `centers`, `ligands`, `cutoff`, `min_vertices`/`max_vertices`, `alpha`, `ior`, `coat_weight`, `bevel_width`, `inset_scale`, `edge_radius`, `show_center_bonds`.
-- `light_sources`: Element/site/index emitters with emission `color`, `intensity`, and screen-space radial `halo`.
-- `camera`, `lighting`, `world`, `render`: `ORTHO` or `PERSP` lens/DOF fields, `sun`/`fill`/`rim` + `extra_lights`, `view_transform` (`"AgX"`), `samples`, and `background`.
+- **Atomistic CPU Scaling (`FCC Cu`, medians)**: `108` atoms (`450` bonds): `convert = 0.20 ms`, `from_neutral = 5.14 ms`, `bond_pack = 0.08 ms`; `23,328` atoms (`132,300` bonds): `convert = 14.76 ms`, `from_neutral = 45.90 ms`, `bond_pack = 13.79 ms`; `108,000` atoms (`626,580` bonds): `convert = 89.09 ms`, `from_neutral = 213.73 ms`, `bond_pack = 57.53 ms`.
+- **Native OpenGL 3.3 Orbit Drag (`1280×800`, `glFinish()`)**: **`415.1 FPS`** (`2.41 ms/frame`) on `108,000`-atom Cu (`626,580` bonds, Adaptive Drag LOD ON; `412.5 FPS` LOD OFF) and **`856.9 FPS`** (`1.17 ms/frame`) on `107,160`-atom Li–P–S MD.
+- **Pure-NumPy Marching Cubes (`extract_isosurface_mesh`)**: `150³` (`3.375M` voxels) extracts in **`54.22 ms`** (multi-lobe, `43,216` tris) and **`186.35 ms`** (dense Schwarz-P, `334,288` tris); `240³` completes in `240.28 ms` / `665.97 ms`.
+- **Warm Cycles Daemon vs. Cold CLI** (`CO/Pt(111)` composite: `66` atoms, `64` polyhedra, `66` vectors, `2` isosurfaces, `960×720`, `16` samples, `OPTIX`, `mode="final"`): Cold CLI takes **`3,973.6 ms`** median; warm daemon orbits 1–9 (`n = 27`) drop to **`256.0 ms`** median (**`15.52×` per-orbit speedup**; `5.49×` 10-view outer subprocess speedup including startup).
+- **Cross-Package Comparison (`960×720`)**: ATMOS OpenGL per-orbit medians (`49.23–92.07 ms`) are faster than OVITO OpenGL (`53.97–115.47 ms`) on 4 of 5 scenes; ATMOS Cycles GPU (`OPTIX`, `132.59–448.36 ms`) beats OVITO CPU Tachyon (`444.39–1,184.78 ms`) on 10-orbit totals for `Cu 13.5k` (`1.43×`), `Cu 108k` (`1.21×`), and `CO/Pt(111)` (`1.13×`). (`batoms 2.4.0.1` is incompatible with Blender 5.2.3 LTS and `povray` was absent from `PATH`, so both are omitted without extrapolation.)
 
----
-
-## Examples Directory
-
-- **Core Showcase Structures** (also available on the Welcome screen):
-  - [`examples/fcc_cu_bulk.cif`](examples/fcc_cu_bulk.cif) — 3×3×3 FCC Cu supercell
-  - [`examples/water_box.xyz`](examples/water_box.xyz) — Periodic box of 12 water molecules (`extxyz`)
-  - [`examples/co_on_pt111.vasp`](examples/co_on_pt111.vasp) — CO adsorbate centered on a 5×5×4 Pt(111) slab
-  - Additional tutorials (`01`–`06`): CH₃OH/Cu(111), H-bond water-ammonia ring, CO/Pt(111) initial/final relaxation, BaTiO₃ perovskite, 5-frame NEB trajectory, and tilted hexagonal MoS₂ (`python examples/generate_examples.py`)
-- **DI Lab Homepage Specimen Packs** ([`examples/dilab_specimens/`](examples/dilab_specimens/)):
-  - [`01_li2mno3_c2m/`](examples/dilab_specimens/01_li2mno3_c2m/README.md) — Monoclinic Li₂MnO₃ (*Chem. Mater.* 2024)
-  - [`02_lips_synthesis_md/`](examples/dilab_specimens/02_lips_synthesis_md/README.md) — Li₂S + PₓSᵧ MLIP synthesis snapshot (*Chem. Eng. J.* 2026)
-  - [`03_con4_graphene_sac/`](examples/dilab_specimens/03_con4_graphene_sac/README.md) — Planar Co–N₄ graphene SAC (*Nanoscale* 2026)
-
----
-
-## Comparison with Related Visualization Packages
-
-| Capability | **ATMOS** | **VESTA** | **OVITO** | **PyMOL** | **`batoms` (Beautiful Atoms)** | **MolecularNodes** |
-|---|---|---|---|---|---|---|
-| Standalone 60 Hz-targeted viewport (no Blender UI required) | **Yes** (PySide6 + OpenGL 3.3) | Yes (native) | Yes (native) | Yes (native) | No (inside Blender) | No (inside Blender) |
-| Raytracing / path tracing | **Yes** (persistent Cycles daemon) | No (OpenGL) | Yes (OSPRay / VisRTX) | Yes (ray / Tachyon) | Yes (Blender Cycles) | Yes (Blender Cycles) |
-| Coordination polyhedra & crystallographic axes/vectors | **Yes** (automated + beveled) | Yes (native) | Yes (modifiers / vectors) | No | Yes | Biomolecular focus |
-| Declarative JSON / scriptable state | **Yes** (`.style.json` + `.view.json`) | Partial (`.vesta` text) | Python/state scripts | `.pml` / `.pse` scripts | Python scripts | `.blend` / Geometry Nodes |
-| Headless CLI batch rendering (`POSCAR`/`CIF`/`XYZ`/LAMMPS) | **Yes** (`atmos render`) | Limited (`-nogui`) | Yes (`ovitos` Python) | Yes (`-c` / `.pml`) | Yes (Blender `--python`) | Yes (Blender `--python`) |
-| Per-atom light emitters, radial glow & Bokeh DOF | **Yes** (built-in JSON/CLI/GUI) | No | Camera DOF (OSPRay/VisRTX) | Camera DOF (`focal_blur`) | Manual Blender setup | Manual Blender setup |
-| Unified natural-language Agent + CLI skill (`SKILL.md`) | **Yes** (Gemini / Codex / Claude) | No | No | No | No | No |
-
----
-
-## Performance Benchmarks
-
-Measured via [`benchmarks/benchmark_atmos.py`](benchmarks/benchmark_atmos.py) (see [`benchmarks/README.md`](benchmarks/README.md) and [`benchmarks/results.json`](benchmarks/results.json)) on Windows 11 (`AMD Ryzen 7 7800X3D`, 8 physical cores / 16 logical threads, `NVIDIA GeForce RTX 5070 Ti`, Python `3.10.0`, NumPy `2.2.6`, ASE `3.29.0`, Blender `5.2.3 LTS` `OPTIX`):
-
-- **O(N) Scene Preparation**: Cubic FCC Cu supercells scale cleanly from **6.33 ms** (108 atoms, 450 bonds) to **58.07 ms** (864 atoms), **216.47 ms** (2,916 atoms), **547.42 ms** (6,912 atoms), and **1,120.76 ms** (13,500 atoms, 75,690 bonds).
-- **O(N) Coordination Polyhedra Detection (BaTiO₃)**: Spatial-hash grid detection scales from **6.32 ms** (40 atoms, 8 octahedra) to **50.92 ms** (320 atoms, 64 octahedra), **173.29 ms** (1,080 atoms, 216 octahedra), and **418.38 ms** (2,560 atoms, 512 octahedra).
-- **Warm Cycles Daemon vs. Cold CLI** (108 Cu atoms, `480 × 360`, 8 samples, `OPTIX`, *n* = 5 repeats on matched `iso` view): Cold headless CLI takes **2,120.4 ± 46.5 ms** median; persistent daemon final-quality rendering drops to **273.8 ± 8.1 ms** (**7.74× faster** at identical mesh/bounce quality), and reduced-bounce cached-BVH fast preview orbit (`max_bounces=2`) completes in **30.3 ± 1.3 ms** (**69.92× faster** than cold CLI).
+See [`benchmarks/README.md`](benchmarks/README.md) and [`docs/architecture.md`](docs/architecture.md) for full tables and reproduction scripts.
 
 ---
 
@@ -294,6 +250,7 @@ If you use **ATMOS** in a scientific publication, presentation, or figure prepar
 @software{lee2026atmos,
   author       = {Lee, Huiyeol and Kang, Joonhee},
   title        = {{ATMOS}: Atomic Modeling Studio for Scriptable Crystal and Atomistic Visualization},
+  version      = {1.0.0},
   year         = {2026},
   organization = {Data Intelligence Lab, Pusan National University},
   url          = {https://github.com/polar2251/atmos-studio},
@@ -301,7 +258,7 @@ If you use **ATMOS** in a scientific publication, presentation, or figure prepar
 }
 ```
 
-Machine-readable metadata is also provided in [`CITATION.cff`](CITATION.cff) (supported directly by GitHub's *"Cite this repository"* sidebar).
+Machine-readable metadata is provided in [`CITATION.cff`](CITATION.cff) and [`.zenodo.json`](.zenodo.json).
 
 ---
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 bl_info = {
     "name": "ATMOS — Atomic Modeling Studio (for Blender)",
     "author": "Huiyeol Lee, Joonhee Kang",
-    "version": (0, 1, 0),
+    "version": (1, 0, 0),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar (N) > Atomic Studio",
     "description": "Load styled atomic structures, adjust representations, frame interactively, and render.",

@@ -1,7 +1,7 @@
 {
   "name": "atmos-studio",
   "displayName": "ATMOS",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "ATMOS — Scriptable Blender Cycles and 60 Hz-targeted OpenGL atomic structure renderer for crystals, slabs, catalysts, and trajectories.",
   "logo": "atmos_studio/assets/logo.png",
   "homepage": "https://dilab-pnu.github.io/#software",

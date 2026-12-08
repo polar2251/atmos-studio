@@ -1,0 +1,121 @@
+[
+  {
+    "name": "atoms_ortho_cell",
+    "iou": 0.97325,
+    "cerr_px": 0.1792,
+    "gl_px": 7821,
+    "cy_px": 7965
+  },
+  {
+    "name": "atoms_bonds_nocell",
+    "iou": 0.990811,
+    "cerr_px": 0.0884,
+    "gl_px": 15771,
+    "cy_px": 15644
+  },
+  {
+    "name": "atoms_persp_fit",
+    "iou": 0.990985,
+    "cerr_px": 0.1198,
+    "gl_px": 4758,
+    "cy_px": 4739
+  },
+  {
+    "name": "persp_portrait_auto",
+    "iou": 0.989862,
+    "cerr_px": 0.1889,
+    "gl_px": 5715,
+    "cy_px": 5669
+  },
+  {
+    "name": "ortho_vertical_landscape",
+    "iou": 0.990605,
+    "cerr_px": 0.228,
+    "gl_px": 5846,
+    "cy_px": 5807
+  },
+  {
+    "name": "portrait_tall_ortho",
+    "iou": 0.986178,
+    "cerr_px": 0.0637,
+    "gl_px": 3731,
+    "cy_px": 3741
+  },
+  {
+    "name": "polyhedra_atoms_on",
+    "iou": 0.990379,
+    "cerr_px": 0.1728,
+    "gl_px": 17644,
+    "cy_px": 17733
+  },
+  {
+    "name": "polyhedra_noatoms",
+    "iou": 0.981758,
+    "cerr_px": 0.4001,
+    "gl_px": 19644,
+    "cy_px": 20009
+  },
+  {
+    "name": "vectors_forces",
+    "iou": 0.991349,
+    "cerr_px": 0.1395,
+    "gl_px": 24130,
+    "cy_px": 23979
+  },
+  {
+    "name": "isosurfaces_noatoms",
+    "iou": 0.997872,
+    "cerr_px": 0.0108,
+    "gl_px": 29106,
+    "cy_px": 29098
+  },
+  {
+    "name": "co_pt111_composite",
+    "iou": 0.989674,
+    "cerr_px": 0.1991,
+    "gl_px": 15781,
+    "cy_px": 15819
+  },
+  {
+    "name": "persp_horizontal_portrait",
+    "iou": 0.98845,
+    "cerr_px": 0.2756,
+    "gl_px": 4928,
+    "cy_px": 4885
+  },
+  {
+    "name": "persp_24mm_square_offaxis",
+    "iou": 0.985345,
+    "cerr_px": 0.0546,
+    "gl_px": 24562,
+    "cy_px": 24208
+  },
+  {
+    "name": "bicolor_foreshortened_only",
+    "iou": 0.992175,
+    "cerr_px": 0.2535,
+    "gl_px": 46390,
+    "cy_px": 46027
+  },
+  {
+    "name": "near_clip_03",
+    "iou": 1.0,
+    "cerr_px": 0.0,
+    "gl_px": 0,
+    "cy_px": 0
+  },
+  {
+    "name": "specimen_04_chgdiff_shipped_dof_720",
+    "iou": 0.997503,
+    "cerr_px": 0.1507,
+    "gl_px": 131621,
+    "cy_px": 131590
+  },
+  {
+    "name": "specimen_05_mlip_forces_720",
+    "iou": 0.998143,
+    "cerr_px": 0.0461,
+    "gl_px": 164113,
+    "cy_px": 164026
+  }
+]
