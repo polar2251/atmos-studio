@@ -1,0 +1,144 @@
+{
+  "schema_version": "1.0",
+  "protocol_locked_utc": "2026-12-08T15:02:00Z",
+  "git_baseline": "8fe160a0036031bd661a103cf0173d4e3e60adb6",
+  "kill_criteria": {
+    "mc_150_cubed_max_ms": 500.0,
+    "cu_23328_from_neutral_max_ms": 60.0,
+    "cu_23328_bond_pack_max_ms": 25.0,
+    "cu_108k_viewport_drag_min_fps": 30.0,
+    "warm_orbit_min_speedup_vs_cold": 2.0,
+    "zero_nan_renders": true,
+    "non_empty_renders": true
+  },
+  "sampling": {
+    "warmup_runs": 1,
+    "timed_repeats": 5,
+    "suite_b_warm_repeats": 3,
+    "suite_c_warm_repeats": 3,
+    "suite_c_global_warmup": 1,
+    "orbit_views_count": 10,
+    "memory_pass_separate": true,
+    "statistics": [
+      "runs_ms",
+      "median_ms",
+      "iqr_ms",
+      "q25_ms",
+      "q75_ms",
+      "mean_ms",
+      "std_ms",
+      "min_ms",
+      "max_ms"
+    ],
+    "primary_summary_metric": "median_ms",
+    "primary_dispersion_metric": "iqr_ms",
+    "memory_metrics": [
+      "peak_py_mb",
+      "peak_rss_mb",
+      "peak_job_commit_mb"
+    ]
+  },
+  "cache_isolation_rules": {
+    "timing_vs_memory": "All timed passes run without tracemalloc active so Python allocation tracing does not skew CPU or rendering timings; in-process peak_py_mb is captured in a dedicated untimed pass.",
+    "suite_b_cold_vs_warm": "Both Cold CLI and Warm Daemon render the identical pre-assembled composite CO/Pt(111) JSON + v1.0 style/view files; Cold CLI spawns a fresh python+Blender subprocess per repeat while Warm Daemon runs n=3 independent --preview-server sessions.",
+    "in_process_cpu": "At least 1 warmup run followed by >= 5 timed repeats; ViewportScene._unified_bond_core_cache is cleared before each bond_pack_ms measurement so cache-miss packing latency is measured.",
+    "opengl_viewport": "Native Windows OpenGL 3.3 Core Profile at 1280x800 with swapInterval=0, glFinish() synchronization, optional GL_TIME_ELAPSED GPU timer query, and framebuffer non-empty verification.",
+    "suite_c_symmetry": "All Suite C tools start from identical on-disk raw structure files (.xyz / .cube) and include structure parsing, bond/polyhedra/isosurface preprocessing, rendering, and PNG write inside outer subprocess wall-clock timing."
+  },
+  "orbit_sequence": [
+    { "name": "iso", "base_preset": "iso", "yaw_deg": 0.0, "pitch_deg": 0.0 },
+    { "name": "side-oblique", "base_preset": "side-oblique", "yaw_deg": 0.0, "pitch_deg": 0.0 },
+    { "name": "a", "base_preset": "a", "yaw_deg": 0.0, "pitch_deg": 0.0 },
+    { "name": "b", "base_preset": "b", "yaw_deg": 0.0, "pitch_deg": 0.0 },
+    { "name": "c", "base_preset": "c", "yaw_deg": 0.0, "pitch_deg": 0.0 },
+    { "name": "orbit_1", "base_preset": "iso", "yaw_deg": 15.0, "pitch_deg": 5.0 },
+    { "name": "orbit_2", "base_preset": "iso", "yaw_deg": 30.0, "pitch_deg": 10.0 },
+    { "name": "orbit_3", "base_preset": "iso", "yaw_deg": 45.0, "pitch_deg": 15.0 },
+    { "name": "orbit_4", "base_preset": "iso", "yaw_deg": 60.0, "pitch_deg": 20.0 },
+    { "name": "orbit_5", "base_preset": "iso", "yaw_deg": 75.0, "pitch_deg": 25.0 }
+  ],
+  "suite_a": {
+    "cu_cif": "examples/fcc_cu_bulk.cif",
+    "cu_repeats": [
+      [1, 1, 1],
+      [2, 2, 2],
+      [3, 3, 3],
+      [5, 5, 5],
+      [6, 6, 6],
+      [10, 10, 10]
+    ],
+    "lips_extxyz": "examples/dilab_specimens/02_lips_synthesis_md/02_lips_synthesis_md.extxyz",
+    "lips_style": "examples/dilab_specimens/02_lips_synthesis_md/02_lips_synthesis_md.style.json",
+    "lips_tilings": [
+      [1, 1, 1],
+      [2, 2, 2],
+      [4, 5, 2]
+    ],
+    "lips_tiling_note": "02_lips_synthesis_md.extxyz has cell.rank == 0; periodic-box tiling uses deterministic bounding-box translation ((max - min) + 3.0 A).",
+    "gl_resolution": [1280, 800],
+    "polyhedra_cif": "examples/04_perovskite_BaTiO3_2x2x2.cif",
+    "polyhedra_repeats": [
+      [1, 1, 1],
+      [2, 2, 2],
+      [3, 3, 3],
+      [4, 4, 4],
+      [6, 6, 6]
+    ],
+    "mc_grids": [120, 150, 180, 240],
+    "mc_fields": [
+      { "name": "multi_lobe", "isovalue": 0.2 },
+      { "name": "schwarz_p", "isovalue": 0.2 }
+    ],
+    "cube_specimen": "examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube",
+    "cube_isovalue": 0.015,
+    "cube_dual": true
+  },
+  "suite_b": {
+    "scene_name": "composite_co_pt111_slab_vectors_polyhedra_iso",
+    "cube_specimen": "examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube",
+    "forces_specimen": "examples/dilab_specimens/05_co_pt111_mlip_forces/05_co_pt111_mlip_forces.extxyz",
+    "resolution": [960, 720],
+    "samples": 16,
+    "cold_cli_repeats": 5,
+    "warm_daemon_mode": "final",
+    "warm_orbit_views": 10
+  },
+  "suite_c": {
+    "structures": [
+      { "id": "cu_108", "label": "Cu (108)", "path": "examples/fcc_cu_bulk.cif", "repeat": [1, 1, 1] },
+      { "id": "cu_13500", "label": "Cu (13,500)", "path": "examples/fcc_cu_bulk.cif", "repeat": [5, 5, 5] },
+      { "id": "cu_108000", "label": "Cu (108,000)", "path": "examples/fcc_cu_bulk.cif", "repeat": [10, 10, 10] },
+      { "id": "batio3_2560", "label": "BaTiO3 (2,560, polyhedra)", "path": "examples/04_perovskite_BaTiO3_2x2x2.cif", "repeat": [4, 4, 4] },
+      { "id": "co_pt111_chgdiff", "label": "CO/Pt(111) Delta-rho", "path": "examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube", "repeat": [1, 1, 1] }
+    ],
+    "resolution": [960, 720],
+    "cycles_samples": 16,
+    "orbit_views": 10,
+    "timeouts_s": {
+      "cold_default": 120.0,
+      "atmos_cycles_cold": 240.0,
+      "atmos_cycles_warm": 360.0,
+      "warm_default": 360.0,
+      "ovito_tachyon_cold": 180.0,
+      "ovito_tachyon_warm": 600.0,
+      "ase_cu_108k_cold": 45.0,
+      "ase_cu_108k_cold_repeats": 1,
+      "ase_warm": 180.0
+    },
+    "renderer_quality_spec": {
+      "atmos_cycles": "OPTIX GPU path tracing, 16 samples, OIDN GPU denoising, adaptive_threshold=0.015, max_bounces=10-12",
+      "atmos_opengl": "OpenGL 3.3 Core Profile PBR shaders + MSAA + offscreen FBO readback + PNG encoding",
+      "ovito_opengl": "OVITO 3.16.0 hardware OpenGLRenderer rasterization + PNG encoding",
+      "ovito_tachyon": "OVITO 3.16.0 CPU TachyonRenderer ray tracer (default antialiasing & ambient occlusion) + PNG encoding",
+      "ase_matplotlib": "ASE 3.29.0 plot_atoms 2D matplotlib Agg projection at 100 dpi (atoms only; no 3D polyhedra/isosurface)"
+    },
+    "fairness_rules": {
+      "identical_raw_structures": true,
+      "identical_resolution": true,
+      "identical_10_orbit_sequence": true,
+      "separate_raster_vs_raytraced_vs_2d": true,
+      "honest_omissions_without_fabrication": true,
+      "primary_metric": "outer_subprocess_wall_clock_ms"
+    }
+  }
+}
