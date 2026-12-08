@@ -1744,7 +1744,8 @@ def _benchmark_suite_c_runner_tool(
         if idx < 0:
             continue  # global warmup
         cold_runs.append(float(rr["elapsed_ms"]))
-        cold_py.append(float(payload.get("peak_py_mb", 0.0)))
+        if payload.get("peak_py_mb") is not None:
+            cold_py.append(float(payload["peak_py_mb"]))
         rss_val = max(float(payload.get("peak_rss_mb") or 0.0), float(rr["peak_rss_mb"] or 0.0))
         cold_rss.append(rss_val)
         if rr.get("peak_job_commit_mb") is not None:
@@ -1797,7 +1798,8 @@ def _benchmark_suite_c_runner_tool(
         if not w_payload.get("all_renders_ok", False):
             return {"status": "invalid_render", "cold_render": cold_stats, "render_checks": w_payload.get("render_checks")}
         warm_totals_ms.append(float(rw["elapsed_ms"]))
-        warm_py_list.append(float(w_payload.get("peak_py_mb") or 0.0))
+        if w_payload.get("peak_py_mb") is not None:
+            warm_py_list.append(float(w_payload["peak_py_mb"]))
         warm_rss_list.append(max(float(w_payload.get("peak_rss_mb") or 0.0), float(rw["peak_rss_mb"] or 0.0)))
         if rw.get("peak_job_commit_mb") is not None:
             warm_job_list.append(float(rw["peak_job_commit_mb"]))
