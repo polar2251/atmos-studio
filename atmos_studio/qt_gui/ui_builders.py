@@ -1933,7 +1933,7 @@ class _CommandPaletteDialog(QDialog):
 
     def __init__(self, entries: list[dict[str, Any]], parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Command Palette (Ctrl+K)")
+        self.setWindowTitle("Command Palette (Ctrl+Shift+P)")
         self.resize(460, 360)
         self._entries = entries
         self._filtered: list[dict[str, Any]] = []
@@ -2191,7 +2191,7 @@ class UiBuildersMixin:
         self.btn_more = VectorIconButton("more", "Fit View, Command Palette, Cycles Log, Help & Settings", size=30, parent=tb)
         self._more_menu = QMenu(self.btn_more)
         self._more_menu.addAction("Fit View\tR", self._on_fit_view)
-        self._more_menu.addAction("Command Palette...\tCtrl+K", self.open_command_palette)
+        self._more_menu.addAction("Command Palette...\tCtrl+Shift+P", self.open_command_palette)
         self._more_menu.addSeparator()
         self._act_toggle_log = self._more_menu.addAction("Show Cycles Log")
         self._act_toggle_log.setCheckable(True)
@@ -2376,8 +2376,14 @@ class UiBuildersMixin:
         self.atom_popover.toggle_glow_requested.connect(self._toggle_selected_glow)
         self.atom_popover.toggle_poly_requested.connect(lambda: self.chk_polyhedra.toggle())
         self.atom_popover.pin_requested.connect(self._on_popover_pin_requested)
+        self.atom_popover.send_to_agent_requested.connect(
+            lambda: self.emit_reverse_spatial_feedback(copy_to_clipboard=True)
+        )
         self.atom_popover.dismissed.connect(self._dismiss_atom_popover)
         self.atom_popover.hide()
+
+        # Spatial-Native UX floating bars (Live Watch, Ctrl+K Inline, Ghost Diff, A/B/C Variants)
+        self._build_spatial_ux_overlays()
 
         # Floating Status Toast (parented to canvas_stack so loading progress appears over Welcome screen too)
         self.status_toast = QFrame(self.canvas_stack)
@@ -2970,6 +2976,7 @@ class UiBuildersMixin:
             toast.setGeometry(tx, ty, tw, th)
             toast.raise_()
         self._reposition_atom_popover()
+        self._reposition_spatial_ux_overlays(vw, vh, s)
 
     def _reposition_atom_popover(self) -> None:
         pop = getattr(self, "atom_popover", None)
@@ -3295,6 +3302,10 @@ class UiBuildersMixin:
             getattr(self, "key_light_readout", None),
             getattr(self, "welcome_widget", None),
             getattr(self, "atom_popover", None),
+            getattr(self, "live_watch_pill", None),
+            getattr(self, "inline_cmd_bar", None),
+            getattr(self, "ghost_diff_bar", None),
+            getattr(self, "variant_bar", None),
             getattr(self, "viewport", None),
         ]
         custom_list.extend(getattr(self, "_scalable_widgets", []))
@@ -4776,11 +4787,15 @@ class UiBuildersMixin:
             "Keyboard Shortcuts:\n"
             "  • Arrow Keys / Shift+Arrow: Orbit 5° / Pan camera\n"
             "  • Ctrl+O: Open structure file\n"
+            "  • Ctrl+K: Inline Command Bar (@sel + 1-line patch / AI -> Ghost Diff)\n"
+            "  • Ctrl+Shift+P: Command Palette\n"
+            "  • Ctrl+Shift+V: A/B/C Visual Variants Bar\n"
             "  • Ctrl+R: Render High-Res PNG\n"
             "  • Ctrl+Z / Ctrl+Y: Undo / Redo\n"
             "  • Ctrl+C: Copy current image to clipboard\n"
             "  • R: Fit & reset camera\n"
-            "  • Esc: Clear selection\n"
+            "  • Enter / Esc / Space: Accept / Reject / Peek Original in Ghost Diff\n"
+            "  • Esc: Close overlay / clear selection\n"
             "  • F1 or ?: Show this shortcuts dialog"
         )
         _win_attr("QMessageBox", QMessageBox).information(self, "Keyboard & Mouse Shortcuts", msg)

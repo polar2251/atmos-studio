@@ -22,12 +22,12 @@ atmos_studio/core/schema.py                     atmos_studio/core/
 Interactive Viewport (PySide6 + OpenGL 3.3)     Photorealistic Engine (Blender Cycles)
   viewport3d.py (LUTs, cKDTree bonds, vectors)    scene_builder.py (--preview-server IPC)
   qt_gui/gl_viewport.py (MSAA, Adaptive LOD)      Principled BSDF + AgX + Transparent Shadow
-  qt_gui/window.py + 5 Mixin Controllers          addon/atmos_studio/ (Blender N-panel)
+  qt_gui/window.py + 6 Mixin Controllers          addon/atmos_studio/ (Blender N-panel)
 ```
 
 ### Key Design Properties
 - **Blender Python Independence**: `scene_builder.py`, `core/schema.py`, `core/vectors.py`, and `core/isosurface.py` depend strictly on Python stdlib and NumPy, allowing Blender 4.x/5.x embedded Python (which lacks `ase`, `PySide6`, and `scikit-image`) to load neutral JSON scenes, build vector arrows, and extract Marching Cubes meshes natively.
-- **5-Mixin Desktop Controller (`atmos_studio/qt_gui/`)**: `AtomicStudioQtWindow` (`window.py`) composes `ui_builders.py`, `scene_controller.py`, `render_controller.py`, `agent_controller.py`, and `state_history.py`, keeping UI construction, OpenGL/scene updates, async Cycles rendering, AI agent execution, and undo/redo history cleanly separated.
+- **6-Mixin Desktop Controller (`atmos_studio/qt_gui/`)**: `AtomicStudioQtWindow` (`window.py`) composes `ui_builders.py`, `scene_controller.py`, `render_controller.py`, `agent_controller.py`, `state_history.py`, and `spatial_ux.py`, keeping UI construction, OpenGL/scene updates, async Cycles rendering, AI agent execution, undo/redo history, and Spatial-Native overlays cleanly separated.
 - **60 Hz Interactive OpenGL 3.3 Pipeline**:
   - `ViewportScene.from_neutral_dict` caches element/site LUTs (`atom_rgb_f32`) and vectorizes `_get_unified_bond_instances()` across `23,328` atoms / `132,300` bonds in `13.79 ms`.
   - `AtomicGLViewport` enforces `4x MSAA` (`QSurfaceFormat`), uses granular `mark_dirty(atoms, bonds, lines, poly, glows)` VBO sub-data uploads (`1.25x` capacity growth), relaxes translucent depth-sorting during active drag (`dot >= 0.990`), and enables **Adaptive Drag LOD** above `20,000` atoms & `50,000` bonds (restoring full cylinders immediately on mouse release).

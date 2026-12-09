@@ -1,20 +1,20 @@
 {
   "manuscript": "paper/manuscript.md",
-  "audit_date": "2026-12-09",
+  "audit_date": "2026-12-10",
   "unresolved_count": 0,
   "discrepancies": [],
   "summary": {
-    "references_total": 26,
-    "references_correct": 26,
+    "references_total": 28,
+    "references_correct": 28,
     "references_discrepant": 0,
     "unresolved_count": 0,
     "matched_sources": {
       "crossref": 20,
-      "web_search": 5,
+      "web_search": 7,
       "openalex": 1
     },
-    "claims_total": 112,
-    "claims_supported": 7,
+    "claims_total": 117,
+    "claims_supported": 12,
     "claims_unsupported": 0,
     "claims_no_fulltext": 105
   },
@@ -60,7 +60,7 @@
       ]
     },
     {
-      "ref_id": "ref-17",
+      "ref_id": "ref-19",
       "claim": "SciPy",
       "verdict": "SUPPORTED",
       "evidence": [
@@ -69,7 +69,7 @@
       ]
     },
     {
-      "ref_id": "ref-17",
+      "ref_id": "ref-19",
       "claim": "scipy.spatial.cKDTree",
       "verdict": "SUPPORTED",
       "evidence": [
@@ -79,7 +79,7 @@
       ]
     },
     {
-      "ref_id": "ref-17",
+      "ref_id": "ref-19",
       "claim": "scipy.spatial.cKDTree performs neighbor search.",
       "verdict": "SUPPORTED",
       "evidence": [
@@ -341,6 +341,44 @@
     },
     {
       "ref_id": "ref-14",
+      "title": "Model Context Protocol Specification",
+      "status": "CORRECT",
+      "matched_source": "web_search",
+      "crossref_doi": null,
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://modelcontextprotocol.io"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 2,
+        "supported": 2,
+        "unsupported": 0,
+        "no_fulltext": 0
+      }
+    },
+    {
+      "ref_id": "ref-15",
+      "title": "ovito-mcp: Model Context Protocol Server for OVITO Pro",
+      "status": "CORRECT",
+      "matched_source": "web_search",
+      "crossref_doi": null,
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://pypi.org/project/ovito-mcp/"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 3,
+        "supported": 3,
+        "unsupported": 0,
+        "no_fulltext": 0
+      }
+    },
+    {
+      "ref_id": "ref-16",
       "title": "GPU-Based Ray-Casting of Quadratic Surfaces",
       "status": "CORRECT",
       "matched_source": "web_search",
@@ -359,7 +397,7 @@
       }
     },
     {
-      "ref_id": "ref-15",
+      "ref_id": "ref-17",
       "title": "2D Polyhedral Bounds of a Clipped, Perspective-Projected 3D Sphere",
       "status": "CORRECT",
       "matched_source": "openalex",
@@ -378,7 +416,7 @@
       }
     },
     {
-      "ref_id": "ref-16",
+      "ref_id": "ref-18",
       "title": "Ambient Occlusion and Edge Cueing for Enhancing Real Time Molecular Visualization",
       "status": "CORRECT",
       "matched_source": "crossref",
@@ -397,7 +435,7 @@
       }
     },
     {
-      "ref_id": "ref-17",
+      "ref_id": "ref-19",
       "title": "SciPy 1.0: fundamental algorithms for scientific computing in Python",
       "status": "CORRECT",
       "matched_source": "crossref",
@@ -416,7 +454,7 @@
       }
     },
     {
-      "ref_id": "ref-18",
+      "ref_id": "ref-20",
       "title": "Marching cubes: A high resolution 3D surface construction algorithm",
       "status": "CORRECT",
       "matched_source": "crossref",
@@ -435,7 +473,7 @@
       }
     },
     {
-      "ref_id": "ref-19",
+      "ref_id": "ref-21",
       "title": "Efficient iterative schemes for ab initio total-energy calculations using a plane-wave basis set",
       "status": "CORRECT",
       "matched_source": "crossref",
@@ -454,7 +492,7 @@
       }
     },
     {
-      "ref_id": "ref-20",
+      "ref_id": "ref-22",
       "title": "Unveiling the Local Strain-Induced Structural Degradation Mechanisms in Li Excess Manganese Cathodes",
       "status": "CORRECT",
       "matched_source": "crossref",
@@ -473,7 +511,7 @@
       }
     },
     {
-      "ref_id": "ref-21",
+      "ref_id": "ref-23",
       "title": "Covalent radii revisited",
       "status": "CORRECT",
       "matched_source": "crossref",
@@ -492,7 +530,7 @@
       }
     },
     {
-      "ref_id": "ref-22",
+      "ref_id": "ref-24",
       "title": "van der Waals Volumes and Radii",
       "status": "CORRECT",
       "matched_source": "crossref",
@@ -511,7 +549,7 @@
       }
     },
     {
-      "ref_id": "ref-23",
+      "ref_id": "ref-25",
       "title": "Consistent van der Waals Radii for the Whole Main Group",
       "status": "CORRECT",
       "matched_source": "crossref",
@@ -530,7 +568,7 @@
       }
     },
     {
-      "ref_id": "ref-24",
+      "ref_id": "ref-26",
       "title": "A cartography of the van der Waals territories",
       "status": "CORRECT",
       "matched_source": "crossref",
@@ -549,7 +587,7 @@
       }
     },
     {
-      "ref_id": "ref-25",
+      "ref_id": "ref-27",
       "title": "Unveiling the critical role of strain-induced local structure changes in Co–N4 single-atom catalysts for enhanced oxygen reduction and evolution reactions",
       "status": "CORRECT",
       "matched_source": "crossref",
@@ -568,7 +606,7 @@
       }
     },
     {
-      "ref_id": "ref-26",
+      "ref_id": "ref-28",
       "title": "Unveiling the atomic scale synthesis dynamics of lithium thiophosphate electrolytes via machine learning interatomic potentials",
       "status": "CORRECT",
       "matched_source": "crossref",

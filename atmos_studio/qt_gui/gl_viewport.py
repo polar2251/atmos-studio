@@ -1866,6 +1866,9 @@ class _ViewportOverlay(QWidget):
             if scene.show_scale_bar:
                 self._paint_scale_bar(painter, scene, fx0, fy0, fw, fh, px_per_a, hud_dark_bg, sc)
 
+            if include_active_pixmap and not for_export and getattr(vp, "_ghost_diff_active", False):
+                self._paint_ghost_diff_overlay(painter, scene, fx0, fy0, fw, fh, hud_dark_bg, sc)
+
             if include_active_pixmap and vp._hovered_atom_idx is not None and not vp._interacting and not vp._dragging and scene.show_atoms:
                 self._paint_hover_highlight_and_chip(painter, scene, fx0, fy0, fw, fh, cw, ch, hud_dark_bg, sc)
 
@@ -1917,6 +1920,74 @@ class _ViewportOverlay(QWidget):
             painter.setPen(QPen(border_col, 1.5))
             painter.drawRect(outer_rect)
             vp._render_frame_pill_rect = None
+        finally:
+            painter.restore()
+
+    def _paint_ghost_diff_overlay(
+        self,
+        painter: QPainter,
+        scene: ViewportScene,
+        fx0: float,
+        fy0: float,
+        fw: float,
+        fh: float,
+        dark_bg: bool,
+        sc: float,
+    ) -> None:
+        vp = self._vp
+        if vp is None:
+            return
+        changed = getattr(vp, "_ghost_diff_atoms", None) or set()
+        peeking = bool(getattr(vp, "_ghost_diff_peeking", False))
+        painter.save()
+        try:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            frame_col = (
+                QColor(148, 163, 184, 155)
+                if peeking
+                else (QColor(43, 140, 158, 185) if dark_bg else QColor(30, 122, 86, 175))
+            )
+            frame_pen = QPen(frame_col, 2.0 * sc)
+            if peeking:
+                frame_pen.setStyle(Qt.PenStyle.DashLine)
+            painter.setPen(frame_pen)
+            painter.drawRect(QRectF(fx0 + 1.0, fy0 + 1.0, max(1.0, fw - 2.0), max(1.0, fh - 2.0)))
+
+            if not changed or len(scene.positions) == 0:
+                return
+            n_pos = len(scene.positions)
+            ring_outer = (
+                QColor(148, 163, 184, 90)
+                if peeking
+                else (QColor(43, 140, 158, 90) if dark_bg else QColor(30, 122, 86, 80))
+            )
+            ring_inner = (
+                QColor(203, 213, 225, 210)
+                if peeking
+                else (QColor(110, 218, 226, 220) if dark_bg else QColor(30, 122, 86, 220))
+            )
+            pen_outer = QPen(ring_outer, 2.8 * sc)
+            pen_inner = QPen(ring_inner, 1.35 * sc)
+            if peeking:
+                pen_inner.setStyle(Qt.PenStyle.DashLine)
+            drawn = 0
+            for idx in sorted(changed):
+                if drawn >= 240:
+                    break
+                if not (0 <= idx < n_pos):
+                    continue
+                proj = scene.project_point_px(scene.positions[idx], fw, fh, vp.res_w, vp.res_h)
+                if proj is None:
+                    continue
+                lx, ly, px_per_a, _dz = proj
+                sx = fx0 + lx
+                sy = fy0 + ly
+                r_px = max(6.0, float(scene.radii[idx]) * px_per_a) + 2.5 * sc
+                painter.setPen(pen_outer)
+                painter.drawEllipse(QPointF(sx, sy), r_px + 1.0 * sc, r_px + 1.0 * sc)
+                painter.setPen(pen_inner)
+                painter.drawEllipse(QPointF(sx, sy), r_px, r_px)
+                drawn += 1
         finally:
             painter.restore()
 
@@ -2677,6 +2748,9 @@ class AtomicGLViewport(QOpenGLWidget):
         self._last_hover_chip_text: str = ""
         self._hover_ring_rect: QRectF | None = None
         self._hover_chip_rect: QRectF | None = None
+        self._ghost_diff_active: bool = False
+        self._ghost_diff_peeking: bool = False
+        self._ghost_diff_atoms: set[int] = set()
         self._hover_timer = QTimer(self)
         self._hover_timer.setSingleShot(True)
         self._hover_timer.setInterval(35)
@@ -2691,6 +2765,18 @@ class AtomicGLViewport(QOpenGLWidget):
         self._overlay.setGeometry(self.rect())
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def set_ghost_diff_overlay(
+        self,
+        changed_indices: set[int] | None,
+        *,
+        active: bool = False,
+        peeking_original: bool = False,
+    ) -> None:
+        self._ghost_diff_active = bool(active)
+        self._ghost_diff_peeking = bool(peeking_original) if active else False
+        self._ghost_diff_atoms = set(changed_indices or set()) if active else set()
+        self._overlay.update()
 
     def set_ui_scale(self, scale: float) -> None:
         try:

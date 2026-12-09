@@ -4,7 +4,7 @@ Reproducible, pre-registered multi-model evaluation comparing three agent intera
 
 1. **`blind` (Text Only)**: Complete raw atomic coordinates, lattice vectors, PBC flags, and force vectors (where present), with no visual input and no diagnostics.
 2. **`imperative_raw` (Doc-RAG + Raw Screenshot Baseline)**: Full ATMOS reference manual (`skills/atmos/REFERENCE.md`, 19.8 KB) + unannotated single-view 1024×1024 PNG + raw coordinates (conservative lower-bound proxy for imperative scripting + doc-RAG + raw screenshot workflows such as `ovito-mcp`).
-3. **`atmos_visual_loop` (ATMOS Declarative Visual-Loop)**: Ultra-compressed `SKILL.md` (3.8 KB) + single headless `atmos look --auto --check` call returning a 768×768 2×2 physics-annotated contact sheet (Top / Side / Iso / Focus Zoom) and ~120-token PBC diagnostic JSON.
+3. **`atmos_visual_loop` (ATMOS Declarative Visual-Loop)**: Ultra-compressed `SKILL.md` (4.9 KB) + single headless `atmos look --auto --check` call returning a 768×768 2×2 physics-annotated contact sheet (Top / Side / Iso / Focus Zoom) and ~120-token PBC diagnostic JSON.
 
 ## Anti-Leakage Controls
 - All Track A fixture filenames and prompts use strictly opaque identifiers (`case_01`–`case_12`) with interleaved clean controls.
@@ -45,7 +45,7 @@ Reproducible, pre-registered multi-model evaluation comparing three agent intera
 - **KC-2 (Exact API Token Reduction `>= 3.0×` vs `imperative_raw`)**: **PASS** (`3.064×` on `gemini-3.1-flash-lite` Track A; `2.467×` on Track B).
 - **KC-3 (Clean-Control False Positive Rate `<= 10%`)**: **PASS** (`0.0%` across all models under `atmos_visual_loop`).
 - **KC-4 (Local Headless `atmos look --auto --check` Median Latency `<= 300 ms`)**: **PASS** (`104.42 ms` median, range `50.31–165.24 ms`).
-- **KC-1 (Lightweight ATMOS F1 `>= 0.90` AND strictly `> Frontier Blind`)**: **PARTIAL** — both lightweight models surpassed the `0.90` F1 threshold (`1.000` and `0.947`) and beat Frontier `claude-sonnet` Blind overwhelmingly on Track B (`1.000` vs `0.392`), while Frontier `claude-sonnet` Blind tied `1.000` on Track A when given complete 102-atom coordinates.
+- **KC-1 (Lightweight ATMOS F1 `>= 0.90` AND strictly `> Frontier Blind`)**: **PARTIAL** — both lightweight models surpassed the `0.90` F1 threshold (`1.000` and `0.947`) and beat Frontier `claude-sonnet` Blind overwhelmingly on Track B (`1.000` vs `0.392`), while Frontier `claude-sonnet` Blind tied `1.000` on Track A when given complete atomic coordinates (`3` to `102` atoms).
 
 ## Reproducing
 ```bash

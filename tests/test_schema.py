@@ -439,6 +439,10 @@ class TestSchemaV1Freeze(unittest.TestCase):
                 cmd_render(args)
 
     def test_qt_boundary_loaders_fail_fast_on_invalid_style_and_view(self) -> None:
+        import importlib.util
+
+        if importlib.util.find_spec("PySide6") is None:
+            self.skipTest("PySide6 not installed (headless environment)")
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
         from atmos_studio.qt_gui.window import AtomicStudioQtWindow
