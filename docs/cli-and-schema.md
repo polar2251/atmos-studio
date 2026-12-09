@@ -46,8 +46,16 @@ Headlessly renders a physics-annotated `768×768` 2×2 contact sheet (`Top`, `Si
 | `--sync-gui` | Atomically write `~/.atmos/live_sync.json` so an open `atmos gui` window follows the scene |
 | `--json` | Print compact structured diagnostics JSON to stdout |
 
+### `atmos patch <target.json> <expr...> [options]`
+Applies one or more declarative 1-line style, view, or atom/element/`@sel` patches (e.g. `bonds.radius=0.14; atom[Pt].color=#475569; @sel.glow=true`) with strict v1.0 schema validation and single-line `difflib` fuzzy correction hints on unknown keys or enum values.
+- Flags: `-o/--out PATH`, `--kind auto|style|view`, `--selection IDX,IDX`, `--input STRUCT`, `--sync-gui`, `--json`.
+
+### `atmos watch <input> [options]`
+Polls a structure (and optional `--style` / `--view` files) using stdlib only and atomically streams live updates via `~/.atmos/live_sync.json` to an open ATMOS Studio GUI (`LiveWatchPill`).
+- Flags: `--style PATH`, `--view PATH`, `--check` (run PBC diagnostics on each change), `--interval SEC`, `--sync-file PATH`, `--once`, `--json`.
+
 ### `atmos mcp` / `atmos-mcp` & `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command BIN]`
-- `atmos mcp` (also installed as `atmos-mcp`): Starts the zero-dependency JSON-RPC 2.0 Model Context Protocol (`MCP`) stdio server exposing four declarative tools (`atmos_look`, `atmos_inspect`, `atmos_render`, `atmos_validate`; `644` total schema tokens).
+- `atmos mcp` (also installed as `atmos-mcp`): Starts the zero-dependency JSON-RPC 2.0 Model Context Protocol (`MCP`) stdio server exposing five declarative tools (`atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_render`, `atmos_validate`; `752` total schema tokens) with fuzzy typo correction and optional `include_selection=true` reverse spatial feedback.
 - `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command atmos-mcp]`: Prints the JSON config snippet (default `print`) or registers the MCP server for the selected coding agent.
 
 ### `atmos inspect <input> [--check] [--json] [--replicate NX NY NZ] [--type-map MAP]`

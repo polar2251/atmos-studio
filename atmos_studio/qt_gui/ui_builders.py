@@ -1933,7 +1933,7 @@ class _CommandPaletteDialog(QDialog):
 
     def __init__(self, entries: list[dict[str, Any]], parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Command Palette (Ctrl+K)")
+        self.setWindowTitle("Command Palette (Ctrl+Shift+P)")
         self.resize(460, 360)
         self._entries = entries
         self._filtered: list[dict[str, Any]] = []
@@ -2191,7 +2191,7 @@ class UiBuildersMixin:
         self.btn_more = VectorIconButton("more", "Fit View, Command Palette, Cycles Log, Help & Settings", size=30, parent=tb)
         self._more_menu = QMenu(self.btn_more)
         self._more_menu.addAction("Fit View\tR", self._on_fit_view)
-        self._more_menu.addAction("Command Palette...\tCtrl+K", self.open_command_palette)
+        self._more_menu.addAction("Command Palette...\tCtrl+Shift+P", self.open_command_palette)
         self._more_menu.addSeparator()
         self._act_toggle_log = self._more_menu.addAction("Show Cycles Log")
         self._act_toggle_log.setCheckable(True)
@@ -4787,11 +4787,15 @@ class UiBuildersMixin:
             "Keyboard Shortcuts:\n"
             "  • Arrow Keys / Shift+Arrow: Orbit 5° / Pan camera\n"
             "  • Ctrl+O: Open structure file\n"
+            "  • Ctrl+K: Inline Command Bar (@sel + 1-line patch / AI -> Ghost Diff)\n"
+            "  • Ctrl+Shift+P: Command Palette\n"
+            "  • Ctrl+Shift+V: A/B/C Visual Variants Bar\n"
             "  • Ctrl+R: Render High-Res PNG\n"
             "  • Ctrl+Z / Ctrl+Y: Undo / Redo\n"
             "  • Ctrl+C: Copy current image to clipboard\n"
             "  • R: Fit & reset camera\n"
-            "  • Esc: Clear selection\n"
+            "  • Enter / Esc / Space: Accept / Reject / Peek Original in Ghost Diff\n"
+            "  • Esc: Close overlay / clear selection\n"
             "  • F1 or ?: Show this shortcuts dialog"
         )
         _win_attr("QMessageBox", QMessageBox).information(self, "Keyboard & Mouse Shortcuts", msg)

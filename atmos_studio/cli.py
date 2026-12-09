@@ -20,7 +20,7 @@ from pathlib import Path
 BLENDER_DOWNLOAD_URL = "https://www.blender.org/download/"
 _PYSIDE6_INSTALL_GUIDANCE = (
     "ATMOS Desktop GUI requires PySide6 and PyOpenGL. "
-    'Install with: pip install "atmos-studio[gui]"  (or: pip install "atmos-studio[qt]")'
+    'Install with: pip install "atmos-studio[gui]"  (or: pip install "atmos-studio[qt]" / pip install PySide6)'
 )
 
 

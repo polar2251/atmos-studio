@@ -11,17 +11,18 @@ description: >-
 
 Declarative atomistic toolkit (`atmos-studio`) for headless CLI/MCP agents and the PySide6 + OpenGL 3.3 desktop studio with OpenGL↔Cycles parity (`IoU >= 0.97`). Full flag/schema tables live in sibling `REFERENCE.md`.
 
-## 1. Four-Verb Agent Workflow
+## 1. Five-Verb Agent Workflow
 
-1. **Visual + Physics Check (<200 ms, no Blender)**:
-   `atmos look <input> --auto --check --json --save-style s.style.json --save-view v.view.json`
-   - 768×768 2×2 contact sheet (`Top|Side|Iso|Focus`) with PBC physics markers (`CLASH`, `VACUUM_THIN`, `FLOATING_ATOM`, `ADSORBATE_BURIED`, `WRAP_SPLIT`, `FORCE_SPIKE`) + ~120-tok JSON. Add `--sync-gui` to mirror into an open GUI.
-2. **Metadata Check**: `atmos inspect <input> --check --json`
-3. **Schema Check**: `atmos validate <files...> --strict` (`"schema_version": "1.0"`)
-4. **Cycles Render**: `atmos render <input> [--style s.style.json] [--view v.view.json] [flags] -o out.png`
+1. **Visual + Physics (<200 ms, no Blender)**:
+   `atmos look <in> --auto --check --json --save-style s.style.json --save-view v.view.json`
+   - 768×768 2×2 (`Top|Side|Iso|Focus`) + PBC flags (`CLASH`, `VACUUM_THIN`, `FLOATING_ATOM`, `ADSORBATE_BURIED`, `WRAP_SPLIT`, `FORCE_SPIKE`) + ~120-tok JSON. `--sync-gui` or `atmos watch <in> --check` syncs GUI.
+2. **Inspect + `@sel`**: `atmos inspect <in> --check --json` (MCP `include_selection=true` reads `~/.atmos/spatial_selection.json`).
+3. **1-Line Patch**: `atmos patch s.style.json "bonds.radius=0.14; atom[Pt].color=#475569; @sel.glow=true"` (v1.0 + fuzzy fix).
+4. **Validate**: `atmos validate <files...> --strict` (`"schema_version": "1.0"`)
+5. **Render**: `atmos render <in> [--style s.style.json] [--view v.view.json] [flags] -o out.png`
 
 ### Zero-Dep MCP (`atmos mcp` / `atmos-mcp`, `atmos install-mcp --target print`)
-Tools: `atmos_look` (2×2 PNG + JSON), `atmos_inspect` (JSON), `atmos_render` (Cycles PNG), `atmos_validate` (v1.0 schema).
+Tools (`752` tok): `atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_render`, `atmos_validate`. Headless: `pip install atmos-studio` (GUI: `[gui]`).
 
 ---
 

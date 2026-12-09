@@ -45,7 +45,7 @@ Reproducible, pre-registered multi-model evaluation comparing three agent intera
 - **KC-2 (Exact API Token Reduction `>= 3.0×` vs `imperative_raw`)**: **PASS** (`3.064×` on `gemini-3.1-flash-lite` Track A; `2.467×` on Track B).
 - **KC-3 (Clean-Control False Positive Rate `<= 10%`)**: **PASS** (`0.0%` across all models under `atmos_visual_loop`).
 - **KC-4 (Local Headless `atmos look --auto --check` Median Latency `<= 300 ms`)**: **PASS** (`104.42 ms` median, range `50.31–165.24 ms`).
-- **KC-1 (Lightweight ATMOS F1 `>= 0.90` AND strictly `> Frontier Blind`)**: **PARTIAL** — both lightweight models surpassed the `0.90` F1 threshold (`1.000` and `0.947`) and beat Frontier `claude-sonnet` Blind overwhelmingly on Track B (`1.000` vs `0.392`), while Frontier `claude-sonnet` Blind tied `1.000` on Track A when given complete 102-atom coordinates.
+- **KC-1 (Lightweight ATMOS F1 `>= 0.90` AND strictly `> Frontier Blind`)**: **PARTIAL** — both lightweight models surpassed the `0.90` F1 threshold (`1.000` and `0.947`) and beat Frontier `claude-sonnet` Blind overwhelmingly on Track B (`1.000` vs `0.392`), while Frontier `claude-sonnet` Blind tied `1.000` on Track A when given complete atomic coordinates (`3` to `102` atoms).
 
 ## Reproducing
 ```bash
