@@ -8,6 +8,7 @@
 *.blend2
 !examples/renders/*.png
 !paper/figures/*.png
+benchmarks/agent_eval/cache_renders/
 !atmos_studio/assets/logo.png
 
 # Python

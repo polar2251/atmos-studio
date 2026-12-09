@@ -1,0 +1,54 @@
+{
+  "schema_version": "1.0",
+  "protocol_locked_utc": "2026-12-09T15:45:00Z",
+  "description": "Pre-registered multi-model benchmark comparing Blind (text-only), Imperative + Raw Screenshot (doc-RAG + unannotated 1024px single view), and ATMOS Declarative Visual-Loop (compressed SKILL.md + 768px 2x2 physics-annotated contact sheet + ~120-token diagnostics JSON).",
+  "conditions": [
+    "blind",
+    "imperative_raw",
+    "atmos_visual_loop"
+  ],
+  "models": [
+    {
+      "id": "gemini-3.1-flash-lite",
+      "provider": "gemini_api",
+      "tier": "lightweight",
+      "label": "Gemini 3.1 Flash-Lite"
+    },
+    {
+      "id": "claude-haiku",
+      "provider": "claude_cli",
+      "cli_model": "haiku",
+      "tier": "lightweight",
+      "label": "Claude Haiku"
+    },
+    {
+      "id": "claude-sonnet",
+      "provider": "claude_cli",
+      "cli_model": "sonnet",
+      "tier": "frontier",
+      "label": "Claude Sonnet"
+    }
+  ],
+  "defect_taxonomy": [
+    "CLASH",
+    "VACUUM_THIN",
+    "FLOATING_ATOM",
+    "ADSORBATE_BURIED",
+    "WRAP_SPLIT",
+    "FORCE_SPIKE"
+  ],
+  "kill_criteria": {
+    "kc1_lightweight_atmos_min_f1": 0.90,
+    "kc1_beats_frontier_blind": true,
+    "kc2_min_token_reduction_vs_imperative": 3.0,
+    "kc3_atmos_max_false_positive_rate": 0.10,
+    "kc4_look_median_latency_max_ms": 300.0
+  },
+  "settings": {
+    "temperature": 0.0,
+    "gemini_pacing_s": 4.2,
+    "imperative_raw_image_size": 1024,
+    "atmos_look_image_size": 768,
+    "latency_repeats_per_fixture": 3
+  }
+}
