@@ -60,6 +60,7 @@ qt = [
 [project.scripts]
 atmos = "atmos_studio.cli:main"
 atmos-studio = "atmos_studio.cli:main"
+atmos-mcp = "atmos_studio.mcp_server:main"
 
 [project.gui-scripts]
 atmos-gui = "atmos_studio.cli:gui_main"
