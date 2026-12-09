@@ -2153,6 +2153,7 @@ def install_agent_skills(
     """Install third-party agent skills/plugin for Antigravity, Claude Code, and OpenAI Codex."""
     src_skill_dir = _find_skill_source_dir()
     src_skill_md = src_skill_dir / "SKILL.md"
+    src_ref_md = src_skill_dir / "REFERENCE.md"
     src_openai_yaml = src_skill_dir / "agents" / "openai.yaml"
     logo_src = package_dir() / "assets" / "logo.png"
 
@@ -2163,6 +2164,10 @@ def install_agent_skills(
         dst_md = out_dir / "SKILL.md"
         shutil.copy2(src_skill_md, dst_md)
         installed.append(dst_md)
+        if src_ref_md.is_file():
+            dst_ref = out_dir / "REFERENCE.md"
+            shutil.copy2(src_ref_md, dst_ref)
+            installed.append(dst_ref)
         if src_openai_yaml.is_file():
             (out_dir / "agents").mkdir(parents=True, exist_ok=True)
             dst_yaml = out_dir / "agents" / "openai.yaml"
@@ -2181,6 +2186,10 @@ def install_agent_skills(
             dst_md = plug_dir / "skills" / "atmos" / "SKILL.md"
             shutil.copy2(src_skill_md, dst_md)
             installed.append(dst_md)
+            if src_ref_md.is_file():
+                dst_ref = plug_dir / "skills" / "atmos" / "REFERENCE.md"
+                shutil.copy2(src_ref_md, dst_ref)
+                installed.append(dst_ref)
 
             root_manifest: dict[str, object] = {}
             for cand_manifest in (package_root() / "plugin.json", Path.cwd() / "plugin.json"):
@@ -2232,12 +2241,20 @@ def install_agent_skills(
             dst_md = c_dir / "SKILL.md"
             shutil.copy2(src_skill_md, dst_md)
             installed.append(dst_md)
+            if src_ref_md.is_file():
+                dst_ref = c_dir / "REFERENCE.md"
+                shutil.copy2(src_ref_md, dst_ref)
+                installed.append(dst_ref)
         elif tgt == "codex":
             x_dir = base_home / ".codex" / "skills" / "atmos"
             x_dir.mkdir(parents=True, exist_ok=True)
             dst_md = x_dir / "SKILL.md"
             shutil.copy2(src_skill_md, dst_md)
             installed.append(dst_md)
+            if src_ref_md.is_file():
+                dst_ref = x_dir / "REFERENCE.md"
+                shutil.copy2(src_ref_md, dst_ref)
+                installed.append(dst_ref)
             if src_openai_yaml.is_file():
                 (x_dir / "agents").mkdir(parents=True, exist_ok=True)
                 dst_yaml = x_dir / "agents" / "openai.yaml"
@@ -2246,6 +2263,56 @@ def install_agent_skills(
         else:
             raise ValueError(f"Unsupported skill target: {target!r}")
     return installed
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    """Run the zero-dependency ATMOS MCP stdio server."""
+    from atmos_studio.mcp_server import serve_stdio
+
+    return int(serve_stdio())
+
+
+def cmd_install_mcp(args: argparse.Namespace) -> int:
+    """Print or install the ATMOS MCP client configuration snippet."""
+    from atmos_studio.mcp_server import build_mcp_config_snippet
+
+    command = str(getattr(args, "command_bin", None) or "atmos-mcp")
+    snippet = build_mcp_config_snippet(command=command)
+    target = str(getattr(args, "target", "print") or "print")
+    if target == "print":
+        print(json.dumps(snippet, indent=2))
+        return 0
+
+    home = Path.home()
+    target_paths = {
+        "claude": home / ".claude.json",
+        "cursor": home / ".cursor" / "mcp.json",
+        "antigravity": home / ".gemini" / "antigravity" / "mcp_config.json",
+    }
+    if target == "codex":
+        print("Add the following to ~/.codex/config.toml:\n")
+        print(f'[mcp_servers.atmos]\ncommand = "{command}"\nargs = []')
+        return 0
+
+    cfg_path = target_paths[target]
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    existing: dict[str, Any] = {}
+    if cfg_path.is_file():
+        try:
+            loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except Exception as exc:
+            print(f"ERROR: Could not parse existing {cfg_path}: {exc}", file=sys.stderr)
+            return 1
+    servers = existing.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        servers = {}
+        existing["mcpServers"] = servers
+    servers["atmos"] = snippet["mcpServers"]["atmos"]
+    cfg_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+    print(f"Registered ATMOS MCP server -> {cfg_path}")
+    return 0
 
 
 def cmd_install_skill(args: argparse.Namespace) -> int:
@@ -2751,6 +2818,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_skill.add_argument("--dest", type=Path, default=None, help="Override destination directory (copies atmos skill folder)")
     p_skill.set_defaults(func=cmd_install_skill)
+
+    p_mcp = sub.add_parser("mcp", help="Run the zero-dependency MCP stdio server (atmos_look/inspect/render/validate)")
+    p_mcp.set_defaults(func=cmd_mcp)
+
+    p_imcp = sub.add_parser("install-mcp", help="Print or register ATMOS MCP server configuration")
+    p_imcp.add_argument(
+        "--target",
+        choices=["print", "claude", "codex", "antigravity", "cursor"],
+        default="print",
+        help="Target client config (default: print JSON snippet)",
+    )
+    p_imcp.add_argument("--command", dest="command_bin", default="atmos-mcp", help="Executable name/path (default: atmos-mcp)")
+    p_imcp.set_defaults(func=cmd_install_mcp)
 
     return parser
 
