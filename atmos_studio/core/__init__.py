@@ -41,6 +41,7 @@ from atmos_studio.core.config import (
     select_path_strip_indices,
     validate_gui_config,
 )
+from atmos_studio.core.diagnostics import classify_system, diagnose_structure
 from atmos_studio.core.history import UndoHistory
 from atmos_studio.core.measurements import (
     auto_detect_adsorbate_indices,
@@ -134,6 +135,7 @@ __all__ = [
     "build_bug_report_payload",
     "build_render_cli_args",
     "check_provider_auth",
+    "classify_system",
     "clear_gemini_tier_cache",
     "coerce_vector_array_f64",
     "composite_rgba_background",
@@ -149,6 +151,7 @@ __all__ = [
     "compute_vector_arrows_spec",
     "copy_pil_image_to_clipboard",
     "decode_isosurface_mesh_payload",
+    "diagnose_structure",
     "discover_ai_providers",
     "embed_png_dpi",
     "encode_isosurface_mesh_payload",
