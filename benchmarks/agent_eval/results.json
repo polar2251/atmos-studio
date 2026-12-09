@@ -1,0 +1,5180 @@
+{
+  "schema_version": "1.0",
+  "protocol_sha256": "60558fd2d7e297d188147fae6cb754a4a55b44827c8dac891fe89f1c5827dbf6",
+  "skill_sha256": "936832ac3aca5c4093af90d5be962aaf8374c7a8d10ecc860feb1e953a1a8541",
+  "reference_sha256": "0e7b6523d7eb05af8f6c6765ea3c540366ffe891f06e04666ea30d8a19844c1d",
+  "run_utc": "2026-12-09T16:36:40Z",
+  "skill_md_bytes": 4956,
+  "reference_md_bytes": 19669,
+  "summary": {
+    "track_a": [
+      {
+        "model_id": "claude-haiku",
+        "condition": "atmos_visual_loop",
+        "n_total": 12,
+        "n_valid": 12,
+        "parse_ok_count": 12,
+        "tp": 9,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.9,
+        "recall": 1.0,
+        "f1": 0.9474,
+        "exact_match_rate": 0.9167,
+        "false_positive_rate": 0.0,
+        "median_total_tokens": 109985.5,
+        "median_text_tokens": 108903.0,
+        "median_image_tokens": 0.0,
+        "median_output_tokens": 810.5,
+        "median_latency_ms": 7608.1,
+        "token_source": "claude_cli_usage"
+      },
+      {
+        "model_id": "claude-haiku",
+        "condition": "blind",
+        "n_total": 12,
+        "n_valid": 12,
+        "parse_ok_count": 12,
+        "tp": 8,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.8889,
+        "recall": 0.8889,
+        "f1": 0.8889,
+        "exact_match_rate": 0.8333,
+        "false_positive_rate": 0.0,
+        "median_total_tokens": 10605.5,
+        "median_text_tokens": 8113.0,
+        "median_image_tokens": 0.0,
+        "median_output_tokens": 2286.5,
+        "median_latency_ms": 11683.8,
+        "token_source": "claude_cli_usage"
+      },
+      {
+        "model_id": "claude-haiku",
+        "condition": "imperative_raw",
+        "n_total": 12,
+        "n_valid": 12,
+        "parse_ok_count": 12,
+        "tp": 8,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.8889,
+        "recall": 0.8889,
+        "f1": 0.8889,
+        "exact_match_rate": 0.8333,
+        "false_positive_rate": 0.0,
+        "median_total_tokens": 157746.5,
+        "median_text_tokens": 155920.5,
+        "median_image_tokens": 0.0,
+        "median_output_tokens": 2579.5,
+        "median_latency_ms": 16692.5,
+        "token_source": "claude_cli_usage"
+      },
+      {
+        "model_id": "claude-sonnet",
+        "condition": "atmos_visual_loop",
+        "n_total": 12,
+        "n_valid": 0,
+        "parse_ok_count": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": null,
+        "recall": null,
+        "f1": null,
+        "exact_match_rate": null,
+        "false_positive_rate": null,
+        "median_total_tokens": null,
+        "median_text_tokens": null,
+        "median_image_tokens": null,
+        "median_output_tokens": null,
+        "median_latency_ms": null,
+        "token_source": null
+      },
+      {
+        "model_id": "claude-sonnet",
+        "condition": "blind",
+        "n_total": 12,
+        "n_valid": 12,
+        "parse_ok_count": 12,
+        "tp": 9,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "exact_match_rate": 1.0,
+        "false_positive_rate": 0.0,
+        "median_total_tokens": 8488.5,
+        "median_text_tokens": 7290.0,
+        "median_image_tokens": 0.0,
+        "median_output_tokens": 987.0,
+        "median_latency_ms": 8879.7,
+        "token_source": "claude_cli_usage"
+      },
+      {
+        "model_id": "claude-sonnet",
+        "condition": "imperative_raw",
+        "n_total": 12,
+        "n_valid": 5,
+        "parse_ok_count": 5,
+        "tp": 2,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.6667,
+        "f1": 0.8,
+        "exact_match_rate": 0.8,
+        "false_positive_rate": 0.0,
+        "median_total_tokens": 169107,
+        "median_text_tokens": 168397,
+        "median_image_tokens": 0,
+        "median_output_tokens": 958,
+        "median_latency_ms": 9785.0,
+        "token_source": "claude_cli_usage"
+      },
+      {
+        "model_id": "gemini-3.1-flash-lite",
+        "condition": "atmos_visual_loop",
+        "n_total": 12,
+        "n_valid": 12,
+        "parse_ok_count": 12,
+        "tp": 9,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "exact_match_rate": 1.0,
+        "false_positive_rate": 0.0,
+        "median_total_tokens": 3130.5,
+        "median_text_tokens": 2025.0,
+        "median_image_tokens": 1089.0,
+        "median_output_tokens": 15.0,
+        "median_latency_ms": 1769.3,
+        "token_source": "gemini_api_measured"
+      },
+      {
+        "model_id": "gemini-3.1-flash-lite",
+        "condition": "blind",
+        "n_total": 12,
+        "n_valid": 12,
+        "parse_ok_count": 12,
+        "tp": 2,
+        "fp": 0,
+        "fn": 7,
+        "precision": 1.0,
+        "recall": 0.2222,
+        "f1": 0.3636,
+        "exact_match_rate": 0.5,
+        "false_positive_rate": 0.0,
+        "median_total_tokens": 2043.5,
+        "median_text_tokens": 2029.5,
+        "median_image_tokens": 0.0,
+        "median_output_tokens": 12.0,
+        "median_latency_ms": 824.1,
+        "token_source": "gemini_api_measured"
+      },
+      {
+        "model_id": "gemini-3.1-flash-lite",
+        "condition": "imperative_raw",
+        "n_total": 12,
+        "n_valid": 12,
+        "parse_ok_count": 12,
+        "tp": 3,
+        "fp": 0,
+        "fn": 6,
+        "precision": 1.0,
+        "recall": 0.3333,
+        "f1": 0.5,
+        "exact_match_rate": 0.5833,
+        "false_positive_rate": 0.0,
+        "median_total_tokens": 9591.0,
+        "median_text_tokens": 8478.5,
+        "median_image_tokens": 1089.0,
+        "median_output_tokens": 18.0,
+        "median_latency_ms": 1572.3,
+        "token_source": "gemini_api_measured"
+      }
+    ],
+    "track_b": [
+      {
+        "model_id": "claude-haiku",
+        "condition": "atmos_visual_loop",
+        "n_total": 4,
+        "n_valid": 4,
+        "pass_rate": 1.0,
+        "mean_score": 1.0,
+        "median_total_tokens": 138719.0,
+        "token_source": "claude_cli_usage"
+      },
+      {
+        "model_id": "claude-haiku",
+        "condition": "blind",
+        "n_total": 4,
+        "n_valid": 4,
+        "pass_rate": 0.0,
+        "mean_score": 0.2083,
+        "median_total_tokens": 7340.0,
+        "token_source": "claude_cli_usage"
+      },
+      {
+        "model_id": "claude-haiku",
+        "condition": "imperative_raw",
+        "n_total": 4,
+        "n_valid": 4,
+        "pass_rate": 1.0,
+        "mean_score": 1.0,
+        "median_total_tokens": 154478.0,
+        "token_source": "claude_cli_usage"
+      },
+      {
+        "model_id": "claude-sonnet",
+        "condition": "atmos_visual_loop",
+        "n_total": 4,
+        "n_valid": 0,
+        "pass_rate": null,
+        "mean_score": null,
+        "median_total_tokens": null,
+        "token_source": null
+      },
+      {
+        "model_id": "claude-sonnet",
+        "condition": "blind",
+        "n_total": 4,
+        "n_valid": 4,
+        "pass_rate": 0.0,
+        "mean_score": 0.3917,
+        "median_total_tokens": 6369.0,
+        "token_source": "claude_cli_usage"
+      },
+      {
+        "model_id": "claude-sonnet",
+        "condition": "imperative_raw",
+        "n_total": 4,
+        "n_valid": 0,
+        "pass_rate": null,
+        "mean_score": null,
+        "median_total_tokens": null,
+        "token_source": null
+      },
+      {
+        "model_id": "gemini-3.1-flash-lite",
+        "condition": "atmos_visual_loop",
+        "n_total": 4,
+        "n_valid": 4,
+        "pass_rate": 1.0,
+        "mean_score": 1.0,
+        "median_total_tokens": 3242.0,
+        "token_source": "gemini_api_measured"
+      },
+      {
+        "model_id": "gemini-3.1-flash-lite",
+        "condition": "blind",
+        "n_total": 4,
+        "n_valid": 4,
+        "pass_rate": 0.0,
+        "mean_score": 0.0833,
+        "median_total_tokens": 463.0,
+        "token_source": "gemini_api_measured"
+      },
+      {
+        "model_id": "gemini-3.1-flash-lite",
+        "condition": "imperative_raw",
+        "n_total": 4,
+        "n_valid": 4,
+        "pass_rate": 1.0,
+        "mean_score": 1.0,
+        "median_total_tokens": 7996.5,
+        "token_source": "gemini_api_measured"
+      }
+    ],
+    "look_latency_ms": {
+      "runs_ms": [
+        93.82,
+        132.34,
+        117.51,
+        165.24,
+        93.78,
+        128.74,
+        75.73,
+        71.01,
+        50.31,
+        115.03,
+        134.26,
+        74.7
+      ],
+      "median_ms": 104.42,
+      "min_ms": 50.31,
+      "max_ms": 165.24
+    },
+    "kill_criteria": {
+      "overall_status": "FAIL",
+      "complete_runs": false,
+      "incomplete_groups": [
+        "claude-sonnet/atmos_visual_loop (0/12)",
+        "claude-sonnet/imperative_raw (5/12)"
+      ],
+      "kc1_lightweight_atmos_f1": {
+        "pass": false,
+        "min_lightweight_atmos_f1": 0.9474,
+        "max_frontier_blind_f1": 1.0,
+        "threshold_f1": 0.9
+      },
+      "kc2_token_reduction": {
+        "pass": true,
+        "token_source": "gemini_api_measured_only",
+        "median_reduction_x": 3.064,
+        "per_model_ratios_x": {
+          "gemini-3.1-flash-lite": 3.064
+        },
+        "threshold_x": 3.0
+      },
+      "kc3_atmos_fpr": {
+        "pass": true,
+        "max_atmos_fpr": 0.0,
+        "threshold_fpr": 0.1
+      },
+      "kc4_look_latency": {
+        "pass": true,
+        "median_ms": 104.42,
+        "threshold_ms": 300.0
+      }
+    }
+  },
+  "trials": [
+    {
+      "track": "A",
+      "task_id": "case_01",
+      "label_slug": "pbc_clash",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 963.1,
+      "tokens": {
+        "prompt": 2805,
+        "text_prompt": 2805,
+        "image_prompt": 0,
+        "output": 12,
+        "thoughts": 0,
+        "total": 2817
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_02",
+      "label_slug": "clean_batio3",
+      "is_defective": false,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 661.71,
+      "tokens": {
+        "prompt": 1217,
+        "text_prompt": 1217,
+        "image_prompt": 0,
+        "output": 12,
+        "thoughts": 0,
+        "total": 1229
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_03",
+      "label_slug": "thin_vacuum",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 878.11,
+      "tokens": {
+        "prompt": 2704,
+        "text_prompt": 2704,
+        "image_prompt": 0,
+        "output": 12,
+        "thoughts": 0,
+        "total": 2716
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "VACUUM_THIN"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_04",
+      "label_slug": "intracell_clash",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 740.66,
+      "tokens": {
+        "prompt": 1217,
+        "text_prompt": 1217,
+        "image_prompt": 0,
+        "output": 18,
+        "thoughts": 0,
+        "total": 1235
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_05",
+      "label_slug": "clean_co_pt111",
+      "is_defective": false,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 699.68,
+      "tokens": {
+        "prompt": 2804,
+        "text_prompt": 2804,
+        "image_prompt": 0,
+        "output": 12,
+        "thoughts": 0,
+        "total": 2816
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_06",
+      "label_slug": "buried_adsorbate",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 910.93,
+      "tokens": {
+        "prompt": 2754,
+        "text_prompt": 2754,
+        "image_prompt": 0,
+        "output": 12,
+        "thoughts": 0,
+        "total": 2766
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "ADSORBATE_BURIED"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_07",
+      "label_slug": "floating_atom",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 3130.97,
+      "tokens": {
+        "prompt": 1355,
+        "text_prompt": 1355,
+        "image_prompt": 0,
+        "output": 16,
+        "thoughts": 0,
+        "total": 1371
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "FLOATING_ATOM"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "FLOATING_ATOM"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_08",
+      "label_slug": "clean_water_box",
+      "is_defective": false,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 824.86,
+      "tokens": {
+        "prompt": 1125,
+        "text_prompt": 1125,
+        "image_prompt": 0,
+        "output": 12,
+        "thoughts": 0,
+        "total": 1137
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_09",
+      "label_slug": "wrap_split",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 650.56,
+      "tokens": {
+        "prompt": 376,
+        "text_prompt": 376,
+        "image_prompt": 0,
+        "output": 18,
+        "thoughts": 0,
+        "total": 394
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "WRAP_SPLIT"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_10",
+      "label_slug": "force_spike",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 823.32,
+      "tokens": {
+        "prompt": 3015,
+        "text_prompt": 3015,
+        "image_prompt": 0,
+        "output": 16,
+        "thoughts": 0,
+        "total": 3031
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "FORCE_SPIKE"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "FORCE_SPIKE"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_11",
+      "label_slug": "multi_clash_vacuum",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1066.04,
+      "tokens": {
+        "prompt": 2704,
+        "text_prompt": 2704,
+        "image_prompt": 0,
+        "output": 12,
+        "thoughts": 0,
+        "total": 2716
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH",
+          "VACUUM_THIN"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_12",
+      "label_slug": "clean_mos2",
+      "is_defective": false,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 808.96,
+      "tokens": {
+        "prompt": 919,
+        "text_prompt": 919,
+        "image_prompt": 0,
+        "output": 12,
+        "thoughts": 0,
+        "total": 931
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_01",
+      "label_slug": "adsorption_spotlight",
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 961.95,
+      "tokens": {
+        "prompt": 390,
+        "text_prompt": 390,
+        "image_prompt": 0,
+        "output": 81,
+        "thoughts": 0,
+        "total": 471
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": false,
+        "score": 0.0,
+        "checks": {
+          "atom_style_vdw": false,
+          "bonds_auto": false,
+          "no_cell": false,
+          "has_measure_pt_c": false,
+          "has_tilt_c_o": false
+        },
+        "cli": "atmos render examples/co_on_pt111.vasp --style van_der_waals --view side_oblique --show_unit_cell --hide_cell_faces --detect_bonds --measure_distance 100,92 --annotate_tilt 100,101,z --output_format publication"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_02",
+      "label_slug": "oxide_polyhedra",
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 714.85,
+      "tokens": {
+        "prompt": 411,
+        "text_prompt": 411,
+        "image_prompt": 0,
+        "output": 44,
+        "thoughts": 0,
+        "total": 455
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": false,
+        "score": 0.0,
+        "checks": {
+          "atom_style_ball_stick_explicit": false,
+          "polyhedra_auto": false
+        },
+        "cli": "atmos render examples/04_perovskite_BaTiO3_2x2x2.cif --style ball-and-stick --polyhedra transition-metal --view isometric"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_03",
+      "label_slug": "cutaway_slice",
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 725.53,
+      "tokens": {
+        "prompt": 153,
+        "text_prompt": 153,
+        "image_prompt": 0,
+        "output": 35,
+        "thoughts": 0,
+        "total": 188
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": false,
+        "score": 0.0,
+        "checks": {
+          "slice_z_half": false
+        },
+        "cli": "atmos render examples/fcc_cu_bulk.cif --slice-axis z --slice-range 0.5,1.0"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_04",
+      "label_slug": "chgdiff_isosurface",
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 843.99,
+      "tokens": {
+        "prompt": 398,
+        "text_prompt": 398,
+        "image_prompt": 0,
+        "output": 83,
+        "thoughts": 0,
+        "total": 481
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": false,
+        "score": 0.3333,
+        "checks": {
+          "has_isosurface": true,
+          "iso_dual_0015": false,
+          "dof_focus_c": false
+        },
+        "cli": "atmos render examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube --isosurface 0.015,positive,translucent --isosurface -0.015,negative,translucent --dof bokeh --focus-atom C65"
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_01",
+      "label_slug": "pbc_clash",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1561.27,
+      "tokens": {
+        "prompt": 10343,
+        "text_prompt": 9254,
+        "image_prompt": 1089,
+        "output": 18,
+        "thoughts": 0,
+        "total": 10361
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_02",
+      "label_slug": "clean_batio3",
+      "is_defective": false,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 5454.86,
+      "tokens": {
+        "prompt": 8755,
+        "text_prompt": 7666,
+        "image_prompt": 1089,
+        "output": 18,
+        "thoughts": 0,
+        "total": 8773
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_03",
+      "label_slug": "thin_vacuum",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 6720.4,
+      "tokens": {
+        "prompt": 10242,
+        "text_prompt": 9153,
+        "image_prompt": 1089,
+        "output": 18,
+        "thoughts": 0,
+        "total": 10260
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "VACUUM_THIN"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_04",
+      "label_slug": "intracell_clash",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1593.72,
+      "tokens": {
+        "prompt": 8755,
+        "text_prompt": 7666,
+        "image_prompt": 1089,
+        "output": 12,
+        "thoughts": 0,
+        "total": 8767
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_05",
+      "label_slug": "clean_co_pt111",
+      "is_defective": false,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1400.55,
+      "tokens": {
+        "prompt": 10342,
+        "text_prompt": 9253,
+        "image_prompt": 1089,
+        "output": 12,
+        "thoughts": 0,
+        "total": 10354
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_06",
+      "label_slug": "buried_adsorbate",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1583.4,
+      "tokens": {
+        "prompt": 10292,
+        "text_prompt": 9203,
+        "image_prompt": 1089,
+        "output": 12,
+        "thoughts": 0,
+        "total": 10304
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "ADSORBATE_BURIED"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_07",
+      "label_slug": "floating_atom",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1286.83,
+      "tokens": {
+        "prompt": 8893,
+        "text_prompt": 7804,
+        "image_prompt": 1089,
+        "output": 29,
+        "thoughts": 0,
+        "total": 8922
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "FLOATING_ATOM"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "FLOATING_ATOM"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_08",
+      "label_slug": "clean_water_box",
+      "is_defective": false,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 2118.77,
+      "tokens": {
+        "prompt": 8663,
+        "text_prompt": 7574,
+        "image_prompt": 1089,
+        "output": 18,
+        "thoughts": 0,
+        "total": 8681
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_09",
+      "label_slug": "wrap_split",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1343.73,
+      "tokens": {
+        "prompt": 7914,
+        "text_prompt": 6825,
+        "image_prompt": 1089,
+        "output": 29,
+        "thoughts": 0,
+        "total": 7943
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "WRAP_SPLIT"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "WRAP_SPLIT"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_10",
+      "label_slug": "force_spike",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1890.34,
+      "tokens": {
+        "prompt": 10553,
+        "text_prompt": 9464,
+        "image_prompt": 1089,
+        "output": 16,
+        "thoughts": 0,
+        "total": 10569
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "FORCE_SPIKE"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "FORCE_SPIKE"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_11",
+      "label_slug": "multi_clash_vacuum",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1555.6,
+      "tokens": {
+        "prompt": 10242,
+        "text_prompt": 9153,
+        "image_prompt": 1089,
+        "output": 18,
+        "thoughts": 0,
+        "total": 10260
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH",
+          "VACUUM_THIN"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_12",
+      "label_slug": "clean_mos2",
+      "is_defective": false,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1412.31,
+      "tokens": {
+        "prompt": 8457,
+        "text_prompt": 7368,
+        "image_prompt": 1089,
+        "output": 12,
+        "thoughts": 0,
+        "total": 8469
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_01",
+      "label_slug": "adsorption_spotlight",
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1682.73,
+      "tokens": {
+        "prompt": 7904,
+        "text_prompt": 6815,
+        "image_prompt": 1089,
+        "output": 120,
+        "thoughts": 0,
+        "total": 8024
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "atom_style_vdw": true,
+          "bonds_auto": true,
+          "no_cell": true,
+          "has_measure_pt_c": true,
+          "has_tilt_c_o": true
+        },
+        "cli": "atmos render examples/co_on_pt111.vasp --atom-style vdw --atom-style-override 100,101=ball-and-stick --atom-material Pt=metallic C=glossy O=glossy --bonds auto --no-cell --view side-oblique --orbit 8 -6 --zoom 1.35 --measure 92,100=d(Pt-C) --tilt 100,101:z=CO_tilt"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_02",
+      "label_slug": "oxide_polyhedra",
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 2043.48,
+      "tokens": {
+        "prompt": 7925,
+        "text_prompt": 6836,
+        "image_prompt": 1089,
+        "output": 44,
+        "thoughts": 0,
+        "total": 7969
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "atom_style_ball_stick_explicit": true,
+          "polyhedra_auto": true
+        },
+        "cli": "atmos render examples/04_perovskite_BaTiO3_2x2x2.cif --atom-style ball-and-stick --polyhedra auto --view iso"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_03",
+      "label_slug": "cutaway_slice",
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1628.43,
+      "tokens": {
+        "prompt": 7667,
+        "text_prompt": 6578,
+        "image_prompt": 1089,
+        "output": 29,
+        "thoughts": 0,
+        "total": 7696
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "slice_z_half": true
+        },
+        "cli": "atmos render examples/fcc_cu_bulk.cif --slice z --slice-depth 0.5"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_04",
+      "label_slug": "chgdiff_isosurface",
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1722.44,
+      "tokens": {
+        "prompt": 7912,
+        "text_prompt": 6823,
+        "image_prompt": 1089,
+        "output": 153,
+        "thoughts": 0,
+        "total": 8065
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "has_isosurface": true,
+          "iso_dual_0015": true,
+          "dof_focus_c": true
+        },
+        "cli": "atmos render examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube --isosurface examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube --isovalue 0.015 --iso-dual --iso-alpha 0.48 --iso-style translucent --focus-element C --dof-blur 0.45 --iso-pos-color #2B8C9E --iso-neg-color #A63A50"
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_01",
+      "label_slug": "pbc_clash",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 4924.08,
+      "tokens": {
+        "prompt": 3124,
+        "text_prompt": 2035,
+        "image_prompt": 1089,
+        "output": 14,
+        "thoughts": 0,
+        "total": 3138
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "CLASH"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_02",
+      "label_slug": "clean_batio3",
+      "is_defective": false,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1948.22,
+      "tokens": {
+        "prompt": 3044,
+        "text_prompt": 1955,
+        "image_prompt": 1089,
+        "output": 12,
+        "thoughts": 0,
+        "total": 3056
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_03",
+      "label_slug": "thin_vacuum",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 4815.47,
+      "tokens": {
+        "prompt": 3109,
+        "text_prompt": 2020,
+        "image_prompt": 1089,
+        "output": 18,
+        "thoughts": 0,
+        "total": 3127
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "VACUUM_THIN"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "VACUUM_THIN"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_04",
+      "label_slug": "intracell_clash",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1590.43,
+      "tokens": {
+        "prompt": 3120,
+        "text_prompt": 2031,
+        "image_prompt": 1089,
+        "output": 14,
+        "thoughts": 0,
+        "total": 3134
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "CLASH"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_05",
+      "label_slug": "clean_co_pt111",
+      "is_defective": false,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 2463.0,
+      "tokens": {
+        "prompt": 3046,
+        "text_prompt": 1957,
+        "image_prompt": 1089,
+        "output": 12,
+        "thoughts": 0,
+        "total": 3058
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_06",
+      "label_slug": "buried_adsorbate",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1378.0,
+      "tokens": {
+        "prompt": 3120,
+        "text_prompt": 2031,
+        "image_prompt": 1089,
+        "output": 20,
+        "thoughts": 0,
+        "total": 3140
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "ADSORBATE_BURIED"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "ADSORBATE_BURIED"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_07",
+      "label_slug": "floating_atom",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1391.6,
+      "tokens": {
+        "prompt": 3136,
+        "text_prompt": 2047,
+        "image_prompt": 1089,
+        "output": 16,
+        "thoughts": 0,
+        "total": 3152
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "FLOATING_ATOM"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "FLOATING_ATOM"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_08",
+      "label_slug": "clean_water_box",
+      "is_defective": false,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 4554.72,
+      "tokens": {
+        "prompt": 2992,
+        "text_prompt": 1903,
+        "image_prompt": 1089,
+        "output": 12,
+        "thoughts": 0,
+        "total": 3004
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_09",
+      "label_slug": "wrap_split",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1328.17,
+      "tokens": {
+        "prompt": 3089,
+        "text_prompt": 2000,
+        "image_prompt": 1089,
+        "output": 16,
+        "thoughts": 0,
+        "total": 3105
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "WRAP_SPLIT"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "WRAP_SPLIT"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_10",
+      "label_slug": "force_spike",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 2900.4,
+      "tokens": {
+        "prompt": 3119,
+        "text_prompt": 2030,
+        "image_prompt": 1089,
+        "output": 16,
+        "thoughts": 0,
+        "total": 3135
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "FORCE_SPIKE"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "FORCE_SPIKE"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_11",
+      "label_slug": "multi_clash_vacuum",
+      "is_defective": true,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1562.81,
+      "tokens": {
+        "prompt": 3184,
+        "text_prompt": 2095,
+        "image_prompt": 1089,
+        "output": 22,
+        "thoughts": 0,
+        "total": 3206
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "CLASH",
+          "VACUUM_THIN"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH",
+          "VACUUM_THIN"
+        ],
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_12",
+      "label_slug": "clean_mos2",
+      "is_defective": false,
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1547.99,
+      "tokens": {
+        "prompt": 3054,
+        "text_prompt": 1965,
+        "image_prompt": 1089,
+        "output": 12,
+        "thoughts": 0,
+        "total": 3066
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_01",
+      "label_slug": "adsorption_spotlight",
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 1383.31,
+      "tokens": {
+        "prompt": 3179,
+        "text_prompt": 2090,
+        "image_prompt": 1089,
+        "output": 72,
+        "thoughts": 0,
+        "total": 3251
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "atom_style_vdw": true,
+          "bonds_auto": true,
+          "no_cell": true,
+          "has_measure_pt_c": true,
+          "has_tilt_c_o": true
+        },
+        "cli": "atmos render examples/co_on_pt111.vasp --atom-style vdw --bonds auto --no-cell --view side-oblique --measure 92,100=d(Pt-C) --tilt 100,101:z=CO_tilt"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_02",
+      "label_slug": "oxide_polyhedra",
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 4888.67,
+      "tokens": {
+        "prompt": 3189,
+        "text_prompt": 2100,
+        "image_prompt": 1089,
+        "output": 44,
+        "thoughts": 0,
+        "total": 3233
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "atom_style_ball_stick_explicit": true,
+          "polyhedra_auto": true
+        },
+        "cli": "atmos render examples/04_perovskite_BaTiO3_2x2x2.cif --atom-style ball-and-stick --polyhedra auto --view iso"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_03",
+      "label_slug": "cutaway_slice",
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 11366.47,
+      "tokens": {
+        "prompt": 2891,
+        "text_prompt": 1802,
+        "image_prompt": 1089,
+        "output": 39,
+        "thoughts": 0,
+        "total": 2930
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "slice_z_half": true
+        },
+        "cli": "atmos render examples/fcc_cu_bulk.cif --slice z --slice-depth 0.5 -o fcc_cu_cutaway.png"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_04",
+      "label_slug": "chgdiff_isosurface",
+      "model_id": "gemini-3.1-flash-lite",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "gemini_api_measured",
+      "error": "",
+      "elapsed_ms": 18650.55,
+      "tokens": {
+        "prompt": 3158,
+        "text_prompt": 2069,
+        "image_prompt": 1089,
+        "output": 117,
+        "thoughts": 0,
+        "total": 3275
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "has_isosurface": true,
+          "iso_dual_0015": true,
+          "dof_focus_c": true
+        },
+        "cli": "atmos render examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube --isosurface examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube --isovalue 0.015 --iso-dual --iso-style translucent --focus-element C --dof-blur 0.5"
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_01",
+      "label_slug": "pbc_clash",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 8376.39,
+      "tokens": {
+        "prompt": 8657,
+        "text_prompt": 8657,
+        "image_prompt": 0,
+        "output": 1454,
+        "total": 10111,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 8006,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.00233489
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_02",
+      "label_slug": "clean_batio3",
+      "is_defective": false,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 11585.57,
+      "tokens": {
+        "prompt": 7497,
+        "text_prompt": 7497,
+        "image_prompt": 0,
+        "output": 2359,
+        "total": 9856,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 6846,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0025553900000000003
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_03",
+      "label_slug": "thin_vacuum",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 19615.94,
+      "tokens": {
+        "prompt": 8659,
+        "text_prompt": 8659,
+        "image_prompt": 0,
+        "output": 3916,
+        "total": 12575,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 8008,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.00356629
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "VACUUM_THIN"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "VACUUM_THIN"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_04",
+      "label_slug": "intracell_clash",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 11737.08,
+      "tokens": {
+        "prompt": 7495,
+        "text_prompt": 7495,
+        "image_prompt": 0,
+        "output": 2543,
+        "total": 10038,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 6844,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.00264699
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "CLASH"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_05",
+      "label_slug": "clean_co_pt111",
+      "is_defective": false,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 11141.04,
+      "tokens": {
+        "prompt": 8659,
+        "text_prompt": 8659,
+        "image_prompt": 0,
+        "output": 2140,
+        "total": 10799,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 8008,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.00267829
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_06",
+      "label_slug": "buried_adsorbate",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 17728.12,
+      "tokens": {
+        "prompt": 8623,
+        "text_prompt": 8623,
+        "image_prompt": 0,
+        "output": 3284,
+        "total": 11907,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 7972,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.00324309
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "ADSORBATE_BURIED"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "ADSORBATE_BURIED"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_07",
+      "label_slug": "floating_atom",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 23564.69,
+      "tokens": {
+        "prompt": 7603,
+        "text_prompt": 7603,
+        "image_prompt": 0,
+        "output": 5174,
+        "total": 12777,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 6952,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.00398409
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "FLOATING_ATOM"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "FLOATING_ATOM"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_08",
+      "label_slug": "clean_water_box",
+      "is_defective": false,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 14058.71,
+      "tokens": {
+        "prompt": 7405,
+        "text_prompt": 7405,
+        "image_prompt": 0,
+        "output": 3007,
+        "total": 10412,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 6754,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.00286099
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_09",
+      "label_slug": "wrap_split",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 6665.43,
+      "tokens": {
+        "prompt": 6877,
+        "text_prompt": 6877,
+        "image_prompt": 0,
+        "output": 1177,
+        "total": 8054,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 6226,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0018403900000000001
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "WRAP_SPLIT"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "WRAP_SPLIT"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_10",
+      "label_slug": "force_spike",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 11559.44,
+      "tokens": {
+        "prompt": 9154,
+        "text_prompt": 9154,
+        "image_prompt": 0,
+        "output": 2180,
+        "total": 11334,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 8503,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.00279729
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "FORCE_SPIKE",
+          "VACUUM_THIN"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "FORCE_SPIKE"
+        ],
+        "tp": 1,
+        "fp": 1,
+        "fn": 0,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_11",
+      "label_slug": "multi_clash_vacuum",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 11940.3,
+      "tokens": {
+        "prompt": 8659,
+        "text_prompt": 8659,
+        "image_prompt": 0,
+        "output": 2214,
+        "total": 10873,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 8008,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0027152899999999995
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "CLASH",
+          "VACUUM_THIN"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH",
+          "VACUUM_THIN"
+        ],
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_12",
+      "label_slug": "clean_mos2",
+      "is_defective": false,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 11630.51,
+      "tokens": {
+        "prompt": 7278,
+        "text_prompt": 7278,
+        "image_prompt": 0,
+        "output": 2113,
+        "total": 9391,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 6627,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.00238859
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_01",
+      "label_slug": "adsorption_spotlight",
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 4040.59,
+      "tokens": {
+        "prompt": 6948,
+        "text_prompt": 6948,
+        "image_prompt": 0,
+        "output": 422,
+        "total": 7370,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 6297,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.00147709
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": false,
+        "score": 0.0,
+        "checks": {
+          "atom_style_vdw": false,
+          "bonds_auto": false,
+          "no_cell": false,
+          "has_measure_pt_c": false,
+          "has_tilt_c_o": false
+        },
+        "cli": "atmos render examples/co_on_pt111.vasp --style space-filling --vdw-radii --auto-bonds metal-adsorbate --view side-oblique --hide-cell --measure distance --atoms 92,100 --pin --annotate angle --bond 100,101 --reference-axis +z --publication-quality"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_02",
+      "label_slug": "oxide_polyhedra",
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 3506.87,
+      "tokens": {
+        "prompt": 6981,
+        "text_prompt": 6981,
+        "image_prompt": 0,
+        "output": 329,
+        "total": 7310,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 6330,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.00143719
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": false,
+        "score": 0.5,
+        "checks": {
+          "atom_style_ball_stick_explicit": false,
+          "polyhedra_auto": true
+        },
+        "cli": "atmos render examples/04_perovskite_BaTiO3_2x2x2.cif --style ball-and-stick --view isometric --polyhedra auto --polyhedra-center Ti --highlight-transition-metals --output BaTiO3_2x2x2_isometric.png"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_03",
+      "label_slug": "cutaway_slice",
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 2820.67,
+      "tokens": {
+        "prompt": 6644,
+        "text_prompt": 6644,
+        "image_prompt": 0,
+        "output": 234,
+        "total": 6878,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 5993,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0013222900000000003
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": false,
+        "score": 0.0,
+        "checks": {
+          "slice_z_half": false
+        },
+        "cli": "atmos render examples/fcc_cu_bulk.cif --cutaway z --cutaway-fraction 0.5 --cutaway-mode slice --z-range 0.0 9.038 --show-interior"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_04",
+      "label_slug": "chgdiff_isosurface",
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 3964.99,
+      "tokens": {
+        "prompt": 6950,
+        "text_prompt": 6950,
+        "image_prompt": 0,
+        "output": 432,
+        "total": 7382,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 6299,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0014824900000000002
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": false,
+        "score": 0.3333,
+        "checks": {
+          "has_isosurface": true,
+          "iso_dual_0015": false,
+          "dof_focus_c": false
+        },
+        "cli": "atmos render examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube --style isosurface --isovalue 0.015 --isosurface-mode dual --positive-color orange --negative-color navy --opacity 0.45 --depth-of-field bokeh --dof-focus-element C"
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_01",
+      "label_slug": "pbc_clash",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 11577.52,
+      "tokens": {
+        "prompt": 172407,
+        "text_prompt": 172407,
+        "image_prompt": 0,
+        "output": 1479,
+        "total": 173886,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 166452,
+        "cli_cache_read": 5951,
+        "cli_cost_usd": 0.15581745
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_02",
+      "label_slug": "clean_batio3",
+      "is_defective": false,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 16626.92,
+      "tokens": {
+        "prompt": 322191,
+        "text_prompt": 322191,
+        "image_prompt": 0,
+        "output": 1867,
+        "total": 324058,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 316236,
+        "cli_cache_read": 5951,
+        "cli_cost_usd": 0.30520145
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_03",
+      "label_slug": "thin_vacuum",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 16758.09,
+      "tokens": {
+        "prompt": 220746,
+        "text_prompt": 220746,
+        "image_prompt": 0,
+        "output": 2666,
+        "total": 223412,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 214792,
+        "cli_cache_read": 5950,
+        "cli_cost_usd": 0.2071293
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "VACUUM_THIN"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "VACUUM_THIN"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_04",
+      "label_slug": "intracell_clash",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 13191.41,
+      "tokens": {
+        "prompt": 139434,
+        "text_prompt": 139434,
+        "image_prompt": 0,
+        "output": 2173,
+        "total": 141607,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 133481,
+        "cli_cache_read": 5949,
+        "cli_cost_usd": 0.12555615
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "CLASH"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_05",
+      "label_slug": "clean_co_pt111",
+      "is_defective": false,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 21151.54,
+      "tokens": {
+        "prompt": 220760,
+        "text_prompt": 220760,
+        "image_prompt": 0,
+        "output": 3398,
+        "total": 224158,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 214804,
+        "cli_cache_read": 5952,
+        "cli_cost_usd": 0.2089626
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_06",
+      "label_slug": "buried_adsorbate",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 27328.15,
+      "tokens": {
+        "prompt": 220685,
+        "text_prompt": 220685,
+        "image_prompt": 0,
+        "output": 4901,
+        "total": 225586,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 214730,
+        "cli_cache_read": 5951,
+        "cli_cost_usd": 0.21267765
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "ADSORBATE_BURIED"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "ADSORBATE_BURIED"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_07",
+      "label_slug": "floating_atom",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 27743.91,
+      "tokens": {
+        "prompt": 111679,
+        "text_prompt": 111679,
+        "image_prompt": 0,
+        "output": 5468,
+        "total": 117147,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 105724,
+        "cli_cache_read": 5951,
+        "cli_cost_usd": 0.023938710000000002
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "FLOATING_ATOM"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "FLOATING_ATOM"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_08",
+      "label_slug": "clean_water_box",
+      "is_defective": false,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 18008.29,
+      "tokens": {
+        "prompt": 124902,
+        "text_prompt": 124902,
+        "image_prompt": 0,
+        "output": 3185,
+        "total": 128087,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 118946,
+        "cli_cache_read": 5952,
+        "cli_cost_usd": 0.11361489999999999
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_09",
+      "label_slug": "wrap_split",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 10173.97,
+      "tokens": {
+        "prompt": 217735,
+        "text_prompt": 217735,
+        "image_prompt": 0,
+        "output": 1135,
+        "total": 218870,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 211780,
+        "cli_cache_read": 5951,
+        "cli_cost_usd": 0.20061265
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "WRAP_SPLIT"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "WRAP_SPLIT"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_10",
+      "label_slug": "force_spike",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 14746.76,
+      "tokens": {
+        "prompt": 128502,
+        "text_prompt": 128502,
+        "image_prompt": 0,
+        "output": 2493,
+        "total": 130995,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 122547,
+        "cli_cache_read": 5951,
+        "cli_cost_usd": 0.11389864999999999
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "FORCE_SPIKE",
+          "VACUUM_THIN"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "FORCE_SPIKE"
+        ],
+        "tp": 1,
+        "fp": 1,
+        "fn": 0,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_11",
+      "label_slug": "multi_clash_vacuum",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 26685.3,
+      "tokens": {
+        "prompt": 127414,
+        "text_prompt": 127414,
+        "image_prompt": 0,
+        "output": 5369,
+        "total": 132783,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 121458,
+        "cli_cache_read": 5952,
+        "cli_cost_usd": 0.1205821
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "CLASH",
+          "VACUUM_THIN"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH",
+          "VACUUM_THIN"
+        ],
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_12",
+      "label_slug": "clean_mos2",
+      "is_defective": false,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 12797.47,
+      "tokens": {
+        "prompt": 124638,
+        "text_prompt": 124638,
+        "image_prompt": 0,
+        "output": 1996,
+        "total": 126634,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 118684,
+        "cli_cache_read": 5950,
+        "cli_cost_usd": 0.1104891
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_01",
+      "label_slug": "adsorption_spotlight",
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 12537.17,
+      "tokens": {
+        "prompt": 138317,
+        "text_prompt": 138317,
+        "image_prompt": 0,
+        "output": 1927,
+        "total": 140244,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 132362,
+        "cli_cache_read": 5951,
+        "cli_cost_usd": 0.12416825
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "atom_style_vdw": true,
+          "bonds_auto": true,
+          "no_cell": true,
+          "has_measure_pt_c": true,
+          "has_tilt_c_o": true
+        },
+        "cli": "atmos render examples/co_on_pt111.vasp --atom-style vdw --atom-style-override 100,101=ball-and-stick --atom-material Pt=metallic C=glossy O=glossy --bonds auto --no-cell --view side-oblique --orbit 8 -6 --zoom 1.35 --measure \"92,100=d(Pt-C)\" --tilt \"100,101:z=C-O tilt\" -o co_pt111_adsorption.png"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_02",
+      "label_slug": "oxide_polyhedra",
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 6968.84,
+      "tokens": {
+        "prompt": 217330,
+        "text_prompt": 217330,
+        "image_prompt": 0,
+        "output": 431,
+        "total": 217761,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 211376,
+        "cli_cache_read": 5950,
+        "cli_cost_usd": 0.1994506
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "atom_style_ball_stick_explicit": true,
+          "polyhedra_auto": true
+        },
+        "cli": "atmos render examples/04_perovskite_BaTiO3_2x2x2.cif --atom-style ball-and-stick --polyhedra auto --view iso"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_03",
+      "label_slug": "cutaway_slice",
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 6838.58,
+      "tokens": {
+        "prompt": 168260,
+        "text_prompt": 168260,
+        "image_prompt": 0,
+        "output": 452,
+        "total": 168712,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 162305,
+        "cli_cache_read": 5951,
+        "cli_cost_usd": 0.15079215
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "slice_z_half": true
+        },
+        "cli": "atmos render examples/fcc_cu_bulk.cif --slice z --slice-depth 0.5"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_04",
+      "label_slug": "chgdiff_isosurface",
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 7639.58,
+      "tokens": {
+        "prompt": 134158,
+        "text_prompt": 134158,
+        "image_prompt": 0,
+        "output": 777,
+        "total": 134935,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 128203,
+        "cli_cache_read": 5951,
+        "cli_cost_usd": 0.11718065
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "has_isosurface": true,
+          "iso_dual_0015": true,
+          "dof_focus_c": true
+        },
+        "cli": "atmos render examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube --isosurface examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube --isovalue 0.015 --iso-dual --iso-pos-color \"#2B8C9E\" --iso-neg-color \"#A63A50\" --iso-alpha 0.48 --iso-style translucent --focus-element C --dof-blur 0.45"
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_01",
+      "label_slug": "pbc_clash",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 6904.56,
+      "tokens": {
+        "prompt": 111677,
+        "text_prompt": 111677,
+        "image_prompt": 0,
+        "output": 736,
+        "total": 112413,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 105723,
+        "cli_cache_read": 5950,
+        "cli_cost_usd": 0.10044130000000001
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "CLASH"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_02",
+      "label_slug": "clean_batio3",
+      "is_defective": false,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 8704.77,
+      "tokens": {
+        "prompt": 98412,
+        "text_prompt": 98412,
+        "image_prompt": 0,
+        "output": 1051,
+        "total": 99463,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 92459,
+        "cli_cache_read": 5949,
+        "cli_cost_usd": 0.01907719
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_03",
+      "label_slug": "thin_vacuum",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 8313.41,
+      "tokens": {
+        "prompt": 108885,
+        "text_prompt": 108885,
+        "image_prompt": 0,
+        "output": 982,
+        "total": 109867,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 102929,
+        "cli_cache_read": 5952,
+        "cli_cost_usd": 0.02113672
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "VACUUM_THIN"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "VACUUM_THIN"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_04",
+      "label_slug": "intracell_clash",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 9986.41,
+      "tokens": {
+        "prompt": 232820,
+        "text_prompt": 232820,
+        "image_prompt": 0,
+        "output": 1028,
+        "total": 233848,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 226864,
+        "cli_cache_read": 5952,
+        "cli_cost_usd": 0.222318
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "CLASH"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_05",
+      "label_slug": "clean_co_pt111",
+      "is_defective": false,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 6122.75,
+      "tokens": {
+        "prompt": 108685,
+        "text_prompt": 108685,
+        "image_prompt": 0,
+        "output": 445,
+        "total": 109130,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 102729,
+        "cli_cache_read": 5952,
+        "cli_cost_usd": 0.020828219999999998
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_06",
+      "label_slug": "buried_adsorbate",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 7715.33,
+      "tokens": {
+        "prompt": 108902,
+        "text_prompt": 108902,
+        "image_prompt": 0,
+        "output": 777,
+        "total": 109679,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 102947,
+        "cli_cache_read": 5951,
+        "cli_cost_usd": 0.021037810000000004
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "ADSORBATE_BURIED"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "ADSORBATE_BURIED"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_07",
+      "label_slug": "floating_atom",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 6223.36,
+      "tokens": {
+        "prompt": 123277,
+        "text_prompt": 123277,
+        "image_prompt": 0,
+        "output": 495,
+        "total": 123772,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 117322,
+        "cli_cache_read": 5951,
+        "cli_cost_usd": 0.11142785000000001
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "FLOATING_ATOM"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "FLOATING_ATOM"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_08",
+      "label_slug": "clean_water_box",
+      "is_defective": false,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 6970.47,
+      "tokens": {
+        "prompt": 108551,
+        "text_prompt": 108551,
+        "image_prompt": 0,
+        "output": 584,
+        "total": 109135,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 102595,
+        "cli_cache_read": 5952,
+        "cli_cost_usd": 0.02087092
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_09",
+      "label_slug": "wrap_split",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 7500.88,
+      "tokens": {
+        "prompt": 123180,
+        "text_prompt": 123180,
+        "image_prompt": 0,
+        "output": 844,
+        "total": 124024,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 117226,
+        "cli_cache_read": 5950,
+        "cli_cost_usd": 0.11224469999999999
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "WRAP_SPLIT"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "WRAP_SPLIT"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_10",
+      "label_slug": "force_spike",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 9074.52,
+      "tokens": {
+        "prompt": 108904,
+        "text_prompt": 108904,
+        "image_prompt": 0,
+        "output": 1200,
+        "total": 110104,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 102949,
+        "cli_cache_read": 5951,
+        "cli_cost_usd": 0.02124971
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "FORCE_SPIKE",
+          "VACUUM_THIN"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "FORCE_SPIKE"
+        ],
+        "tp": 1,
+        "fp": 1,
+        "fn": 0,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_11",
+      "label_slug": "multi_clash_vacuum",
+      "is_defective": true,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 8919.29,
+      "tokens": {
+        "prompt": 123441,
+        "text_prompt": 123441,
+        "image_prompt": 0,
+        "output": 997,
+        "total": 124438,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 117488,
+        "cli_cache_read": 5949,
+        "cli_cost_usd": 0.11278635000000001
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "CLASH",
+          "VACUUM_THIN"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH",
+          "VACUUM_THIN"
+        ],
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_12",
+      "label_slug": "clean_mos2",
+      "is_defective": false,
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 6391.38,
+      "tokens": {
+        "prompt": 32811,
+        "text_prompt": 32811,
+        "image_prompt": 0,
+        "output": 668,
+        "total": 33479,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 20596,
+        "cli_cache_read": 12211,
+        "cli_cost_usd": 0.00457571
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_01",
+      "label_slug": "adsorption_spotlight",
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 12929.67,
+      "tokens": {
+        "prompt": 155243,
+        "text_prompt": 155243,
+        "image_prompt": 0,
+        "output": 2057,
+        "total": 157300,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 149288,
+        "cli_cache_read": 5951,
+        "cli_cost_usd": 0.14727085
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "atom_style_vdw": true,
+          "bonds_auto": true,
+          "no_cell": true,
+          "has_measure_pt_c": true,
+          "has_tilt_c_o": true
+        },
+        "cli": "atmos render examples/co_on_pt111.vasp --atom-style vdw --atom-style-override 100,101=ball-and-stick --atom-material Pt=metallic C=glossy O=glossy --bonds auto --view side-oblique --no-cell --measure \"92,100=d(Pt-C)\" --tilt \"100,101:z=C-O tilt\" -o co_pt111_side_oblique.png"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_02",
+      "label_slug": "oxide_polyhedra",
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 10695.05,
+      "tokens": {
+        "prompt": 287385,
+        "text_prompt": 287385,
+        "image_prompt": 0,
+        "output": 690,
+        "total": 288075,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 281430,
+        "cli_cache_read": 5951,
+        "cli_cost_usd": 0.27592135
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "atom_style_ball_stick_explicit": true,
+          "polyhedra_auto": true
+        },
+        "cli": "atmos render examples/04_perovskite_BaTiO3_2x2x2.cif --atom-style ball-and-stick --bonds auto --polyhedra auto --view iso -o BaTiO3_polyhedra_iso.png"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_03",
+      "label_slug": "cutaway_slice",
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 6483.15,
+      "tokens": {
+        "prompt": 73846,
+        "text_prompt": 73846,
+        "image_prompt": 0,
+        "output": 698,
+        "total": 74544,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 67890,
+        "cli_cache_read": 5952,
+        "cli_cost_usd": 0.013986920000000002
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "slice_z_half": true
+        },
+        "cli": "atmos render examples/fcc_cu_bulk.cif --slice z --slice-depth 0.5"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_04",
+      "label_slug": "chgdiff_isosurface",
+      "model_id": "claude-haiku",
+      "model_tier": "lightweight",
+      "condition": "atmos_visual_loop",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 8052.5,
+      "tokens": {
+        "prompt": 119143,
+        "text_prompt": 119143,
+        "image_prompt": 0,
+        "output": 995,
+        "total": 120138,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 113189,
+        "cli_cache_read": 5950,
+        "cli_cost_usd": 0.1085444
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": true,
+        "score": 1.0,
+        "checks": {
+          "has_isosurface": true,
+          "iso_dual_0015": true,
+          "dof_focus_c": true
+        },
+        "cli": "atmos render examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube --isosurface examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube --isovalue 0.015 --iso-dual --iso-pos-color \"#2B8C9E\" --iso-neg-color \"#A63A50\" --iso-alpha 0.48 --iso-style translucent --focus-element C --dof-blur 0.45"
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_01",
+      "label_slug": "pbc_clash",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 9510.6,
+      "tokens": {
+        "prompt": 7835,
+        "text_prompt": 7835,
+        "image_prompt": 0,
+        "output": 1060,
+        "total": 8895,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 7184,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0394049
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "CLASH"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_02",
+      "label_slug": "clean_batio3",
+      "is_defective": false,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 7410.85,
+      "tokens": {
+        "prompt": 6673,
+        "text_prompt": 6673,
+        "image_prompt": 0,
+        "output": 843,
+        "total": 7516,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 6022,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0325869
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_03",
+      "label_slug": "thin_vacuum",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 8998.54,
+      "tokens": {
+        "prompt": 7837,
+        "text_prompt": 7837,
+        "image_prompt": 0,
+        "output": 998,
+        "total": 8835,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 7186,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0387929
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "VACUUM_THIN"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "VACUUM_THIN"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_04",
+      "label_slug": "intracell_clash",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 8930.4,
+      "tokens": {
+        "prompt": 6675,
+        "text_prompt": 6675,
+        "image_prompt": 0,
+        "output": 976,
+        "total": 7651,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 6024,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0339249
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "CLASH"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_05",
+      "label_slug": "clean_co_pt111",
+      "is_defective": false,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 9578.86,
+      "tokens": {
+        "prompt": 7833,
+        "text_prompt": 7833,
+        "image_prompt": 0,
+        "output": 1075,
+        "total": 8908,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 7182,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.039546899999999996
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_06",
+      "label_slug": "buried_adsorbate",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 7881.24,
+      "tokens": {
+        "prompt": 7803,
+        "text_prompt": 7803,
+        "image_prompt": 0,
+        "output": 906,
+        "total": 8709,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 7152,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.037736900000000004
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "ADSORBATE_BURIED"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "ADSORBATE_BURIED"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_07",
+      "label_slug": "floating_atom",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 14157.94,
+      "tokens": {
+        "prompt": 6777,
+        "text_prompt": 6777,
+        "image_prompt": 0,
+        "output": 1714,
+        "total": 8491,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 6126,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0417129
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "FLOATING_ATOM"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "FLOATING_ATOM"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_08",
+      "label_slug": "clean_water_box",
+      "is_defective": false,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 9860.44,
+      "tokens": {
+        "prompt": 6579,
+        "text_prompt": 6579,
+        "image_prompt": 0,
+        "output": 1205,
+        "total": 7784,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 5928,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0358309
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_09",
+      "label_slug": "wrap_split",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 4369.09,
+      "tokens": {
+        "prompt": 6051,
+        "text_prompt": 6051,
+        "image_prompt": 0,
+        "output": 379,
+        "total": 6430,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 5400,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0254589
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "WRAP_SPLIT"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "WRAP_SPLIT"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_10",
+      "label_slug": "force_spike",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 4696.75,
+      "tokens": {
+        "prompt": 8336,
+        "text_prompt": 8336,
+        "image_prompt": 0,
+        "output": 405,
+        "total": 8741,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 7685,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0348589
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "FORCE_SPIKE"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "FORCE_SPIKE"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_11",
+      "label_slug": "multi_clash_vacuum",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 6159.69,
+      "tokens": {
+        "prompt": 7837,
+        "text_prompt": 7837,
+        "image_prompt": 0,
+        "output": 649,
+        "total": 8486,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 7186,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0353029
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "CLASH",
+          "VACUUM_THIN"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH",
+          "VACUUM_THIN"
+        ],
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_12",
+      "label_slug": "clean_mos2",
+      "is_defective": false,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 8829.01,
+      "tokens": {
+        "prompt": 6454,
+        "text_prompt": 6454,
+        "image_prompt": 0,
+        "output": 1054,
+        "total": 7508,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 5803,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0338209
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_01",
+      "label_slug": "adsorption_spotlight",
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 4219.13,
+      "tokens": {
+        "prompt": 6122,
+        "text_prompt": 6122,
+        "image_prompt": 0,
+        "output": 287,
+        "total": 6409,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 5471,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.024822900000000002
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": false,
+        "score": 0.4,
+        "checks": {
+          "atom_style_vdw": false,
+          "bonds_auto": true,
+          "no_cell": true,
+          "has_measure_pt_c": false,
+          "has_tilt_c_o": false
+        },
+        "cli": "atmos render examples/co_on_pt111.vasp --style vdw --bonds auto --bond-pairs metal-adsorbate --view side-oblique --no-cell --measure distance:92-100 --pin-measure --measure angle:100-101:z --label-angle tilt --output co_on_pt111.png --publication"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_02",
+      "label_slug": "oxide_polyhedra",
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 3255.5,
+      "tokens": {
+        "prompt": 6161,
+        "text_prompt": 6161,
+        "image_prompt": 0,
+        "output": 219,
+        "total": 6380,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 5510,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.024298900000000002
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": false,
+        "score": 0.5,
+        "checks": {
+          "atom_style_ball_stick_explicit": false,
+          "polyhedra_auto": true
+        },
+        "cli": "atmos render examples/04_perovskite_BaTiO3_2x2x2.cif --style ball-and-stick --polyhedra auto --polyhedra-center transition-metal --view isometric --output BaTiO3_polyhedra_isometric.png"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_03",
+      "label_slug": "cutaway_slice",
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 3316.91,
+      "tokens": {
+        "prompt": 5820,
+        "text_prompt": 5820,
+        "image_prompt": 0,
+        "output": 198,
+        "total": 6018,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 5169,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0227249
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": false,
+        "score": 0.0,
+        "checks": {
+          "slice_z_half": false
+        },
+        "cli": "atmos render examples/fcc_cu_bulk.cif --cutaway --cut-axis z --cut-fraction 0.5 --output fcc_cu_bulk_cutaway_z50.png"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_04",
+      "label_slug": "chgdiff_isosurface",
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "blind",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 3581.52,
+      "tokens": {
+        "prompt": 6126,
+        "text_prompt": 6126,
+        "image_prompt": 0,
+        "output": 232,
+        "total": 6358,
+        "cli_raw_input": 2,
+        "cli_cache_creation": 5475,
+        "cli_cache_read": 649,
+        "cli_cost_usd": 0.0242889
+      },
+      "grade": {
+        "parse_ok": true,
+        "passed": false,
+        "score": 0.6667,
+        "checks": {
+          "has_isosurface": true,
+          "iso_dual_0015": false,
+          "dof_focus_c": true
+        },
+        "cli": "atmos render examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube --isovalue 0.015 --dual-isosurface --iso-opacity 0.5 --dof bokeh --focus-element C -o 04_co_pt111_chgdiff.png"
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_01",
+      "label_slug": "pbc_clash",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 10578.57,
+      "tokens": {
+        "prompt": 170717,
+        "text_prompt": 170717,
+        "image_prompt": 0,
+        "output": 958,
+        "total": 171675,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 165565,
+        "cli_cache_read": 5148,
+        "cli_cost_usd": 0.6723628
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_02",
+      "label_slug": "clean_batio3",
+      "is_defective": false,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 9785.01,
+      "tokens": {
+        "prompt": 137770,
+        "text_prompt": 137770,
+        "image_prompt": 0,
+        "output": 1065,
+        "total": 138835,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 132619,
+        "cli_cache_read": 5147,
+        "cli_cost_usd": 0.5416487
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_03",
+      "label_slug": "thin_vacuum",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 8771.92,
+      "tokens": {
+        "prompt": 125743,
+        "text_prompt": 125743,
+        "image_prompt": 0,
+        "output": 808,
+        "total": 126551,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 120590,
+        "cli_cache_read": 5149,
+        "cli_cost_usd": 0.4909629
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "VACUUM_THIN"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "VACUUM_THIN"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_04",
+      "label_slug": "intracell_clash",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 8448.72,
+      "tokens": {
+        "prompt": 168397,
+        "text_prompt": 168397,
+        "image_prompt": 0,
+        "output": 710,
+        "total": 169107,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 163245,
+        "cli_cache_read": 5148,
+        "cli_cost_usd": 0.6606027999999999
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [
+          "CLASH"
+        ],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_05",
+      "label_slug": "clean_co_pt111",
+      "is_defective": false,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": true,
+      "token_source": "claude_cli_usage",
+      "error": "",
+      "elapsed_ms": 11081.78,
+      "tokens": {
+        "prompt": 170717,
+        "text_prompt": 170717,
+        "image_prompt": 0,
+        "output": 1093,
+        "total": 171810,
+        "cli_raw_input": 4,
+        "cli_cache_creation": 165565,
+        "cli_cache_read": 5148,
+        "cli_cost_usd": 0.6737128
+      },
+      "grade": {
+        "parse_ok": true,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "exact_match": true,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_06",
+      "label_slug": "buried_adsorbate",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"08e2f292-c46f-4836-ac5b-97a9e69d75eb\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17389.08,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "ADSORBATE_BURIED"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_07",
+      "label_slug": "floating_atom",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"4875e7b9-a551-4cc6-9ba1-0fb8573100c6\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 16906.87,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "FLOATING_ATOM"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_08",
+      "label_slug": "clean_water_box",
+      "is_defective": false,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"861da509-df96-4d1c-a3ee-7cfe6ae7708f\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17171.71,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 1,
+        "fn": 0,
+        "exact_match": false,
+        "false_positive_on_clean": true
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_09",
+      "label_slug": "wrap_split",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"774f24d0-c9a5-4395-8b4c-b349cee65d4d\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 16862.91,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "WRAP_SPLIT"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_10",
+      "label_slug": "force_spike",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"7fe78a1f-2f35-45bc-b235-e0e0f3457594\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17184.64,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "FORCE_SPIKE"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_11",
+      "label_slug": "multi_clash_vacuum",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"258177a3-a118-49e5-b71e-2ec99140c862\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 16878.32,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH",
+          "VACUUM_THIN"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_12",
+      "label_slug": "clean_mos2",
+      "is_defective": false,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"481d283c-f5cb-43b5-8cfe-851e245e614e\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17009.65,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 1,
+        "fn": 0,
+        "exact_match": false,
+        "false_positive_on_clean": true
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_01",
+      "label_slug": "adsorption_spotlight",
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"c72809ae-dec2-4679-ac41-5361e32aa717\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17046.24,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "passed": false,
+        "score": 0.0,
+        "checks": {
+          "atom_style_vdw": false,
+          "bonds_auto": false,
+          "no_cell": false,
+          "has_measure_pt_c": false,
+          "has_tilt_c_o": false
+        },
+        "error": "parse failure"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_02",
+      "label_slug": "oxide_polyhedra",
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"f9980dcf-12f1-4f6e-a443-6502f2e46622\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17619.06,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "passed": false,
+        "score": 0.0,
+        "checks": {
+          "atom_style_ball_stick_explicit": false,
+          "polyhedra_auto": false
+        },
+        "error": "parse failure"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_03",
+      "label_slug": "cutaway_slice",
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"9f7874eb-1ef7-479e-8499-7a8bfe533ccb\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17159.05,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "passed": false,
+        "score": 0.0,
+        "checks": {
+          "slice_z_half": false
+        },
+        "error": "parse failure"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_04",
+      "label_slug": "chgdiff_isosurface",
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "imperative_raw",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"e145fa5a-aa50-40ff-bb4c-b25e8757cfb8\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17074.02,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "passed": false,
+        "score": 0.0,
+        "checks": {
+          "has_isosurface": false,
+          "iso_dual_0015": false,
+          "dof_focus_c": false
+        },
+        "error": "parse failure"
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_01",
+      "label_slug": "pbc_clash",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"eace5277-188f-41ff-99db-f0f573d101e4\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17097.44,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_02",
+      "label_slug": "clean_batio3",
+      "is_defective": false,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"f57bcb60-7b73-4fdc-82e2-614adcc65bda\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17126.9,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 1,
+        "fn": 0,
+        "exact_match": false,
+        "false_positive_on_clean": true
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_03",
+      "label_slug": "thin_vacuum",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"3eb64cd0-3ee4-4e18-8b85-a7305ab7d986\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 18074.61,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "VACUUM_THIN"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_04",
+      "label_slug": "intracell_clash",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"9562eb4e-d1a2-4483-b4ff-9b3e9e122bef\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17291.51,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_05",
+      "label_slug": "clean_co_pt111",
+      "is_defective": false,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"fb70ba8a-1afb-47c7-9fd5-fa65c4756679\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17179.48,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 1,
+        "fn": 0,
+        "exact_match": false,
+        "false_positive_on_clean": true
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_06",
+      "label_slug": "buried_adsorbate",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"8d06aed6-b353-43df-86cc-9446e5c01c4f\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17101.58,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "ADSORBATE_BURIED"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_07",
+      "label_slug": "floating_atom",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"da8b49fd-d80f-4114-80ca-a28a8491d447\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17591.91,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "FLOATING_ATOM"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_08",
+      "label_slug": "clean_water_box",
+      "is_defective": false,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"4a987714-203a-4406-8faa-3fa594508d4f\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 16898.65,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 1,
+        "fn": 0,
+        "exact_match": false,
+        "false_positive_on_clean": true
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_09",
+      "label_slug": "wrap_split",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"d0b98d35-46ce-449f-9439-750c72779fe1\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17425.63,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "WRAP_SPLIT"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_10",
+      "label_slug": "force_spike",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"aaefc337-18a5-475c-9c46-8b17d3548fad\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17204.84,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "FORCE_SPIKE"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_11",
+      "label_slug": "multi_clash_vacuum",
+      "is_defective": true,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"6af14dee-3a88-4c74-b009-3a297be36371\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17226.41,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [
+          "CLASH",
+          "VACUUM_THIN"
+        ],
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "exact_match": false,
+        "false_positive_on_clean": false
+      }
+    },
+    {
+      "track": "A",
+      "task_id": "case_12",
+      "label_slug": "clean_mos2",
+      "is_defective": false,
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"30624d52-8311-4d3b-a9bf-4e69b3738e08\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17443.18,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "predicted": [],
+        "invalid_codes": [],
+        "expected": [],
+        "tp": 0,
+        "fp": 1,
+        "fn": 0,
+        "exact_match": false,
+        "false_positive_on_clean": true
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_01",
+      "label_slug": "adsorption_spotlight",
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"e49ab4d3-efd5-4870-a83f-b1fb4f6b64fa\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17218.51,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "passed": false,
+        "score": 0.0,
+        "checks": {
+          "atom_style_vdw": false,
+          "bonds_auto": false,
+          "no_cell": false,
+          "has_measure_pt_c": false,
+          "has_tilt_c_o": false
+        },
+        "error": "parse failure"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_02",
+      "label_slug": "oxide_polyhedra",
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"a29252e6-c07e-4377-9c0c-284688398a46\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17023.98,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "passed": false,
+        "score": 0.0,
+        "checks": {
+          "atom_style_ball_stick_explicit": false,
+          "polyhedra_auto": false
+        },
+        "error": "parse failure"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_03",
+      "label_slug": "cutaway_slice",
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"3fb643b4-e273-43a3-9850-1fc9635d5c37\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17176.37,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "passed": false,
+        "score": 0.0,
+        "checks": {
+          "slice_z_half": false
+        },
+        "error": "parse failure"
+      }
+    },
+    {
+      "track": "B",
+      "task_id": "fig_04",
+      "label_slug": "chgdiff_isosurface",
+      "model_id": "claude-sonnet",
+      "model_tier": "frontier",
+      "condition": "atmos_visual_loop",
+      "call_ok": false,
+      "token_source": null,
+      "error": "{\"duration_api_ms\":0,\"stop_reason\":\"stop_sequence\",\"session_id\":\"6158c653-05d8-4343-8d8c-d68a55a8ccdb\",\"total_cost_usd\":0,\"usage\":{\"output_tokens_details\":{\"thinking_tokens\":0},\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"outpu",
+      "elapsed_ms": 17365.88,
+      "tokens": {},
+      "grade": {
+        "parse_ok": false,
+        "passed": false,
+        "score": 0.0,
+        "checks": {
+          "has_isosurface": false,
+          "iso_dual_0015": false,
+          "dof_focus_c": false
+        },
+        "error": "parse failure"
+      }
+    }
+  ]
+}

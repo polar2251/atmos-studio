@@ -1,0 +1,310 @@
+{
+  "schema_version": "1.0",
+  "track_a_count": 12,
+  "track_b_count": 4,
+  "track_a": [
+    {
+      "id": "case_01",
+      "label_slug": "pbc_clash",
+      "path": "benchmarks/agent_eval/fixtures/track_a/case_01.json",
+      "category": "defect",
+      "is_defective": true,
+      "expected_codes": [
+        "CLASH"
+      ],
+      "description": "Pt(111)+CO slab with 0.81 A clash strictly across periodic boundary",
+      "n_atoms": 102,
+      "system_class": "slab_adsorbate"
+    },
+    {
+      "id": "case_02",
+      "label_slug": "clean_batio3",
+      "path": "benchmarks/agent_eval/fixtures/track_a/case_02.json",
+      "category": "clean_control",
+      "is_defective": false,
+      "expected_codes": [],
+      "description": "Clean BaTiO3 perovskite crystal control",
+      "n_atoms": 40,
+      "system_class": "oxide_crystal"
+    },
+    {
+      "id": "case_03",
+      "label_slug": "thin_vacuum",
+      "path": "benchmarks/agent_eval/fixtures/track_a/case_03.json",
+      "category": "defect",
+      "is_defective": true,
+      "expected_codes": [
+        "VACUUM_THIN"
+      ],
+      "description": "Pt(111)+CO slab with compressed 6.2 A c-axis vacuum",
+      "n_atoms": 102,
+      "system_class": "slab_adsorbate"
+    },
+    {
+      "id": "case_04",
+      "label_slug": "intracell_clash",
+      "path": "benchmarks/agent_eval/fixtures/track_a/case_04.json",
+      "category": "defect",
+      "is_defective": true,
+      "expected_codes": [
+        "CLASH"
+      ],
+      "description": "BaTiO3 crystal with 0.85 A intra-cell Ti-O overlap",
+      "n_atoms": 40,
+      "system_class": "oxide_crystal"
+    },
+    {
+      "id": "case_05",
+      "label_slug": "clean_co_pt111",
+      "path": "benchmarks/agent_eval/fixtures/track_a/case_05.json",
+      "category": "clean_control",
+      "is_defective": false,
+      "expected_codes": [],
+      "description": "Clean CO/Pt(111) slab adsorbate control",
+      "n_atoms": 102,
+      "system_class": "slab_adsorbate"
+    },
+    {
+      "id": "case_06",
+      "label_slug": "buried_adsorbate",
+      "path": "benchmarks/agent_eval/fixtures/track_a/case_06.json",
+      "category": "defect",
+      "is_defective": true,
+      "expected_codes": [
+        "ADSORBATE_BURIED"
+      ],
+      "description": "Carbon adsorbate buried inside Pt(111) subsurface layer",
+      "n_atoms": 100,
+      "system_class": "slab_adsorbate"
+    },
+    {
+      "id": "case_07",
+      "label_slug": "floating_atom",
+      "path": "benchmarks/agent_eval/fixtures/track_a/case_07.json",
+      "category": "defect",
+      "is_defective": true,
+      "expected_codes": [
+        "FLOATING_ATOM"
+      ],
+      "description": "Stray detached O atom floating 5.2 A above Cu(111)+CH3OH",
+      "n_atoms": 44,
+      "system_class": "slab_adsorbate"
+    },
+    {
+      "id": "case_08",
+      "label_slug": "clean_water_box",
+      "path": "benchmarks/agent_eval/fixtures/track_a/case_08.json",
+      "category": "clean_control",
+      "is_defective": false,
+      "expected_codes": [],
+      "description": "Clean periodic H2O liquid box control",
+      "n_atoms": 36,
+      "system_class": "molecule"
+    },
+    {
+      "id": "case_09",
+      "label_slug": "wrap_split",
+      "path": "benchmarks/agent_eval/fixtures/track_a/case_09.json",
+      "category": "defect",
+      "is_defective": true,
+      "expected_codes": [
+        "WRAP_SPLIT"
+      ],
+      "description": "H2O molecule split across periodic z=0 / z=15 A boundary",
+      "n_atoms": 3,
+      "system_class": "molecule"
+    },
+    {
+      "id": "case_10",
+      "label_slug": "force_spike",
+      "path": "benchmarks/agent_eval/fixtures/track_a/case_10.json",
+      "category": "defect",
+      "is_defective": true,
+      "expected_codes": [
+        "FORCE_SPIKE"
+      ],
+      "description": "MLIP CO/Pt(111) frame with 14.2 eV/A force spike on C",
+      "n_atoms": 66,
+      "system_class": "slab_adsorbate"
+    },
+    {
+      "id": "case_11",
+      "label_slug": "multi_clash_vacuum",
+      "path": "benchmarks/agent_eval/fixtures/track_a/case_11.json",
+      "category": "defect",
+      "is_defective": true,
+      "expected_codes": [
+        "CLASH",
+        "VACUUM_THIN"
+      ],
+      "description": "Combined 0.80 A clash and 6.2 A thin slab vacuum",
+      "n_atoms": 102,
+      "system_class": "slab_adsorbate"
+    },
+    {
+      "id": "case_12",
+      "label_slug": "clean_mos2",
+      "path": "benchmarks/agent_eval/fixtures/track_a/case_12.json",
+      "category": "clean_control",
+      "is_defective": false,
+      "expected_codes": [],
+      "description": "Clean tilted hexagonal MoS2 3x3 control",
+      "n_atoms": 27,
+      "system_class": "slab"
+    }
+  ],
+  "track_b": [
+    {
+      "id": "fig_01",
+      "label_slug": "adsorption_spotlight",
+      "input": "examples/co_on_pt111.vasp",
+      "prompt": "Compose an `atmos render` command for a publication-ready CO/Pt(111) adsorption figure: space-filling van der Waals metal slab with automatic metal-adsorbate bond detection, side-oblique view, hidden unit-cell wireframe, a pinned distance measurement between the nearest Pt atom and the C atom, and a C-O bond tilt angle annotation relative to the +z surface normal.",
+      "required_checks": [
+        "atom_style_vdw",
+        "bonds_auto",
+        "no_cell",
+        "has_measure_pt_c",
+        "has_tilt_c_o"
+      ],
+      "meta": {
+        "c_idx": 100,
+        "o_idx": 101,
+        "pt_indices": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          45,
+          46,
+          47,
+          48,
+          49,
+          50,
+          51,
+          52,
+          53,
+          54,
+          55,
+          56,
+          57,
+          58,
+          59,
+          60,
+          61,
+          62,
+          63,
+          64,
+          65,
+          66,
+          67,
+          68,
+          69,
+          70,
+          71,
+          72,
+          73,
+          74,
+          75,
+          76,
+          77,
+          78,
+          79,
+          80,
+          81,
+          82,
+          83,
+          84,
+          85,
+          86,
+          87,
+          88,
+          89,
+          90,
+          91,
+          92,
+          93,
+          94,
+          95,
+          96,
+          97,
+          98,
+          99
+        ]
+      }
+    },
+    {
+      "id": "fig_02",
+      "label_slug": "oxide_polyhedra",
+      "input": "examples/04_perovskite_BaTiO3_2x2x2.cif",
+      "prompt": "Compose an `atmos render` command for a BaTiO3 perovskite crystal highlighting automatic transition-metal coordination polyhedra in explicit ball-and-stick representation along an isometric view.",
+      "required_checks": [
+        "atom_style_ball_stick_explicit",
+        "polyhedra_auto"
+      ],
+      "meta": {}
+    },
+    {
+      "id": "fig_03",
+      "label_slug": "cutaway_slice",
+      "input": "examples/fcc_cu_bulk.cif",
+      "prompt": "Compose an `atmos render` command for an fcc Cu bulk crystal showing a 50% cross-section cutaway slice along the Z axis so interior layers are clearly visible.",
+      "required_checks": [
+        "slice_z_half"
+      ],
+      "meta": {}
+    },
+    {
+      "id": "fig_04",
+      "label_slug": "chgdiff_isosurface",
+      "input": "examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube",
+      "prompt": "Compose an `atmos render` command for differential charge density (`04_co_pt111_chgdiff.cube`) showing dual positive and negative translucent isosurfaces at isovalue 0.015 with Bokeh depth-of-field focused on Carbon (C).",
+      "required_checks": [
+        "has_isosurface",
+        "iso_dual_0015",
+        "dof_focus_c"
+      ],
+      "meta": {}
+    }
+  ]
+}

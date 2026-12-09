@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "source": "C:\\Users\\yeol\\Desktop\\my_work\\project_Dev\\Atmos\\examples\\water_box.xyz",
+  "symbols": [
+    "O",
+    "H",
+    "H"
+  ],
+  "positions": [
+    [
+      7.5,
+      7.5,
+      0.22
+    ],
+    [
+      7.5,
+      7.5,
+      14.26
+    ],
+    [
+      8.26,
+      7.5,
+      0.8
+    ]
+  ],
+  "cell": [
+    [
+      15.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      15.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      15.0
+    ]
+  ],
+  "pbc": [
+    true,
+    true,
+    true
+  ],
+  "has_cell": true,
+  "origin": [
+    0.0,
+    0.0,
+    0.0
+  ]
+}
