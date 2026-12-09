@@ -755,6 +755,7 @@ class AgentControllerMixin:
         self._ai_cancel_event = None
         self._ai_req_seq += 1
         self._ai_busy = False
+        self._ai_inline_origin = False
         self.btn_ai_send.setEnabled(True)
         self.btn_ai_send.setText("Send")
         self.btn_ai_stop.hide()
@@ -783,6 +784,8 @@ class AgentControllerMixin:
             return
         self._ai_cancel_event = None
         self._ai_busy = False
+        from_inline = bool(getattr(self, "_ai_inline_origin", False))
+        self._ai_inline_origin = False
         self.btn_ai_send.setEnabled(True)
         self.btn_ai_send.setText("Send")
         self.btn_ai_stop.hide()
@@ -832,13 +835,31 @@ class AgentControllerMixin:
             applied = 0
             diff_note = "\n[Skipped stale actions: structure changed while Agent was running]"
         else:
+            if from_inline and getattr(self, "_ghost_diff_active", False) and hasattr(self, "accept_ghost_diff"):
+                self.accept_ghost_diff()
             before_snap = self._capture_undo_state()
-            applied = self.apply_ai_actions(actions)
+            from atmos_studio.qt_gui.spatial_ux import _SceneProxy, _snapshot_scene_arrays
+
+            before_arrays = _snapshot_scene_arrays(self._vp_scene) if from_inline else None
+            applied = self.apply_ai_actions(
+                actions,
+                record_undo=not from_inline,
+                trigger_preview=not from_inline,
+            )
             if applied > 0:
                 after_snap = self._capture_undo_state()
                 diff_txt = compute_state_diff_summary(before_snap, after_snap)
                 diff_note = f"\n[Diff: {diff_txt} — Ctrl+Z or Undo Turn]"
                 self.btn_ai_undo_turn.show()
+                if from_inline and hasattr(self, "stage_ghost_diff"):
+                    from atmos_studio.core import compute_changed_atom_indices
+
+                    changed_atoms = (
+                        compute_changed_atom_indices(_SceneProxy(before_arrays), self._vp_scene)
+                        if before_arrays is not None
+                        else set()
+                    )
+                    self.stage_ghost_diff(before_snap, diff_txt or "AI inline edit", changed_atoms=changed_atoms)
             else:
                 diff_note = ""
         if user_msg:
@@ -1058,7 +1079,13 @@ class AgentControllerMixin:
         if target_v.get("vmin") is not None and target_v.get("vmax") is not None and float(target_v["vmax"]) < float(target_v["vmin"]):
             target_v["vmax"] = target_v["vmin"]
 
-    def apply_ai_actions(self, actions: list[dict[str, Any]]) -> int:
+    def apply_ai_actions(
+        self,
+        actions: list[dict[str, Any]],
+        *,
+        record_undo: bool = True,
+        trigger_preview: bool = True,
+    ) -> int:
         """Apply validated AI studio action objects atomically as a single undoable step."""
         if not actions:
             return 0
@@ -1958,8 +1985,10 @@ class AgentControllerMixin:
                 self._sync_selection_and_alphas(trigger_blender=False, alphas_override=spotlight_alphas)
             if need_sync_dof:
                 self._sync_dof_state(trigger_blender=False, clear_preview=True)
-            self._record_history_snapshot()
-            self._request_blender_preview()
+            if record_undo:
+                self._record_history_snapshot()
+            if trigger_preview:
+                self._request_blender_preview()
 
         for cli_argv in pending_raw_cli:
             def _run_raw(argv_tokens: list[str] = cli_argv) -> None:

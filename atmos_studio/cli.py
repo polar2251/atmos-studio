@@ -1976,6 +1976,8 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "--hidden-import",
             "atmos_studio.core.patch",
             "--hidden-import",
+            "atmos_studio.core.spatial",
+            "--hidden-import",
             "atmos_studio.mcp_server",
             "--hidden-import",
             "atmos_studio.qt_gui",
@@ -1993,6 +1995,8 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "atmos_studio.qt_gui.agent_controller",
             "--hidden-import",
             "atmos_studio.qt_gui.state_history",
+            "--hidden-import",
+            "atmos_studio.qt_gui.spatial_ux",
             "--hidden-import",
             "atmos_studio.qt_gui.gl_viewport",
             "--hidden-import",
@@ -2440,6 +2444,103 @@ def cmd_patch(args: argparse.Namespace) -> int:
         for w in warnings:
             print(f"WARNING: {w}", file=sys.stderr)
     return 0
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    """Watch a structure (and optional style/view) and push live sync updates to ATMOS GUI."""
+    from datetime import datetime
+    import time
+
+    from atmos_studio.core.diagnostics import diagnose_structure
+    from atmos_studio.core.look import write_live_sync_trigger
+
+    in_path = Path(args.input).expanduser().resolve()
+    if not in_path.is_file():
+        print(f"ERROR: Structure file not found: {in_path}", file=sys.stderr)
+        return 2
+    style_path = Path(args.style).expanduser().resolve() if getattr(args, "style", None) else None
+    view_path = Path(args.view).expanduser().resolve() if getattr(args, "view", None) else None
+    sync_target = Path(args.sync_file).expanduser().resolve() if getattr(args, "sync_file", None) else None
+    interval = max(0.1, float(getattr(args, "interval", 0.5) or 0.5))
+    run_check = bool(getattr(args, "check", False))
+    once = bool(getattr(args, "once", False))
+    json_out = bool(getattr(args, "json_out", False))
+
+    def _watched_sig() -> tuple[tuple[str, int, int], ...]:
+        sig: list[tuple[str, int, int]] = []
+        for p in (in_path, style_path, view_path):
+            if p is None:
+                continue
+            try:
+                st = p.stat()
+                sig.append((str(p), int(st.st_mtime_ns), int(st.st_size)))
+            except OSError:
+                continue
+        return tuple(sig)
+
+    def _emit_sync() -> dict[str, Any]:
+        written = write_live_sync_trigger(
+            in_path,
+            style_path=style_path if (style_path and style_path.is_file()) else None,
+            view_path=view_path if (view_path and view_path.is_file()) else None,
+            target_path=sync_target,
+        )
+        diag_summary: dict[str, Any] | None = None
+        if run_check:
+            try:
+                if in_path.suffix.lower() == ".json":
+                    loaded = json.loads(in_path.read_text(encoding="utf-8"))
+                    neutral = loaded[-1] if isinstance(loaded, list) and loaded else loaded
+                else:
+                    from atmos_studio.convert import convert_file
+
+                    with tempfile.TemporaryDirectory(prefix="atmos_watch_") as td:
+                        neutral = convert_file(in_path, Path(td) / "s.json")
+                if isinstance(neutral, dict):
+                    diag_summary = diagnose_structure(neutral)
+            except Exception as exc:
+                diag_summary = {"status": "error", "error": str(exc)}
+        ev = {
+            "ts": datetime.now().strftime("%H:%M:%S"),
+            "input": str(in_path),
+            "style": str(style_path) if (style_path and style_path.is_file()) else None,
+            "view": str(view_path) if (view_path and view_path.is_file()) else None,
+            "sync_file": str(written),
+            "diagnostics": diag_summary,
+        }
+        if json_out:
+            print(json.dumps(ev, separators=(",", ":")), flush=True)
+        else:
+            if diag_summary is not None:
+                cnt = diag_summary.get("counts") or {}
+                st_lbl = str(diag_summary.get("status", "ok")).upper()
+                print(
+                    f"[{ev['ts']}] synced {in_path.name} -> {st_lbl} "
+                    f"({cnt.get('error', 0)} errors, {cnt.get('warn', 0)} warns)",
+                    flush=True,
+                )
+            else:
+                print(f"[{ev['ts']}] synced {in_path.name} -> {written}", flush=True)
+        return ev
+
+    last_sig = _watched_sig()
+    _emit_sync()
+    if once:
+        return 0
+    try:
+        while True:
+            time.sleep(interval)
+            if not in_path.is_file():
+                continue
+            cur_sig = _watched_sig()
+            if cur_sig and cur_sig != last_sig:
+                last_sig = cur_sig
+                try:
+                    _emit_sync()
+                except OSError:
+                    continue
+    except KeyboardInterrupt:
+        return 0
 
 
 def cmd_install_skill(args: argparse.Namespace) -> int:
@@ -2963,6 +3064,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_patch.add_argument("--sync-gui", action="store_true", help="Notify open ATMOS Studio GUI via live_sync.json")
     p_patch.add_argument("--json", dest="json_out", action="store_true", help="Print compact JSON summary")
     p_patch.set_defaults(func=cmd_patch)
+
+    p_watch = sub.add_parser("watch", help="Watch a structure/style/view and stream live updates to ATMOS Studio GUI")
+    p_watch.add_argument("input", type=Path, help="Structure file to watch")
+    p_watch.add_argument("--style", type=Path, default=None, help="Optional companion .style.json to watch")
+    p_watch.add_argument("--view", type=Path, default=None, help="Optional companion .view.json to watch")
+    p_watch.add_argument("--check", action="store_true", help="Run PBC physics diagnostics on every file change")
+    p_watch.add_argument("--interval", type=float, default=0.5, help="Polling interval in seconds (default: 0.5)")
+    p_watch.add_argument("--sync-file", type=Path, default=None, help="Override live_sync.json trigger path")
+    p_watch.add_argument("--once", action="store_true", help="Emit a single live-sync event and exit")
+    p_watch.add_argument("--json", dest="json_out", action="store_true", help="Emit compact JSON lines")
+    p_watch.set_defaults(func=cmd_watch)
 
     p_imcp = sub.add_parser("install-mcp", help="Print or register ATMOS MCP server configuration")
     p_imcp.add_argument(

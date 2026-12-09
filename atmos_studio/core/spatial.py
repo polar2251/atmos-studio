@@ -1,0 +1,362 @@
+"""Pure-core spatial UX helpers (Qt/OpenGL/PIL-free) for ATMOS Studio.
+
+Provides:
+- Compact ~30-token ``@sel`` selection anchors for inline ``Ctrl+K`` commands
+- Compact ~40-token reverse spatial feedback (``~/.atmos/spatial_selection.json``)
+- Three schema-v1.0-valid visual variant presets (A: Studio, B: Publication, C: Spotlight)
+- Scene diff atom-index detector for 3D Ghost Diff overlays
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+import copy
+import json
+from pathlib import Path
+import time
+from typing import Any, Sequence
+
+import numpy as np
+
+from atmos_studio.core.diagnostics import classify_system
+from atmos_studio.core.measurements import auto_detect_adsorbate_indices, compute_selection_measurement
+from atmos_studio.core.patch import atomic_write_json
+from atmos_studio.core.schema import SCHEMA_VERSION, upgrade_legacy_dict, validate_style_dict
+
+
+def spatial_selection_path() -> Path:
+    """Return path to the atomic GUI -> external agent spatial selection file."""
+    return Path.home() / ".atmos" / "spatial_selection.json"
+
+
+def _atom_label_simple(idx: int, sym: str, site_labels: Sequence[str] | None = None) -> str:
+    if site_labels is not None and 0 <= idx < len(site_labels) and str(site_labels[idx]).strip():
+        return str(site_labels[idx]).strip()
+    return f"{sym}{idx + 1}"
+
+
+def _format_compact_measurement(meas: Any) -> str:
+    txt = str(meas or "").strip()
+    if not txt:
+        return ""
+    # Normalize unicode symbols to compact ASCII for token-efficient agent directives
+    txt = txt.replace("–", "-").replace("−", "-").replace(" Å", "A").replace("Å", "A").replace("°", "deg")
+    txt = txt.replace(" = ", "=").replace("  ", " ")
+    # Keep first clause if multi-part
+    if " · " in txt:
+        txt = txt.split(" · ", 1)[0].strip()
+    return txt
+
+
+def build_selection_anchor(
+    neutral: dict[str, Any] | None,
+    selected_indices: Sequence[int],
+    *,
+    source_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Build a compact (~30-token) ``@sel`` anchor dictionary for selected atoms."""
+    if not isinstance(neutral, dict) or not selected_indices:
+        return {
+            "count": 0,
+            "indices": [],
+            "labels": [],
+            "elements": {},
+            "centroid": None,
+            "z_range": None,
+            "measurement": "",
+            "pill_text": "",
+            "prompt_snippet": "",
+        }
+
+    syms = [str(s) for s in neutral.get("symbols", [])]
+    raw_pos = neutral.get("positions", [])
+    n = min(len(syms), len(raw_pos))
+    site_labels = neutral.get("site_labels")
+    sl_seq = site_labels if isinstance(site_labels, list) and len(site_labels) == len(syms) else None
+
+    valid: list[int] = []
+    seen: set[int] = set()
+    for raw_i in selected_indices:
+        iv = int(raw_i)
+        if 0 <= iv < n and iv not in seen:
+            seen.add(iv)
+            valid.append(iv)
+
+    if not valid:
+        return {
+            "count": 0,
+            "indices": [],
+            "labels": [],
+            "elements": {},
+            "centroid": None,
+            "z_range": None,
+            "measurement": "",
+            "pill_text": "",
+            "prompt_snippet": "",
+        }
+
+    pos_arr = np.asarray([raw_pos[i] for i in valid], dtype=np.float64)
+    centroid = [round(float(v), 2) for v in np.mean(pos_arr, axis=0)]
+    z_range = [round(float(np.min(pos_arr[:, 2])), 2), round(float(np.max(pos_arr[:, 2])), 2)]
+    labels = [_atom_label_simple(i, syms[i], sl_seq) for i in valid]
+    elem_counts = dict(Counter(syms[i] for i in valid))
+
+    meas_str = ""
+    if 2 <= len(valid) <= 4:
+        try:
+            all_pos = np.asarray(raw_pos, dtype=np.float64)
+            cell = neutral.get("cell") if bool(neutral.get("has_cell", False)) else None
+            pbc = neutral.get("pbc") if cell is not None else None
+            meas = compute_selection_measurement(syms, all_pos, valid, cell_vecs=cell, pbc=pbc)
+            meas_str = _format_compact_measurement(meas)
+        except Exception:
+            meas_str = ""
+
+    # Short UI pill text
+    if len(valid) <= 3:
+        lbl_part = ",".join(labels)
+    else:
+        lbl_part = f"{','.join(labels[:2])}+{len(valid) - 2}"
+    if meas_str:
+        pill_text = f"@sel · {lbl_part} ({meas_str})"
+    elif len(valid) == 1:
+        pill_text = f"@sel · {labels[0]} (z={centroid[2]:.2f} Å)"
+    else:
+        pill_text = f"@sel · {len(valid)} atoms ({lbl_part})"
+
+    # Compact ~30-token prompt snippet
+    idx_disp = ",".join(str(i) for i in valid[:8]) + (f",+{len(valid) - 8}" if len(valid) > 8 else "")
+    lbl_disp = ",".join(labels[:6]) + (f",+{len(labels) - 6}" if len(labels) > 6 else "")
+    parts = [f"idx={idx_disp}", f"labels={lbl_disp}"]
+    if meas_str:
+        parts.append(meas_str)
+    else:
+        parts.append(f"z={centroid[2]:.2f}A")
+    parts.append(f"ctr=({centroid[0]:.2f},{centroid[1]:.2f},{centroid[2]:.2f})")
+    if source_path:
+        parts.append(f"file={Path(str(source_path)).name}")
+    prompt_snippet = f"@sel[{' '.join(parts)}]"
+
+    return {
+        "count": len(valid),
+        "indices": valid,
+        "labels": labels[:12],
+        "elements": elem_counts,
+        "centroid": centroid,
+        "z_range": z_range,
+        "measurement": meas_str,
+        "pill_text": pill_text,
+        "prompt_snippet": prompt_snippet,
+    }
+
+
+def build_spatial_feedback(
+    neutral: dict[str, Any] | None,
+    selected_indices: Sequence[int],
+    *,
+    source_path: str | Path | None = None,
+    note: str = "",
+) -> dict[str, Any]:
+    """Build a ~40-token structured reverse spatial feedback payload (GUI -> external agent)."""
+    anchor = build_selection_anchor(neutral, selected_indices, source_path=source_path)
+    src_p = Path(str(source_path)).expanduser().resolve() if source_path else None
+    fname = src_p.name if src_p is not None else ""
+
+    if anchor["count"] == 0:
+        directive = ""
+    else:
+        lbl_str = ",".join(anchor["labels"][:6])
+        if anchor["count"] > 6:
+            lbl_str += f"+{anchor['count'] - 6}"
+        idx_str = ",".join(str(i) for i in anchor["indices"][:8])
+        if anchor["count"] > 8:
+            idx_str += f"+{anchor['count'] - 8}"
+        tail_bits: list[str] = []
+        if anchor["measurement"]:
+            tail_bits.append(anchor["measurement"])
+        if anchor["centroid"] is not None:
+            tail_bits.append(f"z={anchor['centroid'][2]:.2f}A")
+        if fname:
+            tail_bits.append(f"file={fname}")
+        if note.strip():
+            tail_bits.append(note.strip()[:80])
+        directive = f"@sel[{lbl_str} idx={idx_str}] " + " ".join(tail_bits)
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "ts": round(float(time.time()), 3),
+        "file": fname,
+        "path": str(src_p) if src_p is not None else None,
+        "count": anchor["count"],
+        "indices": anchor["indices"],
+        "labels": anchor["labels"],
+        "centroid": anchor["centroid"],
+        "measurement": anchor["measurement"],
+        "directive": directive.strip(),
+    }
+
+
+def write_spatial_selection(
+    payload: dict[str, Any],
+    *,
+    target_path: Path | None = None,
+) -> Path:
+    """Atomically write reverse spatial feedback to ``~/.atmos/spatial_selection.json``."""
+    target = Path(target_path).expanduser().resolve() if target_path is not None else spatial_selection_path()
+    atomic_write_json(target, payload)
+    return target
+
+
+def read_spatial_selection(*, target_path: Path | None = None) -> dict[str, Any] | None:
+    """Read the latest GUI spatial selection payload if present and valid."""
+    target = Path(target_path).expanduser().resolve() if target_path is not None else spatial_selection_path()
+    if not target.is_file():
+        return None
+    try:
+        loaded = json.loads(target.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else None
+    except Exception:
+        return None
+
+
+def build_variant_presets(
+    neutral: dict[str, Any],
+    base_style: dict[str, Any] | None = None,
+    *,
+    sys_class: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return 3 distinct schema-v1.0 style variants (A: Studio, B: Publication, C: Spotlight).
+
+    Uses calm academic palettes only (forest green, slate blue, burgundy, teal, cool gray).
+    """
+    sc = str(sys_class or classify_system(neutral))
+    base = (
+        upgrade_legacy_dict(copy.deepcopy(base_style), kind="style")
+        if isinstance(base_style, dict) and base_style
+        else {"schema_version": SCHEMA_VERSION, "name": "base"}
+    )
+    has_cell = bool(neutral.get("has_cell", False))
+
+    # Variant A: Studio Clean (crisp ball-and-stick / studio covalent)
+    st_a = copy.deepcopy(base)
+    st_a["name"] = "variant_studio"
+    st_a.pop("light_sources", None)
+    st_a.setdefault("elements", {}).update({"radius_mode": "covalent", "radius_scale": 0.62, "color_palette": "jmol"})
+    st_a.setdefault("bonds", {}).update({"enabled": True, "mode": "auto", "radius": 0.14, "color_mode": "bicolor"})
+    st_a.setdefault("cell", {}).update({"enabled": has_cell})
+    st_a.setdefault("polyhedra", {}).update({"enabled": False})
+    st_a.setdefault("render", {}).update({"background": "dark", "depth_fog": False})
+    if isinstance(st_a.get("overlays"), dict):
+        st_a["overlays"]["depth_fog"] = False
+    st_a = validate_style_dict(st_a)
+
+    # Variant B: Publication Journal (white backdrop, tol_muted palette, polyhedra for oxides/bulk)
+    st_b = copy.deepcopy(base)
+    st_b["name"] = "variant_publication"
+    st_b.pop("light_sources", None)
+    use_poly = sc == "oxide_crystal"
+    st_b_els = st_b.setdefault("elements", {})
+    st_b_els.pop("colors", None)
+    st_b_els.pop("site_colors", None)
+    st_b_els.update(
+        {
+            "radius_mode": "covalent",
+            "radius_scale": 0.78 if use_poly else 0.56,
+            "color_palette": "tol_muted",
+        }
+    )
+    st_b.setdefault("bonds", {}).update({"enabled": True, "mode": "auto", "radius": 0.12, "color_mode": "bicolor"})
+    st_b.setdefault("cell", {}).update({"enabled": has_cell, "color": "#475569"})
+    st_b.setdefault("polyhedra", {}).update({"enabled": use_poly, "alpha": 0.36})
+    st_b.setdefault("render", {}).update({"background": "#FFFFFF", "depth_fog": False})
+    st_b.setdefault("overlays", {}).update({"scale_bar": True, "axes": True, "depth_fog": False})
+    st_b = validate_style_dict(st_b)
+
+    # Variant C: Active-Site Spotlight (VdW / slab contrast + teal focal emitter)
+    st_c = copy.deepcopy(base)
+    st_c["name"] = "variant_spotlight"
+    st_c.pop("light_sources", None)
+    st_c.setdefault("elements", {}).update({"radius_mode": "vdw", "radius_scale": 0.88, "color_palette": "jmol"})
+    st_c.setdefault("bonds", {}).update({"enabled": True, "mode": "table", "radius": 0.14})
+    st_c.setdefault("cell", {}).update({"enabled": has_cell})
+    st_c.setdefault("polyhedra", {}).update({"enabled": False})
+    st_c.setdefault("render", {}).update({"background": "dark", "depth_fog": True})
+    syms = [str(s) for s in neutral.get("symbols", [])]
+    pos = neutral.get("positions", [])
+    focal: list[int] = []
+    if syms and len(pos) == len(syms):
+        try:
+            focal = sorted(int(i) for i in auto_detect_adsorbate_indices(syms, pos))[:8]
+        except Exception:
+            focal = []
+    if focal:
+        st_c["light_sources"] = [{"index": focal, "color": "#2B8C9E", "intensity": 3.2, "halo": 0.42}]
+    st_c = validate_style_dict(st_c)
+
+    return [
+        {"key": "A", "label": "Studio", "subtitle": "Ball & Stick · Dark", "style": st_a, "dark_backdrop": True, "focal_indices": []},
+        {"key": "B", "label": "Publication", "subtitle": "Polyhedra · White" if use_poly else "Journal · White", "style": st_b, "dark_backdrop": False, "focal_indices": []},
+        {"key": "C", "label": "Spotlight", "subtitle": "Active-Site · VdW", "style": st_c, "dark_backdrop": True, "focal_indices": focal},
+    ]
+
+
+def compute_changed_atom_indices(before_scene: Any, after_scene: Any) -> set[int]:
+    """Compare two ``ViewportScene``-like objects and return indices of visually modified atoms."""
+    if before_scene is None or after_scene is None:
+        return set()
+    pos_a = getattr(before_scene, "positions", None)
+    pos_b = getattr(after_scene, "positions", None)
+    if pos_a is None or pos_b is None:
+        return set()
+    na = len(pos_a)
+    nb = len(pos_b)
+    if na != nb or na == 0:
+        return set(range(nb))
+
+    changed: set[int] = set()
+    try:
+        pa = np.asarray(pos_a, dtype=np.float64)
+        pb = np.asarray(pos_b, dtype=np.float64)
+        moved = np.where(np.linalg.norm(pb - pa, axis=1) > 1e-4)[0]
+        changed.update(int(i) for i in moved)
+    except Exception:
+        pass
+
+    ra = getattr(before_scene, "radii", None)
+    rb = getattr(after_scene, "radii", None)
+    if ra is not None and rb is not None and len(ra) == na and len(rb) == nb:
+        try:
+            rdiff = np.where(np.abs(np.asarray(rb, dtype=np.float64) - np.asarray(ra, dtype=np.float64)) > 1e-3)[0]
+            changed.update(int(i) for i in rdiff)
+        except Exception:
+            pass
+
+    ca = getattr(before_scene, "colors", None)
+    cb = getattr(after_scene, "colors", None)
+    if ca is not None and cb is not None and len(ca) == na and len(cb) == nb:
+        for i, (x, y) in enumerate(zip(ca, cb)):
+            if str(x).upper() != str(y).upper():
+                changed.add(i)
+
+    aa = getattr(before_scene, "atom_alphas", None)
+    ab = getattr(after_scene, "atom_alphas", None)
+    if aa is not None and ab is not None and len(aa) == na and len(ab) == nb:
+        try:
+            adiff = np.where(np.abs(np.asarray(ab, dtype=np.float64) - np.asarray(aa, dtype=np.float64)) > 1e-3)[0]
+            changed.update(int(i) for i in adiff)
+        except Exception:
+            pass
+
+    def _light_set(sc_obj: Any) -> set[int]:
+        out: set[int] = set()
+        for entry in getattr(sc_obj, "light_sources", ()) or ():
+            if isinstance(entry, dict) and "index" in entry:
+                raw_i = entry["index"]
+                if isinstance(raw_i, list):
+                    out.update(int(k) for k in raw_i)
+                else:
+                    out.add(int(raw_i))
+        return out
+
+    changed.update(_light_set(before_scene) ^ _light_set(after_scene))
+    return {i for i in changed if 0 <= i < nb}

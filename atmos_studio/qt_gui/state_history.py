@@ -558,6 +558,8 @@ class StateHistoryMixin:
             "custom_atom_colors": {int(k): str(v) for k, v in self._custom_atom_colors.items()},
             "custom_atom_materials": {int(k): str(v) for k, v in self._custom_atom_materials.items()},
             "custom_atom_styles": {int(k): str(v) for k, v in self._custom_atom_styles.items()},
+            "inline_atom_alphas": {int(k): float(v) for k, v in getattr(self, "_inline_atom_alphas", {}).items()},
+            "inline_hidden_atoms": sorted(int(i) for i in getattr(self, "_inline_hidden_atoms", set())),
             "ai_style_overrides": copy.deepcopy(self._ai_style_overrides),
             "loaded_style_had_vectors": bool(getattr(self, "_loaded_style_had_vectors", False)),
             "loaded_style_had_isosurfaces": bool(getattr(self, "_loaded_style_had_isosurfaces", False)),
@@ -809,6 +811,8 @@ class StateHistoryMixin:
             self._custom_atom_colors = {int(k): str(v) for k, v in (snap.get("custom_atom_colors") or {}).items()}
             self._custom_atom_materials = {int(k): str(v) for k, v in (snap.get("custom_atom_materials") or {}).items()}
             self._custom_atom_styles = {int(k): str(v) for k, v in (snap.get("custom_atom_styles") or {}).items()}
+            self._inline_atom_alphas = {int(k): float(v) for k, v in (snap.get("inline_atom_alphas") or {}).items()}
+            self._inline_hidden_atoms = {int(i) for i in (snap.get("inline_hidden_atoms") or [])}
             raw_ai_ov = snap.get("ai_style_overrides")
             self._ai_style_overrides = copy.deepcopy(raw_ai_ov) if isinstance(raw_ai_ov, dict) else {}
             self._loaded_style_had_vectors = bool(snap.get("loaded_style_had_vectors", False))
