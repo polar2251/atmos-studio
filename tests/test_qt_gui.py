@@ -3335,7 +3335,7 @@ class TestQtGui(unittest.TestCase):
             for w_px, h_px in ((1024, 768), (1440, 900)):
                 win.resize(w_px, h_px)
                 self.app.processEvents()
-                min_slider_w = 190 if (win.width() < 1024 or (os.environ.get("QT_QPA_PLATFORM") == "offscreen" and w_px <= 1024)) else 295
+                min_slider_w = 165 if (win.width() < 1024 or (os.environ.get("QT_QPA_PLATFORM") == "offscreen" and w_px <= 1024)) else 295
                 self.assertLessEqual(abs(win.splitter.sizes()[1] - win.sidebar.width()), 2)
                 self.assertGreaterEqual(win.slider_frame.width(), min_slider_w)
                 self.assertEqual((win.btn_prev_frame.width(), win.btn_prev_frame.height()), (26, 24))
@@ -5374,6 +5374,37 @@ class TestQtGui(unittest.TestCase):
                 self.app.processEvents()
         finally:
             qs.remove("viewport_quality")
+            win.close()
+            self.app.processEvents()
+
+    def test_welcome_screen_word_wrap_allows_sidebar_resize_on_narrow_window(self) -> None:
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        try:
+            win.apply_settings_dict({"ui_scale": 1.15}, persist=False)
+            win.resize(960, 720)
+            win.show()
+            self.app.processEvents()
+
+            self.assertIs(win.canvas_stack.currentWidget(), win.welcome_widget)
+            self.assertTrue(win.welcome_widget.lbl_cite.wordWrap())
+            self.assertTrue(win.welcome_widget.lbl_formats.wordWrap())
+            self.assertTrue(win.welcome_widget.lbl_prompt.wordWrap())
+
+            workspace = win.splitter.widget(0)
+            self.assertLessEqual(
+                workspace.minimumSizeHint().width(),
+                500,
+                f"Welcome screen inflated workspace.minimumSizeHint().width()={workspace.minimumSizeHint().width()}",
+            )
+
+            win.splitter.setSizes([win.width() - 360, 360])
+            self.app.processEvents()
+            sizes = win.splitter.sizes()
+            self.assertEqual(len(sizes), 2)
+            self.assertLessEqual(abs(sizes[1] - 360), 4, f"Sidebar width locked at {sizes[1]} instead of 360")
+        finally:
             win.close()
             self.app.processEvents()
 

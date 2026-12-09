@@ -1810,6 +1810,7 @@ class _WelcomeScreen(QWidget):
 
         self.lbl_brand = QLabel("ATMOS  ·  Atomic Modeling Studio")
         self.lbl_brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_brand.setWordWrap(True)
         layout.addWidget(self.lbl_brand)
 
         self.lbl_title = QLabel("Welcome")
@@ -1821,16 +1822,19 @@ class _WelcomeScreen(QWidget):
 
         self.lbl_prompt = QLabel("Drag & drop a structure file anywhere  ·  or click Open")
         self.lbl_prompt.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_prompt.setWordWrap(True)
         layout.addWidget(self.lbl_prompt)
 
         self.lbl_formats = QLabel("CIF  ·  POSCAR  ·  XYZ  ·  LAMMPS  ·  XSF  ·  view / style / recipe JSON")
         self.lbl_formats.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_formats.setWordWrap(True)
         layout.addWidget(self.lbl_formats)
 
         self.sample_buttons: dict[str, QPushButton] = {}
 
         self.lbl_cite = QLabel("Using ATMOS in a publication? Please cite Lee & Kang, Data Intelligence Lab @ Pusan National University")
         self.lbl_cite.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_cite.setWordWrap(True)
         layout.addWidget(self.lbl_cite)
 
         layout.addStretch(3)
