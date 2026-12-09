@@ -20,7 +20,7 @@ from pathlib import Path
 BLENDER_DOWNLOAD_URL = "https://www.blender.org/download/"
 _PYSIDE6_INSTALL_GUIDANCE = (
     "ATMOS Desktop GUI requires PySide6 and PyOpenGL. "
-    'Install with: pip install PySide6  (or: pip install "atmos-studio[qt]")'
+    'Install with: pip install "atmos-studio[gui]"  (or: pip install "atmos-studio[qt]")'
 )
 
 
@@ -1970,6 +1970,14 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "--hidden-import",
             "atmos_studio.core.isosurface",
             "--hidden-import",
+            "atmos_studio.core.diagnostics",
+            "--hidden-import",
+            "atmos_studio.core.look",
+            "--hidden-import",
+            "atmos_studio.core.patch",
+            "--hidden-import",
+            "atmos_studio.mcp_server",
+            "--hidden-import",
             "atmos_studio.qt_gui",
             "--collect-submodules",
             "atmos_studio.qt_gui",
@@ -2312,6 +2320,125 @@ def cmd_install_mcp(args: argparse.Namespace) -> int:
     servers["atmos"] = snippet["mcpServers"]["atmos"]
     cfg_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
     print(f"Registered ATMOS MCP server -> {cfg_path}")
+    return 0
+
+
+def cmd_patch(args: argparse.Namespace) -> int:
+    """Apply 1-line declarative style/view/atom patches with strict v1.0 validation."""
+    from atmos_studio.core.look import write_live_sync_trigger
+    from atmos_studio.core.patch import PatchError, apply_patch_expressions, atomic_write_json
+    from atmos_studio.core.schema import SCHEMA_VERSION
+
+    target_path = Path(args.target).expanduser().resolve()
+    kind_arg = str(getattr(args, "kind", "auto") or "auto").lower()
+    if kind_arg == "auto":
+        name_low = target_path.name.lower()
+        kind = "view" if (name_low == "view.json" or name_low.endswith(".view.json")) else "style"
+    else:
+        kind = kind_arg
+
+    style_dict: dict[str, Any] | None = None
+    view_dict: dict[str, Any] | None = None
+    if target_path.is_file():
+        try:
+            loaded = json.loads(target_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"ERROR: Could not read JSON target {target_path}: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(loaded, dict):
+            print(f"ERROR: Target file must contain a JSON object: {target_path}", file=sys.stderr)
+            return 2
+        if kind == "view":
+            view_dict = loaded
+        else:
+            style_dict = loaded
+    else:
+        if kind == "view":
+            view_dict = {"schema_version": SCHEMA_VERSION}
+        else:
+            style_dict = {"schema_version": SCHEMA_VERSION}
+
+    sel_list: list[int] | None = None
+    raw_sel = getattr(args, "selection", None)
+    if raw_sel:
+        try:
+            sel_list = [int(x.strip()) for x in str(raw_sel).split(",") if x.strip()]
+        except ValueError:
+            print(f"ERROR: Invalid --selection {raw_sel!r} (expected comma-separated indices).", file=sys.stderr)
+            return 2
+
+    symbols: list[str] | None = None
+    site_labels: list[str] | None = None
+    in_p_opt: Path | None = None
+    if getattr(args, "input_path", None):
+        in_p_opt = Path(args.input_path).expanduser().resolve()
+        if in_p_opt.is_file():
+            from atmos_studio.mcp_server import _load_structure_labels
+
+            symbols, site_labels = _load_structure_labels(in_p_opt)
+
+    try:
+        res = apply_patch_expressions(
+            list(args.expressions),
+            style=style_dict,
+            view=view_dict,
+            selection=sel_list,
+            symbols=symbols,
+            site_labels=site_labels,
+            default_target=kind,
+        )
+    except PatchError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    # Fail fast on cross-target patches so changes are never silently discarded
+    if kind == "style" and res["view_changed"]:
+        print(
+            f"ERROR: Target {target_path.name} is a style file, but expressions modified view keys ({res['changed']}). "
+            "Patch a .view.json file (or pass --kind view) for view keys.",
+            file=sys.stderr,
+        )
+        return 2
+    if kind == "view" and res["style_changed"]:
+        print(
+            f"ERROR: Target {target_path.name} is a view file, but expressions modified style/atom keys ({res['changed']}). "
+            "Patch a .style.json file (or pass --kind style) for style keys.",
+            file=sys.stderr,
+        )
+        return 2
+
+    out_path = Path(args.out).expanduser().resolve() if getattr(args, "out", None) else target_path
+    written_obj = res["view"] if kind == "view" else res["style"]
+    if written_obj is not None:
+        atomic_write_json(out_path, written_obj)
+
+    if getattr(args, "sync_gui", False) and in_p_opt is not None and in_p_opt.is_file():
+        write_live_sync_trigger(
+            in_p_opt,
+            style_path=out_path if kind == "style" else None,
+            view_path=out_path if kind == "view" else None,
+        )
+
+    warnings = [
+        f"Runtime-only atom override '{ov['prop']}' for indices {ov['indices']} is not persisted in .style.json"
+        for ov in res["atom_overrides"]
+        if not ov.get("persisted_in_style", False)
+    ]
+    summary: dict[str, Any] = {
+        "ok": True,
+        "kind": kind,
+        "output": str(out_path),
+        "changed": res["changed"],
+        "atom_overrides": res["atom_overrides"],
+    }
+    if warnings:
+        summary["warnings"] = warnings
+    if getattr(args, "json_out", False):
+        print(json.dumps(summary, separators=(",", ":")))
+    else:
+        print(f"Patched {out_path} ({len(res['changed'])} change(s): {', '.join(res['changed'])})")
+        for w in warnings:
+            print(f"WARNING: {w}", file=sys.stderr)
     return 0
 
 
@@ -2819,8 +2946,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_skill.add_argument("--dest", type=Path, default=None, help="Override destination directory (copies atmos skill folder)")
     p_skill.set_defaults(func=cmd_install_skill)
 
-    p_mcp = sub.add_parser("mcp", help="Run the zero-dependency MCP stdio server (atmos_look/inspect/render/validate)")
+    p_mcp = sub.add_parser("mcp", help="Run the zero-dependency MCP stdio server (atmos_look/inspect/patch/render/validate)")
     p_mcp.set_defaults(func=cmd_mcp)
+
+    p_patch = sub.add_parser("patch", help="Apply 1-line declarative style/view/atom patches with v1.0 validation")
+    p_patch.add_argument("target", type=Path, help="Target .style.json or .view.json path (created if missing)")
+    p_patch.add_argument(
+        "expressions",
+        nargs="+",
+        help="One or more patch expressions (e.g. 'bonds.radius=0.14' 'atom[Pt].color=#475569')",
+    )
+    p_patch.add_argument("-o", "--out", type=Path, default=None, help="Write patched JSON to a different output path")
+    p_patch.add_argument("--kind", choices=["auto", "style", "view"], default="auto", help="Schema kind (default: auto)")
+    p_patch.add_argument("--selection", default=None, help="Comma-separated atom indices for @sel patches")
+    p_patch.add_argument("--input", dest="input_path", type=Path, default=None, help="Optional structure path for --sync-gui")
+    p_patch.add_argument("--sync-gui", action="store_true", help="Notify open ATMOS Studio GUI via live_sync.json")
+    p_patch.add_argument("--json", dest="json_out", action="store_true", help="Print compact JSON summary")
+    p_patch.set_defaults(func=cmd_patch)
 
     p_imcp = sub.add_parser("install-mcp", help="Print or register ATMOS MCP server configuration")
     p_imcp.add_argument(

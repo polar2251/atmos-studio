@@ -21,11 +21,14 @@ EXAMPLES_DIR = REPO_ROOT / "examples"
 
 class TestAtmosMcpServer(unittest.TestCase):
     def test_tool_schema_compact_token_budget(self) -> None:
-        """All 4 MCP tool schemas combined must stay compact (< 750 approx tokens)."""
-        self.assertEqual([t["name"] for t in MCP_TOOLS], ["atmos_look", "atmos_inspect", "atmos_render", "atmos_validate"])
+        """All 5 MCP tool schemas combined must stay compact (< 900 approx tokens)."""
+        self.assertEqual(
+            [t["name"] for t in MCP_TOOLS],
+            ["atmos_look", "atmos_inspect", "atmos_patch", "atmos_render", "atmos_validate"],
+        )
         schema_str = json.dumps(MCP_TOOLS, separators=(",", ":"))
         approx_tokens = len(schema_str) / 4.0
-        self.assertLess(approx_tokens, 750.0, f"MCP tool schema too bloated: ~{approx_tokens:.0f} tokens")
+        self.assertLess(approx_tokens, 900.0, f"MCP tool schema too bloated: ~{approx_tokens:.0f} tokens")
 
     def test_stdio_subprocess_roundtrip_line_and_content_length(self) -> None:
         """Real subprocess `python -m atmos_studio.cli mcp` handles initialize, tools/list, look, inspect, validate."""
@@ -71,7 +74,7 @@ class TestAtmosMcpServer(unittest.TestCase):
 
         self.assertEqual(resps[1]["result"]["serverInfo"]["name"], "atmos-mcp")
         self.assertEqual(resps[2]["result"], {})
-        self.assertEqual(len(resps[3]["result"]["tools"]), 4)
+        self.assertEqual(len(resps[3]["result"]["tools"]), 5)
 
         # atmos_inspect
         insp_data = json.loads(resps[4]["result"]["content"][0]["text"])
@@ -159,12 +162,26 @@ class TestAtmosMcpServer(unittest.TestCase):
         assert err_resp is not None
         self.assertTrue(err_resp["result"]["isError"])
 
-        # Unknown tool returns JSON-RPC error -32602
+        # Unknown tool returns JSON-RPC error -32602 with fuzzy suggestion
         unk = handle_rpc_request(
-            {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "bogus", "arguments": {}}}
+            {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "atmos_patc", "arguments": {}}}
         )
         assert unk is not None
         self.assertEqual(unk["error"]["code"], -32602)
+        self.assertIn("atmos_patch", unk["error"]["message"])
+
+        # Unknown argument key returns isError=True with fuzzy suggestion
+        bad_arg = handle_rpc_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 14,
+                "method": "tools/call",
+                "params": {"name": "atmos_look", "arguments": {"path": co_path, "szie": 512}},
+            }
+        )
+        assert bad_arg is not None
+        self.assertTrue(bad_arg["result"]["isError"])
+        self.assertIn("size", bad_arg["result"]["content"][0]["text"])
 
     def test_install_mcp_print_and_skill_size_budget(self) -> None:
         snippet = build_mcp_config_snippet()
