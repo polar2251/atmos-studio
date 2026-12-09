@@ -1241,13 +1241,16 @@ class TestCoreModules(unittest.TestCase):
         self.assertIn("co_pt111_mlip_forces", ai_copilot._FALLBACK_SKILL_TEXT)
         self.assertIn('"kind"', ai_copilot._FALLBACK_SKILL_TEXT)
 
-        # AGENT_SLASH_COMMANDS exposes /vectors, /isosurface, /validate
-        from atmos_studio.qt_gui.ui_builders import AGENT_SLASH_COMMANDS
-        cmds = {c: (d, t) for c, d, t in AGENT_SLASH_COMMANDS}
-        for k in ("/vectors", "/isosurface", "/validate"):
-            self.assertIn(k, cmds)
-            self.assertTrue(bool(cmds[k][0].strip()))
-            self.assertTrue(bool(cmds[k][1].strip()))
+        # AGENT_SLASH_COMMANDS exposes /vectors, /isosurface, /validate (when PySide6 GUI extra is installed)
+        import importlib.util
+
+        if importlib.util.find_spec("PySide6") is not None:
+            from atmos_studio.qt_gui.ui_builders import AGENT_SLASH_COMMANDS
+            cmds = {c: (d, t) for c, d, t in AGENT_SLASH_COMMANDS}
+            for k in ("/vectors", "/isosurface", "/validate"):
+                self.assertIn(k, cmds)
+                self.assertTrue(bool(cmds[k][0].strip()))
+                self.assertTrue(bool(cmds[k][1].strip()))
 
 
 if __name__ == "__main__":

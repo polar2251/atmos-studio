@@ -1,10 +1,11 @@
 """Zero-dependency Model Context Protocol (MCP) stdio server for ATMOS Studio.
 
-Exposes four ultra-compact, declarative tools over JSON-RPC 2.0 stdio transport:
+Exposes five ultra-compact, declarative tools over JSON-RPC 2.0 stdio transport:
   1. ``atmos_look``     - 2x2 physics-annotated contact sheet PNG + ~120-token diagnostics JSON
-  2. ``atmos_inspect``  - Fast structure metadata + optional PBC physics diagnostics (no image)
-  3. ``atmos_render``   - Headless Blender Cycles render with OpenGL<->Cycles geometric parity
-  4. ``atmos_validate`` - Strict v1.0 schema validator for .style.json / .view.json files
+  2. ``atmos_inspect``  - Fast structure metadata + optional PBC diagnostics & GUI selection
+  3. ``atmos_patch``    - 1-line declarative style/view/atom patch with v1.0 schema & fuzzy fix
+  4. ``atmos_render``   - Headless Blender Cycles render with OpenGL<->Cycles geometric parity
+  5. ``atmos_validate`` - Strict v1.0 schema validator for .style.json / .view.json files
 
 Designed with zero external dependencies (Python stdlib + atmos_studio core) so
 ``pip install atmos-studio`` works immediately with Antigravity, Claude Code,
@@ -17,6 +18,7 @@ import base64
 from collections import Counter
 import contextlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -26,8 +28,14 @@ from typing import Any, BinaryIO
 
 from atmos_studio import __version__ as ATMOS_VERSION
 from atmos_studio.core.diagnostics import diagnose_structure
-from atmos_studio.core.look import run_look
-from atmos_studio.core.schema import SchemaValidationError, validate_file
+from atmos_studio.core.look import run_look, write_live_sync_trigger
+from atmos_studio.core.patch import (
+    PatchError,
+    apply_patch_expressions,
+    atomic_write_json,
+    format_fuzzy_hint,
+)
+from atmos_studio.core.schema import SCHEMA_VERSION, SchemaValidationError, validate_file
 
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
@@ -64,8 +72,32 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "check": {"type": "boolean", "default": True},
                 "replicate": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3},
                 "index": {"type": "integer", "default": -1},
+                "include_selection": {"type": "boolean", "default": False},
             },
             "required": ["path"],
+        },
+    },
+    {
+        "name": "atmos_patch",
+        "description": "Apply 1-line declarative style/view/atom patches (e.g. 'bonds.radius=0.14; atom[Pt].color=#475569') with v1.0 validation and fuzzy error hints.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "patches": {
+                    "oneOf": [
+                        {"type": "string"},
+                        {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                    ]
+                },
+                "style_path": {"type": "string"},
+                "view_path": {"type": "string"},
+                "out_style": {"type": "string"},
+                "out_view": {"type": "string"},
+                "input_path": {"type": "string"},
+                "selection": {"type": "array", "items": {"type": "integer"}},
+                "sync_gui": {"type": "boolean", "default": False},
+            },
+            "required": ["patches"],
         },
     },
     {
@@ -209,7 +241,138 @@ def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
     }
     if bool(args.get("check", True)):
         out["diagnostics"] = diagnose_structure(payload)
+    if bool(args.get("include_selection", False)):
+        sel_file = Path.home() / ".atmos" / "spatial_selection.json"
+        if sel_file.is_file():
+            try:
+                sel_data = json.loads(sel_file.read_text(encoding="utf-8"))
+                if isinstance(sel_data, dict):
+                    out["selection"] = sel_data
+            except Exception:
+                pass
     return [{"type": "text", "text": json.dumps(out, separators=(",", ":"))}]
+
+
+def _load_structure_labels(path: Path) -> tuple[list[str] | None, list[str] | None]:
+    """Load ``(symbols, site_labels)`` from *path* when available for index->site_label persistence."""
+    try:
+        if path.suffix.lower() == ".json":
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            payload = loaded[-1] if isinstance(loaded, list) and loaded else loaded
+        else:
+            from atmos_studio.convert import convert_file
+
+            with tempfile.TemporaryDirectory(prefix="atmos_patch_lbl_") as td:
+                payload = convert_file(path, Path(td) / "s.json")
+        if isinstance(payload, dict):
+            syms = [str(s) for s in payload.get("symbols", [])] or None
+            raw_sl = payload.get("site_labels")
+            slabels = [str(s) for s in raw_sl] if isinstance(raw_sl, list) and len(raw_sl) == len(syms or []) else None
+            return syms, slabels
+    except Exception:
+        pass
+    return None, None
+
+
+def _tool_atmos_patch(args: dict[str, Any]) -> list[dict[str, Any]]:
+    raw_patches = args.get("patches")
+    if raw_patches is None or (isinstance(raw_patches, str) and not raw_patches.strip()):
+        raise PatchError("Missing required argument 'patches' (e.g. 'bonds.radius=0.14').")
+
+    style_path_raw = args.get("style_path")
+    view_path_raw = args.get("view_path")
+    style_path = Path(str(style_path_raw)).expanduser().resolve() if style_path_raw else None
+    view_path = Path(str(view_path_raw)).expanduser().resolve() if view_path_raw else None
+
+    style_dict: dict[str, Any] | None = None
+    view_dict: dict[str, Any] | None = None
+    if style_path is not None:
+        if style_path.is_file():
+            style_dict = json.loads(style_path.read_text(encoding="utf-8"))
+        else:
+            style_dict = {"schema_version": SCHEMA_VERSION}
+    if view_path is not None:
+        if view_path.is_file():
+            view_dict = json.loads(view_path.read_text(encoding="utf-8"))
+        else:
+            view_dict = {"schema_version": SCHEMA_VERSION}
+
+    raw_sel = args.get("selection")
+    selection = [int(x) for x in raw_sel] if isinstance(raw_sel, list) else None
+    if selection is None:
+        sel_file = Path.home() / ".atmos" / "spatial_selection.json"
+        if sel_file.is_file():
+            try:
+                sel_data = json.loads(sel_file.read_text(encoding="utf-8"))
+                if isinstance(sel_data, dict) and isinstance(sel_data.get("indices"), list):
+                    selection = [int(x) for x in sel_data["indices"]]
+            except Exception:
+                pass
+
+    symbols: list[str] | None = None
+    site_labels: list[str] | None = None
+    in_p_opt: Path | None = None
+    if args.get("input_path"):
+        in_p_opt = _resolve_existing_file(args.get("input_path"), "input_path")
+        symbols, site_labels = _load_structure_labels(in_p_opt)
+
+    default_target = "view" if (view_path is not None and style_path is None) else "style"
+    res = apply_patch_expressions(
+        raw_patches,
+        style=style_dict,
+        view=view_dict,
+        selection=selection,
+        symbols=symbols,
+        site_labels=site_labels,
+        default_target=default_target,
+    )
+
+    out_style_path: Path | None = None
+    if res["style_changed"] and res["style"] is not None:
+        target_s = args.get("out_style") or style_path_raw
+        if target_s:
+            out_style_path = Path(str(target_s)).expanduser().resolve()
+            atomic_write_json(out_style_path, res["style"])
+
+    out_view_path: Path | None = None
+    if res["view_changed"] and res["view"] is not None:
+        target_v = args.get("out_view") or view_path_raw
+        if target_v:
+            out_view_path = Path(str(target_v)).expanduser().resolve()
+            atomic_write_json(out_view_path, res["view"])
+
+    sync_written = False
+    if bool(args.get("sync_gui", False)) and in_p_opt is not None:
+        write_live_sync_trigger(
+            in_p_opt,
+            style_path=out_style_path or style_path,
+            view_path=out_view_path or view_path,
+        )
+        sync_written = True
+
+    warnings: list[str] = []
+    for ov in res["atom_overrides"]:
+        if not ov.get("persisted_in_style", False):
+            warnings.append(
+                f"Runtime-only atom override '{ov['prop']}' for indices {ov['indices']} is not persisted in .style.json"
+                + (" (pass 'input_path' with site_labels for site_colors/radii)." if ov["prop"] in ("color", "radius", "finish") else ".")
+            )
+
+    summary: dict[str, Any] = {
+        "ok": True,
+        "changed": res["changed"],
+        "style_path": str(out_style_path) if out_style_path else None,
+        "view_path": str(out_view_path) if out_view_path else None,
+        "atom_overrides": res["atom_overrides"],
+        "sync_gui": sync_written,
+    }
+    if warnings:
+        summary["warnings"] = warnings
+    if out_style_path is None and res["style_changed"]:
+        summary["style"] = res["style"]
+    if out_view_path is None and res["view_changed"]:
+        summary["view"] = res["view"]
+    return [{"type": "text", "text": json.dumps(summary, separators=(",", ":"))}]
 
 
 import re
@@ -253,7 +416,8 @@ def _tool_atmos_render(args: dict[str, Any]) -> list[dict[str, Any]]:
         if val is not None:
             s = str(val).strip()
             if s not in allowed:
-                raise ValueError(f"Invalid '{key}': {s!r} (allowed: {sorted(allowed)})")
+                hint = format_fuzzy_hint(s, sorted(allowed))
+                raise ValueError(f"Invalid '{key}': {s!r} (allowed: {sorted(allowed)}){hint}")
             cmd += [flag, s]
 
     for key, flag in (("style", "--style"), ("view", "--view"), ("background", "--background")):
@@ -344,9 +508,23 @@ def _tool_atmos_validate(args: dict[str, Any]) -> list[dict[str, Any]]:
 _TOOL_DISPATCH = {
     "atmos_look": _tool_atmos_look,
     "atmos_inspect": _tool_atmos_inspect,
+    "atmos_patch": _tool_atmos_patch,
     "atmos_render": _tool_atmos_render,
     "atmos_validate": _tool_atmos_validate,
 }
+_TOOL_SCHEMAS = {str(t["name"]): t.get("inputSchema", {}) for t in MCP_TOOLS}
+
+
+def _check_unknown_tool_args(tool_name: str, tool_args: dict[str, Any]) -> None:
+    schema = _TOOL_SCHEMAS.get(tool_name, {})
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(props, dict):
+        return
+    valid_keys = sorted(props.keys())
+    for k in tool_args.keys():
+        if k not in props:
+            hint = format_fuzzy_hint(str(k), valid_keys)
+            raise ValueError(f"Unknown argument {k!r} for '{tool_name}'{hint}.")
 
 
 def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
@@ -415,12 +593,14 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
             }
         fn = _TOOL_DISPATCH.get(tool_name)
         if fn is None:
+            hint = format_fuzzy_hint(tool_name, sorted(_TOOL_DISPATCH.keys()))
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "error": {"code": -32602, "message": f"Unknown tool: {tool_name}"},
+                "error": {"code": -32602, "message": f"Unknown tool: {tool_name}{hint}"},
             }
         try:
+            _check_unknown_tool_args(tool_name, tool_args)
             with contextlib.redirect_stdout(sys.stderr):
                 content = fn(tool_args)
             return {
@@ -553,7 +733,7 @@ def main(argv: list[str] | None = None) -> int:
     if any(a in ("-h", "--help") for a in args):
         sys.stderr.write(
             "atmos-mcp: Zero-dependency MCP stdio server for ATMOS Studio.\n"
-            "Tools: atmos_look, atmos_inspect, atmos_render, atmos_validate.\n"
+            "Tools: atmos_look, atmos_inspect, atmos_patch, atmos_render, atmos_validate.\n"
             "Connect via MCP client config (run `atmos install-mcp --target print`).\n"
         )
         return 0

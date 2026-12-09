@@ -41,8 +41,6 @@ dependencies = [
     "ase>=3.22",
     "numpy>=1.22",
     "pillow>=9.0",
-    "PySide6>=6.6; python_version < '3.16'",
-    "PyOpenGL>=3.1.7",
 ]
 
 [project.urls]
@@ -52,6 +50,10 @@ Mirror = "https://github.com/dilab-pnu/atmos"
 Issues = "https://github.com/polar2251/atmos-studio/issues"
 
 [project.optional-dependencies]
+gui = [
+    "PySide6>=6.6; python_version < '3.16'",
+    "PyOpenGL>=3.1.7",
+]
 qt = [
     "PySide6>=6.6; python_version < '3.16'",
     "PyOpenGL>=3.1.7",
