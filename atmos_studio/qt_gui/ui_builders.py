@@ -2376,8 +2376,14 @@ class UiBuildersMixin:
         self.atom_popover.toggle_glow_requested.connect(self._toggle_selected_glow)
         self.atom_popover.toggle_poly_requested.connect(lambda: self.chk_polyhedra.toggle())
         self.atom_popover.pin_requested.connect(self._on_popover_pin_requested)
+        self.atom_popover.send_to_agent_requested.connect(
+            lambda: self.emit_reverse_spatial_feedback(copy_to_clipboard=True)
+        )
         self.atom_popover.dismissed.connect(self._dismiss_atom_popover)
         self.atom_popover.hide()
+
+        # Spatial-Native UX floating bars (Live Watch, Ctrl+K Inline, Ghost Diff, A/B/C Variants)
+        self._build_spatial_ux_overlays()
 
         # Floating Status Toast (parented to canvas_stack so loading progress appears over Welcome screen too)
         self.status_toast = QFrame(self.canvas_stack)
@@ -2970,6 +2976,7 @@ class UiBuildersMixin:
             toast.setGeometry(tx, ty, tw, th)
             toast.raise_()
         self._reposition_atom_popover()
+        self._reposition_spatial_ux_overlays(vw, vh, s)
 
     def _reposition_atom_popover(self) -> None:
         pop = getattr(self, "atom_popover", None)
@@ -3295,6 +3302,10 @@ class UiBuildersMixin:
             getattr(self, "key_light_readout", None),
             getattr(self, "welcome_widget", None),
             getattr(self, "atom_popover", None),
+            getattr(self, "live_watch_pill", None),
+            getattr(self, "inline_cmd_bar", None),
+            getattr(self, "ghost_diff_bar", None),
+            getattr(self, "variant_bar", None),
             getattr(self, "viewport", None),
         ]
         custom_list.extend(getattr(self, "_scalable_widgets", []))

@@ -104,6 +104,7 @@ from atmos_studio.qt_gui.ui_builders import (
 )
 from atmos_studio.qt_gui.agent_controller import AgentControllerMixin
 from atmos_studio.qt_gui.scene_controller import SceneControllerMixin
+from atmos_studio.qt_gui.spatial_ux import SpatialUxMixin
 
 __all__ = [
     "AGENT_SLASH_COMMANDS",
@@ -131,6 +132,7 @@ class _WorkerBridge(QObject):
     welcome_cycles_ready = Signal(object)
     ai_done = Signal(int, str, object, str)
     ai_auth_done = Signal(int, object)
+    variants_ready = Signal(int, object)
 
 
 class _WelcomeCyclesWorker:
@@ -323,6 +325,7 @@ class AtomicStudioQtWindow(
     RenderControllerMixin,
     AgentControllerMixin,
     StateHistoryMixin,
+    SpatialUxMixin,
     QMainWindow,
 ):
     """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""
@@ -500,6 +503,8 @@ class AtomicStudioQtWindow(
         self._crop_z_custom: str = "2.0,4.0"
         self._pending_blender_exe: str = ""
         self._prompt_missing_blender = prompt_missing_blender
+        self._init_spatial_ux_state()
+        self._emit_spatial_feedback_to_disk = bool(prompt_missing_blender)
 
         self._bridge = _WorkerBridge(self)
         self._bridge.inspect_done.connect(self._on_inspect_done)
@@ -513,6 +518,7 @@ class AtomicStudioQtWindow(
         self._bridge.welcome_cycles_ready.connect(self._on_welcome_cycles_ready)
         self._bridge.ai_done.connect(self._on_ai_response_done)
         self._bridge.ai_auth_done.connect(self._on_ai_auth_probed)
+        self._bridge.variants_ready.connect(self._on_variants_ready)
 
         self._welcome_cycles_worker = _WelcomeCyclesWorker(
             on_ready=lambda paths: self._bridge.welcome_cycles_ready.emit(paths),
@@ -632,11 +638,13 @@ class AtomicStudioQtWindow(
         _add_shortcut("Ctrl+Shift+Z", self.redo)
         _add_shortcut("Ctrl+R", self._on_render)
         _add_shortcut("Ctrl+C", self._on_shortcut_copy)
-        _add_shortcut("Ctrl+K", self.open_command_palette)
+        _add_shortcut("Ctrl+K", self.toggle_inline_command_bar)
+        _add_shortcut("Ctrl+Shift+P", self.open_command_palette)
+        _add_shortcut("Ctrl+Shift+V", self.toggle_variant_picker)
         _add_shortcut("Ctrl+\\", lambda: self.toggle_inspector(animate=True))
         _add_shortcut("Ctrl+,", self._show_settings_dialog)
         _add_shortcut(Qt.Key.Key_F1, self._show_shortcuts_dialog)
-        _add_shortcut(Qt.Key.Key_Escape, self._clear_selection)
+        _add_shortcut(Qt.Key.Key_Escape, self._on_escape_shortcut)
         for zoom_in_seq in (
             QKeySequence.StandardKey.ZoomIn,
             "Ctrl++",
@@ -663,6 +671,18 @@ class AtomicStudioQtWindow(
     def _focus_is_text_input() -> bool:
         return AtomicStudioQtWindow._is_text_input_widget(QApplication.focusWidget())
 
+    def _on_escape_shortcut(self) -> None:
+        if hasattr(self, "inline_cmd_bar") and not self.inline_cmd_bar.isHidden():
+            self.close_inline_command_bar()
+            return
+        if getattr(self, "_ghost_diff_active", False):
+            self.reject_ghost_diff()
+            return
+        if hasattr(self, "variant_bar") and not self.variant_bar.isHidden():
+            self.close_variant_picker()
+            return
+        self._clear_selection()
+
     def keyPressEvent(self, event: Any) -> None:
         mods = event.modifiers()
         has_cmd_mod = bool(
@@ -670,6 +690,15 @@ class AtomicStudioQtWindow(
         )
         if not has_cmd_mod and not self._focus_is_text_input():
             key = event.key()
+            if getattr(self, "_ghost_diff_active", False):
+                if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                    self.accept_ghost_diff()
+                    event.accept()
+                    return
+                if key == Qt.Key.Key_Space and not event.isAutoRepeat():
+                    self.set_ghost_diff_peek_original(True)
+                    event.accept()
+                    return
             if (
                 key == Qt.Key.Key_Tab
                 and mods == Qt.KeyboardModifier.NoModifier
@@ -739,6 +768,18 @@ class AtomicStudioQtWindow(
                 event.accept()
                 return
         super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event: Any) -> None:
+        if (
+            getattr(self, "_ghost_diff_active", False)
+            and event.key() == Qt.Key.Key_Space
+            and not event.isAutoRepeat()
+            and not self._focus_is_text_input()
+        ):
+            self.set_ghost_diff_peek_original(False)
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
 
     def _detect_blender_initial(self) -> None:
         try:
@@ -828,8 +869,8 @@ class AtomicStudioQtWindow(
             self._rebuild_viewport(reset_camera=not self._use_interactive_cam, trigger_preview=True)
 
     def _poll_live_sync(self) -> None:
-        """Reload structure/style/view if external ``atmos look --sync-gui`` or MCP updated the trigger."""
-        if self._closing or self._busy:
+        """Reload structure/style/view if external ``atmos watch``, ``atmos look --sync-gui``, or MCP updated the trigger."""
+        if self._closing or self._busy or not getattr(self, "_live_sync_enabled", True):
             return
         try:
             from atmos_studio.core.look import live_sync_path
@@ -853,6 +894,7 @@ class AtomicStudioQtWindow(
                     style_override=str(st_p) if st_p and Path(str(st_p)).is_file() else None,
                     view_override=str(vw_p) if vw_p and Path(str(vw_p)).is_file() else None,
                 )
+                self._on_live_sync_external_applied(Path(in_p).name)
         except Exception:
             pass
 
@@ -878,6 +920,12 @@ class AtomicStudioQtWindow(
         except Exception:
             pass
         self._ai_login_watch_id += 1
+        self._variant_req_seq = int(getattr(self, "_variant_req_seq", 0)) + 1
+        if hasattr(self, "live_watch_pill"):
+            try:
+                self.live_watch_pill.stop_timers()
+            except Exception:
+                pass
         if hasattr(self, "welcome_widget") and hasattr(self.welcome_widget, "_timer"):
             self.welcome_widget._timer.stop()
         if hasattr(self, "_welcome_cycles_worker"):

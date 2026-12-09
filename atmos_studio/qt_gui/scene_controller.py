@@ -671,6 +671,14 @@ class SceneControllerMixin:
         self._custom_atom_colors.clear()
         self._custom_atom_materials.clear()
         self._custom_atom_styles.clear()
+        if hasattr(self, "_inline_atom_alphas"):
+            self._inline_atom_alphas.clear()
+        if hasattr(self, "_inline_hidden_atoms"):
+            self._inline_hidden_atoms.clear()
+        if hasattr(self, "_clear_ghost_diff_ui"):
+            self._clear_ghost_diff_ui()
+        if hasattr(self, "close_variant_picker"):
+            self.close_variant_picker()
 
         want_reset = bool(getattr(self, "_reset_display_on_next_inspect", False)) or bool(self._pending_dev_preset_actions)
         self._reset_display_on_next_inspect = False
@@ -3118,6 +3126,17 @@ class SceneControllerMixin:
                     origin=self._structure_cache.get("origin") if has_cell else None,
                 )
                 alphas = [a if keep else 0.0 for a, keep in zip(alphas, mask)]
+        if alphas_override is None:
+            inline_alphas = getattr(self, "_inline_atom_alphas", None)
+            if isinstance(inline_alphas, dict) and inline_alphas:
+                for idx_a, a_val in inline_alphas.items():
+                    if 0 <= int(idx_a) < n:
+                        alphas[int(idx_a)] = max(0.0, min(1.0, float(a_val)))
+            inline_hidden = getattr(self, "_inline_hidden_atoms", None)
+            if isinstance(inline_hidden, set) and inline_hidden:
+                for idx_h in inline_hidden:
+                    if 0 <= int(idx_h) < n:
+                        alphas[int(idx_h)] = 0.0
 
         alphas_changed = self._structure_cache.get("alphas") != alphas
         if alphas_changed:
@@ -3146,6 +3165,10 @@ class SceneControllerMixin:
             self._refresh_atom_list()
         self._update_measurement_label()
         self._refresh_atom_appearance_ui()
+        if hasattr(self, "_refresh_inline_sel_anchor"):
+            self._refresh_inline_sel_anchor(reset_detach=False)
+        if hasattr(self, "emit_reverse_spatial_feedback"):
+            self.emit_reverse_spatial_feedback(copy_to_clipboard=False)
         if trigger_blender:
             self._request_blender_preview()
 
