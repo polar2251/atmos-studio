@@ -466,6 +466,20 @@ class AtomicStudioQtWindow(
         self._inspect_debounce.setSingleShot(True)
         self._inspect_debounce.setInterval(140)
         self._inspect_debounce.timeout.connect(self._schedule_inspect)
+        self._live_sync_mtime: float = 0.0
+        self._live_sync_timer = QTimer(self)
+        self._live_sync_timer.setInterval(750)
+        self._live_sync_timer.timeout.connect(self._poll_live_sync)
+        if prompt_missing_blender:
+            try:
+                from atmos_studio.core.look import live_sync_path
+
+                lsp = live_sync_path()
+                if lsp.is_file():
+                    self._live_sync_mtime = float(lsp.stat().st_mtime)
+            except Exception:
+                pass
+            self._live_sync_timer.start()
 
         self._history = UndoHistory(max_depth=50)
         self._restoring_history: bool = False
@@ -813,6 +827,35 @@ class AtomicStudioQtWindow(
         if changed and self._structure_cache is not None:
             self._rebuild_viewport(reset_camera=not self._use_interactive_cam, trigger_preview=True)
 
+    def _poll_live_sync(self) -> None:
+        """Reload structure/style/view if external ``atmos look --sync-gui`` or MCP updated the trigger."""
+        if self._closing or self._busy:
+            return
+        try:
+            from atmos_studio.core.look import live_sync_path
+
+            lsp = live_sync_path()
+            if not lsp.is_file():
+                return
+            mt = float(lsp.stat().st_mtime)
+            if mt <= self._live_sync_mtime:
+                return
+            self._live_sync_mtime = mt
+            payload = json.loads(lsp.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict) or int(payload.get("pid", -1)) == os.getpid():
+                return
+            in_p = str(payload.get("input") or "").strip()
+            if in_p and Path(in_p).is_file():
+                st_p = payload.get("style")
+                vw_p = payload.get("view")
+                self.open_path(
+                    in_p,
+                    style_override=str(st_p) if st_p and Path(str(st_p)).is_file() else None,
+                    view_override=str(vw_p) if vw_p and Path(str(vw_p)).is_file() else None,
+                )
+        except Exception:
+            pass
+
     def closeEvent(self, event: Any) -> None:
         self._closing = True
         app = QApplication.instance()
@@ -821,7 +864,7 @@ class AtomicStudioQtWindow(
                 app.removeEventFilter(self)
             except Exception:
                 pass
-        for tmr_attr in ("_key_preview_timer", "_inspect_debounce", "_iso_reextract_timer", "_traj_play_timer", "_inspector_anim", "_tab_fade_anim"):
+        for tmr_attr in ("_key_preview_timer", "_inspect_debounce", "_iso_reextract_timer", "_traj_play_timer", "_inspector_anim", "_tab_fade_anim", "_live_sync_timer"):
             tmr = getattr(self, tmr_attr, None)
             if tmr is not None:
                 try:

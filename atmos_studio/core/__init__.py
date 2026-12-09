@@ -43,6 +43,12 @@ from atmos_studio.core.config import (
 )
 from atmos_studio.core.diagnostics import classify_system, diagnose_structure
 from atmos_studio.core.history import UndoHistory
+from atmos_studio.core.look import (
+    build_auto_style,
+    live_sync_path,
+    run_look,
+    write_live_sync_trigger,
+)
 from atmos_studio.core.measurements import (
     auto_detect_adsorbate_indices,
     compute_adsorbate_spotlight_alphas,
@@ -132,6 +138,7 @@ __all__ = [
     "apply_iso_spec_overrides",
     "auto_detect_adsorbate_indices",
     "build_ai_prompt",
+    "build_auto_style",
     "build_bug_report_payload",
     "build_render_cli_args",
     "check_provider_auth",
@@ -161,6 +168,9 @@ __all__ = [
     "extract_recommended_alt_model",
     "find_neighbor_atoms",
     "format_input_display",
+    "live_sync_path",
+    "run_look",
+    "write_live_sync_trigger",
     "gui_session_path",
     "infer_volumetric_format",
     "inspect_structure_summary",

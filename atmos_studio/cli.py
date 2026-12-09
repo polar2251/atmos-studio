@@ -1036,6 +1036,10 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         "companion_style": str(comp_style) if comp_style.is_file() else None,
         "companion_view": str(comp_view) if comp_view.is_file() else None,
     }
+    if getattr(args, "check", False):
+        from atmos_studio.core.diagnostics import diagnose_structure
+
+        info["diagnostics"] = diagnose_structure(payload)
     if getattr(args, "json", False):
         print(json.dumps(info, indent=2))
     else:
@@ -1059,6 +1063,67 @@ def cmd_inspect(args: argparse.Namespace) -> int:
             )
         if info["companion_style"] or info["companion_view"]:
             print(f"  companions: style={info['companion_style']} view={info['companion_view']}")
+        diag = info.get("diagnostics")
+        if isinstance(diag, dict):
+            print(f"  diagnostics: status={diag['status']} class={diag['system_class']} issues={len(diag.get('issues', []))}")
+            for it in diag.get("issues", []):
+                print(f"    [{it['severity'].upper()}] {it['code']}: {it['fix_hint']}")
+    return 0
+
+
+def cmd_look(args: argparse.Namespace) -> int:
+    """Headless semantic visual inspection with 2x2 physics-annotated contact sheet."""
+    from atmos_studio.core.look import run_look
+
+    focus_list: list[int] | None = None
+    raw_focus = getattr(args, "focus", None)
+    if raw_focus:
+        focus_list = []
+        for tok in str(raw_focus).replace(";", ",").split(","):
+            tok_s = tok.strip()
+            if not tok_s:
+                continue
+            if "-" in tok_s and tok_s.count("-") == 1:
+                a_s, b_s = tok_s.split("-", 1)
+                if a_s.strip().isdigit() and b_s.strip().isdigit():
+                    lo, hi = int(a_s.strip()), int(b_s.strip())
+                    focus_list.extend(range(min(lo, hi), max(lo, hi) + 1))
+                    continue
+            try:
+                focus_list.append(int(tok_s))
+            except ValueError:
+                print(f"ERROR: invalid --focus atom index {tok_s!r} (expected integer or lo-hi range)", file=sys.stderr)
+                return 2
+
+    res = run_look(
+        args.input,
+        out_png=args.out,
+        auto_style=not bool(getattr(args, "no_auto", False)),
+        check=not bool(getattr(args, "no_check", False)),
+        layout=str(getattr(args, "layout", "2x2")),
+        size=int(getattr(args, "size", 768)),
+        view=str(getattr(args, "view", "iso")),
+        focus_atoms=focus_list,
+        style_path=getattr(args, "style", None),
+        save_style=getattr(args, "save_style", None),
+        save_view=getattr(args, "save_view", None),
+        replicate=tuple(getattr(args, "replicate", [1, 1, 1])),
+        index=getattr(args, "index", "-1"),
+        type_map=getattr(args, "type_map", None),
+        fmt=getattr(args, "format", None),
+        lammps_style=getattr(args, "lammps_style", None),
+        no_wrap=bool(getattr(args, "no_wrap", False)),
+        sync_gui=bool(getattr(args, "sync_gui", False)),
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(res, separators=(",", ":")))
+    else:
+        diag = res.get("diagnostics") or {}
+        st = diag.get("status", "ok").upper()
+        print(f"[{st}] {res['image']} ({res['size'][0]}x{res['size'][1]}, {res['elapsed_ms']} ms, class={res['system_class']})")
+        for it in diag.get("issues", []):
+            print(f"  [{it['severity'].upper()}] {it['code']}: {it['fix_hint']}")
+        print(f"  next: {res['recommended_render_cmd']}")
     return 0
 
 
@@ -2599,8 +2664,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_insp.add_argument("--replicate", nargs=3, type=int, default=[1, 1, 1], metavar=("NX", "NY", "NZ"))
     p_insp.add_argument("--no-wrap", action="store_true")
     p_insp.add_argument("--index", default="-1")
+    p_insp.add_argument("--check", action="store_true", help="Include deterministic PBC physics diagnostics")
     p_insp.add_argument("--json", action="store_true", help="Output structured JSON metadata")
     p_insp.set_defaults(func=cmd_inspect)
+
+    p_look = sub.add_parser(
+        "look",
+        help="Render a fast headless 2x2 physics-annotated contact sheet + compact diagnostics",
+    )
+    p_look.add_argument("input", type=Path, help="Input structure file or neutral JSON")
+    p_look.add_argument("-o", "--out", type=Path, default=None, help="Output PNG path (default: <stem>_look.png)")
+    p_look.add_argument("--auto", action="store_true", default=True, help="Auto-select representation by system class (default)")
+    p_look.add_argument("--no-auto", action="store_true", help="Use default style instead of auto-detected representation")
+    p_look.add_argument("--check", action="store_true", default=True, help="Run PBC physics checks and paint markers (default)")
+    p_look.add_argument("--no-check", action="store_true", help="Skip physics diagnostics overlay")
+    p_look.add_argument("--layout", choices=["2x2", "single"], default="2x2", help="Contact sheet layout (default: 2x2)")
+    p_look.add_argument("--size", type=int, default=768, help="Output image width/height in pixels (256..2048, default: 768)")
+    p_look.add_argument("--view", default="iso", help="View preset when --layout single (default: iso)")
+    p_look.add_argument("--focus", default=None, help="Comma-separated atom indices or ranges for Focus Zoom (e.g. 14,64 or 64-65)")
+    p_look.add_argument("--style", type=Path, default=None, help="Explicit .style.json override")
+    p_look.add_argument("--save-style", type=Path, default=None, help="Write schema-v1.0 .style.json used for rendering")
+    p_look.add_argument("--save-view", type=Path, default=None, help="Write schema-v1.0 .view.json matching the Iso/Single camera")
+    p_look.add_argument("--format", default=None)
+    p_look.add_argument("--type-map", default=None)
+    p_look.add_argument("--lammps-style", default=None)
+    p_look.add_argument("--replicate", nargs=3, type=int, default=[1, 1, 1], metavar=("NX", "NY", "NZ"))
+    p_look.add_argument("--no-wrap", action="store_true")
+    p_look.add_argument("--index", default="-1")
+    p_look.add_argument("--sync-gui", action="store_true", help="Notify an open ATMOS desktop window to reload this view")
+    p_look.add_argument("--json", action="store_true", help="Emit compact single-line JSON summary")
+    p_look.set_defaults(func=cmd_look)
 
     p_conv = sub.add_parser("convert", help="Convert structure file to neutral JSON via ASE")
     p_conv.add_argument("input", type=Path)
