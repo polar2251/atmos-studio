@@ -16,19 +16,16 @@ import os
 from pathlib import Path
 import tempfile
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from PIL import Image, ImageDraw
 
 from atmos_studio.core.diagnostics import classify_system, diagnose_structure
 from atmos_studio.core.schema import SCHEMA_VERSION, validate_style_dict, validate_view_dict
-from atmos_studio.viewport3d import (
-    ViewportScene,
-    _load_overlay_font,
-    atom_label,
-    preset_to_quat,
-)
+
+if TYPE_CHECKING:
+    from PIL import Image, ImageDraw
+    from atmos_studio.viewport3d import ViewportScene
 
 
 def _load_builtin_style(name: str = "default") -> dict[str, Any]:
@@ -193,8 +190,10 @@ def _render_borderless_tile(
     scene: ViewportScene,
     tile_w: int,
     tile_h: int,
-) -> tuple[Image.Image, int, int]:
+) -> tuple[Any, int, int]:
     """Render ``scene`` into an exact ``tile_w x tile_h`` RGBA image matching ``project_point_px``."""
+    from PIL import Image
+
     pad_req = 14
     cw = tile_w + pad_req
     ch = tile_h + pad_req
@@ -294,7 +293,7 @@ def _draw_pill(
 
 
 def _overlay_physics_markers(
-    tile: Image.Image,
+    tile: Any,
     scene: ViewportScene,
     fw_i: int,
     fh_i: int,
@@ -303,8 +302,11 @@ def _overlay_physics_markers(
     panel_title: str,
     is_side_panel: bool = False,
     show_labels: bool = False,
-) -> Image.Image:
+) -> Any:
     """Paint deterministic physics diagnostic rings, lines, brackets, and title pill on ``tile``."""
+    from PIL import Image, ImageDraw
+    from atmos_studio.viewport3d import _load_overlay_font, atom_label
+
     tw, th = tile.size
     ox = (tw - fw_i) * 0.5
     oy = (th - fh_i) * 0.5
@@ -450,12 +452,15 @@ def _overlay_physics_markers(
 
 
 def _draw_status_banner(
-    canvas: Image.Image,
+    canvas: Any,
     diag: dict[str, Any] | None,
     formula: str,
     n_atoms: int,
     banner_h: int,
 ) -> None:
+    from PIL import ImageDraw
+    from atmos_studio.viewport3d import _load_overlay_font
+
     w, h = canvas.size
     y0 = h - banner_h
     draw = ImageDraw.Draw(canvas, "RGBA")
@@ -533,6 +538,9 @@ def run_look(
     sync_gui: bool = False,
 ) -> dict[str, Any]:
     """Execute semantic visual inspection and return compact JSON metadata + image path."""
+    from PIL import Image, ImageDraw
+    from atmos_studio.viewport3d import ViewportScene, preset_to_quat
+
     t_start = time.perf_counter()
     in_path = Path(input_path).expanduser().resolve()
     if not in_path.is_file():

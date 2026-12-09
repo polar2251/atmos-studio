@@ -15,12 +15,15 @@ import numpy as np
 
 from atmos_studio.core.measurements import summarize_structure_geometry
 from atmos_studio.elements import COVALENT_RADII, METAL_ELEMENTS, TRANSITION_METALS
-from atmos_studio.viewport3d import atom_label, compute_cell_parameters
 
-try:
-    from scipy.spatial import cKDTree as _cKDTree
-except Exception:  # pragma: no cover - optional acceleration
-    _cKDTree = None
+
+def _get_ckdtree() -> Any:
+    try:
+        from scipy.spatial import cKDTree
+
+        return cKDTree
+    except Exception:  # pragma: no cover - optional acceleration
+        return None
 
 
 _DEFAULT_COVALENT_RADIUS = 1.50
@@ -250,9 +253,10 @@ def _find_periodic_pairs(
     aug_orig = np.concatenate(aug_orig_chunks)
     aug_shift = np.vstack(aug_shift_chunks)
 
-    if _cKDTree is not None:
-        tree_base = _cKDTree(base_pos)
-        tree_aug = _cKDTree(aug_pos)
+    ckdtree_cls = _get_ckdtree()
+    if ckdtree_cls is not None:
+        tree_base = ckdtree_cls(base_pos)
+        tree_aug = ckdtree_cls(aug_pos)
         sparse = tree_base.sparse_distance_matrix(tree_aug, max_distance=cutoff, output_type="coo_matrix")
         rows = sparse.row.astype(np.int64)
         cols = sparse.col.astype(np.int64)
@@ -338,6 +342,8 @@ def diagnose_structure(
     with ``status`` (``"ok" | "warn" | "error"``), ``system_class``, ``issues``, and
     compact geometry context.
     """
+    from atmos_studio.viewport3d import atom_label, compute_cell_parameters
+
     symbols = [str(s) for s in neutral.get("symbols", [])]
     try:
         raw_pos = np.asarray(neutral.get("positions", []), dtype=np.float64)

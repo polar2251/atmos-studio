@@ -9,25 +9,19 @@ description: >-
 
 # ATMOS — Declarative Visual-Loop & Studio Agent Skill
 
-One declarative toolkit (`atmos-studio`) powers headless CLI/MCP agents and the 60 Hz PySide6 + OpenGL 3.3 desktop studio with OpenGL↔Cycles geometric parity (`IoU >= 0.97`). See sibling `REFERENCE.md` for exhaustive CLI flags and strict v1.0 schema tables.
+Declarative atomistic toolkit (`atmos-studio`) for headless CLI/MCP agents and the PySide6 + OpenGL 3.3 desktop studio with OpenGL↔Cycles parity (`IoU >= 0.97`). Full flag/schema tables live in sibling `REFERENCE.md`.
 
----
+## 1. Four-Verb Agent Workflow
 
-## 1. Four-Verb Agent Workflow (Prefer Macro Over Scripting)
-
-1. **Visual + Physics Check (1 call, <200 ms, no Blender needed)**:
+1. **Visual + Physics Check (<200 ms, no Blender)**:
    `atmos look <input> --auto --check --json --save-style s.style.json --save-view v.view.json`
-   - Renders a 768×768 2×2 contact sheet (`Top (c) | Side (a) | Iso | Focus Zoom`) with deterministic PBC physics markers (crimson `CLASH`, amber `VACUUM_THIN` / `FLOATING_ATOM` / `ADSORBATE_BURIED` / `WRAP_SPLIT` / `FORCE_SPIKE`) + ~120-token JSON diagnostics. Add `--sync-gui` to mirror into an open desktop window.
-2. **Metadata-Only Check (no image)**: `atmos inspect <input> --check --json`
-3. **Strict Schema Validation**: `atmos validate <files...> --strict` (`"schema_version": "1.0"` required)
-4. **Publication Cycles Render**: `atmos render <input> [--style s.style.json] [--view v.view.json] [flags] -o out.png`
+   - 768×768 2×2 contact sheet (`Top|Side|Iso|Focus`) with PBC physics markers (`CLASH`, `VACUUM_THIN`, `FLOATING_ATOM`, `ADSORBATE_BURIED`, `WRAP_SPLIT`, `FORCE_SPIKE`) + ~120-tok JSON. Add `--sync-gui` to mirror into an open GUI.
+2. **Metadata Check**: `atmos inspect <input> --check --json`
+3. **Schema Check**: `atmos validate <files...> --strict` (`"schema_version": "1.0"`)
+4. **Cycles Render**: `atmos render <input> [--style s.style.json] [--view v.view.json] [flags] -o out.png`
 
-### Zero-Dependency MCP Server (`atmos mcp` / `atmos-mcp`)
-Run `atmos install-mcp --target print` to register 4 compact tools:
-- `atmos_look`: 2×2 physics-annotated PNG + diagnostics JSON.
-- `atmos_inspect`: Metadata + PBC diagnostics JSON (no image).
-- `atmos_render`: Publication Cycles PNG from declarative flags/JSON.
-- `atmos_validate`: Strict v1.0 `.style.json` / `.view.json` validator.
+### Zero-Dep MCP (`atmos mcp` / `atmos-mcp`, `atmos install-mcp --target print`)
+Tools: `atmos_look` (2×2 PNG + JSON), `atmos_inspect` (JSON), `atmos_render` (Cycles PNG), `atmos_validate` (v1.0 schema).
 
 ---
 
@@ -47,12 +41,13 @@ Respond with **ONLY one valid JSON object** (no markdown prose outside JSON):
 ```
 - Read exact 0-based indices from `geometry` (`adsorbate_indices`, `substrate_top_z`, `nearest_adsorbate_substrate_contacts`, `adsorbate_internal_bonds`); never guess atom IDs.
 - Prefer `"cli"` (`atmos render ...` omitting input and `-o` to update live scene in 1 undoable step). Use `"style"` / `"view"` for v1.0 partial merges (`schema_version: "1.0"`).
-- UI `"actions"`: `select_atoms`, `set_annotations`, `set_opacity`, `set_polyhedra`, `set_bonds_style`, `set_element_colors`, `set_light_source`, `set_dof`, `set_camera`, `set_material`, `set_lighting`, `set_render_settings`, `set_isosurface`, `set_display`, `step_trajectory`, `load_sample`, `undo`, `redo`, `copy_image`, `render_high_res`, `render_top_side`.
+- UI `"actions"`: `select_atoms`, `set_annotations` (`"kind": "distance"|"angle"|"tilt"|"dihedral"|"caption"`), `set_opacity`, `set_polyhedra`, `set_bonds_style`, `set_element_colors`, `set_light_source`, `set_dof`, `set_camera`, `set_material`, `set_lighting`, `set_render_settings`, `set_isosurface`, `set_display`, `step_trajectory`, `load_sample` (`"li2mno3_specimen"|"co_pt111_chgdiff"|"co_pt111_mlip_forces"|"con4_sac"|"neb_diffusion"|"cu_bulk"`), `undo`, `redo`, `copy_image`, `render_high_res`, `render_top_side`.
+- **v1.0 Schema keys** (full reference in `REFERENCE.md`): `overlays` (`"axes"`, `"scale_bar"`, `"legend"`, `"labels"`), `world`, `dof_enabled`, `annotations[].kind`.
 - **Backdrop rule**: Never emit `--background`, `backdrop`, or `save_bg` unless explicitly requested.
 
 ---
 
-## 4. Core Publication Recipes
+## 4. Domain Publication Recipes
 
 - **Differential Charge Density (`Δρ` `.cube` / `CHGCAR`)**:
   `atmos render 04_co_pt111_chgdiff.cube --isosurface 04_co_pt111_chgdiff.cube --isovalue 0.015 --iso-dual --iso-pos-color "#2B8C9E" --iso-neg-color "#A63A50" --iso-alpha 0.48 --iso-style translucent --focus-element C --dof-blur 0.45`

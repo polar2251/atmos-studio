@@ -1378,7 +1378,8 @@ class TestAtmosStudio(unittest.TestCase):
             custom_dest = Path(tmp) / "custom_skills"
             dest_paths = install_agent_skills(dest_dir=custom_dest)
             self.assertTrue((custom_dest / "atmos" / "SKILL.md").is_file())
-            self.assertEqual(len(dest_paths), 2)
+            self.assertTrue((custom_dest / "atmos" / "REFERENCE.md").is_file())
+            self.assertEqual(len(dest_paths), 3)
 
     def test_inspect_command_and_extended_render_cli_flags(self) -> None:
         import io
