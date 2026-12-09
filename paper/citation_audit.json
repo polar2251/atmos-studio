@@ -1,0 +1,590 @@
+{
+  "manuscript": "paper/manuscript.md",
+  "audit_date": "2026-12-09",
+  "unresolved_count": 0,
+  "discrepancies": [],
+  "summary": {
+    "references_total": 26,
+    "references_correct": 26,
+    "references_discrepant": 0,
+    "unresolved_count": 0,
+    "matched_sources": {
+      "crossref": 20,
+      "web_search": 5,
+      "openalex": 1
+    },
+    "claims_total": 112,
+    "claims_supported": 7,
+    "claims_unsupported": 0,
+    "claims_no_fulltext": 105
+  },
+  "supported_claim_checks": [
+    {
+      "ref_id": "ref-5",
+      "claim": "Avogadro",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "Background: The Avogadro project has developed an advanced molecule editor and visualizer designed for cross-platform use in computational chemistry, molecular modeling, bioinformatics, materials science, and related areas. It offers flexible, high quality rendering, and a powerful plugin architecture. Typical uses include building molecular structures, formatting input files, and analyzing output of a wide variety of computational chemistry packages. By using the CML file format as its native document type, Avogadro seeks to enhance the semantic accessibility of chemical data types. Results: The work presented here details the Avogadro library, which is a framework providing a code library and application programming interface (API) with three-dimensional visualization capabilities; and has direct applications to research and education in the fields of chemistry, physics, materials science, and biology. The Avogadro application provides a rich graphical interface using dynamically loaded plugins through the library itself. The application and library can each be extended by implementing a plugin module in C++ or Python to explore different visualization techniques, build/manipulate molecular structures, and interact with other programs. We describe some example extensions, one which uses a genetic algorithm to find stable crystal structures, and one which interfaces with the PackMol program to create packed, solvated structures for molecular dynamics simulations. The 1.0 release series of Avogadro is the main focus of the results discussed here. Conclusions: Avogadro offers a semantic chemical builder and platform for visualization and analysis. For users, it offers an easy-to-use builder, integrated support for downloading from common databases such as PubChem and the Protein Data Bank, extracting chemical data from a wide variety of formats, including computational chemistry output, and native, semantic support for the CML file format. For developers, it can be easily extended via a powerful plugin mechanism to support new features in organic chemistry, inorganic complexes, drug design, materials, biomolecules, and simulations. Avogadro is freely available under an open-source license from http://avogadro.openmolecules.net.",
+        "Avogadro has grown over its first six years to become an important tool for building, editing, visualizing, and analyzing chemical and molecular data."
+      ]
+    },
+    {
+      "ref_id": "ref-5",
+      "claim": "Avogadro is an interactive desktop viewer.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "The Avogadro::Tool base class provides the interface for all interactive tools, focusing principally on mouse and keyboard interaction with Avogadro.",
+        "The Qt toolkit gives Avogadro a native look and feel on the three major supported operating systems—Linux, Apple Mac OS X, and Microsoft Windows.",
+        "The basic functionality expected in a molecular builder and viewer has been implemented, along with several less common features.",
+        "Visualization The Avogadro application uses OpenGL to render molecular representations to the screen interactively."
+      ]
+    },
+    {
+      "ref_id": "ref-5",
+      "claim": "Avogadro provides hardware-accelerated exploration.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "The navigation tool provides basic scene navigation, implementing rotation,panning, tilting, and zooming support.",
+        "Visualization The Avogadro application uses OpenGL to render molecular representations to the screen interactively.",
+        "OpenGL offers a high-level, cross-platform API for rendering three-dimensional images using hardware accelerated graphics.",
+        "If the user’s graphics card is capable, these programs can be loaded at runtime and used to great effect to visualize structure."
+      ]
+    },
+    {
+      "ref_id": "ref-13",
+      "claim": "NumPy",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "NumPy is the primary array programming library for the Python language.",
+        "NumPy is a community-developed, open-source library, which provides a multidimensional Python array object along with array-aware functions that operate on it."
+      ]
+    },
+    {
+      "ref_id": "ref-17",
+      "claim": "SciPy",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "39A list of members and affiliations appears at the end of the paper. *e-mail: scipy.articles@gmail.com SciPy is a library of numerical routines for the Python programming language that provides fundamental building blocks for modeling and solving scientific problems.",
+        "Ribeiro 36, Fabian Pedregosa37, Paul van Mulbregt 38 and SciPy 1.0 Contributors39 SciPy is an open-source scientific computing library for the Python programming language."
+      ]
+    },
+    {
+      "ref_id": "ref-17",
+      "claim": "scipy.spatial.cKDTree",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "The scipy.spatial.ckdtree module, which implements a space-partitioning data structure that organizes points in k-dimensional space, was rewritten in C++ with templated classes.",
+        "For example, in Fig. 3 we illustrate the improvement of scipy.spatial. cKDTree.query over roughly nine years of project history.",
+        "At the codebase level, the binned_statistic functionality is one such cross-project contribution: it was initially developed in cKDTree introduced cKDTree fully cythonized cKDTree rewritten in C++ SciPy 1.0 released Execution time (s) 1.0 0.1 0.01 0.001 Commit date 2009 2010 2011 2012 2013 2014 2018 m = 16 m = 8 m = 3 2015 2016 2017 Fig. 3 | Results of the scipy.spatial.cKDTree.query benchmark from the introduction of cKDTree to the release of SciPy 1.0."
+      ]
+    },
+    {
+      "ref_id": "ref-17",
+      "claim": "scipy.spatial.cKDTree performs neighbor search.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "The scipy.spatial.ckdtree module, which implements a space-partitioning data structure that organizes points in k-dimensional space, was rewritten in C++ with templated classes.",
+        "In 2013, the time complexity of the k-nearest-neighbor search from cKDTree.query was approximately loglinear68, consistent with its formal description69.",
+        "For example, in Fig. 3 we illustrate the improvement of scipy.spatial. cKDTree.query over roughly nine years of project history.",
+        "At the codebase level, the binned_statistic functionality is one such cross-project contribution: it was initially developed in cKDTree introduced cKDTree fully cythonized cKDTree rewritten in C++ SciPy 1.0 released Execution time (s) 1.0 0.1 0.01 0.001 Commit date 2009 2010 2011 2012 2013 2014 2018 m = 16 m = 8 m = 3 2015 2016 2017 Fig. 3 | Results of the scipy.spatial.cKDTree.query benchmark from the introduction of cKDTree to the release of SciPy 1.0.",
+        "The benchmark generates a k-d tree from uniformly distributed points in an m-dimensional unit hypercube, then finds the nearest (Euclidean) neighbor in the tree for each of 1,000 query points."
+      ]
+    }
+  ],
+  "references": [
+    {
+      "ref_id": "ref-1",
+      "title": "The atomic simulation environment—a Python library for working with atoms",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1088/1361-648x/aa680e",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1088/1361-648x/aa680e"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 6,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 6
+      }
+    },
+    {
+      "ref_id": "ref-2",
+      "title": "Python Materials Genomics (pymatgen): A robust, open-source python library for materials analysis",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1016/j.commatsci.2012.10.028",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1016/j.commatsci.2012.10.028"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 6,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 6
+      }
+    },
+    {
+      "ref_id": "ref-3",
+      "title": "VESTA 3 for three-dimensional visualization of crystal, volumetric and morphology data",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1107/s0021889811038970",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1107/s0021889811038970"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 12,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 12
+      }
+    },
+    {
+      "ref_id": "ref-4",
+      "title": "Visualization and analysis of atomistic simulation data with OVITO–the Open Visualization Tool",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1088/0965-0393/18/1/015012",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1088/0965-0393/18/1/015012"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 12,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 12
+      }
+    },
+    {
+      "ref_id": "ref-5",
+      "title": "Avogadro: an advanced semantic chemical editor, visualization, and analysis platform",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1186/1758-2946-4-17",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1186/1758-2946-4-17"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 3,
+        "supported": 3,
+        "unsupported": 0,
+        "no_fulltext": 0
+      }
+    },
+    {
+      "ref_id": "ref-6",
+      "title": "VMD: Visual molecular dynamics",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1016/0263-7855(96)00018-5",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1016/0263-7855(96)00018-5"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 12,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 12
+      }
+    },
+    {
+      "ref_id": "ref-7",
+      "title": "UCSF ChimeraX: Structure visualization for researchers, educators, and developers",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1002/pro.3943",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1002/pro.3943"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 13,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 13
+      }
+    },
+    {
+      "ref_id": "ref-8",
+      "title": "Jmol – a paradigm shift in crystallographic visualization",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1107/s0021889810030256",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1107/s0021889810030256"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 3,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 3
+      }
+    },
+    {
+      "ref_id": "ref-9",
+      "title": "The PyMOL Molecular Graphics System",
+      "status": "CORRECT",
+      "matched_source": "web_search",
+      "crossref_doi": null,
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://pymol.org/"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 3,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 3
+      }
+    },
+    {
+      "ref_id": "ref-10",
+      "title": "Blender - a 3D modelling and rendering package",
+      "status": "CORRECT",
+      "matched_source": "web_search",
+      "crossref_doi": null,
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://www.blender.org"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 2,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 2
+      }
+    },
+    {
+      "ref_id": "ref-11",
+      "title": "BradyAJohnston/MolecularNodes: v520.3.0",
+      "status": "CORRECT",
+      "matched_source": "web_search",
+      "crossref_doi": null,
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.5281/zenodo.6540846"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 11,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 11
+      }
+    },
+    {
+      "ref_id": "ref-12",
+      "title": "Beautiful Atoms (batoms)",
+      "status": "CORRECT",
+      "matched_source": "web_search",
+      "crossref_doi": null,
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://github.com/beautiful-atoms/beautiful-atoms"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 12,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 12
+      }
+    },
+    {
+      "ref_id": "ref-13",
+      "title": "Array programming with NumPy",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1038/s41586-020-2649-2",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1038/s41586-020-2649-2"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 1,
+        "supported": 1,
+        "unsupported": 0,
+        "no_fulltext": 0
+      }
+    },
+    {
+      "ref_id": "ref-14",
+      "title": "GPU-Based Ray-Casting of Quadratic Surfaces",
+      "status": "CORRECT",
+      "matched_source": "web_search",
+      "crossref_doi": null,
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.2312/spbg/spbg06/059-065"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 0,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 0
+      }
+    },
+    {
+      "ref_id": "ref-15",
+      "title": "2D Polyhedral Bounds of a Clipped, Perspective-Projected 3D Sphere",
+      "status": "CORRECT",
+      "matched_source": "openalex",
+      "crossref_doi": null,
+      "openalex_id": "W2184973144",
+      "arxiv_id": null,
+      "source_urls": [
+        "https://openalex.org/W2184973144"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 0,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 0
+      }
+    },
+    {
+      "ref_id": "ref-16",
+      "title": "Ambient Occlusion and Edge Cueing for Enhancing Real Time Molecular Visualization",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1109/tvcg.2006.115",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1109/tvcg.2006.115"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 1,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 1
+      }
+    },
+    {
+      "ref_id": "ref-17",
+      "title": "SciPy 1.0: fundamental algorithms for scientific computing in Python",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1038/s41592-019-0686-2",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1038/s41592-019-0686-2"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 3,
+        "supported": 3,
+        "unsupported": 0,
+        "no_fulltext": 0
+      }
+    },
+    {
+      "ref_id": "ref-18",
+      "title": "Marching cubes: A high resolution 3D surface construction algorithm",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1145/37401.37422",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1145/37401.37422"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 1,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 1
+      }
+    },
+    {
+      "ref_id": "ref-19",
+      "title": "Efficient iterative schemes for ab initio total-energy calculations using a plane-wave basis set",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1103/physrevb.54.11169",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1103/physrevb.54.11169"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 3,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 3
+      }
+    },
+    {
+      "ref_id": "ref-20",
+      "title": "Unveiling the Local Strain-Induced Structural Degradation Mechanisms in Li Excess Manganese Cathodes",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1021/acs.chemmater.4c01879",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1021/acs.chemmater.4c01879"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 1,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 1
+      }
+    },
+    {
+      "ref_id": "ref-21",
+      "title": "Covalent radii revisited",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1039/b801115j",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1039/b801115j"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 1,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 1
+      }
+    },
+    {
+      "ref_id": "ref-22",
+      "title": "van der Waals Volumes and Radii",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1021/j100785a001",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1021/j100785a001"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 1,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 1
+      }
+    },
+    {
+      "ref_id": "ref-23",
+      "title": "Consistent van der Waals Radii for the Whole Main Group",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1021/jp8111556",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1021/jp8111556"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 1,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 1
+      }
+    },
+    {
+      "ref_id": "ref-24",
+      "title": "A cartography of the van der Waals territories",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1039/c3dt50599e",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1039/c3dt50599e"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 1,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 1
+      }
+    },
+    {
+      "ref_id": "ref-25",
+      "title": "Unveiling the critical role of strain-induced local structure changes in Co–N4 single-atom catalysts for enhanced oxygen reduction and evolution reactions",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1039/d5nr04959h",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1039/d5nr04959h"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 1,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 1
+      }
+    },
+    {
+      "ref_id": "ref-26",
+      "title": "Unveiling the atomic scale synthesis dynamics of lithium thiophosphate electrolytes via machine learning interatomic potentials",
+      "status": "CORRECT",
+      "matched_source": "crossref",
+      "crossref_doi": "10.1016/j.cej.2026.183130",
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://doi.org/10.1016/j.cej.2026.183130"
+      ],
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 2,
+        "supported": 0,
+        "unsupported": 0,
+        "no_fulltext": 2
+      }
+    }
+  ]
+}
