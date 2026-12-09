@@ -31,8 +31,27 @@ Validates `.style.json` and `.view.json` files (or glob patterns) against `style
 atmos validate --strict examples/dilab_specimens/*/*.json
 ```
 
-### `atmos inspect <input> [--json] [--replicate NX NY NZ] [--type-map MAP]`
-Prints chemical formula, atom counts, `site_label` tags, unit cell lengths/angles, Z bounds, available `vectors` keys, volumetric grid metadata (`grid_shape`, `value_range`, `voxel_size`, `channels`), and detected companion `.style.json` / `.view.json` paths.
+### `atmos look <input> [options]`
+Headlessly renders a physics-annotated `768×768` 2×2 contact sheet (`Top`, `Side`, `Isometric`, `Auto-Focus`) and emits a compact ~120-token PBC physics diagnostics JSON (`CLASH`, `VACUUM_THIN`, `WRAP_SPLIT`, `FLOATING_ATOM`, `ADSORBATE_BURIED`, `FORCE_SPIKE`, `CELL_DEGENERATE`, `CELL_DISTORTED`, `NON_FINITE_COORD`).
+
+| Flag | Description |
+|---|---|
+| `--auto` | Auto-classify domain (`slab_adsorbate`, `slab`, `oxide_crystal`, `bulk_crystal`, `molecule`, `volumetric`) and choose camera/style presets |
+| `--check` | Run deterministic 27-image PBC physics diagnostics and draw clash/vacuum/focus overlays |
+| `--layout <2x2\|single>` | 2×2 multi-view contact sheet (default) or single-panel render (`--view iso\|side-oblique\|a\|b\|c`) |
+| `--size N` | Output image side length in pixels (`256`–`2048`, default `768`) |
+| `--focus IDX...` | Explicit 0-based atom indices for the Auto-Focus zoom panel |
+| `-o, --out FILE.png` | Output PNG path (defaults to `<stem>_look.png`) |
+| `--save-style FILE` / `--save-view FILE` | Export schema-validated `.style.json` / `.view.json` sidecars |
+| `--sync-gui` | Atomically write `~/.atmos/live_sync.json` so an open `atmos gui` window follows the scene |
+| `--json` | Print compact structured diagnostics JSON to stdout |
+
+### `atmos mcp` / `atmos-mcp` & `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command BIN]`
+- `atmos mcp` (also installed as `atmos-mcp`): Starts the zero-dependency JSON-RPC 2.0 Model Context Protocol (`MCP`) stdio server exposing four declarative tools (`atmos_look`, `atmos_inspect`, `atmos_render`, `atmos_validate`; `644` total schema tokens).
+- `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command atmos-mcp]`: Prints the JSON config snippet (default `print`) or registers the MCP server for the selected coding agent.
+
+### `atmos inspect <input> [--check] [--json] [--replicate NX NY NZ] [--type-map MAP]`
+Prints chemical formula, atom counts, `site_label` tags, unit cell lengths/angles, Z bounds, available `vectors` keys, volumetric grid metadata (`grid_shape`, `value_range`, `voxel_size`, `channels`), detected companion `.style.json` / `.view.json` paths, and (with `--check`) deterministic PBC physics diagnostics.
 
 ### `atmos convert <input> -o <output.json> [--replicate NX NY NZ] [--no-wrap] [--index IDX]`
 Converts any ASE-supported structure (and embedded `forces`, `momenta`, `magmoms`, `displacement`, or volumetric grids) into ATMOS neutral JSON.
@@ -40,10 +59,11 @@ Converts any ASE-supported structure (and embedded `forces`, `momenta`, `magmoms
 ### `atmos styles`
 Lists built-in style presets (`default`, `studio`, `matte`, `ball_and_stick`).
 
-### `atmos install-addon` / `atmos install-desktop` / `atmos install-skill`
+### `atmos install-addon` / `atmos install-desktop` / `atmos install-skill` / `atmos install-mcp`
 - `atmos install-addon [--zip out.zip] [--blender PATH]` — Installs or exports the Blender N-panel add-on (`View3D > Sidebar (N) > Atomic Studio`).
 - `atmos install-desktop [--build-exe] [--no-desktop] [--no-start-menu]` — Builds the standalone `dist/AtmosStudio/AtmosStudio.exe` PyInstaller bundle (Windows) and/or creates Desktop and Start Menu shortcuts.
-- `atmos install-skill [--target all|antigravity|claude|codex]` — Installs `skills/atmos/SKILL.md` into detected AI agent runtimes.
+- `atmos install-skill [--target all|antigravity|claude|codex]` — Installs `skills/atmos/SKILL.md` (and `REFERENCE.md`) into detected AI agent runtimes.
+- `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command atmos-mcp]` — Prints or registers the zero-dependency `atmos mcp` stdio server with supported MCP clients.
 
 ---
 

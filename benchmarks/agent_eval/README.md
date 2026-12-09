@@ -4,7 +4,7 @@ Reproducible, pre-registered multi-model evaluation comparing three agent intera
 
 1. **`blind` (Text Only)**: Complete raw atomic coordinates, lattice vectors, PBC flags, and force vectors (where present), with no visual input and no diagnostics.
 2. **`imperative_raw` (Doc-RAG + Raw Screenshot Baseline)**: Full ATMOS reference manual (`skills/atmos/REFERENCE.md`, 19.8 KB) + unannotated single-view 1024×1024 PNG + raw coordinates (conservative lower-bound proxy for imperative scripting + doc-RAG + raw screenshot workflows such as `ovito-mcp`).
-3. **`atmos_visual_loop` (ATMOS Declarative Visual-Loop)**: Ultra-compressed `SKILL.md` (3.8 KB) + single headless `atmos look --auto --check` call returning a 768×768 2×2 physics-annotated contact sheet (Top / Side / Iso / Focus Zoom) and ~120-token PBC diagnostic JSON.
+3. **`atmos_visual_loop` (ATMOS Declarative Visual-Loop)**: Ultra-compressed `SKILL.md` (4.9 KB) + single headless `atmos look --auto --check` call returning a 768×768 2×2 physics-annotated contact sheet (Top / Side / Iso / Focus Zoom) and ~120-token PBC diagnostic JSON.
 
 ## Anti-Leakage Controls
 - All Track A fixture filenames and prompts use strictly opaque identifiers (`case_01`–`case_12`) with interleaved clean controls.

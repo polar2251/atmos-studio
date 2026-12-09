@@ -88,7 +88,7 @@ atmos render examples/dilab_specimens/05_co_pt111_mlip_forces/05_co_pt111_mlip_f
 - **Pure-NumPy Volumetric Isosurfaces**: Self-contained vectorized Lorensen–Cline Marching Cubes (`atmos_studio/core/isosurface.py`, zero `scikit-image` dependency so it runs inside Blender's embedded Python) supporting Gaussian `.cube`/`.cub` and VASP `CHGCAR`/`AECCAR*`/`LOCPOT`/`ELFCAR` (`rho(r) = data / V_cell` volume normalization), dual `+/-` translucent lobes, and Cycles `Transparent Shadow`.
 - **Coordination Polyhedra, VdW Modes & Surface-Split Bonds**: Transition-metal coordination polyhedra (`--polyhedra`) with beveled faces, dark edges, and internal center bonds; global and per-atom **Van der Waals** (Cordero 2008 / Bondi–Mantina–Alvarez), **Ball and Stick**, and **Licorice** modes; surface finishes (**Studio**, **Chalk**, **Flat**, **Metallic**, **Glossy**); site-label overrides; and surface-split bicolor bonds.
 - **Atom Light Sources, Radial Halo & Bokeh DOF**: Colored per-atom/element Cycles point lights with optical radial halos, focal plane locking (`PERSP` or `ORTHO`), `AgX` tone mapping, **Top + Side Dual-View** stitching, and **Batch Folder Render**.
-- **Embedded Studio Agent & Unified Skill (`SKILL.md`)**: Natural-language control via **Google Gemini**, **ChatGPT Codex CLI**, or **Claude Code CLI** with dynamic model discovery, viewport vision snapshots, slash commands (`/vectors`, `/isosurface`, `/validate`, `/polyhedra`, `/render`, `/topside`, etc.), and single-step `Ctrl+Z` undo/redo.
+- **Embedded Studio Agent, Headless Visual-Loop (`atmos look`) & Zero-Dependency MCP (`atmos mcp`)**: Headless `atmos look --auto --check` renders a `768×768` 2×2 physics-annotated contact sheet (`Top`/`Side`/`Iso`/`Auto-Focus`, `104.4 ms` median) with deterministic PBC `CLASH`, `VACUUM_THIN`, `WRAP_SPLIT`, `FLOATING_ATOM`, `ADSORBATE_BURIED`, and `FORCE_SPIKE` overlays. `atmos mcp` (`atmos-mcp`) serves 4 declarative tools (`atmos_look`, `atmos_inspect`, `atmos_render`, `atmos_validate`; `644` schema tokens, zero external dependencies) over JSON-RPC 2.0 stdio for **Antigravity**, **Claude Code**, **Codex**, and **Cursor**, alongside the embedded GUI `Agent` tab and `skills/atmos/SKILL.md` (`4.9 KB`).
 - **Universal Format Support (`ASE -> JSON`)**: Reads `POSCAR`/`CONTCAR`/`.vasp`, `.cif`, `.xyz`/`.extxyz` (including multi-frame NEB/MD trajectories with `Auto`/`Dynamic`/`Fixed` trajectory bonding), LAMMPS `.data`/`.lmp` (`--type-map`), Gaussian `.cube`, VASP volumetric grids, and neutral `.json`.
 
 ---
@@ -193,8 +193,11 @@ atmos render examples/co_on_pt111.vasp --atom-style vdw \
 # Oxide crystal with automatic transition-metal polyhedra and dark composite background
 atmos render examples/04_perovskite_BaTiO3_2x2x2.cif --polyhedra auto --background "#0F172A" -o batio3.png
 
-# Inspect structure, vector keys, and volumetric grid metadata as JSON
-atmos inspect examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube --json
+# Inspect structure, vector keys, volumetric grid metadata, and PBC physics diagnostics as JSON
+atmos inspect examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube --check --json
+
+# Headless 2x2 physics-annotated contact sheet + compact ~120-token diagnostics JSON
+atmos look examples/co_on_pt111.vasp --auto --check --json -o look.png
 ```
 
 See **[docs/cli-and-schema.md](docs/cli-and-schema.md)** for the full flag and JSON Schema v1.0 reference.
@@ -214,15 +217,37 @@ See **[docs/cli-and-schema.md](docs/cli-and-schema.md)** for the full flag and J
 
 ---
 
-## External AI Agents & Unified Skill (`Antigravity` · `Claude Code` · `Codex`)
+## External AI Agents, Headless MCP Server & Unified Skill (`Antigravity` · `Claude Code` · `Codex` · `Cursor`)
 
-External terminal agents and the embedded Studio `Agent` tab share [`skills/atmos/SKILL.md`](skills/atmos/SKILL.md) and the same `atmos` CLI / v1.0 schema contract. Install the skill into all detected agent runtimes:
+External coding agents and the embedded Studio `Agent` tab share the distilled [`skills/atmos/SKILL.md`](skills/atmos/SKILL.md) (`4.9 KB`; full manual archived in [`skills/atmos/REFERENCE.md`](skills/atmos/REFERENCE.md)), the headless `atmos look --auto --check` contact sheet, and the zero-dependency JSON-RPC 2.0 `atmos mcp` stdio server (`4` tools: `atmos_look`, `atmos_inspect`, `atmos_render`, `atmos_validate`, `644` schema tokens).
 
 ```bash
+# Install the unified skill into detected agent runtimes
 atmos install-skill
-# Or selectively (--target antigravity | claude | codex) or via npx:
+# Or via npx:
 npx skills add polar2251/atmos-studio
+
+# Print the MCP config snippet or register for a specific client (antigravity | claude | codex | cursor)
+atmos install-mcp
+atmos install-mcp --target antigravity
+# Or start the stdio server directly:
+atmos mcp
 ```
+
+Manual MCP client config (`mcp_config.json` / `.mcp.json` / `cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "atmos": {
+      "command": "atmos",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Pass `--sync-gui` to `atmos look` (or `"sync_gui": true` to `atmos_look`) to push atomic live-sync updates to an open `atmos gui` window.
 
 ---
 
@@ -235,6 +260,7 @@ Measured under a pre-locked protocol ([`benchmarks/protocol.json`](benchmarks/pr
 - **Pure-NumPy Marching Cubes (`extract_isosurface_mesh`)**: `150³` (`3.375M` voxels) extracts in **`54.22 ms`** (multi-lobe, `43,216` tris) and **`186.35 ms`** (dense Schwarz-P, `334,288` tris); `240³` completes in `240.28 ms` / `665.97 ms`.
 - **Warm Cycles Daemon vs. Cold CLI** (`CO/Pt(111)` composite: `66` atoms, `64` polyhedra, `66` vectors, `2` isosurfaces, `960×720`, `16` samples, `OPTIX`, `mode="final"`): Cold CLI takes **`3,973.6 ms`** median; warm daemon orbits 1–9 (`n = 27`) drop to **`256.0 ms`** median (**`15.52×` per-orbit speedup**; `5.49×` 10-view outer subprocess speedup including startup).
 - **Cross-Package Comparison (`960×720`)**: ATMOS OpenGL per-orbit medians (`49.23–92.07 ms`) are faster than OVITO OpenGL (`53.97–115.47 ms`) on 4 of 5 scenes; ATMOS Cycles GPU (`OPTIX`, `132.59–448.36 ms`) beats OVITO CPU Tachyon (`444.39–1,184.78 ms`) on 10-orbit totals for `Cu 13.5k` (`1.43×`), `Cu 108k` (`1.21×`), and `CO/Pt(111)` (`1.13×`). (`batoms 2.4.0.1` is incompatible with Blender 5.2.3 LTS and `povray` was absent from `PATH`, so both are omitted without extrapolation.)
+- **Agentic Visual-Loop Benchmark ([`benchmarks/agent_eval/`](benchmarks/agent_eval/))**: Across 12 opaque DFT/MLIP defect fixtures and 4 zero-hint figure tasks (`protocol_sha256: 60558fd2`), headless `atmos look --auto --check` runs in **`104.42 ms`** median (`50.3–165.2 ms`). Pairing `gemini-3.1-flash-lite` with `ATMOS Visual-Loop` raises Track A defect F1 from `0.500` (verbose docs + raw PNG) to **`1.000`** (`0.0%` clean FPR) while cutting measured API tokens by **`3.06×`** (`3,131` vs `9,591`), and cuts Track B figure-synthesis tokens by **`2.47×`** (`3,242` vs `7,997`) at `4/4` pass; `claude-haiku` rises from `0.889` to **`0.947`** (`0.0%` FPR). (`claude-sonnet` tool runs were truncated by a 5-hour Claude Pro usage cap after `5/12` `imperative_raw` trials.)
 
 See [`benchmarks/README.md`](benchmarks/README.md) and [`docs/architecture.md`](docs/architecture.md) for full tables and reproduction scripts.
 
