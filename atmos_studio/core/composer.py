@@ -18,7 +18,6 @@ from PIL import Image, ImageDraw, ImageFont
 
 from atmos_studio.core.diagnostics import diagnose_structure
 from atmos_studio.core.schema import SCHEMA_VERSION, upgrade_legacy_dict, validate_style_dict
-from atmos_studio.viewport3d import ViewportScene, find_coordination_polyhedra, preset_to_quat
 
 _STRUCT_EXTS: frozenset[str] = frozenset(
     {".vasp", ".cif", ".xyz", ".extxyz", ".traj", ".json", ".data", ".lmp", ".pdb", ".poscar", ".contcar"}
@@ -263,6 +262,8 @@ def _render_locked_panel(
     show_axes: bool,
     crop_z: tuple[float, float] | None = None,
 ) -> Image.Image:
+    from atmos_studio.viewport3d import ViewportScene, find_coordination_polyhedra
+
     v_neutral = copy.deepcopy(neutral)
     poly_cfg = style.get("polyhedra") if isinstance(style.get("polyhedra"), dict) else {}
     if bool(poly_cfg.get("enabled", False)):
@@ -342,6 +343,8 @@ def compose_multipanel_figure(
     )
 
     # Lock ONE shared camera quaternion & ONE shared ortho_scale across all panels
+    from atmos_studio.viewport3d import ViewportScene, preset_to_quat
+
     first_n = selected[0]["neutral"]
     first_diag = selected[0].get("diagnostics") or diagnose_structure(first_n)
     auto_crop_z = (2.0, 4.0) if str(first_diag.get("system_class", "")) in ("slab", "slab_adsorbate") else None
@@ -444,6 +447,8 @@ def compose_top_side_figure(
     title: str | None = None,
 ) -> dict[str, Any]:
     """Compose a synchronized 2-panel ``(a) Top View`` + ``(b) Side View`` publication figure."""
+    from atmos_studio.viewport3d import ViewportScene, preset_to_quat
+
     st_clean = validate_style_dict(
         upgrade_legacy_dict(copy.deepcopy(style), kind="style")
         if isinstance(style, dict) and style
