@@ -1409,6 +1409,8 @@ class _PromptHistoryLineEdit(QPlainTextEdit):
         cur = self.textCursor()
         if cur.blockNumber() > 0:
             return False
+        if self.document().blockCount() == 1 and cur.positionInBlock() >= len(cur.block().text()):
+            return True
         lay = cur.block().layout()
         if lay is not None and lay.lineCount() > 1:
             line = lay.lineForTextPosition(cur.positionInBlock())
@@ -1419,6 +1421,8 @@ class _PromptHistoryLineEdit(QPlainTextEdit):
         cur = self.textCursor()
         if cur.blockNumber() < self.document().blockCount() - 1:
             return False
+        if self.document().blockCount() == 1 and cur.positionInBlock() >= len(cur.block().text()):
+            return True
         lay = cur.block().layout()
         if lay is not None and lay.lineCount() > 1:
             line = lay.lineForTextPosition(cur.positionInBlock())
