@@ -1,0 +1,519 @@
+"""Headless multi-panel journal figure composer (Qt/Blender-free).
+
+Scans a folder of structure files or a multi-frame trajectory (NEB/MD), filters out
+broken/clashing structures via ``diagnose_structure``, selects informative key frames,
+locks a shared camera + style across all panels, and stitches publication-ready
+``(a), (b), (c), (d)`` figures at 300 DPI.
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+from pathlib import Path
+from typing import Any, Sequence
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from atmos_studio.core.diagnostics import diagnose_structure
+from atmos_studio.core.schema import SCHEMA_VERSION, upgrade_legacy_dict, validate_style_dict
+
+_STRUCT_EXTS: frozenset[str] = frozenset(
+    {".vasp", ".cif", ".xyz", ".extxyz", ".traj", ".json", ".data", ".lmp", ".pdb", ".poscar", ".contcar"}
+)
+
+
+def _load_font(size: int, bold: bool = False) -> Any:
+    names = (
+        ["arialbd.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf"]
+        if bold
+        else ["arial.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf"]
+    )
+    for fn in names:
+        try:
+            return ImageFont.truetype(fn, size)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def _is_structure_file(p: Path) -> bool:
+    if not p.is_file() or p.name.startswith("."):
+        return False
+    low_name = p.name.lower()
+    if low_name.endswith(".style.json") or low_name.endswith(".view.json") or low_name.endswith(".recipe.json"):
+        return False
+    if low_name.startswith(("poscar", "contcar")):
+        return True
+    return p.suffix.lower() in _STRUCT_EXTS
+
+
+def _load_neutral_frames(path: Path) -> list[dict[str, Any]]:
+    import json
+
+    if path.suffix.lower() == ".json":
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(loaded, list):
+            frames = [x for x in loaded if isinstance(x, dict) and "symbols" in x and "positions" in x]
+            if not frames:
+                raise ValueError(f"JSON list is not an ATMOS structure file: {path.name}")
+            return frames
+        if isinstance(loaded, dict) and "symbols" in loaded and "positions" in loaded:
+            return [loaded]
+        raise ValueError(f"JSON file is not an ATMOS structure file: {path.name}")
+    from atmos_studio.convert import read_structure_frames
+
+    return list(read_structure_frames(path))
+
+
+def collect_panel_candidates(
+    source: str | Path | Sequence[dict[str, Any] | str | Path],
+    *,
+    max_scan: int = 64,
+    filter_ok: bool = True,
+) -> dict[str, Any]:
+    """Load structure candidates from a folder, trajectory, or list and filter broken frames."""
+    raw_items: list[dict[str, Any]] = []
+    if isinstance(source, (str, Path)):
+        src_p = Path(source).expanduser().resolve()
+        if src_p.is_dir():
+            files = sorted([p for p in src_p.iterdir() if _is_structure_file(p)], key=lambda x: x.name.lower())[:max_scan]
+            for fp in files:
+                try:
+                    frames = _load_neutral_frames(fp)
+                    if frames:
+                        raw_items.append({"neutral": frames[0], "label": fp.stem, "source": str(fp), "frame": 0})
+                except Exception as exc:
+                    raw_items.append({"error": str(exc), "label": fp.stem, "source": str(fp), "frame": 0})
+        elif src_p.is_file():
+            frames = _load_neutral_frames(src_p)
+            for idx, fr in enumerate(frames[:max_scan]):
+                raw_items.append({"neutral": fr, "label": f"Frame {idx}", "source": str(src_p), "frame": idx})
+        else:
+            raise FileNotFoundError(f"Compose source not found: {src_p}")
+    else:
+        for idx, item in enumerate(list(source)[:max_scan]):
+            if isinstance(item, dict):
+                raw_items.append(
+                    {
+                        "neutral": item,
+                        "label": str(item.get("label") or item.get("name") or f"Panel {idx + 1}"),
+                        "source": str(item.get("source") or f"mem:{idx}"),
+                        "frame": idx,
+                    }
+                )
+            else:
+                fp = Path(item).expanduser().resolve()
+                try:
+                    frames = _load_neutral_frames(fp)
+                    if frames:
+                        raw_items.append({"neutral": frames[0], "label": fp.stem, "source": str(fp), "frame": 0})
+                except Exception as exc:
+                    raw_items.append({"error": str(exc), "label": fp.stem, "source": str(fp), "frame": 0})
+
+    accepted: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for item in raw_items:
+        if "error" in item:
+            skipped.append({"label": item["label"], "source": item["source"], "reason": f"load_error: {item['error']}"})
+            continue
+        neutral = item["neutral"]
+        diag = diagnose_structure(neutral)
+        codes = [str(iss.get("code") or "") for iss in diag.get("issues", [])]
+        is_broken = diag.get("status") == "error" or "CLASH" in codes
+        if filter_ok and is_broken:
+            skipped.append(
+                {
+                    "label": item["label"],
+                    "source": item["source"],
+                    "frame": item["frame"],
+                    "reason": ",".join(codes) or "diagnostic_error",
+                }
+            )
+            continue
+        item_out = dict(item)
+        item_out["diagnostics"] = diag
+        accepted.append(item_out)
+
+    return {"accepted": accepted, "skipped": skipped, "total_scanned": len(raw_items)}
+
+
+def select_key_panels(
+    candidates: Sequence[dict[str, Any]],
+    *,
+    n_panels: int = 4,
+    frame_indices: Sequence[int] | None = None,
+) -> list[dict[str, Any]]:
+    """Select the ``n_panels`` most informative structures/frames (endpoints + max-change peaks)."""
+    cands = list(candidates)
+    total = len(cands)
+    if total == 0:
+        return []
+    k = max(1, min(int(n_panels), total))
+    if frame_indices:
+        chosen_idx: list[int] = []
+        seen: set[int] = set()
+        for raw_i in frame_indices:
+            iv = int(raw_i)
+            if 0 <= iv < total and iv not in seen:
+                seen.add(iv)
+                chosen_idx.append(iv)
+        if chosen_idx:
+            return [cands[i] for i in chosen_idx[:k]]
+
+    if total <= k:
+        return cands
+
+    if k == 1:
+        return [cands[0]]
+    if k == 2:
+        return [cands[0], cands[-1]]
+
+    # Always keep endpoints 0 and total - 1, then pick k - 2 informative interior frames
+    # Score interior frames by displacement deviation from linear interpolation (NEB TS proxy) + max force
+    p0 = np.asarray(cands[0]["neutral"].get("positions", []), dtype=np.float64).reshape(-1, 3)
+    p_end = np.asarray(cands[-1]["neutral"].get("positions", []), dtype=np.float64).reshape(-1, 3)
+    same_n = len(p0) > 0 and len(p0) == len(p_end)
+
+    scores: dict[int, float] = {}
+    for idx in range(1, total - 1):
+        score = 0.0
+        n_dict = cands[idx]["neutral"]
+        pos = np.asarray(n_dict.get("positions", []), dtype=np.float64).reshape(-1, 3)
+        if same_n and len(pos) == len(p0):
+            frac = float(idx) / float(total - 1)
+            interp = (1.0 - frac) * p0 + frac * p_end
+            rmsd_dev = float(np.sqrt(np.mean(np.sum((pos - interp) ** 2, axis=1))))
+            disp_start = float(np.sqrt(np.mean(np.sum((pos - p0) ** 2, axis=1))))
+            score += rmsd_dev * 2.0 + disp_start * 0.4
+        raw_f = n_dict.get("forces")
+        if raw_f is not None:
+            try:
+                f_arr = np.asarray(raw_f, dtype=np.float64).reshape(-1, 3)
+                if len(f_arr):
+                    score += float(np.max(np.linalg.norm(f_arr, axis=1))) * 0.5
+            except Exception:
+                pass
+        scores[idx] = score
+
+    # Pick highest-scoring interior frames with gentle spacing so adjacent duplicates are avoided
+    picked: list[int] = [0, total - 1]
+    min_gap = max(1, (total - 1) // (k * 2))
+    ranked = sorted(scores.keys(), key=lambda i: (-scores[i], abs(i - total // 2)))
+    for cand_i in ranked:
+        if len(picked) >= k:
+            break
+        if all(abs(cand_i - ex) >= min_gap for ex in picked):
+            picked.append(cand_i)
+    # Fill any remaining slots evenly if min_gap was strict
+    if len(picked) < k:
+        for t in np.linspace(0, total - 1, k):
+            iv = int(round(float(t)))
+            if iv not in picked:
+                picked.append(iv)
+            if len(picked) >= k:
+                break
+    picked = sorted(picked[:k])
+    return [cands[i] for i in picked]
+
+
+def _resolve_grid(n_panels: int, grid: tuple[int, int] | str | None) -> tuple[int, int]:
+    if grid is not None:
+        if isinstance(grid, str):
+            g_str = grid.strip().lower()
+            if g_str and g_str != "auto":
+                parts = g_str.split("x")
+                if len(parts) != 2 or not parts[0].strip().isdigit() or not parts[1].strip().isdigit():
+                    raise ValueError(f"Invalid grid specification {grid!r}: expected 'RxC' (e.g. '2x2') or 'auto'.")
+                r, c = int(parts[0].strip()), int(parts[1].strip())
+                if r < 1 or c < 1 or r > 6 or c > 6 or r * c > 16:
+                    raise ValueError(f"Grid {r}x{c} out of safe bounds (1<=R,C<=6, R*C<=16).")
+                if r * c < n_panels:
+                    raise ValueError(f"Grid {r}x{c} ({r * c} slots) cannot fit {n_panels} panels.")
+                return (r, c)
+        elif isinstance(grid, (tuple, list)) and len(grid) == 2:
+            r, c = int(grid[0]), int(grid[1])
+            if r < 1 or c < 1 or r > 6 or c > 6 or r * c > 16:
+                raise ValueError(f"Grid {r}x{c} out of safe bounds (1<=R,C<=6, R*C<=16).")
+            if r * c < n_panels:
+                raise ValueError(f"Grid {r}x{c} ({r * c} slots) cannot fit {n_panels} panels.")
+            return (r, c)
+        else:
+            raise ValueError(f"Invalid grid specification: {grid!r}")
+    if n_panels <= 3:
+        return (1, max(1, n_panels))
+    if n_panels == 4:
+        return (2, 2)
+    cols = min(3, math.ceil(math.sqrt(n_panels)))
+    rows = math.ceil(n_panels / cols)
+    return (rows, cols)
+
+
+def _render_locked_panel(
+    neutral: dict[str, Any],
+    style: dict[str, Any],
+    *,
+    quat: tuple[float, float, float, float],
+    ortho_scale: float,
+    panel_size: tuple[int, int],
+    dark_backdrop: bool,
+    show_scale_bar: bool,
+    show_axes: bool,
+    crop_z: tuple[float, float] | None = None,
+) -> Image.Image:
+    from atmos_studio.viewport3d import ViewportScene, find_coordination_polyhedra
+
+    v_neutral = copy.deepcopy(neutral)
+    poly_cfg = style.get("polyhedra") if isinstance(style.get("polyhedra"), dict) else {}
+    if bool(poly_cfg.get("enabled", False)):
+        syms = [str(s) for s in v_neutral.get("symbols", [])]
+        pos = v_neutral.get("positions", [])
+        cell_v = v_neutral.get("cell") if bool(v_neutral.get("has_cell", False)) else None
+        pbc_v = v_neutral.get("pbc") if cell_v is not None else None
+        v_neutral["polyhedra"] = find_coordination_polyhedra(syms, pos, style=style, cell_vecs=cell_v, pbc=pbc_v)
+    else:
+        v_neutral.pop("polyhedra", None)
+
+    bnds = style.get("bonds") if isinstance(style.get("bonds"), dict) else {}
+    b_mode = "none" if bnds.get("enabled") is False else str(bnds.get("mode") or "auto")
+    sc = ViewportScene.from_neutral_dict(
+        v_neutral,
+        style=style,
+        radius_scale=1.0,
+        bonds_mode=b_mode,
+        dark_backdrop=dark_backdrop,
+        show_cell=bool((style.get("cell") or {}).get("enabled", True)),
+        show_axes=show_axes,
+        show_scale_bar=show_scale_bar,
+        show_legend=False,
+        show_measure_overlay=False,
+    )
+    sc.show_output_mask = False
+    pw, ph = max(160, int(panel_size[0])), max(160, int(panel_size[1]))
+    sc.fit_camera(quat=quat, aspect=pw / float(ph), crop_z=crop_z)
+    sc.quat = quat
+    sc.ortho_scale = float(ortho_scale)
+    img = sc.render_image(pw, ph, pw, ph).convert("RGB")
+    # Trim 1px outer frame border cleanly
+    pad = min(14.0, min(pw, ph) * 0.12)
+    scale = max(1e-4, min((pw - pad) / pw, (ph - pad) / ph))
+    fw_i = max(16, int(round(pw * scale)))
+    fh_i = max(16, int(round(ph * scale)))
+    fx0 = int(round((pw - fw_i) * 0.5))
+    fy0 = int(round((ph - fh_i) * 0.5))
+    x0, y0 = max(0, fx0 + 2), max(0, fy0 + 2)
+    x1, y1 = min(img.width, fx0 + fw_i - 2), min(img.height, fy0 + fh_i - 2)
+    if x1 - x0 >= 16 and y1 - y0 >= 16:
+        img = img.crop((x0, y0, x1, y1)).resize((pw, ph), Image.Resampling.LANCZOS)
+    return img
+
+
+def compose_multipanel_figure(
+    source: str | Path | Sequence[dict[str, Any] | str | Path],
+    out_path: str | Path,
+    *,
+    n_panels: int = 4,
+    grid: tuple[int, int] | str | None = None,
+    style: dict[str, Any] | None = None,
+    view_preset: str = "iso",
+    quat: tuple[float, float, float, float] | None = None,
+    ortho_scale: float | None = None,
+    panel_size: tuple[int, int] = (540, 540),
+    dark_backdrop: bool = False,
+    filter_ok: bool = True,
+    labels: Sequence[str] | None = None,
+    title: str | None = None,
+    frame_indices: Sequence[int] | None = None,
+) -> dict[str, Any]:
+    """Compose a locked-camera, locked-style multi-panel ``(a)-(d)`` journal figure."""
+    scanned = collect_panel_candidates(source, filter_ok=filter_ok)
+    accepted = scanned["accepted"]
+    if not accepted:
+        raise ValueError(
+            f"No valid structures found for multi-panel composition (scanned={scanned['total_scanned']}, "
+            f"skipped={len(scanned['skipped'])})."
+        )
+
+    selected = select_key_panels(accepted, n_panels=n_panels, frame_indices=frame_indices)
+    st_clean = validate_style_dict(
+        upgrade_legacy_dict(copy.deepcopy(style), kind="style")
+        if isinstance(style, dict) and style
+        else {"schema_version": SCHEMA_VERSION, "name": "compose_default"}
+    )
+
+    # Lock ONE shared camera quaternion & ONE shared ortho_scale across all panels
+    from atmos_studio.viewport3d import ViewportScene, preset_to_quat
+
+    first_n = selected[0]["neutral"]
+    first_diag = selected[0].get("diagnostics") or diagnose_structure(first_n)
+    auto_crop_z = (2.0, 4.0) if str(first_diag.get("system_class", "")) in ("slab", "slab_adsorbate") else None
+    cell_ref = first_n.get("cell") if bool(first_n.get("has_cell", False)) else None
+    locked_quat = tuple(float(v) for v in quat) if quat is not None else preset_to_quat(view_preset, cell_vecs=cell_ref)
+    if ortho_scale is not None and float(ortho_scale) > 0.0:
+        locked_ortho = float(ortho_scale)
+    else:
+        max_ortho = 0.0
+        pw, ph = max(160, int(panel_size[0])), max(160, int(panel_size[1]))
+        aspect = pw / float(ph)
+        show_cell_flag = bool((st_clean.get("cell") or {}).get("enabled", True))
+        for item in selected:
+            tmp_sc = ViewportScene.from_neutral_dict(
+                item["neutral"], style=st_clean, radius_scale=1.0, bonds_mode="none", show_cell=show_cell_flag
+            )
+            tmp_sc.fit_camera(quat=locked_quat, aspect=aspect, crop_z=auto_crop_z)
+            max_ortho = max(max_ortho, float(tmp_sc.ortho_scale))
+        locked_ortho = max(4.0, max_ortho * 1.08)
+
+    rows, cols = _resolve_grid(len(selected), grid)
+    pw, ph = max(160, int(panel_size[0])), max(160, int(panel_size[1]))
+    gutter = 18
+    cap_h = 34
+    title_h = 44 if title else 14
+    canvas_w = cols * pw + (cols + 1) * gutter
+    canvas_h = title_h + rows * (ph + cap_h) + (rows + 1) * gutter
+
+    bg_rgb = (18, 22, 28) if dark_backdrop else (255, 255, 255)
+    fg_rgb = (236, 242, 248) if dark_backdrop else (24, 32, 42)
+    sub_rgb = (148, 163, 184) if dark_backdrop else (71, 85, 105)
+    border_rgb = (51, 65, 85) if dark_backdrop else (203, 213, 225)
+    badge_bg = (30, 41, 59) if dark_backdrop else (241, 245, 249)
+
+    sheet = Image.new("RGB", (canvas_w, canvas_h), bg_rgb)
+    draw = ImageDraw.Draw(sheet)
+    font_title = _load_font(20, bold=True)
+    font_badge = _load_font(18, bold=True)
+    font_cap = _load_font(15, bold=False)
+
+    if title:
+        draw.text((gutter, 14), str(title).strip(), fill=fg_rgb, font=font_title)
+
+    panel_meta: list[dict[str, Any]] = []
+    for idx, item in enumerate(selected):
+        r = idx // cols
+        c = idx % cols
+        px = gutter + c * (pw + gutter)
+        py = title_h + gutter + r * (ph + cap_h + gutter)
+
+        panel_img = _render_locked_panel(
+            item["neutral"],
+            st_clean,
+            quat=locked_quat,
+            ortho_scale=locked_ortho,
+            panel_size=(pw, ph),
+            dark_backdrop=dark_backdrop,
+            show_scale_bar=(idx == 0),
+            show_axes=(idx == 0),
+            crop_z=auto_crop_z,
+        )
+        sheet.paste(panel_img, (px, py))
+        draw.rectangle((px, py, px + pw - 1, py + ph - 1), outline=border_rgb, width=1)
+
+        letter = chr(ord("a") + idx) if idx < 26 else str(idx + 1)
+        badge_txt = f"({letter})"
+        draw.rounded_rectangle((px + 10, py + 10, px + 52, py + 40), radius=6, fill=badge_bg, outline=border_rgb, width=1)
+        draw.text((px + 18, py + 14), badge_txt, fill=fg_rgb, font=font_badge)
+
+        cap_txt = str(labels[idx]) if (labels and idx < len(labels)) else str(item.get("label") or f"Panel {idx + 1}")
+        draw.text((px + 4, py + ph + 7), cap_txt[:48], fill=sub_rgb, font=font_cap)
+        panel_meta.append({"panel": badge_txt, "label": cap_txt, "source": item.get("source"), "frame": item.get("frame", 0)})
+
+    dest = Path(out_path).expanduser().resolve()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.suffix.lower() == ".pdf":
+        sheet.save(dest, format="PDF", resolution=300.0)
+    else:
+        sheet.save(dest, format="PNG", dpi=(300, 300))
+
+    return {
+        "out_path": str(dest),
+        "grid": f"{rows}x{cols}",
+        "panel_count": len(selected),
+        "panels": panel_meta,
+        "skipped": scanned["skipped"],
+        "locked_ortho_scale": round(locked_ortho, 3),
+        "locked_quat": [round(float(v), 4) for v in locked_quat],
+        "size": [canvas_w, canvas_h],
+    }
+
+
+def compose_top_side_figure(
+    neutral: dict[str, Any],
+    out_path: str | Path,
+    *,
+    style: dict[str, Any] | None = None,
+    panel_size: tuple[int, int] = (540, 540),
+    dark_backdrop: bool = False,
+    title: str | None = None,
+) -> dict[str, Any]:
+    """Compose a synchronized 2-panel ``(a) Top View`` + ``(b) Side View`` publication figure."""
+    from atmos_studio.viewport3d import ViewportScene, preset_to_quat
+
+    st_clean = validate_style_dict(
+        upgrade_legacy_dict(copy.deepcopy(style), kind="style")
+        if isinstance(style, dict) and style
+        else {"schema_version": SCHEMA_VERSION, "name": "top_side_default"}
+    )
+    cell_ref = neutral.get("cell") if bool(neutral.get("has_cell", False)) else None
+    diag0 = diagnose_structure(neutral)
+    auto_crop_z = (2.0, 4.0) if str(diag0.get("system_class", "")) in ("slab", "slab_adsorbate") else None
+    q_top = preset_to_quat("c*" if cell_ref is not None else "c", cell_vecs=cell_ref)
+    q_side = preset_to_quat("side-oblique", cell_vecs=cell_ref)
+
+    pw, ph = max(160, int(panel_size[0])), max(160, int(panel_size[1]))
+    aspect = pw / float(ph)
+    max_ortho = 4.0
+    for q in (q_top, q_side):
+        tmp_sc = ViewportScene.from_neutral_dict(neutral, style=st_clean, radius_scale=1.0, bonds_mode="none")
+        tmp_sc.fit_camera(quat=q, aspect=aspect, crop_z=auto_crop_z)
+        max_ortho = max(max_ortho, float(tmp_sc.ortho_scale))
+    max_ortho *= 1.08
+
+    gutter = 18
+    cap_h = 34
+    title_h = 44 if title else 14
+    canvas_w = 2 * pw + 3 * gutter
+    canvas_h = title_h + ph + cap_h + 2 * gutter
+
+    bg_rgb = (18, 22, 28) if dark_backdrop else (255, 255, 255)
+    fg_rgb = (236, 242, 248) if dark_backdrop else (24, 32, 42)
+    sub_rgb = (148, 163, 184) if dark_backdrop else (71, 85, 105)
+    border_rgb = (51, 65, 85) if dark_backdrop else (203, 213, 225)
+    badge_bg = (30, 41, 59) if dark_backdrop else (241, 245, 249)
+
+    sheet = Image.new("RGB", (canvas_w, canvas_h), bg_rgb)
+    draw = ImageDraw.Draw(sheet)
+    font_title = _load_font(20, bold=True)
+    font_badge = _load_font(18, bold=True)
+    font_cap = _load_font(15, bold=False)
+
+    if title:
+        draw.text((gutter, 14), str(title).strip(), fill=fg_rgb, font=font_title)
+
+    for idx, (badge, cap, q) in enumerate((("(a)", "Top View (c-axis)", q_top), ("(b)", "Side View", q_side))):
+        px = gutter + idx * (pw + gutter)
+        py = title_h + gutter
+        im = _render_locked_panel(
+            neutral,
+            st_clean,
+            quat=q,
+            ortho_scale=max_ortho,
+            panel_size=(pw, ph),
+            dark_backdrop=dark_backdrop,
+            show_scale_bar=(idx == 0),
+            show_axes=True,
+            crop_z=auto_crop_z,
+        )
+        sheet.paste(im, (px, py))
+        draw.rectangle((px, py, px + pw - 1, py + ph - 1), outline=border_rgb, width=1)
+        draw.rounded_rectangle((px + 10, py + 10, px + 52, py + 40), radius=6, fill=badge_bg, outline=border_rgb, width=1)
+        draw.text((px + 18, py + 14), badge, fill=fg_rgb, font=font_badge)
+        draw.text((px + 4, py + ph + 7), cap, fill=sub_rgb, font=font_cap)
+
+    dest = Path(out_path).expanduser().resolve()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.suffix.lower() == ".pdf":
+        sheet.save(dest, format="PDF", resolution=300.0)
+    else:
+        sheet.save(dest, format="PNG", dpi=(300, 300))
+    return {"out_path": str(dest), "grid": "1x2", "panel_count": 2, "locked_ortho_scale": round(max_ortho, 3)}

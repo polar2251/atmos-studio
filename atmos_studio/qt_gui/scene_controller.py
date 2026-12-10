@@ -675,10 +675,6 @@ class SceneControllerMixin:
             self._inline_atom_alphas.clear()
         if hasattr(self, "_inline_hidden_atoms"):
             self._inline_hidden_atoms.clear()
-        if hasattr(self, "_clear_ghost_diff_ui"):
-            self._clear_ghost_diff_ui()
-        if hasattr(self, "close_variant_picker"):
-            self.close_variant_picker()
 
         want_reset = bool(getattr(self, "_reset_display_on_next_inspect", False)) or bool(self._pending_dev_preset_actions)
         self._reset_display_on_next_inspect = False
@@ -771,6 +767,16 @@ class SceneControllerMixin:
 
         self._rebuild_viewport(reset_camera=True, trigger_preview=True)
         self._update_document_pill()
+        if hasattr(self, "_dismiss_proposal_card"):
+            try:
+                self._dismiss_proposal_card()
+            except Exception:
+                pass
+        if hasattr(self, "_refresh_agent_findings"):
+            try:
+                self._refresh_agent_findings()
+            except Exception:
+                pass
         pending_preset = self._pending_dev_preset_actions
         self._pending_dev_preset_actions = None
         if pending_preset:
@@ -839,6 +845,7 @@ class SceneControllerMixin:
             elems = data.setdefault("elements", {})
             elems["color_palette"] = pal_name
             elems.pop("colors", None)
+            elems.pop("site_colors", None)
         if self._custom_element_colors:
             elems = data.setdefault("elements", {})
             cols = elems.setdefault("colors", {})
@@ -861,6 +868,11 @@ class SceneControllerMixin:
                             mat[sub_key][k] = v
         if self._ai_style_overrides:
             _deep_merge_dict(data, self._ai_style_overrides)
+        if pal_name and pal_name != "jmol" and isinstance(data.get("elements"), dict):
+            data["elements"]["color_palette"] = pal_name
+            if not self._custom_element_colors:
+                data["elements"].pop("colors", None)
+            data["elements"].pop("site_colors", None)
         ai_elems = self._ai_style_overrides.get("elements") if isinstance(self._ai_style_overrides.get("elements"), dict) else {}
         if self._is_vdw_atom_style() and "radius_mode" not in ai_elems:
             elems = data.setdefault("elements", {})
@@ -1104,7 +1116,18 @@ class SceneControllerMixin:
             prev_axes_pos = tuple(self._vp_scene.axes_pos)
             prev_legend_pos = tuple(self._vp_scene.legend_pos)
             if self._use_interactive_cam:
-                prev_cam = (self._vp_scene.quat, self._vp_scene.target.copy(), self._vp_scene.ortho_scale)
+                prev_cam = (
+                    self._vp_scene.quat,
+                    self._vp_scene.target.copy(),
+                    self._vp_scene.ortho_scale,
+                    self._vp_scene.camera_type,
+                    self._vp_scene.camera_location.copy() if self._vp_scene.camera_location is not None else None,
+                    float(self._vp_scene.camera_lens),
+                    str(self._vp_scene.camera_sensor_fit),
+                    float(self._vp_scene.camera_sensor_width),
+                    float(self._vp_scene.camera_sensor_height),
+                    float(self._vp_scene.camera_clip_start),
+                )
 
         style = self._resolve_style_dict()
         precomputed_bonds, cmap_info = self._refresh_structure_annotations(style)
@@ -1146,7 +1169,18 @@ class SceneControllerMixin:
         raw_rs = self._structure_cache.get("radius_scales")
         self._vp_radius_scales = list(raw_rs) if isinstance(raw_rs, list) else None
         if prev_cam is not None:
-            vp.quat, vp.target, vp.ortho_scale = prev_cam
+            (
+                vp.quat,
+                vp.target,
+                vp.ortho_scale,
+                vp.camera_type,
+                vp.camera_location,
+                vp.camera_lens,
+                vp.camera_sensor_fit,
+                vp.camera_sensor_width,
+                vp.camera_sensor_height,
+                vp.camera_clip_start,
+            ) = prev_cam
         else:
             self._apply_view_to_viewport(vp)
         self._vp_scene = vp
@@ -1188,6 +1222,8 @@ class SceneControllerMixin:
             self._sync_favorite_toolbar_states()
         if record_undo:
             self._record_history_snapshot()
+        if hasattr(self, "_bump_scene_state_rev"):
+            self._bump_scene_state_rev()
         if trigger_preview:
             self._request_blender_preview()
 
@@ -2483,6 +2519,8 @@ class SceneControllerMixin:
             self.viewport._overlay.update()
             if record_undo:
                 self._record_history_snapshot()
+                if hasattr(self, "_bump_scene_state_rev"):
+                    self._bump_scene_state_rev()
             if need_preview:
                 self._preview_seq += 1
                 self._raw_preview_pil = None
@@ -2665,6 +2703,8 @@ class SceneControllerMixin:
     def _on_gl_camera_settled(self) -> None:
         self._use_interactive_cam = True
         self._record_history_snapshot()
+        if hasattr(self, "_bump_scene_state_rev"):
+            self._bump_scene_state_rev()
         self._request_blender_preview()
 
     def _on_gl_atom_clicked(self, idx: int, additive: bool) -> None:
@@ -3169,6 +3209,8 @@ class SceneControllerMixin:
             self._refresh_inline_sel_anchor(reset_detach=False)
         if hasattr(self, "emit_reverse_spatial_feedback"):
             self.emit_reverse_spatial_feedback(copy_to_clipboard=False)
+        if hasattr(self, "_bump_scene_state_rev"):
+            self._bump_scene_state_rev()
         if trigger_blender:
             self._request_blender_preview()
 

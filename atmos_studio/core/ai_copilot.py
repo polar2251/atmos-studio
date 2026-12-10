@@ -709,10 +709,10 @@ Respond ONLY with a single JSON object (no extra text outside the JSON):
 
 Allowed action objects:
 1. {"action": "set_display", "atom_style": "Van der Waals"|"Ball and Stick"|"Licorice"|"Default", "indices": [0], "elements": ["C"], "sites": ["Site"], "use_selected": bool, "texture": "Studio"|"Chalk"|"Flat"|"Metallic"|"Glossy", "scale": 0.3..2.0, "bonds": "none"|"style"|"table"|"auto", "bond_color": "style"|"bicolor"|"single", "palette": "jmol"|"okabe_ito"|"tol_muted", "z_depth_fade": bool, "slice_mode": "none"|"x"|"y"|"z"|"camera", "slice_depth": 0.05..1.0, "z_colormap": "none"|"viridis"|"coolwarm"|"plasma", "poly_alpha": 0.1..0.9, "show_atoms": bool, "show_cell": bool, "show_axes": bool, "show_cell_vectors": bool, "show_polyhedra": bool, "show_scale_bar": bool, "show_hbonds": bool, "show_labels": bool, "show_legend": bool, "depth_fog": bool, "vectors": "none"|"forces"|"momenta"|"magmoms"|"displacement"|"custom", "vector_source": str, "vector_scale": float, "vector_color": "#RRGGBB", "vector_colormap": "none"|"viridis"|"coolwarm"|"plasma"|"cividis"|"teal_burgundy", "vector_anchor": "tail"|"center", "vector_normalization": "none"|"raw"|"unit"|"log"|"sqrt"|"median"|"max"|"percentile", "vector_min_norm": float, "vector_max_len": float, "vector_shaft_radius": float, "vector_head_radius": float, "vector_head_fraction": float, "vector_vmin": float, "vector_vmax": float, "backdrop": "Dark"|"White"|"Transparent", "save_bg": "Transparent"|"Dark"|"White"|"#RRGGBB", "reset_atom_styles": bool}
-2. {"action": "set_element_colors", "colors": {"El": "#RRGGBB"}, "atom_colors": {"0": "#RRGGBB"}, "indices": [0], "color": "#RRGGBB", "use_selected": bool, "site_colors": {"SiteLabel": "#RRGGBB"}, "radii": {"El": float}, "site_radii": {"SiteLabel": float}, "reset": bool}
+2. {"action": "set_element_colors", "colors": {"El": "#RRGGBB"}, "atom_colors": {"0": "#RRGGBB"}, "indices": [0], "color": "#RRGGBB", "use_selected": bool, "site_colors": {"SiteLabel": "#RRGGBB"}, "radii": {"El": float}, "site_radii": {"SiteLabel": float}, "reset": bool}  (IMPORTANT: To recolor currently selected atoms such as "make selected atoms white", ALWAYS set "use_selected": true and "color": "#FFFFFF" — do NOT use "colors": {"El": ...} unless the user asked to recolor an entire element globally.)
 3. {"action": "set_polyhedra", "enabled": bool, "centers": ["Mn"], "ligands": ["O"], "cutoff": float, "min_vertices": int, "max_vertices": int, "color": "#RRGGBB", "alpha": 0.05..0.95, "roughness": float, "coat_weight": float, "coat_roughness": float, "ior": float, "edge_radius": float, "edge_color": "#RRGGBB", "show_center_bonds": bool, "center_bond_radius": float, "bevel_width": float, "inset_scale": float}
 4. {"action": "set_bonds_style", "mode": "table"|"auto"|"none"|"style", "color_mode": "bicolor"|"single"|"style", "color": "#RRGGBB", "radius": float, "bicolor_split": "center"|"surface", "pair_radii": {"A-B": float}, "single_color_pairs": ["C-C"], "cutoffs": {"A-B": float}}
-5. {"action": "select_atoms", "mode": "all"|"clear"|"invert"|"spotlight"|"expand_shell"|"elements"|"sites"|"indices"|"z_range", "elements": ["Co"], "sites": ["Li_4h"], "indices": [0], "cutoff": float, "z_min": float, "z_max": float, "additive": bool}
+5. {"action": "select_atoms", "mode": "all"|"clear"|"invert"|"spotlight"|"expand_shell"|"elements"|"sites"|"indices"|"z_range"|"query", "query": "<semantic query e.g. 'elem=Mn & cn<6', 'within(adsorbate, 2.8)', 'top_layers=2', 'force>0.2'>", "elements": ["Co"], "sites": ["Li_4h"], "indices": [0], "cutoff": float, "z_min": float, "z_max": float, "additive": bool}
 6. {"action": "set_opacity", "opacity": 0.0..1.0, "fade_selected": bool, "fade_unselected": bool, "show_selection_outline": bool}
 7. {"action": "set_light_source", "clear": bool, "elements": ["Co"], "sites": ["Co_1"], "indices": [0], "use_selected": bool, "color": "#RRGGBB"|"auto", "power": 0.2..3.0, "halo": 0.0..2.5}
 8. {"action": "set_dof", "enabled": bool, "focus_selected": bool, "focus_elements": ["Co"], "focus_offset": -30.0..30.0, "blur": 0.05..2.0}
@@ -724,7 +724,11 @@ Allowed action objects:
 14. {"action": "set_annotations", "clear": bool, "items": [{"kind": "distance"|"angle"|"tilt"|"dihedral"|"caption", "indices": [0, 1], "axis": "z", "label": "optional", "text": "caption", "pos": "auto|top-right|top-left|bottom-right|bottom-left"}]}
 15. {"action": "load_sample", "sample": "li2mno3_specimen"|"co_pt111_chgdiff"|"co_pt111_mlip_forces"|"con4_sac"|"neb_diffusion"|"cu_bulk"}
 16. {"action": "set_isosurface", "enabled": bool, "file": str, "source": str, "format": "auto"|"cube"|"chgcar"|"vasp"|"locpot"|"elfcar"|"aeccar", "isovalue": float, "dual": bool, "alpha": 0.0..1.0, "pos_color": "#RRGGBB", "neg_color": "#RRGGBB", "style": "translucent"|"glass"|"matte"|"glossy"|"flat"|"studio", "stride": int, "normalize_volume": bool, "two_sided": bool, "transparent_shadow": bool}
-17. {"action": "undo"} / {"action": "redo"} / {"action": "copy_image"} / {"action": "render_high_res"} / {"action": "render_top_side"}"""
+17. {"action": "compose_panels", "source": "current_top_side"|"<folder_or_traj_path>", "n_panels": 4, "grid": "2x2"|"1x4"|"1x2"|"2x1", "out": "<optional_path>", "title": "<optional_title>", "dark": bool}
+18. {"action": "propose_choices", "question": "<short guiding question>", "options": [{"label": "<option title>", "detail": "<why>", "recommended": bool, "prompt": "<follow-up goal>", "actions": [<optional immediate actions>]}]}
+19. {"action": "update_profile", "research_topic": str, "target_journal": str, "preferred_backdrop": "auto"|"White"|"Dark"|"Transparent", "preferred_palette": "auto"|"jmol"|"okabe_ito"|"tol_muted", "preferred_style_notes": str, "language": "auto"|"ko"|"en", "custom_instructions": str}
+20. {"action": "director_done", "summary": "<1-line verification summary when visual goal is satisfied>"}
+21. {"action": "undo"} / {"action": "redo"} / {"action": "copy_image"} / {"action": "render_high_res"} / {"action": "render_top_side"}"""
 
 
 def load_studio_agent_skill() -> str:
@@ -1156,10 +1160,16 @@ def build_ai_prompt(
     user_message: str,
     scene_context: dict[str, Any],
     history: list[tuple[str, str]] | None = None,
+    profile_block: str = "",
 ) -> str:
-    """Assemble prompt containing the unified ATMOS skill, live scene state, and conversation history."""
+    """Assemble prompt containing the unified ATMOS skill, optional capped Research Profile, live scene state, and history."""
     skill_body = re.sub(r"\A---\r?\n[\s\S]*?\r?\n---\r?\n*", "", load_studio_agent_skill()).strip()
-    parts: list[str] = [skill_body, "", "CURRENT STUDIO STATE (JSON):", json.dumps(scene_context, ensure_ascii=False)]
+    ctx_clean = dict(scene_context or {})
+    inline_profile = str(profile_block or ctx_clean.pop("research_profile_block", "") or "").strip()
+    parts: list[str] = [skill_body]
+    if inline_profile:
+        parts.extend(["", inline_profile])
+    parts.extend(["", "CURRENT STUDIO STATE (JSON):", json.dumps(ctx_clean, ensure_ascii=False)])
     if history:
         parts.append("")
         parts.append("RECENT CONVERSATION:")
@@ -1324,6 +1334,16 @@ def validate_ai_actions_payload(actions: list[dict[str, Any]]) -> list[dict[str,
                     raise ValueError("Action field 'select_atoms.indices' must be a list.")
                 for i, elem in enumerate(act["indices"]):
                     _parse_action_int(elem, f"select_atoms.indices[{i}]")
+            if "query" in act and act["query"] is not None and not isinstance(act["query"], str):
+                raise ValueError("Action field 'select_atoms.query' must be a string.")
+        elif kind == "compose_panels":
+            if "n_panels" in act and act["n_panels"] is not None:
+                np_v = _parse_action_int(act["n_panels"], "compose_panels.n_panels")
+                if np_v < 1 or np_v > 12:
+                    raise ValueError(f"Action field 'compose_panels.n_panels' must be in [1, 12], got {np_v}.")
+        elif kind == "propose_choices":
+            if "options" in act and act["options"] is not None and not isinstance(act["options"], list):
+                raise ValueError("Action field 'propose_choices.options' must be a list.")
         elif kind == "set_opacity":
             if "opacity" in act:
                 _parse_finite_action_float(act["opacity"], "set_opacity.opacity")

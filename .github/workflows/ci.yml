@@ -35,7 +35,7 @@ jobs:
 
       - name: Run headless core, look, patch, diagnostics, and MCP tests
         run: |
-          python -m unittest tests.test_diagnostics tests.test_look tests.test_patch tests.test_spatial_ux tests.test_mcp_server tests.test_schema tests.test_core_modules -v
+          python -m unittest tests.test_diagnostics tests.test_look tests.test_patch tests.test_spatial_ux tests.test_mcp_server tests.test_schema tests.test_core_modules tests.test_semantic_query tests.test_profile tests.test_composer -v
 
       - name: Headless CLI and MCP smoke check
         run: |

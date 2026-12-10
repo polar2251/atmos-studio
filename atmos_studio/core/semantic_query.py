@@ -1,0 +1,939 @@
+"""Pure-core chemical & geometric semantic analyzer and query engine (Qt/OpenGL/Blender-free).
+
+Provides:
+- Fast PBC-aware coordination number (CN) calculation (cKDTree for N >= 400)
+- Composable declarative atom query language:
+  ``elem=Mn & cn<6``, ``within(elem=Mn & cn<6, 2.5) & elem=O``, ``top_layers=2``,
+  ``adsorbate``, ``force>0.2``, ``site=Li_4h``, ``within(sel, 3.0)``
+- Proactive scientific "Findings" & instant Grill-Me guided decision cards
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+import math
+import re
+from typing import Any, Sequence
+
+import numpy as np
+
+from atmos_studio.core.diagnostics import classify_system
+from atmos_studio.core.measurements import auto_detect_adsorbate_indices
+from atmos_studio.core.profile import summarize_learned_preferences
+from atmos_studio.elements import ALKALI_ALKALINE_METALS, COVALENT_RADII, METAL_ELEMENTS
+
+_ANIONS: frozenset[str] = frozenset({"O", "S", "Se", "N", "F", "Cl", "Br", "I"})
+
+
+def _pbc_neighbor_lists(
+    symbols: list[str],
+    positions: np.ndarray,
+    *,
+    cell: np.ndarray | None = None,
+    pbc: Sequence[bool] | None = None,
+    mode: str = "auto",
+    tol: float = 1.18,
+    max_cutoff: float = 2.85,
+) -> list[list[int]]:
+    """Compute neighbor index lists with optional periodic boundary conditions."""
+    n = len(symbols)
+    neighbors: list[list[int]] = [[] for _ in range(n)]
+    has_any_pbc = cell is not None and pbc is not None and any(bool(x) for x in pbc)
+    if n == 0 or (n == 1 and not has_any_pbc):
+        return neighbors
+
+    pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
+    uniq = sorted(set(symbols))
+    e_id = {el: i for i, el in enumerate(uniq)}
+    m = len(uniq)
+    cut_mat = np.zeros((m, m), dtype=np.float64)
+    for i, ei in enumerate(uniq):
+        ri = float(COVALENT_RADII.get(ei, 0.75))
+        for j in range(i, m):
+            ej = uniq[j]
+            rj = float(COVALENT_RADII.get(ej, 0.75))
+            if mode == "metal_anion":
+                is_ma = (ei in _ANIONS) != (ej in _ANIONS)
+                if is_ma:
+                    c = min(max_cutoff, (ri + rj) * tol)
+                elif ei not in METAL_ELEMENTS and ej not in METAL_ELEMENTS and ei not in _ANIONS and ej not in _ANIONS:
+                    c = min(2.0, (ri + rj) * 1.18)
+                else:
+                    c = 0.0
+            else:
+                c = min(max_cutoff, (ri + rj) * tol)
+            cut_mat[i, j] = c
+            cut_mat[j, i] = c
+
+    max_cut = float(np.max(cut_mat))
+    if max_cut <= 0.0:
+        return neighbors
+
+    e_arr = np.asarray([e_id[s] for s in symbols], dtype=np.int32)
+    has_pbc = cell is not None and pbc is not None and any(bool(x) for x in pbc)
+    work_pos = pos
+    shift_tuples: list[tuple[int, int, int]] = [(0, 0, 0)]
+    shifts: list[np.ndarray] = [np.zeros(3, dtype=np.float64)]
+    if has_pbc and cell is not None and pbc is not None:
+        c_arr = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+        det = float(np.linalg.det(c_arr))
+        if abs(det) > 1e-9:
+            inv_c = np.linalg.inv(c_arr)
+            frac = pos @ inv_c
+            for ax in range(3):
+                if bool(pbc[ax]):
+                    frac[:, ax] = np.mod(frac[:, ax], 1.0)
+            work_pos = frac @ c_arr
+            vol = abs(det)
+            ranges: list[tuple[int, ...]] = []
+            for ax in range(3):
+                if not bool(pbc[ax]):
+                    ranges.append((0,))
+                else:
+                    face_area = float(np.linalg.norm(np.cross(c_arr[(ax + 1) % 3], c_arr[(ax + 2) % 3])))
+                    height = vol / max(face_area, 1e-9)
+                    n_img = min(3, max(1, int(math.ceil((max_cut + 1e-6) / max(height, 1e-6)))))
+                    ranges.append(tuple(range(-n_img, n_img + 1)))
+            shift_tuples = [(sx, sy, sz) for sx in ranges[0] for sy in ranges[1] for sz in ranges[2]]
+            shifts = [sx * c_arr[0] + sy * c_arr[1] + sz * c_arr[2] for sx, sy, sz in shift_tuples]
+
+    # Build shifted image coordinates if periodic
+    if len(shifts) > 1:
+        img_pos_list = [work_pos + sh for sh in shifts]
+        all_pos = np.vstack(img_pos_list)
+        all_orig = np.tile(np.arange(n, dtype=np.int32), len(shifts))
+        all_e = np.tile(e_arr, len(shifts))
+        all_shift_idx = np.repeat(np.arange(len(shifts), dtype=np.int32), n)
+    else:
+        all_pos = work_pos
+        all_orig = np.arange(n, dtype=np.int32)
+        all_e = e_arr
+        all_shift_idx = np.zeros(n, dtype=np.int32)
+
+    if n >= 200:
+        try:
+            from scipy.spatial import cKDTree
+
+            tree_all = cKDTree(all_pos)
+            tree_src = cKDTree(work_pos)
+            cand_lists = tree_src.query_ball_tree(tree_all, r=max_cut + 1e-6)
+            for i, cands in enumerate(cand_lists):
+                ei_idx = int(e_arr[i])
+                pi = work_pos[i]
+                seen_img: set[tuple[int, int]] = set()
+                for c_idx in cands:
+                    j_orig = int(all_orig[c_idx])
+                    sh_i = int(all_shift_idx[c_idx])
+                    if j_orig == i and shift_tuples[sh_i] == (0, 0, 0):
+                        continue
+                    c_lim = float(cut_mat[ei_idx, int(all_e[c_idx])])
+                    if c_lim <= 0.0:
+                        continue
+                    d_sq = float(np.sum((all_pos[c_idx] - pi) ** 2))
+                    if 1e-6 < d_sq <= c_lim * c_lim and (j_orig, sh_i) not in seen_img:
+                        seen_img.add((j_orig, sh_i))
+                        neighbors[i].append(j_orig)
+            return neighbors
+        except Exception:
+            pass
+
+    # Vectorized numpy fallback for smaller structures (N < 200 or no scipy)
+    for sh_tup, sh in zip(shift_tuples, shifts):
+        diff = (work_pos[None, :, :] + sh[None, None, :]) - work_pos[:, None, :]
+        dist_sq = np.einsum("ijk,ijk->ij", diff, diff)
+        lim_mat = cut_mat[e_arr[:, None], e_arr[None, :]]
+        mask = (dist_sq > 1e-6) & (dist_sq <= lim_mat * lim_mat)
+        if sh_tup == (0, 0, 0):
+            np.fill_diagonal(mask, False)
+        ii, jj = np.where(mask)
+        for a, b in zip(ii.tolist(), jj.tolist()):
+            neighbors[a].append(b)
+    return neighbors
+
+
+def _pbc_within_radius(
+    positions: np.ndarray,
+    seed_indices: set[int],
+    radius: float,
+    *,
+    cell: np.ndarray | None = None,
+    pbc: Sequence[bool] | None = None,
+) -> set[int]:
+    """Return all atom indices within ``radius`` Angstroms of any atom in ``seed_indices``."""
+    n = len(positions)
+    if n == 0 or not seed_indices or not math.isfinite(float(radius)) or float(radius) <= 0.0:
+        return set()
+    seeds = sorted(i for i in seed_indices if 0 <= i < n)
+    if not seeds:
+        return set()
+
+    pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
+    work_pos = pos
+    r_sq = float(radius) * float(radius)
+
+    has_pbc = cell is not None and pbc is not None and any(bool(x) for x in pbc)
+    shifts: list[np.ndarray] = [np.zeros(3, dtype=np.float64)]
+    if has_pbc and cell is not None and pbc is not None:
+        c_arr = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+        det = float(np.linalg.det(c_arr))
+        if abs(det) > 1e-9:
+            inv_c = np.linalg.inv(c_arr)
+            frac = pos @ inv_c
+            for ax in range(3):
+                if bool(pbc[ax]):
+                    frac[:, ax] = np.mod(frac[:, ax], 1.0)
+            work_pos = frac @ c_arr
+            vol = abs(det)
+            ranges: list[tuple[int, ...]] = []
+            for ax in range(3):
+                if not bool(pbc[ax]):
+                    ranges.append((0,))
+                else:
+                    face_area = float(np.linalg.norm(np.cross(c_arr[(ax + 1) % 3], c_arr[(ax + 2) % 3])))
+                    height = vol / max(face_area, 1e-9)
+                    n_img = min(3, max(1, int(math.ceil((float(radius) + 1e-6) / max(height, 1e-6)))))
+                    ranges.append(tuple(range(-n_img, n_img + 1)))
+            shifts = [
+                sx * c_arr[0] + sy * c_arr[1] + sz * c_arr[2]
+                for sx in ranges[0]
+                for sy in ranges[1]
+                for sz in ranges[2]
+            ]
+    seed_pos = work_pos[seeds]
+
+    if n >= 200:
+        try:
+            from scipy.spatial import cKDTree
+
+            img_pos = np.vstack([work_pos + sh for sh in shifts]) if len(shifts) > 1 else work_pos
+            img_orig = np.tile(np.arange(n, dtype=np.int32), len(shifts)) if len(shifts) > 1 else np.arange(n, dtype=np.int32)
+            tree_img = cKDTree(img_pos)
+            tree_seed = cKDTree(seed_pos)
+            hits = tree_seed.query_ball_tree(tree_img, r=float(radius) + 1e-6)
+            out: set[int] = set()
+            for h_list in hits:
+                for idx_img in h_list:
+                    out.add(int(img_orig[idx_img]))
+            return out
+        except Exception:
+            pass
+
+    out_np: set[int] = set()
+    for sh in shifts:
+        diff = (work_pos[None, :, :] + sh[None, None, :]) - seed_pos[:, None, :]
+        dist_sq = np.einsum("ijk,ijk->ij", diff, diff)
+        _, jj = np.where(dist_sq <= r_sq + 1e-6)
+        out_np.update(int(j) for j in jj.tolist())
+    return out_np
+
+
+def compute_coordination_numbers(
+    neutral: dict[str, Any],
+    *,
+    tol: float = 1.18,
+    max_cutoff: float = 2.85,
+) -> dict[str, Any]:
+    """Compute per-atom coordination numbers and modal CN per element."""
+    syms = [str(s) for s in neutral.get("symbols", [])]
+    pos = np.asarray(neutral.get("positions", []), dtype=np.float64).reshape(-1, 3) if syms else np.zeros((0, 3))
+    n = min(len(syms), len(pos))
+    syms = syms[:n]
+    pos = pos[:n]
+    if n == 0:
+        return {"cn": [], "neighbors": [], "by_element_cn": {}, "mode_cn": {}, "defect_indices": []}
+
+    sys_class = classify_system(neutral)
+    cell = np.asarray(neutral["cell"], dtype=np.float64).reshape(3, 3) if neutral.get("has_cell") and neutral.get("cell") is not None else None
+    pbc = neutral.get("pbc") if cell is not None else None
+    nb_mode = "metal_anion" if sys_class == "oxide_crystal" else "auto"
+    neighbors = _pbc_neighbor_lists(syms, pos, cell=cell, pbc=pbc, mode=nb_mode, tol=tol, max_cutoff=max_cutoff)
+    cn = [len(nb) for nb in neighbors]
+
+    by_el: dict[str, Counter[int]] = {}
+    for s, c in zip(syms, cn):
+        by_el.setdefault(s, Counter())[c] += 1
+
+    by_element_cn = {el: dict(sorted(cnt.items())) for el, cnt in sorted(by_el.items())}
+    mode_cn = {el: max(cnt.items(), key=lambda kv: (kv[1], kv[0]))[0] for el, cnt in by_el.items() if cnt}
+
+    # Undercoordinated defect sites: cations/metals with CN strictly below their element's bulk mode CN
+    defect_indices: list[int] = []
+    for i, (s, c) in enumerate(zip(syms, cn)):
+        mc = mode_cn.get(s, 0)
+        if mc >= 3 and 0 < c < mc:
+            if sys_class == "oxide_crystal":
+                if s not in _ANIONS and s not in ALKALI_ALKALINE_METALS:
+                    defect_indices.append(i)
+            elif s in METAL_ELEMENTS or s not in {"H"}:
+                defect_indices.append(i)
+
+    return {
+        "cn": cn,
+        "neighbors": neighbors,
+        "by_element_cn": by_element_cn,
+        "mode_cn": mode_cn,
+        "defect_indices": defect_indices,
+    }
+
+
+def _cluster_z_layers(z_vals: np.ndarray, bin_tol: float = 0.75) -> list[list[int]]:
+    """Group atom indices into horizontal z-layers sorted from bottom (low z) to top (high z)."""
+    if len(z_vals) == 0:
+        return []
+    order = np.argsort(z_vals)
+    layers: list[list[int]] = []
+    cur_layer: list[int] = [int(order[0])]
+    cur_mean = float(z_vals[order[0]])
+    for raw_idx in order[1:]:
+        idx = int(raw_idx)
+        zv = float(z_vals[idx])
+        if abs(zv - cur_mean) <= bin_tol:
+            cur_layer.append(idx)
+            cur_mean = (cur_mean * (len(cur_layer) - 1) + zv) / len(cur_layer)
+        else:
+            layers.append(cur_layer)
+            cur_layer = [idx]
+            cur_mean = zv
+    if cur_layer:
+        layers.append(cur_layer)
+    return layers
+
+
+def _split_top_level(expr: str, sep: str) -> list[str]:
+    """Split ``expr`` on ``sep`` only at parenthesis depth 0."""
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    i = 0
+    n = len(expr)
+    k = len(sep)
+    while i < n:
+        ch = expr[i]
+        if ch == "(":
+            depth += 1
+            buf.append(ch)
+            i += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+            i += 1
+        elif depth == 0 and expr[i : i + k] == sep:
+            parts.append("".join(buf).strip())
+            buf = []
+            i += k
+        else:
+            buf.append(ch)
+            i += 1
+    parts.append("".join(buf).strip())
+    return [p for p in parts if p]
+
+
+def _cmp_float(val: float, op: str, rhs: float) -> bool:
+    if op == "<":
+        return val < rhs
+    if op == "<=":
+        return val <= rhs
+    if op == ">":
+        return val > rhs
+    if op == ">=":
+        return val >= rhs
+    if op in ("==", "="):
+        return abs(val - rhs) <= 1e-6
+    if op == "!=":
+        return abs(val - rhs) > 1e-6
+    return False
+
+
+def query_atoms(
+    neutral: dict[str, Any] | None,
+    query: str,
+    *,
+    selected: Sequence[int] | None = None,
+    cn_data: dict[str, Any] | None = None,
+) -> list[int]:
+    """Evaluate a declarative chemical/geometric query and return sorted matching atom indices.
+
+    Examples:
+        - ``elem=Mn & cn<6``
+        - ``within(elem=Mn & cn<6, 2.5) & elem=O``
+        - ``top_layers=2 | adsorbate``
+        - ``force>0.2``
+        - ``site=Li_4h & z>6.0``
+    """
+    if not isinstance(neutral, dict):
+        return []
+    syms = [str(s) for s in neutral.get("symbols", [])]
+    pos = np.asarray(neutral.get("positions", []), dtype=np.float64).reshape(-1, 3) if syms else np.zeros((0, 3))
+    n = min(len(syms), len(pos))
+    if n == 0:
+        return []
+    syms = syms[:n]
+    pos = pos[:n]
+    all_idx = set(range(n))
+    sel_set = {int(i) for i in (selected or ()) if 0 <= int(i) < n}
+    site_labels = neutral.get("site_labels")
+    sl_list = [str(x or "").strip() for x in site_labels] if isinstance(site_labels, list) and len(site_labels) >= n else None
+    cell = np.asarray(neutral["cell"], dtype=np.float64).reshape(3, 3) if neutral.get("has_cell") and neutral.get("cell") is not None else None
+    pbc = neutral.get("pbc") if cell is not None else None
+
+    raw_forces = neutral.get("forces")
+    force_norms: np.ndarray | None = None
+    if raw_forces is not None:
+        try:
+            f_arr = np.asarray(raw_forces, dtype=np.float64).reshape(-1, 3)
+            if len(f_arr) >= n:
+                force_norms = np.linalg.norm(f_arr[:n], axis=1)
+        except Exception:
+            force_norms = None
+
+    raw_mags = neutral.get("magmoms")
+    mag_arr: np.ndarray | None = None
+    if raw_mags is not None:
+        try:
+            m_arr = np.asarray(raw_mags, dtype=np.float64).reshape(-1)
+            if len(m_arr) >= n:
+                mag_arr = np.abs(m_arr[:n])
+        except Exception:
+            mag_arr = None
+
+    cn_cache: dict[str, Any] | None = cn_data
+    layers_cache: list[list[int]] | None = None
+
+    def _get_cn() -> dict[str, Any]:
+        nonlocal cn_cache
+        if cn_cache is None:
+            cn_cache = compute_coordination_numbers(neutral)
+        return cn_cache
+
+    def _get_layers() -> list[list[int]]:
+        nonlocal layers_cache
+        if layers_cache is None:
+            layers_cache = _cluster_z_layers(pos[:, 2])
+        return layers_cache
+
+    def _eval(expr_raw: str, depth_lvl: int = 0) -> set[int]:
+        if depth_lvl > 32:
+            raise ValueError("Semantic query exceeds maximum nesting depth (32).")
+        s = expr_raw.strip()
+        if len(s) > 512:
+            raise ValueError("Semantic query exceeds maximum length (512 chars).")
+        if not s:
+            raise ValueError("Empty operand in semantic query.")
+
+        # Strip wrapping parens if balanced around the full expression
+        while s.startswith("(") and s.endswith(")"):
+            depth = 0
+            balanced = True
+            for k_i, ch in enumerate(s):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0 and k_i < len(s) - 1:
+                        balanced = False
+                        break
+            if balanced and depth == 0:
+                s = s[1:-1].strip()
+            else:
+                break
+
+        # Split helper preserving empty operands to reject malformed 'elem=Mn |'
+        def _split_strict(txt: str, sep: str) -> list[str]:
+            parts_s: list[str] = []
+            buf_s: list[str] = []
+            dp = 0
+            for ch in txt:
+                if ch == "(":
+                    dp += 1
+                    buf_s.append(ch)
+                elif ch == ")":
+                    dp = max(0, dp - 1)
+                    buf_s.append(ch)
+                elif ch == sep and dp == 0:
+                    parts_s.append("".join(buf_s).strip())
+                    buf_s = []
+                else:
+                    buf_s.append(ch)
+            parts_s.append("".join(buf_s).strip())
+            return parts_s
+
+        # OR (lowest precedence)
+        or_parts = _split_strict(s, "|")
+        if len(or_parts) > 1:
+            if any(not p for p in or_parts):
+                raise ValueError(f"Missing operand around '|' in query: {s!r}")
+            out: set[int] = set()
+            for p in or_parts:
+                out |= _eval(p, depth_lvl + 1)
+            return out
+
+        # AND
+        and_parts = _split_strict(s, "&")
+        if len(and_parts) > 1:
+            if any(not p for p in and_parts):
+                raise ValueError(f"Missing operand around '&' in query: {s!r}")
+            out_a = set(all_idx)
+            for p in and_parts:
+                out_a &= _eval(p, depth_lvl + 1)
+            return out_a
+
+        # NOT
+        if s.startswith("!") or s.lower().startswith("not "):
+            sub = s[1:].strip() if s.startswith("!") else s[4:].strip()
+            return all_idx - _eval(sub, depth_lvl + 1)
+
+        low = s.lower()
+
+        # within(<subquery>, <radius>) — split on the LAST top-level comma so 'within(elem=Mn,O, 2.5)' works
+        if low.startswith("within(") and s.endswith(")"):
+            inner = s[7:-1].strip()
+            dp = 0
+            last_comma = -1
+            for k_i, ch in enumerate(inner):
+                if ch == "(":
+                    dp += 1
+                elif ch == ")":
+                    dp = max(0, dp - 1)
+                elif ch == "," and dp == 0:
+                    last_comma = k_i
+            if last_comma > 0:
+                sub_q = inner[:last_comma].strip()
+                rad_str = inner[last_comma + 1 :].strip()
+                try:
+                    rad = float(rad_str.rstrip("aAÅ"))
+                except ValueError as exc:
+                    raise ValueError(f"Invalid radius in within(): {rad_str!r}") from exc
+                if not math.isfinite(rad) or rad <= 0.0:
+                    raise ValueError(f"Radius in within() must be finite and > 0, got {rad_str!r}")
+                seeds = _eval(sub_q, depth_lvl + 1)
+                return _pbc_within_radius(pos, seeds, rad, cell=cell, pbc=pbc)
+            raise ValueError(f"within() expects 2 arguments (subquery, radius_A), got: {s!r}")
+
+        # Keyword atoms
+        if low in ("all", "*"):
+            return set(all_idx)
+        if low in ("sel", "@sel", "selected"):
+            return set(sel_set)
+        if low in ("adsorbate", "adsorbates", "ads"):
+            try:
+                return {int(i) for i in auto_detect_adsorbate_indices(syms, pos.tolist()) if 0 <= int(i) < n}
+            except Exception:
+                return set()
+        if low in ("defect", "defects", "undercoordinated"):
+            return set(_get_cn().get("defect_indices", []))
+        if low in ("metal", "metals"):
+            return {i for i, sym in enumerate(syms) if sym in METAL_ELEMENTS}
+        if low in ("anion", "anions"):
+            return {i for i, sym in enumerate(syms) if sym in _ANIONS}
+
+        # Comparison predicates: key op val
+        m_cmp = re.match(r"^([a-zA-Z_]+)\s*(==|!=|<=|>=|=|<|>)\s*(.+)$", s)
+        if not m_cmp:
+            raise ValueError(f"Unsupported semantic query token: {s!r}")
+        key = m_cmp.group(1).strip().lower()
+        op = m_cmp.group(2).strip()
+        val_raw = m_cmp.group(3).strip()
+
+        if key in ("elem", "element", "symbol", "el"):
+            wanted = {t.strip() for t in val_raw.split(",") if t.strip()}
+            if op == "!=":
+                return {i for i, sym in enumerate(syms) if sym not in wanted}
+            return {i for i, sym in enumerate(syms) if sym in wanted}
+
+        if key in ("site", "site_label"):
+            if sl_list is None:
+                return set()
+            wanted_s = {t.strip() for t in val_raw.split(",") if t.strip()}
+            if op == "!=":
+                return {i for i in range(n) if sl_list[i] not in wanted_s}
+            return {i for i in range(n) if sl_list[i] in wanted_s}
+
+        if key in ("idx", "index", "indices"):
+            chosen: set[int] = set()
+            for part in val_raw.split(","):
+                pt = part.strip()
+                if ".." in pt:
+                    a_s, b_s = pt.split("..", 1)
+                    lo, hi = int(a_s.strip()), int(b_s.strip())
+                    chosen.update(i for i in range(max(0, lo), min(n, hi + 1)))
+                elif pt:
+                    iv = int(pt)
+                    if 0 <= iv < n:
+                        chosen.add(iv)
+            return (all_idx - chosen) if op == "!=" else chosen
+
+        if key == "cn":
+            rhs_cn = float(val_raw)
+            cn_vals = _get_cn()["cn"]
+            return {i for i, c in enumerate(cn_vals) if _cmp_float(float(c), op, rhs_cn)}
+
+        if key in ("x", "y", "z"):
+            axis = {"x": 0, "y": 1, "z": 2}[key]
+            rhs_c = float(val_raw.rstrip("aAÅ"))
+            return {i for i in range(n) if _cmp_float(float(pos[i, axis]), op, rhs_c)}
+
+        if key in ("top_layers", "top_layer"):
+            k_lay = max(1, int(val_raw))
+            layers = _get_layers()
+            out_l: set[int] = set()
+            for lay in layers[-k_lay:]:
+                out_l.update(lay)
+            return out_l
+
+        if key in ("bottom_layers", "bottom_layer"):
+            k_lay = max(1, int(val_raw))
+            layers = _get_layers()
+            out_l2: set[int] = set()
+            for lay in layers[:k_lay]:
+                out_l2.update(lay)
+            return out_l2
+
+        if key in ("force", "forces"):
+            if force_norms is None:
+                return set()
+            rhs_f = float(val_raw)
+            return {i for i in range(n) if _cmp_float(float(force_norms[i]), op, rhs_f)}
+
+        if key in ("magmom", "magmoms", "mag"):
+            if mag_arr is None:
+                return set()
+            rhs_m = float(val_raw)
+            return {i for i in range(n) if _cmp_float(float(mag_arr[i]), op, rhs_m)}
+
+        raise ValueError(f"Unknown semantic query key: {key!r}")
+
+    # Normalize textual boolean words outside identifiers
+    norm_q = re.sub(r"\s+and\s+", " & ", str(query or "").strip(), flags=re.IGNORECASE)
+    norm_q = re.sub(r"\s+or\s+", " | ", norm_q, flags=re.IGNORECASE)
+    return sorted(_eval(norm_q))
+
+
+def analyze_structure_semantics(
+    neutral: dict[str, Any] | None,
+    *,
+    selected: Sequence[int] | None = None,
+) -> dict[str, Any]:
+    """Inspect an atomic structure and generate compact stats + proactive Findings proposals."""
+    if not isinstance(neutral, dict) or not neutral.get("symbols"):
+        return {
+            "sys_class": "other",
+            "atom_count": 0,
+            "by_element_cn": {},
+            "mode_cn": {},
+            "n_layers": 0,
+            "findings": [],
+            "summary_tokens": {},
+        }
+
+    syms = [str(s) for s in neutral.get("symbols", [])]
+    pos = np.asarray(neutral.get("positions", []), dtype=np.float64).reshape(-1, 3)
+    n = min(len(syms), len(pos))
+    syms = syms[:n]
+    pos = pos[:n]
+    sys_class = classify_system(neutral)
+    cn_data = compute_coordination_numbers(neutral)
+    layers = _cluster_z_layers(pos[:, 2])
+
+    findings: list[dict[str, Any]] = []
+
+    # Finding 1: Undercoordinated / defect sites
+    defects = list(cn_data.get("defect_indices", []))
+    if defects:
+        d_syms = Counter(syms[i] for i in defects)
+        top_el, top_cnt = d_syms.most_common(1)[0]
+        mode_c = cn_data["mode_cn"].get(top_el, 6)
+        shell_q = f"within(elem={top_el} & cn<{mode_c}, 2.6)"
+        shell_idxs = query_atoms(neutral, shell_q, cn_data=cn_data)
+        findings.append(
+            {
+                "id": "undercoordinated_defects",
+                "title": f"{len(defects)} undercoordinated {top_el} site(s) (CN < {mode_c})",
+                "detail": f"Highlight {top_cnt} undercoordinated {top_el} + 2.6 A coordination shell, fade bulk to 20%.",
+                "query": shell_q,
+                "indices": shell_idxs,
+                "core_indices": defects,
+                "recommended": True,
+                "actions": [
+                    {"action": "select_atoms", "mode": "indices", "indices": shell_idxs},
+                    {"action": "set_opacity", "opacity": 0.20, "fade_unselected": True, "show_selection_outline": False},
+                    {"action": "set_element_colors", "indices": defects, "color": "#2B8C9E"},
+                    {"action": "set_light_source", "indices": defects[:8], "color": "#2B8C9E", "power": 1.6, "halo": 0.9},
+                ],
+            }
+        )
+
+    # Finding 2: Adsorbate / active surface species
+    ads: list[int] = []
+    if sys_class in ("slab_adsorbate", "slab", "oxide_crystal"):
+        try:
+            ads = sorted(int(i) for i in auto_detect_adsorbate_indices(syms, pos.tolist()) if 0 <= int(i) < n)
+        except Exception:
+            ads = []
+    if ads and len(ads) <= max(12, n // 4):
+        ads_formula = "".join(f"{el}{c if c > 1 else ''}" for el, c in sorted(Counter(syms[i] for i in ads).items()))
+        ads_shell_q = "within(adsorbate, 2.8)"
+        ads_shell = query_atoms(neutral, ads_shell_q, cn_data=cn_data)
+        acts: list[dict[str, Any]] = [
+            {"action": "select_atoms", "mode": "indices", "indices": ads_shell},
+            {"action": "set_opacity", "opacity": 0.28, "fade_unselected": True, "show_selection_outline": False},
+            {"action": "set_light_source", "indices": ads[:8], "color": "#2B8C9E", "power": 1.8, "halo": 1.0},
+        ]
+        if len(ads) == 2:
+            acts.append({"action": "set_annotations", "items": [{"kind": "distance", "indices": [ads[0], ads[1]]}]})
+        findings.append(
+            {
+                "id": "adsorbate_active_site",
+                "title": f"Surface adsorbate {ads_formula} ({len(ads)} atoms)",
+                "detail": "Spotlight adsorbate + binding neighbors, fade slab bulk, pin key bond distance.",
+                "query": ads_shell_q,
+                "indices": ads_shell,
+                "core_indices": ads,
+                "recommended": not bool(findings),
+                "actions": acts,
+            }
+        )
+
+    # Finding 3: Force spikes (if forces are present)
+    raw_f = neutral.get("forces")
+    if raw_f is not None:
+        try:
+            f_arr = np.asarray(raw_f, dtype=np.float64).reshape(-1, 3)[:n]
+            f_norm = np.linalg.norm(f_arr, axis=1)
+            f_max = float(np.max(f_norm)) if len(f_norm) else 0.0
+            f_med = float(np.median(f_norm)) if len(f_norm) else 0.0
+            thresh = max(0.15, f_med * 2.5)
+            hot = [int(i) for i in np.where(f_norm >= thresh)[0].tolist()]
+            if hot and f_max >= 0.15:
+                findings.append(
+                    {
+                        "id": "force_spikes",
+                        "title": f"{len(hot)} high-force atom(s) (max {f_max:.2f} eV/A)",
+                        "detail": "Enable force vector arrows colored by magnitude and highlight high-force sites.",
+                        "query": f"force>={thresh:.2f}",
+                        "indices": hot,
+                        "core_indices": hot,
+                        "recommended": not bool(findings),
+                        "actions": [
+                            {"action": "set_display", "vectors": "forces", "vector_colormap": "teal_burgundy"},
+                            {"action": "select_atoms", "mode": "indices", "indices": hot},
+                            {"action": "set_opacity", "opacity": 0.30, "fade_unselected": True, "show_selection_outline": False},
+                        ],
+                    }
+                )
+        except Exception:
+            pass
+
+    # Finding 4: Multi-site Wyckoff labels (e.g. Li_2b / Li_2c / Li_4h in Li2MnO3) or Top Surface Layers
+    sl_raw = neutral.get("site_labels")
+    uniq_sites = sorted({str(x).strip() for x in sl_raw if str(x or "").strip()}) if isinstance(sl_raw, list) else []
+    if len(uniq_sites) >= 3 and sys_class == "oxide_crystal":
+        findings.append(
+            {
+                "id": "oxide_polyhedra_sites",
+                "title": f"Oxide polyhedra + {len(uniq_sites)} Wyckoff site classes",
+                "detail": "Show coordination polyhedra with journal white backdrop and scale bar.",
+                "query": "all",
+                "indices": list(range(n)),
+                "core_indices": [],
+                "recommended": not bool(findings),
+                "actions": [
+                    {"action": "set_polyhedra", "enabled": True, "alpha": 0.42},
+                    {"action": "set_display", "backdrop": "White", "show_scale_bar": True, "show_legend": True},
+                ],
+            }
+        )
+    elif len(layers) >= 4:
+        top2 = sorted(i for lay in layers[-2:] for i in lay)
+        findings.append(
+            {
+                "id": "surface_top_layers",
+                "title": f"Top 2 surface layers ({len(top2)}/{n} atoms across {len(layers)} z-layers)",
+                "detail": "Isolate top 2 atomic layers and fade subsurface bulk to 20%.",
+                "query": "top_layers=2",
+                "indices": top2,
+                "core_indices": top2,
+                "recommended": not bool(findings),
+                "actions": [
+                    {"action": "select_atoms", "mode": "indices", "indices": top2},
+                    {"action": "set_opacity", "opacity": 0.20, "fade_unselected": True, "show_selection_outline": False},
+                ],
+            }
+        )
+
+    summary_tokens = {
+        "sys_class": sys_class,
+        "mode_cn": cn_data["mode_cn"],
+        "undercoordinated_count": len(defects),
+        "adsorbate_count": len(ads),
+        "z_layers": len(layers),
+        "top_finding": findings[0]["title"] if findings else "",
+    }
+    return {
+        "sys_class": sys_class,
+        "atom_count": n,
+        "by_element_cn": cn_data["by_element_cn"],
+        "mode_cn": cn_data["mode_cn"],
+        "n_layers": len(layers),
+        "findings": findings[:4],
+        "summary_tokens": summary_tokens,
+    }
+
+
+def build_guided_proposals(
+    neutral: dict[str, Any] | None,
+    *,
+    profile: dict[str, Any] | None = None,
+    selected: Sequence[int] | None = None,
+    semantics: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Build 2-3 instant Grill-Me multiple-choice decision cards tailored to structure + Research Profile."""
+    sem = semantics if isinstance(semantics, dict) else analyze_structure_semantics(neutral, selected=selected)
+    prof = profile if isinstance(profile, dict) else {}
+    target_journal = str(prof.get("target_journal") or "").strip()
+    is_korean = str(prof.get("language") or "auto").strip().lower() == "ko"
+
+    # Step 1: Scientific Focus
+    focus_opts: list[dict[str, Any]] = []
+    for f in sem.get("findings", [])[:3]:
+        focus_opts.append(
+            {
+                "id": f["id"],
+                "label": f["title"],
+                "detail": f["detail"],
+                "recommended": bool(f.get("recommended", False)),
+                "actions": list(f.get("actions", [])),
+                "prompt_hint": f"Focus on {f['title']}: {f['detail']}",
+            }
+        )
+    if selected:
+        focus_opts.insert(
+            0,
+            {
+                "id": "focus_selected",
+                "label": f"Spotlight currently selected {len(selected)} atom(s)",
+                "detail": "Keep selected atoms vivid with subtle glow and fade remaining atoms to 22%.",
+                "recommended": True,
+                "actions": [
+                    {"action": "set_opacity", "opacity": 0.22, "fade_unselected": True, "show_selection_outline": False},
+                    {"action": "set_light_source", "use_selected": True, "color": "#2B8C9E", "power": 1.6, "halo": 0.9},
+                ],
+                "prompt_hint": "Spotlight the currently selected atoms and fade unselected bulk.",
+            },
+        )
+        for o in focus_opts[1:]:
+            o["recommended"] = False
+    if not focus_opts:
+        focus_opts.append(
+            {
+                "id": "full_clean",
+                "label": "Full structure overview (clean framing)",
+                "detail": "Show complete structure with balanced scale and clean camera framing.",
+                "recommended": True,
+                "actions": [{"action": "set_camera", "fit": True}],
+                "prompt_hint": "Create a clean full-structure overview figure.",
+            }
+        )
+
+    # Step 2: Style & Journal Tone (respecting explicit Research Profile + auto-learned habits!)
+    learned_pref = summarize_learned_preferences(prof).get("preferred", {})
+    explicit_bd = str(prof.get("preferred_backdrop") or "Auto").strip().lower()
+    explicit_pal = str(prof.get("preferred_palette") or "Auto").strip().lower()
+    learned_bd = str(learned_pref.get("backdrop") or "").strip().lower()
+    learned_style_id = str(learned_pref.get("proposal_style") or "").strip().lower()
+    prefer_dark = (
+        explicit_bd == "dark"
+        or (
+            explicit_bd == "auto"
+            and (
+                learned_style_id == "studio_dark"
+                or learned_bd == "dark"
+                or "slide" in target_journal.lower()
+                or "ppt" in target_journal.lower()
+                or "dark" in str(prof.get("preferred_style_notes") or "").lower()
+            )
+        )
+    )
+    journal_tag = target_journal or "ACS / Nature Journal"
+    journal_act: dict[str, Any] = {
+        "action": "set_display",
+        "backdrop": "White",
+        "show_scale_bar": True,
+        "show_axes": True,
+        "depth_fog": False,
+    }
+    if explicit_pal in ("jmol", "okabe_ito", "tol_muted"):
+        journal_act["palette"] = explicit_pal
+    elif str(learned_pref.get("palette") or "").lower() in ("okabe_ito", "tol_muted"):
+        journal_act["palette"] = str(learned_pref["palette"]).lower()
+    style_opts: list[dict[str, Any]] = [
+        {
+            "id": "journal_white",
+            "label": f"{journal_tag} White (publication)",
+            "detail": "Clean white backdrop, calm academic contrast, scale bar & axes.",
+            "recommended": not prefer_dark,
+            "actions": [journal_act],
+            "prompt_hint": f"Format for {journal_tag} publication on a clean white background with scale bar.",
+        },
+        {
+            "id": "studio_dark",
+            "label": "Dark Studio (presentation / slides)",
+            "detail": "Dark studio backdrop, crisp metallic/studio shading, subtle depth fog.",
+            "recommended": prefer_dark,
+            "actions": [
+                {"action": "set_display", "backdrop": "Dark", "texture": "Studio", "depth_fog": True, "show_scale_bar": True},
+            ],
+            "prompt_hint": "Format for a dark studio presentation slide with crisp lighting and depth cues.",
+        },
+        {
+            "id": "clone_reference",
+            "label": "Clone a Reference Figure (attach / paste image)",
+            "detail": "Attach a paper screenshot and let Auto-Director reverse-engineer its exact look.",
+            "recommended": False,
+            "actions": [],
+            "requires_ref_image": True,
+            "send_to_ai": True,
+            "prompt_hint": "Match the attached reference figure's exact colors, material finish, lighting, and backdrop.",
+        },
+    ]
+
+    # Step 3: Output Format (respecting learned output preference when dominant)
+    learned_out = str(learned_pref.get("proposal_output") or "").strip().lower()
+    output_opts: list[dict[str, Any]] = [
+        {
+            "id": "single_view",
+            "label": "Single polished view (Auto-Director visual check)",
+            "detail": "Refine framing, occlusion, and contrast automatically in up to 3 visual rounds.",
+            "recommended": learned_out not in ("top_side_dual", "multipanel_folder"),
+            "actions": [],
+            "send_to_ai": True,
+            "prompt_hint": "Verify framing and occlusion visually and refine into one publication-ready view.",
+        },
+        {
+            "id": "top_side_dual",
+            "label": "Top + Side dual view (a, b)",
+            "detail": "Compose synchronized top (c) and side oblique panels with shared style.",
+            "recommended": learned_out == "top_side_dual",
+            "actions": [],
+            "compose_mode": "top_side",
+            "prompt_hint": "Compose a synchronized 2-panel (a) Top + (b) Side figure.",
+        },
+        {
+            "id": "multipanel_folder",
+            "label": "Folder / Trajectory multi-panel (a–d)",
+            "detail": "Filter broken structures, select key frames, and stitch locked-camera panels.",
+            "recommended": learned_out == "multipanel_folder",
+            "actions": [],
+            "compose_mode": "multipanel",
+            "prompt_hint": "Compose a locked-camera multi-panel (a-d) figure from folder or trajectory.",
+        },
+    ]
+
+    q1 = "1. 무엇을 강조할까요?" if is_korean else "1. What should the figure emphasize?"
+    q2 = "2. 용도와 스타일 톤은?" if is_korean else "2. Which target style / tone?"
+    q3 = "3. 최종 출력 형태는?" if is_korean else "3. Output layout?"
+
+    return [
+        {"id": "focus", "question": q1, "options": focus_opts},
+        {"id": "style", "question": q2, "options": style_opts},
+        {"id": "output", "question": q3, "options": output_opts},
+    ]

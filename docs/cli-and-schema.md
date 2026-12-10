@@ -50,12 +50,20 @@ Headlessly renders a physics-annotated `768×768` 2×2 contact sheet (`Top`, `Si
 Applies one or more declarative 1-line style, view, or atom/element/`@sel` patches (e.g. `bonds.radius=0.14; atom[Pt].color=#475569; @sel.glow=true`) with strict v1.0 schema validation and single-line `difflib` fuzzy correction hints on unknown keys or enum values.
 - Flags: `-o/--out PATH`, `--kind auto|style|view`, `--selection IDX,IDX`, `--input STRUCT`, `--sync-gui`, `--json`.
 
+### `atmos compose <source> [options]`
+Scans a folder of structures, multi-frame trajectory, or single structure, filters clashing/broken frames via PBC diagnostics, selects key frames, locks one shared camera quaternion and orthographic scale across all panels, and stitches a publication-ready `(a)–(d)` 300 DPI PNG or PDF figure headlessly (no Blender required).
+- Flags: `-o/--out FILE.(png|pdf)`, `--panels N`, `--grid auto|2x2|1x4|1x2`, `--style FILE.json`, `--view PRESET`, `--dark`, `--no-filter`, `--top-side`, `--title TEXT`, `--json`.
+
+### `atmos profile [options]`
+Inspects or updates the persistent Research Profile (`~/.atmos/research_profile.json` or project-local `.atmos-profile.json`) and local learned visual preferences (strictly length-capped to `<= 650` prompt characters).
+- Flags: `--topic TEXT`, `--journal TEXT`, `--backdrop auto|White|Dark|Transparent`, `--palette auto|jmol|okabe_ito|tol_muted`, `--notes TEXT`, `--lang auto|ko|en`, `--instructions TEXT`, `--reset-learned`, `--project-dir DIR`, `--local`, `--json`.
+
 ### `atmos watch <input> [options]`
-Polls a structure (and optional `--style` / `--view` files) using stdlib only and atomically streams live updates via `~/.atmos/live_sync.json` to an open ATMOS Studio GUI (`LiveWatchPill`).
+Polls a structure (and optional `--style` / `--view` files) using stdlib only and atomically streams live updates via `~/.atmos/live_sync.json` to an open ATMOS Studio GUI (silent background sync, toggleable via `...` → `Live Sync`).
 - Flags: `--style PATH`, `--view PATH`, `--check` (run PBC diagnostics on each change), `--interval SEC`, `--sync-file PATH`, `--once`, `--json`.
 
 ### `atmos mcp` / `atmos-mcp` & `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command BIN]`
-- `atmos mcp` (also installed as `atmos-mcp`): Starts the zero-dependency JSON-RPC 2.0 Model Context Protocol (`MCP`) stdio server exposing five declarative tools (`atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_render`, `atmos_validate`; `752` total schema tokens) with fuzzy typo correction and optional `include_selection=true` reverse spatial feedback.
+- `atmos mcp` (also installed as `atmos-mcp`): Starts the zero-dependency JSON-RPC 2.0 Model Context Protocol (`MCP`) stdio server exposing six declarative tools (`atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_compose`, `atmos_render`, `atmos_validate`; `~906` total schema tokens) with fuzzy typo correction, semantic CN/defect queries (`query`, `include_semantics`), Research Profile retrieval (`include_profile`), and `include_selection=true` reverse spatial feedback.
 - `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command atmos-mcp]`: Prints the JSON config snippet (default `print`) or registers the MCP server for the selected coding agent.
 
 ### `atmos inspect <input> [--check] [--json] [--replicate NX NY NZ] [--type-map MAP]`

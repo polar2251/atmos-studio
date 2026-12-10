@@ -1,0 +1,231 @@
+"""Offscreen Qt & core tests for AI-Led Auto-Director, Grill-Me Proposal Cards, Ref Img, Findings & Research Profile UI."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PIL import Image
+from PySide6.QtWidgets import QApplication
+
+from atmos_studio.core.ai_copilot import AiProviderInfo
+from atmos_studio.core.director import (
+    MAX_DIRECTOR_ROUNDS,
+    compose_side_by_side_comparison,
+    parse_director_actions,
+)
+from atmos_studio.core.profile import load_research_profile
+from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES_DIR = REPO_ROOT / "examples"
+
+
+def _ensure_qapp() -> QApplication:
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    return app
+
+
+def _wait_until(pred, timeout_s: float = 5.0) -> bool:
+    app = _ensure_qapp()
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout_s:
+        app.processEvents()
+        if pred():
+            return True
+        time.sleep(0.02)
+    return bool(pred())
+
+
+class TestDirectorAndAgentUi(unittest.TestCase):
+    def test_director_core_side_by_side_and_parser(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="atmos_dir_") as td:
+            p1 = Path(td) / "ref.png"
+            p2 = Path(td) / "cur.png"
+            out = Path(td) / "cmp.png"
+            Image.new("RGB", (200, 150), (240, 240, 240)).save(p1)
+            Image.new("RGB", (200, 150), (20, 25, 35)).save(p2)
+            saved = compose_side_by_side_comparison(p1, p2, out)
+            self.assertTrue(saved.is_file())
+            with Image.open(saved) as im:
+                self.assertGreater(im.width, 400)
+
+        parsed = parse_director_actions(
+            [
+                {"action": "set_display", "backdrop": "White"},
+                {"action": "director_done", "summary": "Clean contrast"},
+                {
+                    "action": "propose_choices",
+                    "question": "Pick style",
+                    "options": [{"label": "White", "recommended": True}, {"label": "Dark"}],
+                },
+            ]
+        )
+        self.assertEqual(len(parsed["exec_actions"]), 1)
+        self.assertTrue(parsed["done"])
+        self.assertEqual(parsed["done_summary"], "Clean contrast")
+        self.assertIsNotNone(parsed["proposal_card"])
+        self.assertEqual(len(parsed["proposal_card"]["options"]), 2)
+
+    def test_gui_findings_grill_me_profile_dialog_and_autodirector_loop(self) -> None:
+        _ensure_qapp()
+        co_path = EXAMPLES_DIR / "co_on_pt111.vasp"
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        try:
+            win.show()
+            win.open_path(str(co_path))
+            self.assertTrue(_wait_until(lambda: win._structure_cache is not None, timeout_s=8.0))
+
+            # 1. Proactive Structure Findings card populated locally (0 tokens)
+            self.assertFalse(win.ai_findings_card.isHidden())
+            self.assertGreaterEqual(len(win._ai_finding_buttons), 1)
+            win._ai_finding_buttons[0].click()
+            self.assertGreater(len(win._selected_atoms), 0)
+
+            # 2. Semantic query action inside apply_ai_actions
+            win.apply_ai_actions([{"action": "select_atoms", "mode": "query", "query": "elem=C | elem=O"}])
+            self.assertEqual(len(win._selected_atoms), 2)
+
+            # 3. Guide Me interactive Grill-Me proposal card inside Agent tab
+            win._start_guided_grill_me()
+            self.assertFalse(win.ai_proposal_card.isHidden())
+            self.assertGreaterEqual(len(win._proposal_option_buttons), 1)
+            # Step through all 3 recommended choices in 3 clicks
+            for _ in range(3):
+                if not win.ai_proposal_card.isHidden():
+                    win._on_proposal_accept_recommended()
+            self.assertTrue(win.ai_proposal_card.isHidden())
+
+            # 4. Research Profile modal form saves with strict cap & resets learned stats ONLY on Save
+            with tempfile.TemporaryDirectory(prefix="atmos_prof_ui_") as td:
+                prof_file = Path(td) / "profile.json"
+                from atmos_studio.core.profile import record_preference_event, MAX_PROFILE_PROMPT_CHARS, format_profile_prompt_block
+                from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QPushButton
+
+                record_preference_event({"backdrop": "Dark", "texture": "Chalk"}, target_path=prof_file)
+                record_preference_event({"backdrop": "Dark", "texture": "Chalk"}, target_path=prof_file)
+                dlg, collect_fn, reset_fn = win._build_research_profile_dialog(profile_path=prof_file)
+                ed_topic = dlg.findChild(QLineEdit)
+                self.assertIsNotNone(ed_topic)
+                ed_topic.setText("Battery Cathodes " * 30)
+                for pte in dlg.findChildren(QPlainTextEdit):
+                    pte.setPlainText("Keep white publication backdrop and crisp polyhedra " * 30)
+                collected = collect_fn()
+                self.assertLessEqual(len(collected["research_topic"]), 120)
+                self.assertLessEqual(len(collected["preferred_style_notes"]), 240)
+                self.assertLessEqual(len(collected["custom_instructions"]), 300)
+                self.assertLessEqual(len(format_profile_prompt_block(collected)), MAX_PROFILE_PROMPT_CHARS)
+                # Reset Learned + Cancel must NOT wipe file on disk
+                reset_fn()
+                dlg.reject()
+                still_on_disk = load_research_profile(global_path=prof_file)
+                self.assertEqual(still_on_disk["learned_stats"]["backdrop"].get("Dark"), 2)
+                # Re-open, Reset Learned + Save Profile DOES persist
+                dlg2, _c2, reset_fn2 = win._build_research_profile_dialog(profile_path=prof_file)
+                reset_fn2()
+                save_btn = next(b for b in dlg2.findChildren(QPushButton) if b.text() == "Save Profile")
+                save_btn.click()
+                saved_disk = load_research_profile(global_path=prof_file)
+                self.assertEqual(saved_disk["learned_stats"]["backdrop"], {})
+
+            # 5. Mocked Auto-Director 2-round loop with early director_done + single-step Undo + Ref Img
+            fake_prov = AiProviderInfo(
+                id="gemini",
+                label="Google Gemini",
+                executable=None,
+                installed=True,
+                authenticated=True,
+                auth_detail="Mock Ready",
+                supports_image=True,
+                available_models=["gemini-2.5-flash"],
+                default_model="gemini-2.5-flash",
+            )
+            win._ai_providers = [fake_prov]
+            win.combo_ai_provider.blockSignals(True)
+            win.combo_ai_provider.clear()
+            win.combo_ai_provider.addItem("Google Gemini · Ready", "gemini")
+            win.combo_ai_provider.setCurrentIndex(0)
+            win.combo_ai_provider.blockSignals(False)
+            win._on_ai_provider_changed()
+
+            calls: list[dict] = []
+
+            def _fake_turn(prov, prompt, image_path=None, cwd=None, model=None, cancel_event=None):
+                calls.append({"prompt": prompt, "image_path": image_path})
+                if len(calls) == 1:
+                    return (
+                        "Switched to White publication backdrop.",
+                        [{"action": "set_display", "backdrop": "White", "texture": "Chalk"}],
+                        "",
+                    )
+                return (
+                    "Verified crisp contrast.",
+                    [{"action": "director_done", "summary": "Publication white verified"}],
+                    "",
+                )
+
+            with tempfile.TemporaryDirectory(prefix="atmos_ref_") as td:
+                ref_png = Path(td) / "target_ref.png"
+                Image.new("RGB", (180, 140), (255, 255, 255)).save(ref_png)
+                win._set_ai_ref_image(str(ref_png))
+                self.assertFalse(win.ai_ref_img_frame.isHidden())
+
+                hist_before = len(win._history)
+                orig_backdrop = win.combo_backdrop.currentText()
+                with mock.patch("atmos_studio.qt_gui.window.run_ai_copilot_turn", side_effect=_fake_turn, create=True):
+                    with mock.patch("atmos_studio.qt_gui.agent_controller.run_ai_copilot_turn", side_effect=_fake_turn):
+                        win.chk_ai_auto_director.setChecked(True)
+                        win.send_ai_message("Clone this reference figure style")
+                        self.assertTrue(_wait_until(lambda: not win._ai_busy and len(calls) == 2, timeout_s=6.0))
+
+                self.assertEqual(len(calls), 2)
+                self.assertLessEqual(len(calls), MAX_DIRECTOR_ROUNDS)
+                self.assertEqual(win.combo_backdrop.currentText(), "White")
+                # Side-by-side image was stitched and passed
+                self.assertTrue(calls[0]["image_path"] and "ai_ref_compare" in calls[0]["image_path"])
+                # Single-step Undo restores original backdrop cleanly
+                self.assertEqual(len(win._history), hist_before + 1)
+                win.undo()
+                self.assertEqual(win.combo_backdrop.currentText(), orig_backdrop)
+
+            # 6. AI-emitted propose_choices renders interactive card and pauses Auto-Director
+            def _fake_propose(prov, prompt, image_path=None, cwd=None, model=None, cancel_event=None):
+                return (
+                    "Which style do you prefer?",
+                    [
+                        {
+                            "action": "propose_choices",
+                            "question": "Pick figure framing:",
+                            "options": [
+                                {
+                                    "label": "Top + Side",
+                                    "recommended": True,
+                                    "actions": [{"action": "set_display", "show_scale_bar": True}],
+                                }
+                            ],
+                        }
+                    ],
+                    "",
+                )
+
+            with mock.patch("atmos_studio.qt_gui.window.run_ai_copilot_turn", side_effect=_fake_propose, create=True):
+                with mock.patch("atmos_studio.qt_gui.agent_controller.run_ai_copilot_turn", side_effect=_fake_propose):
+                    win._clear_ai_ref_image()
+                    win.send_ai_message("Help me choose a layout")
+                    self.assertTrue(_wait_until(lambda: not win._ai_busy, timeout_s=5.0))
+            self.assertFalse(win.ai_proposal_card.isHidden())
+            self.assertIn("Pick figure framing", win.lbl_proposal_question.text())
+        finally:
+            win.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

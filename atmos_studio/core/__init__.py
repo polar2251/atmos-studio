@@ -41,7 +41,20 @@ from atmos_studio.core.config import (
     select_path_strip_indices,
     validate_gui_config,
 )
+from atmos_studio.core.composer import (
+    collect_panel_candidates,
+    compose_multipanel_figure,
+    compose_top_side_figure,
+    select_key_panels,
+)
 from atmos_studio.core.diagnostics import classify_system, diagnose_structure
+from atmos_studio.core.director import (
+    MAX_DIRECTOR_ROUNDS,
+    build_director_critique_prompt,
+    build_director_initial_prompt,
+    compose_side_by_side_comparison,
+    parse_director_actions,
+)
 from atmos_studio.core.history import UndoHistory
 from atmos_studio.core.look import (
     build_auto_style,
@@ -70,6 +83,20 @@ from atmos_studio.core.measurements import (
     summarize_structure_geometry,
 )
 from atmos_studio.core.preview_worker import BlenderPreviewWorker
+from atmos_studio.core.profile import (
+    DEFAULT_RESEARCH_PROFILE,
+    MAX_PROFILE_PROMPT_CHARS,
+    _FIELD_MAX_CHARS as PROFILE_FIELD_MAX_CHARS,
+    _normalize_profile as normalize_research_profile,
+    format_profile_prompt_block,
+    has_research_profile_content,
+    load_research_profile,
+    record_preference_event,
+    research_profile_path,
+    reset_learned_preferences,
+    save_research_profile,
+    summarize_learned_preferences,
+)
 from atmos_studio.core.schema import (
     SCHEMA_VERSION,
     SchemaValidationError,
@@ -79,6 +106,12 @@ from atmos_studio.core.schema import (
     validate_file,
     validate_style_dict,
     validate_view_dict,
+)
+from atmos_studio.core.semantic_query import (
+    analyze_structure_semantics,
+    build_guided_proposals,
+    compute_coordination_numbers,
+    query_atoms,
 )
 from atmos_studio.core.spatial import (
     build_selection_anchor,
@@ -141,8 +174,12 @@ __all__ = [
     "ISO_FORMATS",
     "ISO_STYLES",
     "ISO_STYLE_PRESETS",
+    "DEFAULT_RESEARCH_PROFILE",
     "JOURNAL_PRESETS",
     "MATERIAL_FINISH_PRESETS",
+    "MAX_DIRECTOR_ROUNDS",
+    "MAX_PROFILE_PROMPT_CHARS",
+    "PROFILE_FIELD_MAX_CHARS",
     "PatchError",
     "REPORT_EMAIL",
     "REPORT_GITHUB_ISSUES_URL",
@@ -154,6 +191,7 @@ __all__ = [
     "VECTOR_NORMALIZATIONS",
     "VectorArrowSpec",
     "VolumetricGrid",
+    "analyze_structure_semantics",
     "apply_iso_spec_overrides",
     "apply_patch_expressions",
     "atomic_write_json",
@@ -161,6 +199,9 @@ __all__ = [
     "build_ai_prompt",
     "build_auto_style",
     "build_bug_report_payload",
+    "build_director_critique_prompt",
+    "build_director_initial_prompt",
+    "build_guided_proposals",
     "build_render_cli_args",
     "build_selection_anchor",
     "build_spatial_feedback",
@@ -169,11 +210,16 @@ __all__ = [
     "classify_system",
     "clear_gemini_tier_cache",
     "coerce_vector_array_f64",
+    "collect_panel_candidates",
+    "compose_multipanel_figure",
+    "compose_side_by_side_comparison",
+    "compose_top_side_figure",
     "composite_rgba_background",
     "compute_adsorbate_spotlight_alphas",
     "compute_atom_alphas",
     "compute_atom_radius_scales",
     "compute_changed_atom_indices",
+    "compute_coordination_numbers",
     "compute_depth_fade_alphas",
     "compute_preview_resolution",
     "compute_selection_measurement",
@@ -194,11 +240,23 @@ __all__ = [
     "find_neighbor_atoms",
     "format_fuzzy_hint",
     "format_input_display",
+    "format_profile_prompt_block",
     "fuzzy_suggest",
+    "has_research_profile_content",
     "live_sync_path",
+    "load_research_profile",
     "looks_like_patch_command",
+    "normalize_research_profile",
+    "parse_director_actions",
     "parse_patch_expressions",
+    "query_atoms",
+    "record_preference_event",
+    "research_profile_path",
+    "reset_learned_preferences",
     "run_look",
+    "save_research_profile",
+    "select_key_panels",
+    "summarize_learned_preferences",
     "write_live_sync_trigger",
     "write_spatial_selection",
     "gui_session_path",

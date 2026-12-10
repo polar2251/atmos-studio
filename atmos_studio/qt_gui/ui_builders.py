@@ -89,10 +89,18 @@ from atmos_studio.core import (
     DEFAULT_ISO_NEG_COLOR,
     DEFAULT_ISO_POS_COLOR,
     extract_input_path,
+    format_profile_prompt_block,
     ISO_STYLES,
     JOURNAL_PRESETS,
+    load_research_profile,
+    MAX_PROFILE_PROMPT_CHARS,
+    normalize_research_profile,
     parse_cycles_sample_progress,
+    PROFILE_FIELD_MAX_CHARS,
     REPORT_EMAIL,
+    reset_learned_preferences,
+    save_research_profile,
+    summarize_learned_preferences,
 )
 from atmos_studio.qt_gui.gl_viewport import (
     AtomicGLViewport,
@@ -1190,6 +1198,10 @@ class _CyclesEmblemCanvas(QWidget):
 
 
 AGENT_SLASH_COMMANDS: tuple[tuple[str, str, str], ...] = (
+    ("/guide", "AI 제안 카드 (Grill-Me) 시작", "__ATMOS_CMD_GUIDE__"),
+    ("/profile", "연구 프로필·지침 및 선호도 설정 열기", "__ATMOS_CMD_PROFILE__"),
+    ("/query", "배위수·결함·표면층 시맨틱 원자 선택", "배위수가 6 미만인 금속 결함이나 흡착물 주변 2.8 Å 원자를 시맨틱 쿼리로 선택하고 강조해줘"),
+    ("/compose", "다중 패널 저널 피겨 자동 합성", "현재 구조 또는 폴더/궤적에서 카메라를 통일해 (a)(b) 출판용 멀티패널 피겨를 만들어줘"),
     ("/polyhedra", "배위 다면체 켜기/꾸미기", "배위 다면체를 켜고 반투명 유리 질감과 모서리를 강조해줘"),
     ("/vectors", "3D 벡터 화살표 (힘/자기모멘트)", "원자별 3D 힘/자기모멘트 벡터 화살표를 켜고 크기와 컬러맵을 조절해줘"),
     ("/isosurface", "등치면(Isosurface) 시각화", "체적 데이터(.cube/CHGCAR) 양/음 등치면을 켜고 투명도와 색상을 설정해줘"),
@@ -1213,9 +1225,10 @@ AGENT_SLASH_COMMANDS: tuple[tuple[str, str, str], ...] = (
 
 
 class _PromptHistoryLineEdit(QPlainTextEdit):
-    """Auto-growing multi-line prompt composer with word-wrap, Up/Down history, Ctrl+Z pass-through, and '/' slash menu."""
+    """Auto-growing multi-line prompt composer with word-wrap, Up/Down history, image paste, Ctrl+Z pass-through, and '/' slash menu."""
 
     returnPressed = Signal()
+    image_pasted = Signal(object)
 
     def __init__(self, parent: QWidget | None = None, max_history: int = 100) -> None:
         super().__init__(parent)
@@ -1273,6 +1286,14 @@ class _PromptHistoryLineEdit(QPlainTextEdit):
         super().resizeEvent(event)
         self._sync_auto_height()
 
+    def insertFromMimeData(self, source: Any) -> None:
+        if source is not None and source.hasImage():
+            img = source.imageData()
+            if img is not None:
+                self.image_pasted.emit(img)
+                return
+        super().insertFromMimeData(source)
+
     def _on_plain_text_changed(self) -> None:
         self._sync_auto_height()
         self._on_text_changed_for_slash(self.toPlainText())
@@ -1315,6 +1336,18 @@ class _PromptHistoryLineEdit(QPlainTextEdit):
             return
         tpl = str(item.data(Qt.ItemDataRole.UserRole) or "")
         self._hide_slash_popup()
+        if tpl == "__ATMOS_CMD_GUIDE__":
+            self.setText("")
+            win = self.window()
+            if win is not None and hasattr(win, "_start_guided_grill_me"):
+                win._start_guided_grill_me()
+            return
+        if tpl == "__ATMOS_CMD_PROFILE__":
+            self.setText("")
+            win = self.window()
+            if win is not None and hasattr(win, "_show_research_profile_dialog"):
+                win._show_research_profile_dialog()
+            return
         if tpl:
             self.setText(tpl)
             self.end(False)
@@ -1376,6 +1409,8 @@ class _PromptHistoryLineEdit(QPlainTextEdit):
         cur = self.textCursor()
         if cur.blockNumber() > 0:
             return False
+        if self.document().blockCount() == 1 and cur.positionInBlock() >= len(cur.block().text()):
+            return True
         lay = cur.block().layout()
         if lay is not None and lay.lineCount() > 1:
             line = lay.lineForTextPosition(cur.positionInBlock())
@@ -1386,6 +1421,8 @@ class _PromptHistoryLineEdit(QPlainTextEdit):
         cur = self.textCursor()
         if cur.blockNumber() < self.document().blockCount() - 1:
             return False
+        if self.document().blockCount() == 1 and cur.positionInBlock() >= len(cur.block().text()):
+            return True
         lay = cur.block().layout()
         if lay is not None and lay.lineCount() > 1:
             line = lay.lineForTextPosition(cur.positionInBlock())
@@ -1933,7 +1970,7 @@ class _CommandPaletteDialog(QDialog):
 
     def __init__(self, entries: list[dict[str, Any]], parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Command Palette (Ctrl+Shift+P)")
+        self.setWindowTitle("Command Palette (Ctrl+K)")
         self.resize(460, 360)
         self._entries = entries
         self._filtered: list[dict[str, Any]] = []
@@ -2191,8 +2228,13 @@ class UiBuildersMixin:
         self.btn_more = VectorIconButton("more", "Fit View, Command Palette, Cycles Log, Help & Settings", size=30, parent=tb)
         self._more_menu = QMenu(self.btn_more)
         self._more_menu.addAction("Fit View\tR", self._on_fit_view)
-        self._more_menu.addAction("Command Palette...\tCtrl+Shift+P", self.open_command_palette)
+        self._more_menu.addAction("Command Palette...\tCtrl+K", self.open_command_palette)
+        self._more_menu.addAction("Research Profile & Memory...", self._show_research_profile_dialog)
         self._more_menu.addSeparator()
+        self._act_toggle_live_sync = self._more_menu.addAction("Live Sync (atmos watch)")
+        self._act_toggle_live_sync.setCheckable(True)
+        self._act_toggle_live_sync.setChecked(bool(getattr(self, "_live_sync_enabled", True)))
+        self._act_toggle_live_sync.toggled.connect(lambda checked: self.toggle_live_sync_watch(checked))
         self._act_toggle_log = self._more_menu.addAction("Show Cycles Log")
         self._act_toggle_log.setCheckable(True)
         self._act_toggle_log.toggled.connect(self._toggle_log_panel)
@@ -2376,14 +2418,12 @@ class UiBuildersMixin:
         self.atom_popover.toggle_glow_requested.connect(self._toggle_selected_glow)
         self.atom_popover.toggle_poly_requested.connect(lambda: self.chk_polyhedra.toggle())
         self.atom_popover.pin_requested.connect(self._on_popover_pin_requested)
-        self.atom_popover.send_to_agent_requested.connect(
+        self.atom_popover.send_to_agent_requested.connect(self._focus_agent_tab_with_selection)
+        self.atom_popover.copy_sel_requested.connect(
             lambda: self.emit_reverse_spatial_feedback(copy_to_clipboard=True)
         )
         self.atom_popover.dismissed.connect(self._dismiss_atom_popover)
         self.atom_popover.hide()
-
-        # Spatial-Native UX floating bars (Live Watch, Ctrl+K Inline, Ghost Diff, A/B/C Variants)
-        self._build_spatial_ux_overlays()
 
         # Floating Status Toast (parented to canvas_stack so loading progress appears over Welcome screen too)
         self.status_toast = QFrame(self.canvas_stack)
@@ -2964,6 +3004,7 @@ class UiBuildersMixin:
                     py = max(16, vh - ph - margin_bottom)
                 pill.setGeometry(px, py, pw, ph)
                 pill.raise_()
+        self._reposition_atom_popover()
         toast = getattr(self, "status_toast", None)
         if toast is not None and not toast.isHidden():
             host = toast.parentWidget()
@@ -2975,8 +3016,6 @@ class UiBuildersMixin:
             ty = max(10, round(14 * s))
             toast.setGeometry(tx, ty, tw, th)
             toast.raise_()
-        self._reposition_atom_popover()
-        self._reposition_spatial_ux_overlays(vw, vh, s)
 
     def _reposition_atom_popover(self) -> None:
         pop = getattr(self, "atom_popover", None)
@@ -3302,10 +3341,6 @@ class UiBuildersMixin:
             getattr(self, "key_light_readout", None),
             getattr(self, "welcome_widget", None),
             getattr(self, "atom_popover", None),
-            getattr(self, "live_watch_pill", None),
-            getattr(self, "inline_cmd_bar", None),
-            getattr(self, "ghost_diff_bar", None),
-            getattr(self, "variant_bar", None),
             getattr(self, "viewport", None),
         ]
         custom_list.extend(getattr(self, "_scalable_widgets", []))
@@ -4442,11 +4477,13 @@ class UiBuildersMixin:
         self.lbl_ai_agent = lbl_a
         self.combo_ai_provider = StyledComboBox()
         self.combo_ai_provider.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.combo_ai_provider.setMinimumContentsLength(5)
+        self.combo_ai_provider.setMinimumContentsLength(3)
+        self.combo_ai_provider.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.combo_ai_provider.setToolTip("Studio Agent backend — Google Gemini (Free / Pro / Ultra), ChatGPT Codex CLI, or Claude Code CLI")
         self.combo_ai_provider.currentIndexChanged.connect(self._on_ai_provider_changed)
         self.btn_ai_login = QPushButton("Sign In")
         self.btn_ai_login.setProperty("compact", "true")
+        self.btn_ai_login.setMinimumWidth(0)
         self.btn_ai_login.setToolTip("Sign in or enter a $0 free API key")
         self.btn_ai_login.clicked.connect(self._on_ai_login_clicked)
         acct_grid.addWidget(lbl_a, 0, 0)
@@ -4457,7 +4494,8 @@ class UiBuildersMixin:
         lbl_m.setObjectName("MutedLabel")
         self.combo_ai_model = StyledComboBox()
         self.combo_ai_model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.combo_ai_model.setMinimumContentsLength(5)
+        self.combo_ai_model.setMinimumContentsLength(3)
+        self.combo_ai_model.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.combo_ai_model.setToolTip("Model to use for Studio Agent requests (pick Extra models... to add hidden or custom models)")
         self.combo_ai_model.currentTextChanged.connect(self._on_ai_model_changed)
         self.btn_ai_key = QPushButton("Key")
@@ -4473,8 +4511,17 @@ class UiBuildersMixin:
 
         self.chk_ai_attach_view = QCheckBox("Attach Viewport Image")
         self.chk_ai_attach_view.setChecked(True)
+        self.chk_ai_attach_view.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.chk_ai_attach_view.setToolTip("Send current viewport snapshot to vision-capable backends")
         pl.addWidget(self.chk_ai_attach_view)
+
+        self.chk_ai_auto_director = QCheckBox("Auto-Director (3×)")
+        self.chk_ai_auto_director.setChecked(True)
+        self.chk_ai_auto_director.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.chk_ai_auto_director.setToolTip(
+            "Automatically inspect the updated viewport and refine up to 3 rounds (single-step Undo, stop anytime)"
+        )
+        pl.addWidget(self.chk_ai_auto_director)
 
         self.lbl_ai_status = QLabel("Checking free & subscription backends...")
         self.lbl_ai_status.setObjectName("MutedLabel")
@@ -4482,36 +4529,32 @@ class UiBuildersMixin:
         pl.addWidget(self.lbl_ai_status)
         lay.addWidget(prov_card)
 
-        # Quick Commands Card
-        q_card = QFrame()
-        q_card.setObjectName("CardGroup")
-        ql = QVBoxLayout(q_card)
-        ql.setContentsMargins(6, 8, 6, 8)
-        ql.setSpacing(6)
-        hdr_q = QLabel("QUICK ACTIONS")
-        hdr_q.setObjectName("SectionHeader")
-        ql.addWidget(hdr_q)
-
-        q_row = QGridLayout()
-        q_row.setContentsMargins(0, 0, 0, 0)
-        q_row.setSpacing(4)
-        for idx_q, (label, prompt_txt) in enumerate(
-            (
-                ("Studio", "Publication studio style with clean bicolor bonds and AgX contrast"),
-                ("Polyhedra", "Enable coordination polyhedra with crisp edges and glossy clearcoat"),
-                ("Glow+Bokeh", "Make focal or metal atoms glow with soft halo and enable subtle Bokeh focus"),
-            )
-        ):
-            btn = QPushButton(label)
-            btn.setProperty("compact", "true")
-            btn.setToolTip(prompt_txt)
-            btn.clicked.connect(lambda _ch=False, p=prompt_txt: self.send_ai_message(p))
-            if idx_q < 2:
-                q_row.addWidget(btn, 0, idx_q)
-            else:
-                q_row.addWidget(btn, 1, 0, 1, 2)
-        ql.addLayout(q_row)
-        lay.addWidget(q_card)
+        # Proactive Structure Findings Card (local <50 ms semantic CN/defect/adsorbate scan, 0 tokens)
+        self.ai_findings_card = QFrame()
+        self.ai_findings_card.setObjectName("AgentFindingsCard")
+        fl = QVBoxLayout(self.ai_findings_card)
+        fl.setContentsMargins(8, 7, 8, 7)
+        fl.setSpacing(5)
+        f_hdr_row = QHBoxLayout()
+        f_hdr_row.setContentsMargins(0, 0, 0, 0)
+        f_hdr_row.setSpacing(4)
+        self.lbl_ai_findings_hdr = QLabel("FINDINGS")
+        self.lbl_ai_findings_hdr.setObjectName("SectionHeader")
+        self.lbl_ai_findings_hdr.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lbl_ai_findings_sys = QLabel("")
+        self.lbl_ai_findings_sys.setObjectName("MutedLabel")
+        self.lbl_ai_findings_sys.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.lbl_ai_findings_sys.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        f_hdr_row.addWidget(self.lbl_ai_findings_hdr, 1)
+        f_hdr_row.addWidget(self.lbl_ai_findings_sys, 1)
+        fl.addLayout(f_hdr_row)
+        self.ai_findings_list_layout = QVBoxLayout()
+        self.ai_findings_list_layout.setContentsMargins(0, 0, 0, 0)
+        self.ai_findings_list_layout.setSpacing(4)
+        fl.addLayout(self.ai_findings_list_layout)
+        self._ai_finding_buttons: list[QPushButton] = []
+        self.ai_findings_card.hide()
+        lay.addWidget(self.ai_findings_card)
 
         # Chat & Control Card
         chat_card = QFrame()
@@ -4520,36 +4563,148 @@ class UiBuildersMixin:
         chl.setContentsMargins(6, 8, 6, 8)
         chl.setSpacing(6)
         hdr_c_row = QHBoxLayout()
+        hdr_c_row.setContentsMargins(0, 0, 0, 0)
         hdr_c_row.setSpacing(4)
         hdr_c = QLabel("STUDIO AGENT")
         hdr_c.setObjectName("SectionHeader")
-        self.btn_ai_skill = QPushButton("Skill")
-        self.btn_ai_skill.setProperty("compact", "true")
-        self.btn_ai_skill.setMaximumWidth(64)
-        self.btn_ai_skill.setToolTip("Inspect the built-in Studio Skill & command manual passed to the Agent")
-        self.btn_ai_skill.clicked.connect(self._show_agent_skill_dialog)
         hdr_c_row.addWidget(hdr_c)
         hdr_c_row.addStretch(1)
-        hdr_c_row.addWidget(self.btn_ai_skill)
         chl.addLayout(hdr_c_row)
+
+        hdr_tools_row = QHBoxLayout()
+        hdr_tools_row.setContentsMargins(0, 0, 0, 0)
+        hdr_tools_row.setSpacing(4)
+        self.btn_ai_guide_me = QPushButton("Guide")
+        self.btn_ai_guide_me.setProperty("compact", "true")
+        self.btn_ai_guide_me.setMinimumWidth(0)
+        self.btn_ai_guide_me.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.btn_ai_guide_me.setToolTip("Guide Me: launch AI-led proposal cards tailored to this structure and your Research Profile")
+        self.btn_ai_guide_me.clicked.connect(self._start_guided_grill_me)
+        self.btn_ai_ref_img = QPushButton("Ref")
+        self.btn_ai_ref_img.setProperty("compact", "true")
+        self.btn_ai_ref_img.setMinimumWidth(0)
+        self.btn_ai_ref_img.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.btn_ai_ref_img.setToolTip("Attach a target reference figure (PNG/JPG, or Ctrl+V paste) so Studio Agent clones its style")
+        self.btn_ai_ref_img.clicked.connect(self._on_browse_ref_image)
+        self.btn_ai_profile = QPushButton("Profile")
+        self.btn_ai_profile.setProperty("compact", "true")
+        self.btn_ai_profile.setMinimumWidth(0)
+        self.btn_ai_profile.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.btn_ai_profile.setToolTip("Configure Research Topic, Journal defaults, Standing Instructions & Learned Preferences")
+        self.btn_ai_profile.clicked.connect(self._show_research_profile_dialog)
+        self.btn_ai_skill = QPushButton("Skill")
+        self.btn_ai_skill.setProperty("compact", "true")
+        self.btn_ai_skill.setMinimumWidth(0)
+        self.btn_ai_skill.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.btn_ai_skill.setToolTip("Inspect the built-in Studio Skill & command manual passed to the Agent")
+        self.btn_ai_skill.clicked.connect(self._show_agent_skill_dialog)
+        hdr_tools_row.addWidget(self.btn_ai_guide_me, 1)
+        hdr_tools_row.addWidget(self.btn_ai_ref_img, 1)
+        hdr_tools_row.addWidget(self.btn_ai_profile, 1)
+        hdr_tools_row.addWidget(self.btn_ai_skill, 1)
+        chl.addLayout(hdr_tools_row)
 
         self.ai_chat_box = QPlainTextEdit()
         self.ai_chat_box.setReadOnly(True)
-        self.ai_chat_box.setMinimumHeight(185)
+        self.ai_chat_box.setMinimumHeight(165)
         self.ai_chat_box.setPlainText(
             "Studio Agent — Free Google Gemini models are available, though availability may vary during high server demand.\n"
             "• Armed with the built-in Studio Skills.\n"
-            "• Prompts (and optional viewport snapshots) are sent externally only when you invoke Send; use paid/private tiers for proprietary structures.\n"
+            "• Click Guide Me for tailored proposal cards, attach a Reference Figure (Ref / Ctrl+V) to clone its style, or set your Research Profile.\n"
+            "• Prompts (and optional viewport snapshots) are sent externally only when you invoke Send.\n"
             "• Press Ctrl+Z to undo."
         )
         chl.addWidget(self.ai_chat_box, 1)
 
+        # Interactive Grill-Me Proposal Card (inside Agent tab; zero viewport overlays)
+        self.ai_proposal_card = QFrame()
+        self.ai_proposal_card.setObjectName("AgentProposalCard")
+        prop_lay = QVBoxLayout(self.ai_proposal_card)
+        prop_lay.setContentsMargins(9, 8, 9, 8)
+        prop_lay.setSpacing(6)
+        prop_hdr = QHBoxLayout()
+        prop_hdr.setContentsMargins(0, 0, 0, 0)
+        prop_hdr.setSpacing(4)
+        self.lbl_proposal_title = QLabel("PROPOSAL")
+        self.lbl_proposal_title.setObjectName("SectionHeader")
+        self.btn_proposal_close = QPushButton("×")
+        self.btn_proposal_close.setProperty("spatial_close", "true")
+        self.btn_proposal_close.setFixedSize(20, 20)
+        self.btn_proposal_close.setToolTip("Dismiss proposal card")
+        self.btn_proposal_close.clicked.connect(self._dismiss_proposal_card)
+        prop_hdr.addWidget(self.lbl_proposal_title)
+        prop_hdr.addStretch(1)
+        prop_hdr.addWidget(self.btn_proposal_close)
+        prop_lay.addLayout(prop_hdr)
+        self.lbl_proposal_question = QLabel("")
+        self.lbl_proposal_question.setWordWrap(True)
+        prop_lay.addWidget(self.lbl_proposal_question)
+        self.proposal_options_layout = QVBoxLayout()
+        self.proposal_options_layout.setContentsMargins(0, 0, 0, 0)
+        self.proposal_options_layout.setSpacing(4)
+        prop_lay.addLayout(self.proposal_options_layout)
+        self._proposal_option_buttons: list[QPushButton] = []
+        prop_foot = QHBoxLayout()
+        prop_foot.setContentsMargins(0, 2, 0, 0)
+        prop_foot.setSpacing(4)
+        self.btn_proposal_accept_rec = QPushButton("Accept Recommended")
+        self.btn_proposal_accept_rec.setProperty("primary", "true")
+        self.btn_proposal_accept_rec.setProperty("compact", "true")
+        self.btn_proposal_accept_rec.clicked.connect(self._on_proposal_accept_recommended)
+        prop_foot.addStretch(1)
+        prop_foot.addWidget(self.btn_proposal_accept_rec)
+        prop_lay.addLayout(prop_foot)
+        self.ai_proposal_card.hide()
+        chl.addWidget(self.ai_proposal_card)
+
+        # Context Pills Row (@sel chip + Reference Figure pill)
+        self.ai_sel_chip_frame = QFrame()
+        self.ai_sel_chip_frame.setObjectName("AgentSelChipRow")
+        sel_chip_lay = QHBoxLayout(self.ai_sel_chip_frame)
+        sel_chip_lay.setContentsMargins(0, 0, 0, 0)
+        sel_chip_lay.setSpacing(4)
+        self.btn_ai_sel_chip = QPushButton("@sel")
+        self.btn_ai_sel_chip.setObjectName("AgentSelChip")
+        self.btn_ai_sel_chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ai_sel_chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_ai_sel_chip.clicked.connect(lambda: self.emit_reverse_spatial_feedback(copy_to_clipboard=True))
+        self.btn_ai_sel_detach = QPushButton("×")
+        self.btn_ai_sel_detach.setProperty("spatial_close", "true")
+        self.btn_ai_sel_detach.setToolTip("Detach @sel context from Agent prompt")
+        self.btn_ai_sel_detach.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ai_sel_detach.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_ai_sel_detach.setFixedSize(20, 20)
+        self.btn_ai_sel_detach.clicked.connect(self._detach_agent_sel_chip)
+        sel_chip_lay.addWidget(self.btn_ai_sel_chip)
+        sel_chip_lay.addWidget(self.btn_ai_sel_detach)
+        sel_chip_lay.addStretch(1)
+        self.ai_sel_chip_frame.hide()
+        chl.addWidget(self.ai_sel_chip_frame)
+
+        self.ai_ref_img_frame = QFrame()
+        self.ai_ref_img_frame.setObjectName("AgentSelChipRow")
+        ref_lay = QHBoxLayout(self.ai_ref_img_frame)
+        ref_lay.setContentsMargins(0, 0, 0, 0)
+        ref_lay.setSpacing(4)
+        self.lbl_ai_ref_img = QLabel("")
+        self.lbl_ai_ref_img.setObjectName("MutedLabel")
+        self.btn_ai_ref_clear = QPushButton("×")
+        self.btn_ai_ref_clear.setProperty("spatial_close", "true")
+        self.btn_ai_ref_clear.setToolTip("Remove attached Reference Figure")
+        self.btn_ai_ref_clear.setFixedSize(20, 20)
+        self.btn_ai_ref_clear.clicked.connect(self._clear_ai_ref_image)
+        ref_lay.addWidget(self.lbl_ai_ref_img, 1)
+        ref_lay.addWidget(self.btn_ai_ref_clear)
+        self.ai_ref_img_frame.hide()
+        chl.addWidget(self.ai_ref_img_frame)
+
         in_row = QHBoxLayout()
         in_row.setSpacing(4)
         self.entry_ai_prompt = _PromptHistoryLineEdit()
-        self.entry_ai_prompt.setPlaceholderText("Type / for features, or ask...")
-        self.entry_ai_prompt.setToolTip("Type / to browse features, Enter to send, Shift+Enter for newline, ↑/↓ for command history")
+        self.entry_ai_prompt.setPlaceholderText("Type / for features, paste Ref (Ctrl+V), or ask...")
+        self.entry_ai_prompt.setToolTip("Type / to browse features, Ctrl+V to paste a reference figure, Enter to send, Shift+Enter for newline")
         self.entry_ai_prompt.returnPressed.connect(self._on_ai_send_clicked)
+        self.entry_ai_prompt.image_pasted.connect(self._on_ai_ref_image_pasted)
         if self._prompt_missing_blender:
             hist_p = Path.home() / ".atmos" / "agent_history.json"
             if hist_p.is_file():
@@ -4580,12 +4735,18 @@ class UiBuildersMixin:
         self.btn_ai_retry_alt.setToolTip("Switch to the recommended alternative model and re-send the failed prompt")
         self.btn_ai_retry_alt.clicked.connect(self._on_ai_retry_alt_clicked)
         self.btn_ai_retry_alt.hide()
+        self.btn_ai_keep_turn = QPushButton("Keep ✓")
+        self.btn_ai_keep_turn.setProperty("compact", "true")
+        self.btn_ai_keep_turn.setToolTip("Mark this AI result as preferred so ATMOS learns your visual taste")
+        self.btn_ai_keep_turn.clicked.connect(self._on_ai_keep_turn_clicked)
+        self.btn_ai_keep_turn.hide()
         self.btn_ai_undo_turn = QPushButton("Undo Turn")
         self.btn_ai_undo_turn.setProperty("compact", "true")
         self.btn_ai_undo_turn.setToolTip("Undo the changes applied by the last Studio Agent turn")
         self.btn_ai_undo_turn.clicked.connect(self._on_ai_undo_turn_clicked)
         self.btn_ai_undo_turn.hide()
         ai_act_row.addWidget(self.btn_ai_retry_alt)
+        ai_act_row.addWidget(self.btn_ai_keep_turn)
         ai_act_row.addWidget(self.btn_ai_undo_turn)
         ai_act_row.addStretch(1)
         chl.addLayout(ai_act_row)
@@ -4742,6 +4903,8 @@ class UiBuildersMixin:
             {"id": "recall_bm3", "label": "Recall Camera Bookmark 3", "category": "Bookmark", "shortcut": "3", "keywords": "camera recall slot 3", "callback": lambda: self.recall_camera_bookmark(3)},
             {"id": "render_png", "label": "Render High-Res Cycles PNG", "category": "Render", "shortcut": "Ctrl+R", "keywords": "export png blender", "callback": self._on_render},
             {"id": "copy_image", "label": "Copy Viewport Image", "category": "Render", "shortcut": "Ctrl+C", "keywords": "clipboard copy png", "callback": self._on_copy_image},
+            {"id": "guide_me", "label": "Studio Agent: Guide Me (Proposal Cards)", "category": "Agent", "shortcut": "", "keywords": "ai grill me guide propose", "callback": lambda: (self.switch_tab("agent"), self._start_guided_grill_me())},
+            {"id": "research_profile", "label": "Research Profile & Standing Instructions...", "category": "Agent", "shortcut": "", "keywords": "profile memory journal preferences", "callback": self._show_research_profile_dialog},
             {"id": "undo", "label": "Undo", "category": "Edit", "shortcut": "Ctrl+Z", "keywords": "history revert", "callback": self.undo},
             {"id": "redo", "label": "Redo", "category": "Edit", "shortcut": "Ctrl+Y", "keywords": "history forward", "callback": self.redo},
         ]
@@ -4787,15 +4950,12 @@ class UiBuildersMixin:
             "Keyboard Shortcuts:\n"
             "  • Arrow Keys / Shift+Arrow: Orbit 5° / Pan camera\n"
             "  • Ctrl+O: Open structure file\n"
-            "  • Ctrl+K: Inline Command Bar (@sel + 1-line patch / AI -> Ghost Diff)\n"
-            "  • Ctrl+Shift+P: Command Palette\n"
-            "  • Ctrl+Shift+V: A/B/C Visual Variants Bar\n"
+            "  • Ctrl+K / Ctrl+Shift+P: Command Palette\n"
             "  • Ctrl+R: Render High-Res PNG\n"
             "  • Ctrl+Z / Ctrl+Y: Undo / Redo\n"
             "  • Ctrl+C: Copy current image to clipboard\n"
             "  • R: Fit & reset camera\n"
-            "  • Enter / Esc / Space: Accept / Reject / Peek Original in Ghost Diff\n"
-            "  • Esc: Close overlay / clear selection\n"
+            "  • Esc: Clear selection\n"
             "  • F1 or ?: Show this shortcuts dialog"
         )
         _win_attr("QMessageBox", QMessageBox).information(self, "Keyboard & Mouse Shortcuts", msg)
@@ -5054,6 +5214,270 @@ class UiBuildersMixin:
 
     def _show_settings_dialog(self) -> None:
         dlg, _collect_fn, _reset_fn = self._build_settings_dialog()
+        dlg.exec()
+
+    def _build_research_profile_dialog(self, *, profile_path: Path | None = None) -> tuple[QDialog, Any, Any]:
+        """Build the structured Research Profile & Preference Memory dialog (capped instructions, no JSON editing)."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Research Profile & AI Memory")
+        dlg.setMinimumSize(460, 460)
+        dlg.setSizeGripEnabled(True)
+        dlg.resize(520, 620)
+        root = QVBoxLayout(dlg)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(10)
+
+        # Always load the target global (or explicit) profile without merging project-local overrides,
+        # so saving global settings never leaks project-local overrides into ~/.atmos/research_profile.json.
+        cur_prof = load_research_profile(
+            global_path=profile_path,
+            project_dir=None,
+        )
+        max_topic = int(PROFILE_FIELD_MAX_CHARS.get("research_topic", 120))
+        max_journal = int(PROFILE_FIELD_MAX_CHARS.get("target_journal", 80))
+        max_notes = int(PROFILE_FIELD_MAX_CHARS.get("preferred_style_notes", 240))
+        max_inst = int(PROFILE_FIELD_MAX_CHARS.get("custom_instructions", 300))
+
+        intro = QLabel(
+            "Configure your research domain, journal style defaults, and short standing instructions. "
+            f"Instructions are strictly capped (≤ {MAX_PROFILE_PROMPT_CHARS} chars total) so AI prompts stay fast and focused."
+        )
+        intro.setObjectName("MutedLabel")
+        intro.setWordWrap(True)
+        root.addWidget(intro)
+
+        form_card = QFrame()
+        form_card.setObjectName("CardGroup")
+        fl = QVBoxLayout(form_card)
+        fl.setContentsMargins(10, 10, 10, 10)
+        fl.setSpacing(8)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(1, 1)
+
+        lbl_topic = QLabel("Research Topic")
+        lbl_topic.setObjectName("MutedLabel")
+        ed_topic = QLineEdit(str(cur_prof.get("research_topic", "")))
+        ed_topic.setMaxLength(max_topic)
+        ed_topic.setPlaceholderText("e.g. Li-rich layered oxide cathodes / Pt(111) CO catalysis")
+        lbl_topic_cnt = QLabel(f"{len(ed_topic.text())}/{max_topic}")
+        lbl_topic_cnt.setObjectName("MutedLabel")
+        grid.addWidget(lbl_topic, 0, 0)
+        grid.addWidget(ed_topic, 0, 1)
+        grid.addWidget(lbl_topic_cnt, 0, 2)
+
+        preset_row = QHBoxLayout()
+        preset_row.setContentsMargins(0, 0, 0, 0)
+        preset_row.setSpacing(4)
+        for p_lbl, p_val in (
+            ("Battery/Oxide", "Battery layered oxide cathodes & oxygen-redox defects"),
+            ("Catalysis/Slab", "Heterogeneous catalysis on metal slabs & adsorbates"),
+            ("SAC", "Single-atom catalysts (M-N4) on carbon supports"),
+            ("Molecule/MOF", "Molecular complexes, H-bonded networks & MOFs"),
+        ):
+            pb = QPushButton(p_lbl)
+            pb.setProperty("compact", "true")
+            pb.clicked.connect(lambda _c=False, v=p_val: ed_topic.setText(v))
+            preset_row.addWidget(pb)
+        preset_row.addStretch(1)
+        grid.addLayout(preset_row, 1, 1, 1, 2)
+
+        lbl_jour = QLabel("Target Journal")
+        lbl_jour.setObjectName("MutedLabel")
+        cb_journal = StyledComboBox()
+        cb_journal.setEditable(True)
+        cb_journal.addItems(
+            [
+                "",
+                "Nature / Nature Materials",
+                "JACS / ACS Catalysis",
+                "Advanced Materials / Adv. Energy Mater.",
+                "JCIM / JCTC",
+                "PRL / PRB",
+                "Lab Meeting / Talk Slides",
+            ]
+        )
+        cb_journal.setCurrentText(str(cur_prof.get("target_journal", "")))
+        if cb_journal.lineEdit() is not None:
+            cb_journal.lineEdit().setMaxLength(max_journal)
+        grid.addWidget(lbl_jour, 2, 0)
+        grid.addWidget(cb_journal, 2, 1, 1, 2)
+
+        lbl_bg = QLabel("Default Backdrop")
+        lbl_bg.setObjectName("MutedLabel")
+        cb_backdrop = StyledComboBox()
+        for b_key, b_lbl in (("Auto", "Auto"), ("White", "White (Publication)"), ("Dark", "Dark (Slides/Studio)"), ("Transparent", "Transparent")):
+            cb_backdrop.addItem(b_lbl, b_key)
+        b_idx = cb_backdrop.findData(str(cur_prof.get("preferred_backdrop", "Auto")))
+        cb_backdrop.setCurrentIndex(b_idx if b_idx >= 0 else 0)
+        grid.addWidget(lbl_bg, 3, 0)
+        grid.addWidget(cb_backdrop, 3, 1, 1, 2)
+
+        lbl_pal = QLabel("Default Palette")
+        lbl_pal.setObjectName("MutedLabel")
+        cb_palette = StyledComboBox()
+        for p_key, p_lbl in (
+            ("Auto", "Auto"),
+            ("jmol", "Jmol (Standard CPK)"),
+            ("okabe_ito", "Okabe-Ito (Colorblind-safe)"),
+            ("tol_muted", "Tol Muted (Academic Calm)"),
+        ):
+            cb_palette.addItem(p_lbl, p_key)
+        p_idx = cb_palette.findData(str(cur_prof.get("preferred_palette", "Auto")))
+        cb_palette.setCurrentIndex(p_idx if p_idx >= 0 else 0)
+        grid.addWidget(lbl_pal, 4, 0)
+        grid.addWidget(cb_palette, 4, 1, 1, 2)
+
+        lbl_lang = QLabel("Agent Language")
+        lbl_lang.setObjectName("MutedLabel")
+        cb_lang = StyledComboBox()
+        for l_key, l_lbl in (("auto", "Auto (Match prompt)"), ("ko", "Korean (한국어)"), ("en", "English")):
+            cb_lang.addItem(l_lbl, l_key)
+        l_idx = cb_lang.findData(str(cur_prof.get("language", "auto")))
+        cb_lang.setCurrentIndex(l_idx if l_idx >= 0 else 0)
+        grid.addWidget(lbl_lang, 5, 0)
+        grid.addWidget(cb_lang, 5, 1, 1, 2)
+        fl.addLayout(grid)
+
+        notes_hdr = QHBoxLayout()
+        lbl_notes = QLabel("Preferred Visual Style Notes")
+        lbl_notes.setObjectName("MutedLabel")
+        init_notes = str(cur_prof.get("preferred_style_notes", ""))
+        lbl_notes_cnt = QLabel(f"{len(init_notes)}/{max_notes}")
+        lbl_notes_cnt.setObjectName("MutedLabel")
+        notes_hdr.addWidget(lbl_notes)
+        notes_hdr.addStretch(1)
+        notes_hdr.addWidget(lbl_notes_cnt)
+        fl.addLayout(notes_hdr)
+
+        ed_notes = QPlainTextEdit(init_notes)
+        ed_notes.setPlaceholderText("e.g. Clean white background, muted academic palette, translucent MnO6 polyhedra (35%), no orange+navy.")
+        ed_notes.setFixedHeight(58)
+        fl.addWidget(ed_notes)
+
+        inst_hdr = QHBoxLayout()
+        lbl_inst = QLabel("Standing Instructions (Remembered Every Turn)")
+        lbl_inst.setObjectName("MutedLabel")
+        init_inst = str(cur_prof.get("custom_instructions", ""))
+        lbl_inst_cnt = QLabel(f"{len(init_inst)}/{max_inst}")
+        lbl_inst_cnt.setObjectName("MutedLabel")
+        inst_hdr.addWidget(lbl_inst)
+        inst_hdr.addStretch(1)
+        inst_hdr.addWidget(lbl_inst_cnt)
+        fl.addLayout(inst_hdr)
+
+        ed_inst = QPlainTextEdit(init_inst)
+        ed_inst.setPlaceholderText("e.g. Always keep unit cell thin, focus on top-layer active sites, and suggest concise captions.")
+        ed_inst.setFixedHeight(68)
+        fl.addWidget(ed_inst)
+
+        lbl_budget = QLabel("")
+        lbl_budget.setObjectName("MutedLabel")
+        fl.addWidget(lbl_budget)
+        root.addWidget(form_card)
+
+        learn_card = QFrame()
+        learn_card.setObjectName("CardGroup")
+        ll = QVBoxLayout(learn_card)
+        ll.setContentsMargins(10, 8, 10, 8)
+        ll.setSpacing(6)
+        l_hdr_row = QHBoxLayout()
+        l_hdr = QLabel("AUTO-LEARNED PREFERENCES (LOCAL ONLY)")
+        l_hdr.setObjectName("SectionHeader")
+        btn_reset_learned = QPushButton("Reset Learned")
+        btn_reset_learned.setProperty("compact", "true")
+        l_hdr_row.addWidget(l_hdr)
+        l_hdr_row.addStretch(1)
+        l_hdr_row.addWidget(btn_reset_learned)
+        ll.addLayout(l_hdr_row)
+        learned_sum0 = summarize_learned_preferences(cur_prof).get("summary_line", "")
+        lbl_learned = QLabel(learned_sum0 or "No dominant habits learned yet (learns from Guide Me, Keep ✓, and Renders).")
+        lbl_learned.setObjectName("MutedLabel")
+        lbl_learned.setWordWrap(True)
+        ll.addWidget(lbl_learned)
+        root.addWidget(learn_card)
+
+        learned_state: dict[str, Any] = {
+            "stats": copy.deepcopy(cur_prof.get("learned_stats") or {}),
+        }
+
+        def _enforce_limit(box: QPlainTextEdit, limit: int) -> None:
+            txt = box.toPlainText()
+            if len(txt) > limit:
+                box.blockSignals(True)
+                box.setPlainText(txt[:limit])
+                cur = box.textCursor()
+                cur.movePosition(QTextCursor.MoveOperation.End)
+                box.setTextCursor(cur)
+                box.blockSignals(False)
+
+        def _collect_profile() -> dict[str, Any]:
+            return normalize_research_profile(
+                {
+                    "research_topic": ed_topic.text(),
+                    "target_journal": cb_journal.currentText(),
+                    "preferred_backdrop": str(cb_backdrop.currentData() or "Auto"),
+                    "preferred_palette": str(cb_palette.currentData() or "Auto"),
+                    "preferred_style_notes": ed_notes.toPlainText(),
+                    "language": str(cb_lang.currentData() or "auto"),
+                    "custom_instructions": ed_inst.toPlainText(),
+                    "learned_stats": copy.deepcopy(learned_state["stats"]),
+                }
+            )
+
+        def _sync_counters() -> None:
+            _enforce_limit(ed_notes, max_notes)
+            _enforce_limit(ed_inst, max_inst)
+            lbl_topic_cnt.setText(f"{len(ed_topic.text())}/{max_topic}")
+            lbl_notes_cnt.setText(f"{len(ed_notes.toPlainText())}/{max_notes}")
+            lbl_inst_cnt.setText(f"{len(ed_inst.toPlainText())}/{max_inst}")
+            blk = format_profile_prompt_block(_collect_profile())
+            lbl_budget.setText(f"Injected AI memory budget: {len(blk)} / {MAX_PROFILE_PROMPT_CHARS} chars")
+
+        ed_topic.textChanged.connect(lambda _t: _sync_counters())
+        cb_journal.currentTextChanged.connect(lambda _t: _sync_counters())
+        cb_backdrop.currentIndexChanged.connect(lambda _i: _sync_counters())
+        cb_palette.currentIndexChanged.connect(lambda _i: _sync_counters())
+        cb_lang.currentIndexChanged.connect(lambda _i: _sync_counters())
+        ed_notes.textChanged.connect(_sync_counters)
+        ed_inst.textChanged.connect(_sync_counters)
+
+        def _on_reset_learned() -> None:
+            learned_state["stats"] = {}
+            sum_after = summarize_learned_preferences(_collect_profile()).get("summary_line", "")
+            lbl_learned.setText(
+                sum_after or "Learned habits cleared (click Save Profile to persist, or Cancel to keep existing)."
+            )
+            _sync_counters()
+
+        btn_reset_learned.clicked.connect(_on_reset_learned)
+        _sync_counters()
+
+        def _on_save() -> None:
+            prof = _collect_profile()
+            if profile_path is not None or getattr(self, "_prompt_missing_blender", False):
+                save_research_profile(prof, target_path=profile_path)
+            self._cached_research_profile = prof
+            if hasattr(self, "lbl_status"):
+                self._flash_status("Saved Research Profile & AI memory", 2200)
+            dlg.accept()
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.clicked.connect(dlg.reject)
+        btn_save = QPushButton("Save Profile")
+        btn_save.setProperty("primary", "true")
+        btn_save.clicked.connect(_on_save)
+        btn_row.addWidget(btn_cancel)
+        btn_row.addWidget(btn_save)
+        root.addLayout(btn_row)
+        return dlg, _collect_profile, _on_reset_learned
+
+    def _show_research_profile_dialog(self) -> None:
+        dlg, _collect_fn, _reset_fn = self._build_research_profile_dialog()
         dlg.exec()
 
     def _show_citation_dialog(self) -> None:
