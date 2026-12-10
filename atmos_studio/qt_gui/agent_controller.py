@@ -1322,7 +1322,7 @@ class AgentControllerMixin:
                 diff_txt = compute_state_diff_summary(before_snap, after_snap)
                 if concurrent_edit and self._director_round <= 1:
                     diff_note = (
-                        f"\n[Notice: Scene changed while Agent was thinking — applied ({diff_txt}); "
+                        f"\n[Notice: Scene changed while Agent was thinking — Diff: {diff_txt}; "
                         "click Undo Turn or Ctrl+Z to restore your edits]"
                     )
                 else:

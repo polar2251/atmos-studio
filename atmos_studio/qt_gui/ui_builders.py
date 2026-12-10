@@ -4580,8 +4580,9 @@ class UiBuildersMixin:
         self.ai_chat_box.setReadOnly(True)
         self.ai_chat_box.setMinimumHeight(165)
         self.ai_chat_box.setPlainText(
-            "Studio Agent — Click Guide Me for tailored proposal cards, attach a Reference Figure (Ref Img / Ctrl+V) to clone its style, or set your Research Profile.\n"
-            "• Armed with built-in Studio Skills + semantic CN/defect queries.\n"
+            "Studio Agent — Free Google Gemini models are available, though availability may vary during high server demand.\n"
+            "• Armed with the built-in Studio Skills.\n"
+            "• Click Guide Me for tailored proposal cards, attach a Reference Figure (Ref / Ctrl+V) to clone its style, or set your Research Profile.\n"
             "• Prompts (and optional viewport snapshots) are sent externally only when you invoke Send.\n"
             "• Press Ctrl+Z to undo."
         )
