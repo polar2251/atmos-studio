@@ -317,12 +317,42 @@ QPushButton[diff_act="true"]:checked {{
     color: #F8FAFC;
 }}
 
-QPushButton#InlineSelPill {{
+QPushButton#InlineSelPill,
+QPushButton#AgentSelChip {{
     background-color: rgba(43, 140, 158, 48);
     color: #99ECEF;
     border: 1px solid rgba(43, 140, 158, 125);
     border-radius: {t["r_sm"]}px;
     padding: 2px 8px;
+}}
+
+QPushButton[inline_chip="true"] {{
+    background-color: rgba(30, 41, 54, 210);
+    color: #CBD5E1;
+    border: 1px solid rgba(255, 255, 255, 22);
+    border-radius: {t["r_sm"]}px;
+    padding: 3px 8px;
+}}
+
+QPushButton[inline_chip="true"]:hover {{
+    background-color: rgba(43, 140, 158, 64);
+    border: 1px solid #2B8C9E;
+    color: #F8FAFC;
+}}
+
+QPushButton[spatial_close="true"] {{
+    background-color: rgba(255, 255, 255, 12);
+    color: #CBD5E1;
+    border: 1px solid rgba(255, 255, 255, 24);
+    border-radius: {t["r_sm"]}px;
+    padding: 0px;
+    font-weight: 600;
+}}
+
+QPushButton[spatial_close="true"]:hover {{
+    background-color: rgba(255, 255, 255, 28);
+    color: #FFFFFF;
+    border: 1px solid rgba(255, 255, 255, 48);
 }}
 
 QLabel#InlineModeHint {{
@@ -355,6 +385,11 @@ QPushButton[variant_card="true"] {{
 QPushButton[variant_card="true"]:hover {{
     background-color: rgba(34, 48, 60, 225);
     border: 1px solid #2B8C9E;
+}}
+
+QPushButton[variant_card="true"][variant_active="true"] {{
+    background-color: rgba(30, 56, 66, 235);
+    border: 2px solid #2B8C9E;
 }}
 
 QLabel#VariantThumbImg {{

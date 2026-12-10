@@ -430,6 +430,11 @@ class StateHistoryMixin:
                 else:
                     fav_ids = [part.strip() for part in s_val.split(",") if part.strip()]
             if fav_ids is not None:
+                from atmos_studio.qt_gui.ui_builders import DEFAULT_FAVORITE_TOOLBAR_IDS
+
+                legacy_default = ["cam_a", "cam_b", "cam_c", "cam_iso", "cam_fit"]
+                if fav_ids == legacy_default and not bool(qs.value("favorite_toolbar_v1_migrated", False, type=bool)):
+                    fav_ids = list(DEFAULT_FAVORITE_TOOLBAR_IDS)
                 self.set_favorite_toolbar_ids(fav_ids, persist=False)
         if qs.contains("favorite_toolbar_pos"):
             raw_pos = str(qs.value("favorite_toolbar_pos") or "").strip()
@@ -484,6 +489,7 @@ class StateHistoryMixin:
             self._last_inspector_width = iw
         if hasattr(self, "_favorite_toolbar_ids"):
             qs.setValue("favorite_toolbar_ids", ",".join(str(x) for x in self._favorite_toolbar_ids))
+            qs.setValue("favorite_toolbar_v1_migrated", True)
         fav_pos = getattr(self, "_favorites_bar_pos", None)
         if isinstance(fav_pos, (tuple, list)) and len(fav_pos) == 2:
             qs.setValue("favorite_toolbar_pos", f"{float(fav_pos[0]):.4f},{float(fav_pos[1]):.4f}")
@@ -902,6 +908,9 @@ class StateHistoryMixin:
             self._restoring_history = False
 
     def undo(self) -> None:
+        if getattr(self, "_ghost_diff_active", False) and hasattr(self, "reject_ghost_diff"):
+            self.reject_ghost_diff()
+            return
         if not self._history.can_undo:
             self._flash_status("Nothing to undo")
             return
@@ -911,6 +920,8 @@ class StateHistoryMixin:
             self._flash_status("Undo applied")
 
     def redo(self) -> None:
+        if getattr(self, "_ghost_diff_active", False) and hasattr(self, "reject_ghost_diff"):
+            self.reject_ghost_diff(silent=True)
         if not self._history.can_redo:
             self._flash_status("Nothing to redo")
             return

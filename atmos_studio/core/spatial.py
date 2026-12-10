@@ -165,22 +165,17 @@ def build_spatial_feedback(
     if anchor["count"] == 0:
         directive = ""
     else:
-        lbl_str = ",".join(anchor["labels"][:6])
-        if anchor["count"] > 6:
-            lbl_str += f"+{anchor['count'] - 6}"
-        idx_str = ",".join(str(i) for i in anchor["indices"][:8])
-        if anchor["count"] > 8:
-            idx_str += f"+{anchor['count'] - 8}"
-        tail_bits: list[str] = []
+        n_sel = int(anchor["count"])
+        if n_sel <= 3:
+            lbl_str = ",".join(anchor["labels"][:3])
+        else:
+            lbl_str = f"{n_sel} atoms: {','.join(anchor['labels'][:2])}+{n_sel - 2}"
         if anchor["measurement"]:
-            tail_bits.append(anchor["measurement"])
-        if anchor["centroid"] is not None:
-            tail_bits.append(f"z={anchor['centroid'][2]:.2f}A")
-        if fname:
-            tail_bits.append(f"file={fname}")
+            directive = f"@sel({lbl_str} · {anchor['measurement']})"
+        else:
+            directive = f"@sel({lbl_str})"
         if note.strip():
-            tail_bits.append(note.strip()[:80])
-        directive = f"@sel[{lbl_str} idx={idx_str}] " + " ".join(tail_bits)
+            directive = f"{directive} {note.strip()[:80]}"
 
     return {
         "schema_version": SCHEMA_VERSION,

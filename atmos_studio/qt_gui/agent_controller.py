@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 import time
@@ -682,6 +683,41 @@ class AgentControllerMixin:
             },
         }
 
+    def _sync_agent_sel_chip(self, anchor: dict[str, Any] | None, *, reset_detach: bool = False) -> None:
+        if reset_detach:
+            self._agent_sel_detached = False
+            self._agent_sel_detached_sig = None
+        row = getattr(self, "ai_sel_chip_frame", None)
+        btn = getattr(self, "btn_ai_sel_chip", None)
+        if row is None or btn is None:
+            return
+        has_sel = bool(anchor and int(anchor.get("count", 0)) > 0)
+        if not has_sel:
+            self._agent_sel_detached = False
+            self._agent_sel_detached_sig = None
+            row.hide()
+            return
+        cur_sig = tuple(sorted(int(i) for i in (anchor.get("indices") or ())))
+        if getattr(self, "_agent_sel_detached", False):
+            if cur_sig != getattr(self, "_agent_sel_detached_sig", None):
+                self._agent_sel_detached = False
+                self._agent_sel_detached_sig = None
+            else:
+                row.hide()
+                return
+        btn.setText(str(anchor.get("pill_text") or "@sel"))
+        btn.setToolTip(
+            "Selected atoms are automatically sent to Studio Agent as context (click to copy compact @sel tag)"
+        )
+        row.show()
+
+    def _detach_agent_sel_chip(self) -> None:
+        self._agent_sel_detached = True
+        self._agent_sel_detached_sig = tuple(sorted(int(i) for i in getattr(self, "_selected_atoms", ())))
+        row = getattr(self, "ai_sel_chip_frame", None)
+        if row is not None:
+            row.hide()
+
     def _on_ai_send_clicked(self) -> None:
         self.send_ai_message(self.entry_ai_prompt.text())
 
@@ -692,6 +728,13 @@ class AgentControllerMixin:
         prov = self._current_ai_provider()
         if prov is None:
             return
+        # Option 1: Cancel any uncommitted Ghost Diff and restore baseline BEFORE capturing scene_ctx / ai_view.png
+        # so both inline Ctrl+K and Agent tab prompts always reason over and edit the exact same clean state.
+        if (
+            getattr(self, "_ghost_diff_active", False)
+            and hasattr(self, "_cancel_active_ghost_diff_before_external_edit")
+        ):
+            self._cancel_active_ghost_diff_before_external_edit("Ghost Diff cancelled — running Agent on original scene")
         if self.entry_ai_prompt.text().strip() == msg:
             self.entry_ai_prompt.setText("")
         self.entry_ai_prompt.record_prompt(msg)
@@ -716,11 +759,22 @@ class AgentControllerMixin:
                 img_path = None
 
         scene_ctx = self.build_ai_scene_summary()
+        from_inline_now = bool(getattr(self, "_ai_inline_origin", False))
+        sel_detached = (
+            (not self.inline_cmd_bar.sel_attached)
+            if (from_inline_now and hasattr(self, "inline_cmd_bar"))
+            else bool(getattr(self, "_agent_sel_detached", False))
+        )
+        req_sel = set() if sel_detached else set(self._selected_atoms)
+        if sel_detached:
+            scene_ctx["selected_atoms"] = {"count": 0, "indices": []}
         full_prompt = _win_attr("build_ai_prompt", build_ai_prompt)(msg, scene_ctx, self._ai_chat_history)
         self._pending_ai_user_msg = msg
         self._ai_req_seq += 1
         seq = self._ai_req_seq
         self._ai_req_struct_ver = int(self._structure_version)
+        self._ai_req_state_rev = int(getattr(self, "_scene_state_rev", 0))
+        self._ai_req_selected_atoms = set(req_sel)
         self._ai_req_input = self.entry_input.text().strip()
         cancel_ev = threading.Event()
         self._ai_cancel_event = cancel_ev
@@ -831,27 +885,49 @@ class AgentControllerMixin:
             int(self._structure_version) != int(self._ai_req_struct_ver)
             or self.entry_input.text().strip() != self._ai_req_input
         )
+        concurrent_edit = (
+            not stale_struct
+            and int(getattr(self, "_scene_state_rev", 0)) != int(getattr(self, "_ai_req_state_rev", 0))
+        )
         if stale_struct and actions:
             applied = 0
             diff_note = "\n[Skipped stale actions: structure changed while Agent was running]"
         else:
-            if from_inline and getattr(self, "_ghost_diff_active", False) and hasattr(self, "accept_ghost_diff"):
-                self.accept_ghost_diff()
+            stage_in_ghost = bool(from_inline or concurrent_edit)
+            if getattr(self, "_ghost_diff_active", False) and hasattr(self, "_cancel_active_ghost_diff_before_external_edit"):
+                self._cancel_active_ghost_diff_before_external_edit()
             before_snap = self._capture_undo_state()
             from atmos_studio.qt_gui.spatial_ux import _SceneProxy, _snapshot_scene_arrays
 
-            before_arrays = _snapshot_scene_arrays(self._vp_scene) if from_inline else None
-            applied = self.apply_ai_actions(
-                actions,
-                record_undo=not from_inline,
-                trigger_preview=not from_inline,
-            )
+            before_arrays = _snapshot_scene_arrays(self._vp_scene) if stage_in_ghost else None
+            self._ai_active_selected_atoms = set(getattr(self, "_ai_req_selected_atoms", set()))
+            prev_internal = bool(getattr(self, "_ghost_diff_internal_apply", False))
+            if stage_in_ghost:
+                self._ghost_diff_internal_apply = True
+            try:
+                applied = self.apply_ai_actions(
+                    actions,
+                    record_undo=not stage_in_ghost,
+                    trigger_preview=not stage_in_ghost,
+                )
+            finally:
+                self._ghost_diff_internal_apply = prev_internal
+                self._ai_active_selected_atoms = None
             if applied > 0:
                 after_snap = self._capture_undo_state()
                 diff_txt = compute_state_diff_summary(before_snap, after_snap)
-                diff_note = f"\n[Diff: {diff_txt} — Ctrl+Z or Undo Turn]"
-                self.btn_ai_undo_turn.show()
-                if from_inline and hasattr(self, "stage_ghost_diff"):
+                if concurrent_edit:
+                    diff_note = (
+                        f"\n[Notice: Scene changed while Agent was thinking — staged in Ghost Diff ({diff_txt}). "
+                        "Press Space to compare, Enter to Accept, or Esc to Reject]"
+                    )
+                else:
+                    diff_note = f"\n[Diff: {diff_txt} — Ctrl+Z or Undo Turn]"
+                if not stage_in_ghost:
+                    self.btn_ai_undo_turn.show()
+                else:
+                    self.btn_ai_undo_turn.hide()
+                if stage_in_ghost and hasattr(self, "stage_ghost_diff"):
                     from atmos_studio.core import compute_changed_atom_indices
 
                     changed_atoms = (
@@ -859,7 +935,13 @@ class AgentControllerMixin:
                         if before_arrays is not None
                         else set()
                     )
-                    self.stage_ghost_diff(before_snap, diff_txt or "AI inline edit", changed_atoms=changed_atoms)
+                    lbl_prefix = "AI edit (scene changed): " if concurrent_edit else ""
+                    self.stage_ghost_diff(
+                        before_snap,
+                        f"{lbl_prefix}{diff_txt or 'AI edit'}",
+                        changed_atoms=changed_atoms,
+                        before_arrays=before_arrays,
+                    )
             else:
                 diff_note = ""
         if user_msg:
@@ -888,8 +970,13 @@ class AgentControllerMixin:
         sl_list = self._structure_cache.get("site_labels")
         n = len(syms)
         targets: set[int] = set()
-        if act.get("use_selected") and self._selected_atoms:
-            targets |= {int(i) for i in self._selected_atoms if 0 <= int(i) < n}
+        active_sel = (
+            self._ai_active_selected_atoms
+            if getattr(self, "_ai_active_selected_atoms", None) is not None
+            else self._selected_atoms
+        )
+        if act.get("use_selected") and active_sel:
+            targets |= {int(i) for i in active_sel if 0 <= int(i) < n}
         if isinstance(act.get("indices"), list):
             for raw_i in act["indices"]:
                 try:
@@ -1571,13 +1658,59 @@ class AgentControllerMixin:
                         self._custom_atom_colors.clear()
                         if isinstance(self._ai_style_overrides.get("elements"), dict):
                             self._ai_style_overrides["elements"].clear()
+                    active_sel = (
+                        self._ai_active_selected_atoms
+                        if getattr(self, "_ai_active_selected_atoms", None) is not None
+                        else self._selected_atoms
+                    )
+                    n_sc = len(self._structure_cache.get("symbols", [])) if self._structure_cache else None
+                    raw_ac = act.get("atom_colors")
+                    has_c_target, c_targets = self._resolve_action_target_atoms(act)
                     cols = act.get("colors")
                     if isinstance(cols, dict):
-                        for el, hx in cols.items():
-                            self._custom_element_colors[str(el)] = str(hx)
-                    raw_ac = act.get("atom_colors")
+                        sel_alias_keys = {"selected", "@sel", "selection", "selected_atoms", "all_selected", "선택", "선택원자", "선택된원자"}
+                        raw_prompt = str(getattr(self, "_pending_ai_user_msg", "") or "").strip()
+                        # Strip auto-prepended Ctrl+K anchor `@sel[...]` before testing user intent
+                        user_prompt_clean = re.sub(r"^\s*@sel\[[^\]]*\]\s*", "", raw_prompt).lower()
+                        excl_or_global_tokens = (
+                            "빼고", "말고", "제외", "except", "other than", "unselected", "not selected",
+                            "without selected", "all ", "모든", "전체",
+                        )
+                        prompt_targets_sel = (
+                            any(tok in user_prompt_clean for tok in ("@sel", "선택", "selected", "this atom", "these atoms"))
+                            and not any(tok in user_prompt_clean for tok in excl_or_global_tokens)
+                        )
+                        syms_sc = self._structure_cache.get("symbols", []) if isinstance(self._structure_cache, dict) else []
+                        sel_syms = {str(syms_sc[int(i)]) for i in active_sel if 0 <= int(i) < len(syms_sc)}
+                        uniq_hexes = {str(v).strip().upper() for v in cols.values() if str(v or "").strip()}
+                        cols_keys_match_sel = bool(cols) and all(
+                            (str(k).strip() in sel_syms) or (str(k).strip().lower().replace(" ", "") in sel_alias_keys)
+                            for k in cols.keys()
+                        )
+                        route_all_cols_to_sel = bool(
+                            active_sel
+                            and not raw_ac
+                            and not has_c_target
+                            and prompt_targets_sel
+                            and len(uniq_hexes) == 1
+                            and cols_keys_match_sel
+                        )
+                        if route_all_cols_to_sel:
+                            hx_sel = next(iter(uniq_hexes))
+                            for idx_s in active_sel:
+                                if n_sc is None or 0 <= int(idx_s) < n_sc:
+                                    self._custom_atom_colors[int(idx_s)] = hx_sel
+                        else:
+                            for el, hx in cols.items():
+                                el_key = str(el).strip()
+                                if el_key.lower().replace(" ", "") in sel_alias_keys:
+                                    if active_sel:
+                                        for idx_s in active_sel:
+                                            if n_sc is None or 0 <= int(idx_s) < n_sc:
+                                                self._custom_atom_colors[int(idx_s)] = str(hx).strip().upper()
+                                else:
+                                    self._custom_element_colors[el_key] = str(hx)
                     if isinstance(raw_ac, dict):
-                        n_sc = len(self._structure_cache.get("symbols", [])) if self._structure_cache else None
                         for k_i, hx in raw_ac.items():
                             try:
                                 idx_k = int(k_i)
@@ -1585,15 +1718,14 @@ class AgentControllerMixin:
                                 continue
                             if n_sc is None or 0 <= idx_k < n_sc:
                                 if hx:
-                                    self._custom_atom_colors[idx_k] = str(hx)
+                                    self._custom_atom_colors[idx_k] = str(hx).strip().upper()
                                 else:
                                     self._custom_atom_colors.pop(idx_k, None)
-                    has_c_target, c_targets = self._resolve_action_target_atoms(act)
                     if has_c_target and "color" in act:
                         hx_t = str(act["color"] or "").strip()
                         for idx_t in c_targets:
                             if hx_t and hx_t.lower() != "default":
-                                self._custom_atom_colors[idx_t] = hx_t
+                                self._custom_atom_colors[idx_t] = hx_t.upper()
                             else:
                                 self._custom_atom_colors.pop(idx_t, None)
                     elem_ov = self._ai_style_overrides.setdefault("elements", {})

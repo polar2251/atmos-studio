@@ -839,6 +839,7 @@ class SceneControllerMixin:
             elems = data.setdefault("elements", {})
             elems["color_palette"] = pal_name
             elems.pop("colors", None)
+            elems.pop("site_colors", None)
         if self._custom_element_colors:
             elems = data.setdefault("elements", {})
             cols = elems.setdefault("colors", {})
@@ -1187,7 +1188,12 @@ class SceneControllerMixin:
         if hasattr(self, "_sync_favorite_toolbar_states"):
             self._sync_favorite_toolbar_states()
         if record_undo:
+            if getattr(self, "_ghost_diff_active", False) and not getattr(self, "_ghost_diff_internal_apply", False):
+                self._clear_ghost_diff_ui()
+                self._sync_bottom_pills()
             self._record_history_snapshot()
+        if hasattr(self, "_bump_scene_state_rev"):
+            self._bump_scene_state_rev()
         if trigger_preview:
             self._request_blender_preview()
 
@@ -2482,7 +2488,12 @@ class SceneControllerMixin:
             self.viewport.update()
             self.viewport._overlay.update()
             if record_undo:
+                if getattr(self, "_ghost_diff_active", False) and not getattr(self, "_ghost_diff_internal_apply", False):
+                    self._clear_ghost_diff_ui()
+                    self._sync_bottom_pills()
                 self._record_history_snapshot()
+                if hasattr(self, "_bump_scene_state_rev"):
+                    self._bump_scene_state_rev()
             if need_preview:
                 self._preview_seq += 1
                 self._raw_preview_pil = None
@@ -2665,6 +2676,8 @@ class SceneControllerMixin:
     def _on_gl_camera_settled(self) -> None:
         self._use_interactive_cam = True
         self._record_history_snapshot()
+        if hasattr(self, "_bump_scene_state_rev"):
+            self._bump_scene_state_rev()
         self._request_blender_preview()
 
     def _on_gl_atom_clicked(self, idx: int, additive: bool) -> None:
@@ -2692,6 +2705,8 @@ class SceneControllerMixin:
     def _apply_sel_atom_color(self, hex_col: str) -> None:
         if self._structure_cache is None or not self._selected_atoms:
             return
+        if getattr(self, "_ghost_diff_active", False) and hasattr(self, "_cancel_active_ghost_diff_before_external_edit"):
+            self._cancel_active_ghost_diff_before_external_edit()
         hx = str(hex_col).strip().upper()
         for idx in self._selected_atoms:
             self._custom_atom_colors[int(idx)] = hx
@@ -2702,6 +2717,8 @@ class SceneControllerMixin:
     def _toggle_selected_glow(self) -> None:
         if self._structure_cache is None or not self._selected_atoms:
             return
+        if getattr(self, "_ghost_diff_active", False) and hasattr(self, "_cancel_active_ghost_diff_before_external_edit"):
+            self._cancel_active_ghost_diff_before_external_edit()
         sel = set(self._selected_atoms)
         if sel.issubset(self._light_atom_indices):
             self._light_atom_indices -= sel
@@ -3169,6 +3186,8 @@ class SceneControllerMixin:
             self._refresh_inline_sel_anchor(reset_detach=False)
         if hasattr(self, "emit_reverse_spatial_feedback"):
             self.emit_reverse_spatial_feedback(copy_to_clipboard=False)
+        if hasattr(self, "_bump_scene_state_rev"):
+            self._bump_scene_state_rev()
         if trigger_blender:
             self._request_blender_preview()
 

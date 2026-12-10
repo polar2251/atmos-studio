@@ -59,9 +59,11 @@ class TestSpatialUxCore(unittest.TestCase):
 
         fb = build_spatial_feedback(neutral, [4, 5], source_path="co_on_pt111.vasp")
         self.assertEqual(fb["count"], 2)
-        self.assertIn("@sel[C5,O6", fb["directive"])
+        self.assertIn("@sel(C5,O6", fb["directive"])
         self.assertIn("1.15", fb["directive"])
-        self.assertLessEqual(len(fb["directive"]) / 4.0, 45.0)
+        self.assertNotIn("file=", fb["directive"])
+        self.assertEqual(fb["file"], "co_on_pt111.vasp")
+        self.assertLessEqual(len(fb["directive"]) / 4.0, 25.0)
 
         with tempfile.TemporaryDirectory(prefix="atmos_spatial_fb_") as td:
             dest = Path(td) / "spatial_selection.json"
@@ -222,22 +224,25 @@ class TestSpatialUxQtOffscreen(unittest.TestCase):
             self.app.processEvents()
             self.assertEqual(win._custom_atom_colors.get(4), orig_color_4)
 
-            # Reverse Spatial Feedback via AtomContextPopover -> Agent button + disk roundtrip
+            # Reverse Spatial Feedback via AtomContextPopover Copy @sel + disk roundtrip
             with tempfile.TemporaryDirectory(prefix="atmos_qt_fb_") as td:
                 dest = Path(td) / "spatial_selection.json"
                 fb = win.emit_reverse_spatial_feedback(copy_to_clipboard=True, target_path=dest)
-                self.assertIn("@sel[C5,O6", fb["directive"])
+                self.assertIn("@sel(C5,O6", fb["directive"])
                 self.assertTrue(dest.is_file())
                 cb = QApplication.clipboard()
                 if cb is not None:
                     self.assertEqual(cb.text(), fb["directive"])
 
-            # LiveWatchPill toggle
+            # LiveWatchPill hidden by default, appears on external sync / pause toggle
+            self.assertTrue(win.live_watch_pill.isHidden())
             self.assertTrue(win.toggle_live_sync_watch(False) is False)
             self.assertIn("Paused", win.live_watch_pill.btn_toggle.text())
+            self.assertFalse(win.live_watch_pill.isHidden())
             self.assertTrue(win.toggle_live_sync_watch(True) is True)
             win._on_live_sync_external_applied("co_on_pt111.vasp")
             self.assertIn("Synced", win.live_watch_pill.btn_toggle.text())
+            self.assertFalse(win.live_watch_pill.isHidden())
         finally:
             win.close()
 
@@ -358,16 +363,227 @@ class TestSpatialUxQtOffscreen(unittest.TestCase):
             self.assertEqual(len(win._inline_hidden_atoms), 0)
             self.assertAlmostEqual(float(win._vp_scene.atom_alphas[0]), 1.0, places=2)
 
-            # 6. LiveWatchPill stays anchored top-left after flash restore & popover btn_agent scales
-            win.live_watch_pill.flash_synced("very_long_filename_here.vasp")
+            # 6. LiveWatchPill hidden until external sync, anchored top-right (never overlaps top-left legend)
+            self.assertTrue(win.live_watch_pill.isHidden())
+            win._on_live_sync_external_applied("very_long_filename_here.vasp")
             win.live_watch_pill._restore_label()
             self.app.processEvents()
-            self.assertLessEqual(win.live_watch_pill.geometry().x(), 24)
+            self.assertFalse(win.live_watch_pill.isHidden())
+            self.assertGreater(win.live_watch_pill.geometry().x(), win.viewport.width() // 2)
             win.atom_popover.set_ui_scale(1.25)
             self.assertEqual(
                 win.atom_popover.btn_agent.font().pixelSize(),
                 win.atom_popover.btn_pin.font().pixelSize(),
             )
+            self.assertEqual(
+                win.atom_popover.btn_copy_sel.font().pixelSize(),
+                win.atom_popover.btn_pin.font().pixelSize(),
+            )
+        finally:
+            win.close()
+
+    def test_phase4_usability_variant_parity_baseline_isolation_and_ai_concurrency(self) -> None:
+        from atmos_studio.qt_gui.ui_builders import DEFAULT_FAVORITE_TOOLBAR_IDS
+
+        win = self._make_window_with_slab()
+        try:
+            # Group 1: Visible entry buttons + inline quick chips + LiveWatchPill hidden by default
+            self.assertIn("act_inline_cmd", DEFAULT_FAVORITE_TOOLBAR_IDS)
+            self.assertIn("act_variants", DEFAULT_FAVORITE_TOOLBAR_IDS)
+            self.assertTrue(win.live_watch_pill.isHidden())
+            self.assertGreaterEqual(len(win.inline_cmd_bar._quick_chips), 4)
+            self.assertIsNotNone(win.inline_cmd_bar.entry.completer())
+
+            # Click "White BG" quick chip -> stages Ghost Diff directly
+            win.open_inline_command_bar()
+            self.app.processEvents()
+            white_chip = next(c for c in win.inline_cmd_bar._quick_chips if "White" in c.text())
+            white_chip.click()
+            self.app.processEvents()
+            self.assertTrue(win._ghost_diff_active)
+            self.assertEqual(win.backdrop_mode, "white")
+            win.reject_ghost_diff()
+            self.app.processEvents()
+            self.assertEqual(win.backdrop_mode, "dark")
+
+            # Group 2 & 3 & 4: Variant A bonds parity, Variant B site_colors/tol_muted parity,
+            # consecutive A -> B -> C preserves TRUE original baseline, and zero 3-tier bottom stacking
+            win._structure_cache["site_labels"] = ["Pt_s", "Pt_s", "Pt_s", "Pt_s", "C_ads", "O_ads"]
+            win._ai_style_overrides["elements"] = {"site_colors": {"O_ads": "#00FF00"}}
+            win.combo_bonds.setCurrentText("none")
+            win._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=True)
+            self.app.processEvents()
+            self.assertEqual(win.combo_bonds.currentText(), "none")
+            self.assertEqual(len(win._vp_scene.bond_i), 0)
+            orig_backdrop = win.backdrop_mode
+            orig_bonds_mode = win.combo_bonds.currentText()
+            orig_o_color = str(win._vp_scene.colors[5]).upper()
+
+            win.open_variant_picker()
+            deadline = time.perf_counter() + 4.0
+            while time.perf_counter() < deadline:
+                self.app.processEvents()
+                if win.variant_bar.variant_at(2) is not None:
+                    break
+                time.sleep(0.02)
+            # camera_quick_bar hides while variant_bar is open (no bottom stacking)
+            self.assertTrue(win.camera_quick_bar.isHidden())
+
+            # Click Variant A (Studio) -> bonds MUST be enabled ("auto") and visible!
+            win._on_variant_card_clicked(0)
+            self.app.processEvents()
+            self.assertEqual(win.combo_bonds.currentText(), "auto")
+            self.assertGreater(len(win._vp_scene.bond_i), 0)
+            # GhostDiffBar moves cleanly to top-center when VariantThumbnailBar is open
+            self.assertLess(win.ghost_diff_bar.geometry().y(), win.variant_bar.geometry().y())
+
+            # Click Variant B (Publication) right after A -> tol_muted overrides site_colors!
+            win._on_variant_card_clicked(1)
+            self.app.processEvents()
+            self.assertEqual(win.backdrop_mode, "white")
+            self.assertEqual(str(win._vp_scene.colors[5]).upper(), "#CC6677")
+
+            # Click Variant C (Spotlight) right after B -> Space peek MUST show TRUE original (not A or B)!
+            win._on_variant_card_clicked(2)
+            self.app.processEvents()
+            win.set_ghost_diff_peek_original(True)
+            self.app.processEvents()
+            self.assertEqual(win.backdrop_mode, orig_backdrop)
+            self.assertEqual(win.combo_bonds.currentText(), orig_bonds_mode)
+            self.assertEqual(str(win._vp_scene.colors[5]).upper(), orig_o_color)
+
+            # Reject restores true original & re-shows camera_quick_bar cleanly
+            win.reject_ghost_diff()
+            self.app.processEvents()
+            self.assertFalse(win._ghost_diff_active)
+            self.assertTrue(win.variant_bar.isHidden())
+            self.assertEqual(win.backdrop_mode, orig_backdrop)
+            self.assertEqual(win.combo_bonds.currentText(), orig_bonds_mode)
+
+            # Group 4: AI concurrency detection + selected-atom color targeting ("선택 원자들 전부 화이트로")
+            win._on_gl_atom_clicked(5, False)
+            self.app.processEvents()
+            # Group 5: Agent tab shows compact @sel chip
+            self.assertFalse(win.ai_sel_chip_frame.isHidden())
+            self.assertIn("O_ads", win.btn_ai_sel_chip.text())
+
+            # Simulate Agent request dispatched while atom 5 is selected, then user edits scene mid-flight
+            win._pending_ai_user_msg = "선택 원자들 전부 화이트로"
+            win._ai_inline_origin = False
+            win._ai_req_seq = 77
+            win._ai_req_struct_ver = win._structure_version
+            win._ai_req_input = win.entry_input.text().strip()
+            win._ai_req_state_rev = win._scene_state_rev
+            win._ai_req_selected_atoms = set(win._selected_atoms)
+
+            # User toggles show_cell mid-flight -> bumps _scene_state_rev
+            win.chk_show_cell.setChecked(False)
+            win._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=True)
+            self.app.processEvents()
+
+            # Even if LLM mistakenly returned colors={"O": "#FFFFFF"}, it routes to selected atom 5 AND stages Ghost Diff!
+            win._on_ai_response_done(
+                77,
+                "선택한 원자를 화이트로 변경했습니다.",
+                [{"action": "set_element_colors", "colors": {"O": "#FFFFFF"}}],
+                "",
+            )
+            self.app.processEvents()
+            self.assertTrue(win._ghost_diff_active)
+            self.assertEqual(win._custom_atom_colors.get(5), "#FFFFFF")
+            self.assertNotIn("O", win._custom_element_colors)
+            self.assertEqual(str(win._vp_scene.colors[5]).upper(), "#FFFFFF")
+            self.assertIn("Scene changed while Agent was thinking", win.ai_chat_box.toPlainText())
+            win.reject_ghost_diff()
+            self.app.processEvents()
+            self.assertNotIn(5, win._custom_atom_colors)
+            # User's mid-flight edit (show_cell=False) is preserved!
+            self.assertFalse(win.chk_show_cell.isChecked())
+
+            # Option 1: Active Ghost Diff is cleanly cancelled (restoring baseline) before external Inspector/Agent edit
+            win.apply_inline_patch("render.background=#FFFFFF", stage_ghost_diff=True)
+            self.app.processEvents()
+            self.assertTrue(win._ghost_diff_active)
+            self.assertEqual(win.backdrop_mode, "white")
+            self.assertTrue(win._cancel_active_ghost_diff_before_external_edit("Cancelled"))
+            self.app.processEvents()
+            self.assertFalse(win._ghost_diff_active)
+            self.assertEqual(win.backdrop_mode, orig_backdrop)
+
+            # Code-review regressions (Findings 1-7):
+            from PySide6.QtCore import QEvent, QPointF, Qt
+            from PySide6.QtGui import QMouseEvent
+            from PySide6.QtWidgets import QScrollBar
+
+            # A. Ctrl+K global element recolor with atom C5 selected must NOT hijack C5; exclusion prompt must NOT hijack
+            win._clear_selection()
+            win._on_gl_atom_clicked(4, False)  # C5
+            self.app.processEvents()
+            win._pending_ai_user_msg = "@sel[idx=4 labels=C5 z=2.05A] make all Pt gold"
+            win._ai_inline_origin = True
+            win._ai_req_seq = 88
+            win._ai_req_struct_ver = win._structure_version
+            win._ai_req_input = win.entry_input.text().strip()
+            win._ai_req_state_rev = win._scene_state_rev
+            win._ai_req_selected_atoms = {4}
+            win._on_ai_response_done(88, "Colored Pt gold", [{"action": "set_element_colors", "colors": {"Pt": "#FFD700"}}], "")
+            self.app.processEvents()
+            self.assertTrue(win._ghost_diff_active)
+            self.assertEqual(win._custom_element_colors.get("Pt"), "#FFD700")
+            self.assertNotIn(4, win._custom_atom_colors)
+            self.assertTrue(win.btn_ai_undo_turn.isHidden())
+
+            # B. Ctrl+Z (undo) during active Ghost Diff rejects Ghost Diff without popping prior committed state
+            win.undo()
+            self.app.processEvents()
+            self.assertFalse(win._ghost_diff_active)
+            self.assertNotIn("Pt", win._custom_element_colors)
+            self.assertFalse(win.chk_show_cell.isChecked())  # prior committed state preserved!
+
+            # C. Real Qt events on _GhostDiffInspectorGuard:
+            #    - Clicking a Ghost-modified checkbox (baseline False, Ghost True) lands at False (no double-inversion!)
+            #    - Scrolling QScrollBar or clicking CollapsibleHeader does NOT falsely cancel Ghost Diff
+            win.chk_polyhedra.setChecked(False)
+            win._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=True)
+            win.apply_inline_patch("polyhedra.enabled=true", stage_ghost_diff=True)
+            self.app.processEvents()
+            self.assertTrue(win._ghost_diff_active)
+            self.assertTrue(win.chk_polyhedra.isChecked())
+            sb_list = win.tabs.findChildren(QScrollBar)
+            if sb_list:
+                self.assertFalse(win._ghost_diff_inspector_guard._is_interactive_control(sb_list[0]))
+            press_ev = QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(4.0, 4.0),
+                QPointF(4.0, 4.0),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            consumed = win._ghost_diff_inspector_guard.eventFilter(win.chk_polyhedra, press_ev)
+            self.app.processEvents()
+            self.assertTrue(consumed)
+            self.assertFalse(win._ghost_diff_active)
+            self.assertFalse(win.chk_polyhedra.isChecked())
+
+            # D. Agent tab @sel chip detaches on x and automatically re-attaches when selection changes
+            win._clear_selection()
+            win._on_gl_atom_clicked(4, False)
+            self.app.processEvents()
+            self.assertFalse(win.ai_sel_chip_frame.isHidden())
+            win._detach_agent_sel_chip()
+            self.assertTrue(win.ai_sel_chip_frame.isHidden())
+            win._on_gl_atom_clicked(5, True)  # new selection {4, 5} -> re-attaches automatically!
+            self.app.processEvents()
+            self.assertFalse(win.ai_sel_chip_frame.isHidden())
+
+            # E. status_toast offsets below top-center InlineCommandBar (zero click obstruction)
+            win.open_inline_command_bar()
+            win._flash_status("Copied @sel(C5,O6)")
+            self.app.processEvents()
+            if not win.status_toast.isHidden():
+                self.assertGreaterEqual(win.status_toast.geometry().y(), win.inline_cmd_bar.geometry().bottom())
+            win.close_inline_command_bar()
         finally:
             win.close()
 

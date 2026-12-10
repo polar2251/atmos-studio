@@ -4104,7 +4104,10 @@ class TestQtGui(unittest.TestCase):
 
             # 1. Camera Quick Bar mutual exclusion + zero btn_fit regression
             self.assertFalse(hasattr(win, "btn_fit"))
-            self.assertEqual(list(win.cam_quick_buttons.keys()), ["a", "b", "c", "ISO", "Fit"])
+            self.assertEqual(
+                list(win.cam_quick_buttons.keys()),
+                ["a", "b", "c", "ISO", "Fit", "Edit / AI", "A/B/C"],
+            )
             self.assertFalse(win.camera_quick_bar.isHidden())
             self.assertTrue(win.selection_strip.isHidden())
             self.assertTrue(win.review_strip.isHidden())

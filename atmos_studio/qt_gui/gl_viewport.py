@@ -1937,7 +1937,6 @@ class _ViewportOverlay(QWidget):
         vp = self._vp
         if vp is None:
             return
-        changed = getattr(vp, "_ghost_diff_atoms", None) or set()
         peeking = bool(getattr(vp, "_ghost_diff_peeking", False))
         painter.save()
         try:
@@ -1952,42 +1951,6 @@ class _ViewportOverlay(QWidget):
                 frame_pen.setStyle(Qt.PenStyle.DashLine)
             painter.setPen(frame_pen)
             painter.drawRect(QRectF(fx0 + 1.0, fy0 + 1.0, max(1.0, fw - 2.0), max(1.0, fh - 2.0)))
-
-            if not changed or len(scene.positions) == 0:
-                return
-            n_pos = len(scene.positions)
-            ring_outer = (
-                QColor(148, 163, 184, 90)
-                if peeking
-                else (QColor(43, 140, 158, 90) if dark_bg else QColor(30, 122, 86, 80))
-            )
-            ring_inner = (
-                QColor(203, 213, 225, 210)
-                if peeking
-                else (QColor(110, 218, 226, 220) if dark_bg else QColor(30, 122, 86, 220))
-            )
-            pen_outer = QPen(ring_outer, 2.8 * sc)
-            pen_inner = QPen(ring_inner, 1.35 * sc)
-            if peeking:
-                pen_inner.setStyle(Qt.PenStyle.DashLine)
-            drawn = 0
-            for idx in sorted(changed):
-                if drawn >= 240:
-                    break
-                if not (0 <= idx < n_pos):
-                    continue
-                proj = scene.project_point_px(scene.positions[idx], fw, fh, vp.res_w, vp.res_h)
-                if proj is None:
-                    continue
-                lx, ly, px_per_a, _dz = proj
-                sx = fx0 + lx
-                sy = fy0 + ly
-                r_px = max(6.0, float(scene.radii[idx]) * px_per_a) + 2.5 * sc
-                painter.setPen(pen_outer)
-                painter.drawEllipse(QPointF(sx, sy), r_px + 1.0 * sc, r_px + 1.0 * sc)
-                painter.setPen(pen_inner)
-                painter.drawEllipse(QPointF(sx, sy), r_px, r_px)
-                drawn += 1
         finally:
             painter.restore()
 

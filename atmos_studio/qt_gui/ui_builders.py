@@ -313,6 +313,8 @@ DEFAULT_FAVORITE_TOOLBAR_IDS: tuple[str, ...] = (
     "cam_c",
     "cam_iso",
     "cam_fit",
+    "act_inline_cmd",
+    "act_variants",
 )
 
 # (tool_id, label, category, tooltip, checkable_widget_attr_or_None)
@@ -339,6 +341,8 @@ FAVORITE_TOOLBAR_CATALOG: tuple[tuple[str, str, str, str, str | None], ...] = (
     ("act_render", "Render", "Actions", "Render High-Res PNG (Ctrl+R)", None),
     ("act_undo", "Undo", "Actions", "Undo (Ctrl+Z)", None),
     ("act_inspector", "Panel", "Actions", "Show / Hide Right Inspector (Tab)", None),
+    ("act_inline_cmd", "Edit / AI", "Actions", "Quick Edit or Ask AI (Ctrl+K)", None),
+    ("act_variants", "A/B/C", "Actions", "Compare 3 Visual Presets (Ctrl+Shift+V)", None),
 )
 class _OptionalFiniteFloatValidator(QValidator):
     """Validator accepting empty/whitespace strings ('Auto') or finite floats while rejecting NaN/Inf."""
@@ -2191,8 +2195,14 @@ class UiBuildersMixin:
         self.btn_more = VectorIconButton("more", "Fit View, Command Palette, Cycles Log, Help & Settings", size=30, parent=tb)
         self._more_menu = QMenu(self.btn_more)
         self._more_menu.addAction("Fit View\tR", self._on_fit_view)
+        self._more_menu.addAction("Quick Edit / AI...\tCtrl+K", self.toggle_inline_command_bar)
+        self._more_menu.addAction("Compare A/B/C Presets\tCtrl+Shift+V", self.toggle_variant_picker)
         self._more_menu.addAction("Command Palette...\tCtrl+Shift+P", self.open_command_palette)
         self._more_menu.addSeparator()
+        self._act_toggle_live_sync = self._more_menu.addAction("Live Sync (atmos watch)")
+        self._act_toggle_live_sync.setCheckable(True)
+        self._act_toggle_live_sync.setChecked(bool(getattr(self, "_live_sync_enabled", True)))
+        self._act_toggle_live_sync.toggled.connect(lambda checked: self.toggle_live_sync_watch(checked))
         self._act_toggle_log = self._more_menu.addAction("Show Cycles Log")
         self._act_toggle_log.setCheckable(True)
         self._act_toggle_log.toggled.connect(self._toggle_log_panel)
@@ -2376,7 +2386,8 @@ class UiBuildersMixin:
         self.atom_popover.toggle_glow_requested.connect(self._toggle_selected_glow)
         self.atom_popover.toggle_poly_requested.connect(lambda: self.chk_polyhedra.toggle())
         self.atom_popover.pin_requested.connect(self._on_popover_pin_requested)
-        self.atom_popover.send_to_agent_requested.connect(
+        self.atom_popover.send_to_agent_requested.connect(self.open_inline_command_bar)
+        self.atom_popover.copy_sel_requested.connect(
             lambda: self.emit_reverse_spatial_feedback(copy_to_clipboard=True)
         )
         self.atom_popover.dismissed.connect(self._dismiss_atom_popover)
@@ -2514,6 +2525,8 @@ class UiBuildersMixin:
         self.tabs.tabBar().hide()
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
         sb_layout.addWidget(self.tabs, 1)
+        if hasattr(self, "_install_ghost_diff_inspector_guard"):
+            self._install_ghost_diff_inspector_guard()
         self._connect_favorite_state_signals()
         self._sync_favorite_toolbar_states()
         self._sync_top_nav_pills()
@@ -2593,6 +2606,10 @@ class UiBuildersMixin:
             return lambda _c=False: self.undo()
         if tool_id == "act_inspector":
             return lambda _c=False: self.toggle_inspector(animate=True)
+        if tool_id == "act_inline_cmd":
+            return lambda _c=False: self.toggle_inline_command_bar()
+        if tool_id == "act_variants":
+            return lambda _c=False: self.toggle_variant_picker()
         entry = _FAVORITE_TOOL_MAP.get(tool_id)
         chk_attr = entry[4] if entry is not None else None
         if chk_attr:
@@ -2908,6 +2925,20 @@ class UiBuildersMixin:
             return
         self._review_active = False
         self.review_strip.hide()
+        vbar = getattr(self, "variant_bar", None)
+        spatial_bottom_active = bool(
+            on_vp
+            and (
+                (vbar is not None and not vbar.isHidden())
+                or getattr(self, "_ghost_diff_active", False)
+            )
+        )
+        if spatial_bottom_active:
+            self.selection_strip.hide()
+            if cam_qb is not None:
+                cam_qb.hide()
+            self._reposition_canvas_overlays()
+            return
         sel_tab_open = bool(self._inspector_open and hasattr(self, "tabs") and self.tabs.currentIndex() == 1)
         if len(self._selected_atoms) > 0 and on_vp and not sel_tab_open:
             self.selection_strip.show()
@@ -2964,6 +2995,8 @@ class UiBuildersMixin:
                     py = max(16, vh - ph - margin_bottom)
                 pill.setGeometry(px, py, pw, ph)
                 pill.raise_()
+        self._reposition_atom_popover()
+        self._reposition_spatial_ux_overlays(vw, vh, s)
         toast = getattr(self, "status_toast", None)
         if toast is not None and not toast.isHidden():
             host = toast.parentWidget()
@@ -2973,10 +3006,12 @@ class UiBuildersMixin:
             th = toast.sizeHint().height()
             tx = max(16, (hw - tw) // 2)
             ty = max(10, round(14 * s))
+            # Offset status_toast below any visible top-center InlineCommandBar or top-center GhostDiffBar
+            for top_bar in (getattr(self, "inline_cmd_bar", None), getattr(self, "ghost_diff_bar", None)):
+                if top_bar is not None and not top_bar.isHidden() and top_bar.geometry().y() < vh // 2:
+                    ty = max(ty, top_bar.geometry().bottom() + max(6, round(8 * s)))
             toast.setGeometry(tx, ty, tw, th)
             toast.raise_()
-        self._reposition_atom_popover()
-        self._reposition_spatial_ux_overlays(vw, vh, s)
 
     def _reposition_atom_popover(self) -> None:
         pop = getattr(self, "atom_popover", None)
@@ -4543,6 +4578,29 @@ class UiBuildersMixin:
             "• Press Ctrl+Z to undo."
         )
         chl.addWidget(self.ai_chat_box, 1)
+
+        self.ai_sel_chip_frame = QFrame()
+        self.ai_sel_chip_frame.setObjectName("AgentSelChipRow")
+        sel_chip_lay = QHBoxLayout(self.ai_sel_chip_frame)
+        sel_chip_lay.setContentsMargins(0, 0, 0, 0)
+        sel_chip_lay.setSpacing(4)
+        self.btn_ai_sel_chip = QPushButton("@sel")
+        self.btn_ai_sel_chip.setObjectName("AgentSelChip")
+        self.btn_ai_sel_chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ai_sel_chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_ai_sel_chip.clicked.connect(lambda: self.emit_reverse_spatial_feedback(copy_to_clipboard=True))
+        self.btn_ai_sel_detach = QPushButton("×")
+        self.btn_ai_sel_detach.setProperty("spatial_close", "true")
+        self.btn_ai_sel_detach.setToolTip("Detach @sel context from Agent prompt")
+        self.btn_ai_sel_detach.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ai_sel_detach.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_ai_sel_detach.setFixedSize(20, 20)
+        self.btn_ai_sel_detach.clicked.connect(self._detach_agent_sel_chip)
+        sel_chip_lay.addWidget(self.btn_ai_sel_chip)
+        sel_chip_lay.addWidget(self.btn_ai_sel_detach)
+        sel_chip_lay.addStretch(1)
+        self.ai_sel_chip_frame.hide()
+        chl.addWidget(self.ai_sel_chip_frame)
 
         in_row = QHBoxLayout()
         in_row.setSpacing(4)

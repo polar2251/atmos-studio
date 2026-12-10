@@ -23,12 +23,18 @@ import numpy as np
 from PySide6.QtCore import QByteArray, QEvent, QObject, QTimer, Qt, Signal
 from PySide6.QtGui import QFont, QImage, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractButton,
+    QAbstractSlider,
+    QAbstractSpinBox,
     QApplication,
+    QComboBox,
+    QCompleter,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollBar,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -86,8 +92,105 @@ class _SceneProxy:
         self.light_sources = data["light_sources"]
 
 
+class _GhostDiffInspectorGuard(QObject):
+    """Cancel an active Ghost Diff cleanly before direct Inspector widget mutations."""
+
+    def __init__(self, win: Any) -> None:
+        super().__init__(win)
+        self._win = win
+
+    @staticmethod
+    def _is_interactive_control(obj: QObject) -> bool:
+        if isinstance(obj, QScrollBar):
+            return False
+        if isinstance(obj, QAbstractButton):
+            return obj.objectName() != "CollapsibleHeader"
+        if isinstance(obj, (QAbstractSlider, QAbstractSpinBox, QComboBox, QLineEdit)):
+            return True
+        cls_name = type(obj).__name__
+        return cls_name in (
+            "SegmentedControl",
+            "PaletteSwatchPicker",
+            "BackdropDotPicker",
+            "MaterialOrbPicker",
+            "KeyLightHemisphere",
+            "StyledComboBox",
+        )
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        win = self._win
+        if not (getattr(win, "_ghost_diff_active", False) and not getattr(win, "_ghost_diff_internal_apply", False)):
+            return False
+        etype = event.type()
+        if etype not in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel, QEvent.Type.KeyPress):
+            return False
+        if not self._is_interactive_control(watched):
+            return False
+        if etype == QEvent.Type.KeyPress:
+            key = getattr(event, "key", lambda: None)()
+            if key in (
+                Qt.Key.Key_Escape,
+                Qt.Key.Key_Return,
+                Qt.Key.Key_Enter,
+                Qt.Key.Key_Space,
+                Qt.Key.Key_Tab,
+                Qt.Key.Key_Backtab,
+            ):
+                return False
+        vis_checked = (
+            bool(watched.isChecked())
+            if (etype == QEvent.Type.MouseButtonPress and isinstance(watched, QAbstractButton) and watched.isCheckable())
+            else None
+        )
+        win._cancel_active_ghost_diff_before_external_edit("Ghost Diff cancelled — applying your edit")
+        if vis_checked is not None and isinstance(watched, QAbstractButton) and watched.isCheckable():
+            # Restoring before_snap already placed the checkbox into the user's intended post-click state -> consume click
+            if bool(watched.isChecked()) == (not vis_checked):
+                return True
+        return False
+
+
+_INLINE_PATCH_COMPLETIONS: tuple[str, ...] = (
+    "atom_style=ball-and-stick",
+    "atom_style=vdw",
+    "atom_style=licorice",
+    "bonds.enabled=true",
+    "bonds.enabled=false",
+    "bonds.mode=auto",
+    "bonds.mode=table",
+    "bonds.radius=0.14",
+    "cell.enabled=true",
+    "cell.enabled=false",
+    "elements.color_palette=jmol",
+    "elements.color_palette=okabe_ito",
+    "elements.color_palette=tol_muted",
+    "elements.radius_scale=0.80",
+    "polyhedra.enabled=true",
+    "polyhedra.enabled=false",
+    "polyhedra.alpha=0.36",
+    "render.background=#FFFFFF",
+    "render.background=dark",
+    "render.background=transparent",
+    "render.depth_fog=true",
+    "render.depth_fog=false",
+    "render.samples=64",
+    "view.preset=top",
+    "view.preset=iso",
+    "view.preset=side-oblique",
+    "view.dof_enabled=true",
+    "view.dof_enabled=false",
+    "@sel.color=#2B8C9E",
+    "@sel.color=#FFFFFF",
+    "@sel.alpha=0.35",
+    "@sel.glow=true",
+    "@sel.glow=false",
+    "@sel.style=ball-and-stick",
+    "@sel.hidden=true",
+)
+
+
 class LiveWatchPill(QFrame):
-    """Compact top-left viewport indicator for ``atmos watch`` / MCP live sync."""
+    """Compact top-right viewport indicator shown only when ``atmos watch`` / MCP live sync is active."""
 
     toggled = Signal(bool)
     size_changed = Signal()
@@ -151,6 +254,15 @@ class LiveWatchPill(QFrame):
         self.size_changed.emit()
         self._flash_timer.start()
 
+    def set_watch_file_hint(self, file_path: str | None) -> None:
+        p = str(file_path or "").strip()
+        if p:
+            self.btn_toggle.setToolTip(
+                f"Live sync active (click to pause/resume)\nTerminal: atmos watch \"{p}\""
+            )
+        else:
+            self.btn_toggle.setToolTip("Live sync with atmos watch / atmos look --sync-gui / MCP (click to pause)")
+
     def stop_timers(self) -> None:
         self._flash_timer.stop()
 
@@ -210,11 +322,11 @@ class GhostDiffBar(QFrame):
 
         self.set_ui_scale(1.0)
 
-    def set_diff_info(self, summary: str, n_changed_atoms: int = 0) -> None:
+    def set_diff_info(self, summary: str, n_changed_atoms: int = 0, *, total_atoms: int = 0) -> None:
         text = str(summary or "Staged changes").strip()
         if len(text) > 54:
             text = text[:51] + "..."
-        if n_changed_atoms > 0:
+        if n_changed_atoms > 0 and (total_atoms <= 0 or n_changed_atoms < total_atoms) and n_changed_atoms <= 64:
             text = f"{text} · {n_changed_atoms} atom(s)"
         self.lbl_summary.setText(text)
         self.btn_original.blockSignals(True)
@@ -282,7 +394,7 @@ class InlineCommandBar(QFrame):
         self.btn_sel_detach.hide()
         top_row.addWidget(self.btn_sel_detach)
 
-        self.lbl_mode = QLabel("Ctrl+K · 1-line patch, AI prompt, or > actions", self)
+        self.lbl_mode = QLabel("Quick Edit · Ask AI in plain language, click a chip, or type key=value", self)
         self.lbl_mode.setObjectName("InlineModeHint")
         top_row.addWidget(self.lbl_mode, 1)
 
@@ -290,16 +402,16 @@ class InlineCommandBar(QFrame):
         self.btn_variants.setProperty("inline_act", "true")
         self.btn_variants.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_variants.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_variants.setToolTip("Generate 3 fast visual variants (Ctrl+Shift+V)")
+        self.btn_variants.setToolTip("Compare 3 fast visual presets (Ctrl+Shift+V)")
         self.btn_variants.clicked.connect(self.variants_requested.emit)
         top_row.addWidget(self.btn_variants)
 
         self.btn_close = QPushButton("×", self)
-        self.btn_close.setProperty("ghost", "true")
+        self.btn_close.setProperty("spatial_close", "true")
         self.btn_close.setToolTip("Close (Esc)")
         self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_close.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_close.setFixedSize(22, 22)
+        self.btn_close.setFixedSize(24, 24)
         self.btn_close.clicked.connect(self.dismissed.emit)
         top_row.addWidget(self.btn_close)
         lay.addLayout(top_row)
@@ -310,9 +422,14 @@ class InlineCommandBar(QFrame):
 
         self.entry = QLineEdit(self)
         self.entry.setObjectName("InlineCommandInput")
-        self.entry.setPlaceholderText("bonds.radius=0.14  |  @sel.color=#1E7A56  |  Ask AI  |  > Actions")
+        self.entry.setPlaceholderText("Ask AI (e.g. 'make selected white', 'top view') or type key=value...")
         self.entry.returnPressed.connect(self._submit)
         self.entry.installEventFilter(self)
+        self._completer = QCompleter(list(_INLINE_PATCH_COMPLETIONS), self.entry)
+        self._completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self._completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self._completer.setFilterMode(Qt.MatchFlag.MatchStartsWith)
+        self.entry.setCompleter(self._completer)
         input_row.addWidget(self.entry, 1)
 
         self.btn_run = QPushButton("Run ↵", self)
@@ -322,6 +439,32 @@ class InlineCommandBar(QFrame):
         self.btn_run.clicked.connect(self._submit)
         input_row.addWidget(self.btn_run)
         lay.addLayout(input_row)
+
+        chips_row = QHBoxLayout()
+        chips_row.setContentsMargins(0, 0, 0, 0)
+        chips_row.setSpacing(5)
+        self._quick_chips: list[QPushButton] = []
+        chip_specs: tuple[tuple[str, str, str], ...] = (
+            ("Top View", "view.preset=top", "Align camera along c / top view"),
+            ("Ball & Stick", "atom_style=ball-and-stick; bonds.mode=auto", "Switch to Ball & Stick with auto bonds"),
+            ("Highlight @sel", "@sel.color=#2B8C9E; @sel.glow=true", "Highlight selected atoms in teal glow"),
+            ("White BG", "render.background=#FFFFFF", "Switch to clean white publication backdrop"),
+            ("Compare A/B/C", "__VARIANTS__", "Compare 3 visual presets side by side"),
+        )
+        for c_lbl, c_cmd, c_tip in chip_specs:
+            chip = QPushButton(c_lbl, self)
+            chip.setProperty("inline_chip", "true")
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            chip.setToolTip(c_tip)
+            if c_cmd == "__VARIANTS__":
+                chip.clicked.connect(self.variants_requested.emit)
+            else:
+                chip.clicked.connect(lambda _ch=False, cmd=c_cmd: self._run_quick_chip(cmd))
+            chips_row.addWidget(chip)
+            self._quick_chips.append(chip)
+        chips_row.addStretch(1)
+        lay.addLayout(chips_row)
 
         self.lbl_feedback = QLabel("", self)
         self.lbl_feedback.setObjectName("InlineFeedback")
@@ -337,6 +480,12 @@ class InlineCommandBar(QFrame):
                 self.dismissed.emit()
                 return True
         return super().eventFilter(watched, event)
+
+    def _run_quick_chip(self, cmd: str) -> None:
+        if "@sel" in cmd and not self.sel_attached:
+            self.set_feedback("Click one or more atoms first to use Highlight @sel.", is_error=True)
+            return
+        self.command_submitted.emit(cmd)
 
     def _submit(self) -> None:
         txt = self.entry.text().strip()
@@ -398,6 +547,8 @@ class InlineCommandBar(QFrame):
         _set_px_font(self.btn_run, round(11.5 * s), QFont.Weight.DemiBold)
         _set_px_font(self.btn_variants, round(11 * s), QFont.Weight.DemiBold)
         _set_px_font(self.lbl_feedback, round(11 * s), QFont.Weight.Normal)
+        for chip in getattr(self, "_quick_chips", ()):
+            _set_px_font(chip, round(10.5 * s), QFont.Weight.Medium)
         self.entry.setMinimumHeight(max(28, round(32 * s)))
         self.adjustSize()
 
@@ -433,8 +584,9 @@ class VariantThumbnailBar(QFrame):
         self.lbl_latency.setObjectName("InlineModeHint")
         hdr.addWidget(self.lbl_latency, 1)
         self.btn_close = QPushButton("×", self)
-        self.btn_close.setProperty("ghost", "true")
-        self.btn_close.setFixedSize(22, 22)
+        self.btn_close.setProperty("spatial_close", "true")
+        self.btn_close.setToolTip("Close Quick Variants (Esc)")
+        self.btn_close.setFixedSize(24, 24)
         self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_close.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_close.clicked.connect(self.dismissed.emit)
@@ -483,6 +635,7 @@ class VariantThumbnailBar(QFrame):
 
     def set_loading(self) -> None:
         self._cards = []
+        self.set_active_index(None)
         self.lbl_latency.setText("Rendering previews...")
         for idx, letter in enumerate(("A", "B", "C")):
             self._thumb_labels[idx].clear()
@@ -522,6 +675,15 @@ class VariantThumbnailBar(QFrame):
             self._card_buttons[idx].setEnabled(False)
         self.adjustSize()
 
+    def set_active_index(self, active_idx: int | None) -> None:
+        for i, btn in enumerate(self._card_buttons):
+            is_act = active_idx is not None and i == active_idx
+            btn.setProperty("variant_active", "true" if is_act else "false")
+            st = btn.style()
+            if st is not None:
+                st.unpolish(btn)
+                st.polish(btn)
+
     def variant_at(self, idx: int) -> dict[str, Any] | None:
         if 0 <= idx < len(self._cards):
             return self._cards[idx]
@@ -546,8 +708,11 @@ class SpatialUxMixin:
 
     def _init_spatial_ux_state(self) -> None:
         self._live_sync_enabled: bool = True
+        self._live_sync_seen_external: bool = False
         self._ghost_diff_active: bool = False
+        self._ghost_diff_internal_apply: bool = False
         self._ghost_diff_before_snap: dict[str, Any] | None = None
+        self._ghost_diff_before_arrays: dict[str, Any] | None = None
         self._ghost_diff_after_snap: dict[str, Any] | None = None
         self._ghost_diff_peeking: bool = False
         self._ghost_diff_changed_atoms: set[int] = set()
@@ -558,6 +723,36 @@ class SpatialUxMixin:
         self._inline_atom_alphas: dict[int, float] = {}
         self._inline_hidden_atoms: set[int] = set()
         self._emit_spatial_feedback_to_disk: bool = True
+        self._scene_state_rev: int = 0
+        self._ai_req_state_rev: int = 0
+        self._ai_req_selected_atoms: set[int] = set()
+        self._ai_active_selected_atoms: set[int] | None = None
+        self._agent_sel_detached: bool = False
+        self._agent_sel_detached_sig: tuple[int, ...] | None = None
+
+    def _bump_scene_state_rev(self) -> None:
+        if not getattr(self, "_ghost_diff_internal_apply", False):
+            self._scene_state_rev = int(getattr(self, "_scene_state_rev", 0)) + 1
+
+    def _install_ghost_diff_inspector_guard(self) -> None:
+        """Install event filter on Inspector View/Selection/Scene/Render pages to cancel Ghost Diff cleanly before manual edits."""
+        if not hasattr(self, "tabs"):
+            return
+        guard = getattr(self, "_ghost_diff_inspector_guard", None)
+        if guard is None:
+            guard = _GhostDiffInspectorGuard(self)
+            self._ghost_diff_inspector_guard = guard
+        tab_indices = [0, 1, 2]
+        ren_idx = int(getattr(self, "_render_tab_idx", -1))
+        if ren_idx >= 0 and ren_idx not in tab_indices:
+            tab_indices.append(ren_idx)
+        for tab_idx in tab_indices:
+            if 0 <= tab_idx < self.tabs.count():
+                page = self.tabs.widget(tab_idx)
+                if page is not None:
+                    for child in page.findChildren(QWidget):
+                        if _GhostDiffInspectorGuard._is_interactive_control(child):
+                            child.installEventFilter(guard)
 
     def _build_spatial_ux_overlays(self) -> None:
         self.live_watch_pill = LiveWatchPill(self.viewport)
@@ -590,15 +785,22 @@ class SpatialUxMixin:
         margin_side = max(12, round(16 * s))
         margin_bottom = max(12, round(18 * s))
 
-        # 1. LiveWatchPill — top-left corner (avoids top-right measurement HUD & FPS badge)
+        # 1. LiveWatchPill — hidden by default; shown at top-right ONLY after external atmos watch/MCP sync or manual toggle
         pill = getattr(self, "live_watch_pill", None)
         if pill is not None:
             on_vp = hasattr(self, "canvas_stack") and (self.canvas_stack.currentWidget() is self.viewport)
-            if on_vp and self._structure_cache is not None:
+            show_pill = bool(
+                on_vp
+                and self._structure_cache is not None
+                and (getattr(self, "_live_sync_seen_external", False) or not getattr(self, "_live_sync_enabled", True))
+            )
+            if show_pill:
                 pill.adjustSize()
                 pw, ph = pill.sizeHint().width(), pill.sizeHint().height()
-                px = margin_side
-                py = margin_top
+                fps_offset = round(28 * s) if bool(getattr(self.viewport, "show_fps_overlay", False)) else 0
+                meas_offset = round(38 * s) if bool(getattr(self.viewport, "_measurement_hud_text", "")) else 0
+                px = max(12, vw - pw - margin_side)
+                py = margin_top + fps_offset + meas_offset
                 pill.setGeometry(px, py, pw, ph)
                 pill.show()
                 pill.raise_()
@@ -609,10 +811,10 @@ class SpatialUxMixin:
         ibar = getattr(self, "inline_cmd_bar", None)
         if ibar is not None and not ibar.isHidden():
             ibar.adjustSize()
-            iw = min(max(360, round(540 * s)), max(300, vw - 32))
-            ih = max(ibar.sizeHint().height(), round(76 * s))
+            iw = min(max(380, round(560 * s)), max(300, vw - 32))
+            ih = max(ibar.sizeHint().height(), round(104 * s))
             ix = max(16, (vw - iw) // 2)
-            iy = max(margin_top + round(34 * s), round(48 * s))
+            iy = max(margin_top + round(10 * s), round(24 * s))
             ibar.setGeometry(ix, iy, iw, ih)
             ibar.raise_()
 
@@ -626,9 +828,10 @@ class SpatialUxMixin:
             if b_pill is not None and not b_pill.isHidden():
                 bottom_clear = max(bottom_clear, b_pill.height() + 10)
 
-        # 4. VariantThumbnailBar — bottom-center above any bottom strip
+        # 4. VariantThumbnailBar — bottom-center (camera_quick_bar hides while open -> zero multi-tier stacking)
         vbar = getattr(self, "variant_bar", None)
-        if vbar is not None and not vbar.isHidden():
+        vbar_visible = bool(vbar is not None and not vbar.isHidden())
+        if vbar_visible:
             vbar.adjustSize()
             vbw = min(vbar.sizeHint().width(), max(320, vw - 24))
             vbh = vbar.sizeHint().height()
@@ -637,15 +840,17 @@ class SpatialUxMixin:
             vbar.setGeometry(vbx, vby, vbw, vbh)
             vbar.raise_()
 
-        # 5. GhostDiffBar — bottom-center above variant bar & bottom strips
+        # 5. GhostDiffBar — top-center when VariantThumbnailBar is open (prevents 3-tier bottom stack), else bottom-center
         gbar = getattr(self, "ghost_diff_bar", None)
         if gbar is not None and not gbar.isHidden():
             gbar.adjustSize()
             gbw = min(max(320, gbar.sizeHint().width()), max(300, vw - 24))
             gbh = gbar.sizeHint().height()
-            extra_y = bottom_clear + ((vbar.height() + 8) if (vbar is not None and not vbar.isHidden()) else 0)
             gbx = max(12, (vw - gbw) // 2)
-            gby = max(16, vh - gbh - margin_bottom - extra_y)
+            if vbar_visible:
+                gby = margin_top
+            else:
+                gby = max(16, vh - gbh - margin_bottom - bottom_clear)
             gbar.setGeometry(gbx, gby, gbw, gbh)
             gbar.raise_()
 
@@ -654,13 +859,24 @@ class SpatialUxMixin:
     def toggle_live_sync_watch(self, enabled: bool | None = None) -> bool:
         self._live_sync_enabled = (not self._live_sync_enabled) if enabled is None else bool(enabled)
         if hasattr(self, "live_watch_pill"):
+            raw_in = extract_input_path(self.entry_input.text()).strip() if hasattr(self, "entry_input") else ""
+            self.live_watch_pill.set_watch_file_hint(raw_in or None)
             self.live_watch_pill.set_active(self._live_sync_enabled)
+        if hasattr(self, "_act_toggle_live_sync"):
+            self._act_toggle_live_sync.blockSignals(True)
+            self._act_toggle_live_sync.setChecked(self._live_sync_enabled)
+            self._act_toggle_live_sync.blockSignals(False)
+        self._reposition_canvas_overlays()
         self._flash_status("Live Sync active" if self._live_sync_enabled else "Live Sync paused")
         return self._live_sync_enabled
 
     def _on_live_sync_external_applied(self, filename: str) -> None:
+        self._live_sync_seen_external = True
         if hasattr(self, "live_watch_pill"):
+            raw_in = extract_input_path(self.entry_input.text()).strip() if hasattr(self, "entry_input") else ""
+            self.live_watch_pill.set_watch_file_hint(raw_in or None)
             self.live_watch_pill.flash_synced(filename)
+        self._reposition_canvas_overlays()
         self._flash_status(f"Live-synced: {filename}")
 
     # ---- C3: In-Viewport Inline Ctrl+K + @sel Anchor ----
@@ -674,6 +890,8 @@ class SpatialUxMixin:
         anchor = build_selection_anchor(self._structure_cache, ordered, source_path=raw_in or None)
         if hasattr(self, "inline_cmd_bar"):
             self.inline_cmd_bar.set_selection_anchor(anchor, reset_detach=reset_detach)
+        if hasattr(self, "_sync_agent_sel_chip"):
+            self._sync_agent_sel_chip(anchor, reset_detach=reset_detach)
         return anchor
 
     def open_inline_command_bar(self, prefill: str = "") -> None:
@@ -683,6 +901,8 @@ class SpatialUxMixin:
         if self._structure_cache is None and not prefill.startswith(">"):
             self.open_command_palette()
             return
+        if hasattr(self, "variant_bar") and not self.variant_bar.isHidden():
+            self.close_variant_picker()
         self._refresh_inline_sel_anchor(reset_detach=True)
         self.inline_cmd_bar.set_feedback("")
         self.inline_cmd_bar.show()
@@ -743,12 +963,19 @@ class SpatialUxMixin:
         if self._structure_cache is None:
             raise PatchError("Load a structure before running inline patches.")
 
-        # If a previous Ghost Diff is still open, commit it before staging a new diff
-        if stage_ghost_diff and self._ghost_diff_active:
-            self.accept_ghost_diff()
-
-        before_snap = self._capture_undo_state()
-        before_arrays = _snapshot_scene_arrays(self._vp_scene)
+        # Preserve original pre-diff baseline when stacking edits during an active Ghost Diff
+        if stage_ghost_diff and self._ghost_diff_active and self._ghost_diff_before_snap is not None:
+            before_snap = copy.deepcopy(self._ghost_diff_before_snap)
+            before_arrays = self._ghost_diff_before_arrays
+            if self._ghost_diff_peeking and self._ghost_diff_after_snap is not None:
+                self._ghost_diff_internal_apply = True
+                try:
+                    self._apply_undo_state(self._ghost_diff_after_snap)
+                finally:
+                    self._ghost_diff_internal_apply = False
+        else:
+            before_snap = self._capture_undo_state()
+            before_arrays = _snapshot_scene_arrays(self._vp_scene)
 
         ordered_sel = [i for i in self._selection_order if i in self._selected_atoms]
         for i in sorted(self._selected_atoms):
@@ -811,7 +1038,7 @@ class SpatialUxMixin:
             if "atom_style" in res["changed"] and hasattr(self, "combo_atom_style"):
                 rm = str(els.get("radius_mode") or "").lower()
                 rs = float((res["style"].get("elements") or {}).get("radius_scale") or 0.88)
-                target_lbl = "Van der Waals" if rm == "vdw" else ("Licorice" if rs <= 0.35 else "Ball & Stick")
+                target_lbl = "Van der Waals" if rm == "vdw" else ("Licorice" if rs <= 0.35 else "Ball and Stick")
                 if self.combo_atom_style.findText(target_lbl) >= 0:
                     self.combo_atom_style.blockSignals(True)
                     self.combo_atom_style.setCurrentText(target_lbl)
@@ -912,10 +1139,14 @@ class SpatialUxMixin:
             if "dof_fstop" in vw:
                 post_dof_fstop = float(vw["dof_fstop"])
 
-        self._rebuild_viewport(reset_camera=False, trigger_preview=not stage_ghost_diff, record_undo=False)
-        if post_dof_fstop is not None and self._vp_scene is not None:
-            self._vp_scene.dof_fstop = post_dof_fstop
-            self.viewport.update()
+        self._ghost_diff_internal_apply = True
+        try:
+            self._rebuild_viewport(reset_camera=False, trigger_preview=not stage_ghost_diff, record_undo=False)
+            if post_dof_fstop is not None and self._vp_scene is not None:
+                self._vp_scene.dof_fstop = post_dof_fstop
+                self.viewport.update()
+        finally:
+            self._ghost_diff_internal_apply = False
 
         summary = ", ".join(res["changed"][:4]) + (f" (+{len(res['changed']) - 4})" if len(res["changed"]) > 4 else "")
         if stage_ghost_diff:
@@ -924,7 +1155,12 @@ class SpatialUxMixin:
                 if before_arrays is not None
                 else set()
             )
-            self.stage_ghost_diff(before_snap, summary or "Patch staged", changed_atoms=changed_atoms)
+            self.stage_ghost_diff(
+                before_snap,
+                summary or "Patch staged",
+                changed_atoms=changed_atoms,
+                before_arrays=before_arrays,
+            )
         else:
             self._record_history_snapshot()
         return res
@@ -937,10 +1173,12 @@ class SpatialUxMixin:
         summary: str,
         *,
         changed_atoms: set[int] | None = None,
+        before_arrays: dict[str, Any] | None = None,
     ) -> None:
         """Enter 3D Ghost Diff review mode comparing ``before_snap`` vs current proposed state."""
         self._ghost_diff_active = True
         self._ghost_diff_before_snap = copy.deepcopy(before_snap)
+        self._ghost_diff_before_arrays = before_arrays
         self._ghost_diff_after_snap = self._capture_undo_state()
         self._ghost_diff_peeking = False
         self._ghost_diff_changed_atoms = set(changed_atoms or set())
@@ -953,10 +1191,24 @@ class SpatialUxMixin:
                 peeking_original=False,
             )
         if hasattr(self, "ghost_diff_bar"):
-            self.ghost_diff_bar.set_diff_info(self._ghost_diff_summary, len(self._ghost_diff_changed_atoms))
+            total_n = len(self._structure_cache.get("symbols", [])) if isinstance(self._structure_cache, dict) else 0
+            self.ghost_diff_bar.set_diff_info(
+                self._ghost_diff_summary,
+                len(self._ghost_diff_changed_atoms),
+                total_atoms=total_n,
+            )
             self.ghost_diff_bar.show()
+        if hasattr(self, "_sync_bottom_pills"):
+            self._sync_bottom_pills()
+        else:
             self._reposition_canvas_overlays()
-        self._flash_status(f"Ghost Diff ready: {self._ghost_diff_summary} (Enter=Accept, Esc=Reject)")
+        # Avoid overlapping status_toast with top-center GhostDiffBar when VariantThumbnailBar is open
+        vbar = getattr(self, "variant_bar", None)
+        if vbar is not None and not vbar.isHidden():
+            if hasattr(self, "status_toast"):
+                self.status_toast.hide()
+        else:
+            self._flash_status(f"Ghost Diff ready: {self._ghost_diff_summary} (Enter=Accept, Esc=Reject)")
 
     def set_ghost_diff_peek_original(self, show_original: bool) -> None:
         if not self._ghost_diff_active:
@@ -968,7 +1220,11 @@ class SpatialUxMixin:
         if target_snap is None:
             return
         self._ghost_diff_peeking = want
-        self._apply_undo_state(target_snap)
+        self._ghost_diff_internal_apply = True
+        try:
+            self._apply_undo_state(target_snap)
+        finally:
+            self._ghost_diff_internal_apply = False
         if hasattr(self, "ghost_diff_bar"):
             self.ghost_diff_bar.set_peeking_original(want)
         if hasattr(self, "viewport") and hasattr(self.viewport, "set_ghost_diff_overlay"):
@@ -981,14 +1237,26 @@ class SpatialUxMixin:
     def _clear_ghost_diff_ui(self) -> None:
         self._ghost_diff_active = False
         self._ghost_diff_before_snap = None
+        self._ghost_diff_before_arrays = None
         self._ghost_diff_after_snap = None
         self._ghost_diff_peeking = False
         self._ghost_diff_changed_atoms = set()
         self._ghost_diff_summary = ""
         if hasattr(self, "ghost_diff_bar"):
             self.ghost_diff_bar.hide()
+        if hasattr(self, "variant_bar"):
+            self.variant_bar.set_active_index(None)
         if hasattr(self, "viewport") and hasattr(self.viewport, "set_ghost_diff_overlay"):
             self.viewport.set_ghost_diff_overlay(None, active=False, peeking_original=False)
+
+    def _cancel_active_ghost_diff_before_external_edit(self, reason: str = "") -> bool:
+        """Cancel uncommitted Ghost Diff and restore true baseline before an Inspector/Agent edit."""
+        if not self._ghost_diff_active or self._ghost_diff_internal_apply:
+            return False
+        self.reject_ghost_diff(silent=True)
+        if reason:
+            self._flash_status(reason)
+        return True
 
     def accept_ghost_diff(self) -> None:
         if not self._ghost_diff_active:
@@ -996,24 +1264,42 @@ class SpatialUxMixin:
         after_snap = self._ghost_diff_after_snap
         before_snap = self._ghost_diff_before_snap
         if self._ghost_diff_peeking and after_snap is not None:
-            self._apply_undo_state(after_snap)
+            self._ghost_diff_internal_apply = True
+            try:
+                self._apply_undo_state(after_snap)
+            finally:
+                self._ghost_diff_internal_apply = False
         summary = self._ghost_diff_summary
         self._clear_ghost_diff_ui()
+        if hasattr(self, "variant_bar") and not self.variant_bar.isHidden():
+            self.close_variant_picker()
+        if hasattr(self, "_sync_bottom_pills"):
+            self._sync_bottom_pills()
         if before_snap is not None and self._structure_cache is not None:
             # Ensure baseline exists on history stack, then push accepted state cleanly
             self._history.push(before_snap)
             self._record_history_snapshot()
+        self._bump_scene_state_rev()
         self._request_blender_preview()
         self._flash_status(f"Accepted: {summary}")
 
-    def reject_ghost_diff(self) -> None:
+    def reject_ghost_diff(self, *, silent: bool = False) -> None:
         if not self._ghost_diff_active:
             return
         before_snap = self._ghost_diff_before_snap
         self._clear_ghost_diff_ui()
+        if hasattr(self, "variant_bar") and not self.variant_bar.isHidden():
+            self.close_variant_picker()
         if before_snap is not None:
-            self._apply_undo_state(before_snap)
-        self._flash_status("Rejected staged changes — restored original")
+            self._ghost_diff_internal_apply = True
+            try:
+                self._apply_undo_state(before_snap)
+            finally:
+                self._ghost_diff_internal_apply = False
+        if hasattr(self, "_sync_bottom_pills"):
+            self._sync_bottom_pills()
+        if not silent:
+            self._flash_status("Rejected staged changes — restored original")
 
     # ---- C4: ~150 ms A/B/C Visual Thumbnail Picker Bar ----
 
@@ -1026,23 +1312,43 @@ class SpatialUxMixin:
     def close_variant_picker(self) -> None:
         self._variant_req_seq += 1
         if hasattr(self, "variant_bar"):
+            self.variant_bar.set_active_index(None)
             self.variant_bar.hide()
+        if hasattr(self, "_sync_bottom_pills"):
+            self._sync_bottom_pills()
 
     def open_variant_picker(self) -> None:
         if self._structure_cache is None or self._vp_scene is None or not hasattr(self, "variant_bar"):
             self._flash_status("Load a structure first to preview A/B/C visual variants")
             return
+        if hasattr(self, "inline_cmd_bar") and not self.inline_cmd_bar.isHidden():
+            self.close_inline_command_bar()
         self.variant_bar.set_loading()
         self.variant_bar.show()
-        self._reposition_canvas_overlays()
+        if hasattr(self, "_sync_bottom_pills"):
+            self._sync_bottom_pills()
+        else:
+            self._reposition_canvas_overlays()
 
         self._variant_req_seq += 1
         seq = self._variant_req_seq
         neutral_snap = copy.deepcopy(self._structure_cache)
-        base_style = self._resolve_style_dict(for_dark_bg=(self.backdrop_mode == "dark"))
+        # Strip runtime per-atom overrides so thumbnails match applied variants cleanly
+        for k_strip in ("atom_colors", "atom_materials", "atom_styles", "alphas"):
+            neutral_snap.pop(k_strip, None)
+        saved_custom_el_cols = dict(getattr(self, "_custom_element_colors", {}))
+        try:
+            if hasattr(self, "_custom_element_colors"):
+                self._custom_element_colors.clear()
+            base_style = self._resolve_style_dict(for_dark_bg=(self.backdrop_mode == "dark"))
+        finally:
+            if hasattr(self, "_custom_element_colors"):
+                self._custom_element_colors.update(saved_custom_el_cols)
         cam_quat = tuple(float(v) for v in self._vp_scene.quat)
         cam_ortho = float(self._vp_scene.ortho_scale)
         cam_target = self._vp_scene.target.copy()
+        vp_res_w = max(1, int(getattr(self.viewport, "res_w", 1400)))
+        vp_res_h = max(1, int(getattr(self.viewport, "res_h", 1400)))
 
         def _worker() -> None:
             try:
@@ -1069,10 +1375,11 @@ class SpatialUxMixin:
                         show_legend=False,
                         show_measure_overlay=False,
                     )
+                    sc.show_output_mask = True
                     sc.quat = cam_quat
                     sc.ortho_scale = cam_ortho
                     sc.target = cam_target.copy()
-                    img = sc.render_image(160, 112, 160, 112)
+                    img = sc.render_image(160, 112, vp_res_w, vp_res_h)
                     buf = io.BytesIO()
                     img.save(buf, format="PNG", compress_level=1)
                     cards.append(
@@ -1117,25 +1424,50 @@ class SpatialUxMixin:
         card = self.variant_bar.variant_at(idx)
         if card is None:
             return
+        self.variant_bar.set_active_index(idx)
         self.apply_variant_preset(card, stage_ghost_diff=True)
 
     def apply_variant_preset(self, variant: dict[str, Any], *, stage_ghost_diff: bool = True) -> None:
         """Apply one of the A/B/C presets and stage it as a 3D Ghost Diff."""
         if self._structure_cache is None or not isinstance(variant, dict):
             return
-        if stage_ghost_diff and self._ghost_diff_active:
-            self.accept_ghost_diff()
-        before_snap = self._capture_undo_state()
-        before_arrays = _snapshot_scene_arrays(self._vp_scene)
+
+        # Keep true pre-diff baseline when clicking between A -> B -> C (never auto-commit previous ghost!)
+        if stage_ghost_diff and self._ghost_diff_active and self._ghost_diff_before_snap is not None:
+            before_snap = copy.deepcopy(self._ghost_diff_before_snap)
+            before_arrays = self._ghost_diff_before_arrays
+            self._ghost_diff_internal_apply = True
+            try:
+                self._apply_undo_state(before_snap)
+            finally:
+                self._ghost_diff_internal_apply = False
+        else:
+            before_snap = self._capture_undo_state()
+            before_arrays = _snapshot_scene_arrays(self._vp_scene)
 
         st = copy.deepcopy(variant.get("style") or {})
         els = st.get("elements") if isinstance(st.get("elements"), dict) else {}
-        # Keep Inspector widgets authoritative (do not freeze material/palette/radius_mode/radius_scale in _ai_style_overrides)
+        bnds = st.get("bonds") if isinstance(st.get("bonds"), dict) else {}
+        b_mode = "none" if bnds.get("enabled") is False else str(bnds.get("mode") or "auto")
+
+        # Reset overrides cleanly and set exact variant bond/polyhedra/radius_scale parity with thumbnail
         self._ai_style_overrides.clear()
-        if isinstance(st.get("bonds"), dict) and "radius" in st["bonds"]:
-            self._ai_style_overrides["bonds"] = {"radius": float(st["bonds"]["radius"])}
-            if "color_mode" in st["bonds"]:
-                self._ai_style_overrides["bonds"]["color_mode"] = str(st["bonds"]["color_mode"])
+        self._custom_element_colors.clear()
+        self._custom_atom_colors.clear()
+        self._custom_atom_materials.clear()
+        self._custom_atom_styles.clear()
+        self._inline_atom_alphas.clear()
+        self._inline_hidden_atoms.clear()
+
+        # Neutralize base-style radius_scale so slider_scale matches st["elements"]["radius_scale"] 1:1
+        self._ai_style_overrides["elements"] = {"radius_scale": 1.0}
+        if bnds:
+            b_ov: dict[str, Any] = {"enabled": b_mode != "none", "mode": b_mode}
+            if "radius" in bnds:
+                b_ov["radius"] = float(bnds["radius"])
+            if "color_mode" in bnds:
+                b_ov["color_mode"] = str(bnds["color_mode"])
+            self._ai_style_overrides["bonds"] = b_ov
         if isinstance(st.get("polyhedra"), dict) and "alpha" in st["polyhedra"]:
             self._ai_style_overrides["polyhedra"] = {"alpha": float(st["polyhedra"]["alpha"])}
 
@@ -1143,18 +1475,25 @@ class SpatialUxMixin:
         sl = self._structure_cache.get("site_labels")
         self._apply_loaded_style_state(st, syms=syms, site_labels=sl, is_explicit_style=True)
 
+        # Explicitly set combo_bonds to the variant's real mode (auto/table/none) — NOT "style"
+        if hasattr(self, "combo_bonds") and self.combo_bonds.findText(b_mode) >= 0:
+            self.combo_bonds.blockSignals(True)
+            self.combo_bonds.setCurrentText(b_mode)
+            self.combo_bonds.blockSignals(False)
+
         if "radius_scale" in els and hasattr(self, "slider_scale"):
             sc_val = int(round(float(els["radius_scale"]) * 100))
             self.slider_scale.blockSignals(True)
             self.slider_scale.setValue(max(20, min(200, sc_val)))
             self.lbl_scale.setText(f"{self.slider_scale.value() / 100.0:.2f}×")
             self.slider_scale.blockSignals(False)
-        pal = str(els.get("color_palette") or "").strip().lower()
-        if pal and hasattr(self, "combo_palette") and self.combo_palette.findText(pal) >= 0:
+
+        pal = str(els.get("color_palette") or "jmol").strip().lower()
+        if hasattr(self, "combo_palette") and self.combo_palette.findText(pal) >= 0:
             self.combo_palette.blockSignals(True)
             self.combo_palette.setCurrentText(pal)
             self.combo_palette.blockSignals(False)
-            self._custom_element_colors.clear()
+
         if isinstance(st.get("render"), dict) and "depth_fog" in st["render"] and hasattr(self, "chk_depth_fog"):
             self.chk_depth_fog.blockSignals(True)
             self.chk_depth_fog.setChecked(bool(st["render"]["depth_fog"]))
@@ -1166,6 +1505,8 @@ class SpatialUxMixin:
             self.combo_backdrop.setCurrentText(bd_name)
             self.combo_backdrop.blockSignals(False)
             self.viewport.set_backdrop_mode(self.backdrop_mode)
+            if hasattr(self, "_sync_backdrop_dots"):
+                self._sync_backdrop_dots()
 
         focal = [int(i) for i in (variant.get("focal_indices") or [])]
         if focal:
@@ -1173,7 +1514,12 @@ class SpatialUxMixin:
         else:
             self._light_atom_indices.clear()
 
-        self._rebuild_viewport(reset_camera=False, trigger_preview=not stage_ghost_diff, record_undo=False)
+        self._ghost_diff_internal_apply = True
+        try:
+            self._rebuild_viewport(reset_camera=False, trigger_preview=not stage_ghost_diff, record_undo=False)
+        finally:
+            self._ghost_diff_internal_apply = False
+
         lbl = f"Variant {variant.get('key', '')}: {variant.get('label', '')}"
         if stage_ghost_diff:
             changed_atoms = (
@@ -1181,7 +1527,7 @@ class SpatialUxMixin:
                 if before_arrays is not None
                 else set()
             )
-            self.stage_ghost_diff(before_snap, lbl, changed_atoms=changed_atoms)
+            self.stage_ghost_diff(before_snap, lbl, changed_atoms=changed_atoms, before_arrays=before_arrays)
         else:
             self._record_history_snapshot()
 
