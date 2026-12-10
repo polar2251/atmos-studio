@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
 )
 
@@ -812,6 +813,7 @@ class AgentControllerMixin:
             btn = QPushButton(f"● {finding['title']}")
             btn.setProperty("finding_chip", "true")
             btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             btn.setToolTip(f"{finding.get('detail', '')}\nQuery: {finding.get('query', '')}\nClick to highlight in 3D")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c=False, f=dict(finding): self._apply_finding_spotlight(f))
@@ -880,6 +882,7 @@ class AgentControllerMixin:
             btn = QPushButton(lbl_txt)
             btn.setProperty("proposal_opt", "true")
             btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             if is_rec:
                 btn.setProperty("proposal_rec", "true")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
