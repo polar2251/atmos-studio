@@ -811,6 +811,7 @@ class AgentControllerMixin:
         for finding in findings[:3]:
             btn = QPushButton(f"● {finding['title']}")
             btn.setProperty("finding_chip", "true")
+            btn.setMinimumWidth(0)
             btn.setToolTip(f"{finding.get('detail', '')}\nQuery: {finding.get('query', '')}\nClick to highlight in 3D")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c=False, f=dict(finding): self._apply_finding_spotlight(f))
@@ -878,6 +879,7 @@ class AgentControllerMixin:
                 lbl_txt = f"{lbl_txt}\n   {detail}"
             btn = QPushButton(lbl_txt)
             btn.setProperty("proposal_opt", "true")
+            btn.setMinimumWidth(0)
             if is_rec:
                 btn.setProperty("proposal_rec", "true")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
