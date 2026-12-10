@@ -21,14 +21,14 @@ EXAMPLES_DIR = REPO_ROOT / "examples"
 
 class TestAtmosMcpServer(unittest.TestCase):
     def test_tool_schema_compact_token_budget(self) -> None:
-        """All 5 MCP tool schemas combined must stay compact (< 900 approx tokens)."""
+        """All 6 MCP tool schemas combined must stay compact (< 950 approx tokens)."""
         self.assertEqual(
             [t["name"] for t in MCP_TOOLS],
-            ["atmos_look", "atmos_inspect", "atmos_patch", "atmos_render", "atmos_validate"],
+            ["atmos_look", "atmos_inspect", "atmos_patch", "atmos_compose", "atmos_render", "atmos_validate"],
         )
         schema_str = json.dumps(MCP_TOOLS, separators=(",", ":"))
         approx_tokens = len(schema_str) / 4.0
-        self.assertLess(approx_tokens, 900.0, f"MCP tool schema too bloated: ~{approx_tokens:.0f} tokens")
+        self.assertLess(approx_tokens, 950.0, f"MCP tool schema too bloated: ~{approx_tokens:.0f} tokens")
 
     def test_stdio_subprocess_roundtrip_line_and_content_length(self) -> None:
         """Real subprocess `python -m atmos_studio.cli mcp` handles initialize, tools/list, look, inspect, validate."""
@@ -74,7 +74,7 @@ class TestAtmosMcpServer(unittest.TestCase):
 
         self.assertEqual(resps[1]["result"]["serverInfo"]["name"], "atmos-mcp")
         self.assertEqual(resps[2]["result"], {})
-        self.assertEqual(len(resps[3]["result"]["tools"]), 5)
+        self.assertEqual(len(resps[3]["result"]["tools"]), 6)
 
         # atmos_inspect
         insp_data = json.loads(resps[4]["result"]["content"][0]["text"])
@@ -95,6 +95,55 @@ class TestAtmosMcpServer(unittest.TestCase):
         # atmos_validate
         val_data = json.loads(resps[6]["result"]["content"][0]["text"])
         self.assertTrue(val_data["ok"])
+
+    def test_inspect_semantics_query_profile_and_compose(self) -> None:
+        co_path = str((EXAMPLES_DIR / "co_on_pt111.vasp").resolve())
+        resp = handle_rpc_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 20,
+                "method": "tools/call",
+                "params": {
+                    "name": "atmos_inspect",
+                    "arguments": {
+                        "path": co_path,
+                        "include_semantics": True,
+                        "include_profile": True,
+                        "query": "elem=C | elem=O",
+                    },
+                },
+            }
+        )
+        assert resp is not None and not resp["result"]["isError"]
+        data = json.loads(resp["result"]["content"][0]["text"])
+        self.assertIn("semantics", data)
+        self.assertEqual(data["semantics"]["system_class"], "slab_adsorbate")
+        self.assertIn("query", data)
+        self.assertEqual(data["query"]["count"], 2)
+        self.assertIn("profile", data)
+
+        with tempfile.TemporaryDirectory(prefix="atmos_mcp_cmp_") as td:
+            out_png = Path(td) / "co_top_side.png"
+            cmp_resp = handle_rpc_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 21,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "atmos_compose",
+                        "arguments": {
+                            "source": co_path,
+                            "out": str(out_png),
+                            "top_side": True,
+                            "title": "CO/Pt(111) Top+Side",
+                        },
+                    },
+                }
+            )
+            assert cmp_resp is not None and not cmp_resp["result"]["isError"]
+            cmp_data = json.loads(cmp_resp["result"]["content"][0]["text"])
+            self.assertEqual(cmp_data["grid"], "1x2")
+            self.assertTrue(out_png.is_file() and out_png.stat().st_size > 1000)
 
     def test_content_length_framing_and_error_handling(self) -> None:
         # Test Content-Type header BEFORE Content-Length (reordered headers)

@@ -132,7 +132,6 @@ class _WorkerBridge(QObject):
     welcome_cycles_ready = Signal(object)
     ai_done = Signal(int, str, object, str)
     ai_auth_done = Signal(int, object)
-    variants_ready = Signal(int, object)
 
 
 class _WelcomeCyclesWorker:
@@ -430,6 +429,25 @@ class AtomicStudioQtWindow(
         self._ai_auth_probed_once: bool = False
         self._ai_login_watch_id: int = 0
         self._ai_watching_provider_id: str = ""
+        self._ai_ref_image_path: str = ""
+        self._director_active: bool = False
+        self._director_round: int = 0
+        self._director_goal: str = ""
+        self._director_before_snap: dict[str, Any] | None = None
+        self._director_applied_total: int = 0
+        self._director_notes: list[str] = []
+        self._guided_proposals_queue: list[dict[str, Any]] = []
+        self._guided_choices_so_far: list[str] = []
+        self._guided_actions_so_far: list[dict[str, Any]] = []
+        self._guided_needs_ai: bool = False
+        self._active_proposal_card: dict[str, Any] | None = None
+        self._last_structure_semantics: dict[str, Any] | None = None
+        if not prompt_missing_blender:
+            from atmos_studio.core.profile import _normalize_profile
+
+            self._cached_research_profile: dict[str, Any] | None = _normalize_profile(None)
+        else:
+            self._cached_research_profile = None
         self._last_error_message: str = ""
         self._dof_focus_atoms: set[int] = set()
         self._key_light_azimuth: float | None = None
@@ -518,7 +536,6 @@ class AtomicStudioQtWindow(
         self._bridge.welcome_cycles_ready.connect(self._on_welcome_cycles_ready)
         self._bridge.ai_done.connect(self._on_ai_response_done)
         self._bridge.ai_auth_done.connect(self._on_ai_auth_probed)
-        self._bridge.variants_ready.connect(self._on_variants_ready)
 
         self._welcome_cycles_worker = _WelcomeCyclesWorker(
             on_ready=lambda paths: self._bridge.welcome_cycles_ready.emit(paths),
@@ -638,9 +655,8 @@ class AtomicStudioQtWindow(
         _add_shortcut("Ctrl+Shift+Z", self.redo)
         _add_shortcut("Ctrl+R", self._on_render)
         _add_shortcut("Ctrl+C", self._on_shortcut_copy)
-        _add_shortcut("Ctrl+K", self.toggle_inline_command_bar)
+        _add_shortcut("Ctrl+K", self.open_command_palette)
         _add_shortcut("Ctrl+Shift+P", self.open_command_palette)
-        _add_shortcut("Ctrl+Shift+V", self.toggle_variant_picker)
         _add_shortcut("Ctrl+\\", lambda: self.toggle_inspector(animate=True))
         _add_shortcut("Ctrl+,", self._show_settings_dialog)
         _add_shortcut(Qt.Key.Key_F1, self._show_shortcuts_dialog)
@@ -672,15 +688,6 @@ class AtomicStudioQtWindow(
         return AtomicStudioQtWindow._is_text_input_widget(QApplication.focusWidget())
 
     def _on_escape_shortcut(self) -> None:
-        if hasattr(self, "inline_cmd_bar") and not self.inline_cmd_bar.isHidden():
-            self.close_inline_command_bar()
-            return
-        if getattr(self, "_ghost_diff_active", False):
-            self.reject_ghost_diff()
-            return
-        if hasattr(self, "variant_bar") and not self.variant_bar.isHidden():
-            self.close_variant_picker()
-            return
         self._clear_selection()
 
     def keyPressEvent(self, event: Any) -> None:
@@ -690,15 +697,6 @@ class AtomicStudioQtWindow(
         )
         if not has_cmd_mod and not self._focus_is_text_input():
             key = event.key()
-            if getattr(self, "_ghost_diff_active", False):
-                if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                    self.accept_ghost_diff()
-                    event.accept()
-                    return
-                if key == Qt.Key.Key_Space and not event.isAutoRepeat():
-                    self.set_ghost_diff_peek_original(True)
-                    event.accept()
-                    return
             if (
                 key == Qt.Key.Key_Tab
                 and mods == Qt.KeyboardModifier.NoModifier
@@ -768,18 +766,6 @@ class AtomicStudioQtWindow(
                 event.accept()
                 return
         super().keyPressEvent(event)
-
-    def keyReleaseEvent(self, event: Any) -> None:
-        if (
-            getattr(self, "_ghost_diff_active", False)
-            and event.key() == Qt.Key.Key_Space
-            and not event.isAutoRepeat()
-            and not self._focus_is_text_input()
-        ):
-            self.set_ghost_diff_peek_original(False)
-            event.accept()
-            return
-        super().keyReleaseEvent(event)
 
     def _detect_blender_initial(self) -> None:
         try:
@@ -920,12 +906,11 @@ class AtomicStudioQtWindow(
         except Exception:
             pass
         self._ai_login_watch_id += 1
-        self._variant_req_seq = int(getattr(self, "_variant_req_seq", 0)) + 1
-        if hasattr(self, "live_watch_pill"):
-            try:
-                self.live_watch_pill.stop_timers()
-            except Exception:
-                pass
+        self._ai_req_seq += 1
+        if self._ai_cancel_event is not None:
+            self._ai_cancel_event.set()
+            self._ai_cancel_event = None
+        self._director_active = False
         if hasattr(self, "welcome_widget") and hasattr(self.welcome_widget, "_timer"):
             self.welcome_widget._timer.stop()
         if hasattr(self, "_welcome_cycles_worker"):

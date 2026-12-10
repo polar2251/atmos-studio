@@ -1978,6 +1978,14 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "--hidden-import",
             "atmos_studio.core.spatial",
             "--hidden-import",
+            "atmos_studio.core.semantic_query",
+            "--hidden-import",
+            "atmos_studio.core.profile",
+            "--hidden-import",
+            "atmos_studio.core.composer",
+            "--hidden-import",
+            "atmos_studio.core.director",
+            "--hidden-import",
             "atmos_studio.mcp_server",
             "--hidden-import",
             "atmos_studio.qt_gui",
@@ -2443,6 +2451,150 @@ def cmd_patch(args: argparse.Namespace) -> int:
         print(f"Patched {out_path} ({len(res['changed'])} change(s): {', '.join(res['changed'])})")
         for w in warnings:
             print(f"WARNING: {w}", file=sys.stderr)
+    return 0
+
+
+def cmd_compose(args: argparse.Namespace) -> int:
+    """Compose a locked-camera multi-panel (or top+side) journal figure PNG/PDF headlessly."""
+    from atmos_studio.core.composer import compose_multipanel_figure, compose_top_side_figure
+
+    src_path = Path(args.source).expanduser().resolve()
+    if not src_path.exists():
+        print(f"ERROR: Source not found: {src_path}", file=sys.stderr)
+        return 2
+    out_raw = getattr(args, "out", None)
+    if out_raw is not None:
+        out_path = Path(out_raw).expanduser().resolve()
+    else:
+        stem = src_path.stem if src_path.is_file() else src_path.name
+        suffix = "_top_side.png" if getattr(args, "top_side", False) else "_panels.png"
+        out_path = (src_path.parent if src_path.is_file() else src_path) / f"{stem}{suffix}"
+
+    style_dict: dict[str, Any] | None = None
+    style_arg = getattr(args, "style", None)
+    if style_arg:
+        sp = Path(style_arg).expanduser().resolve()
+        if sp.is_file():
+            style_dict = json.loads(sp.read_text(encoding="utf-8"))
+        else:
+            print(f"ERROR: Style JSON not found: {sp}", file=sys.stderr)
+            return 2
+
+    try:
+        if getattr(args, "top_side", False):
+            from atmos_studio.core.composer import collect_panel_candidates
+
+            scanned = collect_panel_candidates(src_path, filter_ok=False)
+            if not scanned["accepted"]:
+                raise ValueError(f"Could not load structure for top+side composition: {src_path}")
+            res = compose_top_side_figure(
+                scanned["accepted"][0]["neutral"],
+                out_path=out_path,
+                style=style_dict,
+                dark_backdrop=bool(getattr(args, "dark", False)),
+                title=str(getattr(args, "title", "") or "") or None,
+            )
+        else:
+            raw_panels = getattr(args, "panels", 4)
+            n_panels = int(raw_panels) if raw_panels is not None else 4
+            if n_panels < 1 or n_panels > 12:
+                raise ValueError(f"--panels must be in [1, 12], got {n_panels}.")
+            grid_arg = str(getattr(args, "grid", "auto") or "auto").strip().lower()
+            res = compose_multipanel_figure(
+                src_path,
+                out_path=out_path,
+                n_panels=n_panels,
+                grid=None if grid_arg == "auto" else grid_arg,
+                style=style_dict,
+                view_preset=str(getattr(args, "view", "iso") or "iso"),
+                dark_backdrop=bool(getattr(args, "dark", False)),
+                filter_ok=not bool(getattr(args, "no_filter", False)),
+                title=str(getattr(args, "title", "") or "") or None,
+            )
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    if getattr(args, "json_out", False):
+        print(json.dumps(res, separators=(",", ":")))
+    else:
+        n_kept = int(res.get("panel_count", len(res.get("panels", []))))
+        n_skip = len(res.get("skipped", []))
+        print(f"Composed {n_kept}-panel figure ({res.get('grid')}) -> {res['out_path']}")
+        if n_skip:
+            print(f"Filtered {n_skip} clashing/broken frame(s).")
+    return 0
+
+
+def cmd_profile(args: argparse.Namespace) -> int:
+    """Inspect or update the persistent ATMOS Research Profile & learned visual preferences."""
+    from atmos_studio.core.profile import (
+        format_profile_prompt_block,
+        load_research_profile,
+        research_profile_path,
+        reset_learned_preferences,
+        save_research_profile,
+        summarize_learned_preferences,
+    )
+
+    is_local = bool(getattr(args, "local", False))
+    raw_proj = getattr(args, "project_dir", None)
+    project_dir = Path(raw_proj).expanduser().resolve() if raw_proj else (Path.cwd().resolve() if is_local else None)
+    target_path = (project_dir / ".atmos-profile.json") if (is_local and project_dir is not None) else research_profile_path()
+    # When editing --local, load ONLY the target local file so global preferences do not leak into project repos
+    prof = load_research_profile(
+        global_path=target_path,
+        project_dir=None if is_local else project_dir,
+    )
+
+    changed = False
+    field_map = (
+        ("topic", "research_topic"),
+        ("journal", "target_journal"),
+        ("backdrop", "preferred_backdrop"),
+        ("palette", "preferred_palette"),
+        ("notes", "preferred_style_notes"),
+        ("lang", "language"),
+        ("instructions", "custom_instructions"),
+    )
+    for arg_k, attr_k in field_map:
+        val = getattr(args, arg_k, None)
+        if val is not None:
+            prof[attr_k] = str(val)
+            changed = True
+
+    if getattr(args, "reset_learned", False):
+        if changed:
+            prof["learned_stats"] = {}
+        else:
+            prof = reset_learned_preferences(target_path=target_path)
+
+    if changed:
+        save_research_profile(prof, target_path=target_path)
+        prof = load_research_profile(
+            global_path=target_path,
+            project_dir=None if is_local else project_dir,
+        )
+
+    learned_info = summarize_learned_preferences(prof)
+    summary = {
+        "path": str(target_path),
+        "profile": prof,
+        "learned_summary": learned_info.get("summary_line", ""),
+        "prompt_block": format_profile_prompt_block(prof),
+    }
+    if getattr(args, "json_out", False):
+        print(json.dumps(summary, ensure_ascii=False, separators=(",", ":")))
+    else:
+        print(f"Research Profile ({target_path}):")
+        print(f"  Topic:        {prof.get('research_topic') or '(not set)'}")
+        print(f"  Journal:      {prof.get('target_journal') or '(not set)'}")
+        print(f"  Backdrop:     {prof.get('preferred_backdrop', 'Auto')}")
+        print(f"  Palette:      {prof.get('preferred_palette', 'Auto')}")
+        print(f"  Language:     {prof.get('language', 'auto')}")
+        print(f"  Style notes:  {prof.get('preferred_style_notes') or '(not set)'}")
+        print(f"  Instructions: {prof.get('custom_instructions') or '(not set)'}")
+        print(f"  Learned:      {summary['learned_summary'] or '(none yet)'}")
     return 0
 
 
@@ -3047,8 +3199,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_skill.add_argument("--dest", type=Path, default=None, help="Override destination directory (copies atmos skill folder)")
     p_skill.set_defaults(func=cmd_install_skill)
 
-    p_mcp = sub.add_parser("mcp", help="Run the zero-dependency MCP stdio server (atmos_look/inspect/patch/render/validate)")
+    p_mcp = sub.add_parser("mcp", help="Run the zero-dependency MCP stdio server (atmos_look/inspect/patch/compose/render/validate)")
     p_mcp.set_defaults(func=cmd_mcp)
+
+    p_compose = sub.add_parser("compose", help="Compose a locked-camera multi-panel (or top+side) journal figure PNG/PDF")
+    p_compose.add_argument("source", type=Path, help="Folder of structures, multi-frame trajectory, or single structure file")
+    p_compose.add_argument("-o", "--out", type=Path, default=None, help="Output .png or .pdf path")
+    p_compose.add_argument("--panels", type=int, default=4, help="Number of key panels to select (default: 4)")
+    p_compose.add_argument("--grid", default="auto", help="Panel layout grid e.g. 'auto', '2x2', '1x4', '1x2' (default: auto)")
+    p_compose.add_argument("--style", type=Path, default=None, help="Optional .style.json to apply to all panels")
+    p_compose.add_argument("--view", default="iso", help="Locked camera preset e.g. iso, a, b, c, side-oblique (default: iso)")
+    p_compose.add_argument("--dark", action="store_true", help="Use dark studio backdrop instead of publication white")
+    p_compose.add_argument("--no-filter", action="store_true", help="Include structures even if PBC diagnostics detect clashes")
+    p_compose.add_argument("--top-side", action="store_true", help="Compose a synchronized 2-panel (a) Top + (b) Side figure")
+    p_compose.add_argument("--title", default="", help="Optional centered figure header title")
+    p_compose.add_argument("--json", dest="json_out", action="store_true", help="Print compact JSON summary")
+    p_compose.set_defaults(func=cmd_compose)
+
+    p_prof = sub.add_parser("profile", help="Inspect or update persistent Research Profile & learned visual preferences")
+    p_prof.add_argument("--topic", default=None, help="Research topic (<= 120 chars)")
+    p_prof.add_argument("--journal", default=None, help="Target journal/venue (<= 80 chars)")
+    p_prof.add_argument("--backdrop", choices=["auto", "White", "Dark", "Transparent"], default=None, help="Preferred backdrop")
+    p_prof.add_argument("--palette", choices=["auto", "jmol", "okabe_ito", "tol_muted"], default=None, help="Preferred palette")
+    p_prof.add_argument("--notes", default=None, help="Preferred visual style notes (<= 240 chars)")
+    p_prof.add_argument("--lang", choices=["auto", "ko", "en"], default=None, help="Preferred Studio Agent language")
+    p_prof.add_argument("--instructions", default=None, help="Standing AI instructions (<= 300 chars)")
+    p_prof.add_argument("--reset-learned", action="store_true", help="Clear auto-learned preference counters")
+    p_prof.add_argument("--project-dir", type=Path, default=None, help="Optional project directory for local .atmos-profile.json")
+    p_prof.add_argument("--local", action="store_true", help="Write changes to project-local .atmos-profile.json")
+    p_prof.add_argument("--json", dest="json_out", action="store_true", help="Print compact JSON summary")
+    p_prof.set_defaults(func=cmd_profile)
 
     p_patch = sub.add_parser("patch", help="Apply 1-line declarative style/view/atom patches with v1.0 validation")
     p_patch.add_argument("target", type=Path, help="Target .style.json or .view.json path (created if missing)")

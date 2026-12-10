@@ -22,6 +22,7 @@ from atmos_studio.core.diagnostics import classify_system
 from atmos_studio.core.measurements import auto_detect_adsorbate_indices, compute_selection_measurement
 from atmos_studio.core.patch import atomic_write_json
 from atmos_studio.core.schema import SCHEMA_VERSION, upgrade_legacy_dict, validate_style_dict
+from atmos_studio.elements import ALKALI_ALKALINE_METALS, COVALENT_RADII, METAL_ELEMENTS
 
 
 def spatial_selection_path() -> Path:
@@ -214,6 +215,60 @@ def read_spatial_selection(*, target_path: Path | None = None) -> dict[str, Any]
         return None
 
 
+_OXIDE_ANIONS: frozenset[str] = frozenset({"O", "S", "Se", "N", "F", "Cl"})
+_DEFAULT_COV_PAIRS: dict[str, float] = {
+    "C-H": 1.25,
+    "O-H": 1.20,
+    "C-C": 1.75,
+    "C-O": 1.50,
+    "N-H": 1.20,
+    "C-N": 1.60,
+}
+
+
+def _build_clean_variant_bonds(syms: Sequence[str], sys_class: str, *, radius: float) -> dict[str, Any]:
+    """Return chemically clean bond config avoiding cation-cation / metal-metal spiderwebs."""
+    uniq = sorted({str(s) for s in syms if str(s)})
+    if sys_class == "oxide_crystal":
+        cutoffs = dict(_DEFAULT_COV_PAIRS)
+        cations = [e for e in uniq if e not in _OXIDE_ANIONS and e not in ALKALI_ALKALINE_METALS and e != "H"]
+        anions = [e for e in uniq if e in _OXIDE_ANIONS]
+        for c in cations:
+            rc = float(COVALENT_RADII.get(c, 1.25))
+            for a in anions:
+                ra = float(COVALENT_RADII.get(a, 0.66))
+                cutoffs[f"{c}-{a}"] = round(min(2.55, (rc + ra) * 1.15), 2)
+        return {
+            "enabled": True,
+            "mode": "table",
+            "radius": float(radius),
+            "color_mode": "bicolor",
+            "cutoffs": cutoffs,
+        }
+    if sys_class in ("slab_adsorbate", "bulk_metal"):
+        nonmetals = [e for e in uniq if e not in METAL_ELEMENTS]
+        metals = [e for e in uniq if e in METAL_ELEMENTS]
+        if not nonmetals:
+            return {"enabled": False, "mode": "none", "radius": float(radius), "color_mode": "bicolor"}
+        cutoffs = dict(_DEFAULT_COV_PAIRS)
+        for i, ei in enumerate(nonmetals):
+            ri = float(COVALENT_RADII.get(ei, 0.75))
+            for ej in nonmetals[i:]:
+                rj = float(COVALENT_RADII.get(ej, 0.75))
+                cutoffs[f"{ei}-{ej}"] = round((ri + rj) * 1.20, 2)
+            for m in metals:
+                rm = float(COVALENT_RADII.get(m, 1.35))
+                cutoffs[f"{m}-{ei}"] = round(min(2.50, (rm + ri) * 1.15), 2)
+        return {
+            "enabled": True,
+            "mode": "table",
+            "radius": float(radius),
+            "color_mode": "bicolor",
+            "cutoffs": cutoffs,
+        }
+    return {"enabled": True, "mode": "auto", "radius": float(radius), "color_mode": "bicolor"}
+
+
 def build_variant_presets(
     neutral: dict[str, Any],
     base_style: dict[str, Any] | None = None,
@@ -231,13 +286,34 @@ def build_variant_presets(
         else {"schema_version": SCHEMA_VERSION, "name": "base"}
     )
     has_cell = bool(neutral.get("has_cell", False))
+    syms = [str(s) for s in neutral.get("symbols", [])]
 
-    # Variant A: Studio Clean (crisp ball-and-stick / studio covalent)
+    # Detect small specimen-tuned polyhedral radii (e.g. O=0.33 A in Li2MnO3) so Ball & Stick
+    # keeps crisp sphere-to-bond proportions instead of looking like chunky Licorice sticks.
+    base_els = base.get("elements") if isinstance(base.get("elements"), dict) else {}
+    raw_r_vals: list[float] = []
+    for r_key in ("radii", "site_radii"):
+        rmap = base_els.get(r_key)
+        if isinstance(rmap, dict):
+            for el_k, rv in rmap.items():
+                if str(el_k) != "H":
+                    try:
+                        fv = float(rv)
+                        if fv > 0.0:
+                            raw_r_vals.append(fv)
+                    except (TypeError, ValueError):
+                        pass
+    min_heavy_r = min(raw_r_vals) if raw_r_vals else 0.55
+    small_specimen_radii = min_heavy_r < 0.45
+
+    # Variant A: Studio Clean (balanced ball-and-stick without cation/metal spiderwebs)
     st_a = copy.deepcopy(base)
     st_a["name"] = "variant_studio"
     st_a.pop("light_sources", None)
-    st_a.setdefault("elements", {}).update({"radius_mode": "covalent", "radius_scale": 0.62, "color_palette": "jmol"})
-    st_a.setdefault("bonds", {}).update({"enabled": True, "mode": "auto", "radius": 0.14, "color_mode": "bicolor"})
+    a_scale = 1.30 if small_specimen_radii else (0.82 if sc in ("oxide_crystal", "slab_adsorbate", "bulk_metal") else 0.76)
+    a_bond_r = 0.055 if small_specimen_radii else (0.09 if sc == "oxide_crystal" else 0.10)
+    st_a.setdefault("elements", {}).update({"radius_mode": "covalent", "radius_scale": a_scale, "color_palette": "jmol"})
+    st_a["bonds"] = _build_clean_variant_bonds(syms, sc, radius=a_bond_r)
     st_a.setdefault("cell", {}).update({"enabled": has_cell})
     st_a.setdefault("polyhedra", {}).update({"enabled": False})
     st_a.setdefault("render", {}).update({"background": "dark", "depth_fog": False})
@@ -253,16 +329,23 @@ def build_variant_presets(
     st_b_els = st_b.setdefault("elements", {})
     st_b_els.pop("colors", None)
     st_b_els.pop("site_colors", None)
+    b_scale = 1.0 if small_specimen_radii else (0.80 if use_poly else 0.74)
     st_b_els.update(
         {
             "radius_mode": "covalent",
-            "radius_scale": 0.78 if use_poly else 0.56,
+            "radius_scale": b_scale,
             "color_palette": "tol_muted",
         }
     )
-    st_b.setdefault("bonds", {}).update({"enabled": True, "mode": "auto", "radius": 0.12, "color_mode": "bicolor"})
+    if use_poly:
+        st_b["bonds"] = {"enabled": False, "mode": "none", "radius": 0.08}
+        st_b.setdefault("polyhedra", {}).update(
+            {"enabled": True, "alpha": 0.38, "color": "#6F4C7A", "edge_color": "#442C4D"}
+        )
+    else:
+        st_b["bonds"] = _build_clean_variant_bonds(syms, sc, radius=0.09)
+        st_b.setdefault("polyhedra", {}).update({"enabled": False, "alpha": 0.36})
     st_b.setdefault("cell", {}).update({"enabled": has_cell, "color": "#475569"})
-    st_b.setdefault("polyhedra", {}).update({"enabled": use_poly, "alpha": 0.36})
     st_b.setdefault("render", {}).update({"background": "#FFFFFF", "depth_fog": False})
     st_b.setdefault("overlays", {}).update({"scale_bar": True, "axes": True, "depth_fog": False})
     st_b = validate_style_dict(st_b)
@@ -271,12 +354,11 @@ def build_variant_presets(
     st_c = copy.deepcopy(base)
     st_c["name"] = "variant_spotlight"
     st_c.pop("light_sources", None)
-    st_c.setdefault("elements", {}).update({"radius_mode": "vdw", "radius_scale": 0.88, "color_palette": "jmol"})
-    st_c.setdefault("bonds", {}).update({"enabled": True, "mode": "table", "radius": 0.14})
+    st_c.setdefault("elements", {}).update({"radius_mode": "vdw", "radius_scale": 0.85, "color_palette": "jmol"})
+    st_c["bonds"] = {"enabled": False, "mode": "none", "radius": 0.10}
     st_c.setdefault("cell", {}).update({"enabled": has_cell})
     st_c.setdefault("polyhedra", {}).update({"enabled": False})
     st_c.setdefault("render", {}).update({"background": "dark", "depth_fog": True})
-    syms = [str(s) for s in neutral.get("symbols", [])]
     pos = neutral.get("positions", [])
     focal: list[int] = []
     if syms and len(pos) == len(syms):

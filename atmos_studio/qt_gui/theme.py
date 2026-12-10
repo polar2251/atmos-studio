@@ -260,84 +260,12 @@ QFrame#AtomContextPopover QPushButton[popover_act="true"]:checked {{
     color: #F4F9F9;
 }}
 
-QFrame#LiveWatchPill,
-QFrame#GhostDiffBar,
-QFrame#InlineCommandBar,
-QFrame#VariantThumbnailBar {{
-    background-color: rgba(16, 22, 29, 206);
-    border: 1px solid rgba(255, 255, 255, 28);
-    border-radius: {t["r_lg"]}px;
-}}
-
-QFrame#LiveWatchPill QPushButton {{
-    background: transparent;
-    border: none;
-    color: #94A3B8;
-    padding: 0px 2px;
-    font-weight: 500;
-}}
-
-QFrame#LiveWatchPill QPushButton[watch_active="true"] {{
-    color: #6EDAE2;
-}}
-
-QLabel#GhostDiffBadge {{
-    background-color: rgba(43, 140, 158, 56);
-    color: #8DE8EE;
-    border: 1px solid rgba(43, 140, 158, 130);
-    border-radius: {t["r_sm"]}px;
-    padding: 2px 7px;
-}}
-
-QPushButton[diff_accept="true"] {{
-    background-color: #1E7A56;
-    color: #F4F9F9;
-    border: 1px solid #2A9B6F;
-    border-radius: {t["r_sm"]}px;
-    padding: 4px 10px;
-}}
-
-QPushButton[diff_accept="true"]:hover {{
-    background-color: #259167;
-}}
-
-QPushButton[diff_reject="true"],
-QPushButton[diff_act="true"],
-QPushButton[inline_act="true"] {{
-    background-color: {PALETTE["surface"]};
-    color: {PALETTE["text"]};
-    border: 1px solid rgba(255, 255, 255, 18);
-    border-radius: {t["r_sm"]}px;
-    padding: 4px 9px;
-}}
-
-QPushButton[diff_act="true"]:checked {{
-    background-color: rgba(100, 116, 139, 95);
-    border: 1px solid #94A3B8;
-    color: #F8FAFC;
-}}
-
-QPushButton#InlineSelPill,
 QPushButton#AgentSelChip {{
     background-color: rgba(43, 140, 158, 48);
     color: #99ECEF;
     border: 1px solid rgba(43, 140, 158, 125);
     border-radius: {t["r_sm"]}px;
     padding: 2px 8px;
-}}
-
-QPushButton[inline_chip="true"] {{
-    background-color: rgba(30, 41, 54, 210);
-    color: #CBD5E1;
-    border: 1px solid rgba(255, 255, 255, 22);
-    border-radius: {t["r_sm"]}px;
-    padding: 3px 8px;
-}}
-
-QPushButton[inline_chip="true"]:hover {{
-    background-color: rgba(43, 140, 158, 64);
-    border: 1px solid #2B8C9E;
-    color: #F8FAFC;
 }}
 
 QPushButton[spatial_close="true"] {{
@@ -355,47 +283,55 @@ QPushButton[spatial_close="true"]:hover {{
     border: 1px solid rgba(255, 255, 255, 48);
 }}
 
-QLabel#InlineModeHint {{
-    color: #94A3B8;
-}}
-
-QLineEdit#InlineCommandInput {{
-    background-color: rgba(10, 14, 20, 210);
-    color: #F1F5F9;
-    border: 1px solid rgba(43, 140, 158, 120);
-    border-radius: {t["r_sm"]}px;
-    padding: 4px 9px;
-}}
-
-QLabel#InlineFeedback {{
-    color: #99ECEF;
-}}
-
-QLabel#InlineFeedback[err="true"] {{
-    color: #F28B96;
-}}
-
-QPushButton[variant_card="true"] {{
-    background-color: rgba(24, 32, 42, 200);
-    border: 1px solid rgba(255, 255, 255, 20);
+QFrame#AgentProposalCard,
+QFrame#AgentFindingsCard {{
+    background-color: rgba(20, 29, 38, 220);
+    border: 1px solid rgba(43, 140, 158, 110);
     border-radius: {t["r_md"]}px;
-    padding: 0px;
 }}
 
-QPushButton[variant_card="true"]:hover {{
-    background-color: rgba(34, 48, 60, 225);
+QPushButton[proposal_opt="true"] {{
+    background-color: {PALETTE["surface"]};
+    color: {PALETTE["text"]};
+    border: 1px solid rgba(255, 255, 255, 20);
+    border-radius: {t["r_sm"]}px;
+    padding: 5px 9px;
+    text-align: left;
+}}
+
+QPushButton[proposal_opt="true"]:hover {{
+    background-color: rgba(43, 140, 158, 52);
     border: 1px solid #2B8C9E;
 }}
 
-QPushButton[variant_card="true"][variant_active="true"] {{
-    background-color: rgba(30, 56, 66, 235);
-    border: 2px solid #2B8C9E;
+QPushButton[proposal_rec="true"] {{
+    background-color: rgba(30, 122, 86, 56);
+    color: #ECFDF5;
+    border: 1px solid #2A9B6F;
+    border-radius: {t["r_sm"]}px;
+    padding: 5px 9px;
+    text-align: left;
+    font-weight: 600;
 }}
 
-QLabel#VariantThumbImg {{
-    background-color: #0E1216;
+QPushButton[proposal_rec="true"]:hover {{
+    background-color: rgba(30, 122, 86, 96);
+    border: 1px solid #34D399;
+}}
+
+QPushButton[finding_chip="true"] {{
+    background-color: rgba(30, 41, 54, 210);
+    color: #CBD5E1;
+    border: 1px solid rgba(255, 255, 255, 22);
     border-radius: {t["r_sm"]}px;
-    color: #94A3B8;
+    padding: 4px 8px;
+    text-align: left;
+}}
+
+QPushButton[finding_chip="true"]:hover {{
+    background-color: rgba(43, 140, 158, 60);
+    border: 1px solid #2B8C9E;
+    color: #F8FAFC;
 }}
 
 QFrame#CardGroup {{

@@ -824,6 +824,18 @@ class RenderControllerMixin:
                 finally:
                     self._render_snap = None
             self._set_busy(False, f"Rendered {target_path.name} in {elapsed:.1f}s ({r_dpi} DPI)")
+            if composed_ok and hasattr(self, "_record_user_preference_event"):
+                try:
+                    self._record_user_preference_event(
+                        {
+                            "backdrop": self.combo_backdrop.currentText() if hasattr(self, "combo_backdrop") else "",
+                            "palette": self.combo_palette.currentText() if hasattr(self, "combo_palette") else "",
+                            "texture": self.combo_texture.currentText() if hasattr(self, "combo_texture") else "",
+                            "polyhedra": bool(self.chk_polyhedra.isChecked()) if hasattr(self, "chk_polyhedra") else False,
+                        }
+                    )
+                except Exception:
+                    pass
             if composed_ok and hasattr(self, "review_strip") and target_path.is_file():
                 self.lbl_review_info.setText(
                     f'<span style="color:#8B98A5;">Saved </span>'

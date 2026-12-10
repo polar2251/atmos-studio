@@ -1,11 +1,12 @@
 """Zero-dependency Model Context Protocol (MCP) stdio server for ATMOS Studio.
 
-Exposes five ultra-compact, declarative tools over JSON-RPC 2.0 stdio transport:
+Exposes six ultra-compact, declarative tools over JSON-RPC 2.0 stdio transport:
   1. ``atmos_look``     - 2x2 physics-annotated contact sheet PNG + ~120-token diagnostics JSON
-  2. ``atmos_inspect``  - Fast structure metadata + optional PBC diagnostics & GUI selection
+  2. ``atmos_inspect``  - Fast structure metadata + PBC diagnostics, semantic CN/defect query & profile
   3. ``atmos_patch``    - 1-line declarative style/view/atom patch with v1.0 schema & fuzzy fix
-  4. ``atmos_render``   - Headless Blender Cycles render with OpenGL<->Cycles geometric parity
-  5. ``atmos_validate`` - Strict v1.0 schema validator for .style.json / .view.json files
+  4. ``atmos_compose``  - Headless locked-camera multi-panel journal figure (PNG/PDF) composer
+  5. ``atmos_render``   - Headless Blender Cycles render with OpenGL<->Cycles geometric parity
+  6. ``atmos_validate`` - Strict v1.0 schema validator for .style.json / .view.json files
 
 Designed with zero external dependencies (Python stdlib + atmos_studio core) so
 ``pip install atmos-studio`` works immediately with Antigravity, Claude Code,
@@ -27,6 +28,7 @@ import time
 from typing import Any, BinaryIO
 
 from atmos_studio import __version__ as ATMOS_VERSION
+from atmos_studio.core.composer import compose_multipanel_figure, compose_top_side_figure
 from atmos_studio.core.diagnostics import diagnose_structure
 from atmos_studio.core.look import run_look, write_live_sync_trigger
 from atmos_studio.core.patch import (
@@ -35,7 +37,9 @@ from atmos_studio.core.patch import (
     atomic_write_json,
     format_fuzzy_hint,
 )
+from atmos_studio.core.profile import load_research_profile, summarize_learned_preferences
 from atmos_studio.core.schema import SCHEMA_VERSION, SchemaValidationError, validate_file
+from atmos_studio.core.semantic_query import analyze_structure_semantics, query_atoms
 
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
@@ -43,7 +47,7 @@ SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "atmos_look",
-        "description": "Headless 2x2 physics-annotated contact sheet PNG (Top/Side/Iso/Focus) + compact PBC diagnostics JSON.",
+        "description": "2x2 physics-annotated contact sheet PNG + PBC diagnostics JSON.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -64,7 +68,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "atmos_inspect",
-        "description": "Structure formula, cell, and optional PBC physics diagnostics JSON (no image).",
+        "description": "Structure formula, cell, PBC diagnostics, semantic CN/defect query & Research Profile JSON.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -73,13 +77,16 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "replicate": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3},
                 "index": {"type": "integer", "default": -1},
                 "include_selection": {"type": "boolean", "default": False},
+                "include_semantics": {"type": "boolean", "default": False},
+                "include_profile": {"type": "boolean", "default": False},
+                "query": {"type": "string"},
             },
             "required": ["path"],
         },
     },
     {
         "name": "atmos_patch",
-        "description": "Apply 1-line declarative style/view/atom patches (e.g. 'bonds.radius=0.14; atom[Pt].color=#475569') with v1.0 validation and fuzzy error hints.",
+        "description": "1-line declarative style/view/atom patch with v1.0 validation & fuzzy hints.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -101,8 +108,28 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "atmos_compose",
+        "description": "Locked-camera multi-panel or top+side journal figure PNG/PDF composer.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string"},
+                "out": {"type": "string"},
+                "n_panels": {"type": "integer", "default": 4, "minimum": 1, "maximum": 12},
+                "grid": {"type": "string", "default": "auto"},
+                "view": {"type": "string", "default": "iso"},
+                "dark": {"type": "boolean", "default": False},
+                "filter_ok": {"type": "boolean", "default": True},
+                "top_side": {"type": "boolean", "default": False},
+                "title": {"type": "string"},
+                "return_image": {"type": "boolean", "default": False},
+            },
+            "required": ["source", "out"],
+        },
+    },
+    {
         "name": "atmos_render",
-        "description": "Render publication Blender Cycles PNG with OpenGL<->Cycles parity.",
+        "description": "Headless Blender Cycles PNG with OpenGL<->Cycles parity.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -129,7 +156,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "atmos_validate",
-        "description": "Validate .style.json or .view.json files against strict v1.0 schemas.",
+        "description": "Validate .style.json or .view.json against v1.0 schemas.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -241,15 +268,56 @@ def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
     }
     if bool(args.get("check", True)):
         out["diagnostics"] = diagnose_structure(payload)
-    if bool(args.get("include_selection", False)):
+    sel_indices: list[int] | None = None
+    if bool(args.get("include_selection", False)) or args.get("query"):
         sel_file = Path.home() / ".atmos" / "spatial_selection.json"
         if sel_file.is_file():
             try:
                 sel_data = json.loads(sel_file.read_text(encoding="utf-8"))
                 if isinstance(sel_data, dict):
-                    out["selection"] = sel_data
+                    if bool(args.get("include_selection", False)):
+                        out["selection"] = sel_data
+                    if isinstance(sel_data.get("indices"), list):
+                        sel_indices = [int(x) for x in sel_data["indices"]]
             except Exception:
                 pass
+    if bool(args.get("include_semantics", False)):
+        sem = analyze_structure_semantics(payload)
+        out["semantics"] = {
+            "system_class": sem.get("sys_class", ""),
+            "summary_tokens": sem.get("summary_tokens", {}),
+            "findings": [
+                {
+                    "id": f.get("id", ""),
+                    "title": f.get("title", ""),
+                    "detail": f.get("detail", ""),
+                    "query": f.get("query", ""),
+                    "count": len(f.get("indices", [])),
+                }
+                for f in sem.get("findings", [])
+            ],
+        }
+    q_expr = str(args.get("query") or "").strip()
+    if q_expr:
+        matched = query_atoms(payload, q_expr, selected=sel_indices)
+        out["query"] = {
+            "expr": q_expr,
+            "count": len(matched),
+            "indices": matched[:200],
+            "truncated": len(matched) > 200,
+        }
+    if bool(args.get("include_profile", False)):
+        prof = load_research_profile(project_dir=in_path.parent)
+        out["profile"] = {
+            "research_topic": prof.get("research_topic", ""),
+            "target_journal": prof.get("target_journal", ""),
+            "preferred_backdrop": prof.get("preferred_backdrop", "Auto"),
+            "preferred_palette": prof.get("preferred_palette", "Auto"),
+            "language": prof.get("language", "auto"),
+            "preferred_style_notes": prof.get("preferred_style_notes", ""),
+            "custom_instructions": prof.get("custom_instructions", ""),
+            "learned_summary": summarize_learned_preferences(prof).get("summary_line", ""),
+        }
     return [{"type": "text", "text": json.dumps(out, separators=(",", ":"))}]
 
 
@@ -505,10 +573,57 @@ def _tool_atmos_validate(args: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"type": "text", "text": json.dumps({"ok": all_ok, "results": results}, separators=(",", ":"))}]
 
 
+def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
+    src_raw = str(args.get("source") or "").strip()
+    if not src_raw:
+        raise ValueError("Missing required argument 'source'.")
+    src_path = Path(src_raw).expanduser().resolve()
+    if not src_path.exists():
+        raise FileNotFoundError(f"Source not found: {src_path}")
+    out_raw = str(args.get("out") or "").strip()
+    if not out_raw:
+        raise ValueError("Missing required argument 'out'.")
+    out_path = Path(out_raw).expanduser().resolve()
+    if bool(args.get("top_side", False)):
+        from atmos_studio.core.composer import collect_panel_candidates
+
+        scanned = collect_panel_candidates(src_path, filter_ok=False)
+        if not scanned["accepted"]:
+            raise ValueError(f"Could not load structure for top+side composition: {src_path}")
+        res = compose_top_side_figure(
+            scanned["accepted"][0]["neutral"],
+            out_path=out_path,
+            dark_backdrop=bool(args.get("dark", False)),
+            title=str(args.get("title") or "") or None,
+        )
+    else:
+        n_panels = int(args.get("n_panels", 4))
+        if n_panels < 1 or n_panels > 12:
+            raise ValueError("n_panels must be in [1, 12].")
+        grid_arg = str(args.get("grid") or "auto").strip().lower()
+        res = compose_multipanel_figure(
+            src_path,
+            out_path=out_path,
+            n_panels=n_panels,
+            grid=None if grid_arg == "auto" else grid_arg,
+            view_preset=str(args.get("view") or "iso"),
+            dark_backdrop=bool(args.get("dark", False)),
+            filter_ok=bool(args.get("filter_ok", True)),
+            title=str(args.get("title") or "") or None,
+        )
+    content: list[dict[str, Any]] = []
+    if bool(args.get("return_image", False)) and out_path.is_file() and out_path.suffix.lower() == ".png":
+        b64 = base64.b64encode(out_path.read_bytes()).decode("ascii")
+        content.append({"type": "image", "data": b64, "mimeType": "image/png"})
+    content.append({"type": "text", "text": json.dumps(res, separators=(",", ":"))})
+    return content
+
+
 _TOOL_DISPATCH = {
     "atmos_look": _tool_atmos_look,
     "atmos_inspect": _tool_atmos_inspect,
     "atmos_patch": _tool_atmos_patch,
+    "atmos_compose": _tool_atmos_compose,
     "atmos_render": _tool_atmos_render,
     "atmos_validate": _tool_atmos_validate,
 }

@@ -20,6 +20,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -34,22 +35,38 @@ from PySide6.QtWidgets import (
 from atmos_studio.cli import package_dir
 from atmos_studio.core import (
     AiProviderInfo,
+    analyze_structure_semantics,
     build_ai_prompt,
+    build_director_critique_prompt,
+    build_director_initial_prompt,
+    build_guided_proposals,
     check_provider_auth,
     clear_gemini_tier_cache,
+    compose_multipanel_figure,
+    compose_side_by_side_comparison,
+    compose_top_side_figure,
     compute_adsorbate_spotlight_alphas,
     compute_state_diff_summary,
+    diagnose_structure,
     discover_ai_providers,
     extract_input_path,
     extract_recommended_alt_model,
     find_neighbor_atoms,
+    format_profile_prompt_block,
     JOURNAL_PRESETS,
     launch_provider_login,
+    load_research_profile,
     load_saved_ai_keys,
     load_studio_agent_skill,
+    MAX_DIRECTOR_ROUNDS,
+    normalize_research_profile,
+    parse_director_actions,
     probe_providers_auth,
+    query_atoms,
+    record_preference_event,
     run_ai_copilot_turn,
     save_ai_key,
+    save_research_profile,
     summarize_structure_geometry,
     translate_cli_to_actions,
     upgrade_legacy_dict,
@@ -580,6 +597,28 @@ class AgentControllerMixin:
         if self._vp_scene is not None:
             cam_info["camera_type"] = self._vp_scene.camera_type
             cam_info["ortho_scale"] = round(float(self._vp_scene.ortho_scale), 3)
+        sem_obj = getattr(self, "_last_structure_semantics", None)
+        if sem_obj is None and self._structure_cache is not None:
+            try:
+                sem_obj = analyze_structure_semantics(self._structure_cache)
+                self._last_structure_semantics = sem_obj
+            except Exception:
+                sem_obj = None
+        sem_compact = (
+            {
+                "system_class": sem_obj.get("sys_class", ""),
+                "summary": sem_obj.get("summary_tokens", {}),
+                "findings": [f.get("title", "") for f in sem_obj.get("findings", [])[:4]],
+            }
+            if isinstance(sem_obj, dict)
+            else {}
+        )
+        prof_block = ""
+        try:
+            prof = self._load_active_research_profile()
+            prof_block = format_profile_prompt_block(prof)
+        except Exception:
+            prof_block = ""
         return {
             "loaded": self._structure_cache is not None,
             "summary": self._structure_summary,
@@ -588,6 +627,8 @@ class AgentControllerMixin:
             "unique_site_labels": unique_sites,
             "selected_atoms": {"count": len(self._selected_atoms), "indices": sorted(self._selected_atoms)[:16]},
             "geometry": geom_summary,
+            "semantics": sem_compact,
+            "research_profile_block": prof_block,
             "annotations": list(self._annotations),
             "has_forces": bool(self._structure_cache.get("forces")),
             "has_magmoms": bool(self._structure_cache.get("magmoms")),
@@ -718,60 +759,352 @@ class AgentControllerMixin:
         if row is not None:
             row.hide()
 
+    def _load_active_research_profile(self) -> dict[str, Any]:
+        cached = getattr(self, "_cached_research_profile", None)
+        if not getattr(self, "_prompt_missing_blender", False) and isinstance(cached, dict):
+            return cached
+        in_p_raw = extract_input_path(self.entry_input.text()) if hasattr(self, "entry_input") else ""
+        proj_dir = Path(in_p_raw).expanduser().parent if in_p_raw else None
+        prof = load_research_profile(project_dir=proj_dir)
+        self._cached_research_profile = prof
+        return prof
+
+    def _record_user_preference_event(self, event: dict[str, Any]) -> None:
+        if not isinstance(event, dict) or not event:
+            return
+        if not getattr(self, "_prompt_missing_blender", False):
+            return
+        try:
+            self._cached_research_profile = record_preference_event(event)
+        except Exception:
+            pass
+
+    def _refresh_agent_findings(self) -> None:
+        """Scan loaded structure locally (<50 ms, 0 tokens) and populate 1-click Structure Findings chips."""
+        card = getattr(self, "ai_findings_card", None)
+        lay = getattr(self, "ai_findings_list_layout", None)
+        if card is None or lay is None:
+            return
+        while lay.count():
+            item = lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self._ai_finding_buttons = []
+        if self._structure_cache is None:
+            self._last_structure_semantics = None
+            card.hide()
+            return
+        try:
+            sem = analyze_structure_semantics(self._structure_cache)
+        except Exception:
+            self._last_structure_semantics = None
+            card.hide()
+            return
+        self._last_structure_semantics = sem
+        findings = sem.get("findings") or []
+        if hasattr(self, "lbl_ai_findings_sys"):
+            self.lbl_ai_findings_sys.setText(str(sem.get("sys_class", "")).upper())
+        if not findings:
+            card.hide()
+            return
+        for finding in findings[:3]:
+            btn = QPushButton(f"● {finding['title']}")
+            btn.setProperty("finding_chip", "true")
+            btn.setToolTip(f"{finding.get('detail', '')}\nQuery: {finding.get('query', '')}\nClick to highlight in 3D")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _c=False, f=dict(finding): self._apply_finding_spotlight(f))
+            lay.addWidget(btn)
+            self._ai_finding_buttons.append(btn)
+        card.show()
+
+    def _apply_finding_spotlight(self, finding: dict[str, Any]) -> None:
+        if self._structure_cache is None:
+            return
+        acts = finding.get("actions")
+        if isinstance(acts, list) and acts:
+            self.apply_ai_actions(acts, record_undo=True, trigger_preview=True)
+            self._flash_status(f"Highlighted: {finding.get('title', 'finding')}", 2200)
+
+    def _start_guided_grill_me(self) -> None:
+        """Start the AI-led Grill-Me proposal card flow tailored to the current structure and Research Profile."""
+        if self._structure_cache is None:
+            self._flash_status("Load a structure first to use Guide Me", 2200)
+            return
+        if hasattr(self, "switch_tab"):
+            self.switch_tab("agent")
+        prof = self._load_active_research_profile()
+        cards = build_guided_proposals(
+            self._structure_cache,
+            semantics=self._last_structure_semantics,
+            profile=prof,
+            selected=sorted(self._selected_atoms),
+        )
+        self._guided_proposals_queue = list(cards)
+        self._guided_choices_so_far = []
+        self._guided_actions_so_far = []
+        self._guided_needs_ai = False
+        if not self._guided_proposals_queue:
+            self._dismiss_proposal_card()
+            return
+        first = self._guided_proposals_queue.pop(0)
+        total = 1 + len(self._guided_proposals_queue)
+        self._show_proposal_card(first, step_label=f"GUIDE ME · STEP 1/{total}")
+
+    def _show_proposal_card(self, card: dict[str, Any], *, step_label: str = "") -> None:
+        frame = getattr(self, "ai_proposal_card", None)
+        lay = getattr(self, "proposal_options_layout", None)
+        if frame is None or lay is None:
+            return
+        while lay.count():
+            item = lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self._proposal_option_buttons = []
+        self._active_proposal_card = dict(card)
+        title = step_label or str(card.get("title") or "AI PROPOSAL")
+        if hasattr(self, "lbl_proposal_title"):
+            self.lbl_proposal_title.setText(title.upper())
+        if hasattr(self, "lbl_proposal_question"):
+            self.lbl_proposal_question.setText(str(card.get("question") or "Choose how to proceed:"))
+        opts = [o for o in (card.get("options") or []) if isinstance(o, dict)]
+        for idx_o, opt in enumerate(opts):
+            is_rec = bool(opt.get("recommended", False))
+            prefix = "★ " if is_rec else f"{idx_o + 1}. "
+            lbl_txt = f"{prefix}{opt.get('label', 'Option')}"
+            detail = str(opt.get("detail") or "").strip()
+            if detail:
+                lbl_txt = f"{lbl_txt}\n   {detail}"
+            btn = QPushButton(lbl_txt)
+            btn.setProperty("proposal_opt", "true")
+            if is_rec:
+                btn.setProperty("proposal_rec", "true")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _c=False, o=dict(opt): self._on_proposal_option_clicked(o))
+            lay.addWidget(btn)
+            self._proposal_option_buttons.append(btn)
+        if hasattr(self, "btn_proposal_accept_rec"):
+            has_rec = any(bool(o.get("recommended", False)) for o in opts) or bool(opts)
+            self.btn_proposal_accept_rec.setVisible(has_rec)
+        frame.show()
+
+    def _dismiss_proposal_card(self) -> None:
+        self._active_proposal_card = None
+        self._guided_proposals_queue = []
+        self._guided_choices_so_far = []
+        self._guided_actions_so_far = []
+        self._guided_needs_ai = False
+        frame = getattr(self, "ai_proposal_card", None)
+        if frame is not None:
+            frame.hide()
+
+    def _on_proposal_accept_recommended(self) -> None:
+        card = getattr(self, "_active_proposal_card", None)
+        if not isinstance(card, dict):
+            return
+        opts = [o for o in (card.get("options") or []) if isinstance(o, dict)]
+        if not opts:
+            self._dismiss_proposal_card()
+            return
+        chosen = next((o for o in opts if o.get("recommended")), opts[0])
+        self._on_proposal_option_clicked(chosen)
+
+    def _on_proposal_option_clicked(self, opt: dict[str, Any]) -> None:
+        card = getattr(self, "_active_proposal_card", None) or {}
+        card_id = str(card.get("id") or "").strip().lower()
+        opt_id = str(opt.get("id") or "").strip()
+        if opt_id:
+            if "focus" in card_id:
+                self._record_user_preference_event({"proposal_focus": opt_id})
+            elif "style" in card_id:
+                self._record_user_preference_event({"proposal_style": opt_id})
+            elif "output" in card_id:
+                self._record_user_preference_event({"proposal_output": opt_id})
+        if opt.get("requires_ref_image") and not getattr(self, "_ai_ref_image_path", ""):
+            self._on_browse_ref_image()
+        if opt.get("send_to_ai") or opt.get("requires_ref_image"):
+            self._guided_needs_ai = True
+        compose_mode = str(opt.get("compose_mode") or "").strip().lower()
+        if compose_mode == "top_side":
+            self._guided_actions_so_far.append({"action": "compose_panels", "source": "current_top_side"})
+        elif compose_mode == "multipanel":
+            in_p_cur = extract_input_path(self.entry_input.text()) if hasattr(self, "entry_input") else ""
+            if len(getattr(self, "_trajectory_frames", [])) > 1 and in_p_cur:
+                self._guided_actions_so_far.append({"action": "compose_panels", "source": in_p_cur, "n_panels": 4, "grid": "2x2"})
+            else:
+                folder = _win_attr("QFileDialog", QFileDialog).getExistingDirectory(
+                    self, "Select Structure Folder for Multi-Panel Figure"
+                )
+                if folder:
+                    self._guided_actions_so_far.append({"action": "compose_panels", "source": folder, "n_panels": 4, "grid": "2x2"})
+        immediate_acts = opt.get("actions")
+        if isinstance(immediate_acts, list) and immediate_acts:
+            self._guided_actions_so_far.extend(copy.deepcopy(immediate_acts))
+        label_str = str(opt.get("label") or "").strip()
+        prompt_piece = str(opt.get("prompt") or opt.get("prompt_hint") or label_str).strip()
+        if prompt_piece:
+            self._guided_choices_so_far.append(prompt_piece)
+
+        # If we have queued local Guide Me steps, advance to the next card
+        if self._guided_proposals_queue:
+            nxt = self._guided_proposals_queue.pop(0)
+            done_n = len(self._guided_choices_so_far) + 1
+            total_n = done_n + len(self._guided_proposals_queue)
+            self._show_proposal_card(nxt, step_label=f"GUIDE ME · STEP {done_n}/{total_n}")
+            return
+
+        # Final step reached: apply deterministic immediate actions immediately (instant feedback)
+        acts_to_apply = list(self._guided_actions_so_far)
+        choices_summary = "; ".join(self._guided_choices_so_far)
+        wants_ai = bool(getattr(self, "_guided_needs_ai", False) or opt.get("send_to_ai"))
+        self._dismiss_proposal_card()
+
+        if acts_to_apply:
+            try:
+                self.apply_ai_actions(acts_to_apply, record_undo=True, trigger_preview=True)
+                self.ai_chat_box.appendPlainText(f"\n[Guide Me] Applied: {choices_summary}")
+                self.btn_ai_keep_turn.show()
+                self.btn_ai_undo_turn.show()
+                self._flash_status("Applied Guide Me proposal (Ctrl+Z to undo)", 2400)
+            except Exception as exc:
+                self.ai_chat_box.appendPlainText(f"\n[Guide Me Error] {exc}")
+            prov = self._current_ai_provider()
+            if wants_ai and prov is not None and prov.authenticated and not self._ai_busy:
+                self.send_ai_message(f"Refine this figure based on my choices: {choices_summary}")
+            return
+
+        if prompt_piece:
+            self.send_ai_message(choices_summary or prompt_piece)
+
+    def _set_ai_ref_image(self, path_str: str) -> None:
+        p = Path(str(path_str or "")).expanduser()
+        if not p.is_file():
+            return
+        self._ai_ref_image_path = str(p.resolve())
+        if hasattr(self, "lbl_ai_ref_img"):
+            self.lbl_ai_ref_img.setText(f"Ref: {p.name}")
+            self.lbl_ai_ref_img.setToolTip(str(p.resolve()))
+        if hasattr(self, "ai_ref_img_frame"):
+            self.ai_ref_img_frame.show()
+        self._flash_status(f"Attached reference figure: {p.name}", 2200)
+
+    def _clear_ai_ref_image(self) -> None:
+        self._ai_ref_image_path = ""
+        if hasattr(self, "ai_ref_img_frame"):
+            self.ai_ref_img_frame.hide()
+
+    def _on_browse_ref_image(self) -> None:
+        fn, _ = _win_attr("QFileDialog", QFileDialog).getOpenFileName(
+            self,
+            "Select Reference Figure Image",
+            "",
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp)",
+        )
+        if fn:
+            self._set_ai_ref_image(fn)
+
+    def _on_ai_ref_image_pasted(self, img_obj: Any) -> None:
+        try:
+            ref_out = Path(self._preview_tmp_dir.name) / f"ref_paste_{int(time.time() * 1000)}.png"
+            if hasattr(img_obj, "save") and img_obj.save(str(ref_out), "PNG"):
+                self._set_ai_ref_image(str(ref_out))
+        except Exception as exc:
+            self._flash_status(f"Could not attach pasted image: {exc}", 2400)
+
+    def _capture_agent_visual_image(self, round_num: int = 1, req_seq: int = 0) -> tuple[str | None, bool]:
+        """Capture viewport snapshot, or stitch [Reference | Current] when a Reference Figure is attached.
+
+        Returns ``(image_path, is_side_by_side_ref)``.
+        """
+        prov = self._current_ai_provider()
+        if prov is None or not prov.supports_image:
+            return (None, False)
+        ref_path = str(getattr(self, "_ai_ref_image_path", "") or "").strip()
+        snap_out: Path | None = None
+        if self.chk_ai_attach_view.isChecked() and self._vp_scene is not None:
+            try:
+                snap_pil = self.viewport.render_snapshot_pil()
+                if snap_pil is not None:
+                    snap_out = Path(self._preview_tmp_dir.name) / f"ai_view_s{req_seq}_r{round_num}.png"
+                    snap_pil.save(snap_out)
+            except Exception:
+                snap_out = None
+        if ref_path and Path(ref_path).is_file():
+            if snap_out is not None and snap_out.is_file():
+                try:
+                    stitched = Path(self._preview_tmp_dir.name) / f"ai_ref_compare_s{req_seq}_r{round_num}.png"
+                    compose_side_by_side_comparison(ref_path, snap_out, stitched)
+                    return (str(stitched), True)
+                except Exception:
+                    return (str(snap_out), False)
+            return (ref_path, False)
+        return (str(snap_out) if snap_out is not None else None, False)
+
     def _on_ai_send_clicked(self) -> None:
         self.send_ai_message(self.entry_ai_prompt.text())
 
-    def send_ai_message(self, prompt_text: str) -> None:
+    def send_ai_message(
+        self,
+        prompt_text: str,
+        *,
+        _director_round: int = 1,
+        _director_prompt_override: str | None = None,
+        _director_goal_override: str | None = None,
+    ) -> None:
         msg = str(prompt_text or "").strip()
         if not msg or self._ai_busy:
             return
         prov = self._current_ai_provider()
         if prov is None:
             return
-        # Option 1: Cancel any uncommitted Ghost Diff and restore baseline BEFORE capturing scene_ctx / ai_view.png
-        # so both inline Ctrl+K and Agent tab prompts always reason over and edit the exact same clean state.
-        if (
-            getattr(self, "_ghost_diff_active", False)
-            and hasattr(self, "_cancel_active_ghost_diff_before_external_edit")
-        ):
-            self._cancel_active_ghost_diff_before_external_edit("Ghost Diff cancelled — running Agent on original scene")
-        if self.entry_ai_prompt.text().strip() == msg:
-            self.entry_ai_prompt.setText("")
-        self.entry_ai_prompt.record_prompt(msg)
-        if self._prompt_missing_blender:
-            try:
-                hist_p = Path.home() / ".atmos" / "agent_history.json"
-                hist_p.parent.mkdir(parents=True, exist_ok=True)
-                hist_p.write_text(json.dumps(self.entry_ai_prompt._history[-50:], ensure_ascii=False), encoding="utf-8")
-            except Exception:
-                pass
-        self.ai_chat_box.appendPlainText(f"\nYou: {msg}")
+        is_round_one = _director_round <= 1
+        if is_round_one:
+            if self.entry_ai_prompt.text().strip() == msg:
+                self.entry_ai_prompt.setText("")
+            self.entry_ai_prompt.record_prompt(msg)
+            if self._prompt_missing_blender:
+                try:
+                    hist_p = Path.home() / ".atmos" / "agent_history.json"
+                    hist_p.parent.mkdir(parents=True, exist_ok=True)
+                    hist_p.write_text(json.dumps(self.entry_ai_prompt._history[-50:], ensure_ascii=False), encoding="utf-8")
+                except Exception:
+                    pass
+            self.ai_chat_box.appendPlainText(f"\nYou: {msg}")
+            self._dismiss_proposal_card()
+            self._director_round = 1
+            self._director_goal = _director_goal_override or msg
+            self._director_before_snap = self._capture_undo_state() if self._structure_cache is not None else None
+            self._director_applied_total = 0
+            self._director_notes = []
+            self._director_active = bool(
+                hasattr(self, "chk_ai_auto_director") and self.chk_ai_auto_director.isChecked()
+            )
+        else:
+            self._director_round = int(_director_round)
 
-        img_path: str | None = None
-        if self.chk_ai_attach_view.isChecked() and prov.supports_image and self._vp_scene is not None:
-            try:
-                snap_pil = self.viewport.render_snapshot_pil()
-                if snap_pil is not None:
-                    snap_out = Path(self._preview_tmp_dir.name) / "ai_view.png"
-                    snap_pil.save(snap_out)
-                    img_path = str(snap_out)
-            except Exception:
-                img_path = None
-
+        self._ai_req_seq += 1
+        seq = self._ai_req_seq
+        img_path, is_side_by_side = self._capture_agent_visual_image(round_num=self._director_round, req_seq=seq)
         scene_ctx = self.build_ai_scene_summary()
-        from_inline_now = bool(getattr(self, "_ai_inline_origin", False))
-        sel_detached = (
-            (not self.inline_cmd_bar.sel_attached)
-            if (from_inline_now and hasattr(self, "inline_cmd_bar"))
-            else bool(getattr(self, "_agent_sel_detached", False))
-        )
+        sel_detached = bool(getattr(self, "_agent_sel_detached", False))
         req_sel = set() if sel_detached else set(self._selected_atoms)
         if sel_detached:
             scene_ctx["selected_atoms"] = {"count": 0, "indices": []}
-        full_prompt = _win_attr("build_ai_prompt", build_ai_prompt)(msg, scene_ctx, self._ai_chat_history)
-        self._pending_ai_user_msg = msg
-        self._ai_req_seq += 1
-        seq = self._ai_req_seq
+
+        if _director_prompt_override is not None:
+            effective_msg = _director_prompt_override
+        elif self._director_active or is_side_by_side:
+            effective_msg = build_director_initial_prompt(
+                msg,
+                has_ref_image=is_side_by_side,
+                auto_director_enabled=self._director_active,
+            )
+        else:
+            effective_msg = msg
+
+        full_prompt = _win_attr("build_ai_prompt", build_ai_prompt)(effective_msg, scene_ctx, self._ai_chat_history)
+        self._pending_ai_user_msg = self._director_goal if is_round_one else ""
         self._ai_req_struct_ver = int(self._structure_version)
         self._ai_req_state_rev = int(getattr(self, "_scene_state_rev", 0))
         self._ai_req_selected_atoms = set(req_sel)
@@ -780,13 +1113,16 @@ class AgentControllerMixin:
         self._ai_cancel_event = cancel_ev
         self._ai_busy = True
         self.btn_ai_send.setEnabled(False)
-        self.btn_ai_send.setText("...")
+        self.btn_ai_send.setText(f"R{self._director_round}..." if self._director_active else "...")
         self.btn_ai_stop.show()
         self.btn_ai_retry_alt.hide()
+        if hasattr(self, "btn_ai_keep_turn"):
+            self.btn_ai_keep_turn.hide()
         chosen_model = self.combo_ai_model.currentText().strip() if hasattr(self, "combo_ai_model") else ""
         if chosen_model in ("Extra models...", "Custom model..."):
             chosen_model = self._custom_ai_models.get(f"_last:{prov.id}", "").strip() or (prov.default_model or "")
-        self.lbl_status.setText(f"Asking {prov.id} ({chosen_model or 'auto'})...")
+        r_tag = f" [Round {self._director_round}/{MAX_DIRECTOR_ROUNDS}]" if self._director_active else ""
+        self.lbl_status.setText(f"Asking {prov.id} ({chosen_model or 'auto'}){r_tag}...")
 
         def worker() -> None:
             reply, actions, err = _win_attr("run_ai_copilot_turn", run_ai_copilot_turn)(
@@ -809,7 +1145,12 @@ class AgentControllerMixin:
         self._ai_cancel_event = None
         self._ai_req_seq += 1
         self._ai_busy = False
-        self._ai_inline_origin = False
+        had_partial = self._director_active and self._director_applied_total > 0
+        self._director_active = False
+        if had_partial and self._structure_cache is not None:
+            self._record_history_snapshot()
+            self._request_blender_preview()
+            self.btn_ai_undo_turn.show()
         self.btn_ai_send.setEnabled(True)
         self.btn_ai_send.setText("Send")
         self.btn_ai_stop.hide()
@@ -827,9 +1168,26 @@ class AgentControllerMixin:
         self.combo_ai_model.setCurrentText(alt)
         self.send_ai_message(prompt)
 
+    def _on_ai_keep_turn_clicked(self) -> None:
+        self._record_user_preference_event(
+            {
+                "director_outcome": "kept",
+                "backdrop": self.combo_backdrop.currentText() if hasattr(self, "combo_backdrop") else "",
+                "palette": self.combo_palette.currentText() if hasattr(self, "combo_palette") else "",
+                "texture": self.combo_texture.currentText() if hasattr(self, "combo_texture") else "",
+                "polyhedra": bool(self.chk_polyhedra.isChecked()) if hasattr(self, "chk_polyhedra") else False,
+            }
+        )
+        if hasattr(self, "btn_ai_keep_turn"):
+            self.btn_ai_keep_turn.hide()
+        self._flash_status("Saved preference to local Research Profile memory", 2000)
+
     def _on_ai_undo_turn_clicked(self) -> None:
+        self._record_user_preference_event({"director_outcome": "undone"})
         self.undo()
         self.btn_ai_undo_turn.hide()
+        if hasattr(self, "btn_ai_keep_turn"):
+            self.btn_ai_keep_turn.hide()
 
     def _on_ai_response_done(self, seq: int, reply: str, actions_obj: Any, err: str) -> None:
         if seq != self._ai_req_seq:
@@ -838,12 +1196,16 @@ class AgentControllerMixin:
             return
         self._ai_cancel_event = None
         self._ai_busy = False
-        from_inline = bool(getattr(self, "_ai_inline_origin", False))
-        self._ai_inline_origin = False
         self.btn_ai_send.setEnabled(True)
         self.btn_ai_send.setText("Send")
         self.btn_ai_stop.hide()
         if err:
+            was_partial = self._director_active and self._director_applied_total > 0
+            self._director_active = False
+            if was_partial and self._structure_cache is not None:
+                self._record_history_snapshot()
+                self._request_blender_preview()
+                self.btn_ai_undo_turn.show()
             self._last_error_message = str(err)
             err_low = str(err).lower()
             prov = self._current_ai_provider()
@@ -855,7 +1217,7 @@ class AgentControllerMixin:
                     self.combo_ai_provider.setItemText(idx, self._format_ai_provider_item(prov))
                 self._on_ai_provider_changed()
             alt_model = extract_recommended_alt_model(str(err))
-            user_msg = getattr(self, "_pending_ai_user_msg", "")
+            user_msg = getattr(self, "_pending_ai_user_msg", "") or getattr(self, "_director_goal", "")
             if alt_model and user_msg:
                 self._ai_alt_model_suggestion = alt_model
                 self._last_failed_ai_prompt = user_msg
@@ -879,7 +1241,13 @@ class AgentControllerMixin:
             self._on_ai_provider_changed()
         self._ai_alt_model_suggestion = ""
         self.btn_ai_retry_alt.hide()
-        actions = actions_obj if isinstance(actions_obj, list) else []
+        raw_actions = actions_obj if isinstance(actions_obj, list) else []
+        parsed_dir = parse_director_actions(raw_actions)
+        exec_actions = parsed_dir["exec_actions"]
+        proposal_card = parsed_dir["proposal_card"]
+        director_done = bool(parsed_dir["done"])
+        done_summary = str(parsed_dir.get("done_summary") or "").strip()
+
         user_msg = getattr(self, "_pending_ai_user_msg", "")
         stale_struct = (
             int(self._structure_version) != int(self._ai_req_struct_ver)
@@ -889,68 +1257,132 @@ class AgentControllerMixin:
             not stale_struct
             and int(getattr(self, "_scene_state_rev", 0)) != int(getattr(self, "_ai_req_state_rev", 0))
         )
-        if stale_struct and actions:
+
+        _NON_CONTINUABLE_ACTIONS = {
+            "open_path",
+            "load_sample",
+            "undo",
+            "redo",
+            "render_high_res",
+            "render_top_side",
+            "compose_panels",
+        }
+        has_terminal_action = any(
+            str(a.get("action") or a.get("type") or a.get("op") or "").strip().lower() in _NON_CONTINUABLE_ACTIONS
+            for a in exec_actions
+            if isinstance(a, dict)
+        )
+
+        will_continue = (
+            bool(self._director_active)
+            and not stale_struct
+            and not director_done
+            and proposal_card is None
+            and bool(exec_actions)
+            and not has_terminal_action
+            and self._director_round < MAX_DIRECTOR_ROUNDS
+            and prov is not None
+            and prov.supports_image
+            and self._vp_scene is not None
+        )
+
+        action_err_note = ""
+        if stale_struct and exec_actions:
             applied = 0
             diff_note = "\n[Skipped stale actions: structure changed while Agent was running]"
+            will_continue = False
         else:
-            stage_in_ghost = bool(from_inline or concurrent_edit)
-            if getattr(self, "_ghost_diff_active", False) and hasattr(self, "_cancel_active_ghost_diff_before_external_edit"):
-                self._cancel_active_ghost_diff_before_external_edit()
-            before_snap = self._capture_undo_state()
-            from atmos_studio.qt_gui.spatial_ux import _SceneProxy, _snapshot_scene_arrays
-
-            before_arrays = _snapshot_scene_arrays(self._vp_scene) if stage_in_ghost else None
+            before_snap = self._director_before_snap if self._director_before_snap is not None else self._capture_undo_state()
             self._ai_active_selected_atoms = set(getattr(self, "_ai_req_selected_atoms", set()))
-            prev_internal = bool(getattr(self, "_ghost_diff_internal_apply", False))
-            if stage_in_ghost:
-                self._ghost_diff_internal_apply = True
             try:
+                # Defer undo snapshot & heavy Blender preview until final round so entire Director run is 1 Undo step!
                 applied = self.apply_ai_actions(
-                    actions,
-                    record_undo=not stage_in_ghost,
-                    trigger_preview=not stage_in_ghost,
+                    exec_actions,
+                    record_undo=(not will_continue) and (self._director_applied_total == 0),
+                    trigger_preview=(not will_continue),
                 )
+            except Exception as exc:
+                applied = 0
+                will_continue = False
+                self._director_active = False
+                action_err_note = f"\n[Action Error: {exc}]"
             finally:
-                self._ghost_diff_internal_apply = prev_internal
                 self._ai_active_selected_atoms = None
-            if applied > 0:
+            if applied == 0:
+                will_continue = False
+            self._director_applied_total += applied
+            if not will_continue and self._director_applied_total > 0 and self._structure_cache is not None:
+                if self._director_round > 1:
+                    self._record_history_snapshot()
+                if applied == 0:
+                    # Deferred Cycles preview from earlier round must still fire on director_done / 0-op stop
+                    self._request_blender_preview()
+            if not will_continue and self._director_applied_total > 0:
                 after_snap = self._capture_undo_state()
                 diff_txt = compute_state_diff_summary(before_snap, after_snap)
-                if concurrent_edit:
+                if concurrent_edit and self._director_round <= 1:
                     diff_note = (
-                        f"\n[Notice: Scene changed while Agent was thinking — staged in Ghost Diff ({diff_txt}). "
-                        "Press Space to compare, Enter to Accept, or Esc to Reject]"
+                        f"\n[Notice: Scene changed while Agent was thinking — applied ({diff_txt}); "
+                        "click Undo Turn or Ctrl+Z to restore your edits]"
                     )
                 else:
-                    diff_note = f"\n[Diff: {diff_txt} — Ctrl+Z or Undo Turn]"
-                if not stage_in_ghost:
-                    self.btn_ai_undo_turn.show()
-                else:
-                    self.btn_ai_undo_turn.hide()
-                if stage_in_ghost and hasattr(self, "stage_ghost_diff"):
-                    from atmos_studio.core import compute_changed_atom_indices
-
-                    changed_atoms = (
-                        compute_changed_atom_indices(_SceneProxy(before_arrays), self._vp_scene)
-                        if before_arrays is not None
-                        else set()
-                    )
-                    lbl_prefix = "AI edit (scene changed): " if concurrent_edit else ""
-                    self.stage_ghost_diff(
-                        before_snap,
-                        f"{lbl_prefix}{diff_txt or 'AI edit'}",
-                        changed_atoms=changed_atoms,
-                        before_arrays=before_arrays,
-                    )
+                    r_info = f" · {self._director_round} rounds" if self._director_round > 1 else ""
+                    diff_note = f"\n[Diff{r_info}: {diff_txt} — Ctrl+Z or Undo Turn]"
+                self.btn_ai_undo_turn.show()
+                if hasattr(self, "btn_ai_keep_turn"):
+                    self.btn_ai_keep_turn.show()
             else:
                 diff_note = ""
+
         if user_msg:
             self._ai_chat_history.append(("user", user_msg))
         self._ai_chat_history.append(("assistant", reply))
         if len(self._ai_chat_history) > 12:
             self._ai_chat_history = self._ai_chat_history[-12:]
-        self.ai_chat_box.appendPlainText(f"Agent: {reply}{diff_note}")
-        self.lbl_status.setText(f"Agent applied {applied} studio change(s)" if applied > 0 else "Agent reply ready")
+
+        if will_continue:
+            self._director_notes.append(f"R{self._director_round}: {reply[:140]}")
+            self.ai_chat_box.appendPlainText(f"Agent (Round {self._director_round}): {reply}\n[Auto-Director inspecting updated viewport...]")
+            diag_dict: dict[str, Any] | None = None
+            if self._structure_cache is not None:
+                try:
+                    diag_dict = diagnose_structure(self._structure_cache)
+                except Exception:
+                    diag_dict = None
+            next_r = self._director_round + 1
+            has_sbs_ref = bool(
+                getattr(self, "_ai_ref_image_path", "")
+                and Path(self._ai_ref_image_path).is_file()
+                and self.chk_ai_attach_view.isChecked()
+                and self._vp_scene is not None
+                and prov is not None
+                and prov.supports_image
+            )
+            critique_prompt = build_director_critique_prompt(
+                self._director_goal,
+                round_idx=next_r,
+                prev_diff="; ".join(self._director_notes),
+                diagnostics=diag_dict,
+                has_ref_image=has_sbs_ref,
+            )
+            self.send_ai_message(
+                self._director_goal,
+                _director_round=next_r,
+                _director_prompt_override=critique_prompt,
+                _director_goal_override=self._director_goal,
+            )
+            return
+
+        self._director_active = False
+        done_tag = f"\n[Verified: {done_summary}]" if done_summary else ""
+        self.ai_chat_box.appendPlainText(f"Agent: {reply}{done_tag}{diff_note}{action_err_note}")
+        if proposal_card is not None:
+            self._show_proposal_card(proposal_card, step_label="AI PROPOSAL")
+        self.lbl_status.setText(
+            f"Agent applied {self._director_applied_total} studio change(s)"
+            if self._director_applied_total > 0
+            else "Agent reply ready"
+        )
 
     @staticmethod
     def _set_combo_case_insensitive(combo: QComboBox, target_text: str) -> bool:
@@ -1245,6 +1677,10 @@ class AgentControllerMixin:
                 iso_file_req = str(pre_act.get("file") or "").strip()
                 if iso_file_req:
                     self._resolve_isosurface_file_path(iso_file_req, base_input_path=sim_input_path)
+            elif pre_kind == "select_atoms" and self._structure_cache is not None:
+                q_pre = str(pre_act.get("query") or "").strip()
+                if q_pre:
+                    query_atoms(self._structure_cache, q_pre, selected=self._selected_atoms)
 
         if len(self._history) == 0 and self._structure_cache is not None:
             self._record_history_snapshot()
@@ -1820,9 +2256,83 @@ class AgentControllerMixin:
                         zmin = float(act.get("z_min", -1e9))
                         zmax = float(act.get("z_max", 1e9))
                         chosen |= {i for i, xyz in enumerate(pos) if zmin <= float(xyz[2]) <= zmax}
+                    elif mode == "query" or act.get("query"):
+                        q_str = str(act.get("query") or "").strip()
+                        if q_str:
+                            active_sel = (
+                                self._ai_active_selected_atoms
+                                if getattr(self, "_ai_active_selected_atoms", None) is not None
+                                else self._selected_atoms
+                            )
+                            chosen |= set(query_atoms(self._structure_cache, q_str, selected=active_sel))
                     self._selected_atoms = chosen
                     self._selection_order = sorted(chosen)
                     need_sync_alphas = True
+                    applied += 1
+
+                elif kind == "compose_panels":
+                    src_spec = str(act.get("source") or "current_top_side").strip()
+                    in_p_str = extract_input_path(self.entry_input.text()) if hasattr(self, "entry_input") else ""
+                    out_spec = str(act.get("out") or "").strip()
+                    dark_bg = bool(act.get("dark", self._is_dark_backdrop()))
+                    title_txt = str(act.get("title") or "").strip()
+                    style_cur = self._resolve_style_dict(for_dark_bg=dark_bg) if self._structure_cache is not None else None
+                    if src_spec.lower() in ("current_top_side", "top_side") and self._structure_cache is not None:
+                        out_p = Path(out_spec).expanduser() if out_spec else (
+                            Path(in_p_str).with_name(f"{Path(in_p_str).stem}_top_side.png")
+                            if in_p_str
+                            else Path(self._preview_tmp_dir.name) / "composed_top_side.png"
+                        )
+                        res_cmp = compose_top_side_figure(
+                            self._structure_cache,
+                            out_path=out_p,
+                            style=style_cur,
+                            dark_backdrop=dark_bg,
+                            title=title_txt or None,
+                        )
+                        self._flash_status(f"Composed Top+Side figure -> {Path(res_cmp['out_path']).name}", 3000)
+                        applied += 1
+                    else:
+                        src_raw_resolved = src_spec if (src_spec and src_spec.lower() != "current") else in_p_str
+                        if not src_raw_resolved:
+                            continue
+                        src_p = Path(src_raw_resolved).expanduser()
+                        if src_p.exists():
+                            out_p = Path(out_spec).expanduser() if out_spec else (
+                                (src_p.parent if src_p.is_file() else src_p) / f"{src_p.stem}_panels.png"
+                            )
+                            grid_arg = str(act.get("grid") or "auto").strip().lower()
+                            res_cmp = compose_multipanel_figure(
+                                src_p,
+                                out_path=out_p,
+                                n_panels=int(act.get("n_panels", 4) or 4),
+                                grid=None if grid_arg == "auto" else grid_arg,
+                                style=style_cur,
+                                view_preset=str(act.get("view") or self._view_preset_value or "iso"),
+                                dark_backdrop=dark_bg,
+                                title=title_txt or None,
+                            )
+                            self._flash_status(f"Composed {len(res_cmp['panels'])}-panel figure -> {Path(res_cmp['out_path']).name}", 3000)
+                            applied += 1
+
+                elif kind == "update_profile":
+                    prof = dict(self._load_active_research_profile())
+                    for pk in (
+                        "research_topic",
+                        "target_journal",
+                        "preferred_backdrop",
+                        "preferred_palette",
+                        "preferred_style_notes",
+                        "language",
+                        "custom_instructions",
+                    ):
+                        if pk in act and act[pk] is not None:
+                            prof[pk] = str(act[pk])
+                    prof = normalize_research_profile(prof)
+                    self._cached_research_profile = prof
+                    if getattr(self, "_prompt_missing_blender", False):
+                        save_research_profile(prof)
+                    self._flash_status("Updated Research Profile memory", 2200)
                     applied += 1
 
                 elif kind == "set_opacity":
