@@ -399,6 +399,22 @@ QLabel#SectionHeader {{
     font-weight: 600;
 }}
 
+QPushButton#SectionHeaderToggle {{
+    background: transparent;
+    border: none;
+    border-radius: 5px;
+    color: #E8EEF4;
+    font-size: {t["font_section"]}px;
+    font-weight: 600;
+    text-align: left;
+    padding: 2px 6px 2px 2px;
+    min-height: 22px;
+}}
+
+QPushButton#SectionHeaderToggle:hover {{
+    background-color: {PALETTE["hover_band"]};
+}}
+
 QLabel#ScopeLabel {{
     color: {PALETTE["text_muted"]};
     font-size: {t["font_section"]}px;

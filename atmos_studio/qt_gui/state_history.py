@@ -443,6 +443,11 @@ class StateHistoryMixin:
                     pass
             elif raw_pos == "":
                 self._favorites_bar_pos = None
+        if qs.contains("ai_account_expanded") and hasattr(self, "_set_ai_account_expanded"):
+            self._set_ai_account_expanded(
+                self._parse_qsettings_bool(qs.value("ai_account_expanded"), True),
+                persist=False,
+            )
         if qs.contains("inspector_width") and hasattr(self, "sidebar") and hasattr(self, "splitter"):
             try:
                 raw_val = qs.value("inspector_width")
@@ -489,6 +494,7 @@ class StateHistoryMixin:
             qs.setValue("favorite_toolbar_pos", f"{float(fav_pos[0]):.4f},{float(fav_pos[1]):.4f}")
         else:
             qs.setValue("favorite_toolbar_pos", "")
+        qs.setValue("ai_account_expanded", bool(getattr(self, "_ai_account_expanded", True)))
         qs.setValue("inspector_width", iw)
         qs.sync()
 

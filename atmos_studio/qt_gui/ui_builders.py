@@ -4441,18 +4441,25 @@ class UiBuildersMixin:
         lay.setContentsMargins(2, 4, 4, 8)
         lay.setSpacing(8)
 
-        # Provider Card (Google Gemini, ChatGPT Codex CLI, Claude Code CLI)
+        # Provider Card (Google Gemini, ChatGPT Codex CLI, Claude Code CLI) — collapsible
         prov_card = QFrame()
         prov_card.setObjectName("CardGroup")
+        self.ai_account_card = prov_card
         pl = QVBoxLayout(prov_card)
         pl.setContentsMargins(6, 8, 6, 8)
         pl.setSpacing(6)
+        self._ai_account_card_layout = pl
+        self._ai_account_expanded = True
 
         hdr_p_row = QHBoxLayout()
         hdr_p_row.setContentsMargins(0, 0, 0, 0)
         hdr_p_row.setSpacing(6)
-        hdr_p = QLabel("ACCOUNT")
-        hdr_p.setObjectName("SectionHeader")
+        hdr_p = QPushButton("▾  ACCOUNT")
+        hdr_p.setObjectName("SectionHeaderToggle")
+        hdr_p.setCursor(Qt.CursorShape.PointingHandCursor)
+        hdr_p.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        hdr_p.setToolTip("Collapse or expand Account & model settings")
+        hdr_p.clicked.connect(lambda: self._set_ai_account_expanded(not self._ai_account_expanded))
         self.lbl_ai_account_hdr = hdr_p
         self.btn_ai_refresh = QPushButton("")
         self.btn_ai_refresh.setIcon(_make_circular_arrow_icon(15, clockwise=True))
@@ -4461,10 +4468,20 @@ class UiBuildersMixin:
         self.btn_ai_refresh.setFixedSize(26, 26)
         self.btn_ai_refresh.setToolTip("Re-check Studio Agent authentication & available models")
         self.btn_ai_refresh.clicked.connect(self._on_ai_refresh_clicked)
+        self.lbl_ai_account_summary = QLabel("")
+        self.lbl_ai_account_summary.setObjectName("MutedLabel")
+        self.lbl_ai_account_summary.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.lbl_ai_account_summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lbl_ai_account_summary.hide()
         hdr_p_row.addWidget(hdr_p)
         hdr_p_row.addWidget(self.btn_ai_refresh)
-        hdr_p_row.addStretch(1)
+        hdr_p_row.addWidget(self.lbl_ai_account_summary, 1)
         pl.addLayout(hdr_p_row)
+
+        self.ai_account_body = QWidget()
+        body_lay = QVBoxLayout(self.ai_account_body)
+        body_lay.setContentsMargins(0, 0, 0, 0)
+        body_lay.setSpacing(6)
 
         acct_grid = QGridLayout()
         acct_grid.setContentsMargins(0, 0, 0, 0)
@@ -4507,13 +4524,13 @@ class UiBuildersMixin:
         acct_grid.addWidget(lbl_m, 1, 0)
         acct_grid.addWidget(self.combo_ai_model, 1, 1)
         acct_grid.addWidget(self.btn_ai_key, 1, 2)
-        pl.addLayout(acct_grid)
+        body_lay.addLayout(acct_grid)
 
         self.chk_ai_attach_view = QCheckBox("Attach Viewport Image")
         self.chk_ai_attach_view.setChecked(True)
         self.chk_ai_attach_view.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.chk_ai_attach_view.setToolTip("Send current viewport snapshot to vision-capable backends")
-        pl.addWidget(self.chk_ai_attach_view)
+        body_lay.addWidget(self.chk_ai_attach_view)
 
         self.chk_ai_auto_director = QCheckBox("Auto-Director (3×)")
         self.chk_ai_auto_director.setChecked(True)
@@ -4521,12 +4538,13 @@ class UiBuildersMixin:
         self.chk_ai_auto_director.setToolTip(
             "Automatically inspect the updated viewport and refine up to 3 rounds (single-step Undo, stop anytime)"
         )
-        pl.addWidget(self.chk_ai_auto_director)
+        body_lay.addWidget(self.chk_ai_auto_director)
 
         self.lbl_ai_status = QLabel("Checking free & subscription backends...")
         self.lbl_ai_status.setObjectName("MutedLabel")
         self.lbl_ai_status.setWordWrap(True)
-        pl.addWidget(self.lbl_ai_status)
+        body_lay.addWidget(self.lbl_ai_status)
+        pl.addWidget(self.ai_account_body)
         lay.addWidget(prov_card)
 
         # Proactive Structure Findings Card (local <50 ms semantic CN/defect/adsorbate scan, 0 tokens)

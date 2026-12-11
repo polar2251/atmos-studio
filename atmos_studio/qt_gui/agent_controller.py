@@ -288,6 +288,7 @@ class AgentControllerMixin:
             self.btn_ai_login.show()
             self.btn_ai_login.setEnabled(False)
             self.btn_ai_key.hide()
+            self._update_ai_account_summary()
             return
         self.combo_ai_provider.setToolTip(prov.quota_hint or "Select Studio Agent backend")
         if not prov.installed:
@@ -320,6 +321,49 @@ class AgentControllerMixin:
                 self.lbl_ai_status.setText(f"{msg_top}\n{prov.quota_hint}".strip())
             else:
                 self.lbl_ai_status.setText((prov.quota_hint or prov.install_hint).strip())
+        self._update_ai_account_summary()
+
+    def _update_ai_account_summary(self) -> None:
+        lbl = getattr(self, "lbl_ai_account_summary", None)
+        if lbl is None:
+            return
+        prov = self._current_ai_provider()
+        model = self.combo_ai_model.currentText().strip() if hasattr(self, "combo_ai_model") else ""
+        if model == "Extra models...":
+            model = ""
+        if prov is None:
+            lbl.setText("Not configured")
+            self._set_ai_status_state(lbl, "")
+            return
+        if prov.authenticated:
+            text = f"● {model}" if model else f"● {prov.label}"
+            lbl.setText(text)
+            lbl.setToolTip(f"{prov.label} ({model or prov.default_model}) — Ready")
+            self._set_ai_status_state(lbl, "ok")
+        else:
+            lbl.setText("Sign in needed")
+            lbl.setToolTip(f"{prov.label} — Click ACCOUNT to expand and sign in")
+            self._set_ai_status_state(lbl, "")
+
+    def _set_ai_account_expanded(self, expanded: bool, *, persist: bool = True) -> None:
+        exp = bool(expanded)
+        self._ai_account_expanded = exp
+        hdr = getattr(self, "lbl_ai_account_hdr", None)
+        if hdr is not None:
+            hdr.setText("▾  ACCOUNT" if exp else "▸  ACCOUNT")
+        body = getattr(self, "ai_account_body", None)
+        if body is not None:
+            body.setVisible(exp)
+        card_lay = getattr(self, "_ai_account_card_layout", None)
+        if card_lay is not None:
+            card_lay.setSpacing(6 if exp else 0)
+            card_lay.setContentsMargins(6, 8 if exp else 5, 6, 8 if exp else 5)
+        self._update_ai_account_summary()
+        lbl_sum = getattr(self, "lbl_ai_account_summary", None)
+        if lbl_sum is not None:
+            lbl_sum.setVisible(not exp)
+        if persist and hasattr(self, "_save_qsettings"):
+            self._save_qsettings()
 
     def _add_extra_models_for_provider(
         self,
@@ -352,6 +396,7 @@ class AgentControllerMixin:
             self.combo_ai_model.setCurrentIndex(0)
         self._custom_ai_models[f"_last:{prov.id}"] = self.combo_ai_model.currentText()
         self.combo_ai_model.blockSignals(False)
+        self._update_ai_account_summary()
 
     def _open_extra_models_dialog(self, prov: AiProviderInfo, prev_val: str) -> None:
         dlg = QDialog(self)
@@ -431,6 +476,7 @@ class AgentControllerMixin:
         if sel != "Extra models...":
             if sel:
                 self._custom_ai_models[f"_last:{prov.id}"] = sel
+            self._update_ai_account_summary()
             return
         prev_val = self._custom_ai_models.get(f"_last:{prov.id}") or prov.default_model or (
             prov.available_models[0] if prov.available_models else "auto"

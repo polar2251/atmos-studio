@@ -5289,6 +5289,19 @@ class TestQtGui(unittest.TestCase):
                 win.chk_ai_attach_view.geometry().top(),
                 win.lbl_ai_status.geometry().top(),
             )
+            # Collapsing ACCOUNT hides body, shows compact summary, and re-expanding restores it
+            self.assertTrue(win.ai_account_body.isVisible())
+            self.assertTrue(win.lbl_ai_account_summary.isHidden())
+            win.lbl_ai_account_hdr.click()
+            self.app.processEvents()
+            self.assertTrue(win.ai_account_body.isHidden())
+            self.assertFalse(win.lbl_ai_account_summary.isHidden())
+            self.assertIn("▸", win.lbl_ai_account_hdr.text())
+            win.lbl_ai_account_hdr.click()
+            self.app.processEvents()
+            self.assertFalse(win.ai_account_body.isHidden())
+            self.assertTrue(win.lbl_ai_account_summary.isHidden())
+            self.assertIn("▾", win.lbl_ai_account_hdr.text())
 
             # 5. Excel-like 4-column Cartesian & Fractional coordinate table in Selection tab
             win.atom_list.set_atoms(
