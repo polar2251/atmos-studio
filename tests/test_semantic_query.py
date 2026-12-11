@@ -199,6 +199,13 @@ class TestSemanticQuery(unittest.TestCase):
         self.assertIn("CoN4", findings[0]["title"])
         self.assertEqual(len(findings[0]["indices"]), 5)  # 1 Co + 4 N
 
+        # Korean profile localizes Findings, Guide Me options, and prompt_hint end-to-end
+        ko_cards = build_guided_proposals(neutral, profile={"language": "ko"})
+        self.assertIn("활성 금속 중심 CoN4", ko_cards[0]["options"][0]["label"])
+        self.assertIn("강조", ko_cards[0]["options"][0]["prompt_hint"])
+        self.assertIn("논문용 흰 배경", ko_cards[1]["options"][0]["label"])
+        self.assertIn("단일 고품질 뷰", ko_cards[2]["options"][0]["label"])
+
 
 if __name__ == "__main__":
     unittest.main()

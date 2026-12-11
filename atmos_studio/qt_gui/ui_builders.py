@@ -5492,6 +5492,8 @@ class UiBuildersMixin:
             if profile_path is not None or getattr(self, "_prompt_missing_blender", False):
                 save_research_profile(prof, target_path=profile_path)
             self._cached_research_profile = prof
+            if hasattr(self, "_refresh_agent_findings"):
+                self._refresh_agent_findings()
             if hasattr(self, "lbl_status"):
                 self._flash_status("Saved Research Profile & AI memory", 2200)
             dlg.accept()

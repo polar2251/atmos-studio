@@ -675,8 +675,10 @@ def analyze_structure_semantics(
     neutral: dict[str, Any] | None,
     *,
     selected: Sequence[int] | None = None,
+    language: str = "auto",
 ) -> dict[str, Any]:
     """Inspect an atomic structure and generate compact stats + proactive Findings proposals."""
+    is_ko = str(language or "auto").strip().lower() == "ko"
     if not isinstance(neutral, dict) or not neutral.get("symbols"):
         return {
             "sys_class": "other",
@@ -719,15 +721,24 @@ def analyze_structure_semantics(
         ]
         if len(ads) == 2:
             acts.append({"action": "set_annotations", "items": [{"kind": "distance", "indices": [ads[0], ads[1]]}]})
-        title_ads = (
-            f"Adsorbate {ads_formula} + isosurface ({len(ads)} atoms)"
-            if has_volumetric
-            else f"Surface adsorbate {ads_formula} ({len(ads)} atoms)"
-        )
+        if is_ko:
+            title_ads = (
+                f"흡착물 {ads_formula} + 등치면 ({len(ads)}원자)"
+                if has_volumetric
+                else f"표면 흡착물 {ads_formula} ({len(ads)}원자)"
+            )
+            detail_ads = "흡착물과 결합 인접 원자를 Ball-and-Stick으로 강조하고 하부 슬랩을 부드럽게 페이드합니다."
+        else:
+            title_ads = (
+                f"Adsorbate {ads_formula} + isosurface ({len(ads)} atoms)"
+                if has_volumetric
+                else f"Surface adsorbate {ads_formula} ({len(ads)} atoms)"
+            )
+            detail_ads = "Spotlight adsorbate & binding neighbors in Ball-and-Stick, fade subsurface slab gently."
         ads_finding = {
             "id": "adsorbate_active_site",
             "title": title_ads,
-            "detail": "Spotlight adsorbate & binding neighbors in Ball-and-Stick, fade subsurface slab gently.",
+            "detail": detail_ads,
             "query": ads_shell_q,
             "indices": ads_shell,
             "core_indices": ads,
@@ -753,8 +764,16 @@ def analyze_structure_semantics(
             defect_acts.append({"action": "set_element_colors", "indices": defects, "color": "#2B8C9E"})
         defect_finding = {
             "id": "undercoordinated_defects",
-            "title": f"{len(defects)} undercoordinated {top_el} site(s) (CN < {mode_c})",
-            "detail": f"Highlight {top_cnt} undercoordinated {top_el} + 2.6 A coordination shell, fade bulk to 25%.",
+            "title": (
+                f"저배위 {top_el} 결함 사이트 {len(defects)}개 (CN < {mode_c})"
+                if is_ko
+                else f"{len(defects)} undercoordinated {top_el} site(s) (CN < {mode_c})"
+            ),
+            "detail": (
+                f"저배위 {top_el} {top_cnt}개와 2.6 Å 배위 껍질을 강조하고 벌크를 25%로 페이드합니다."
+                if is_ko
+                else f"Highlight {top_cnt} undercoordinated {top_el} + 2.6 A coordination shell, fade bulk to 25%."
+            ),
             "query": shell_q,
             "indices": shell_idxs,
             "core_indices": defects,
@@ -782,8 +801,16 @@ def analyze_structure_semantics(
             m_elems_csv = ",".join(sorted(m_counts.keys()))
             active_metal_finding = {
                 "id": "active_metal_center",
-                "title": f"Active metal center {motif} ({len(active_metals)} metal + {len(coord_ligands)} ligands)",
-                "detail": f"Spotlight {motif} coordination site in Ball-and-Stick and gently fade support to 35%.",
+                "title": (
+                    f"활성 금속 중심 {motif} (금속 {len(active_metals)} + 배위 {len(coord_ligands)}원자)"
+                    if is_ko
+                    else f"Active metal center {motif} ({len(active_metals)} metal + {len(coord_ligands)} ligands)"
+                ),
+                "detail": (
+                    f"{motif} 배위 활성점을 Ball-and-Stick으로 강조하고 지지체를 35%로 부드럽게 페이드합니다."
+                    if is_ko
+                    else f"Spotlight {motif} coordination site in Ball-and-Stick and gently fade support to 35%."
+                ),
                 "query": f"within(elem={m_elems_csv}, 2.4)",
                 "indices": core_shell,
                 "core_indices": active_metals,
@@ -828,8 +855,16 @@ def analyze_structure_semantics(
                 findings.append(
                     {
                         "id": "force_spikes",
-                        "title": f"{len(hot)} high-force atom(s) (max {f_max:.2f} eV/A)",
-                        "detail": "Enable force vector arrows colored by magnitude and highlight high-force sites.",
+                        "title": (
+                            f"고힘(Force) 원자 {len(hot)}개 (최대 {f_max:.2f} eV/Å)"
+                            if is_ko
+                            else f"{len(hot)} high-force atom(s) (max {f_max:.2f} eV/A)"
+                        ),
+                        "detail": (
+                            "힘 벡터 화살표를 크기별 색상으로 켜고 큰 힘이 걸린 원자를 강조합니다."
+                            if is_ko
+                            else "Enable force vector arrows colored by magnitude and highlight high-force sites."
+                        ),
                         "query": f"force>={thresh:.2f}",
                         "indices": hot,
                         "core_indices": hot,
@@ -851,8 +886,16 @@ def analyze_structure_semantics(
         findings.append(
             {
                 "id": "oxide_polyhedra_sites",
-                "title": f"Oxide polyhedra + {len(uniq_sites)} Wyckoff site classes",
-                "detail": "Show coordination polyhedra with journal white backdrop and scale bar.",
+                "title": (
+                    f"산화물 다면체 + Wyckoff 사이트 {len(uniq_sites)}종"
+                    if is_ko
+                    else f"Oxide polyhedra + {len(uniq_sites)} Wyckoff site classes"
+                ),
+                "detail": (
+                    "배위 다면체를 켜고 논문용 흰 배경과 스케일 바를 적용합니다."
+                    if is_ko
+                    else "Show coordination polyhedra with journal white backdrop and scale bar."
+                ),
                 "query": "all",
                 "indices": list(range(n)),
                 "core_indices": [],
@@ -875,8 +918,16 @@ def analyze_structure_semantics(
         findings.append(
             {
                 "id": "surface_top_layers",
-                "title": f"Top 2 surface layers ({len(top2)}/{n} atoms across {len(slab_layers)} layers)",
-                "detail": "Isolate top 2 surface layers (plus any adsorbate) and fade subsurface bulk to 25%.",
+                "title": (
+                    f"상단 표면 2층 ({len(top2)}/{n}원자, 총 {len(slab_layers)}층)"
+                    if is_ko
+                    else f"Top 2 surface layers ({len(top2)}/{n} atoms across {len(slab_layers)} layers)"
+                ),
+                "detail": (
+                    "상단 2개 표면층(흡착물 포함)을 강조하고 하부 벌크를 25%로 페이드합니다."
+                    if is_ko
+                    else "Isolate top 2 surface layers (plus any adsorbate) and fade subsurface bulk to 25%."
+                ),
                 "query": "top_layers=2",
                 "indices": top2,
                 "core_indices": top2,
@@ -898,6 +949,7 @@ def analyze_structure_semantics(
     }
     return {
         "sys_class": sys_class,
+        "language": "ko" if is_ko else "en",
         "atom_count": n,
         "by_element_cn": cn_data["by_element_cn"],
         "mode_cn": cn_data["mode_cn"],
@@ -915,10 +967,14 @@ def build_guided_proposals(
     semantics: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Build 2-3 instant Grill-Me multiple-choice decision cards tailored to structure + Research Profile."""
-    sem = semantics if isinstance(semantics, dict) else analyze_structure_semantics(neutral, selected=selected)
     prof = profile if isinstance(profile, dict) else {}
     target_journal = str(prof.get("target_journal") or "").strip()
-    is_korean = str(prof.get("language") or "auto").strip().lower() == "ko"
+    lang = str(prof.get("language") or "auto").strip().lower()
+    is_korean = lang == "ko"
+    if isinstance(semantics, dict) and (not is_korean or semantics.get("language") == "ko"):
+        sem = semantics
+    else:
+        sem = analyze_structure_semantics(neutral, selected=selected, language=lang)
 
     # Step 1: Scientific Focus
     focus_opts: list[dict[str, Any]] = []
@@ -930,7 +986,11 @@ def build_guided_proposals(
                 "detail": f["detail"],
                 "recommended": bool(f.get("recommended", False)),
                 "actions": list(f.get("actions", [])),
-                "prompt_hint": f"Focus on {f['title']}: {f['detail']}",
+                "prompt_hint": (
+                    f"{f['title']} 강조 ({f['detail']})"
+                    if is_korean
+                    else f"Focus on {f['title']}: {f['detail']}"
+                ),
             }
         )
     if selected:
@@ -938,13 +998,25 @@ def build_guided_proposals(
             0,
             {
                 "id": "focus_selected",
-                "label": f"Spotlight currently selected {len(selected)} atom(s)",
-                "detail": "Keep selected atoms vivid and fade remaining atoms to 25%.",
+                "label": (
+                    f"현재 선택한 원자 {len(selected)}개 강조"
+                    if is_korean
+                    else f"Spotlight currently selected {len(selected)} atom(s)"
+                ),
+                "detail": (
+                    "선택한 원자를 선명하게 유지하고 나머지 원자를 25%로 페이드합니다."
+                    if is_korean
+                    else "Keep selected atoms vivid and fade remaining atoms to 25%."
+                ),
                 "recommended": True,
                 "actions": [
                     {"action": "set_opacity", "opacity": 0.25, "fade_unselected": True, "show_selection_outline": False},
                 ],
-                "prompt_hint": "Spotlight the currently selected atoms and fade unselected bulk.",
+                "prompt_hint": (
+                    "현재 선택한 원자들을 강조하고 나머지를 부드럽게 페이드해줘."
+                    if is_korean
+                    else "Spotlight the currently selected atoms and fade unselected bulk."
+                ),
             },
         )
         for o in focus_opts[1:]:
@@ -953,11 +1025,19 @@ def build_guided_proposals(
         focus_opts.append(
             {
                 "id": "full_clean",
-                "label": "Full structure overview (clean framing)",
-                "detail": "Show complete structure with balanced scale and clean camera framing.",
+                "label": "전체 구조 깔끔하게 보기" if is_korean else "Full structure overview (clean framing)",
+                "detail": (
+                    "구조 전체가 잘리지 않도록 균형 잡힌 구도로 맞춥니다."
+                    if is_korean
+                    else "Show complete structure with balanced scale and clean camera framing."
+                ),
                 "recommended": True,
                 "actions": [{"action": "set_camera", "fit": True}],
-                "prompt_hint": "Create a clean full-structure overview figure.",
+                "prompt_hint": (
+                    "전체 구조가 깔끔하게 보이는 대표 그림으로 정리해줘."
+                    if is_korean
+                    else "Create a clean full-structure overview figure."
+                ),
             }
         )
 
@@ -995,31 +1075,63 @@ def build_guided_proposals(
     style_opts: list[dict[str, Any]] = [
         {
             "id": "journal_white",
-            "label": f"{journal_tag} White (publication)",
-            "detail": "Clean white backdrop, calm academic contrast, scale bar & axes.",
+            "label": (
+                f"{journal_tag} 논문용 흰 배경"
+                if is_korean
+                else f"{journal_tag} White (publication)"
+            ),
+            "detail": (
+                "깔끔한 흰 배경, 차분한 학술 대비, 스케일 바 및 좌표축 표시."
+                if is_korean
+                else "Clean white backdrop, calm academic contrast, scale bar & axes."
+            ),
             "recommended": not prefer_dark,
             "actions": [journal_act],
-            "prompt_hint": f"Format for {journal_tag} publication on a clean white background with scale bar.",
+            "prompt_hint": (
+                f"{journal_tag} 논문용 깔끔한 흰 배경과 스케일 바로 정리해줘."
+                if is_korean
+                else f"Format for {journal_tag} publication on a clean white background with scale bar."
+            ),
         },
         {
             "id": "studio_dark",
-            "label": "Dark Studio (presentation / slides)",
-            "detail": "Dark studio backdrop, crisp metallic/studio shading, subtle depth fog.",
+            "label": "다크 스튜디오 (발표 / 슬라이드)" if is_korean else "Dark Studio (presentation / slides)",
+            "detail": (
+                "어두운 스튜디오 배경, 선명한 메탈/스튜디오 질감, 은은한 깊이 안개."
+                if is_korean
+                else "Dark studio backdrop, crisp metallic/studio shading, subtle depth fog."
+            ),
             "recommended": prefer_dark,
             "actions": [
                 {"action": "set_display", "backdrop": "Dark", "texture": "Studio", "depth_fog": True, "show_scale_bar": True},
             ],
-            "prompt_hint": "Format for a dark studio presentation slide with crisp lighting and depth cues.",
+            "prompt_hint": (
+                "발표 슬라이드용 다크 스튜디오 스타일로 선명한 조명과 깊이감을 살려줘."
+                if is_korean
+                else "Format for a dark studio presentation slide with crisp lighting and depth cues."
+            ),
         },
         {
             "id": "clone_reference",
-            "label": "Clone a Reference Figure (attach / paste image)",
-            "detail": "Attach a paper screenshot and let Auto-Director reverse-engineer its exact look.",
+            "label": (
+                "레퍼런스 피규어 스타일 복제 (이미지 첨부/붙여넣기)"
+                if is_korean
+                else "Clone a Reference Figure (attach / paste image)"
+            ),
+            "detail": (
+                "논문 피규어 스크린샷을 첨부하면 Auto-Director가 색상·질감·구도를 복제합니다."
+                if is_korean
+                else "Attach a paper screenshot and let Auto-Director reverse-engineer its exact look."
+            ),
             "recommended": False,
             "actions": [],
             "requires_ref_image": True,
             "send_to_ai": True,
-            "prompt_hint": "Match the attached reference figure's exact colors, material finish, lighting, and backdrop.",
+            "prompt_hint": (
+                "첨부한 레퍼런스 피규어의 색상, 재질, 조명, 배경 스타일에 맞춰 복제해줘."
+                if is_korean
+                else "Match the attached reference figure's exact colors, material finish, lighting, and backdrop."
+            ),
         },
     ]
 
@@ -1028,30 +1140,62 @@ def build_guided_proposals(
     output_opts: list[dict[str, Any]] = [
         {
             "id": "single_view",
-            "label": "Single polished view (Auto-Director visual check)",
-            "detail": "Refine framing, occlusion, and contrast automatically in up to 3 visual rounds.",
+            "label": (
+                "단일 고품질 뷰 (Auto-Director 시각 검수)"
+                if is_korean
+                else "Single polished view (Auto-Director visual check)"
+            ),
+            "detail": (
+                "최대 3라운드 시각 자가검수로 구도·가림·대비를 자동 보정합니다."
+                if is_korean
+                else "Refine framing, occlusion, and contrast automatically in up to 3 visual rounds."
+            ),
             "recommended": learned_out not in ("top_side_dual", "multipanel_folder"),
             "actions": [],
             "send_to_ai": True,
-            "prompt_hint": "Verify framing and occlusion visually and refine into one publication-ready view.",
+            "prompt_hint": (
+                "구도와 가림을 시각적으로 점검해 논문 수준의 단일 뷰로 다듬어줘."
+                if is_korean
+                else "Verify framing and occlusion visually and refine into one publication-ready view."
+            ),
         },
         {
             "id": "top_side_dual",
-            "label": "Top + Side dual view (a, b)",
-            "detail": "Compose synchronized top (c) and side oblique panels with shared style.",
+            "label": "Top + Side 2패널 (a, b)" if is_korean else "Top + Side dual view (a, b)",
+            "detail": (
+                "동일 스타일의 상면(c축)과 측면 뷰를 (a), (b) 2패널로 자동 합성합니다."
+                if is_korean
+                else "Compose synchronized top (c) and side oblique panels with shared style."
+            ),
             "recommended": learned_out == "top_side_dual",
             "actions": [],
             "compose_mode": "top_side",
-            "prompt_hint": "Compose a synchronized 2-panel (a) Top + (b) Side figure.",
+            "prompt_hint": (
+                "동일 스타일의 (a) Top + (b) Side 2패널 피규어로 합성해줘."
+                if is_korean
+                else "Compose a synchronized 2-panel (a) Top + (b) Side figure."
+            ),
         },
         {
             "id": "multipanel_folder",
-            "label": "Folder / Trajectory multi-panel (a–d)",
-            "detail": "Filter broken structures, select key frames, and stitch locked-camera panels.",
+            "label": (
+                "폴더 / 궤적 멀티패널 (a–d)"
+                if is_korean
+                else "Folder / Trajectory multi-panel (a–d)"
+            ),
+            "detail": (
+                "이상 구조를 걸러내고 핵심 프레임을 고정 카메라 멀티패널로 합성합니다."
+                if is_korean
+                else "Filter broken structures, select key frames, and stitch locked-camera panels."
+            ),
             "recommended": learned_out == "multipanel_folder",
             "actions": [],
             "compose_mode": "multipanel",
-            "prompt_hint": "Compose a locked-camera multi-panel (a-d) figure from folder or trajectory.",
+            "prompt_hint": (
+                "폴더 또는 궤적에서 핵심 프레임을 뽑아 고정 카메라 (a-d) 멀티패널로 합성해줘."
+                if is_korean
+                else "Compose a locked-camera multi-panel (a-d) figure from folder or trajectory."
+            ),
         },
     ]
 

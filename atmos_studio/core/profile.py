@@ -304,9 +304,9 @@ def format_profile_prompt_block(profile: dict[str, Any] | None) -> str:
         lines.append(f"- Preferred visual style: {str(profile['preferred_style_notes']).strip()}")
     lang = str(profile.get("language") or "auto").strip().lower()
     if lang == "ko":
-        lines.append("- Preferred response language: Korean")
+        lines.append("- Preferred response language: Korean (always reply & write proposals in Korean)")
     elif lang == "en":
-        lines.append("- Preferred response language: English")
+        lines.append("- Preferred response language: English (always reply & write proposals in English)")
     if str(profile.get("custom_instructions") or "").strip():
         lines.append(f"- Standing instructions: {str(profile['custom_instructions']).strip()}")
     learned = summarize_learned_preferences(profile)

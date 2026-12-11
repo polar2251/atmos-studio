@@ -907,7 +907,8 @@ class AgentControllerMixin:
             card.hide()
             return
         try:
-            sem = analyze_structure_semantics(self._structure_cache)
+            prof_lang = str(self._load_active_research_profile().get("language") or "auto").strip().lower()
+            sem = analyze_structure_semantics(self._structure_cache, language=prof_lang)
         except Exception:
             self._last_structure_semantics = None
             card.hide()
@@ -1103,7 +1104,11 @@ class AgentControllerMixin:
                         "actions": acts_to_apply,
                     },
                 )
-                self.ai_chat_box.appendPlainText(f"\n[Guide Me] Applied: {choices_summary}")
+                is_ko = str(self._load_active_research_profile().get("language") or "auto").strip().lower() == "ko"
+                if is_ko:
+                    self.ai_chat_box.appendPlainText(f"\n[Guide Me] 적용 완료: {choices_summary}")
+                else:
+                    self.ai_chat_box.appendPlainText(f"\n[Guide Me] Applied: {choices_summary}")
                 self.btn_ai_keep_turn.show()
                 self.btn_ai_undo_turn.show()
                 self._flash_status("Applied Guide Me proposal (Ctrl+Z to undo)", 2400)
@@ -1115,7 +1120,11 @@ class AgentControllerMixin:
                 self.ai_chat_box.appendPlainText(f"\n[Guide Me Error] {exc}")
             prov = self._current_ai_provider()
             if wants_ai and prov is not None and prov.authenticated and not self._ai_busy:
-                self.send_ai_message(f"Refine this figure based on my choices: {choices_summary}")
+                is_ko = str(self._load_active_research_profile().get("language") or "auto").strip().lower() == "ko"
+                if is_ko:
+                    self.send_ai_message(f"선택한 기준으로 이 그림을 다듬어줘 (한국어로 답변): {choices_summary}")
+                else:
+                    self.send_ai_message(f"Refine this figure based on my choices: {choices_summary}")
             return
 
         if prompt_piece:
