@@ -558,7 +558,7 @@ class AtomicStudioQtWindow(
         self._load_qsettings()
         self._detect_blender_initial()
         if self._prompt_missing_blender:
-            self.load_session_from()
+            self._restore_startup_recent_files()
 
         if initial_input:
             self.open_path(initial_input, style_override=initial_style, view_override=initial_view)
@@ -901,10 +901,10 @@ class AtomicStudioQtWindow(
                     pass
         if self._prompt_missing_blender:
             self.save_session_to()
-        try:
-            self._save_qsettings()
-        except Exception:
-            pass
+            try:
+                self._save_qsettings()
+            except Exception:
+                pass
         self._ai_login_watch_id += 1
         self._ai_req_seq += 1
         if self._ai_cancel_event is not None:

@@ -228,6 +228,28 @@ class TestDirectorAndAgentUi(unittest.TestCase):
             opt_btn = win._proposal_option_buttons[0]
             self.assertTrue(opt_btn.hasHeightForWidth())
             self.assertIn("Top + Side", opt_btn.toolTip())
+
+            # 8. Long @sel angle pill + FINDINGS + Proposal card must never clip or overflow Agent tab horizontally
+            win.resize(1024, 768)
+            win.tabs.setCurrentIndex(3)
+            win._sync_agent_sel_chip(
+                {
+                    "count": 3,
+                    "indices": [0, 1, 2],
+                    "pill_text": "@sel · Pt59,C65,O66 (Angle Pt59–C65–O66: 180.00deg (1.850, 1.150 A))",
+                }
+            )
+            _ensure_qapp().processEvents()
+            scroll = win.tabs.widget(3)
+            inner = scroll.widget()
+            vp_w = scroll.viewport().width()
+            self.assertLessEqual(
+                inner.minimumSizeHint().width(),
+                vp_w,
+                f"Agent tab overflowed with long @sel pill: min_w={inner.minimumSizeHint().width()} > vp_w={vp_w}",
+            )
+            self.assertFalse(scroll.horizontalScrollBar().isVisible())
+            self.assertIn("180.00deg", win.btn_ai_sel_chip.toolTip())
         finally:
             win.close()
 

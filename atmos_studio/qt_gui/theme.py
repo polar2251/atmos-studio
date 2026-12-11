@@ -266,6 +266,7 @@ QPushButton#AgentSelChip {{
     border: 1px solid rgba(43, 140, 158, 125);
     border-radius: {t["r_sm"]}px;
     padding: 2px 8px;
+    text-align: left;
 }}
 
 QPushButton[spatial_close="true"] {{

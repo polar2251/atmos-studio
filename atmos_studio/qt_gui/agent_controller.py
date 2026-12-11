@@ -800,8 +800,11 @@ class AgentControllerMixin:
             else:
                 row.hide()
                 return
-        btn.setText(str(anchor.get("pill_text") or "@sel"))
+        raw_pill = str(anchor.get("pill_text") or "@sel").strip()
+        disp_pill = raw_pill if len(raw_pill) <= 36 else (raw_pill[:35].rstrip() + "…")
+        btn.setText(disp_pill)
         btn.setToolTip(
+            f"{raw_pill}\n"
             "Selected atoms are automatically sent to Studio Agent as context (click to copy compact @sel tag)"
         )
         row.show()

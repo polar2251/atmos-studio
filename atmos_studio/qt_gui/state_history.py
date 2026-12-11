@@ -200,7 +200,8 @@ class StateHistoryMixin:
         if self._structure_cache is not None:
             self._rebuild_viewport(reset_camera=False, trigger_preview=True)
         if persist:
-            self.save_session_to()
+            if getattr(self, "_prompt_missing_blender", False):
+                self.save_session_to()
             self._save_qsettings()
         self._flash_status("Settings applied")
 
@@ -383,6 +384,17 @@ class StateHistoryMixin:
         if data:
             self.apply_session_dict(data)
         return data
+
+    def _restore_startup_recent_files(self, path: Path | None = None) -> None:
+        """Restore only recent_files on fresh app launch so stale per-scene visual edits never leak."""
+        data = _win_attr("load_gui_session", load_gui_session)(path=path)
+        if not isinstance(data, dict):
+            return
+        rec = data.get("recent_files")
+        if isinstance(rec, list):
+            for rp_item in reversed(rec[:8]):
+                if isinstance(rp_item, str) and rp_item.strip():
+                    self._add_recent_file(rp_item.strip())
 
     @staticmethod
     def _parse_qsettings_bool(val: Any, default: bool) -> bool:
