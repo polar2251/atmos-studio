@@ -892,6 +892,7 @@ class AgentControllerMixin:
 
     def _refresh_agent_findings(self) -> None:
         """Scan loaded structure locally (<50 ms, 0 tokens) and populate 1-click Structure Findings chips."""
+        self._pending_post_ai_compose = []
         card = getattr(self, "ai_findings_card", None)
         lay = getattr(self, "ai_findings_list_layout", None)
         if card is None or lay is None:
@@ -1088,10 +1089,23 @@ class AgentControllerMixin:
         wants_ai = bool(getattr(self, "_guided_needs_ai", False) or opt.get("send_to_ai"))
         self._dismiss_proposal_card()
 
+        prov = self._current_ai_provider()
+        will_send_ai = bool(wants_ai and prov is not None and prov.authenticated and not self._ai_busy)
+        deferred_compose_acts: list[dict[str, Any]] = []
+        if will_send_ai:
+            immediate_non_compose: list[dict[str, Any]] = []
+            for a_item in acts_to_apply:
+                if str(a_item.get("action") or "").strip().lower() == "compose_panels":
+                    deferred_compose_acts.append(a_item)
+                else:
+                    immediate_non_compose.append(a_item)
+            acts_to_apply = immediate_non_compose
+        self._pending_post_ai_compose = list(deferred_compose_acts)
+
         if acts_to_apply:
             try:
                 before_g = self._capture_undo_state() if self._structure_cache is not None else None
-                applied_g = self.apply_ai_actions(acts_to_apply, record_undo=True, trigger_preview=True)
+                applied_g = self.apply_ai_actions(acts_to_apply, record_undo=True, trigger_preview=not will_send_ai)
                 after_g = self._capture_undo_state() if self._structure_cache is not None else None
                 diff_g = compute_state_diff_summary(before_g, after_g) if (before_g and after_g) else ""
                 self._log_agent_event(
@@ -1113,18 +1127,26 @@ class AgentControllerMixin:
                 self.btn_ai_undo_turn.show()
                 self._flash_status("Applied Guide Me proposal (Ctrl+Z to undo)", 2400)
             except Exception as exc:
+                self._pending_post_ai_compose = []
                 self._log_agent_event(
                     "error",
                     {"source": "guide_me", "prompt": choices_summary, "error": str(exc), "actions": acts_to_apply},
                 )
                 self.ai_chat_box.appendPlainText(f"\n[Guide Me Error] {exc}")
-            prov = self._current_ai_provider()
-            if wants_ai and prov is not None and prov.authenticated and not self._ai_busy:
+            if will_send_ai:
                 is_ko = str(self._load_active_research_profile().get("language") or "auto").strip().lower() == "ko"
                 if is_ko:
                     self.send_ai_message(f"선택한 기준으로 이 그림을 다듬어줘 (한국어로 답변): {choices_summary}")
                 else:
                     self.send_ai_message(f"Refine this figure based on my choices: {choices_summary}")
+            return
+
+        if will_send_ai and (choices_summary or prompt_piece):
+            is_ko = str(self._load_active_research_profile().get("language") or "auto").strip().lower() == "ko"
+            if is_ko:
+                self.send_ai_message(f"선택한 기준으로 이 그림을 다듬어줘 (한국어로 답변): {choices_summary or prompt_piece}")
+            else:
+                self.send_ai_message(choices_summary or prompt_piece)
             return
 
         if prompt_piece:
@@ -1314,6 +1336,7 @@ class AgentControllerMixin:
         self._ai_busy = False
         had_partial = self._director_active and self._director_applied_total > 0
         self._director_active = False
+        self._pending_post_ai_compose = []
         if had_partial and self._structure_cache is not None:
             self._record_history_snapshot()
             self._request_blender_preview()
@@ -1371,6 +1394,7 @@ class AgentControllerMixin:
         if err:
             was_partial = self._director_active and self._director_applied_total > 0
             self._director_active = False
+            self._pending_post_ai_compose = []
             if was_partial and self._structure_cache is not None:
                 self._record_history_snapshot()
                 self._request_blender_preview()
@@ -1574,6 +1598,12 @@ class AgentControllerMixin:
         self.ai_chat_box.appendPlainText(f"Agent: {reply}{done_tag}{diff_note}{action_err_note}")
         if proposal_card is not None:
             self._show_proposal_card(proposal_card, step_label="AI PROPOSAL")
+        else:
+            post_compose = list(getattr(self, "_pending_post_ai_compose", []) or [])
+            self._pending_post_ai_compose = []
+            if post_compose and not stale_struct and self._structure_cache is not None:
+                for cmp_act in post_compose:
+                    self._run_compose_panels_action(cmp_act)
         self.lbl_status.setText(
             f"Agent applied {self._director_applied_total} studio change(s)"
             if self._director_applied_total > 0
@@ -1890,6 +1920,7 @@ class AgentControllerMixin:
         pending_render = False
         pending_top_side = False
         pending_copy = False
+        pending_compose_actions: list[dict[str, Any]] = []
         pending_raw_cli: list[list[str]] = []
         spotlight_alphas: list[float] | None = None
         post_orbit: tuple[float, float] | None = None
@@ -2467,62 +2498,9 @@ class AgentControllerMixin:
                     applied += 1
 
                 elif kind == "compose_panels":
-                    src_spec = str(act.get("source") or "current_top_side").strip()
-                    in_p_str = extract_input_path(self.entry_input.text()) if hasattr(self, "entry_input") else ""
-                    out_spec = str(act.get("out") or "").strip()
-                    dark_bg = bool(act.get("dark", self._is_dark_backdrop()))
-                    title_txt = str(act.get("title") or "").strip()
-                    style_cur = self._resolve_style_dict(for_dark_bg=dark_bg) if self._structure_cache is not None else None
-                    if src_spec.lower() in ("current_top_side", "top_side") and self._structure_cache is not None:
-                        out_p = Path(out_spec).expanduser() if out_spec else (
-                            Path(in_p_str).with_name(f"{Path(in_p_str).stem}_top_side.png")
-                            if in_p_str
-                            else Path(self._preview_tmp_dir.name) / "composed_top_side.png"
-                        )
-                        res_cmp = compose_top_side_figure(
-                            self._structure_cache,
-                            out_path=out_p,
-                            style=style_cur,
-                            dark_backdrop=dark_bg,
-                            title=title_txt or None,
-                        )
-                        saved_cmp = str(res_cmp["out_path"])
-                        self._log_agent_event("compose_panels", {"source": "current_top_side", "out_path": saved_cmp})
-                        if hasattr(self, "ai_chat_box"):
-                            self.ai_chat_box.appendPlainText(f"[Compose] Saved Top+Side figure -> {saved_cmp}")
-                        self._flash_status(f"Composed Top+Side figure -> {Path(saved_cmp).name}", 3000)
-                        applied += 1
-                    else:
-                        src_raw_resolved = src_spec if (src_spec and src_spec.lower() != "current") else in_p_str
-                        if not src_raw_resolved:
-                            continue
-                        src_p = Path(src_raw_resolved).expanduser()
-                        if src_p.exists():
-                            out_p = Path(out_spec).expanduser() if out_spec else (
-                                (src_p.parent if src_p.is_file() else src_p) / f"{src_p.stem}_panels.png"
-                            )
-                            grid_arg = str(act.get("grid") or "auto").strip().lower()
-                            res_cmp = compose_multipanel_figure(
-                                src_p,
-                                out_path=out_p,
-                                n_panels=int(act.get("n_panels", 4) or 4),
-                                grid=None if grid_arg == "auto" else grid_arg,
-                                style=style_cur,
-                                view_preset=str(act.get("view") or self._view_preset_value or "iso"),
-                                dark_backdrop=dark_bg,
-                                title=title_txt or None,
-                            )
-                            saved_cmp = str(res_cmp["out_path"])
-                            self._log_agent_event(
-                                "compose_panels",
-                                {"source": str(src_p), "out_path": saved_cmp, "panels": len(res_cmp["panels"])},
-                            )
-                            if hasattr(self, "ai_chat_box"):
-                                self.ai_chat_box.appendPlainText(
-                                    f"[Compose] Saved {len(res_cmp['panels'])}-panel figure -> {saved_cmp}"
-                                )
-                            self._flash_status(f"Composed {len(res_cmp['panels'])}-panel figure -> {Path(saved_cmp).name}", 3000)
-                            applied += 1
+                    # Defer until AFTER _rebuild_viewport, _sync_selection_and_alphas, and _sync_light_sources finish!
+                    pending_compose_actions.append(dict(act))
+                    applied += 1
 
                 elif kind == "update_profile":
                     prof = dict(self._load_active_research_profile())
@@ -2838,7 +2816,7 @@ class AgentControllerMixin:
                 self._sync_dof_state(trigger_blender=False, clear_preview=True)
             if record_undo:
                 self._record_history_snapshot()
-            if trigger_preview:
+            if trigger_preview and not pending_top_side and not pending_render and not pending_compose_actions:
                 self._request_blender_preview()
 
         for cli_argv in pending_raw_cli:
@@ -2856,8 +2834,106 @@ class AgentControllerMixin:
 
         if pending_copy and self._vp_scene is not None:
             self._on_copy_image()
-        if pending_top_side and self._structure_cache is not None:
+        if pending_compose_actions and self._structure_cache is not None:
+            for cmp_act in pending_compose_actions:
+                self._run_compose_panels_action(cmp_act)
+        elif pending_top_side and self._structure_cache is not None:
             self._on_render_top_side_panel()
         elif pending_render and self._structure_cache is not None:
             self._on_render()
         return applied
+
+    def _run_compose_panels_action(self, act: dict[str, Any]) -> None:
+        """Execute a Top+Side or Multi-Panel compose action after scene sync, asynchronously with live preview."""
+        if self._structure_cache is None or getattr(self, "_busy", False):
+            return
+        src_spec = str(act.get("source") or "current_top_side").strip()
+        in_p_str = extract_input_path(self.entry_input.text()) if hasattr(self, "entry_input") else ""
+        out_spec = str(act.get("out") or "").strip()
+        dark_bg = bool(act.get("dark", self._is_dark_backdrop()))
+        title_txt = str(act.get("title") or "").strip()
+        is_top_side = src_spec.lower() in ("current_top_side", "top_side")
+
+        # Unified GUI Top+Side: when Blender is ready and no explicit headless output path override is requested,
+        # use the async high-res Cycles Top+Side pipeline which renders in the background and shows live review_strip!
+        blender_exe = self.entry_blender.text().strip() if hasattr(self, "entry_blender") else ""
+        has_blender = bool(blender_exe and Path(blender_exe).expanduser().is_file())
+        if is_top_side and not out_spec and has_blender and getattr(self, "_prompt_missing_blender", False):
+            self._pending_compose_notify_chat = True
+            self._on_render_top_side_panel()
+            return
+
+        style_cur = self._resolve_style_dict(for_dark_bg=dark_bg)
+        r_scale = round(self.slider_scale.value() / 100.0, 2) if hasattr(self, "slider_scale") else 1.0
+        show_sb = bool(self.chk_scale_bar.isChecked()) if hasattr(self, "chk_scale_bar") else True
+        show_ax = bool(self.chk_show_axes.isChecked()) if hasattr(self, "chk_show_axes") else True
+        show_leg = bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False
+        struct_snap = copy.deepcopy(self._structure_cache)
+
+        if is_top_side:
+            out_p = Path(out_spec).expanduser() if out_spec else (
+                Path(in_p_str).with_name(f"{Path(in_p_str).stem}_top_side.png")
+                if in_p_str
+                else Path(self._preview_tmp_dir.name) / "composed_top_side.png"
+            )
+            self._task_start = time.monotonic()
+            self._pending_compose_notify_chat = True
+            self._set_busy(True, "Composing Top + Side figure...")
+
+            def _worker_ts() -> None:
+                try:
+                    res_cmp = compose_top_side_figure(
+                        struct_snap,
+                        out_path=out_p,
+                        style=style_cur,
+                        dark_backdrop=dark_bg,
+                        title=title_txt or None,
+                        radius_scale=r_scale,
+                        show_scale_bar=show_sb,
+                        show_axes=show_ax,
+                        show_legend=show_leg,
+                    )
+                    self._bridge.panel_done.emit(0, str(res_cmp["out_path"]), "")
+                except Exception as exc:
+                    self._bridge.panel_done.emit(1, str(out_p), str(exc))
+
+            threading.Thread(target=_worker_ts, daemon=True).start()
+            return
+
+        src_raw_resolved = src_spec if (src_spec and src_spec.lower() != "current") else in_p_str
+        if not src_raw_resolved:
+            return
+        src_p = Path(src_raw_resolved).expanduser()
+        if not src_p.exists():
+            return
+        out_p = Path(out_spec).expanduser() if out_spec else (
+            (src_p.parent if src_p.is_file() else src_p) / f"{src_p.stem}_panels.png"
+        )
+        grid_arg = str(act.get("grid") or "auto").strip().lower()
+        n_panels_val = int(act.get("n_panels", 4) or 4)
+        view_val = str(act.get("view") or self._view_preset_value or "iso")
+        self._task_start = time.monotonic()
+        self._pending_compose_notify_chat = True
+        self._set_busy(True, "Composing multi-panel figure...")
+
+        def _worker_mp() -> None:
+            try:
+                res_cmp = compose_multipanel_figure(
+                    src_p,
+                    out_path=out_p,
+                    n_panels=n_panels_val,
+                    grid=None if grid_arg == "auto" else grid_arg,
+                    style=style_cur,
+                    view_preset=view_val,
+                    dark_backdrop=dark_bg,
+                    title=title_txt or None,
+                    radius_scale=r_scale,
+                    show_scale_bar=show_sb,
+                    show_axes=show_ax,
+                    show_legend=show_leg,
+                )
+                self._bridge.panel_done.emit(0, str(res_cmp["out_path"]), "")
+            except Exception as exc:
+                self._bridge.panel_done.emit(1, str(out_p), str(exc))
+
+        threading.Thread(target=_worker_mp, daemon=True).start()

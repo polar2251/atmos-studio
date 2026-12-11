@@ -316,19 +316,31 @@ def compute_coordination_numbers(
             surface_expected_cn = {}
 
     # Undercoordinated defect sites: cations/metals with CN strictly below their expected (bulk or surface) modal CN.
-    # For finite molecules / non-periodic cutouts (e.g. graphene flakes), perimeter C/N/O atoms are NOT crystal defects.
+    # Exclude mobile alkali/alkaline-earth ions (Li, Na, K...) and finite-molecule perimeter C/N/O atoms; also suppress
+    # noisy bulk-wide flags (>25% and >8 atoms of an element) typical of disordered/amorphous MD snapshots.
     is_periodic = bool(cell is not None and pbc is not None and any(bool(x) for x in pbc))
-    defect_indices: list[int] = []
+    raw_defects_by_el: dict[str, list[int]] = {}
+    el_totals = Counter(syms)
     for i, (s, c) in enumerate(zip(syms, cn)):
         mc = surface_expected_cn.get(i, mode_cn.get(s, 0))
         if mc >= 3 and 0 < c < mc:
+            if s in ALKALI_ALKALINE_METALS:
+                continue
             if sys_class == "oxide_crystal":
-                if s not in _ANIONS and s not in ALKALI_ALKALINE_METALS:
-                    defect_indices.append(i)
+                if s not in _ANIONS:
+                    raw_defects_by_el.setdefault(s, []).append(i)
             elif s in METAL_ELEMENTS:
-                defect_indices.append(i)
+                raw_defects_by_el.setdefault(s, []).append(i)
             elif is_periodic and s not in {"H"}:
-                defect_indices.append(i)
+                raw_defects_by_el.setdefault(s, []).append(i)
+
+    defect_indices: list[int] = []
+    for el_k, idx_list in raw_defects_by_el.items():
+        tot_el = max(1, el_totals.get(el_k, len(idx_list)))
+        if len(idx_list) > 8 and (len(idx_list) / float(tot_el)) > 0.25:
+            continue
+        defect_indices.extend(idx_list)
+    defect_indices.sort()
 
     return {
         "cn": cn,
@@ -907,6 +919,20 @@ def analyze_structure_semantics(
             }
         )
     elif len(layers) >= 4:
+        # Only propose top surface layers for actual layered slabs with vacuum along c (never disordered 3D MD boxes!)
+        is_layered_slab = False
+        if bool(neutral.get("has_cell", False)) and neutral.get("cell") is not None:
+            try:
+                c_arr = np.asarray(neutral["cell"], dtype=np.float64).reshape(3, 3)
+                c_len = float(np.linalg.norm(c_arr[2]))
+                z_span = float(np.ptp(pos[:, 2])) if n else 0.0
+                if c_len > 1e-6 and z_span < 0.78 * c_len:
+                    is_layered_slab = True
+            except Exception:
+                is_layered_slab = False
+        elif sys_class in ("slab", "slab_adsorbate"):
+            is_layered_slab = True
+
         ads_set = set(ads)
         slab_pool = [i for i in range(n) if i not in ads_set]
         slab_layers = (
@@ -915,29 +941,30 @@ def analyze_structure_semantics(
             else layers
         )
         top2 = sorted(set(i for lay in slab_layers[-2:] for i in lay) | ads_set)
-        findings.append(
-            {
-                "id": "surface_top_layers",
-                "title": (
-                    f"상단 표면 2층 ({len(top2)}/{n}원자, 총 {len(slab_layers)}층)"
-                    if is_ko
-                    else f"Top 2 surface layers ({len(top2)}/{n} atoms across {len(slab_layers)} layers)"
-                ),
-                "detail": (
-                    "상단 2개 표면층(흡착물 포함)을 강조하고 하부 벌크를 25%로 페이드합니다."
-                    if is_ko
-                    else "Isolate top 2 surface layers (plus any adsorbate) and fade subsurface bulk to 25%."
-                ),
-                "query": "top_layers=2",
-                "indices": top2,
-                "core_indices": top2,
-                "recommended": not bool(findings),
-                "actions": [
-                    {"action": "select_atoms", "mode": "indices", "indices": top2},
-                    {"action": "set_opacity", "opacity": 0.25, "fade_unselected": True, "show_selection_outline": False},
-                ],
-            }
-        )
+        if is_layered_slab and 4 <= len(slab_layers) <= 12 and len(top2) >= max(4, int(n * 0.10)):
+            findings.append(
+                {
+                    "id": "surface_top_layers",
+                    "title": (
+                        f"상단 표면 2층 ({len(top2)}/{n}원자, 총 {len(slab_layers)}층)"
+                        if is_ko
+                        else f"Top 2 surface layers ({len(top2)}/{n} atoms across {len(slab_layers)} layers)"
+                    ),
+                    "detail": (
+                        "상단 2개 표면층(흡착물 포함)을 강조하고 하부 벌크를 25%로 페이드합니다."
+                        if is_ko
+                        else "Isolate top 2 surface layers (plus any adsorbate) and fade subsurface bulk to 25%."
+                    ),
+                    "query": "top_layers=2",
+                    "indices": top2,
+                    "core_indices": top2,
+                    "recommended": not bool(findings),
+                    "actions": [
+                        {"action": "select_atoms", "mode": "indices", "indices": top2},
+                        {"action": "set_opacity", "opacity": 0.25, "fade_unselected": True, "show_selection_outline": False},
+                    ],
+                }
+            )
 
     summary_tokens = {
         "sys_class": sys_class,

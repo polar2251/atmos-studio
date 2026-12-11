@@ -206,6 +206,27 @@ class TestSemanticQuery(unittest.TestCase):
         self.assertIn("논문용 흰 배경", ko_cards[1]["options"][0]["label"])
         self.assertIn("단일 고품질 뷰", ko_cards[2]["options"][0]["label"])
 
+    def test_disordered_3d_md_box_does_not_flag_alkali_defects_or_fake_surface_layers(self) -> None:
+        from pathlib import Path
+        from atmos_studio.convert import read_structure_frames
+
+        md_path = (
+            Path(__file__).resolve().parent.parent
+            / "examples"
+            / "dilab_specimens"
+            / "02_lips_synthesis_md"
+            / "02_lips_synthesis_md.extxyz"
+        )
+        if not md_path.is_file():
+            self.skipTest("02_lips_synthesis_md.extxyz specimen not present")
+        neutral = read_structure_frames(md_path)[0]
+        sem = analyze_structure_semantics(neutral)
+        # Mobile alkali Li ions & disordered 3D MD box must NOT produce fake CN<18 defects or 4-atom surface slices
+        self.assertEqual(sem["summary_tokens"].get("undercoordinated_count"), 0)
+        finding_ids = [f["id"] for f in sem["findings"]]
+        self.assertNotIn("undercoordinated_defects", finding_ids)
+        self.assertNotIn("surface_top_layers", finding_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

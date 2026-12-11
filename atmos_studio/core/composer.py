@@ -250,6 +250,25 @@ def _resolve_grid(n_panels: int, grid: tuple[int, int] | str | None) -> tuple[in
     return (rows, cols)
 
 
+def _auto_slab_crop_z(neutral: dict[str, Any], diag: dict[str, Any] | None = None) -> tuple[float, float] | None:
+    """Return auto z-crop margin for slabs including volumetric .cube slabs with vacuum along c."""
+    sys_cls = str((diag or {}).get("system_class", ""))
+    if sys_cls in ("slab", "slab_adsorbate"):
+        return (2.0, 4.0)
+    if bool(neutral.get("has_cell", False)) and neutral.get("cell") is not None:
+        try:
+            pos = np.asarray(neutral.get("positions", []), dtype=np.float64).reshape(-1, 3)
+            c_arr = np.asarray(neutral["cell"], dtype=np.float64).reshape(3, 3)
+            c_len = float(np.linalg.norm(c_arr[2]))
+            if len(pos) >= 8 and c_len > 1e-6:
+                z_span = float(np.ptp(pos[:, 2]))
+                if z_span < 0.72 * c_len:
+                    return (2.0, 4.0)
+        except Exception:
+            pass
+    return None
+
+
 def _render_locked_panel(
     neutral: dict[str, Any],
     style: dict[str, Any],
@@ -261,6 +280,8 @@ def _render_locked_panel(
     show_scale_bar: bool,
     show_axes: bool,
     crop_z: tuple[float, float] | None = None,
+    radius_scale: float = 1.0,
+    show_legend: bool = False,
 ) -> Image.Image:
     from atmos_studio.viewport3d import ViewportScene, find_coordination_polyhedra
 
@@ -280,13 +301,13 @@ def _render_locked_panel(
     sc = ViewportScene.from_neutral_dict(
         v_neutral,
         style=style,
-        radius_scale=1.0,
+        radius_scale=float(radius_scale),
         bonds_mode=b_mode,
         dark_backdrop=dark_backdrop,
         show_cell=bool((style.get("cell") or {}).get("enabled", True)),
         show_axes=show_axes,
         show_scale_bar=show_scale_bar,
-        show_legend=False,
+        show_legend=bool(show_legend),
         show_measure_overlay=False,
     )
     sc.show_output_mask = False
@@ -325,6 +346,10 @@ def compose_multipanel_figure(
     labels: Sequence[str] | None = None,
     title: str | None = None,
     frame_indices: Sequence[int] | None = None,
+    radius_scale: float = 1.0,
+    show_scale_bar: bool = True,
+    show_axes: bool = True,
+    show_legend: bool = False,
 ) -> dict[str, Any]:
     """Compose a locked-camera, locked-style multi-panel ``(a)-(d)`` journal figure."""
     scanned = collect_panel_candidates(source, filter_ok=filter_ok)
@@ -347,7 +372,7 @@ def compose_multipanel_figure(
 
     first_n = selected[0]["neutral"]
     first_diag = selected[0].get("diagnostics") or diagnose_structure(first_n)
-    auto_crop_z = (2.0, 4.0) if str(first_diag.get("system_class", "")) in ("slab", "slab_adsorbate") else None
+    auto_crop_z = _auto_slab_crop_z(first_n, first_diag)
     cell_ref = first_n.get("cell") if bool(first_n.get("has_cell", False)) else None
     locked_quat = tuple(float(v) for v in quat) if quat is not None else preset_to_quat(view_preset, cell_vecs=cell_ref)
     if ortho_scale is not None and float(ortho_scale) > 0.0:
@@ -359,7 +384,11 @@ def compose_multipanel_figure(
         show_cell_flag = bool((st_clean.get("cell") or {}).get("enabled", True))
         for item in selected:
             tmp_sc = ViewportScene.from_neutral_dict(
-                item["neutral"], style=st_clean, radius_scale=1.0, bonds_mode="none", show_cell=show_cell_flag
+                item["neutral"],
+                style=st_clean,
+                radius_scale=float(radius_scale),
+                bonds_mode="none",
+                show_cell=show_cell_flag,
             )
             tmp_sc.fit_camera(quat=locked_quat, aspect=aspect, crop_z=auto_crop_z)
             max_ortho = max(max_ortho, float(tmp_sc.ortho_scale))
@@ -402,9 +431,11 @@ def compose_multipanel_figure(
             ortho_scale=locked_ortho,
             panel_size=(pw, ph),
             dark_backdrop=dark_backdrop,
-            show_scale_bar=(idx == 0),
-            show_axes=(idx == 0),
+            show_scale_bar=bool(show_scale_bar and idx == 0),
+            show_axes=bool(show_axes and idx == 0),
             crop_z=auto_crop_z,
+            radius_scale=float(radius_scale),
+            show_legend=bool(show_legend and idx == 0),
         )
         sheet.paste(panel_img, (px, py))
         draw.rectangle((px, py, px + pw - 1, py + ph - 1), outline=border_rgb, width=1)
@@ -445,6 +476,10 @@ def compose_top_side_figure(
     panel_size: tuple[int, int] = (540, 540),
     dark_backdrop: bool = False,
     title: str | None = None,
+    radius_scale: float = 1.0,
+    show_scale_bar: bool = True,
+    show_axes: bool = True,
+    show_legend: bool = False,
 ) -> dict[str, Any]:
     """Compose a synchronized 2-panel ``(a) Top View`` + ``(b) Side View`` publication figure."""
     from atmos_studio.viewport3d import ViewportScene, preset_to_quat
@@ -456,15 +491,22 @@ def compose_top_side_figure(
     )
     cell_ref = neutral.get("cell") if bool(neutral.get("has_cell", False)) else None
     diag0 = diagnose_structure(neutral)
-    auto_crop_z = (2.0, 4.0) if str(diag0.get("system_class", "")) in ("slab", "slab_adsorbate") else None
+    auto_crop_z = _auto_slab_crop_z(neutral, diag0)
     q_top = preset_to_quat("c*" if cell_ref is not None else "c", cell_vecs=cell_ref)
     q_side = preset_to_quat("side-oblique", cell_vecs=cell_ref)
 
     pw, ph = max(160, int(panel_size[0])), max(160, int(panel_size[1]))
     aspect = pw / float(ph)
+    show_cell_flag = bool((st_clean.get("cell") or {}).get("enabled", True))
     max_ortho = 4.0
     for q in (q_top, q_side):
-        tmp_sc = ViewportScene.from_neutral_dict(neutral, style=st_clean, radius_scale=1.0, bonds_mode="none")
+        tmp_sc = ViewportScene.from_neutral_dict(
+            neutral,
+            style=st_clean,
+            radius_scale=float(radius_scale),
+            bonds_mode="none",
+            show_cell=show_cell_flag,
+        )
         tmp_sc.fit_camera(quat=q, aspect=aspect, crop_z=auto_crop_z)
         max_ortho = max(max_ortho, float(tmp_sc.ortho_scale))
     max_ortho *= 1.08
@@ -500,9 +542,11 @@ def compose_top_side_figure(
             ortho_scale=max_ortho,
             panel_size=(pw, ph),
             dark_backdrop=dark_backdrop,
-            show_scale_bar=(idx == 0),
-            show_axes=True,
+            show_scale_bar=bool(show_scale_bar and idx == 0),
+            show_axes=bool(show_axes),
             crop_z=auto_crop_z,
+            radius_scale=float(radius_scale),
+            show_legend=bool(show_legend and idx == 0),
         )
         sheet.paste(im, (px, py))
         draw.rectangle((px, py, px + pw - 1, py + ph - 1), outline=border_rgb, width=1)

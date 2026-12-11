@@ -250,6 +250,34 @@ class TestDirectorAndAgentUi(unittest.TestCase):
             )
             self.assertFalse(scroll.horizontalScrollBar().isVisible())
             self.assertIn("180.00deg", win.btn_ai_sel_chip.toolTip())
+
+            # 9. Guide Me / apply_ai_actions defers compose_panels until AFTER opacity & selection sync,
+            #    runs asynchronously off UI thread, and displays preview + review_strip on completion!
+            with tempfile.TemporaryDirectory(prefix="atmos_ts_gui_") as td:
+                ts_out = Path(td) / "gui_top_side.png"
+                captured_alphas: list[list[float]] = []
+
+                orig_compose_ts = __import__("atmos_studio.core.composer", fromlist=["compose_top_side_figure"]).compose_top_side_figure
+
+                def _spy_compose_ts(struct_d, *args, **kwargs):
+                    captured_alphas.append(list(struct_d.get("alphas") or []))
+                    return orig_compose_ts(struct_d, *args, **kwargs)
+
+                with mock.patch("atmos_studio.qt_gui.agent_controller.compose_top_side_figure", side_effect=_spy_compose_ts):
+                    win.apply_ai_actions(
+                        [
+                            {"action": "select_atoms", "mode": "indices", "indices": [0]},
+                            {"action": "set_opacity", "opacity": 0.35, "fade_unselected": True, "show_selection_outline": False},
+                            {"action": "set_display", "backdrop": "White"},
+                            {"action": "compose_panels", "source": "current_top_side", "out": str(ts_out)},
+                        ],
+                        record_undo=True,
+                        trigger_preview=False,
+                    )
+                    self.assertTrue(_wait_until(lambda: not win._busy and ts_out.is_file(), timeout_s=10.0))
+                self.assertTrue(captured_alphas and any(abs(a - 0.35) < 0.02 for a in captured_alphas[0]))
+                self.assertTrue(getattr(win, "_review_active", False))
+                self.assertIn("[Compose] Saved panel figure", win.ai_chat_box.toPlainText())
         finally:
             win.close()
 
