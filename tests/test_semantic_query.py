@@ -144,6 +144,37 @@ class TestSemanticQuery(unittest.TestCase):
         rec_dark = next(o for o in cards_dark[1]["options"] if o.get("recommended"))
         self.assertEqual(rec_dark["id"], "studio_dark")
 
+    def test_periodic_volumetric_slab_has_no_false_defects_and_prioritizes_adsorbate(self) -> None:
+        from pathlib import Path
+        from atmos_studio.convert import read_structure_frames
+
+        cube_path = (
+            Path(__file__).resolve().parent.parent
+            / "examples"
+            / "dilab_specimens"
+            / "04_co_pt111_chgdiff"
+            / "04_co_pt111_chgdiff.cube"
+        )
+        if not cube_path.is_file():
+            self.skipTest("04_co_pt111_chgdiff.cube specimen not present")
+        neutral = read_structure_frames(cube_path)[0]
+        sem = analyze_structure_semantics(neutral)
+        # Inferred lateral PBC gives exact bulk CN=12 and zero false-positive flat-surface defects
+        self.assertEqual(sem["mode_cn"].get("Pt"), 12)
+        self.assertEqual(sem["summary_tokens"].get("undercoordinated_count"), 0)
+        findings = sem["findings"]
+        self.assertTrue(findings)
+        self.assertEqual(findings[0]["id"], "adsorbate_active_site")
+        self.assertTrue(findings[0]["recommended"])
+        # Default publication actions must not inject neon atom light halos
+        for f in findings:
+            for act in f.get("actions", []):
+                self.assertNotEqual(act.get("action"), "set_light_source")
+        # Top-layers finding includes slab layers + adsorbate, not just 2 adsorbate atoms
+        top_f = next((f for f in findings if f["id"] == "surface_top_layers"), None)
+        self.assertIsNotNone(top_f)
+        self.assertGreaterEqual(len(top_f["indices"]), 20)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -334,6 +334,20 @@ QPushButton[finding_chip="true"]:hover {{
     color: #F8FAFC;
 }}
 
+QLabel#ChoiceTitleLabel {{
+    background: transparent;
+    color: {PALETTE["text"]};
+    font-size: {t["font_control"]}px;
+    font-weight: 600;
+}}
+
+QLabel#ChoiceDetailLabel {{
+    background: transparent;
+    color: {PALETTE["text_muted"]};
+    font-size: {t["font_badge"]}px;
+    font-weight: 400;
+}}
+
 QFrame#CardGroup {{
     background-color: transparent;
     border: none;

@@ -36,7 +36,9 @@ from PySide6.QtWidgets import (
 from atmos_studio.cli import package_dir
 from atmos_studio.core import (
     AiProviderInfo,
+    agent_log_dir,
     analyze_structure_semantics,
+    append_agent_log,
     build_ai_prompt,
     build_director_critique_prompt,
     build_director_initial_prompt,
@@ -48,11 +50,13 @@ from atmos_studio.core import (
     compose_top_side_figure,
     compute_adsorbate_spotlight_alphas,
     compute_state_diff_summary,
+    current_agent_log_path,
     diagnose_structure,
     discover_ai_providers,
     extract_input_path,
     extract_recommended_alt_model,
     find_neighbor_atoms,
+    format_agent_log_text,
     format_profile_prompt_block,
     JOURNAL_PRESETS,
     launch_provider_login,
@@ -61,9 +65,11 @@ from atmos_studio.core import (
     load_studio_agent_skill,
     MAX_DIRECTOR_ROUNDS,
     normalize_research_profile,
+    open_folder,
     parse_director_actions,
     probe_providers_auth,
     query_atoms,
+    read_recent_agent_logs,
     record_preference_event,
     run_ai_copilot_turn,
     save_ai_key,
@@ -82,6 +88,7 @@ from atmos_studio.elements import (
 )
 from atmos_studio.viewport3d import normalize_annotations_list
 from atmos_studio.qt_gui.state_history import _deep_merge_dict
+from atmos_studio.qt_gui.widgets import WrappingChoiceButton
 
 
 def _win_attr(name: str, default: Any) -> Any:
@@ -826,6 +833,60 @@ class AgentControllerMixin:
         except Exception:
             pass
 
+    def _log_agent_event(self, event_type: str, payload: dict[str, Any] | None = None) -> None:
+        """Persist a Studio Agent activity record to ``~/.atmos/logs/agent_YYYYMMDD.jsonl``."""
+        if not getattr(self, "_prompt_missing_blender", False):
+            return
+        data = dict(payload or {})
+        if "file" not in data:
+            in_p = extract_input_path(self.entry_input.text()) if hasattr(self, "entry_input") else ""
+            if in_p:
+                data["file"] = Path(in_p).name
+        if "atom_count" not in data and isinstance(self._structure_cache, dict):
+            data["atom_count"] = len(self._structure_cache.get("symbols") or [])
+        append_agent_log(event_type, data)
+
+    def _show_agent_log_dialog(self) -> None:
+        """Open a clean dialog inspecting recent Studio Agent JSONL logs & folder path."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Studio Agent Log")
+        dlg.setMinimumSize(520, 420)
+        dlg.resize(640, 520)
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(12, 12, 12, 12)
+        v.setSpacing(8)
+
+        log_path = current_agent_log_path()
+        hdr = QLabel(f"Daily JSONL log file: {log_path}")
+        hdr.setObjectName("MutedLabel")
+        hdr.setWordWrap(True)
+        hdr.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        v.addWidget(hdr)
+
+        viewer = QPlainTextEdit(dlg)
+        viewer.setReadOnly(True)
+        viewer.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        entries = read_recent_agent_logs(limit=80)
+        viewer.setPlainText(format_agent_log_text(entries))
+        v.addWidget(viewer, 1)
+
+        btn_row = QHBoxLayout()
+        btn_open_dir = QPushButton("Open Log Folder")
+        btn_open_dir.clicked.connect(lambda: open_folder(agent_log_dir()))
+        btn_refresh = QPushButton("Refresh")
+        btn_refresh.clicked.connect(
+            lambda: viewer.setPlainText(format_agent_log_text(read_recent_agent_logs(limit=80)))
+        )
+        btn_close = QPushButton("Close")
+        btn_close.setProperty("primary", "true")
+        btn_close.clicked.connect(dlg.accept)
+        btn_row.addWidget(btn_open_dir)
+        btn_row.addWidget(btn_refresh)
+        btn_row.addStretch(1)
+        btn_row.addWidget(btn_close)
+        v.addLayout(btn_row)
+        dlg.exec()
+
     def _refresh_agent_findings(self) -> None:
         """Scan loaded structure locally (<50 ms, 0 tokens) and populate 1-click Structure Findings chips."""
         card = getattr(self, "ai_findings_card", None)
@@ -856,12 +917,10 @@ class AgentControllerMixin:
             card.hide()
             return
         for finding in findings[:3]:
-            btn = QPushButton(f"● {finding['title']}")
+            title_txt = f"● {finding['title']}"
+            tip_txt = f"{finding['title']}\n{finding.get('detail', '')}\nQuery: {finding.get('query', '')}\nClick to highlight in 3D"
+            btn = WrappingChoiceButton(title_txt, "", tooltip=tip_txt)
             btn.setProperty("finding_chip", "true")
-            btn.setMinimumWidth(0)
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            btn.setToolTip(f"{finding.get('detail', '')}\nQuery: {finding.get('query', '')}\nClick to highlight in 3D")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c=False, f=dict(finding): self._apply_finding_spotlight(f))
             lay.addWidget(btn)
             self._ai_finding_buttons.append(btn)
@@ -872,6 +931,14 @@ class AgentControllerMixin:
             return
         acts = finding.get("actions")
         if isinstance(acts, list) and acts:
+            self._log_agent_event(
+                "finding_click",
+                {
+                    "finding_id": finding.get("id", ""),
+                    "title": finding.get("title", ""),
+                    "actions": acts,
+                },
+            )
             self.apply_ai_actions(acts, record_undo=True, trigger_preview=True)
             self._flash_status(f"Highlighted: {finding.get('title', 'finding')}", 2200)
 
@@ -921,17 +988,13 @@ class AgentControllerMixin:
         for idx_o, opt in enumerate(opts):
             is_rec = bool(opt.get("recommended", False))
             prefix = "★ " if is_rec else f"{idx_o + 1}. "
-            lbl_txt = f"{prefix}{opt.get('label', 'Option')}"
+            title_txt = f"{prefix}{opt.get('label', 'Option')}"
             detail = str(opt.get("detail") or "").strip()
-            if detail:
-                lbl_txt = f"{lbl_txt}\n   {detail}"
-            btn = QPushButton(lbl_txt)
+            full_tip = f"{title_txt}\n{detail}" if detail else title_txt
+            btn = WrappingChoiceButton(title_txt, detail, tooltip=full_tip)
             btn.setProperty("proposal_opt", "true")
-            btn.setMinimumWidth(0)
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             if is_rec:
                 btn.setProperty("proposal_rec", "true")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c=False, o=dict(opt): self._on_proposal_option_clicked(o))
             lay.addWidget(btn)
             self._proposal_option_buttons.append(btn)
@@ -993,6 +1056,16 @@ class AgentControllerMixin:
         if isinstance(immediate_acts, list) and immediate_acts:
             self._guided_actions_so_far.extend(copy.deepcopy(immediate_acts))
         label_str = str(opt.get("label") or "").strip()
+        self._log_agent_event(
+            "guide_me_choice",
+            {
+                "step": card_id or "proposal",
+                "option": opt_id or label_str,
+                "label": label_str,
+                "compose_mode": compose_mode,
+                "actions": immediate_acts if isinstance(immediate_acts, list) else [],
+            },
+        )
         prompt_piece = str(opt.get("prompt") or opt.get("prompt_hint") or label_str).strip()
         if prompt_piece:
             self._guided_choices_so_far.append(prompt_piece)
@@ -1013,12 +1086,29 @@ class AgentControllerMixin:
 
         if acts_to_apply:
             try:
-                self.apply_ai_actions(acts_to_apply, record_undo=True, trigger_preview=True)
+                before_g = self._capture_undo_state() if self._structure_cache is not None else None
+                applied_g = self.apply_ai_actions(acts_to_apply, record_undo=True, trigger_preview=True)
+                after_g = self._capture_undo_state() if self._structure_cache is not None else None
+                diff_g = compute_state_diff_summary(before_g, after_g) if (before_g and after_g) else ""
+                self._log_agent_event(
+                    "actions_applied",
+                    {
+                        "source": "guide_me",
+                        "prompt": choices_summary,
+                        "applied": applied_g,
+                        "diff": diff_g,
+                        "actions": acts_to_apply,
+                    },
+                )
                 self.ai_chat_box.appendPlainText(f"\n[Guide Me] Applied: {choices_summary}")
                 self.btn_ai_keep_turn.show()
                 self.btn_ai_undo_turn.show()
                 self._flash_status("Applied Guide Me proposal (Ctrl+Z to undo)", 2400)
             except Exception as exc:
+                self._log_agent_event(
+                    "error",
+                    {"source": "guide_me", "prompt": choices_summary, "error": str(exc), "actions": acts_to_apply},
+                )
                 self.ai_chat_box.appendPlainText(f"\n[Guide Me Error] {exc}")
             prov = self._current_ai_provider()
             if wants_ai and prov is not None and prov.authenticated and not self._ai_busy:
@@ -1174,6 +1264,20 @@ class AgentControllerMixin:
             chosen_model = self._custom_ai_models.get(f"_last:{prov.id}", "").strip() or (prov.default_model or "")
         r_tag = f" [Round {self._director_round}/{MAX_DIRECTOR_ROUNDS}]" if self._director_active else ""
         self.lbl_status.setText(f"Asking {prov.id} ({chosen_model or 'auto'}){r_tag}...")
+        self._ai_req_started_at = time.monotonic()
+        self._log_agent_event(
+            "user_prompt",
+            {
+                "seq": seq,
+                "round": int(self._director_round),
+                "provider": prov.id,
+                "model": chosen_model or prov.default_model,
+                "auto_director": bool(self._director_active),
+                "has_image": bool(img_path),
+                "has_ref": bool(is_side_by_side),
+                "prompt": msg,
+            },
+        )
 
         def worker() -> None:
             reply, actions, err = _win_attr("run_ai_copilot_turn", run_ai_copilot_turn)(
@@ -1229,12 +1333,14 @@ class AgentControllerMixin:
                 "polyhedra": bool(self.chk_polyhedra.isChecked()) if hasattr(self, "chk_polyhedra") else False,
             }
         )
+        self._log_agent_event("user_feedback", {"outcome": "kept"})
         if hasattr(self, "btn_ai_keep_turn"):
             self.btn_ai_keep_turn.hide()
         self._flash_status("Saved preference to local Research Profile memory", 2000)
 
     def _on_ai_undo_turn_clicked(self) -> None:
         self._record_user_preference_event({"director_outcome": "undone"})
+        self._log_agent_event("user_feedback", {"outcome": "undone"})
         self.undo()
         self.btn_ai_undo_turn.hide()
         if hasattr(self, "btn_ai_keep_turn"):
@@ -1279,6 +1385,16 @@ class AgentControllerMixin:
             else:
                 self._ai_alt_model_suggestion = ""
                 self.btn_ai_retry_alt.hide()
+            self._log_agent_event(
+                "ai_response",
+                {
+                    "seq": seq,
+                    "round": int(self._director_round),
+                    "provider": prov.id if prov is not None else "",
+                    "error": str(err),
+                    "elapsed_ms": int((time.monotonic() - getattr(self, "_ai_req_started_at", time.monotonic())) * 1000),
+                },
+            )
             self.ai_chat_box.appendPlainText(f"[Error] {err}")
             self.lbl_status.setText(f"Agent error: {err[:80]}")
             return
@@ -1385,6 +1501,23 @@ class AgentControllerMixin:
             else:
                 diff_note = ""
 
+        self._log_agent_event(
+            "ai_response",
+            {
+                "seq": seq,
+                "round": int(self._director_round),
+                "provider": prov.id if prov is not None else "",
+                "model": self.combo_ai_model.currentText().strip() if hasattr(self, "combo_ai_model") else "",
+                "reply": str(reply or ""),
+                "actions": raw_actions,
+                "applied": applied,
+                "director_done": director_done,
+                "has_proposal": proposal_card is not None,
+                "diff": diff_note.strip(),
+                "error": action_err_note.strip(),
+                "elapsed_ms": int((time.monotonic() - getattr(self, "_ai_req_started_at", time.monotonic())) * 1000),
+            },
+        )
         if user_msg:
             self._ai_chat_history.append(("user", user_msg))
         self._ai_chat_history.append(("assistant", reply))
@@ -2341,7 +2474,11 @@ class AgentControllerMixin:
                             dark_backdrop=dark_bg,
                             title=title_txt or None,
                         )
-                        self._flash_status(f"Composed Top+Side figure -> {Path(res_cmp['out_path']).name}", 3000)
+                        saved_cmp = str(res_cmp["out_path"])
+                        self._log_agent_event("compose_panels", {"source": "current_top_side", "out_path": saved_cmp})
+                        if hasattr(self, "ai_chat_box"):
+                            self.ai_chat_box.appendPlainText(f"[Compose] Saved Top+Side figure -> {saved_cmp}")
+                        self._flash_status(f"Composed Top+Side figure -> {Path(saved_cmp).name}", 3000)
                         applied += 1
                     else:
                         src_raw_resolved = src_spec if (src_spec and src_spec.lower() != "current") else in_p_str
@@ -2363,7 +2500,16 @@ class AgentControllerMixin:
                                 dark_backdrop=dark_bg,
                                 title=title_txt or None,
                             )
-                            self._flash_status(f"Composed {len(res_cmp['panels'])}-panel figure -> {Path(res_cmp['out_path']).name}", 3000)
+                            saved_cmp = str(res_cmp["out_path"])
+                            self._log_agent_event(
+                                "compose_panels",
+                                {"source": str(src_p), "out_path": saved_cmp, "panels": len(res_cmp["panels"])},
+                            )
+                            if hasattr(self, "ai_chat_box"):
+                                self.ai_chat_box.appendPlainText(
+                                    f"[Compose] Saved {len(res_cmp['panels'])}-panel figure -> {saved_cmp}"
+                                )
+                            self._flash_status(f"Composed {len(res_cmp['panels'])}-panel figure -> {Path(saved_cmp).name}", 3000)
                             applied += 1
 
                 elif kind == "update_profile":

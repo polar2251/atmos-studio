@@ -2573,3 +2573,79 @@ class AtomContextPopover(QFrame):
         self.adjustSize()
         self.updateGeometry()
         self.update()
+
+
+class WrappingChoiceButton(QPushButton):
+    """Multi-line word-wrapping clickable choice/chip button with zero horizontal clipping."""
+
+    def __init__(
+        self,
+        title: str,
+        detail: str = "",
+        *,
+        tooltip: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__("", parent)
+        self._title_text = str(title or "").strip()
+        self._detail_text = str(detail or "").strip()
+        self._full_text = (
+            f"{self._title_text}\n{self._detail_text}"
+            if self._detail_text
+            else self._title_text
+        )
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(9, 6, 9, 6)
+        lay.setSpacing(2)
+
+        self.lbl_title = QLabel(self._title_text, self)
+        self.lbl_title.setObjectName("ChoiceTitleLabel")
+        self.lbl_title.setWordWrap(True)
+        self.lbl_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lbl_title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self.lbl_title)
+
+        self.lbl_detail: QLabel | None = None
+        if self._detail_text:
+            self.lbl_detail = QLabel(self._detail_text, self)
+            self.lbl_detail.setObjectName("ChoiceDetailLabel")
+            self.lbl_detail.setWordWrap(True)
+            self.lbl_detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            self.lbl_detail.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            lay.addWidget(self.lbl_detail)
+
+        self.setToolTip(tooltip or self._full_text)
+
+    def text(self) -> str:
+        return self._full_text
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        lay = self.layout()
+        if lay is None:
+            return super().heightForWidth(width)
+        m = lay.contentsMargins()
+        inner_w = max(80, int(width) - m.left() - m.right())
+        h = m.top() + m.bottom()
+        h += max(16, self.lbl_title.heightForWidth(inner_w))
+        if self.lbl_detail is not None:
+            h += lay.spacing() + max(14, self.lbl_detail.heightForWidth(inner_w))
+        return max(28, h)
+
+    def sizeHint(self) -> QSize:
+        w = max(140, self.width() if self.width() > 40 else 220)
+        return QSize(w, self.heightForWidth(w))
+
+    def minimumSizeHint(self) -> QSize:
+        w = max(140, self.width() if self.width() > 40 else 220)
+        return QSize(0, self.heightForWidth(w))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.updateGeometry()

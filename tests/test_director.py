@@ -223,8 +223,42 @@ class TestDirectorAndAgentUi(unittest.TestCase):
                     self.assertTrue(_wait_until(lambda: not win._ai_busy, timeout_s=5.0))
             self.assertFalse(win.ai_proposal_card.isHidden())
             self.assertIn("Pick figure framing", win.lbl_proposal_question.text())
+            # 7. Proposal option button wraps cleanly with full hover tooltip
+            self.assertTrue(win._proposal_option_buttons)
+            opt_btn = win._proposal_option_buttons[0]
+            self.assertTrue(opt_btn.hasHeightForWidth())
+            self.assertIn("Top + Side", opt_btn.toolTip())
         finally:
             win.close()
+
+    def test_agent_jsonl_logger_roundtrip(self) -> None:
+        from atmos_studio.core.agent_log import (
+            append_agent_log,
+            format_agent_log_text,
+            read_recent_agent_logs,
+        )
+
+        with tempfile.TemporaryDirectory(prefix="atmos_alog_") as td:
+            log_dir = Path(td)
+            p = append_agent_log(
+                "user_prompt",
+                {"file": "04_co_pt111_chgdiff.cube", "prompt": "흡착물 CO 강조해줘", "provider": "gemini"},
+                log_dir=log_dir,
+            )
+            self.assertIsNotNone(p)
+            self.assertTrue(p.is_file())
+            append_agent_log(
+                "actions_applied",
+                {"source": "guide_me", "applied": 2, "actions": [{"action": "set_display", "backdrop": "White"}]},
+                log_dir=log_dir,
+            )
+            entries = read_recent_agent_logs(limit=10, log_dir=log_dir)
+            self.assertEqual(len(entries), 2)
+            self.assertEqual(entries[0]["prompt"], "흡착물 CO 강조해줘")
+            self.assertEqual(entries[1]["applied"], 2)
+            txt = format_agent_log_text(entries)
+            self.assertIn("흡착물 CO 강조해줘", txt)
+            self.assertIn("guide_me", txt)
 
 
 if __name__ == "__main__":

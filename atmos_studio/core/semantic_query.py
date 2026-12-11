@@ -227,6 +227,36 @@ def _pbc_within_radius(
     return out_np
 
 
+def _infer_effective_pbc(
+    positions: np.ndarray,
+    cell: np.ndarray | None,
+    pbc: Sequence[bool] | None,
+) -> tuple[bool, bool, bool] | None:
+    """Return effective PBC flags, inferring lateral periodicity for periodic .cube slabs."""
+    if cell is None:
+        return None
+    if pbc is not None and any(bool(x) for x in pbc):
+        flags = [bool(x) for x in list(pbc)[:3]]
+        while len(flags) < 3:
+            flags.append(False)
+        return (flags[0], flags[1], flags[2])
+    # Volumetric formats like Gaussian/VASP .cube often store a periodic cell with pbc=[False, False, False]
+    if len(positions) < 8:
+        return (False, False, False)
+    try:
+        c_arr = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+        det = float(np.linalg.det(c_arr))
+        if abs(det) <= 1e-9:
+            return (False, False, False)
+        frac = positions @ np.linalg.inv(c_arr)
+        spans = np.ptp(frac, axis=0)
+        if float(spans[0]) >= 0.55 and float(spans[1]) >= 0.55:
+            return (True, True, bool(float(spans[2]) >= 0.65))
+    except Exception:
+        pass
+    return (False, False, False)
+
+
 def compute_coordination_numbers(
     neutral: dict[str, Any],
     *,
@@ -244,7 +274,7 @@ def compute_coordination_numbers(
 
     sys_class = classify_system(neutral)
     cell = np.asarray(neutral["cell"], dtype=np.float64).reshape(3, 3) if neutral.get("has_cell") and neutral.get("cell") is not None else None
-    pbc = neutral.get("pbc") if cell is not None else None
+    pbc = _infer_effective_pbc(pos, cell, neutral.get("pbc")) if cell is not None else None
     nb_mode = "metal_anion" if sys_class == "oxide_crystal" else "auto"
     neighbors = _pbc_neighbor_lists(syms, pos, cell=cell, pbc=pbc, mode=nb_mode, tol=tol, max_cutoff=max_cutoff)
     cn = [len(nb) for nb in neighbors]
@@ -256,10 +286,39 @@ def compute_coordination_numbers(
     by_element_cn = {el: dict(sorted(cnt.items())) for el, cnt in sorted(by_el.items())}
     mode_cn = {el: max(cnt.items(), key=lambda kv: (kv[1], kv[0]))[0] for el, cnt in by_el.items() if cnt}
 
-    # Undercoordinated defect sites: cations/metals with CN strictly below their element's bulk mode CN
+    # On periodic slabs with vacuum along c, flat top/bottom surface layers naturally have lower CN than bulk
+    # (e.g. CN=9 vs bulk CN=12 on fcc(111)). Compare surface atoms against their own surface-layer modal CN so
+    # pristine flat slabs do not report dozens of false-positive "undercoordinated defects".
+    surface_expected_cn: dict[int, int] = {}
+    if cell is not None and n >= 12 and pbc is not None and pbc[0] and pbc[1]:
+        try:
+            c_arr = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+            c_len = float(np.linalg.norm(c_arr[2]))
+            z_span = float(np.ptp(pos[:, 2])) if n else 0.0
+            if c_len > 1e-6 and z_span < 0.78 * c_len:
+                metal_idxs = [i for i, s in enumerate(syms) if s in METAL_ELEMENTS]
+                if len(metal_idxs) >= 12:
+                    m_layers = _cluster_z_layers(pos[metal_idxs, 2])
+                    real_m_layers = [[metal_idxs[k] for k in lay] for lay in m_layers if len(lay) >= 3]
+                    if len(real_m_layers) >= 3:
+                        for surf_layer in (real_m_layers[0], real_m_layers[-1]):
+                            surf_by_el: dict[str, Counter[int]] = {}
+                            for idx in surf_layer:
+                                surf_by_el.setdefault(syms[idx], Counter())[cn[idx]] += 1
+                            surf_mode = {
+                                el: max(cnt.items(), key=lambda kv: (kv[1], kv[0]))[0]
+                                for el, cnt in surf_by_el.items()
+                                if cnt
+                            }
+                            for idx in surf_layer:
+                                surface_expected_cn[idx] = surf_mode.get(syms[idx], mode_cn.get(syms[idx], 0))
+        except Exception:
+            surface_expected_cn = {}
+
+    # Undercoordinated defect sites: cations/metals with CN strictly below their expected (bulk or surface) modal CN
     defect_indices: list[int] = []
     for i, (s, c) in enumerate(zip(syms, cn)):
-        mc = mode_cn.get(s, 0)
+        mc = surface_expected_cn.get(i, mode_cn.get(s, 0))
         if mc >= 3 and 0 < c < mc:
             if sys_class == "oxide_crystal":
                 if s not in _ANIONS and s not in ALKALI_ALKALINE_METALS:
@@ -374,7 +433,7 @@ def query_atoms(
     site_labels = neutral.get("site_labels")
     sl_list = [str(x or "").strip() for x in site_labels] if isinstance(site_labels, list) and len(site_labels) >= n else None
     cell = np.asarray(neutral["cell"], dtype=np.float64).reshape(3, 3) if neutral.get("has_cell") and neutral.get("cell") is not None else None
-    pbc = neutral.get("pbc") if cell is not None else None
+    pbc = _infer_effective_pbc(pos, cell, neutral.get("pbc")) if cell is not None else None
 
     raw_forces = neutral.get("forces")
     force_norms: np.ndarray | None = None
@@ -635,63 +694,82 @@ def analyze_structure_semantics(
     layers = _cluster_z_layers(pos[:, 2])
 
     findings: list[dict[str, Any]] = []
+    has_volumetric = isinstance(neutral.get("volumetric"), dict) and bool(neutral.get("volumetric"))
 
-    # Finding 1: Undercoordinated / defect sites
+    # Finding A: Adsorbate / active surface species (also checked on volumetric slab cubes like CO/Pt(111))
+    ads: list[int] = []
+    if sys_class in ("slab_adsorbate", "slab", "oxide_crystal", "volumetric"):
+        try:
+            ads = sorted(int(i) for i in auto_detect_adsorbate_indices(syms, pos.tolist()) if 0 <= int(i) < n)
+        except Exception:
+            ads = []
+    ads_finding: dict[str, Any] | None = None
+    if ads and len(ads) <= max(12, n // 4):
+        ads_formula = "".join(f"{el}{c if c > 1 else ''}" for el, c in sorted(Counter(syms[i] for i in ads).items()))
+        ads_shell_q = "within(adsorbate, 2.8)"
+        ads_shell = query_atoms(neutral, ads_shell_q, cn_data=cn_data)
+        acts: list[dict[str, Any]] = [
+            {"action": "set_display", "atom_style": "Ball and Stick"},
+            {"action": "select_atoms", "mode": "indices", "indices": ads_shell},
+            {"action": "set_opacity", "opacity": 0.35, "fade_unselected": True, "show_selection_outline": False},
+        ]
+        if len(ads) == 2:
+            acts.append({"action": "set_annotations", "items": [{"kind": "distance", "indices": [ads[0], ads[1]]}]})
+        title_ads = (
+            f"Adsorbate {ads_formula} + isosurface ({len(ads)} atoms)"
+            if has_volumetric
+            else f"Surface adsorbate {ads_formula} ({len(ads)} atoms)"
+        )
+        ads_finding = {
+            "id": "adsorbate_active_site",
+            "title": title_ads,
+            "detail": "Spotlight adsorbate & binding neighbors in Ball-and-Stick, fade subsurface slab gently.",
+            "query": ads_shell_q,
+            "indices": ads_shell,
+            "core_indices": ads,
+            "recommended": False,
+            "actions": acts,
+        }
+
+    # Finding B: Undercoordinated / defect sites (clean academic highlight, no neon light halo)
     defects = list(cn_data.get("defect_indices", []))
+    defect_finding: dict[str, Any] | None = None
     if defects:
         d_syms = Counter(syms[i] for i in defects)
         top_el, top_cnt = d_syms.most_common(1)[0]
         mode_c = cn_data["mode_cn"].get(top_el, 6)
         shell_q = f"within(elem={top_el} & cn<{mode_c}, 2.6)"
         shell_idxs = query_atoms(neutral, shell_q, cn_data=cn_data)
-        findings.append(
-            {
-                "id": "undercoordinated_defects",
-                "title": f"{len(defects)} undercoordinated {top_el} site(s) (CN < {mode_c})",
-                "detail": f"Highlight {top_cnt} undercoordinated {top_el} + 2.6 A coordination shell, fade bulk to 20%.",
-                "query": shell_q,
-                "indices": shell_idxs,
-                "core_indices": defects,
-                "recommended": True,
-                "actions": [
-                    {"action": "select_atoms", "mode": "indices", "indices": shell_idxs},
-                    {"action": "set_opacity", "opacity": 0.20, "fade_unselected": True, "show_selection_outline": False},
-                    {"action": "set_element_colors", "indices": defects, "color": "#2B8C9E"},
-                    {"action": "set_light_source", "indices": defects[:8], "color": "#2B8C9E", "power": 1.6, "halo": 0.9},
-                ],
-            }
-        )
-
-    # Finding 2: Adsorbate / active surface species
-    ads: list[int] = []
-    if sys_class in ("slab_adsorbate", "slab", "oxide_crystal"):
-        try:
-            ads = sorted(int(i) for i in auto_detect_adsorbate_indices(syms, pos.tolist()) if 0 <= int(i) < n)
-        except Exception:
-            ads = []
-    if ads and len(ads) <= max(12, n // 4):
-        ads_formula = "".join(f"{el}{c if c > 1 else ''}" for el, c in sorted(Counter(syms[i] for i in ads).items()))
-        ads_shell_q = "within(adsorbate, 2.8)"
-        ads_shell = query_atoms(neutral, ads_shell_q, cn_data=cn_data)
-        acts: list[dict[str, Any]] = [
-            {"action": "select_atoms", "mode": "indices", "indices": ads_shell},
-            {"action": "set_opacity", "opacity": 0.28, "fade_unselected": True, "show_selection_outline": False},
-            {"action": "set_light_source", "indices": ads[:8], "color": "#2B8C9E", "power": 1.8, "halo": 1.0},
+        defect_acts: list[dict[str, Any]] = [
+            {"action": "set_display", "atom_style": "Ball and Stick"},
+            {"action": "select_atoms", "mode": "indices", "indices": shell_idxs},
+            {"action": "set_opacity", "opacity": 0.25, "fade_unselected": True, "show_selection_outline": False},
         ]
-        if len(ads) == 2:
-            acts.append({"action": "set_annotations", "items": [{"kind": "distance", "indices": [ads[0], ads[1]]}]})
-        findings.append(
-            {
-                "id": "adsorbate_active_site",
-                "title": f"Surface adsorbate {ads_formula} ({len(ads)} atoms)",
-                "detail": "Spotlight adsorbate + binding neighbors, fade slab bulk, pin key bond distance.",
-                "query": ads_shell_q,
-                "indices": ads_shell,
-                "core_indices": ads,
-                "recommended": not bool(findings),
-                "actions": acts,
-            }
-        )
+        if len(defects) <= 12:
+            defect_acts.append({"action": "set_element_colors", "indices": defects, "color": "#2B8C9E"})
+        defect_finding = {
+            "id": "undercoordinated_defects",
+            "title": f"{len(defects)} undercoordinated {top_el} site(s) (CN < {mode_c})",
+            "detail": f"Highlight {top_cnt} undercoordinated {top_el} + 2.6 A coordination shell, fade bulk to 25%.",
+            "query": shell_q,
+            "indices": shell_idxs,
+            "core_indices": defects,
+            "recommended": False,
+            "actions": defect_acts,
+        }
+
+    # Prioritize adsorbate + isosurface on volumetric/slab systems; otherwise defects first
+    if ads_finding is not None and (has_volumetric or defect_finding is None):
+        findings.append(ads_finding)
+        if defect_finding is not None:
+            findings.append(defect_finding)
+    else:
+        if defect_finding is not None:
+            findings.append(defect_finding)
+        if ads_finding is not None:
+            findings.append(ads_finding)
+    if findings:
+        findings[0]["recommended"] = True
 
     # Finding 3: Force spikes (if forces are present)
     raw_f = neutral.get("forces")
@@ -743,19 +821,26 @@ def analyze_structure_semantics(
             }
         )
     elif len(layers) >= 4:
-        top2 = sorted(i for lay in layers[-2:] for i in lay)
+        ads_set = set(ads)
+        slab_pool = [i for i in range(n) if i not in ads_set]
+        slab_layers = (
+            [[slab_pool[k] for k in lay] for lay in _cluster_z_layers(pos[slab_pool, 2])]
+            if len(slab_pool) >= 4
+            else layers
+        )
+        top2 = sorted(set(i for lay in slab_layers[-2:] for i in lay) | ads_set)
         findings.append(
             {
                 "id": "surface_top_layers",
-                "title": f"Top 2 surface layers ({len(top2)}/{n} atoms across {len(layers)} z-layers)",
-                "detail": "Isolate top 2 atomic layers and fade subsurface bulk to 20%.",
+                "title": f"Top 2 surface layers ({len(top2)}/{n} atoms across {len(slab_layers)} layers)",
+                "detail": "Isolate top 2 surface layers (plus any adsorbate) and fade subsurface bulk to 25%.",
                 "query": "top_layers=2",
                 "indices": top2,
                 "core_indices": top2,
                 "recommended": not bool(findings),
                 "actions": [
                     {"action": "select_atoms", "mode": "indices", "indices": top2},
-                    {"action": "set_opacity", "opacity": 0.20, "fade_unselected": True, "show_selection_outline": False},
+                    {"action": "set_opacity", "opacity": 0.25, "fade_unselected": True, "show_selection_outline": False},
                 ],
             }
         )
@@ -811,11 +896,10 @@ def build_guided_proposals(
             {
                 "id": "focus_selected",
                 "label": f"Spotlight currently selected {len(selected)} atom(s)",
-                "detail": "Keep selected atoms vivid with subtle glow and fade remaining atoms to 22%.",
+                "detail": "Keep selected atoms vivid and fade remaining atoms to 25%.",
                 "recommended": True,
                 "actions": [
-                    {"action": "set_opacity", "opacity": 0.22, "fade_unselected": True, "show_selection_outline": False},
-                    {"action": "set_light_source", "use_selected": True, "color": "#2B8C9E", "power": 1.6, "halo": 0.9},
+                    {"action": "set_opacity", "opacity": 0.25, "fade_unselected": True, "show_selection_outline": False},
                 ],
                 "prompt_hint": "Spotlight the currently selected atoms and fade unselected bulk.",
             },

@@ -2230,6 +2230,7 @@ class UiBuildersMixin:
         self._more_menu.addAction("Fit View\tR", self._on_fit_view)
         self._more_menu.addAction("Command Palette...\tCtrl+K", self.open_command_palette)
         self._more_menu.addAction("Research Profile & Memory...", self._show_research_profile_dialog)
+        self._more_menu.addAction("Studio Agent Log...", self._show_agent_log_dialog)
         self._more_menu.addSeparator()
         self._act_toggle_live_sync = self._more_menu.addAction("Live Sync (atmos watch)")
         self._act_toggle_live_sync.setCheckable(True)
@@ -4923,6 +4924,7 @@ class UiBuildersMixin:
             {"id": "copy_image", "label": "Copy Viewport Image", "category": "Render", "shortcut": "Ctrl+C", "keywords": "clipboard copy png", "callback": self._on_copy_image},
             {"id": "guide_me", "label": "Studio Agent: Guide Me (Proposal Cards)", "category": "Agent", "shortcut": "", "keywords": "ai grill me guide propose", "callback": lambda: (self.switch_tab("agent"), self._start_guided_grill_me())},
             {"id": "research_profile", "label": "Research Profile & Standing Instructions...", "category": "Agent", "shortcut": "", "keywords": "profile memory journal preferences", "callback": self._show_research_profile_dialog},
+            {"id": "agent_log", "label": "Studio Agent Log (View / Open Folder)...", "category": "Agent", "shortcut": "", "keywords": "agent log history debug jsonl", "callback": self._show_agent_log_dialog},
             {"id": "undo", "label": "Undo", "category": "Edit", "shortcut": "Ctrl+Z", "keywords": "history revert", "callback": self.undo},
             {"id": "redo", "label": "Redo", "category": "Edit", "shortcut": "Ctrl+Y", "keywords": "history forward", "callback": self.redo},
         ]
