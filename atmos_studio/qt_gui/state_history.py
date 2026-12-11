@@ -51,7 +51,7 @@ ENABLE_DEV_TAB: bool = False
 
 FACTORY_DEFAULTS: dict[str, Any] = {
     "ui_scale": 1.0,
-    "viewport_quality": "High",
+    "viewport_quality": "Medium",
     "show_fps_overlay": False,
     "backdrop": "Dark",
     "save_bg": "Transparent",
@@ -173,7 +173,7 @@ class StateHistoryMixin:
             sb_cur = "Transparent"
         return {
             "ui_scale": normalize_ui_scale(getattr(self, "_ui_scale", 1.0)),
-            "viewport_quality": normalize_viewport_quality(getattr(self.viewport, "viewport_quality", "High")) if hasattr(self, "viewport") else "High",
+            "viewport_quality": normalize_viewport_quality(getattr(self.viewport, "viewport_quality", "Medium")) if hasattr(self, "viewport") else "Medium",
             "show_fps_overlay": bool(getattr(self.viewport, "show_fps_overlay", False)) if hasattr(self, "viewport") else False,
             "backdrop": bd_cur,
             "save_bg": sb_cur,
@@ -210,7 +210,7 @@ class StateHistoryMixin:
         return {
             "version": 1,
             "ui_scale": normalize_ui_scale(getattr(self, "_ui_scale", 1.0)),
-            "viewport_quality": normalize_viewport_quality(getattr(self.viewport, "viewport_quality", "High")) if hasattr(self, "viewport") else "High",
+            "viewport_quality": normalize_viewport_quality(getattr(self.viewport, "viewport_quality", "Medium")) if hasattr(self, "viewport") else "Medium",
             "show_fps_overlay": bool(getattr(self.viewport, "show_fps_overlay", False)) if hasattr(self, "viewport") else False,
             "style": self.combo_style.currentText(),
             "atom_style": self.combo_atom_style.currentText() if hasattr(self, "combo_atom_style") else "Van der Waals",
@@ -415,7 +415,7 @@ class StateHistoryMixin:
         if qs.contains("ui_scale") and hasattr(self, "_apply_ui_scale"):
             self._apply_ui_scale(qs.value("ui_scale"), persist=False)
         if qs.contains("viewport_quality") and hasattr(self, "viewport") and hasattr(self.viewport, "set_viewport_quality"):
-            self.viewport.set_viewport_quality(str(qs.value("viewport_quality", "High") or "High"))
+            self.viewport.set_viewport_quality(str(qs.value("viewport_quality", "Medium") or "Medium"))
         if qs.contains("adaptive_drag_lod") and hasattr(self, "viewport"):
             self.viewport.set_adaptive_drag_lod(self._parse_qsettings_bool(qs.value("adaptive_drag_lod"), True))
         if qs.contains("show_fps_overlay") and hasattr(self, "viewport"):
@@ -480,7 +480,7 @@ class StateHistoryMixin:
         qs.setValue("ui_scale", normalize_ui_scale(getattr(self, "_ui_scale", 1.0)))
         qs.setValue(
             "viewport_quality",
-            normalize_viewport_quality(getattr(self.viewport, "viewport_quality", "High")) if hasattr(self, "viewport") else "High",
+            normalize_viewport_quality(getattr(self.viewport, "viewport_quality", "Medium")) if hasattr(self, "viewport") else "Medium",
         )
         qs.setValue(
             "adaptive_drag_lod",

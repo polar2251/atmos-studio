@@ -175,6 +175,30 @@ class TestSemanticQuery(unittest.TestCase):
         self.assertIsNotNone(top_f)
         self.assertGreaterEqual(len(top_f["indices"]), 20)
 
+    def test_single_atom_catalyst_flake_recommends_active_metal_center_not_edge_carbons(self) -> None:
+        from pathlib import Path
+        from atmos_studio.convert import read_structure_frames
+
+        sac_path = (
+            Path(__file__).resolve().parent.parent
+            / "examples"
+            / "dilab_specimens"
+            / "03_con4_graphene_sac"
+            / "03_con4_graphene_sac.extxyz"
+        )
+        if not sac_path.is_file():
+            self.skipTest("03_con4_graphene_sac.extxyz specimen not present")
+        neutral = read_structure_frames(sac_path)[0]
+        sem = analyze_structure_semantics(neutral)
+        # Finite graphene edge carbons must NOT be flagged as crystal defects
+        self.assertEqual(sem["summary_tokens"].get("undercoordinated_count"), 0)
+        findings = sem["findings"]
+        self.assertTrue(findings)
+        self.assertEqual(findings[0]["id"], "active_metal_center")
+        self.assertTrue(findings[0]["recommended"])
+        self.assertIn("CoN4", findings[0]["title"])
+        self.assertEqual(len(findings[0]["indices"]), 5)  # 1 Co + 4 N
+
 
 if __name__ == "__main__":
     unittest.main()

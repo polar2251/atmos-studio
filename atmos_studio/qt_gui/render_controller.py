@@ -307,7 +307,7 @@ class RenderControllerMixin:
         from atmos_studio.qt_gui.gl_viewport import VIEWPORT_QUALITY_PRESETS, normalize_viewport_quality
 
         vq_key = normalize_viewport_quality(
-            getattr(self.viewport, "viewport_quality", "High") if hasattr(self, "viewport") else "High"
+            getattr(self.viewport, "viewport_quality", "Medium") if hasattr(self, "viewport") else "Medium"
         )
         vq_preset = VIEWPORT_QUALITY_PRESETS[vq_key]
 

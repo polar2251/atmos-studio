@@ -315,7 +315,9 @@ def compute_coordination_numbers(
         except Exception:
             surface_expected_cn = {}
 
-    # Undercoordinated defect sites: cations/metals with CN strictly below their expected (bulk or surface) modal CN
+    # Undercoordinated defect sites: cations/metals with CN strictly below their expected (bulk or surface) modal CN.
+    # For finite molecules / non-periodic cutouts (e.g. graphene flakes), perimeter C/N/O atoms are NOT crystal defects.
+    is_periodic = bool(cell is not None and pbc is not None and any(bool(x) for x in pbc))
     defect_indices: list[int] = []
     for i, (s, c) in enumerate(zip(syms, cn)):
         mc = surface_expected_cn.get(i, mode_cn.get(s, 0))
@@ -323,7 +325,9 @@ def compute_coordination_numbers(
             if sys_class == "oxide_crystal":
                 if s not in _ANIONS and s not in ALKALI_ALKALINE_METALS:
                     defect_indices.append(i)
-            elif s in METAL_ELEMENTS or s not in {"H"}:
+            elif s in METAL_ELEMENTS:
+                defect_indices.append(i)
+            elif is_periodic and s not in {"H"}:
                 defect_indices.append(i)
 
     return {
@@ -758,9 +762,46 @@ def analyze_structure_semantics(
             "actions": defect_acts,
         }
 
-    # Prioritize adsorbate + isosurface on volumetric/slab systems; otherwise defects first
+    # Finding 0: Single-Atom Catalyst / Isolated Active Metal Center (e.g. CoN4-graphene, FeN4, metal complex)
+    active_metal_finding: dict[str, Any] | None = None
+    active_metals = [i for i, s in enumerate(syms) if s in METAL_ELEMENTS and s not in ALKALI_ALKALINE_METALS]
+    if sys_class != "oxide_crystal" and 1 <= len(active_metals) <= 4 and n >= 12 and len(active_metals) * 10 <= n:
+        nb_lists = cn_data.get("neighbors") or []
+        coord_set: set[int] = set()
+        for mi in active_metals:
+            if 0 <= mi < len(nb_lists):
+                coord_set.update(int(j) for j in nb_lists[mi] if 0 <= int(j) < n)
+        coord_ligands = sorted(j for j in coord_set if j not in active_metals)
+        if coord_ligands:
+            m_counts = Counter(syms[i] for i in active_metals)
+            l_counts = Counter(syms[i] for i in coord_ligands)
+            m_formula = "".join(f"{el}{c if c > 1 else ''}" for el, c in sorted(m_counts.items()))
+            l_formula = "".join(f"{el}{c if c > 1 else ''}" for el, c in sorted(l_counts.items()))
+            motif = f"{m_formula}{l_formula}"
+            core_shell = sorted(set(active_metals) | set(coord_ligands))
+            m_elems_csv = ",".join(sorted(m_counts.keys()))
+            active_metal_finding = {
+                "id": "active_metal_center",
+                "title": f"Active metal center {motif} ({len(active_metals)} metal + {len(coord_ligands)} ligands)",
+                "detail": f"Spotlight {motif} coordination site in Ball-and-Stick and gently fade support to 35%.",
+                "query": f"within(elem={m_elems_csv}, 2.4)",
+                "indices": core_shell,
+                "core_indices": active_metals,
+                "recommended": False,
+                "actions": [
+                    {"action": "set_display", "atom_style": "Ball and Stick"},
+                    {"action": "select_atoms", "mode": "indices", "indices": core_shell},
+                    {"action": "set_opacity", "opacity": 0.35, "fade_unselected": True, "show_selection_outline": False},
+                ],
+            }
+
+    # Prioritize active metal center (SAC), adsorbate + isosurface, then defects
+    if active_metal_finding is not None and not has_volumetric:
+        findings.append(active_metal_finding)
     if ads_finding is not None and (has_volumetric or defect_finding is None):
         findings.append(ads_finding)
+        if active_metal_finding is not None and active_metal_finding not in findings:
+            findings.append(active_metal_finding)
         if defect_finding is not None:
             findings.append(defect_finding)
     else:
@@ -768,6 +809,8 @@ def analyze_structure_semantics(
             findings.append(defect_finding)
         if ads_finding is not None:
             findings.append(ads_finding)
+        if active_metal_finding is not None and active_metal_finding not in findings:
+            findings.append(active_metal_finding)
     if findings:
         findings[0]["recommended"] = True
 
