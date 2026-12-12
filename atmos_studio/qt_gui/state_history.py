@@ -373,6 +373,12 @@ class StateHistoryMixin:
         finally:
             for w in widgets:
                 w.blockSignals(False)
+            if hasattr(self, "_sync_fade_segment_ui"):
+                self._sync_fade_segment_ui()
+            if hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
+                self.combo_bond_color.setEnabled(self.combo_bonds.currentText().strip().lower() != "none")
+            if hasattr(self, "_sync_collapsible_badges"):
+                self._sync_collapsible_badges()
         if hasattr(self, "_sync_favorite_toolbar_states"):
             self._sync_favorite_toolbar_states()
 
@@ -819,6 +825,12 @@ class StateHistoryMixin:
             self.lbl_dof_blur.setText(f"{self.slider_dof_blur.value()}%")
             for w in widgets:
                 w.blockSignals(False)
+            if hasattr(self, "_sync_fade_segment_ui"):
+                self._sync_fade_segment_ui()
+            if hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
+                self.combo_bond_color.setEnabled(self.combo_bonds.currentText().strip().lower() != "none")
+            if hasattr(self, "_sync_collapsible_badges"):
+                self._sync_collapsible_badges()
 
             self._selected_atoms = {int(i) for i in snap.get("selected_atoms", [])}
             self._selection_order = [int(i) for i in snap.get("selection_order", [])]
@@ -1010,6 +1022,12 @@ class StateHistoryMixin:
         finally:
             for w in widgets:
                 w.blockSignals(False)
+            if hasattr(self, "_sync_fade_segment_ui"):
+                self._sync_fade_segment_ui()
+            if hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
+                self.combo_bond_color.setEnabled(self.combo_bonds.currentText().strip().lower() != "none")
+            if hasattr(self, "_sync_collapsible_badges"):
+                self._sync_collapsible_badges()
         if hasattr(self, "_sync_favorite_toolbar_states"):
             self._sync_favorite_toolbar_states()
 

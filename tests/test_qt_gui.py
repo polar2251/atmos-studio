@@ -197,9 +197,9 @@ class TestQtGui(unittest.TestCase):
                         self.assertTrue(btn.isVisible())
                         self.assertGreaterEqual(btn.width(), btn.sizeHint().width() - 4, f"Clipped width on {btn.text() or btn.toolTip()} at {width}x{height} scale={ui_scale}")
                         self.assertGreaterEqual(btn.height(), btn.sizeHint().height() - 2, f"Clipped height on {btn.text() or btn.toolTip()} at {width}x{height} scale={ui_scale}")
-                    for cmb in (win.combo_backdrop, win.combo_save_bg):
-                        self.assertTrue(cmb.isVisible())
-                        self.assertGreaterEqual(cmb.height(), cmb.sizeHint().height() - 2)
+                    self.assertTrue(win.backdrop_dots.isVisible())
+                    self.assertTrue(win.combo_save_bg.isVisible())
+                    self.assertGreaterEqual(win.combo_save_bg.height(), win.combo_save_bg.sizeHint().height() - 2)
                     self.assertLessEqual(
                         abs(win.splitter.sizes()[1] - win.sidebar.width()),
                         2,
@@ -5417,6 +5417,67 @@ class TestQtGui(unittest.TestCase):
             sizes = win.splitter.sizes()
             self.assertEqual(len(sizes), 2)
             self.assertLessEqual(abs(sizes[1] - 360), 4, f"Sidebar width locked at {sizes[1]} instead of 360")
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_design_craft_ux_state_parity_and_contextual_badges(self) -> None:
+        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
+
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        try:
+            win.resize(1024, 768)
+            win.show()
+            self.app.processEvents()
+
+            # 1. Empty state: Welcome Open/Examples buttons visible, Render/Copy disabled, scope banner hidden
+            self.assertTrue(win.welcome_widget.btn_welcome_open.isVisible())
+            self.assertTrue(win.welcome_widget.btn_welcome_examples.isVisible())
+            self.assertFalse(win.btn_render.isEnabled())
+            self.assertFalse(win.btn_copy.isEnabled())
+            self.assertTrue(win.scope_banner.isHidden())
+
+            # 2. Selection fade segmented control syncs bidirectionally with backing checkboxes & opacity slider
+            self.assertEqual(win.seg_fade_mode.currentText(), "off")
+            self.assertFalse(win.slider_opacity.isEnabled())
+            win.seg_fade_mode.setCurrentText("unselected")
+            self.app.processEvents()
+            self.assertTrue(win.chk_fade_unselected.isChecked())
+            self.assertFalse(win.chk_fade_selected.isChecked())
+            self.assertTrue(win.slider_opacity.isEnabled())
+            win.chk_fade_unselected.setChecked(False)
+            self.app.processEvents()
+            self.assertEqual(win.seg_fade_mode.currentText(), "off")
+            self.assertFalse(win.slider_opacity.isEnabled())
+
+            # 3. Render panel back button returns cleanly to prior tab & hides duplicate Canvas BG combo
+            win._on_nav_mode_clicked(2)  # Lighting
+            win._on_nav_mode_clicked(4)  # Render & Export
+            self.assertEqual(win.tabs.currentIndex(), 4)
+            self.assertTrue(win.combo_backdrop.isHidden())
+            win.btn_render_panel_back.click()
+            self.app.processEvents()
+            self.assertEqual(win.tabs.currentIndex(), 2)
+
+            # 4. Agent tab Title Case headers + concise placeholder + rich transcript API parity
+            win._on_nav_mode_clicked(3)
+            self.assertEqual(win.lbl_ai_account_hdr.text(), "▾  Account")
+            self.assertLessEqual(len(win.entry_ai_prompt.placeholderText()), 24)
+            win.ai_chat_box.appendPlainText("You: Test prompt\nAgent: Done.")
+            plain = win.ai_chat_box.toPlainText()
+            self.assertIn("You: Test prompt", plain)
+            self.assertIn("Agent: Done.", plain)
+
+            # 5. Loading volumetric cube auto-expands Isosurfaces & displays ON badge + enables Render/Copy
+            cube_p = Path(__file__).resolve().parents[1] / "examples" / "dilab_specimens" / "04_co_pt111_chgdiff" / "04_co_pt111_chgdiff.cube"
+            win.open_path(str(cube_p))
+            self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None))
+            self.assertTrue(win.btn_render.isEnabled())
+            self.assertTrue(win.btn_copy.isEnabled())
+            self.assertTrue(win.sec_isosurfaces.is_expanded())
+            self.assertEqual(win.sec_isosurfaces.badge_label.text(), "ON")
+            self.assertFalse(win.btn_pin_measure.isEnabled())
+            self.assertFalse(win.btn_pin_tilt.isEnabled())
         finally:
             win.close()
             self.app.processEvents()

@@ -376,6 +376,16 @@ class RenderControllerMixin:
     def _on_preview_status(self, seq: int, msg: str) -> None:
         if seq == self._preview_seq and not self._busy:
             self.lbl_status.setText(msg)
+            if hasattr(self, "render_progress"):
+                self.render_progress.setRange(0, 0)
+                self.render_progress.show()
+            if hasattr(self, "btn_cancel_render"):
+                self.btn_cancel_render.hide()
+            if hasattr(self, "status_toast"):
+                self._toast_timer.stop()
+                self.status_toast.show()
+                self.status_toast.raise_()
+                self._reposition_canvas_overlays()
 
     def _on_preview_done(self, seq: int, out_png_str: str) -> None:
         if seq != self._preview_seq or self.viewport.is_interacting or not self.chk_auto_preview.isChecked():
@@ -398,7 +408,9 @@ class RenderControllerMixin:
                     self.lbl_status.setText("Draft preview ready — refining crisp settle pass...")
                 self._request_blender_preview(stage_two=True)
             elif not self._busy:
-                self.lbl_status.setText("Blender preview ready (drag for 60fps GL 3D)")
+                if hasattr(self, "render_progress"):
+                    self.render_progress.hide()
+                self._flash_status("Cycles preview ready", 1600)
         except Exception as exc:
             self._append_log(f"Preview decode warning: {exc}")
 
@@ -408,7 +420,9 @@ class RenderControllerMixin:
         if seq == self._preview_seq:
             self._append_log(f"Preview error: {msg}")
             if not self._busy:
-                self.lbl_status.setText("GL 3D active (Blender preview failed)")
+                if hasattr(self, "render_progress"):
+                    self.render_progress.hide()
+                self._flash_status("GL 3D active (Blender preview failed)", 2600)
 
     def _collect_config(self) -> GuiRenderConfig:
         r_scale, b_mode, b_col = self._effective_bonds_and_scale()
@@ -526,7 +540,8 @@ class RenderControllerMixin:
 
     def _set_busy(self, busy: bool, status_text: str) -> None:
         self._busy = busy
-        self.btn_render.setEnabled(not busy)
+        has_doc = self._structure_cache is not None
+        self.btn_render.setEnabled(has_doc and not busy)
         if hasattr(self, "btn_render_menu"):
             self.btn_render_menu.setEnabled(not busy)
         for act_attr in ("_act_render_png", "_act_render_panel", "_act_render_batch", "_act_open_blender"):

@@ -349,15 +349,15 @@ class AgentControllerMixin:
             self._set_ai_status_state(lbl, "ok")
         else:
             lbl.setText("Sign in needed")
-            lbl.setToolTip(f"{prov.label} — Click ACCOUNT to expand and sign in")
-            self._set_ai_status_state(lbl, "")
+            lbl.setToolTip(f"{prov.label} — Click to expand Account and sign in")
+            self._set_ai_status_state(lbl, "warn")
 
     def _set_ai_account_expanded(self, expanded: bool, *, persist: bool = True) -> None:
         exp = bool(expanded)
         self._ai_account_expanded = exp
         hdr = getattr(self, "lbl_ai_account_hdr", None)
         if hdr is not None:
-            hdr.setText("▾  ACCOUNT" if exp else "▸  ACCOUNT")
+            hdr.setText("▾  Account" if exp else "▸  Account")
         body = getattr(self, "ai_account_body", None)
         if body is not None:
             body.setVisible(exp)
@@ -917,14 +917,15 @@ class AgentControllerMixin:
         self._last_structure_semantics = sem
         findings = sem.get("findings") or []
         if hasattr(self, "lbl_ai_findings_sys"):
-            self.lbl_ai_findings_sys.setText(str(sem.get("sys_class", "")).upper())
+            raw_cls = str(sem.get("sys_class", "") or "").replace("_", " ").strip()
+            self.lbl_ai_findings_sys.setText(raw_cls.title() if raw_cls else "")
         if not findings:
             card.hide()
             return
         for finding in findings[:3]:
-            title_txt = f"● {finding['title']}"
+            title_txt = str(finding["title"]).strip()
             tip_txt = f"{finding['title']}\n{finding.get('detail', '')}\nQuery: {finding.get('query', '')}\nClick to highlight in 3D"
-            btn = WrappingChoiceButton(title_txt, "", tooltip=tip_txt)
+            btn = WrappingChoiceButton(title_txt, "", tooltip=tip_txt, trailing_glyph="›")
             btn.setProperty("finding_chip", "true")
             btn.clicked.connect(lambda _c=False, f=dict(finding): self._apply_finding_spotlight(f))
             lay.addWidget(btn)

@@ -1908,14 +1908,27 @@ class _ViewportOverlay(QWidget):
                     painter.fillRect(strip, mask_col)
                     painter.fillRect(strip, hatch_brush)
 
-            # 2. Crisp outer frame border (drawn strictly outside [fx0, fx0+fw] x [fy0, fy0+fh])
-            outer_rect = QRectF(fx0 - 1.0, fy0 - 1.0, fw + 2.0, fh + 2.0)
+            # 2. Calm neutral viewfinder hairline + subtle L-corner crop marks strictly outside frame_rect
+            outer_rect = QRectF(fx0 - 0.5, fy0 - 0.5, fw + 1.0, fh + 1.0)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor(0, 0, 0, 135), 3.0))
+            border_col = QColor(186, 202, 214, 96) if is_dark else QColor(51, 65, 85, 108)
+            painter.setPen(QPen(border_col, 1.0))
             painter.drawRect(outer_rect)
-            border_col = QColor(92, 204, 198, 225) if is_dark else QColor(43, 140, 158, 235)
-            painter.setPen(QPen(border_col, 1.5))
-            painter.drawRect(outer_rect)
+
+            tick = max(8.0, min(14.0, min(fw, fh) * 0.035)) * max(0.85, min(1.25, sc))
+            tick_col = QColor(124, 198, 192, 165) if is_dark else QColor(45, 114, 111, 185)
+            painter.setPen(QPen(tick_col, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap))
+            x0, y0 = outer_rect.left(), outer_rect.top()
+            x1, y1 = outer_rect.right(), outer_rect.bottom()
+            # Top-left, top-right, bottom-left, bottom-right L-ticks
+            painter.drawLine(QPointF(x0, y0), QPointF(x0 + tick, y0))
+            painter.drawLine(QPointF(x0, y0), QPointF(x0, y0 + tick))
+            painter.drawLine(QPointF(x1, y0), QPointF(x1 - tick, y0))
+            painter.drawLine(QPointF(x1, y0), QPointF(x1, y0 + tick))
+            painter.drawLine(QPointF(x0, y1), QPointF(x0 + tick, y1))
+            painter.drawLine(QPointF(x0, y1), QPointF(x0, y1 - tick))
+            painter.drawLine(QPointF(x1, y1), QPointF(x1 - tick, y1))
+            painter.drawLine(QPointF(x1, y1), QPointF(x1, y1 - tick))
             vp._render_frame_pill_rect = None
         finally:
             painter.restore()
