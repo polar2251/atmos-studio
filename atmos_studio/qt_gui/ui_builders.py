@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import html
 import json
 import math
 import os
@@ -77,6 +78,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QTableView,
     QTabWidget,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -412,7 +414,7 @@ class _FavoritesPopover(QFrame):
             "}"
             "QLabel#FavTitle { color: #E6EDF3; font-size: 13px; font-weight: 600; background: transparent; }"
             "QLabel#FavCount { color: #8B949E; font-size: 11px; background: transparent; }"
-            "QLabel#FavSection { color: #7D8794; font-size: 10px; font-weight: 600; letter-spacing: 0.6px; background: transparent; }"
+            "QLabel#FavSection { color: #8B949E; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; background: transparent; }"
             "QLabel#FavCat { color: #8B949E; font-size: 11px; font-weight: 600; padding-top: 4px; background: transparent; }"
             "QLabel#FavEmpty { color: #6E7781; font-size: 11px; padding: 8px 4px; background: transparent; }"
             "QListWidget#FavActiveList {"
@@ -1827,11 +1829,134 @@ class _WelcomeEmblemWidget(QStackedWidget):
             self.cycles_canvas.update()
 
 
+_BOND_MODE_LABELS: dict[str, str] = {
+    "none": "Off",
+    "style": "From Style",
+    "table": "Table",
+    "auto": "Auto",
+}
+_BOND_COLOR_LABELS: dict[str, str] = {
+    "style": "From Style",
+    "bicolor": "By Element (Bicolor)",
+    "single": "Single Color",
+}
+_STYLE_PRESET_LABELS: dict[str, str] = {
+    "default": "Default",
+    "studio": "Studio",
+    "matte": "Matte",
+    "ball_and_stick": "Ball & Stick",
+}
+
+
+def _format_bond_mode_label(raw: str) -> str:
+    key = str(raw or "").strip().lower()
+    return _BOND_MODE_LABELS.get(key, raw)
+
+
+def _format_bond_color_label(raw: str) -> str:
+    key = str(raw or "").strip().lower()
+    return _BOND_COLOR_LABELS.get(key, raw)
+
+
+def _format_style_choice_label(raw: str) -> str:
+    txt = str(raw or "").strip()
+    if not txt:
+        return "Default"
+    low = txt.lower()
+    if low in _STYLE_PRESET_LABELS:
+        return _STYLE_PRESET_LABELS[low]
+    if ("\\" in txt or "/" in txt or low.endswith(".json")):
+        return Path(txt).name
+    return txt
+
+
+class _AgentChatLog(QTextEdit):
+    """Read-only Studio Agent transcript with clean role-styled blocks and QPlainTextEdit API parity."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("AgentChatLog")
+        self.setReadOnly(True)
+        self.setAcceptRichText(True)
+        self.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
+        self.document().setDocumentMargin(6.0)
+
+    def setLineWrapMode(self, mode: Any) -> None:  # type: ignore[override]
+        if mode == QPlainTextEdit.LineWrapMode.WidgetWidth:
+            super().setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
+        elif mode == QPlainTextEdit.LineWrapMode.NoWrap:
+            super().setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+        else:
+            super().setLineWrapMode(mode)
+
+    def _format_block_html(self, text: str) -> str:
+        lines = str(text or "").splitlines()
+        out_parts: list[str] = []
+        for raw_ln in lines:
+            ln = raw_ln.strip()
+            if not ln:
+                continue
+            esc = html.escape(ln)
+            if ln.startswith("You:"):
+                body = html.escape(ln[4:].strip())
+                out_parts.append(
+                    '<div style="margin-top:7px; margin-bottom:2px; padding:5px 8px; '
+                    'background-color:#19242E; border-radius:6px;">'
+                    '<span style="color:#63B8B3; font-weight:600;">You:</span> '
+                    f'<span style="color:#EDF2F7;">{body}</span></div>'
+                )
+            elif ln.startswith("Agent"):
+                colon = ln.find(":")
+                if colon > 0:
+                    head = html.escape(ln[: colon + 1])
+                    body = html.escape(ln[colon + 1 :].strip())
+                    out_parts.append(
+                        '<div style="margin-top:5px; margin-bottom:2px;">'
+                        f'<span style="color:#93C5FD; font-weight:600;">{head}</span> '
+                        f'<span style="color:#E2E8F0;">{body}</span></div>'
+                    )
+                else:
+                    out_parts.append(f'<div style="color:#E2E8F0; margin-top:4px;">{esc}</div>')
+            elif ln.startswith("[Diff:") or ln.startswith("[Auto-Director"):
+                out_parts.append(
+                    f'<div style="color:#8EA3B5; font-size:11px; margin-top:2px; margin-bottom:3px;">{esc}</div>'
+                )
+            elif ln.startswith("[Guide Me"):
+                out_parts.append(
+                    f'<div style="color:#63B8B3; font-size:11px; margin-top:5px;">{esc}</div>'
+                )
+            elif ln.startswith("[Error]") or ln.startswith("[Guide Me Error]"):
+                out_parts.append(
+                    f'<div style="color:#F4A39D; margin-top:5px;">{esc}</div>'
+                )
+            elif ln.startswith("[System]") or ln.startswith("[Agent request cancelled]"):
+                out_parts.append(
+                    f'<div style="color:#9AA8B4; font-size:11px; margin-top:4px;">{esc}</div>'
+                )
+            else:
+                out_parts.append(f'<div style="color:#CBD5E1; margin-top:2px;">{esc}</div>')
+        return "".join(out_parts)
+
+    def appendPlainText(self, text: str) -> None:
+        block_html = self._format_block_html(text)
+        if not block_html:
+            return
+        cur = self.textCursor()
+        cur.movePosition(QTextCursor.MoveOperation.End)
+        if self.toPlainText():
+            cur.insertBlock()
+        cur.insertHtml(block_html)
+        self.setTextCursor(cur)
+        self.ensureCursorVisible()
+
+
 class _WelcomeScreen(QWidget):
-    """Branded landing screen with hybrid live 3D emblem and backdrop modes."""
+    """Branded landing screen with hybrid live 3D emblem, direct Open/Recent entry, and backdrop modes."""
 
     sample_requested = Signal(str)
     open_requested = Signal()
+    recent_requested = Signal(str)
+    examples_requested = Signal(QWidget)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1840,6 +1965,7 @@ class _WelcomeScreen(QWidget):
         self._ui_scale: float = 1.0
         self._custom_bg_pixmap: QPixmap | None = None
         self._custom_bg_is_dark: bool = True
+        self._recent_buttons: list[QPushButton] = []
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 24)
@@ -1857,21 +1983,62 @@ class _WelcomeScreen(QWidget):
         self.emblem_box = _WelcomeEmblemWidget(self)
         layout.addWidget(self.emblem_box, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        self.lbl_prompt = QLabel("Drag & drop a structure file anywhere  ·  or click Open")
+        self.lbl_prompt = QLabel("Drag & drop a structure file anywhere, or open a file below")
         self.lbl_prompt.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_prompt.setWordWrap(True)
         layout.addWidget(self.lbl_prompt)
 
-        self.lbl_formats = QLabel("CIF  ·  POSCAR  ·  XYZ  ·  LAMMPS  ·  XSF  ·  view / style / recipe JSON")
+        self.lbl_formats = QLabel("CIF  ·  POSCAR  ·  XYZ  ·  CUBE  ·  CHGCAR  ·  LAMMPS  ·  JSON")
         self.lbl_formats.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_formats.setWordWrap(True)
+        self.lbl_formats.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         layout.addWidget(self.lbl_formats)
+
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        for lbl_w in (self.lbl_brand, self.lbl_prompt):
+            lbl_w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+        act_row = QHBoxLayout()
+        act_row.setContentsMargins(0, 6, 0, 6)
+        act_row.setSpacing(8)
+        act_row.addStretch(1)
+        self.btn_welcome_open = QPushButton("Open Structure...")
+        self.btn_welcome_open.setProperty("primary", "true")
+        self.btn_welcome_open.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_welcome_open.setToolTip("Open an atomic structure or volumetric file (Ctrl+O)")
+        self.btn_welcome_open.clicked.connect(self.open_requested.emit)
+        self.btn_welcome_examples = QPushButton("Examples ▾")
+        self.btn_welcome_examples.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_welcome_examples.setToolTip("Load a built-in scientific specimen (Li2MnO3, CO/Pt(111), Co-N4 SAC, ...)")
+        self.btn_welcome_examples.clicked.connect(lambda: self.examples_requested.emit(self.btn_welcome_examples))
+        act_row.addWidget(self.btn_welcome_open)
+        act_row.addWidget(self.btn_welcome_examples)
+        act_row.addStretch(1)
+        layout.addLayout(act_row)
+
+        self.recent_host = QWidget(self)
+        self.recent_host.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        rec_outer = QHBoxLayout(self.recent_host)
+        rec_outer.setContentsMargins(0, 2, 0, 4)
+        rec_outer.setSpacing(6)
+        rec_outer.addStretch(1)
+        self.lbl_recent_hdr = QLabel("Recent:")
+        rec_outer.addWidget(self.lbl_recent_hdr)
+        self._recent_btn_row = QHBoxLayout()
+        self._recent_btn_row.setContentsMargins(0, 0, 0, 0)
+        self._recent_btn_row.setSpacing(4)
+        rec_outer.addLayout(self._recent_btn_row)
+        rec_outer.addStretch(1)
+        self.recent_host.hide()
+        layout.addWidget(self.recent_host)
 
         self.sample_buttons: dict[str, QPushButton] = {}
 
         self.lbl_cite = QLabel("Using ATMOS in a publication? Please cite Lee & Kang, Data Intelligence Lab @ Pusan National University")
         self.lbl_cite.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_cite.setWordWrap(True)
+        self.lbl_cite.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         layout.addWidget(self.lbl_cite)
 
         layout.addStretch(3)
@@ -1881,6 +2048,29 @@ class _WelcomeScreen(QWidget):
         self._timer.setInterval(65)
         self._timer.timeout.connect(self._tick)
         self._timer.start()
+
+    def set_recent_files(self, paths: list[str]) -> None:
+        while self._recent_btn_row.count():
+            item = self._recent_btn_row.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self._recent_buttons = []
+        valid = [str(p) for p in (paths or []) if str(p).strip()][:3]
+        if not valid:
+            self.recent_host.hide()
+            return
+        for raw_p in valid:
+            name = Path(raw_p).name
+            btn = QPushButton(name, self.recent_host)
+            btn.setProperty("ghost", "true")
+            btn.setProperty("compact", "true")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(raw_p)
+            btn.clicked.connect(lambda _c=False, p=raw_p: self.recent_requested.emit(p))
+            self._recent_btn_row.addWidget(btn)
+            self._recent_buttons.append(btn)
+        self.recent_host.show()
 
     def set_ui_scale(self, scale: float) -> None:
         self._ui_scale = normalize_ui_scale(scale)
@@ -1897,28 +2087,30 @@ class _WelcomeScreen(QWidget):
         brand_px = max(12, round(15 * s))
         title_px = max(30, round(42 * s))
         prompt_px = max(11, round(14 * s))
-        formats_px = max(10, round(12 * s))
-        cite_px = max(10, round(11 * s))
+        formats_px = max(11, round(12 * s))
+        cite_px = max(11, round(11.5 * s))
         display_fam = '"Gill Sans MT", "Gill Sans", "Segoe UI Variable Display", "SF Pro Display", sans-serif'
         if self.dark_backdrop:
             self.lbl_brand.setStyleSheet(
-                f"font-family: {display_fam}; font-size: {brand_px}px; font-weight: 500; letter-spacing: 1.2px; color: {PALETTE['accent']};"
+                f"font-family: {display_fam}; font-size: {brand_px}px; font-weight: 500; letter-spacing: 1.2px; color: {PALETTE['accent_text']};"
             )
             self.lbl_title.setStyleSheet(
                 f"font-family: {display_fam}; font-size: {title_px}px; font-weight: 400; letter-spacing: 0.4px; color: {PALETTE['text']}; margin-bottom: 6px;"
             )
             self.lbl_prompt.setStyleSheet(f"font-size: {prompt_px}px; color: {PALETTE['text_muted']}; margin-top: 6px;")
-            self.lbl_formats.setStyleSheet(f"font-size: {formats_px}px; color: {PALETTE['text_disabled']}; margin-bottom: 10px;")
-            self.lbl_cite.setStyleSheet(f"font-size: {cite_px}px; color: {PALETTE['text_disabled']}; margin-top: 10px;")
+            self.lbl_formats.setStyleSheet(f"font-size: {formats_px}px; color: #7D8B97; margin-bottom: 6px;")
+            self.lbl_recent_hdr.setStyleSheet(f"font-size: {formats_px}px; color: {PALETTE['text_muted']};")
+            self.lbl_cite.setStyleSheet(f"font-size: {cite_px}px; color: #7D8B97; margin-top: 10px;")
         else:
             self.lbl_brand.setStyleSheet(
-                f"font-family: {display_fam}; font-size: {brand_px}px; font-weight: 500; letter-spacing: 1.2px; color: #2D7A78;"
+                f"font-family: {display_fam}; font-size: {brand_px}px; font-weight: 500; letter-spacing: 1.2px; color: #245E5B;"
             )
             self.lbl_title.setStyleSheet(
                 f"font-family: {display_fam}; font-size: {title_px}px; font-weight: 400; letter-spacing: 0.4px; color: #0F172A; margin-bottom: 6px;"
             )
             self.lbl_prompt.setStyleSheet(f"font-size: {prompt_px}px; color: #334155; margin-top: 6px;")
-            self.lbl_formats.setStyleSheet(f"font-size: {formats_px}px; color: #475569; margin-bottom: 10px;")
+            self.lbl_formats.setStyleSheet(f"font-size: {formats_px}px; color: #475569; margin-bottom: 6px;")
+            self.lbl_recent_hdr.setStyleSheet(f"font-size: {formats_px}px; color: #475569;")
             self.lbl_cite.setStyleSheet(f"font-size: {cite_px}px; color: #475569; margin-top: 10px;")
 
     def _tick(self) -> None:
@@ -2297,6 +2489,10 @@ class UiBuildersMixin:
         self.welcome_widget = _WelcomeScreen()
         self.welcome_widget.sample_requested.connect(lambda k: self.load_builtin_sample(k, apply_preset=True))
         self.welcome_widget.open_requested.connect(self._browse_input)
+        self.welcome_widget.recent_requested.connect(self.open_path)
+        self.welcome_widget.examples_requested.connect(
+            lambda btn: self._examples_menu.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
+        )
         self.viewport = AtomicGLViewport()
         self.viewport.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.viewport.customContextMenuRequested.connect(self._on_viewport_context_menu)
@@ -2521,13 +2717,23 @@ class UiBuildersMixin:
         sb_layout.setContentsMargins(12, 12, 12, 12)
         sb_layout.setSpacing(10)
 
-        # Top Scope Header (two-tone 'Scope: Scene' + subtle divider matching mockup_1)
-        scope_row = QHBoxLayout()
-        scope_row.setContentsMargins(2, 0, 2, 2)
+        # Contextual Selection Banner (hidden when 0 atoms selected so all 5 tabs reclaim 40px of vertical height)
+        self.scope_banner = QFrame(self.sidebar)
+        self.scope_banner.setObjectName("SelectionScopeBanner")
+        scope_row = QHBoxLayout(self.scope_banner)
+        scope_row.setContentsMargins(10, 5, 6, 5)
+        scope_row.setSpacing(6)
         self.lbl_scope = ScopeHeaderLabel("Scope: Scene")
+        self.btn_scope_clear = QPushButton("Clear")
+        self.btn_scope_clear.setProperty("ghost", "true")
+        self.btn_scope_clear.setProperty("compact", "true")
+        self.btn_scope_clear.setToolTip("Clear atom selection (Esc)")
+        self.btn_scope_clear.clicked.connect(self._clear_selection)
         scope_row.addWidget(self.lbl_scope, 1)
-        sb_layout.addLayout(scope_row)
-        sb_layout.addWidget(HairlineDivider())
+        scope_row.addWidget(self.btn_scope_clear)
+        self.scope_banner.hide()
+        sb_layout.addWidget(self.scope_banner)
+        self._last_non_render_tab_idx: int = 0
 
         self.lammps_row_widget = QWidget()
         lm_lay = QHBoxLayout(self.lammps_row_widget)
@@ -3015,6 +3221,12 @@ class UiBuildersMixin:
             th = toast.sizeHint().height()
             tx = max(16, (hw - tw) // 2)
             ty = max(10, round(14 * s))
+            has_measure_hud = bool(getattr(self.viewport, "_measurement_hud_text", ""))
+            if has_measure_hud and (tx + tw > hw - round(270 * s)):
+                if tw + round(290 * s) <= hw:
+                    tx = max(16, round(18 * s))
+                else:
+                    ty = max(48, round(52 * s))
             toast.setGeometry(tx, ty, tw, th)
             toast.raise_()
 
@@ -3199,11 +3411,21 @@ class UiBuildersMixin:
         if not self._inspector_open:
             self.toggle_inspector(True, animate=True)
         prev_idx = self.tabs.currentIndex()
+        if prev_idx != 4 and tab_idx == 4:
+            self._last_non_render_tab_idx = prev_idx
+        elif tab_idx != 4:
+            self._last_non_render_tab_idx = tab_idx
         self.tabs.setCurrentIndex(tab_idx)
         if prev_idx == tab_idx:
             self._sync_favorite_toolbar_states()
             self._sync_top_nav_pills()
             self._sync_bottom_pills()
+
+    def _on_render_panel_back(self) -> None:
+        target = int(getattr(self, "_last_non_render_tab_idx", 0))
+        if target < 0 or target >= 4:
+            target = 0
+        self._on_nav_mode_clicked(target)
 
     def _animate_tab_fade_in(self, idx: int) -> None:
         # Lightweight 10px horizontal content nudge without QGraphicsOpacityEffect software-pixmap overhead.
@@ -3433,7 +3655,6 @@ class UiBuildersMixin:
         struct_grid.addWidget(self.chk_show_cell, 0, 1)
         struct_grid.addWidget(self.chk_cell_vectors, 1, 0)
         struct_grid.addWidget(self.chk_polyhedra, 1, 1)
-        struct_grid.addWidget(self.chk_hbonds, 2, 0)
         lay.addLayout(struct_grid)
 
         bond_grid = QGridLayout()
@@ -3443,17 +3664,21 @@ class UiBuildersMixin:
         lbl_b.setObjectName("MutedLabel")
         self.combo_bonds = StyledComboBox()
         self.combo_bonds.addItems(["none", "style", "table", "auto"])
+        self.combo_bonds.set_display_formatter(_format_bond_mode_label)
         self.combo_bonds.setCurrentText("none")
         self.combo_bonds.currentTextChanged.connect(self._on_display_control_changed)
         lbl_bc = QLabel("Color")
         lbl_bc.setObjectName("MutedLabel")
         self.combo_bond_color = StyledComboBox()
         self.combo_bond_color.addItems(["style", "bicolor", "single"])
+        self.combo_bond_color.set_display_formatter(_format_bond_color_label)
         self.combo_bond_color.currentTextChanged.connect(self._on_display_control_changed)
+        self.combo_bond_color.setEnabled(False)
         bond_grid.addWidget(lbl_b, 0, 0)
         bond_grid.addWidget(self.combo_bonds, 0, 1)
         bond_grid.addWidget(lbl_bc, 1, 0)
         bond_grid.addWidget(self.combo_bond_color, 1, 1)
+        bond_grid.addWidget(self.chk_hbonds, 2, 0, 1, 2)
         bond_grid.setColumnStretch(1, 1)
         lay.addLayout(bond_grid)
 
@@ -3912,14 +4137,17 @@ class UiBuildersMixin:
         lay.addWidget(self.sec_supercell)
 
         lay.addStretch(1)
-        return self._wrap_scroll(inner)
+        self.view_scroll = self._wrap_scroll(inner)
+        return self.view_scroll
 
     def _build_select_tab(self) -> QWidget:
         panel = QWidget()
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(2, 6, 4, 8)
-        lay.setSpacing(6)
+        lay.setContentsMargins(2, 4, 4, 10)
+        lay.setSpacing(8)
 
+        # ---- 1. Selection Actions ----
+        lay.addWidget(self._reg_scale(SectionHeader("Select")))
         btn_row = QHBoxLayout()
         btn_row.setSpacing(4)
         self.btn_sel_all = QPushButton("All")
@@ -3958,6 +4186,10 @@ class UiBuildersMixin:
         shell_row.addWidget(self.spin_shell_cutoff)
         lay.addLayout(shell_row)
 
+        lay.addWidget(HairlineDivider())
+
+        # ---- 2. Coordinates Table ----
+        lay.addWidget(self._reg_scale(SectionHeader("Coordinates")))
         self.seg_atom_coords = self._reg_scale(
             SegmentedControl(
                 [("cartesian", "Cartesian (Å)"), ("fractional", "Fractional (a,b,c)")],
@@ -3969,37 +4201,55 @@ class UiBuildersMixin:
         lay.addWidget(self.seg_atom_coords)
 
         self.atom_list = _AtomListView()
-        self.atom_list.setMinimumHeight(130)
+        self.atom_list.setMinimumHeight(148)
         self.atom_list.element_select_requested.connect(self._on_element_chip_clicked)
         sel_model = self.atom_list.selectionModel()
         if sel_model is not None:
             sel_model.selectionChanged.connect(self._on_atom_list_selection_changed)
         lay.addWidget(self.atom_list, 1)
 
+        lay.addWidget(HairlineDivider())
+
+        # ---- 3. Visibility & Fade ----
+        lay.addWidget(self._reg_scale(SectionHeader("Visibility & Fade")))
+        self.seg_fade_mode = self._reg_scale(
+            SegmentedControl(
+                [("off", "Off"), ("selected", "Fade Selected"), ("unselected", "Fade Others")],
+                parent=panel,
+            )
+        )
+        self.seg_fade_mode.setCurrentText("off")
+        self.seg_fade_mode.setToolTip("Choose whether to attenuate opacity of selected atoms, unselected background atoms, or neither")
+        self.seg_fade_mode.currentTextChanged.connect(self._on_fade_mode_segment_changed)
+        lay.addWidget(self.seg_fade_mode)
+
         op_row = QHBoxLayout()
-        op_row.addWidget(QLabel("Opacity"))
+        lbl_op = QLabel("Opacity")
+        lbl_op.setObjectName("MutedLabel")
+        op_row.addWidget(lbl_op)
         self.slider_opacity = SleekSlider(Qt.Orientation.Horizontal, default_value=0)
         self.slider_opacity.setRange(0, 100)
         self.slider_opacity.setValue(0)
+        self.slider_opacity.setEnabled(False)
         self.slider_opacity.valueChanged.connect(self._on_opacity_changed)
         self.slider_opacity.sliderReleased.connect(self._on_opacity_released)
         self.lbl_opacity = QLabel("0%")
+        self.lbl_opacity.setObjectName("MutedLabel")
         self.lbl_opacity.setMinimumWidth(34)
         op_row.addWidget(self.slider_opacity, 1)
         op_row.addWidget(self.lbl_opacity)
         lay.addLayout(op_row)
 
-        self.chk_fade_selected = QCheckBox("Fade Selected Atoms")
+        # Hidden backing checkboxes keep CLI/session/test compatibility synced bidirectionally with seg_fade_mode
+        self.chk_fade_selected = QCheckBox("Fade Selected Atoms", panel)
         self.chk_fade_selected.setChecked(False)
-        self.chk_fade_selected.setToolTip("Fade selected atoms to the Opacity slider level")
         self.chk_fade_selected.toggled.connect(self._on_fade_selected_toggled)
-        lay.addWidget(self.chk_fade_selected)
+        self.chk_fade_selected.hide()
 
-        self.chk_fade_unselected = QCheckBox("Fade Unselected Atoms")
+        self.chk_fade_unselected = QCheckBox("Fade Unselected Atoms", panel)
         self.chk_fade_unselected.setChecked(False)
-        self.chk_fade_unselected.setToolTip("Fade unselected background atoms to the Opacity slider level")
         self.chk_fade_unselected.toggled.connect(self._on_fade_unselected_toggled)
-        lay.addWidget(self.chk_fade_unselected)
+        self.chk_fade_unselected.hide()
 
         self.chk_selection_outline = QCheckBox("Show Selection Outline")
         self.chk_selection_outline.setChecked(True)
@@ -4014,6 +4264,10 @@ class UiBuildersMixin:
         self.lbl_measurement.hide()
         lay.addWidget(self.lbl_measurement)
 
+        lay.addWidget(HairlineDivider())
+
+        # ---- 4. Annotations ----
+        lay.addWidget(self._reg_scale(SectionHeader("Annotations")))
         pin_grid = QGridLayout()
         pin_grid.setSpacing(6)
         self.btn_pin_measure = QPushButton("Pin Measure")
@@ -4319,12 +4573,25 @@ class UiBuildersMixin:
         lay.setContentsMargins(2, 4, 4, 10)
         lay.setSpacing(10)
 
-        lay.addWidget(SectionHeader("Backdrop & Style"))
-        bg_grid = QGridLayout()
-        bg_grid.setSpacing(6)
+        # Panel context bar so users immediately know they are in Render & Export and how to return
+        hdr_bar = QFrame(inner)
+        hdr_bar.setObjectName("RenderHeaderBar")
+        hdr_l = QHBoxLayout(hdr_bar)
+        hdr_l.setContentsMargins(10, 6, 6, 6)
+        hdr_l.setSpacing(6)
+        hdr_title = QLabel("Render & Export", hdr_bar)
+        hdr_title.setObjectName("SectionHeader")
+        self.btn_render_panel_back = QPushButton("← Back", hdr_bar)
+        self.btn_render_panel_back.setProperty("ghost", "true")
+        self.btn_render_panel_back.setProperty("compact", "true")
+        self.btn_render_panel_back.setToolTip("Return to the previous editing tab")
+        self.btn_render_panel_back.clicked.connect(self._on_render_panel_back)
+        hdr_l.addWidget(hdr_title, 1)
+        hdr_l.addWidget(self.btn_render_panel_back)
+        lay.addWidget(hdr_bar)
 
-        bg_grid.addWidget(QLabel("Canvas BG"), 0, 0)
-        self.combo_backdrop = StyledComboBox()
+        # Hidden backing Canvas Backdrop picker (driven by top-bar BackdropDotPicker & Settings)
+        self.combo_backdrop = StyledComboBox(inner)
         self.combo_backdrop.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_backdrop.setMinimumContentsLength(8)
         self.combo_backdrop.addItems(["Dark", "White", "Transparent", "Custom Image..."])
@@ -4335,9 +4602,15 @@ class UiBuildersMixin:
         self.combo_backdrop.setToolTip("Viewport & welcome screen backdrop (Dark / White / Transparent / Custom Image)")
         self.combo_backdrop.currentTextChanged.connect(self._on_backdrop_changed)
         self.combo_backdrop.activated.connect(self._on_backdrop_activated)
-        bg_grid.addWidget(self.combo_backdrop, 0, 1, 1, 2)
+        self.combo_backdrop.hide()
 
-        bg_grid.addWidget(QLabel("Save BG"), 1, 0)
+        lay.addWidget(SectionHeader("Export Style"))
+        bg_grid = QGridLayout()
+        bg_grid.setSpacing(6)
+
+        lbl_sbg = QLabel("Export BG")
+        lbl_sbg.setObjectName("MutedLabel")
+        bg_grid.addWidget(lbl_sbg, 0, 0)
         self.combo_save_bg = StyledComboBox()
         self.combo_save_bg.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_save_bg.setMinimumContentsLength(8)
@@ -4345,20 +4618,23 @@ class UiBuildersMixin:
         self.combo_save_bg.setMaxVisibleItems(8)
         self.combo_save_bg.view().setMinimumHeight(148)
         self.combo_save_bg.setCurrentText("Transparent")
-        self.combo_save_bg.setToolTip("Background used when saving PNG files (Transparent RGBA by default, or Custom Image)")
+        self.combo_save_bg.setToolTip("Background used when saving PNG files (Transparent RGBA by default; Canvas BG is in the top bar)")
         self.combo_save_bg.currentTextChanged.connect(self._on_save_bg_changed)
         self.combo_save_bg.activated.connect(self._on_save_bg_activated)
-        bg_grid.addWidget(self.combo_save_bg, 1, 1, 1, 2)
+        bg_grid.addWidget(self.combo_save_bg, 0, 1, 1, 2)
 
-        bg_grid.addWidget(QLabel("Style"), 2, 0)
+        lbl_st = QLabel("Style")
+        lbl_st.setObjectName("MutedLabel")
+        bg_grid.addWidget(lbl_st, 1, 0)
         self.combo_style = StyledComboBox()
         self.combo_style.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_style.setMinimumContentsLength(8)
+        self.combo_style.set_display_formatter(_format_style_choice_label)
         style_names = sorted(set(_win_attr("_collect_style_files", _collect_style_files)().keys()) | {"default", "studio", "matte", "ball_and_stick"})
         self.combo_style.addItems(style_names)
         self.combo_style.setCurrentText("default")
         self.combo_style.currentTextChanged.connect(self._on_style_combo_changed)
-        bg_grid.addWidget(self.combo_style, 2, 1, 1, 2)
+        bg_grid.addWidget(self.combo_style, 1, 1, 1, 2)
         bg_grid.setColumnStretch(1, 1)
         lay.addLayout(bg_grid)
 
@@ -4368,7 +4644,9 @@ class UiBuildersMixin:
         rg = QGridLayout()
         rg.setSpacing(6)
 
-        rg.addWidget(QLabel("Resolution"), 0, 0)
+        lbl_res = QLabel("Resolution")
+        lbl_res.setObjectName("MutedLabel")
+        rg.addWidget(lbl_res, 0, 0)
         self.combo_resolution = StyledComboBox()
         self.combo_resolution.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_resolution.setMinimumContentsLength(8)
@@ -4377,15 +4655,20 @@ class UiBuildersMixin:
         self.combo_resolution.currentTextChanged.connect(self._on_res_preset_changed)
         rg.addWidget(self.combo_resolution, 0, 1, 1, 2)
 
-        rg.addWidget(QLabel("Samples"), 1, 0)
+        lbl_smp = QLabel("Samples")
+        lbl_smp.setObjectName("MutedLabel")
+        rg.addWidget(lbl_smp, 1, 0)
         self.spin_samples = StyledSpinBox()
         self.spin_samples.setRange(1, 512)
         self.spin_samples.setValue(64)
         rg.addWidget(self.spin_samples, 1, 1, 1, 2)
 
-        rg.addWidget(QLabel("Output"), 2, 0)
+        lbl_out = QLabel("Output")
+        lbl_out.setObjectName("MutedLabel")
+        rg.addWidget(lbl_out, 2, 0)
         self.entry_output = QLineEdit()
         self.entry_output.setPlaceholderText("Auto (<input>.png)")
+        self.entry_output.textChanged.connect(lambda t: self.entry_output.setToolTip(t.strip() or "Auto (<input>.png)"))
         self.btn_browse_out = QPushButton("...")
         self.btn_browse_out.setProperty("iconbtn", "true")
         self.btn_browse_out.setFixedSize(32, 32)
@@ -4393,15 +4676,24 @@ class UiBuildersMixin:
         rg.addWidget(self.entry_output, 2, 1)
         rg.addWidget(self.btn_browse_out, 2, 2)
 
-        rg.addWidget(QLabel("Blender"), 3, 0)
-        self.entry_blender = QLineEdit()
+        # Hidden backing Blender path field (editable in Settings... and synced with compact 1-line status row)
+        self.entry_blender = QLineEdit(inner)
         self.entry_blender.setPlaceholderText("Auto-detect")
-        self.entry_blender.textChanged.connect(lambda _t: setattr(self, "_blender_probe_failed", False))
-        self.btn_browse_blender = QPushButton("...")
-        self.btn_browse_blender.setProperty("iconbtn", "true")
-        self.btn_browse_blender.setFixedSize(32, 32)
+        self.entry_blender.textChanged.connect(self._on_blender_path_changed)
+        self.entry_blender.hide()
+
+        lbl_bl = QLabel("Blender")
+        lbl_bl.setObjectName("MutedLabel")
+        rg.addWidget(lbl_bl, 3, 0)
+        self.lbl_blender_status = QLabel("Auto-detect")
+        self.lbl_blender_status.setObjectName("MutedLabel")
+        self.lbl_blender_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.btn_browse_blender = QPushButton("Locate...")
+        self.btn_browse_blender.setProperty("ghost", "true")
+        self.btn_browse_blender.setProperty("compact", "true")
+        self.btn_browse_blender.setToolTip("Select Blender executable path (also configurable in Settings...)")
         self.btn_browse_blender.clicked.connect(self._browse_blender)
-        rg.addWidget(self.entry_blender, 3, 1)
+        rg.addWidget(self.lbl_blender_status, 3, 1)
         rg.addWidget(self.btn_browse_blender, 3, 2)
         rg.setColumnStretch(1, 1)
 
@@ -4455,7 +4747,7 @@ class UiBuildersMixin:
         hdr_p_row = QHBoxLayout()
         hdr_p_row.setContentsMargins(0, 0, 0, 0)
         hdr_p_row.setSpacing(6)
-        hdr_p = QPushButton("▾  ACCOUNT")
+        hdr_p = QPushButton("▾  Account")
         hdr_p.setObjectName("SectionHeaderToggle")
         hdr_p.setCursor(Qt.CursorShape.PointingHandCursor)
         hdr_p.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -4469,10 +4761,12 @@ class UiBuildersMixin:
         self.btn_ai_refresh.setFixedSize(26, 26)
         self.btn_ai_refresh.setToolTip("Re-check Studio Agent authentication & available models")
         self.btn_ai_refresh.clicked.connect(self._on_ai_refresh_clicked)
-        self.lbl_ai_account_summary = QLabel("")
-        self.lbl_ai_account_summary.setObjectName("MutedLabel")
-        self.lbl_ai_account_summary.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.lbl_ai_account_summary = QPushButton("")
+        self.lbl_ai_account_summary.setObjectName("AccountStatusLink")
+        self.lbl_ai_account_summary.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lbl_ai_account_summary.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.lbl_ai_account_summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lbl_ai_account_summary.clicked.connect(lambda: self._set_ai_account_expanded(True))
         self.lbl_ai_account_summary.hide()
         hdr_p_row.addWidget(hdr_p)
         hdr_p_row.addWidget(self.btn_ai_refresh)
@@ -4557,7 +4851,7 @@ class UiBuildersMixin:
         f_hdr_row = QHBoxLayout()
         f_hdr_row.setContentsMargins(0, 0, 0, 0)
         f_hdr_row.setSpacing(4)
-        self.lbl_ai_findings_hdr = QLabel("FINDINGS")
+        self.lbl_ai_findings_hdr = QLabel("Structure Findings")
         self.lbl_ai_findings_hdr.setObjectName("SectionHeader")
         self.lbl_ai_findings_hdr.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.lbl_ai_findings_sys = QLabel("")
@@ -4584,7 +4878,7 @@ class UiBuildersMixin:
         hdr_c_row = QHBoxLayout()
         hdr_c_row.setContentsMargins(0, 0, 0, 0)
         hdr_c_row.setSpacing(4)
-        hdr_c = QLabel("STUDIO AGENT")
+        hdr_c = QLabel("Studio Agent")
         hdr_c.setObjectName("SectionHeader")
         hdr_c_row.addWidget(hdr_c)
         hdr_c_row.addStretch(1)
@@ -4623,17 +4917,16 @@ class UiBuildersMixin:
         hdr_tools_row.addWidget(self.btn_ai_skill, 1)
         chl.addLayout(hdr_tools_row)
 
-        self.ai_chat_box = QPlainTextEdit()
-        self.ai_chat_box.setReadOnly(True)
+        self.ai_chat_box = _AgentChatLog()
         self.ai_chat_box.setMinimumWidth(0)
         self.ai_chat_box.setMinimumHeight(165)
-        self.ai_chat_box.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
-        self.ai_chat_box.setPlainText(
-            "Studio Agent — Free Google Gemini models are available, though availability may vary during high server demand.\n"
-            "• Armed with the built-in Studio Skills.\n"
-            "• Click Guide Me for tailored proposal cards, attach a Reference Figure (Ref / Ctrl+V) to clone its style, or set your Research Profile.\n"
-            "• Prompts (and optional viewport snapshots) are sent externally only when you invoke Send.\n"
-            "• Press Ctrl+Z to undo."
+        self.ai_chat_box.setHtml(
+            '<div style="color:#CBD5E1; line-height:1.35;">'
+            'Armed with the built-in Studio Skills. Use <b>Guide</b> for tailored figure proposals, '
+            'paste a <b>Ref</b> image (Ctrl+V), or ask below (Ctrl+Z to undo).</div>'
+            '<div style="color:#8E9CA8; font-size:11px; margin-top:4px;">'
+            'Free Google Gemini models available (may vary during high server demand). '
+            'Sent externally only on Send.</div>'
         )
         chl.addWidget(self.ai_chat_box, 1)
 
@@ -4732,7 +5025,7 @@ class UiBuildersMixin:
         self.entry_ai_prompt = _PromptHistoryLineEdit()
         self.entry_ai_prompt.setMinimumWidth(0)
         self.entry_ai_prompt.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.entry_ai_prompt.setPlaceholderText("Type / for features, paste Ref (Ctrl+V), or ask...")
+        self.entry_ai_prompt.setPlaceholderText("Ask or type / ...")
         self.entry_ai_prompt.setToolTip("Type / to browse features, Ctrl+V to paste a reference figure, Enter to send, Shift+Enter for newline")
         self.entry_ai_prompt.returnPressed.connect(self._on_ai_send_clicked)
         self.entry_ai_prompt.image_pasted.connect(self._on_ai_ref_image_pasted)
@@ -5022,7 +5315,7 @@ class UiBuildersMixin:
         ul = QVBoxLayout(ui_card)
         ul.setContentsMargins(10, 10, 10, 10)
         ul.setSpacing(6)
-        hdr_ui = QLabel("INTERFACE")
+        hdr_ui = QLabel("Interface")
         hdr_ui.setObjectName("SectionHeader")
         ul.addWidget(hdr_ui)
 
@@ -5050,6 +5343,29 @@ class UiBuildersMixin:
         )
         ui_grid.addWidget(lbl_vp_q, 1, 0)
         ui_grid.addWidget(cb_vp_quality, 1, 1)
+
+        lbl_bl_set = QLabel("Blender Path")
+        lbl_bl_set.setObjectName("MutedLabel")
+        bl_row = QHBoxLayout()
+        bl_row.setContentsMargins(0, 0, 0, 0)
+        bl_row.setSpacing(4)
+        ed_blender = QLineEdit(self.entry_blender.text().strip() if hasattr(self, "entry_blender") else "")
+        ed_blender.setPlaceholderText("Auto-detect")
+        ed_blender.setToolTip("Path to Blender executable used for Cycles preview and publication renders")
+        btn_bl_pick = QPushButton("...")
+        btn_bl_pick.setProperty("iconbtn", "true")
+        btn_bl_pick.setFixedSize(32, 32)
+        def _pick_settings_blender() -> None:
+            path, _ = _win_attr("QFileDialog", QFileDialog).getOpenFileName(
+                dlg, "Select Blender Executable", ed_blender.text().strip(), "Executable (*.exe *);;All files (*.*)"
+            )
+            if path:
+                ed_blender.setText(path)
+        btn_bl_pick.clicked.connect(_pick_settings_blender)
+        bl_row.addWidget(ed_blender, 1)
+        bl_row.addWidget(btn_bl_pick)
+        ui_grid.addWidget(lbl_bl_set, 2, 0)
+        ui_grid.addLayout(bl_row, 2, 1)
         ui_grid.setColumnStretch(1, 1)
         ul.addLayout(ui_grid)
 
@@ -5064,7 +5380,7 @@ class UiBuildersMixin:
         dl = QVBoxLayout(def_card)
         dl.setContentsMargins(10, 10, 10, 10)
         dl.setSpacing(8)
-        hdr_def = QLabel("STUDIO DEFAULTS (PERSISTENT ACROSS SESSIONS)")
+        hdr_def = QLabel("Studio Defaults")
         hdr_def.setObjectName("SectionHeader")
         dl.addWidget(hdr_def)
 
@@ -5236,7 +5552,13 @@ class UiBuildersMixin:
         btn_cancel.clicked.connect(dlg.reject)
         btn_save = QPushButton("Save && Apply")
         btn_save.setProperty("primary", "true")
-        btn_save.clicked.connect(lambda: (self.apply_settings_dict(_collect_from_form(), persist=True), dlg.accept()))
+        def _save_settings_and_accept() -> None:
+            if hasattr(self, "entry_blender"):
+                self.entry_blender.setText(ed_blender.text().strip())
+            self.apply_settings_dict(_collect_from_form(), persist=True)
+            dlg.accept()
+
+        btn_save.clicked.connect(_save_settings_and_accept)
         btn_row.addWidget(btn_reset)
         btn_row.addStretch(1)
         btn_row.addWidget(btn_cancel)
@@ -5416,7 +5738,7 @@ class UiBuildersMixin:
         ll.setContentsMargins(10, 8, 10, 8)
         ll.setSpacing(6)
         l_hdr_row = QHBoxLayout()
-        l_hdr = QLabel("AUTO-LEARNED PREFERENCES (LOCAL ONLY)")
+        l_hdr = QLabel("Auto-Learned Preferences (Local Only)")
         l_hdr.setObjectName("SectionHeader")
         btn_reset_learned = QPushButton("Reset Learned")
         btn_reset_learned.setProperty("compact", "true")

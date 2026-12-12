@@ -557,6 +557,12 @@ class AtomicStudioQtWindow(
             app.installEventFilter(self)
         self._load_qsettings()
         self._detect_blender_initial()
+        if hasattr(self, "_sync_blender_status_label"):
+            self._sync_blender_status_label()
+        if hasattr(self, "_refresh_bookmark_buttons"):
+            self._refresh_bookmark_buttons()
+        if hasattr(self, "_sync_loaded_document_state"):
+            self._sync_loaded_document_state()
         if self._prompt_missing_blender:
             self._restore_startup_recent_files()
 

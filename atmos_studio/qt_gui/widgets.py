@@ -45,7 +45,10 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QStyle,
+    QStyledItemDelegate,
+    QStyleOptionComboBox,
     QStyleOptionSpinBox,
+    QStylePainter,
     QVBoxLayout,
     QWidget,
 )
@@ -150,15 +153,61 @@ class HairlineDivider(QFrame):
         self.setFixedHeight(1)
 
 
+class _FormattedComboDelegate(QStyledItemDelegate):
+    """Render formatted human-friendly popup item labels while preserving raw item text."""
+
+    def __init__(self, formatter: Callable[[str], str], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._formatter = formatter
+
+    def displayText(self, value: Any, locale: Any) -> str:
+        raw = str(value or "")
+        try:
+            return str(self._formatter(raw))
+        except Exception:
+            return raw
+
+
 class StyledComboBox(QComboBox):
-    """Borderless QComboBox with a crisp QPainterPath chevron and rounded frameless popup."""
+    """Borderless QComboBox with a crisp QPainterPath chevron, optional display formatter, and rounded popup."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._display_formatter: Callable[[str], str] | None = None
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
+    def set_display_formatter(self, formatter: Callable[[str], str] | None) -> None:
+        """Format displayed label text in the combobox and popup without changing ``currentText()``."""
+        self._display_formatter = formatter
+        if formatter is not None:
+            self.setItemDelegate(_FormattedComboDelegate(formatter, self))
+        else:
+            self.setItemDelegate(QStyledItemDelegate(self))
+        self.update()
+
     def paintEvent(self, event: Any) -> None:
-        super().paintEvent(event)
+        if self._display_formatter is not None:
+            sp = QStylePainter(self)
+            opt = QStyleOptionComboBox()
+            self.initStyleOption(opt)
+            raw_txt = opt.currentText
+            try:
+                disp = str(self._display_formatter(raw_txt))
+            except Exception:
+                disp = raw_txt
+            edit_r = self.style().subControlRect(
+                QStyle.ComplexControl.CC_ComboBox,
+                opt,
+                QStyle.SubControl.SC_ComboBoxEditField,
+                self,
+            )
+            avail_w = max(24, edit_r.width() - 4) if edit_r.isValid() else max(24, self.width() - 32)
+            opt.currentText = QFontMetrics(self.font()).elidedText(disp, Qt.TextElideMode.ElideRight, avail_w)
+            sp.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, opt)
+            sp.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, opt)
+            sp.end()
+        else:
+            super().paintEvent(event)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         cx = self.width() - 12.0
@@ -1712,19 +1761,25 @@ class BackdropDotPicker(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         s = min(1.02, self._ui_scale)
-        r = 7.2 * s
+        # Subtle recessed well capsule matching TopNavTrack so the 3 swatches read as one grouped control
+        capsule = QRectF(0.5, 0.5, float(self.width()) - 1.0, float(self.height()) - 1.0)
+        p.setBrush(QColor(PALETTE["well"]))
+        p.setPen(QPen(QColor("#1E2730"), 1.0))
+        p.drawRoundedRect(capsule, 9.0 * s, 9.0 * s)
+
+        r = 6.8 * s
         for i, (cx, cy, label) in enumerate(self._dot_centers()):
             selected = label.lower() == self._active.lower()
             hovered = i == self._hover_idx
             spec = self._MODES[i][1]
             if selected:
-                p.setPen(QPen(QColor(PALETTE["accent"]), 1.8))
+                p.setPen(QPen(QColor(PALETTE["accent_ring"]), 1.8))
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawEllipse(QPointF(cx, cy), r + 3.4 * s, r + 3.4 * s)
+                p.drawEllipse(QPointF(cx, cy), r + 3.2 * s, r + 3.2 * s)
             elif hovered:
                 p.setPen(QPen(QColor(104, 198, 193, 210), 1.6))
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawEllipse(QPointF(cx, cy), r + 3.0 * s, r + 3.0 * s)
+                p.drawEllipse(QPointF(cx, cy), r + 2.8 * s, r + 2.8 * s)
 
             if spec == "checker":
                 path = QPainterPath()
@@ -2330,6 +2385,15 @@ class CollapsibleSection(QFrame):
         self.header_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.header_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.header_btn.clicked.connect(self._on_header_clicked)
+        hdr_inner = QHBoxLayout(self.header_btn)
+        hdr_inner.setContentsMargins(0, 0, 8, 0)
+        hdr_inner.setSpacing(4)
+        hdr_inner.addStretch(1)
+        self.badge_label = QLabel("", self.header_btn)
+        self.badge_label.setObjectName("SectionBadge")
+        self.badge_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.badge_label.hide()
+        hdr_inner.addWidget(self.badge_label, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addWidget(self.header_btn)
 
         self.body = QFrame(self)
@@ -2355,7 +2419,21 @@ class CollapsibleSection(QFrame):
 
     def _sync_header_text(self) -> None:
         glyph = "▾" if self._expanded else "▸"
-        self.header_btn.setText(f"{glyph}  {self._title}")
+        safe_title = self._title.replace("&", "&&")
+        self.header_btn.setText(f"{glyph}  {safe_title}")
+
+    def set_active_badge(self, text: str | None) -> None:
+        """Show or hide a compact right-aligned status pill on the collapsible header."""
+        lbl = getattr(self, "badge_label", None)
+        if lbl is None:
+            return
+        clean = str(text or "").strip()
+        if clean:
+            lbl.setText(clean)
+            lbl.show()
+        else:
+            lbl.setText("")
+            lbl.hide()
 
     def is_expanded(self) -> bool:
         return self._expanded
@@ -2584,11 +2662,13 @@ class WrappingChoiceButton(QPushButton):
         detail: str = "",
         *,
         tooltip: str = "",
+        trailing_glyph: str = "",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__("", parent)
         self._title_text = str(title or "").strip()
         self._detail_text = str(detail or "").strip()
+        self._trailing_glyph = str(trailing_glyph or "").strip()
         self._full_text = (
             f"{self._title_text}\n{self._detail_text}"
             if self._detail_text
@@ -2598,16 +2678,21 @@ class WrappingChoiceButton(QPushButton):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(9, 6, 9, 6)
-        lay.setSpacing(2)
+        outer_lay = QHBoxLayout(self)
+        outer_lay.setContentsMargins(9, 6, 9, 6)
+        outer_lay.setSpacing(6)
+
+        text_lay = QVBoxLayout()
+        text_lay.setContentsMargins(0, 0, 0, 0)
+        text_lay.setSpacing(2)
+        self._text_lay = text_lay
 
         self.lbl_title = QLabel(self._title_text, self)
         self.lbl_title.setObjectName("ChoiceTitleLabel")
         self.lbl_title.setWordWrap(True)
         self.lbl_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.lbl_title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        lay.addWidget(self.lbl_title)
+        text_lay.addWidget(self.lbl_title)
 
         self.lbl_detail: QLabel | None = None
         if self._detail_text:
@@ -2616,7 +2701,15 @@ class WrappingChoiceButton(QPushButton):
             self.lbl_detail.setWordWrap(True)
             self.lbl_detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             self.lbl_detail.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            lay.addWidget(self.lbl_detail)
+            text_lay.addWidget(self.lbl_detail)
+
+        outer_lay.addLayout(text_lay, 1)
+        self.lbl_trailing: QLabel | None = None
+        if self._trailing_glyph:
+            self.lbl_trailing = QLabel(self._trailing_glyph, self)
+            self.lbl_trailing.setObjectName("ChoiceDetailLabel")
+            self.lbl_trailing.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            outer_lay.addWidget(self.lbl_trailing, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.setToolTip(tooltip or self._full_text)
 
@@ -2631,11 +2724,12 @@ class WrappingChoiceButton(QPushButton):
         if lay is None:
             return super().heightForWidth(width)
         m = lay.contentsMargins()
-        inner_w = max(80, int(width) - m.left() - m.right())
+        trail_w = 18 if self.lbl_trailing is not None else 0
+        inner_w = max(80, int(width) - m.left() - m.right() - trail_w)
         h = m.top() + m.bottom()
         h += max(16, self.lbl_title.heightForWidth(inner_w))
         if self.lbl_detail is not None:
-            h += lay.spacing() + max(14, self.lbl_detail.heightForWidth(inner_w))
+            h += self._text_lay.spacing() + max(14, self.lbl_detail.heightForWidth(inner_w))
         return max(28, h)
 
     def sizeHint(self) -> QSize:

@@ -477,6 +477,116 @@ class SceneControllerMixin:
             elif "transparent" in flt:
                 self.combo_save_bg.setCurrentText("Transparent")
 
+    def _on_blender_path_changed(self, text: str = "") -> None:
+        self._blender_probe_failed = False
+        self._sync_blender_status_label(text)
+
+    def _sync_blender_status_label(self, raw_path: str | None = None) -> None:
+        lbl = getattr(self, "lbl_blender_status", None)
+        btn = getattr(self, "btn_browse_blender", None)
+        if lbl is None:
+            return
+        txt = str(raw_path if raw_path is not None else (self.entry_blender.text() if hasattr(self, "entry_blender") else "")).strip()
+        if not txt:
+            lbl.setText("Not configured")
+            lbl.setToolTip("Blender executable not set (click Locate... or configure in Settings)")
+            lbl.setProperty("status", "")
+            if btn is not None:
+                btn.setText("Locate...")
+        else:
+            p = Path(txt).expanduser()
+            exists = p.is_file()
+            ver_tag = ""
+            for part in reversed(p.parts):
+                low = part.lower()
+                if "blender" in low and any(ch.isdigit() for ch in low):
+                    ver_tag = part
+                    break
+            if exists:
+                lbl.setText(f"● {ver_tag or 'Blender'} · Ready")
+                lbl.setProperty("status", "ok")
+            else:
+                lbl.setText("Path not found")
+                lbl.setProperty("status", "warn")
+            lbl.setToolTip(str(p))
+            if btn is not None:
+                btn.setText("Change...")
+        lbl.style().unpolish(lbl)
+        lbl.style().polish(lbl)
+
+    def _sync_loaded_document_state(self) -> None:
+        """Keep top-bar export actions synced with whether a structure is currently loaded."""
+        has_doc = self._structure_cache is not None
+        busy = bool(getattr(self, "_busy", False))
+        if hasattr(self, "btn_render"):
+            self.btn_render.setEnabled(has_doc and not busy)
+        if hasattr(self, "_render_split_group"):
+            self._render_split_group.setProperty("disabled_state", "false" if has_doc else "true")
+            self._render_split_group.style().unpolish(self._render_split_group)
+            self._render_split_group.style().polish(self._render_split_group)
+        if hasattr(self, "btn_copy"):
+            self.btn_copy.setEnabled(has_doc)
+        if hasattr(self, "_sync_selection_action_states"):
+            self._sync_selection_action_states()
+        if hasattr(self, "_sync_collapsible_badges"):
+            self._sync_collapsible_badges()
+
+    def _sync_collapsible_badges(self) -> None:
+        """Update compact active status pills on all CollapsibleSection headers so hidden active states stay visible."""
+        if hasattr(self, "sec_slicing"):
+            tags: list[str] = []
+            if hasattr(self, "combo_slice_mode") and self.combo_slice_mode.currentText().strip().lower() != "none":
+                tags.append(f"Slice {self.combo_slice_mode.currentText().strip().upper()}")
+            if hasattr(self, "combo_z_colormap") and self.combo_z_colormap.currentText().strip().lower() != "none":
+                tags.append(self.combo_z_colormap.currentText().strip())
+            if hasattr(self, "chk_depth_fog") and self.chk_depth_fog.isChecked():
+                tags.append("Fog")
+            self.sec_slicing.set_active_badge(" · ".join(tags[:2]) if tags else None)
+
+        if hasattr(self, "sec_vectors"):
+            v_src = self.combo_vectors.currentText().strip() if hasattr(self, "combo_vectors") else "none"
+            if v_src.lower() not in ("", "none"):
+                self.sec_vectors.set_active_badge(v_src)
+            else:
+                sc = getattr(self, "_structure_cache", None)
+                has_v = isinstance(sc, dict) and bool(sc.get("vectors"))
+                self.sec_vectors.set_active_badge("Available" if has_v else None)
+
+        if hasattr(self, "sec_isosurfaces"):
+            iso_on = bool(hasattr(self, "chk_iso_enabled") and self.chk_iso_enabled.isChecked())
+            has_grid = getattr(self, "_volumetric_grid", None) is not None or bool(getattr(self, "_preextracted_isosurfaces", None))
+            if iso_on:
+                self.sec_isosurfaces.set_active_badge("ON")
+            elif has_grid:
+                self.sec_isosurfaces.set_active_badge("Grid")
+            else:
+                self.sec_isosurfaces.set_active_badge(None)
+
+        if hasattr(self, "sec_supercell"):
+            rx = int(self.spin_rep_x.value()) if hasattr(self, "spin_rep_x") else 1
+            ry = int(self.spin_rep_y.value()) if hasattr(self, "spin_rep_y") else 1
+            rz = int(self.spin_rep_z.value()) if hasattr(self, "spin_rep_z") else 1
+            crop = self.combo_crop_z.currentText().strip().lower() if hasattr(self, "combo_crop_z") else "none"
+            if rx > 1 or ry > 1 or rz > 1:
+                self.sec_supercell.set_active_badge(f"{rx}×{ry}×{rz}")
+            elif crop != "none":
+                self.sec_supercell.set_active_badge("Crop Z")
+            else:
+                self.sec_supercell.set_active_badge(None)
+
+        if hasattr(self, "sec_bokeh"):
+            self.sec_bokeh.set_active_badge("ON" if (hasattr(self, "chk_dof") and self.chk_dof.isChecked()) else None)
+
+        if hasattr(self, "sec_per_atom"):
+            n_ov = len(getattr(self, "_custom_atom_styles", {}) or {})
+            n_ov += len(getattr(self, "_custom_atom_materials", {}) or {})
+            n_ov += len(getattr(self, "_custom_atom_colors", {}) or {})
+            self.sec_per_atom.set_active_badge("Active" if n_ov > 0 else None)
+
+        if hasattr(self, "sec_atom_lights"):
+            n_ls = len(getattr(self, "_light_atom_indices", set()) or set())
+            self.sec_atom_lights.set_active_badge(f"{n_ls}" if n_ls > 0 else None)
+
     def _browse_blender(self) -> None:
         path, _ = _win_attr("QFileDialog", QFileDialog).getOpenFileName(self, "Select Blender Executable", "", "Executable (*.exe *);;All files (*.*)")
         if path:
@@ -494,6 +604,8 @@ class SceneControllerMixin:
             act.setToolTip(item_p)
             act.triggered.connect(lambda _ch=False, p=item_p: self.open_path(p))
             self._recent_menu.addAction(act)
+        if hasattr(self, "welcome_widget") and hasattr(self.welcome_widget, "set_recent_files"):
+            self.welcome_widget.set_recent_files(self._recent_files)
 
     def _schedule_inspect(self) -> None:
         path = extract_input_path(self.entry_input.text())
@@ -767,6 +879,16 @@ class SceneControllerMixin:
 
         self._rebuild_viewport(reset_camera=True, trigger_preview=True)
         self._update_document_pill()
+        self._sync_loaded_document_state()
+        # Data-driven contextual auto-expansion for volumetric grids and active vector fields
+        if hasattr(self, "sec_isosurfaces") and hasattr(self, "chk_iso_enabled"):
+            self.sec_isosurfaces.set_expanded(bool(self.chk_iso_enabled.isChecked()), animate=False)
+        if hasattr(self, "sec_vectors") and hasattr(self, "combo_vectors"):
+            vec_active = self.combo_vectors.currentText().strip().lower() not in ("", "none")
+            self.sec_vectors.set_expanded(vec_active, animate=False)
+        if hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
+            self.combo_bond_color.setEnabled(self.combo_bonds.currentText().strip().lower() != "none")
+        self._sync_collapsible_badges()
         if hasattr(self, "_dismiss_proposal_card"):
             try:
                 self._dismiss_proposal_card()
@@ -2276,8 +2398,10 @@ class SceneControllerMixin:
     def _on_iso_params_changed(self, *_args: Any) -> None:
         if self._restoring_history or self._structure_cache is None:
             self._refresh_iso_ui_controls()
+            self._sync_collapsible_badges()
             return
         self._extract_isosurfaces_into_cache(refresh_vp=True)
+        self._sync_collapsible_badges()
         self._record_history_snapshot()
         self._request_blender_preview()
 
@@ -2393,10 +2517,14 @@ class SceneControllerMixin:
         self._on_iso_appearance_changed()
 
     def _on_display_control_changed(self, *_args: Any) -> None:
+        if hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
+            self.combo_bond_color.setEnabled(self.combo_bonds.currentText().strip().lower() != "none")
         self._rebuild_viewport(reset_camera=False, trigger_preview=True)
+        self._sync_collapsible_badges()
 
     def _on_slice_control_changed(self, *_args: Any) -> None:
         self._sync_selection_and_alphas(trigger_blender=True, sync_list=False)
+        self._sync_collapsible_badges()
         self._record_history_snapshot()
 
     def _on_slice_depth_changed(self, val: int) -> None:
@@ -2620,8 +2748,17 @@ class SceneControllerMixin:
         if not hasattr(self, "btn_cam_bookmarks"):
             return
         for slot, btn in self.btn_cam_bookmarks.items():
-            saved = str(slot) in self._camera_bookmarks
-            btn.setText(f"Cam {slot} ●" if saved else f"Cam {slot}")
+            bm = self._camera_bookmarks.get(str(slot))
+            saved = isinstance(bm, dict)
+            btn.setText(f"Cam {slot} ●" if saved else f"+ Cam {slot}")
+            btn.setProperty("preset_saved", "true" if saved else "false")
+            btn.setProperty("preset_empty", "false" if saved else "true")
+            if saved:
+                btn.setToolTip(f"Click: recall Camera Bookmark {slot} · Shift+Click / Shift+{slot}: overwrite")
+            else:
+                btn.setToolTip(f"Empty slot — Click or Shift+{slot} to save current camera")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
 
     def save_camera_bookmark(self, slot: int) -> bool:
         """Save current viewport camera framing into bookmark ``slot`` (1..3)."""
@@ -2893,11 +3030,38 @@ class SceneControllerMixin:
             self.viewport._overlay.update()
             self._record_history_snapshot()
 
+    def _sync_fade_segment_ui(self) -> None:
+        sel_on = bool(hasattr(self, "chk_fade_selected") and self.chk_fade_selected.isChecked())
+        unsel_on = bool(hasattr(self, "chk_fade_unselected") and self.chk_fade_unselected.isChecked())
+        mode = "selected" if sel_on else ("unselected" if unsel_on else "off")
+        if hasattr(self, "seg_fade_mode"):
+            self.seg_fade_mode.blockSignals(True)
+            self.seg_fade_mode.setCurrentText(mode)
+            self.seg_fade_mode.blockSignals(False)
+        if hasattr(self, "slider_opacity"):
+            self.slider_opacity.setEnabled(mode != "off")
+
+    def _on_fade_mode_segment_changed(self, mode: str) -> None:
+        norm = str(mode or "off").strip().lower()
+        want_sel = norm == "selected"
+        want_unsel = norm == "unselected"
+        self.chk_fade_selected.blockSignals(True)
+        self.chk_fade_unselected.blockSignals(True)
+        self.chk_fade_selected.setChecked(want_sel)
+        self.chk_fade_unselected.setChecked(want_unsel)
+        self.chk_fade_selected.blockSignals(False)
+        self.chk_fade_unselected.blockSignals(False)
+        if hasattr(self, "slider_opacity"):
+            self.slider_opacity.setEnabled(norm != "off")
+        self._sync_selection_and_alphas(trigger_blender=True)
+        self._record_history_snapshot()
+
     def _on_fade_selected_toggled(self, checked: bool) -> None:
         if checked and self.chk_fade_unselected.isChecked():
             self.chk_fade_unselected.blockSignals(True)
             self.chk_fade_unselected.setChecked(False)
             self.chk_fade_unselected.blockSignals(False)
+        self._sync_fade_segment_ui()
         self._sync_selection_and_alphas(trigger_blender=True)
         self._record_history_snapshot()
 
@@ -2906,8 +3070,32 @@ class SceneControllerMixin:
             self.chk_fade_selected.blockSignals(True)
             self.chk_fade_selected.setChecked(False)
             self.chk_fade_selected.blockSignals(False)
+        self._sync_fade_segment_ui()
         self._sync_selection_and_alphas(trigger_blender=True)
         self._record_history_snapshot()
+
+    def _sync_selection_action_states(self) -> None:
+        """Enable/disable Selection tab actions and refine Pin button labels based on active selection count."""
+        has_doc = self._structure_cache is not None
+        n_sel = len(self._selected_atoms) if has_doc else 0
+        n_ord = len(self._selection_order) if has_doc else 0
+        n_ann = len(getattr(self, "_annotations", []) or [])
+        for attr in ("btn_sel_all", "btn_sel_spot"):
+            w = getattr(self, attr, None)
+            if w is not None:
+                w.setEnabled(has_doc)
+        for attr in ("btn_sel_inv", "btn_sel_clr", "btn_expand_shell", "spin_shell_cutoff", "btn_pin_caption", "btn_set_light"):
+            w = getattr(self, attr, None)
+            if w is not None:
+                w.setEnabled(n_sel > 0)
+        if hasattr(self, "btn_pin_measure"):
+            self.btn_pin_measure.setEnabled(n_ord in (2, 3, 4))
+            lbl = {2: "Pin Distance", 3: "Pin Angle", 4: "Pin Dihedral"}.get(n_ord, "Pin Measure")
+            self.btn_pin_measure.setText(lbl)
+        if hasattr(self, "btn_pin_tilt"):
+            self.btn_pin_tilt.setEnabled(n_ord == 2)
+        if hasattr(self, "btn_clear_annotations"):
+            self.btn_clear_annotations.setEnabled(n_ann > 0)
 
     def _update_measurement_label(self) -> None:
         if self._structure_cache is None:
@@ -2916,6 +3104,9 @@ class SceneControllerMixin:
                 self.viewport.set_measurement_hud_text("")
             if hasattr(self, "lbl_scope"):
                 self.lbl_scope.setText("Scope: Scene")
+            if hasattr(self, "scope_banner"):
+                self.scope_banner.hide()
+            self._sync_selection_action_states()
             self._sync_bottom_pills()
             return
         syms = self._structure_cache.get("symbols", [])
@@ -2936,6 +3127,10 @@ class SceneControllerMixin:
         n_sel = len(self._selected_atoms)
         if hasattr(self, "lbl_scope"):
             self.lbl_scope.setText(f"Scope: Selected ({n_sel})" if n_sel > 0 else "Scope: Scene")
+        if hasattr(self, "scope_banner"):
+            self.scope_banner.setVisible(n_sel > 0)
+        self._sync_selection_action_states()
+        self._sync_collapsible_badges()
         if hasattr(self, "selection_strip") and n_sel > 0:
             n_ord = len(self._selection_order)
             if n_ord in (2, 3, 4):
@@ -3117,6 +3312,7 @@ class SceneControllerMixin:
             self._flash_status("No pinned annotations to clear")
             return
         self._annotations.clear()
+        self._sync_selection_action_states()
         self._rebuild_viewport(reset_camera=False, trigger_preview=True)
         self._flash_status("Cleared pinned annotations")
 
@@ -3592,6 +3788,7 @@ class SceneControllerMixin:
 
     def _on_dof_toggled(self, _checked: bool) -> None:
         self._sync_dof_state(trigger_blender=True)
+        self._sync_collapsible_badges()
         self._record_history_snapshot()
 
     def _on_dof_focus_selected(self) -> None:

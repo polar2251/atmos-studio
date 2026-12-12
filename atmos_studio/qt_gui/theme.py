@@ -86,12 +86,16 @@ PALETTE = {
     "surface_hover": "#314250",
     "surface_pressed": "#3B4F60",
     "border": "#232D36",
+    "border_subtle": "#26313C",
+    "border_strong": "#33414F",
+    "border_accent": "#2A6673",
     "hairline": "rgba(255, 255, 255, 0.06)",
     "hairline_strong": "rgba(255, 255, 255, 0.10)",
-    "accent": "#529B97",
-    "accent_hover": "#65B5B0",
-    "accent_pressed": "#438380",
-    "accent_soft": "rgba(82, 155, 151, 0.22)",
+    "accent": "#2D726F",
+    "accent_hover": "#327B78",
+    "accent_pressed": "#245E5B",
+    "accent_text": "#63B8B3",
+    "accent_soft": "rgba(45, 114, 111, 0.28)",
     "accent_ring": "#5CD2C8",
     "hover_ring": "#4E9794",
     "hover_band": "rgba(82, 155, 151, 0.24)",
@@ -162,8 +166,8 @@ QFrame#ContextStrip {{
 }}
 
 QFrame#FloatingPill {{
-    background-color: rgba(20, 26, 34, 186);
-    border: 1px solid rgba(255, 255, 255, 26);
+    background-color: rgba(20, 26, 34, 214);
+    border: 1px solid #2A3540;
     border-radius: {t["r_lg"]}px;
 }}
 
@@ -185,14 +189,14 @@ QFrame#FloatingPill QPushButton[ghost="true"]:hover {{
 
 QFrame#FloatingPill QPushButton[ghost="true"]:checked {{
     background-color: rgba(45, 212, 191, 0.18);
-    border: 1px solid rgba(94, 234, 212, 0.42);
+    border: 1px solid #3D8F87;
     color: #5EEAD4;
     font-weight: 600;
 }}
 
 QFrame#FloatingPill QPushButton[ghost="true"]:checked:hover {{
     background-color: rgba(45, 212, 191, 0.28);
-    border: 1px solid rgba(94, 234, 212, 0.72);
+    border: 1px solid #57C4B9;
     color: #99F6E4;
 }}
 
@@ -227,21 +231,21 @@ QFrame#FloatingPill QPushButton[primary="true"]:hover {{
 }}
 
 QFrame#StatusToast {{
-    background-color: rgba(20, 26, 32, 226);
-    border: 1px solid rgba(255, 255, 255, 18);
+    background-color: rgba(20, 26, 32, 232);
+    border: 1px solid #26313C;
     border-radius: {t["r_lg"]}px;
 }}
 
 QFrame#AtomContextPopover {{
-    background-color: rgba(16, 22, 29, 178);
-    border: 1px solid rgba(255, 255, 255, 32);
+    background-color: rgba(16, 22, 29, 216);
+    border: 1px solid #2F3C49;
     border-radius: {t["r_lg"]}px;
 }}
 
 QFrame#AtomContextPopover QPushButton[popover_act="true"] {{
     background-color: {PALETTE["surface"]};
     color: {PALETTE["text"]};
-    border: 1px solid rgba(255, 255, 255, 14);
+    border: 1px solid #313E4A;
     border-radius: {t["r_sm"]}px;
     padding: {max(3, int(round(4 * s)))}px {max(6, int(round(8 * s)))}px;
     font-size: {t["font_badge"]}px;
@@ -256,14 +260,14 @@ QFrame#AtomContextPopover QPushButton[popover_act="true"]:hover {{
 
 QFrame#AtomContextPopover QPushButton[popover_act="true"]:checked {{
     background-color: {PALETTE["accent_soft"]};
-    border: 1px solid {PALETTE["accent"]};
+    border: 1px solid {PALETTE["accent_ring"]};
     color: #F4F9F9;
 }}
 
 QPushButton#AgentSelChip {{
     background-color: rgba(43, 140, 158, 48);
     color: #99ECEF;
-    border: 1px solid rgba(43, 140, 158, 125);
+    border: 1px solid #2B6D7A;
     border-radius: {t["r_sm"]}px;
     padding: 2px 8px;
     text-align: left;
@@ -272,7 +276,7 @@ QPushButton#AgentSelChip {{
 QPushButton[spatial_close="true"] {{
     background-color: rgba(255, 255, 255, 12);
     color: #CBD5E1;
-    border: 1px solid rgba(255, 255, 255, 24);
+    border: 1px solid #303B46;
     border-radius: {t["r_sm"]}px;
     padding: 0px;
     font-weight: 600;
@@ -281,20 +285,20 @@ QPushButton[spatial_close="true"] {{
 QPushButton[spatial_close="true"]:hover {{
     background-color: rgba(255, 255, 255, 28);
     color: #FFFFFF;
-    border: 1px solid rgba(255, 255, 255, 48);
+    border: 1px solid #4A5866;
 }}
 
 QFrame#AgentProposalCard,
 QFrame#AgentFindingsCard {{
-    background-color: rgba(20, 29, 38, 220);
-    border: 1px solid rgba(43, 140, 158, 110);
+    background-color: rgba(20, 29, 38, 224);
+    border: 1px solid {PALETTE["border_accent"]};
     border-radius: {t["r_md"]}px;
 }}
 
 QPushButton[proposal_opt="true"] {{
     background-color: {PALETTE["surface"]};
     color: {PALETTE["text"]};
-    border: 1px solid rgba(255, 255, 255, 20);
+    border: 1px solid #323E4A;
     border-radius: {t["r_sm"]}px;
     padding: 5px 9px;
     text-align: left;
@@ -321,9 +325,9 @@ QPushButton[proposal_rec="true"]:hover {{
 }}
 
 QPushButton[finding_chip="true"] {{
-    background-color: rgba(30, 41, 54, 210);
+    background-color: rgba(30, 41, 54, 214);
     color: #CBD5E1;
-    border: 1px solid rgba(255, 255, 255, 22);
+    border: 1px solid #2E3B49;
     border-radius: {t["r_sm"]}px;
     padding: 4px 8px;
     text-align: left;
@@ -333,6 +337,51 @@ QPushButton[finding_chip="true"]:hover {{
     background-color: rgba(43, 140, 158, 60);
     border: 1px solid #2B8C9E;
     color: #F8FAFC;
+}}
+
+QFrame#SelectionScopeBanner {{
+    background-color: rgba(45, 114, 111, 0.20);
+    border: 1px solid #2D6765;
+    border-radius: {t["r_sm"]}px;
+}}
+
+QFrame#RenderHeaderBar {{
+    background-color: {PALETTE["card"]};
+    border: 1px solid {PALETTE["border_subtle"]};
+    border-radius: {t["r_sm"]}px;
+}}
+
+QPushButton#AccountStatusLink {{
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: {PALETTE["text_muted"]};
+    font-size: {t["font_micro"]}px;
+    padding: 2px 5px;
+    text-align: right;
+}}
+
+QPushButton#AccountStatusLink:hover {{
+    background-color: {PALETTE["hover_band"]};
+    color: #F4F9F9;
+}}
+
+QPushButton#AccountStatusLink[status="ok"] {{
+    color: #34D399;
+}}
+
+QPushButton#AccountStatusLink[status="warn"] {{
+    color: #EAB308;
+}}
+
+QLabel#SectionBadge {{
+    background-color: rgba(45, 114, 111, 0.32);
+    color: #8FE0DA;
+    border: 1px solid #2F7572;
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: {t["font_micro"]}px;
+    font-weight: 600;
 }}
 
 QLabel#ChoiceTitleLabel {{
@@ -528,7 +577,7 @@ QSpinBox::up-button, QDoubleSpinBox::up-button {{
     margin-right: 2px;
     margin-bottom: 0px;
     border: none;
-    border-left: 1px solid rgba(255, 255, 255, 0.08);
+    border-left: 1px solid #34414D;
     border-top-right-radius: {spin_inner_r}px;
     border-bottom-right-radius: 0px;
     background-color: transparent;
@@ -542,8 +591,8 @@ QSpinBox::down-button, QDoubleSpinBox::down-button {{
     margin-right: 2px;
     margin-bottom: 2px;
     border: none;
-    border-left: 1px solid rgba(255, 255, 255, 0.08);
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    border-left: 1px solid #34414D;
+    border-top: 1px solid #2E3A46;
     border-top-right-radius: 0px;
     border-bottom-right-radius: {spin_inner_r}px;
     background-color: transparent;
@@ -608,7 +657,7 @@ QComboBox::down-arrow {{
 QComboBox QAbstractItemView {{
     background-color: {PALETTE["card"]};
     color: {PALETTE["text"]};
-    border: 1px solid {PALETTE["hairline_strong"]};
+    border: 1px solid {PALETTE["border_strong"]};
     border-radius: {max(6, int(round(8 * s)))}px;
     padding: {pad_sm}px;
     outline: 0px;
@@ -735,7 +784,7 @@ QFrame#TopUnifiedBar QToolButton[iconbtn="true"] {{
 
 QFrame#TopNavTrack {{
     background-color: {PALETTE["well"]};
-    border: 1px solid rgba(255, 255, 255, 10);
+    border: 1px solid #1E2730;
     border-radius: {t["r_lg"]}px;
 }}
 
@@ -767,12 +816,17 @@ QFrame#TopUnifiedBar QPushButton[primary="true"]:pressed {{
 
 QFrame#RenderSplitGroup {{
     background-color: {PALETTE["accent"]};
-    border: 1px solid #63B3AE;
+    border: 1px solid #3C8A86;
     border-radius: {t["r_md"]}px;
 }}
 
 QFrame#RenderSplitGroup[render_open="true"] {{
-    border: 1px solid #7DE2DA;
+    border: 1px solid #5CD2C8;
+}}
+
+QFrame#RenderSplitGroup[disabled_state="true"] {{
+    background-color: #1B2A2C;
+    border: 1px solid #26383B;
 }}
 
 QFrame#TopUnifiedBar QPushButton#RenderPrimaryPart {{
@@ -798,11 +852,16 @@ QFrame#TopUnifiedBar QPushButton#RenderPrimaryPart:pressed {{
     border: none;
 }}
 
+QFrame#TopUnifiedBar QPushButton#RenderPrimaryPart:disabled {{
+    background-color: transparent;
+    color: {PALETTE["text_disabled"]};
+}}
+
 QFrame#TopUnifiedBar QPushButton#RenderChevronPart {{
     background-color: transparent;
     color: #F4F9F9;
     border: none;
-    border-left: 1px solid rgba(255, 255, 255, 0.24);
+    border-left: 1px solid #418A87;
     border-top-left-radius: 0px;
     border-bottom-left-radius: 0px;
     border-top-right-radius: {max(4, t["r_md"] - 1)}px;
@@ -813,13 +872,13 @@ QFrame#TopUnifiedBar QPushButton#RenderChevronPart {{
 QFrame#TopUnifiedBar QPushButton#RenderChevronPart:hover {{
     background-color: {PALETTE["accent_hover"]};
     border: none;
-    border-left: 1px solid rgba(255, 255, 255, 0.30);
+    border-left: 1px solid #4E9B97;
 }}
 
 QFrame#TopUnifiedBar QPushButton#RenderChevronPart:checked {{
     background-color: {PALETTE["accent_pressed"]};
     border: none;
-    border-left: 1px solid rgba(255, 255, 255, 0.32);
+    border-left: 1px solid #357471;
 }}
 
 QFrame#InspectorNavTrack {{
@@ -917,6 +976,17 @@ QPushButton[preset="true"]:hover {{
     color: #F4F9F9;
 }}
 
+QPushButton[preset="true"][preset_saved="true"] {{
+    background-color: #1C3033;
+    border: 1px solid #2F6E6B;
+    color: #DDF5F3;
+    font-weight: 600;
+}}
+
+QPushButton[preset="true"][preset_empty="true"] {{
+    color: {PALETTE["text_muted"]};
+}}
+
 QCheckBox {{
     spacing: {max(5, int(round(7 * s)))}px;
     color: {PALETTE["text"]};
@@ -952,7 +1022,7 @@ QSlider::groove:horizontal {{
 }}
 
 QSlider::sub-page:horizontal {{
-    background: {PALETTE["accent"]};
+    background: {PALETTE["accent_text"]};
     border-radius: 1px;
 }}
 
@@ -965,7 +1035,7 @@ QSlider::handle:horizontal {{
     border-radius: {max(4, t["slider_handle"] // 2)}px;
 }}
 
-QListWidget, QListView, QPlainTextEdit {{
+QListWidget, QListView, QPlainTextEdit, QTextEdit#AgentChatLog {{
     background-color: {PALETTE["well"]};
     color: {PALETTE["text"]};
     border: none;
@@ -1020,7 +1090,7 @@ QTableView#AtomCoordTable {{
     background-color: {PALETTE["well"]};
     alternate-background-color: rgba(255, 255, 255, 0.025);
     color: {PALETTE["text"]};
-    border: 1px solid {PALETTE["hairline"]};
+    border: 1px solid {PALETTE["border_subtle"]};
     border-radius: {max(6, int(round(8 * s)))}px;
     gridline-color: rgba(255, 255, 255, 0.07);
     outline: 0px;
@@ -1185,7 +1255,7 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
 QToolTip {{
     background-color: {PALETTE["card"]};
     color: {PALETTE["text"]};
-    border: 1px solid {PALETTE["hairline_strong"]};
+    border: 1px solid {PALETTE["border_strong"]};
     border-radius: {max(6, int(round(8 * s)))}px;
     padding: {btn_pad_v}px {max(8, int(round(10 * s)))}px;
     font-size: {t["font_muted"]}px;
@@ -1194,7 +1264,7 @@ QToolTip {{
 QMenu {{
     background-color: {PALETTE["card"]};
     color: {PALETTE["text"]};
-    border: 1px solid {PALETTE["hairline_strong"]};
+    border: 1px solid {PALETTE["border_strong"]};
     border-radius: {t["r_md"]}px;
     padding: {max(4, int(round(5 * s)))}px;
     font-size: {t["font_control"]}px;
