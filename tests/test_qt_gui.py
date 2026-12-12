@@ -2100,11 +2100,11 @@ class TestQtGui(unittest.TestCase):
                 win._rebuild_viewport(reset_camera=True, trigger_preview=True)
                 self.app.processEvents()
 
-                # 2. Auto-preview resolution=[960, 823], samples=16 (default High viewport quality), _on_preview_done, stale seq discard, drag coalescing, geom_key vs scene_key
+                # 2. Auto-preview resolution=[640, 549], samples=8 (default Medium viewport quality), _on_preview_done, stale seq discard, drag coalescing, geom_key vs scene_key
                 self.assertEqual(len(preview_calls), 1)
                 req1 = preview_calls[0]
-                self.assertEqual(req1["resolution"], [960, 823])
-                self.assertEqual(req1["samples"], 16)
+                self.assertEqual(req1["resolution"], [640, 549])
+                self.assertEqual(req1["samples"], 8)
                 seq1 = int(req1["seq"])
 
                 win._on_preview_done(seq1, str(fake_png))

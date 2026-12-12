@@ -14,7 +14,7 @@ from typing import Any
 import webbrowser
 
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QKeyEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -901,6 +901,7 @@ class AtomicStudioQtWindow(
                     pass
         if self._prompt_missing_blender:
             self.save_session_to()
+        if self._prompt_missing_blender or QSettings.defaultFormat() == QSettings.Format.IniFormat:
             try:
                 self._save_qsettings()
             except Exception:
