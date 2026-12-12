@@ -144,6 +144,89 @@ class TestSemanticQuery(unittest.TestCase):
         rec_dark = next(o for o in cards_dark[1]["options"] if o.get("recommended"))
         self.assertEqual(rec_dark["id"], "studio_dark")
 
+    def test_periodic_volumetric_slab_has_no_false_defects_and_prioritizes_adsorbate(self) -> None:
+        from pathlib import Path
+        from atmos_studio.convert import read_structure_frames
+
+        cube_path = (
+            Path(__file__).resolve().parent.parent
+            / "examples"
+            / "dilab_specimens"
+            / "04_co_pt111_chgdiff"
+            / "04_co_pt111_chgdiff.cube"
+        )
+        if not cube_path.is_file():
+            self.skipTest("04_co_pt111_chgdiff.cube specimen not present")
+        neutral = read_structure_frames(cube_path)[0]
+        sem = analyze_structure_semantics(neutral)
+        # Inferred lateral PBC gives exact bulk CN=12 and zero false-positive flat-surface defects
+        self.assertEqual(sem["mode_cn"].get("Pt"), 12)
+        self.assertEqual(sem["summary_tokens"].get("undercoordinated_count"), 0)
+        findings = sem["findings"]
+        self.assertTrue(findings)
+        self.assertEqual(findings[0]["id"], "adsorbate_active_site")
+        self.assertTrue(findings[0]["recommended"])
+        # Default publication actions must not inject neon atom light halos
+        for f in findings:
+            for act in f.get("actions", []):
+                self.assertNotEqual(act.get("action"), "set_light_source")
+        # Top-layers finding includes slab layers + adsorbate, not just 2 adsorbate atoms
+        top_f = next((f for f in findings if f["id"] == "surface_top_layers"), None)
+        self.assertIsNotNone(top_f)
+        self.assertGreaterEqual(len(top_f["indices"]), 20)
+
+    def test_single_atom_catalyst_flake_recommends_active_metal_center_not_edge_carbons(self) -> None:
+        from pathlib import Path
+        from atmos_studio.convert import read_structure_frames
+
+        sac_path = (
+            Path(__file__).resolve().parent.parent
+            / "examples"
+            / "dilab_specimens"
+            / "03_con4_graphene_sac"
+            / "03_con4_graphene_sac.extxyz"
+        )
+        if not sac_path.is_file():
+            self.skipTest("03_con4_graphene_sac.extxyz specimen not present")
+        neutral = read_structure_frames(sac_path)[0]
+        sem = analyze_structure_semantics(neutral)
+        # Finite graphene edge carbons must NOT be flagged as crystal defects
+        self.assertEqual(sem["summary_tokens"].get("undercoordinated_count"), 0)
+        findings = sem["findings"]
+        self.assertTrue(findings)
+        self.assertEqual(findings[0]["id"], "active_metal_center")
+        self.assertTrue(findings[0]["recommended"])
+        self.assertIn("CoN4", findings[0]["title"])
+        self.assertEqual(len(findings[0]["indices"]), 5)  # 1 Co + 4 N
+
+        # Korean profile localizes Findings, Guide Me options, and prompt_hint end-to-end
+        ko_cards = build_guided_proposals(neutral, profile={"language": "ko"})
+        self.assertIn("활성 금속 중심 CoN4", ko_cards[0]["options"][0]["label"])
+        self.assertIn("강조", ko_cards[0]["options"][0]["prompt_hint"])
+        self.assertIn("논문용 흰 배경", ko_cards[1]["options"][0]["label"])
+        self.assertIn("단일 고품질 뷰", ko_cards[2]["options"][0]["label"])
+
+    def test_disordered_3d_md_box_does_not_flag_alkali_defects_or_fake_surface_layers(self) -> None:
+        from pathlib import Path
+        from atmos_studio.convert import read_structure_frames
+
+        md_path = (
+            Path(__file__).resolve().parent.parent
+            / "examples"
+            / "dilab_specimens"
+            / "02_lips_synthesis_md"
+            / "02_lips_synthesis_md.extxyz"
+        )
+        if not md_path.is_file():
+            self.skipTest("02_lips_synthesis_md.extxyz specimen not present")
+        neutral = read_structure_frames(md_path)[0]
+        sem = analyze_structure_semantics(neutral)
+        # Mobile alkali Li ions & disordered 3D MD box must NOT produce fake CN<18 defects or 4-atom surface slices
+        self.assertEqual(sem["summary_tokens"].get("undercoordinated_count"), 0)
+        finding_ids = [f["id"] for f in sem["findings"]]
+        self.assertNotIn("undercoordinated_defects", finding_ids)
+        self.assertNotIn("surface_top_layers", finding_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

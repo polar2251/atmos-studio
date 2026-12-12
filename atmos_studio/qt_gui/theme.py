@@ -266,6 +266,7 @@ QPushButton#AgentSelChip {{
     border: 1px solid rgba(43, 140, 158, 125);
     border-radius: {t["r_sm"]}px;
     padding: 2px 8px;
+    text-align: left;
 }}
 
 QPushButton[spatial_close="true"] {{
@@ -334,6 +335,20 @@ QPushButton[finding_chip="true"]:hover {{
     color: #F8FAFC;
 }}
 
+QLabel#ChoiceTitleLabel {{
+    background: transparent;
+    color: {PALETTE["text"]};
+    font-size: {t["font_control"]}px;
+    font-weight: 600;
+}}
+
+QLabel#ChoiceDetailLabel {{
+    background: transparent;
+    color: {PALETTE["text_muted"]};
+    font-size: {t["font_badge"]}px;
+    font-weight: 400;
+}}
+
 QFrame#CardGroup {{
     background-color: transparent;
     border: none;
@@ -397,6 +412,22 @@ QLabel#SectionHeader {{
     color: #E8EEF4;
     font-size: {t["font_section"]}px;
     font-weight: 600;
+}}
+
+QPushButton#SectionHeaderToggle {{
+    background: transparent;
+    border: none;
+    border-radius: 5px;
+    color: #E8EEF4;
+    font-size: {t["font_section"]}px;
+    font-weight: 600;
+    text-align: left;
+    padding: 2px 6px 2px 2px;
+    min-height: 22px;
+}}
+
+QPushButton#SectionHeaderToggle:hover {{
+    background-color: {PALETTE["hover_band"]};
 }}
 
 QLabel#ScopeLabel {{

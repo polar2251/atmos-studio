@@ -307,7 +307,7 @@ class RenderControllerMixin:
         from atmos_studio.qt_gui.gl_viewport import VIEWPORT_QUALITY_PRESETS, normalize_viewport_quality
 
         vq_key = normalize_viewport_quality(
-            getattr(self.viewport, "viewport_quality", "High") if hasattr(self, "viewport") else "High"
+            getattr(self.viewport, "viewport_quality", "Medium") if hasattr(self, "viewport") else "Medium"
         )
         vq_preset = VIEWPORT_QUALITY_PRESETS[vq_key]
 
@@ -866,7 +866,7 @@ class RenderControllerMixin:
         dark_bg = (
             bool(getattr(self.viewport, "_custom_bg_is_dark", True))
             if save_bg == "image"
-            else (save_bg != "white")
+            else (self._is_dark_backdrop() if save_bg == "transparent" else (save_bg != "white"))
         )
         transparent_panel = save_bg in ("transparent", "image")
         panel_struct = dict(self._structure_cache) if self._structure_cache is not None else None
@@ -1098,10 +1098,17 @@ class RenderControllerMixin:
         elapsed = time.monotonic() - self._task_start
         p = Path(panel_str)
         if rc != 0:
+            self._pending_compose_notify_chat = False
             self._set_busy(False, f"Panel failed after {elapsed:.1f}s")
             _win_attr("QMessageBox", QMessageBox).critical(self, "Panel Render Failed", err)
             return
         self._set_busy(False, f"Saved panel {p.name} in {elapsed:.1f}s")
+        if getattr(self, "_pending_compose_notify_chat", False):
+            self._pending_compose_notify_chat = False
+            if hasattr(self, "_log_agent_event"):
+                self._log_agent_event("compose_panels", {"out_path": str(p), "elapsed_ms": int(elapsed * 1000)})
+            if hasattr(self, "ai_chat_box"):
+                self.ai_chat_box.appendPlainText(f"[Compose] Saved panel figure -> {p}")
         self._last_highres_render = None
         panel_loaded = False
         try:

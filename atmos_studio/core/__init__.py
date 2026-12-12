@@ -1,5 +1,12 @@
 """UI-agnostic core business logic for ATMOS Studio."""
 
+from atmos_studio.core.agent_log import (
+    agent_log_dir,
+    append_agent_log,
+    current_agent_log_path,
+    format_agent_log_text,
+    read_recent_agent_logs,
+)
 from atmos_studio.core.ai_copilot import (
     AiProviderInfo,
     build_ai_prompt,

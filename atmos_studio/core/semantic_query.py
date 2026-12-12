@@ -227,6 +227,36 @@ def _pbc_within_radius(
     return out_np
 
 
+def _infer_effective_pbc(
+    positions: np.ndarray,
+    cell: np.ndarray | None,
+    pbc: Sequence[bool] | None,
+) -> tuple[bool, bool, bool] | None:
+    """Return effective PBC flags, inferring lateral periodicity for periodic .cube slabs."""
+    if cell is None:
+        return None
+    if pbc is not None and any(bool(x) for x in pbc):
+        flags = [bool(x) for x in list(pbc)[:3]]
+        while len(flags) < 3:
+            flags.append(False)
+        return (flags[0], flags[1], flags[2])
+    # Volumetric formats like Gaussian/VASP .cube often store a periodic cell with pbc=[False, False, False]
+    if len(positions) < 8:
+        return (False, False, False)
+    try:
+        c_arr = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+        det = float(np.linalg.det(c_arr))
+        if abs(det) <= 1e-9:
+            return (False, False, False)
+        frac = positions @ np.linalg.inv(c_arr)
+        spans = np.ptp(frac, axis=0)
+        if float(spans[0]) >= 0.55 and float(spans[1]) >= 0.55:
+            return (True, True, bool(float(spans[2]) >= 0.65))
+    except Exception:
+        pass
+    return (False, False, False)
+
+
 def compute_coordination_numbers(
     neutral: dict[str, Any],
     *,
@@ -244,7 +274,7 @@ def compute_coordination_numbers(
 
     sys_class = classify_system(neutral)
     cell = np.asarray(neutral["cell"], dtype=np.float64).reshape(3, 3) if neutral.get("has_cell") and neutral.get("cell") is not None else None
-    pbc = neutral.get("pbc") if cell is not None else None
+    pbc = _infer_effective_pbc(pos, cell, neutral.get("pbc")) if cell is not None else None
     nb_mode = "metal_anion" if sys_class == "oxide_crystal" else "auto"
     neighbors = _pbc_neighbor_lists(syms, pos, cell=cell, pbc=pbc, mode=nb_mode, tol=tol, max_cutoff=max_cutoff)
     cn = [len(nb) for nb in neighbors]
@@ -256,16 +286,61 @@ def compute_coordination_numbers(
     by_element_cn = {el: dict(sorted(cnt.items())) for el, cnt in sorted(by_el.items())}
     mode_cn = {el: max(cnt.items(), key=lambda kv: (kv[1], kv[0]))[0] for el, cnt in by_el.items() if cnt}
 
-    # Undercoordinated defect sites: cations/metals with CN strictly below their element's bulk mode CN
-    defect_indices: list[int] = []
+    # On periodic slabs with vacuum along c, flat top/bottom surface layers naturally have lower CN than bulk
+    # (e.g. CN=9 vs bulk CN=12 on fcc(111)). Compare surface atoms against their own surface-layer modal CN so
+    # pristine flat slabs do not report dozens of false-positive "undercoordinated defects".
+    surface_expected_cn: dict[int, int] = {}
+    if cell is not None and n >= 12 and pbc is not None and pbc[0] and pbc[1]:
+        try:
+            c_arr = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+            c_len = float(np.linalg.norm(c_arr[2]))
+            z_span = float(np.ptp(pos[:, 2])) if n else 0.0
+            if c_len > 1e-6 and z_span < 0.78 * c_len:
+                metal_idxs = [i for i, s in enumerate(syms) if s in METAL_ELEMENTS]
+                if len(metal_idxs) >= 12:
+                    m_layers = _cluster_z_layers(pos[metal_idxs, 2])
+                    real_m_layers = [[metal_idxs[k] for k in lay] for lay in m_layers if len(lay) >= 3]
+                    if len(real_m_layers) >= 3:
+                        for surf_layer in (real_m_layers[0], real_m_layers[-1]):
+                            surf_by_el: dict[str, Counter[int]] = {}
+                            for idx in surf_layer:
+                                surf_by_el.setdefault(syms[idx], Counter())[cn[idx]] += 1
+                            surf_mode = {
+                                el: max(cnt.items(), key=lambda kv: (kv[1], kv[0]))[0]
+                                for el, cnt in surf_by_el.items()
+                                if cnt
+                            }
+                            for idx in surf_layer:
+                                surface_expected_cn[idx] = surf_mode.get(syms[idx], mode_cn.get(syms[idx], 0))
+        except Exception:
+            surface_expected_cn = {}
+
+    # Undercoordinated defect sites: cations/metals with CN strictly below their expected (bulk or surface) modal CN.
+    # Exclude mobile alkali/alkaline-earth ions (Li, Na, K...) and finite-molecule perimeter C/N/O atoms; also suppress
+    # noisy bulk-wide flags (>25% and >8 atoms of an element) typical of disordered/amorphous MD snapshots.
+    is_periodic = bool(cell is not None and pbc is not None and any(bool(x) for x in pbc))
+    raw_defects_by_el: dict[str, list[int]] = {}
+    el_totals = Counter(syms)
     for i, (s, c) in enumerate(zip(syms, cn)):
-        mc = mode_cn.get(s, 0)
+        mc = surface_expected_cn.get(i, mode_cn.get(s, 0))
         if mc >= 3 and 0 < c < mc:
+            if s in ALKALI_ALKALINE_METALS:
+                continue
             if sys_class == "oxide_crystal":
-                if s not in _ANIONS and s not in ALKALI_ALKALINE_METALS:
-                    defect_indices.append(i)
-            elif s in METAL_ELEMENTS or s not in {"H"}:
-                defect_indices.append(i)
+                if s not in _ANIONS:
+                    raw_defects_by_el.setdefault(s, []).append(i)
+            elif s in METAL_ELEMENTS:
+                raw_defects_by_el.setdefault(s, []).append(i)
+            elif is_periodic and s not in {"H"}:
+                raw_defects_by_el.setdefault(s, []).append(i)
+
+    defect_indices: list[int] = []
+    for el_k, idx_list in raw_defects_by_el.items():
+        tot_el = max(1, el_totals.get(el_k, len(idx_list)))
+        if len(idx_list) > 8 and (len(idx_list) / float(tot_el)) > 0.25:
+            continue
+        defect_indices.extend(idx_list)
+    defect_indices.sort()
 
     return {
         "cn": cn,
@@ -374,7 +449,7 @@ def query_atoms(
     site_labels = neutral.get("site_labels")
     sl_list = [str(x or "").strip() for x in site_labels] if isinstance(site_labels, list) and len(site_labels) >= n else None
     cell = np.asarray(neutral["cell"], dtype=np.float64).reshape(3, 3) if neutral.get("has_cell") and neutral.get("cell") is not None else None
-    pbc = neutral.get("pbc") if cell is not None else None
+    pbc = _infer_effective_pbc(pos, cell, neutral.get("pbc")) if cell is not None else None
 
     raw_forces = neutral.get("forces")
     force_norms: np.ndarray | None = None
@@ -612,8 +687,10 @@ def analyze_structure_semantics(
     neutral: dict[str, Any] | None,
     *,
     selected: Sequence[int] | None = None,
+    language: str = "auto",
 ) -> dict[str, Any]:
     """Inspect an atomic structure and generate compact stats + proactive Findings proposals."""
+    is_ko = str(language or "auto").strip().lower() == "ko"
     if not isinstance(neutral, dict) or not neutral.get("symbols"):
         return {
             "sys_class": "other",
@@ -635,63 +712,146 @@ def analyze_structure_semantics(
     layers = _cluster_z_layers(pos[:, 2])
 
     findings: list[dict[str, Any]] = []
+    has_volumetric = isinstance(neutral.get("volumetric"), dict) and bool(neutral.get("volumetric"))
 
-    # Finding 1: Undercoordinated / defect sites
+    # Finding A: Adsorbate / active surface species (also checked on volumetric slab cubes like CO/Pt(111))
+    ads: list[int] = []
+    if sys_class in ("slab_adsorbate", "slab", "oxide_crystal", "volumetric"):
+        try:
+            ads = sorted(int(i) for i in auto_detect_adsorbate_indices(syms, pos.tolist()) if 0 <= int(i) < n)
+        except Exception:
+            ads = []
+    ads_finding: dict[str, Any] | None = None
+    if ads and len(ads) <= max(12, n // 4):
+        ads_formula = "".join(f"{el}{c if c > 1 else ''}" for el, c in sorted(Counter(syms[i] for i in ads).items()))
+        ads_shell_q = "within(adsorbate, 2.8)"
+        ads_shell = query_atoms(neutral, ads_shell_q, cn_data=cn_data)
+        acts: list[dict[str, Any]] = [
+            {"action": "set_display", "atom_style": "Ball and Stick"},
+            {"action": "select_atoms", "mode": "indices", "indices": ads_shell},
+            {"action": "set_opacity", "opacity": 0.35, "fade_unselected": True, "show_selection_outline": False},
+        ]
+        if len(ads) == 2:
+            acts.append({"action": "set_annotations", "items": [{"kind": "distance", "indices": [ads[0], ads[1]]}]})
+        if is_ko:
+            title_ads = (
+                f"흡착물 {ads_formula} + 등치면 ({len(ads)}원자)"
+                if has_volumetric
+                else f"표면 흡착물 {ads_formula} ({len(ads)}원자)"
+            )
+            detail_ads = "흡착물과 결합 인접 원자를 Ball-and-Stick으로 강조하고 하부 슬랩을 부드럽게 페이드합니다."
+        else:
+            title_ads = (
+                f"Adsorbate {ads_formula} + isosurface ({len(ads)} atoms)"
+                if has_volumetric
+                else f"Surface adsorbate {ads_formula} ({len(ads)} atoms)"
+            )
+            detail_ads = "Spotlight adsorbate & binding neighbors in Ball-and-Stick, fade subsurface slab gently."
+        ads_finding = {
+            "id": "adsorbate_active_site",
+            "title": title_ads,
+            "detail": detail_ads,
+            "query": ads_shell_q,
+            "indices": ads_shell,
+            "core_indices": ads,
+            "recommended": False,
+            "actions": acts,
+        }
+
+    # Finding B: Undercoordinated / defect sites (clean academic highlight, no neon light halo)
     defects = list(cn_data.get("defect_indices", []))
+    defect_finding: dict[str, Any] | None = None
     if defects:
         d_syms = Counter(syms[i] for i in defects)
         top_el, top_cnt = d_syms.most_common(1)[0]
         mode_c = cn_data["mode_cn"].get(top_el, 6)
         shell_q = f"within(elem={top_el} & cn<{mode_c}, 2.6)"
         shell_idxs = query_atoms(neutral, shell_q, cn_data=cn_data)
-        findings.append(
-            {
-                "id": "undercoordinated_defects",
-                "title": f"{len(defects)} undercoordinated {top_el} site(s) (CN < {mode_c})",
-                "detail": f"Highlight {top_cnt} undercoordinated {top_el} + 2.6 A coordination shell, fade bulk to 20%.",
-                "query": shell_q,
-                "indices": shell_idxs,
-                "core_indices": defects,
-                "recommended": True,
+        defect_acts: list[dict[str, Any]] = [
+            {"action": "set_display", "atom_style": "Ball and Stick"},
+            {"action": "select_atoms", "mode": "indices", "indices": shell_idxs},
+            {"action": "set_opacity", "opacity": 0.25, "fade_unselected": True, "show_selection_outline": False},
+        ]
+        if len(defects) <= 12:
+            defect_acts.append({"action": "set_element_colors", "indices": defects, "color": "#2B8C9E"})
+        defect_finding = {
+            "id": "undercoordinated_defects",
+            "title": (
+                f"저배위 {top_el} 결함 사이트 {len(defects)}개 (CN < {mode_c})"
+                if is_ko
+                else f"{len(defects)} undercoordinated {top_el} site(s) (CN < {mode_c})"
+            ),
+            "detail": (
+                f"저배위 {top_el} {top_cnt}개와 2.6 Å 배위 껍질을 강조하고 벌크를 25%로 페이드합니다."
+                if is_ko
+                else f"Highlight {top_cnt} undercoordinated {top_el} + 2.6 A coordination shell, fade bulk to 25%."
+            ),
+            "query": shell_q,
+            "indices": shell_idxs,
+            "core_indices": defects,
+            "recommended": False,
+            "actions": defect_acts,
+        }
+
+    # Finding 0: Single-Atom Catalyst / Isolated Active Metal Center (e.g. CoN4-graphene, FeN4, metal complex)
+    active_metal_finding: dict[str, Any] | None = None
+    active_metals = [i for i, s in enumerate(syms) if s in METAL_ELEMENTS and s not in ALKALI_ALKALINE_METALS]
+    if sys_class != "oxide_crystal" and 1 <= len(active_metals) <= 4 and n >= 12 and len(active_metals) * 10 <= n:
+        nb_lists = cn_data.get("neighbors") or []
+        coord_set: set[int] = set()
+        for mi in active_metals:
+            if 0 <= mi < len(nb_lists):
+                coord_set.update(int(j) for j in nb_lists[mi] if 0 <= int(j) < n)
+        coord_ligands = sorted(j for j in coord_set if j not in active_metals)
+        if coord_ligands:
+            m_counts = Counter(syms[i] for i in active_metals)
+            l_counts = Counter(syms[i] for i in coord_ligands)
+            m_formula = "".join(f"{el}{c if c > 1 else ''}" for el, c in sorted(m_counts.items()))
+            l_formula = "".join(f"{el}{c if c > 1 else ''}" for el, c in sorted(l_counts.items()))
+            motif = f"{m_formula}{l_formula}"
+            core_shell = sorted(set(active_metals) | set(coord_ligands))
+            m_elems_csv = ",".join(sorted(m_counts.keys()))
+            active_metal_finding = {
+                "id": "active_metal_center",
+                "title": (
+                    f"활성 금속 중심 {motif} (금속 {len(active_metals)} + 배위 {len(coord_ligands)}원자)"
+                    if is_ko
+                    else f"Active metal center {motif} ({len(active_metals)} metal + {len(coord_ligands)} ligands)"
+                ),
+                "detail": (
+                    f"{motif} 배위 활성점을 Ball-and-Stick으로 강조하고 지지체를 35%로 부드럽게 페이드합니다."
+                    if is_ko
+                    else f"Spotlight {motif} coordination site in Ball-and-Stick and gently fade support to 35%."
+                ),
+                "query": f"within(elem={m_elems_csv}, 2.4)",
+                "indices": core_shell,
+                "core_indices": active_metals,
+                "recommended": False,
                 "actions": [
-                    {"action": "select_atoms", "mode": "indices", "indices": shell_idxs},
-                    {"action": "set_opacity", "opacity": 0.20, "fade_unselected": True, "show_selection_outline": False},
-                    {"action": "set_element_colors", "indices": defects, "color": "#2B8C9E"},
-                    {"action": "set_light_source", "indices": defects[:8], "color": "#2B8C9E", "power": 1.6, "halo": 0.9},
+                    {"action": "set_display", "atom_style": "Ball and Stick"},
+                    {"action": "select_atoms", "mode": "indices", "indices": core_shell},
+                    {"action": "set_opacity", "opacity": 0.35, "fade_unselected": True, "show_selection_outline": False},
                 ],
             }
-        )
 
-    # Finding 2: Adsorbate / active surface species
-    ads: list[int] = []
-    if sys_class in ("slab_adsorbate", "slab", "oxide_crystal"):
-        try:
-            ads = sorted(int(i) for i in auto_detect_adsorbate_indices(syms, pos.tolist()) if 0 <= int(i) < n)
-        except Exception:
-            ads = []
-    if ads and len(ads) <= max(12, n // 4):
-        ads_formula = "".join(f"{el}{c if c > 1 else ''}" for el, c in sorted(Counter(syms[i] for i in ads).items()))
-        ads_shell_q = "within(adsorbate, 2.8)"
-        ads_shell = query_atoms(neutral, ads_shell_q, cn_data=cn_data)
-        acts: list[dict[str, Any]] = [
-            {"action": "select_atoms", "mode": "indices", "indices": ads_shell},
-            {"action": "set_opacity", "opacity": 0.28, "fade_unselected": True, "show_selection_outline": False},
-            {"action": "set_light_source", "indices": ads[:8], "color": "#2B8C9E", "power": 1.8, "halo": 1.0},
-        ]
-        if len(ads) == 2:
-            acts.append({"action": "set_annotations", "items": [{"kind": "distance", "indices": [ads[0], ads[1]]}]})
-        findings.append(
-            {
-                "id": "adsorbate_active_site",
-                "title": f"Surface adsorbate {ads_formula} ({len(ads)} atoms)",
-                "detail": "Spotlight adsorbate + binding neighbors, fade slab bulk, pin key bond distance.",
-                "query": ads_shell_q,
-                "indices": ads_shell,
-                "core_indices": ads,
-                "recommended": not bool(findings),
-                "actions": acts,
-            }
-        )
+    # Prioritize active metal center (SAC), adsorbate + isosurface, then defects
+    if active_metal_finding is not None and not has_volumetric:
+        findings.append(active_metal_finding)
+    if ads_finding is not None and (has_volumetric or defect_finding is None):
+        findings.append(ads_finding)
+        if active_metal_finding is not None and active_metal_finding not in findings:
+            findings.append(active_metal_finding)
+        if defect_finding is not None:
+            findings.append(defect_finding)
+    else:
+        if defect_finding is not None:
+            findings.append(defect_finding)
+        if ads_finding is not None:
+            findings.append(ads_finding)
+        if active_metal_finding is not None and active_metal_finding not in findings:
+            findings.append(active_metal_finding)
+    if findings:
+        findings[0]["recommended"] = True
 
     # Finding 3: Force spikes (if forces are present)
     raw_f = neutral.get("forces")
@@ -707,8 +867,16 @@ def analyze_structure_semantics(
                 findings.append(
                     {
                         "id": "force_spikes",
-                        "title": f"{len(hot)} high-force atom(s) (max {f_max:.2f} eV/A)",
-                        "detail": "Enable force vector arrows colored by magnitude and highlight high-force sites.",
+                        "title": (
+                            f"고힘(Force) 원자 {len(hot)}개 (최대 {f_max:.2f} eV/Å)"
+                            if is_ko
+                            else f"{len(hot)} high-force atom(s) (max {f_max:.2f} eV/A)"
+                        ),
+                        "detail": (
+                            "힘 벡터 화살표를 크기별 색상으로 켜고 큰 힘이 걸린 원자를 강조합니다."
+                            if is_ko
+                            else "Enable force vector arrows colored by magnitude and highlight high-force sites."
+                        ),
                         "query": f"force>={thresh:.2f}",
                         "indices": hot,
                         "core_indices": hot,
@@ -730,8 +898,16 @@ def analyze_structure_semantics(
         findings.append(
             {
                 "id": "oxide_polyhedra_sites",
-                "title": f"Oxide polyhedra + {len(uniq_sites)} Wyckoff site classes",
-                "detail": "Show coordination polyhedra with journal white backdrop and scale bar.",
+                "title": (
+                    f"산화물 다면체 + Wyckoff 사이트 {len(uniq_sites)}종"
+                    if is_ko
+                    else f"Oxide polyhedra + {len(uniq_sites)} Wyckoff site classes"
+                ),
+                "detail": (
+                    "배위 다면체를 켜고 논문용 흰 배경과 스케일 바를 적용합니다."
+                    if is_ko
+                    else "Show coordination polyhedra with journal white backdrop and scale bar."
+                ),
                 "query": "all",
                 "indices": list(range(n)),
                 "core_indices": [],
@@ -743,22 +919,52 @@ def analyze_structure_semantics(
             }
         )
     elif len(layers) >= 4:
-        top2 = sorted(i for lay in layers[-2:] for i in lay)
-        findings.append(
-            {
-                "id": "surface_top_layers",
-                "title": f"Top 2 surface layers ({len(top2)}/{n} atoms across {len(layers)} z-layers)",
-                "detail": "Isolate top 2 atomic layers and fade subsurface bulk to 20%.",
-                "query": "top_layers=2",
-                "indices": top2,
-                "core_indices": top2,
-                "recommended": not bool(findings),
-                "actions": [
-                    {"action": "select_atoms", "mode": "indices", "indices": top2},
-                    {"action": "set_opacity", "opacity": 0.20, "fade_unselected": True, "show_selection_outline": False},
-                ],
-            }
+        # Only propose top surface layers for actual layered slabs with vacuum along c (never disordered 3D MD boxes!)
+        is_layered_slab = False
+        if bool(neutral.get("has_cell", False)) and neutral.get("cell") is not None:
+            try:
+                c_arr = np.asarray(neutral["cell"], dtype=np.float64).reshape(3, 3)
+                c_len = float(np.linalg.norm(c_arr[2]))
+                z_span = float(np.ptp(pos[:, 2])) if n else 0.0
+                if c_len > 1e-6 and z_span < 0.78 * c_len:
+                    is_layered_slab = True
+            except Exception:
+                is_layered_slab = False
+        elif sys_class in ("slab", "slab_adsorbate"):
+            is_layered_slab = True
+
+        ads_set = set(ads)
+        slab_pool = [i for i in range(n) if i not in ads_set]
+        slab_layers = (
+            [[slab_pool[k] for k in lay] for lay in _cluster_z_layers(pos[slab_pool, 2])]
+            if len(slab_pool) >= 4
+            else layers
         )
+        top2 = sorted(set(i for lay in slab_layers[-2:] for i in lay) | ads_set)
+        if is_layered_slab and 4 <= len(slab_layers) <= 12 and len(top2) >= max(4, int(n * 0.10)):
+            findings.append(
+                {
+                    "id": "surface_top_layers",
+                    "title": (
+                        f"상단 표면 2층 ({len(top2)}/{n}원자, 총 {len(slab_layers)}층)"
+                        if is_ko
+                        else f"Top 2 surface layers ({len(top2)}/{n} atoms across {len(slab_layers)} layers)"
+                    ),
+                    "detail": (
+                        "상단 2개 표면층(흡착물 포함)을 강조하고 하부 벌크를 25%로 페이드합니다."
+                        if is_ko
+                        else "Isolate top 2 surface layers (plus any adsorbate) and fade subsurface bulk to 25%."
+                    ),
+                    "query": "top_layers=2",
+                    "indices": top2,
+                    "core_indices": top2,
+                    "recommended": not bool(findings),
+                    "actions": [
+                        {"action": "select_atoms", "mode": "indices", "indices": top2},
+                        {"action": "set_opacity", "opacity": 0.25, "fade_unselected": True, "show_selection_outline": False},
+                    ],
+                }
+            )
 
     summary_tokens = {
         "sys_class": sys_class,
@@ -770,6 +976,7 @@ def analyze_structure_semantics(
     }
     return {
         "sys_class": sys_class,
+        "language": "ko" if is_ko else "en",
         "atom_count": n,
         "by_element_cn": cn_data["by_element_cn"],
         "mode_cn": cn_data["mode_cn"],
@@ -787,10 +994,14 @@ def build_guided_proposals(
     semantics: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Build 2-3 instant Grill-Me multiple-choice decision cards tailored to structure + Research Profile."""
-    sem = semantics if isinstance(semantics, dict) else analyze_structure_semantics(neutral, selected=selected)
     prof = profile if isinstance(profile, dict) else {}
     target_journal = str(prof.get("target_journal") or "").strip()
-    is_korean = str(prof.get("language") or "auto").strip().lower() == "ko"
+    lang = str(prof.get("language") or "auto").strip().lower()
+    is_korean = lang == "ko"
+    if isinstance(semantics, dict) and (not is_korean or semantics.get("language") == "ko"):
+        sem = semantics
+    else:
+        sem = analyze_structure_semantics(neutral, selected=selected, language=lang)
 
     # Step 1: Scientific Focus
     focus_opts: list[dict[str, Any]] = []
@@ -802,7 +1013,11 @@ def build_guided_proposals(
                 "detail": f["detail"],
                 "recommended": bool(f.get("recommended", False)),
                 "actions": list(f.get("actions", [])),
-                "prompt_hint": f"Focus on {f['title']}: {f['detail']}",
+                "prompt_hint": (
+                    f"{f['title']} 강조 ({f['detail']})"
+                    if is_korean
+                    else f"Focus on {f['title']}: {f['detail']}"
+                ),
             }
         )
     if selected:
@@ -810,14 +1025,25 @@ def build_guided_proposals(
             0,
             {
                 "id": "focus_selected",
-                "label": f"Spotlight currently selected {len(selected)} atom(s)",
-                "detail": "Keep selected atoms vivid with subtle glow and fade remaining atoms to 22%.",
+                "label": (
+                    f"현재 선택한 원자 {len(selected)}개 강조"
+                    if is_korean
+                    else f"Spotlight currently selected {len(selected)} atom(s)"
+                ),
+                "detail": (
+                    "선택한 원자를 선명하게 유지하고 나머지 원자를 25%로 페이드합니다."
+                    if is_korean
+                    else "Keep selected atoms vivid and fade remaining atoms to 25%."
+                ),
                 "recommended": True,
                 "actions": [
-                    {"action": "set_opacity", "opacity": 0.22, "fade_unselected": True, "show_selection_outline": False},
-                    {"action": "set_light_source", "use_selected": True, "color": "#2B8C9E", "power": 1.6, "halo": 0.9},
+                    {"action": "set_opacity", "opacity": 0.25, "fade_unselected": True, "show_selection_outline": False},
                 ],
-                "prompt_hint": "Spotlight the currently selected atoms and fade unselected bulk.",
+                "prompt_hint": (
+                    "현재 선택한 원자들을 강조하고 나머지를 부드럽게 페이드해줘."
+                    if is_korean
+                    else "Spotlight the currently selected atoms and fade unselected bulk."
+                ),
             },
         )
         for o in focus_opts[1:]:
@@ -826,11 +1052,19 @@ def build_guided_proposals(
         focus_opts.append(
             {
                 "id": "full_clean",
-                "label": "Full structure overview (clean framing)",
-                "detail": "Show complete structure with balanced scale and clean camera framing.",
+                "label": "전체 구조 깔끔하게 보기" if is_korean else "Full structure overview (clean framing)",
+                "detail": (
+                    "구조 전체가 잘리지 않도록 균형 잡힌 구도로 맞춥니다."
+                    if is_korean
+                    else "Show complete structure with balanced scale and clean camera framing."
+                ),
                 "recommended": True,
                 "actions": [{"action": "set_camera", "fit": True}],
-                "prompt_hint": "Create a clean full-structure overview figure.",
+                "prompt_hint": (
+                    "전체 구조가 깔끔하게 보이는 대표 그림으로 정리해줘."
+                    if is_korean
+                    else "Create a clean full-structure overview figure."
+                ),
             }
         )
 
@@ -868,31 +1102,63 @@ def build_guided_proposals(
     style_opts: list[dict[str, Any]] = [
         {
             "id": "journal_white",
-            "label": f"{journal_tag} White (publication)",
-            "detail": "Clean white backdrop, calm academic contrast, scale bar & axes.",
+            "label": (
+                f"{journal_tag} 논문용 흰 배경"
+                if is_korean
+                else f"{journal_tag} White (publication)"
+            ),
+            "detail": (
+                "깔끔한 흰 배경, 차분한 학술 대비, 스케일 바 및 좌표축 표시."
+                if is_korean
+                else "Clean white backdrop, calm academic contrast, scale bar & axes."
+            ),
             "recommended": not prefer_dark,
             "actions": [journal_act],
-            "prompt_hint": f"Format for {journal_tag} publication on a clean white background with scale bar.",
+            "prompt_hint": (
+                f"{journal_tag} 논문용 깔끔한 흰 배경과 스케일 바로 정리해줘."
+                if is_korean
+                else f"Format for {journal_tag} publication on a clean white background with scale bar."
+            ),
         },
         {
             "id": "studio_dark",
-            "label": "Dark Studio (presentation / slides)",
-            "detail": "Dark studio backdrop, crisp metallic/studio shading, subtle depth fog.",
+            "label": "다크 스튜디오 (발표 / 슬라이드)" if is_korean else "Dark Studio (presentation / slides)",
+            "detail": (
+                "어두운 스튜디오 배경, 선명한 메탈/스튜디오 질감, 은은한 깊이 안개."
+                if is_korean
+                else "Dark studio backdrop, crisp metallic/studio shading, subtle depth fog."
+            ),
             "recommended": prefer_dark,
             "actions": [
                 {"action": "set_display", "backdrop": "Dark", "texture": "Studio", "depth_fog": True, "show_scale_bar": True},
             ],
-            "prompt_hint": "Format for a dark studio presentation slide with crisp lighting and depth cues.",
+            "prompt_hint": (
+                "발표 슬라이드용 다크 스튜디오 스타일로 선명한 조명과 깊이감을 살려줘."
+                if is_korean
+                else "Format for a dark studio presentation slide with crisp lighting and depth cues."
+            ),
         },
         {
             "id": "clone_reference",
-            "label": "Clone a Reference Figure (attach / paste image)",
-            "detail": "Attach a paper screenshot and let Auto-Director reverse-engineer its exact look.",
+            "label": (
+                "레퍼런스 피규어 스타일 복제 (이미지 첨부/붙여넣기)"
+                if is_korean
+                else "Clone a Reference Figure (attach / paste image)"
+            ),
+            "detail": (
+                "논문 피규어 스크린샷을 첨부하면 Auto-Director가 색상·질감·구도를 복제합니다."
+                if is_korean
+                else "Attach a paper screenshot and let Auto-Director reverse-engineer its exact look."
+            ),
             "recommended": False,
             "actions": [],
             "requires_ref_image": True,
             "send_to_ai": True,
-            "prompt_hint": "Match the attached reference figure's exact colors, material finish, lighting, and backdrop.",
+            "prompt_hint": (
+                "첨부한 레퍼런스 피규어의 색상, 재질, 조명, 배경 스타일에 맞춰 복제해줘."
+                if is_korean
+                else "Match the attached reference figure's exact colors, material finish, lighting, and backdrop."
+            ),
         },
     ]
 
@@ -901,30 +1167,62 @@ def build_guided_proposals(
     output_opts: list[dict[str, Any]] = [
         {
             "id": "single_view",
-            "label": "Single polished view (Auto-Director visual check)",
-            "detail": "Refine framing, occlusion, and contrast automatically in up to 3 visual rounds.",
+            "label": (
+                "단일 고품질 뷰 (Auto-Director 시각 검수)"
+                if is_korean
+                else "Single polished view (Auto-Director visual check)"
+            ),
+            "detail": (
+                "최대 3라운드 시각 자가검수로 구도·가림·대비를 자동 보정합니다."
+                if is_korean
+                else "Refine framing, occlusion, and contrast automatically in up to 3 visual rounds."
+            ),
             "recommended": learned_out not in ("top_side_dual", "multipanel_folder"),
             "actions": [],
             "send_to_ai": True,
-            "prompt_hint": "Verify framing and occlusion visually and refine into one publication-ready view.",
+            "prompt_hint": (
+                "구도와 가림을 시각적으로 점검해 논문 수준의 단일 뷰로 다듬어줘."
+                if is_korean
+                else "Verify framing and occlusion visually and refine into one publication-ready view."
+            ),
         },
         {
             "id": "top_side_dual",
-            "label": "Top + Side dual view (a, b)",
-            "detail": "Compose synchronized top (c) and side oblique panels with shared style.",
+            "label": "Top + Side 2패널 (a, b)" if is_korean else "Top + Side dual view (a, b)",
+            "detail": (
+                "동일 스타일의 상면(c축)과 측면 뷰를 (a), (b) 2패널로 자동 합성합니다."
+                if is_korean
+                else "Compose synchronized top (c) and side oblique panels with shared style."
+            ),
             "recommended": learned_out == "top_side_dual",
             "actions": [],
             "compose_mode": "top_side",
-            "prompt_hint": "Compose a synchronized 2-panel (a) Top + (b) Side figure.",
+            "prompt_hint": (
+                "동일 스타일의 (a) Top + (b) Side 2패널 피규어로 합성해줘."
+                if is_korean
+                else "Compose a synchronized 2-panel (a) Top + (b) Side figure."
+            ),
         },
         {
             "id": "multipanel_folder",
-            "label": "Folder / Trajectory multi-panel (a–d)",
-            "detail": "Filter broken structures, select key frames, and stitch locked-camera panels.",
+            "label": (
+                "폴더 / 궤적 멀티패널 (a–d)"
+                if is_korean
+                else "Folder / Trajectory multi-panel (a–d)"
+            ),
+            "detail": (
+                "이상 구조를 걸러내고 핵심 프레임을 고정 카메라 멀티패널로 합성합니다."
+                if is_korean
+                else "Filter broken structures, select key frames, and stitch locked-camera panels."
+            ),
             "recommended": learned_out == "multipanel_folder",
             "actions": [],
             "compose_mode": "multipanel",
-            "prompt_hint": "Compose a locked-camera multi-panel (a-d) figure from folder or trajectory.",
+            "prompt_hint": (
+                "폴더 또는 궤적에서 핵심 프레임을 뽑아 고정 카메라 (a-d) 멀티패널로 합성해줘."
+                if is_korean
+                else "Compose a locked-camera multi-panel (a-d) figure from folder or trajectory."
+            ),
         },
     ]
 

@@ -2100,11 +2100,11 @@ class TestQtGui(unittest.TestCase):
                 win._rebuild_viewport(reset_camera=True, trigger_preview=True)
                 self.app.processEvents()
 
-                # 2. Auto-preview resolution=[960, 823], samples=16 (default High viewport quality), _on_preview_done, stale seq discard, drag coalescing, geom_key vs scene_key
+                # 2. Auto-preview resolution=[640, 549], samples=8 (default Medium viewport quality), _on_preview_done, stale seq discard, drag coalescing, geom_key vs scene_key
                 self.assertEqual(len(preview_calls), 1)
                 req1 = preview_calls[0]
-                self.assertEqual(req1["resolution"], [960, 823])
-                self.assertEqual(req1["samples"], 16)
+                self.assertEqual(req1["resolution"], [640, 549])
+                self.assertEqual(req1["samples"], 8)
                 seq1 = int(req1["seq"])
 
                 win._on_preview_done(seq1, str(fake_png))
@@ -5289,6 +5289,19 @@ class TestQtGui(unittest.TestCase):
                 win.chk_ai_attach_view.geometry().top(),
                 win.lbl_ai_status.geometry().top(),
             )
+            # Collapsing ACCOUNT hides body, shows compact summary, and re-expanding restores it
+            self.assertTrue(win.ai_account_body.isVisible())
+            self.assertTrue(win.lbl_ai_account_summary.isHidden())
+            win.lbl_ai_account_hdr.click()
+            self.app.processEvents()
+            self.assertTrue(win.ai_account_body.isHidden())
+            self.assertFalse(win.lbl_ai_account_summary.isHidden())
+            self.assertIn("▸", win.lbl_ai_account_hdr.text())
+            win.lbl_ai_account_hdr.click()
+            self.app.processEvents()
+            self.assertFalse(win.ai_account_body.isHidden())
+            self.assertTrue(win.lbl_ai_account_summary.isHidden())
+            self.assertIn("▾", win.lbl_ai_account_hdr.text())
 
             # 5. Excel-like 4-column Cartesian & Fractional coordinate table in Selection tab
             win.atom_list.set_atoms(
@@ -5344,8 +5357,8 @@ class TestQtGui(unittest.TestCase):
             self.assertFalse(win.viewport.atom_selection_enabled)
 
             # 6. Viewport Quality Low / Medium / High changes real GPU + Cycles Auto Preview preset parameters & persists
-            self.assertEqual(win.viewport.viewport_quality, "High")
-            self.assertEqual(win.viewport._unit_mesh_segments, VIEWPORT_QUALITY_PRESETS["High"]["mesh_segments"])
+            self.assertEqual(win.viewport.viewport_quality, "Medium")
+            self.assertEqual(win.viewport._unit_mesh_segments, VIEWPORT_QUALITY_PRESETS["Medium"]["mesh_segments"])
             self.assertEqual(VIEWPORT_QUALITY_PRESETS["Low"]["preview_long_edge"], 320)
             self.assertEqual(VIEWPORT_QUALITY_PRESETS["Medium"]["preview_long_edge"], 640)
             self.assertEqual(VIEWPORT_QUALITY_PRESETS["High"]["preview_long_edge"], 960)
@@ -5362,7 +5375,7 @@ class TestQtGui(unittest.TestCase):
             try:
                 self.assertEqual(collect_fn()["viewport_quality"], "Low")
                 reset_fn()
-                self.assertEqual(collect_fn()["viewport_quality"], "High")
+                self.assertEqual(collect_fn()["viewport_quality"], "Medium")
             finally:
                 dlg.close()
 

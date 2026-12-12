@@ -93,9 +93,35 @@ class TestComposer(unittest.TestCase):
                 out_ts,
                 panel_size=(220, 220),
                 title="Top + Side",
+                radius_scale=0.8,
+                show_legend=True,
+                show_scale_bar=True,
+                show_axes=True,
             )
             self.assertEqual(res_ts["grid"], "1x2")
             self.assertTrue(out_ts.is_file() and out_ts.stat().st_size > 1000)
+
+            # Verify show_cell=False renders cleanly and volumetric slab .cube triggers auto z-crop
+            res_ts_nocell = compose_top_side_figure(
+                frames[0],
+                Path(td) / "fig_ts_nocell.png",
+                style={"cell": {"enabled": False}},
+                panel_size=(220, 220),
+            )
+            self.assertEqual(res_ts_nocell["panel_count"], 2)
+            self.assertTrue((Path(td) / "fig_ts_nocell.png").is_file())
+
+            from atmos_studio.core.composer import _auto_slab_crop_z
+
+            cube_slab = {
+                "symbols": ["Pt"] * 16,
+                "positions": [[ix * 2.5, iy * 2.5, z] for z in (0.0, 2.3) for ix in range(4) for iy in range(2)],
+                "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 20.0]],
+                "pbc": [False, False, False],
+                "has_cell": True,
+                "volumetric": {"grid_shape": [2, 2, 2]},
+            }
+            self.assertEqual(_auto_slab_crop_z(cube_slab, {"system_class": "volumetric"}), (2.0, 4.0))
 
             # Undersized, oversized, and malformed grids must raise ValueError cleanly
             with self.assertRaises(ValueError):

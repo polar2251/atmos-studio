@@ -51,7 +51,7 @@ ENABLE_DEV_TAB: bool = False
 
 FACTORY_DEFAULTS: dict[str, Any] = {
     "ui_scale": 1.0,
-    "viewport_quality": "High",
+    "viewport_quality": "Medium",
     "show_fps_overlay": False,
     "backdrop": "Dark",
     "save_bg": "Transparent",
@@ -173,7 +173,7 @@ class StateHistoryMixin:
             sb_cur = "Transparent"
         return {
             "ui_scale": normalize_ui_scale(getattr(self, "_ui_scale", 1.0)),
-            "viewport_quality": normalize_viewport_quality(getattr(self.viewport, "viewport_quality", "High")) if hasattr(self, "viewport") else "High",
+            "viewport_quality": normalize_viewport_quality(getattr(self.viewport, "viewport_quality", "Medium")) if hasattr(self, "viewport") else "Medium",
             "show_fps_overlay": bool(getattr(self.viewport, "show_fps_overlay", False)) if hasattr(self, "viewport") else False,
             "backdrop": bd_cur,
             "save_bg": sb_cur,
@@ -200,7 +200,8 @@ class StateHistoryMixin:
         if self._structure_cache is not None:
             self._rebuild_viewport(reset_camera=False, trigger_preview=True)
         if persist:
-            self.save_session_to()
+            if getattr(self, "_prompt_missing_blender", False):
+                self.save_session_to()
             self._save_qsettings()
         self._flash_status("Settings applied")
 
@@ -209,7 +210,7 @@ class StateHistoryMixin:
         return {
             "version": 1,
             "ui_scale": normalize_ui_scale(getattr(self, "_ui_scale", 1.0)),
-            "viewport_quality": normalize_viewport_quality(getattr(self.viewport, "viewport_quality", "High")) if hasattr(self, "viewport") else "High",
+            "viewport_quality": normalize_viewport_quality(getattr(self.viewport, "viewport_quality", "Medium")) if hasattr(self, "viewport") else "Medium",
             "show_fps_overlay": bool(getattr(self.viewport, "show_fps_overlay", False)) if hasattr(self, "viewport") else False,
             "style": self.combo_style.currentText(),
             "atom_style": self.combo_atom_style.currentText() if hasattr(self, "combo_atom_style") else "Van der Waals",
@@ -384,6 +385,17 @@ class StateHistoryMixin:
             self.apply_session_dict(data)
         return data
 
+    def _restore_startup_recent_files(self, path: Path | None = None) -> None:
+        """Restore only recent_files on fresh app launch so stale per-scene visual edits never leak."""
+        data = _win_attr("load_gui_session", load_gui_session)(path=path)
+        if not isinstance(data, dict):
+            return
+        rec = data.get("recent_files")
+        if isinstance(rec, list):
+            for rp_item in reversed(rec[:8]):
+                if isinstance(rp_item, str) and rp_item.strip():
+                    self._add_recent_file(rp_item.strip())
+
     @staticmethod
     def _parse_qsettings_bool(val: Any, default: bool) -> bool:
         if isinstance(val, bool):
@@ -403,7 +415,7 @@ class StateHistoryMixin:
         if qs.contains("ui_scale") and hasattr(self, "_apply_ui_scale"):
             self._apply_ui_scale(qs.value("ui_scale"), persist=False)
         if qs.contains("viewport_quality") and hasattr(self, "viewport") and hasattr(self.viewport, "set_viewport_quality"):
-            self.viewport.set_viewport_quality(str(qs.value("viewport_quality", "High") or "High"))
+            self.viewport.set_viewport_quality(str(qs.value("viewport_quality", "Medium") or "Medium"))
         if qs.contains("adaptive_drag_lod") and hasattr(self, "viewport"):
             self.viewport.set_adaptive_drag_lod(self._parse_qsettings_bool(qs.value("adaptive_drag_lod"), True))
         if qs.contains("show_fps_overlay") and hasattr(self, "viewport"):
@@ -443,6 +455,11 @@ class StateHistoryMixin:
                     pass
             elif raw_pos == "":
                 self._favorites_bar_pos = None
+        if qs.contains("ai_account_expanded") and hasattr(self, "_set_ai_account_expanded"):
+            self._set_ai_account_expanded(
+                self._parse_qsettings_bool(qs.value("ai_account_expanded"), True),
+                persist=False,
+            )
         if qs.contains("inspector_width") and hasattr(self, "sidebar") and hasattr(self, "splitter"):
             try:
                 raw_val = qs.value("inspector_width")
@@ -463,7 +480,7 @@ class StateHistoryMixin:
         qs.setValue("ui_scale", normalize_ui_scale(getattr(self, "_ui_scale", 1.0)))
         qs.setValue(
             "viewport_quality",
-            normalize_viewport_quality(getattr(self.viewport, "viewport_quality", "High")) if hasattr(self, "viewport") else "High",
+            normalize_viewport_quality(getattr(self.viewport, "viewport_quality", "Medium")) if hasattr(self, "viewport") else "Medium",
         )
         qs.setValue(
             "adaptive_drag_lod",
@@ -489,6 +506,7 @@ class StateHistoryMixin:
             qs.setValue("favorite_toolbar_pos", f"{float(fav_pos[0]):.4f},{float(fav_pos[1]):.4f}")
         else:
             qs.setValue("favorite_toolbar_pos", "")
+        qs.setValue("ai_account_expanded", bool(getattr(self, "_ai_account_expanded", True)))
         qs.setValue("inspector_width", iw)
         qs.sync()
 

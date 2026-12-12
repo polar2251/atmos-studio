@@ -94,7 +94,8 @@ def build_director_initial_prompt(
         )
     if auto_director_enabled:
         blocks.append(
-            "AUTO-DIRECTOR MODE (max 3 rounds): Apply the cleanest high-impact actions now. "
+            "AUTO-DIRECTOR MODE (max 3 rounds): Apply the cleanest high-impact live GUI JSON actions now. "
+            "Do NOT emit 'cli', 'open_path', or 'render_high_res' unless the user explicitly asks to open another file or export a final PNG. "
             "If the goal is genuinely ambiguous (e.g. multiple valid scientific focuses or layouts), you may instead emit "
             '{"action": "propose_choices", "question": "...", "options": [{"label": "...", "recommended": true, "prompt": "..."}]} '
             "to let the user pick in 1 click. Otherwise apply actions directly; you will receive the updated render for visual verification."
@@ -136,7 +137,7 @@ def build_director_critique_prompt(
         f"Previous round changes: {prev_diff or 'none'}. {diag_line}\n"
         f"{ref_note}\n"
         'If the figure already satisfies the goal cleanly, return ONLY [{"action": "director_done", "summary": "<1-line verdict>"}].\n'
-        "Otherwise return ONLY the targeted refinement actions needed to fix the remaining visual issue(s)."
+        "Otherwise return ONLY the targeted live GUI JSON refinement actions (no 'cli', 'open_path', or 'render_high_res') needed to fix the remaining visual issue(s)."
     )
     return "\n\n".join(blocks)
 

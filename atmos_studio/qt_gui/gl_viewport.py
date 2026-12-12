@@ -202,9 +202,9 @@ def normalize_viewport_quality(quality: Any) -> str:
     raw = str(quality or "").strip().lower()
     if raw.startswith("low"):
         return "Low"
-    if raw.startswith("med"):
-        return "Medium"
-    return "High"
+    if raw.startswith("high"):
+        return "High"
+    return "Medium"
 
 
 def _build_unit_cylinder_mesh_f32(segments: int = 16) -> np.ndarray:
@@ -2646,8 +2646,8 @@ class AtomicGLViewport(QOpenGLWidget):
         self._iso_needs_resort: bool = False
         self._iso_all_opaque: bool = False
         self.adaptive_drag_lod: bool = True
-        self.viewport_quality: str = "High"
-        self._unit_mesh_segments: int = int(VIEWPORT_QUALITY_PRESETS["High"]["mesh_segments"])
+        self.viewport_quality: str = "Medium"
+        self._unit_mesh_segments: int = int(VIEWPORT_QUALITY_PRESETS["Medium"]["mesh_segments"])
         self._unit_meshes_dirty: bool = False
 
         self._dragging: bool = False
@@ -2867,7 +2867,7 @@ class AtomicGLViewport(QOpenGLWidget):
         return norm
 
     def _quality_preset(self) -> dict[str, Any]:
-        return VIEWPORT_QUALITY_PRESETS.get(self.viewport_quality, VIEWPORT_QUALITY_PRESETS["High"])
+        return VIEWPORT_QUALITY_PRESETS.get(self.viewport_quality, VIEWPORT_QUALITY_PRESETS["Medium"])
 
     def _upload_unit_meshes(self) -> None:
         if not self._vbo_unit_cyl or not self._vbo_unit_cone:

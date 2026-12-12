@@ -2230,6 +2230,7 @@ class UiBuildersMixin:
         self._more_menu.addAction("Fit View\tR", self._on_fit_view)
         self._more_menu.addAction("Command Palette...\tCtrl+K", self.open_command_palette)
         self._more_menu.addAction("Research Profile & Memory...", self._show_research_profile_dialog)
+        self._more_menu.addAction("Studio Agent Log...", self._show_agent_log_dialog)
         self._more_menu.addSeparator()
         self._act_toggle_live_sync = self._more_menu.addAction("Live Sync (atmos watch)")
         self._act_toggle_live_sync.setCheckable(True)
@@ -4441,18 +4442,25 @@ class UiBuildersMixin:
         lay.setContentsMargins(2, 4, 4, 8)
         lay.setSpacing(8)
 
-        # Provider Card (Google Gemini, ChatGPT Codex CLI, Claude Code CLI)
+        # Provider Card (Google Gemini, ChatGPT Codex CLI, Claude Code CLI) — collapsible
         prov_card = QFrame()
         prov_card.setObjectName("CardGroup")
+        self.ai_account_card = prov_card
         pl = QVBoxLayout(prov_card)
         pl.setContentsMargins(6, 8, 6, 8)
         pl.setSpacing(6)
+        self._ai_account_card_layout = pl
+        self._ai_account_expanded = True
 
         hdr_p_row = QHBoxLayout()
         hdr_p_row.setContentsMargins(0, 0, 0, 0)
         hdr_p_row.setSpacing(6)
-        hdr_p = QLabel("ACCOUNT")
-        hdr_p.setObjectName("SectionHeader")
+        hdr_p = QPushButton("▾  ACCOUNT")
+        hdr_p.setObjectName("SectionHeaderToggle")
+        hdr_p.setCursor(Qt.CursorShape.PointingHandCursor)
+        hdr_p.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        hdr_p.setToolTip("Collapse or expand Account & model settings")
+        hdr_p.clicked.connect(lambda: self._set_ai_account_expanded(not self._ai_account_expanded))
         self.lbl_ai_account_hdr = hdr_p
         self.btn_ai_refresh = QPushButton("")
         self.btn_ai_refresh.setIcon(_make_circular_arrow_icon(15, clockwise=True))
@@ -4461,10 +4469,20 @@ class UiBuildersMixin:
         self.btn_ai_refresh.setFixedSize(26, 26)
         self.btn_ai_refresh.setToolTip("Re-check Studio Agent authentication & available models")
         self.btn_ai_refresh.clicked.connect(self._on_ai_refresh_clicked)
+        self.lbl_ai_account_summary = QLabel("")
+        self.lbl_ai_account_summary.setObjectName("MutedLabel")
+        self.lbl_ai_account_summary.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.lbl_ai_account_summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lbl_ai_account_summary.hide()
         hdr_p_row.addWidget(hdr_p)
         hdr_p_row.addWidget(self.btn_ai_refresh)
-        hdr_p_row.addStretch(1)
+        hdr_p_row.addWidget(self.lbl_ai_account_summary, 1)
         pl.addLayout(hdr_p_row)
+
+        self.ai_account_body = QWidget()
+        body_lay = QVBoxLayout(self.ai_account_body)
+        body_lay.setContentsMargins(0, 0, 0, 0)
+        body_lay.setSpacing(6)
 
         acct_grid = QGridLayout()
         acct_grid.setContentsMargins(0, 0, 0, 0)
@@ -4507,13 +4525,13 @@ class UiBuildersMixin:
         acct_grid.addWidget(lbl_m, 1, 0)
         acct_grid.addWidget(self.combo_ai_model, 1, 1)
         acct_grid.addWidget(self.btn_ai_key, 1, 2)
-        pl.addLayout(acct_grid)
+        body_lay.addLayout(acct_grid)
 
         self.chk_ai_attach_view = QCheckBox("Attach Viewport Image")
         self.chk_ai_attach_view.setChecked(True)
         self.chk_ai_attach_view.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.chk_ai_attach_view.setToolTip("Send current viewport snapshot to vision-capable backends")
-        pl.addWidget(self.chk_ai_attach_view)
+        body_lay.addWidget(self.chk_ai_attach_view)
 
         self.chk_ai_auto_director = QCheckBox("Auto-Director (3×)")
         self.chk_ai_auto_director.setChecked(True)
@@ -4521,12 +4539,13 @@ class UiBuildersMixin:
         self.chk_ai_auto_director.setToolTip(
             "Automatically inspect the updated viewport and refine up to 3 rounds (single-step Undo, stop anytime)"
         )
-        pl.addWidget(self.chk_ai_auto_director)
+        body_lay.addWidget(self.chk_ai_auto_director)
 
         self.lbl_ai_status = QLabel("Checking free & subscription backends...")
         self.lbl_ai_status.setObjectName("MutedLabel")
         self.lbl_ai_status.setWordWrap(True)
-        pl.addWidget(self.lbl_ai_status)
+        body_lay.addWidget(self.lbl_ai_status)
+        pl.addWidget(self.ai_account_body)
         lay.addWidget(prov_card)
 
         # Proactive Structure Findings Card (local <50 ms semantic CN/defect/adsorbate scan, 0 tokens)
@@ -4606,7 +4625,9 @@ class UiBuildersMixin:
 
         self.ai_chat_box = QPlainTextEdit()
         self.ai_chat_box.setReadOnly(True)
+        self.ai_chat_box.setMinimumWidth(0)
         self.ai_chat_box.setMinimumHeight(165)
+        self.ai_chat_box.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.ai_chat_box.setPlainText(
             "Studio Agent — Free Google Gemini models are available, though availability may vary during high server demand.\n"
             "• Armed with the built-in Studio Skills.\n"
@@ -4627,17 +4648,20 @@ class UiBuildersMixin:
         prop_hdr.setSpacing(4)
         self.lbl_proposal_title = QLabel("PROPOSAL")
         self.lbl_proposal_title.setObjectName("SectionHeader")
+        self.lbl_proposal_title.setMinimumWidth(0)
+        self.lbl_proposal_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.btn_proposal_close = QPushButton("×")
         self.btn_proposal_close.setProperty("spatial_close", "true")
         self.btn_proposal_close.setFixedSize(20, 20)
         self.btn_proposal_close.setToolTip("Dismiss proposal card")
         self.btn_proposal_close.clicked.connect(self._dismiss_proposal_card)
-        prop_hdr.addWidget(self.lbl_proposal_title)
-        prop_hdr.addStretch(1)
+        prop_hdr.addWidget(self.lbl_proposal_title, 1)
         prop_hdr.addWidget(self.btn_proposal_close)
         prop_lay.addLayout(prop_hdr)
         self.lbl_proposal_question = QLabel("")
         self.lbl_proposal_question.setWordWrap(True)
+        self.lbl_proposal_question.setMinimumWidth(0)
+        self.lbl_proposal_question.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         prop_lay.addWidget(self.lbl_proposal_question)
         self.proposal_options_layout = QVBoxLayout()
         self.proposal_options_layout.setContentsMargins(0, 0, 0, 0)
@@ -4647,9 +4671,11 @@ class UiBuildersMixin:
         prop_foot = QHBoxLayout()
         prop_foot.setContentsMargins(0, 2, 0, 0)
         prop_foot.setSpacing(4)
-        self.btn_proposal_accept_rec = QPushButton("Accept Recommended")
+        self.btn_proposal_accept_rec = QPushButton("Accept ★")
         self.btn_proposal_accept_rec.setProperty("primary", "true")
         self.btn_proposal_accept_rec.setProperty("compact", "true")
+        self.btn_proposal_accept_rec.setMinimumWidth(0)
+        self.btn_proposal_accept_rec.setToolTip("Accept the ★ recommended option")
         self.btn_proposal_accept_rec.clicked.connect(self._on_proposal_accept_recommended)
         prop_foot.addStretch(1)
         prop_foot.addWidget(self.btn_proposal_accept_rec)
@@ -4665,6 +4691,8 @@ class UiBuildersMixin:
         sel_chip_lay.setSpacing(4)
         self.btn_ai_sel_chip = QPushButton("@sel")
         self.btn_ai_sel_chip.setObjectName("AgentSelChip")
+        self.btn_ai_sel_chip.setMinimumWidth(0)
+        self.btn_ai_sel_chip.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.btn_ai_sel_chip.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_ai_sel_chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_ai_sel_chip.clicked.connect(lambda: self.emit_reverse_spatial_feedback(copy_to_clipboard=True))
@@ -4675,9 +4703,8 @@ class UiBuildersMixin:
         self.btn_ai_sel_detach.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_ai_sel_detach.setFixedSize(20, 20)
         self.btn_ai_sel_detach.clicked.connect(self._detach_agent_sel_chip)
-        sel_chip_lay.addWidget(self.btn_ai_sel_chip)
+        sel_chip_lay.addWidget(self.btn_ai_sel_chip, 1)
         sel_chip_lay.addWidget(self.btn_ai_sel_detach)
-        sel_chip_lay.addStretch(1)
         self.ai_sel_chip_frame.hide()
         chl.addWidget(self.ai_sel_chip_frame)
 
@@ -4688,6 +4715,8 @@ class UiBuildersMixin:
         ref_lay.setSpacing(4)
         self.lbl_ai_ref_img = QLabel("")
         self.lbl_ai_ref_img.setObjectName("MutedLabel")
+        self.lbl_ai_ref_img.setMinimumWidth(0)
+        self.lbl_ai_ref_img.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.btn_ai_ref_clear = QPushButton("×")
         self.btn_ai_ref_clear.setProperty("spatial_close", "true")
         self.btn_ai_ref_clear.setToolTip("Remove attached Reference Figure")
@@ -4701,6 +4730,8 @@ class UiBuildersMixin:
         in_row = QHBoxLayout()
         in_row.setSpacing(4)
         self.entry_ai_prompt = _PromptHistoryLineEdit()
+        self.entry_ai_prompt.setMinimumWidth(0)
+        self.entry_ai_prompt.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.entry_ai_prompt.setPlaceholderText("Type / for features, paste Ref (Ctrl+V), or ask...")
         self.entry_ai_prompt.setToolTip("Type / to browse features, Ctrl+V to paste a reference figure, Enter to send, Shift+Enter for newline")
         self.entry_ai_prompt.returnPressed.connect(self._on_ai_send_clicked)
@@ -4905,6 +4936,7 @@ class UiBuildersMixin:
             {"id": "copy_image", "label": "Copy Viewport Image", "category": "Render", "shortcut": "Ctrl+C", "keywords": "clipboard copy png", "callback": self._on_copy_image},
             {"id": "guide_me", "label": "Studio Agent: Guide Me (Proposal Cards)", "category": "Agent", "shortcut": "", "keywords": "ai grill me guide propose", "callback": lambda: (self.switch_tab("agent"), self._start_guided_grill_me())},
             {"id": "research_profile", "label": "Research Profile & Standing Instructions...", "category": "Agent", "shortcut": "", "keywords": "profile memory journal preferences", "callback": self._show_research_profile_dialog},
+            {"id": "agent_log", "label": "Studio Agent Log (View / Open Folder)...", "category": "Agent", "shortcut": "", "keywords": "agent log history debug jsonl", "callback": self._show_agent_log_dialog},
             {"id": "undo", "label": "Undo", "category": "Edit", "shortcut": "Ctrl+Z", "keywords": "history revert", "callback": self.undo},
             {"id": "redo", "label": "Redo", "category": "Edit", "shortcut": "Ctrl+Y", "keywords": "history forward", "callback": self.redo},
         ]
@@ -5460,6 +5492,8 @@ class UiBuildersMixin:
             if profile_path is not None or getattr(self, "_prompt_missing_blender", False):
                 save_research_profile(prof, target_path=profile_path)
             self._cached_research_profile = prof
+            if hasattr(self, "_refresh_agent_findings"):
+                self._refresh_agent_findings()
             if hasattr(self, "lbl_status"):
                 self._flash_status("Saved Research Profile & AI memory", 2200)
             dlg.accept()

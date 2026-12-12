@@ -223,8 +223,92 @@ class TestDirectorAndAgentUi(unittest.TestCase):
                     self.assertTrue(_wait_until(lambda: not win._ai_busy, timeout_s=5.0))
             self.assertFalse(win.ai_proposal_card.isHidden())
             self.assertIn("Pick figure framing", win.lbl_proposal_question.text())
+            # 7. Proposal option button wraps cleanly with full hover tooltip
+            self.assertTrue(win._proposal_option_buttons)
+            opt_btn = win._proposal_option_buttons[0]
+            self.assertTrue(opt_btn.hasHeightForWidth())
+            self.assertIn("Top + Side", opt_btn.toolTip())
+
+            # 8. Long @sel angle pill + FINDINGS + Proposal card must never clip or overflow Agent tab horizontally
+            win.resize(1024, 768)
+            win.tabs.setCurrentIndex(3)
+            win._sync_agent_sel_chip(
+                {
+                    "count": 3,
+                    "indices": [0, 1, 2],
+                    "pill_text": "@sel · Pt59,C65,O66 (Angle Pt59–C65–O66: 180.00deg (1.850, 1.150 A))",
+                }
+            )
+            _ensure_qapp().processEvents()
+            scroll = win.tabs.widget(3)
+            inner = scroll.widget()
+            vp_w = scroll.viewport().width()
+            self.assertLessEqual(
+                inner.minimumSizeHint().width(),
+                vp_w,
+                f"Agent tab overflowed with long @sel pill: min_w={inner.minimumSizeHint().width()} > vp_w={vp_w}",
+            )
+            self.assertFalse(scroll.horizontalScrollBar().isVisible())
+            self.assertIn("180.00deg", win.btn_ai_sel_chip.toolTip())
+
+            # 9. Guide Me / apply_ai_actions defers compose_panels until AFTER opacity & selection sync,
+            #    runs asynchronously off UI thread, and displays preview + review_strip on completion!
+            with tempfile.TemporaryDirectory(prefix="atmos_ts_gui_") as td:
+                ts_out = Path(td) / "gui_top_side.png"
+                captured_alphas: list[list[float]] = []
+
+                orig_compose_ts = __import__("atmos_studio.core.composer", fromlist=["compose_top_side_figure"]).compose_top_side_figure
+
+                def _spy_compose_ts(struct_d, *args, **kwargs):
+                    captured_alphas.append(list(struct_d.get("alphas") or []))
+                    return orig_compose_ts(struct_d, *args, **kwargs)
+
+                with mock.patch("atmos_studio.qt_gui.agent_controller.compose_top_side_figure", side_effect=_spy_compose_ts):
+                    win.apply_ai_actions(
+                        [
+                            {"action": "select_atoms", "mode": "indices", "indices": [0]},
+                            {"action": "set_opacity", "opacity": 0.35, "fade_unselected": True, "show_selection_outline": False},
+                            {"action": "set_display", "backdrop": "White"},
+                            {"action": "compose_panels", "source": "current_top_side", "out": str(ts_out)},
+                        ],
+                        record_undo=True,
+                        trigger_preview=False,
+                    )
+                    self.assertTrue(_wait_until(lambda: not win._busy and ts_out.is_file(), timeout_s=10.0))
+                self.assertTrue(captured_alphas and any(abs(a - 0.35) < 0.02 for a in captured_alphas[0]))
+                self.assertTrue(getattr(win, "_review_active", False))
+                self.assertIn("[Compose] Saved panel figure", win.ai_chat_box.toPlainText())
         finally:
             win.close()
+
+    def test_agent_jsonl_logger_roundtrip(self) -> None:
+        from atmos_studio.core.agent_log import (
+            append_agent_log,
+            format_agent_log_text,
+            read_recent_agent_logs,
+        )
+
+        with tempfile.TemporaryDirectory(prefix="atmos_alog_") as td:
+            log_dir = Path(td)
+            p = append_agent_log(
+                "user_prompt",
+                {"file": "04_co_pt111_chgdiff.cube", "prompt": "흡착물 CO 강조해줘", "provider": "gemini"},
+                log_dir=log_dir,
+            )
+            self.assertIsNotNone(p)
+            self.assertTrue(p.is_file())
+            append_agent_log(
+                "actions_applied",
+                {"source": "guide_me", "applied": 2, "actions": [{"action": "set_display", "backdrop": "White"}]},
+                log_dir=log_dir,
+            )
+            entries = read_recent_agent_logs(limit=10, log_dir=log_dir)
+            self.assertEqual(len(entries), 2)
+            self.assertEqual(entries[0]["prompt"], "흡착물 CO 강조해줘")
+            self.assertEqual(entries[1]["applied"], 2)
+            txt = format_agent_log_text(entries)
+            self.assertIn("흡착물 CO 강조해줘", txt)
+            self.assertIn("guide_me", txt)
 
 
 if __name__ == "__main__":
