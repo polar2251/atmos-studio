@@ -488,9 +488,9 @@ class SceneControllerMixin:
             return
         txt = str(raw_path if raw_path is not None else (self.entry_blender.text() if hasattr(self, "entry_blender") else "")).strip()
         if not txt:
+            new_status = ""
             lbl.setText("Not configured")
             lbl.setToolTip("Blender executable not set (click Locate... or configure in Settings)")
-            lbl.setProperty("status", "")
             if btn is not None:
                 btn.setText("Locate...")
         else:
@@ -504,15 +504,17 @@ class SceneControllerMixin:
                     break
             if exists:
                 lbl.setText(f"● {ver_tag or 'Blender'} · Ready")
-                lbl.setProperty("status", "ok")
+                new_status = "ok"
             else:
                 lbl.setText("Path not found")
-                lbl.setProperty("status", "warn")
+                new_status = "warn"
             lbl.setToolTip(str(p))
             if btn is not None:
                 btn.setText("Change...")
-        lbl.style().unpolish(lbl)
-        lbl.style().polish(lbl)
+        if lbl.property("status") != new_status:
+            lbl.setProperty("status", new_status)
+            lbl.style().unpolish(lbl)
+            lbl.style().polish(lbl)
 
     def _sync_loaded_document_state(self) -> None:
         """Keep top-bar export actions synced with whether a structure is currently loaded."""
@@ -521,9 +523,13 @@ class SceneControllerMixin:
         if hasattr(self, "btn_render"):
             self.btn_render.setEnabled(has_doc and not busy)
         if hasattr(self, "_render_split_group"):
-            self._render_split_group.setProperty("disabled_state", "false" if has_doc else "true")
-            self._render_split_group.style().unpolish(self._render_split_group)
-            self._render_split_group.style().polish(self._render_split_group)
+            want_dis = "false" if has_doc else "true"
+            if self._render_split_group.property("disabled_state") != want_dis:
+                self._render_split_group.setProperty("disabled_state", want_dis)
+                self._render_split_group.style().unpolish(self._render_split_group)
+                self._render_split_group.style().polish(self._render_split_group)
+                if hasattr(self, "btn_render_menu"):
+                    self.btn_render_menu.update()
         if hasattr(self, "btn_copy"):
             self.btn_copy.setEnabled(has_doc)
         if hasattr(self, "_sync_selection_action_states"):
@@ -2751,14 +2757,17 @@ class SceneControllerMixin:
             bm = self._camera_bookmarks.get(str(slot))
             saved = isinstance(bm, dict)
             btn.setText(f"Cam {slot} ●" if saved else f"+ Cam {slot}")
-            btn.setProperty("preset_saved", "true" if saved else "false")
-            btn.setProperty("preset_empty", "false" if saved else "true")
+            want_saved = "true" if saved else "false"
+            want_empty = "false" if saved else "true"
             if saved:
                 btn.setToolTip(f"Click: recall Camera Bookmark {slot} · Shift+Click / Shift+{slot}: overwrite")
             else:
                 btn.setToolTip(f"Empty slot — Click or Shift+{slot} to save current camera")
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
+            if btn.property("preset_saved") != want_saved or btn.property("preset_empty") != want_empty:
+                btn.setProperty("preset_saved", want_saved)
+                btn.setProperty("preset_empty", want_empty)
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
 
     def save_camera_bookmark(self, slot: int) -> bool:
         """Save current viewport camera framing into bookmark ``slot`` (1..3)."""
@@ -2818,6 +2827,11 @@ class SceneControllerMixin:
         self._atom_popover_dismissed = True
         if hasattr(self, "atom_popover"):
             self.atom_popover.hide()
+        if not getattr(self, "_busy", False):
+            if hasattr(self, "render_progress"):
+                self.render_progress.hide()
+            if hasattr(self, "status_toast"):
+                self.status_toast.hide()
         self._sync_bottom_pills()
         if self._vp_scene is not None and self._vp_scene.camera_type == "PERSP":
             # Keep PERSP projection and dof_fstop; clear fixed location so orbit recomputes loc dynamically

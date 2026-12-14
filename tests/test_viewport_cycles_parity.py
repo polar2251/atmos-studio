@@ -1114,6 +1114,62 @@ for item in items:
                 self.assertGreaterEqual(iou, 0.97, f"{nm} IoU={iou:.4f} < 0.97 (gl={gl_px}, cy={cy_px})")
                 self.assertLessEqual(cerr, 1.5, f"{nm} centroid error={cerr:.2f} px > 1.5 px")
 
+    def test_persp_annotation_projection_respects_letterbox_offset_and_unit_labels(self) -> None:
+        from atmos_studio.viewport3d import (
+            ViewportScene,
+            compute_annotation_arc_points,
+            compute_annotation_visual,
+            quat_to_axes,
+        )
+
+        struct = {
+            "symbols": ["Pt", "C", "O"],
+            "positions": [[5.0, 5.0, 8.85], [5.0, 5.0, 10.70], [5.0, 5.0, 11.85]],
+            "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 20.0]],
+            "pbc": [True, True, False],
+            "has_cell": True,
+            "origin": [0.0, 0.0, 0.0],
+        }
+        vp = ViewportScene.from_neutral_dict(struct, style={}, show_cell=True, show_atoms=True)
+        vp.camera_type = "PERSP"
+        vp.dof_enabled = True
+        fx0, fy0 = 135.0, 42.0
+        fw, fh = 600.0, 600.0
+        cx0 = fx0 + fw * 0.5
+        cy0 = fy0 + fh * 0.5
+        px_per_a = fw / max(1e-3, vp.ortho_scale)
+        right, up, _back = quat_to_axes(vp.quat)
+
+        # 1. Distance segment endpoints in PERSP must include (fx0, fy0) letterbox offset
+        #    AND bare numeric label "1.85" must preserve computed "1.85 Å" unit
+        ann_dist = {"kind": "distance", "indices": [0, 1], "label": "1.85"}
+        vis = compute_annotation_visual(
+            ann_dist, vp, cx0, cy0, px_per_a, right, up, fw=fw, fh=fh, res_w=1400, res_h=1400
+        )
+        self.assertIsNotNone(vis)
+        segs, _anchor, badge, _col = vis
+        p0_exp = vp.project_point_px(vp.positions[0], fw, fh, 1400, 1400)
+        p1_exp = vp.project_point_px(vp.positions[1], fw, fh, 1400, 1400)
+        self.assertIsNotNone(p0_exp)
+        self.assertIsNotNone(p1_exp)
+        self.assertAlmostEqual(segs[0][0][0], fx0 + p0_exp[0], places=3)
+        self.assertAlmostEqual(segs[0][0][1], fy0 + p0_exp[1], places=3)
+        self.assertAlmostEqual(segs[0][1][0], fx0 + p1_exp[0], places=3)
+        self.assertAlmostEqual(segs[0][1][1], fy0 + p1_exp[1], places=3)
+        self.assertEqual(badge, "1.85 Å")
+
+        # 2. Angle arc points in PERSP must also include (fx0, fy0) letterbox offset
+        ann_ang = {"kind": "angle", "indices": [0, 1, 2]}
+        arc_pts = compute_annotation_arc_points(
+            ann_ang, vp, cx0, cy0, px_per_a, right, up, fw=fw, fh=fh, res_w=1400, res_h=1400
+        )
+        self.assertGreaterEqual(len(arc_pts), 4)
+        for ax, ay in arc_pts:
+            self.assertGreaterEqual(ax, fx0)
+            self.assertLessEqual(ax, fx0 + fw)
+            self.assertGreaterEqual(ay, fy0)
+            self.assertLessEqual(ay, fy0 + fh)
+
 
 if __name__ == "__main__":
     unittest.main()

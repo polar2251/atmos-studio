@@ -104,6 +104,107 @@ def build_director_initial_prompt(
     return "\n\n".join(blocks)
 
 
+def _contains_hangul(text: str) -> bool:
+    return any("\uac00" <= ch <= "\ud7a3" or "\u3131" <= ch <= "\u318e" for ch in str(text or ""))
+
+
+def build_guide_proposal_prompt(
+    *,
+    semantics_summary: dict[str, Any] | None = None,
+    profile: dict[str, Any] | None = None,
+    selected_count: int = 0,
+    prev_card: dict[str, Any] | None = None,
+    user_feedback: str = "",
+) -> str:
+    """Build an LLM prompt that returns a single tailored ``propose_choices`` card (initial or iteratively refined)."""
+    prof = profile if isinstance(profile, dict) else {}
+    lang_pref = str(prof.get("language") or "auto").strip().lower()
+    fb = str(user_feedback or "").strip()
+    use_korean = (lang_pref == "ko") or (lang_pref == "auto" and _contains_hangul(fb))
+
+    blocks: list[str] = []
+    prof_block = format_profile_prompt_block(prof)
+    if prof_block:
+        blocks.append(prof_block)
+
+    if isinstance(semantics_summary, dict) and semantics_summary:
+        compact_sem = {
+            "sys_class": semantics_summary.get("sys_class", ""),
+            "formula": semantics_summary.get("formula", ""),
+            "n_atoms": semantics_summary.get("n_atoms", 0),
+            "findings": [
+                {
+                    "id": f.get("id", ""),
+                    "title": f.get("title", ""),
+                    "detail": f.get("detail", ""),
+                }
+                for f in (semantics_summary.get("findings") or [])[:4]
+                if isinstance(f, dict)
+            ],
+        }
+        blocks.append(f"STRUCTURE SEMANTICS: {compact_sem}")
+
+    if selected_count > 0:
+        blocks.append(f"CURRENT SELECTION: {int(selected_count)} atom(s) selected in the 3D viewport.")
+
+    lang_rule = (
+        "LANGUAGE: Write 'question', every option's 'label', 'detail', and 'prompt' in natural Korean."
+        if use_korean
+        else "LANGUAGE: Write 'question', every option's 'label', 'detail', and 'prompt' in concise English."
+    )
+
+    schema_rule = (
+        "OUTPUT CONTRACT (STRICT):\n"
+        "Return ONLY ONE action in the JSON actions array: `propose_choices` (do NOT modify the scene yet, "
+        "do NOT emit set_display/set_camera/render actions at the top level).\n"
+        "Format:\n"
+        '[{"action": "propose_choices", "question": "<1 short question>", "options": [\n'
+        '  {"id": "opt_1", "label": "<concise headline <= 46 chars>", '
+        '"detail": "<1-line concrete visual/scientific rationale <= 92 chars>", '
+        '"recommended": true, "send_to_ai": true, '
+        '"prompt": "<specific executable figure goal when user clicks this card>"}\n'
+        "]}]\n"
+        "- Provide 3 to 4 genuinely distinct, structure-specific options (mark the single best option recommended: true).\n"
+        "- Keep palette recommendations calm and publication-grade (avoid simultaneous orange+navy primary pairs).\n"
+        f"- {lang_rule}"
+    )
+
+    if fb:
+        prev_lines: list[str] = []
+        if isinstance(prev_card, dict):
+            prev_q = str(prev_card.get("question") or "").strip()
+            if prev_q:
+                prev_lines.append(f"Previous question: {prev_q}")
+            for i, o in enumerate(prev_card.get("options") or [], start=1):
+                if not isinstance(o, dict):
+                    continue
+                lbl = str(o.get("label") or "").strip()
+                det = str(o.get("detail") or "").strip()
+                star = " [recommended]" if o.get("recommended") else ""
+                prev_lines.append(f"{i}. {lbl}{star}" + (f" — {det}" if det else ""))
+        prev_block = "\n".join(prev_lines) if prev_lines else "(no prior card)"
+        blocks.append(
+            "GUIDE ME CARD REFINEMENT MODE:\n"
+            "The user did not pick directly from the previous proposal card and requested a tailored revision.\n"
+            f"PREVIOUS PROPOSAL CARD:\n{prev_block}\n\n"
+            f"USER FEEDBACK: {fb}\n\n"
+            "Incorporate the user's feedback directly (e.g., if they reference '1번' / 'Option 1' and ask for better colors, "
+            "keep Option 1's scientific focus/layout and propose 3-4 concrete color/material/framing variations with explicit palette choices).\n"
+            + schema_rule
+        )
+    else:
+        blocks.append(
+            "GUIDE ME INITIAL PROPOSAL MODE:\n"
+            "Inspect the attached current 3D viewport image and STRUCTURE SEMANTICS.\n"
+            "Propose 3 to 4 concrete, publication-worthy visualization directions tailored specifically to THIS structure "
+            "(e.g., active site/adsorbate spotlight + measurement pins, dual isosurface/force vector emphasis, "
+            "polyhedral crystal view, cutaway slice, or Top+Side panel composition).\n"
+            + schema_rule
+        )
+
+    return "\n\n".join(blocks)
+
+
 def build_director_critique_prompt(
     user_goal: str,
     *,

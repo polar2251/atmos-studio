@@ -59,6 +59,7 @@ from atmos_studio.core.director import (
     MAX_DIRECTOR_ROUNDS,
     build_director_critique_prompt,
     build_director_initial_prompt,
+    build_guide_proposal_prompt,
     compose_side_by_side_comparison,
     parse_director_actions,
 )

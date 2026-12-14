@@ -2384,7 +2384,10 @@ class UiBuildersMixin:
                     path.moveTo(cx - 4.0 * sc, cy - 1.6 * sc)
                     path.lineTo(cx, cy + 2.4 * sc)
                     path.lineTo(cx + 4.0 * sc, cy - 1.6 * sc)
-                p.setPen(QPen(QColor("#F4F9F9"), 1.65, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                parent_grp = self.parentWidget()
+                is_dim = bool(parent_grp is not None and parent_grp.property("disabled_state") == "true")
+                chev_col = QColor(PALETTE["text_muted"] if is_dim else "#F4F9F9")
+                p.setPen(QPen(chev_col, 1.65, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawPath(path)
 
@@ -4956,11 +4959,40 @@ class UiBuildersMixin:
         self.lbl_proposal_question.setMinimumWidth(0)
         self.lbl_proposal_question.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         prop_lay.addWidget(self.lbl_proposal_question)
+        self.lbl_proposal_loading = QLabel("")
+        self.lbl_proposal_loading.setObjectName("MutedLabel")
+        self.lbl_proposal_loading.setWordWrap(True)
+        self.lbl_proposal_loading.setMinimumWidth(0)
+        self.lbl_proposal_loading.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lbl_proposal_loading.hide()
+        prop_lay.addWidget(self.lbl_proposal_loading)
         self.proposal_options_layout = QVBoxLayout()
         self.proposal_options_layout.setContentsMargins(0, 0, 0, 0)
         self.proposal_options_layout.setSpacing(4)
         prop_lay.addLayout(self.proposal_options_layout)
         self._proposal_option_buttons: list[QPushButton] = []
+
+        # Custom refinement row: lets the user request tweaked/alternative cards (e.g. "1번으로 하되 다른 색")
+        self.proposal_refine_widget = QWidget(self.ai_proposal_card)
+        ref_in_lay = QHBoxLayout(self.proposal_refine_widget)
+        ref_in_lay.setContentsMargins(0, 3, 0, 0)
+        ref_in_lay.setSpacing(4)
+        self.entry_proposal_custom = QLineEdit(self.proposal_refine_widget)
+        self.entry_proposal_custom.setMinimumWidth(0)
+        self.entry_proposal_custom.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.entry_proposal_custom.setPlaceholderText("Or tweak (e.g. #1 colors)...")
+        self.entry_proposal_custom.setToolTip(
+            "Request revised proposal cards (e.g. 'Use #1 with calmer academic colors' or '1번으로 하되 색만 바꿔줘')"
+        )
+        self.entry_proposal_custom.returnPressed.connect(self._on_proposal_custom_submit)
+        self.btn_proposal_refine = QPushButton("Refine", self.proposal_refine_widget)
+        self.btn_proposal_refine.setProperty("compact", "true")
+        self.btn_proposal_refine.setToolTip("Ask AI to re-propose cards with your adjustment")
+        self.btn_proposal_refine.clicked.connect(self._on_proposal_custom_submit)
+        ref_in_lay.addWidget(self.entry_proposal_custom, 1)
+        ref_in_lay.addWidget(self.btn_proposal_refine, 0)
+        prop_lay.addWidget(self.proposal_refine_widget)
+
         prop_foot = QHBoxLayout()
         prop_foot.setContentsMargins(0, 2, 0, 0)
         prop_foot.setSpacing(4)
@@ -5077,7 +5109,8 @@ class UiBuildersMixin:
         lay.addWidget(chat_card, 1)
 
         self._refresh_ai_providers()
-        return self._wrap_scroll(inner)
+        self.ai_scroll = self._wrap_scroll(inner)
+        return self.ai_scroll
 
     def _on_atom_coord_mode_changed(self, mode: str) -> None:
         if not hasattr(self, "atom_list"):
