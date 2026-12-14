@@ -90,12 +90,24 @@ class TestDirectorAndAgentUi(unittest.TestCase):
             win._ai_finding_buttons[0].click()
             self.assertGreater(len(win._selected_atoms), 0)
 
-            # 2. Semantic query action inside apply_ai_actions
+            # 2. Semantic query action & dict atom_style_overrides inside apply_ai_actions
             win.apply_ai_actions([{"action": "select_atoms", "mode": "query", "query": "elem=C | elem=O"}])
             self.assertEqual(len(win._selected_atoms), 2)
+            win.apply_ai_actions(
+                [
+                    {
+                        "action": "set_display",
+                        "atom_style_overrides": {"0": "ball-and-stick", "1": "licorice"},
+                        "atom_color_overrides": {"0": "#1e7a56"},
+                    }
+                ]
+            )
+            self.assertEqual(win._custom_atom_styles.get(0), "ball_stick")
+            self.assertEqual(win._custom_atom_styles.get(1), "licorice")
+            self.assertEqual(win._custom_atom_colors.get(0), "#1E7A56")
 
-            # 3. Guide Me interactive Grill-Me proposal card inside Agent tab
-            win._start_guided_grill_me()
+            # 3. Guide Me local fallback interactive Grill-Me proposal card inside Agent tab
+            win._start_guided_grill_me(prefer_ai=False)
             self.assertFalse(win.ai_proposal_card.isHidden())
             self.assertGreaterEqual(len(win._proposal_option_buttons), 1)
             # Step through all 3 recommended choices in 3 clicks
@@ -309,6 +321,154 @@ class TestDirectorAndAgentUi(unittest.TestCase):
             txt = format_agent_log_text(entries)
             self.assertIn("흡착물 CO 강조해줘", txt)
             self.assertIn("guide_me", txt)
+
+    def test_ai_driven_guide_me_and_iterative_card_refinement(self) -> None:
+        from atmos_studio.core.director import build_guide_proposal_prompt
+
+        # 1. Pure prompt builder covers initial & Korean iterative refinement with numbered prior cards
+        p_init = build_guide_proposal_prompt(
+            semantics_summary={"sys_class": "slab", "formula": "Pt64CO", "n_atoms": 66, "findings": []},
+            profile={"language": "ko"},
+            selected_count=2,
+        )
+        self.assertIn("GUIDE ME INITIAL PROPOSAL MODE", p_init)
+        self.assertIn("natural Korean", p_init)
+
+        p_ref = build_guide_proposal_prompt(
+            semantics_summary={"sys_class": "slab", "formula": "Pt64CO", "n_atoms": 66, "findings": []},
+            profile={"language": "auto"},
+            prev_card={
+                "question": "어떤 구도로 만들까요?",
+                "options": [
+                    {"label": "CO 흡착점 강조", "detail": "흰 배경 + Ball & Stick", "recommended": True},
+                    {"label": "Top+Side 2패널", "detail": "상단/측면 비교"},
+                ],
+            },
+            user_feedback="1번 카드로 하는데 색은 더 좋은거 없나?",
+        )
+        self.assertIn("GUIDE ME CARD REFINEMENT MODE", p_ref)
+        self.assertIn("1. CO 흡착점 강조 [recommended]", p_ref)
+        self.assertIn("1번 카드로 하는데 색은 더 좋은거 없나?", p_ref)
+        self.assertIn("natural Korean", p_ref)
+
+        # 2. Live GUI flow: authenticated Guide -> AI card -> user types custom tweak -> revised AI card
+        _ensure_qapp()
+        co_path = EXAMPLES_DIR / "co_on_pt111.vasp"
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        try:
+            win.show()
+            win.open_path(str(co_path))
+            self.assertTrue(_wait_until(lambda: win._structure_cache is not None, timeout_s=8.0))
+
+            fake_prov = AiProviderInfo(
+                id="gemini",
+                label="Google Gemini",
+                executable=None,
+                installed=True,
+                authenticated=True,
+                auth_detail="Mock Ready",
+                supports_image=True,
+                available_models=["gemini-2.5-flash"],
+                default_model="gemini-2.5-flash",
+            )
+            win._ai_providers = [fake_prov]
+            win.combo_ai_provider.blockSignals(True)
+            win.combo_ai_provider.clear()
+            win.combo_ai_provider.addItem("Google Gemini · Ready", "gemini")
+            win.combo_ai_provider.setCurrentIndex(0)
+            win.combo_ai_provider.blockSignals(False)
+            win._on_ai_provider_changed()
+
+            seen_prompts: list[str] = []
+
+            def _fake_guide_turn(prov, prompt, image_path=None, cwd=None, model=None, cancel_event=None):
+                seen_prompts.append(prompt)
+                if len(seen_prompts) == 1:
+                    return (
+                        "3가지 방향을 제안합니다.",
+                        [
+                            {
+                                "action": "propose_choices",
+                                "question": "어떤 시각적 강조를 원하시나요?",
+                                "options": [
+                                    {
+                                        "id": "co_focus",
+                                        "label": "CO 흡착점 집중",
+                                        "detail": "Pt 슬랩을 페이드하고 CO를 Ball & Stick으로 강조",
+                                        "recommended": True,
+                                        "send_to_ai": True,
+                                        "prompt": "CO 흡착점 집중",
+                                    },
+                                    {
+                                        "id": "top_side",
+                                        "label": "Top + Side 2패널",
+                                        "detail": "상단/측면 비교 레이아웃",
+                                        "send_to_ai": True,
+                                        "prompt": "Top + Side 2패널",
+                                    },
+                                ],
+                            }
+                        ],
+                        "",
+                    )
+                return (
+                    "1번 구도 기준 학술 팔레트 2종을 제안합니다.",
+                    [
+                        {
+                            "action": "propose_choices",
+                            "question": "1번 구도(CO 집중)에서 어떤 색 조합이 좋으신가요?",
+                            "options": [
+                                {
+                                    "id": "tol_muted",
+                                    "label": "슬레이트 블루 Pt + 버건디 O",
+                                    "detail": "차분한 학술 톤(Tol Muted) + 흰 배경",
+                                    "recommended": True,
+                                    "send_to_ai": True,
+                                    "prompt": "CO 집중 구도에 슬레이트 블루 Pt + 버건디 O 적용",
+                                },
+                                {
+                                    "id": "forest_teal",
+                                    "label": "쿨그레이 Pt + 포레스트/티얼 강조",
+                                    "detail": "슬랩 채도를 낮춰 흡착물 대비 극대화",
+                                    "send_to_ai": True,
+                                    "prompt": "CO 집중 구도에 쿨그레이 Pt + 티얼 강조",
+                                },
+                            ],
+                        }
+                    ],
+                    "",
+                )
+
+            with mock.patch("atmos_studio.qt_gui.window.run_ai_copilot_turn", side_effect=_fake_guide_turn, create=True):
+                with mock.patch("atmos_studio.qt_gui.agent_controller.run_ai_copilot_turn", side_effect=_fake_guide_turn):
+                    # Initial AI Guide Me
+                    win._start_guided_grill_me()
+                    self.assertTrue(_wait_until(lambda: not win._ai_busy and len(seen_prompts) == 1, timeout_s=5.0))
+                    self.assertFalse(win.ai_proposal_card.isHidden())
+                    self.assertIn("★ 1. CO 흡착점 집중", win._proposal_option_buttons[0].text())
+
+                    # User types custom refinement at the bottom of the card -> AI re-proposes revised card
+                    win.entry_proposal_custom.setText("1번 카드로 하는데 색은 더 좋은거 없나?")
+                    win.btn_proposal_refine.click()
+                    self.assertTrue(_wait_until(lambda: not win._ai_busy and len(seen_prompts) == 2, timeout_s=5.0))
+                    self.assertIn("1. CO 흡착점 집중", seen_prompts[1])
+                    self.assertIn("1번 카드로 하는데 색은 더 좋은거 없나?", seen_prompts[1])
+                    self.assertFalse(win.ai_proposal_card.isHidden())
+                    self.assertIn("슬레이트 블루 Pt", win._proposal_option_buttons[0].text())
+
+            # 3. On AI error during initial Guide Me, gracefully falls back to local Guide cards
+            def _fake_err(*_a, **_kw):
+                return ("", [], "Network unavailable")
+
+            with mock.patch("atmos_studio.qt_gui.window.run_ai_copilot_turn", side_effect=_fake_err, create=True):
+                with mock.patch("atmos_studio.qt_gui.agent_controller.run_ai_copilot_turn", side_effect=_fake_err):
+                    win._dismiss_proposal_card()
+                    win._start_guided_grill_me()
+                    self.assertTrue(_wait_until(lambda: not win._ai_busy, timeout_s=5.0))
+                    self.assertFalse(win.ai_proposal_card.isHidden())
+                    self.assertGreaterEqual(len(win._proposal_option_buttons), 1)
+        finally:
+            win.close()
 
 
 if __name__ == "__main__":

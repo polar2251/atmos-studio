@@ -420,7 +420,7 @@ QPushButton#CollapsibleHeader {{
     color: {PALETTE["text"]};
     border: 1px solid transparent;
     border-radius: {t["r_sm"]}px;
-    padding: {max(4, int(round(6 * s)))}px {max(8, int(round(10 * s)))}px;
+    padding: {max(2, int(round(3 * s)))}px {max(8, int(round(10 * s)))}px;
     font-size: {t["font_control"]}px;
     font-weight: 600;
     text-align: left;
@@ -852,8 +852,10 @@ QFrame#TopUnifiedBar QPushButton#RenderPrimaryPart:pressed {{
     border: none;
 }}
 
-QFrame#TopUnifiedBar QPushButton#RenderPrimaryPart:disabled {{
+QFrame#TopUnifiedBar QFrame#RenderSplitGroup QPushButton#RenderPrimaryPart:disabled,
+QFrame#TopUnifiedBar QFrame#RenderSplitGroup QPushButton#RenderPrimaryPart[primary="true"]:disabled {{
     background-color: transparent;
+    border: none;
     color: {PALETTE["text_disabled"]};
 }}
 
@@ -867,6 +869,20 @@ QFrame#TopUnifiedBar QPushButton#RenderChevronPart {{
     border-top-right-radius: {max(4, t["r_md"] - 1)}px;
     border-bottom-right-radius: {max(4, t["r_md"] - 1)}px;
     padding: 0px;
+}}
+
+QFrame#TopUnifiedBar QFrame#RenderSplitGroup[disabled_state="true"] QPushButton#RenderChevronPart {{
+    border-left: 1px solid #26383B;
+}}
+
+QFrame#TopUnifiedBar QFrame#RenderSplitGroup[disabled_state="true"] QPushButton#RenderChevronPart:hover {{
+    background-color: #223538;
+    border-left: 1px solid #30474B;
+}}
+
+QFrame#TopUnifiedBar QFrame#RenderSplitGroup[disabled_state="true"] QPushButton#RenderChevronPart:checked {{
+    background-color: #24393D;
+    border-left: 1px solid #30474B;
 }}
 
 QFrame#TopUnifiedBar QPushButton#RenderChevronPart:hover {{

@@ -10,6 +10,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from itertools import combinations
 import math
+import re
 from typing import Any
 
 import numpy as np
@@ -3819,12 +3820,14 @@ def compute_annotation_visual(
     eff_fh = float(fh) if fh is not None else max(1.0, cy0 * 2.0)
     eff_rw = int(res_w) if res_w is not None else max(1, int(round(eff_fw)))
     eff_rh = int(res_h) if res_h is not None else max(1, int(round(eff_fh)))
+    ox = float(cx0) - eff_fw * 0.5
+    oy = float(cy0) - eff_fh * 0.5
 
     def _proj(pt3: np.ndarray) -> tuple[float, float]:
         if use_persp:
             pr = vp.project_point_px(pt3, eff_fw, eff_fh, eff_rw, eff_rh)
             if pr is not None:
-                return (float(pr[0]), float(pr[1]))
+                return (float(ox + pr[0]), float(oy + pr[1]))
         rel = pt3 - vp.target
         return (float(cx0 + np.dot(rel, right) * px_per_a), float(cy0 - np.dot(rel, up) * px_per_a))
 
@@ -3884,7 +3887,10 @@ def compute_annotation_visual(
     def _fmt_badge(val_str: str) -> str:
         if not custom_label:
             return val_str
-        if any(ch.isdigit() for ch in custom_label):
+        # Never let a bare numeric / unit-stripped AI label (e.g. "1.85" or "1.85 A") drop units or override true geometry
+        if re.fullmatch(r"[\s=θφ≈~+-]*\d+(?:\.\d+)?\s*(?:Å|A|deg|°)?", custom_label, flags=re.IGNORECASE):
+            return val_str
+        if any(ch.isdigit() for ch in custom_label) and ("Å" in custom_label or "°" in custom_label):
             return custom_label
         clean_val = val_str.lstrip("θφ= ").strip()
         return f"{custom_label} = {clean_val}"
@@ -4043,6 +4049,8 @@ def compute_annotation_arc_points(
     eff_fh = float(fh) if fh is not None else max(1.0, cy0 * 2.0)
     eff_rw = int(res_w) if res_w is not None else max(1, int(round(eff_fw)))
     eff_rh = int(res_h) if res_h is not None else max(1, int(round(eff_fh)))
+    ox = float(cx0) - eff_fw * 0.5
+    oy = float(cy0) - eff_fh * 0.5
 
     pts_out: list[tuple[float, float]] = []
     steps = max(4, int(n_steps))
@@ -4060,7 +4068,7 @@ def compute_annotation_arc_points(
         if use_persp:
             pr = vp.project_point_px(pt3, eff_fw, eff_fh, eff_rw, eff_rh)
             if pr is not None:
-                pts_out.append((float(pr[0]), float(pr[1])))
+                pts_out.append((float(ox + pr[0]), float(oy + pr[1])))
                 continue
         rel = pt3 - vp.target
         pts_out.append((float(cx0 + np.dot(rel, right) * px_per_a), float(cy0 - np.dot(rel, up) * px_per_a)))

@@ -2373,6 +2373,7 @@ class CollapsibleSection(QFrame):
         self._title = str(title)
         self._expanded = bool(expanded)
         self._ui_scale: float = 1.0
+        self._badge_text: str = ""
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -2428,6 +2429,9 @@ class CollapsibleSection(QFrame):
         if lbl is None:
             return
         clean = str(text or "").strip()
+        if clean == self._badge_text:
+            return
+        self._badge_text = clean
         if clean:
             lbl.setText(clean)
             lbl.show()
@@ -2499,7 +2503,7 @@ class CollapsibleSection(QFrame):
     def set_ui_scale(self, scale: float) -> None:
         self._ui_scale = normalize_ui_scale(scale)
         s = self._ui_scale
-        self.header_btn.setFixedHeight(max(26, round(30 * s)))
+        self.header_btn.setFixedHeight(max(30, round(36 * s)))
         self.header_btn.setFont(_px_font(self.header_btn.font(), max(11, round(13.5 * s)), QFont.Weight.DemiBold))
         m = max(6, round(8 * s))
         self.body_layout.setContentsMargins(m, m, m, m)

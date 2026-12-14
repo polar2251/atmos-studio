@@ -42,6 +42,7 @@ from atmos_studio.core import (
     build_ai_prompt,
     build_director_critique_prompt,
     build_director_initial_prompt,
+    build_guide_proposal_prompt,
     build_guided_proposals,
     check_provider_auth,
     clear_gemini_tier_cache,
@@ -948,13 +949,8 @@ class AgentControllerMixin:
             self.apply_ai_actions(acts, record_undo=True, trigger_preview=True)
             self._flash_status(f"Highlighted: {finding.get('title', 'finding')}", 2200)
 
-    def _start_guided_grill_me(self) -> None:
-        """Start the AI-led Grill-Me proposal card flow tailored to the current structure and Research Profile."""
-        if self._structure_cache is None:
-            self._flash_status("Load a structure first to use Guide Me", 2200)
-            return
-        if hasattr(self, "switch_tab"):
-            self.switch_tab("agent")
+    def _start_local_guided_proposals(self) -> None:
+        """Fallback local 0-token Guide Me cards when AI is not signed in or temporarily unavailable."""
         prof = self._load_active_research_profile()
         cards = build_guided_proposals(
             self._structure_cache,
@@ -971,7 +967,132 @@ class AgentControllerMixin:
             return
         first = self._guided_proposals_queue.pop(0)
         total = 1 + len(self._guided_proposals_queue)
-        self._show_proposal_card(first, step_label=f"GUIDE ME · STEP 1/{total}")
+        self._show_proposal_card(first, step_label=f"Guide Me · Step 1/{total}")
+
+    def _start_guided_grill_me(self, *, prefer_ai: bool = True) -> None:
+        """Start AI-generated Guide Me proposal cards (with automatic local fallback when signed out)."""
+        if self._structure_cache is None:
+            self._flash_status("Load a structure first to use Guide Me", 2200)
+            return
+        if hasattr(self, "switch_tab"):
+            self.switch_tab("agent")
+        prov = self._current_ai_provider()
+        if prefer_ai and prov is not None and prov.authenticated and not self._ai_busy:
+            self._request_ai_guide_proposal(feedback="", prev_card=None)
+            return
+        self._start_local_guided_proposals()
+
+    def _show_proposal_loading_state(self, *, is_refine: bool = False) -> None:
+        frame = getattr(self, "ai_proposal_card", None)
+        if frame is None:
+            return
+        is_ko = str(self._load_active_research_profile().get("language") or "auto").strip().lower() == "ko"
+        if hasattr(self, "lbl_proposal_title"):
+            self.lbl_proposal_title.setText(
+                ("Guide Me · 카드 재구성" if is_refine else "Guide Me · AI 분석")
+                if is_ko
+                else ("Guide Me · Refining" if is_refine else "Guide Me · AI Proposal")
+            )
+        if hasattr(self, "lbl_proposal_question"):
+            self.lbl_proposal_question.setText(
+                ("요청을 반영해 새 선택 카드를 만들고 있습니다..." if is_refine else "현재 구조와 뷰포트를 분석해 맞춤 카드를 제안하는 중...")
+                if is_ko
+                else ("Revising proposal cards from your feedback..." if is_refine else "Analyzing structure & viewport for tailored proposals...")
+            )
+        if hasattr(self, "lbl_proposal_loading"):
+            self.lbl_proposal_loading.setText(
+                "잠시만 기다려 주세요 (× 버튼으로 취소 가능)" if is_ko else "Waiting for AI response (click × to cancel)"
+            )
+            self.lbl_proposal_loading.show()
+        for btn in getattr(self, "_proposal_option_buttons", []):
+            btn.setEnabled(False)
+        if hasattr(self, "entry_proposal_custom"):
+            self.entry_proposal_custom.setEnabled(False)
+        if hasattr(self, "btn_proposal_refine"):
+            self.btn_proposal_refine.setEnabled(False)
+        if hasattr(self, "btn_proposal_accept_rec"):
+            self.btn_proposal_accept_rec.setVisible(False)
+        if hasattr(self, "ai_chat_box"):
+            self.ai_chat_box.setMinimumHeight(64)
+            self.ai_chat_box.setMaximumHeight(88)
+        frame.show()
+        if hasattr(self, "ai_scroll") and self.ai_scroll is not None:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(30, lambda f=frame: self.ai_scroll.ensureWidgetVisible(f, 0, 16))
+
+    def _request_ai_guide_proposal(
+        self,
+        *,
+        feedback: str = "",
+        prev_card: dict[str, Any] | None = None,
+    ) -> None:
+        """Ask the connected AI provider to generate or refine a tailored ``propose_choices`` card."""
+        if self._structure_cache is None or self._ai_busy:
+            return
+        prov = self._current_ai_provider()
+        if prov is None or not prov.authenticated:
+            is_ko = str(self._load_active_research_profile().get("language") or "auto").strip().lower() == "ko"
+            if hasattr(self, "_set_ai_account_expanded"):
+                self._set_ai_account_expanded(True, persist=False)
+            self._flash_status(
+                "AI 카드 재제안을 사용하려면 Account에서 먼저 로그인해 주세요."
+                if is_ko
+                else "Sign in under Account to ask AI for custom card revisions.",
+                3000,
+            )
+            return
+        prof = self._load_active_research_profile()
+        sem = self._last_structure_semantics
+        if not isinstance(sem, dict):
+            try:
+                sem = analyze_structure_semantics(
+                    self._structure_cache,
+                    selected=sorted(self._selected_atoms),
+                    language=str(prof.get("language") or "auto"),
+                )
+                self._last_structure_semantics = sem
+            except Exception:
+                sem = None
+        fb_clean = str(feedback or "").strip()
+        guide_prompt = build_guide_proposal_prompt(
+            semantics_summary=sem,
+            profile=prof,
+            selected_count=len(self._selected_atoms),
+            prev_card=prev_card,
+            user_feedback=fb_clean,
+        )
+        self._guided_proposals_queue = []
+        self._guided_choices_so_far = []
+        self._guided_actions_so_far = []
+        self._guided_needs_ai = True
+        self._ai_guide_is_refinement = bool(fb_clean)
+        self._ai_guide_prev_card = copy.deepcopy(prev_card) if isinstance(prev_card, dict) else None
+        self._show_proposal_loading_state(is_refine=bool(fb_clean))
+        self._log_agent_event(
+            "guide_me_refine" if fb_clean else "guide_me_ai_request",
+            {
+                "feedback": fb_clean,
+                "had_prev_card": isinstance(prev_card, dict),
+            },
+        )
+        display_msg = f"[Guide] {fb_clean}" if fb_clean else "[Guide] Propose tailored figure options"
+        self.send_ai_message(
+            display_msg,
+            _director_round=1,
+            _director_prompt_override=guide_prompt,
+            _director_goal_override=fb_clean or "Guide Me proposal",
+            _proposal_only=True,
+        )
+
+    def _on_proposal_custom_submit(self) -> None:
+        if not hasattr(self, "entry_proposal_custom"):
+            return
+        txt = self.entry_proposal_custom.text().strip()
+        if not txt or self._ai_busy:
+            return
+        self.entry_proposal_custom.setText("")
+        prev = getattr(self, "_active_proposal_card", None)
+        self._request_ai_guide_proposal(feedback=txt, prev_card=prev)
 
     def _show_proposal_card(self, card: dict[str, Any], *, step_label: str = "") -> None:
         frame = getattr(self, "ai_proposal_card", None)
@@ -985,15 +1106,18 @@ class AgentControllerMixin:
                 w.deleteLater()
         self._proposal_option_buttons = []
         self._active_proposal_card = dict(card)
-        title = step_label or str(card.get("title") or "AI PROPOSAL")
+        is_ko = str(self._load_active_research_profile().get("language") or "auto").strip().lower() == "ko"
+        title = step_label or str(card.get("title") or "AI Proposal")
         if hasattr(self, "lbl_proposal_title"):
-            self.lbl_proposal_title.setText(title.upper())
+            self.lbl_proposal_title.setText(title)
         if hasattr(self, "lbl_proposal_question"):
             self.lbl_proposal_question.setText(str(card.get("question") or "Choose how to proceed:"))
+        if hasattr(self, "lbl_proposal_loading"):
+            self.lbl_proposal_loading.hide()
         opts = [o for o in (card.get("options") or []) if isinstance(o, dict)]
         for idx_o, opt in enumerate(opts):
             is_rec = bool(opt.get("recommended", False))
-            prefix = "★ " if is_rec else f"{idx_o + 1}. "
+            prefix = f"★ {idx_o + 1}. " if is_rec else f"{idx_o + 1}. "
             title_txt = f"{prefix}{opt.get('label', 'Option')}"
             detail = str(opt.get("detail") or "").strip()
             full_tip = f"{title_txt}\n{detail}" if detail else title_txt
@@ -1004,12 +1128,31 @@ class AgentControllerMixin:
             btn.clicked.connect(lambda _c=False, o=dict(opt): self._on_proposal_option_clicked(o))
             lay.addWidget(btn)
             self._proposal_option_buttons.append(btn)
+        if hasattr(self, "entry_proposal_custom"):
+            self.entry_proposal_custom.setEnabled(True)
+            self.entry_proposal_custom.setPlaceholderText(
+                "예: 1번에 다른 색..." if is_ko else "Or tweak (e.g. #1 colors)..."
+            )
+        if hasattr(self, "btn_proposal_refine"):
+            self.btn_proposal_refine.setEnabled(True)
+            self.btn_proposal_refine.setText("재제안" if is_ko else "Refine")
         if hasattr(self, "btn_proposal_accept_rec"):
             has_rec = any(bool(o.get("recommended", False)) for o in opts) or bool(opts)
             self.btn_proposal_accept_rec.setVisible(has_rec)
+        if hasattr(self, "ai_chat_box"):
+            self.ai_chat_box.setMinimumHeight(64)
+            self.ai_chat_box.setMaximumHeight(88)
         frame.show()
+        if hasattr(self, "ai_scroll") and self.ai_scroll is not None:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(30, lambda f=frame: self.ai_scroll.ensureWidgetVisible(f, 0, 16))
 
     def _dismiss_proposal_card(self) -> None:
+        if getattr(self, "_ai_guide_proposal_seq", 0) and getattr(self, "_ai_busy", False):
+            self._on_ai_stop_clicked()
+        self._ai_guide_proposal_seq = 0
+        self._ai_guide_is_refinement = False
+        self._ai_guide_prev_card = None
         self._active_proposal_card = None
         self._guided_proposals_queue = []
         self._guided_choices_so_far = []
@@ -1018,6 +1161,9 @@ class AgentControllerMixin:
         frame = getattr(self, "ai_proposal_card", None)
         if frame is not None:
             frame.hide()
+        if hasattr(self, "ai_chat_box"):
+            self.ai_chat_box.setMinimumHeight(165)
+            self.ai_chat_box.setMaximumHeight(16777215)
 
     def _on_proposal_accept_recommended(self) -> None:
         card = getattr(self, "_active_proposal_card", None)
@@ -1081,13 +1227,17 @@ class AgentControllerMixin:
             nxt = self._guided_proposals_queue.pop(0)
             done_n = len(self._guided_choices_so_far) + 1
             total_n = done_n + len(self._guided_proposals_queue)
-            self._show_proposal_card(nxt, step_label=f"GUIDE ME · STEP {done_n}/{total_n}")
+            self._show_proposal_card(nxt, step_label=f"Guide Me · Step {done_n}/{total_n}")
             return
 
         # Final step reached: apply deterministic immediate actions immediately (instant feedback)
         acts_to_apply = list(self._guided_actions_so_far)
         choices_summary = "; ".join(self._guided_choices_so_far)
-        wants_ai = bool(getattr(self, "_guided_needs_ai", False) or opt.get("send_to_ai"))
+        wants_ai = bool(
+            getattr(self, "_guided_needs_ai", False)
+            or opt.get("send_to_ai")
+            or (not acts_to_apply and bool(choices_summary or prompt_piece))
+        )
         self._dismiss_proposal_card()
 
         prov = self._current_ai_provider()
@@ -1227,6 +1377,7 @@ class AgentControllerMixin:
         _director_round: int = 1,
         _director_prompt_override: str | None = None,
         _director_goal_override: str | None = None,
+        _proposal_only: bool = False,
     ) -> None:
         msg = str(prompt_text or "").strip()
         if not msg or self._ai_busy:
@@ -1236,24 +1387,27 @@ class AgentControllerMixin:
             return
         is_round_one = _director_round <= 1
         if is_round_one:
-            if self.entry_ai_prompt.text().strip() == msg:
-                self.entry_ai_prompt.setText("")
-            self.entry_ai_prompt.record_prompt(msg)
-            if self._prompt_missing_blender:
-                try:
-                    hist_p = Path.home() / ".atmos" / "agent_history.json"
-                    hist_p.parent.mkdir(parents=True, exist_ok=True)
-                    hist_p.write_text(json.dumps(self.entry_ai_prompt._history[-50:], ensure_ascii=False), encoding="utf-8")
-                except Exception:
-                    pass
-            self.ai_chat_box.appendPlainText(f"\nYou: {msg}")
-            self._dismiss_proposal_card()
+            if not _proposal_only:
+                if self.entry_ai_prompt.text().strip() == msg:
+                    self.entry_ai_prompt.setText("")
+                self.entry_ai_prompt.record_prompt(msg)
+                if self._prompt_missing_blender:
+                    try:
+                        hist_p = Path.home() / ".atmos" / "agent_history.json"
+                        hist_p.parent.mkdir(parents=True, exist_ok=True)
+                        hist_p.write_text(json.dumps(self.entry_ai_prompt._history[-50:], ensure_ascii=False), encoding="utf-8")
+                    except Exception:
+                        pass
+                self.ai_chat_box.appendPlainText(f"\nYou: {msg}")
+                self._dismiss_proposal_card()
+            elif getattr(self, "_ai_guide_is_refinement", False):
+                self.ai_chat_box.appendPlainText(f"\nYou: {msg}")
             self._director_round = 1
             self._director_goal = _director_goal_override or msg
             self._director_before_snap = self._capture_undo_state() if self._structure_cache is not None else None
             self._director_applied_total = 0
             self._director_notes = []
-            self._director_active = bool(
+            self._director_active = False if _proposal_only else bool(
                 hasattr(self, "chk_ai_auto_director") and self.chk_ai_auto_director.isChecked()
             )
         else:
@@ -1261,6 +1415,7 @@ class AgentControllerMixin:
 
         self._ai_req_seq += 1
         seq = self._ai_req_seq
+        self._ai_guide_proposal_seq = seq if _proposal_only else 0
         img_path, is_side_by_side = self._capture_agent_visual_image(round_num=self._director_round, req_seq=seq)
         scene_ctx = self.build_ai_scene_summary()
         sel_detached = bool(getattr(self, "_agent_sel_detached", False))
@@ -1434,6 +1589,17 @@ class AgentControllerMixin:
             )
             self.ai_chat_box.appendPlainText(f"[Error] {err}")
             self.lbl_status.setText(f"Agent error: {err[:80]}")
+            if seq == getattr(self, "_ai_guide_proposal_seq", 0):
+                was_refine = bool(getattr(self, "_ai_guide_is_refinement", False))
+                prev_c = getattr(self, "_ai_guide_prev_card", None)
+                self._ai_guide_proposal_seq = 0
+                self._ai_guide_is_refinement = False
+                self._ai_guide_prev_card = None
+                if was_refine and isinstance(prev_c, dict):
+                    self._show_proposal_card(prev_c, step_label="Guide Me · AI Proposal")
+                else:
+                    self._start_local_guided_proposals()
+                    self._flash_status("AI unavailable — showing local Guide cards", 2600)
             return
         prov = self._current_ai_provider()
         if prov is not None and not prov.authenticated:
@@ -1451,6 +1617,39 @@ class AgentControllerMixin:
         proposal_card = parsed_dir["proposal_card"]
         director_done = bool(parsed_dir["done"])
         done_summary = str(parsed_dir.get("done_summary") or "").strip()
+
+        if seq == getattr(self, "_ai_guide_proposal_seq", 0):
+            was_refine = bool(getattr(self, "_ai_guide_is_refinement", False))
+            prev_c = getattr(self, "_ai_guide_prev_card", None)
+            self._ai_guide_proposal_seq = 0
+            self._ai_guide_is_refinement = False
+            self._ai_guide_prev_card = None
+            self._director_active = False
+            self._log_agent_event(
+                "guide_me_ai_response",
+                {
+                    "seq": seq,
+                    "is_refinement": was_refine,
+                    "has_proposal": proposal_card is not None,
+                    "reply": str(reply or ""),
+                    "elapsed_ms": int((time.monotonic() - getattr(self, "_ai_req_started_at", time.monotonic())) * 1000),
+                },
+            )
+            if proposal_card is not None:
+                lbl_step = "Guide Me · Refined" if was_refine else "Guide Me · AI Proposal"
+                self._show_proposal_card(proposal_card, step_label=lbl_step)
+                if reply and was_refine:
+                    self.ai_chat_box.appendPlainText(f"Agent: {reply}")
+                self.lbl_status.setText("Guide Me proposals ready")
+            elif was_refine and isinstance(prev_c, dict):
+                self._show_proposal_card(prev_c, step_label="Guide Me · AI Proposal")
+                if reply:
+                    self.ai_chat_box.appendPlainText(f"Agent: {reply}")
+                self.lbl_status.setText("AI did not return revised options — kept previous card")
+            else:
+                self._start_local_guided_proposals()
+                self._flash_status("AI returned no card — showing local Guide cards", 2400)
+            return
 
         user_msg = getattr(self, "_pending_ai_user_msg", "")
         stale_struct = (
@@ -1598,7 +1797,7 @@ class AgentControllerMixin:
         done_tag = f"\n[Verified: {done_summary}]" if done_summary else ""
         self.ai_chat_box.appendPlainText(f"Agent: {reply}{done_tag}{diff_note}{action_err_note}")
         if proposal_card is not None:
-            self._show_proposal_card(proposal_card, step_label="AI PROPOSAL")
+            self._show_proposal_card(proposal_card, step_label="AI Proposal")
         else:
             post_compose = list(getattr(self, "_pending_post_ai_compose", []) or [])
             self._pending_post_ai_compose = []
@@ -2131,6 +2330,46 @@ class AgentControllerMixin:
                 if kind == "set_display":
                     if act.get("reset_atom_styles"):
                         self._custom_atom_styles.clear()
+                    n_sc_disp = len(self._structure_cache.get("symbols", [])) if self._structure_cache else None
+                    raw_st_ov = act.get("atom_style_overrides") or act.get("atom_styles")
+                    if isinstance(raw_st_ov, dict):
+                        for k_i, v_st in raw_st_ov.items():
+                            try:
+                                idx_k = int(k_i)
+                            except (TypeError, ValueError):
+                                continue
+                            if n_sc_disp is None or 0 <= idx_k < n_sc_disp:
+                                norm_st = normalize_atom_style_name(v_st)
+                                if norm_st:
+                                    self._custom_atom_styles[idx_k] = norm_st
+                                else:
+                                    self._custom_atom_styles.pop(idx_k, None)
+                    raw_mat_ov = act.get("atom_material_overrides") or act.get("atom_materials")
+                    if isinstance(raw_mat_ov, dict):
+                        for k_i, v_m in raw_mat_ov.items():
+                            try:
+                                idx_k = int(k_i)
+                            except (TypeError, ValueError):
+                                continue
+                            if n_sc_disp is None or 0 <= idx_k < n_sc_disp:
+                                m_low = str(v_m or "").strip().lower()
+                                if m_low and m_low != "default":
+                                    self._custom_atom_materials[idx_k] = m_low
+                                else:
+                                    self._custom_atom_materials.pop(idx_k, None)
+                    raw_col_ov = act.get("atom_color_overrides") or act.get("atom_colors")
+                    if isinstance(raw_col_ov, dict):
+                        for k_i, v_c in raw_col_ov.items():
+                            try:
+                                idx_k = int(k_i)
+                            except (TypeError, ValueError):
+                                continue
+                            if n_sc_disp is None or 0 <= idx_k < n_sc_disp:
+                                hx_c = str(v_c or "").strip()
+                                if hx_c and hx_c.lower() != "default":
+                                    self._custom_atom_colors[idx_k] = hx_c.upper()
+                                else:
+                                    self._custom_atom_colors.pop(idx_k, None)
                     has_st_target, st_targets = self._resolve_action_target_atoms(act)
                     if "atom_style" in act:
                         if has_st_target:
