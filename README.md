@@ -51,14 +51,17 @@ Each pack in [`examples/dilab_specimens/`](examples/dilab_specimens/) pairs a st
       <sub>Co point light + radial glow halo, <code>bicolor_split: "surface"</code>, <code>pair_radii</code>, pinpoint spot</sub>
     </td>
   </tr>
+</table>
+
+<table>
   <tr>
     <td align="center" width="50%">
-      <img src="examples/renders/specimen_04_co_pt111_chgdiff.png" width="76%" alt="CO/Pt(111) Differential Charge Density Isosurface"><br>
+      <img src="examples/renders/specimen_04_co_pt111_chgdiff.png" width="66%" alt="CO/Pt(111) Differential Charge Density Isosurface"><br>
       <strong>04 · CO/Pt(111) &Delta;&rho; Isosurface</strong><br>
       <sub>Dual <code>&plusmn;0.015</code> e/Bohr<sup>3</sup> Marching Cubes lobes (<code>#2B8C9E</code> / <code>#A63A50</code>), <code>Transparent Shadow</code>, <code>PERSP</code> f/4.0 DoF</sub>
     </td>
     <td align="center" width="50%">
-      <img src="examples/renders/specimen_05_co_pt111_mlip_forces.png" width="76%" alt="CO/Pt(111) MLIP 3D Force Vectors"><br>
+      <img src="examples/renders/specimen_05_co_pt111_mlip_forces.png" width="66%" alt="CO/Pt(111) MLIP 3D Force Vectors"><br>
       <strong>05 · CO/Pt(111) MLIP Force Vectors</strong><br>
       <sub>3D force arrows (<code>teal_burgundy</code>, <code>tail</code> anchor), hybrid VdW slab + Ball-and-Stick CO</sub>
     </td>
