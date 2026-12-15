@@ -1962,7 +1962,7 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "--hidden-import",
             "atmos_studio.core",
             "--hidden-import",
-            "atmos_studio.core.ai_copilot",
+            "atmos_studio.core.agent_client",
             "--hidden-import",
             "atmos_studio.core.schema",
             "--hidden-import",

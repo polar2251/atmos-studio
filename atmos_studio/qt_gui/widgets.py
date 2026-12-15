@@ -643,7 +643,7 @@ class TonalToggleChip(QCheckBox):
         )
 
 
-class SleekSlider(QSlider):
+class HairlineSlider(QSlider):
     """Apple-style hairline slider supporting instant click-to-jump, smooth drag, and double-click reset."""
 
     _COMMIT_KEYS = (

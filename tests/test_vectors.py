@@ -244,7 +244,7 @@ class TestVectorPipelineAndMath(unittest.TestCase):
         )
         self.assertEqual(spec_eq.hex_colors, ["#216869", "#F0EFEB", "#77364D"])
 
-    def test_regression_iter4_bugs_3_5_6_7_and_reviewer_minor1(self) -> None:
+    def test_vector_slice_transform_and_magmom_color_defaults(self) -> None:
         import warnings
 
         from ase import Atoms
@@ -651,8 +651,8 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
 
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_sec_vectors_ui_roundtrip_custom_source_and_ai_copilot(self) -> None:
-        from atmos_studio.core.ai_copilot import translate_cli_to_actions
+    def test_vectors_ui_roundtrip_custom_source_and_agent_cli(self) -> None:
+        from atmos_studio.core.agent_client import translate_cli_to_actions
         from atmos_studio.core.schema import validate_style_dict
         from atmos_studio.qt_gui import AtomicStudioQtWindow
 
@@ -836,7 +836,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                 win.close()
                 self.app.processEvents()
 
-    def test_regression_reviewer_finding1_and_challenger_bugs_1_2_3_6_9_ui_and_traj(self) -> None:
+    def test_vectors_ui_color_trajectory_and_viewport_sync(self) -> None:
         from atmos_studio.core.vectors import DEFAULT_VECTOR_COLOR
         from atmos_studio.qt_gui import AtomicStudioQtWindow
         from atmos_studio.viewport3d import ViewportScene
@@ -1009,7 +1009,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                 win2.close()
                 self.app.processEvents()
 
-    def test_regression_challenger_bugs_4_5_7_9_10_pipeline_cpu_and_math(self) -> None:
+    def test_vectors_pipeline_slice_transform_and_arrow_math(self) -> None:
         import warnings
         from ase import Atoms
         from atmos_studio.convert import (
@@ -1017,7 +1017,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
             slice_neutral_dict,
             transform_neutral_dict,
         )
-        from atmos_studio.core.ai_copilot import translate_cli_to_actions
+        from atmos_studio.core.agent_client import translate_cli_to_actions
         from atmos_studio.core.vectors import (
             coerce_vector_array_f64,
             compute_vector_arrows_spec,
@@ -1308,7 +1308,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
             vp.deleteLater()
             self.app.processEvents()
 
-    def test_regression_new_bugs_c_d_f_g_pipeline_cpu_addon_and_math(self) -> None:
+    def test_vectors_calculator_addon_and_parse_edge_cases(self) -> None:
         from ase import Atoms
         from ase.calculators.singlepoint import SinglePointCalculator
         import importlib.util
@@ -1541,7 +1541,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
         out_cu3 = atoms_to_neutral_dict(cu3)
         self.assertNotIn("vectors", out_cu3)
 
-    def test_regression_new_bugs_a_b_e_gui_parity_and_atomic_actions(self) -> None:
+    def test_vectors_gui_parity_and_atomic_agent_actions(self) -> None:
         from atmos_studio.core import compute_vector_arrows_spec, resolve_vector_field_from_structure
         from atmos_studio.qt_gui import AtomicStudioQtWindow
 
@@ -1658,7 +1658,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                 win.close()
                 self.app.processEvents()
 
-    def test_regression_iter3_bugs_1_to_5(self) -> None:
+    def test_vectors_validators_schema_and_magmom_controls(self) -> None:
         from ase import Atoms
         from PySide6.QtGui import QValidator
         from PySide6.QtTest import QTest
@@ -1898,7 +1898,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                 win.close()
                 self.app.processEvents()
 
-    def test_regression_iter4_bugs_1_to_7_qt_gui(self) -> None:
+    def test_vectors_multi_file_switching_and_qt_gui_state(self) -> None:
         from PySide6.QtCore import Qt
 
         from atmos_studio.core import DEFAULT_MAGMOM_COLOR, SchemaValidationError, translate_cli_to_actions

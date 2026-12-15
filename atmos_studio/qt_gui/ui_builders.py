@@ -134,7 +134,7 @@ from atmos_studio.qt_gui.widgets import (
     ScopeHeaderLabel,
     SectionHeader,
     SegmentedControl,
-    SleekSlider,
+    HairlineSlider,
     StyledComboBox,
     StyledDoubleSpinBox,
     StyledSpinBox,
@@ -2249,7 +2249,7 @@ class UiBuildersMixin:
 
         # ---- Unified Borderless Top Bar (1:1 mockup layout) ----
         tb = QFrame(central)
-        tb.setObjectName("TopUnifiedBar")
+        tb.setObjectName("TopBar")
         tb.setFixedHeight(58)
         tb_layout = QHBoxLayout(tb)
         tb_layout.setContentsMargins(10, 7, 10, 7)
@@ -2659,7 +2659,7 @@ class UiBuildersMixin:
         self.btn_prev_frame.setProperty("iconbtn", "true")
         self.btn_prev_frame.setFixedSize(26, 24)
         self.btn_prev_frame.clicked.connect(lambda: self._step_frame(-1))
-        self.slider_frame = SleekSlider(Qt.Orientation.Horizontal)
+        self.slider_frame = HairlineSlider(Qt.Orientation.Horizontal)
         self.slider_frame.setMinimum(0)
         self.slider_frame.setMaximum(0)
         self.slider_frame.valueChanged.connect(self._on_frame_slider_changed)
@@ -3620,7 +3620,7 @@ class UiBuildersMixin:
         scale_row.setSpacing(8)
         lbl_sc = QLabel("Scale")
         lbl_sc.setObjectName("MutedLabel")
-        self.slider_scale = SleekSlider(Qt.Orientation.Horizontal, default_value=100)
+        self.slider_scale = HairlineSlider(Qt.Orientation.Horizontal, default_value=100)
         self.slider_scale.setRange(30, 200)
         self.slider_scale.setValue(100)
         self.slider_scale.valueChanged.connect(self._on_scale_slider_changed)
@@ -3749,7 +3749,7 @@ class UiBuildersMixin:
         adv_l.addWidget(self.combo_slice_mode, 0, 1, 1, 2)
 
         adv_l.addWidget(QLabel("Depth"), 1, 0)
-        self.slider_slice_depth = SleekSlider(Qt.Orientation.Horizontal, default_value=100)
+        self.slider_slice_depth = HairlineSlider(Qt.Orientation.Horizontal, default_value=100)
         self.slider_slice_depth.setRange(5, 100)
         self.slider_slice_depth.setValue(100)
         self.slider_slice_depth.valueChanged.connect(self._on_slice_depth_changed)
@@ -3773,7 +3773,7 @@ class UiBuildersMixin:
         adv_l.addWidget(self.combo_z_colormap, 2, 1, 1, 2)
 
         adv_l.addWidget(QLabel("Poly Alpha"), 3, 0)
-        self.slider_poly_alpha = SleekSlider(Qt.Orientation.Horizontal, default_value=36)
+        self.slider_poly_alpha = HairlineSlider(Qt.Orientation.Horizontal, default_value=36)
         self.slider_poly_alpha.setRange(10, 90)
         self.slider_poly_alpha.setValue(36)
         self.slider_poly_alpha.valueChanged.connect(self._on_poly_alpha_changed)
@@ -3812,7 +3812,7 @@ class UiBuildersMixin:
         vec_l.addWidget(self.combo_vectors, 0, 1, 1, 2)
 
         vec_l.addWidget(QLabel("Scale"), 1, 0)
-        self.slider_vector_scale = SleekSlider(Qt.Orientation.Horizontal, default_value=100)
+        self.slider_vector_scale = HairlineSlider(Qt.Orientation.Horizontal, default_value=100)
         self.slider_vector_scale.setRange(20, 300)
         self.slider_vector_scale.setValue(100)
         self.slider_vector_scale.setMinimumWidth(60)
@@ -3870,7 +3870,7 @@ class UiBuildersMixin:
         vec_l.addLayout(minmax_row, 4, 1, 1, 2)
 
         vec_l.addWidget(QLabel("Shaft R"), 5, 0)
-        self.slider_vector_shaft_radius = SleekSlider(Qt.Orientation.Horizontal, default_value=10)
+        self.slider_vector_shaft_radius = HairlineSlider(Qt.Orientation.Horizontal, default_value=10)
         self.slider_vector_shaft_radius.setRange(2, 30)
         self.slider_vector_shaft_radius.setValue(10)
         self.slider_vector_shaft_radius.setMinimumWidth(60)
@@ -3884,7 +3884,7 @@ class UiBuildersMixin:
         vec_l.addWidget(self.lbl_vector_shaft_radius, 5, 2)
 
         vec_l.addWidget(QLabel("Head R"), 6, 0)
-        self.slider_vector_head_radius = SleekSlider(Qt.Orientation.Horizontal, default_value=20)
+        self.slider_vector_head_radius = HairlineSlider(Qt.Orientation.Horizontal, default_value=20)
         self.slider_vector_head_radius.setRange(4, 60)
         self.slider_vector_head_radius.setValue(20)
         self.slider_vector_head_radius.setMinimumWidth(60)
@@ -3898,7 +3898,7 @@ class UiBuildersMixin:
         vec_l.addWidget(self.lbl_vector_head_radius, 6, 2)
 
         vec_l.addWidget(QLabel("Head %"), 7, 0)
-        self.slider_vector_head_fraction = SleekSlider(Qt.Orientation.Horizontal, default_value=28)
+        self.slider_vector_head_fraction = HairlineSlider(Qt.Orientation.Horizontal, default_value=28)
         self.slider_vector_head_fraction.setRange(10, 60)
         self.slider_vector_head_fraction.setValue(28)
         self.slider_vector_head_fraction.setMinimumWidth(60)
@@ -4024,7 +4024,7 @@ class UiBuildersMixin:
         iso_l.addWidget(self.spin_iso_value, 5, 1, 1, 2)
 
         iso_l.addWidget(QLabel("Opacity"), 6, 0)
-        self.slider_iso_alpha = SleekSlider(Qt.Orientation.Horizontal, default_value=int(round(DEFAULT_ISO_ALPHA * 100)))
+        self.slider_iso_alpha = HairlineSlider(Qt.Orientation.Horizontal, default_value=int(round(DEFAULT_ISO_ALPHA * 100)))
         self.slider_iso_alpha.setRange(5, 100)
         self.slider_iso_alpha.setValue(int(round(DEFAULT_ISO_ALPHA * 100)))
         self.slider_iso_alpha.setMinimumWidth(60)
@@ -4230,7 +4230,7 @@ class UiBuildersMixin:
         lbl_op = QLabel("Opacity")
         lbl_op.setObjectName("MutedLabel")
         op_row.addWidget(lbl_op)
-        self.slider_opacity = SleekSlider(Qt.Orientation.Horizontal, default_value=0)
+        self.slider_opacity = HairlineSlider(Qt.Orientation.Horizontal, default_value=0)
         self.slider_opacity.setRange(0, 100)
         self.slider_opacity.setValue(0)
         self.slider_opacity.setEnabled(False)
@@ -4399,7 +4399,7 @@ class UiBuildersMixin:
 
         lpow_row = QHBoxLayout()
         lpow_row.addWidget(QLabel("Power"))
-        self.slider_light_power = SleekSlider(Qt.Orientation.Horizontal, default_value=100)
+        self.slider_light_power = HairlineSlider(Qt.Orientation.Horizontal, default_value=100)
         self.slider_light_power.setRange(20, 300)
         self.slider_light_power.setValue(100)
         self.slider_light_power.valueChanged.connect(self._on_light_power_changed)
@@ -4412,7 +4412,7 @@ class UiBuildersMixin:
 
         lhalo_row = QHBoxLayout()
         lhalo_row.addWidget(QLabel("Halo"))
-        self.slider_light_halo = SleekSlider(Qt.Orientation.Horizontal, default_value=100)
+        self.slider_light_halo = HairlineSlider(Qt.Orientation.Horizontal, default_value=100)
         self.slider_light_halo.setRange(0, 250)
         self.slider_light_halo.setValue(100)
         self.slider_light_halo.valueChanged.connect(self._on_light_halo_changed)
@@ -4531,7 +4531,7 @@ class UiBuildersMixin:
         df_focus_row = QHBoxLayout()
         df_focus_row.setSpacing(6)
         df_focus_row.addWidget(QLabel("Focus"))
-        self.slider_dof_focus = SleekSlider(Qt.Orientation.Horizontal, default_value=0)
+        self.slider_dof_focus = HairlineSlider(Qt.Orientation.Horizontal, default_value=0)
         self.slider_dof_focus.setRange(-300, 300)
         self.slider_dof_focus.setValue(0)
         self.slider_dof_focus.valueChanged.connect(self._on_dof_focus_slider_changed)
@@ -4549,7 +4549,7 @@ class UiBuildersMixin:
         df_blur_row = QHBoxLayout()
         df_blur_row.setSpacing(6)
         df_blur_row.addWidget(QLabel("Blur"))
-        self.slider_dof_blur = SleekSlider(Qt.Orientation.Horizontal, default_value=60)
+        self.slider_dof_blur = HairlineSlider(Qt.Orientation.Horizontal, default_value=60)
         self.slider_dof_blur.setRange(5, 200)
         self.slider_dof_blur.setValue(60)
         self.slider_dof_blur.valueChanged.connect(self._on_dof_blur_slider_changed)

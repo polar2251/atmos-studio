@@ -59,7 +59,7 @@ from atmos_studio.core import (
     open_folder as _open_folder,
     probe_providers_auth,
     resolve_batch_output_paths,
-    run_ai_copilot_turn,
+    run_agent_turn,
     save_ai_key,
     save_gui_session,
     translate_cli_to_actions,

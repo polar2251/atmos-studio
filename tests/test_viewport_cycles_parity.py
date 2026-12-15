@@ -19,7 +19,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from atmos_studio.cli import find_blender_executable
 from atmos_studio.convert import atoms_to_neutral_dict, read_structure, volumetric_grid_to_neutral_dict
-from atmos_studio.core.ai_copilot import translate_cli_to_actions
+from atmos_studio.core.agent_client import translate_cli_to_actions
 from atmos_studio.core.isosurface import encode_isosurface_mesh_payload, extract_isosurface_mesh, load_volumetric_grid
 from atmos_studio.viewport3d import ViewportScene, preset_to_quat, quat_to_axes
 

@@ -2156,13 +2156,13 @@ class ViewportScene:
         self._bond_cache_data = data
         return data
 
-    def _get_unified_bond_instances_f32(
+    def _get_bond_instances_f32(
         self,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Return vectorized GL bond instances with ``(n_k, 3) float32`` endpoint RGB arrays."""
-        return self._get_unified_bond_instances(as_rgb=True)  # type: ignore[return-value]
+        return self._get_bond_instances(as_rgb=True)  # type: ignore[return-value]
 
-    def _get_unified_bond_instances(
+    def _get_bond_instances(
         self,
         *,
         as_rgb: bool = False,

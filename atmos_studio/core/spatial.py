@@ -226,7 +226,7 @@ _DEFAULT_COV_PAIRS: dict[str, float] = {
 }
 
 
-def _build_clean_variant_bonds(syms: Sequence[str], sys_class: str, *, radius: float) -> dict[str, Any]:
+def _build_variant_bonds(syms: Sequence[str], sys_class: str, *, radius: float) -> dict[str, Any]:
     """Return chemically clean bond config avoiding cation-cation / metal-metal spiderwebs."""
     uniq = sorted({str(s) for s in syms if str(s)})
     if sys_class == "oxide_crystal":
@@ -313,7 +313,7 @@ def build_variant_presets(
     a_scale = 1.30 if small_specimen_radii else (0.82 if sc in ("oxide_crystal", "slab_adsorbate", "bulk_metal") else 0.76)
     a_bond_r = 0.055 if small_specimen_radii else (0.09 if sc == "oxide_crystal" else 0.10)
     st_a.setdefault("elements", {}).update({"radius_mode": "covalent", "radius_scale": a_scale, "color_palette": "jmol"})
-    st_a["bonds"] = _build_clean_variant_bonds(syms, sc, radius=a_bond_r)
+    st_a["bonds"] = _build_variant_bonds(syms, sc, radius=a_bond_r)
     st_a.setdefault("cell", {}).update({"enabled": has_cell})
     st_a.setdefault("polyhedra", {}).update({"enabled": False})
     st_a.setdefault("render", {}).update({"background": "dark", "depth_fog": False})
@@ -343,7 +343,7 @@ def build_variant_presets(
             {"enabled": True, "alpha": 0.38, "color": "#6F4C7A", "edge_color": "#442C4D"}
         )
     else:
-        st_b["bonds"] = _build_clean_variant_bonds(syms, sc, radius=0.09)
+        st_b["bonds"] = _build_variant_bonds(syms, sc, radius=0.09)
         st_b.setdefault("polyhedra", {}).update({"enabled": False, "alpha": 0.36})
     st_b.setdefault("cell", {}).update({"enabled": has_cell, "color": "#475569"})
     st_b.setdefault("render", {}).update({"background": "#FFFFFF", "depth_fog": False})

@@ -116,7 +116,7 @@ class TestCoreModules(unittest.TestCase):
             self.assertIn(sym, core.__all__, msg=f"Missing {sym} from core.__all__")
             self.assertTrue(hasattr(core, sym), msg=f"Missing {sym} on atmos_studio.core")
 
-    def test_ai_copilot_prompt_parser_and_provider_discovery(self) -> None:
+    def test_agent_client_prompt_parser_and_provider_discovery(self) -> None:
         fenced = (
             "Sure, enabling polyhedra.\n"
             "```json\n"
@@ -198,7 +198,7 @@ class TestCoreModules(unittest.TestCase):
                 self.assertEqual(core.load_saved_ai_keys(), {})
 
         codex_p = core.AiProviderInfo(id="codex", label="Codex", executable="codex", installed=True)
-        with mock.patch("atmos_studio.core.ai_copilot.subprocess.run") as m_run:
+        with mock.patch("atmos_studio.core.agent_client.subprocess.run") as m_run:
             m_run.return_value = SimpleNamespace(returncode=0, stdout="Logged in using ChatGPT\n", stderr="")
             ok, detail = core.check_provider_auth(codex_p)
             self.assertTrue(ok)
@@ -211,7 +211,7 @@ class TestCoreModules(unittest.TestCase):
                 self.assertEqual(detail2, "Not signed in")
 
         claude_p = core.AiProviderInfo(id="claude", label="Claude", executable="claude", installed=True)
-        with mock.patch("atmos_studio.core.ai_copilot.subprocess.run") as m_run:
+        with mock.patch("atmos_studio.core.agent_client.subprocess.run") as m_run:
             m_run.return_value = SimpleNamespace(
                 returncode=0,
                 stdout='{"loggedIn": true, "authMethod": "claude.ai"}',
@@ -222,7 +222,7 @@ class TestCoreModules(unittest.TestCase):
             self.assertIn("claude.ai", detail3)
 
             m_run.return_value = SimpleNamespace(returncode=0, stdout='{"reply":"ok","actions":[]}', stderr="")
-            rep, acts, err = core.run_ai_copilot_turn(claude_p, "Test prompt", model="sonnet")
+            rep, acts, err = core.run_agent_turn(claude_p, "Test prompt", model="sonnet")
             self.assertEqual(rep, "ok")
             self.assertEqual(acts, [])
             self.assertEqual(err, "")
@@ -300,7 +300,7 @@ class TestCoreModules(unittest.TestCase):
                 json.dumps({"model": "opus", "modelSettings": {"claude-sonnet-4-6": {}, "haiku": {}}}),
                 encoding="utf-8",
             )
-            from atmos_studio.core import ai_copilot as ai_cop
+            from atmos_studio.core import agent_client as ai_cop
 
             with mock.patch("pathlib.Path.home", return_value=fake_home):
                 codex_mods, codex_extra = ai_cop._discover_codex_model_groups()
@@ -355,7 +355,7 @@ class TestCoreModules(unittest.TestCase):
         import json
         import urllib.error
         from unittest import mock
-        from atmos_studio.core import ai_copilot as ai_cop
+        from atmos_studio.core import agent_client as ai_cop
 
         providers = core.discover_ai_providers(probe_auth=False)
         gem_prov = next(p for p in providers if p.id == "gemini")
@@ -433,8 +433,8 @@ class TestCoreModules(unittest.TestCase):
         # 1. Free-tier API key: strictly 2 latest primary free models + extra free models
         core.clear_gemini_tier_cache()
         gem_free = core.AiProviderInfo(id="gemini", label="Gemini", installed=True, auth_kind="hybrid")
-        with mock.patch("atmos_studio.core.ai_copilot._resolve_provider_api_key", return_value="AIzaFreeKey"), \
-             mock.patch("atmos_studio.core.ai_copilot.urllib.request.urlopen", side_effect=_make_urlopen(sentinel_free=True)):
+        with mock.patch("atmos_studio.core.agent_client._resolve_provider_api_key", return_value="AIzaFreeKey"), \
+             mock.patch("atmos_studio.core.agent_client.urllib.request.urlopen", side_effect=_make_urlopen(sentinel_free=True)):
             ok, detail = core.check_provider_auth(gem_free)
         self.assertTrue(ok)
         self.assertIn("Free tier", detail)
@@ -466,8 +466,8 @@ class TestCoreModules(unittest.TestCase):
         # 2. Paid-tier API key: 2 latest primary (Fast + Accurate) + paid/extra models hidden in extra_models
         core.clear_gemini_tier_cache()
         gem_paid = core.AiProviderInfo(id="gemini", label="Gemini", installed=True, auth_kind="hybrid")
-        with mock.patch("atmos_studio.core.ai_copilot._resolve_provider_api_key", return_value="AIzaPaidKey"), \
-             mock.patch("atmos_studio.core.ai_copilot.urllib.request.urlopen", side_effect=_make_urlopen(sentinel_free=False)):
+        with mock.patch("atmos_studio.core.agent_client._resolve_provider_api_key", return_value="AIzaPaidKey"), \
+             mock.patch("atmos_studio.core.agent_client.urllib.request.urlopen", side_effect=_make_urlopen(sentinel_free=False)):
             ok_p, detail_p = core.check_provider_auth(gem_paid)
         self.assertTrue(ok_p)
         self.assertIn("Paid tier", detail_p)
@@ -480,9 +480,9 @@ class TestCoreModules(unittest.TestCase):
             self.assertNotIn(excluded_old, combined_paid)
 
         # 3. Direct call to a paid model returning Free Tier limit: 0 gives an actionable message
-        with mock.patch("atmos_studio.core.ai_copilot._resolve_provider_api_key", return_value="AIzaFreeKey"), \
-             mock.patch("atmos_studio.core.ai_copilot.urllib.request.urlopen", side_effect=_make_urlopen(sentinel_free=True)):
-            _, _, err_msg = core.run_ai_copilot_turn(gem_free, "Color C grey", model="gemini-4-argon")
+        with mock.patch("atmos_studio.core.agent_client._resolve_provider_api_key", return_value="AIzaFreeKey"), \
+             mock.patch("atmos_studio.core.agent_client.urllib.request.urlopen", side_effect=_make_urlopen(sentinel_free=True)):
+            _, _, err_msg = core.run_agent_turn(gem_free, "Color C grey", model="gemini-4-argon")
         self.assertIn("Free Tier", err_msg)
         self.assertIn("gemini-4-argon", err_msg)
         self.assertIn("gemini-flash-latest", err_msg)
@@ -511,9 +511,9 @@ class TestCoreModules(unittest.TestCase):
                 fp=io.BytesIO(b'{"error":{"code":503,"status":"UNAVAILABLE"}}'),
             )
 
-        with mock.patch("atmos_studio.core.ai_copilot._resolve_provider_api_key", return_value="AIzaFreeKey"), \
-             mock.patch("atmos_studio.core.ai_copilot.urllib.request.urlopen", side_effect=_urlopen_503):
-            rep1, acts1, err1 = core.run_ai_copilot_turn(gem, "Hello", model="gemini-4-hydrogen")
+        with mock.patch("atmos_studio.core.agent_client._resolve_provider_api_key", return_value="AIzaFreeKey"), \
+             mock.patch("atmos_studio.core.agent_client.urllib.request.urlopen", side_effect=_urlopen_503):
+            rep1, acts1, err1 = core.run_agent_turn(gem, "Hello", model="gemini-4-hydrogen")
         self.assertEqual(rep1, "")
         self.assertEqual(acts1, [])
         self.assertEqual(len(calls_503), 1)
@@ -530,9 +530,9 @@ class TestCoreModules(unittest.TestCase):
             calls_timeout.append(req.full_url)
             raise TimeoutError("The read operation timed out")
 
-        with mock.patch("atmos_studio.core.ai_copilot._resolve_provider_api_key", return_value="AIzaFreeKey"), \
-             mock.patch("atmos_studio.core.ai_copilot.urllib.request.urlopen", side_effect=_urlopen_timeout):
-            _, _, err2 = core.run_ai_copilot_turn(gem, "Hello", model="gemini-3.8-flash")
+        with mock.patch("atmos_studio.core.agent_client._resolve_provider_api_key", return_value="AIzaFreeKey"), \
+             mock.patch("atmos_studio.core.agent_client.urllib.request.urlopen", side_effect=_urlopen_timeout):
+            _, _, err2 = core.run_agent_turn(gem, "Hello", model="gemini-3.8-flash")
         self.assertEqual(len(calls_timeout), 1)
         self.assertIn("gemini-3.8-flash", err2)
         self.assertIn("timed out", err2.lower())
@@ -552,9 +552,9 @@ class TestCoreModules(unittest.TestCase):
                 fp=io.BytesIO(json.dumps(err_payload).encode("utf-8")),
             )
 
-        with mock.patch("atmos_studio.core.ai_copilot._resolve_provider_api_key", return_value="AIzaFreeKey"), \
-             mock.patch("atmos_studio.core.ai_copilot.urllib.request.urlopen", side_effect=_urlopen_429):
-            _, _, err3 = core.run_ai_copilot_turn(gem, "Hello", model="gemini-4-argon")
+        with mock.patch("atmos_studio.core.agent_client._resolve_provider_api_key", return_value="AIzaFreeKey"), \
+             mock.patch("atmos_studio.core.agent_client.urllib.request.urlopen", side_effect=_urlopen_429):
+            _, _, err3 = core.run_agent_turn(gem, "Hello", model="gemini-4-argon")
         self.assertEqual(len(calls_429), 1)
         self.assertIn("Free Tier", err3)
         self.assertIn("gemini-4-argon", err3)
@@ -696,7 +696,7 @@ class TestCoreModules(unittest.TestCase):
         self.assertEqual(sent["geom_key"], "gk-123")
         self.assertEqual(sent["scene_key"], "sk-123")
 
-    def test_tier1_caption_specs_palette_cli_and_pbc_minimum_image(self) -> None:
+    def test_caption_specs_palette_cli_and_pbc_minimum_image(self) -> None:
         import numpy as np
         from atmos_studio.viewport3d import minimum_image_vector
 
@@ -744,7 +744,7 @@ class TestCoreModules(unittest.TestCase):
         self.assertEqual(ann_acts[0]["items"][0]["type"], "caption")
         self.assertEqual(ann_acts[0]["items"][0]["indices"], [100, 101])
 
-    def test_tier1_part2_session_progress_diff_and_agent_cancel_retry(self) -> None:
+    def test_session_progress_diff_and_agent_cancel_retry(self) -> None:
         import json
         import tempfile
         import threading
@@ -796,7 +796,7 @@ class TestCoreModules(unittest.TestCase):
         )
         ev = threading.Event()
         ev.set()
-        reply, acts, err = core.run_ai_copilot_turn(fake_prov, "Hello", cancel_event=ev)
+        reply, acts, err = core.run_agent_turn(fake_prov, "Hello", cancel_event=ev)
         self.assertEqual((reply, acts), ("", []))
         self.assertIn("Cancelled", err)
 
@@ -809,7 +809,7 @@ class TestCoreModules(unittest.TestCase):
             t = threading.Timer(0.06, ev_poll.set)
             t.start()
             try:
-                _r, _a, err2 = core.run_ai_copilot_turn(fake_prov, "Make metallic", cancel_event=ev_poll)
+                _r, _a, err2 = core.run_agent_turn(fake_prov, "Make metallic", cancel_event=ev_poll)
             finally:
                 t.cancel()
         self.assertIn("Cancelled", err2)
@@ -1235,11 +1235,11 @@ class TestCoreModules(unittest.TestCase):
         )
 
         # _FALLBACK_SKILL_TEXT reflects v1.0 schema and curated 6 sample keys
-        from atmos_studio.core import ai_copilot
-        self.assertIn("atmos validate", ai_copilot._FALLBACK_SKILL_TEXT)
-        self.assertIn("co_pt111_chgdiff", ai_copilot._FALLBACK_SKILL_TEXT)
-        self.assertIn("co_pt111_mlip_forces", ai_copilot._FALLBACK_SKILL_TEXT)
-        self.assertIn('"kind"', ai_copilot._FALLBACK_SKILL_TEXT)
+        from atmos_studio.core import agent_client
+        self.assertIn("atmos validate", agent_client._FALLBACK_SKILL_TEXT)
+        self.assertIn("co_pt111_chgdiff", agent_client._FALLBACK_SKILL_TEXT)
+        self.assertIn("co_pt111_mlip_forces", agent_client._FALLBACK_SKILL_TEXT)
+        self.assertIn('"kind"', agent_client._FALLBACK_SKILL_TEXT)
 
         # AGENT_SLASH_COMMANDS exposes /vectors, /isosurface, /validate (when PySide6 GUI extra is installed)
         import importlib.util

@@ -1859,7 +1859,7 @@ class TestAtmosStudio(unittest.TestCase):
         )
         self.assertIsNotNone(vis_d)
 
-    def test_tier0_cli_presets_lazy_convert_agx_and_600dpi_overlays(self) -> None:
+    def test_cli_presets_lazy_convert_agx_and_600dpi_overlays(self) -> None:
         import subprocess
         import sys
         from PIL import Image
@@ -1929,7 +1929,7 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertGreaterEqual(h_2400, 70)
         self.assertGreaterEqual(h_2400, int(h_720 * 2.2))
 
-    def test_tier1_bonds_numpy_vs_ckdtree_polyhedra_palettes_persp_and_captions(self) -> None:
+    def test_bonds_numpy_vs_ckdtree_polyhedra_palettes_persp_and_captions(self) -> None:
         from PIL import Image
         import numpy as np
 
@@ -2015,7 +2015,7 @@ class TestAtmosStudio(unittest.TestCase):
         render_annotations_overlay(canvas, vp, 1000, 1000, dark_backdrop=True)
         self.assertGreater(int(np.count_nonzero(np.asarray(canvas)[:, :, 3] > 0)), 300)
 
-    def test_tier1_part2_unified_bicolor_bond_instances(self) -> None:
+    def test_bicolor_bond_instances(self) -> None:
         from atmos_studio.viewport3d import ViewportScene
 
         vp = ViewportScene.from_neutral_dict(
@@ -2030,7 +2030,7 @@ class TestAtmosStudio(unittest.TestCase):
             bond_color="bicolor",
         )
         legacy = vp._get_trimmed_bond_segments()
-        unified = vp._get_unified_bond_instances()
+        unified = vp._get_bond_instances()
         # Unified shader emits 1 instance per bond (2 total) vs 2 trimmed halves per bicolor bond (4 total)
         self.assertEqual(len(legacy[0]), 4)
         self.assertEqual(len(unified[0]), 2)
@@ -2041,18 +2041,18 @@ class TestAtmosStudio(unittest.TestCase):
 
         vp.bond_color_mode = "single"
         vp.single_bond_color = "#64748B"
-        unified_s = vp._get_unified_bond_instances()
+        unified_s = vp._get_bond_instances()
         self.assertEqual(unified_s[5], ["#64748B", "#64748B"])
         self.assertEqual(unified_s[6], ["#64748B", "#64748B"])
 
-    def test_tier2_part1_arcs_offset_legend_declutter_vectors_and_cli(self) -> None:
+    def test_arcs_offset_legend_declutter_vectors_and_cli(self) -> None:
         from ase import Atoms
         from ase.calculators.singlepoint import SinglePointCalculator
         from PIL import Image
 
         from atmos_studio.cli import build_parser
         from atmos_studio.convert import atoms_to_neutral_dict, transform_neutral_dict
-        from atmos_studio.core.ai_copilot import translate_cli_to_actions
+        from atmos_studio.core.agent_client import translate_cli_to_actions
         from atmos_studio.viewport3d import (
             ViewportScene,
             compute_annotation_arc_points,
@@ -2198,7 +2198,7 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertTrue(any("04_perovskite_BaTiO3_2x2x2.cif;examples" in row for row in bundled))
         self.assertTrue(any("01_li2mno3_c2m.extxyz;examples/dilab_specimens/01_li2mno3_c2m" in row for row in bundled))
 
-    def test_layer1_vectorized_unified_bond_equivalence_and_setattr(self) -> None:
+    def test_vectorized_bond_equivalence_and_setattr(self) -> None:
         from atmos_studio.viewport3d import ViewportScene, _hex_to_rgb01
 
         struct = {
@@ -2241,8 +2241,8 @@ class TestAtmosStudio(unittest.TestCase):
             st_cur = dict(style)
             st_cur["bonds"] = dict(style["bonds"], bicolor_split=split_mode)
             vp = ViewportScene.from_neutral_dict(struct, st_cur, bonds_mode="table", bond_color="bicolor")
-            p0, p1, ia, ib, rads, cols_a, cols_b, split_t = vp._get_unified_bond_instances(as_rgb=False)
-            p0_f, p1_f, ia_f, ib_f, rads_f, rgb_a, rgb_b, split_t_f = vp._get_unified_bond_instances_f32()
+            p0, p1, ia, ib, rads, cols_a, cols_b, split_t = vp._get_bond_instances(as_rgb=False)
+            p0_f, p1_f, ia_f, ib_f, rads_f, rgb_a, rgb_b, split_t_f = vp._get_bond_instances_f32()
             self.assertEqual(len(ia), 4)
 
             np.testing.assert_allclose(p0, p0_f)
@@ -2286,20 +2286,20 @@ class TestAtmosStudio(unittest.TestCase):
         vp_mut = ViewportScene.from_neutral_dict(struct, style, bonds_mode="table", bond_color="bicolor")
         r_ver0 = vp_mut._radii_ver
         c_ver0 = vp_mut._colors_ver
-        u0 = vp_mut._get_unified_bond_instances_f32()
+        u0 = vp_mut._get_bond_instances_f32()
         t0 = vp_mut._get_trimmed_bond_segments()
         vp_mut.radii = vp_mut.radii * 0.5
         self.assertEqual(vp_mut._radii_ver, r_ver0 + 1)
         self.assertIsNone(vp_mut._unified_bond_cache_key)
         self.assertIsNone(vp_mut._bond_cache_key)
-        u1 = vp_mut._get_unified_bond_instances_f32()
+        u1 = vp_mut._get_bond_instances_f32()
         t1 = vp_mut._get_trimmed_bond_segments()
         self.assertFalse(np.allclose(u0[0], u1[0]))
         self.assertFalse(np.allclose(t0[0], t1[0]))
 
         vp_mut.colors = ["#112233"] * len(vp_mut.symbols)
         self.assertEqual(vp_mut._colors_ver, c_ver0 + 1)
-        u2 = vp_mut._get_unified_bond_instances_f32()
+        u2 = vp_mut._get_bond_instances_f32()
         np.testing.assert_allclose(u2[5][0], _hex_to_rgb01("#112233"), atol=1e-6)
 
         # Mixed-case equivalent hex colors in single_color_pairs must agree between as_rgb=False and as_rgb=True
@@ -2322,8 +2322,8 @@ class TestAtmosStudio(unittest.TestCase):
                 }
             },
         )
-        _, _, _, _, _, cols_a_hex, cols_b_hex, _ = vp_hex._get_unified_bond_instances(as_rgb=False)
-        _, _, _, _, _, rgb_a_hex, rgb_b_hex, _ = vp_hex._get_unified_bond_instances(as_rgb=True)
+        _, _, _, _, _, cols_a_hex, cols_b_hex, _ = vp_hex._get_bond_instances(as_rgb=False)
+        _, _, _, _, _, rgb_a_hex, rgb_b_hex, _ = vp_hex._get_bond_instances(as_rgb=True)
         self.assertEqual(cols_a_hex[0].upper(), "#FF0000")
         self.assertEqual(cols_b_hex[0].upper(), "#FF0000")
         self.assertEqual(cols_a_hex[1].upper(), "#9CA3AF")
@@ -2333,7 +2333,7 @@ class TestAtmosStudio(unittest.TestCase):
         np.testing.assert_allclose(rgb_a_hex[1], _hex_to_rgb01(cols_a_hex[1]), atol=1e-6)
         np.testing.assert_allclose(rgb_b_hex[1], _hex_to_rgb01(cols_b_hex[1]), atol=1e-6)
 
-    def test_layer1_update_frame_positions(self) -> None:
+    def test_update_frame_positions(self) -> None:
         from atmos_studio.viewport3d import ViewportScene
 
         vp = ViewportScene.from_neutral_dict(
