@@ -3505,13 +3505,13 @@ class AtomicGLViewport(QOpenGLWidget):
             self._trans_bonds_need_resort = False
             barr_parts: list[np.ndarray] = []
             if scene.show_atoms and len(scene.bond_i) > 0:
-                if hasattr(scene, "_get_unified_bond_instances_f32"):
+                if hasattr(scene, "_get_bond_instances_f32"):
                     seg_p0, seg_p1, seg_a, seg_b, seg_rads, seg_ca_f32, seg_cb_f32, seg_split = (
-                        scene._get_unified_bond_instances_f32()
+                        scene._get_bond_instances_f32()
                     )
                 else:
                     seg_p0, seg_p1, seg_a, seg_b, seg_rads, seg_ca, seg_cb, seg_split = (
-                        scene._get_unified_bond_instances()
+                        scene._get_bond_instances()
                     )
                     if len(seg_p0) > 0:
                         lut_b = {hx: _hex_to_rgb01(hx) for hx in (set(seg_ca) | set(seg_cb))}

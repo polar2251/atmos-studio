@@ -7,7 +7,7 @@ from atmos_studio.core.agent_log import (
     format_agent_log_text,
     read_recent_agent_logs,
 )
-from atmos_studio.core.ai_copilot import (
+from atmos_studio.core.agent_client import (
     AiProviderInfo,
     build_ai_prompt,
     check_provider_auth,
@@ -19,7 +19,7 @@ from atmos_studio.core.ai_copilot import (
     load_studio_agent_skill,
     parse_ai_response,
     probe_providers_auth,
-    run_ai_copilot_turn,
+    run_agent_turn,
     save_ai_key,
     translate_cli_to_actions,
     validate_ai_actions_payload,
@@ -289,7 +289,7 @@ __all__ = [
     "resolve_effective_isovalue",
     "resolve_iso_style_params",
     "resolve_vector_field_from_structure",
-    "run_ai_copilot_turn",
+    "run_agent_turn",
     "sample_colormap_hex",
     "save_ai_key",
     "save_gui_session",

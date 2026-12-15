@@ -171,7 +171,7 @@ def _discover_codex_model_groups() -> tuple[list[str], list[str]]:
     weak_tokens = ("codex-mini", "4o-mini", "3.5", "o1-mini", "o3-mini")
     legacy_prefixes = ("gpt-5.", "gpt-6.0", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol")
 
-    def _is_modern_codex(slug: str, desc: str = "") -> bool:
+    def _is_current_codex_model(slug: str, desc: str = "") -> bool:
         low = slug.lower()
         dlow = desc.strip().lower()
         if any(w in low for w in weak_tokens):
@@ -182,7 +182,7 @@ def _discover_codex_model_groups() -> tuple[list[str], list[str]]:
             return False
         return True
 
-    if cfg_model and _is_modern_codex(cfg_model):
+    if cfg_model and _is_current_codex_model(cfg_model):
         found.append(cfg_model)
 
     cache_path = codex_dir / "models_cache.json"
@@ -201,9 +201,9 @@ def _discover_codex_model_groups() -> tuple[list[str], list[str]]:
                 if vis == "hide" and slug != cfg_model:
                     continue
                 desc = str(item.get("description") or "")
-                if slug != cfg_model and not _is_modern_codex(slug, desc):
+                if slug != cfg_model and not _is_current_codex_model(slug, desc):
                     continue
-                if slug == cfg_model and not _is_modern_codex(slug, ""):
+                if slug == cfg_model and not _is_current_codex_model(slug, ""):
                     continue
                 prio = item.get("priority")
                 sort_key = int(prio) if isinstance(prio, int) else (1000 + idx)
@@ -333,7 +333,7 @@ _GEMINI_PAID_PRIMARY_SLOTS = (
 )
 
 
-def _is_clean_gemini_chat_model(name: str) -> bool:
+def _is_chat_gemini_model(name: str) -> bool:
     """Return True for active general-purpose Gemini chat/text-multimodal model IDs."""
     low = str(name or "").strip().lower()
     return "gemini" in low and not any(tok in low for tok in _GEMINI_SKIP_TOKENS)
@@ -341,7 +341,7 @@ def _is_clean_gemini_chat_model(name: str) -> bool:
 
 def _is_gemini_free_tier_model(name: str) -> bool:
     """Return True when ``name`` belongs to Gemini free-tier eligible model families."""
-    if not _is_clean_gemini_chat_model(name):
+    if not _is_chat_gemini_model(name):
         return False
     low = str(name or "").strip().lower()
     if any(tok in low for tok in _GEMINI_PAID_ONLY_TOKENS):
@@ -472,7 +472,7 @@ def _probe_gemini_api_model_groups(
             if "generateContent" not in methods:
                 continue
             name = str(entry.get("name") or "").removeprefix("models/").strip()
-            if _is_clean_gemini_chat_model(name):
+            if _is_chat_gemini_model(name):
                 clean.append(name)
         if not clean:
             return defaults, extra_defaults
@@ -1673,7 +1673,7 @@ def _run_cancellable_subprocess(
     return subprocess.CompletedProcess(cmd, int(rc), out_buf[0], err_buf[0]), cancelled
 
 
-def run_ai_copilot_turn(
+def run_agent_turn(
     provider: AiProviderInfo,
     prompt: str,
     image_path: str | None = None,

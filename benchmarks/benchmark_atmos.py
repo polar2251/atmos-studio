@@ -750,7 +750,7 @@ def _benchmark_atomistic_scaling(
             sc._unified_bond_core_cache = None
 
         pack_stats, _ = _measure_fn(
-            lambda sc=vp_scene: sc._get_unified_bond_instances_f32(),
+            lambda sc=vp_scene: sc._get_bond_instances_f32(),
             repeats=repeats,
             warmup=warmup,
             reset_fn=_reset_bond_cache,
@@ -819,7 +819,7 @@ def _benchmark_lips_scaling(
             sc._unified_bond_core_cache = None
 
         pack_stats, _ = _measure_fn(
-            lambda sc=vp_scene: sc._get_unified_bond_instances_f32(),
+            lambda sc=vp_scene: sc._get_bond_instances_f32(),
             repeats=repeats,
             warmup=warmup,
             reset_fn=_reset_bond_cache,

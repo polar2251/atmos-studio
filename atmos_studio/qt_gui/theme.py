@@ -141,7 +141,7 @@ QWidget:disabled {{
     color: {PALETTE["text_disabled"]};
 }}
 
-QFrame#TopUnifiedBar {{
+QFrame#TopBar {{
     background-color: {PALETTE["panel"]};
     border: none;
     border-bottom: 1px solid {PALETTE["hairline"]};
@@ -767,17 +767,17 @@ QPushButton[navtab="true"]:checked {{
     font-weight: 600;
 }}
 
-QFrame#TopUnifiedBar QPushButton,
-QFrame#TopUnifiedBar QPushButton[ghost="true"],
-QFrame#TopUnifiedBar QToolButton,
-QFrame#TopUnifiedBar QToolButton[ghost="true"] {{
+QFrame#TopBar QPushButton,
+QFrame#TopBar QPushButton[ghost="true"],
+QFrame#TopBar QToolButton,
+QFrame#TopBar QToolButton[ghost="true"] {{
     font-size: {t["font_body"]}px;
     padding: {top_btn_v}px {top_btn_h}px;
     border-radius: {t["r_md"]}px;
 }}
 
-QFrame#TopUnifiedBar QPushButton[iconbtn="true"],
-QFrame#TopUnifiedBar QToolButton[iconbtn="true"] {{
+QFrame#TopBar QPushButton[iconbtn="true"],
+QFrame#TopBar QToolButton[iconbtn="true"] {{
     min-width: 0px;
     padding: 0px;
 }}
@@ -796,7 +796,7 @@ QFrame#TopNavTrack QPushButton[navtab="true"] {{
     border-radius: {max(6, int(round(8 * s)))}px;
 }}
 
-QFrame#TopUnifiedBar QPushButton[primary="true"] {{
+QFrame#TopBar QPushButton[primary="true"] {{
     background-color: {PALETTE["accent"]};
     color: #F4F9F9;
     border: none;
@@ -806,11 +806,11 @@ QFrame#TopUnifiedBar QPushButton[primary="true"] {{
     padding: {top_btn_v}px {primary_h}px;
 }}
 
-QFrame#TopUnifiedBar QPushButton[primary="true"]:hover {{
+QFrame#TopBar QPushButton[primary="true"]:hover {{
     background-color: {PALETTE["accent_hover"]};
 }}
 
-QFrame#TopUnifiedBar QPushButton[primary="true"]:pressed {{
+QFrame#TopBar QPushButton[primary="true"]:pressed {{
     background-color: {PALETTE["accent_pressed"]};
 }}
 
@@ -829,7 +829,7 @@ QFrame#RenderSplitGroup[disabled_state="true"] {{
     border: 1px solid #26383B;
 }}
 
-QFrame#TopUnifiedBar QPushButton#RenderPrimaryPart {{
+QFrame#TopBar QPushButton#RenderPrimaryPart {{
     background-color: transparent;
     color: #F4F9F9;
     border: none;
@@ -842,24 +842,24 @@ QFrame#TopUnifiedBar QPushButton#RenderPrimaryPart {{
     padding: {max(5, int(round(7 * min(1.06, s))))}px {max(14, int(round(18 * min(1.04, s))))}px;
 }}
 
-QFrame#TopUnifiedBar QPushButton#RenderPrimaryPart:hover {{
+QFrame#TopBar QPushButton#RenderPrimaryPart:hover {{
     background-color: {PALETTE["accent_hover"]};
     border: none;
 }}
 
-QFrame#TopUnifiedBar QPushButton#RenderPrimaryPart:pressed {{
+QFrame#TopBar QPushButton#RenderPrimaryPart:pressed {{
     background-color: {PALETTE["accent_pressed"]};
     border: none;
 }}
 
-QFrame#TopUnifiedBar QFrame#RenderSplitGroup QPushButton#RenderPrimaryPart:disabled,
-QFrame#TopUnifiedBar QFrame#RenderSplitGroup QPushButton#RenderPrimaryPart[primary="true"]:disabled {{
+QFrame#TopBar QFrame#RenderSplitGroup QPushButton#RenderPrimaryPart:disabled,
+QFrame#TopBar QFrame#RenderSplitGroup QPushButton#RenderPrimaryPart[primary="true"]:disabled {{
     background-color: transparent;
     border: none;
     color: {PALETTE["text_disabled"]};
 }}
 
-QFrame#TopUnifiedBar QPushButton#RenderChevronPart {{
+QFrame#TopBar QPushButton#RenderChevronPart {{
     background-color: transparent;
     color: #F4F9F9;
     border: none;
@@ -871,27 +871,27 @@ QFrame#TopUnifiedBar QPushButton#RenderChevronPart {{
     padding: 0px;
 }}
 
-QFrame#TopUnifiedBar QFrame#RenderSplitGroup[disabled_state="true"] QPushButton#RenderChevronPart {{
+QFrame#TopBar QFrame#RenderSplitGroup[disabled_state="true"] QPushButton#RenderChevronPart {{
     border-left: 1px solid #26383B;
 }}
 
-QFrame#TopUnifiedBar QFrame#RenderSplitGroup[disabled_state="true"] QPushButton#RenderChevronPart:hover {{
+QFrame#TopBar QFrame#RenderSplitGroup[disabled_state="true"] QPushButton#RenderChevronPart:hover {{
     background-color: #223538;
     border-left: 1px solid #30474B;
 }}
 
-QFrame#TopUnifiedBar QFrame#RenderSplitGroup[disabled_state="true"] QPushButton#RenderChevronPart:checked {{
+QFrame#TopBar QFrame#RenderSplitGroup[disabled_state="true"] QPushButton#RenderChevronPart:checked {{
     background-color: #24393D;
     border-left: 1px solid #30474B;
 }}
 
-QFrame#TopUnifiedBar QPushButton#RenderChevronPart:hover {{
+QFrame#TopBar QPushButton#RenderChevronPart:hover {{
     background-color: {PALETTE["accent_hover"]};
     border: none;
     border-left: 1px solid #4E9B97;
 }}
 
-QFrame#TopUnifiedBar QPushButton#RenderChevronPart:checked {{
+QFrame#TopBar QPushButton#RenderChevronPart:checked {{
     background-color: {PALETTE["accent_pressed"]};
     border: none;
     border-left: 1px solid #357471;
@@ -910,14 +910,14 @@ QFrame#InspectorNavTrack QPushButton[navtab="true"] {{
     border-radius: {max(4, int(round(6 * s)))}px;
 }}
 
-QFrame#TopUnifiedBar QComboBox {{
+QFrame#TopBar QComboBox {{
     font-size: {t["font_micro"]}px;
     padding: 2px {btn_pad_v}px;
     min-height: {t["doc_min_h"]}px;
     background-color: {PALETTE["card"]};
 }}
 
-QFrame#TopUnifiedBar QComboBox:hover {{
+QFrame#TopBar QComboBox:hover {{
     background-color: {PALETTE["surface_hover"]};
     border: 2px solid {PALETTE["hover_ring"]};
 }}

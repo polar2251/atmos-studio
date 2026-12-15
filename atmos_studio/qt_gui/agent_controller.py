@@ -72,7 +72,7 @@ from atmos_studio.core import (
     query_atoms,
     read_recent_agent_logs,
     record_preference_event,
-    run_ai_copilot_turn,
+    run_agent_turn,
     save_ai_key,
     save_research_profile,
     summarize_structure_geometry,
@@ -1470,7 +1470,7 @@ class AgentControllerMixin:
         )
 
         def worker() -> None:
-            reply, actions, err = _win_attr("run_ai_copilot_turn", run_ai_copilot_turn)(
+            reply, actions, err = _win_attr("run_agent_turn", run_agent_turn)(
                 prov,
                 full_prompt,
                 image_path=img_path,

@@ -642,7 +642,7 @@ class TestQtGui(unittest.TestCase):
                     {"action": "set_camera", "zoom": 1.5, "center_elements": ["Mn"]},
                 ]
                 with mock.patch(
-                    "atmos_studio.qt_gui.window.run_ai_copilot_turn",
+                    "atmos_studio.qt_gui.window.run_agent_turn",
                     return_value=("Applied Li_4h color, MnO6 polyhedra, glow, and Bokeh.", mock_actions, ""),
                 ):
                     win.entry_ai_prompt.setText("Style crystal with Mn glow and white background")
@@ -1047,7 +1047,7 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
-    def test_tier0_gl_resort_persp_struct_cache_diagnostics_recipe_and_shortcuts(self) -> None:
+    def test_gl_resort_persp_struct_cache_diagnostics_recipe_and_shortcuts(self) -> None:
         import json
         import os
         import tempfile
@@ -1201,7 +1201,7 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
-    def test_tier1_atom_captions_pbc_measurement_and_undo(self) -> None:
+    def test_atom_captions_pbc_measurement_and_undo(self) -> None:
         from atmos_studio.qt_gui import AtomicStudioQtWindow
 
         win = AtomicStudioQtWindow(
@@ -1247,7 +1247,7 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
-    def test_tier1_part2_virtual_list_chips_shell_pack_agent_keys_and_progress(self) -> None:
+    def test_virtual_list_chips_shell_pack_agent_keys_and_progress(self) -> None:
         import json
         import tempfile
         from pathlib import Path
@@ -1367,7 +1367,7 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
-    def test_tier2_part1_legend_fog_vectors_drag_annotation_bookmarks_and_cmd_palette(self) -> None:
+    def test_legend_fog_vectors_drag_annotation_bookmarks_and_cmd_palette(self) -> None:
         import tempfile
         from pathlib import Path
 
@@ -1802,7 +1802,7 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
-    def test_modern_right_inspector_key_light_hemisphere_and_visual_pickers(self) -> None:
+    def test_right_inspector_key_light_hemisphere_and_visual_pickers(self) -> None:
         from atmos_studio.qt_gui.window import AtomicStudioQtWindow
         from atmos_studio.qt_gui.widgets import (
             FinishSpherePicker,
@@ -2460,7 +2460,7 @@ class TestQtGui(unittest.TestCase):
                 win.close()
                 self.app.processEvents()
 
-    def test_layer2_vbo_subdata_reuse_and_capacity_growth(self) -> None:
+    def test_vbo_subdata_reuse_and_capacity_growth(self) -> None:
         from unittest.mock import patch
         import numpy as np
         from atmos_studio.qt_gui import gl_viewport as glv_mod
@@ -2566,7 +2566,7 @@ class TestQtGui(unittest.TestCase):
             vp.deleteLater()
             self.app.processEvents()
 
-    def test_layer2_granular_mark_dirty_and_has_vecs_hoist(self) -> None:
+    def test_granular_mark_dirty_and_has_vecs_hoist(self) -> None:
         from unittest.mock import patch
         import numpy as np
         from atmos_studio.qt_gui import gl_viewport as glv_mod
@@ -2667,7 +2667,7 @@ class TestQtGui(unittest.TestCase):
             vp.deleteLater()
             self.app.processEvents()
 
-    def test_layer2_polyhedra_vectorization_equivalence(self) -> None:
+    def test_polyhedra_vectorization_equivalence(self) -> None:
         from unittest.mock import patch
         import math
         import numpy as np
@@ -2816,7 +2816,7 @@ class TestQtGui(unittest.TestCase):
             vp.deleteLater()
             self.app.processEvents()
 
-    def test_layer2_depth_sort_hysteresis_and_adaptive_drag_lod(self) -> None:
+    def test_depth_sort_hysteresis_and_adaptive_drag_lod(self) -> None:
         from unittest.mock import patch
         import numpy as np
         from atmos_studio.qt_gui import gl_viewport as glv_mod
@@ -2990,7 +2990,7 @@ class TestQtGui(unittest.TestCase):
             vp.deleteLater()
             self.app.processEvents()
 
-    def test_layer2_cleanup_gl_skips_gl_calls_without_valid_context(self) -> None:
+    def test_cleanup_gl_skips_gl_calls_without_valid_context(self) -> None:
         from unittest.mock import patch
         from atmos_studio.qt_gui import gl_viewport as glv_mod
         from atmos_studio.qt_gui.gl_viewport import AtomicGLViewport
@@ -3825,7 +3825,7 @@ class TestQtGui(unittest.TestCase):
             "composite_export_background",
             "find_blender_executable",
             "inspect_structure_summary",
-            "run_ai_copilot_turn",
+            "run_agent_turn",
             "copy_pil_image_to_clipboard",
             "BlenderPreviewWorker",
             "QFileDialog",
@@ -3861,7 +3861,7 @@ class TestQtGui(unittest.TestCase):
                 win.close()
                 self.app.processEvents()
 
-    def test_layer5_typography_scale_presets_shortcuts_and_qsettings_persistence(self) -> None:
+    def test_typography_scale_presets_shortcuts_and_qsettings_persistence(self) -> None:
         from PySide6.QtCore import QSettings
         from atmos_studio.qt_gui.theme import (
             DARK_STYLESHEET,
@@ -3989,7 +3989,7 @@ class TestQtGui(unittest.TestCase):
                 win_bad.close()
                 self.app.processEvents()
 
-    def test_layer5_5tab_consolidation_examples_menu_and_collapsible_sections(self) -> None:
+    def test_5tab_consolidation_examples_menu_and_collapsible_sections(self) -> None:
         from atmos_studio.qt_gui.window import AtomicStudioQtWindow
 
         win = AtomicStudioQtWindow(
@@ -4080,7 +4080,7 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
-    def test_layer5_hover_tooltip_camera_quick_bar_tab_fullscreen_and_atom_popover(self) -> None:
+    def test_hover_tooltip_camera_quick_bar_tab_fullscreen_and_atom_popover(self) -> None:
         from PySide6.QtCore import QEvent, QPointF, Qt
         from PySide6.QtGui import QKeyEvent, QMouseEvent
         from PySide6.QtWidgets import QLabel
@@ -4385,7 +4385,7 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
-    def test_layer5_scaled_contrast_safe_hud_fps_and_immediate_loading_toast(self) -> None:
+    def test_scaled_contrast_safe_hud_fps_and_immediate_loading_toast(self) -> None:
         from PySide6.QtGui import QImage, QPainter
         from atmos_studio.qt_gui.window import AtomicStudioQtWindow
 
@@ -4447,7 +4447,7 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
-    def test_layer5_tab_toggle_event_filter_and_elem_chip_cleanup(self) -> None:
+    def test_tab_toggle_event_filter_and_elem_chip_cleanup(self) -> None:
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QFontMetrics
         from PySide6.QtTest import QTest
@@ -4664,7 +4664,7 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
-    def test_layer5_combo_style_companion_path_no_render_tab_overflow(self) -> None:
+    def test_combo_style_companion_path_no_render_tab_overflow(self) -> None:
         from PySide6.QtGui import QFontMetrics
         from PySide6.QtWidgets import QComboBox, QScrollArea
         from atmos_studio.qt_gui.window import AtomicStudioQtWindow
@@ -4735,11 +4735,11 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
-    def test_checkpoint_polish_settings_scroll_frameless_fps_legend_menu_and_sliders(self) -> None:
+    def test_settings_scroll_frameless_fps_legend_menu_and_sliders(self) -> None:
         from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
         from PySide6.QtGui import QImage, QMouseEvent, QPainter
         from PySide6.QtWidgets import QPushButton, QScrollArea
-        from atmos_studio.qt_gui.widgets import SleekSlider
+        from atmos_studio.qt_gui.widgets import HairlineSlider
         from atmos_studio.qt_gui.window import AtomicStudioQtWindow
 
         cu_cif = Path(__file__).resolve().parents[1] / "examples" / "fcc_cu_bulk.cif"
@@ -4748,7 +4748,7 @@ class TestQtGui(unittest.TestCase):
         win._preview_worker.request = lambda payload: preview_calls.append(dict(payload))  # type: ignore[method-assign]
         win.entry_blender.setText(str(cu_cif))
 
-        def _drag_slider(slider: SleekSlider, frac_start: float, frac_mid: float, frac_end: float) -> list[int]:
+        def _drag_slider(slider: HairlineSlider, frac_start: float, frac_mid: float, frac_end: float) -> list[int]:
             slider.resize(200, 24)
             w = float(slider.width())
             cy = float(slider.height()) * 0.5
@@ -4829,7 +4829,7 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(win.chk_show_legend.isChecked())
             self.assertTrue(win._vp_scene.show_legend)
 
-            # 4. Bokeh SleekSlider smooth drag + release emits sliderReleased & triggers Blender preview
+            # 4. Bokeh HairlineSlider smooth drag + release emits sliderReleased & triggers Blender preview
             win.chk_dof.setChecked(True)
             win._vp_scene.dof_fstop = 1.4
             self.app.processEvents()
@@ -4857,8 +4857,8 @@ class TestQtGui(unittest.TestCase):
             self.assertGreater(len(preview_calls), before_focus)
 
             # 5. Atom Light Power + Halo sliders never drop Cycles preview permanently
-            self.assertIsInstance(win.slider_light_power, SleekSlider)
-            self.assertIsInstance(win.slider_light_halo, SleekSlider)
+            self.assertIsInstance(win.slider_light_power, HairlineSlider)
+            self.assertIsInstance(win.slider_light_halo, HairlineSlider)
             win._on_gl_atom_clicked(0, False)
             win.btn_set_light.click()
             self.app.processEvents()
@@ -5206,7 +5206,7 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
-    def test_ui_polish_spinbox_hover_table_agent_and_viewport_quality(self) -> None:
+    def test_spinbox_hover_table_agent_and_viewport_quality(self) -> None:
         """Verify inset spinboxes, longer doc pill, Agent layout, 4-col atom table, and viewport quality."""
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QStyle, QStyleOptionSpinBox
@@ -5421,7 +5421,7 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
-    def test_design_craft_ux_state_parity_and_contextual_badges(self) -> None:
+    def test_ux_state_parity_and_contextual_badges(self) -> None:
         from atmos_studio.qt_gui.window import AtomicStudioQtWindow
 
         win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)

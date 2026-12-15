@@ -714,8 +714,8 @@ class TestConvertSchemaCliAndAddonParity(unittest.TestCase):
         with self.assertRaises(SchemaValidationError):
             validate_style_dict(bad)
 
-    def test_ai_copilot_translate_cli_and_validation(self) -> None:
-        from atmos_studio.core.ai_copilot import translate_cli_to_actions, validate_ai_actions_payload
+    def test_agent_client_translate_cli_and_validation(self) -> None:
+        from atmos_studio.core.agent_client import translate_cli_to_actions, validate_ai_actions_payload
 
         acts = translate_cli_to_actions(
             "atmos render --isosurface CHGCAR --isovalue 0.05 --iso-dual --iso-source spin "
@@ -1515,7 +1515,7 @@ class TestIsosurfaceRegressionFixes(unittest.TestCase):
                 )
 
     @unittest.skipUnless(HAS_PYSIDE6, "PySide6 is not installed")
-    def test_reviewer_preextracted_mesh_toggle_off_and_back_on(self) -> None:
+    def test_preextracted_mesh_toggle_off_and_back_on(self) -> None:
         from PySide6.QtCore import QSettings
         from PySide6.QtWidgets import QApplication
         from atmos_studio.convert import volumetric_grid_to_neutral_dict

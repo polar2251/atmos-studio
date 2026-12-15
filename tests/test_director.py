@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PIL import Image
 from PySide6.QtWidgets import QApplication
 
-from atmos_studio.core.ai_copilot import AiProviderInfo
+from atmos_studio.core.agent_client import AiProviderInfo
 from atmos_studio.core.director import (
     MAX_DIRECTOR_ROUNDS,
     compose_side_by_side_comparison,
@@ -192,8 +192,8 @@ class TestDirectorAndAgentUi(unittest.TestCase):
 
                 hist_before = len(win._history)
                 orig_backdrop = win.combo_backdrop.currentText()
-                with mock.patch("atmos_studio.qt_gui.window.run_ai_copilot_turn", side_effect=_fake_turn, create=True):
-                    with mock.patch("atmos_studio.qt_gui.agent_controller.run_ai_copilot_turn", side_effect=_fake_turn):
+                with mock.patch("atmos_studio.qt_gui.window.run_agent_turn", side_effect=_fake_turn, create=True):
+                    with mock.patch("atmos_studio.qt_gui.agent_controller.run_agent_turn", side_effect=_fake_turn):
                         win.chk_ai_auto_director.setChecked(True)
                         win.send_ai_message("Clone this reference figure style")
                         self.assertTrue(_wait_until(lambda: not win._ai_busy and len(calls) == 2, timeout_s=6.0))
@@ -228,8 +228,8 @@ class TestDirectorAndAgentUi(unittest.TestCase):
                     "",
                 )
 
-            with mock.patch("atmos_studio.qt_gui.window.run_ai_copilot_turn", side_effect=_fake_propose, create=True):
-                with mock.patch("atmos_studio.qt_gui.agent_controller.run_ai_copilot_turn", side_effect=_fake_propose):
+            with mock.patch("atmos_studio.qt_gui.window.run_agent_turn", side_effect=_fake_propose, create=True):
+                with mock.patch("atmos_studio.qt_gui.agent_controller.run_agent_turn", side_effect=_fake_propose):
                     win._clear_ai_ref_image()
                     win.send_ai_message("Help me choose a layout")
                     self.assertTrue(_wait_until(lambda: not win._ai_busy, timeout_s=5.0))
@@ -439,8 +439,8 @@ class TestDirectorAndAgentUi(unittest.TestCase):
                     "",
                 )
 
-            with mock.patch("atmos_studio.qt_gui.window.run_ai_copilot_turn", side_effect=_fake_guide_turn, create=True):
-                with mock.patch("atmos_studio.qt_gui.agent_controller.run_ai_copilot_turn", side_effect=_fake_guide_turn):
+            with mock.patch("atmos_studio.qt_gui.window.run_agent_turn", side_effect=_fake_guide_turn, create=True):
+                with mock.patch("atmos_studio.qt_gui.agent_controller.run_agent_turn", side_effect=_fake_guide_turn):
                     # Initial AI Guide Me
                     win._start_guided_grill_me()
                     self.assertTrue(_wait_until(lambda: not win._ai_busy and len(seen_prompts) == 1, timeout_s=5.0))
@@ -460,8 +460,8 @@ class TestDirectorAndAgentUi(unittest.TestCase):
             def _fake_err(*_a, **_kw):
                 return ("", [], "Network unavailable")
 
-            with mock.patch("atmos_studio.qt_gui.window.run_ai_copilot_turn", side_effect=_fake_err, create=True):
-                with mock.patch("atmos_studio.qt_gui.agent_controller.run_ai_copilot_turn", side_effect=_fake_err):
+            with mock.patch("atmos_studio.qt_gui.window.run_agent_turn", side_effect=_fake_err, create=True):
+                with mock.patch("atmos_studio.qt_gui.agent_controller.run_agent_turn", side_effect=_fake_err):
                     win._dismiss_proposal_card()
                     win._start_guided_grill_me()
                     self.assertTrue(_wait_until(lambda: not win._ai_busy, timeout_s=5.0))
