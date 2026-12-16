@@ -156,10 +156,19 @@ VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
         "sort_dot_idle": 0.996,
         "sort_dot_drag": 0.960,
         "iso_defer_tri_threshold": 30000,
-        "preview_long_edge": 320,
-        "preview_samples": 4,
-        "preview_dof_samples": 6,
-        "stage1_long_edge": 240,
+        "preview_long_edge": 720,
+        "preview_samples": 2,
+        "preview_dof_samples": 4,
+        "preview_max_bounces": 1,
+        "preview_diffuse_bounces": 1,
+        "preview_glossy_bounces": 0,
+        "preview_transmission_bounces": 1,
+        "preview_transparent_bounces": 4,
+        "preview_translucent_bounces": 8,
+        "preview_adaptive_threshold": 0.12,
+        "preview_denoising_prefilter": "NONE",
+        "use_two_stage": False,
+        "stage1_long_edge": 480,
         "stage1_samples": 2,
     },
     "Medium": {
@@ -172,10 +181,19 @@ VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
         "sort_dot_idle": 0.999,
         "sort_dot_drag": 0.985,
         "iso_defer_tri_threshold": 100000,
-        "preview_long_edge": 640,
-        "preview_samples": 8,
-        "preview_dof_samples": 12,
-        "stage1_long_edge": 320,
+        "preview_long_edge": 800,
+        "preview_samples": 6,
+        "preview_dof_samples": 10,
+        "preview_max_bounces": 2,
+        "preview_diffuse_bounces": 1,
+        "preview_glossy_bounces": 1,
+        "preview_transmission_bounces": 2,
+        "preview_transparent_bounces": 6,
+        "preview_translucent_bounces": 12,
+        "preview_adaptive_threshold": 0.06,
+        "preview_denoising_prefilter": "FAST",
+        "use_two_stage": True,
+        "stage1_long_edge": 512,
         "stage1_samples": 2,
     },
     "High": {
@@ -188,11 +206,20 @@ VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
         "sort_dot_idle": 0.9998,
         "sort_dot_drag": 0.990,
         "iso_defer_tri_threshold": 150000,
-        "preview_long_edge": 960,
-        "preview_samples": 16,
-        "preview_dof_samples": 24,
-        "stage1_long_edge": 480,
-        "stage1_samples": 4,
+        "preview_long_edge": 1024,
+        "preview_samples": 12,
+        "preview_dof_samples": 20,
+        "preview_max_bounces": 4,
+        "preview_diffuse_bounces": 2,
+        "preview_glossy_bounces": 2,
+        "preview_transmission_bounces": 4,
+        "preview_transparent_bounces": 8,
+        "preview_translucent_bounces": 16,
+        "preview_adaptive_threshold": 0.03,
+        "preview_denoising_prefilter": "FAST",
+        "use_two_stage": True,
+        "stage1_long_edge": 640,
+        "stage1_samples": 3,
     },
 }
 
@@ -1906,7 +1933,8 @@ class _ViewportOverlay(QWidget):
             for strip in strips:
                 if strip.width() > 0.5 and strip.height() > 0.5:
                     painter.fillRect(strip, mask_col)
-                    painter.fillRect(strip, hatch_brush)
+                    if not vp._interacting:
+                        painter.fillRect(strip, hatch_brush)
 
             # 2. Calm neutral viewfinder hairline + subtle L-corner crop marks strictly outside frame_rect
             outer_rect = QRectF(fx0 - 0.5, fy0 - 0.5, fw + 1.0, fh + 1.0)

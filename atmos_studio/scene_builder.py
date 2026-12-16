@@ -2480,26 +2480,38 @@ def _apply_final_cycles_settings(scene: bpy.types.Scene, style: dict[str, Any]) 
             pass
 
 
-def _apply_fast_preview_cycles_settings(scene: bpy.types.Scene) -> None:
+def _apply_fast_preview_cycles_settings(
+    scene: bpy.types.Scene,
+    preview_profile: dict[str, Any] | None = None,
+) -> None:
     """Tune Cycles bounce caps, adaptive sampling, and AA filter for fast crisp previews."""
     if hasattr(scene.render, "use_persistent_data"):
         scene.render.use_persistent_data = True
+    if hasattr(scene.render, "image_settings") and hasattr(scene.render.image_settings, "compression"):
+        scene.render.image_settings.compression = 0
     if scene.render.engine != "CYCLES":
         return
+    prof = preview_profile if isinstance(preview_profile, dict) else {}
     c = scene.cycles
-    c.max_bounces = 2
-    c.diffuse_bounces = 1
-    c.glossy_bounces = 1
-    c.transmission_bounces = 2
-    c.transparent_max_bounces = 4
+    c.max_bounces = int(prof.get("max_bounces", 2))
+    c.diffuse_bounces = int(prof.get("diffuse_bounces", 1))
+    c.glossy_bounces = int(prof.get("glossy_bounces", 1))
+    c.transmission_bounces = int(prof.get("transmission_bounces", 2))
+    base_trans = int(prof.get("transparent_max_bounces", 4))
+    has_translucent = any(o.name.startswith(("iso_", "poly_")) for o in bpy.data.objects)
+    c.transparent_max_bounces = (
+        max(base_trans, int(prof.get("translucent_bounces", 12))) if has_translucent else base_trans
+    )
     c.caustics_reflective = False
     c.caustics_refractive = False
+    c.use_denoising = True
     c.use_adaptive_sampling = True
-    c.adaptive_threshold = 0.06
+    c.adaptive_threshold = float(prof.get("adaptive_threshold", 0.06))
     c.filter_width = 1.1
+    prefilter = str(prof.get("denoising_prefilter", "NONE")).upper()
     if hasattr(c, "denoising_prefilter"):
         try:
-            c.denoising_prefilter = "NONE"
+            c.denoising_prefilter = prefilter
         except Exception:
             try:
                 c.denoising_prefilter = "FAST"
@@ -2692,17 +2704,23 @@ def run_preview_server() -> None:
                 if sun_obj is not None and isinstance(sun_cfg, dict) and sun_cfg.get("key_light_azimuth") is not None:
                     _orient_atomic_sun(sun_obj, Vector(cached_framing["target"]), sun_cfg, cam_obj=scene.camera)
 
-            if not is_final and draft_fast:
-                _apply_fast_preview_cycles_settings(scene)
-                if scene.render.engine == "CYCLES":
-                    scene.cycles.max_bounces = 2
-                    scene.cycles.diffuse_bounces = 1
-                    scene.cycles.glossy_bounces = 1
-                    scene.cycles.transmission_bounces = 2
-                    scene.cycles.use_denoising = True
-                    if any(o.name.startswith(("iso_", "poly_")) for o in bpy.data.objects):
-                        scene.cycles.transparent_max_bounces = max(int(scene.cycles.transparent_max_bounces), 16)
+            if not is_final:
+                prof = cmd.get("preview_profile")
+                if not isinstance(prof, dict) and draft_fast:
+                    prof = {
+                        "max_bounces": 2,
+                        "diffuse_bounces": 1,
+                        "glossy_bounces": 1,
+                        "transmission_bounces": 2,
+                        "transparent_max_bounces": 4,
+                        "translucent_bounces": 16,
+                        "adaptive_threshold": 0.06,
+                        "denoising_prefilter": "NONE",
+                    }
+                _apply_fast_preview_cycles_settings(scene, preview_profile=prof if isinstance(prof, dict) else None)
             else:
+                if hasattr(scene.render, "image_settings") and hasattr(scene.render.image_settings, "compression"):
+                    scene.render.image_settings.compression = 15
                 _apply_final_cycles_settings(scene, style)
 
             if cmd.get("samples") is not None and scene.render.engine == "CYCLES":
