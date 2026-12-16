@@ -5486,6 +5486,79 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
+    def test_per_structure_reset_boundary_undo_companion_cli_and_low_glossy(self) -> None:
+        """Verify per-structure reset clears real widgets, open_path resets boundary, companion CLI & undo preserve boundary."""
+        import tempfile
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+        from atmos_studio.qt_gui.gl_viewport import VIEWPORT_QUALITY_PRESETS
+
+        self.assertGreaterEqual(int(VIEWPORT_QUALITY_PRESETS["Low"]["preview_glossy_bounces"]), 1)
+
+        win = AtomicStudioQtWindow(prompt_missing_blender=False)
+        try:
+            win.chk_auto_preview.setChecked(False)
+            for sp in (
+                win.spin_rep_min_x,
+                win.spin_rep_min_y,
+                win.spin_rep_min_z,
+                win.spin_rep_x,
+                win.spin_rep_y,
+                win.spin_rep_z,
+            ):
+                self.assertFalse(sp.keyboardTracking())
+
+            ex_dir = Path(__file__).resolve().parents[1] / "examples"
+            cu_p = ex_dir / "fcc_cu_bulk.cif"
+            water_p = ex_dir / "water_box.xyz"
+
+            win.open_path(str(cu_p))
+            self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None))
+            n_base = len(win._structure_cache["symbols"])
+
+            # Mutate per-structure controls + VESTA fractional boundary
+            win.chk_cell_vectors.setChecked(True)
+            win.chk_z_depth_fade.setChecked(True)
+            win.combo_slice_mode.setCurrentText("z")
+            win.slider_poly_alpha.setValue(60)
+            win.chk_fade_selected.setChecked(True)
+            win.slider_opacity.setValue(50)
+
+            win.spin_rep_min_x.setValue(-0.1)
+            win.spin_rep_x.setValue(1.1)
+            win._schedule_inspect()
+            self.assertTrue(_process_until(self.app, lambda: len(win._structure_cache["symbols"]) > n_base))
+            n_bnd = len(win._structure_cache["symbols"])
+            self.assertGreater(n_bnd, n_base)
+
+            # Companion pack CLI must include --boundary
+            with tempfile.TemporaryDirectory() as td:
+                _sp, _vp, cli_cmd = win.save_companion_pack(out_dir=Path(td))
+                self.assertIn("--boundary", cli_cmd)
+                self.assertIn("-0.1", cli_cmd)
+                self.assertIn("1.1", cli_cmd)
+
+            # Undo restores default boundary [0, 1] without clearing history
+            win.undo()
+            self.assertTrue(_process_until(self.app, lambda: len(win._structure_cache["symbols"]) == n_base))
+            self.assertAlmostEqual(win.spin_rep_min_x.value(), 0.0, places=4)
+            self.assertAlmostEqual(win.spin_rep_x.value(), 1.0, places=4)
+
+            # Re-set boundary and open a different file -> boundary & display controls must reset cleanly
+            win.spin_rep_x.setValue(2.0)
+            win.open_path(str(water_p))
+            self.assertTrue(_process_until(self.app, lambda: Path(win._last_loaded_structure_path).name == "water_box.xyz"))
+            self.assertAlmostEqual(win.spin_rep_min_x.value(), 0.0, places=4)
+            self.assertAlmostEqual(win.spin_rep_x.value(), 1.0, places=4)
+            self.assertFalse(win.chk_cell_vectors.isChecked())
+            self.assertFalse(win.chk_z_depth_fade.isChecked())
+            self.assertEqual(win.combo_slice_mode.currentText().lower(), "none")
+            self.assertEqual(win.lbl_poly_alpha.text(), "36%")
+            self.assertEqual(win.seg_fade_mode.currentText(), "off")
+            self.assertEqual(win.slider_opacity.value(), 0)
+        finally:
+            win.close()
+            self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4143,6 +4143,7 @@ class UiBuildersMixin:
                 sp.setSingleStep(0.1)
                 sp.setRange(lo_v, hi_v)
                 sp.setValue(def_v)
+                sp.setKeyboardTracking(False)
                 sp.setProperty("compact", "true")
                 sp.valueChanged.connect(self._on_boundary_spin_changed)
             lbl_ax = QLabel(ax_lbl)

@@ -145,6 +145,15 @@ class StateHistoryMixin:
             "--samples",
             str(int(self.spin_samples.value())),
         ]
+        if hasattr(self, "_current_boundary_and_replicate"):
+            rep, bnd = self._current_boundary_and_replicate()
+            fmt_b = lambda v: str(int(round(v))) if abs(v - round(v)) <= 1e-6 else f"{v:g}"
+            if bnd is not None:
+                cmd_parts.extend(["--boundary", *(fmt_b(x) for x in bnd)])
+            elif any(abs(v - 1.0) > 1e-6 for v in rep):
+                cmd_parts.extend(["--replicate", *(fmt_b(x) for x in rep)])
+        if hasattr(self, "chk_wrap") and not self.chk_wrap.isChecked():
+            cmd_parts.append("--no-wrap")
         if b_mode and b_mode != "style":
             cmd_parts.extend(["--bonds", b_mode])
         if b_col and b_col != "style":
@@ -602,6 +611,15 @@ class StateHistoryMixin:
             "annotations": copy.deepcopy(self._annotations),
             "key_light_azimuth": self._key_light_azimuth,
             "key_light_elevation": self._key_light_elevation,
+            "boundary_bounds": [
+                round(float(self.spin_rep_min_x.value()), 4) if hasattr(self, "spin_rep_min_x") else 0.0,
+                round(float(self.spin_rep_x.value()), 4) if hasattr(self, "spin_rep_x") else 1.0,
+                round(float(self.spin_rep_min_y.value()), 4) if hasattr(self, "spin_rep_min_y") else 0.0,
+                round(float(self.spin_rep_y.value()), 4) if hasattr(self, "spin_rep_y") else 1.0,
+                round(float(self.spin_rep_min_z.value()), 4) if hasattr(self, "spin_rep_min_z") else 0.0,
+                round(float(self.spin_rep_z.value()), 4) if hasattr(self, "spin_rep_z") else 1.0,
+            ],
+            "wrap_pbc": bool(self.chk_wrap.isChecked()) if hasattr(self, "chk_wrap") else True,
         }
         if self._vp_scene is not None:
             cam_d: dict[str, Any] = {
@@ -902,8 +920,37 @@ class StateHistoryMixin:
                 self._key_light_azimuth if self._key_light_azimuth is not None else DEFAULT_KEY_LIGHT_AZIMUTH,
                 self._key_light_elevation if self._key_light_elevation is not None else DEFAULT_KEY_LIGHT_ELEVATION,
             )
+            boundary_changed = False
+            raw_bnd = snap.get("boundary_bounds")
+            if isinstance(raw_bnd, (list, tuple)) and len(raw_bnd) == 6:
+                bnd_specs = (
+                    ("spin_rep_min_x", float(raw_bnd[0])),
+                    ("spin_rep_x", float(raw_bnd[1])),
+                    ("spin_rep_min_y", float(raw_bnd[2])),
+                    ("spin_rep_y", float(raw_bnd[3])),
+                    ("spin_rep_min_z", float(raw_bnd[4])),
+                    ("spin_rep_z", float(raw_bnd[5])),
+                )
+                for sp_name, target_v in bnd_specs:
+                    sp = getattr(self, sp_name, None)
+                    if sp is not None and abs(float(sp.value()) - target_v) > 1e-4:
+                        boundary_changed = True
+                        sp.blockSignals(True)
+                        sp.setValue(target_v)
+                        sp.blockSignals(False)
+            if "wrap_pbc" in snap and hasattr(self, "chk_wrap"):
+                want_wrap = bool(snap["wrap_pbc"])
+                if bool(self.chk_wrap.isChecked()) != want_wrap:
+                    boundary_changed = True
+                    self.chk_wrap.blockSignals(True)
+                    self.chk_wrap.setChecked(want_wrap)
+                    self.chk_wrap.blockSignals(False)
             self._refresh_atom_appearance_ui()
             self._refresh_light_source_ui()
+            if boundary_changed and hasattr(self, "_schedule_inspect"):
+                self._skip_history_clear_on_next_inspect = True
+                self._schedule_inspect()
+                return
             self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
             cam = snap.get("camera")
             if isinstance(cam, dict) and self._vp_scene is not None:
