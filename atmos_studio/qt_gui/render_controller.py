@@ -312,16 +312,36 @@ class RenderControllerMixin:
         vq_preset = VIEWPORT_QUALITY_PRESETS[vq_key]
 
         n_atoms = len(self._structure_cache.get("symbols", []))
-        use_draft_stage = (n_atoms > 300) and (not stage_two)
+        use_draft_stage = bool(vq_preset.get("use_two_stage", False)) and (n_atoms > 2000) and (not stage_two)
         self._preview_stage_two_pending = use_draft_stage
         max_side = int(vq_preset["stage1_long_edge"]) if use_draft_stage else int(vq_preset["preview_long_edge"])
         prev_w, prev_h = _win_attr("compute_preview_resolution", compute_preview_resolution)(self._res_w, self._res_h, max_side=max_side)
         user_spp = max(1, int(self.spin_samples.value()))
         if use_draft_stage:
             prev_samples = min(int(vq_preset["stage1_samples"]), user_spp)
+            preview_profile = {
+                "max_bounces": 1,
+                "diffuse_bounces": 1,
+                "glossy_bounces": 0,
+                "transmission_bounces": 1,
+                "transparent_max_bounces": 4,
+                "translucent_bounces": 8,
+                "adaptive_threshold": 0.12,
+                "denoising_prefilter": "NONE",
+            }
         else:
             target_spp = int(vq_preset["preview_dof_samples" if self._vp_scene.dof_enabled else "preview_samples"])
             prev_samples = min(target_spp, user_spp)
+            preview_profile = {
+                "max_bounces": int(vq_preset.get("preview_max_bounces", 2)),
+                "diffuse_bounces": int(vq_preset.get("preview_diffuse_bounces", 1)),
+                "glossy_bounces": int(vq_preset.get("preview_glossy_bounces", 1)),
+                "transmission_bounces": int(vq_preset.get("preview_transmission_bounces", 2)),
+                "transparent_max_bounces": int(vq_preset.get("preview_transparent_bounces", 6)),
+                "translucent_bounces": int(vq_preset.get("preview_translucent_bounces", 12)),
+                "adaptive_threshold": float(vq_preset.get("preview_adaptive_threshold", 0.06)),
+                "denoising_prefilter": str(vq_preset.get("preview_denoising_prefilter", "FAST")),
+            }
         view_arg: str | dict[str, Any] = self._vp_scene.to_view_dict(prev_w, prev_h)
         r_scale, b_mode, b_col = self._effective_bonds_and_scale()
         crop_z = "auto" if self._crop_z_mode == "auto" else (self._crop_z_custom if self._crop_z_mode == "custom" else None)
@@ -347,6 +367,7 @@ class RenderControllerMixin:
             "action": "render",
             "seq": seq,
             "draft_fast": bool(use_draft_stage),
+            "preview_profile": preview_profile,
             "blender_exe": str(blender_path),
             "geom_key": geom_key,
             "scene_key": scene_key,

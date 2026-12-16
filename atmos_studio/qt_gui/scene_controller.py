@@ -2918,9 +2918,11 @@ class SceneControllerMixin:
 
     def _on_gl_camera_changed(self) -> None:
         self._use_interactive_cam = True
+        was_review = self._review_active
         self._review_active = False
         self._last_highres_render = None
-        self._sync_bottom_pills()
+        if was_review:
+            self._sync_bottom_pills()
         if self._dof_focus_atoms and self._vp_scene is not None:
             self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
 

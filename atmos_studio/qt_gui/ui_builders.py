@@ -2118,6 +2118,16 @@ class _WelcomeScreen(QWidget):
             return
         self.emblem_box.set_frame_index((self.emblem_box.frame_idx + 1) % _win_attr("N_WELCOME_FRAMES", N_WELCOME_FRAMES))
 
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        if hasattr(self, "_timer") and not self._timer.isActive():
+            self._timer.start()
+
+    def hideEvent(self, event: Any) -> None:
+        if hasattr(self, "_timer") and self._timer.isActive():
+            self._timer.stop()
+        super().hideEvent(event)
+
     def upgrade_to_cycles_frames(self, frame_paths: list[str]) -> None:
         self.emblem_box.upgrade_to_cycles_frames(frame_paths)
 
@@ -3196,10 +3206,10 @@ class UiBuildersMixin:
             getattr(self, "camera_quick_bar", None),
         ):
             if pill is not None and not pill.isHidden():
-                pill.adjustSize()
+                sh = pill.sizeHint()
                 min_pw = 72 if pill is getattr(self, "camera_quick_bar", None) else 120
-                pw = min(max(min_pw, pill.sizeHint().width()), max(min_pw, vw - 24))
-                ph = pill.sizeHint().height()
+                pw = min(max(min_pw, sh.width()), max(min_pw, vw - 24))
+                ph = sh.height()
                 custom_pos = (
                     getattr(self, "_favorites_bar_pos", None)
                     if pill is getattr(self, "camera_quick_bar", None)
@@ -3212,8 +3222,9 @@ class UiBuildersMixin:
                 else:
                     px = max(16, (vw - pw) // 2)
                     py = max(16, vh - ph - margin_bottom)
-                pill.setGeometry(px, py, pw, ph)
-                pill.raise_()
+                if pill.x() != px or pill.y() != py or pill.width() != pw or pill.height() != ph:
+                    pill.setGeometry(px, py, pw, ph)
+                    pill.raise_()
         self._reposition_atom_popover()
         toast = getattr(self, "status_toast", None)
         if toast is not None and not toast.isHidden():
@@ -5405,7 +5416,7 @@ class UiBuildersMixin:
         cb_vp_quality.addItem("Medium (Standard)", "Medium")
         cb_vp_quality.addItem("High (Studio)", "High")
         cb_vp_quality.setToolTip(
-            "OpenGL viewport & Cycles Auto Preview quality (mesh detail, MSAA, Bokeh DOF, preview resolution/samples; does not affect final Render export)"
+            "OpenGL viewport & Cycles Auto Preview quality (keeps crisp preview resolution while scaling light sampling, ray bounces, mesh detail & Bokeh DOF; does not affect final Render export)"
         )
         ui_grid.addWidget(lbl_vp_q, 1, 0)
         ui_grid.addWidget(cb_vp_quality, 1, 1)
@@ -5554,9 +5565,9 @@ class UiBuildersMixin:
                 key=lambda i: abs(float(cb_ui_scale.itemData(i)) - target_scale),
             )
             cb_ui_scale.setCurrentIndex(best_i)
-            vq_val = normalize_viewport_quality(src.get("viewport_quality", "High"))
+            vq_val = normalize_viewport_quality(src.get("viewport_quality", "Medium"))
             vq_idx = cb_vp_quality.findData(vq_val)
-            cb_vp_quality.setCurrentIndex(vq_idx if vq_idx >= 0 else 2)
+            cb_vp_quality.setCurrentIndex(vq_idx if vq_idx >= 0 else 1)
             chk_show_fps_overlay.setChecked(bool(src.get("show_fps_overlay", False)))
             for cb, k in (
                 (cb_backdrop, "backdrop"),
@@ -5587,7 +5598,7 @@ class UiBuildersMixin:
         def _collect_from_form() -> dict[str, Any]:
             return {
                 "ui_scale": float(cb_ui_scale.currentData() or 1.0),
-                "viewport_quality": str(cb_vp_quality.currentData() or "High"),
+                "viewport_quality": str(cb_vp_quality.currentData() or "Medium"),
                 "show_fps_overlay": bool(chk_show_fps_overlay.isChecked()),
                 "backdrop": cb_backdrop.currentText(),
                 "save_bg": cb_save_bg.currentText(),
