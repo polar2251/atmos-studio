@@ -336,7 +336,22 @@ class SceneControllerMixin:
         self._active_dev_sample_key = ""
         self._refresh_dev_presets_card("")
         prev_loaded = str(getattr(self, "_last_loaded_structure_path", "") or "")
-        self._reset_display_on_next_inspect = bool(prev_loaded) and (prev_loaded != str(p))
+        is_new_file = bool(prev_loaded) and (prev_loaded != str(p))
+        self._reset_display_on_next_inspect = is_new_file
+        if is_new_file:
+            for sp_name, def_v in (
+                ("spin_rep_min_x", 0.0),
+                ("spin_rep_min_y", 0.0),
+                ("spin_rep_min_z", 0.0),
+                ("spin_rep_x", 1.0),
+                ("spin_rep_y", 1.0),
+                ("spin_rep_z", 1.0),
+            ):
+                sp = getattr(self, sp_name, None)
+                if sp is not None:
+                    sp.blockSignals(True)
+                    sp.setValue(def_v)
+                    sp.blockSignals(False)
         self._schedule_inspect()
 
     def load_builtin_sample(self, sample_key: str, *, apply_preset: bool = False) -> None:
@@ -753,23 +768,21 @@ class SceneControllerMixin:
         """Reset per-structure visual controls so switching examples/files never bleeds state."""
         if hasattr(self, "_custom_element_colors"):
             self._custom_element_colors.clear()
-        if hasattr(self, "_custom_atom_opacities"):
-            self._custom_atom_opacities.clear()
-        if hasattr(self, "_custom_atom_radii"):
-            self._custom_atom_radii.clear()
         self._dof_fstop = None
         self._dof_focus_point = None
 
         chk_defaults = (
             ("chk_show_atoms", True),
             ("chk_show_cell", True),
-            ("chk_show_cell_vectors", False),
+            ("chk_cell_vectors", False),
             ("chk_polyhedra", False),
             ("chk_hbonds", False),
             ("chk_labels", False),
             ("chk_depth_fog", False),
-            ("chk_z_fade", False),
+            ("chk_z_depth_fade", False),
             ("chk_dof", False),
+            ("chk_fade_selected", False),
+            ("chk_fade_unselected", False),
         )
         for attr, val in chk_defaults:
             w = getattr(self, attr, None)
@@ -779,7 +792,7 @@ class SceneControllerMixin:
                 w.blockSignals(False)
 
         combo_defaults = (
-            ("combo_slice", "none"),
+            ("combo_slice_mode", "none"),
             ("combo_z_colormap", "none"),
             ("combo_texture", "Studio"),
             ("combo_bonds", "style"),
@@ -800,6 +813,14 @@ class SceneControllerMixin:
             self.slider_scale.blockSignals(False)
             if hasattr(self, "lbl_scale"):
                 self.lbl_scale.setText("1.00×")
+        if hasattr(self, "slider_opacity"):
+            self.slider_opacity.blockSignals(True)
+            self.slider_opacity.setValue(0)
+            self.slider_opacity.blockSignals(False)
+            if hasattr(self, "lbl_opacity"):
+                self.lbl_opacity.setText("0%")
+        if hasattr(self, "_sync_fade_segment_ui"):
+            self._sync_fade_segment_ui()
         if hasattr(self, "slider_slice_depth"):
             self.slider_slice_depth.blockSignals(True)
             self.slider_slice_depth.setValue(100)
@@ -816,6 +837,8 @@ class SceneControllerMixin:
             self.slider_poly_alpha.blockSignals(True)
             self.slider_poly_alpha.setValue(36)
             self.slider_poly_alpha.blockSignals(False)
+            if hasattr(self, "lbl_poly_alpha"):
+                self.lbl_poly_alpha.setText("36%")
         if reset_named_style and hasattr(self, "combo_style"):
             self._select_style_value("default")
         if reset_named_style:
@@ -868,6 +891,10 @@ class SceneControllerMixin:
 
         want_reset = bool(getattr(self, "_reset_display_on_next_inspect", False)) or bool(self._pending_dev_preset_actions)
         self._reset_display_on_next_inspect = False
+        prev_loaded_path = str(getattr(self, "_last_loaded_structure_path", "") or "")
+        same_file_reload = bool(prev_loaded_path) and (prev_loaded_path == str(req_path)) and (not want_reset)
+        skip_hist_clear = bool(getattr(self, "_skip_history_clear_on_next_inspect", False))
+        self._skip_history_clear_on_next_inspect = False
         self._last_loaded_structure_path = str(req_path)
         if want_reset:
             self._reset_per_structure_display_state(reset_named_style=bool(self._pending_dev_preset_actions))
@@ -889,7 +916,8 @@ class SceneControllerMixin:
         self._struct_edit_seq += 1
         self._queued_struct_token = None
         self._use_interactive_cam = False
-        self._history.clear()
+        if not (same_file_reload or skip_hist_clear):
+            self._history.clear()
         self._add_recent_file(req_path)
 
         pend_style = self._pending_style_path
@@ -955,7 +983,7 @@ class SceneControllerMixin:
         else:
             self.traj_bar.hide()
 
-        self._rebuild_viewport(reset_camera=True, trigger_preview=True)
+        self._rebuild_viewport(reset_camera=True, trigger_preview=True, record_undo=not skip_hist_clear)
         self._update_document_pill()
         self._sync_loaded_document_state()
         # Data-driven contextual auto-expansion for volumetric grids and active vector fields

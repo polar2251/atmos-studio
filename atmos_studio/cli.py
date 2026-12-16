@@ -660,7 +660,13 @@ def cmd_render(args: argparse.Namespace) -> int:
             ):
                 eff_iso_file = args.input
 
-            if eff_iso_file is not None or has_any_iso_file or payload.get("volumetric"):
+            has_prebaked_iso = (
+                is_plain_json
+                and iso_path_arg is None
+                and isinstance(payload.get("isosurfaces"), list)
+                and len(payload["isosurfaces"]) > 0
+            )
+            if not has_prebaked_iso and (eff_iso_file is not None or has_any_iso_file or payload.get("volumetric")):
                 payload = attach_volumetric_isosurface_to_payload(
                     payload,
                     iso_path=eff_iso_file,

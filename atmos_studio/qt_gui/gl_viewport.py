@@ -159,9 +159,9 @@ VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
         "preview_long_edge": 720,
         "preview_samples": 2,
         "preview_dof_samples": 4,
-        "preview_max_bounces": 1,
+        "preview_max_bounces": 2,
         "preview_diffuse_bounces": 1,
-        "preview_glossy_bounces": 0,
+        "preview_glossy_bounces": 1,
         "preview_transmission_bounces": 1,
         "preview_transparent_bounces": 4,
         "preview_translucent_bounces": 8,
@@ -4871,7 +4871,7 @@ class AtomicGLViewport(QOpenGLWidget):
                 return
             pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
             self._hover_pending_pos = pos
-            self._hover_timer.start()
+            self._hover_timer.start(90 if len(self.scene.positions) > 20000 else 35)
             return
         pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
         dx = pos.x() - self._last_pos.x()
