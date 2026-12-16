@@ -198,7 +198,8 @@ class GuiRenderConfig:
     view_file: str = ""
     fit_view: bool = False
     type_map: str = ""
-    replicate: tuple[int, int, int] = (1, 1, 1)
+    replicate: tuple[float, float, float] = (1, 1, 1)
+    boundary: tuple[float, float, float, float, float, float] | None = None
     wrap: bool = True
     crop_z_mode: str = "none"  # "none", "auto", "custom"
     crop_z_custom: str = "2.0,4.0"
@@ -234,11 +235,21 @@ def validate_gui_config(cfg: GuiRenderConfig) -> Path:
         raise ValueError("Resolution width and height must be at least 16 px.")
     if cfg.samples < 1:
         raise ValueError("Cycles samples must be >= 1.")
-    if any(n < 1 for n in cfg.replicate):
-        raise ValueError("Replication counts must be >= 1.")
+    if cfg.boundary is not None:
+        if len(cfg.boundary) != 6 or any(
+            float(cfg.boundary[2 * i + 1]) <= float(cfg.boundary[2 * i]) for i in range(3)
+        ):
+            raise ValueError("Boundary limits must satisfy min < max for all 3 axes.")
+    elif any(float(n) <= 0.0 for n in cfg.replicate):
+        raise ValueError("Replication counts must be > 0.")
     if cfg.radius_scale <= 0.0:
         raise ValueError("Atom scale must be > 0.")
     return in_path
+
+
+def _fmt_rep_num(val: float) -> str:
+    fv = float(val)
+    return str(int(round(fv))) if abs(fv - round(fv)) <= 1e-6 else f"{fv:g}"
 
 
 def build_render_cli_args(
@@ -256,15 +267,19 @@ def build_render_cli_args(
         "--view",
         view_arg,
         "--replicate",
-        str(cfg.replicate[0]),
-        str(cfg.replicate[1]),
-        str(cfg.replicate[2]),
+        _fmt_rep_num(cfg.replicate[0]),
+        _fmt_rep_num(cfg.replicate[1]),
+        _fmt_rep_num(cfg.replicate[2]),
         "--resolution",
         str(cfg.resolution[0]),
         str(cfg.resolution[1]),
         "--samples",
         str(cfg.samples),
     ]
+    if cfg.boundary is not None and len(cfg.boundary) == 6:
+        b = tuple(float(x) for x in cfg.boundary)
+        if any(abs(b[2 * i]) > 1e-6 or abs(b[2 * i + 1] - 1.0) > 1e-6 for i in range(3)):
+            args.extend(["--boundary", *(_fmt_rep_num(x) for x in b)])
 
     if not cfg.wrap:
         args.append("--no-wrap")
@@ -368,7 +383,7 @@ def select_path_strip_indices(
 def inspect_structure_summary(
     path: str,
     type_map: str = "",
-    replicate: tuple[int, int, int] = (1, 1, 1),
+    replicate: tuple[float, float, float] = (1, 1, 1),
 ) -> str:
     """Return a compact one-line structure summary via ASE for the GUI inspector banner."""
     p = Path(path).expanduser()
@@ -379,8 +394,8 @@ def inspect_structure_summary(
         data = loaded[0] if isinstance(loaded, list) and loaded else (loaded if isinstance(loaded, dict) else {})
         syms = data.get("symbols", [])
         elems = ", ".join(sorted(set(syms)))
-        eff_rep = replicate if data.get("has_cell", False) else (1, 1, 1)
-        n_atoms = len(syms) * max(1, eff_rep[0]) * max(1, eff_rep[1]) * max(1, eff_rep[2])
+        eff_rep = tuple(float(r) for r in replicate) if data.get("has_cell", False) else (1.0, 1.0, 1.0)
+        n_atoms = int(round(len(syms) * max(0.0, eff_rep[0]) * max(0.0, eff_rep[1]) * max(0.0, eff_rep[2])))
         if data.get("has_cell", False):
             from atmos_studio.viewport3d import compute_cell_parameters
 
@@ -394,11 +409,20 @@ def inspect_structure_summary(
         return f"{p.name} | {n_atoms} atoms ({elems}) | no periodic cell"
 
     # Defer importing convert (and ASE) until reading non-JSON structure files.
-    from atmos_studio.convert import read_structure
+    from atmos_studio.convert import atoms_to_neutral_dict, read_structure
 
     atoms = read_structure(p, type_map=type_map.strip() or None)
-    if replicate != (1, 1, 1) and atoms.cell.rank == 3:
-        atoms = atoms.repeat(replicate)
+    rep_f = tuple(float(r) for r in replicate)
+    if any(abs(r - 1.0) > 1e-6 for r in rep_f) and atoms.cell.rank == 3:
+        neutral = atoms_to_neutral_dict(atoms, replicate=rep_f)
+        syms = neutral.get("symbols", [])
+        elems = ", ".join(sorted(set(syms)))
+        la, lb, lc, alpha, beta, gamma = atoms.cell.cellpar()
+        pbc_str = "".join("T" if f else "F" for f in neutral.get("pbc", [False, False, False]))
+        return (
+            f"{p.name} | {len(syms)} atoms ({elems}) | "
+            f"{la:.2f}×{lb:.2f}×{lc:.2f} Å ({alpha:.1f}°, {beta:.1f}°, {gamma:.1f}°) | PBC={pbc_str}"
+        )
     elems = ", ".join(sorted(set(atoms.get_chemical_symbols())))
     formula = atoms.get_chemical_formula()
     if atoms.cell.rank == 3:

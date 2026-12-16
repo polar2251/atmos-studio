@@ -1549,23 +1549,61 @@ def _compute_vertex_normals_from_faces(verts: np.ndarray, faces: np.ndarray) -> 
 def tile_isosurface_meshes(
     encoded_meshes: list[dict[str, Any]],
     cell: np.ndarray | list[list[float]],
-    replicate: tuple[int, int, int],
+    replicate: tuple[float, float, float] = (1, 1, 1),
+    boundary: tuple[tuple[float, float], tuple[float, float], tuple[float, float]] | None = None,
+    origin: np.ndarray | list[float] | tuple[float, float, float] | None = None,
 ) -> list[dict[str, Any]]:
-    """Replicate compact isosurface meshes across a ``(rx, ry, rz)`` supercell."""
-    rx, ry, rz = (int(replicate[0]), int(replicate[1]), int(replicate[2]))
-    if (rx, ry, rz) == (1, 1, 1) or not encoded_meshes:
+    """Replicate compact isosurface meshes across an integer supercell or VESTA fractional boundary."""
+    if not encoded_meshes:
+        return []
+    if boundary is not None:
+        bounds = tuple((float(b[0]), float(b[1])) for b in boundary)
+    else:
+        bounds = (
+            (0.0, float(replicate[0])),
+            (0.0, float(replicate[1])),
+            (0.0, float(replicate[2])),
+        )
+    if all(abs(lo) <= 1e-9 and abs(hi - 1.0) <= 1e-9 for lo, hi in bounds):
         return [dict(m) for m in encoded_meshes]
+
+    int_axes = [
+        (abs(lo) <= 1e-9 and hi >= 1.0 - 1e-9 and abs(hi - round(hi)) <= 1e-9)
+        for lo, hi in bounds
+    ]
     cell_mat = np.asarray(cell, dtype=np.float64).reshape((3, 3))
+    orig_vec = (
+        np.asarray(origin, dtype=np.float64).reshape((3,))
+        if origin is not None
+        else np.zeros(3, dtype=np.float64)
+    )
+    shift_ranges: list[range] = []
+    for ax, (lo, hi) in enumerate(bounds):
+        if int_axes[ax]:
+            shift_ranges.append(range(int(round(hi))))
+        else:
+            k_min = int(math.floor(lo - 1e-6))
+            k_max = int(math.ceil(hi + 1e-6)) - 1
+            if k_max < k_min:
+                k_max = k_min
+            shift_ranges.append(range(k_min, k_max + 1))
+
     shifts = np.array(
         [
             ix * cell_mat[0] + iy * cell_mat[1] + iz * cell_mat[2]
-            for ix in range(rx)
-            for iy in range(ry)
-            for iz in range(rz)
+            for ix in shift_ranges[0]
+            for iy in shift_ranges[1]
+            for iz in shift_ranges[2]
         ],
         dtype=np.float32,
     )
+    if shifts.size == 0:
+        return []
     n_rep = int(shifts.shape[0])
+    need_clip = not all(int_axes)
+    det = float(np.linalg.det(cell_mat)) if need_clip else 0.0
+    inv_cell = np.linalg.inv(cell_mat) if (need_clip and abs(det) > 1e-12) else None
+
     out: list[dict[str, Any]] = []
     for raw_m in encoded_meshes:
         m = decode_isosurface_mesh_payload(raw_m)
@@ -1579,6 +1617,21 @@ def tile_isosurface_meshes(
         rep_n = np.tile(n0, (n_rep, 1))
         offsets = (np.arange(n_rep, dtype=np.uint32) * np.uint32(nv))[:, None, None]
         rep_f = (f0[None, :, :] + offsets).reshape((-1, 3))
+        if need_clip and inv_cell is not None and rep_f.shape[0] > 0:
+            tri_c = (rep_v[rep_f[:, 0]] + rep_v[rep_f[:, 1]] + rep_v[rep_f[:, 2]]) * (1.0 / 3.0)
+            frac_c = (tri_c.astype(np.float64) - orig_vec[None, :]) @ inv_cell
+            mask = np.ones(rep_f.shape[0], dtype=bool)
+            for ax, (lo, hi) in enumerate(bounds):
+                if not int_axes[ax]:
+                    mask &= (frac_c[:, ax] >= lo - 1e-4) & (frac_c[:, ax] <= hi + 1e-4)
+            if not np.any(mask):
+                continue
+            if not np.all(mask):
+                kept_f = rep_f[mask]
+                used_v, inv_idx = np.unique(kept_f.reshape(-1), return_inverse=True)
+                rep_v = rep_v[used_v]
+                rep_n = rep_n[used_v]
+                rep_f = inv_idx.astype(np.uint32).reshape((-1, 3))
         tiled = dict(m)
         tiled["vertices"] = np.ascontiguousarray(rep_v, dtype=np.float32)
         tiled["normals"] = np.ascontiguousarray(rep_n, dtype=np.float32)

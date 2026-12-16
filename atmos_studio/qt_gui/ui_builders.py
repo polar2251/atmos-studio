@@ -4096,31 +4096,64 @@ class UiBuildersMixin:
         self.sec_isosurfaces.body_layout.addLayout(iso_l)
         lay.addWidget(self.sec_isosurfaces)
 
-        self.sec_supercell = self._reg_scale(CollapsibleSection("Supercell", expanded=False))
+        self.sec_supercell = self._reg_scale(CollapsibleSection("Boundary / Supercell", expanded=False))
         sup_l = QGridLayout()
         sup_l.setContentsMargins(0, 0, 0, 0)
         sup_l.setSpacing(6)
-        sup_l.addWidget(QLabel("Repeat"), 0, 0)
-        rep_row = QHBoxLayout()
-        rep_row.setContentsMargins(0, 0, 0, 0)
-        rep_row.setSpacing(4)
-        self.spin_rep_x = StyledSpinBox()
-        self.spin_rep_y = StyledSpinBox()
-        self.spin_rep_z = StyledSpinBox()
-        for sp in (self.spin_rep_x, self.spin_rep_y, self.spin_rep_z):
-            sp.setRange(1, 20)
-            sp.setValue(1)
-            sp.setProperty("compact", "true")
-            sp.valueChanged.connect(self._inspect_debounce.start)
-            rep_row.addWidget(sp, 1)
-        sup_l.addLayout(rep_row, 0, 1, 1, 2)
+        sup_l.addWidget(QLabel(""), 0, 0)
+        lbl_bnd_min = QLabel("Min")
+        lbl_bnd_min.setObjectName("MutedLabel")
+        lbl_bnd_min.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl_bnd_max = QLabel("Max")
+        lbl_bnd_max.setObjectName("MutedLabel")
+        lbl_bnd_max.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sup_l.addWidget(lbl_bnd_min, 0, 1)
+        sup_l.addWidget(lbl_bnd_max, 0, 2)
+
+        self.spin_rep_min_x = StyledDoubleSpinBox()
+        self.spin_rep_min_y = StyledDoubleSpinBox()
+        self.spin_rep_min_z = StyledDoubleSpinBox()
+        self.spin_rep_x = StyledDoubleSpinBox()
+        self.spin_rep_y = StyledDoubleSpinBox()
+        self.spin_rep_z = StyledDoubleSpinBox()
+        for row_i, (ax_lbl, sp_min, sp_max) in enumerate(
+            (
+                ("a", self.spin_rep_min_x, self.spin_rep_x),
+                ("b", self.spin_rep_min_y, self.spin_rep_y),
+                ("c", self.spin_rep_min_z, self.spin_rep_z),
+            ),
+            start=1,
+        ):
+            for sp, lo_v, hi_v, def_v in (
+                (sp_min, -20.0, 19.9, 0.0),
+                (sp_max, -19.9, 20.0, 1.0),
+            ):
+                sp.setDecimals(2)
+                sp.setSingleStep(0.1)
+                sp.setRange(lo_v, hi_v)
+                sp.setValue(def_v)
+                sp.setProperty("compact", "true")
+                sp.valueChanged.connect(self._on_boundary_spin_changed)
+            lbl_ax = QLabel(ax_lbl)
+            lbl_ax.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+            sup_l.addWidget(lbl_ax, row_i, 0)
+            sup_l.addWidget(sp_min, row_i, 1)
+            sup_l.addWidget(sp_max, row_i, 2)
+        sup_l.setColumnStretch(0, 0)
+        sup_l.setColumnStretch(1, 1)
+        sup_l.setColumnStretch(2, 1)
 
         self.chk_wrap = self._reg_scale(ToggleSwitch("Wrap PBC"))
         self.chk_wrap.setChecked(True)
         self.chk_wrap.toggled.connect(self._schedule_inspect)
-        sup_l.addWidget(self.chk_wrap, 1, 0, 1, 3)
+        self.btn_reset_boundary = QPushButton("Reset")
+        self.btn_reset_boundary.setProperty("compact", "true")
+        self.btn_reset_boundary.setToolTip("Reset fractional periodic boundary to 0.00 .. 1.00")
+        self.btn_reset_boundary.clicked.connect(self._on_reset_boundary)
+        sup_l.addWidget(self.chk_wrap, 4, 0, 1, 2)
+        sup_l.addWidget(self.btn_reset_boundary, 4, 2)
 
-        sup_l.addWidget(QLabel("Crop Z"), 2, 0)
+        sup_l.addWidget(QLabel("Crop Z"), 5, 0)
         crop_row = QHBoxLayout()
         crop_row.setContentsMargins(0, 0, 0, 0)
         crop_row.setSpacing(4)
@@ -4135,7 +4168,7 @@ class UiBuildersMixin:
         self.entry_crop_z.editingFinished.connect(lambda: self._rebuild_viewport(reset_camera=False, trigger_preview=True))
         crop_row.addWidget(self.combo_crop_z, 1)
         crop_row.addWidget(self.entry_crop_z, 1)
-        sup_l.addLayout(crop_row, 2, 1, 1, 2)
+        sup_l.addLayout(crop_row, 5, 1, 1, 2)
         self.sec_supercell.body_layout.addLayout(sup_l)
         lay.addWidget(self.sec_supercell)
 

@@ -529,7 +529,8 @@ def run_look(
     style_path: Path | None = None,
     save_style: Path | None = None,
     save_view: Path | None = None,
-    replicate: tuple[int, int, int] = (1, 1, 1),
+    replicate: tuple[float, float, float] = (1, 1, 1),
+    boundary: tuple[float, float, float, float, float, float] | None = None,
     index: int | str = -1,
     type_map: str | None = None,
     fmt: str | None = None,
@@ -553,7 +554,8 @@ def run_look(
 
     if (
         in_path.suffix.lower() == ".json"
-        and tuple(replicate) == (1, 1, 1)
+        and all(abs(float(x) - 1.0) <= 1e-9 for x in replicate)
+        and boundary is None
         and not no_wrap
         and not fmt
     ):
@@ -581,6 +583,7 @@ def run_look(
                 replicate=tuple(replicate),
                 wrap=not no_wrap,
                 index=idx_arg,
+                boundary=boundary,
             )
 
     diag = diagnose_structure(neutral) if check else None

@@ -2899,10 +2899,36 @@ class AgentControllerMixin:
                         pts = [pos[i] for i, s in enumerate(syms) if str(s) in el_set and i < len(pos)]
                         if pts:
                             post_center_target = np.mean(np.asarray(pts, dtype=np.float64), axis=0)
-                    if isinstance(act.get("replicate"), (list, tuple)) and len(act["replicate"]) == 3:
+                    if isinstance(act.get("boundary"), (list, tuple)) and len(act["boundary"]) == 6:
+                        bvals = [max(-20.0, min(20.0, float(v))) for v in act["boundary"]]
+                        for sp_min, sp_max, lo_v, hi_v in (
+                            (getattr(self, "spin_rep_min_x", None), self.spin_rep_x, bvals[0], bvals[1]),
+                            (getattr(self, "spin_rep_min_y", None), self.spin_rep_y, bvals[2], bvals[3]),
+                            (getattr(self, "spin_rep_min_z", None), self.spin_rep_z, bvals[4], bvals[5]),
+                        ):
+                            if hi_v <= lo_v:
+                                hi_v = lo_v + 0.1
+                            if sp_min is not None:
+                                sp_min.blockSignals(True)
+                                sp_min.setValue(lo_v)
+                                sp_min.blockSignals(False)
+                            sp_max.blockSignals(True)
+                            sp_max.setValue(hi_v)
+                            sp_max.blockSignals(False)
+                        self._schedule_inspect()
+                    elif isinstance(act.get("replicate"), (list, tuple)) and len(act["replicate"]) == 3:
+                        for sp_min in (
+                            getattr(self, "spin_rep_min_x", None),
+                            getattr(self, "spin_rep_min_y", None),
+                            getattr(self, "spin_rep_min_z", None),
+                        ):
+                            if sp_min is not None:
+                                sp_min.blockSignals(True)
+                                sp_min.setValue(0.0)
+                                sp_min.blockSignals(False)
                         for sp, rv in zip((self.spin_rep_x, self.spin_rep_y, self.spin_rep_z), act["replicate"]):
                             sp.blockSignals(True)
-                            sp.setValue(max(1, min(12, int(rv))))
+                            sp.setValue(max(0.05, min(20.0, float(rv))))
                             sp.blockSignals(False)
                         self._schedule_inspect()
                     if "wrap" in act:

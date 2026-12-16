@@ -2371,6 +2371,94 @@ class TestAtmosStudio(unittest.TestCase):
         with self.assertRaises(ValueError):
             vp.update_frame_positions([[0.0, 0.0, 0.0], [4.5, 0.0, 0.0]], new_cell=np.zeros((3, 2)), rebond=False)
 
+    def test_vesta_fractional_periodic_boundary_replication(self) -> None:
+        """VESTA-style fractional replicate & min..max periodic boundary across convert, CLI, isosurfaces, agent, and GUI."""
+        from ase.build import bulk
+        from atmos_studio.convert import atoms_to_neutral_dict, convert_file, transform_neutral_dict
+        from atmos_studio.core import (
+            GuiRenderConfig,
+            build_render_cli_args,
+            decode_isosurface_mesh_payload,
+            encode_isosurface_mesh_payload,
+            tile_isosurface_meshes,
+            validate_gui_config,
+        )
+        from atmos_studio.core.agent_client import translate_cli_to_actions, validate_ai_actions_payload
+
+        cu = bulk("Cu", "fcc", a=3.6, cubic=True)  # 4 atoms: (0,0,0), (0,0.5,0.5), (0.5,0,0.5), (0.5,0.5,0)
+        base = atoms_to_neutral_dict(cu, replicate=(1, 1, 1))
+        base["site_labels"] = ["corner", "face_yz", "face_xz", "face_xy"]
+        base["forces"] = [[0.1, 0.0, 0.0], [0.0, 0.2, 0.0], [0.0, 0.0, 0.3], [0.4, 0.0, 0.0]]
+        base["atom_colors"] = {"0": "#2B8C9E"}
+
+        # 1. Exact integer supercell stays identical (16 atoms, scaled 2a x 2b x 1c cell, pbc preserved)
+        rep_int = transform_neutral_dict(base, replicate=(2, 2, 1))
+        self.assertEqual(len(rep_int["symbols"]), 16)
+        self.assertAlmostEqual(rep_int["cell"][0][0], 7.2, places=6)
+        self.assertEqual(rep_int["pbc"], [True, True, True])
+
+        # 2. VESTA [-0.1..1.1]^3 on cubic FCC -> exact 14 atoms (8 corners + 6 face centers), unit cell preserved
+        rep_vesta = transform_neutral_dict(base, boundary=(-0.1, 1.1, -0.1, 1.1, -0.1, 1.1))
+        self.assertEqual(len(rep_vesta["symbols"]), 14)
+        self.assertAlmostEqual(rep_vesta["cell"][0][0], 3.6, places=6)
+        self.assertEqual(rep_vesta["pbc"], [False, False, False])
+        self.assertEqual(rep_vesta["site_labels"].count("corner"), 8)
+        self.assertEqual(len(rep_vesta["forces"]), 14)
+        self.assertEqual(len(rep_vesta["atom_colors"]), 8)
+
+        # 3. Fractional replicate (1.5, 1.0, 1.0) & sub-cell (0.5, 1.0, 1.0) via atoms_to_neutral_dict
+        rep_frac = atoms_to_neutral_dict(cu, replicate=(1.5, 1.0, 1.0))
+        # (0,0,0) -> x=0, 1; (0,0.5,0.5) -> x=0, 1; (0.5,0,0.5) -> x=0.5, 1.5; (0.5,0.5,0) -> x=0.5, 1.5 => 8 atoms
+        self.assertEqual(len(rep_frac["symbols"]), 8)
+        self.assertAlmostEqual(rep_frac["cell"][0][0], 3.6, places=6)
+        self.assertEqual(rep_frac["pbc"], [False, True, True])
+
+        rep_sub = atoms_to_neutral_dict(cu, replicate=(0.4, 1.0, 1.0))
+        self.assertEqual(len(rep_sub["symbols"]), 2)  # only x=0.0 atoms
+
+        # 4. Fractional isosurface mesh tiling + clipping
+        tri_mesh = encode_isosurface_mesh_payload(
+            {
+                "vertices": np.array([[0.2, 0.5, 0.5], [0.4, 0.5, 0.5], [0.3, 0.7, 0.5]], dtype=np.float32) * 3.6,
+                "normals": np.array([[0.0, 0.0, 1.0]] * 3, dtype=np.float32),
+                "faces": np.array([[0, 1, 2]], dtype=np.uint32),
+                "isovalue": 0.01,
+                "sign": 1,
+                "color": "#2B8C9E",
+                "alpha": 0.5,
+            }
+        )
+        tiled = tile_isosurface_meshes([tri_mesh], np.diag([3.6, 3.6, 3.6]), boundary=((0.0, 1.5), (0.0, 1.0), (0.0, 1.0)))
+        self.assertEqual(len(tiled), 1)
+        dec = decode_isosurface_mesh_payload(tiled[0])
+        self.assertEqual(dec["faces"].shape[0], 2)  # both x=0.3 and x=1.3 centroids lie in [0, 1.5]
+
+        # 5. CLI args, config validation, and agent CLI translation
+        with tempfile.TemporaryDirectory() as td:
+            in_json = Path(td) / "cu.json"
+            out_json = Path(td) / "cu_frac.json"
+            in_json.write_text(json.dumps(base), encoding="utf-8")
+            res = convert_file(in_json, out_json, replicate=(1.5, 1.0, 1.0))
+            self.assertEqual(len(res["symbols"]), 8)
+
+            cfg = GuiRenderConfig(input_path=str(in_json), replicate=(1.5, 1.5, 1.0), boundary=(-0.1, 1.1, 0.0, 1.5, 0.0, 1.0))
+            validate_gui_config(cfg)
+            cli_args = build_render_cli_args(cfg)
+            self.assertIn("--boundary", cli_args)
+            self.assertIn("1.5", cli_args)
+
+        acts = translate_cli_to_actions("atmos render x.cif --replicate 1.5 1.5 1 --boundary -0.1 1.1 -0.1 1.1 0 1")
+        validate_ai_actions_payload(acts)
+        cam = [a for a in acts if a.get("action") == "set_camera"][0]
+        self.assertEqual(cam["replicate"], [1.5, 1.5, 1.0])
+        self.assertEqual(cam["boundary"], [-0.1, 1.1, -0.1, 1.1, 0.0, 1.0])
+
+        # 6. Invalid bounds fail fast
+        with self.assertRaises(ValueError):
+            transform_neutral_dict(base, replicate=(0.0, 1.0, 1.0))
+        with self.assertRaises(ValueError):
+            transform_neutral_dict(base, boundary=(1.0, 0.5, 0.0, 1.0, 0.0, 1.0))
+
 
 if __name__ == "__main__":
     unittest.main()
