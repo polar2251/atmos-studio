@@ -421,11 +421,18 @@ class SceneControllerMixin:
             out_json.write_text(json.dumps(fallback[sample_key]), encoding="utf-8")
             target = out_json
 
-        for sp_name in ("spin_rep_x", "spin_rep_y", "spin_rep_z"):
+        for sp_name, def_v in (
+            ("spin_rep_min_x", 0.0),
+            ("spin_rep_min_y", 0.0),
+            ("spin_rep_min_z", 0.0),
+            ("spin_rep_x", 1.0),
+            ("spin_rep_y", 1.0),
+            ("spin_rep_z", 1.0),
+        ):
             sp = getattr(self, sp_name, None)
             if sp is not None:
                 sp.blockSignals(True)
-                sp.setValue(1)
+                sp.setValue(def_v)
                 sp.blockSignals(False)
         if hasattr(self, "chk_wrap"):
             self.chk_wrap.blockSignals(True)
@@ -537,6 +544,70 @@ class SceneControllerMixin:
         if hasattr(self, "_sync_collapsible_badges"):
             self._sync_collapsible_badges()
 
+    def _current_boundary_and_replicate(
+        self,
+    ) -> tuple[tuple[float, float, float], tuple[float, float, float, float, float, float] | None]:
+        """Return ``(replicate, boundary)`` from the Boundary/Supercell spinboxes."""
+        mn_x = float(self.spin_rep_min_x.value()) if hasattr(self, "spin_rep_min_x") else 0.0
+        mn_y = float(self.spin_rep_min_y.value()) if hasattr(self, "spin_rep_min_y") else 0.0
+        mn_z = float(self.spin_rep_min_z.value()) if hasattr(self, "spin_rep_min_z") else 0.0
+        mx_x = float(self.spin_rep_x.value()) if hasattr(self, "spin_rep_x") else 1.0
+        mx_y = float(self.spin_rep_y.value()) if hasattr(self, "spin_rep_y") else 1.0
+        mx_z = float(self.spin_rep_z.value()) if hasattr(self, "spin_rep_z") else 1.0
+        if mx_x <= mn_x:
+            mx_x = mn_x + 0.05
+        if mx_y <= mn_y:
+            mx_y = mn_y + 0.05
+        if mx_z <= mn_z:
+            mx_z = mn_z + 0.05
+        if abs(mn_x) <= 1e-6 and abs(mn_y) <= 1e-6 and abs(mn_z) <= 1e-6:
+            return ((mx_x, mx_y, mx_z), None)
+        return (
+            (max(0.05, mx_x - mn_x), max(0.05, mx_y - mn_y), max(0.05, mx_z - mn_z)),
+            (mn_x, mx_x, mn_y, mx_y, mn_z, mx_z),
+        )
+
+    def _on_boundary_spin_changed(self, _val: float = 0.0) -> None:
+        """Keep per-axis min < max while editing fractional boundaries and debounce reload."""
+        sender = self.sender() if hasattr(self, "sender") else None
+        pairs = (
+            (getattr(self, "spin_rep_min_x", None), getattr(self, "spin_rep_x", None)),
+            (getattr(self, "spin_rep_min_y", None), getattr(self, "spin_rep_y", None)),
+            (getattr(self, "spin_rep_min_z", None), getattr(self, "spin_rep_z", None)),
+        )
+        for sp_min, sp_max in pairs:
+            if sp_min is None or sp_max is None:
+                continue
+            lo = float(sp_min.value())
+            hi = float(sp_max.value())
+            if lo >= hi - 1e-4:
+                if sender is sp_min:
+                    sp_max.blockSignals(True)
+                    sp_max.setValue(min(float(sp_max.maximum()), round(lo + 0.1, 2)))
+                    sp_max.blockSignals(False)
+                else:
+                    sp_min.blockSignals(True)
+                    sp_min.setValue(max(float(sp_min.minimum()), round(hi - 0.1, 2)))
+                    sp_min.blockSignals(False)
+        self._inspect_debounce.start()
+
+    def _on_reset_boundary(self) -> None:
+        """Reset all periodic boundary limits to default [0.00, 1.00]."""
+        for sp_name, def_v in (
+            ("spin_rep_min_x", 0.0),
+            ("spin_rep_min_y", 0.0),
+            ("spin_rep_min_z", 0.0),
+            ("spin_rep_x", 1.0),
+            ("spin_rep_y", 1.0),
+            ("spin_rep_z", 1.0),
+        ):
+            sp = getattr(self, sp_name, None)
+            if sp is not None:
+                sp.blockSignals(True)
+                sp.setValue(def_v)
+                sp.blockSignals(False)
+        self._schedule_inspect()
+
     def _sync_collapsible_badges(self) -> None:
         """Update compact active status pills on all CollapsibleSection headers so hidden active states stay visible."""
         if hasattr(self, "sec_slicing"):
@@ -569,12 +640,13 @@ class SceneControllerMixin:
                 self.sec_isosurfaces.set_active_badge(None)
 
         if hasattr(self, "sec_supercell"):
-            rx = int(self.spin_rep_x.value()) if hasattr(self, "spin_rep_x") else 1
-            ry = int(self.spin_rep_y.value()) if hasattr(self, "spin_rep_y") else 1
-            rz = int(self.spin_rep_z.value()) if hasattr(self, "spin_rep_z") else 1
+            rep, bnd = self._current_boundary_and_replicate()
             crop = self.combo_crop_z.currentText().strip().lower() if hasattr(self, "combo_crop_z") else "none"
-            if rx > 1 or ry > 1 or rz > 1:
-                self.sec_supercell.set_active_badge(f"{rx}×{ry}×{rz}")
+            if bnd is not None:
+                self.sec_supercell.set_active_badge("Boundary")
+            elif any(abs(v - 1.0) > 1e-4 for v in rep):
+                fmt_v = lambda v: str(int(round(v))) if abs(v - round(v)) <= 1e-4 else f"{v:g}"
+                self.sec_supercell.set_active_badge(f"{fmt_v(rep[0])}×{fmt_v(rep[1])}×{fmt_v(rep[2])}")
             elif crop != "none":
                 self.sec_supercell.set_active_badge("Crop Z")
             else:
@@ -630,7 +702,7 @@ class SceneControllerMixin:
             self.status_toast.show()
             self.status_toast.raise_()
             self._reposition_canvas_overlays()
-        rep = (int(self.spin_rep_x.value()), int(self.spin_rep_y.value()), int(self.spin_rep_z.value()))
+        rep, bnd = self._current_boundary_and_replicate()
         wrap = bool(self.chk_wrap.isChecked())
         type_map_txt = self.entry_type_map.text().strip() or None if hasattr(self, "entry_type_map") else None
 
@@ -643,7 +715,7 @@ class SceneControllerMixin:
                 from collections import Counter
                 from atmos_studio.convert import read_structure_frames
 
-                frames = read_structure_frames(p, type_map=type_map_txt, replicate=rep, wrap=wrap)
+                frames = read_structure_frames(p, type_map=type_map_txt, replicate=rep, wrap=wrap, boundary=bnd)
                 if frames:
                     f0 = frames[0]
                     syms0 = f0.get("symbols", [])
@@ -2341,13 +2413,20 @@ class SceneControllerMixin:
         else:
             raw_meshes = extract_isosurfaces_from_grid(grid, cfg)
             encoded = [encode_isosurface_mesh_payload(m) for m in raw_meshes]
-            rep = (
-                int(self.spin_rep_x.value()) if hasattr(self, "spin_rep_x") else 1,
-                int(self.spin_rep_y.value()) if hasattr(self, "spin_rep_y") else 1,
-                int(self.spin_rep_z.value()) if hasattr(self, "spin_rep_z") else 1,
-            )
-            if rep != (1, 1, 1) and bool(self._structure_cache.get("has_cell", False)):
-                encoded = tile_isosurface_meshes(encoded, grid.cell, rep)
+            rep, bnd = self._current_boundary_and_replicate()
+            if (bnd is not None or any(abs(v - 1.0) > 1e-6 for v in rep)) and bool(self._structure_cache.get("has_cell", False)):
+                bnd_3d = (
+                    ((bnd[0], bnd[1]), (bnd[2], bnd[3]), (bnd[4], bnd[5]))
+                    if bnd is not None
+                    else None
+                )
+                encoded = tile_isosurface_meshes(
+                    encoded,
+                    grid.cell,
+                    replicate=rep,
+                    boundary=bnd_3d,
+                    origin=getattr(grid, "origin", None),
+                )
         self._structure_cache["isosurfaces"] = encoded
         self._structure_cache["volumetric"] = grid.to_summary_dict(
             channel=cfg.get("source"),

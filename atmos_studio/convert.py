@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
@@ -654,24 +655,74 @@ def read_structure(
     return atoms
 
 
+BoundaryRange3D = tuple[tuple[float, float], tuple[float, float], tuple[float, float]]
+
+
+def normalize_boundary_spec(
+    replicate: tuple[float, float, float] | Sequence[float] = (1, 1, 1),
+    boundary: BoundaryRange3D | Sequence[float] | Sequence[Sequence[float]] | None = None,
+) -> BoundaryRange3D:
+    """Normalize ``replicate`` (int/float) or VESTA-style fractional ``boundary`` into ``((xmin, xmax), (ymin, ymax), (zmin, zmax))``."""
+    if boundary is not None:
+        raw = list(boundary)
+        if len(raw) == 6 and not isinstance(raw[0], (list, tuple)):
+            pairs = [
+                (float(raw[0]), float(raw[1])),
+                (float(raw[2]), float(raw[3])),
+                (float(raw[4]), float(raw[5])),
+            ]
+        elif len(raw) == 3 and all(isinstance(p, (list, tuple)) and len(p) == 2 for p in raw):
+            pairs = [(float(p[0]), float(p[1])) for p in raw]
+        else:
+            raise ValueError(f"Boundary must be 6 floats or 3 (min, max) pairs, got {boundary!r}")
+        for ax, (lo, hi) in enumerate(pairs):
+            if not (math.isfinite(lo) and math.isfinite(hi)) or hi <= lo:
+                raise ValueError(f"Boundary axis {ax} requires finite min < max, got ({lo}, {hi})")
+        return (pairs[0], pairs[1], pairs[2])
+
+    rep_vals = [float(x) for x in replicate]
+    if len(rep_vals) != 3:
+        raise ValueError(f"Replication counts must have 3 elements, got {replicate!r}")
+    for rv in rep_vals:
+        if not math.isfinite(rv) or rv <= 0.0:
+            raise ValueError(f"Replication counts must be > 0, got {replicate!r}")
+    return ((0.0, rep_vals[0]), (0.0, rep_vals[1]), (0.0, rep_vals[2]))
+
+
+def is_identity_boundary(bounds: BoundaryRange3D) -> bool:
+    """Return True when fractional boundary is the default unit cell ``[0, 1]^3``."""
+    return all(abs(lo) <= 1e-9 and abs(hi - 1.0) <= 1e-9 for lo, hi in bounds)
+
+
+def is_integer_supercell_boundary(bounds: BoundaryRange3D) -> tuple[int, int, int] | None:
+    """Return ``(rx, ry, rz)`` if ``bounds`` is an exact ``[0, rx] x [0, ry] x [0, rz]`` integer supercell."""
+    ints: list[int] = []
+    for lo, hi in bounds:
+        if abs(lo) > 1e-9 or hi < 1.0 - 1e-9 or abs(hi - round(hi)) > 1e-9:
+            return None
+        ints.append(int(round(hi)))
+    return (ints[0], ints[1], ints[2])
+
+
 def atoms_to_neutral_dict(
     atoms,
     source: str = "",
-    replicate: tuple[int, int, int] = (1, 1, 1),
+    replicate: tuple[float, float, int | float] = (1, 1, 1),
     wrap: bool = True,
     vector_sources: list[str] | tuple[str, ...] | None = None,
     crop_z: tuple[float, float] | None = None,
+    boundary: BoundaryRange3D | Sequence[float] | None = None,
 ) -> dict[str, Any]:
     """Convert an ``ase.Atoms`` instance to a neutral JSON-serializable dictionary."""
+    bounds = normalize_boundary_spec(replicate=replicate, boundary=boundary)
+    int_rep = is_integer_supercell_boundary(bounds)
+    use_fractional_post = (int_rep is None)
+
     base_site_labels = _extract_site_labels_before_repeat(atoms)
     base_colors = _extract_colors_before_repeat(atoms)
     base_vectors = _extract_vectors_before_repeat(atoms, vector_sources=vector_sources)
 
     work = atoms.copy()
-    rx, ry, rz = (int(replicate[0]), int(replicate[1]), int(replicate[2]))
-    if rx < 1 or ry < 1 or rz < 1:
-        raise ValueError(f"Replication counts must be >= 1, got {replicate}")
-
     has_cell = bool(work.cell.rank == 3)
     pbc_flags = [bool(p) for p in work.pbc]
     if wrap and has_cell and any(pbc_flags):
@@ -680,7 +731,8 @@ def atoms_to_neutral_dict(
     site_labels = list(base_site_labels) if base_site_labels is not None else None
     colors = list(base_colors) if base_colors is not None else None
     vectors = {k: [list(row) for row in rows] for k, rows in base_vectors.items()}
-    if (rx, ry, rz) != (1, 1, 1):
+    if not use_fractional_post and int_rep is not None and int_rep != (1, 1, 1):
+        rx, ry, rz = int_rep
         if not has_cell:
             raise ValueError("Cannot replicate a non-periodic structure without a 3D cell.")
         n_base = len(work)
@@ -742,6 +794,15 @@ def atoms_to_neutral_dict(
                 payload["magmoms"] = [list(r) for r in aligned_vectors["magmoms"]]
     if energy_ev is not None:
         payload["energy_ev"] = energy_ev
+    if use_fractional_post:
+        payload = transform_neutral_dict(
+            payload,
+            boundary=bounds,
+            wrap=False,
+            strict_nonperiodic_replicate=True,
+            crop_z=crop_z,
+        )
+        return payload
     if crop_z is not None:
         payload = slice_neutral_dict(payload, crop_z=crop_z)
     return payload
@@ -749,15 +810,15 @@ def atoms_to_neutral_dict(
 
 def transform_neutral_dict(
     payload: dict[str, Any],
-    replicate: tuple[int, int, int] = (1, 1, 1),
+    replicate: tuple[float, float, float] = (1, 1, 1),
     wrap: bool = True,
     strict_nonperiodic_replicate: bool = True,
     crop_z: tuple[float, float] | None = None,
+    boundary: BoundaryRange3D | Sequence[float] | None = None,
 ) -> dict[str, Any]:
-    """Apply axis-wise periodic wrapping and supercell replication directly to a neutral dict."""
-    rx, ry, rz = (int(replicate[0]), int(replicate[1]), int(replicate[2]))
-    if rx < 1 or ry < 1 or rz < 1:
-        raise ValueError(f"Replication counts must be >= 1, got {replicate}")
+    """Apply axis-wise periodic wrapping and integer or VESTA-style fractional periodic replication."""
+    bounds = normalize_boundary_spec(replicate=replicate, boundary=boundary)
+    int_rep = is_integer_supercell_boundary(bounds)
 
     out = dict(payload)
     symbols = list(out.get("symbols", []))
@@ -820,11 +881,12 @@ def transform_neutral_dict(
                 frac[:, axis] = np.mod(frac[:, axis], 1.0)
         pos_arr = origin_arr + frac @ cell_mat
 
-    if (rx, ry, rz) != (1, 1, 1):
+    if not is_identity_boundary(bounds):
         if not has_cell or abs(det) <= 1e-12:
             if strict_nonperiodic_replicate:
                 raise ValueError("Cannot replicate a non-periodic structure without a 3D cell.")
-        else:
+        elif int_rep is not None:
+            rx, ry, rz = int_rep
             orig_cell_mat = cell_mat.copy()
             shifts = [
                 ix * cell_mat[0] + iy * cell_mat[1] + iz * cell_mat[2]
@@ -894,6 +956,126 @@ def transform_neutral_dict(
                 vol_m = dict(out["volumetric"])
                 vol_m["replicated"] = [rx, ry, rz]
                 out["volumetric"] = vol_m
+        else:
+            # VESTA-style fractional / shifted periodic boundary replication
+            orig_cell_mat = cell_mat.copy()
+            eps = 1e-6
+            if len(pos_arr) > 0:
+                frac0 = np.linalg.solve(orig_cell_mat.T, (pos_arr - origin_arr).T).T
+                shift_axes: list[range] = []
+                filter_axes: list[tuple[int, float, float] | None] = []
+                for ax, (lo, hi) in enumerate(bounds):
+                    is_ident = abs(lo) <= 1e-9 and abs(hi - 1.0) <= 1e-9
+                    is_int_pos = abs(lo) <= 1e-9 and hi >= 1.0 - 1e-9 and abs(hi - round(hi)) <= 1e-9
+                    if is_ident:
+                        shift_axes.append(range(0, 1))
+                        filter_axes.append(None)
+                    elif is_int_pos:
+                        shift_axes.append(range(0, int(round(hi))))
+                        filter_axes.append(None)
+                    else:
+                        f_min = float(np.min(frac0[:, ax]))
+                        f_max = float(np.max(frac0[:, ax]))
+                        k_lo = int(math.floor(lo - eps - f_max))
+                        k_hi = int(math.ceil(hi + eps - f_min))
+                        shift_axes.append(range(k_lo, k_hi + 1))
+                        filter_axes.append((ax, lo, hi))
+
+                kept_idx_blocks: list[np.ndarray] = []
+                kept_pos_blocks: list[np.ndarray] = []
+                base_indices = np.arange(n_orig, dtype=np.int64)
+                for ix in shift_axes[0]:
+                    for iy in shift_axes[1]:
+                        for iz in shift_axes[2]:
+                            f_sh = frac0 + np.array([ix, iy, iz], dtype=float)
+                            mask = np.ones(n_orig, dtype=bool)
+                            for fspec in filter_axes:
+                                if fspec is not None:
+                                    ax, lo, hi = fspec
+                                    mask &= (f_sh[:, ax] >= lo - eps) & (f_sh[:, ax] <= hi + eps)
+                            if np.any(mask):
+                                kept_idx_blocks.append(base_indices[mask])
+                                kept_pos_blocks.append(origin_arr + f_sh[mask] @ orig_cell_mat)
+
+                if kept_idx_blocks:
+                    kept_idx = np.concatenate(kept_idx_blocks)
+                    pos_arr = np.vstack(kept_pos_blocks)
+                else:
+                    kept_idx = np.zeros(0, dtype=np.int64)
+                    pos_arr = np.zeros((0, 3), dtype=float)
+                kept_list = [int(k) for k in kept_idx]
+                symbols = [symbols[k] for k in kept_list]
+            else:
+                kept_list = []
+
+            # VESTA convention: keep the unit cell wireframe unstretched, disable PBC on active axes
+            # so distance measurements between periodic images stay true Euclidean distances.
+            for ax, (lo, hi) in enumerate(bounds):
+                if abs(lo) > 1e-9 or abs(hi - 1.0) > 1e-9:
+                    pbc_flags[ax] = False
+
+            rep_top_keys = [
+                "alphas",
+                "radius_scales",
+                "colors",
+                "site_labels",
+                "forces",
+                "magmoms",
+                "momenta",
+                "displacement",
+                "initial_magmoms",
+            ]
+            for vk in canon_vectors.keys():
+                if vk not in rep_top_keys and vk not in _NEUTRAL_NON_VECTOR_TOP_KEYS:
+                    rep_top_keys.append(vk)
+            for list_key in rep_top_keys:
+                raw_list = out.get(list_key)
+                if isinstance(raw_list, list) and len(raw_list) == n_orig:
+                    out[list_key] = [
+                        list(raw_list[k]) if isinstance(raw_list[k], list) else raw_list[k]
+                        for k in kept_list
+                    ]
+            for map_key in ("atom_colors", "atom_materials", "atom_styles"):
+                raw_map = out.get(map_key)
+                if isinstance(raw_map, (list, tuple)) and len(raw_map) == n_orig:
+                    out[map_key] = [
+                        copy.deepcopy(raw_map[k]) if isinstance(raw_map[k], (list, dict)) else raw_map[k]
+                        for k in kept_list
+                    ]
+                elif isinstance(raw_map, dict):
+                    remapped_map = {}
+                    norm_src: dict[int, Any] = {}
+                    for k_idx, val in raw_map.items():
+                        try:
+                            oi = int(k_idx)
+                        except (TypeError, ValueError):
+                            continue
+                        if 0 <= oi < n_orig:
+                            norm_src[oi] = val
+                    for new_i, oi in enumerate(kept_list):
+                        if oi in norm_src:
+                            remapped_map[str(new_i)] = copy.deepcopy(norm_src[oi])
+                    out[map_key] = remapped_map
+            if canon_vectors:
+                out["vectors"] = {
+                    vk: [list(v_rows[k]) for k in kept_list]
+                    for vk, v_rows in canon_vectors.items()
+                }
+                if "forces" in out["vectors"]:
+                    out["forces"] = [list(r) for r in out["vectors"]["forces"]]
+                if "magmoms" in out["vectors"]:
+                    out["magmoms"] = [list(r) for r in out["vectors"]["magmoms"]]
+            if isinstance(out.get("isosurfaces"), list) and out["isosurfaces"]:
+                out["isosurfaces"] = tile_isosurface_meshes(
+                    out["isosurfaces"],
+                    orig_cell_mat,
+                    boundary=bounds,
+                    origin=origin_arr,
+                )
+            if isinstance(out.get("volumetric"), dict):
+                vol_m = dict(out["volumetric"])
+                vol_m["boundary"] = [[lo, hi] for lo, hi in bounds]
+                out["volumetric"] = vol_m
 
     out["symbols"] = symbols
     out["positions"] = [[float(x), float(y), float(z)] for x, y, z in pos_arr]
@@ -921,10 +1103,11 @@ def volumetric_grid_to_neutral_dict(
     grid,
     *,
     source: str = "",
-    replicate: tuple[int, int, int] = (1, 1, 1),
+    replicate: tuple[float, float, float] = (1, 1, 1),
     wrap: bool = True,
     crop_z: tuple[float, float] | None = None,
     iso_spec: dict[str, Any] | None = None,
+    boundary: BoundaryRange3D | Sequence[float] | None = None,
 ) -> dict[str, Any]:
     """Convert a ``VolumetricGrid`` into a neutral JSON v1.0 dict (without raw 3D grid data)."""
     has_cell = bool(abs(float(np.linalg.det(grid.cell))) > 1e-12)
@@ -951,6 +1134,7 @@ def volumetric_grid_to_neutral_dict(
         wrap=wrap,
         strict_nonperiodic_replicate=True,
         crop_z=crop_z,
+        boundary=boundary,
     )
 
 
@@ -960,8 +1144,9 @@ def attach_volumetric_isosurface_to_payload(
     grid=None,
     iso_path: Path | str | None = None,
     iso_spec: dict[str, Any] | list[dict[str, Any]] | None = None,
-    replicate: tuple[int, int, int] = (1, 1, 1),
+    replicate: tuple[float, float, float] = (1, 1, 1),
     crop_z: tuple[float, float] | None = None,
+    boundary: BoundaryRange3D | Sequence[float] | None = None,
 ) -> dict[str, Any]:
     """Extract and attach compact isosurface meshes (and metadata) onto a neutral structure dict."""
     out = dict(payload)
@@ -1005,11 +1190,17 @@ def attach_volumetric_isosurface_to_payload(
     if first_meta is not None:
         out["volumetric"] = first_meta
     if encoded_meshes:
-        rx, ry, rz = (int(replicate[0]), int(replicate[1]), int(replicate[2]))
-        if (rx, ry, rz) != (1, 1, 1) and bool(out.get("has_cell", False)):
+        bounds = normalize_boundary_spec(replicate=replicate, boundary=boundary)
+        if not is_identity_boundary(bounds) and bool(out.get("has_cell", False)):
             cell_mat = np.asarray(out.get("cell", [[0.0] * 3] * 3), dtype=np.float64).reshape((3, 3))
-            base_cell = np.array([cell_mat[0] / rx, cell_mat[1] / ry, cell_mat[2] / rz], dtype=np.float64)
-            encoded_meshes = tile_isosurface_meshes(encoded_meshes, base_cell, (rx, ry, rz))
+            int_rep = is_integer_supercell_boundary(bounds)
+            if int_rep is not None:
+                rx, ry, rz = int_rep
+                base_cell = np.array([cell_mat[0] / rx, cell_mat[1] / ry, cell_mat[2] / rz], dtype=np.float64)
+                encoded_meshes = tile_isosurface_meshes(encoded_meshes, base_cell, (rx, ry, rz))
+            else:
+                orig_vec = np.asarray(out.get("origin", [0.0, 0.0, 0.0]), dtype=np.float64).reshape((3,))
+                encoded_meshes = tile_isosurface_meshes(encoded_meshes, cell_mat, boundary=bounds, origin=orig_vec)
         out["isosurfaces"] = encoded_meshes
         if crop_z is not None:
             out = slice_neutral_dict(out, crop_z=crop_z)
@@ -1023,8 +1214,9 @@ def read_structure_frames(
     fmt: str | None = None,
     type_map: str | list[str] | None = None,
     lammps_style: str | None = None,
-    replicate: tuple[int, int, int] = (1, 1, 1),
+    replicate: tuple[float, float, float] = (1, 1, 1),
     wrap: bool = True,
+    boundary: BoundaryRange3D | Sequence[float] | None = None,
 ) -> list[dict[str, Any]]:
     """Read single or multi-frame trajectory files into a list of neutral structure dicts."""
     if input_path.suffix.lower() == ".json" and fmt is None:
@@ -1036,6 +1228,7 @@ def read_structure_frames(
                 replicate=replicate,
                 wrap=wrap,
                 strict_nonperiodic_replicate=False,
+                boundary=boundary,
             )
             for item in items
         ]
@@ -1043,8 +1236,18 @@ def read_structure_frames(
     if _is_volumetric_input(input_path, fmt):
         vfmt = infer_volumetric_format(input_path, fmt=fmt)
         grid = load_volumetric_grid(input_path, fmt=vfmt)
-        eff_rep = replicate if abs(float(np.linalg.det(grid.cell))) > 1e-12 else (1, 1, 1)
-        return [volumetric_grid_to_neutral_dict(grid, source=str(input_path), replicate=eff_rep, wrap=wrap)]
+        has_3d = abs(float(np.linalg.det(grid.cell))) > 1e-12
+        eff_rep = replicate if has_3d else (1, 1, 1)
+        eff_bnd = boundary if has_3d else None
+        return [
+            volumetric_grid_to_neutral_dict(
+                grid,
+                source=str(input_path),
+                replicate=eff_rep,
+                wrap=wrap,
+                boundary=eff_bnd,
+            )
+        ]
 
     frames = read_structure(
         input_path=input_path,
@@ -1056,8 +1259,18 @@ def read_structure_frames(
     atoms_list = frames if isinstance(frames, list) else [frames]
     out: list[dict[str, Any]] = []
     for atoms in atoms_list:
-        eff_rep = replicate if atoms.cell.rank == 3 else (1, 1, 1)
-        out.append(atoms_to_neutral_dict(atoms, source=str(input_path), replicate=eff_rep, wrap=wrap))
+        has_3d = atoms.cell.rank == 3
+        eff_rep = replicate if has_3d else (1, 1, 1)
+        eff_bnd = boundary if has_3d else None
+        out.append(
+            atoms_to_neutral_dict(
+                atoms,
+                source=str(input_path),
+                replicate=eff_rep,
+                wrap=wrap,
+                boundary=eff_bnd,
+            )
+        )
     return out
 
 
@@ -1067,9 +1280,10 @@ def convert_file(
     fmt: str | None = None,
     type_map: str | list[str] | None = None,
     lammps_style: str | None = None,
-    replicate: tuple[int, int, int] = (1, 1, 1),
+    replicate: tuple[float, float, float] = (1, 1, 1),
     wrap: bool = True,
     index: int | str = -1,
+    boundary: BoundaryRange3D | Sequence[float] | None = None,
 ) -> dict[str, Any]:
     """Read structure file via ASE (or volumetric grid / neutral JSON) and write neutral JSON to ``output_json``."""
     if input_path.suffix.lower() == ".json" and fmt is None:
@@ -1086,6 +1300,7 @@ def convert_file(
             replicate=replicate,
             wrap=wrap,
             strict_nonperiodic_replicate=True,
+            boundary=boundary,
         )
         output_json.parent.mkdir(parents=True, exist_ok=True)
         output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -1094,7 +1309,13 @@ def convert_file(
     if _is_volumetric_input(input_path, fmt):
         vfmt = infer_volumetric_format(input_path, fmt=fmt)
         grid = load_volumetric_grid(input_path, fmt=vfmt)
-        payload = volumetric_grid_to_neutral_dict(grid, source=str(input_path), replicate=replicate, wrap=wrap)
+        payload = volumetric_grid_to_neutral_dict(
+            grid,
+            source=str(input_path),
+            replicate=replicate,
+            wrap=wrap,
+            boundary=boundary,
+        )
         output_json.parent.mkdir(parents=True, exist_ok=True)
         output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         return payload
@@ -1111,6 +1332,7 @@ def convert_file(
         source=str(input_path),
         replicate=replicate,
         wrap=wrap,
+        boundary=boundary,
     )
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -1124,7 +1346,15 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--format", dest="fmt", default=None, help="Explicit ASE format override")
     parser.add_argument("--type-map", default=None, help="LAMMPS type map, e.g. '1:Al,2:C,3:H' or 'Al,C,H'")
     parser.add_argument("--lammps-style", default=None, help="LAMMPS atom_style override (atomic, molecular, full)")
-    parser.add_argument("--replicate", nargs=3, type=int, default=[1, 1, 1], metavar=("NX", "NY", "NZ"))
+    parser.add_argument("--replicate", nargs=3, type=float, default=[1.0, 1.0, 1.0], metavar=("NX", "NY", "NZ"))
+    parser.add_argument(
+        "--boundary",
+        nargs=6,
+        type=float,
+        default=None,
+        metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"),
+        help="VESTA-style fractional periodic boundary limits along a, b, c",
+    )
     parser.add_argument("--no-wrap", action="store_true", help="Disable wrapping atoms into the unit cell")
     parser.add_argument("--index", default="-1", help="ASE frame index (default: -1)")
     args = parser.parse_args(argv)
@@ -1139,6 +1369,7 @@ def main(argv: list[str] | None = None) -> None:
         replicate=tuple(args.replicate),
         wrap=not args.no_wrap,
         index=idx,
+        boundary=tuple(args.boundary) if args.boundary is not None else None,
     )
 
 

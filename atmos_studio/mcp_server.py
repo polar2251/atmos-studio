@@ -74,7 +74,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "path": {"type": "string"},
                 "check": {"type": "boolean", "default": True},
-                "replicate": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3},
+                "replicate": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
                 "index": {"type": "integer", "default": -1},
                 "include_selection": {"type": "boolean", "default": False},
                 "include_semantics": {"type": "boolean", "default": False},
@@ -226,13 +226,19 @@ def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
     in_path = _resolve_existing_file(args.get("path"), "path")
     rep_raw = args.get("replicate")
     replicate = (
-        (int(rep_raw[0]), int(rep_raw[1]), int(rep_raw[2]))
+        (float(rep_raw[0]), float(rep_raw[1]), float(rep_raw[2]))
         if isinstance(rep_raw, list) and len(rep_raw) == 3
-        else (1, 1, 1)
+        else (1.0, 1.0, 1.0)
+    )
+    bnd_raw = args.get("boundary")
+    boundary = (
+        tuple(float(x) for x in bnd_raw)
+        if isinstance(bnd_raw, list) and len(bnd_raw) == 6
+        else None
     )
     index = int(args.get("index", -1))
 
-    if in_path.suffix.lower() == ".json" and replicate == (1, 1, 1):
+    if in_path.suffix.lower() == ".json" and all(abs(x - 1.0) <= 1e-9 for x in replicate) and boundary is None:
         loaded = json.loads(in_path.read_text(encoding="utf-8"))
         if isinstance(loaded, list):
             if not loaded:
@@ -244,7 +250,7 @@ def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
             raise ValueError(f"Unsupported JSON root in {in_path}: {type(loaded).__name__}")
     else:
         with tempfile.TemporaryDirectory(prefix="atmos_mcp_insp_") as td:
-            payload = convert_file(in_path, Path(td) / "s.json", replicate=replicate, index=index)
+            payload = convert_file(in_path, Path(td) / "s.json", replicate=replicate, index=index, boundary=boundary)
 
     syms = [str(s) for s in payload.get("symbols", [])]
     counts = dict(Counter(syms))

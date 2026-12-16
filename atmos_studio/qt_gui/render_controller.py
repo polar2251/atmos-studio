@@ -417,9 +417,10 @@ class RenderControllerMixin:
 
     def _collect_config(self) -> GuiRenderConfig:
         r_scale, b_mode, b_col = self._effective_bonds_and_scale()
-        rep = (int(self.spin_rep_x.value()), int(self.spin_rep_y.value()), int(self.spin_rep_z.value()))
+        rep, bnd = self._current_boundary_and_replicate()
         if self._structure_cache is not None and not self._structure_cache.get("has_cell", False):
             rep = (1, 1, 1)
+            bnd = None
         return GuiRenderConfig(
             input_path=extract_input_path(self.entry_input.text()),
             output_path=self.entry_output.text().strip(),
@@ -430,6 +431,7 @@ class RenderControllerMixin:
             fit_view=False,
             type_map=self.entry_type_map.text().strip() if hasattr(self, "entry_type_map") else "",
             replicate=rep,
+            boundary=bnd,
             wrap=bool(self.chk_wrap.isChecked()),
             crop_z_mode=self._crop_z_mode,
             crop_z_custom=self.entry_crop_z.text().strip() or "2.0,4.0",
@@ -445,6 +447,7 @@ class RenderControllerMixin:
     def _effective_cfg_for_cli(self, cfg: GuiRenderConfig) -> GuiRenderConfig:
         eff_input = cfg.input_path
         eff_rep = cfg.replicate
+        eff_bnd = cfg.boundary
         eff_style = cfg.style
         fin_key = self.combo_texture.currentText().strip().lower()
         save_dark_cell = self.save_bg_mode == "dark" or (self.save_bg_mode == "image" and self._is_dark_backdrop())
@@ -481,6 +484,7 @@ class RenderControllerMixin:
             self._temp_view_files.append(spath)
             eff_input = str(spath)
             eff_rep = (1, 1, 1)
+            eff_bnd = None
 
         if self._vp_scene is not None:
             vd = self._vp_scene.to_view_dict(cfg.resolution[0], cfg.resolution[1])
@@ -503,6 +507,7 @@ class RenderControllerMixin:
             fit_view=False,
             type_map=cfg.type_map,
             replicate=eff_rep,
+            boundary=eff_bnd,
             wrap=cfg.wrap,
             crop_z_mode=cfg.crop_z_mode,
             crop_z_custom=cfg.crop_z_custom,
@@ -644,7 +649,8 @@ class RenderControllerMixin:
             and hasattr(self._preview_worker, "render_final")
             and not cli_cfg.save_blend
             and Path(cli_cfg.input_path).suffix.lower() == ".json"
-            and tuple(cli_cfg.replicate) == (1, 1, 1)
+            and all(abs(float(x) - 1.0) <= 1e-9 for x in cli_cfg.replicate)
+            and cli_cfg.boundary is None
         )
         warm_payload: dict[str, Any] | None = None
         if use_warm:
@@ -977,6 +983,7 @@ class RenderControllerMixin:
                             view_preset=preset,
                             fit_view=True,
                             replicate=cli_cfg.replicate,
+                            boundary=cli_cfg.boundary,
                             wrap=cli_cfg.wrap,
                             crop_z_mode=cli_cfg.crop_z_mode,
                             crop_z_custom=cli_cfg.crop_z_custom,
@@ -1218,8 +1225,9 @@ class RenderControllerMixin:
                             type_map=cfg.type_map or None,
                             replicate=cfg.replicate,
                             wrap=cfg.wrap,
+                            boundary=cfg.boundary,
                         )
-                        b_geom_key = f"batch:{inp.resolve()}:{b_idx}:{cfg.replicate}:{cfg.wrap}:{eff_style}"
+                        b_geom_key = f"batch:{inp.resolve()}:{b_idx}:{cfg.replicate}:{cfg.boundary}:{cfg.wrap}:{eff_style}"
                         self._preview_seq += 1
                         rc = self._preview_worker.render_final(
                             {
@@ -1256,6 +1264,7 @@ class RenderControllerMixin:
                         view_file=cfg.view_file,
                         type_map=cfg.type_map,
                         replicate=cfg.replicate,
+                        boundary=cfg.boundary,
                         wrap=cfg.wrap,
                         crop_z_mode=cfg.crop_z_mode,
                         crop_z_custom=cfg.crop_z_custom,

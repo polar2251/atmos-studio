@@ -378,9 +378,12 @@ def cmd_render(args: argparse.Namespace) -> int:
 
     with tempfile.TemporaryDirectory(prefix="atmos_studio_") as tmpdir:
         tmp_path = Path(tmpdir)
+        raw_bnd = getattr(args, "boundary", None)
+        eff_bnd = tuple(float(x) for x in raw_bnd) if raw_bnd is not None else None
         is_plain_json = (
             args.input.suffix.lower() == ".json"
-            and tuple(args.replicate) == (1, 1, 1)
+            and all(abs(float(x) - 1.0) <= 1e-9 for x in args.replicate)
+            and eff_bnd is None
             and not args.no_wrap
             and not args.format
         )
@@ -401,6 +404,7 @@ def cmd_render(args: argparse.Namespace) -> int:
                     replicate=tuple(args.replicate),
                     wrap=not args.no_wrap,
                     index=int(args.index) if args.index.lstrip("-").isdigit() else args.index,
+                    boundary=eff_bnd,
                 )
             )
 
@@ -662,6 +666,7 @@ def cmd_render(args: argparse.Namespace) -> int:
                     iso_path=eff_iso_file,
                     iso_spec=iso_style_block,
                     replicate=tuple(args.replicate),
+                    boundary=eff_bnd,
                 )
                 payload_dirty = True
         atom_color_specs = getattr(args, "atom_color", None)
@@ -977,7 +982,15 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     from collections import Counter
 
     in_path = args.input.expanduser().resolve()
-    if in_path.suffix.lower() == ".json" and tuple(args.replicate) == (1, 1, 1) and not args.no_wrap and not args.format:
+    raw_bnd = getattr(args, "boundary", None)
+    eff_bnd = tuple(float(x) for x in raw_bnd) if raw_bnd is not None else None
+    if (
+        in_path.suffix.lower() == ".json"
+        and all(abs(float(x) - 1.0) <= 1e-9 for x in args.replicate)
+        and eff_bnd is None
+        and not args.no_wrap
+        and not args.format
+    ):
         payload = json.loads(in_path.read_text(encoding="utf-8"))
     else:
         from atmos_studio.convert import convert_file
@@ -992,6 +1005,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
                 replicate=tuple(args.replicate),
                 wrap=not args.no_wrap,
                 index=int(args.index) if args.index.lstrip("-").isdigit() else args.index,
+                boundary=eff_bnd,
             )
 
     syms = [str(s) for s in payload.get("symbols", [])]
@@ -1108,6 +1122,7 @@ def cmd_look(args: argparse.Namespace) -> int:
         save_style=getattr(args, "save_style", None),
         save_view=getattr(args, "save_view", None),
         replicate=tuple(getattr(args, "replicate", [1, 1, 1])),
+        boundary=tuple(float(x) for x in args.boundary) if getattr(args, "boundary", None) is not None else None,
         index=getattr(args, "index", "-1"),
         type_map=getattr(args, "type_map", None),
         fmt=getattr(args, "format", None),
@@ -1139,6 +1154,7 @@ def cmd_convert(args: argparse.Namespace) -> int:
         replicate=tuple(args.replicate),
         wrap=not args.no_wrap,
         index=int(args.index) if args.index.lstrip("-").isdigit() else args.index,
+        boundary=tuple(float(x) for x in args.boundary) if getattr(args, "boundary", None) is not None else None,
     )
     print(f"Wrote neutral JSON -> {args.out}")
     return 0
@@ -2786,7 +2802,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--view", default="iso", help="View preset (iso, side-oblique, a, b, c) or view.json")
     p_ren.add_argument("--out", "-o", type=Path, default=None, help="Output PNG path")
     p_ren.add_argument("--save-blend", type=Path, default=None, help="Save Blender .blend scene")
-    p_ren.add_argument("--replicate", nargs=3, type=int, default=[1, 1, 1], metavar=("NX", "NY", "NZ"))
+    p_ren.add_argument("--replicate", nargs=3, type=float, default=[1.0, 1.0, 1.0], metavar=("NX", "NY", "NZ"), help="Supercell repeat along a, b, c (supports decimals, e.g. 1.5 1.5 1)")
+    p_ren.add_argument("--boundary", nargs=6, type=float, default=None, metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"), help="VESTA-style fractional periodic boundary along a, b, c")
     p_ren.add_argument("--crop-z", default=None, help="auto or bot,top margin in Angstrom")
     p_ren.add_argument(
         "--resolution",
@@ -3108,7 +3125,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_insp.add_argument("--format", default=None)
     p_insp.add_argument("--type-map", default=None)
     p_insp.add_argument("--lammps-style", default=None)
-    p_insp.add_argument("--replicate", nargs=3, type=int, default=[1, 1, 1], metavar=("NX", "NY", "NZ"))
+    p_insp.add_argument("--replicate", nargs=3, type=float, default=[1.0, 1.0, 1.0], metavar=("NX", "NY", "NZ"))
+    p_insp.add_argument("--boundary", nargs=6, type=float, default=None, metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"))
     p_insp.add_argument("--no-wrap", action="store_true")
     p_insp.add_argument("--index", default="-1")
     p_insp.add_argument("--check", action="store_true", help="Include deterministic PBC physics diagnostics")
@@ -3135,7 +3153,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_look.add_argument("--format", default=None)
     p_look.add_argument("--type-map", default=None)
     p_look.add_argument("--lammps-style", default=None)
-    p_look.add_argument("--replicate", nargs=3, type=int, default=[1, 1, 1], metavar=("NX", "NY", "NZ"))
+    p_look.add_argument("--replicate", nargs=3, type=float, default=[1.0, 1.0, 1.0], metavar=("NX", "NY", "NZ"))
+    p_look.add_argument("--boundary", nargs=6, type=float, default=None, metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"))
     p_look.add_argument("--no-wrap", action="store_true")
     p_look.add_argument("--index", default="-1")
     p_look.add_argument("--sync-gui", action="store_true", help="Notify an open ATMOS desktop window to reload this view")
@@ -3148,7 +3167,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_conv.add_argument("--format", default=None)
     p_conv.add_argument("--type-map", default=None)
     p_conv.add_argument("--lammps-style", default=None)
-    p_conv.add_argument("--replicate", nargs=3, type=int, default=[1, 1, 1], metavar=("NX", "NY", "NZ"))
+    p_conv.add_argument("--replicate", nargs=3, type=float, default=[1.0, 1.0, 1.0], metavar=("NX", "NY", "NZ"))
+    p_conv.add_argument("--boundary", nargs=6, type=float, default=None, metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"))
     p_conv.add_argument("--no-wrap", action="store_true")
     p_conv.add_argument("--index", default="-1")
     p_conv.set_defaults(func=cmd_convert)

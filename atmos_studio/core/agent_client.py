@@ -857,6 +857,9 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         elif tok_l in ("--replicate",) and idx + 3 < n_tok:
             parsed_multi["--replicate"] = [rest[idx + 1], rest[idx + 2], rest[idx + 3]]
             idx += 4
+        elif tok_l in ("--boundary",) and idx + 6 < n_tok:
+            parsed_multi["--boundary"] = [rest[idx + 1 + k] for k in range(6)]
+            idx += 7
         elif tok_l in ("--resolution",):
             vals_r: list[str] = []
             while idx + 1 + len(vals_r) < n_tok and len(vals_r) < 2 and not rest[idx + 1 + len(vals_r)].startswith("-"):
@@ -955,7 +958,12 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         ]
     if "--replicate" in parsed_multi:
         try:
-            cam_act["replicate"] = [int(x) for x in parsed_multi["--replicate"][:3]]
+            cam_act["replicate"] = [float(x) for x in parsed_multi["--replicate"][:3]]
+        except ValueError:
+            pass
+    if "--boundary" in parsed_multi:
+        try:
+            cam_act["boundary"] = [float(x) for x in parsed_multi["--boundary"][:6]]
         except ValueError:
             pass
     if "--center-element" in parsed_multi:
@@ -1372,7 +1380,17 @@ def validate_ai_actions_payload(actions: list[dict[str, Any]]) -> list[dict[str,
                 if not isinstance(rep, (list, tuple)) or len(rep) != 3:
                     raise ValueError("Action field 'set_camera.replicate' must be a 3-element sequence.")
                 for ri, rv in enumerate(rep):
-                    _parse_action_int(rv, f"set_camera.replicate[{ri}]")
+                    val = _parse_finite_action_float(rv, f"set_camera.replicate[{ri}]")
+                    if val <= 0.0:
+                        raise ValueError(f"Action field 'set_camera.replicate[{ri}]' must be > 0, got {rv!r}.")
+            if "boundary" in act and act["boundary"] is not None:
+                bnd = act["boundary"]
+                if not isinstance(bnd, (list, tuple)) or len(bnd) != 6:
+                    raise ValueError("Action field 'set_camera.boundary' must be a 6-element sequence.")
+                bvals = [_parse_finite_action_float(bv, f"set_camera.boundary[{bi}]") for bi, bv in enumerate(bnd)]
+                for ax in range(3):
+                    if bvals[2 * ax + 1] <= bvals[2 * ax]:
+                        raise ValueError(f"Action field 'set_camera.boundary' axis {ax} requires min < max.")
         elif kind == "set_lighting":
             for lk in ("sun_energy", "fill_energy", "rim_energy"):
                 if lk in act:
