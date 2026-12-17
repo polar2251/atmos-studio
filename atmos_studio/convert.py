@@ -704,6 +704,217 @@ def is_integer_supercell_boundary(bounds: BoundaryRange3D) -> tuple[int, int, in
     return (ints[0], ints[1], ints[2])
 
 
+def _wrap_fractional_coords(
+    frac: np.ndarray,
+    pbc_flags: Sequence[bool],
+    eps: float = 1e-7,
+) -> np.ndarray:
+    """Wrap fractional coordinates into ``[0, 1)`` along periodic axes without IEEE-754 ``-1e-16 -> 1.0`` teleports."""
+    out = np.array(frac, dtype=np.float64, copy=True)
+    for axis in range(3):
+        if axis < len(pbc_flags) and pbc_flags[axis]:
+            col = np.mod(out[:, axis] + eps, 1.0) - eps
+            col = np.where((col < 0.0) | (col >= 1.0 - eps), 0.0, col)
+            out[:, axis] = col
+    return out
+
+
+def _unwrap_fractional_positions(
+    symbols: Sequence[str],
+    pos_arr: np.ndarray,
+    cell_mat: np.ndarray,
+    origin_arr: np.ndarray,
+    pbc_flags: Sequence[bool],
+    *,
+    bond_scale: float = 1.22,
+) -> np.ndarray:
+    """Make PBC-split finite molecules and non-percolating slabs whole while keeping percolating crystal axes in ``[0, 1)``."""
+    n = len(symbols)
+    if n == 0 or len(pos_arr) == 0:
+        return pos_arr
+    det = float(np.linalg.det(cell_mat))
+    if abs(det) <= 1e-12:
+        return pos_arr
+
+    active_pbc = [bool(pbc_flags[k]) if k < len(pbc_flags) else False for k in range(3)]
+    if not any(active_pbc):
+        # Volumetric/cube cells with 3D lattice but pbc=[F,F,F]: honor explicit unwrap along all 3 cell axes
+        active_pbc = [True, True, True]
+
+    from collections import deque
+    from atmos_studio.elements import COVALENT_RADII
+
+    rel = pos_arr - origin_arr
+    frac_raw = np.linalg.solve(cell_mat.T, rel.T).T
+    frac0 = _wrap_fractional_coords(frac_raw, active_pbc, eps=1e-7)
+    pos0 = origin_arr + frac0 @ cell_mat
+
+    r_cov = np.array([float(COVALENT_RADII.get(str(s), 1.45)) for s in symbols], dtype=np.float64)
+    max_cut = min(3.4, float(bond_scale) * 2.0 * float(np.max(r_cov))) if n > 0 else 2.5
+
+    # Build PBC covalent adjacency list: adj[u] = [(v, (sx, sy, sz)), ...] where pos0[v] + s @ cell is bonded to pos0[u]
+    adj: list[list[tuple[int, tuple[int, int, int]]]] = [[] for _ in range(n)]
+    axes_ranges = [(-1, 0, 1) if active_pbc[k] else (0,) for k in range(3)]
+    half_shifts: list[tuple[int, int, int]] = []
+    for sx in axes_ranges[0]:
+        for sy in axes_ranges[1]:
+            for sz in axes_ranges[2]:
+                if (sx, sy, sz) > (0, 0, 0):
+                    half_shifts.append((sx, sy, sz))
+
+    used_kdtree = False
+    try:
+        from scipy.spatial import cKDTree
+
+        tree0 = cKDTree(pos0)
+        # Intra-cell pairs (shift = (0, 0, 0))
+        pairs0 = tree0.query_pairs(r=max_cut + 1e-6, output_type="ndarray")
+        if len(pairs0) > 0:
+            ia = pairs0[:, 0]
+            ib = pairs0[:, 1]
+            d_sq = np.sum((pos0[ib] - pos0[ia]) ** 2, axis=1)
+            cut = bond_scale * (r_cov[ia] + r_cov[ib])
+            ok = (d_sq > 0.0625) & (d_sq <= cut * cut)
+            for u_i, v_i in zip(ia[ok].tolist(), ib[ok].tolist()):
+                adj[u_i].append((v_i, (0, 0, 0)))
+                adj[v_i].append((u_i, (0, 0, 0)))
+
+        # Periodic image pairs across half-space shifts (exact for arbitrary triclinic cells)
+        for sx, sy, sz in half_shifts:
+            sh_vec = sx * cell_mat[0] + sy * cell_mat[1] + sz * cell_mat[2]
+            tree_sh = cKDTree(pos0 + sh_vec)
+            hits = tree0.query_ball_tree(tree_sh, r=max_cut + 1e-6)
+            for u_i, nbrs in enumerate(hits):
+                if not nbrs:
+                    continue
+                pu = pos0[u_i]
+                ru = r_cov[u_i]
+                for v_i in nbrs:
+                    if v_i == u_i:
+                        continue
+                    dv = (pos0[v_i] + sh_vec) - pu
+                    d2 = float(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2])
+                    c_uv = bond_scale * (ru + r_cov[v_i])
+                    if 0.0625 < d2 <= c_uv * c_uv:
+                        adj[u_i].append((v_i, (sx, sy, sz)))
+                        adj[v_i].append((u_i, (-sx, -sy, -sz)))
+        used_kdtree = True
+    except Exception:
+        used_kdtree = False
+
+    if not used_kdtree and n <= 2000:
+        for i in range(n):
+            df = frac0[i + 1 :] - frac0[i]
+            s_arr = np.zeros_like(df)
+            for ax in range(3):
+                if active_pbc[ax]:
+                    s_arr[:, ax] = -np.round(df[:, ax])
+            d_cart = (df + s_arr) @ cell_mat
+            d2 = np.sum(d_cart * d_cart, axis=1)
+            cut = bond_scale * (r_cov[i] + r_cov[i + 1 :])
+            ok = np.where((d2 > 0.0625) & (d2 <= cut * cut))[0]
+            for off in ok.tolist():
+                j = i + 1 + off
+                sh = (int(s_arr[off, 0]), int(s_arr[off, 1]), int(s_arr[off, 2]))
+                adj[i].append((j, sh))
+                adj[j].append((i, (-sh[0], -sh[1], -sh[2])))
+
+    visited = np.zeros(n, dtype=bool)
+    node_shift = np.zeros((n, 3), dtype=np.int64)
+    frac_out = frac0.copy()
+
+    for start in range(n):
+        if visited[start]:
+            continue
+        comp: list[int] = [start]
+        visited[start] = True
+        q: deque[int] = deque([start])
+        percolates = [False, False, False]
+        while q:
+            u = q.popleft()
+            su0, su1, su2 = int(node_shift[u, 0]), int(node_shift[u, 1]), int(node_shift[u, 2])
+            for v, (sx, sy, sz) in adj[u]:
+                c0, c1, c2 = su0 + sx, su1 + sy, su2 + sz
+                if not visited[v]:
+                    visited[v] = True
+                    node_shift[v, 0] = c0
+                    node_shift[v, 1] = c1
+                    node_shift[v, 2] = c2
+                    comp.append(v)
+                    q.append(v)
+                else:
+                    if c0 != int(node_shift[v, 0]):
+                        percolates[0] = True
+                    if c1 != int(node_shift[v, 1]):
+                        percolates[1] = True
+                    if c2 != int(node_shift[v, 2]):
+                        percolates[2] = True
+
+        if len(comp) > 1:
+            comp_idx = np.asarray(comp, dtype=np.int64)
+            for ax in range(3):
+                if active_pbc[ax] and not percolates[ax]:
+                    f_ax = frac0[comp_idx, ax] + node_shift[comp_idx, ax].astype(np.float64)
+                    # Recenter component centroid back into primary cell [0, 1)
+                    f_ax = f_ax - math.floor(float(np.mean(f_ax)))
+                    frac_out[comp_idx, ax] = f_ax
+
+    return origin_arr + frac_out @ cell_mat
+
+
+def unwrap_trajectory_frames(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Apply frame-to-frame temporal PBC unwrapping so trajectory atoms never jump across box walls."""
+    if len(frames) <= 1:
+        return frames
+    out: list[dict[str, Any]] = [dict(frames[0])]
+    prev_pos = np.asarray(frames[0].get("positions", []), dtype=np.float64).reshape((-1, 3))
+    prev_cell = np.asarray(frames[0].get("cell", [[0.0] * 3] * 3), dtype=np.float64).reshape((3, 3))
+    prev_orig = np.asarray(frames[0].get("origin", [0.0, 0.0, 0.0]), dtype=np.float64).reshape((3,))
+    prev_has_cell = bool(frames[0].get("has_cell", False)) and abs(float(np.linalg.det(prev_cell))) > 1e-12
+    prev_frac = (
+        np.linalg.solve(prev_cell.T, (prev_pos - prev_orig).T).T
+        if (prev_has_cell and len(prev_pos) > 0)
+        else None
+    )
+
+    for fr in frames[1:]:
+        cur = dict(fr)
+        cur_pos = np.asarray(cur.get("positions", []), dtype=np.float64).reshape((-1, 3))
+        cur_cell = np.asarray(cur.get("cell", [[0.0] * 3] * 3), dtype=np.float64).reshape((3, 3))
+        cur_orig = np.asarray(cur.get("origin", [0.0, 0.0, 0.0]), dtype=np.float64).reshape((3,))
+        cur_has_cell = bool(cur.get("has_cell", False)) and abs(float(np.linalg.det(cur_cell))) > 1e-12
+        raw_pbc = cur.get("pbc", [cur_has_cell] * 3)
+        pbc_flags = [bool(raw_pbc[k]) if k < len(raw_pbc) else cur_has_cell for k in range(3)]
+        if cur_has_cell and not any(pbc_flags):
+            pbc_flags = [True, True, True]
+
+        if (
+            prev_frac is not None
+            and cur_has_cell
+            and len(cur_pos) == len(prev_pos)
+            and len(cur_pos) > 0
+            and any(pbc_flags)
+        ):
+            cur_frac = np.linalg.solve(cur_cell.T, (cur_pos - cur_orig).T).T
+            df = cur_frac - prev_frac
+            for ax in range(3):
+                if pbc_flags[ax]:
+                    cur_frac[:, ax] -= np.round(df[:, ax])
+            cur_pos = cur_orig + cur_frac @ cur_cell
+            cur["positions"] = [[float(x), float(y), float(z)] for x, y, z in cur_pos]
+            prev_frac = cur_frac
+            prev_pos = cur_pos
+        else:
+            prev_pos = cur_pos
+            prev_frac = (
+                np.linalg.solve(cur_cell.T, (cur_pos - cur_orig).T).T
+                if (cur_has_cell and len(cur_pos) > 0)
+                else None
+            )
+        out.append(cur)
+    return out
+
+
 def atoms_to_neutral_dict(
     atoms,
     source: str = "",
@@ -712,11 +923,12 @@ def atoms_to_neutral_dict(
     vector_sources: list[str] | tuple[str, ...] | None = None,
     crop_z: tuple[float, float] | None = None,
     boundary: BoundaryRange3D | Sequence[float] | None = None,
+    unwrap: bool = False,
 ) -> dict[str, Any]:
     """Convert an ``ase.Atoms`` instance to a neutral JSON-serializable dictionary."""
     bounds = normalize_boundary_spec(replicate=replicate, boundary=boundary)
     int_rep = is_integer_supercell_boundary(bounds)
-    use_fractional_post = (int_rep is None)
+    use_fractional_post = (int_rep is None) or bool(unwrap)
 
     base_site_labels = _extract_site_labels_before_repeat(atoms)
     base_colors = _extract_colors_before_repeat(atoms)
@@ -725,8 +937,8 @@ def atoms_to_neutral_dict(
     work = atoms.copy()
     has_cell = bool(work.cell.rank == 3)
     pbc_flags = [bool(p) for p in work.pbc]
-    if wrap and has_cell and any(pbc_flags):
-        work.wrap(pbc=pbc_flags)
+    if wrap and (not unwrap) and has_cell and any(pbc_flags):
+        work.wrap(pbc=pbc_flags, eps=1e-7)
 
     site_labels = list(base_site_labels) if base_site_labels is not None else None
     colors = list(base_colors) if base_colors is not None else None
@@ -740,7 +952,7 @@ def atoms_to_neutral_dict(
             work.arrays["_ab_idx"] = np.arange(n_base, dtype=np.int64)
         work = work.repeat((rx, ry, rz))
         if wrap and any(pbc_flags):
-            work.wrap(pbc=pbc_flags)
+            work.wrap(pbc=pbc_flags, eps=1e-7)
         idx_map = work.arrays.pop("_ab_idx", None)
         if idx_map is not None:
             if base_site_labels is not None:
@@ -799,6 +1011,7 @@ def atoms_to_neutral_dict(
             payload,
             boundary=bounds,
             wrap=False,
+            unwrap=bool(unwrap),
             strict_nonperiodic_replicate=True,
             crop_z=crop_z,
         )
@@ -815,6 +1028,7 @@ def transform_neutral_dict(
     strict_nonperiodic_replicate: bool = True,
     crop_z: tuple[float, float] | None = None,
     boundary: BoundaryRange3D | Sequence[float] | None = None,
+    unwrap: bool = False,
 ) -> dict[str, Any]:
     """Apply axis-wise periodic wrapping and integer or VESTA-style fractional periodic replication."""
     bounds = normalize_boundary_spec(replicate=replicate, boundary=boundary)
@@ -873,12 +1087,12 @@ def transform_neutral_dict(
             out["magmoms"] = [list(r) for r in canon_vectors["magmoms"]]
 
     det = float(np.linalg.det(cell_mat)) if has_cell else 0.0
-    if wrap and has_cell and any(pbc_flags) and abs(det) > 1e-12 and len(pos_arr) > 0:
+    if unwrap and has_cell and abs(det) > 1e-12 and len(pos_arr) > 0:
+        pos_arr = _unwrap_fractional_positions(symbols, pos_arr, cell_mat, origin_arr, pbc_flags)
+    elif wrap and has_cell and any(pbc_flags) and abs(det) > 1e-12 and len(pos_arr) > 0:
         rel = pos_arr - origin_arr
         frac = np.linalg.solve(cell_mat.T, rel.T).T
-        for axis in range(3):
-            if pbc_flags[axis]:
-                frac[:, axis] = np.mod(frac[:, axis], 1.0)
+        frac = _wrap_fractional_coords(frac, pbc_flags, eps=1e-7)
         pos_arr = origin_arr + frac @ cell_mat
 
     if not is_identity_boundary(bounds):
@@ -1108,6 +1322,7 @@ def volumetric_grid_to_neutral_dict(
     crop_z: tuple[float, float] | None = None,
     iso_spec: dict[str, Any] | None = None,
     boundary: BoundaryRange3D | Sequence[float] | None = None,
+    unwrap: bool = False,
 ) -> dict[str, Any]:
     """Convert a ``VolumetricGrid`` into a neutral JSON v1.0 dict (without raw 3D grid data)."""
     has_cell = bool(abs(float(np.linalg.det(grid.cell))) > 1e-12)
@@ -1135,6 +1350,7 @@ def volumetric_grid_to_neutral_dict(
         strict_nonperiodic_replicate=True,
         crop_z=crop_z,
         boundary=boundary,
+        unwrap=unwrap,
     )
 
 
@@ -1217,21 +1433,24 @@ def read_structure_frames(
     replicate: tuple[float, float, float] = (1, 1, 1),
     wrap: bool = True,
     boundary: BoundaryRange3D | Sequence[float] | None = None,
+    unwrap: bool = False,
 ) -> list[dict[str, Any]]:
     """Read single or multi-frame trajectory files into a list of neutral structure dicts."""
     if input_path.suffix.lower() == ".json" and fmt is None:
         data = json.loads(input_path.read_text(encoding="utf-8"))
         items = data if isinstance(data, list) else [data]
-        return [
+        res = [
             transform_neutral_dict(
                 dict(item),
                 replicate=replicate,
                 wrap=wrap,
                 strict_nonperiodic_replicate=False,
                 boundary=boundary,
+                unwrap=unwrap,
             )
             for item in items
         ]
+        return unwrap_trajectory_frames(res) if unwrap and len(res) > 1 else res
 
     if _is_volumetric_input(input_path, fmt):
         vfmt = infer_volumetric_format(input_path, fmt=fmt)
@@ -1246,6 +1465,7 @@ def read_structure_frames(
                 replicate=eff_rep,
                 wrap=wrap,
                 boundary=eff_bnd,
+                unwrap=unwrap and has_3d,
             )
         ]
 
@@ -1269,8 +1489,11 @@ def read_structure_frames(
                 replicate=eff_rep,
                 wrap=wrap,
                 boundary=eff_bnd,
+                unwrap=unwrap and has_3d,
             )
         )
+    if unwrap and len(out) > 1:
+        out = unwrap_trajectory_frames(out)
     return out
 
 
@@ -1284,6 +1507,7 @@ def convert_file(
     wrap: bool = True,
     index: int | str = -1,
     boundary: BoundaryRange3D | Sequence[float] | None = None,
+    unwrap: bool = False,
 ) -> dict[str, Any]:
     """Read structure file via ASE (or volumetric grid / neutral JSON) and write neutral JSON to ``output_json``."""
     if input_path.suffix.lower() == ".json" and fmt is None:
@@ -1301,6 +1525,7 @@ def convert_file(
             wrap=wrap,
             strict_nonperiodic_replicate=True,
             boundary=boundary,
+            unwrap=unwrap,
         )
         output_json.parent.mkdir(parents=True, exist_ok=True)
         output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -1315,6 +1540,7 @@ def convert_file(
             replicate=replicate,
             wrap=wrap,
             boundary=boundary,
+            unwrap=unwrap,
         )
         output_json.parent.mkdir(parents=True, exist_ok=True)
         output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -1333,6 +1559,7 @@ def convert_file(
         replicate=replicate,
         wrap=wrap,
         boundary=boundary,
+        unwrap=unwrap,
     )
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -1356,6 +1583,7 @@ def main(argv: list[str] | None = None) -> None:
         help="VESTA-style fractional periodic boundary limits along a, b, c",
     )
     parser.add_argument("--no-wrap", action="store_true", help="Disable wrapping atoms into the unit cell")
+    parser.add_argument("--unwrap", action="store_true", help="Unwrap PBC-split molecules and non-percolating slabs")
     parser.add_argument("--index", default="-1", help="ASE frame index (default: -1)")
     args = parser.parse_args(argv)
 
@@ -1367,9 +1595,10 @@ def main(argv: list[str] | None = None) -> None:
         type_map=args.type_map,
         lammps_style=args.lammps_style,
         replicate=tuple(args.replicate),
-        wrap=not args.no_wrap,
+        wrap=(not args.no_wrap) and (not args.unwrap),
         index=idx,
         boundary=tuple(args.boundary) if args.boundary is not None else None,
+        unwrap=bool(args.unwrap),
     )
 
 

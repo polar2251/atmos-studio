@@ -453,7 +453,8 @@ class RenderControllerMixin:
             type_map=self.entry_type_map.text().strip() if hasattr(self, "entry_type_map") else "",
             replicate=rep,
             boundary=bnd,
-            wrap=bool(self.chk_wrap.isChecked()),
+            wrap=bool(self.chk_wrap.isChecked()) and not bool(getattr(self, "chk_unwrap", None) and self.chk_unwrap.isChecked()),
+            unwrap=bool(getattr(self, "chk_unwrap", None) and self.chk_unwrap.isChecked()),
             crop_z_mode=self._crop_z_mode,
             crop_z_custom=self.entry_crop_z.text().strip() or "2.0,4.0",
             bonds=b_mode,
@@ -529,7 +530,8 @@ class RenderControllerMixin:
             type_map=cfg.type_map,
             replicate=eff_rep,
             boundary=eff_bnd,
-            wrap=cfg.wrap,
+            wrap=cfg.wrap if self._structure_cache is None else False,
+            unwrap=cfg.unwrap if self._structure_cache is None else False,
             crop_z_mode=cfg.crop_z_mode,
             crop_z_custom=cfg.crop_z_custom,
             bonds=cfg.bonds,
@@ -1247,8 +1249,9 @@ class RenderControllerMixin:
                             replicate=cfg.replicate,
                             wrap=cfg.wrap,
                             boundary=cfg.boundary,
+                            unwrap=cfg.unwrap,
                         )
-                        b_geom_key = f"batch:{inp.resolve()}:{b_idx}:{cfg.replicate}:{cfg.boundary}:{cfg.wrap}:{eff_style}"
+                        b_geom_key = f"batch:{inp.resolve()}:{b_idx}:{cfg.replicate}:{cfg.boundary}:{cfg.wrap}:{cfg.unwrap}:{eff_style}"
                         self._preview_seq += 1
                         rc = self._preview_worker.render_final(
                             {
@@ -1287,6 +1290,7 @@ class RenderControllerMixin:
                         replicate=cfg.replicate,
                         boundary=cfg.boundary,
                         wrap=cfg.wrap,
+                        unwrap=cfg.unwrap,
                         crop_z_mode=cfg.crop_z_mode,
                         crop_z_custom=cfg.crop_z_custom,
                         bonds=cfg.bonds,

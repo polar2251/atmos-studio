@@ -2931,9 +2931,16 @@ class AgentControllerMixin:
                             sp.setValue(max(0.05, min(20.0, float(rv))))
                             sp.blockSignals(False)
                         self._schedule_inspect()
-                    if "wrap" in act:
-                        self.chk_wrap.setChecked(bool(act["wrap"]))
-                        self._schedule_inspect()
+                    if "unwrap" in act:
+                        want_u = bool(act["unwrap"])
+                        if hasattr(self, "_set_pbc_mode_ui"):
+                            self._set_pbc_mode_ui("unwrap" if want_u else ("wrap" if bool(act.get("wrap", True)) else "raw"), trigger_inspect=True)
+                    elif "wrap" in act:
+                        if hasattr(self, "_set_pbc_mode_ui"):
+                            self._set_pbc_mode_ui("wrap" if bool(act["wrap"]) else "raw", trigger_inspect=True)
+                        else:
+                            self.chk_wrap.setChecked(bool(act["wrap"]))
+                            self._schedule_inspect()
                     if "recall_bookmark" in act:
                         try:
                             slot_r = int(act["recall_bookmark"])

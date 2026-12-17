@@ -2459,6 +2459,72 @@ class TestAtmosStudio(unittest.TestCase):
         with self.assertRaises(ValueError):
             transform_neutral_dict(base, boundary=(1.0, 0.5, 0.0, 1.0, 0.0, 1.0))
 
+    def test_pbc_wrap_eps_and_unwrap_molecules_slabs_bulk_and_trajectories(self) -> None:
+        """Verify IEEE-754 wrap eps fix, molecular/slab/bulk cycle-aware unwrap, and temporal trajectory unwrap."""
+        from ase import Atoms
+        from ase.build import bulk, fcc111
+        from atmos_studio.convert import atoms_to_neutral_dict, transform_neutral_dict, unwrap_trajectory_frames
+
+        # 1. IEEE-754 wrap eps fix: -1e-16 must snap to 0.0, NOT teleport to 10.0
+        tiny_neg = {
+            "schema_version": 1,
+            "symbols": ["Cu"],
+            "positions": [[-1e-16, 0.0, 5.0]],
+            "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+            "pbc": [True, True, True],
+            "has_cell": True,
+            "origin": [0.0, 0.0, 0.0],
+        }
+        wrapped = transform_neutral_dict(tiny_neg, wrap=True)
+        self.assertLess(abs(wrapped["positions"][0][0]), 1e-6)
+
+        # 2. Split H2O molecule across x=0 / x=10 boundary -> unwrap reunites O-H bonds to ~0.96 A
+        h2o_split = Atoms(
+            "OHH",
+            positions=[[0.15, 5.0, 5.0], [9.40, 5.6, 5.0], [0.90, 5.6, 5.0]],
+            cell=[10.0, 10.0, 10.0],
+            pbc=[True, True, True],
+        )
+        u_mol = atoms_to_neutral_dict(h2o_split, wrap=False, unwrap=True)
+        p_u = np.asarray(u_mol["positions"], dtype=float)
+        d01 = float(np.linalg.norm(p_u[1] - p_u[0]))
+        d02 = float(np.linalg.norm(p_u[2] - p_u[0]))
+        self.assertLess(d01, 1.15)
+        self.assertLess(d02, 1.15)
+
+        # 3. 2D slab split across z=0 / z=L (pbc=[T,T,T] like VASP POSCAR) -> unwrap reunites along z only
+        slab = fcc111("Pt", size=(2, 2, 4), vacuum=6.0)
+        slab.set_pbc([True, True, True])
+        # Shift slab so 2 layers wrap to top and 2 layers wrap to bottom of c-axis
+        pos_s = slab.get_positions()
+        pos_s[:, 2] -= float(np.mean(pos_s[:, 2]))
+        slab.set_positions(pos_s)
+        slab.wrap()
+        z_wrapped = slab.get_positions()[:, 2]
+        self.assertGreater(float(np.max(z_wrapped) - np.min(z_wrapped)), 12.0)  # split across vacuum!
+
+        u_slab = atoms_to_neutral_dict(slab, wrap=False, unwrap=True)
+        pos_us = np.asarray(u_slab["positions"], dtype=float)
+        z_span = float(np.max(pos_us[:, 2]) - np.min(pos_us[:, 2]))
+        self.assertLess(z_span, 8.5)  # reunited into a single contiguous 4-layer slab!
+
+        # 4. 3D percolating bulk crystal stays cleanly inside [0, 1) (no staircase tearing)
+        cu = bulk("Cu", "fcc", a=3.6, cubic=True)
+        u_bulk = atoms_to_neutral_dict(cu, wrap=False, unwrap=True)
+        p_b = np.asarray(u_bulk["positions"], dtype=float)
+        self.assertGreaterEqual(float(np.min(p_b)), -1e-6)
+        self.assertLess(float(np.max(p_b)), 3.6 + 1e-6)
+
+        # 5. Multi-frame trajectory temporal unwrapping prevents periodic box teleports
+        fr0 = {**tiny_neg, "positions": [[9.8, 5.0, 5.0]]}
+        fr1 = {**tiny_neg, "positions": [[0.2, 5.0, 5.0]]}
+        fr2 = {**tiny_neg, "positions": [[0.6, 5.0, 5.0]]}
+        u_traj = unwrap_trajectory_frames([fr0, fr1, fr2])
+        xs = [f["positions"][0][0] for f in u_traj]
+        self.assertAlmostEqual(xs[0], 9.8, places=4)
+        self.assertAlmostEqual(xs[1], 10.2, places=4)
+        self.assertAlmostEqual(xs[2], 10.6, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

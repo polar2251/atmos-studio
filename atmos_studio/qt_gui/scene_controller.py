@@ -352,6 +352,8 @@ class SceneControllerMixin:
                     sp.blockSignals(True)
                     sp.setValue(def_v)
                     sp.blockSignals(False)
+            if not getattr(self, "_opening_builtin_sample", False):
+                self._set_pbc_mode_ui("wrap", trigger_inspect=False)
         self._schedule_inspect()
 
     def load_builtin_sample(self, sample_key: str, *, apply_preset: bool = False) -> None:
@@ -449,13 +451,14 @@ class SceneControllerMixin:
                 sp.blockSignals(True)
                 sp.setValue(def_v)
                 sp.blockSignals(False)
-        if hasattr(self, "chk_wrap"):
-            self.chk_wrap.blockSignals(True)
-            self.chk_wrap.setChecked(False)
-            self.chk_wrap.blockSignals(False)
+        self._set_pbc_mode_ui("raw", trigger_inspect=False)
 
         self.entry_output.setText(str(target.with_suffix(".png")))
-        self.open_path(str(target))
+        self._opening_builtin_sample = True
+        try:
+            self.open_path(str(target))
+        finally:
+            self._opening_builtin_sample = False
         self._reset_display_on_next_inspect = True
         if apply_preset:
             preset_entry = _DEV_SAMPLE_PRESETS.get(sample_key)
@@ -606,6 +609,56 @@ class SceneControllerMixin:
                     sp_min.blockSignals(False)
         self._inspect_debounce.start()
 
+    def _set_pbc_mode_ui(self, mode: str, *, trigger_inspect: bool = False) -> None:
+        """Synchronize ``seg_pbc_mode`` and shadow ``chk_wrap``/``chk_unwrap`` without signal loops."""
+        m = str(mode or "wrap").strip().lower()
+        if m not in ("raw", "wrap", "unwrap"):
+            m = "wrap"
+        want_wrap = m == "wrap"
+        want_unwrap = m == "unwrap"
+        if hasattr(self, "chk_wrap"):
+            self.chk_wrap.blockSignals(True)
+            self.chk_wrap.setChecked(want_wrap)
+            self.chk_wrap.blockSignals(False)
+        if hasattr(self, "chk_unwrap"):
+            self.chk_unwrap.blockSignals(True)
+            self.chk_unwrap.setChecked(want_unwrap)
+            self.chk_unwrap.blockSignals(False)
+        if hasattr(self, "seg_pbc_mode"):
+            self.seg_pbc_mode.blockSignals(True)
+            self.seg_pbc_mode.setCurrentText(m)
+            self.seg_pbc_mode.blockSignals(False)
+        if trigger_inspect:
+            self._schedule_inspect()
+
+    def _sync_pbc_mode_segment_ui(self) -> None:
+        unwrap_on = bool(hasattr(self, "chk_unwrap") and self.chk_unwrap.isChecked())
+        wrap_on = bool(hasattr(self, "chk_wrap") and self.chk_wrap.isChecked())
+        mode = "unwrap" if unwrap_on else ("wrap" if wrap_on else "raw")
+        if hasattr(self, "seg_pbc_mode"):
+            self.seg_pbc_mode.blockSignals(True)
+            self.seg_pbc_mode.setCurrentText(mode)
+            self.seg_pbc_mode.blockSignals(False)
+
+    def _on_pbc_mode_segment_changed(self, mode: str) -> None:
+        self._set_pbc_mode_ui(mode, trigger_inspect=True)
+
+    def _on_wrap_shadow_toggled(self, checked: bool) -> None:
+        if checked and hasattr(self, "chk_unwrap") and self.chk_unwrap.isChecked():
+            self.chk_unwrap.blockSignals(True)
+            self.chk_unwrap.setChecked(False)
+            self.chk_unwrap.blockSignals(False)
+        self._sync_pbc_mode_segment_ui()
+        self._schedule_inspect()
+
+    def _on_unwrap_shadow_toggled(self, checked: bool) -> None:
+        if checked and hasattr(self, "chk_wrap") and self.chk_wrap.isChecked():
+            self.chk_wrap.blockSignals(True)
+            self.chk_wrap.setChecked(False)
+            self.chk_wrap.blockSignals(False)
+        self._sync_pbc_mode_segment_ui()
+        self._schedule_inspect()
+
     def _on_reset_boundary(self) -> None:
         """Reset all periodic boundary limits to default [0.00, 1.00]."""
         for sp_name, def_v in (
@@ -657,11 +710,14 @@ class SceneControllerMixin:
         if hasattr(self, "sec_supercell"):
             rep, bnd = self._current_boundary_and_replicate()
             crop = self.combo_crop_z.currentText().strip().lower() if hasattr(self, "combo_crop_z") else "none"
+            unwrap_on = bool(hasattr(self, "chk_unwrap") and self.chk_unwrap.isChecked())
             if bnd is not None:
                 self.sec_supercell.set_active_badge("Boundary")
             elif any(abs(v - 1.0) > 1e-4 for v in rep):
                 fmt_v = lambda v: str(int(round(v))) if abs(v - round(v)) <= 1e-4 else f"{v:g}"
                 self.sec_supercell.set_active_badge(f"{fmt_v(rep[0])}×{fmt_v(rep[1])}×{fmt_v(rep[2])}")
+            elif unwrap_on:
+                self.sec_supercell.set_active_badge("Unwrap")
             elif crop != "none":
                 self.sec_supercell.set_active_badge("Crop Z")
             else:
@@ -718,7 +774,8 @@ class SceneControllerMixin:
             self.status_toast.raise_()
             self._reposition_canvas_overlays()
         rep, bnd = self._current_boundary_and_replicate()
-        wrap = bool(self.chk_wrap.isChecked())
+        unwrap = bool(hasattr(self, "chk_unwrap") and self.chk_unwrap.isChecked())
+        wrap = bool(self.chk_wrap.isChecked()) and (not unwrap)
         type_map_txt = self.entry_type_map.text().strip() or None if hasattr(self, "entry_type_map") else None
 
         def worker() -> None:
@@ -730,7 +787,14 @@ class SceneControllerMixin:
                 from collections import Counter
                 from atmos_studio.convert import read_structure_frames
 
-                frames = read_structure_frames(p, type_map=type_map_txt, replicate=rep, wrap=wrap, boundary=bnd)
+                frames = read_structure_frames(
+                    p,
+                    type_map=type_map_txt,
+                    replicate=rep,
+                    wrap=wrap,
+                    boundary=bnd,
+                    unwrap=unwrap,
+                )
                 if frames:
                     f0 = frames[0]
                     syms0 = f0.get("symbols", [])
@@ -866,48 +930,67 @@ class SceneControllerMixin:
         self._elem_chips_sig = None
         self._traj_rebond_pending = False
         self._traj_bonds_stale = False
-        self._selected_atoms.clear()
-        self._selection_order.clear()
-        self._light_atom_indices.clear()
-        self._style_light_entries = []
-        self._light_custom_color = ""
-        self._ai_style_overrides.clear()
-        self._loaded_style_had_vectors = False
-        self._apply_vectors_style_dict(None, partial=False)
-        self._loaded_style_had_isosurfaces = False
-        self._volumetric_grid = None
-        self._iso_file_path = ""
-        self._iso_style_extra = {}
-        self._preextracted_isosurfaces = []
-        self._apply_isosurfaces_style_dict(None, partial=False)
-        self._annotations.clear()
-        self._custom_atom_colors.clear()
-        self._custom_atom_materials.clear()
-        self._custom_atom_styles.clear()
-        if hasattr(self, "_inline_atom_alphas"):
-            self._inline_atom_alphas.clear()
-        if hasattr(self, "_inline_hidden_atoms"):
-            self._inline_hidden_atoms.clear()
 
         want_reset = bool(getattr(self, "_reset_display_on_next_inspect", False)) or bool(self._pending_dev_preset_actions)
         self._reset_display_on_next_inspect = False
         prev_loaded_path = str(getattr(self, "_last_loaded_structure_path", "") or "")
-        same_file_reload = bool(prev_loaded_path) and (prev_loaded_path == str(req_path)) and (not want_reset)
+        in_place_transform = (
+            bool(prev_loaded_path)
+            and (prev_loaded_path == str(req_path))
+            and (not want_reset)
+            and (self._pending_style_path is None)
+            and (not self._pending_view_path)
+            and (self._structure_cache is not None)
+        )
+        prev_n_atoms = len(self._structure_cache.get("symbols", [])) if isinstance(self._structure_cache, dict) else -1
+        new_n_atoms = len(frames[0].get("symbols", [])) if frames else 0
+        preserve_atom_indices = in_place_transform and (prev_n_atoms == new_n_atoms)
+        prev_traj_idx = int(getattr(self, "_trajectory_index", 0)) if in_place_transform else 0
+        prev_cam_quat = tuple(self._vp_scene.quat) if (in_place_transform and self._vp_scene is not None) else None
+        prev_use_inter_cam = bool(getattr(self, "_use_interactive_cam", False)) if in_place_transform else False
+
         skip_hist_clear = bool(getattr(self, "_skip_history_clear_on_next_inspect", False))
         self._skip_history_clear_on_next_inspect = False
         self._last_loaded_structure_path = str(req_path)
-        if want_reset:
-            self._reset_per_structure_display_state(reset_named_style=bool(self._pending_dev_preset_actions))
+
+        if not preserve_atom_indices:
+            self._selected_atoms.clear()
+            self._selection_order.clear()
+            self._light_atom_indices.clear()
+            self._style_light_entries = []
+            self._light_custom_color = ""
+            self._annotations.clear()
+            self._custom_atom_colors.clear()
+            self._custom_atom_materials.clear()
+            self._custom_atom_styles.clear()
+            if hasattr(self, "_inline_atom_alphas"):
+                self._inline_atom_alphas.clear()
+            if hasattr(self, "_inline_hidden_atoms"):
+                self._inline_hidden_atoms.clear()
+            self._dof_focus_atoms.clear()
+
+        if not in_place_transform:
+            self._ai_style_overrides.clear()
+            self._loaded_style_had_vectors = False
+            self._apply_vectors_style_dict(None, partial=False)
+            self._loaded_style_had_isosurfaces = False
+            self._volumetric_grid = None
+            self._iso_file_path = ""
+            self._iso_style_extra = {}
+            self._preextracted_isosurfaces = []
+            self._apply_isosurfaces_style_dict(None, partial=False)
+            if want_reset:
+                self._reset_per_structure_display_state(reset_named_style=bool(self._pending_dev_preset_actions))
 
         self._refresh_atom_appearance_ui()
         self._refresh_light_source_ui()
-        self._dof_focus_atoms.clear()
         self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
         self._trajectory_frames = frames
-        self._trajectory_index = 0
-        self._base_structure_cache = dict(frames[0])
-        self._structure_cache = dict(frames[0])
-        raw_pre_isos = frames[0].get("isosurfaces")
+        self._trajectory_index = max(0, min(prev_traj_idx, len(frames) - 1)) if frames else 0
+        active_frame = dict(frames[self._trajectory_index]) if frames else {}
+        self._base_structure_cache = dict(active_frame)
+        self._structure_cache = dict(active_frame)
+        raw_pre_isos = active_frame.get("isosurfaces")
         if isinstance(raw_pre_isos, list) and raw_pre_isos:
             self._preextracted_isosurfaces = copy.deepcopy(raw_pre_isos)
         self._refresh_vector_sources_combo()
@@ -915,83 +998,105 @@ class SceneControllerMixin:
         self._written_struct_version = -1
         self._struct_edit_seq += 1
         self._queued_struct_token = None
-        self._use_interactive_cam = False
-        if not (same_file_reload or skip_hist_clear):
+        if not in_place_transform:
+            self._use_interactive_cam = False
+        else:
+            self._use_interactive_cam = prev_use_inter_cam
+        if not (in_place_transform or skip_hist_clear):
             self._history.clear()
         self._add_recent_file(req_path)
 
         pend_style = self._pending_style_path
         self._pending_style_path = None
-        if pend_style:
-            self._select_style_value(pend_style)
-            self._explicit_style_active = True
-        else:
-            cur_st = self.combo_style.currentText().strip() if hasattr(self, "combo_style") else ""
-            if want_reset and (bool(self._pending_dev_preset_actions) or Path(cur_st).suffix.lower() == ".json"):
-                self._select_style_value("default")
-            self._explicit_style_active = False
-
-        raw_style = self._resolve_raw_style_dict()
-        syms0 = self._structure_cache.get("symbols", [])
-        sl0 = self._structure_cache.get("site_labels")
-        if is_volumetric_file(req_path) or isinstance(self._structure_cache.get("volumetric"), dict):
-            if is_volumetric_file(req_path):
-                self._load_volumetric_grid_into_state(req_path, enable_by_default=(raw_style.get("isosurfaces") is None))
-        self._apply_loaded_style_state(
-            raw_style,
-            syms=syms0,
-            site_labels=sl0,
-            is_explicit_style=self._explicit_style_active,
-        )
-        if self._volumetric_grid is None and isinstance(raw_style.get("isosurfaces"), (dict, list)):
-            st_iso = raw_style["isosurfaces"]
-            if isinstance(st_iso, list):
-                st_specs = [s for s in st_iso if isinstance(s, dict)]
-                first_st = next((s for s in st_specs if bool(s.get("enabled", True))), st_specs[0] if st_specs else {})
+        if not in_place_transform:
+            if pend_style:
+                self._select_style_value(pend_style)
+                self._explicit_style_active = True
             else:
-                first_st = st_iso if isinstance(st_iso, dict) else {}
-            st_file = str((first_st or {}).get("file") or "").strip()
-            if st_file:
-                cand_iso = Path(st_file).expanduser()
-                if not cand_iso.is_absolute():
-                    cand_iso = Path(req_path).expanduser().parent / cand_iso
-                if cand_iso.is_file():
-                    self._load_volumetric_grid_into_state(str(cand_iso), enable_by_default=bool(first_st.get("enabled", True)))
-        if self._volumetric_grid is None and self._preextracted_isosurfaces and raw_style.get("isosurfaces") is None and hasattr(self, "chk_iso_enabled"):
-            self.chk_iso_enabled.blockSignals(True)
-            self.chk_iso_enabled.setChecked(True)
-            self.chk_iso_enabled.blockSignals(False)
-            self._refresh_iso_ui_controls()
+                cur_st = self.combo_style.currentText().strip() if hasattr(self, "combo_style") else ""
+                if want_reset and (bool(self._pending_dev_preset_actions) or Path(cur_st).suffix.lower() == ".json"):
+                    self._select_style_value("default")
+                self._explicit_style_active = False
+
+            raw_style = self._resolve_raw_style_dict()
+            syms0 = self._structure_cache.get("symbols", [])
+            sl0 = self._structure_cache.get("site_labels")
+            if is_volumetric_file(req_path) or isinstance(self._structure_cache.get("volumetric"), dict):
+                if is_volumetric_file(req_path):
+                    self._load_volumetric_grid_into_state(req_path, enable_by_default=(raw_style.get("isosurfaces") is None))
+            self._apply_loaded_style_state(
+                raw_style,
+                syms=syms0,
+                site_labels=sl0,
+                is_explicit_style=self._explicit_style_active,
+            )
+            if self._volumetric_grid is None and isinstance(raw_style.get("isosurfaces"), (dict, list)):
+                st_iso = raw_style["isosurfaces"]
+                if isinstance(st_iso, list):
+                    st_specs = [s for s in st_iso if isinstance(s, dict)]
+                    first_st = next((s for s in st_specs if bool(s.get("enabled", True))), st_specs[0] if st_specs else {})
+                else:
+                    first_st = st_iso if isinstance(st_iso, dict) else {}
+                st_file = str((first_st or {}).get("file") or "").strip()
+                if st_file:
+                    cand_iso = Path(st_file).expanduser()
+                    if not cand_iso.is_absolute():
+                        cand_iso = Path(req_path).expanduser().parent / cand_iso
+                    if cand_iso.is_file():
+                        self._load_volumetric_grid_into_state(str(cand_iso), enable_by_default=bool(first_st.get("enabled", True)))
+            if self._volumetric_grid is None and self._preextracted_isosurfaces and raw_style.get("isosurfaces") is None and hasattr(self, "chk_iso_enabled"):
+                self.chk_iso_enabled.blockSignals(True)
+                self.chk_iso_enabled.setChecked(True)
+                self.chk_iso_enabled.blockSignals(False)
+                self._refresh_iso_ui_controls()
         self._extract_isosurfaces_into_cache(refresh_vp=False)
 
         pend_view = self._pending_view_path
         self._pending_view_path = None
-        if pend_view == "":
-            self._view_file_value = ""
-        elif pend_view and Path(pend_view).expanduser().is_file():
-            self._view_file_value = str(Path(pend_view).expanduser())
-            self._apply_loaded_view_state(self._view_file_value)
+        if not in_place_transform:
+            if pend_view == "":
+                self._view_file_value = ""
+            elif pend_view and Path(pend_view).expanduser().is_file():
+                self._view_file_value = str(Path(pend_view).expanduser())
+                self._apply_loaded_view_state(self._view_file_value)
 
         self._stop_traj_play()
         if len(frames) > 1:
             self.slider_frame.blockSignals(True)
             self.slider_frame.setRange(0, len(frames) - 1)
-            self.slider_frame.setValue(0)
+            self.slider_frame.setValue(self._trajectory_index)
             self.slider_frame.blockSignals(False)
-            self.lbl_frame.setText(f"Frame 1/{len(frames)}")
+            self.lbl_frame.setText(f"Frame {self._trajectory_index + 1}/{len(frames)}")
             self.traj_bar.show()
         else:
             self.traj_bar.hide()
 
-        self._rebuild_viewport(reset_camera=True, trigger_preview=True, record_undo=not skip_hist_clear)
+        self._rebuild_viewport(
+            reset_camera=(not preserve_atom_indices),
+            trigger_preview=True,
+            record_undo=not skip_hist_clear,
+        )
+        if (
+            in_place_transform
+            and (not preserve_atom_indices)
+            and prev_use_inter_cam
+            and prev_cam_quat is not None
+            and self._vp_scene is not None
+        ):
+            # Boundary/supercell resized the atom count: keep user's viewing angle while fitting the new bounding box
+            aspect = float(self._res_w) / max(1.0, float(self._res_h))
+            self._vp_scene.fit_camera(quat=prev_cam_quat, aspect=aspect)
+            self._use_interactive_cam = True
+            self.viewport.update()
         self._update_document_pill()
         self._sync_loaded_document_state()
-        # Data-driven contextual auto-expansion for volumetric grids and active vector fields
-        if hasattr(self, "sec_isosurfaces") and hasattr(self, "chk_iso_enabled"):
-            self.sec_isosurfaces.set_expanded(bool(self.chk_iso_enabled.isChecked()), animate=False)
-        if hasattr(self, "sec_vectors") and hasattr(self, "combo_vectors"):
-            vec_active = self.combo_vectors.currentText().strip().lower() not in ("", "none")
-            self.sec_vectors.set_expanded(vec_active, animate=False)
+        if not in_place_transform:
+            # Data-driven contextual auto-expansion for volumetric grids and active vector fields
+            if hasattr(self, "sec_isosurfaces") and hasattr(self, "chk_iso_enabled"):
+                self.sec_isosurfaces.set_expanded(bool(self.chk_iso_enabled.isChecked()), animate=False)
+            if hasattr(self, "sec_vectors") and hasattr(self, "combo_vectors"):
+                vec_active = self.combo_vectors.currentText().strip().lower() not in ("", "none")
+                self.sec_vectors.set_expanded(vec_active, animate=False)
         if hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
             self.combo_bond_color.setEnabled(self.combo_bonds.currentText().strip().lower() != "none")
         self._sync_collapsible_badges()

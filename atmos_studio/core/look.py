@@ -536,6 +536,7 @@ def run_look(
     fmt: str | None = None,
     lammps_style: str | None = None,
     no_wrap: bool = False,
+    unwrap: bool = False,
     sync_gui: bool = False,
 ) -> dict[str, Any]:
     """Execute semantic visual inspection and return compact JSON metadata + image path."""
@@ -557,6 +558,7 @@ def run_look(
         and all(abs(float(x) - 1.0) <= 1e-9 for x in replicate)
         and boundary is None
         and not no_wrap
+        and not unwrap
         and not fmt
     ):
         loaded = json.loads(in_path.read_text(encoding="utf-8"))
@@ -581,9 +583,10 @@ def run_look(
                 type_map=type_map,
                 lammps_style=lammps_style,
                 replicate=tuple(replicate),
-                wrap=not no_wrap,
+                wrap=(not no_wrap) and (not unwrap),
                 index=idx_arg,
                 boundary=boundary,
+                unwrap=bool(unwrap),
             )
 
     diag = diagnose_structure(neutral) if check else None
