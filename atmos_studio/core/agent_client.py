@@ -716,7 +716,7 @@ Allowed action objects:
 6. {"action": "set_opacity", "opacity": 0.0..1.0, "fade_selected": bool, "fade_unselected": bool, "show_selection_outline": bool}
 7. {"action": "set_light_source", "clear": bool, "elements": ["Co"], "sites": ["Co_1"], "indices": [0], "use_selected": bool, "color": "#RRGGBB"|"auto", "power": 0.2..3.0, "halo": 0.0..2.5}
 8. {"action": "set_dof", "enabled": bool, "focus_selected": bool, "focus_elements": ["Co"], "focus_offset": -30.0..30.0, "blur": 0.05..2.0}
-9. {"action": "set_camera", "preset": "iso"|"side-oblique"|"a"|"b"|"c"|"a*"|"b*"|"c*", "orbit_deg": [yaw, pitch], "pan": [dx, dy], "zoom": float_factor, "fit": bool, "wrap": bool, "replicate": [nx, ny, nz], "crop_z": "none"|"auto"|"bot,top", "save_bookmark": 1|2|3, "recall_bookmark": 1|2|3}
+9. {"action": "set_camera", "preset": "iso"|"side-oblique"|"a"|"b"|"c"|"a*"|"b*"|"c*", "orbit_deg": [yaw, pitch], "pan": [dx, dy], "zoom": float_factor, "fit": bool, "wrap": bool, "unwrap": bool, "replicate": [nx, ny, nz], "boundary": [xmin, xmax, ymin, ymax, zmin, zmax], "crop_z": "none"|"auto"|"bot,top", "save_bookmark": 1|2|3, "recall_bookmark": 1|2|3}
 10. {"action": "set_material", "finish": "studio"|"chalk"|"flat"|"metallic"|"glossy", "by_element": {"El": "glossy"}, "atom_materials": {"0": "chalk"}, "indices": [0], "elements": ["C"], "use_selected": bool, "roughness": float, "metallic": float, "specular": float, "coat_weight": float, "subsurface_weight": float, "ao_factor": float, "reset_atom_materials": bool}
 11. {"action": "set_lighting", "sun_energy": float, "fill_energy": float, "rim_energy": float, "background_strength": float, "background_color": [r,g,b], "extra_lights": list}
 12. {"action": "set_render_settings", "style": "default"|"studio"|"matte"|"ball_and_stick", "resolution": "nature_1col"|"nature_2col"|"acs_1col"|"acs_2col"|"1400x1400"|"1920x1080", "samples": int, "view_transform": "AgX"|"Filmic", "look": str, "exposure": float}
@@ -968,8 +968,12 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
             pass
     if "--center-element" in parsed_multi:
         cam_act["center_elements"] = parsed_multi["--center-element"]
-    if "--no-wrap" in flags:
+    if "--unwrap" in flags:
+        cam_act["unwrap"] = True
         cam_act["wrap"] = False
+    elif "--no-wrap" in flags:
+        cam_act["wrap"] = False
+        cam_act["unwrap"] = False
     if len(cam_act) > 1:
         actions.append(cam_act)
 

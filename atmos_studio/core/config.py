@@ -201,6 +201,7 @@ class GuiRenderConfig:
     replicate: tuple[float, float, float] = (1, 1, 1)
     boundary: tuple[float, float, float, float, float, float] | None = None
     wrap: bool = True
+    unwrap: bool = False
     crop_z_mode: str = "none"  # "none", "auto", "custom"
     crop_z_custom: str = "2.0,4.0"
     bonds: str = "style"  # "style", "table", "auto", "none"
@@ -281,7 +282,9 @@ def build_render_cli_args(
         if any(abs(b[2 * i]) > 1e-6 or abs(b[2 * i + 1] - 1.0) > 1e-6 for i in range(3)):
             args.extend(["--boundary", *(_fmt_rep_num(x) for x in b)])
 
-    if not cfg.wrap:
+    if cfg.unwrap:
+        args.append("--unwrap")
+    elif not cfg.wrap:
         args.append("--no-wrap")
     if cfg.view_mode == "file" and cfg.fit_view:
         args.append("--fit-view")

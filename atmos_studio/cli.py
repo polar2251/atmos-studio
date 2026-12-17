@@ -380,11 +380,12 @@ def cmd_render(args: argparse.Namespace) -> int:
         tmp_path = Path(tmpdir)
         raw_bnd = getattr(args, "boundary", None)
         eff_bnd = tuple(float(x) for x in raw_bnd) if raw_bnd is not None else None
+        want_unwrap = bool(getattr(args, "unwrap", False))
         is_plain_json = (
             args.input.suffix.lower() == ".json"
             and all(abs(float(x) - 1.0) <= 1e-9 for x in args.replicate)
             and eff_bnd is None
-            and not args.no_wrap
+            and not want_unwrap
             and not args.format
         )
         if is_plain_json:
@@ -402,9 +403,10 @@ def cmd_render(args: argparse.Namespace) -> int:
                     type_map=args.type_map,
                     lammps_style=args.lammps_style,
                     replicate=tuple(args.replicate),
-                    wrap=not args.no_wrap,
+                    wrap=(not args.no_wrap) and (not want_unwrap),
                     index=int(args.index) if args.index.lstrip("-").isdigit() else args.index,
                     boundary=eff_bnd,
+                    unwrap=want_unwrap,
                 )
             )
 
@@ -990,11 +992,13 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     in_path = args.input.expanduser().resolve()
     raw_bnd = getattr(args, "boundary", None)
     eff_bnd = tuple(float(x) for x in raw_bnd) if raw_bnd is not None else None
+    want_unwrap = bool(getattr(args, "unwrap", False))
     if (
         in_path.suffix.lower() == ".json"
         and all(abs(float(x) - 1.0) <= 1e-9 for x in args.replicate)
         and eff_bnd is None
         and not args.no_wrap
+        and not want_unwrap
         and not args.format
     ):
         payload = json.loads(in_path.read_text(encoding="utf-8"))
@@ -1009,9 +1013,10 @@ def cmd_inspect(args: argparse.Namespace) -> int:
                 type_map=args.type_map,
                 lammps_style=args.lammps_style,
                 replicate=tuple(args.replicate),
-                wrap=not args.no_wrap,
+                wrap=(not args.no_wrap) and (not want_unwrap),
                 index=int(args.index) if args.index.lstrip("-").isdigit() else args.index,
                 boundary=eff_bnd,
+                unwrap=want_unwrap,
             )
 
     syms = [str(s) for s in payload.get("symbols", [])]
@@ -1134,6 +1139,7 @@ def cmd_look(args: argparse.Namespace) -> int:
         fmt=getattr(args, "format", None),
         lammps_style=getattr(args, "lammps_style", None),
         no_wrap=bool(getattr(args, "no_wrap", False)),
+        unwrap=bool(getattr(args, "unwrap", False)),
         sync_gui=bool(getattr(args, "sync_gui", False)),
     )
     if getattr(args, "json", False):
@@ -1158,9 +1164,10 @@ def cmd_convert(args: argparse.Namespace) -> int:
         type_map=args.type_map,
         lammps_style=args.lammps_style,
         replicate=tuple(args.replicate),
-        wrap=not args.no_wrap,
+        wrap=(not args.no_wrap) and (not bool(getattr(args, "unwrap", False))),
         index=int(args.index) if args.index.lstrip("-").isdigit() else args.index,
         boundary=tuple(float(x) for x in args.boundary) if getattr(args, "boundary", None) is not None else None,
+        unwrap=bool(getattr(args, "unwrap", False)),
     )
     print(f"Wrote neutral JSON -> {args.out}")
     return 0
@@ -2841,7 +2848,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--format", default=None, help="Explicit ASE format override")
     p_ren.add_argument("--type-map", default=None, help="LAMMPS type map, e.g. '1:Al,2:C,3:H'")
     p_ren.add_argument("--lammps-style", default=None, help="LAMMPS atom_style override")
-    p_ren.add_argument("--no-wrap", action="store_true", help="Disable periodic wrapping")
+    p_ren.add_argument("--no-wrap", action="store_true", help="Disable periodic wrapping (keep raw file coordinates)")
+    p_ren.add_argument("--unwrap", action="store_true", help="Unwrap PBC-split molecules, non-percolating slabs, and trajectories")
     p_ren.add_argument("--index", default="-1", help="ASE frame index (default: -1)")
     p_ren.add_argument("--blender", default=None, help="Path to blender executable")
     p_ren.add_argument(
@@ -3134,6 +3142,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_insp.add_argument("--replicate", nargs=3, type=float, default=[1.0, 1.0, 1.0], metavar=("NX", "NY", "NZ"))
     p_insp.add_argument("--boundary", nargs=6, type=float, default=None, metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"))
     p_insp.add_argument("--no-wrap", action="store_true")
+    p_insp.add_argument("--unwrap", action="store_true")
     p_insp.add_argument("--index", default="-1")
     p_insp.add_argument("--check", action="store_true", help="Include deterministic PBC physics diagnostics")
     p_insp.add_argument("--json", action="store_true", help="Output structured JSON metadata")
@@ -3162,6 +3171,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_look.add_argument("--replicate", nargs=3, type=float, default=[1.0, 1.0, 1.0], metavar=("NX", "NY", "NZ"))
     p_look.add_argument("--boundary", nargs=6, type=float, default=None, metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"))
     p_look.add_argument("--no-wrap", action="store_true")
+    p_look.add_argument("--unwrap", action="store_true")
     p_look.add_argument("--index", default="-1")
     p_look.add_argument("--sync-gui", action="store_true", help="Notify an open ATMOS desktop window to reload this view")
     p_look.add_argument("--json", action="store_true", help="Emit compact single-line JSON summary")
@@ -3176,6 +3186,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_conv.add_argument("--replicate", nargs=3, type=float, default=[1.0, 1.0, 1.0], metavar=("NX", "NY", "NZ"))
     p_conv.add_argument("--boundary", nargs=6, type=float, default=None, metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"))
     p_conv.add_argument("--no-wrap", action="store_true")
+    p_conv.add_argument("--unwrap", action="store_true")
     p_conv.add_argument("--index", default="-1")
     p_conv.set_defaults(func=cmd_convert)
 

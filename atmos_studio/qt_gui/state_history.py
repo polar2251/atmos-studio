@@ -152,7 +152,9 @@ class StateHistoryMixin:
                 cmd_parts.extend(["--boundary", *(fmt_b(x) for x in bnd)])
             elif any(abs(v - 1.0) > 1e-6 for v in rep):
                 cmd_parts.extend(["--replicate", *(fmt_b(x) for x in rep)])
-        if hasattr(self, "chk_wrap") and not self.chk_wrap.isChecked():
+        if hasattr(self, "chk_unwrap") and self.chk_unwrap.isChecked():
+            cmd_parts.append("--unwrap")
+        elif hasattr(self, "chk_wrap") and not self.chk_wrap.isChecked():
             cmd_parts.append("--no-wrap")
         if b_mode and b_mode != "style":
             cmd_parts.extend(["--bonds", b_mode])
@@ -620,6 +622,7 @@ class StateHistoryMixin:
                 round(float(self.spin_rep_z.value()), 4) if hasattr(self, "spin_rep_z") else 1.0,
             ],
             "wrap_pbc": bool(self.chk_wrap.isChecked()) if hasattr(self, "chk_wrap") else True,
+            "unwrap_pbc": bool(self.chk_unwrap.isChecked()) if hasattr(self, "chk_unwrap") else False,
         }
         if self._vp_scene is not None:
             cam_d: dict[str, Any] = {
@@ -945,6 +948,15 @@ class StateHistoryMixin:
                     self.chk_wrap.blockSignals(True)
                     self.chk_wrap.setChecked(want_wrap)
                     self.chk_wrap.blockSignals(False)
+            if "unwrap_pbc" in snap and hasattr(self, "chk_unwrap"):
+                want_unwrap = bool(snap["unwrap_pbc"])
+                if bool(self.chk_unwrap.isChecked()) != want_unwrap:
+                    boundary_changed = True
+                    self.chk_unwrap.blockSignals(True)
+                    self.chk_unwrap.setChecked(want_unwrap)
+                    self.chk_unwrap.blockSignals(False)
+            if hasattr(self, "_sync_pbc_mode_segment_ui"):
+                self._sync_pbc_mode_segment_ui()
             self._refresh_atom_appearance_ui()
             self._refresh_light_source_ui()
             if boundary_changed and hasattr(self, "_schedule_inspect"):

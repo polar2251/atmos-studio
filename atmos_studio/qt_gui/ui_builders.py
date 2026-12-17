@@ -4157,15 +4157,31 @@ class UiBuildersMixin:
 
         self.chk_wrap = self._reg_scale(ToggleSwitch("Wrap PBC"))
         self.chk_wrap.setChecked(True)
-        self.chk_wrap.toggled.connect(self._schedule_inspect)
+        self.chk_wrap.hide()
+        self.chk_wrap.toggled.connect(self._on_wrap_shadow_toggled)
+        self.chk_unwrap = self._reg_scale(ToggleSwitch("Unwrap PBC"))
+        self.chk_unwrap.setChecked(False)
+        self.chk_unwrap.hide()
+        self.chk_unwrap.toggled.connect(self._on_unwrap_shadow_toggled)
+
+        self.seg_pbc_mode = self._reg_scale(
+            SegmentedControl([("raw", "Raw"), ("wrap", "Wrap"), ("unwrap", "Unwrap")])
+        )
+        self.seg_pbc_mode.setCurrentText("wrap")
+        self.seg_pbc_mode.setToolTip(
+            "Periodic coordinate mode: Raw (file as-is), Wrap (fold into unit cell), Unwrap (reconnect PBC-split molecules, slabs & trajectories)"
+        )
+        self.seg_pbc_mode.currentTextChanged.connect(self._on_pbc_mode_segment_changed)
+
         self.btn_reset_boundary = QPushButton("Reset")
         self.btn_reset_boundary.setProperty("compact", "true")
         self.btn_reset_boundary.setToolTip("Reset fractional periodic boundary to 0.00 .. 1.00")
         self.btn_reset_boundary.clicked.connect(self._on_reset_boundary)
-        sup_l.addWidget(self.chk_wrap, 4, 0, 1, 2)
-        sup_l.addWidget(self.btn_reset_boundary, 4, 2)
+        sup_l.addWidget(QLabel("PBC"), 4, 0)
+        sup_l.addWidget(self.seg_pbc_mode, 4, 1, 1, 2)
+        sup_l.addWidget(self.btn_reset_boundary, 5, 2)
 
-        sup_l.addWidget(QLabel("Crop Z"), 5, 0)
+        sup_l.addWidget(QLabel("Crop Z"), 6, 0)
         crop_row = QHBoxLayout()
         crop_row.setContentsMargins(0, 0, 0, 0)
         crop_row.setSpacing(4)
@@ -4180,7 +4196,7 @@ class UiBuildersMixin:
         self.entry_crop_z.editingFinished.connect(lambda: self._rebuild_viewport(reset_camera=False, trigger_preview=True))
         crop_row.addWidget(self.combo_crop_z, 1)
         crop_row.addWidget(self.entry_crop_z, 1)
-        sup_l.addLayout(crop_row, 5, 1, 1, 2)
+        sup_l.addLayout(crop_row, 6, 1, 1, 2)
         self.sec_supercell.body_layout.addLayout(sup_l)
         lay.addWidget(self.sec_supercell)
 

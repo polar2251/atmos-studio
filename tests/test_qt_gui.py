@@ -5555,6 +5555,26 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.lbl_poly_alpha.text(), "36%")
             self.assertEqual(win.seg_fade_mode.currentText(), "off")
             self.assertEqual(win.slider_opacity.value(), 0)
+
+            # Verify Raw | Wrap | Unwrap preserves camera, selection, and writes --unwrap in Companion Pack CLI
+            win.open_path(str(cu_p))
+            self.assertTrue(_process_until(self.app, lambda: Path(win._last_loaded_structure_path).name == "fcc_cu_bulk.cif"))
+            win._vp_scene.orbit(0.35, -0.20)
+            win._use_interactive_cam = True
+            quat_saved = tuple(win._vp_scene.quat)
+            win._selected_atoms.add(0)
+            win._selection_order = [0]
+            ver_before = win._structure_version
+            win.seg_pbc_mode.setCurrentText("unwrap")
+            self.assertTrue(_process_until(self.app, lambda: win._structure_version > ver_before))
+            self.assertTrue(win.chk_unwrap.isChecked())
+            self.assertFalse(win.chk_wrap.isChecked())
+            for qa, qb in zip(win._vp_scene.quat, quat_saved):
+                self.assertAlmostEqual(float(qa), float(qb), places=4)
+            self.assertIn(0, win._selected_atoms)
+            with tempfile.TemporaryDirectory() as td:
+                _sp2, _vp2, cli_u = win.save_companion_pack(out_dir=Path(td))
+                self.assertIn("--unwrap", cli_u)
         finally:
             win.close()
             self.app.processEvents()
