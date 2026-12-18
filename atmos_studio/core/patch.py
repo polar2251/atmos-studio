@@ -24,6 +24,8 @@ import re
 import tempfile
 from typing import Any, Sequence
 
+from atmos_studio.elements import bake_material_finish_names
+from atmos_studio.finishes import FINISH_KEYS, normalize_finish_key
 from atmos_studio.core.schema import (
     SCHEMA_VERSION,
     SchemaValidationError,
@@ -67,7 +69,7 @@ _VALID_SELECTOR_PROPS: tuple[str, ...] = (
     "glow",
     "hidden",
 )
-_VALID_FINISH_PRESETS: tuple[str, ...] = ("studio", "chalk", "flat", "metallic", "glossy")
+_VALID_FINISH_PRESETS: tuple[str, ...] = FINISH_KEYS
 
 _STYLE_SHORTHANDS: dict[str, str] = {
     "background": "render.background",
@@ -672,15 +674,15 @@ def _apply_atom_selector_patch(
             )
         val = norm
     elif prop_low == "finish":
-        low = raw_val.strip().lower()
-        if low not in _VALID_FINISH_PRESETS:
+        fin_key = normalize_finish_key(raw_val)
+        if not fin_key:
             hint = format_fuzzy_hint(raw_val, _VALID_FINISH_PRESETS)
             raise PatchError(
                 f"Invalid material finish {raw_val!r} in {expr!r} (allowed: {list(_VALID_FINISH_PRESETS)}){hint}.",
                 expr=expr,
                 suggestion=fuzzy_suggest(raw_val, _VALID_FINISH_PRESETS),
             )
-        val = low
+        val = fin_key
     elif prop_low in ("glow", "hidden"):
         val = _parse_bool(raw_val, expr=expr)
     else:
@@ -722,6 +724,15 @@ def _apply_atom_selector_patch(
                     bs = style.setdefault("material", {}).setdefault("by_site", {})
                     for sl in matched_labels:
                         bs[sl] = val
+    if prop_low == "finish" and isinstance(style.get("material"), dict):
+        site_el_map: dict[str, str] | None = None
+        if site_labels is not None and symbols is not None:
+            site_el_map = {
+                str(sl): str(sym)
+                for sl, sym in zip(site_labels, symbols)
+                if str(sl)
+            }
+        bake_material_finish_names(style["material"], site_elements=site_el_map)
 
     # Expand element targets to indices when structure symbols are known for runtime GUI overrides
     expanded_indices = list(indices)

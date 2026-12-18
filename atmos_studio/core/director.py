@@ -92,7 +92,7 @@ def build_director_initial_prompt(
             "REFERENCE FIGURE STYLE CLONING MODE:\n"
             "The attached image shows TARGET REFERENCE FIGURE (left) vs CURRENT ATMOS RENDER (right).\n"
             "Reverse-engineer the Reference Figure's backdrop (White/Dark/Transparent), element palette/hex colors, "
-            "surface finish (Studio/Chalk/Flat/Metallic/Glossy), atom style (Van der Waals / Ball and Stick / Licorice), "
+            "surface finish (Studio/Chalk/Flat/Metallic/Glossy or ATMOS Porcelain/Mist/Satin/Signature), atom style (Van der Waals / Ball and Stick / Licorice), "
             "polyhedra visibility/alpha/color, bond thickness, depth fog, and camera framing into valid ATMOS actions."
         )
     if auto_director_enabled:

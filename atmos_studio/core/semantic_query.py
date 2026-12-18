@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections import Counter
 import math
 import re
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 
@@ -154,6 +154,8 @@ def compute_coordination_numbers(
     sys_class = classify_system(neutral)
     cell = np.asarray(neutral["cell"], dtype=np.float64).reshape(3, 3) if neutral.get("has_cell") and neutral.get("cell") is not None else None
     pbc = _infer_effective_pbc(pos, cell, neutral.get("pbc")) if cell is not None else None
+    if bond_rules is None and isinstance(neutral.get("bond_rules"), dict):
+        bond_rules = BondRules.from_dict(neutral["bond_rules"])
     nb_mode = "metal_anion" if sys_class == "oxide_crystal" else "auto"
     neighbors = compute_neighbor_lists(
         syms,
@@ -314,6 +316,7 @@ def query_atoms(
     selected: Sequence[int] | None = None,
     cn_data: dict[str, Any] | None = None,
     bond_rules: BondRules | None = None,
+    named_selections: Mapping[str, Sequence[int]] | None = None,
 ) -> list[int]:
     """Evaluate a declarative chemical/geometric query and return sorted matching atom indices.
 
@@ -326,9 +329,13 @@ def query_atoms(
         - ``fc>0.5`` / ``frac_z>0.5`` (fractional coordinates along a, b, c)
         - ``uid=12``, ``type=2``, ``charge<-0.5`` / ``q<-0.5``, ``energy>-3.2``, ``mz<0`` (signed moment)
         - any numeric column of ``neutral["scalars"]`` by name
+        - ``@surface & cn<9``, ``within(@adsorbate, 3.0)``, ``not @bulk`` (named atom groups)
 
     ``magmom`` compares the moment magnitude ``|m|``. Atoms whose scalar value is missing never match.
     A key naming a property this structure does not carry raises ``ValueError``.
+
+    ``@name`` resolves against ``neutral["named_selections"]`` updated by ``named_selections``;
+    ``@sel`` always means the current selection. An unknown ``@name`` raises ``ValueError``.
     """
     if not isinstance(neutral, dict):
         return []
@@ -341,6 +348,12 @@ def query_atoms(
     pos = pos[:n]
     all_idx = set(range(n))
     sel_set = {int(i) for i in (selected or ()) if 0 <= int(i) < n}
+    groups: dict[str, set[int]] = {}
+    for src in (neutral.get("named_selections"), named_selections):
+        if isinstance(src, Mapping):
+            for g_name, g_idx in src.items():
+                if isinstance(g_idx, (list, tuple, set, frozenset, np.ndarray)):
+                    groups[str(g_name)] = {int(i) for i in g_idx if 0 <= int(i) < n}
     site_labels = neutral.get("site_labels")
     sl_list = [str(x or "").strip() for x in site_labels] if isinstance(site_labels, list) and len(site_labels) >= n else None
     cell = np.asarray(neutral["cell"], dtype=np.float64).reshape(3, 3) if neutral.get("has_cell") and neutral.get("cell") is not None else None
@@ -523,6 +536,14 @@ def query_atoms(
             return set(all_idx)
         if low in ("sel", "@sel", "selected"):
             return set(sel_set)
+        if s.startswith("@"):
+            g_key = s[1:].strip()
+            if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", g_key):
+                raise ValueError(f"Invalid named selection token {s!r}")
+            if g_key not in groups:
+                avail_g = ", ".join(f"@{g}" for g in sorted(groups)) or "none"
+                raise ValueError(f"Unknown named selection {s!r} (defined: {avail_g})")
+            return set(groups[g_key])
         if low in ("adsorbate", "adsorbates", "ads"):
             try:
                 return {int(i) for i in auto_detect_adsorbate_indices(syms, pos.tolist()) if 0 <= int(i) < n}

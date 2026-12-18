@@ -23,7 +23,10 @@ from atmos_studio.core import (
     validate_view_dict,
 )
 from atmos_studio.core.document import probes_to_dicts
+from atmos_studio.core.pipeline import pipeline_to_dicts
+from atmos_studio.core.topology import BondRules
 from atmos_studio.qt_gui.gl_viewport import normalize_viewport_quality
+from atmos_studio.viewport3d import normalize_overlay_pos
 from atmos_studio.qt_gui.theme import normalize_ui_scale
 from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
 
@@ -614,6 +617,7 @@ class StateHistoryMixin:
             "iso_style_extra": copy.deepcopy(getattr(self, "_iso_style_extra", {})),
             "annotations": copy.deepcopy(self._annotations),
             "probes": probes_to_dicts(self.doc.probes) if hasattr(self, "doc") else [],
+            "pipeline": pipeline_to_dicts(self.doc.pipeline) if hasattr(self, "doc") else [],
             "key_light_azimuth": self._key_light_azimuth,
             "key_light_elevation": self._key_light_elevation,
             "boundary_bounds": [
@@ -626,6 +630,8 @@ class StateHistoryMixin:
             ],
             "wrap_pbc": bool(self.chk_wrap.isChecked()) if hasattr(self, "chk_wrap") else True,
             "unwrap_pbc": bool(self.chk_unwrap.isChecked()) if hasattr(self, "chk_unwrap") else False,
+            "colorbar_pos": self._colorbar_pos_list(),
+            "bond_rules": self.doc.bond_rules.to_dict() if hasattr(self, "doc") else None,
         }
         if self._vp_scene is not None:
             cam_d: dict[str, Any] = {
@@ -972,6 +978,27 @@ class StateHistoryMixin:
                     self.chk_unwrap.blockSignals(False)
             if hasattr(self, "_sync_pbc_mode_segment_ui"):
                 self._sync_pbc_mode_segment_ui()
+            if "colorbar_pos" in snap:
+                self._colorbar_pos = normalize_overlay_pos(snap["colorbar_pos"])
+            if hasattr(self, "doc"):
+                want_pipeline = snap.get("pipeline", [])
+                if isinstance(want_pipeline, list) and want_pipeline != pipeline_to_dicts(self.doc.pipeline):
+                    # Pipeline edits change the evaluated structure: re-inspect like a boundary change.
+                    self.doc.set_pipeline(want_pipeline, strict=False)
+                    boundary_changed = True
+                    if hasattr(self, "_refresh_pipeline_panel"):
+                        self._refresh_pipeline_panel()
+                want_rules = snap.get("bond_rules")
+                if isinstance(want_rules, dict) and want_rules != self.doc.bond_rules.to_dict():
+                    # Bond rules change CN-based selections/columns as well as bonds and polyhedra.
+                    try:
+                        self.doc.set_bond_rules(BondRules.from_dict(want_rules))
+                    except (TypeError, ValueError):
+                        pass
+                    else:
+                        boundary_changed = True
+                        if hasattr(self, "_sync_bond_rules_ui"):
+                            self._sync_bond_rules_ui()
             self._refresh_atom_appearance_ui()
             self._refresh_light_source_ui()
             if boundary_changed and hasattr(self, "_schedule_inspect"):

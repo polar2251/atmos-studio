@@ -40,7 +40,9 @@ from atmos_studio.core.isosurface import (
     compute_two_sided_layer_alpha,
 )
 from atmos_studio.core.vectors import compute_vector_arrows_spec
+from atmos_studio.finishes import DEFAULT_FINISH, finish_params, normalize_finish_key
 from atmos_studio.viewport3d import (
+    SPHERE_FINISH_KEYS,
     ViewportScene,
     atom_label,
     choose_scale_bar_angstrom,
@@ -49,6 +51,7 @@ from atmos_studio.viewport3d import (
     compute_annotation_visual,
     compute_vector_arrows,
     is_tilted_cell,
+    normalize_overlay_pos,
     quat_to_axes,
 )
 
@@ -95,6 +98,46 @@ def _scene_atom_rgb_f32(scene: ViewportScene) -> np.ndarray:
         return np.broadcast_to(np.asarray(_hex_to_rgb01(u_cols[0]), dtype=np.float32), (n, 3)).copy()
     lut_rgb = {hx: _hex_to_rgb01(hx) for hx in u_cols}
     return np.asarray([lut_rgb[hx] for hx in cols], dtype=np.float32)
+
+
+def pack_sphere_instances(scene: ViewportScene, material_finish: str = DEFAULT_FINISH) -> np.ndarray:
+    """Per-atom sphere instance rows, ``(n, SPHERE_INSTANCE_FLOATS)`` float32.
+
+    Columns: center 0-2, radius 3, rgb 4-6, alpha 7, metallic 8, roughness 9, selected 10,
+    outline 11, coat_weight 12, coat_roughness 13, subsurface_weight 14, ao_factor 15. Missing
+    per-atom material arrays fall back to ``material_finish``.
+    """
+    n = len(scene.positions)
+    fin = finish_params(normalize_finish_key(material_finish) or DEFAULT_FINISH)
+    arr = np.zeros((n, SPHERE_INSTANCE_FLOATS), dtype=np.float32)
+    arr[:, 0:3] = scene.positions.astype(np.float32)
+    arr[:, 3] = scene.radii.astype(np.float32)
+    arr[:, 4:7] = _scene_atom_rgb_f32(scene)
+    arr[:, 7] = (
+        np.asarray(scene.atom_alphas, dtype=np.float32) if len(scene.atom_alphas) == n else np.ones(n, dtype=np.float32)
+    )
+    if scene.atom_metallics is not None and len(scene.atom_metallics) == n:
+        arr[:, 8] = np.asarray(scene.atom_metallics, dtype=np.float32)
+    else:
+        arr[:, 8] = fin["metallic"]
+    if scene.atom_roughnesses is not None and len(scene.atom_roughnesses) == n:
+        arr[:, 9] = np.asarray(scene.atom_roughnesses, dtype=np.float32)
+    else:
+        arr[:, 9] = fin["roughness"]
+    if scene.atom_finish_params is not None and np.shape(scene.atom_finish_params) == (n, 4):
+        arr[:, 12:16] = np.asarray(scene.atom_finish_params, dtype=np.float32)
+    else:
+        arr[:, 12:16] = [fin[k] for k in SPHERE_FINISH_KEYS]
+    if scene.show_selection_highlight and scene.selected_atoms:
+        sel_idx = [i for i in scene.selected_atoms if 0 <= i < n]
+        if sel_idx:
+            arr[sel_idx, 10] = 1.0
+    out_keys = scene._outline_symbols
+    dark_keys = scene._dark_outline_symbols if scene.dark_backdrop else set()
+    if out_keys or dark_keys:
+        skeys = scene._sprite_keys if len(scene._sprite_keys) == n else scene.symbols
+        arr[:, 11] = np.fromiter(((k in out_keys or k in dark_keys) for k in skeys), dtype=np.float32, count=n)
+    return arr
 
 
 def _append_cone_tris(
@@ -153,6 +196,8 @@ def _append_cone_tris(
 VIEWPORT_TOOLS: tuple[str, ...] = ("select", "measure")
 # Pointer press shorter than this (in px) counts as a click rather than a drag.
 CLICK_DRAG_THRESHOLD_PX = 4.0
+# Sphere instance layout: center(3) radius(1) rgba(4) metallic/roughness/selected/outline(4) iFinish(4).
+SPHERE_INSTANCE_FLOATS = 16
 
 
 VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
@@ -323,6 +368,7 @@ layout(location = 0) in vec3 iCenter;
 layout(location = 1) in float iRadius;
 layout(location = 2) in vec4 iColorAlpha;
 layout(location = 3) in vec4 iMatParams; // x=metallic, y=roughness, z=selected, w=outlineHint
+layout(location = 4) in vec4 iFinish;    // x=coat_weight, y=coat_roughness, z=subsurface_weight, w=ao_factor
 
 uniform vec3 uTarget;
 uniform vec3 uCamRight;
@@ -340,6 +386,7 @@ out vec2 vQuad;
 out vec2 vRayXY;
 out vec4 vColorAlpha;
 out vec4 vMatParams;
+out vec4 vFinish;
 out float vNdcZCenter;
 out float vNdcZRadius;
 out float vDiamPx;
@@ -382,6 +429,7 @@ void main() {
             vRayXY = vec2(0.0);
             vColorAlpha = iColorAlpha;
             vMatParams = iMatParams;
+            vFinish = iFinish;
             vNdcZCenter = 1.0;
             vNdcZRadius = 0.0;
             vDiamPx = 0.0;
@@ -415,6 +463,7 @@ void main() {
         vRayXY = vec2(sx / max(1.0, uPerspFocalPx), sy / max(1.0, uPerspFocalPx));
         vColorAlpha = iColorAlpha;
         vMatParams = iMatParams;
+        vFinish = iFinish;
         vNdcZCenter = ndcZ;
         vNdcZRadius = ndcZRad;
         vWorldCenter = iCenter;
@@ -436,6 +485,7 @@ void main() {
     vRayXY = vec2(0.0);
     vColorAlpha = iColorAlpha;
     vMatParams = iMatParams;
+    vFinish = iFinish;
     vNdcZCenter = ndcZ;
     vNdcZRadius = ndcZRad;
     vDiamPx = 2.0 * rPx;
@@ -452,6 +502,7 @@ in vec2 vQuad;
 in vec2 vRayXY;
 in vec4 vColorAlpha;
 in vec4 vMatParams;
+in vec4 vFinish;
 in float vNdcZCenter;
 in float vNdcZRadius;
 in float vDiamPx;
@@ -558,32 +609,58 @@ void main() {
     vec3 L_fill = (length(uKeyLightDir) > 0.01)
         ? normalize(vec3(-L_key.x * 0.85, -L_key.y * 0.45, max(0.35, L_key.z)))
         : normalize(vec3(0.68, -0.24, 0.69));
+    // Finish shading; atmos_studio.finishes.shade_finish_numpy mirrors this for the Finish Gallery.
     vec3 baseCol = vColorAlpha.rgb;
     float metallic = clamp(vMatParams.x, 0.0, 1.0);
     float rough = clamp(vMatParams.y, 0.06, 1.0);
+    float coatW = clamp(vFinish.x, 0.0, 1.0);
+    float coatR = clamp(vFinish.y, 0.03, 1.0);
+    float sssW = clamp(vFinish.z, 0.0, 1.0);
+    float aoF = clamp(vFinish.w, 0.0, 1.0);
     float flatMask = smoothstep(0.95, 1.0, rough);
 
-    float diffKey = max(dot(N, L_key), 0.0);
-    float diffFill = max(dot(N, L_fill), 0.0);
+    // Wrap diffuse: subsurface lets light bleed past the terminator.
+    float wrapK = 0.5 * sssW;
+    float ndlKey = dot(N, L_key);
+    float ndlFill = dot(N, L_fill);
+    float diffKey = clamp((ndlKey + wrapK) / (1.0 + wrapK), 0.0, 1.0);
+    float diffFill = clamp((ndlFill + wrapK) / (1.0 + wrapK), 0.0, 1.0);
     float specPow = mix(96.0, 12.0, rough * rough);
     float specScale = (1.0 - flatMask) * mix(0.68, 0.05, smoothstep(0.06, 0.88, rough));
 
     vec3 H_key = normalize(L_key + V);
-    float specKey = pow(max(dot(N, H_key), 0.0), specPow) * specScale;
     vec3 H_fill = normalize(L_fill + V);
-    float specFill = pow(max(dot(N, H_fill), 0.0), specPow * 0.45) * 0.24 * specScale;
+    float nhKey = max(dot(N, H_key), 0.0);
+    float nhFill = max(dot(N, H_fill), 0.0);
+    float specKey = pow(nhKey, specPow) * specScale;
+    float specFill = pow(nhFill, specPow * 0.45) * 0.24 * specScale;
 
-    float fresnel = pow(1.0 - clamp(nz, 0.0, 1.0), 3.0);
-    float ao = mix(0.72, 1.0, smoothstep(-0.3, 0.95, nz));
+    // Clear coat: Schlick Fresnel (F0 = 0.04) with a normalized Blinn-Phong lobe.
+    float edge = 1.0 - clamp(nz, 0.0, 1.0);
+    float edge5 = edge * edge * edge * edge * edge;
+    float fCoat = 0.04 + 0.96 * mix(edge5, edge * edge, coatR);
+    float coatPow = clamp(2.0 / (coatR * coatR) - 2.0, 2.0, 1024.0);
+    float coatNorm = (coatPow + 8.0) / 25.132741;
+    float coatSpec = coatW * 0.04 * coatNorm
+        * (pow(nhKey, coatPow) * max(ndlKey, 0.0) + 0.24 * pow(nhFill, coatPow) * max(ndlFill, 0.0));
+
+    float hemiAo = mix(0.72, 1.0, smoothstep(-0.3, 0.95, nz));
+    float contactAo = 1.0 - aoF * 0.6 * (1.0 - smoothstep(0.0, 0.8, nz));
 
     float diffScale = mix(1.0, 0.44, metallic * 0.85);
-    vec3 shadedDiff = baseCol * (0.28 + 0.64 * diffKey + 0.22 * diffFill) * ao * diffScale;
+    vec3 shadedDiff = baseCol * (0.28 * contactAo + 0.64 * diffKey + 0.22 * diffFill) * hemiAo * diffScale;
     vec3 flatDiff = baseCol * (0.76 + 0.24 * diffKey);
     vec3 diffWeight = mix(shadedDiff, flatDiff, flatMask);
     vec3 specTint = mix(vec3(1.0), baseCol, metallic * 0.78);
-    vec3 lit = diffWeight + specTint * (specKey + specFill);
-    float fresWeight = mix(0.35, 0.05, flatMask) * mix(1.0, 1.45, smoothstep(0.15, 0.06, rough));
-    lit += mix(vec3(0.16, 0.20, 0.26), baseCol * 0.45, uDarkBackdrop) * fresnel * fresWeight;
+    vec3 lit = (diffWeight + specTint * (specKey + specFill)) * (1.0 - coatW * fCoat) + vec3(coatSpec);
+
+    // Rim: base Fresnel for polished surfaces plus a coat haze (Mist edge; Flat/Chalk stay clean).
+    vec3 envCol = mix(vec3(0.16, 0.20, 0.26), baseCol * 0.45, uDarkBackdrop);
+    float baseRim = edge * edge * edge * 0.35 * (1.0 - flatMask)
+        * (1.0 - 0.8 * smoothstep(0.5, 0.9, rough))
+        * (1.0 + 0.45 * (1.0 - smoothstep(0.06, 0.15, rough)));
+    float coatHaze = coatW * (fCoat - 0.04) * 0.9;
+    lit += envCol * baseRim + vec3(0.70, 0.74, 0.80) * coatHaze;
 
     if (uNumLights > 0) {
         vec3 worldN = normalize(uCamRight * N.x + uCamUp * N.y + uCamBack * N.z);
@@ -1678,6 +1755,33 @@ void main() {
 """
 
 
+def colorbar_card_origin(
+    colorbar_pos: Any,
+    fx0: float,
+    fy0: float,
+    fw: float,
+    fh: float,
+    box_w: float,
+    box_h: float,
+    sc: float,
+) -> tuple[float, float]:
+    """Top-left corner of the colorbar card inside the render frame ``(fx0, fy0, fw, fh)``.
+
+    ``colorbar_pos=None`` keeps the default right-middle anchor; a normalized ``(u, v)`` places the
+    card at ``fx0 + u * fw, fy0 + v * fh`` clamped so the whole card stays inside the frame.
+    """
+    uv = normalize_overlay_pos(colorbar_pos)
+    if uv is None:
+        return fx0 + fw - box_w - 14.0 * sc, fy0 + max(48.0 * sc, (fh - box_h) * 0.5)
+    margin = 4.0 * sc
+    x_hi = max(fx0 + margin, fx0 + fw - box_w - margin)
+    y_hi = max(fy0 + margin, fy0 + fh - box_h - margin)
+    return (
+        max(fx0 + margin, min(x_hi, fx0 + uv[0] * fw)),
+        max(fy0 + margin, min(y_hi, fy0 + uv[1] * fh)),
+    )
+
+
 def draw_checkerboard(painter: QPainter, rect: QRectF, tile_px: int = 12) -> None:
     """Paint an alternating transparency checkerboard mosaic inside ``rect``."""
     step = max(4, int(tile_px))
@@ -1829,11 +1933,13 @@ class _ViewportOverlay(QWidget):
         if scene is None or (vp.has_blender_preview() and vp._preview_has_baked_overlays):
             vp._ann_hit_rects = []
             vp._legend_hit_rect = None
+            vp._colorbar_hit_rect = None
             return
 
         # 3. Atom labels + selection rings + measurement callout when showing live GL scene (or labels)
         vp._ann_hit_rects = []
         vp._legend_hit_rect = None
+        vp._colorbar_hit_rect = None
         if rect is not None:
             fx0, fy0, fw, fh = rect
             cx0 = fx0 + fw * 0.5
@@ -1901,7 +2007,17 @@ class _ViewportOverlay(QWidget):
                 self._paint_legend(painter, scene, hx0, hy0, hw, hh, hud_dark_bg, sc)
 
             if getattr(scene, "colormap_info", None) is not None:
-                self._paint_colorbar(painter, scene, fx0, fy0, fw, fh, hud_dark_bg, sc)
+                vp._colorbar_hit_rect = self._paint_colorbar(
+                    painter,
+                    scene,
+                    fx0,
+                    fy0,
+                    fw,
+                    fh,
+                    hud_dark_bg,
+                    sc,
+                    highlight=bool(vp._dragging and vp._drag_mode == "colorbar"),
+                )
 
             if scene.show_scale_bar:
                 self._paint_scale_bar(painter, scene, fx0, fy0, fw, fh, px_per_a, hud_dark_bg, sc)
@@ -1928,10 +2044,13 @@ class _ViewportOverlay(QWidget):
         fh: float,
         dark_bg: bool,
         sc: float,
-    ) -> None:
+        *,
+        highlight: bool = False,
+    ) -> QRectF | None:
+        """Paint the ``color_by`` colorbar card and return its rect (the drag hit area)."""
         info = getattr(scene, "colormap_info", None)
         if not info or len(info) < 3:
-            return
+            return None
         from PySide6.QtGui import QLinearGradient
         from atmos_studio.core.color_by import colormap_hex_array, format_colorbar_tick
 
@@ -1960,14 +2079,15 @@ class _ViewportOverlay(QWidget):
 
         box_w = max(title_w, bar_w + 8.0 * sc + tick_w) + 2.0 * pad
         box_h = title_h + 6.0 * sc + bar_h + 2.0 * pad
-        bx0 = fx0 + fw - box_w - 14.0 * sc
-        by0 = fy0 + max(48.0 * sc, (fh - box_h) * 0.5)
+        bx0, by0 = colorbar_card_origin(getattr(scene, "colorbar_pos", None), fx0, fy0, fw, fh, box_w, box_h, sc)
 
         painter.save()
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             bg_col = QColor(18, 24, 30, 206) if dark_bg else QColor(248, 250, 252, 224)
             bd_col = QColor(51, 65, 79, 230) if dark_bg else QColor(148, 163, 184, 210)
+            if highlight:
+                bd_col = QColor(82, 155, 151, 235)
             fg_col = QColor(235, 242, 246, 240) if dark_bg else QColor(15, 23, 42, 240)
             painter.setBrush(bg_col)
             painter.setPen(QPen(bd_col, 1.0))
@@ -2000,6 +2120,7 @@ class _ViewportOverlay(QWidget):
                 painter.drawText(QRectF(tx, ty, tick_w + 4.0, lbl_h), align, lbl)
         finally:
             painter.restore()
+        return QRectF(bx0, by0, box_w, box_h)
 
     @staticmethod
     def _paint_box_select(painter: QPainter, box: QRectF) -> None:
@@ -2637,6 +2758,7 @@ class AtomicGLViewport(QOpenGLWidget):
     camera_settled = Signal()
     axes_moved = Signal()
     legend_moved = Signal()
+    colorbar_moved = Signal()
     annotation_moved = Signal()
     # (atom index, mode) where mode is "replace" | "add" | "toggle" | "measure"
     atom_clicked = Signal(int, str)
@@ -2690,6 +2812,10 @@ class AtomicGLViewport(QOpenGLWidget):
         self._fallback_pixmap: QPixmap | None = None
         self._legend_hit_rect: QRectF | None = None
         self._drag_legend_offset: tuple[float, float] = (0.0, 0.0)
+        # Painted color_by colorbar card (drag hit area) and the grab offset inside it
+        self._colorbar_hit_rect: QRectF | None = None
+        self._drag_colorbar_offset: tuple[float, float] = (0.0, 0.0)
+        self._colorbar_hover: bool = False
         self._custom_bg_pixmap: QPixmap | None = None
         self._custom_bg_pil: Any = None
         self._custom_bg_is_dark: bool = True
@@ -2879,8 +3005,29 @@ class AtomicGLViewport(QOpenGLWidget):
         if norm not in VIEWPORT_TOOLS:
             norm = "select"
         self.active_tool = norm
-        self.setCursor(Qt.CursorShape.CrossCursor if norm == "measure" else Qt.CursorShape.ArrowCursor)
+        self._colorbar_hover = False
+        self.setCursor(self._tool_cursor())
         self.cancel_box_select()
+
+    def _tool_cursor(self) -> Qt.CursorShape:
+        return Qt.CursorShape.CrossCursor if self.active_tool == "measure" else Qt.CursorShape.ArrowCursor
+
+    def _colorbar_hit(self, pos: QPointF) -> bool:
+        """True when ``pos`` lies on the painted ``color_by`` colorbar card."""
+        rect = self._colorbar_hit_rect
+        return bool(
+            rect is not None
+            and self.scene is not None
+            and getattr(self.scene, "colormap_info", None) is not None
+            and rect.contains(pos)
+        )
+
+    def _set_colorbar_hover(self, hovering: bool) -> None:
+        """Open-hand cursor while the pointer rests on the draggable colorbar."""
+        if bool(hovering) == self._colorbar_hover:
+            return
+        self._colorbar_hover = bool(hovering)
+        self.setCursor(Qt.CursorShape.OpenHandCursor if hovering else self._tool_cursor())
 
     def set_measurement_hud_text(self, text: str) -> None:
         """Set or clear the top-right viewport measurement HUD readout (non-exported)."""
@@ -3274,12 +3421,13 @@ class AtomicGLViewport(QOpenGLWidget):
                 gl.glVertexAttribPointer(loc, cnt, gl.GL_FLOAT, gl.GL_FALSE, stride_g, ctypes.c_void_p(off))
                 gl.glVertexAttribDivisor(loc, 1)
 
-            stride_s = 12 * 4
+            stride_s = SPHERE_INSTANCE_FLOATS * 4
+            sphere_attribs = ((0, 3, 0), (1, 1, 3 * 4), (2, 4, 4 * 4), (3, 4, 8 * 4), (4, 4, 12 * 4))
             self._vao_sphere = int(gl.glGenVertexArrays(1))
             self._vbo_sphere = int(gl.glGenBuffers(1))
             gl.glBindVertexArray(self._vao_sphere)
             gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere)
-            for loc, cnt, off in ((0, 3, 0), (1, 1, 3 * 4), (2, 4, 4 * 4), (3, 4, 8 * 4)):
+            for loc, cnt, off in sphere_attribs:
                 gl.glEnableVertexAttribArray(loc)
                 gl.glVertexAttribPointer(loc, cnt, gl.GL_FLOAT, gl.GL_FALSE, stride_s, ctypes.c_void_p(off))
                 gl.glVertexAttribDivisor(loc, 1)
@@ -3288,7 +3436,7 @@ class AtomicGLViewport(QOpenGLWidget):
             self._vbo_sphere_trans = int(gl.glGenBuffers(1))
             gl.glBindVertexArray(self._vao_sphere_trans)
             gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans)
-            for loc, cnt, off in ((0, 3, 0), (1, 1, 3 * 4), (2, 4, 4 * 4), (3, 4, 8 * 4)):
+            for loc, cnt, off in sphere_attribs:
                 gl.glEnableVertexAttribArray(loc)
                 gl.glVertexAttribPointer(loc, cnt, gl.GL_FLOAT, gl.GL_FALSE, stride_s, ctypes.c_void_p(off))
                 gl.glVertexAttribDivisor(loc, 1)
@@ -3553,45 +3701,7 @@ class AtomicGLViewport(QOpenGLWidget):
         if dirty_atoms:
             self._trans_sphere_arr = None
             if scene.show_atoms and len(scene.positions) > 0:
-                n = len(scene.positions)
-                rough_map = {"studio": 0.35, "chalk": 0.88, "flat": 1.0, "metallic": 0.18, "glossy": 0.08}
-                metal_map = {"studio": 0.08, "chalk": 0.0, "flat": 0.0, "metallic": 0.80, "glossy": 0.08}
-                r_def = rough_map.get(self.material_finish, 0.35)
-                m_def = metal_map.get(self.material_finish, 0.08)
-
-                arr = np.zeros((n, 12), dtype=np.float32)
-                arr[:, 0:3] = scene.positions.astype(np.float32)
-                arr[:, 3] = scene.radii.astype(np.float32)
-                arr[:, 4:7] = _scene_atom_rgb_f32(scene)
-                alphas_arr = (
-                    np.asarray(scene.atom_alphas, dtype=np.float32)
-                    if len(scene.atom_alphas) == n
-                    else np.ones(n, dtype=np.float32)
-                )
-                arr[:, 7] = alphas_arr
-                if scene.atom_metallics is not None and len(scene.atom_metallics) == n:
-                    arr[:, 8] = np.asarray(scene.atom_metallics, dtype=np.float32)
-                else:
-                    arr[:, 8] = m_def
-                if scene.atom_roughnesses is not None and len(scene.atom_roughnesses) == n:
-                    arr[:, 9] = np.asarray(scene.atom_roughnesses, dtype=np.float32)
-                else:
-                    arr[:, 9] = r_def
-                if scene.show_selection_highlight and scene.selected_atoms:
-                    sel_idx = [i for i in scene.selected_atoms if 0 <= i < n]
-                    if sel_idx:
-                        arr[sel_idx, 10] = 1.0
-                out_keys = scene._outline_symbols
-                dark_keys = scene._dark_outline_symbols if scene.dark_backdrop else set()
-                if out_keys or dark_keys:
-                    skeys = scene._sprite_keys if len(scene._sprite_keys) == n else scene.symbols
-                    mask_rim = np.fromiter(
-                        ((k in out_keys or k in dark_keys) for k in skeys),
-                        dtype=np.float32,
-                        count=n,
-                    )
-                    arr[:, 11] = mask_rim
-
+                arr = pack_sphere_instances(scene, self.material_finish)
                 arr = arr[arr[:, 7] > 0.005]
                 trans_mask = arr[:, 7] < 0.99
                 opaque_arr = arr[~trans_mask]
@@ -4902,6 +5012,7 @@ class AtomicGLViewport(QOpenGLWidget):
                     float(cm_i[2]),
                     title=cm_title,
                     dark_backdrop=dark_bg,
+                    colorbar_pos=getattr(sc, "colorbar_pos", None),
                 )
             if self.backdrop_mode == "dark":
                 out = composite_rgba_background(out, (14, 18, 22, 255))
@@ -4983,6 +5094,19 @@ class AtomicGLViewport(QOpenGLWidget):
                 self._total_drag_px = 0.0
                 self._overlay.update()
                 return
+            if self._colorbar_hit(pos):
+                cb_rect = self._colorbar_hit_rect
+                assert cb_rect is not None
+                self._dragging = True
+                self._drag_mode = "colorbar"
+                self._cam_drag_started = False
+                self._drag_colorbar_offset = (pos.x() - cb_rect.left(), pos.y() - cb_rect.top())
+                self._press_pos = pos
+                self._last_pos = pos
+                self._total_drag_px = 0.0
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                self._overlay.update()
+                return
             ax_hit = self._axes_center()
             if ax_hit is not None:
                 ax_cx, ax_cy, hit_r = ax_hit
@@ -5016,6 +5140,9 @@ class AtomicGLViewport(QOpenGLWidget):
 
     def mouseMoveEvent(self, event: Any) -> None:
         if not self._dragging or self.scene is None:
+            if not self.emblem_mode and self.scene is not None:
+                hover_pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
+                self._set_colorbar_hover(self._colorbar_hit(hover_pos))
             if (
                 self._interacting
                 or self.emblem_mode
@@ -5065,6 +5192,25 @@ class AtomicGLViewport(QOpenGLWidget):
             self._overlay.update()
             return
 
+        if self._drag_mode == "colorbar":
+            if self._total_drag_px < CLICK_DRAG_THRESHOLD_PX:
+                return
+            frame = self.frame_rect()
+            if frame is not None:
+                fx0, fy0, fw, fh = frame
+                cb_rect = self._colorbar_hit_rect
+                cw = cb_rect.width() if cb_rect is not None else 0.0
+                ch = cb_rect.height() if cb_rect is not None else 0.0
+                x_hi = max(fx0, fx0 + fw - cw)
+                y_hi = max(fy0, fy0 + fh - ch)
+                new_x0 = max(fx0, min(x_hi, pos.x() - self._drag_colorbar_offset[0]))
+                new_y0 = max(fy0, min(y_hi, pos.y() - self._drag_colorbar_offset[1]))
+                u = max(0.0, min(1.0, (new_x0 - fx0) / max(1.0, fw)))
+                v = max(0.0, min(1.0, (new_y0 - fy0) / max(1.0, fh)))
+                self.scene.colorbar_pos = (round(u, 4), round(v, 4))
+                self._overlay.update()
+            return
+
         if self._drag_mode == "axes":
             fx0, fy0, fw, fh = self._hud_bounds()
             u = max(0.06, min(0.94, (pos.x() - fx0) / max(1.0, fw)))
@@ -5108,6 +5254,7 @@ class AtomicGLViewport(QOpenGLWidget):
         pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
         was_axes = self._drag_mode == "axes"
         was_legend = self._drag_mode == "legend"
+        was_colorbar = self._drag_mode == "colorbar"
         was_ann = self._drag_mode == "annotation"
         was_box = self._drag_mode == "box"
         was_cam_drag = self._cam_drag_started
@@ -5118,6 +5265,7 @@ class AtomicGLViewport(QOpenGLWidget):
             and event.button() == Qt.MouseButton.LeftButton
             and not was_axes
             and not was_legend
+            and not was_colorbar
             and not was_ann
         )
         # Windows delivers the context-menu event after right-button release: a right-drag pan must not pop it up.
@@ -5148,6 +5296,14 @@ class AtomicGLViewport(QOpenGLWidget):
         if was_legend:
             self._overlay.update()
             self.legend_moved.emit()
+            return
+
+        if was_colorbar:
+            self._colorbar_hover = self._colorbar_hit(pos)
+            self.setCursor(Qt.CursorShape.OpenHandCursor if self._colorbar_hover else self._tool_cursor())
+            self._overlay.update()
+            if moved:
+                self.colorbar_moved.emit()
             return
 
         if was_axes:
@@ -5243,6 +5399,8 @@ class AtomicGLViewport(QOpenGLWidget):
 
     def leaveEvent(self, event: Any) -> None:
         self._clear_hover()
+        if not self._dragging:
+            self._set_colorbar_hover(False)
         super().leaveEvent(event)
 
     def wheelEvent(self, event: Any) -> None:

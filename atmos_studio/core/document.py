@@ -1,4 +1,8 @@
-"""Qt-free workbench document: active structure, selection, bond rules, color-by settings and probes.
+"""Qt-free workbench document: active structure, selection, bond rules, color-by settings, probes and pipeline.
+
+The analysis pipeline (:mod:`atmos_studio.core.pipeline`) is an ordered list of ``compute`` /
+``select`` steps evaluated on the unit cell before Boundary/Wrap/Unwrap expansion and ``slice``
+steps evaluated on the displayed structure. An empty pipeline costs nothing.
 
 A :class:`Probe` is a live geometric measurement (distance, angle, dihedral or tilt) whose atoms are
 anchored by ``(uid, image_shift)`` instead of display indices, so it keeps measuring the same atoms
@@ -24,6 +28,14 @@ import numpy as np
 
 from atmos_studio.convert import structure_image_shifts, structure_uids
 from atmos_studio.core.color_by import ColorByConfig
+from atmos_studio.core.pipeline import (
+    PipelineResult,
+    PipelineStep,
+    evaluate_l2a,
+    evaluate_l2b,
+    pipeline_from_dicts,
+    step_to_dict,
+)
 from atmos_studio.core.topology import BondRules
 
 Shift = tuple[int, int, int]
@@ -403,9 +415,12 @@ class Document:
     bond_rules: BondRules = field(default_factory=BondRules)
     color_by: ColorByConfig = field(default_factory=ColorByConfig)
     probes: list[Probe] = field(default_factory=list)
+    pipeline: list[PipelineStep] = field(default_factory=list)
+    pipeline_diagnostics: dict[str, str] = field(default_factory=dict)
     revision: int = 0
     _index: AnchorIndex | None = field(default=None, init=False, repr=False, compare=False)
     _next_probe_number: int = field(default=1, init=False, repr=False, compare=False)
+    _next_step_number: int = field(default=1, init=False, repr=False, compare=False)
 
     # -- structure & identity --
 
@@ -587,6 +602,120 @@ class Document:
             )
         return rows
 
+    # -- pipeline --
+
+    @property
+    def has_active_pipeline(self) -> bool:
+        """True when at least one pipeline step is enabled (otherwise evaluation is skipped entirely)."""
+        return any(s.enabled for s in self.pipeline)
+
+    def find_pipeline_step(self, step_id: str) -> PipelineStep | None:
+        return next((s for s in self.pipeline if s.id == str(step_id)), None)
+
+    def _require_step(self, step_id: str) -> PipelineStep:
+        step = self.find_pipeline_step(step_id)
+        if step is None:
+            raise ValueError(f"Unknown pipeline step {step_id!r}")
+        return step
+
+    def _new_step_id(self) -> str:
+        # The counter only advances once a step is inserted, so a rejected step does not use up an id
+        taken = {s.id for s in self.pipeline}
+        k = self._next_step_number
+        while f"s{k}" in taken:
+            k += 1
+        return f"s{k}"
+
+    def _sync_step_counter(self) -> None:
+        nums = [int(s.id[1:]) for s in self.pipeline if s.id.startswith("s") and s.id[1:].isdigit()]
+        self._next_step_number = max([self._next_step_number, *(n + 1 for n in nums)])
+
+    def add_pipeline_step(
+        self,
+        kind: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        enabled: bool = True,
+        index: int | None = None,
+        step_id: str | None = None,
+    ) -> PipelineStep:
+        """Append (or insert at ``index``) a validated step; invalid params raise ``ValueError``."""
+        sid = str(step_id).strip() if step_id else self._new_step_id()
+        if self.find_pipeline_step(sid) is not None:
+            raise ValueError(f"Pipeline step id {sid!r} already exists")
+        step = PipelineStep(id=sid, kind=kind, enabled=enabled, params=dict(params or {}))
+        pos = len(self.pipeline) if index is None else max(0, min(int(index), len(self.pipeline)))
+        self.pipeline.insert(pos, step)
+        self._sync_step_counter()
+        return step
+
+    def remove_pipeline_step(self, step_id: str) -> PipelineStep | None:
+        step = self.find_pipeline_step(step_id)
+        if step is not None:
+            self.pipeline.remove(step)
+            self.pipeline_diagnostics.pop(step.id, None)
+        return step
+
+    def toggle_pipeline_step(self, step_id: str, enabled: bool | None = None) -> bool:
+        """Enable/disable a step (``enabled=None`` toggles); returns the new state."""
+        step = self._require_step(step_id)
+        step.enabled = (not step.enabled) if enabled is None else bool(enabled)
+        return step.enabled
+
+    def update_pipeline_step(
+        self,
+        step_id: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        enabled: bool | None = None,
+        replace: bool = False,
+    ) -> PipelineStep:
+        """Merge ``params`` into a step (``replace=True`` swaps them); the step is unchanged if validation fails."""
+        step = self._require_step(step_id)
+        new_params = dict(params or {}) if replace else {**step.params, **dict(params or {})}
+        updated = PipelineStep(
+            id=step.id,
+            kind=step.kind,
+            enabled=step.enabled if enabled is None else bool(enabled),
+            params=new_params,
+        )
+        self.pipeline[self.pipeline.index(step)] = updated
+        return updated
+
+    def move_pipeline_step(self, step_id: str, index: int) -> int:
+        """Move a step to ``index`` (clamped to the list); returns its new position."""
+        step = self._require_step(step_id)
+        self.pipeline.remove(step)
+        pos = max(0, min(int(index), len(self.pipeline)))
+        self.pipeline.insert(pos, step)
+        return pos
+
+    def clear_pipeline(self) -> int:
+        n = len(self.pipeline)
+        self.pipeline.clear()
+        self.pipeline_diagnostics.clear()
+        return n
+
+    def set_pipeline(self, steps: Iterable[PipelineStep | Mapping[str, Any]], *, strict: bool = True) -> list[PipelineStep]:
+        """Replace the pipeline from steps or serialized dicts (``strict=False`` skips malformed entries)."""
+        items = [step_to_dict(s) if isinstance(s, PipelineStep) else s for s in steps]
+        self.pipeline = pipeline_from_dicts(items, strict=strict)
+        self.pipeline_diagnostics = {k: v for k, v in self.pipeline_diagnostics.items() if self.find_pipeline_step(k)}
+        self._sync_step_counter()
+        return self.pipeline
+
+    def evaluate_pipeline_l2a(self, unit_structure: Mapping[str, Any] | None, *, strict: bool = False) -> PipelineResult:
+        """Run ``compute``/``select`` steps on an unexpanded structure using :attr:`bond_rules`."""
+        res = evaluate_l2a(unit_structure, self.pipeline, bond_rules=self.bond_rules, strict=strict)
+        self.pipeline_diagnostics.update(res.step_diagnostics)
+        return res
+
+    def evaluate_pipeline_l2b(self, display_structure: Mapping[str, Any] | None, *, strict: bool = False) -> PipelineResult:
+        """Run ``slice`` steps on a displayed (expanded) structure."""
+        res = evaluate_l2b(display_structure, self.pipeline, strict=strict)
+        self.pipeline_diagnostics.update(res.step_diagnostics)
+        return res
+
     # -- settings --
 
     def set_bond_rules(self, rules: BondRules | Mapping[str, Any] | None = None, **kwargs: Any) -> BondRules:
@@ -617,6 +746,13 @@ class Document:
             "set_probe_label": self.set_probe_label,
             "clear_probes": self.clear_probes,
             "load_probes": self.load_probes,
+            "add_pipeline_step": self.add_pipeline_step,
+            "remove_pipeline_step": self.remove_pipeline_step,
+            "toggle_pipeline_step": self.toggle_pipeline_step,
+            "update_pipeline_step": self.update_pipeline_step,
+            "move_pipeline_step": self.move_pipeline_step,
+            "clear_pipeline": self.clear_pipeline,
+            "set_pipeline": self.set_pipeline,
         }
 
     @property

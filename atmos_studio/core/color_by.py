@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
 
@@ -76,6 +76,12 @@ class ColorByResult:
         }
 
 
+def normalize_scope(scope: Any) -> str:
+    """Lower-case built-in scopes; ``@<named_selection>`` keeps the (case-sensitive) group name."""
+    text = str(scope or "all").strip()
+    return text if text.startswith("@") else text.lower()
+
+
 def _optional_float(value: Any) -> float | None:
     """Parse an optional bound (``None``/blank/non-finite -> ``None``)."""
     if value is None or isinstance(value, bool):
@@ -121,7 +127,7 @@ class ColorByConfig:
         return cls(
             column=str(d.get("column") or "none"),
             cmap=str(d.get("cmap") or "cividis").strip().lower(),
-            scope=str(d.get("scope") or "all").strip().lower(),
+            scope=normalize_scope(d.get("scope")),
             global_range=bool(d.get("global_range", True)),
             vmin=_optional_float(d.get("vmin")),
             vmax=_optional_float(d.get("vmax")),
@@ -321,11 +327,33 @@ def colormap_hex_array(cmap: str, t: np.ndarray) -> list[str]:
     return [f"#{r:02X}{g:02X}{b:02X}" for r, g, b in rgb.tolist()]
 
 
-def scope_mask(n: int, scope: str, selected: Iterable[int] = ()) -> np.ndarray:
-    """Boolean mask of atoms inside ``scope`` (``all`` / ``selected`` / ``unselected``)."""
-    sc = str(scope or "all").strip().lower()
+def scope_mask(
+    n: int,
+    scope: str,
+    selected: Iterable[int] = (),
+    *,
+    named_selections: Mapping[str, Sequence[int]] | None = None,
+) -> np.ndarray:
+    """Boolean mask of atoms inside ``scope``: ``all`` / ``selected`` / ``unselected`` or ``@<group>``.
+
+    ``@<group>`` resolves against ``named_selections``; an unknown group raises ``ValueError``.
+    """
+    sc = normalize_scope(scope)
+    if sc.startswith("@"):
+        groups = named_selections if isinstance(named_selections, Mapping) else {}
+        name = sc[1:]
+        if name not in groups:
+            avail = ", ".join(f"@{g}" for g in sorted(groups)) or "none"
+            raise ValueError(f"Unknown color_by scope {scope!r} (named selections: {avail})")
+        mask = np.zeros(n, dtype=bool)
+        g_idx = [int(i) for i in groups[name] if 0 <= int(i) < n]
+        if g_idx:
+            mask[g_idx] = True
+        return mask
     if sc not in COLOR_BY_SCOPES:
-        raise ValueError(f"Unknown color_by scope {scope!r} (expected one of {', '.join(COLOR_BY_SCOPES)})")
+        raise ValueError(
+            f"Unknown color_by scope {scope!r} (expected one of {', '.join(COLOR_BY_SCOPES)} or @<named selection>)"
+        )
     sel = np.zeros(n, dtype=bool)
     idx = [int(i) for i in selected if 0 <= int(i) < n]
     if idx:
@@ -349,13 +377,15 @@ def compute_property_colors(
     value_range: tuple[float, float] | None = None,
     bond_rules: Any = None,
     values: np.ndarray | None = None,
+    named_selections: Mapping[str, Sequence[int]] | None = None,
 ) -> ColorByResult:
     """Color atoms of ``structure`` by ``column``.
 
     ``cmap=None`` picks ``teal_burgundy`` for signed columns and ``cividis`` otherwise.
     The auto range covers in-scope real atoms; ``value_range`` (e.g. a trajectory-global range)
     replaces it, and explicit ``vmin``/``vmax`` override either bound. Ghost overlay atoms are
-    always outside the scope.
+    always outside the scope. A ``scope`` of ``@<group>`` colors only that named selection
+    (``structure["named_selections"]`` updated by ``named_selections``).
     """
     col = resolve_color_by_column(structure, column)
     cm = str(cmap or ("teal_burgundy" if col.signed else "cividis")).strip().lower()
@@ -366,7 +396,11 @@ def compute_property_colors(
     vals = np.asarray(vals, dtype=np.float64).reshape(-1)
     if len(vals) != n:
         raise ValueError(f"color_by values length {len(vals)} != atom count {n}")
-    in_scope = scope_mask(n, scope, selected)
+    groups: dict[str, Sequence[int]] = {}
+    for src in (structure.get("named_selections"), named_selections):
+        if isinstance(src, Mapping):
+            groups.update({str(k): v for k, v in src.items() if isinstance(v, (list, tuple, np.ndarray))})
+    in_scope = scope_mask(n, scope, selected, named_selections=groups)
     in_scope[_main_count(structure, n):] = False
 
     if value_range is not None:

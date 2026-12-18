@@ -262,6 +262,15 @@ def _hex_to_rgb01(hex_col: str) -> tuple[float, float, float]:
         return (0.75, 0.78, 0.82)
 
 
+# Finish scalars the GL sphere shader reads per instance (``iFinish``), in column order.
+SPHERE_FINISH_KEYS: tuple[str, str, str, str] = ("coat_weight", "coat_roughness", "subsurface_weight", "ao_factor")
+
+
+def _sphere_finish_row(kw: dict[str, Any]) -> tuple[float, float, float, float]:
+    """``iFinish`` instance values from resolved ``resolve_atom_material_kwargs`` output."""
+    return tuple(float(kw[k]) for k in SPHERE_FINISH_KEYS)  # type: ignore[return-value]
+
+
 def _pack_hex_colors_f32(colors: list[str]) -> np.ndarray:
     n = len(colors)
     if n == 0:
@@ -876,6 +885,8 @@ class ViewportScene:
     axes_labels: bool = True
     axes_pos: tuple[float, float] = (0.12, 0.86)
     legend_pos: tuple[float, float] = (0.03, 0.03)
+    # Normalized top-left corner of the color_by colorbar card; ``None`` = default right-middle anchor
+    colorbar_pos: tuple[float, float] | None = None
     dark_backdrop: bool = True
     atom_alphas: np.ndarray = None  # type: ignore[assignment]
     selected_atoms: set[int] = field(default_factory=set)
@@ -922,6 +933,8 @@ class ViewportScene:
     single_pair_colors: dict[tuple[str, str], str] = field(default_factory=dict)
     atom_metallics: np.ndarray = None  # type: ignore[assignment]
     atom_roughnesses: np.ndarray = None  # type: ignore[assignment]
+    # (n, 4) float32: coat_weight, coat_roughness, subsurface_weight, ao_factor (GL instance cols 12-15).
+    atom_finish_params: np.ndarray = None  # type: ignore[assignment]
     camera_type: str = "ORTHO"
     camera_location: np.ndarray | None = None
     camera_lens: float = 50.0
@@ -949,6 +962,7 @@ class ViewportScene:
     _isos_ver: int = field(default=0, repr=False)
     _elem_lut_cache: Any = field(default=None, repr=False)
     _bond_cfg: dict[str, Any] | None = field(default=None, repr=False)
+    _bond_rules: BondRules | None = field(default=None, repr=False)
     _ghost_start_index: int | None = field(default=None, repr=False)
     _show_cell_box: bool = field(default=False, repr=False)
     _vdw_mask: np.ndarray | None = field(default=None, repr=False)
@@ -1094,6 +1108,7 @@ class ViewportScene:
                 pos_arr,
                 eff_cfg,
                 ghost_start_index=self._ghost_start_index,
+                bond_rules=self._bond_rules,
             )
             if self._vdw_mask is not None and len(bi) > 0 and len(self._vdw_mask) == n_atoms:
                 keep_mask = ~(self._vdw_mask[bi] & self._vdw_mask[bj])
@@ -1133,6 +1148,7 @@ class ViewportScene:
         axes_labels: bool = True,
         axes_pos: tuple[float, float] = (0.12, 0.86),
         legend_pos: tuple[float, float] = (0.03, 0.03),
+        colorbar_pos: tuple[float, float] | None = None,
         dark_backdrop: bool = True,
         atom_alphas: Any = None,
         selected_atoms: set[int] | None = None,
@@ -1146,10 +1162,13 @@ class ViewportScene:
         show_legend: bool | None = None,
         depth_fog: bool | None = None,
         precomputed_bonds: tuple[np.ndarray, np.ndarray] | None = None,
+        bond_rules: BondRules | None = None,
     ) -> ViewportScene:
         symbols = list(structure["symbols"])
         positions = np.asarray(structure["positions"], dtype=np.float64).reshape(-1, 3)
         n_atoms = len(symbols)
+        if bond_rules is None and isinstance(structure.get("bond_rules"), dict):
+            bond_rules = BondRules.from_dict(structure["bond_rules"])
         style = validate_style_dict(upgrade_legacy_dict(style or {}, kind="style"))
         raw_sl = structure.get("site_labels")
         has_site_labels = isinstance(raw_sl, list) and len(raw_sl) == n_atoms and any(raw_sl)
@@ -1244,6 +1263,7 @@ class ViewportScene:
                 radii = np.full(n_atoms, rad0, dtype=np.float64)
                 atom_metallics = np.full(n_atoms, float(kw0["metallic"]), dtype=np.float64)
                 atom_roughnesses = np.full(n_atoms, float(kw0["roughness"]), dtype=np.float64)
+                atom_finish_params = np.tile(np.asarray(_sphere_finish_row(kw0), dtype=np.float32), (n_atoms, 1))
                 atom_rgb_f32 = np.broadcast_to(np.asarray(rgb0, dtype=np.float32), (n_atoms, 3)).copy()
             elif n_u > 0:
                 sym_to_gid: dict[str, int] = {}
@@ -1253,6 +1273,7 @@ class ViewportScene:
                 rad_lut = np.empty(n_u, dtype=np.float64)
                 met_lut = np.empty(n_u, dtype=np.float64)
                 rgh_lut = np.empty(n_u, dtype=np.float64)
+                fin_lut = np.empty((n_u, 4), dtype=np.float32)
                 rgb_lut = np.empty((n_u, 3), dtype=np.float32)
                 for gid, sym in enumerate(u_syms):
                     sym_to_gid[sym] = gid
@@ -1265,12 +1286,14 @@ class ViewportScene:
                     rad_lut[gid] = rad
                     met_lut[gid] = float(kw["metallic"])
                     rgh_lut[gid] = float(kw["roughness"])
+                    fin_lut[gid] = _sphere_finish_row(kw)
                     rgb_lut[gid] = _hex_to_rgb01(c)
                     _register_sprite_key(sym, sym, c, kw)
                 gids = np.fromiter((sym_to_gid[s] for s in symbols), dtype=np.intp, count=n_atoms)
                 radii = rad_lut[gids]
                 atom_metallics = met_lut[gids]
                 atom_roughnesses = rgh_lut[gids]
+                atom_finish_params = fin_lut[gids]
                 atom_rgb_f32 = rgb_lut[gids]
                 colors = [sym_c[s] for s in symbols]
                 outline_colors = [sym_out[s] for s in symbols]
@@ -1286,6 +1309,7 @@ class ViewportScene:
                 radii = np.empty(0, dtype=np.float64)
                 atom_metallics = np.empty(0, dtype=np.float64)
                 atom_roughnesses = np.empty(0, dtype=np.float64)
+                atom_finish_params = np.empty((0, 4), dtype=np.float32)
                 atom_rgb_f32 = np.empty((0, 3), dtype=np.float32)
         else:
             base_elem_colors: dict[str, str] = {}
@@ -1298,6 +1322,7 @@ class ViewportScene:
             lut_rad: list[float] = []
             lut_met: list[float] = []
             lut_rgh: list[float] = []
+            lut_fin: list[tuple[float, float, float, float]] = []
             lut_rgb: list[tuple[float, float, float]] = []
             gids_list: list[int] = []
             analysis_cols = use_custom_cols and structure_colors_override_site(structure)
@@ -1349,6 +1374,7 @@ class ViewportScene:
                     lut_rad.append(resolve_atom_radius_for_style(sym, style, st_ov or None, sl or None) * eff_scale)
                     lut_met.append(float(kw["metallic"]))
                     lut_rgh.append(float(kw["roughness"]))
+                    lut_fin.append(_sphere_finish_row(kw))
                     lut_rgb.append(_hex_to_rgb01(c))
                 gids_list.append(gid)
 
@@ -1357,6 +1383,7 @@ class ViewportScene:
                 radii = np.asarray(lut_rad, dtype=np.float64)[gids]
                 atom_metallics = np.asarray(lut_met, dtype=np.float64)[gids]
                 atom_roughnesses = np.asarray(lut_rgh, dtype=np.float64)[gids]
+                atom_finish_params = np.asarray(lut_fin, dtype=np.float32)[gids]
                 atom_rgb_f32 = np.asarray(lut_rgb, dtype=np.float32)[gids]
                 colors = [lut_c[g] for g in gids_list]
                 outline_colors = [lut_out[g] for g in gids_list]
@@ -1372,6 +1399,7 @@ class ViewportScene:
                 radii = np.empty(0, dtype=np.float64)
                 atom_metallics = np.empty(0, dtype=np.float64)
                 atom_roughnesses = np.empty(0, dtype=np.float64)
+                atom_finish_params = np.empty((0, 4), dtype=np.float32)
                 atom_rgb_f32 = np.empty((0, 3), dtype=np.float32)
 
         raw_r_scales = structure.get("radius_scales")
@@ -1423,6 +1451,7 @@ class ViewportScene:
                 positions,
                 bond_cfg,
                 ghost_start_index=ghost_start_idx,
+                bond_rules=bond_rules,
             )
             if len(bond_i) > 0 and vdw_mask is not None:
                 keep_mask = ~(vdw_mask[bond_i] & vdw_mask[bond_j])
@@ -1692,6 +1721,7 @@ class ViewportScene:
             axes_labels=axes_labels,
             axes_pos=axes_pos,
             legend_pos=legend_pos,
+            colorbar_pos=normalize_overlay_pos(colorbar_pos),
             dark_backdrop=dark_backdrop,
             atom_alphas=alphas_arr,
             selected_atoms=set(selected_atoms or ()),
@@ -1737,6 +1767,7 @@ class ViewportScene:
             single_pair_colors=single_pair_colors,
             atom_metallics=atom_metallics,
             atom_roughnesses=atom_roughnesses,
+            atom_finish_params=atom_finish_params,
             camera_type=str(cam_cfg.get("type", "ORTHO")).upper(),
             camera_lens=max(1.0, float(cam_cfg.get("lens", 50.0))),
             camera_sensor_fit=str(cam_cfg.get("sensor_fit", "AUTO")).upper(),
@@ -1762,6 +1793,7 @@ class ViewportScene:
             _sprite_specs=sprite_specs,
             atom_rgb_f32=atom_rgb_f32,
             _bond_cfg=dict(bond_cfg),
+            _bond_rules=bond_rules,
             _ghost_start_index=ghost_start_idx,
             _show_cell_box=bool(has_cell and cell_enabled),
             _vdw_mask=vdw_mask,
@@ -3087,6 +3119,7 @@ class ViewportScene:
                 z_hi,
                 title=cb_title,
                 dark_backdrop=self.dark_backdrop,
+                colorbar_pos=self.colorbar_pos,
             )
 
         if self.show_legend:
@@ -4469,6 +4502,19 @@ def colormap_info_from_meta(meta: Any) -> tuple[str, float, float, str] | None:
     return (str(meta.get("cmap") or "viridis"), lo, hi, str(meta.get("title") or meta.get("column") or ""))
 
 
+def normalize_overlay_pos(value: Any) -> tuple[float, float] | None:
+    """Return a finite ``(u, v)`` pair clamped to ``[0, 1]``, or ``None`` for a missing/invalid position."""
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return None
+    try:
+        u, v = float(value[0]), float(value[1])
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(u) and math.isfinite(v)):
+        return None
+    return (max(0.0, min(1.0, u)), max(0.0, min(1.0, v)))
+
+
 def render_colorbar_overlay(
     target_img: Any,
     cmap_name: str,
@@ -4476,8 +4522,13 @@ def render_colorbar_overlay(
     z_max: float,
     title: str = "Z (Å)",
     dark_backdrop: bool = True,
+    colorbar_pos: tuple[float, float] | None = None,
 ) -> None:
-    """Draw a compact vertical publication colorbar legend onto ``target_img``."""
+    """Draw a compact vertical publication colorbar legend onto ``target_img``.
+
+    ``colorbar_pos`` is the normalized ``(u, v)`` top-left corner of the card (clamped inside the
+    image); ``None`` keeps the default right-middle anchor.
+    """
     if not _HAS_PIL or target_img is None:
         return
     fw, fh = target_img.size
@@ -4499,9 +4550,16 @@ def render_colorbar_overlay(
     pad = max(8, int(round(8.0 * s)))
     box_w = bar_w + max_tw + pad * 3
     box_h = title_h + bar_h + pad * 2
-    bx1 = fw - max(12, int(round(fw * 0.025)))
-    bx0 = bx1 - box_w
-    by0 = max(12, int(round((fh - box_h) * 0.45)))
+    uv = normalize_overlay_pos(colorbar_pos)
+    if uv is None:
+        bx1 = fw - max(12, int(round(fw * 0.025)))
+        bx0 = bx1 - box_w
+        by0 = max(12, int(round((fh - box_h) * 0.45)))
+    else:
+        margin = max(4, int(round(4.0 * s)))
+        bx0 = int(round(max(margin, min(max(margin, fw - box_w - margin), uv[0] * fw))))
+        by0 = int(round(max(margin, min(max(margin, fh - box_h - margin), uv[1] * fh))))
+        bx1 = bx0 + box_w
     by1 = by0 + box_h
 
     bg_col = (15, 23, 42, 195) if dark_backdrop else (248, 250, 252, 215)

@@ -38,7 +38,7 @@ def _parse_pair(key: Any) -> tuple[str, str]:
         parts = [p.strip() for p in str(key).replace("_", "-").split("-") if p.strip()]
     if len(parts) != 2 or not all(parts):
         raise ValueError(f"Bond pair must name two elements like 'Mn-O', got {key!r}")
-    return _pair_key(parts[0], parts[1])
+    return _pair_key(parts[0].capitalize(), parts[1].capitalize())
 
 
 def _parse_range(val: Any, pair: tuple[str, str]) -> tuple[float, float]:

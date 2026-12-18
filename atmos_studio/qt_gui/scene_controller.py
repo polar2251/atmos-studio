@@ -33,8 +33,12 @@ from atmos_studio.core.color_by import (
     compute_property_colors,
     DIVERGING_COLORMAPS,
     global_color_by_range,
+    normalize_scope,
     resolve_color_by_column,
 )
+from atmos_studio.core.pipeline import evaluate_pipeline_frames, pipeline_from_dicts, pipeline_to_dicts
+from atmos_studio.core.project import is_project_path
+from atmos_studio.core.topology import BondRules
 from atmos_studio.core import (
     compute_adsorbate_spotlight_alphas,
     compute_atom_alphas,
@@ -53,7 +57,6 @@ from atmos_studio.core import (
     is_volumetric_file,
     JOURNAL_PRESETS,
     load_volumetric_grid,
-    MATERIAL_FINISH_PRESETS,
     resolve_iso_style_params,
     resolve_vector_field_from_structure,
     SchemaValidationError,
@@ -63,10 +66,17 @@ from atmos_studio.core import (
     validate_view_dict,
 )
 from atmos_studio.elements import (
-    ATOM_MATERIAL_PRESETS,
+    bake_material_finish_names,
     normalize_atom_style_name,
     resolve_element_color,
     resolve_style_light_sources,
+)
+from atmos_studio.finishes import (
+    DEFAULT_FINISH,
+    FINISHES,
+    apply_finish_to_material_dict,
+    identify_finish_from_material,
+    normalize_finish_key,
 )
 from atmos_studio.qt_gui.gl_viewport import VIEWPORT_TOOLS
 from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
@@ -77,6 +87,7 @@ from atmos_studio.viewport3d import (
     find_coordination_polyhedra,
     find_dashed_contacts,
     normalize_annotations_list,
+    normalize_overlay_pos,
     preset_to_quat,
     quat_to_axes,
     render_emitter_glow_underlay,
@@ -96,6 +107,24 @@ def _win_attr(name: str, default: Any) -> Any:
 
 class SceneControllerMixin:
     """Structure inspection, viewport scene building, camera, selection, lighting, DoF, and trajectory mixin."""
+
+    def _current_finish_key(self) -> str:
+        """Canonical key of the scene-wide finish picked in the Finish Gallery (``studio`` if unknown)."""
+        return normalize_finish_key(self.combo_texture.currentText()) or DEFAULT_FINISH
+
+    def _select_finish(self, name: str, *, emit: bool = True) -> bool:
+        """Pick a finish by key, label, or title; ``False`` when ``name`` is not a known finish."""
+        idx = self.combo_texture.findText(str(name or ""))
+        if idx < 0:
+            return False
+        if not emit:
+            self.combo_texture.blockSignals(True)
+        try:
+            self.combo_texture.setCurrentIndex(idx)
+        finally:
+            if not emit:
+                self.combo_texture.blockSignals(False)
+        return True
 
     def _select_style_value(self, style_val: str) -> None:
         val = str(style_val or "").strip()
@@ -146,6 +175,11 @@ class SceneControllerMixin:
         """Synchronize GUI controls (polyhedra, lights, cell, bonds, background, samples) from ``style_dict``."""
         if not isinstance(style_dict, dict):
             return
+        baked_finish = identify_finish_from_material(style_dict.get("material"))
+        if baked_finish:
+            self._select_finish(baked_finish, emit=False)
+        elif is_explicit_style:
+            self._select_finish(DEFAULT_FINISH, emit=False)
         poly_cfg = style_dict.get("polyhedra")
         if isinstance(poly_cfg, dict):
             self.chk_polyhedra.blockSignals(True)
@@ -323,6 +357,9 @@ class SceneControllerMixin:
         view_override: str | None = None,
     ) -> None:
         p = Path(extract_input_path(path_str)).expanduser()
+        if hasattr(self, "open_project_path") and is_project_path(p):
+            self.open_project_path(p)
+            return
         self.entry_input.setText(format_input_display(str(p)))
         if not self.entry_output.text().strip():
             self.entry_output.setText(str(p.with_suffix(".png")))
@@ -365,7 +402,74 @@ class SceneControllerMixin:
                     sp.blockSignals(False)
             if not getattr(self, "_opening_builtin_sample", False):
                 self._set_pbc_mode_ui("wrap", trigger_inspect=False)
+            # A dragged colorbar position belongs to the previous figure's layout.
+            self._colorbar_pos = None
+            if hasattr(self, "doc"):
+                # Pipeline steps and bond rules describe one structure, like the boundary and probes
+                self.doc.clear_pipeline()
+                self.doc.set_bond_rules(BondRules())
+                self._color_by_cn_cache = None
+                self._color_by_range_cache = None
+                if hasattr(self, "_sync_bond_rules_ui"):
+                    self._sync_bond_rules_ui()
+        if hasattr(self, "_project_restore_for"):
+            restore = self._project_restore_for(p)
+            if restore is not None:
+                self._apply_project_expansion(restore)
         self._schedule_inspect()
+
+    _PIPELINE_ACTIONS = frozenset(
+        {
+            "add_pipeline_step",
+            "remove_pipeline_step",
+            "toggle_pipeline_step",
+            "update_pipeline_step",
+            "move_pipeline_step",
+            "clear_pipeline",
+            "set_pipeline",
+        }
+    )
+
+    def apply_pipeline_action(self, action: str, /, **kwargs: Any) -> Any:
+        """Edit the analysis pipeline through the Document and re-evaluate the loaded structure.
+
+        The re-inspect records one undo snapshot (including the pipeline), so each edit is
+        a single undo step. Invalid steps raise ``ValueError`` before anything changes.
+        """
+        if action not in self._PIPELINE_ACTIONS:
+            raise ValueError(f"Not a pipeline action: {action!r}")
+        before = pipeline_to_dicts(self.doc.pipeline)
+        result = self.doc.dispatch(action, **kwargs)
+        changed = pipeline_to_dicts(self.doc.pipeline) != before
+        if changed and self._structure_cache is not None:
+            self._schedule_inspect()
+        elif changed:
+            for step in self.doc.pipeline:
+                if step.enabled and step.kind in ("compute", "select"):
+                    self._offer_pipeline_output(step.kind, str(step.params["name"]))
+        self._refresh_pipeline_panel()
+        return result
+
+    def _offer_pipeline_output(self, kind: str, name: str) -> None:
+        """List a step's output before re-evaluation: compute → Color by column, select → ``@name`` scope."""
+        if kind == "compute":
+            combo = getattr(self, "combo_color_by", None)
+            if combo is not None and combo.findData(name) < 0:
+                prev = combo.blockSignals(True)
+                combo.addItem(self._COLOR_BY_LABELS.get(name, name), name)
+                combo.blockSignals(prev)
+        elif kind == "select":
+            combo = getattr(self, "combo_color_by_scope", None)
+            scope = f"@{name}"
+            if combo is not None and self._find_scope_index(combo, scope) < 0:
+                prev = combo.blockSignals(True)
+                combo.addItem(scope)
+                combo.blockSignals(prev)
+
+    def _refresh_pipeline_panel(self) -> None:
+        panel = getattr(self, "pipeline_panel", None)
+        if panel is not None and hasattr(self, "doc"):
+            panel.refresh(self.doc.pipeline, self.doc.pipeline_diagnostics, evaluating=self._structure_cache is not None)
 
     def load_builtin_sample(self, sample_key: str, *, apply_preset: bool = False) -> None:
         """Load one of the built-in showcase structures cleanly from the Dev examples tab or Agent."""
@@ -489,10 +593,14 @@ class SceneControllerMixin:
             self,
             "Select Atomic Structure",
             "",
-            "Structure files (*.cif *.vasp *.xyz *.extxyz *.data *.lmp *.json *.cube *.cub POSCAR CONTCAR CHGCAR* AECCAR* LOCPOT* ELFCAR*);;All files (*.*)",
+            "Structure files (*.cif *.vasp *.xyz *.extxyz *.data *.lmp *.json *.cube *.cub POSCAR CONTCAR CHGCAR* AECCAR* LOCPOT* ELFCAR*);;"
+            "ATMOS projects (*.atmos.json);;All files (*.*)",
         )
         if path:
-            self.entry_output.setText(str(Path(path).with_suffix(".png")))
+            from atmos_studio.core.project import is_project_path
+
+            if not is_project_path(path):
+                self.entry_output.setText(str(Path(path).with_suffix(".png")))
             self.open_path(path)
 
     def _export_structure_context(self) -> dict[str, Any]:
@@ -652,6 +760,8 @@ class SceneControllerMixin:
         busy = bool(getattr(self, "_busy", False))
         if hasattr(self, "btn_render"):
             self.btn_render.setEnabled(has_doc and not busy)
+        if hasattr(self, "btn_studio_render_highres"):
+            self.btn_studio_render_highres.setEnabled(has_doc and not busy)
         if hasattr(self, "_render_split_group"):
             want_dis = "false" if has_doc else "true"
             if self._render_split_group.property("disabled_state") != want_dis:
@@ -886,6 +996,15 @@ class SceneControllerMixin:
         unwrap = bool(hasattr(self, "chk_unwrap") and self.chk_unwrap.isChecked())
         wrap = bool(self.chk_wrap.isChecked()) and (not unwrap)
         type_map_txt = self.entry_type_map.text().strip() or None if hasattr(self, "entry_type_map") else None
+        doc = getattr(self, "doc", None)
+        # Snapshot the pipeline on the GUI thread; an empty/all-disabled pipeline keeps the direct read path.
+        pipeline_steps = pipeline_from_dicts(pipeline_to_dicts(doc.pipeline)) if doc is not None and doc.has_active_pipeline else []
+        pipeline_rules = doc.bond_rules if doc is not None else None
+        if not hasattr(self, "_pipeline_diag_by_seq"):
+            self._pipeline_diag_by_seq = {}
+        if not hasattr(self, "_pipeline_diag_lock"):
+            self._pipeline_diag_lock = threading.Lock()
+        diag_lock = self._pipeline_diag_lock
 
         def worker() -> None:
             try:
@@ -896,14 +1015,31 @@ class SceneControllerMixin:
                 from collections import Counter
                 from atmos_studio.convert import read_structure_frames
 
-                frames = read_structure_frames(
-                    p,
-                    type_map=type_map_txt,
-                    replicate=rep,
-                    wrap=wrap,
-                    boundary=bnd,
-                    unwrap=unwrap,
-                )
+                if pipeline_steps:
+                    # Physics steps see the raw unit cell; Boundary/Wrap/Unwrap and view slices follow.
+                    unit_frames = read_structure_frames(
+                        p, type_map=type_map_txt, replicate=(1, 1, 1), wrap=False, boundary=None, unwrap=False
+                    )
+                    frames, diag = evaluate_pipeline_frames(
+                        unit_frames,
+                        pipeline_steps,
+                        replicate=rep,
+                        boundary=bnd,
+                        wrap=wrap,
+                        unwrap=unwrap,
+                        bond_rules=pipeline_rules,
+                    )
+                    with diag_lock:
+                        self._pipeline_diag_by_seq[req_seq] = diag
+                else:
+                    frames = read_structure_frames(
+                        p,
+                        type_map=type_map_txt,
+                        replicate=rep,
+                        wrap=wrap,
+                        boundary=bnd,
+                        unwrap=unwrap,
+                    )
                 if frames:
                     f0 = frames[0]
                     syms0 = f0.get("symbols", [])
@@ -1106,15 +1242,33 @@ class SceneControllerMixin:
         ]
 
     def _on_inspect_done(self, req_seq: int, req_path: str, summary: str, frames_obj: Any, err: str) -> None:
+        diag_store = getattr(self, "_pipeline_diag_by_seq", None)
+        diag_lock = getattr(self, "_pipeline_diag_lock", None)
+        pipeline_diag: dict[str, str] | None = None
+        if isinstance(diag_store, dict):
+            if diag_lock is not None:
+                with diag_lock:
+                    pipeline_diag = diag_store.pop(req_seq, None)
+                    for stale_seq in [k for k in list(diag_store) if k < self._inspect_seq]:
+                        diag_store.pop(stale_seq, None)
+            else:
+                pipeline_diag = diag_store.pop(req_seq, None)
+                for stale_seq in [k for k in list(diag_store) if k < self._inspect_seq]:
+                    diag_store.pop(stale_seq, None)
         cur_path = extract_input_path(self.entry_input.text())
         if req_seq != self._inspect_seq or (cur_path and cur_path != req_path):
             return
+        if hasattr(self, "doc"):
+            self.doc.pipeline_diagnostics = dict(pipeline_diag or {})
+            self._refresh_pipeline_panel()
         if err or not frames_obj:
             self._pending_dev_preset_actions = None
             self._pending_ai_actions_after_inspect = None
             if not self._busy and hasattr(self, "render_progress"):
                 self.render_progress.hide()
             self._flash_status(summary, 3600)
+            if hasattr(self, "_abort_project_restore"):
+                self._abort_project_restore(summary or "The source structure could not be read.")
             return
 
         frames = [dict(f) for f in frames_obj]
@@ -1139,6 +1293,9 @@ class SceneControllerMixin:
         prev_n_atoms = len(self._structure_cache.get("symbols", [])) if isinstance(self._structure_cache, dict) else -1
         prev_traj_idx = int(getattr(self, "_trajectory_index", 0)) if in_place_transform else 0
         target_traj_idx = max(0, min(prev_traj_idx, len(frames) - 1)) if frames else 0
+        project_frame = self._project_frame_index(len(frames)) if hasattr(self, "_project_frame_index") else None
+        if project_frame is not None:
+            target_traj_idx = project_frame
         new_frame = frames[target_traj_idx] if frames else {}
         new_n_atoms = len(new_frame.get("symbols", [])) if new_frame else 0
         preserve_atom_indices = in_place_transform and (prev_n_atoms == new_n_atoms)
@@ -1330,10 +1487,16 @@ class SceneControllerMixin:
             except Exception as exc:
                 self._last_error_message = str(exc)
                 self._flash_status(f"Post-load action failed: {exc}", 3600)
-        if not self._busy:
+        pipeline_errors = [f"{sid} {msg}" for sid, msg in (pipeline_diag or {}).items() if msg.startswith("error:")]
+        if pipeline_errors:
+            self._last_error_message = "; ".join(pipeline_errors)
+            self._flash_status(f"Pipeline step failed: {pipeline_errors[0]}", 4200)
+        elif not self._busy:
             self._flash_status(f"Loaded {Path(req_path).name} (GL 3D ready)", 1800)
         else:
             self.lbl_status.setText(f"Loaded {Path(req_path).name} (GL 3D ready)")
+        if getattr(self, "_pending_project_restore", None) is not None:
+            self._finish_project_restore()
 
     @property
     def backdrop_mode(self) -> str:
@@ -1397,18 +1560,14 @@ class SceneControllerMixin:
                 poly_cfg = data.setdefault("polyhedra", {})
                 if isinstance(poly_cfg, dict):
                     poly_cfg["alpha"] = poly_a
-        fin = self.combo_texture.currentText().strip().lower()
-        fin_overrides = MATERIAL_FINISH_PRESETS.get(fin)
-        if fin_overrides:
-            mat = data.setdefault("material", {})
-            mat.update(fin_overrides)
-            for sub_key in ("metal", "nonmetal"):
-                if isinstance(mat.get(sub_key), dict):
-                    for k, v in fin_overrides.items():
-                        if k != "ao_factor":
-                            mat[sub_key][k] = v
+        fin = self._current_finish_key()
+        if fin != DEFAULT_FINISH:
+            data["material"] = apply_finish_to_material_dict(data.get("material"), fin)
+        elif identify_finish_from_material(data.get("material")) not in (None, DEFAULT_FINISH):
+            data["material"] = apply_finish_to_material_dict(data.get("material"), DEFAULT_FINISH, force=True)
         if self._ai_style_overrides:
             _deep_merge_dict(data, self._ai_style_overrides)
+            bake_material_finish_names(data.get("material"))
         if pal_name and pal_name != "jmol" and isinstance(data.get("elements"), dict):
             data["elements"]["color_palette"] = pal_name
             if not self._custom_element_colors:
@@ -1573,6 +1732,7 @@ class SceneControllerMixin:
                 pos_arr,
                 bond_cfg,
                 ghost_start_index=int(ghost_start) if ghost_start is not None else None,
+                bond_rules=self._active_bond_rules(),
             )
             precomputed_bonds = (bi, bj)
             hb_has_cell = bool(self._structure_cache.get("has_cell", False))
@@ -1601,6 +1761,7 @@ class SceneControllerMixin:
                 style=style,
                 cell_vecs=self._structure_cache.get("cell") if self._structure_cache.get("has_cell") else None,
                 pbc=self._structure_cache.get("pbc"),
+                bond_rules=self._active_bond_rules(),
             )
             if self._structure_cache.get("polyhedra") != polys:
                 self._structure_cache["polyhedra"] = polys
@@ -1707,6 +1868,8 @@ class SceneControllerMixin:
             show_legend=bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
             depth_fog=bool(self.chk_depth_fog.isChecked()) if hasattr(self, "chk_depth_fog") else False,
             precomputed_bonds=precomputed_bonds,
+            bond_rules=self._active_bond_rules(),
+            colorbar_pos=getattr(self, "_colorbar_pos", None),
         )
         _vp_build_ms = (time.perf_counter() - _t_vp0) * 1000.0
         if b_mode == "none" and len(vp.bond_i) == 0:
@@ -1761,7 +1924,7 @@ class SceneControllerMixin:
             res_h=self._res_h,
             dark_backdrop=self._is_dark_backdrop(),
             structure_summary=self._structure_summary,
-            material_finish=self.combo_texture.currentText().strip().lower(),
+            material_finish=self._current_finish_key(),
             backdrop_mode=self.backdrop_mode,
         )
         if self.canvas_stack.currentWidget() is not self.viewport:
@@ -1968,6 +2131,45 @@ class SceneControllerMixin:
         key = combo.currentData()
         return str(key) if key else "none"
 
+    def _color_by_scope(self) -> str:
+        """Current scope: ``all`` / ``selected`` / ``unselected`` or ``@<named selection>``."""
+        combo = getattr(self, "combo_color_by_scope", None)
+        if combo is None:
+            return "all"
+        return normalize_scope(combo.currentText())
+
+    @staticmethod
+    def _find_scope_index(combo: Any, text: str) -> int:
+        # Built-in scopes match case-insensitively; selection names are case-sensitive.
+        flags = Qt.MatchFlag.MatchFixedString
+        if text.startswith("@"):
+            flags |= Qt.MatchFlag.MatchCaseSensitive
+        return combo.findText(text, flags)
+
+    def _refresh_color_by_scopes(self) -> None:
+        """List the loaded structure's named selections as ``@name`` scopes, keeping the current choice."""
+        combo = getattr(self, "combo_color_by_scope", None)
+        if combo is None:
+            return
+        struct = getattr(self, "_structure_cache", None)
+        raw = struct.get("named_selections") if isinstance(struct, dict) else None
+        names = [f"@{k}" for k in raw] if isinstance(raw, dict) else []
+        cur = combo.currentText()
+        if cur.startswith("@") and cur not in names:
+            # Keep a chosen selection whose step is disabled so re-enabling restores the coloring.
+            names.append(cur)
+        existing = [combo.itemText(i) for i in range(combo.count())]
+        base = [t for t in existing if not t.startswith("@")]
+        if existing == base + names:
+            return
+        prev = combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.addItems(base + names)
+            combo.setCurrentIndex(max(0, self._find_scope_index(combo, cur)))
+        finally:
+            combo.blockSignals(prev)
+
     def _color_by_state(self) -> dict[str, Any]:
         """Serializable Color-by-Property widget state (undo/redo, sessions, render cache key)."""
         if not hasattr(self, "combo_color_by"):
@@ -1975,7 +2177,7 @@ class SceneControllerMixin:
         return {
             "column": self._color_by_column(),
             "cmap": self.combo_z_colormap.currentText().strip().lower(),
-            "scope": self.combo_color_by_scope.currentText().strip().lower(),
+            "scope": self._color_by_scope(),
             "global_range": bool(self.chk_color_by_global.isChecked()),
             "vmin": self.edit_color_by_min.text().strip(),
             "vmax": self.edit_color_by_max.text().strip(),
@@ -2005,7 +2207,12 @@ class SceneControllerMixin:
             cm_idx = self.combo_z_colormap.findText(str(st["cmap"]).strip().lower())
             if cm_idx >= 0:
                 self.combo_z_colormap.setCurrentIndex(cm_idx)
-            sc_idx = self.combo_color_by_scope.findText(str(st["scope"]), Qt.MatchFlag.MatchFixedString)
+            scope_txt = str(st["scope"] or "all").strip()
+            sc_idx = self._find_scope_index(self.combo_color_by_scope, scope_txt)
+            if sc_idx < 0 and scope_txt.startswith("@"):
+                # Named selection not evaluated yet (e.g. restoring before re-inspect): keep the choice.
+                self.combo_color_by_scope.addItem(scope_txt)
+                sc_idx = self.combo_color_by_scope.count() - 1
             self.combo_color_by_scope.setCurrentIndex(max(0, sc_idx))
             self.chk_color_by_global.setChecked(bool(st["global_range"]))
             self.edit_color_by_min.setText(str(st["vmin"] or ""))
@@ -2044,6 +2251,7 @@ class SceneControllerMixin:
             combo.setCurrentIndex(idx if idx >= 0 else 0)
         finally:
             combo.blockSignals(prev)
+        self._refresh_color_by_scopes()
         self._sync_color_by_controls_enabled()
 
     def _sync_color_by_controls_enabled(self) -> None:
@@ -2096,11 +2304,12 @@ class SceneControllerMixin:
             json.dumps(struct.get("cell") if struct.get("has_cell") else None, default=str),
             json.dumps(struct.get("pbc"), default=str),
             struct.get("ghost_start_index"),
+            json.dumps(rules.to_dict() if (rules := self._active_bond_rules()) is not None else None, sort_keys=True),
         )
         cache = getattr(self, "_color_by_cn_cache", None)
         if cache is not None and cache[0] == key:
             return cache[1]
-        vals = color_by_values(struct, "cn").tolist()
+        vals = color_by_values(struct, "cn", bond_rules=rules).tolist()
         self._color_by_cn_cache = (key, vals)
         return vals
 
@@ -2113,21 +2322,30 @@ class SceneControllerMixin:
             and len(frames) > 1
         ):
             return None
+        rules = self._active_bond_rules()
+        rules_key = json.dumps(rules.to_dict() if rules is not None else None, sort_keys=True)
         cache = getattr(self, "_color_by_range_cache", None)
-        if cache is not None and cache[0] is frames and cache[1] == (len(frames), column):
+        if cache is not None and cache[0] is frames and cache[1] == (len(frames), column, rules_key):
             return cache[2]
-        rng = global_color_by_range(frames, column)
-        self._color_by_range_cache = (frames, (len(frames), column), rng)
+        rng = global_color_by_range(frames, column, bond_rules=rules)
+        self._color_by_range_cache = (frames, (len(frames), column, rules_key), rng)
         return rng
+
+    def _active_bond_rules(self) -> BondRules | None:
+        """The document's bond rules, shared by bonds, polyhedra, CN coloring and ``cn`` queries."""
+        doc = getattr(self, "doc", None)
+        return doc.bond_rules if doc is not None else None
 
     def _compute_color_by(self, struct: dict[str, Any]) -> ColorByResult | None:
         """Property colors for ``struct`` from the current widgets (``None`` when off or column absent)."""
         key = self._color_by_column()
         if key == "none" or not isinstance(struct, dict):
             return None
-        scope = self.combo_color_by_scope.currentText().strip().lower()
+        scope = self._color_by_scope()
         # Recorded even when the column is absent so selection changes do not re-trigger rebuilds.
-        self._color_by_colored_selection = None if scope == "all" else frozenset(self._selected_atoms)
+        self._color_by_colored_selection = (
+            frozenset(self._selected_atoms) if scope in ("selected", "unselected") else None
+        )
         try:
             col = resolve_color_by_column(struct, key)
         except ValueError:
@@ -2137,17 +2355,23 @@ class SceneControllerMixin:
             values = color_by_values(struct, col.key, cn_values=cn_vals)
         except ValueError:
             return None
-        res = compute_property_colors(
-            struct,
-            col.key,
-            self.combo_z_colormap.currentText().strip().lower(),
-            scope=scope,
-            selected=self._selected_atoms,
-            vmin=self._parse_optional_float(self.edit_color_by_min),
-            vmax=self._parse_optional_float(self.edit_color_by_max),
-            value_range=self._color_by_global_range(col.key),
-            values=values,
-        )
+        try:
+            res = compute_property_colors(
+                struct,
+                col.key,
+                self.combo_z_colormap.currentText().strip().lower(),
+                scope=scope,
+                selected=self._selected_atoms,
+                vmin=self._parse_optional_float(self.edit_color_by_min),
+                vmax=self._parse_optional_float(self.edit_color_by_max),
+                value_range=self._color_by_global_range(col.key),
+                values=values,
+            )
+        except ValueError:
+            if not scope.startswith("@"):
+                raise
+            # Scope names a selection this structure does not define (step disabled or removed).
+            return None
         return res
 
     @staticmethod
@@ -2176,7 +2400,7 @@ class SceneControllerMixin:
         """True when a ``selected``/``unselected`` scope was colored for a different selection."""
         if self._color_by_column() == "none" or not hasattr(self, "combo_color_by_scope"):
             return False
-        if self.combo_color_by_scope.currentText().strip().lower() == "all":
+        if self._color_by_scope() not in ("selected", "unselected"):
             return False
         return getattr(self, "_color_by_colored_selection", None) != frozenset(self._selected_atoms)
 
@@ -3400,7 +3624,7 @@ class SceneControllerMixin:
                 res_h=self._res_h,
                 dark_backdrop=self._is_dark_backdrop(),
                 structure_summary=self._structure_summary,
-                material_finish=self.combo_texture.currentText().strip().lower(),
+                material_finish=self._current_finish_key(),
                 backdrop_mode=self.backdrop_mode,
             )
             if trigger_preview:
@@ -3519,6 +3743,36 @@ class SceneControllerMixin:
 
     def _on_legend_moved(self) -> None:
         self._recomposite_highres_overlay("legend")
+
+    def _on_colorbar_moved(self) -> None:
+        """Keep the dragged colorbar anchor across viewport rebuilds, Undo and saved projects."""
+        if self._vp_scene is not None:
+            self._colorbar_pos = normalize_overlay_pos(self._vp_scene.colorbar_pos)
+        self._recomposite_highres_overlay("colorbar")
+
+    def _colorbar_pos_list(self) -> list[float] | None:
+        """``[u, v]`` of the dragged colorbar, or ``None`` for the default right-middle anchor."""
+        uv = normalize_overlay_pos(getattr(self, "_colorbar_pos", None))
+        return [float(uv[0]), float(uv[1])] if uv is not None else None
+
+    def apply_bond_rules(self, rules: BondRules | dict[str, Any]) -> bool:
+        """Replace the document's bond rules and re-derive bonds, polyhedra and CN-based results.
+
+        Bond rules also feed ``cn`` in pipeline ``select``/``compute`` expressions, so a change
+        re-inspects the structure (one undo step) rather than only redrawing the viewport.
+        Returns ``True`` when the rules changed. Invalid rules raise ``ValueError``.
+        """
+        new_rules = rules if isinstance(rules, BondRules) else BondRules.from_dict(rules)
+        if new_rules.to_dict() == self.doc.bond_rules.to_dict():
+            return False
+        self.doc.set_bond_rules(new_rules)
+        self._color_by_cn_cache = None
+        self._color_by_range_cache = None
+        if hasattr(self, "_sync_bond_rules_ui"):
+            self._sync_bond_rules_ui()
+        if self._structure_cache is not None:
+            self._schedule_inspect()
+        return True
 
     def _on_axes_moved(self) -> None:
         self._recomposite_highres_overlay("axes")
@@ -4311,14 +4565,7 @@ class SceneControllerMixin:
             return
         sel = sorted(self._selected_atoms)
         st_labels = {"": "Default", "vdw": "Space-Filling", "ball_stick": "Ball & Stick", "licorice": "Licorice"}
-        mat_labels = {
-            "": "Default",
-            "studio": "Studio",
-            "chalk": "Chalk",
-            "flat": "Flat",
-            "metallic": "Metallic",
-            "glossy": "Glossy",
-        }
+        mat_labels = {"": "Default", **{k: s.title for k, s in FINISHES.items()}}
 
         cur_st_lbl = "Default"
         cur_mat_lbl = "Default"
@@ -4328,7 +4575,7 @@ class SceneControllerMixin:
             st_vals = {self._custom_atom_styles.get(i, "") for i in sel}
             if len(st_vals) == 1:
                 cur_st_lbl = st_labels.get(next(iter(st_vals)), "Default")
-            mat_vals = {self._custom_atom_materials.get(i, "") for i in sel}
+            mat_vals = {normalize_finish_key(self._custom_atom_materials.get(i, "")) for i in sel}
             if len(mat_vals) == 1:
                 cur_mat_lbl = mat_labels.get(next(iter(mat_vals)), "Default")
             col_vals = {self._custom_atom_colors.get(i, "") for i in sel}
@@ -4381,10 +4628,10 @@ class SceneControllerMixin:
             self._flash_status("Select atoms first to apply per-atom Material")
             self._refresh_atom_appearance_ui()
             return
-        mat_low = str(text or "").strip().lower()
+        fin_key = normalize_finish_key(text)
         for idx in self._selected_atoms:
-            if mat_low in ATOM_MATERIAL_PRESETS:
-                self._custom_atom_materials[int(idx)] = mat_low
+            if fin_key:
+                self._custom_atom_materials[int(idx)] = fin_key
             else:
                 self._custom_atom_materials.pop(int(idx), None)
         self._refresh_atom_appearance_ui()
@@ -4702,7 +4949,7 @@ class SceneControllerMixin:
     def _on_frame_slider_released(self) -> None:
         if self._traj_rebond_pending:
             self._commit_pending_traj_rebond()
-        if self.is_tab_active("selection") and self._structure_cache is not None:
+        if self.is_tab_active("analyze") and self._structure_cache is not None:
             self._refresh_atom_list()
         if hasattr(self, "_sync_document") and self._structure_cache is not None:
             self._sync_document()  # scrubbing ended: the data drawer may compute CN again
@@ -4763,11 +5010,7 @@ class SceneControllerMixin:
             gs_norm = int(gs_raw) if gs_raw is not None else None
             raw_rs = frame.get("radius_scales")
             rs_norm = list(raw_rs) if isinstance(raw_rs, list) else None
-            cb_scope_txt = (
-                self.combo_color_by_scope.currentText().strip().lower()
-                if hasattr(self, "combo_color_by_scope")
-                else "all"
-            )
+            cb_scope_txt = self._color_by_scope()
             covers_all = color_by_on and cb_scope_txt == "all" and gs_norm is None
             has_frame_col_ov = (
                 (not covers_all and isinstance(frame.get("colors"), list))
@@ -4775,12 +5018,19 @@ class SceneControllerMixin:
                 or bool(frame.get("atom_materials"))
                 or bool(frame.get("atom_styles"))
             )
+            scope_membership_same = True
+            if color_by_on and cb_scope_txt.startswith("@"):
+                grp = cb_scope_txt[1:]
+                prev_ns = (prev_struct.get("named_selections") or {}) if isinstance(prev_struct, dict) else {}
+                cur_ns = frame.get("named_selections") or {}
+                scope_membership_same = prev_ns.get(grp) == cur_ns.get(grp)
             if (
                 sl_norm == list(getattr(vp, "site_labels", [""] * n))
                 and gs_norm == getattr(vp, "_ghost_start_index", None)
                 and rs_norm == getattr(self, "_vp_radius_scales", None)
                 and bool(frame.get("has_cell", True)) == bool(vp.has_cell)
                 and not has_frame_col_ov
+                and scope_membership_same
             ):
                 can_fast_path = True
 
@@ -4858,6 +5108,7 @@ class SceneControllerMixin:
                 style=style,
                 cell_vecs=new_cell,
                 pbc=frame.get("pbc"),
+                bond_rules=self._active_bond_rules(),
             )
             frame["polyhedra"] = new_polyhedra
         elif had_poly:
@@ -4949,5 +5200,5 @@ class SceneControllerMixin:
         chips_sig = tuple(Counter(str(s) for s in syms).items())
         if self._elem_chips_sig != chips_sig:
             self._refresh_element_chips()
-        if self.is_tab_active("selection") and not self.slider_frame.isSliderDown():
+        if self.is_tab_active("analyze") and not self.slider_frame.isSliderDown():
             self._refresh_atom_list()

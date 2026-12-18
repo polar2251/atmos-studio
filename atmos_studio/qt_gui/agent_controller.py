@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
+    QWidget,
 )
 
 from atmos_studio.cli import package_dir
@@ -82,11 +83,12 @@ from atmos_studio.core import (
     validate_style_dict,
     validate_view_dict,
 )
+from atmos_studio.core.color_by import normalize_scope
 from atmos_studio.elements import (
-    ATOM_MATERIAL_PRESETS,
     normalize_atom_style_name,
     resolve_style_light_sources,
 )
+from atmos_studio.finishes import normalize_finish_key
 from atmos_studio.viewport3d import normalize_annotations_list
 from atmos_studio.qt_gui.state_history import _deep_merge_dict
 from atmos_studio.qt_gui.widgets import WrappingChoiceButton
@@ -655,7 +657,10 @@ class AgentControllerMixin:
         sem_obj = getattr(self, "_last_structure_semantics", None)
         if sem_obj is None and self._structure_cache is not None:
             try:
-                sem_obj = analyze_structure_semantics(self._structure_cache)
+                sem_obj = analyze_structure_semantics(
+                    self._structure_cache,
+                    bond_rules=self._active_bond_rules() if hasattr(self, "_active_bond_rules") else None,
+                )
                 self._last_structure_semantics = sem_obj
             except Exception:
                 sem_obj = None
@@ -909,13 +914,18 @@ class AgentControllerMixin:
             if w is not None:
                 w.deleteLater()
         self._ai_finding_buttons = []
+        self._ai_finding_step_buttons = []
         if self._structure_cache is None:
             self._last_structure_semantics = None
             card.hide()
             return
         try:
             prof_lang = str(self._load_active_research_profile().get("language") or "auto").strip().lower()
-            sem = analyze_structure_semantics(self._structure_cache, language=prof_lang)
+            sem = analyze_structure_semantics(
+                self._structure_cache,
+                language=prof_lang,
+                bond_rules=self._active_bond_rules() if hasattr(self, "_active_bond_rules") else None,
+            )
         except Exception:
             self._last_structure_semantics = None
             card.hide()
@@ -934,7 +944,20 @@ class AgentControllerMixin:
             btn = WrappingChoiceButton(title_txt, "", tooltip=tip_txt, trailing_glyph="›")
             btn.setProperty("finding_chip", "true")
             btn.clicked.connect(lambda _c=False, f=dict(finding): self._apply_finding_spotlight(f))
-            lay.addWidget(btn)
+            row = QWidget()
+            row_l = QHBoxLayout(row)
+            row_l.setContentsMargins(0, 0, 0, 0)
+            row_l.setSpacing(4)
+            row_l.addWidget(btn, 1)
+            if str(finding.get("query") or "").strip() and hasattr(self, "_add_finding_select_step"):
+                btn_step = QPushButton("+ Select Step")
+                btn_step.setProperty("compact", "true")
+                btn_step.setProperty("pipeline_tool", "true")
+                btn_step.setToolTip(f"Keep this finding as a named pipeline selection\nQuery: {finding.get('query', '')}")
+                btn_step.clicked.connect(lambda _c=False, f=dict(finding): self._add_finding_select_step(f))
+                row_l.addWidget(btn_step, 0, Qt.AlignmentFlag.AlignTop)
+                self._ai_finding_step_buttons.append(btn_step)
+            lay.addWidget(row)
             self._ai_finding_buttons.append(btn)
         card.show()
 
@@ -979,8 +1002,8 @@ class AgentControllerMixin:
         if self._structure_cache is None:
             self._flash_status("Load a structure first to use Guide Me", 2200)
             return
-        if hasattr(self, "switch_tab"):
-            self.switch_tab("agent")
+        if hasattr(self, "toggle_agent_panel"):
+            self.toggle_agent_panel(True)
         prov = self._current_ai_provider()
         if prefer_ai and prov is not None and prov.authenticated and not self._ai_busy:
             self._request_ai_guide_proposal(feedback="", prev_card=None)
@@ -1054,6 +1077,7 @@ class AgentControllerMixin:
                     self._structure_cache,
                     selected=sorted(self._selected_atoms),
                     language=str(prof.get("language") or "auto"),
+                    bond_rules=self._active_bond_rules() if hasattr(self, "_active_bond_rules") else None,
                 )
                 self._last_structure_semantics = sem
             except Exception:
@@ -2362,9 +2386,9 @@ class AgentControllerMixin:
                             except (TypeError, ValueError):
                                 continue
                             if n_sc_disp is None or 0 <= idx_k < n_sc_disp:
-                                m_low = str(v_m or "").strip().lower()
-                                if m_low and m_low != "default":
-                                    self._custom_atom_materials[idx_k] = m_low
+                                m_key = normalize_finish_key(v_m)
+                                if m_key:
+                                    self._custom_atom_materials[idx_k] = m_key
                                 else:
                                     self._custom_atom_materials.pop(idx_k, None)
                     raw_col_ov = act.get("atom_color_overrides") or act.get("atom_colors")
@@ -2398,7 +2422,7 @@ class AgentControllerMixin:
                             if "bonds" not in act:
                                 self.combo_bonds.setCurrentText("none" if "van der waals" in as_low else ("table" if "licorice" in as_low else "style"))
                     if "texture" in act:
-                        self._set_combo_case_insensitive(self.combo_texture, str(act["texture"]))
+                        self._select_finish(str(act["texture"]))
                     if "scale" in act:
                         sc_atom = max(0.3, min(2.0, float(act["scale"])))
                         sv = max(30, min(200, int(round(sc_atom * 100.0))))
@@ -2572,7 +2596,7 @@ class AgentControllerMixin:
                             except ValueError:
                                 pass
                         if "color_by_scope" in act:
-                            cb_state["scope"] = str(act["color_by_scope"]).strip().lower()
+                            cb_state["scope"] = normalize_scope(act["color_by_scope"])
                         self._set_color_by_state(cb_state)
                     if "poly_alpha" in act and hasattr(self, "slider_poly_alpha"):
                         raw_pa = float(act["poly_alpha"])
@@ -3016,23 +3040,24 @@ class AgentControllerMixin:
                             except Exception:
                                 continue
                             if n_sc is None or 0 <= idx_k < n_sc:
-                                m_low = str(m_val or "").strip().lower()
-                                if m_low and m_low != "default":
-                                    self._custom_atom_materials[idx_k] = m_low
+                                m_key = normalize_finish_key(m_val)
+                                if m_key:
+                                    self._custom_atom_materials[idx_k] = m_key
                                 else:
                                     self._custom_atom_materials.pop(idx_k, None)
                                 need_rebuild = True
                     has_m_target, m_targets = self._resolve_action_target_atoms(act)
                     fin_spec = str(act.get("finish") or act.get("preset") or act.get("material") or "").strip().lower()
                     if fin_spec:
+                        fin_key = normalize_finish_key(fin_spec)
                         if has_m_target:
                             for idx_t in m_targets:
-                                if fin_spec in ATOM_MATERIAL_PRESETS:
-                                    self._custom_atom_materials[idx_t] = fin_spec
+                                if fin_key:
+                                    self._custom_atom_materials[idx_t] = fin_key
                                 elif fin_spec in ("default", "reset", "clear"):
                                     self._custom_atom_materials.pop(idx_t, None)
                             need_rebuild = True
-                        elif self._set_combo_case_insensitive(self.combo_texture, fin_spec):
+                        elif self._select_finish(fin_spec):
                             need_rebuild = True
                     applied += 1
 

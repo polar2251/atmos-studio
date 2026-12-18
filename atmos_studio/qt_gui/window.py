@@ -105,6 +105,7 @@ from atmos_studio.qt_gui.ui_builders import (
 from atmos_studio.core.document import Document
 from atmos_studio.qt_gui.agent_controller import AgentControllerMixin
 from atmos_studio.qt_gui.drawer_controller import DataDrawerControllerMixin
+from atmos_studio.qt_gui.project_controller import ProjectControllerMixin
 from atmos_studio.qt_gui.scene_controller import SceneControllerMixin
 from atmos_studio.qt_gui.spatial_ux import SpatialUxMixin
 
@@ -328,6 +329,7 @@ class AtomicStudioQtWindow(
     StateHistoryMixin,
     SpatialUxMixin,
     DataDrawerControllerMixin,
+    ProjectControllerMixin,
     QMainWindow,
 ):
     """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""
@@ -414,6 +416,8 @@ class AtomicStudioQtWindow(
         self._iso_reextract_timer.timeout.connect(self._on_iso_params_changed)
         self._ai_style_overrides: dict[str, Any] = {}
         self._annotations: list[dict[str, Any]] = []
+        # Dragged color_by colorbar anchor (normalized top-left), None = default right-middle
+        self._colorbar_pos: tuple[float, float] | None = None
         # Scientific state (structure, selection, probes) shared with the data drawer
         self.doc = Document()
         self._camera_bookmarks: dict[str, dict[str, Any]] = {}
@@ -459,6 +463,7 @@ class AtomicStudioQtWindow(
         self._key_light_elevation: float | None = None
         self._dwm_applied: bool = False
         self._inspector_open: bool = True
+        self._agent_panel_open: bool = False
         self._toggling_inspector: bool = False
         self._last_inspector_width: int = 336
         self._ui_scale: float = 1.0
@@ -615,7 +620,7 @@ class AtomicStudioQtWindow(
             ):
                 event.accept()
                 if etype == QEvent.Type.KeyPress:
-                    self.toggle_inspector(animate=True)
+                    self.toggle_full_canvas(animate=True)
                 return True
         elif etype == QEvent.Type.Resize and obj in (
             getattr(self, "viewport", None),
@@ -640,6 +645,9 @@ class AtomicStudioQtWindow(
         super().resizeEvent(event)
         if hasattr(self, "btn_open"):
             self.btn_open.updateGeometry()
+        if self.is_agent_panel_open():
+            # Crossing the wide-window threshold switches the Agent between docked and swapped layouts.
+            self._sync_agent_panel_layout()
         self._clamp_inspector_splitter()
         self._reposition_canvas_overlays()
 
@@ -667,10 +675,13 @@ class AtomicStudioQtWindow(
         _add_shortcut("Ctrl+R", self._on_render)
         _add_shortcut("Ctrl+C", self._on_shortcut_copy)
         _add_shortcut("Ctrl+Shift+E", self._on_export_structure)
+        _add_shortcut("Ctrl+S", self.save_project)
+        _add_shortcut("Ctrl+Shift+S", self.save_project_as)
         _add_shortcut("Ctrl+K", self.open_command_palette)
         _add_shortcut("Ctrl+Shift+P", self.open_command_palette)
         _add_shortcut("Ctrl+\\", lambda: self.toggle_inspector(animate=True))
         _add_shortcut("Ctrl+J", self.toggle_data_drawer)
+        _add_shortcut("Ctrl+L", self.toggle_agent_panel)
         _add_shortcut("Ctrl+,", self._show_settings_dialog)
         _add_shortcut(Qt.Key.Key_F1, self._show_shortcuts_dialog)
         _add_shortcut(Qt.Key.Key_Escape, self._on_escape_shortcut)
@@ -750,7 +761,7 @@ class AtomicStudioQtWindow(
                 and QApplication.activePopupWidget() is None
                 and QApplication.activeModalWidget() is None
             ):
-                self.toggle_inspector(animate=True)
+                self.toggle_full_canvas(animate=True)
                 event.accept()
                 return
             if key == Qt.Key.Key_R:
@@ -938,7 +949,7 @@ class AtomicStudioQtWindow(
                 app.removeEventFilter(self)
             except Exception:
                 pass
-        for tmr_attr in ("_key_preview_timer", "_inspect_debounce", "_iso_reextract_timer", "_traj_play_timer", "_inspector_anim", "_tab_fade_anim", "_live_sync_timer"):
+        for tmr_attr in ("_key_preview_timer", "_inspect_debounce", "_iso_reextract_timer", "_traj_play_timer", "_inspector_anim", "_tab_fade_anim", "_live_sync_timer", "_bridge_timer"):
             tmr = getattr(self, tmr_attr, None)
             if tmr is not None:
                 try:

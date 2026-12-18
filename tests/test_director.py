@@ -241,9 +241,10 @@ class TestDirectorAndAgentUi(unittest.TestCase):
             self.assertTrue(opt_btn.hasHeightForWidth())
             self.assertIn("Top + Side", opt_btn.toolTip())
 
-            # 8. Long @sel angle pill + FINDINGS + Proposal card must never clip or overflow Agent tab horizontally
+            # 8. Long @sel angle pill + Proposal card must never clip or overflow the Agent panel horizontally,
+            #    and the Structure Findings card must never overflow the Analyze lens
             win.resize(1024, 768)
-            win.tabs.setCurrentIndex(3)
+            win.toggle_agent_panel(True)
             win._sync_agent_sel_chip(
                 {
                     "count": 3,
@@ -252,16 +253,24 @@ class TestDirectorAndAgentUi(unittest.TestCase):
                 }
             )
             _ensure_qapp().processEvents()
-            scroll = win.tabs.widget(3)
+            scroll = win.ai_scroll
+            self.assertTrue(win.agent_dock.isAncestorOf(scroll))
             inner = scroll.widget()
             vp_w = scroll.viewport().width()
             self.assertLessEqual(
                 inner.minimumSizeHint().width(),
                 vp_w,
-                f"Agent tab overflowed with long @sel pill: min_w={inner.minimumSizeHint().width()} > vp_w={vp_w}",
+                f"Agent panel overflowed with long @sel pill: min_w={inner.minimumSizeHint().width()} > vp_w={vp_w}",
             )
             self.assertFalse(scroll.horizontalScrollBar().isVisible())
             self.assertIn("180.00deg", win.btn_ai_sel_chip.toolTip())
+            win.toggle_agent_panel(False)
+            win.switch_tab("analyze")
+            _ensure_qapp().processEvents()
+            a_scroll = win.analyze_scroll
+            self.assertTrue(a_scroll.isAncestorOf(win.ai_findings_card))
+            self.assertLessEqual(a_scroll.widget().minimumSizeHint().width(), a_scroll.viewport().width())
+            self.assertFalse(a_scroll.horizontalScrollBar().isVisible())
 
             # 9. Guide Me / apply_ai_actions defers compose_panels until AFTER opacity & selection sync,
             #    runs asynchronously off UI thread, and displays preview + review_strip on completion!

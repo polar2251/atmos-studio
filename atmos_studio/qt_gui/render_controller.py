@@ -17,6 +17,7 @@ from typing import Any
 from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit, QMessageBox, QPlainTextEdit
 
 from atmos_studio.cli import find_blender_executable, resolve_style_path
+from atmos_studio.finishes import identify_finish_from_material
 from atmos_studio.core import (
     BlenderPreviewWorker,
     build_render_cli_args,
@@ -132,6 +133,7 @@ class RenderControllerMixin:
         if rvp is not None:
             rvp.legend_pos = tuple(self._vp_scene.legend_pos)
             rvp.axes_pos = tuple(self._vp_scene.axes_pos)
+            rvp.colorbar_pos = self._vp_scene.colorbar_pos
         try:
             self._composite_and_save_highres(raw_img, target_path, rs)
             self._flash_status(f"Updated {label} position & saved {target_path.name}")
@@ -206,6 +208,13 @@ class RenderControllerMixin:
             geom_lights,
             json.dumps(self._ai_style_overrides, sort_keys=True),
             (
+                self._active_bond_rules().to_dict()
+                if hasattr(self, "_active_bond_rules")
+                and self._active_bond_rules() is not None
+                and self._active_bond_rules().is_unified
+                else None
+            ),
+            (
                 round(float(self._key_light_azimuth), 2) if self._key_light_azimuth is not None else None,
                 round(float(self._key_light_elevation), 2) if self._key_light_elevation is not None else None,
             ),
@@ -220,6 +229,11 @@ class RenderControllerMixin:
         snap = dict(self._structure_cache)
         if hasattr(self, "chk_show_atoms"):
             snap["show_atoms"] = bool(self.chk_show_atoms.isChecked())
+        rules = self._active_bond_rules() if hasattr(self, "_active_bond_rules") else None
+        if rules is not None and rules.is_unified:
+            snap["bond_rules"] = rules.to_dict()
+        else:
+            snap.pop("bond_rules", None)
         for key in ("alphas", "colors"):
             val = snap.get(key)
             if isinstance(val, list):
@@ -288,7 +302,7 @@ class RenderControllerMixin:
         style_path = _win_attr("resolve_style_path", resolve_style_path)(style_name)
         style_mtime = style_path.stat().st_mtime if style_path.is_file() else 0.0
         eff_style_path = style_path
-        fin_key = self.combo_texture.currentText().strip().lower()
+        fin_key = self._current_finish_key()
         dark_cell = self._is_dark_backdrop()
         is_vdw = self._is_vdw_atom_style()
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
@@ -300,7 +314,10 @@ class RenderControllerMixin:
         )
         cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
         key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
-        if self._custom_element_colors or self._ai_style_overrides or fin_key != "studio" or dark_cell or is_vdw or pal_val != "jmol" or poly_a_mod or vec_mod or cell_override or key_light_mod:
+        fin_mod = fin_key != "studio" or (
+            identify_finish_from_material(self._resolve_raw_style_dict().get("material")) not in (None, "studio")
+        )
+        if self._custom_element_colors or self._ai_style_overrides or fin_mod or dark_cell or is_vdw or pal_val != "jmol" or poly_a_mod or vec_mod or cell_override or key_light_mod:
             eff_style_path = tmp_root / f"preview_style_{slot}.json"
             st_tmp = tmp_root / f".tmp_style_{slot}.json"
             st_tmp.write_text(
@@ -476,7 +493,7 @@ class RenderControllerMixin:
         eff_rep = cfg.replicate
         eff_bnd = cfg.boundary
         eff_style = cfg.style
-        fin_key = self.combo_texture.currentText().strip().lower()
+        fin_key = self._current_finish_key()
         save_dark_cell = self.save_bg_mode == "dark" or (self.save_bg_mode == "image" and self._is_dark_backdrop())
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
@@ -492,7 +509,10 @@ class RenderControllerMixin:
         )
         cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
         key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
-        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or iso_mod or cell_override or key_light_mod:
+        fin_mod = fin_key != "studio" or (
+            identify_finish_from_material(self._resolve_raw_style_dict().get("material")) not in (None, "studio")
+        )
+        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_mod or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or iso_mod or cell_override or key_light_mod:
             tmp_fd, tmp_name = tempfile.mkstemp(prefix="atomic_qt_style_", suffix=".json")
             os.close(tmp_fd)
             sp = Path(tmp_name)
@@ -566,6 +586,8 @@ class RenderControllerMixin:
         self._busy = busy
         has_doc = self._structure_cache is not None
         self.btn_render.setEnabled(has_doc and not busy)
+        if hasattr(self, "btn_studio_render_highres"):
+            self.btn_studio_render_highres.setEnabled(has_doc and not busy)
         if hasattr(self, "btn_render_menu"):
             self.btn_render_menu.setEnabled(not busy)
         for act_attr in ("_act_render_png", "_act_render_panel", "_act_render_batch", "_act_open_blender"):
@@ -648,6 +670,7 @@ class RenderControllerMixin:
             snap_vp.target = self._vp_scene.target.copy()
             snap_vp.axes_pos = tuple(self._vp_scene.axes_pos)
             snap_vp.legend_pos = tuple(self._vp_scene.legend_pos)
+            snap_vp.colorbar_pos = self._vp_scene.colorbar_pos
             snap_vp.light_sources = [dict(lc) for lc in self._vp_scene.light_sources]
             snap_vp.selected_atoms = set(self._vp_scene.selected_atoms)
             snap_vp.selection_order = list(self._vp_scene.selection_order)
@@ -686,7 +709,7 @@ class RenderControllerMixin:
                 style_arg = str(_win_attr("resolve_style_path", resolve_style_path)(cli_cfg.style))
                 base_style_path = _win_attr("resolve_style_path", resolve_style_path)(cfg.style)
                 base_style_mtime = base_style_path.stat().st_mtime if base_style_path.is_file() else 0.0
-                fin_key = self.combo_texture.currentText().strip().lower()
+                fin_key = self._current_finish_key()
                 view_arg = cli_cfg.view_file if cli_cfg.view_mode == "file" else cli_cfg.view_preset
                 crop_z_val = (
                     "auto"
@@ -830,6 +853,7 @@ class RenderControllerMixin:
                 float(cm_i[2]),
                 title=cm_title,
                 dark_backdrop=overlay_dark,
+                colorbar_pos=getattr(rvp, "colorbar_pos", None),
             )
         final_img = _win_attr("composite_export_background", composite_export_background)(
             out_img,
@@ -928,6 +952,7 @@ class RenderControllerMixin:
         panel_labels = bool(self.chk_labels.isChecked())
         panel_show_legend = bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False
         panel_axes_pos = tuple(self._vp_scene.axes_pos) if self._vp_scene is not None else (0.12, 0.86)
+        panel_colorbar_pos = self._vp_scene.colorbar_pos if self._vp_scene is not None else None
         panel_dpi = int(self._target_dpi)
         panel_blender_exe = str(self._ensure_blender_ready() or "")
         panel_geom_key = panel_scene_key = panel_style_arg = ""
@@ -941,7 +966,7 @@ class RenderControllerMixin:
             try:
                 base_style_path = _win_attr("resolve_style_path", resolve_style_path)(cfg.style)
                 base_style_mtime = base_style_path.stat().st_mtime if base_style_path.is_file() else 0.0
-                fin_key = self.combo_texture.currentText().strip().lower()
+                fin_key = self._current_finish_key()
                 crop_z_val = (
                     "auto"
                     if cli_cfg.crop_z_mode == "auto"
@@ -1139,6 +1164,7 @@ class RenderControllerMixin:
                                 float(cm_i[2]),
                                 title=cm_title,
                                 dark_backdrop=dark_bg,
+                                colorbar_pos=panel_colorbar_pos,
                             )
                         if preset == "c":
                             top_img = img
@@ -1218,7 +1244,7 @@ class RenderControllerMixin:
         save_bg = self.save_bg_mode
         batch_custom_bg = self._custom_save_bg_pil if self._custom_save_bg_pil is not None else self._custom_bg_pil
         eff_style = cfg.style
-        fin_key = self.combo_texture.currentText().strip().lower()
+        fin_key = self._current_finish_key()
         save_dark_cell = save_bg == "dark" or (save_bg == "image" and self._is_dark_backdrop())
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
@@ -1234,7 +1260,10 @@ class RenderControllerMixin:
         )
         cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
         key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
-        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_key != "studio" or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or iso_mod or cell_override or key_light_mod:
+        fin_mod = fin_key != "studio" or (
+            identify_finish_from_material(self._resolve_raw_style_dict().get("material")) not in (None, "studio")
+        )
+        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_mod or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or iso_mod or cell_override or key_light_mod:
             st_p = Path(self._preview_tmp_dir.name) / "batch_style.json"
             st_p.write_text(json.dumps(self._resolve_style_dict(for_dark_bg=save_dark_cell), indent=2), encoding="utf-8")
             eff_style = str(st_p)

@@ -8,6 +8,11 @@ Exposes six ultra-compact, declarative tools over JSON-RPC 2.0 stdio transport:
   5. ``atmos_render``   - Headless Blender Cycles render with OpenGL<->Cycles geometric parity
   6. ``atmos_validate`` - Strict v1.0 schema validator for .style.json / .view.json files
 
+``atmos_look``, ``atmos_inspect``, ``atmos_patch``, ``atmos_render`` and ``atmos_validate`` also accept
+``.atmos.json`` projects. The GUI selection is read from the per-document bridge
+(``~/.atmos/bridge/<doc_id>.json``) when the GUI published one for the target, otherwise from the
+legacy ``~/.atmos/spatial_selection.json``.
+
 Designed with zero external dependencies (Python stdlib + atmos_studio core) so
 ``pip install atmos-studio`` works immediately with Antigravity, Claude Code,
 Codex, Cursor, and headless HPC sessions.
@@ -87,7 +92,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "atmos_patch",
-        "description": "1-line declarative style/view/atom patch with v1.0 validation & fuzzy hints.",
+        "description": "1-line declarative style/view/atom patch with v1.0 validation & fuzzy hints; patches a .atmos.json input_path in place.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -157,12 +162,12 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "atmos_validate",
-        "description": "Validate .style.json or .view.json against v1.0 schemas.",
+        "description": "Validate .style.json, .view.json or .atmos.json files.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1},
-                "kind": {"type": "string", "enum": ["auto", "style", "view"], "default": "auto"},
+                "kind": {"type": "string", "enum": ["auto", "style", "view", "project"], "default": "auto"},
             },
             "required": ["paths"],
         },
@@ -181,7 +186,12 @@ def _resolve_existing_file(raw: Any, field: str = "path") -> Path:
 
 
 def _tool_atmos_look(args: dict[str, Any]) -> list[dict[str, Any]]:
+    from atmos_studio.core.project import is_project_path, look_project, project_stem
+
     in_path = _resolve_existing_file(args.get("path"), "path")
+    is_project = is_project_path(in_path)
+    if is_project and bool(args.get("sync_gui", False)):
+        raise ValueError("'sync_gui' cannot be combined with a project; open the .atmos.json in the GUI instead.")
     out_raw = args.get("out")
     tmp_dir_obj: tempfile.TemporaryDirectory[str] | None = None
     try:
@@ -189,23 +199,25 @@ def _tool_atmos_look(args: dict[str, Any]) -> list[dict[str, Any]]:
             out_png = Path(str(out_raw)).expanduser().resolve()
         else:
             tmp_dir_obj = tempfile.TemporaryDirectory(prefix="atmos_mcp_look_")
-            out_png = Path(tmp_dir_obj.name) / f"{in_path.stem}_look.png"
+            stem = project_stem(in_path) if is_project else in_path.stem
+            out_png = Path(tmp_dir_obj.name) / f"{stem}_look.png"
 
         raw_focus = args.get("focus")
         focus_list = [int(x) for x in raw_focus] if isinstance(raw_focus, list) and raw_focus else None
-        res = run_look(
-            in_path,
-            out_png=out_png,
-            auto_style=bool(args.get("auto", True)),
-            check=bool(args.get("check", True)),
-            layout=str(args.get("layout", "2x2")),
-            size=int(args.get("size", 768)),
-            view=str(args.get("view", "iso")),
-            focus_atoms=focus_list,
-            save_style=Path(str(args["save_style"])) if args.get("save_style") else None,
-            save_view=Path(str(args["save_view"])) if args.get("save_view") else None,
-            sync_gui=bool(args.get("sync_gui", False)),
-        )
+        look_kwargs: dict[str, Any] = {
+            "auto_style": bool(args.get("auto", True)),
+            "check": bool(args.get("check", True)),
+            "layout": str(args.get("layout", "2x2")),
+            "size": int(args.get("size", 768)),
+            "view": str(args.get("view", "iso")),
+            "focus_atoms": focus_list,
+            "save_style": Path(str(args["save_style"])) if args.get("save_style") else None,
+            "save_view": Path(str(args["save_view"])) if args.get("save_view") else None,
+        }
+        if is_project:
+            res = look_project(in_path, out_png=out_png, **look_kwargs)
+        else:
+            res = run_look(in_path, out_png=out_png, sync_gui=bool(args.get("sync_gui", False)), **look_kwargs)
         png_bytes = Path(res["image"]).read_bytes()
         b64 = base64.b64encode(png_bytes).decode("ascii")
         if tmp_dir_obj is not None:
@@ -277,8 +289,97 @@ def _load_matching_spatial_selection(
     return sel_data, indices, None
 
 
+def _load_bridge_selection(
+    targets: list[Path],
+    structure: dict[str, Any],
+    *,
+    expected_fingerprint: dict[str, Any] | None,
+    expected_sha256: str | None,
+) -> tuple[bool, dict[str, Any] | None, list[int] | None, str | None]:
+    """GUI selection from the per-document bridge (``~/.atmos/bridge``) mapped onto ``structure``.
+
+    ``targets`` are tried in order (project manifest, then its source file). Returns
+    ``(found, sel_data, indices, skip_reason)``; ``found`` is False only when no bridge file exists for
+    any target, so the caller may fall back to the legacy ``spatial_selection.json``. A bridge written
+    for another structure, or whose selected atoms are absent from ``structure``, is reported in
+    ``skip_reason`` and never used.
+    """
+    from atmos_studio.core.project import AtomKeyMap, anchor_key
+    from atmos_studio.core.spatial import load_bridge_v2_state
+
+    state: dict[str, Any] | None = None
+    for target in targets:
+        state, err = load_bridge_v2_state(target, expected_fingerprint=expected_fingerprint, expected_sha256=expected_sha256)
+        if err:
+            return True, None, None, err
+        if state is not None:
+            break
+    if state is None:
+        return False, None, None, None
+    keymap = AtomKeyMap(structure)
+    raw_uids = state.get("selected_uids") or []
+    try:
+        if raw_uids:
+            keys = [anchor_key((int(uid), (int(shift[0]), int(shift[1]), int(shift[2])))) for uid, shift in raw_uids]
+            indices, missing = keymap.indices_for(keys)
+            if missing:
+                return True, None, None, (
+                    f"{len(missing)} selected atom(s) ({', '.join(missing[:5])}) of bridge state "
+                    f"{state.get('doc_id')} are not in the evaluated structure"
+                )
+        else:
+            indices = [int(i) for i in state.get("selected_indices") or []]
+            if any(not 0 <= i < len(keymap) for i in indices):
+                return True, None, None, f"bridge state {state.get('doc_id')} has selection indices outside the structure"
+    except (TypeError, ValueError, IndexError):
+        return True, None, None, f"bridge state {state.get('doc_id')} has a malformed selection"
+    sel_data = {
+        "source": "bridge",
+        "doc_id": state.get("doc_id"),
+        "indices": indices,
+        "selected_uids": raw_uids,
+        "frame_index": state.get("frame_index"),
+        "probes": state.get("probes") or [],
+        "pipeline_len": state.get("pipeline_len"),
+        "updated_at": state.get("updated_at"),
+    }
+    return True, sel_data, indices, None
+
+
+def _load_gui_selection(
+    targets: list[Path],
+    legacy_target: Path,
+    structure: dict[str, Any] | None,
+    *,
+    expected_fingerprint: dict[str, Any] | None,
+    expected_sha256: str | None,
+) -> tuple[dict[str, Any] | None, list[int] | None, str | None]:
+    """Per-document bridge state when the GUI published one, else the legacy ``spatial_selection.json``."""
+    if structure is not None:
+        found, sel_data, indices, skip = _load_bridge_selection(
+            targets, structure, expected_fingerprint=expected_fingerprint, expected_sha256=expected_sha256
+        )
+        if found:
+            return sel_data, indices, skip
+    return _load_matching_spatial_selection(legacy_target)
+
+
+def _project_info(evaluated: Any) -> dict[str, Any]:
+    return {
+        "source": str(evaluated.source_path),
+        "frame_index": evaluated.frame_index,
+        "n_frames": evaluated.n_frames,
+        "pipeline_steps": len(evaluated.project["pipeline"]),
+        "pipeline_diagnostics": dict(evaluated.pipeline_diagnostics),
+        "color_by": evaluated.structure.get("color_by"),
+        "probes": len(evaluated.probes),
+        "warnings": list(evaluated.warnings),
+    }
+
+
 def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
     from atmos_studio.convert import convert_file
+    from atmos_studio.core.project import file_sha256, is_project_path, structure_fingerprint
     from atmos_studio.viewport3d import compute_cell_parameters
 
     in_path = _resolve_existing_file(args.get("path"), "path")
@@ -295,8 +396,21 @@ def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
         else None
     )
     index = int(args.get("index", -1))
+    expanded = not all(abs(x - 1.0) <= 1e-9 for x in replicate) or boundary is not None
 
-    if in_path.suffix.lower() == ".json" and all(abs(x - 1.0) <= 1e-9 for x in replicate) and boundary is None:
+    project_info: dict[str, Any] | None = None
+    if is_project_path(in_path):
+        if expanded or "index" in args:
+            raise ValueError("'replicate', 'boundary' and 'index' cannot be combined with a project; they are fixed by its source/expansion.")
+        from atmos_studio.core.project import evaluate_project
+
+        evaluated = evaluate_project(in_path)
+        payload = evaluated.structure
+        project_info = _project_info(evaluated)
+        source_path = evaluated.source_path
+        bridge_targets = [in_path, source_path]
+        expected_fp = evaluated.project["source"]["fingerprint"]
+    elif in_path.suffix.lower() == ".json" and not expanded:
         loaded = json.loads(in_path.read_text(encoding="utf-8"))
         if isinstance(loaded, list):
             if not loaded:
@@ -309,6 +423,11 @@ def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
     else:
         with tempfile.TemporaryDirectory(prefix="atmos_mcp_insp_") as td:
             payload = convert_file(in_path, Path(td) / "s.json", replicate=replicate, index=index, boundary=boundary)
+    if project_info is None:
+        source_path = in_path
+        bridge_targets = [in_path]
+        # The GUI fingerprints the unexpanded frame; an expanded payload cannot be compared to it.
+        expected_fp = None if expanded else structure_fingerprint(payload)
 
     syms = [str(s) for s in payload.get("symbols", [])]
     counts = dict(Counter(syms))
@@ -330,12 +449,20 @@ def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
         "cell_lengths": cell_lengths,
         "cell_angles": cell_angles,
     }
+    if project_info is not None:
+        out["project"] = project_info
     if bool(args.get("check", True)):
         out["diagnostics"] = diagnose_structure(payload)
     sel_indices: list[int] | None = None
     q_expr_raw = str(args.get("query") or "").strip()
     if bool(args.get("include_selection", False)) or q_expr_raw:
-        sel_data, sel_indices, sel_skip = _load_matching_spatial_selection(in_path)
+        sel_data, sel_indices, sel_skip = _load_gui_selection(
+            bridge_targets,
+            source_path,
+            payload,
+            expected_fingerprint=expected_fp,
+            expected_sha256=file_sha256(source_path),
+        )
         q_uses_sel = bool(re.search(r"(?:^|[^A-Za-z0-9_])(?:@?sel|selected)(?:$|[^A-Za-z0-9_])", q_expr_raw, re.IGNORECASE))
         if bool(args.get("include_selection", False)):
             if sel_data is not None:
@@ -384,8 +511,8 @@ def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"type": "text", "text": json.dumps(out, separators=(",", ":"))}]
 
 
-def _load_structure_labels(path: Path) -> tuple[list[str] | None, list[str] | None]:
-    """Load ``(symbols, site_labels)`` from *path* when available for index->site_label persistence."""
+def _load_structure_payload(path: Path) -> dict[str, Any] | None:
+    """Last frame of *path* as a neutral dict, or ``None`` when it cannot be read."""
     try:
         if path.suffix.lower() == ".json":
             loaded = json.loads(path.read_text(encoding="utf-8"))
@@ -395,14 +522,24 @@ def _load_structure_labels(path: Path) -> tuple[list[str] | None, list[str] | No
 
             with tempfile.TemporaryDirectory(prefix="atmos_patch_lbl_") as td:
                 payload = convert_file(path, Path(td) / "s.json")
-        if isinstance(payload, dict):
-            syms = [str(s) for s in payload.get("symbols", [])] or None
-            raw_sl = payload.get("site_labels")
-            slabels = [str(s) for s in raw_sl] if isinstance(raw_sl, list) and len(raw_sl) == len(syms or []) else None
-            return syms, slabels
     except Exception:
-        pass
-    return None, None
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _load_structure_labels(path: Path) -> tuple[list[str] | None, list[str] | None]:
+    """Load ``(symbols, site_labels)`` from *path* when available for index->site_label persistence."""
+    return _structure_labels(_load_structure_payload(path))
+
+
+def _structure_labels(payload: dict[str, Any] | None) -> tuple[list[str] | None, list[str] | None]:
+    """``(symbols, site_labels)`` of a neutral dict for index->site_label persistence."""
+    if not isinstance(payload, dict):
+        return None, None
+    syms = [str(s) for s in payload.get("symbols", [])] or None
+    raw_sl = payload.get("site_labels")
+    slabels = [str(s) for s in raw_sl] if isinstance(raw_sl, list) and len(raw_sl) == len(syms or []) else None
+    return syms, slabels
 
 
 def _tool_atmos_patch(args: dict[str, Any]) -> list[dict[str, Any]]:
@@ -428,22 +565,73 @@ def _tool_atmos_patch(args: dict[str, Any]) -> list[dict[str, Any]]:
         else:
             view_dict = {"schema_version": SCHEMA_VERSION}
 
+    from atmos_studio.core.project import file_sha256, is_project_path, structure_fingerprint
+
     in_p_opt: Path | None = None
     if args.get("input_path"):
         in_p_opt = _resolve_existing_file(args.get("input_path"), "input_path")
+
+    # The structure the selection indices refer to, and where the GUI may have published its state.
+    payload: dict[str, Any] | None = None
+    evaluated: Any = None
+    bridge_targets: list[Path] = []
+    expected_fp: dict[str, Any] | None = None
+    sel_source = in_p_opt
+    if in_p_opt is not None and is_project_path(in_p_opt):
+        from atmos_studio.core.project import evaluate_project
+
+        evaluated = evaluate_project(in_p_opt)
+        payload = evaluated.structure
+        sel_source = evaluated.source_path
+        bridge_targets = [in_p_opt, sel_source]
+        expected_fp = evaluated.project["source"]["fingerprint"]
+    elif in_p_opt is not None:
+        payload = _load_structure_payload(in_p_opt)
+        bridge_targets = [in_p_opt]
+        expected_fp = structure_fingerprint(payload) if payload is not None else None
+    patch_project = evaluated is not None and style_path is None and view_path is None
+    if patch_project:
+        from atmos_studio.core.project import project_style
+
+        for key in ("out_style", "out_view"):
+            if args.get(key):
+                raise ValueError(f"'{key}' needs 'style_path'/'view_path'; without them the project's presentation is patched in place.")
+        pres = evaluated.project["presentation"]
+        style_dict = project_style(evaluated.project, in_p_opt)
+        view_dict = dict(pres["view"]) if pres.get("view") is not None else {"schema_version": SCHEMA_VERSION}
 
     raw_sel = args.get("selection")
     selection = [int(x) for x in raw_sel] if isinstance(raw_sel, list) else None
     sel_skip: str | None = None
     if selection is None:
-        _sel_data, selection, sel_skip = _load_matching_spatial_selection(in_p_opt)
+        if sel_source is None:
+            _sel_data, selection, sel_skip = _load_matching_spatial_selection(None)
+        else:
+            _sel_data, selection, sel_skip = _load_gui_selection(
+                bridge_targets,
+                sel_source,
+                payload,
+                expected_fingerprint=expected_fp,
+                expected_sha256=file_sha256(sel_source),
+            )
         if sel_skip and "@sel" in str(raw_patches):
             raise PatchError(f"'@sel' cannot use the GUI selection: {sel_skip}. Pass 'selection' explicitly.")
 
-    symbols: list[str] | None = None
-    site_labels: list[str] | None = None
-    if in_p_opt is not None:
-        symbols, site_labels = _load_structure_labels(in_p_opt)
+    symbols, site_labels = _structure_labels(payload)
+
+    if patch_project:
+        return _patch_project(
+            args,
+            in_p_opt,
+            evaluated,
+            raw_patches,
+            style_dict=style_dict,
+            view_dict=view_dict,
+            selection=selection,
+            symbols=symbols,
+            site_labels=site_labels,
+            sel_skip=sel_skip,
+        )
 
     default_target = "view" if (view_path is not None and style_path is None) else "style"
     res = apply_patch_expressions(
@@ -503,6 +691,105 @@ def _tool_atmos_patch(args: dict[str, Any]) -> list[dict[str, Any]]:
         summary["style"] = res["style"]
     if out_view_path is None and res["view_changed"]:
         summary["view"] = res["view"]
+    return [{"type": "text", "text": json.dumps(summary, separators=(",", ":"))}]
+
+
+def _patch_project(
+    args: dict[str, Any],
+    project_path: Path,
+    evaluated: Any,
+    raw_patches: Any,
+    *,
+    style_dict: dict[str, Any],
+    view_dict: dict[str, Any],
+    selection: list[int] | None,
+    symbols: list[str] | None,
+    site_labels: list[str] | None,
+    sel_skip: str | None,
+) -> list[dict[str, Any]]:
+    """Patch a project's presentation in place and write the manifest back atomically.
+
+    Per-atom colors that the style cannot express are kept as anchor-keyed ``atom_overrides``, so they
+    survive re-evaluation even when slices or replication change the display indices.
+    """
+    from atmos_studio.core.project import AtomKeyMap, save_project, set_project_style
+
+    project = evaluated.project
+    pres = project["presentation"]
+    res = apply_patch_expressions(
+        raw_patches,
+        style=style_dict,
+        view=view_dict,
+        selection=selection,
+        symbols=symbols,
+        site_labels=site_labels,
+        default_target="style",
+    )
+    if res["style_changed"] and res["style"] is not None:
+        st_new = res["style"]
+        set_project_style(project, project_path, st_new)
+        disp = pres.setdefault("display", {})
+        ov_cfg = pres.setdefault("overlays", {})
+        ren_cfg = pres.setdefault("render", {})
+        if isinstance(st_new.get("cell"), dict) and "enabled" in st_new["cell"]:
+            disp["show_cell"] = bool(st_new["cell"]["enabled"])
+        if isinstance(st_new.get("polyhedra"), dict) and "enabled" in st_new["polyhedra"]:
+            disp["polyhedra"] = bool(st_new["polyhedra"]["enabled"])
+        if isinstance(st_new.get("bonds"), dict) and ("enabled" in st_new["bonds"] or "mode" in st_new["bonds"]):
+            disp["bonds"] = "style" if bool(st_new["bonds"].get("enabled", True)) and str(st_new["bonds"].get("mode", "auto")).lower() != "none" else "none"
+        if isinstance(st_new.get("overlays"), dict) and "legend" in st_new["overlays"]:
+            ov_cfg["legend"] = bool(st_new["overlays"]["legend"])
+        if isinstance(st_new.get("render"), dict) and "samples" in st_new["render"]:
+            ren_cfg["samples"] = int(st_new["render"]["samples"])
+        if isinstance(st_new.get("background"), dict) and "mode" in st_new["background"]:
+            bg_mode = str(st_new["background"]["mode"]).strip().lower()
+            if bg_mode in ("transparent", "dark", "white"):
+                pres["save_bg"] = bg_mode
+    if res["view_changed"] and res["view"] is not None:
+        pres["view"] = res["view"]
+
+    keymap = AtomKeyMap(evaluated.structure)
+    colors = dict(pres["atom_overrides"].get("colors") or {})
+    materials = dict(pres["atom_overrides"].get("materials") or {})
+    styles = dict(pres["atom_overrides"].get("styles") or {})
+    warnings: list[str] = []
+    if sel_skip:
+        warnings.append(f"GUI selection ignored: {sel_skip}.")
+    overrides_changed = False
+    for ov in res["atom_overrides"]:
+        if ov.get("persisted_in_style", False):
+            continue
+        prop = str(ov.get("prop") or "")
+        if prop in ("color", "finish", "style") and ov["indices"]:
+            target = colors if prop == "color" else (materials if prop == "finish" else styles)
+            for key in keymap.keys_for(ov["indices"]):
+                if target.get(key) != ov["value"]:
+                    target[key] = ov["value"]
+                    overrides_changed = True
+            ov["persisted_in_project"] = True
+            continue
+        warnings.append(f"Atom override '{ov['prop']}' for indices {ov['indices']} cannot be stored in a project and was not applied.")
+    pres["atom_overrides"]["colors"] = colors
+    pres["atom_overrides"]["materials"] = materials
+    pres["atom_overrides"]["styles"] = styles
+
+    changed = bool(res["style_changed"] or res["view_changed"] or overrides_changed)
+    if changed:
+        save_project(project_path, project)
+    sync_written = False
+    if bool(args.get("sync_gui", False)):
+        write_live_sync_trigger(project_path)
+        sync_written = True
+    summary: dict[str, Any] = {
+        "ok": True,
+        "changed": res["changed"],
+        "project_path": str(project_path),
+        "project_written": changed,
+        "atom_overrides": res["atom_overrides"],
+        "sync_gui": sync_written,
+    }
+    if warnings:
+        summary["warnings"] = warnings
     return [{"type": "text", "text": json.dumps(summary, separators=(",", ":"))}]
 
 
@@ -615,6 +902,8 @@ def _tool_atmos_render(args: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _tool_atmos_validate(args: dict[str, Any]) -> list[dict[str, Any]]:
+    from atmos_studio.core.project import check_project, is_project_path
+
     raw_paths = args.get("paths")
     if not isinstance(raw_paths, list) or not raw_paths:
         raise ValueError("Missing required non-empty array argument 'paths'.")
@@ -626,6 +915,18 @@ def _tool_atmos_validate(args: dict[str, Any]) -> list[dict[str, Any]]:
         if not p.is_file():
             all_ok = False
             results.append({"path": str(p), "ok": False, "error": "File not found"})
+            continue
+        if kind == "project" or (kind == "auto" and is_project_path(p)):
+            try:
+                _project, _src, _frames, warnings = check_project(p)
+            except (ValueError, OSError) as exc:  # ProjectError is a ValueError
+                all_ok = False
+                results.append({"path": str(p), "ok": False, "error": str(exc)})
+                continue
+            entry: dict[str, Any] = {"path": str(p), "ok": True, "kind": "project"}
+            if warnings:
+                entry["warnings"] = warnings
+            results.append(entry)
             continue
         try:
             validate_file(p, kind=kind, upgrade=False)

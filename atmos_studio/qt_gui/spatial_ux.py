@@ -68,11 +68,9 @@ class SpatialUxMixin:
         return anchor
 
     def _focus_agent_tab_with_selection(self) -> None:
-        """Switch to the right-side Agent tab with current @sel chip attached and focus the prompt."""
-        if not getattr(self, "_inspector_open", True) and hasattr(self, "toggle_inspector"):
-            self.toggle_inspector(animate=False)
-        if hasattr(self, "tabs") and hasattr(self, "tab_index"):
-            self.tabs.setCurrentIndex(self.tab_index("agent"))
+        """Open the Studio Agent panel with the current @sel chip attached and focus the prompt."""
+        if hasattr(self, "toggle_agent_panel"):
+            self.toggle_agent_panel(True)
         self._refresh_inline_sel_anchor(reset_detach=True)
         if hasattr(self, "entry_ai_prompt"):
             self.entry_ai_prompt.setFocus()

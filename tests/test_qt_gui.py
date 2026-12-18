@@ -112,13 +112,29 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(len(win._structure_cache["symbols"]), 108)
             self.assertGreater(len(preview_calls), 0)
 
-            # 3. Switch 5 core tabs (Appearance/Selection/Lighting/Agent/Render) + graceful examples fallback
-            self.assertEqual(win.tabs.count(), 5)
-            self.assertEqual(win.tabs.tabText(4), "Render")
-            for tab_name, expected_idx in (("select", 1), ("scene", 2), ("render", 4), ("agent", 3), ("examples", 0), ("view", 0)):
+            # 3. Switch the 4 inspector lenses through legacy aliases + graceful examples fallback;
+            #    the agent alias opens the independent Agent panel and keeps the current lens.
+            self.assertEqual(win.tabs.count(), 4)
+            self.assertEqual(win.tabs.tabText(3), "Studio")
+            for tab_name, expected_idx in (
+                ("select", 2),
+                ("scene", 3),
+                ("render", 3),
+                ("structure", 1),
+                ("examples", 0),
+                ("view", 0),
+            ):
                 win.switch_tab(tab_name)
                 self.app.processEvents()
                 self.assertEqual(win.tabs.currentIndex(), expected_idx)
+            win.switch_tab("agent")
+            self.app.processEvents()
+            self.assertTrue(win.is_agent_panel_open())
+            self.assertEqual(win.tabs.currentIndex(), 0)
+            win.toggle_agent_panel(False)
+            self.app.processEvents()
+            self.assertFalse(win.is_agent_panel_open())
+            self.assertTrue(win._inspector_open)
 
             # 4. Simulate drag orbit + camera_settled -> triggers mocked BlenderPreviewWorker
             before_count = len(preview_calls)
@@ -185,7 +201,7 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(parsed.backend, "qt")
 
             # 8. Zero widget clipping inside right inspector & top unified bar at 1024x768 and 1440x900 across all 3 ui_scale presets
-            win.switch_tab("render")
+            win.switch_tab("studio")
             self.app.processEvents()
             for ui_scale in (0.90, 1.00, 1.15):
                 win._apply_ui_scale(ui_scale, persist=False)
@@ -193,7 +209,7 @@ class TestQtGui(unittest.TestCase):
                 for width, height in ((1024, 768), (1440, 900)):
                     win.resize(width, height)
                     self.app.processEvents()
-                    for btn in (win.btn_open, win.btn_render, win.btn_render_menu, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_more, win.btn_toggle_inspector):
+                    for btn in (win.btn_open, win.btn_render, win.btn_render_menu, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_more, win.btn_toggle_agent, win.btn_toggle_inspector):
                         self.assertTrue(btn.isVisible())
                         self.assertGreaterEqual(btn.width(), btn.sizeHint().width() - 4, f"Clipped width on {btn.text() or btn.toolTip()} at {width}x{height} scale={ui_scale}")
                         self.assertGreaterEqual(btn.height(), btn.sizeHint().height() - 2, f"Clipped height on {btn.text() or btn.toolTip()} at {width}x{height} scale={ui_scale}")
@@ -609,12 +625,15 @@ class TestQtGui(unittest.TestCase):
                 orig_ortho = float(win._vp_scene.ortho_scale)
 
                 win._ai_auth_probed_once = True
-                self.assertEqual(win.tabs.tabText(3), "Agent")
+                self.assertNotIn("Agent", [win.tabs.tabText(i) for i in range(win.tabs.count())])
                 win.switch_tab("ai")
-                self.assertEqual(win.tabs.currentIndex(), 3)
+                self.assertTrue(win.is_agent_panel_open())
+                self.assertTrue(win.is_tab_active("agent"))
+                win.toggle_agent_panel(False)
                 win.switch_tab("view")
                 win.switch_tab("agent")
-                self.assertEqual(win.tabs.currentIndex(), 3)
+                self.assertTrue(win.is_agent_panel_open())
+                self.assertEqual(win.active_tab_key(), "display")
 
                 prov_idx = win.combo_ai_provider.currentIndex()
                 prov = win._ai_providers[prov_idx]
@@ -1640,8 +1659,8 @@ class TestQtGui(unittest.TestCase):
             enable_welcome_cycles=False,
         )
         try:
-            self.assertEqual(win.tabs.count(), 5)
-            self.assertEqual(win.tabs.tabText(4), "Render")
+            self.assertEqual(win.tabs.count(), 4)
+            self.assertEqual(win.tabs.tabText(3), "Studio")
             self.assertEqual(win._examples_tab_idx, -1)
             self.assertEqual(len(win._example_actions), 6)
             self.assertTrue(hasattr(win, "btn_settings"))
@@ -1651,9 +1670,9 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.tabs.currentIndex(), 0)
             win.set_examples_tab_visible(False)
             self.app.processEvents()
-            self.assertEqual(win.tabs.count(), 5)
+            self.assertEqual(win.tabs.count(), 4)
             win.set_examples_tab_visible(True)
-            self.assertEqual(win.tabs.count(), 5)
+            self.assertEqual(win.tabs.count(), 4)
 
             # Settings apply + session round-trip (including ui_scale, show_fps_overlay, and legacy show_examples_tab)
             custom_cfg = {
@@ -1886,16 +1905,15 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Deduplicated surfaces & 5-tab index preservation
-            self.assertEqual(win.tabs.count(), 5)
-            self.assertEqual(win.tabs.tabText(0), "View")
-            self.assertEqual(win.tabs.tabText(1), "Select")
-            self.assertEqual(win.tabs.tabText(2), "Scene")
-            self.assertEqual(win.tabs.tabText(3), "Agent")
-            self.assertEqual(win.tabs.tabText(4), "Render")
+            # 1. Deduplicated surfaces & 4-lens index preservation (Agent is an independent panel)
+            self.assertEqual(win.tabs.count(), 4)
+            self.assertEqual(win.tabs.tabText(0), "Display")
+            self.assertEqual(win.tabs.tabText(1), "Structure")
+            self.assertEqual(win.tabs.tabText(2), "Analyze")
+            self.assertEqual(win.tabs.tabText(3), "Studio")
             self.assertEqual(
                 [lbl for _i, lbl, _t in win.top_mode_bar._all_items],
-                ["View", "Lighting", "Selection", "Agent"],
+                ["Display", "Structure", "Analyze", "Studio"],
             )
             for dead_attr in ("btn_recent", "btn_fit", "btn_save_view", "btn_shortcuts", "btn_log", "btn_save_pack", "btn_top_side", "btn_batch", "btn_blender", "btn_folder"):
                 self.assertFalse(hasattr(win, dead_attr), f"Duplicate widget {dead_attr} should be removed")
@@ -3370,8 +3388,8 @@ class TestQtGui(unittest.TestCase):
                 self.assertEqual(spy_chips.call_count, 0)
                 self.assertEqual(spy_list.call_count, 0)
 
-                # Entering Select tab refreshes atom_list for current frame
-                win.tabs.setCurrentIndex(1)
+                # Entering the Analyze lens refreshes atom_list for current frame
+                win.tabs.setCurrentIndex(win.tab_index("analyze"))
                 self.app.processEvents()
                 self.assertEqual(spy_list.call_count, 1)
 
@@ -3695,7 +3713,8 @@ class TestQtGui(unittest.TestCase):
             mf1 = {"symbols": ["Cu"] * n_mid, "positions": pos_b, "has_cell": False}
             win2.entry_input.setText("mid_atom_traj.xyz")
             win2._on_inspect_done(win2._inspect_seq, "mid_atom_traj.xyz", "Cu50 traj", [mf0, mf1], "")
-            win2.tabs.setCurrentIndex(1)
+            analyze_idx = win2.tab_index("analyze")
+            win2.tabs.setCurrentIndex(analyze_idx)
             self.app.processEvents()
             row0_vals = [str(win2.atom_list.model().index(35, c).data()) for c in range(4)]
             self.assertEqual(row0_vals[0], "Cu36")
@@ -3705,7 +3724,7 @@ class TestQtGui(unittest.TestCase):
             win2.tabs.setCurrentIndex(0)
             self.app.processEvents()
             win2.slider_frame.setValue(1)
-            win2.tabs.setCurrentIndex(1)
+            win2.tabs.setCurrentIndex(analyze_idx)
             self.app.processEvents()
             row1_vals = [str(win2.atom_list.model().index(35, c).data()) for c in range(4)]
             self.assertEqual(row1_vals[0], "Cu36")
@@ -3715,7 +3734,7 @@ class TestQtGui(unittest.TestCase):
             # Switching away and back without frame change does not redundantly reset atom_list
             with patch.object(win2.atom_list, "set_atoms", wraps=win2.atom_list.set_atoms) as spy_atoms:
                 win2.tabs.setCurrentIndex(0)
-                win2.tabs.setCurrentIndex(1)
+                win2.tabs.setCurrentIndex(analyze_idx)
                 self.app.processEvents()
                 self.assertEqual(spy_atoms.call_count, 0)
 
@@ -3992,7 +4011,7 @@ class TestQtGui(unittest.TestCase):
                 win_bad.close()
                 self.app.processEvents()
 
-    def test_5tab_consolidation_examples_menu_and_collapsible_sections(self) -> None:
+    def test_lens_consolidation_examples_menu_and_collapsible_sections(self) -> None:
         from atmos_studio.qt_gui.window import AtomicStudioQtWindow
 
         win = AtomicStudioQtWindow(
@@ -4005,14 +4024,14 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            self.assertEqual(win.tabs.count(), 5)
+            self.assertEqual(win.tabs.count(), 4)
             self.assertEqual(
-                [win.tabs.tabText(i) for i in range(5)],
-                ["View", "Select", "Scene", "Agent", "Render"],
+                [win.tabs.tabText(i) for i in range(4)],
+                ["Display", "Structure", "Analyze", "Studio"],
             )
             self.assertEqual(
                 [lbl for _i, lbl, _t in win.top_mode_bar._all_items],
-                ["View", "Lighting", "Selection", "Agent"],
+                ["Display", "Structure", "Analyze", "Studio"],
             )
             self.assertEqual(len(win._example_actions), 6)
             self.assertEqual(len(win.welcome_widget.sample_buttons), 0)
@@ -4024,12 +4043,11 @@ class TestQtGui(unittest.TestCase):
             )
             self.assertIs(win.canvas_stack.currentWidget(), win.viewport)
 
-            # All 7 CollapsibleSections start collapsed cleanly with body hidden
+            # Secondary CollapsibleSections start collapsed cleanly with body hidden
             sections = (
                 win.sec_slicing,
                 win.sec_vectors,
                 win.sec_isosurfaces,
-                win.sec_supercell,
                 win.sec_bokeh,
                 win.sec_per_atom,
                 win.sec_atom_lights,
@@ -4038,6 +4056,14 @@ class TestQtGui(unittest.TestCase):
             for sec in sections:
                 self.assertFalse(sec.is_expanded())
                 self.assertFalse(sec.body.isVisible())
+            # The Structure lens leads with its two primary sections already open
+            for sec in (win.sec_supercell, win.sec_topology):
+                self.assertTrue(sec.is_expanded())
+            structure_page = win.tabs.widget(win.tab_index("structure"))
+            self.assertTrue(structure_page.isAncestorOf(win.sec_supercell))
+            self.assertTrue(structure_page.isAncestorOf(win.sec_topology))
+            self.assertTrue(structure_page.isAncestorOf(win.sec_isosurfaces))
+            self.assertTrue(win.tabs.widget(win.tab_index("display")).isAncestorOf(win.sec_slicing))
 
             # Toggle accordion open/closed synchronously
             win.switch_tab("view")
@@ -4071,6 +4097,8 @@ class TestQtGui(unittest.TestCase):
             self.assertIn(win.btn_iso_load, buttons)
             self.assertIn(win.btn_iso_pos_color, buttons)
             self.assertIn(win.btn_iso_neg_color, buttons)
+            win.switch_tab("structure")
+            self.app.processEvents()
             win.sec_isosurfaces.set_expanded(True, animate=False)
             self.app.processEvents()
             self.assertLessEqual(
@@ -4157,7 +4185,7 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(win._inspector_open)
 
             # Sidebar controls (chk_show_atoms, combo_bonds, btn_sel_clr) must toggle once without re-entrant reopen
-            for tab_idx_ctrl, ctrl in ((0, win.chk_show_atoms), (0, win.combo_bonds), (1, win.btn_sel_clr)):
+            for tab_idx_ctrl, ctrl in ((0, win.chk_show_atoms), (0, win.combo_bonds), (win.tab_index("analyze"), win.btn_sel_clr)):
                 win.toggle_inspector(True)
                 win.tabs.setCurrentIndex(tab_idx_ctrl)
                 ctrl.setFocus()
@@ -4169,7 +4197,7 @@ class TestQtGui(unittest.TestCase):
                 self.app.processEvents()
 
             # Shift+Tab, entry_ai_prompt, and spin_rep_x must NOT toggle inspector
-            win.switch_tab("view")
+            win.switch_tab("structure")
             win.sec_supercell.set_expanded(True, animate=False)
             win.spin_rep_x.setFocus()
             self.app.processEvents()
@@ -4178,19 +4206,25 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(win._inspector_open)
 
+            win.switch_tab("display")
             win.chk_show_atoms.setFocus()
             self.app.processEvents()
             QTest.keyClick(win.chk_show_atoms, Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
             self.app.processEvents()
             self.assertTrue(win._inspector_open)
-            win.sec_supercell.set_expanded(False, animate=False)
 
-            # Switch to Agent tab & focus prompt input -> Tab must NOT toggle inspector
+            # Open the Studio Agent panel & focus prompt input -> Tab must NOT toggle inspector or Agent
             win.switch_tab("agent")
             win.entry_ai_prompt.setFocus()
             self.app.processEvents()
+            self.assertTrue(win.is_agent_panel_open())
+            inspector_before = win._inspector_open
             self.assertTrue(win._focus_is_text_input())
             win.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier))
+            self.app.processEvents()
+            self.assertEqual(win._inspector_open, inspector_before)
+            self.assertTrue(win.is_agent_panel_open())
+            win.toggle_agent_panel(False)
             self.app.processEvents()
             self.assertTrue(win._inspector_open)
 
@@ -4292,6 +4326,7 @@ class TestQtGui(unittest.TestCase):
                 win.sec_vectors,
                 win.sec_isosurfaces,
                 win.sec_supercell,
+                win.sec_topology,
                 win.sec_bokeh,
                 win.sec_per_atom,
                 win.sec_atom_lights,
@@ -4327,7 +4362,7 @@ class TestQtGui(unittest.TestCase):
                             f"TopModeBar cramped (ratio={tmb_ratio:.3f}) at {w_px}x{h_px} scale={ui_scale}",
                         )
                         self.assertGreaterEqual(win.top_mode_bar.width(), win.top_mode_bar.minimumSizeHint().width() - 2)
-                    for btn in (win.btn_open, win.btn_render, win.btn_render_menu, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_more, win.btn_toggle_inspector):
+                    for btn in (win.btn_open, win.btn_render, win.btn_render_menu, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_more, win.btn_toggle_agent, win.btn_toggle_inspector):
                         self.assertGreaterEqual(btn.width(), btn.sizeHint().width() - 4)
             win._apply_ui_scale(1.00, persist=False)
 
@@ -4519,9 +4554,9 @@ class TestQtGui(unittest.TestCase):
                 (0, win.chk_show_atoms),
                 (0, win.combo_bonds),
                 (0, win.slider_scale),
-                (1, win.btn_sel_clr),
-                (1, win.atom_list),
-                (2, win.combo_backdrop),
+                (win.tab_index("analyze"), win.btn_sel_clr),
+                (win.tab_index("analyze"), win.atom_list),
+                (win.tab_index("studio"), win.combo_backdrop),
             ):
                 win.toggle_inspector(True)
                 win.tabs.setCurrentIndex(tab_idx_ctrl)
@@ -4547,11 +4582,17 @@ class TestQtGui(unittest.TestCase):
             win.switch_tab("agent")
             win.entry_ai_prompt.setFocus()
             self.app.processEvents()
+            self.assertTrue(win.is_agent_panel_open())
+            inspector_before = win._inspector_open
             QTest.keyClick(win.entry_ai_prompt, Qt.Key.Key_Tab)
+            self.app.processEvents()
+            self.assertEqual(win._inspector_open, inspector_before)
+            self.assertTrue(win.is_agent_panel_open())
+            win.toggle_agent_panel(False)
             self.app.processEvents()
             self.assertTrue(win._inspector_open)
 
-            win.switch_tab("view")
+            win.switch_tab("structure")
             win.sec_supercell.set_expanded(True, animate=False)
             win.spin_rep_x.setFocus()
             self.app.processEvents()
@@ -4596,24 +4637,24 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
 
             # 4. Qt hide_helper() focus relocation must NEVER collapse Right Inspector:
-            #    (a) Focusing chk_show_atoms and switching TopModeBar to "Lighting"
-            win.switch_tab("view")
+            #    (a) Focusing chk_show_atoms and switching TopModeBar to "Studio"
+            win.switch_tab("display")
             self.app.processEvents()
             QTest.mouseClick(win.chk_show_atoms, Qt.MouseButton.LeftButton)
             self.app.processEvents()
             segs = {lbl: rect for _, lbl, _, rect in win.top_mode_bar._segment_rects()}
-            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["Lighting"].center().toPoint())
+            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["Studio"].center().toPoint())
             self.app.processEvents()
-            self.assertEqual(win.tabs.currentIndex(), 2)
+            self.assertEqual(win.tabs.currentIndex(), win.tab_index("studio"))
             self.assertTrue(win._inspector_open)
 
-            #    (b) Focusing btn_sel_clr and switching TopModeBar to "Appearance"
-            win.tabs.setCurrentIndex(1)
+            #    (b) Focusing btn_sel_clr and switching TopModeBar to "Display"
+            win.tabs.setCurrentIndex(win.tab_index("analyze"))
             self.app.processEvents()
             QTest.mouseClick(win.btn_sel_clr, Qt.MouseButton.LeftButton)
             self.app.processEvents()
             segs = {lbl: rect for _, lbl, _, rect in win.top_mode_bar._segment_rects()}
-            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["View"].center().toPoint())
+            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["Display"].center().toPoint())
             self.app.processEvents()
             self.assertEqual(win.tabs.currentIndex(), 0)
             self.assertTrue(win._inspector_open)
@@ -4628,7 +4669,7 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(win._inspector_open)
 
             #    (d) Collapsing sec_supercell while combo_crop_z holds focus
-            win.switch_tab("view")
+            win.switch_tab("structure")
             win.sec_supercell.set_expanded(True, animate=False)
             win.combo_crop_z.setFocus()
             self.app.processEvents()
@@ -4639,7 +4680,7 @@ class TestQtGui(unittest.TestCase):
             # 5. Stale element chip buttons must be detached & hidden when switching from neb_diffusion to 6-element structure
             win.load_builtin_sample("neb_diffusion")
             self.assertTrue(_process_until(self.app, lambda: len(win._trajectory_frames) == 5 and win._vp_scene is not None))
-            win.tabs.setCurrentIndex(1)
+            win.tabs.setCurrentIndex(win.tab_index("analyze"))
             self.app.processEvents()
             self.assertEqual([b.text() for b in win._elem_chip_buttons], ["Ag (48)", "O (1)"])
 
@@ -4701,9 +4742,9 @@ class TestQtGui(unittest.TestCase):
                 win._apply_ui_scale(ui_scale, persist=False)
                 for w_px, h_px in ((1024, 768), (1440, 900)):
                     win.resize(w_px, h_px)
-                    win.tabs.setCurrentIndex(4)
+                    win.tabs.setCurrentIndex(win.tab_index("studio"))
                     self.app.processEvents()
-                    page = win.tabs.widget(4)
+                    page = win.tabs.widget(win.tab_index("studio"))
                     self.assertIsInstance(page, QScrollArea)
                     self.assertLess(
                         win.combo_style.minimumSizeHint().width(),
@@ -4734,6 +4775,12 @@ class TestQtGui(unittest.TestCase):
                                 250,
                                 f"ComboBox {cb.objectName() or type(cb).__name__} minSizeHint >= 250 on tab {t_idx}",
                             )
+                    for cb in win.agent_dock.findChildren(QComboBox):
+                        self.assertLess(
+                            cb.minimumSizeHint().width(),
+                            250,
+                            f"ComboBox {cb.objectName() or type(cb).__name__} minSizeHint >= 250 in Agent panel",
+                        )
         finally:
             win.close()
             self.app.processEvents()
@@ -5262,19 +5309,20 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.lbl_opacity.text(), "0%")
             self.assertTrue(win.lbl_measurement.isHidden())
 
-            # 2d. Unified Render split-button chevron opens Render settings tab (index 4)
+            # 2d. Unified Render split-button chevron opens the Studio lens (Render & Export lives there)
             win.btn_render_menu.click()
             self.app.processEvents()
-            self.assertEqual(win.tabs.currentIndex(), 4)
+            self.assertEqual(win.tabs.currentIndex(), win.tab_index("studio"))
             self.assertTrue(win.btn_render_menu.isChecked())
 
             # 3. DocumentPillButton expands generously for long filenames
             win.btn_open.set_document_info("04_co_pt111_chgdiff.cube", "66 atoms")
             self.assertGreaterEqual(win.btn_open.sizeHint().width(), 170)
 
-            # 4. Agent tab ACCOUNT layout: Refresh to right of ACCOUNT header; Agent label left of combo; Attach Viewport above status
-            win.tabs.setCurrentIndex(3)
+            # 4. Agent panel ACCOUNT layout: Refresh to right of ACCOUNT header; Agent label left of combo; Attach Viewport above status
+            win.toggle_agent_panel(True)
             self.app.processEvents()
+            self.assertTrue(win.agent_dock.isVisible())
             self.assertGreater(
                 win.btn_ai_refresh.geometry().left(),
                 win.lbl_ai_account_hdr.geometry().left(),
@@ -5305,6 +5353,9 @@ class TestQtGui(unittest.TestCase):
             self.assertFalse(win.ai_account_body.isHidden())
             self.assertTrue(win.lbl_ai_account_summary.isHidden())
             self.assertIn("▾", win.lbl_ai_account_hdr.text())
+            win.toggle_agent_panel(False)
+            self.app.processEvents()
+            self.assertTrue(win.agent_dock.isHidden())
 
             # 5. Excel-like 4-column Cartesian & Fractional coordinate table in Selection tab
             win.atom_list.set_atoms(
@@ -5345,9 +5396,9 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(str(model.index(0, 1).data()), "—")
             win.seg_atom_coords.setCurrentText("cartesian")
 
-            # 5b. Invariant I1: switching inspector tabs never changes the viewport pointer tool
+            # 5b. Invariant I1: switching inspector lenses never changes the viewport pointer tool
             win.set_active_tool("measure")
-            for tab_idx in (0, 2, 1, 4, 3):
+            for tab_idx in (0, 2, 1, 3):
                 win.tabs.setCurrentIndex(tab_idx)
                 self.app.processEvents()
                 self.assertEqual(win.viewport.active_tool, "measure")
@@ -5452,17 +5503,21 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.seg_fade_mode.currentText(), "off")
             self.assertFalse(win.slider_opacity.isEnabled())
 
-            # 3. Render panel back button returns cleanly to prior tab & hides duplicate Canvas BG combo
-            win._on_nav_mode_clicked(2)  # Lighting
-            win._on_nav_mode_clicked(4)  # Render & Export
-            self.assertEqual(win.tabs.currentIndex(), 4)
+            # 3. Render & Export lives inside the Studio lens (no separate back-button page) & hides duplicate Canvas BG combo
+            self.assertFalse(hasattr(win, "btn_render_panel_back"))
+            win._on_nav_mode_clicked(2)  # Analyze (page index)
+            self.assertEqual(win.active_tab_key(), "analyze")
+            win._on_nav_mode_clicked("render")  # legacy alias -> Studio
+            self.assertEqual(win.tabs.currentIndex(), win.tab_index("studio"))
             self.assertTrue(win.combo_backdrop.isHidden())
-            win.btn_render_panel_back.click()
-            self.app.processEvents()
-            self.assertEqual(win.tabs.currentIndex(), 2)
+            studio_page = win.tabs.widget(win.tab_index("studio"))
+            self.assertTrue(studio_page.isAncestorOf(win.btn_studio_render_highres))
+            self.assertTrue(studio_page.isAncestorOf(win.spin_key_azimuth))
 
-            # 4. Agent tab Title Case headers + concise placeholder + rich transcript API parity
-            win._on_nav_mode_clicked(3)
+            # 4. Agent panel Title Case headers + concise placeholder + rich transcript API parity
+            win._on_nav_mode_clicked("agent")
+            self.assertTrue(win.is_agent_panel_open())
+            self.assertEqual(win.active_tab_key(), "studio")
             self.assertEqual(win.lbl_ai_account_hdr.text(), "▾  Account")
             self.assertLessEqual(len(win.entry_ai_prompt.placeholderText()), 24)
             win.ai_chat_box.appendPlainText("You: Test prompt\nAgent: Done.")
@@ -5729,6 +5784,8 @@ class TestQtGui(unittest.TestCase):
             win._on_escape_shortcut()
             self.assertEqual(vp_w.active_tool, "select")
             self.assertEqual(win._selected_atoms, sel_before_txt)
+            win.toggle_agent_panel(False)
+            self.assertTrue(win._inspector_open)
             win.viewport.setFocus()
             self.app.processEvents()
 
@@ -5831,14 +5888,14 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
-    def test_export_dialog_atom_lights_in_lighting_and_tab_keys(self) -> None:
+    def test_export_dialog_atom_lights_in_studio_and_lens_keys(self) -> None:
         import tempfile
         from unittest.mock import patch
 
         from PySide6.QtGui import QKeySequence, QShortcut
 
         from atmos_studio.qt_gui import AtomicStudioQtWindow
-        from atmos_studio.qt_gui.ui_builders import TAB_KEYS, ExportStructureDialog
+        from atmos_studio.qt_gui.ui_builders import LENS_KEYS, TAB_KEYS, ExportStructureDialog
 
         neb = Path(__file__).resolve().parents[1] / "examples" / "05_neb_diffusion_5frames.xyz"
         win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
@@ -5848,29 +5905,33 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Atom Light Source lives in the Lighting tab with unchanged attribute names
-            lighting_page = win.tabs.widget(win.tab_index("lighting"))
-            selection_page = win.tabs.widget(win.tab_index("selection"))
+            # 1. Atom Light Source lives in the Studio lens (legacy "lighting" alias) with unchanged attribute names
+            studio_page = win.tabs.widget(win.tab_index("lighting"))
+            analyze_page = win.tabs.widget(win.tab_index("selection"))
+            self.assertIs(studio_page, win.tabs.widget(win.tab_index("studio")))
+            self.assertIs(analyze_page, win.tabs.widget(win.tab_index("analyze")))
             for w in (win.sec_atom_lights, win.btn_set_light, win.btn_clear_lights, win.slider_light_power):
-                self.assertTrue(lighting_page.isAncestorOf(w))
-                self.assertFalse(selection_page.isAncestorOf(w))
+                self.assertTrue(studio_page.isAncestorOf(w))
+                self.assertFalse(analyze_page.isAncestorOf(w))
 
-            # 2. Key-based tab routing (QTabWidget indices unchanged)
-            self.assertEqual(TAB_KEYS, ("view", "selection", "lighting", "agent", "render"))
-            for key in TAB_KEYS:
+            # 2. Key-based lens routing (QTabWidget index == LENS_KEYS position)
+            self.assertEqual(LENS_KEYS, ("display", "structure", "analyze", "studio"))
+            self.assertEqual(TAB_KEYS, LENS_KEYS)
+            for idx, key in enumerate(LENS_KEYS):
                 win.switch_tab(key)
                 self.app.processEvents()
                 self.assertEqual(win.active_tab_key(), key)
-                self.assertEqual(win.tabs.currentIndex(), win.tab_index(key))
+                self.assertEqual(win.tabs.currentIndex(), idx)
+                self.assertEqual(win.tab_index(key), idx)
             self.assertEqual(
                 [idx for idx, _lbl, _tip in win.top_mode_bar._all_items],
-                [win.tab_index(k) for k in ("view", "lighting", "selection", "agent")],
+                [win.tab_index(k) for k in LENS_KEYS],
             )
-            win._on_nav_mode_clicked("lighting")
+            win._on_nav_mode_clicked("analyze")
             win._on_nav_mode_clicked("render")
             self.assertTrue(win.is_tab_active("render"))
-            win._on_render_panel_back()
-            self.assertEqual(win.active_tab_key(), "lighting")
+            self.assertEqual(win.active_tab_key(), "studio")
+            self.assertEqual(win.tab_index("agent"), -1)
 
             # 3. Ctrl+Shift+E registered exactly once, no duplicate QShortcut keys
             sc_keys = [

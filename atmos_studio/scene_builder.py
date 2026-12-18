@@ -732,41 +732,89 @@ def _find_bonds_spatial(
     positions: list[Vector],
     bond_cfg: dict[str, Any],
     ghost_start_index: int | None = None,
+    bond_rules: Any = None,
 ) -> list[tuple[int, int]]:
     """Find bonded atom index pairs using shared vectorized spatial cell-list search."""
     if len(symbols) < 2:
         return []
     try:
         import numpy as np
+        from atmos_studio.core.topology import BondRules
         from atmos_studio.viewport3d import _find_bonds
 
+        parsed_rules = (
+            bond_rules
+            if isinstance(bond_rules, BondRules)
+            else (BondRules.from_dict(bond_rules) if isinstance(bond_rules, dict) else None)
+        )
         pos_arr = np.asarray([(float(p.x), float(p.y), float(p.z)) for p in positions], dtype=np.float64)
-        bi, bj = _find_bonds(symbols, pos_arr, bond_cfg, ghost_start_index=ghost_start_index)
+        bi, bj = _find_bonds(
+            symbols,
+            pos_arr,
+            bond_cfg,
+            ghost_start_index=ghost_start_index,
+            bond_rules=parsed_rules,
+        )
         return list(zip(bi.tolist(), bj.tolist()))
     except Exception:
         pass
     mode = bond_cfg.get("mode", "table")
     if mode == "none" or not bond_cfg.get("enabled", True):
         return []
-    table = _parse_cutoffs(bond_cfg.get("cutoffs", {}))
-    tol = float(bond_cfg.get("covalent_tolerance", 1.2))
-    pair_cutoffs: dict[tuple[str, str], float] = {}
+    use_unified_rules = (
+        isinstance(bond_rules, dict)
+        and (str(bond_rules.get("preset", "")).strip().lower() == "unified" or bool(bond_rules.get("pair_cutoffs")))
+    )
+    pair_windows: dict[tuple[str, str], tuple[float, float]] = {}
     unique_elems = sorted(set(symbols))
     max_cut = 0.0
-    for ei in unique_elems:
-        for ej in unique_elems:
-            if mode == "table":
-                c = table.get((ei, ej), 0.0)
-            elif mode == "auto":
-                ri = COVALENT_RADII.get(ei, 0.75)
-                rj = COVALENT_RADII.get(ej, 0.75)
-                c = table.get((ei, ej), (ri + rj) * tol)
+    if use_unified_rules:
+        tol = float(bond_rules.get("tolerance", 1.2))
+        max_cap = bond_rules.get("max_cutoff")
+        cap_f = float(max_cap) if max_cap is not None else None
+        raw_pairs: dict[tuple[str, str], tuple[float, float]] = {}
+        for k, v in dict(bond_rules.get("pair_cutoffs") or {}).items():
+            parts = [p.strip().capitalize() for p in str(k).replace("_", "-").split("-") if p.strip()]
+            if len(parts) != 2:
+                continue
+            if isinstance(v, (list, tuple)) and len(v) == 2:
+                lo, hi = float(v[0]), float(v[1])
             else:
-                c = table.get((ei, ej), 0.0)
-            if c > 0.0:
-                pair_cutoffs[(ei, ej)] = c
-                if c > max_cut:
-                    max_cut = c
+                lo, hi = 0.0, float(v)
+            if hi > lo >= 0.0:
+                raw_pairs[(parts[0], parts[1])] = (lo, hi)
+                raw_pairs[(parts[1], parts[0])] = (lo, hi)
+        for ei in unique_elems:
+            for ej in unique_elems:
+                if (ei, ej) in raw_pairs:
+                    lo, hi = raw_pairs[(ei, ej)]
+                else:
+                    ri = COVALENT_RADII.get(ei, 0.75)
+                    rj = COVALENT_RADII.get(ej, 0.75)
+                    lo, hi = 0.0, (ri + rj) * tol
+                    if cap_f is not None and hi > cap_f:
+                        hi = cap_f
+                if hi > lo >= 0.0:
+                    pair_windows[(ei, ej)] = (lo, hi)
+                    if hi > max_cut:
+                        max_cut = hi
+    else:
+        table = _parse_cutoffs(bond_cfg.get("cutoffs", {}))
+        tol = float(bond_cfg.get("covalent_tolerance", 1.2))
+        for ei in unique_elems:
+            for ej in unique_elems:
+                if mode == "table":
+                    c = table.get((ei, ej), 0.0)
+                elif mode == "auto":
+                    ri = COVALENT_RADII.get(ei, 0.75)
+                    rj = COVALENT_RADII.get(ej, 0.75)
+                    c = table.get((ei, ej), (ri + rj) * tol)
+                else:
+                    c = table.get((ei, ej), 0.0)
+                if c > 0.0:
+                    pair_windows[(ei, ej)] = (0.0, c)
+                    if c > max_cut:
+                        max_cut = c
     if max_cut <= 0.0:
         return []
     cell_size = max(max_cut, 0.5)
@@ -790,9 +838,11 @@ def _find_bonds_spatial(
                                 continue
                             if ghost_start_index is not None and 0 < ghost_start_index < len(symbols) and (i < ghost_start_index) != (j < ghost_start_index):
                                 continue
-                            cut = pair_cutoffs.get((ei, symbols[j]))
-                            if cut is not None and (positions[j] - pi).length <= cut:
-                                bonds.append((i, j))
+                            win = pair_windows.get((ei, symbols[j]))
+                            if win is not None:
+                                dist = (positions[j] - pi).length
+                                if win[0] <= dist <= win[1]:
+                                    bonds.append((i, j))
     return bonds
 
 
@@ -1905,6 +1955,7 @@ def build_scene(
         positions,
         bond_cfg,
         ghost_start_index=int(ghost_start) if ghost_start is not None else None,
+        bond_rules=structure.get("bond_rules"),
     )
     has_any_style_override = any(atom_style_overrides)
     if has_any_style_override and any(st == "vdw" for st in eff_atom_styles):
