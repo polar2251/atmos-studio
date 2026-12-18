@@ -425,6 +425,49 @@ def resolve_atom_material_kwargs(
     return merged
 
 
+def structure_colors_override_site(structure: Any) -> bool:
+    """Return True when ``structure['colors']`` is an active analysis coloring that must beat ``site_colors``.
+
+    Static per-atom file colors rank below style ``site_colors``; analysis colorings (Z-Colormap) set
+    ``z_colormap`` (or an explicit ``colors_override_site`` flag) on the structure and rank above them.
+    Explicit per-atom ``atom_colors`` overrides always rank first.
+    """
+    if not isinstance(structure, dict):
+        return False
+    if bool(structure.get("colors_override_site")):
+        return True
+    zc = structure.get("z_colormap")
+    return isinstance(zc, str) and zc.strip().lower() not in ("", "none")
+
+
+def resolve_atom_color_source(
+    index: int,
+    site_label: str,
+    *,
+    atom_colors: Any,
+    colors: list[Any] | None,
+    site_colors: dict[str, Any],
+    analysis_colors: bool,
+    n_atoms: int,
+) -> str | None:
+    """Explicit color for atom ``index`` (``None`` = use the element color).
+
+    Precedence: per-atom ``atom_colors`` > analysis ``colors`` (when ``analysis_colors``) >
+    style ``site_colors`` > static per-atom ``colors``. ``colors`` must be N-length or ``None``.
+    """
+    ov = resolve_per_atom_override(atom_colors, index, n_atoms) if atom_colors else None
+    if ov:
+        return str(ov)
+    raw = colors[index] if colors is not None else None
+    if analysis_colors and raw:
+        return str(raw)
+    if site_label and site_label in site_colors:
+        return str(site_colors[site_label])
+    if raw:
+        return str(raw)
+    return None
+
+
 def resolve_per_atom_override(raw: Any, index: int, total: int) -> Any:
     """Read an element from either an N-length list or an index-keyed mapping."""
     if isinstance(raw, list) and len(raw) == total:

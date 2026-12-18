@@ -2100,11 +2100,11 @@ class TestQtGui(unittest.TestCase):
                 win._rebuild_viewport(reset_camera=True, trigger_preview=True)
                 self.app.processEvents()
 
-                # 2. Auto-preview resolution=[640, 549], samples=8 (default Medium viewport quality), _on_preview_done, stale seq discard, drag coalescing, geom_key vs scene_key
+                # 2. Auto-preview resolution=[800, 686], samples=6 (default Medium viewport quality), _on_preview_done, stale seq discard, drag coalescing, geom_key vs scene_key
                 self.assertEqual(len(preview_calls), 1)
                 req1 = preview_calls[0]
-                self.assertEqual(req1["resolution"], [640, 549])
-                self.assertEqual(req1["samples"], 8)
+                self.assertEqual(req1["resolution"], [800, 686])
+                self.assertEqual(req1["samples"], 6)
                 seq1 = int(req1["seq"])
 
                 win._on_preview_done(seq1, str(fake_png))
@@ -5342,19 +5342,14 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(str(model.index(0, 1).data()), "—")
             win.seg_atom_coords.setCurrentText("cartesian")
 
-            # 5b. Viewport left-click atom selection is restricted strictly to Selection tab (index 1)
-            win.tabs.setCurrentIndex(0)
-            self.app.processEvents()
-            self.assertFalse(win.viewport.atom_selection_enabled)
-            win.tabs.setCurrentIndex(2)
-            self.app.processEvents()
-            self.assertFalse(win.viewport.atom_selection_enabled)
-            win.tabs.setCurrentIndex(1)
-            self.app.processEvents()
-            self.assertTrue(win.viewport.atom_selection_enabled)
-            win.tabs.setCurrentIndex(4)
-            self.app.processEvents()
-            self.assertFalse(win.viewport.atom_selection_enabled)
+            # 5b. Invariant I1: switching inspector tabs never changes the viewport pointer tool
+            win.set_active_tool("measure")
+            for tab_idx in (0, 2, 1, 4, 3):
+                win.tabs.setCurrentIndex(tab_idx)
+                self.app.processEvents()
+                self.assertEqual(win.viewport.active_tool, "measure")
+            win.set_active_tool("select")
+            self.assertEqual(win.viewport.active_tool, "select")
 
             # 6. Viewport Quality Low / Medium / High changes real GPU + Cycles Auto Preview preset parameters & persists
             self.assertEqual(win.viewport.viewport_quality, "Medium")
@@ -5575,6 +5570,402 @@ class TestQtGui(unittest.TestCase):
             with tempfile.TemporaryDirectory() as td:
                 _sp2, _vp2, cli_u = win.save_companion_pack(out_dir=Path(td))
                 self.assertIn("--unwrap", cli_u)
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_tool_rail_select_measure_box_fragment_and_shortcuts(self) -> None:
+        """Always-on picking, Select/Measure rail, box select, fragment double-click, right-drag menu, keys."""
+        import numpy as np
+        from unittest.mock import patch
+        from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+        from PySide6.QtGui import QContextMenuEvent, QKeyEvent, QMouseEvent
+        from PySide6.QtWidgets import QApplication
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        vp_w = win.viewport
+        NoMod = Qt.KeyboardModifier.NoModifier
+        Left = Qt.MouseButton.LeftButton
+        Right = Qt.MouseButton.RightButton
+
+        def mouse(kind: QEvent.Type, pt: QPointF, btn: Qt.MouseButton, mods: Qt.KeyboardModifier = NoMod) -> QMouseEvent:
+            held = btn if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseMove) else Qt.MouseButton.NoButton
+            ev_btn = Qt.MouseButton.NoButton if kind == QEvent.Type.MouseMove else btn
+            return QMouseEvent(kind, pt, pt, ev_btn, held, mods)
+
+        def click(pt: QPointF, mods: Qt.KeyboardModifier = NoMod) -> None:
+            vp_w.mousePressEvent(mouse(QEvent.Type.MouseButtonPress, pt, Left, mods))
+            vp_w.mouseReleaseEvent(mouse(QEvent.Type.MouseButtonRelease, pt, Left, mods))
+            self.app.processEvents()
+
+        def key(k: Qt.Key, mods: Qt.KeyboardModifier = NoMod) -> None:
+            win.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, k, mods))
+            self.app.processEvents()
+
+        def atom_pt(i: int) -> QPointF:
+            fx0, fy0, fw, fh = vp_w.frame_rect()
+            proj = win._vp_scene.project_point_px(win._vp_scene.positions[i], fw, fh, vp_w.res_w, vp_w.res_h)
+            assert proj is not None
+            return QPointF(fx0 + proj[0], fy0 + proj[1])
+
+        def front_atom_of(i: int) -> int:
+            p = atom_pt(i)
+            hit = vp_w.pick_atom(p.x(), p.y())
+            assert hit is not None
+            return hit
+
+        try:
+            win.resize(1280, 820)
+            win.show()
+            self.app.processEvents()
+
+            # 1. Rail hidden on Welcome; shown with a structure; hidden with the inspector (Tab focus mode)
+            self.assertTrue(win.tool_rail.isHidden())
+            win.load_builtin_sample("water_box")
+            self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None))
+            win.combo_atom_style.setCurrentText("Ball and Stick")
+            self.app.processEvents()
+            self.assertGreater(len(win._vp_scene.bond_i), 0)
+            self.assertFalse(win.tool_rail.isHidden())
+            self.assertLessEqual(win.tool_rail.width(), 44)
+            self.assertEqual(win.tool_rail.active_tool, "select")
+            self.assertEqual(list(win.tool_rail.buttons), ["select", "measure"])
+            win.toggle_inspector(False)
+            self.app.processEvents()
+            self.assertTrue(win.tool_rail.isHidden())
+            win.toggle_inspector(True)
+            self.app.processEvents()
+            self.assertFalse(win.tool_rail.isHidden())
+
+            # 2. Select tool works on a non-Selection tab: replace / Shift add / Ctrl toggle / empty clears
+            win.switch_tab("view")
+            self.app.processEvents()
+            n_vp = len(win._vp_scene.positions)
+            visible = [i for i in range(n_vp) if front_atom_of(i) == i]
+            a = next(i for i in visible if len(win._vp_scene.bonded_fragment(i)) == 3)
+            b = next(i for i in visible if i not in win._vp_scene.bonded_fragment(a))
+            click(atom_pt(a))
+            self.assertEqual(win._selected_atoms, {a})
+            click(atom_pt(b))
+            self.assertEqual(win._selected_atoms, {b})
+            click(atom_pt(a), Qt.KeyboardModifier.ShiftModifier)
+            self.assertEqual(win._selected_atoms, {a, b})
+            self.assertEqual(win._selection_order, [b, a])
+            self.assertIn("Dist", vp_w._measurement_hud_text)
+            # Measured value lives only in the HUD, not duplicated in the bottom strip
+            self.assertNotIn("Å", win.lbl_sel_strip.text())
+            click(atom_pt(b), Qt.KeyboardModifier.ControlModifier)
+            self.assertEqual(win._selected_atoms, {a})
+            click(QPointF(3.0, 3.0))
+            self.assertEqual(win._selected_atoms, set())
+            self.assertEqual(vp_w._measurement_hud_text, "")
+
+            # 3. Double-click selects the bonded fragment (the whole water molecule)
+            pa = atom_pt(a)
+            vp_w.mousePressEvent(mouse(QEvent.Type.MouseButtonPress, pa, Left))
+            vp_w.mouseReleaseEvent(mouse(QEvent.Type.MouseButtonRelease, pa, Left))
+            vp_w.mouseDoubleClickEvent(mouse(QEvent.Type.MouseButtonDblClick, pa, Left))
+            vp_w.mouseReleaseEvent(mouse(QEvent.Type.MouseButtonRelease, pa, Left))
+            self.app.processEvents()
+            frag = win._vp_scene.bonded_fragment(a)
+            self.assertEqual(len(frag), 3)
+            self.assertEqual(sorted(win._vp_scene.symbols[i] for i in frag), ["H", "H", "O"])
+            self.assertEqual(win._selected_atoms, frag)
+            self.assertEqual(win._selection_order[0], a)
+
+            # 4. Shift+drag box select adds every visible atom whose center is inside the box
+            win._clear_selection()
+            fx0, fy0, fw, fh = vp_w.frame_rect()
+            # Drag top-right -> bottom-left (stays clear of the bottom-left axes gizmo / top-left legend hit zones)
+            p0 = QPointF(fx0 + fw - 1.0, fy0 + 1.0)
+            p1 = QPointF(fx0 + 1.0, fy0 + fh - 1.0)
+            shift = Qt.KeyboardModifier.ShiftModifier
+            quat_before = tuple(win._vp_scene.quat)
+            vp_w.mousePressEvent(mouse(QEvent.Type.MouseButtonPress, p0, Left, shift))
+            vp_w.mouseMoveEvent(mouse(QEvent.Type.MouseMove, QPointF(p0.x() + 30.0, p0.y() + 30.0), Left, shift))
+            self.assertIsNotNone(vp_w.box_select_rect)
+            vp_w.mouseMoveEvent(mouse(QEvent.Type.MouseMove, p1, Left, shift))
+            vp_w.mouseReleaseEvent(mouse(QEvent.Type.MouseButtonRelease, p1, Left, shift))
+            self.app.processEvents()
+            self.assertIsNone(vp_w.box_select_rect)
+            self.assertEqual(tuple(win._vp_scene.quat), quat_before)
+            expected = set(win._vp_scene.atoms_in_frame_box(0.0, 0.0, 1.0, 1.0, vp_w.res_w, vp_w.res_h, fw, fh))
+            self.assertGreater(len(expected), 0)
+            self.assertEqual(win._selected_atoms, expected)
+
+            # 5. Keyboard: Ctrl+A / Ctrl+I / F focus / V-M tools; text inputs are never hijacked
+            key(Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+            n_atoms = len(win._structure_cache["symbols"])
+            self.assertEqual(len(win._selected_atoms), n_atoms)
+            key(Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+            self.assertEqual(win._selected_atoms, set())
+            win._on_gl_atom_clicked(a, "replace")
+            scale_before = float(win._vp_scene.ortho_scale)
+            key(Qt.Key.Key_F)
+            self.assertLess(float(win._vp_scene.ortho_scale), scale_before)
+            self.assertTrue(np.allclose(win._vp_scene.target, win._vp_scene.positions[a], atol=1e-6))
+            key(Qt.Key.Key_M)
+            self.assertEqual(vp_w.active_tool, "measure")
+            self.assertTrue(win.tool_rail.buttons["measure"].isChecked())
+            key(Qt.Key.Key_V)
+            self.assertEqual(vp_w.active_tool, "select")
+            ctrl = Qt.KeyboardModifier.ControlModifier
+            win.switch_tab("agent")
+            win.entry_ai_prompt.setFocus()
+            self.app.processEvents()
+            self.assertTrue(win._focus_is_text_input())
+            sel_before_txt = set(win._selected_atoms)
+            self.assertTrue(sel_before_txt)
+            key(Qt.Key.Key_M)
+            key(Qt.Key.Key_V)
+            key(Qt.Key.Key_F)
+            key(Qt.Key.Key_A, ctrl)
+            key(Qt.Key.Key_I, ctrl)
+            win._on_escape_shortcut()
+            self.assertEqual(vp_w.active_tool, "select")
+            self.assertEqual(win._selected_atoms, sel_before_txt)
+            win.viewport.setFocus()
+            self.app.processEvents()
+
+            # 5b. Ctrl+A/Ctrl+I record undo; F with empty selection falls back to Fit View; PERSP framing & hidden filtering
+            click(atom_pt(a))
+            self.assertEqual(win._selected_atoms, {a})
+            key(Qt.Key.Key_I, ctrl)
+            self.assertEqual(win._selected_atoms, set(range(n_vp)) - {a})
+            win.undo()
+            self.assertEqual(win._selected_atoms, {a})
+            win._on_escape_shortcut()
+            self.assertEqual(win._selected_atoms, set())
+            scale_zoomed = float(win._vp_scene.ortho_scale)
+            win._vp_scene.ortho_scale = scale_zoomed * 0.25
+            key(Qt.Key.Key_F)
+            self.assertGreater(float(win._vp_scene.ortho_scale), scale_zoomed * 0.5)
+
+            # Hidden/sliced atom excluded from double-click fragment and box select
+            saved_alphas = np.array(win._vp_scene.atom_alphas, dtype=float)
+            hidden_member = next(iter(frag - {a}))
+            win._vp_scene.atom_alphas[hidden_member] = 0.0
+            self.assertNotIn(hidden_member, win._vp_scene.bonded_fragment(a, visible_only=True))
+            self.assertNotIn(
+                hidden_member,
+                win._vp_scene.atoms_in_frame_box(0.0, 0.0, 1.0, 1.0, vp_w.res_w, vp_w.res_h, fw, fh),
+            )
+            win._vp_scene.atom_alphas = saved_alphas
+
+            # PERSP frame_atoms updates camera_location
+            win._vp_scene.camera_type = "PERSP"
+            win._vp_scene.camera_location = win._vp_scene.target + np.array([0.0, 0.0, 40.0])
+            cam_before = np.array(win._vp_scene.camera_location, dtype=float)
+            self.assertTrue(win._vp_scene.frame_atoms([a], aspect=1.0))
+            self.assertFalse(np.allclose(win._vp_scene.camera_location, cam_before))
+            win._vp_scene.camera_type = "ORTHO"
+            win._vp_scene.camera_location = None
+
+            # Esc mid-box-drag aborts drag cleanly without selecting on release
+            p0_esc = atom_pt(a)
+            p1_esc = QPointF(p0_esc.x() + 45.0, p0_esc.y() + 45.0)
+            vp_w.mousePressEvent(mouse(QEvent.Type.MouseButtonPress, p0_esc, Left, shift))
+            vp_w.mouseMoveEvent(mouse(QEvent.Type.MouseMove, p1_esc, Left, shift))
+            self.assertIsNotNone(vp_w.box_select_rect)
+            win._on_escape_shortcut()
+            self.assertIsNone(vp_w.box_select_rect)
+            self.assertFalse(vp_w._dragging)
+            vp_w.mouseReleaseEvent(mouse(QEvent.Type.MouseButtonRelease, p1_esc, Left, shift))
+            self.assertEqual(win._selected_atoms, set())
+
+            # 6. Measure tool (via rail click): 1→4 atoms build a dihedral, a 5th click restarts, Esc clears
+            win._clear_selection()
+            win._on_fit_view()
+            self.app.processEvents()
+            win.tool_rail.buttons["measure"].click()
+            self.assertEqual(vp_w.active_tool, "measure")
+            picks = [i for i in range(n_vp) if front_atom_of(i) == i][:5]
+            self.assertEqual(len(picks), 5)
+            for k, idx in enumerate(picks[:4], start=1):
+                click(atom_pt(idx))
+                self.assertEqual(win._selection_order, picks[:k])
+            self.assertTrue(vp_w._measurement_hud_text)
+            self.assertTrue(win.selection_strip.isHidden() or "Å" not in win.lbl_sel_strip.text())
+            click(atom_pt(picks[4]))
+            self.assertEqual(win._selection_order, [picks[4]])
+            self.assertEqual(win._selected_atoms, {picks[4]})
+            win._on_escape_shortcut()
+            self.assertEqual(win._selected_atoms, set())
+            win.set_active_tool("select")
+
+            # 7. Right-drag pan suppresses the (Windows, release-time) context menu; a clean right-click opens it
+            menu_requests: list[QPoint] = []
+            vp_w.customContextMenuRequested.connect(lambda p: menu_requests.append(p))
+            c = QPointF(vp_w.width() * 0.5, vp_w.height() * 0.5)
+            c_end = QPointF(c.x() + 40.0, c.y() + 10.0)
+
+            def ctx_event(reason: QContextMenuEvent.Reason, pt: QPointF) -> None:
+                qp = pt.toPoint()
+                QApplication.sendEvent(vp_w, QContextMenuEvent(reason, qp, vp_w.mapToGlobal(qp)))
+                self.app.processEvents()
+
+            with patch.object(win, "_build_viewport_context_menu", return_value=None):
+                quat_pan = tuple(win._vp_scene.quat)
+                target_pan = np.array(win._vp_scene.target, dtype=float)
+                vp_w.mousePressEvent(mouse(QEvent.Type.MouseButtonPress, c, Right))
+                vp_w.mouseMoveEvent(mouse(QEvent.Type.MouseMove, c_end, Right))
+                vp_w.mouseReleaseEvent(mouse(QEvent.Type.MouseButtonRelease, c_end, Right))
+                self.assertEqual(tuple(win._vp_scene.quat), quat_pan)
+                self.assertFalse(np.allclose(win._vp_scene.target, target_pan))
+                # Keyboard-invoked menu is never suppressed, even right after a pan
+                ctx_event(QContextMenuEvent.Reason.Keyboard, c_end)
+                self.assertEqual(len(menu_requests), 1)
+                ctx_event(QContextMenuEvent.Reason.Mouse, c_end)
+                self.assertEqual(len(menu_requests), 1)
+                # A clean right-click (< 4 px) opens the menu
+                vp_w.mousePressEvent(mouse(QEvent.Type.MouseButtonPress, c, Right))
+                vp_w.mouseReleaseEvent(mouse(QEvent.Type.MouseButtonRelease, c, Right))
+                ctx_event(QContextMenuEvent.Reason.Mouse, c)
+                self.assertEqual(len(menu_requests), 2)
+        finally:
+            win.close()
+            self.app.processEvents()
+
+    def test_export_dialog_atom_lights_in_lighting_and_tab_keys(self) -> None:
+        import tempfile
+        from unittest.mock import patch
+
+        from PySide6.QtGui import QKeySequence, QShortcut
+
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+        from atmos_studio.qt_gui.ui_builders import TAB_KEYS, ExportStructureDialog
+
+        neb = Path(__file__).resolve().parents[1] / "examples" / "05_neb_diffusion_5frames.xyz"
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win.resize(1280, 820)
+            win.show()
+            self.app.processEvents()
+
+            # 1. Atom Light Source lives in the Lighting tab with unchanged attribute names
+            lighting_page = win.tabs.widget(win.tab_index("lighting"))
+            selection_page = win.tabs.widget(win.tab_index("selection"))
+            for w in (win.sec_atom_lights, win.btn_set_light, win.btn_clear_lights, win.slider_light_power):
+                self.assertTrue(lighting_page.isAncestorOf(w))
+                self.assertFalse(selection_page.isAncestorOf(w))
+
+            # 2. Key-based tab routing (QTabWidget indices unchanged)
+            self.assertEqual(TAB_KEYS, ("view", "selection", "lighting", "agent", "render"))
+            for key in TAB_KEYS:
+                win.switch_tab(key)
+                self.app.processEvents()
+                self.assertEqual(win.active_tab_key(), key)
+                self.assertEqual(win.tabs.currentIndex(), win.tab_index(key))
+            self.assertEqual(
+                [idx for idx, _lbl, _tip in win.top_mode_bar._all_items],
+                [win.tab_index(k) for k in ("view", "lighting", "selection", "agent")],
+            )
+            win._on_nav_mode_clicked("lighting")
+            win._on_nav_mode_clicked("render")
+            self.assertTrue(win.is_tab_active("render"))
+            win._on_render_panel_back()
+            self.assertEqual(win.active_tab_key(), "lighting")
+
+            # 3. Ctrl+Shift+E registered exactly once, no duplicate QShortcut keys
+            sc_keys = [
+                sc.key().toString(QKeySequence.SequenceFormat.PortableText) for sc in win.findChildren(QShortcut)
+            ]
+            self.assertEqual(sc_keys.count("Ctrl+Shift+E"), 1)
+            self.assertEqual(len(sc_keys), len(set(sc_keys)))
+
+            # 4. Document menu, Command Palette and Favorites entries (a*/b*/c*)
+            self.assertIn(win._act_export_structure, win._doc_menu.actions())
+            ids = {e["id"] for e in win.build_command_palette_entries()}
+            self.assertTrue({"export_structure", "cam_a_star", "cam_b_star", "cam_c_star"}.issubset(ids))
+            win.set_favorite_toolbar_ids(["cam_a", "cam_a_star", "cam_c_star", "cam_fit"], persist=False)
+            self.assertIn("a*", win.cam_quick_buttons)
+            self.assertIn("c*", win.cam_quick_buttons)
+
+            # 5. Without a structure the dialog is not opened
+            win._structure_cache = None
+            with patch.object(ExportStructureDialog, "exec", return_value=0) as ex_none:
+                win._on_export_structure()
+                ex_none.assert_not_called()
+
+            # 6. Export frame 3 of the NEB trajectory through the dialog
+            win.open_path(str(neb))
+            self.assertTrue(
+                _process_until(
+                    self.app,
+                    lambda: len(win._trajectory_frames) == 5 and win._vp_scene is not None,
+                    timeout_s=15.0,
+                )
+            )
+            win.slider_frame.setValue(2)
+            self.app.processEvents()
+            self.assertEqual(win._trajectory_index, 2)
+            with tempfile.TemporaryDirectory(prefix="atmos_export_dialog_") as td:
+                win._last_export_dir = td
+                dlg = win._build_export_structure_dialog()
+                self.assertIsInstance(dlg, ExportStructureDialog)
+                self.assertIn("_f3", Path(dlg.entry_path.text()).name)
+                self.assertEqual(Path(dlg.entry_path.text()).parent, Path(td))
+                dlg.combo_format.setCurrentIndex(dlg.combo_format.findData("poscar"))
+                dlg.chk_direct.setChecked(False)
+                summary = dlg.run_export()
+                self.assertIsNotNone(summary)
+                assert summary is not None
+                self.assertEqual(summary["frame_index"], 2)
+                self.assertEqual(summary["origin"], "file")
+                out_p = Path(summary["out_path"])
+                self.assertTrue(out_p.is_file())
+                self.assertIn("Cartesian", out_p.read_text(encoding="utf-8"))
+                self.assertFalse(dlg.lbl_result.isHidden())
+                self.assertIn("Saved", dlg.lbl_result.text())
+                self.assertIs(win._last_export_summary, summary)
+
+                dlg.combo_format.setCurrentIndex(dlg.combo_format.findData("lammps-data"))
+                self.assertTrue(dlg.entry_path.text().endswith(".data"))
+                self.assertFalse(dlg.entry_specorder.isHidden())
+                self.assertTrue(dlg.chk_direct.isHidden())
+                self.assertEqual(dlg.specorder(), ["Ag", "O"])
+                dlg.entry_specorder.setText("Xx")
+                self.assertIsNone(dlg.run_export())
+                self.assertIn("Export failed", dlg.lbl_result.text())
+                dlg.close()
+
+                # 7. LAMMPS source_frame dialog roundtrip preserves source type IDs when specorder is untouched
+                import ase.io
+                from ase import Atoms as AseAtoms
+
+                lmp_src = Path(td) / "order_src.data"
+                lmp_atoms = AseAtoms(
+                    symbols=["S", "Li", "P", "Li"],
+                    positions=[[0.5, 0.5, 0.5], [3.0, 0.5, 0.5], [0.5, 3.0, 0.5], [3.0, 3.0, 0.5]],
+                    cell=[6.0, 6.0, 6.0],
+                    pbc=True,
+                )
+                ase.io.write(str(lmp_src), lmp_atoms, format="lammps-data", specorder=["Li", "P", "S"], masses=True)
+                win.open_path(str(lmp_src))
+                self.assertTrue(
+                    _process_until(
+                        self.app,
+                        lambda: win._structure_cache is not None
+                        and len(win._structure_cache.get("symbols", [])) == 4
+                        and len(win._trajectory_frames) <= 1,
+                        timeout_s=15.0,
+                    )
+                )
+                dlg_lmp = win._build_export_structure_dialog()
+                dlg_lmp.combo_format.setCurrentIndex(dlg_lmp.combo_format.findData("lammps-data"))
+                dlg_lmp.entry_path.setText(str(Path(td) / "order_out.data"))
+                lmp_sum = dlg_lmp.run_export()
+                self.assertIsNotNone(lmp_sum)
+                assert lmp_sum is not None
+                self.assertEqual(lmp_sum["specorder"], ["Li", "P", "S"])
+                dlg_lmp.close()
+
+            with patch.object(ExportStructureDialog, "exec", return_value=0) as ex:
+                win._on_export_structure()
+                ex.assert_called_once()
         finally:
             win.close()
             self.app.processEvents()

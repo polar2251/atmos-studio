@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections import Counter
 import copy
-import html
 import json
 import math
 from pathlib import Path
@@ -59,6 +58,7 @@ from atmos_studio.elements import (
     resolve_element_color,
     resolve_style_light_sources,
 )
+from atmos_studio.qt_gui.gl_viewport import VIEWPORT_TOOLS
 from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
 from atmos_studio.viewport3d import (
     atom_label,
@@ -484,6 +484,100 @@ class SceneControllerMixin:
             self.entry_output.setText(str(Path(path).with_suffix(".png")))
             self.open_path(path)
 
+    def _export_structure_context(self) -> dict[str, Any]:
+        """Describe the loaded structure for the Export Structure dialog (source, frame, defaults)."""
+        from atmos_studio.convert import _source_supports_reread, default_lammps_specorder
+
+        raw = extract_input_path(self.entry_input.text()) if hasattr(self, "entry_input") else ""
+        src = Path(raw).expanduser() if raw else None
+        frames = getattr(self, "_trajectory_frames", None) or []
+        n_frames = len(frames)
+        if n_frames > 1:
+            frame_idx = max(0, min(n_frames - 1, int(getattr(self, "_trajectory_index", 0))))
+        else:
+            frame_idx = 0
+        sc = self._structure_cache or {}
+        syms = [str(s) for s in sc.get("symbols", [])]
+        gs_raw = sc.get("ghost_start_index")
+        if gs_raw is not None and 0 < int(gs_raw) <= len(syms):
+            syms = syms[: int(gs_raw)]
+        stem = src.stem if (src is not None and src.suffix) else (src.name if src is not None else "structure")
+        stem = f"{stem}_f{frame_idx + 1}" if n_frames > 1 else f"{stem}_export"
+        last_dir = str(getattr(self, "_last_export_dir", "") or "")
+        if last_dir and Path(last_dir).is_dir():
+            out_dir = Path(last_dir)
+        elif src is not None and src.parent.is_dir() and package_dir().resolve() not in src.resolve().parents:
+            out_dir = src.parent
+        else:
+            out_dir = Path.home()
+        default_spec = default_lammps_specorder(syms)
+        type_map_txt = (
+            (self.entry_type_map.text().strip() or None) if hasattr(self, "entry_type_map") else None
+        )
+        if type_map_txt:
+            try:
+                from ase.data import chemical_symbols
+                from atmos_studio.convert import parse_type_map
+
+                z_map = parse_type_map(type_map_txt)
+                if z_map:
+                    mapped = [chemical_symbols[z_map[t]] for t in sorted(z_map)]
+                    if all(s in mapped for s in default_spec):
+                        default_spec = mapped
+            except Exception:
+                pass
+        return {
+            "source_path": str(src) if src is not None else "",
+            "source_name": src.name if src is not None else "",
+            "can_reread": _source_supports_reread(src),
+            "frame_index": frame_idx,
+            "n_frames": max(1, n_frames),
+            "atom_count": len(syms),
+            "specorder": default_spec,
+            "stem": stem,
+            "default_path": str(out_dir / f"{stem}.vasp"),
+        }
+
+    def export_structure(
+        self,
+        out_path: str | Path,
+        *,
+        fmt: str | None = None,
+        scope: str = "source_frame",
+        direct: bool = True,
+        specorder: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Export the current frame (``source_frame``) or the displayed structure (``displayed``)."""
+        from atmos_studio.convert import export_structure_file
+
+        if self._structure_cache is None:
+            raise ValueError("Load a structure first")
+        ctx = self._export_structure_context()
+        out_p = Path(out_path).expanduser()
+        src_p = Path(ctx["source_path"]) if ctx["source_path"] else None
+        if src_p is not None and src_p.exists() and out_p.exists() and out_p.resolve() == src_p.resolve():
+            raise ValueError(f"Refusing to overwrite the source file {src_p.name}; choose another name")
+        type_map_txt = (
+            (self.entry_type_map.text().strip() or None) if hasattr(self, "entry_type_map") else None
+        )
+        summary = export_structure_file(
+            out_p,
+            self._structure_cache,
+            source_path=src_p,
+            frame_index=int(ctx["frame_index"]),
+            scope=scope,
+            fmt=fmt,
+            direct=direct,
+            specorder=specorder or None,
+            type_map=type_map_txt,
+        )
+        self._last_export_summary = summary
+        self._last_export_dir = str(out_p.parent)
+        n_warn = len(summary.get("warnings") or [])
+        warn_txt = f" · {n_warn} geometry warning{'s' if n_warn != 1 else ''}" if n_warn else ""
+        self._flash_status(f"Exported {out_p.name} ({summary['atom_count']} atoms){warn_txt}", 4200)
+        return summary
+
     def _browse_output(self) -> None:
         initial = self.entry_output.text().strip() or "render.png"
         path, selected_filter = _win_attr("QFileDialog", QFileDialog).getSaveFileName(
@@ -561,6 +655,8 @@ class SceneControllerMixin:
             self._sync_selection_action_states()
         if hasattr(self, "_sync_collapsible_badges"):
             self._sync_collapsible_badges()
+        if hasattr(self, "_sync_tool_rail_visibility"):
+            self._sync_tool_rail_visibility()
 
     def _current_boundary_and_replicate(
         self,
@@ -1345,13 +1441,37 @@ class SceneControllerMixin:
             main_cnt = int(gs_raw) if gs_raw is not None and 0 < int(gs_raw) <= n else n
             cols_main, z_lo, z_hi = compute_z_colormap_colors(pos[:main_cnt], cmap_name)
             new_cols = cols_main + (["#CBD5E1"] * (n - main_cnt) if main_cnt < n else [])
-            if self._structure_cache.get("colors") != new_cols:
+            if (
+                self._structure_cache.get("colors") != new_cols
+                or self._structure_cache.get("z_colormap") != cmap_name
+            ):
                 self._structure_cache["colors"] = new_cols
+                self._structure_cache["z_colormap"] = cmap_name
                 self._written_struct_version = -1
                 struct_mutated = True
             cmap_info = (cmap_name, z_lo, z_hi)
-        elif "colors" in self._structure_cache:
-            self._structure_cache.pop("colors", None)
+        elif "z_colormap" in self._structure_cache:
+            self._structure_cache.pop("z_colormap", None)
+            base_cols: list[str] | None = None
+            if (
+                self._trajectory_frames
+                and 0 <= self._trajectory_index < len(self._trajectory_frames)
+                and isinstance(self._trajectory_frames[self._trajectory_index].get("colors"), list)
+                and len(self._trajectory_frames[self._trajectory_index]["colors"]) == n
+                and not self._trajectory_frames[self._trajectory_index].get("z_colormap")
+            ):
+                base_cols = list(self._trajectory_frames[self._trajectory_index]["colors"])
+            elif (
+                isinstance(self._base_structure_cache, dict)
+                and isinstance(self._base_structure_cache.get("colors"), list)
+                and len(self._base_structure_cache["colors"]) == n
+                and not self._base_structure_cache.get("z_colormap")
+            ):
+                base_cols = list(self._base_structure_cache["colors"])
+            if base_cols is not None:
+                self._structure_cache["colors"] = base_cols
+            else:
+                self._structure_cache.pop("colors", None)
             self._written_struct_version = -1
             struct_mutated = True
 
@@ -1373,7 +1493,19 @@ class SceneControllerMixin:
                 ghost_start_index=int(ghost_start) if ghost_start is not None else None,
             )
             precomputed_bonds = (bi, bj)
-            for ia, ib in find_dashed_contacts(syms, pos_arr, bond_i=bi, bond_j=bj, mode="hbond", d_min=1.55, d_max=2.55):
+            hb_has_cell = bool(self._structure_cache.get("has_cell", False))
+            for ia, ib in find_dashed_contacts(
+                syms,
+                pos_arr,
+                bond_i=bi,
+                bond_j=bj,
+                mode="hbond",
+                d_min=1.55,
+                d_max=2.55,
+                ghost_start_index=int(ghost_start) if ghost_start is not None else None,
+                cell=self._structure_cache.get("cell") if hb_has_cell else None,
+                pbc=self._structure_cache.get("pbc") if hb_has_cell else None,
+            ):
                 dashed.append([ia, ib])
         if self._structure_cache.get("dashed_bonds", []) != dashed:
             self._structure_cache["dashed_bonds"] = dashed
@@ -3072,22 +3204,109 @@ class SceneControllerMixin:
             self._bump_scene_state_rev()
         self._request_blender_preview()
 
-    def _on_gl_atom_clicked(self, idx: int, additive: bool) -> None:
+    def set_active_tool(self, tool: str) -> None:
+        """Switch the viewport pointer tool (``"select"`` / ``"measure"``) and keep the ToolRail in sync.
+
+        The viewport's ``active_tool`` is the single source of truth.
+        """
+        norm = str(tool or "").strip().lower()
+        if norm not in VIEWPORT_TOOLS:
+            return
+        if hasattr(self, "viewport"):
+            self.viewport.set_active_tool(norm)
+        rail = getattr(self, "tool_rail", None)
+        if rail is not None:
+            rail.set_active_tool(norm)
+
+    def _on_gl_atom_clicked(self, idx: int, mode: str | bool = "replace") -> None:
+        """Apply a viewport atom click.
+
+        ``mode``: ``"replace"`` (plain click), ``"add"`` (Shift), ``"toggle"`` (Ctrl) or ``"measure"``
+        (Measure tool: append up to 4 atoms, a 5th click starts a new measurement). A bool is accepted
+        as shorthand for ``"add"`` (True) / ``"replace"`` (False).
+        """
+        if isinstance(mode, bool):
+            mode = "add" if mode else "replace"
+        idx = int(idx)
         self._atom_popover_dismissed = False
-        if not additive:
+        if mode == "toggle":
             if idx in self._selected_atoms:
-                self._selected_atoms.remove(idx)
+                self._selected_atoms.discard(idx)
                 self._selection_order = [i for i in self._selection_order if i != idx]
             else:
                 self._selected_atoms.add(idx)
                 if idx not in self._selection_order:
                     self._selection_order.append(idx)
-        else:
+        elif mode == "add":
             self._selected_atoms.add(idx)
             if idx not in self._selection_order:
                 self._selection_order.append(idx)
+        elif mode == "measure":
+            order = [i for i in self._selection_order if i in self._selected_atoms]
+            if len(order) != len(self._selected_atoms) or len(order) >= 4:
+                order = []
+            if idx in order:
+                return
+            order.append(idx)
+            self._selection_order = order
+            self._selected_atoms = set(order)
+        else:
+            self._selected_atoms = {idx}
+            self._selection_order = [idx]
         self._sync_selection_and_alphas(trigger_blender=True)
         self._record_history_snapshot()
+
+    def _on_gl_atom_double_clicked(self, idx: int) -> None:
+        """Select the bonded fragment (molecule) containing ``idx``."""
+        if self._vp_scene is None:
+            return
+        frag = self._vp_scene.bonded_fragment(int(idx), visible_only=True)
+        if not frag:
+            return
+        self._atom_popover_dismissed = False
+        self._selected_atoms = set(frag)
+        self._selection_order = [int(idx)] + sorted(frag - {int(idx)})
+        self._sync_selection_and_alphas(trigger_blender=True)
+        self._record_history_snapshot()
+        self._flash_status(f"Selected bonded fragment ({len(frag)} atom(s))")
+
+    def _on_gl_empty_clicked(self) -> None:
+        if self._selected_atoms or self._selection_order:
+            self._clear_selection()
+            self._record_history_snapshot()
+
+    def _on_gl_box_selected(self, indices: list[int]) -> None:
+        """Shift+drag box: add atoms whose projected centers fall inside the box to the selection."""
+        new = [int(i) for i in indices if int(i) not in self._selected_atoms]
+        if not new:
+            return
+        self._atom_popover_dismissed = False
+        self._selected_atoms |= set(new)
+        self._selection_order = [i for i in self._selection_order if i in self._selected_atoms] + new
+        self._sync_selection_and_alphas(trigger_blender=True)
+        self._record_history_snapshot()
+        self._flash_status(f"Box selected {len(new)} atom(s) · {len(self._selected_atoms)} total")
+
+    def _focus_selected_atoms(self) -> None:
+        """Frame the camera on the selected atoms (keeping rotation); fall back to Fit View with no selection."""
+        if self._vp_scene is None:
+            return
+        if not self._selected_atoms:
+            self._on_fit_view()
+            return
+        aspect = self._res_w / max(1, self._res_h)
+        if not self._vp_scene.frame_atoms(self._selected_atoms, aspect=aspect):
+            self._on_fit_view()
+            return
+        self._use_interactive_cam = True
+        self._review_active = False
+        self.viewport.clear_blender_preview()
+        self._sync_dof_state(trigger_blender=False, clear_preview=True, redraw=False)
+        self._sync_bottom_pills()
+        self.viewport.update()
+        self.viewport._overlay.update()
+        self._record_history_snapshot()
+        self._request_blender_preview()
 
     def _dismiss_atom_popover(self) -> None:
         self._atom_popover_dismissed = True
@@ -3361,19 +3580,11 @@ class SceneControllerMixin:
         self._sync_collapsible_badges()
         if hasattr(self, "selection_strip") and n_sel > 0:
             n_ord = len(self._selection_order)
+            # The measured value lives only in the top-right measurement HUD; the strip carries count + actions.
             if n_ord in (2, 3, 4):
-                val_part = summary.split(": ", 1)[-1].split("  (", 1)[0]
-                kind_word = {2: "Distance", 3: "Angle", 4: "Dihedral"}.get(n_ord, "Measure")
                 pin_lbl = {2: "Pin Distance", 3: "Pin Angle", 4: "Pin Dihedral"}.get(n_ord, "Pin Measure")
                 self.btn_strip_pin.setText(pin_lbl)
-                short_html = (
-                    f'<span style="color:#EEF3F7; font-weight:600;">Selected ({n_sel})</span>'
-                    f'<span style="color:#8B98A5;"> &nbsp;·&nbsp; {html.escape(kind_word)} </span>'
-                    f'<span style="color:#EEF3F7; font-weight:600;">{html.escape(val_part)}</span>'
-                )
-            else:
-                short_html = f'<span style="color:#EEF3F7; font-weight:600;">Selected ({n_sel})</span>'
-            self.lbl_sel_strip.setText(short_html)
+            self.lbl_sel_strip.setText(f'<span style="color:#EEF3F7; font-weight:600;">Selected ({n_sel})</span>')
             self.btn_strip_pin.setVisible(n_ord in (2, 3, 4))
         self._sync_bottom_pills()
 
@@ -3645,6 +3856,7 @@ class SceneControllerMixin:
         self._selected_atoms = set(range(n))
         self._selection_order = list(range(n))
         self._sync_selection_and_alphas(trigger_blender=True)
+        self._record_history_snapshot()
 
     def _invert_selection(self) -> None:
         if self._structure_cache is None:
@@ -3653,6 +3865,7 @@ class SceneControllerMixin:
         self._selected_atoms = set(range(n)) - self._selected_atoms
         self._selection_order = sorted(self._selected_atoms)
         self._sync_selection_and_alphas(trigger_blender=True)
+        self._record_history_snapshot()
 
     def _clear_selection(self) -> None:
         self._selected_atoms.clear()
@@ -4138,6 +4351,9 @@ class SceneControllerMixin:
                     mode="hbond",
                     d_min=1.55,
                     d_max=2.55,
+                    ghost_start_index=self._vp_scene._ghost_start_index,
+                    cell=self._vp_scene.cell_vecs if self._vp_scene.has_cell else None,
+                    pbc=self._vp_scene.pbc if self._vp_scene.has_cell else None,
                 )
             ]
         if self._structure_cache.get("dashed_bonds", []) != dashed_list:
@@ -4155,7 +4371,7 @@ class SceneControllerMixin:
     def _on_frame_slider_released(self) -> None:
         if self._traj_rebond_pending:
             self._commit_pending_traj_rebond()
-        if hasattr(self, "tabs") and self.tabs.currentIndex() == 1 and self._structure_cache is not None:
+        if self.is_tab_active("selection") and self._structure_cache is not None:
             self._refresh_atom_list()
         self._request_blender_preview()
 
@@ -4304,7 +4520,13 @@ class SceneControllerMixin:
             cols_main, z_lo, z_hi = compute_z_colormap_colors(pos[:main_cnt], cmap_name)
             new_cols = cols_main + (["#CBD5E1"] * (n - main_cnt) if main_cnt < n else [])
             frame["colors"] = new_cols
-            vp.set_colors(new_cols)
+            frame["z_colormap"] = cmap_name
+            # Explicit per-atom colors keep top priority over the analysis coloring.
+            vp_cols = list(new_cols)
+            for k_ov, v_ov in self._custom_atom_colors.items():
+                if v_ov and 0 <= int(k_ov) < n:
+                    vp_cols[int(k_ov)] = str(v_ov)
+            vp.set_colors(vp_cols)
             vp.colormap_info = (cmap_name, z_lo, z_hi)
 
         had_bonds = len(vp.bond_i) > 0
@@ -4343,6 +4565,9 @@ class SceneControllerMixin:
                     mode="hbond",
                     d_min=1.55,
                     d_max=2.55,
+                    ghost_start_index=vp._ghost_start_index,
+                    cell=vp.cell_vecs if vp.has_cell else None,
+                    pbc=vp.pbc if vp.has_cell else None,
                 )
             ]
             frame["dashed_bonds"] = dashed_list
@@ -4375,5 +4600,5 @@ class SceneControllerMixin:
         chips_sig = tuple(Counter(str(s) for s in syms).items())
         if self._elem_chips_sig != chips_sig:
             self._refresh_element_chips()
-        if hasattr(self, "tabs") and self.tabs.currentIndex() == 1 and not self.slider_frame.isSliderDown():
+        if self.is_tab_active("selection") and not self.slider_frame.isSliderDown():
             self._refresh_atom_list()

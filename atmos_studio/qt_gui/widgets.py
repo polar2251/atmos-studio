@@ -1898,6 +1898,142 @@ class VectorIconButton(QPushButton):
             p.drawPath(path)
 
 
+class _ToolRailButton(QPushButton):
+    """Checkable square tool button with a QPainter glyph and a left-edge active indicator."""
+
+    def __init__(self, tool: str, tooltip: str, size: int, parent: QWidget | None = None) -> None:
+        super().__init__("", parent)
+        self.tool = tool
+        self._hovered = False
+        self.setCheckable(True)
+        self.setFixedSize(size, size)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setToolTip(tooltip)
+        self.setAccessibleName(tooltip)
+        self.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0px; }")
+
+    def enterEvent(self, event: Any) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event: Any) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(3.0, 2.0, -3.0, -2.0)
+        active = self.isChecked()
+        if active:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(PALETTE["surface"]))
+            p.drawRoundedRect(r, 6.0, 6.0)
+            p.setBrush(QColor(PALETTE["accent_ring"]))
+            p.drawRoundedRect(QRectF(0.0, r.top() + 5.0, 2.5, r.height() - 10.0), 1.2, 1.2)
+        elif self._hovered:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(PALETTE["card"]))
+            p.drawRoundedRect(r, 6.0, 6.0)
+
+        if active:
+            col = QColor(PALETTE["accent_ring"])
+        elif self._hovered:
+            col = QColor(PALETTE["text"])
+        else:
+            col = QColor(PALETTE["text_muted"])
+        sc = max(0.82, self.width() / 36.0)
+        cx, cy = r.center().x(), r.center().y()
+        pen = QPen(col, max(1.4, 1.5 * sc), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        if self.tool == "select":
+            # Pointer arrow
+            path = QPainterPath()
+            path.moveTo(cx - 4.2 * sc, cy - 6.6 * sc)
+            path.lineTo(cx - 4.2 * sc, cy + 4.6 * sc)
+            path.lineTo(cx - 1.4 * sc, cy + 1.9 * sc)
+            path.lineTo(cx + 0.9 * sc, cy + 6.4 * sc)
+            path.lineTo(cx + 2.8 * sc, cy + 5.5 * sc)
+            path.lineTo(cx + 0.6 * sc, cy + 1.1 * sc)
+            path.lineTo(cx + 4.6 * sc, cy + 1.1 * sc)
+            path.closeSubpath()
+            p.drawPath(path)
+        elif self.tool == "measure":
+            # Two atoms joined by a dimension line with end ticks
+            a = QPointF(cx - 5.4 * sc, cy + 4.0 * sc)
+            b = QPointF(cx + 5.4 * sc, cy - 4.0 * sc)
+            p.drawEllipse(a, 2.3 * sc, 2.3 * sc)
+            p.drawEllipse(b, 2.3 * sc, 2.3 * sc)
+            dx, dy = b.x() - a.x(), b.y() - a.y()
+            ln = math.hypot(dx, dy) or 1.0
+            ux, uy = dx / ln, dy / ln
+            p.drawLine(QPointF(a.x() + ux * 3.4 * sc, a.y() + uy * 3.4 * sc), QPointF(b.x() - ux * 3.4 * sc, b.y() - uy * 3.4 * sc))
+            nx, ny = -uy * 2.6 * sc, ux * 2.6 * sc
+            mx, my = (a.x() + b.x()) * 0.5, (a.y() + b.y()) * 0.5
+            p.drawLine(QPointF(mx - nx, my - ny), QPointF(mx + nx, my + ny))
+
+
+class ToolRail(QFrame):
+    """Slim vertical viewport tool rail (Select [V] / Measure [M]) docked on the workspace's left edge."""
+
+    tool_selected = Signal(str)
+
+    TOOLS: tuple[tuple[str, str], ...] = (
+        ("select", "Select  (V)\nClick: select · Shift: add · Ctrl: toggle\nDouble-click: bonded fragment · Shift+Drag: box select"),
+        ("measure", "Measure  (M)\nClick up to 4 atoms: position → distance → angle → dihedral"),
+    )
+    BASE_WIDTH = 40
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("ToolRail")
+        self.setStyleSheet(
+            f"QFrame#ToolRail {{ background: {PALETTE['panel']}; border: none; "
+            f"border-right: 1px solid {PALETTE['border_subtle']}; }}"
+        )
+        self._ui_scale = 1.0
+        self._active = "select"
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 8, 0, 8)
+        self._layout.setSpacing(4)
+        self.buttons: dict[str, _ToolRailButton] = {}
+        for tool, tip in self.TOOLS:
+            btn = _ToolRailButton(tool, tip, 36, self)
+            btn.clicked.connect(lambda _checked=False, t=tool: self._on_button_clicked(t))
+            self._layout.addWidget(btn, 0, Qt.AlignmentFlag.AlignHCenter)
+            self.buttons[tool] = btn
+        self._layout.addStretch(1)
+        self.setFixedWidth(self.BASE_WIDTH)
+        self.set_active_tool("select")
+
+    @property
+    def active_tool(self) -> str:
+        return self._active
+
+    def set_active_tool(self, tool: str) -> None:
+        """Update the checked button without emitting ``tool_selected``."""
+        if tool not in self.buttons:
+            return
+        self._active = tool
+        for name, btn in self.buttons.items():
+            btn.setChecked(name == tool)
+
+    def _on_button_clicked(self, tool: str) -> None:
+        self.set_active_tool(tool)
+        self.tool_selected.emit(tool)
+
+    def set_ui_scale(self, scale: float) -> None:
+        self._ui_scale = normalize_ui_scale(scale)
+        side = max(30, round(36 * min(1.1, self._ui_scale)))
+        for btn in self.buttons.values():
+            btn.setFixedSize(side, side)
+        self.setFixedWidth(max(self.BASE_WIDTH, side + 4))
+
+
 class DocumentPillButton(QPushButton):
     """Top-bar borderless 2-line stacked document selector: filename over atom count + inline chevron."""
 

@@ -11,7 +11,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Sequence
 
-from PIL import Image, ImageDraw, ImageFont
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:  # Blender's embedded Python omits Pillow; image helpers require host CPython.
+    Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
 
 from atmos_studio.core.profile import format_profile_prompt_block
 

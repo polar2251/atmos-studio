@@ -473,6 +473,92 @@ class TestAtmosStudio(unittest.TestCase):
         for i_b, j_b in zip(vp_g.bond_i, vp_g.bond_j):
             self.assertEqual(int(i_b) < 3, int(j_b) < 3)
 
+    def test_hbond_donor_angle_exclusion_and_pbc(self) -> None:
+        import math
+
+        from atmos_studio.viewport3d import _find_bonds, find_dashed_contacts
+
+        auto_bonds = {"mode": "auto", "enabled": True}
+
+        def _hb(syms: list[str], pos: list[list[float]], **kw: object) -> list[tuple[int, int]]:
+            return find_dashed_contacts(syms, pos, mode="hbond", d_min=1.55, d_max=2.55, **kw)  # type: ignore[arg-type]
+
+        # 1. Methanol: methyl H...O is a 1,3 contact (~2.07 A, in range) and must NOT be an H-bond
+        s_t = math.sqrt(8.0 / 9.0)
+        me_syms = ["C", "O", "H", "H", "H", "H"]
+        me_pos = [[0.0, 0.0, 0.0], [1.43, 0.0, 0.0]]
+        for phi in (0.0, 2.0 * math.pi / 3.0, 4.0 * math.pi / 3.0):
+            me_pos.append([-1.09 / 3.0, 1.09 * s_t * math.cos(phi), 1.09 * s_t * math.sin(phi)])
+        me_pos.append([1.43 + 0.96 * math.cos(math.radians(71.5)), -0.96 * math.sin(math.radians(71.5)), 0.0])
+        h_o = float(np.linalg.norm(np.subtract(me_pos[2], me_pos[1])))
+        self.assertTrue(1.55 <= h_o <= 2.55)
+        bi, bj = _find_bonds(me_syms, np.asarray(me_pos), auto_bonds)
+        self.assertEqual(_hb(me_syms, me_pos, bond_i=bi, bond_j=bj), [])
+        self.assertEqual(_hb(me_syms, me_pos), [])
+
+        # 2. O-H...O: linear and 150 deg accepted, 100 deg rejected (default 120 deg), 100 deg accepted at 90 deg
+        def _dimer(theta_deg: float) -> tuple[list[str], list[list[float]]]:
+            t = math.radians(theta_deg)
+            # D at origin, H on +x; A placed 1.9 A from H with angle(D-H...A) = theta
+            return ["O", "H", "O"], [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [0.96 - 1.9 * math.cos(t), 1.9 * math.sin(t), 0.0]]
+
+        for theta, expected in ((180.0, [(1, 2)]), (150.0, [(1, 2)]), (100.0, [])):
+            syms, pos = _dimer(theta)
+            bi, bj = _find_bonds(syms, np.asarray(pos), auto_bonds)
+            self.assertEqual(_hb(syms, pos, bond_i=bi, bond_j=bj), expected, f"theta={theta}")
+        syms, pos = _dimer(100.0)
+        self.assertEqual(_hb(syms, pos, min_angle_deg=90.0), [(1, 2)])
+        # H without any electronegative donor (bare H near O) is not an H-bond
+        self.assertEqual(_hb(["H", "O"], [[0.0, 0.0, 0.0], [1.9, 0.0, 0.0]]), [])
+
+        # 3. PBC: donor O wrapped across the x face is found via minimum image
+        cell = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]
+        split_syms = ["O", "H", "O"]
+        split_pos = [[9.34, 5.0, 5.0], [0.30, 5.0, 5.0], [2.20, 5.0, 5.0]]
+        self.assertEqual(_hb(split_syms, split_pos), [])
+        self.assertEqual(_hb(split_syms, split_pos, cell=cell, pbc=[True, True, True]), [(1, 2)])
+        self.assertEqual(_hb(split_syms, split_pos, cell=cell, pbc=None), [(1, 2)])
+        self.assertEqual(_hb(split_syms, split_pos, cell=cell, pbc=[False, False, False]), [])
+        # S-H (1.34 A) and Cl-H (1.28 A) donors without bonds and across PBC
+        self.assertEqual(_hb(["S", "H", "O"], [[0.0, 0.0, 0.0], [1.34, 0.0, 0.0], [3.34, 0.0, 0.0]]), [(1, 2)])
+        self.assertEqual(_hb(["Cl", "H", "O"], [[0.0, 0.0, 0.0], [1.28, 0.0, 0.0], [3.28, 0.0, 0.0]]), [(1, 2)])
+        self.assertEqual(
+            _hb(["S", "H", "O"], [[9.34, 5.0, 5.0], [0.68, 5.0, 5.0], [2.68, 5.0, 5.0]], cell=cell, pbc=[True, True, True]),
+            [(1, 2)],
+        )
+        # Coincident (H, D) clash must not raise RuntimeWarning or poison valid donor angle checks
+        self.assertEqual(
+            _hb(
+                ["O", "O", "H", "O"],
+                [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [0.96, 0.0, 0.0], [2.86, 0.0, 0.0]],
+                bond_i=[0, 1],
+                bond_j=[2, 2],
+            ),
+            [(2, 3)],
+        )
+        # Same in a triclinic cell (a, b at 60 deg) when the donor sits across the a face
+        tri = [[10.0, 0.0, 0.0], [5.0, 10.0 * math.sqrt(3.0) / 2.0, 0.0], [0.0, 0.0, 10.0]]
+        h_tri = np.array([0.03, 0.5, 0.5]) @ np.asarray(tri)
+        tri_pos = [(h_tri + [9.04, 0.0, 0.0]).tolist(), h_tri.tolist(), (h_tri + [1.9, 0.0, 0.0]).tolist()]
+        self.assertEqual(_hb(split_syms, tri_pos), [])
+        self.assertEqual(_hb(split_syms, tri_pos, cell=tri, pbc=[True, True, True]), [(1, 2)])
+
+        # H...A reachable only through a lattice image is not returned (its direct segment spans the cell)
+        cross_syms = ["O", "H", "O"]
+        cross_pos = [[8.0, 5.0, 5.0], [8.96, 5.0, 5.0], [0.86, 5.0, 5.0]]
+        self.assertEqual(_hb(cross_syms, cross_pos, cell=cell, pbc=[True, True, True]), [])
+
+        # 4. examples/water_box.xyz: every returned pair renders as a short direct segment
+        wb = Path(__file__).resolve().parent.parent / "examples" / "water_box.xyz"
+        if wb.is_file():
+            wb_d = atoms_to_neutral_dict(ase.io.read(wb))
+            wb_pos = np.asarray(wb_d["positions"], dtype=np.float64)
+            bi, bj = _find_bonds(wb_d["symbols"], wb_pos, auto_bonds)
+            wb_pairs = _hb(wb_d["symbols"], wb_pos, bond_i=bi, bond_j=bj, cell=wb_d["cell"], pbc=wb_d["pbc"])
+            self.assertGreater(len(wb_pairs), 0)
+            for i_h, j_a in wb_pairs:
+                self.assertLessEqual(float(np.linalg.norm(wb_pos[j_a] - wb_pos[i_h])), 2.55 + 1e-6)
+
     def test_turnkey_recipes_overlays_hybrid_scales_and_dual_panel(self) -> None:
         from PIL import Image
         from atmos_studio.core import (

@@ -156,7 +156,7 @@ def compute_selection_measurement(
 
     count = len(order)
     if count == 0:
-        return "Double-click 1–4 atoms for coords / distance / angle / dihedral"
+        return "Click 1–4 atoms for coords / distance / angle / dihedral"
 
     from atmos_studio.viewport3d import atom_label, minimum_image_vector
 

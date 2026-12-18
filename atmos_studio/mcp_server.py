@@ -21,6 +21,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -219,6 +220,63 @@ def _tool_atmos_look(args: dict[str, Any]) -> list[dict[str, Any]]:
             tmp_dir_obj.cleanup()
 
 
+def _norm_path_key(p: Any) -> str:
+    return os.path.normcase(str(Path(str(p)).expanduser().resolve()))
+
+
+def _load_matching_spatial_selection(
+    target_path: Path | None,
+) -> tuple[dict[str, Any] | None, list[int] | None, str | None]:
+    """Load ``~/.atmos/spatial_selection.json`` only if it was recorded for ``target_path``.
+
+    Returns ``(sel_data, indices, skip_reason)``. The GUI records the full source path in ``path``
+    and its basename in ``file``; ``path`` is compared exactly (case-normalized on Windows), a bare
+    ``file`` basename falls back to a basename comparison. When ``target_path`` is given, a selection
+    for another file -- or one with no recorded source -- is never returned, so its indices cannot be
+    applied to the wrong structure.
+    """
+    from atmos_studio.core.spatial import spatial_selection_path
+
+    sel_file = spatial_selection_path()
+    if not sel_file.is_file():
+        return None, None, None
+    try:
+        sel_data = json.loads(sel_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, None, "spatial_selection.json is unreadable"
+    if not isinstance(sel_data, dict):
+        return None, None, "spatial_selection.json is not a JSON object"
+
+    if target_path is not None:
+        rec_path = str(sel_data.get("path") or "").strip()
+        rec_file = str(sel_data.get("file") or "").strip()
+        try:
+            if rec_path or (rec_file and Path(rec_file).name != rec_file):
+                recorded = rec_path or rec_file
+                matches = _norm_path_key(recorded) == _norm_path_key(target_path)
+            elif rec_file:
+                recorded = rec_file
+                matches = os.path.normcase(rec_file) == os.path.normcase(Path(target_path).name)
+            else:
+                return None, None, f"selection has no recorded source file; not applied to {Path(target_path).name}"
+        except (OSError, ValueError, RuntimeError):
+            return None, None, "spatial_selection.json has an invalid source path"
+        if not matches:
+            rec_name = Path(recorded).name
+            tgt_name = Path(target_path).name
+            if os.path.normcase(rec_name) == os.path.normcase(tgt_name):
+                return None, None, f"selection belongs to {recorded}, not {target_path}"
+            return None, None, f"selection belongs to {rec_name}, not {tgt_name}"
+
+    indices: list[int] | None = None
+    if isinstance(sel_data.get("indices"), list):
+        try:
+            indices = [int(x) for x in sel_data["indices"]]
+        except (TypeError, ValueError):
+            return None, None, "spatial_selection.json has non-integer indices"
+    return sel_data, indices, None
+
+
 def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
     from atmos_studio.convert import convert_file
     from atmos_studio.viewport3d import compute_cell_parameters
@@ -275,18 +333,17 @@ def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
     if bool(args.get("check", True)):
         out["diagnostics"] = diagnose_structure(payload)
     sel_indices: list[int] | None = None
-    if bool(args.get("include_selection", False)) or args.get("query"):
-        sel_file = Path.home() / ".atmos" / "spatial_selection.json"
-        if sel_file.is_file():
-            try:
-                sel_data = json.loads(sel_file.read_text(encoding="utf-8"))
-                if isinstance(sel_data, dict):
-                    if bool(args.get("include_selection", False)):
-                        out["selection"] = sel_data
-                    if isinstance(sel_data.get("indices"), list):
-                        sel_indices = [int(x) for x in sel_data["indices"]]
-            except Exception:
-                pass
+    q_expr_raw = str(args.get("query") or "").strip()
+    if bool(args.get("include_selection", False)) or q_expr_raw:
+        sel_data, sel_indices, sel_skip = _load_matching_spatial_selection(in_path)
+        q_uses_sel = bool(re.search(r"(?:^|[^A-Za-z0-9_])(?:@?sel|selected)(?:$|[^A-Za-z0-9_])", q_expr_raw, re.IGNORECASE))
+        if bool(args.get("include_selection", False)):
+            if sel_data is not None:
+                out["selection"] = sel_data
+            elif sel_skip:
+                out["selection_skipped"] = sel_skip
+        elif sel_skip and q_uses_sel:
+            out["selection_skipped"] = sel_skip
     if bool(args.get("include_semantics", False)):
         sem = analyze_structure_semantics(payload)
         out["semantics"] = {
@@ -371,23 +428,21 @@ def _tool_atmos_patch(args: dict[str, Any]) -> list[dict[str, Any]]:
         else:
             view_dict = {"schema_version": SCHEMA_VERSION}
 
-    raw_sel = args.get("selection")
-    selection = [int(x) for x in raw_sel] if isinstance(raw_sel, list) else None
-    if selection is None:
-        sel_file = Path.home() / ".atmos" / "spatial_selection.json"
-        if sel_file.is_file():
-            try:
-                sel_data = json.loads(sel_file.read_text(encoding="utf-8"))
-                if isinstance(sel_data, dict) and isinstance(sel_data.get("indices"), list):
-                    selection = [int(x) for x in sel_data["indices"]]
-            except Exception:
-                pass
-
-    symbols: list[str] | None = None
-    site_labels: list[str] | None = None
     in_p_opt: Path | None = None
     if args.get("input_path"):
         in_p_opt = _resolve_existing_file(args.get("input_path"), "input_path")
+
+    raw_sel = args.get("selection")
+    selection = [int(x) for x in raw_sel] if isinstance(raw_sel, list) else None
+    sel_skip: str | None = None
+    if selection is None:
+        _sel_data, selection, sel_skip = _load_matching_spatial_selection(in_p_opt)
+        if sel_skip and "@sel" in str(raw_patches):
+            raise PatchError(f"'@sel' cannot use the GUI selection: {sel_skip}. Pass 'selection' explicitly.")
+
+    symbols: list[str] | None = None
+    site_labels: list[str] | None = None
+    if in_p_opt is not None:
         symbols, site_labels = _load_structure_labels(in_p_opt)
 
     default_target = "view" if (view_path is not None and style_path is None) else "style"
@@ -425,6 +480,8 @@ def _tool_atmos_patch(args: dict[str, Any]) -> list[dict[str, Any]]:
         sync_written = True
 
     warnings: list[str] = []
+    if sel_skip:
+        warnings.append(f"GUI selection ignored: {sel_skip}.")
     for ov in res["atom_overrides"]:
         if not ov.get("persisted_in_style", False):
             warnings.append(
