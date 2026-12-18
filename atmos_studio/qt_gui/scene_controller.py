@@ -1373,7 +1373,19 @@ class SceneControllerMixin:
                 ghost_start_index=int(ghost_start) if ghost_start is not None else None,
             )
             precomputed_bonds = (bi, bj)
-            for ia, ib in find_dashed_contacts(syms, pos_arr, bond_i=bi, bond_j=bj, mode="hbond", d_min=1.55, d_max=2.55):
+            hb_has_cell = bool(self._structure_cache.get("has_cell", False))
+            for ia, ib in find_dashed_contacts(
+                syms,
+                pos_arr,
+                bond_i=bi,
+                bond_j=bj,
+                mode="hbond",
+                d_min=1.55,
+                d_max=2.55,
+                ghost_start_index=int(ghost_start) if ghost_start is not None else None,
+                cell=self._structure_cache.get("cell") if hb_has_cell else None,
+                pbc=self._structure_cache.get("pbc") if hb_has_cell else None,
+            ):
                 dashed.append([ia, ib])
         if self._structure_cache.get("dashed_bonds", []) != dashed:
             self._structure_cache["dashed_bonds"] = dashed
@@ -4138,6 +4150,9 @@ class SceneControllerMixin:
                     mode="hbond",
                     d_min=1.55,
                     d_max=2.55,
+                    ghost_start_index=self._vp_scene._ghost_start_index,
+                    cell=self._vp_scene.cell_vecs if self._vp_scene.has_cell else None,
+                    pbc=self._vp_scene.pbc if self._vp_scene.has_cell else None,
                 )
             ]
         if self._structure_cache.get("dashed_bonds", []) != dashed_list:
@@ -4343,6 +4358,9 @@ class SceneControllerMixin:
                     mode="hbond",
                     d_min=1.55,
                     d_max=2.55,
+                    ghost_start_index=vp._ghost_start_index,
+                    cell=vp.cell_vecs if vp.has_cell else None,
+                    pbc=vp.pbc if vp.has_cell else None,
                 )
             ]
             frame["dashed_bonds"] = dashed_list

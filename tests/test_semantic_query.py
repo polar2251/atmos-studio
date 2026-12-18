@@ -227,6 +227,24 @@ class TestSemanticQuery(unittest.TestCase):
         self.assertNotIn("undercoordinated_defects", finding_ids)
         self.assertNotIn("surface_top_layers", finding_ids)
 
+    def test_magmom_query_scalar_and_vector_shapes(self) -> None:
+        base = {
+            "symbols": ["Fe", "Fe", "O", "O"],
+            "positions": [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [4.0, 0.0, 0.0], [6.0, 0.0, 0.0]],
+        }
+        # Collinear (N,) scalars: |m| > 0.5 -> Fe0 (+2.2), Fe1 (-1.8)
+        self.assertEqual(query_atoms({**base, "magmoms": [2.2, -1.8, 0.1, 0.0]}, "magmom>0.5"), [0, 1])
+        # Promoted collinear (N, 3) [0, 0, m]: the old flatten read [0, 0, 2.2, 0] and returned [2]
+        promoted = [[0.0, 0.0, 2.2], [0.0, 0.0, -1.8], [0.0, 0.0, 0.1], [0.0, 0.0, 0.0]]
+        self.assertEqual(query_atoms({**base, "magmoms": promoted}, "magmom>0.5"), [0, 1])
+        # Non-collinear (N, 3): ||(0.3, 0.4, 0)|| = 0.5 is not > 0.5; ||(0.6, 0, 0.8)|| = 1.0
+        noncol = [[0.3, 0.4, 0.0], [0.6, 0.0, 0.8], [0.0, 0.0, 0.0], [0.0, 0.7, 0.0]]
+        self.assertEqual(query_atoms({**base, "magmoms": noncol}, "magmom>0.5"), [1, 3])
+        # Fallback to vectors.magmoms when top-level magmoms is absent
+        self.assertEqual(query_atoms({**base, "vectors": {"magmoms": noncol}}, "magmom>0.5"), [1, 3])
+        # Wrong-length arrays select nothing instead of misreading rows
+        self.assertEqual(query_atoms({**base, "magmoms": [[0.0, 0.0, 2.0]]}, "magmom>0.5"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -231,6 +232,89 @@ class TestAtmosMcpServer(unittest.TestCase):
         assert bad_arg is not None
         self.assertTrue(bad_arg["result"]["isError"])
         self.assertIn("size", bad_arg["result"]["content"][0]["text"])
+
+    def test_spatial_selection_must_match_target_file(self) -> None:
+        co_path = (EXAMPLES_DIR / "co_on_pt111.vasp").resolve()
+        other_path = (EXAMPLES_DIR / "fcc_cu_bulk.cif").resolve()
+
+        def _call(name: str, arguments: dict) -> dict:
+            resp = handle_rpc_request(
+                {"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+            )
+            assert resp is not None
+            return resp["result"]
+
+        with tempfile.TemporaryDirectory(prefix="atmos_mcp_sel_") as td, patch.object(Path, "home", return_value=Path(td)):
+            sel_file = Path(td) / ".atmos" / "spatial_selection.json"
+            sel_file.parent.mkdir(parents=True)
+            style_p = str(Path(td) / "s.style.json")
+
+            def _write_sel(**fields: object) -> None:
+                sel_file.write_text(json.dumps({"indices": [1, 2], **fields}), encoding="utf-8")
+
+            for label, fields, matches in (
+                ("full path, same file", {"file": co_path.name, "path": str(co_path)}, True),
+                ("basename only, same file", {"file": co_path.name}, True),
+                ("full path, other file", {"file": other_path.name, "path": str(other_path)}, False),
+                ("legacy, no source file", {}, False),
+            ):
+                _write_sel(**fields)
+                insp = _call("atmos_inspect", {"path": str(co_path), "check": False, "include_selection": True})
+                self.assertFalse(insp["isError"], label)
+                insp_data = json.loads(insp["content"][0]["text"])
+                patch_res = _call(
+                    "atmos_patch",
+                    {"patches": "@sel.color=#1E7A56", "style_path": style_p, "input_path": str(co_path)},
+                )
+                if matches:
+                    self.assertEqual(insp_data["selection"]["indices"], [1, 2], label)
+                    self.assertNotIn("selection_skipped", insp_data, label)
+                    self.assertFalse(patch_res["isError"], label)
+                    patch_data = json.loads(patch_res["content"][0]["text"])
+                    self.assertEqual(patch_data["atom_overrides"][0]["indices"], [1, 2], label)
+                else:
+                    self.assertNotIn("selection", insp_data, label)
+                    self.assertIn("selection_skipped", insp_data, label)
+                    self.assertTrue(patch_res["isError"], label)
+
+            # Explicit 'selection' always wins over a mismatched GUI file
+            _write_sel(file=other_path.name, path=str(other_path))
+            explicit = _call(
+                "atmos_patch",
+                {"patches": "@sel.color=#1E7A56", "style_path": style_p, "input_path": str(co_path), "selection": [0]},
+            )
+            self.assertFalse(explicit["isError"])
+            self.assertEqual(json.loads(explicit["content"][0]["text"])["atom_overrides"][0]["indices"], [0])
+
+            # query="@sel" with default include_selection=False surfaces selection_skipped
+            q_skip = _call("atmos_inspect", {"path": str(co_path), "check": False, "query": "@sel"})
+            self.assertFalse(q_skip["isError"])
+            q_skip_data = json.loads(q_skip["content"][0]["text"])
+            self.assertIn("selection_skipped", q_skip_data)
+            self.assertEqual(q_skip_data["query"]["count"], 0)
+
+            # Same-basename cross-directory mismatch shows full paths rather than "POSCAR, not POSCAR"
+            dir_a = Path(td) / "dirA"
+            dir_b = Path(td) / "dirB"
+            dir_a.mkdir()
+            dir_b.mkdir()
+            pos_a = dir_a / "POSCAR"
+            pos_b = dir_b / "POSCAR"
+            pos_a.write_text(co_path.read_text(encoding="utf-8"), encoding="utf-8")
+            pos_b.write_text(co_path.read_text(encoding="utf-8"), encoding="utf-8")
+            _write_sel(file="POSCAR", path=str(pos_a))
+            same_name = _call("atmos_inspect", {"path": str(pos_b), "check": False, "include_selection": True})
+            self.assertFalse(same_name["isError"])
+            same_name_data = json.loads(same_name["content"][0]["text"])
+            self.assertIn("dirA", same_name_data["selection_skipped"])
+            self.assertIn("dirB", same_name_data["selection_skipped"])
+
+            # Malformed path in spatial_selection.json must NOT crash unrelated inspect/patch calls
+            _write_sel(file="bad", path="bad\x00path")
+            ok_insp = _call("atmos_inspect", {"path": str(co_path), "check": False, "query": "elem=C"})
+            self.assertFalse(ok_insp["isError"])
+            ok_patch = _call("atmos_patch", {"patches": "bonds.radius=0.14", "style_path": style_p, "input_path": str(co_path)})
+            self.assertFalse(ok_patch["isError"])
 
     def test_install_mcp_print_and_skill_size_budget(self) -> None:
         snippet = build_mcp_config_snippet()

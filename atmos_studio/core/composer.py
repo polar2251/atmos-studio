@@ -14,7 +14,10 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:  # Blender's embedded Python omits Pillow; image functions require host CPython.
+    Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
 
 from atmos_studio.core.diagnostics import diagnose_structure
 from atmos_studio.core.schema import SCHEMA_VERSION, upgrade_legacy_dict, validate_style_dict

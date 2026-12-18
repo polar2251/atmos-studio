@@ -462,12 +462,20 @@ def query_atoms(
             force_norms = None
 
     raw_mags = neutral.get("magmoms")
+    if raw_mags is None:
+        raw_vecs = neutral.get("vectors")
+        if isinstance(raw_vecs, dict):
+            raw_mags = raw_vecs.get("magmoms")
     mag_arr: np.ndarray | None = None
     if raw_mags is not None:
         try:
-            m_arr = np.asarray(raw_mags, dtype=np.float64).reshape(-1)
-            if len(m_arr) >= n:
+            m_arr = np.asarray(raw_mags, dtype=np.float64)
+            # (N,) collinear scalars -> |m|; (N, 3) vectors (incl. promoted [0, 0, m]) -> ||m||.
+            # Never flatten (N, 3) into (3N,): that would read components instead of atoms.
+            if m_arr.ndim == 1 and len(m_arr) >= n:
                 mag_arr = np.abs(m_arr[:n])
+            elif m_arr.ndim == 2 and m_arr.shape[1] == 3 and len(m_arr) >= n:
+                mag_arr = np.linalg.norm(m_arr[:n], axis=1)
         except Exception:
             mag_arr = None
 

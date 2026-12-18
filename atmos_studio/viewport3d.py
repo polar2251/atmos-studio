@@ -4408,6 +4408,189 @@ def render_colorbar_overlay(
             draw.text((tx - tb[0], ty), label, font=font, fill=fg_col)
 
 
+_HBOND_DH_MAX_BY_ELEM: dict[str, float] = {
+    "O": 1.25,
+    "N": 1.25,
+    "F": 1.20,
+    "S": 1.50,
+    "Cl": 1.45,
+}
+_HBOND_ELECTRONEGATIVE = frozenset(_HBOND_DH_MAX_BY_ELEM)
+_HBOND_DH_MAX_A = max(_HBOND_DH_MAX_BY_ELEM.values())
+
+
+def _periodic_cell_or_none(cell: Any, pbc: Any) -> tuple[np.ndarray, tuple[bool, bool, bool]] | None:
+    """Return ``(cell, pbc_flags)`` for a non-degenerate 3x3 lattice with >= 1 periodic axis, else ``None``."""
+    if cell is None:
+        return None
+    try:
+        cv = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+        if pbc is None:
+            flags = [True, True, True]
+        else:
+            flags = [bool(x) for x in np.asarray(pbc, dtype=bool).reshape(-1)]
+    except (TypeError, ValueError):
+        return None
+    if len(flags) == 1:
+        flags = flags * 3
+    if len(flags) != 3 or not any(flags) or not np.all(np.isfinite(cv)) or abs(float(np.linalg.det(cv))) <= 1e-6:
+        return None
+    return cv, (flags[0], flags[1], flags[2])
+
+
+def _neighbor_vectors(
+    pos: np.ndarray,
+    src: list[int],
+    dst: list[int],
+    r_max: float,
+    periodic: tuple[np.ndarray, tuple[bool, bool, bool]] | None = None,
+) -> dict[int, list[tuple[int, np.ndarray]]]:
+    """Map each ``src`` atom to ``(dst atom, displacement dst - src)`` for every partner within ``r_max``.
+
+    Without ``periodic`` only direct (as-stored) displacements are returned. With ``periodic`` the
+    atoms are wrapped along periodic axes and every lattice image within reach is searched (shift range
+    derived from the plane spacings, so triclinic cells are safe), giving true minimum-image vectors.
+    """
+    out: dict[int, list[tuple[int, np.ndarray]]] = {i: [] for i in src}
+    if not src or not dst or r_max <= 0.0:
+        return out
+    base = pos
+    shifts = np.zeros((1, 3), dtype=np.float64)
+    if periodic is not None:
+        cv, flags = periodic
+        inv = np.linalg.inv(cv)
+        frac = pos @ inv
+        axes = [k for k in range(3) if flags[k]]
+        frac[:, axes] -= np.floor(frac[:, axes])
+        base = frac @ cv
+        spacing = 1.0 / np.linalg.norm(inv, axis=0)
+        reach = [int(math.floor(r_max / spacing[k])) + 1 if flags[k] else 0 for k in range(3)]
+        n_grid = np.stack(
+            np.meshgrid(*[np.arange(-m, m + 1) for m in reach], indexing="ij"), axis=-1
+        ).reshape(-1, 3)
+        shifts = n_grid.astype(np.float64) @ cv
+
+    src_arr = np.asarray(src, dtype=np.int64)
+    dst_arr = np.asarray(dst, dtype=np.int64)
+    src_pos = base[src_arr]
+    box_lo = src_pos.min(axis=0) - r_max
+    box_hi = src_pos.max(axis=0) + r_max
+    idx_parts: list[np.ndarray] = []
+    pos_parts: list[np.ndarray] = []
+    for s in shifts:
+        img = base[dst_arr] + s
+        keep = np.all((img >= box_lo) & (img <= box_hi), axis=1)
+        if np.any(keep):
+            idx_parts.append(dst_arr[keep])
+            pos_parts.append(img[keep])
+    if not idx_parts:
+        return out
+    img_idx = np.concatenate(idx_parts)
+    img_pos = np.concatenate(pos_parts)
+
+    cs = max(float(r_max), 0.5)
+    buckets: dict[tuple[int, int, int], list[int]] = defaultdict(list)
+    for row, key in enumerate(np.floor(img_pos / cs).astype(np.int64).tolist()):
+        buckets[(key[0], key[1], key[2])].append(row)
+    r2 = r_max * r_max + 1e-9
+    for i, p_i in zip(src, src_pos):
+        kx, ky, kz = (math.floor(float(c) / cs) for c in p_i)
+        rows = [
+            row
+            for dx in (-1, 0, 1)
+            for dy in (-1, 0, 1)
+            for dz in (-1, 0, 1)
+            for row in buckets.get((kx + dx, ky + dy, kz + dz), ())
+        ]
+        if not rows:
+            continue
+        rows_a = np.asarray(rows, dtype=np.int64)
+        dv = img_pos[rows_a] - p_i
+        d2 = np.einsum("ij,ij->i", dv, dv)
+        hit = (d2 <= r2) & (d2 > 1e-12)
+        out[i].extend((int(img_idx[row]), vec) for row, vec in zip(rows_a[hit].tolist(), dv[hit]))
+    return out
+
+
+def _find_hbond_contacts(
+    symbols: list[str],
+    pos: np.ndarray,
+    cov_set: set[tuple[int, int]],
+    lo: float,
+    hi: float,
+    ghost_start_index: int | None,
+    periodic: tuple[np.ndarray, tuple[bool, bool, bool]] | None,
+    min_angle_deg: float,
+) -> list[tuple[int, int]]:
+    """D-H...A hydrogen bonds; see :func:`find_dashed_contacts`."""
+    n = len(pos)
+    h_idx = [i for i in range(n) if symbols[i] == "H"]
+    en_idx = [i for i in range(n) if symbols[i] in _HBOND_ELECTRONEGATIVE]
+    if not h_idx or not en_idx:
+        return []
+    has_ghost = ghost_start_index is not None and 0 < ghost_start_index < n
+
+    def _same_layer(a: int, b: int) -> bool:
+        return not has_ghost or ((a < ghost_start_index) == (b < ghost_start_index))  # type: ignore[operator]
+
+    cov_adj: dict[int, set[int]] = defaultdict(set)
+    for a, b in cov_set:
+        if a != b and 0 <= a < n and 0 <= b < n:
+            cov_adj[a].add(b)
+            cov_adj[b].add(a)
+
+    dh_near = _neighbor_vectors(pos, h_idx, en_idx, _HBOND_DH_MAX_A, periodic)
+    ha_near = _neighbor_vectors(pos, h_idx, en_idx, hi, None)
+    cos_max = math.cos(math.radians(float(min_angle_deg))) + 1e-9
+    pairs: set[tuple[int, int]] = set()
+    for h in h_idx:
+        cands = [(a, v) for a, v in ha_near[h] if _same_layer(h, a)]
+        if not cands:
+            continue
+        donors = [
+            (d, v)
+            for d, v in dh_near[h]
+            if _same_layer(h, d)
+            and float(np.dot(v, v)) <= (_HBOND_DH_MAX_BY_ELEM.get(symbols[d], 1.25) ** 2 + 1e-9)
+        ]
+        near_d = {d for d, _ in donors}
+        for d in cov_adj.get(h, ()):
+            if d not in near_d and symbols[d] in _HBOND_ELECTRONEGATIVE and _same_layer(h, d):
+                dv = (
+                    minimum_image_vector(pos[h], pos[d], periodic[0], periodic[1])
+                    if periodic is not None
+                    else (pos[d] - pos[h])
+                )
+                if float(np.linalg.norm(dv)) > 1e-6:
+                    donors.append((d, dv))
+        if not donors:
+            continue
+        # 1,2 / 1,3 exclusion: A may not be a covalent parent of H nor bonded to one.
+        parents = {d for d, _ in donors} | cov_adj.get(h, set())
+        excluded = set(parents)
+        for p in parents:
+            excluded |= cov_adj.get(p, set())
+        cands = [(a, v) for a, v in cands if a not in excluded]
+        if not cands:
+            continue
+        v_ha = np.asarray([v for _, v in cands], dtype=np.float64)
+        d_ha = np.linalg.norm(v_ha, axis=1)
+        in_rng = (d_ha >= lo - 1e-6) & (d_ha <= hi + 1e-6)
+        if not np.any(in_rng):
+            continue
+        v_hd = np.asarray([v for _, v in donors], dtype=np.float64)
+        d_hd = np.linalg.norm(v_hd, axis=1)
+        valid_hd = d_hd > 1e-6
+        if not np.any(valid_hd):
+            continue
+        u_hd = v_hd[valid_hd] / d_hd[valid_hd][:, None]
+        cos_dha = (v_ha[in_rng] / d_ha[in_rng][:, None]) @ u_hd.T  # cos(angle D-H...A) per (A, D)
+        ok = np.min(cos_dha, axis=1) <= cos_max
+        for a in np.asarray([a for a, _ in cands])[in_rng][ok].tolist():
+            pairs.add((min(h, a), max(h, a)))
+    return sorted(pairs)
+
+
 def find_dashed_contacts(
     symbols: list[str],
     positions: Any,
@@ -4418,8 +4601,27 @@ def find_dashed_contacts(
     d_max: float = 2.55,
     focal_indices: set[int] | None = None,
     ghost_start_index: int | None = None,
+    *,
+    cell: Any = None,
+    pbc: Any = None,
+    min_angle_deg: float = 120.0,
 ) -> list[tuple[int, int]]:
-    """Detect H-bonds, interface contacts, or distance-ranged pairs using an O(N) spatial hash grid."""
+    """Detect H-bonds, interface contacts, or distance-ranged pairs using an O(N) spatial hash grid.
+
+    ``mode="hbond"`` returns ``(i, j)`` H...A pairs (A in O/N/F/S/Cl) with ``d_min <= |H-A| <= d_max``
+    that satisfy all of:
+
+    * H has an electronegative donor D (O/N/F/S/Cl) within 1.25 A or covalently bonded via
+      ``bond_i``/``bond_j``; with a periodic ``cell``/``pbc`` the D-H search uses minimum images, so
+      molecules split across a cell face still count as donors.
+    * A is not a covalent parent of H nor bonded to one (no 1,2 / 1,3 contacts such as the
+      intramolecular C-H...O in methanol).
+    * angle D-H...A >= ``min_angle_deg`` for at least one donor.
+
+    Dashed pairs are drawn as the direct segment ``positions[i] -> positions[j]`` by every renderer,
+    so the H...A distance is always measured on the stored (non-image) positions: an H-bond reached
+    only through a lattice translation is not returned, which keeps cell-spanning lines out of the view.
+    """
     pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
     n = min(len(symbols), len(pos))
     if n < 2:
@@ -4432,7 +4634,18 @@ def find_dashed_contacts(
             ia, ib = int(a), int(b)
             cov_set.add((min(ia, ib), max(ia, ib)))
 
-    acceptors = {"O", "N", "F", "Cl", "S"}
+    if mode == "hbond":
+        return _find_hbond_contacts(
+            [str(s) for s in symbols[:n]],
+            pos[:n],
+            cov_set,
+            lo,
+            hi,
+            ghost_start_index,
+            _periodic_cell_or_none(cell, pbc),
+            min_angle_deg,
+        )
+
     focal = set(focal_indices or ())
     if mode == "interface" and not focal:
         return []
@@ -4440,9 +4653,6 @@ def find_dashed_contacts(
     cell_size = max(hi, 0.5)
     grid: dict[tuple[int, int, int], list[int]] = defaultdict(list)
     for idx in range(n):
-        sym = symbols[idx]
-        if mode == "hbond" and sym != "H" and sym not in acceptors:
-            continue
         px, py, pz = float(pos[idx, 0]), float(pos[idx, 1]), float(pos[idx, 2])
         key = (
             math.floor(px / cell_size),
@@ -4461,7 +4671,6 @@ def find_dashed_contacts(
                         continue
                     for i in bucket:
                         pi = pos[i]
-                        si = symbols[i]
                         for j in nbr:
                             if j <= i:
                                 continue
@@ -4470,11 +4679,7 @@ def find_dashed_contacts(
                             if ghost_start_index is not None and 0 < ghost_start_index < n:
                                 if (i < ghost_start_index) != (j < ghost_start_index):
                                     continue
-                            if mode == "hbond":
-                                sj = symbols[j]
-                                if not ((si == "H" and sj in acceptors) or (sj == "H" and si in acceptors)):
-                                    continue
-                            elif mode == "interface":
+                            if mode == "interface":
                                 if (i in focal) == (j in focal):
                                     continue
                             dist = float(np.linalg.norm(pos[j] - pi))
