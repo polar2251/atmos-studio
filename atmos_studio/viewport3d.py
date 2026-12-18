@@ -262,6 +262,15 @@ def _hex_to_rgb01(hex_col: str) -> tuple[float, float, float]:
         return (0.75, 0.78, 0.82)
 
 
+# Finish scalars the GL sphere shader reads per instance (``iFinish``), in column order.
+SPHERE_FINISH_KEYS: tuple[str, str, str, str] = ("coat_weight", "coat_roughness", "subsurface_weight", "ao_factor")
+
+
+def _sphere_finish_row(kw: dict[str, Any]) -> tuple[float, float, float, float]:
+    """``iFinish`` instance values from resolved ``resolve_atom_material_kwargs`` output."""
+    return tuple(float(kw[k]) for k in SPHERE_FINISH_KEYS)  # type: ignore[return-value]
+
+
 def _pack_hex_colors_f32(colors: list[str]) -> np.ndarray:
     n = len(colors)
     if n == 0:
@@ -924,6 +933,8 @@ class ViewportScene:
     single_pair_colors: dict[tuple[str, str], str] = field(default_factory=dict)
     atom_metallics: np.ndarray = None  # type: ignore[assignment]
     atom_roughnesses: np.ndarray = None  # type: ignore[assignment]
+    # (n, 4) float32: coat_weight, coat_roughness, subsurface_weight, ao_factor (GL instance cols 12-15).
+    atom_finish_params: np.ndarray = None  # type: ignore[assignment]
     camera_type: str = "ORTHO"
     camera_location: np.ndarray | None = None
     camera_lens: float = 50.0
@@ -1250,6 +1261,7 @@ class ViewportScene:
                 radii = np.full(n_atoms, rad0, dtype=np.float64)
                 atom_metallics = np.full(n_atoms, float(kw0["metallic"]), dtype=np.float64)
                 atom_roughnesses = np.full(n_atoms, float(kw0["roughness"]), dtype=np.float64)
+                atom_finish_params = np.tile(np.asarray(_sphere_finish_row(kw0), dtype=np.float32), (n_atoms, 1))
                 atom_rgb_f32 = np.broadcast_to(np.asarray(rgb0, dtype=np.float32), (n_atoms, 3)).copy()
             elif n_u > 0:
                 sym_to_gid: dict[str, int] = {}
@@ -1259,6 +1271,7 @@ class ViewportScene:
                 rad_lut = np.empty(n_u, dtype=np.float64)
                 met_lut = np.empty(n_u, dtype=np.float64)
                 rgh_lut = np.empty(n_u, dtype=np.float64)
+                fin_lut = np.empty((n_u, 4), dtype=np.float32)
                 rgb_lut = np.empty((n_u, 3), dtype=np.float32)
                 for gid, sym in enumerate(u_syms):
                     sym_to_gid[sym] = gid
@@ -1271,12 +1284,14 @@ class ViewportScene:
                     rad_lut[gid] = rad
                     met_lut[gid] = float(kw["metallic"])
                     rgh_lut[gid] = float(kw["roughness"])
+                    fin_lut[gid] = _sphere_finish_row(kw)
                     rgb_lut[gid] = _hex_to_rgb01(c)
                     _register_sprite_key(sym, sym, c, kw)
                 gids = np.fromiter((sym_to_gid[s] for s in symbols), dtype=np.intp, count=n_atoms)
                 radii = rad_lut[gids]
                 atom_metallics = met_lut[gids]
                 atom_roughnesses = rgh_lut[gids]
+                atom_finish_params = fin_lut[gids]
                 atom_rgb_f32 = rgb_lut[gids]
                 colors = [sym_c[s] for s in symbols]
                 outline_colors = [sym_out[s] for s in symbols]
@@ -1292,6 +1307,7 @@ class ViewportScene:
                 radii = np.empty(0, dtype=np.float64)
                 atom_metallics = np.empty(0, dtype=np.float64)
                 atom_roughnesses = np.empty(0, dtype=np.float64)
+                atom_finish_params = np.empty((0, 4), dtype=np.float32)
                 atom_rgb_f32 = np.empty((0, 3), dtype=np.float32)
         else:
             base_elem_colors: dict[str, str] = {}
@@ -1304,6 +1320,7 @@ class ViewportScene:
             lut_rad: list[float] = []
             lut_met: list[float] = []
             lut_rgh: list[float] = []
+            lut_fin: list[tuple[float, float, float, float]] = []
             lut_rgb: list[tuple[float, float, float]] = []
             gids_list: list[int] = []
             analysis_cols = use_custom_cols and structure_colors_override_site(structure)
@@ -1355,6 +1372,7 @@ class ViewportScene:
                     lut_rad.append(resolve_atom_radius_for_style(sym, style, st_ov or None, sl or None) * eff_scale)
                     lut_met.append(float(kw["metallic"]))
                     lut_rgh.append(float(kw["roughness"]))
+                    lut_fin.append(_sphere_finish_row(kw))
                     lut_rgb.append(_hex_to_rgb01(c))
                 gids_list.append(gid)
 
@@ -1363,6 +1381,7 @@ class ViewportScene:
                 radii = np.asarray(lut_rad, dtype=np.float64)[gids]
                 atom_metallics = np.asarray(lut_met, dtype=np.float64)[gids]
                 atom_roughnesses = np.asarray(lut_rgh, dtype=np.float64)[gids]
+                atom_finish_params = np.asarray(lut_fin, dtype=np.float32)[gids]
                 atom_rgb_f32 = np.asarray(lut_rgb, dtype=np.float32)[gids]
                 colors = [lut_c[g] for g in gids_list]
                 outline_colors = [lut_out[g] for g in gids_list]
@@ -1378,6 +1397,7 @@ class ViewportScene:
                 radii = np.empty(0, dtype=np.float64)
                 atom_metallics = np.empty(0, dtype=np.float64)
                 atom_roughnesses = np.empty(0, dtype=np.float64)
+                atom_finish_params = np.empty((0, 4), dtype=np.float32)
                 atom_rgb_f32 = np.empty((0, 3), dtype=np.float32)
 
         raw_r_scales = structure.get("radius_scales")
@@ -1745,6 +1765,7 @@ class ViewportScene:
             single_pair_colors=single_pair_colors,
             atom_metallics=atom_metallics,
             atom_roughnesses=atom_roughnesses,
+            atom_finish_params=atom_finish_params,
             camera_type=str(cam_cfg.get("type", "ORTHO")).upper(),
             camera_lens=max(1.0, float(cam_cfg.get("lens", 50.0))),
             camera_sensor_fit=str(cam_cfg.get("sensor_fit", "AUTO")).upper(),

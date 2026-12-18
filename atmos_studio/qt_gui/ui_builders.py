@@ -92,6 +92,7 @@ from atmos_studio.core.color_by import COLOR_BY_COLORMAPS
 from atmos_studio.core.pipeline import PipelineStep
 from atmos_studio.core.semantic_query import query_atoms
 from atmos_studio.core.topology import BondRules
+from atmos_studio.finishes import FINISHES
 from atmos_studio.core import (
     build_bug_report_payload,
     DEFAULT_ISO_ALPHA,
@@ -4280,7 +4281,7 @@ class UiBuildersMixin:
 
         lay.addWidget(HairlineDivider())
 
-        # ---- Material Finish (5 real shaded spheres lit by live Key Light) ----
+        # ---- Material Finish (ATMOS + Classic shaded spheres lit by live Key Light) ----
         lay.addWidget(self._reg_scale(SectionHeader("Finish")))
         self.combo_texture = FinishSpherePicker()
         self.combo_texture.setToolTip("Surface material finish for Cycles render & GL preview")
@@ -5311,7 +5312,7 @@ class UiBuildersMixin:
         self.combo_sel_atom_material = StyledComboBox()
         self.combo_sel_atom_material.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_sel_atom_material.setMinimumContentsLength(4)
-        self.combo_sel_atom_material.addItems(["Default", "Studio", "Chalk", "Flat", "Metallic", "Glossy"])
+        self.combo_sel_atom_material.addItems(["Default", *(spec.title for spec in FINISHES.values())])
         self.combo_sel_atom_material.setToolTip("Override surface finish for selected atom(s) only")
         self.combo_sel_atom_material.currentTextChanged.connect(self._on_sel_atom_material_changed)
         aa_grid.addWidget(self.combo_sel_atom_material, 1, 1, 1, 2)

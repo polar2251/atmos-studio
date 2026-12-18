@@ -57,7 +57,6 @@ from atmos_studio.core import (
     is_volumetric_file,
     JOURNAL_PRESETS,
     load_volumetric_grid,
-    MATERIAL_FINISH_PRESETS,
     resolve_iso_style_params,
     resolve_vector_field_from_structure,
     SchemaValidationError,
@@ -67,10 +66,17 @@ from atmos_studio.core import (
     validate_view_dict,
 )
 from atmos_studio.elements import (
-    ATOM_MATERIAL_PRESETS,
+    bake_material_finish_names,
     normalize_atom_style_name,
     resolve_element_color,
     resolve_style_light_sources,
+)
+from atmos_studio.finishes import (
+    DEFAULT_FINISH,
+    FINISHES,
+    apply_finish_to_material_dict,
+    identify_finish_from_material,
+    normalize_finish_key,
 )
 from atmos_studio.qt_gui.gl_viewport import VIEWPORT_TOOLS
 from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
@@ -101,6 +107,24 @@ def _win_attr(name: str, default: Any) -> Any:
 
 class SceneControllerMixin:
     """Structure inspection, viewport scene building, camera, selection, lighting, DoF, and trajectory mixin."""
+
+    def _current_finish_key(self) -> str:
+        """Canonical key of the scene-wide finish picked in the Finish Gallery (``studio`` if unknown)."""
+        return normalize_finish_key(self.combo_texture.currentText()) or DEFAULT_FINISH
+
+    def _select_finish(self, name: str, *, emit: bool = True) -> bool:
+        """Pick a finish by key, label, or title; ``False`` when ``name`` is not a known finish."""
+        idx = self.combo_texture.findText(str(name or ""))
+        if idx < 0:
+            return False
+        if not emit:
+            self.combo_texture.blockSignals(True)
+        try:
+            self.combo_texture.setCurrentIndex(idx)
+        finally:
+            if not emit:
+                self.combo_texture.blockSignals(False)
+        return True
 
     def _select_style_value(self, style_val: str) -> None:
         val = str(style_val or "").strip()
@@ -151,6 +175,11 @@ class SceneControllerMixin:
         """Synchronize GUI controls (polyhedra, lights, cell, bonds, background, samples) from ``style_dict``."""
         if not isinstance(style_dict, dict):
             return
+        baked_finish = identify_finish_from_material(style_dict.get("material"))
+        if baked_finish:
+            self._select_finish(baked_finish, emit=False)
+        elif is_explicit_style:
+            self._select_finish(DEFAULT_FINISH, emit=False)
         poly_cfg = style_dict.get("polyhedra")
         if isinstance(poly_cfg, dict):
             self.chk_polyhedra.blockSignals(True)
@@ -1531,18 +1560,14 @@ class SceneControllerMixin:
                 poly_cfg = data.setdefault("polyhedra", {})
                 if isinstance(poly_cfg, dict):
                     poly_cfg["alpha"] = poly_a
-        fin = self.combo_texture.currentText().strip().lower()
-        fin_overrides = MATERIAL_FINISH_PRESETS.get(fin)
-        if fin_overrides:
-            mat = data.setdefault("material", {})
-            mat.update(fin_overrides)
-            for sub_key in ("metal", "nonmetal"):
-                if isinstance(mat.get(sub_key), dict):
-                    for k, v in fin_overrides.items():
-                        if k != "ao_factor":
-                            mat[sub_key][k] = v
+        fin = self._current_finish_key()
+        if fin != DEFAULT_FINISH:
+            data["material"] = apply_finish_to_material_dict(data.get("material"), fin)
+        elif identify_finish_from_material(data.get("material")) not in (None, DEFAULT_FINISH):
+            data["material"] = apply_finish_to_material_dict(data.get("material"), DEFAULT_FINISH, force=True)
         if self._ai_style_overrides:
             _deep_merge_dict(data, self._ai_style_overrides)
+            bake_material_finish_names(data.get("material"))
         if pal_name and pal_name != "jmol" and isinstance(data.get("elements"), dict):
             data["elements"]["color_palette"] = pal_name
             if not self._custom_element_colors:
@@ -1899,7 +1924,7 @@ class SceneControllerMixin:
             res_h=self._res_h,
             dark_backdrop=self._is_dark_backdrop(),
             structure_summary=self._structure_summary,
-            material_finish=self.combo_texture.currentText().strip().lower(),
+            material_finish=self._current_finish_key(),
             backdrop_mode=self.backdrop_mode,
         )
         if self.canvas_stack.currentWidget() is not self.viewport:
@@ -3599,7 +3624,7 @@ class SceneControllerMixin:
                 res_h=self._res_h,
                 dark_backdrop=self._is_dark_backdrop(),
                 structure_summary=self._structure_summary,
-                material_finish=self.combo_texture.currentText().strip().lower(),
+                material_finish=self._current_finish_key(),
                 backdrop_mode=self.backdrop_mode,
             )
             if trigger_preview:
@@ -4540,14 +4565,7 @@ class SceneControllerMixin:
             return
         sel = sorted(self._selected_atoms)
         st_labels = {"": "Default", "vdw": "Space-Filling", "ball_stick": "Ball & Stick", "licorice": "Licorice"}
-        mat_labels = {
-            "": "Default",
-            "studio": "Studio",
-            "chalk": "Chalk",
-            "flat": "Flat",
-            "metallic": "Metallic",
-            "glossy": "Glossy",
-        }
+        mat_labels = {"": "Default", **{k: s.title for k, s in FINISHES.items()}}
 
         cur_st_lbl = "Default"
         cur_mat_lbl = "Default"
@@ -4557,7 +4575,7 @@ class SceneControllerMixin:
             st_vals = {self._custom_atom_styles.get(i, "") for i in sel}
             if len(st_vals) == 1:
                 cur_st_lbl = st_labels.get(next(iter(st_vals)), "Default")
-            mat_vals = {self._custom_atom_materials.get(i, "") for i in sel}
+            mat_vals = {normalize_finish_key(self._custom_atom_materials.get(i, "")) for i in sel}
             if len(mat_vals) == 1:
                 cur_mat_lbl = mat_labels.get(next(iter(mat_vals)), "Default")
             col_vals = {self._custom_atom_colors.get(i, "") for i in sel}
@@ -4610,10 +4628,10 @@ class SceneControllerMixin:
             self._flash_status("Select atoms first to apply per-atom Material")
             self._refresh_atom_appearance_ui()
             return
-        mat_low = str(text or "").strip().lower()
+        fin_key = normalize_finish_key(text)
         for idx in self._selected_atoms:
-            if mat_low in ATOM_MATERIAL_PRESETS:
-                self._custom_atom_materials[int(idx)] = mat_low
+            if fin_key:
+                self._custom_atom_materials[int(idx)] = fin_key
             else:
                 self._custom_atom_materials.pop(int(idx), None)
         self._refresh_atom_appearance_ui()

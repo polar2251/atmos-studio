@@ -17,6 +17,8 @@ from typing import Any
 import zipfile
 from pathlib import Path
 
+from atmos_studio.finishes import DEFAULT_FINISH, FINISH_KEYS, apply_finish_to_material_dict, normalize_finish_key
+
 BLENDER_DOWNLOAD_URL = "https://www.blender.org/download/"
 _PYSIDE6_INSTALL_GUIDANCE = (
     "ATMOS Desktop GUI requires PySide6 and PyOpenGL. "
@@ -578,17 +580,9 @@ def cmd_render(args: argparse.Namespace) -> int:
 
         tex_name = getattr(args, "texture", None)
         if tex_name:
-            from atmos_studio.core.config import MATERIAL_FINISH_PRESETS
-
-            fin_overrides = MATERIAL_FINISH_PRESETS.get(str(tex_name).lower())
-            if fin_overrides:
-                mat = style_dict.setdefault("material", {})
-                mat.update(fin_overrides)
-                for sub_key in ("metal", "nonmetal"):
-                    if isinstance(mat.get(sub_key), dict):
-                        for k_fin, v_fin in fin_overrides.items():
-                            if k_fin != "ao_factor":
-                                mat[sub_key][k_fin] = v_fin
+            fin_key = normalize_finish_key(tex_name)
+            if fin_key and fin_key != DEFAULT_FINISH:
+                style_dict["material"] = apply_finish_to_material_dict(style_dict.get("material"), fin_key)
                 style_dirty = True
 
         palette_name = getattr(args, "palette", None)
@@ -845,16 +839,32 @@ def cmd_render(args: argparse.Namespace) -> int:
                     payload["atom_colors"] = cur_ac
                     payload_dirty = True
             if atom_mat_specs:
+                from atmos_studio.elements import bake_material_finish_names
+                from atmos_studio.finishes import FINISH_KEYS, normalize_finish_key
+
                 by_el, by_idx = parse_atom_spec_assignments(atom_mat_specs, num_atoms=n_at)
                 if by_el:
                     by_el_mat = style_dict.setdefault("material", {}).setdefault("by_element", {})
                     for el_k, val_m in by_el.items():
-                        by_el_mat[el_k] = val_m.lower()
+                        norm_m = normalize_finish_key(val_m)
+                        if not norm_m:
+                            raise ValueError(
+                                f"Unknown --atom-material finish {val_m!r} for {el_k}; "
+                                f"expected one of {', '.join(FINISH_KEYS)}"
+                            )
+                        by_el_mat[el_k] = norm_m
+                    bake_material_finish_names(style_dict["material"])
                     style_dirty = True
                 if by_idx:
                     cur_am = _expand_per_atom_list(payload.get("atom_materials"))
                     for idx_k, val_m in by_idx.items():
-                        cur_am[idx_k] = val_m.lower()
+                        norm_m = normalize_finish_key(val_m)
+                        if not norm_m:
+                            raise ValueError(
+                                f"Unknown --atom-material finish {val_m!r} for atom {idx_k}; "
+                                f"expected one of {', '.join(FINISH_KEYS)}"
+                            )
+                        cur_am[idx_k] = norm_m
                     payload["atom_materials"] = cur_am
                     payload_dirty = True
             if atom_style_specs:
@@ -1442,6 +1452,7 @@ def _stage_addon_bundle(target_dir: Path) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(_find_addon_init(), target_dir / "__init__.py")
     shutil.copy2(pkg / "elements.py", target_dir / "elements.py")
+    shutil.copy2(pkg / "finishes.py", target_dir / "finishes.py")
     shutil.copy2(pkg / "scene_builder.py", target_dir / "scene_builder.py")
     schema_py = pkg / "core" / "schema.py"
     if schema_py.is_file():
@@ -2067,6 +2078,7 @@ def _standalone_add_data_entries(pkg: Path, root: Path, sep: str = os.pathsep) -
         f"{pkg / 'addon' / 'atmos_studio' / '__init__.py'}{sep}atmos_studio/addon/atmos_studio",
         f"{pkg / 'scene_builder.py'}{sep}atmos_studio",
         f"{pkg / 'elements.py'}{sep}atmos_studio",
+        f"{pkg / 'finishes.py'}{sep}atmos_studio",
         f"{pkg / '__init__.py'}{sep}atmos_studio",
     ]
     if (pkg / "core" / "schema.py").is_file():
@@ -3092,10 +3104,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ren.add_argument(
         "--texture",
-        type=str.lower,
-        choices=["studio", "chalk", "flat", "metallic", "glossy"],
+        type=lambda v: normalize_finish_key(v) or str(v).lower(),
+        choices=list(FINISH_KEYS),
         default=None,
-        help="Surface material finish preset",
+        help="Surface material finish preset (atmos_signature = Satin metal + Porcelain nonmetal)",
     )
     p_ren.add_argument(
         "--atom-color",
@@ -3109,7 +3121,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         default=None,
         metavar="SPEC",
-        help="Override material finish per element or atom index (studio|chalk|flat|metallic|glossy), e.g. C=glossy 0=chalk",
+        help="Override material finish per element or atom index (studio|chalk|flat|metallic|glossy|atmos_porcelain|atmos_mist|atmos_satin|atmos_signature), e.g. Pt=atmos_satin C=atmos_porcelain 0=chalk",
     )
     p_ren.add_argument(
         "--atom-style-override",

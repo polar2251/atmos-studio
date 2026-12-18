@@ -8,6 +8,7 @@ from typing import Any, Callable
 from PySide6.QtCore import (
     Property,
     QEasingCurve,
+    QEvent,
     QPointF,
     QPropertyAnimation,
     QRectF,
@@ -22,6 +23,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QImage,
     QKeyEvent,
     QLinearGradient,
     QMouseEvent,
@@ -49,9 +51,12 @@ from PySide6.QtWidgets import (
     QStyleOptionComboBox,
     QStyleOptionSpinBox,
     QStylePainter,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
+
+from atmos_studio.finishes import FINISHES, normalize_finish_key, render_finish_preview
 
 from .theme import PALETTE, normalize_ui_scale
 
@@ -2177,80 +2182,127 @@ class DocumentPillButton(QPushButton):
 
 
 class FinishSpherePicker(QWidget):
-    """5 real material finish spheres (Studio, Chalk, Flat, Metallic, Glossy) lit by live Key Light."""
+    """Finish Gallery: ATMOS finishes on top, classic finishes below, shaded like the GL viewport.
+
+    Items follow ``finishes.FINISHES`` order (classic first, so "Studio" stays index 0). Text APIs
+    accept keys, labels, and titles ("atmos_porcelain", "Porcelain", "ATMOS Porcelain").
+    """
 
     currentTextChanged = Signal(str)
 
-    _FINISH_SPECS = (
-        ("Studio", 0.08, 0.35),
-        ("Chalk", 0.00, 0.88),
-        ("Flat", 0.00, 1.00),
-        ("Metallic", 0.80, 0.18),
-        ("Glossy", 0.08, 0.08),
-    )
+    _ROWS: tuple[tuple[str, str], ...] = (("atmos", "ATMOS"), ("classic", "Classic"))
+    _HEADER_H = 14.0
+    _ROW_H = 52.0
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._items = [spec[0] for spec in self._FINISH_SPECS]
+        self._specs = list(FINISHES.values())
         self._index: int = 0
         self._hover_idx: int = -1
         self._ui_scale: float = 1.0
         self._lx, self._ly, self._lz = key_light_direction_cam(
             DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
         )
+        self._sphere_cache: dict[tuple[str, int], QImage] = {}
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(76)
+        self.setFixedHeight(self._total_height())
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def _total_height(self) -> int:
+        return round(len(self._ROWS) * (self._HEADER_H + self._ROW_H) * self._ui_scale) + 4
 
     def set_ui_scale(self, scale: float) -> None:
         self._ui_scale = normalize_ui_scale(scale)
-        self.setFixedHeight(max(62, round(76 * self._ui_scale)))
+        self._sphere_cache.clear()
+        self.setFixedHeight(self._total_height())
         self.updateGeometry()
         self.update()
 
     def set_light_direction(self, azimuth_deg: float, elevation_deg: float) -> None:
         self._lx, self._ly, self._lz = key_light_direction_cam(azimuth_deg, elevation_deg)
+        self._sphere_cache.clear()
         self.update()
 
+    def minimumSizeHint(self) -> QSize:
+        return QSize(round(5 * 46 * self._ui_scale), self._total_height())
+
+    def sizeHint(self) -> QSize:
+        return QSize(round(300 * self._ui_scale), self._total_height())
+
     def count(self) -> int:
-        return len(self._items)
+        return len(self._specs)
 
     def itemText(self, index: int) -> str:
-        if 0 <= index < len(self._items):
-            return self._items[index]
-        return ""
+        return self._specs[index].title if 0 <= index < len(self._specs) else ""
 
     def findText(self, text: str) -> int:
-        low = str(text).strip().lower()
-        for i, name in enumerate(self._items):
-            if name.lower() == low:
-                return i
-        return -1
+        key = normalize_finish_key(text)
+        return next((i for i, spec in enumerate(self._specs) if spec.key == key), -1)
 
     def currentIndex(self) -> int:
         return self._index
 
+    def currentKey(self) -> str:
+        return self._specs[self._index].key
+
     def setCurrentIndex(self, index: int) -> None:
-        if 0 <= index < len(self._items) and index != self._index:
+        if 0 <= index < len(self._specs) and index != self._index:
             self._index = index
             self.update()
-            self.currentTextChanged.emit(self._items[index])
+            self.currentTextChanged.emit(self._specs[index].title)
 
     def currentText(self) -> str:
-        return self._items[self._index]
+        return self._specs[self._index].title
 
     def setCurrentText(self, text: str) -> None:
         idx = self.findText(text)
         if idx >= 0:
             self.setCurrentIndex(idx)
 
-    def _hit_index(self, x: float) -> int:
-        n = len(self._items)
-        return max(0, min(n - 1, int(x / max(1.0, self.width() / n))))
+    def _cells(self) -> list[tuple[int, QRectF, QPointF, float]]:
+        """``(item_index, cell_rect, sphere_center, sphere_radius)`` for every visible sphere."""
+        s = self._ui_scale
+        out: list[tuple[int, QRectF, QPointF, float]] = []
+        top = 0.0
+        for group, _title in self._ROWS:
+            members = [i for i, spec in enumerate(self._specs) if spec.group == group]
+            cell_w = float(self.width()) / max(1, len(members))
+            row_top = top + self._HEADER_H * s
+            radius = min(15.0 * s, cell_w * 0.30)
+            for col, idx in enumerate(members):
+                rect = QRectF(col * cell_w, row_top, cell_w, self._ROW_H * s)
+                out.append((idx, rect, QPointF(rect.center().x(), row_top + 3.0 * s + radius), radius))
+            top = row_top + self._ROW_H * s
+        return out
+
+    def _hit_index(self, pos: QPointF) -> int:
+        return next((idx for idx, rect, _c, _r in self._cells() if rect.contains(pos)), -1)
+
+    def _sphere_image(self, key: str, diameter_px: int) -> QImage:
+        ck = (key, diameter_px)
+        img = self._sphere_cache.get(ck)
+        if img is None:
+            raw = render_finish_preview(key, diameter_px, light_dir=(self._lx, self._ly, self._lz)).tobytes()
+            # copy() detaches the image from ``raw``, which QImage does not own.
+            img = QImage(raw, diameter_px, diameter_px, 4 * diameter_px, QImage.Format.Format_RGBA8888).copy()
+            self._sphere_cache[ck] = img
+        return img
+
+    def event(self, event: Any) -> bool:
+        if event.type() == QEvent.Type.ToolTip:
+            pos = QPointF(event.pos())
+            hit = next(((idx, rect) for idx, rect, _c, _r in self._cells() if rect.contains(pos)), None)
+            if hit is not None:
+                idx, rect = hit
+                QToolTip.showText(event.globalPos(), self._specs[idx].tooltip, self, rect.toRect())
+            else:
+                QToolTip.hideText()
+            return True
+        return super().event(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        idx = self._hit_index(float(event.position().x()))
+        idx = self._hit_index(event.position())
         if idx != self._hover_idx:
             self._hover_idx = idx
             self.update()
@@ -2263,11 +2315,9 @@ class FinishSpherePicker(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            idx = self._hit_index(float(event.position().x()))
-            if idx != self._index:
-                self._index = idx
-                self.update()
-                self.currentTextChanged.emit(self._items[idx])
+            idx = self._hit_index(event.position())
+            if idx >= 0:
+                self.setCurrentIndex(idx)
             event.accept()
             return
         super().mousePressEvent(event)
@@ -2275,74 +2325,53 @@ class FinishSpherePicker(QWidget):
     def paintEvent(self, _event: Any) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        n = len(self._FINISH_SPECS)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         s = self._ui_scale
-        cell_w = float(self.width()) / n
-        sph_r = min(21.0 * s, cell_w * 0.35)
-        cy = 25.0 * s
+        dpr = max(1.0, float(self.devicePixelRatioF()))
 
-        f = _px_font(self.font(), max(10, round(12 * s)), QFont.Weight.Normal)
+        header_font = _px_font(self.font(), max(8, round(9 * s)), QFont.Weight.DemiBold)
+        header_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.8 * s)
+        p.setFont(header_font)
+        p.setPen(QColor(PALETTE["text_muted"]))
+        top = 0.0
+        for _group, title in self._ROWS:
+            p.drawText(
+                QRectF(4.0 * s, top, self.width() - 8.0 * s, self._HEADER_H * s),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                title.upper(),
+            )
+            top += (self._HEADER_H + self._ROW_H) * s
 
-        for i, (name, metallic, rough) in enumerate(self._FINISH_SPECS):
-            cx = (i + 0.5) * cell_w
-            selected = i == self._index
-            hovered = i == self._hover_idx
+        label_font = _px_font(self.font(), max(9, round(11 * s)), QFont.Weight.Normal)
+        for idx, rect, center, radius in self._cells():
+            spec = self._specs[idx]
+            selected = idx == self._index
+            hovered = idx == self._hover_idx
 
             if hovered and not selected:
                 p.setPen(QPen(QColor(104, 198, 193, 145), 1.15))
                 p.setBrush(QColor(82, 155, 151, 48))
-                p.drawRoundedRect(QRectF(i * cell_w + 2.0, 1.0, cell_w - 4.0, self.height() - 2.0), 8.0 * s, 8.0 * s)
+                p.drawRoundedRect(rect.adjusted(2.0, 0.5, -2.0, -0.5), 8.0 * s, 8.0 * s)
 
-            # Match ATMOS roughness/metallic material character
-            fx = cx + self._lx * sph_r * 0.55
-            fy = cy - self._ly * sph_r * 0.55
-            grad = QRadialGradient(QPointF(cx, cy), sph_r * 1.12, QPointF(fx, fy))
-            if name == "Flat":
-                grad.setColorAt(0.0, QColor("#7EA9A7"))
-                grad.setColorAt(0.75, QColor("#5F8D8B"))
-                grad.setColorAt(1.0, QColor("#4A7371"))
-            elif name == "Chalk":
-                grad.setColorAt(0.0, QColor("#DCE4EA"))
-                grad.setColorAt(0.55, QColor("#9FAAB3"))
-                grad.setColorAt(1.0, QColor("#4B5560"))
-            elif name == "Metallic":
-                grad.setColorAt(0.0, QColor("#FFFFFF"))
-                grad.setColorAt(0.24, QColor("#B9C7D4"))
-                grad.setColorAt(0.62, QColor("#485766"))
-                grad.setColorAt(1.0, QColor("#171E26"))
-            elif name == "Glossy":
-                grad.setColorAt(0.0, QColor("#FFFFFF"))
-                grad.setColorAt(0.16, QColor("#678394"))
-                grad.setColorAt(0.58, QColor("#24313D"))
-                grad.setColorAt(1.0, QColor("#0F151B"))
-            else:  # Studio
-                grad.setColorAt(0.0, QColor("#E4ECF2"))
-                grad.setColorAt(0.35, QColor("#8D9DA9"))
-                grad.setColorAt(0.78, QColor("#3D4B57"))
-                grad.setColorAt(1.0, QColor("#1B222A"))
+            diameter_px = max(8, round(2.0 * radius * dpr))
+            p.drawImage(
+                QRectF(center.x() - radius, center.y() - radius, 2.0 * radius, 2.0 * radius),
+                self._sphere_image(spec.key, diameter_px),
+            )
 
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(grad))
-            p.drawEllipse(QPointF(cx, cy), sph_r, sph_r)
-
-            # Sharp specular dot for glossy/metallic
-            if rough < 0.25:
-                p.setBrush(QColor(255, 255, 255, 210 if name == "Glossy" else 170))
-                p.drawEllipse(QPointF(fx, fy), sph_r * (0.16 if name == "Glossy" else 0.24), sph_r * (0.12 if name == "Glossy" else 0.18))
-
-            # Active ring
             if selected:
                 p.setPen(QPen(QColor(PALETTE["accent"]), 1.8))
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawEllipse(QPointF(cx, cy), sph_r + 2.6 * s, sph_r + 2.6 * s)
+                p.drawEllipse(center, radius + 2.6 * s, radius + 2.6 * s)
 
-            f.setWeight(QFont.Weight.DemiBold if selected else QFont.Weight.Normal)
-            p.setFont(f)
+            label_font.setWeight(QFont.Weight.DemiBold if selected else QFont.Weight.Normal)
+            p.setFont(label_font)
             p.setPen(QColor("#FFFFFF" if (selected or hovered) else PALETTE["text_muted"]))
+            label_top = center.y() + radius + 4.0 * s
             p.drawText(
-                QRectF(i * cell_w, cy + sph_r + 4.0 * s, cell_w, 18.0 * s),
+                QRectF(rect.left(), label_top, rect.width(), rect.bottom() - label_top),
                 Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
-                name,
+                spec.label,
             )
 
 

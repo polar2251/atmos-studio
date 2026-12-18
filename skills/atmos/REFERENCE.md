@@ -29,9 +29,9 @@ Validates `.style.json` and `.view.json` files (or glob patterns) against strict
 |---|---|
 | `--style` | Built-in (`default`, `studio`, `matte`, `ball_and_stick`) or path to custom `.style.json`. |
 | `--atom-style` | `vdw` (Bondi/Mantina/Alvarez Van der Waals space-filling, `bonds=none`), `ball-and-stick` (`table` bonds), `licorice` (`0.45x` + `table` bonds). |
-| `--texture` | Surface finish: `studio`, `chalk`, `flat`, `metallic`, `glossy`. |
+| `--texture` | Surface finish: `studio`, `chalk`, `flat`, `metallic`, `glossy`, `atmos_porcelain`, `atmos_mist`, `atmos_satin`, `atmos_signature` (Satin on metals, Porcelain on non-metals). Non-classic finishes are baked into `style.material` scalars, so saved styles stay `style.v1`. |
 | `--atom-color SPEC [...]` | Override per-element or per-atom colors, e.g. `Pt=#D0D0E0 0,1=#FF5500` or `0-3=#AABBCC`. |
-| `--atom-material SPEC [...]` | Override per-element or per-atom finish (`studio\|chalk\|flat\|metallic\|glossy`), e.g. `C=glossy 0=chalk`. |
+| `--atom-material SPEC [...]` | Override per-element or per-atom finish (`studio\|chalk\|flat\|metallic\|glossy\|atmos_porcelain\|atmos_mist\|atmos_satin\|atmos_signature`), e.g. `C=glossy 0=chalk`. |
 | `--atom-style-override SPEC [...]` | Override per-element or per-atom display style (`vdw\|ball-and-stick\|licorice\|default`), e.g. `100,101=ball-and-stick`. Hybrid `vdw` + `ball-and-stick` keeps adsorbate–surface bonds while suppressing `vdw–vdw` bulk bonds. |
 | `--radius-scale FLOAT` | Continuous sphere radius multiplier (`0.3..2.0`). |
 | `--bonds` / `--bond-color` | Bonds: `table` \| `auto` \| `none` (`auto` detects metal–adsorbate coordination without custom `cutoffs`). Color: `style` \| `single` \| `bicolor`. |

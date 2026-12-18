@@ -30,6 +30,7 @@ from atmos_studio.core.document import AnchorIndex, probes_to_dicts
 from atmos_studio.core.pipeline import pipeline_to_dicts
 from atmos_studio.core.schema import upgrade_legacy_dict, validate_style_dict, validate_view_dict
 from atmos_studio.core.topology import BondRules
+from atmos_studio.finishes import DEFAULT_FINISH, FINISHES, identify_finish_from_material
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _BACKDROP_LABELS = {"dark": "Dark", "white": "White", "transparent": "Transparent", "image": "Custom Image..."}
@@ -106,6 +107,7 @@ class ProjectRestore:
     source_path: Path
     style_ref: tuple[str, str] | None
     warnings: list[str] = field(default_factory=list)
+    finish: str = DEFAULT_FINISH
 
 
 @dataclass(frozen=True)
@@ -216,6 +218,8 @@ class ProjectControllerMixin:
             source_path=source_path,
             style_ref=_style_ref_origin(project, ppath),
             warnings=list(warnings),
+            # The saved style already carries the baked finish; "studio" renders it unchanged.
+            finish=identify_finish_from_material(style.get("material")) or DEFAULT_FINISH,
         )
         if hasattr(self, "entry_type_map"):
             self.entry_type_map.setText(type_map or "")
@@ -355,6 +359,7 @@ class ProjectControllerMixin:
             "vmin": "" if cfg.vmin is None else repr(float(cfg.vmin)),
             "vmax": "" if cfg.vmax is None else repr(float(cfg.vmax)),
         }
+        snap["texture"] = FINISHES[restore.finish].title
         snap["probes"] = copy.deepcopy(project["probes"])
         snap["pipeline"] = pipeline_to_dicts(self.doc.pipeline) if hasattr(self, "doc") else []
         snap["selected_atoms"] = []

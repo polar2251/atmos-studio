@@ -12,6 +12,8 @@ from urllib.parse import quote
 
 import numpy as np
 
+from atmos_studio.finishes import DEFAULT_FINISH, FINISHES
+
 JOURNAL_PRESETS: dict[str, tuple[int, int, int]] = {
     "1400×1400": (1400, 1400, 300),
     "700×700": (700, 700, 300),
@@ -126,37 +128,11 @@ def embed_png_dpi(png_path: Path, dpi: int = 300) -> bool:
         return False
 
 
+# Scene-wide finish overrides written onto ``style['material']`` (``studio`` keeps the style's own
+# material). Pairing finishes also need ``metal``/``nonmetal`` profiles: bake them with
+# ``atmos_studio.finishes.apply_finish_to_material_dict`` rather than merging these values directly.
 MATERIAL_FINISH_PRESETS: dict[str, dict[str, float]] = {
-    "studio": {},
-    "chalk": {
-        "roughness": 0.88,
-        "specular": 0.12,
-        "metallic": 0.0,
-        "coat_weight": 0.0,
-        "ao_factor": 0.35,
-    },
-    "flat": {
-        "roughness": 1.0,
-        "specular": 0.0,
-        "metallic": 0.0,
-        "coat_weight": 0.0,
-        "ao_factor": 0.0,
-    },
-    "metallic": {
-        "roughness": 0.18,
-        "specular": 0.85,
-        "metallic": 0.80,
-        "coat_weight": 0.25,
-        "ao_factor": 0.20,
-    },
-    "glossy": {
-        "roughness": 0.08,
-        "specular": 0.90,
-        "metallic": 0.08,
-        "coat_weight": 0.70,
-        "coat_roughness": 0.05,
-        "ao_factor": 0.10,
-    },
+    k: ({} if k == DEFAULT_FINISH else dict(s.params)) for k, s in FINISHES.items()
 }
 
 

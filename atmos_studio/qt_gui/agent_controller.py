@@ -85,10 +85,10 @@ from atmos_studio.core import (
 )
 from atmos_studio.core.color_by import normalize_scope
 from atmos_studio.elements import (
-    ATOM_MATERIAL_PRESETS,
     normalize_atom_style_name,
     resolve_style_light_sources,
 )
+from atmos_studio.finishes import normalize_finish_key
 from atmos_studio.viewport3d import normalize_annotations_list
 from atmos_studio.qt_gui.state_history import _deep_merge_dict
 from atmos_studio.qt_gui.widgets import WrappingChoiceButton
@@ -2386,9 +2386,9 @@ class AgentControllerMixin:
                             except (TypeError, ValueError):
                                 continue
                             if n_sc_disp is None or 0 <= idx_k < n_sc_disp:
-                                m_low = str(v_m or "").strip().lower()
-                                if m_low and m_low != "default":
-                                    self._custom_atom_materials[idx_k] = m_low
+                                m_key = normalize_finish_key(v_m)
+                                if m_key:
+                                    self._custom_atom_materials[idx_k] = m_key
                                 else:
                                     self._custom_atom_materials.pop(idx_k, None)
                     raw_col_ov = act.get("atom_color_overrides") or act.get("atom_colors")
@@ -2422,7 +2422,7 @@ class AgentControllerMixin:
                             if "bonds" not in act:
                                 self.combo_bonds.setCurrentText("none" if "van der waals" in as_low else ("table" if "licorice" in as_low else "style"))
                     if "texture" in act:
-                        self._set_combo_case_insensitive(self.combo_texture, str(act["texture"]))
+                        self._select_finish(str(act["texture"]))
                     if "scale" in act:
                         sc_atom = max(0.3, min(2.0, float(act["scale"])))
                         sv = max(30, min(200, int(round(sc_atom * 100.0))))
@@ -3040,23 +3040,24 @@ class AgentControllerMixin:
                             except Exception:
                                 continue
                             if n_sc is None or 0 <= idx_k < n_sc:
-                                m_low = str(m_val or "").strip().lower()
-                                if m_low and m_low != "default":
-                                    self._custom_atom_materials[idx_k] = m_low
+                                m_key = normalize_finish_key(m_val)
+                                if m_key:
+                                    self._custom_atom_materials[idx_k] = m_key
                                 else:
                                     self._custom_atom_materials.pop(idx_k, None)
                                 need_rebuild = True
                     has_m_target, m_targets = self._resolve_action_target_atoms(act)
                     fin_spec = str(act.get("finish") or act.get("preset") or act.get("material") or "").strip().lower()
                     if fin_spec:
+                        fin_key = normalize_finish_key(fin_spec)
                         if has_m_target:
                             for idx_t in m_targets:
-                                if fin_spec in ATOM_MATERIAL_PRESETS:
-                                    self._custom_atom_materials[idx_t] = fin_spec
+                                if fin_key:
+                                    self._custom_atom_materials[idx_t] = fin_key
                                 elif fin_spec in ("default", "reset", "clear"):
                                     self._custom_atom_materials.pop(idx_t, None)
                             need_rebuild = True
-                        elif self._set_combo_case_insensitive(self.combo_texture, fin_spec):
+                        elif self._select_finish(fin_spec):
                             need_rebuild = True
                     applied += 1
 

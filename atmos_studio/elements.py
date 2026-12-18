@@ -7,8 +7,26 @@ Python and Blender's embedded Python interpreter.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
+
+try:
+    from . import finishes as _finishes
+except ImportError:
+    # Blender runs ``scene_builder.py`` as a script and loads this file by path; load the sibling too.
+    import importlib.util
+
+    _finishes_path = Path(__file__).with_name("finishes.py").resolve()
+    _finishes = sys.modules.get("_atmos_finishes")  # type: ignore[assignment]
+    _cached_file = getattr(_finishes, "__file__", None) if _finishes is not None else None
+    if _finishes is None or not _cached_file or Path(_cached_file).resolve() != _finishes_path:
+        _fin_spec = importlib.util.spec_from_file_location("_atmos_finishes", str(_finishes_path))
+        if _fin_spec is None or _fin_spec.loader is None:
+            raise
+        _finishes = importlib.util.module_from_spec(_fin_spec)
+        sys.modules["_atmos_finishes"] = _finishes
+        _fin_spec.loader.exec_module(_finishes)
 
 VIEW_PRESETS: tuple[str, ...] = ("iso", "side-oblique", "a", "b", "c", "a*", "b*", "c*")
 
@@ -268,61 +286,11 @@ def classify_dropped_file(path: Path) -> str:
     return "structure"
 
 
-ATOM_MATERIAL_PRESETS: dict[str, dict[str, float]] = {
-    "studio": {
-        "roughness": 0.35,
-        "specular": 0.4,
-        "metallic": 0.0,
-        "subsurface_weight": 0.0,
-        "coat_weight": 0.0,
-        "ao_factor": 0.0,
-    },
-    "chalk": {
-        "roughness": 0.88,
-        "specular": 0.12,
-        "metallic": 0.0,
-        "subsurface_weight": 0.0,
-        "coat_weight": 0.0,
-        "ao_factor": 0.35,
-    },
-    "flat": {
-        "roughness": 1.0,
-        "specular": 0.0,
-        "metallic": 0.0,
-        "subsurface_weight": 0.0,
-        "coat_weight": 0.0,
-        "ao_factor": 0.0,
-    },
-    "metallic": {
-        "roughness": 0.18,
-        "specular": 0.85,
-        "metallic": 0.80,
-        "subsurface_weight": 0.0,
-        "coat_weight": 0.25,
-        "ao_factor": 0.20,
-    },
-    "glossy": {
-        "roughness": 0.08,
-        "specular": 0.90,
-        "metallic": 0.08,
-        "subsurface_weight": 0.0,
-        "coat_weight": 0.70,
-        "coat_roughness": 0.05,
-        "ao_factor": 0.10,
-    },
-}
+# Per-atom / per-element finish values (all nine scalars), derived from ``finishes.FINISHES``.
+# A pairing finish (``atmos_signature``) is resolved per element in ``resolve_atom_material_kwargs``.
+ATOM_MATERIAL_PRESETS: dict[str, dict[str, float]] = {k: dict(s.params) for k, s in _finishes.FINISHES.items()}
 
-_MATERIAL_KEYS = (
-    "roughness",
-    "specular",
-    "metallic",
-    "subsurface_weight",
-    "subsurface_scale",
-    "coat_weight",
-    "coat_roughness",
-    "ao_factor",
-    "ao_distance",
-)
+_MATERIAL_KEYS = _finishes.MATERIAL_KEYS
 
 _MATERIAL_DEFAULTS: dict[str, float] = {
     "roughness": 0.35,
@@ -388,8 +356,8 @@ def resolve_atom_material_kwargs(
         mat_cfg = {}
     merged: dict[str, float] = {k: float(mat_cfg.get(k, _MATERIAL_DEFAULTS[k])) for k in _MATERIAL_KEYS}
 
-    profile_key = "metal" if elem in METAL_ELEMENTS else "nonmetal"
-    profile = mat_cfg.get(profile_key)
+    is_metal = elem in METAL_ELEMENTS
+    profile = mat_cfg.get("metal" if is_metal else "nonmetal")
     if isinstance(profile, dict):
         for k in _MATERIAL_KEYS:
             if k in profile:
@@ -397,11 +365,9 @@ def resolve_atom_material_kwargs(
 
     def _apply_spec(spec: Any) -> None:
         if isinstance(spec, str):
-            preset = ATOM_MATERIAL_PRESETS.get(spec.strip().lower())
-            if preset:
-                for k, v in preset.items():
-                    if k in merged:
-                        merged[k] = float(v)
+            fin_key = _finishes.normalize_finish_key(spec)
+            if fin_key:
+                merged.update(_finishes.finish_params(fin_key, is_metal=is_metal))
         elif isinstance(spec, dict):
             preset_name = spec.get("preset") or spec.get("finish")
             if isinstance(preset_name, str):
@@ -423,6 +389,75 @@ def resolve_atom_material_kwargs(
         _apply_spec(atom_override)
 
     return merged
+
+
+def _bake_profile_dict(spec: dict[str, Any], *, is_metal: bool, allow_schema_enum: bool = True) -> dict[str, Any]:
+    baked: dict[str, Any] = {}
+    for name_key in ("preset", "finish"):
+        fin_key = _finishes.normalize_finish_key(spec.get(name_key)) if spec.get(name_key) else ""
+        if allow_schema_enum and fin_key in _finishes.SCHEMA_FINISH_PRESETS:
+            baked[name_key] = fin_key
+        elif fin_key:
+            baked.update(_finishes.finish_params(fin_key, is_metal=is_metal))
+    baked.update({k: v for k, v in spec.items() if k not in ("preset", "finish")})
+    return baked
+
+
+def bake_material_finish_names(mat: Any, *, site_elements: dict[str, str] | None = None) -> Any:
+    """Replace finish names outside the ``style.v1`` enum with their nine scalars.
+
+    Covers top-level ``preset``/``finish``, ``metal``/``nonmetal`` profiles, and ``by_element`` /
+    ``by_site`` entries. ``{"Pt": "atmos_satin"}`` becomes ``{"Pt": {<nine scalars>}}``; a pairing
+    finish resolves by element metal class (using ``site_elements`` when provided for ``by_site``).
+    Mutates and returns ``mat``.
+    """
+    if not isinstance(mat, dict):
+        return mat
+    for name_key in ("preset", "finish"):
+        raw = mat.get(name_key)
+        if raw is not None:
+            fin_key = _finishes.normalize_finish_key(raw)
+            mat.pop(name_key, None)
+            if fin_key:
+                applied = _finishes.apply_finish_to_material_dict(mat, fin_key)
+                mat.clear()
+                mat.update(applied)
+    for sub_key, is_metal in (("metal", True), ("nonmetal", False)):
+        sub = mat.get(sub_key)
+        if isinstance(sub, str):
+            fin_key = _finishes.normalize_finish_key(sub)
+            if fin_key:
+                mat[sub_key] = _finishes.finish_params(fin_key, is_metal=is_metal)
+        elif isinstance(sub, dict):
+            mat[sub_key] = _bake_profile_dict(sub, is_metal=is_metal, allow_schema_enum=False)
+    for map_key in ("by_element", "by_site"):
+        entries = mat.get(map_key)
+        if not isinstance(entries, dict):
+            continue
+        for target, spec in list(entries.items()):
+            t_str = str(target)
+            if map_key == "by_element":
+                is_metal = t_str in METAL_ELEMENTS
+            else:
+                el = (site_elements or {}).get(t_str, "")
+                if not el:
+                    prefix = ""
+                    for ch in t_str:
+                        if ch.isalpha():
+                            prefix += ch
+                        else:
+                            break
+                    el = prefix.capitalize() if prefix else ""
+                is_metal = el in METAL_ELEMENTS
+            if isinstance(spec, str):
+                fin_key = _finishes.normalize_finish_key(spec)
+                if fin_key in _finishes.SCHEMA_FINISH_PRESETS:
+                    entries[target] = fin_key
+                elif fin_key:
+                    entries[target] = _finishes.finish_params(fin_key, is_metal=is_metal)
+            elif isinstance(spec, dict):
+                entries[target] = _bake_profile_dict(spec, is_metal=is_metal, allow_schema_enum=True)
+    return mat
 
 
 def structure_colors_override_site(structure: Any) -> bool:
