@@ -1990,9 +1990,14 @@ class _ViewportOverlay(QWidget):
             painter.setFont(lbl_font)
             painter.setPen(fg_col)
             tx = gx0 + bar_w + 7.0 * sc
-            for frac_y, lbl in ((0.0, t_hi), (0.5, t_mid), (1.0, t_lo)):
-                ty = gy0 + frac_y * bar_h - fm.height() * 0.5
-                painter.drawText(QRectF(tx, ty, tick_w + 4.0, fm.height() + 2.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, lbl)
+            lbl_h = fm.height() + 2.0
+            tick_specs = (
+                (gy0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, t_hi),
+                (gy0 + 0.5 * bar_h - 0.5 * lbl_h, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, t_mid),
+                (gy0 + bar_h - lbl_h, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, t_lo),
+            )
+            for ty, align, lbl in tick_specs:
+                painter.drawText(QRectF(tx, ty, tick_w + 4.0, lbl_h), align, lbl)
         finally:
             painter.restore()
 
@@ -4840,6 +4845,7 @@ class AtomicGLViewport(QOpenGLWidget):
         from atmos_studio.viewport3d import (
             render_annotations_overlay,
             render_atom_labels_and_selection_overlay,
+            render_colorbar_overlay,
             render_legend_overlay,
             render_reference_axes_overlay,
             render_scale_bar_overlay,
@@ -4885,6 +4891,17 @@ class AtomicGLViewport(QOpenGLWidget):
                     ph,
                     dark_backdrop=dark_bg,
                     legend_pos=getattr(sc, "legend_pos", (0.03, 0.03)),
+                )
+            if getattr(sc, "colormap_info", None) is not None:
+                cm_i = sc.colormap_info
+                cm_title = str(cm_i[3]) if len(cm_i) >= 4 and cm_i[3] else "Z (Å)"
+                render_colorbar_overlay(
+                    out,
+                    str(cm_i[0]),
+                    float(cm_i[1]),
+                    float(cm_i[2]),
+                    title=cm_title,
+                    dark_backdrop=dark_bg,
                 )
             if self.backdrop_mode == "dark":
                 out = composite_rgba_background(out, (14, 18, 22, 255))

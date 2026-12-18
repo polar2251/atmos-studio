@@ -520,6 +520,36 @@ class TestColorByGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
+    def test_cycles_preview_snapshot_composites_colorbar(self) -> None:
+        from PIL import Image
+        import numpy as np
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+
+        cu_cif = REPO_ROOT / "examples" / "fcc_cu_bulk.cif"
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        win._preview_worker.request = lambda payload: None  # type: ignore[method-assign]
+        try:
+            win.open_path(str(cu_cif))
+            self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None))
+            win.combo_color_by.setCurrentIndex(win.combo_color_by.findData("z"))
+            win.combo_z_colormap.setCurrentText("plasma")
+            self.app.processEvents()
+            self.assertIsNotNone(win._vp_scene.colormap_info)
+
+            # Simulate an unbaked Cycles preview RGBA frame on the viewport
+            blank = Image.new("RGBA", (640, 480), (14, 18, 22, 255))
+            win.viewport._blender_pil = blank
+            win.viewport._preview_has_baked_overlays = False
+            snap_with = win.viewport.render_snapshot_pil()
+            # Clear colormap_info and compare right-side colorbar region
+            win.viewport.scene.colormap_info = None
+            snap_without = win.viewport.render_snapshot_pil()
+            diff = np.abs(np.asarray(snap_with, dtype=np.int16) - np.asarray(snap_without, dtype=np.int16))
+            self.assertGreater(int((diff.sum(axis=2) > 20).sum()), 200)
+        finally:
+            win.close()
+            self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

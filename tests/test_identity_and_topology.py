@@ -463,6 +463,50 @@ class TestGuiBoundaryKeepsAtomState(unittest.TestCase):
         self.assertEqual(len(bi), 0)
         self.assertEqual(len(bj), 0)
 
+    def test_trajectory_frame_switch_remaps_permuted_uids(self) -> None:
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+
+        f0 = {
+            "symbols": ["O", "O"],
+            "positions": [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0]],
+            "uids": [10, 20],
+            "image_shifts": [[0, 0, 0], [0, 0, 0]],
+            "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+            "pbc": [True, True, True],
+            "has_cell": True,
+        }
+        f1 = {
+            "symbols": ["O", "O"],
+            "positions": [[3.1, 0.0, 0.0], [0.1, 0.0, 0.0]],
+            "uids": [20, 10],
+            "image_shifts": [[0, 0, 0], [0, 0, 0]],
+            "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+            "pbc": [True, True, True],
+            "has_cell": True,
+        }
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        win._preview_worker.request = lambda payload: None  # type: ignore[method-assign]
+        try:
+            win._trajectory_frames = [dict(f0), dict(f1)]
+            win._trajectory_index = 0
+            win._structure_cache = dict(f0)
+            win._rebuild_viewport(reset_camera=True, trigger_preview=False, record_undo=False)
+            win._selected_atoms = {0}
+            win._selection_order = [0]
+            win._custom_atom_colors[0] = "#2E7D5B"
+            win._light_atom_indices = {0}
+
+            # Scrub to frame 1 where uid=10 moved from index 0 -> index 1
+            win._on_frame_slider_changed(1)
+            self.app.processEvents()
+            self.assertEqual(win._selected_atoms, {1})
+            self.assertEqual(win._selection_order, [1])
+            self.assertEqual(win._custom_atom_colors, {1: "#2E7D5B"})
+            self.assertEqual(win._light_atom_indices, {1})
+        finally:
+            win.close()
+            self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

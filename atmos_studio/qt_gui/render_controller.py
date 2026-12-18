@@ -1069,6 +1069,8 @@ class RenderControllerMixin:
                         or panel_show_axes
                         or panel_labels
                         or panel_show_legend
+                        or bool(panel_struct.get("color_by_colors"))
+                        or bool(panel_struct.get("color_by"))
                     )
                 )
                 if need_panel_vp and panel_struct is not None and panel_style is not None:
@@ -1125,6 +1127,17 @@ class RenderControllerMixin:
                                 vp_p,
                                 img.width,
                                 img.height,
+                                dark_backdrop=dark_bg,
+                            )
+                        if preset != "c" and getattr(vp_p, "colormap_info", None) is not None:
+                            cm_i = vp_p.colormap_info
+                            cm_title = str(cm_i[3]) if len(cm_i) >= 4 and cm_i[3] else "Z (Å)"
+                            render_colorbar_overlay(
+                                img,
+                                str(cm_i[0]),
+                                float(cm_i[1]),
+                                float(cm_i[2]),
+                                title=cm_title,
                                 dark_backdrop=dark_bg,
                             )
                         if preset == "c":

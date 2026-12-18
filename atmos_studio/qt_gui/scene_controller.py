@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from atmos_studio.cli import package_dir, resolve_style_path
-from atmos_studio.convert import remap_atom_values_by_uid, uid_index_mapper
+from atmos_studio.convert import remap_atom_values_by_uid, structure_uids, uid_index_mapper
 from atmos_studio.core.color_by import (
     available_color_by_columns,
     color_by_values,
@@ -4730,15 +4730,20 @@ class SceneControllerMixin:
         if not (0 <= idx < len(self._trajectory_frames)):
             return
         self._trajectory_index = idx
+        prev_struct = self._structure_cache
         frame = dict(self._trajectory_frames[idx])
         self._structure_cache = frame
         syms = frame.get("symbols", [])
         pos = frame.get("positions", [])
         n = len(syms)
-        self._selected_atoms = {i for i in self._selected_atoms if 0 <= i < n}
-        self._selection_order = [i for i in self._selection_order if i in self._selected_atoms]
-        self._light_atom_indices = {i for i in self._light_atom_indices if 0 <= i < n}
-        self._dof_focus_atoms = {i for i in self._dof_focus_atoms if 0 <= i < n}
+        uids_changed = isinstance(prev_struct, dict) and structure_uids(prev_struct) != structure_uids(frame)
+        if uids_changed:
+            self._remap_atom_state_by_uid(prev_struct, frame)
+        else:
+            self._selected_atoms = {i for i in self._selected_atoms if 0 <= i < n}
+            self._selection_order = [i for i in self._selection_order if i in self._selected_atoms]
+            self._light_atom_indices = {i for i in self._light_atom_indices if 0 <= i < n}
+            self._dof_focus_atoms = {i for i in self._dof_focus_atoms if 0 <= i < n}
         self._structure_version += 1
         self._written_struct_version = -1
         self._struct_edit_seq += 1
@@ -4746,13 +4751,13 @@ class SceneControllerMixin:
         self.lbl_frame.setText(f"Frame {idx + 1}/{len(self._trajectory_frames)}")
 
         vp = self._vp_scene
-        if vp is not None and (n != len(vp.positions) or syms != vp.symbols):
+        if vp is not None and (n != len(vp.positions) or syms != vp.symbols or uids_changed):
             if hasattr(self, "_dismiss_atom_popover"):
                 self._dismiss_atom_popover()
         can_fast_path = False
         gs_raw = frame.get("ghost_start_index")
         color_by_on = self._color_by_column() != "none"
-        if vp is not None and len(pos) == n and n == len(vp.positions) and syms == vp.symbols:
+        if not uids_changed and vp is not None and len(pos) == n and n == len(vp.positions) and syms == vp.symbols:
             raw_sl = frame.get("site_labels")
             sl_norm = [str(x) for x in raw_sl] if (isinstance(raw_sl, list) and len(raw_sl) == n) else [""] * n
             gs_norm = int(gs_raw) if gs_raw is not None else None

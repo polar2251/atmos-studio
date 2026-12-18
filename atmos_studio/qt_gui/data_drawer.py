@@ -809,7 +809,7 @@ class DataDrawer(QFrame):
         hh = self.probes_view.horizontalHeader()
         hh.setStretchLastSection(False)
         hh.setSectionResizeMode(PROBE_COL_ATOMS, QHeaderView.ResizeMode.Stretch)
-        for col, width in ((PROBE_COL_LABEL, 140), (PROBE_COL_TYPE, 78), (PROBE_COL_VALUE, 92), (PROBE_COL_UNIT, 44), (PROBE_COL_PIN, 40), (PROBE_COL_DELETE, 30)):
+        for col, width in ((PROBE_COL_LABEL, 140), (PROBE_COL_TYPE, 78), (PROBE_COL_VALUE, 92), (PROBE_COL_UNIT, 54), (PROBE_COL_PIN, 48), (PROBE_COL_DELETE, 30)):
             hh.resizeSection(col, width)
         self.probes_view.clicked.connect(self._on_probe_clicked)
         v.addWidget(self.probes_view, 1)
