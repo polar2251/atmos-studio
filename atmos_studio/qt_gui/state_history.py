@@ -22,6 +22,7 @@ from atmos_studio.core import (
     validate_style_dict,
     validate_view_dict,
 )
+from atmos_studio.core.document import probes_to_dicts
 from atmos_studio.qt_gui.gl_viewport import normalize_viewport_quality
 from atmos_studio.qt_gui.theme import normalize_ui_scale
 from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
@@ -569,7 +570,7 @@ class StateHistoryMixin:
             "z_depth_fade": bool(self.chk_z_depth_fade.isChecked()) if hasattr(self, "chk_z_depth_fade") else False,
             "slice_mode": self.combo_slice_mode.currentText() if hasattr(self, "combo_slice_mode") else "none",
             "slice_depth": int(self.slider_slice_depth.value()) if hasattr(self, "slider_slice_depth") else 100,
-            "z_colormap": self.combo_z_colormap.currentText() if hasattr(self, "combo_z_colormap") else "none",
+            "color_by": self._color_by_state(),
             "backdrop": self.combo_backdrop.currentText(),
             "save_bg": self.combo_save_bg.currentText(),
             "resolution": [int(self._res_w), int(self._res_h), int(self._target_dpi)],
@@ -582,6 +583,7 @@ class StateHistoryMixin:
             "fade_unselected": bool(self.chk_fade_unselected.isChecked()),
             "show_selection_outline": bool(self.chk_selection_outline.isChecked()),
             "light_atoms": sorted(self._light_atom_indices),
+            "style_light_entries": copy.deepcopy(getattr(self, "_style_light_entries", [])),
             "light_color": self._light_custom_color,
             "light_power": int(self.slider_light_power.value()),
             "light_halo": int(self.slider_light_halo.value()),
@@ -611,6 +613,7 @@ class StateHistoryMixin:
             "iso_norm_vol": bool(self.chk_iso_norm_vol.isChecked()) if hasattr(self, "chk_iso_norm_vol") else True,
             "iso_style_extra": copy.deepcopy(getattr(self, "_iso_style_extra", {})),
             "annotations": copy.deepcopy(self._annotations),
+            "probes": probes_to_dicts(self.doc.probes) if hasattr(self, "doc") else [],
             "key_light_azimuth": self._key_light_azimuth,
             "key_light_elevation": self._key_light_elevation,
             "boundary_bounds": [
@@ -683,6 +686,11 @@ class StateHistoryMixin:
                 self.combo_slice_mode,
                 self.slider_slice_depth,
                 self.combo_z_colormap,
+                self.combo_color_by,
+                self.combo_color_by_scope,
+                self.chk_color_by_global,
+                self.edit_color_by_min,
+                self.edit_color_by_max,
                 self.combo_resolution,
                 self.spin_samples,
                 self.combo_backdrop,
@@ -801,7 +809,10 @@ class StateHistoryMixin:
             self.combo_slice_mode.setCurrentText(str(snap.get("slice_mode", "none")))
             self.slider_slice_depth.setValue(int(snap.get("slice_depth", 100)))
             self.lbl_slice_depth.setText(f"{self.slider_slice_depth.value()}%")
-            self.combo_z_colormap.setCurrentText(str(snap.get("z_colormap", "none")))
+            if isinstance(snap.get("color_by"), dict):
+                self._set_color_by_state(snap["color_by"])
+            else:
+                self._apply_legacy_z_colormap(str(snap.get("z_colormap", "none")))
             rp_val = str(snap.get("resolution_preset", "")).strip()
             if rp_val and self.combo_resolution.findText(rp_val) >= 0:
                 self.combo_resolution.setCurrentText(rp_val)
@@ -856,6 +867,8 @@ class StateHistoryMixin:
             self._selected_atoms = {int(i) for i in snap.get("selected_atoms", [])}
             self._selection_order = [int(i) for i in snap.get("selection_order", [])]
             self._light_atom_indices = {int(i) for i in snap.get("light_atoms", [])}
+            if "style_light_entries" in snap and isinstance(snap.get("style_light_entries"), list):
+                self._style_light_entries = copy.deepcopy(snap["style_light_entries"])
             self._light_custom_color = str(snap.get("light_color", ""))
             self._dof_focus_atoms = {int(i) for i in snap.get("dof_focus_atoms", [])}
             self._custom_element_colors = dict(snap.get("custom_element_colors", {}))
@@ -915,6 +928,8 @@ class StateHistoryMixin:
                     self._extract_isosurfaces_into_cache(refresh_vp=False)
             raw_ann = snap.get("annotations")
             self._annotations = copy.deepcopy(raw_ann) if isinstance(raw_ann, list) else []
+            if hasattr(self, "doc"):
+                self.doc.load_probes(snap.get("probes", []))
             kl_az = snap.get("key_light_azimuth")
             kl_el = snap.get("key_light_elevation")
             self._key_light_azimuth = float(kl_az) if kl_az is not None else None

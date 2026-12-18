@@ -440,6 +440,17 @@ def structure_colors_override_site(structure: Any) -> bool:
     return isinstance(zc, str) and zc.strip().lower() not in ("", "none")
 
 
+def structure_color_by_colors(structure: Any) -> list[Any] | None:
+    """Return ``structure['color_by_colors']`` when it is a valid N-length list, else ``None``."""
+    if not isinstance(structure, dict):
+        return None
+    raw = structure.get("color_by_colors")
+    n = len(structure.get("symbols", []) or [])
+    if isinstance(raw, list) and n > 0 and len(raw) == n and any(raw):
+        return raw
+    return None
+
+
 def resolve_atom_color_source(
     index: int,
     site_label: str,
@@ -449,15 +460,20 @@ def resolve_atom_color_source(
     site_colors: dict[str, Any],
     analysis_colors: bool,
     n_atoms: int,
+    color_by_colors: list[Any] | None = None,
 ) -> str | None:
     """Explicit color for atom ``index`` (``None`` = use the element color).
 
-    Precedence: per-atom ``atom_colors`` > analysis ``colors`` (when ``analysis_colors``) >
-    style ``site_colors`` > static per-atom ``colors``. ``colors`` must be N-length or ``None``.
+    Precedence: per-atom ``atom_colors`` > ``color_by_colors`` (property coloring; ``None`` entries
+    are outside its scope) > legacy analysis ``colors`` (when ``analysis_colors``) > style
+    ``site_colors`` > static per-atom ``colors``. ``colors``/``color_by_colors`` must be N-length or ``None``.
     """
     ov = resolve_per_atom_override(atom_colors, index, n_atoms) if atom_colors else None
     if ov:
         return str(ov)
+    cb = color_by_colors[index] if color_by_colors is not None else None
+    if cb:
+        return str(cb)
     raw = colors[index] if colors is not None else None
     if analysis_colors and raw:
         return str(raw)

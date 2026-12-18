@@ -573,6 +573,7 @@ _DIFF_STATE_KEYS: tuple[str, ...] = (
     "z_depth_fade",
     "slice_mode",
     "z_colormap",
+    "color_by",
     "resolution",
     "samples",
     "annotations",
@@ -584,6 +585,9 @@ _DIFF_STATE_KEYS: tuple[str, ...] = (
 
 
 def _format_diff_val(val: Any) -> str:
+    if isinstance(val, dict) and "column" in val and "cmap" in val:  # Color-by-Property state
+        col = str(val.get("column") or "none")
+        return col if col == "none" else f"{col} ({val.get('cmap')})"
     if isinstance(val, (list, set, dict, tuple)):
         if isinstance(val, tuple):
             return "×".join(str(x) for x in val)

@@ -2314,7 +2314,10 @@ class TestQtGui(unittest.TestCase):
                 self.app.processEvents()
                 self.assertEqual(win._structure_cache["ghost_start_index"], 4)
                 self.assertEqual(win._structure_cache["dashed_bonds"], [[1, 2], [5, 6]])
-                self.assertEqual(win._structure_cache["colors"][4:], ["#CBD5E1"] * 4)
+                # Ghost overlays stay outside the color_by scope (None -> fall through to ghost tint).
+                cb_cols = win._structure_cache["color_by_colors"]
+                self.assertTrue(all(c is not None for c in cb_cols[:4]))
+                self.assertEqual(cb_cols[4:], [None] * 4)
                 self.assertIsNotNone(win._vp_scene.colormap_info)
                 eff_hb = win._effective_cfg_for_cli(win._collect_config())
                 hb_payload = json.loads(Path(eff_hb.input_path).read_text(encoding="utf-8"))

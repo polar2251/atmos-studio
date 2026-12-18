@@ -19,6 +19,7 @@ from PySide6.QtGui import (
     QContextMenuEvent,
     QFont,
     QFontMetrics,
+    QFontMetricsF,
     QImage,
     QPainter,
     QPainterPath,
@@ -1899,6 +1900,9 @@ class _ViewportOverlay(QWidget):
                 hx0, hy0, hw, hh = vp._hud_bounds()
                 self._paint_legend(painter, scene, hx0, hy0, hw, hh, hud_dark_bg, sc)
 
+            if getattr(scene, "colormap_info", None) is not None:
+                self._paint_colorbar(painter, scene, fx0, fy0, fw, fh, hud_dark_bg, sc)
+
             if scene.show_scale_bar:
                 self._paint_scale_bar(painter, scene, fx0, fy0, fw, fh, px_per_a, hud_dark_bg, sc)
 
@@ -1913,6 +1917,89 @@ class _ViewportOverlay(QWidget):
 
         if not for_export and vp.box_select_rect is not None:
             self._paint_box_select(painter, vp.box_select_rect)
+
+    @staticmethod
+    def _paint_colorbar(
+        painter: QPainter,
+        scene: ViewportScene,
+        fx0: float,
+        fy0: float,
+        fw: float,
+        fh: float,
+        dark_bg: bool,
+        sc: float,
+    ) -> None:
+        info = getattr(scene, "colormap_info", None)
+        if not info or len(info) < 3:
+            return
+        from PySide6.QtGui import QLinearGradient
+        from atmos_studio.core.color_by import colormap_hex_array, format_colorbar_tick
+
+        cmap_name = str(info[0])
+        lo_v = float(info[1])
+        hi_v = float(info[2])
+        title = str(info[3]) if len(info) >= 4 and info[3] else "Z (Å)"
+
+        bar_w = max(10.0, 13.0 * sc)
+        bar_h = max(84.0, min(180.0 * sc, fh * 0.34))
+        pad = 10.0 * sc
+        lbl_font = QFont()
+        lbl_font.setPixelSize(max(10, int(round(11.0 * sc))))
+        title_font = QFont(lbl_font)
+        title_font.setWeight(QFont.Weight.DemiBold)
+        fm = QFontMetricsF(lbl_font)
+        fm_t = QFontMetricsF(title_font)
+
+        mid_v = 0.5 * (lo_v + hi_v)
+        t_hi = format_colorbar_tick(hi_v, lo_v, hi_v)
+        t_mid = format_colorbar_tick(mid_v, lo_v, hi_v)
+        t_lo = format_colorbar_tick(lo_v, lo_v, hi_v)
+        tick_w = max(fm.horizontalAdvance(t_hi), fm.horizontalAdvance(t_mid), fm.horizontalAdvance(t_lo))
+        title_w = fm_t.horizontalAdvance(title)
+        title_h = fm_t.height()
+
+        box_w = max(title_w, bar_w + 8.0 * sc + tick_w) + 2.0 * pad
+        box_h = title_h + 6.0 * sc + bar_h + 2.0 * pad
+        bx0 = fx0 + fw - box_w - 14.0 * sc
+        by0 = fy0 + max(48.0 * sc, (fh - box_h) * 0.5)
+
+        painter.save()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            bg_col = QColor(18, 24, 30, 206) if dark_bg else QColor(248, 250, 252, 224)
+            bd_col = QColor(51, 65, 79, 230) if dark_bg else QColor(148, 163, 184, 210)
+            fg_col = QColor(235, 242, 246, 240) if dark_bg else QColor(15, 23, 42, 240)
+            painter.setBrush(bg_col)
+            painter.setPen(QPen(bd_col, 1.0))
+            painter.drawRoundedRect(QRectF(bx0, by0, box_w, box_h), 7.0 * sc, 7.0 * sc)
+
+            painter.setFont(title_font)
+            painter.setPen(fg_col)
+            painter.drawText(QRectF(bx0 + pad, by0 + pad * 0.75, box_w - 2.0 * pad, title_h + 2.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
+
+            gx0 = bx0 + pad
+            gy0 = by0 + pad * 0.75 + title_h + 6.0 * sc
+            grad = QLinearGradient(gx0, gy0 + bar_h, gx0, gy0)
+            stops = colormap_hex_array(cmap_name, np.linspace(0.0, 1.0, 9))
+            for k, hx in enumerate(stops):
+                grad.setColorAt(k / float(len(stops) - 1), QColor(hx))
+            painter.setBrush(grad)
+            painter.setPen(QPen(bd_col, 0.8))
+            painter.drawRoundedRect(QRectF(gx0, gy0, bar_w, bar_h), 3.0 * sc, 3.0 * sc)
+
+            painter.setFont(lbl_font)
+            painter.setPen(fg_col)
+            tx = gx0 + bar_w + 7.0 * sc
+            lbl_h = fm.height() + 2.0
+            tick_specs = (
+                (gy0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, t_hi),
+                (gy0 + 0.5 * bar_h - 0.5 * lbl_h, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, t_mid),
+                (gy0 + bar_h - lbl_h, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, t_lo),
+            )
+            for ty, align, lbl in tick_specs:
+                painter.drawText(QRectF(tx, ty, tick_w + 4.0, lbl_h), align, lbl)
+        finally:
+            painter.restore()
 
     @staticmethod
     def _paint_box_select(painter: QPainter, box: QRectF) -> None:
@@ -4758,6 +4845,7 @@ class AtomicGLViewport(QOpenGLWidget):
         from atmos_studio.viewport3d import (
             render_annotations_overlay,
             render_atom_labels_and_selection_overlay,
+            render_colorbar_overlay,
             render_legend_overlay,
             render_reference_axes_overlay,
             render_scale_bar_overlay,
@@ -4803,6 +4891,17 @@ class AtomicGLViewport(QOpenGLWidget):
                     ph,
                     dark_backdrop=dark_bg,
                     legend_pos=getattr(sc, "legend_pos", (0.03, 0.03)),
+                )
+            if getattr(sc, "colormap_info", None) is not None:
+                cm_i = sc.colormap_info
+                cm_title = str(cm_i[3]) if len(cm_i) >= 4 and cm_i[3] else "Z (Å)"
+                render_colorbar_overlay(
+                    out,
+                    str(cm_i[0]),
+                    float(cm_i[1]),
+                    float(cm_i[2]),
+                    title=cm_title,
+                    dark_backdrop=dark_bg,
                 )
             if self.backdrop_mode == "dark":
                 out = composite_rgba_background(out, (14, 18, 22, 255))

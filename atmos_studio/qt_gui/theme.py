@@ -1159,6 +1159,163 @@ QTableView#AtomCoordTable QTableCornerButton::section {{
     border: none;
 }}
 
+QFrame#DataDrawer {{
+    background-color: {PALETTE["panel"]};
+    border: none;
+    border-top: 1px solid {PALETTE["border_subtle"]};
+}}
+
+QFrame#DataDrawerBar, QStackedWidget#DataDrawerBody {{
+    background-color: {PALETTE["panel"]};
+    border: none;
+}}
+
+QPushButton#DrawerTabPill {{
+    background-color: {PALETTE["panel"]};
+    color: {PALETTE["text_muted"]};
+    border: 1px solid {PALETTE["panel"]};
+    border-radius: 10px;
+    padding: 1px 10px;
+    min-height: 18px;
+    font-size: {t["font_micro"]}px;
+    font-weight: 600;
+}}
+
+QPushButton#DrawerTabPill:hover {{
+    background-color: {PALETTE["surface"]};
+    border: 1px solid {PALETTE["surface"]};
+    color: {PALETTE["text"]};
+}}
+
+QPushButton#DrawerTabPill:checked {{
+    background-color: {PALETTE["card"]};
+    border: 1px solid {PALETTE["border_accent"]};
+    color: {PALETTE["accent_text"]};
+}}
+
+QToolButton#DrawerChevron {{
+    background-color: {PALETTE["panel"]};
+    color: {PALETTE["text_muted"]};
+    border: none;
+    padding: 2px;
+}}
+
+QToolButton#DrawerChevron:hover {{
+    background-color: {PALETTE["surface"]};
+}}
+
+QLabel#DrawerHint {{
+    background-color: transparent;
+    color: {PALETTE["text_disabled"]};
+    font-size: {t["font_micro"]}px;
+}}
+
+QLineEdit#DrawerFilter {{
+    background-color: {PALETTE["well"]};
+    color: {PALETTE["text"]};
+    border: 1px solid {PALETTE["border_subtle"]};
+    border-radius: 5px;
+    padding: 2px 8px;
+    min-height: 20px;
+    font-size: {t["font_control"]}px;
+}}
+
+QLineEdit#DrawerFilter:focus {{
+    border: 1px solid {PALETTE["border_accent"]};
+}}
+
+QLineEdit#DrawerFilter[invalid="true"] {{
+    border: 1px solid {PALETTE["danger"]};
+}}
+
+QLabel#DrawerBadge {{
+    background-color: {PALETTE["card"]};
+    color: {PALETTE["accent_text"]};
+    border: 1px solid {PALETTE["border_accent"]};
+    border-radius: 9px;
+    padding: 1px 8px;
+    font-size: {t["font_micro"]}px;
+    font-weight: 600;
+}}
+
+QLabel#DrawerError {{
+    background-color: transparent;
+    color: {PALETTE["danger"]};
+    font-size: {t["font_micro"]}px;
+}}
+
+QPushButton#DrawerAction, QPushButton#DrawerSegment {{
+    background-color: {PALETTE["card"]};
+    color: {PALETTE["text"]};
+    border: 1px solid {PALETTE["border_subtle"]};
+    border-radius: 5px;
+    padding: 2px 10px;
+    min-height: 20px;
+    font-size: {t["font_micro"]}px;
+}}
+
+QPushButton#DrawerAction:hover, QPushButton#DrawerSegment:hover {{
+    background-color: {PALETTE["surface_hover"]};
+    border: 1px solid {PALETTE["border_strong"]};
+}}
+
+QPushButton#DrawerAction:disabled, QPushButton#DrawerSegment:disabled {{
+    background-color: {PALETTE["panel"]};
+    color: {PALETTE["text_disabled"]};
+    border: 1px solid {PALETTE["border_subtle"]};
+}}
+
+QPushButton#DrawerSegment:checked {{
+    background-color: {PALETTE["accent"]};
+    color: #FFFFFF;
+    border: 1px solid {PALETTE["accent"]};
+}}
+
+QTableView#DataDrawerTable {{
+    background-color: {PALETTE["well"]};
+    alternate-background-color: #131A20;
+    color: {PALETTE["text"]};
+    border: 1px solid {PALETTE["border_subtle"]};
+    border-radius: 6px;
+    outline: 0px;
+    font-size: {t["font_control"]}px;
+    selection-background-color: {PALETTE["hover_band_strong"]};
+    selection-color: #FFFFFF;
+}}
+
+QTableView#DataDrawerTable::item {{
+    padding: 0px 6px;
+}}
+
+QTableView#DataDrawerTable::item:hover {{
+    background-color: {PALETTE["hover_band"]};
+}}
+
+QTableView#DataDrawerTable::item:selected {{
+    background-color: {PALETTE["hover_band_strong"]};
+    color: #FFFFFF;
+}}
+
+QTableView#DataDrawerTable QHeaderView::section {{
+    background-color: {PALETTE["card"]};
+    color: {PALETTE["text"]};
+    border: none;
+    border-right: 1px solid {PALETTE["border_subtle"]};
+    border-bottom: 1px solid {PALETTE["border_strong"]};
+    padding: 3px 6px;
+    font-size: {t["font_micro"]}px;
+    font-weight: 600;
+}}
+
+QTableView#DataDrawerTable QHeaderView::section:hover {{
+    background-color: {PALETTE["surface_hover"]};
+}}
+
+QTableView#DataDrawerTable QTableCornerButton::section {{
+    background-color: {PALETTE["card"]};
+    border: none;
+}}
+
 QListWidget#AgentSlashPopup {{
     background-color: #161B22;
     color: #E6EDF3;

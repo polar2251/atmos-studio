@@ -7,7 +7,7 @@ import copy
 import json
 import math
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import numpy as np
 
@@ -148,6 +148,11 @@ _NEUTRAL_NON_VECTOR_TOP_KEYS: frozenset[str] = frozenset({
     "vector_mode",
     "isosurfaces",
     "volumetric",
+    "uids",
+    "image_shifts",
+    "scalars",
+    "color_by",
+    "color_by_colors",
 })
 
 
@@ -455,6 +460,233 @@ def _extract_magmoms_before_repeat(atoms) -> list[list[float | None]] | None:
     return vecs.get("magmoms")
 
 
+# ---- Atom identity (uids / image_shifts) and per-atom scalar columns ----
+
+# Standard scalar columns: (name, candidate ``atoms.arrays`` keys, calculator result keys)
+_STANDARD_SCALAR_SOURCES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("id", ("id",), ()),
+    ("type", ("type",), ()),
+    ("mol_id", ("mol-id", "mol_id"), ()),
+    ("tags", ("tags",), ()),
+    ("charge", ("charges", "charge", "q"), ("charges",)),
+    ("energy", ("energies", "energy", "c_pe", "pe", "local_energy"), ("energies",)),
+    ("mass", ("masses",), ()),
+)
+_SCALAR_SKIP_ARRAY_KEYS: frozenset[str] = frozenset({
+    "numbers",
+    "positions",
+    "spacegroup_kinds",
+    "color",
+    "colors",
+    "site_label",
+    "site_labels",
+    "label",
+    "mmcharges",
+    "initial_charges",
+    "magmoms",
+    "initial_magmoms",
+})
+
+
+def _numeric_column(raw: Any, n_atoms: int) -> list[int | float | None] | None:
+    """Return a JSON-safe per-atom 1D numeric column (ints stay ints, non-finite -> ``None``) or ``None``."""
+    if raw is None:
+        return None
+    try:
+        arr = np.asarray(raw)
+    except Exception:
+        return None
+    if arr.shape != (n_atoms,) or arr.dtype == np.bool_ or arr.dtype.kind not in ("i", "u", "f"):
+        return None
+    if arr.dtype.kind in ("i", "u"):
+        return [int(v) for v in arr.tolist()]
+    return [float(v) if math.isfinite(v) else None for v in arr.astype(np.float64).tolist()]
+
+
+def _extract_uids_before_repeat(atoms) -> list[int]:
+    """Stable atom ids: unique positive integer ``atoms.arrays["id"]`` (LAMMPS) when valid, else ``0..N-1``."""
+    n = len(atoms)
+    raw = atoms.arrays.get("id")
+    if raw is not None and n > 0:
+        arr = np.asarray(raw)
+        if arr.shape == (n,) and arr.dtype != np.bool_ and arr.dtype.kind in ("i", "u", "f"):
+            vals = arr.astype(np.float64)
+            if (
+                np.all(np.isfinite(vals))
+                and np.all(vals == np.round(vals))
+                and np.all(vals > 0)
+                and len(np.unique(vals)) == n
+            ):
+                return [int(v) for v in vals.tolist()]
+    return list(range(n))
+
+
+def _extract_scalars_before_repeat(atoms) -> dict[str, list[int | float | None]]:
+    """Collect per-atom scalar columns (``type``, ``mol_id``, ``charge``, ``energy``, signed 1D ``magmom``, ...)."""
+    n = len(atoms)
+    if n <= 0:
+        return {}
+    calc = getattr(atoms, "_calc", None)
+    calc_results = getattr(calc, "results", {}) if calc is not None else {}
+    if not isinstance(calc_results, dict):
+        calc_results = {}
+
+    scalars: dict[str, list[int | float | None]] = {}
+    consumed: set[str] = set()
+    for name, array_keys, calc_keys in _STANDARD_SCALAR_SOURCES:
+        for ak in array_keys:
+            if ak in atoms.arrays:
+                consumed.add(ak)
+                col = _numeric_column(atoms.arrays[ak], n)
+                if col is not None and name not in scalars:
+                    scalars[name] = col
+        if name not in scalars:
+            for ck in calc_keys:
+                col = _numeric_column(calc_results.get(ck), n)
+                if col is not None:
+                    scalars[name] = col
+                    break
+    if "tags" in scalars and not any(v for v in scalars["tags"]):
+        del scalars["tags"]
+    if "charge" not in scalars:
+        col_q = _numeric_column(atoms.arrays.get("initial_charges"), n)
+        if col_q is not None and any(v for v in col_q):
+            scalars["charge"] = col_q
+
+    # Signed collinear magnetic moment (3D moments live only in ``vectors["magmoms"]``)
+    for mag_src in (atoms.arrays.get("magmoms"), calc_results.get("magmoms"), atoms.arrays.get("initial_magmoms")):
+        if mag_src is not None:
+            col_m = _numeric_column(mag_src, n)
+            if col_m is not None:
+                scalars["magmom"] = col_m
+            break
+
+    for key, raw in atoms.arrays.items():
+        k = str(key)
+        if k.startswith("_") or k in consumed or k in _SCALAR_SKIP_ARRAY_KEYS or k in scalars:
+            continue
+        col_x = _numeric_column(raw, n)
+        if col_x is not None:
+            scalars[k] = col_x
+    return scalars
+
+
+def structure_uids(payload: dict[str, Any]) -> list[int]:
+    """Per-atom stable ids of a neutral dict (``0..N-1`` when absent or malformed)."""
+    n = len(payload.get("symbols", []) or [])
+    raw = payload.get("uids")
+    if isinstance(raw, (list, tuple, np.ndarray)) and len(raw) == n:
+        try:
+            return [int(u) for u in raw]
+        except (TypeError, ValueError):
+            pass
+    return list(range(n))
+
+
+def structure_image_shifts(payload: dict[str, Any]) -> list[tuple[int, int, int]]:
+    """Per-atom integer lattice shift of each periodic copy (``(0, 0, 0)`` for home atoms)."""
+    n = len(payload.get("symbols", []) or [])
+    raw = payload.get("image_shifts")
+    if isinstance(raw, (list, tuple, np.ndarray)) and len(raw) == n:
+        try:
+            return [(int(s[0]), int(s[1]), int(s[2])) for s in raw]
+        except (TypeError, ValueError, IndexError):
+            pass
+    return [(0, 0, 0)] * n
+
+
+def _structure_scalars(payload: dict[str, Any], n_atoms: int) -> dict[str, list[Any]]:
+    raw = payload.get("scalars")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(k): list(v)
+        for k, v in raw.items()
+        if isinstance(v, (list, tuple, np.ndarray)) and len(v) == n_atoms
+    }
+
+
+def _atom_keys(payload: dict[str, Any]) -> list[tuple[int, tuple[int, int, int]]]:
+    return list(zip(structure_uids(payload), structure_image_shifts(payload)))
+
+
+def uid_index_mapper(old_payload: dict[str, Any], new_payload: dict[str, Any]) -> Callable[[int], int | None]:
+    """Return ``f(old_index) -> new_index | None`` matching atoms by ``(uid, image_shift)``.
+
+    An old atom maps to the same periodic copy when it still exists, else to the home copy
+    ``(uid, (0, 0, 0))``, else to the lowest-index copy of its uid; ``None`` if the uid is gone.
+    """
+    old_keys = _atom_keys(old_payload)
+    new_index: dict[tuple[int, tuple[int, int, int]], int] = {}
+    first_copy: dict[int, int] = {}
+    for j, key in enumerate(_atom_keys(new_payload)):
+        new_index.setdefault(key, j)
+        first_copy.setdefault(key[0], j)
+
+    def _map(old_i: int) -> int | None:
+        i = int(old_i)
+        if not (0 <= i < len(old_keys)):
+            return None
+        uid, shift = old_keys[i]
+        j = new_index.get((uid, shift))
+        if j is None:
+            j = new_index.get((uid, (0, 0, 0)))
+        if j is None:
+            j = first_copy.get(uid)
+        return j
+
+    return _map
+
+
+def remap_indices_by_uid(
+    old_payload: dict[str, Any],
+    new_payload: dict[str, Any],
+    indices: Sequence[int],
+) -> list[int]:
+    """Map atom indices of ``old_payload`` onto ``new_payload`` (see :func:`uid_index_mapper`).
+
+    Atoms whose uid is gone are dropped; order is kept and duplicates removed.
+    """
+    mapper = uid_index_mapper(old_payload, new_payload)
+    out: list[int] = []
+    seen: set[int] = set()
+    for raw_i in indices:
+        j = mapper(int(raw_i))
+        if j is not None and j not in seen:
+            seen.add(j)
+            out.append(j)
+    return out
+
+
+def remap_atom_values_by_uid(
+    old_payload: dict[str, Any],
+    new_payload: dict[str, Any],
+    values: dict[int, Any],
+) -> dict[int, Any]:
+    """Carry per-atom visual values (color, material, style, ...) onto every displayed copy.
+
+    A new atom takes the value of the same periodic copy if that copy was displayed before;
+    a newly created copy inherits from the old home copy, else from the lowest-index old copy.
+    """
+    old_keys = _atom_keys(old_payload)
+    old_index: dict[tuple[int, tuple[int, int, int]], int] = {}
+    home_or_first: dict[int, int] = {}
+    for i, key in enumerate(old_keys):
+        old_index.setdefault(key, i)
+        if key[1] == (0, 0, 0):
+            home_or_first.setdefault(key[0], i)
+    for i, key in enumerate(old_keys):
+        home_or_first.setdefault(key[0], i)
+    out: dict[int, Any] = {}
+    for j, key in enumerate(_atom_keys(new_payload)):
+        src = old_index.get(key)
+        if src is None:
+            src = home_or_first.get(key[0])
+        if src is not None and src in values:
+            out[j] = copy.deepcopy(values[src])
+    return out
+
+
 def slice_neutral_dict(
     payload: dict[str, Any],
     mask: list[bool] | np.ndarray | None = None,
@@ -484,8 +716,19 @@ def slice_neutral_dict(
     keep_indices = [int(i) for i in np.nonzero(keep_mask)[0]]
     old_to_new = {old_i: new_i for new_i, old_i in enumerate(keep_indices)}
 
+    base_uids = structure_uids(out)
+    base_shifts = structure_image_shifts(out)
+    base_scalars = _structure_scalars(out, n)
     out["symbols"] = [symbols[i] for i in keep_indices]
     out["positions"] = [pos[i] for i in keep_indices]
+    out["uids"] = [base_uids[i] for i in keep_indices]
+    out["image_shifts"] = [list(base_shifts[i]) for i in keep_indices]
+    if base_scalars:
+        out["scalars"] = {k: [col[i] for i in keep_indices] for k, col in base_scalars.items()}
+    else:
+        out.pop("scalars", None)
+    out.pop("color_by_colors", None)
+    out.pop("color_by", None)
     raw_vecs = out.get("vectors")
     slice_top_keys: list[str] = [
         "alphas",
@@ -933,6 +1176,8 @@ def atoms_to_neutral_dict(
     base_site_labels = _extract_site_labels_before_repeat(atoms)
     base_colors = _extract_colors_before_repeat(atoms)
     base_vectors = _extract_vectors_before_repeat(atoms, vector_sources=vector_sources)
+    base_uids = _extract_uids_before_repeat(atoms)
+    base_scalars = _extract_scalars_before_repeat(atoms)
 
     work = atoms.copy()
     has_cell = bool(work.cell.rank == 3)
@@ -943,12 +1188,15 @@ def atoms_to_neutral_dict(
     site_labels = list(base_site_labels) if base_site_labels is not None else None
     colors = list(base_colors) if base_colors is not None else None
     vectors = {k: [list(row) for row in rows] for k, rows in base_vectors.items()}
+    uids = list(base_uids)
+    image_shifts = [[0, 0, 0] for _ in range(len(base_uids))]
+    scalars = {k: list(col) for k, col in base_scalars.items()}
     if not use_fractional_post and int_rep is not None and int_rep != (1, 1, 1):
         rx, ry, rz = int_rep
         if not has_cell:
             raise ValueError("Cannot replicate a non-periodic structure without a 3D cell.")
         n_base = len(work)
-        if n_base > 0 and (base_site_labels is not None or base_colors is not None or bool(base_vectors)):
+        if n_base > 0:
             work.arrays["_ab_idx"] = np.arange(n_base, dtype=np.int64)
         work = work.repeat((rx, ry, rz))
         if wrap and any(pbc_flags):
@@ -964,6 +1212,11 @@ def atoms_to_neutral_dict(
                     vk: [list(base_rows[int(k)]) for k in idx_map]
                     for vk, base_rows in base_vectors.items()
                 }
+            uids = [base_uids[int(k)] for k in idx_map]
+            scalars = {sk: [col[int(k)] for k in idx_map] for sk, col in base_scalars.items()}
+            # ASE ``repeat`` stacks blocks in (ix, iy, iz) nested order, n_base atoms per block
+            block_shifts = [[ix, iy, iz] for ix in range(rx) for iy in range(ry) for iz in range(rz)]
+            image_shifts = [list(block_shifts[pos_i // n_base]) for pos_i in range(len(idx_map))]
 
     energy_ev: float | None = None
     for e_key in ("energy", "free_energy", "E", "dft_energy"):
@@ -991,7 +1244,12 @@ def atoms_to_neutral_dict(
         "pbc": pbc_flags,
         "has_cell": has_cell,
         "origin": [0.0, 0.0, 0.0],
+        "uids": uids,
+        "image_shifts": image_shifts,
     }
+    aligned_scalars = {sk: col for sk, col in scalars.items() if len(col) == n_out}
+    if aligned_scalars:
+        payload["scalars"] = aligned_scalars
     if site_labels is not None and len(site_labels) == n_out:
         payload["site_labels"] = site_labels
     if colors is not None and len(colors) == n_out:
@@ -1086,6 +1344,11 @@ def transform_neutral_dict(
         if "magmoms" in canon_vectors and out.get("magmoms") is None:
             out["magmoms"] = [list(r) for r in canon_vectors["magmoms"]]
 
+    # Atom identity + scalar columns follow every replicated copy
+    uids_out: list[int] = structure_uids(out)
+    shifts_out: list[list[int]] = [list(s) for s in structure_image_shifts(out)]
+    scalars_out: dict[str, list[Any]] = _structure_scalars(out, n_orig)
+
     det = float(np.linalg.det(cell_mat)) if has_cell else 0.0
     if unwrap and has_cell and abs(det) > 1e-12 and len(pos_arr) > 0:
         pos_arr = _unwrap_fractional_positions(symbols, pos_arr, cell_mat, origin_arr, pbc_flags)
@@ -1118,6 +1381,20 @@ def transform_neutral_dict(
             pos_arr = np.vstack(rep_pos_blocks) if rep_pos_blocks else pos_arr
             cell_mat = np.array([cell_mat[0] * rx, cell_mat[1] * ry, cell_mat[2] * rz], dtype=float)
             rep_factor = rx * ry * rz
+            if len(set(uids_out)) < len(uids_out):
+                # Already-replicated input: rebase identity relative to incoming cell to avoid shift collisions
+                uids_out = list(range(n_orig))
+                shifts_out = [[0, 0, 0] for _ in range(n_orig)]
+            base_shifts_t = [tuple(s) for s in shifts_out]
+            uids_out = list(uids_out) * rep_factor
+            shifts_out = [
+                [ix + s[0], iy + s[1], iz + s[2]]
+                for ix in range(rx)
+                for iy in range(ry)
+                for iz in range(rz)
+                for s in base_shifts_t
+            ]
+            scalars_out = {sk: list(col) * rep_factor for sk, col in scalars_out.items()}
             rep_top_keys = [
                 "alphas",
                 "radius_scales",
@@ -1197,6 +1474,7 @@ def transform_neutral_dict(
 
                 kept_idx_blocks: list[np.ndarray] = []
                 kept_pos_blocks: list[np.ndarray] = []
+                kept_block_shifts: list[tuple[int, int, int]] = []
                 base_indices = np.arange(n_orig, dtype=np.int64)
                 for ix in shift_axes[0]:
                     for iy in shift_axes[1]:
@@ -1210,6 +1488,7 @@ def transform_neutral_dict(
                             if np.any(mask):
                                 kept_idx_blocks.append(base_indices[mask])
                                 kept_pos_blocks.append(origin_arr + f_sh[mask] @ orig_cell_mat)
+                                kept_block_shifts.extend([(ix, iy, iz)] * int(np.count_nonzero(mask)))
 
                 if kept_idx_blocks:
                     kept_idx = np.concatenate(kept_idx_blocks)
@@ -1221,6 +1500,16 @@ def transform_neutral_dict(
                 symbols = [symbols[k] for k in kept_list]
             else:
                 kept_list = []
+                kept_block_shifts = []
+            if len(set(uids_out)) < len(uids_out):
+                uids_out = list(range(n_orig))
+                shifts_out = [[0, 0, 0] for _ in range(n_orig)]
+            uids_out = [uids_out[k] for k in kept_list]
+            shifts_out = [
+                [b[0] + shifts_out[k][0], b[1] + shifts_out[k][1], b[2] + shifts_out[k][2]]
+                for k, b in zip(kept_list, kept_block_shifts)
+            ]
+            scalars_out = {sk: [col[k] for k in kept_list] for sk, col in scalars_out.items()}
 
             # VESTA convention: keep the unit cell wireframe unstretched, disable PBC on active axes
             # so distance measurements between periodic images stay true Euclidean distances.
@@ -1297,6 +1586,14 @@ def transform_neutral_dict(
     out["pbc"] = pbc_flags
     out["has_cell"] = has_cell
     out["origin"] = [float(origin_arr[0]), float(origin_arr[1]), float(origin_arr[2])]
+    out["uids"] = uids_out
+    out["image_shifts"] = shifts_out
+    out.pop("color_by_colors", None)
+    out.pop("color_by", None)
+    if scalars_out:
+        out["scalars"] = scalars_out
+    else:
+        out.pop("scalars", None)
     if crop_z is not None:
         out = slice_neutral_dict(out, crop_z=crop_z)
     return out
@@ -1545,6 +1842,17 @@ def default_lammps_specorder(atoms_or_symbols: Any) -> list[str]:
     return list(dict.fromkeys(str(s) for s in symbols))
 
 
+_ASE_RESERVED_ARRAYS: frozenset[str] = frozenset({
+    "numbers",
+    "positions",
+    "momenta",
+    "masses",
+    "initial_magmoms",
+    "initial_charges",
+    "tags",
+})
+
+
 def neutral_dict_to_atoms(structure: dict[str, Any]):
     """Build ``ase.Atoms`` from a neutral structure dict (ghost overlay atoms are dropped).
 
@@ -1602,8 +1910,40 @@ def neutral_dict_to_atoms(structure: dict[str, Any]):
             if all(m is None or isinstance(m, (int, float, np.number)) for m in first_m):
                 mags1 = np.asarray([0.0 if m is None else float(m) for m in first_m], dtype=np.float64)
                 atoms.set_initial_magnetic_moments(np.nan_to_num(mags1, nan=0.0))
-    energy = structure.get("energy_ev")
     calc_kw: dict[str, Any] = {}
+    full_n = len(structure.get("symbols", []) or [])
+    for s_name, s_col in _structure_scalars(structure, full_n).items():
+        col = s_col[:n]
+        if n == 0:
+            continue
+        is_int_col = all(isinstance(v, (int, np.integer)) and not isinstance(v, bool) for v in col)
+        vals = np.asarray([np.nan if v is None else float(v) for v in col], dtype=np.float64)
+        if s_name == "magmom":
+            if raw_mags is None:
+                atoms.set_initial_magnetic_moments(np.nan_to_num(vals, nan=0.0))
+            continue
+        if s_name == "charge":
+            atoms.set_initial_charges(np.nan_to_num(vals, nan=0.0))
+        elif s_name == "mass":
+            if np.all(np.isfinite(vals)) and np.all(vals > 0):
+                atoms.set_masses(vals)
+        elif s_name == "tags":
+            if is_int_col:
+                atoms.set_tags(vals.astype(np.int64))
+        elif s_name == "energy":
+            if np.all(np.isfinite(vals)):
+                calc_kw["energies"] = vals
+        elif s_name in ("id", "type", "mol_id"):
+            if not is_int_col:
+                continue
+            ints = vals.astype(np.int64)
+            if s_name == "id" and len(np.unique(ints)) != n:
+                continue  # replicated copies share ids; never write duplicate atom ids
+            atoms.arrays["mol-id" if s_name == "mol_id" else s_name] = ints
+        elif s_name not in atoms.arrays and s_name not in _ASE_RESERVED_ARRAYS:
+            atoms.arrays[s_name] = vals.astype(np.int64) if is_int_col else vals
+
+    energy = structure.get("energy_ev")
     if forces is not None:
         calc_kw["forces"] = forces
     if isinstance(energy, (int, float)) and math.isfinite(float(energy)):
@@ -1715,6 +2055,18 @@ def export_structure_file(
                 raise ValueError(f"LAMMPS specorder is missing element(s) present in the structure: {', '.join(missing)}")
         else:
             spec_out = default_lammps_specorder(atoms)
+        if "type" in atoms.arrays:
+            # ASE writes arrays["type"] verbatim; keep it only when it is integral and agrees with species order
+            raw_t = np.asarray(atoms.arrays["type"])
+            keep_type = False
+            if raw_t.dtype.kind in ("i", "u"):
+                types_arr = raw_t.astype(np.int64)
+                syms_l = atoms.get_chemical_symbols()
+                keep_type = all(
+                    1 <= t <= len(spec_out) and spec_out[t - 1] == s for t, s in zip(types_arr.tolist(), syms_l)
+                )
+            if not keep_type:
+                del atoms.arrays["type"]
         write_kw.update(specorder=spec_out, masses=True, units="metal", atom_style="atomic")
         cell_arr = np.asarray(atoms.cell.array, dtype=np.float64)
         if abs(cell_arr[0, 1]) > 1e-8 or abs(cell_arr[0, 2]) > 1e-8 or abs(cell_arr[1, 2]) > 1e-8:
