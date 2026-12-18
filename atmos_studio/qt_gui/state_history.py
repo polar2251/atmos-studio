@@ -23,6 +23,7 @@ from atmos_studio.core import (
     validate_view_dict,
 )
 from atmos_studio.core.document import probes_to_dicts
+from atmos_studio.core.pipeline import pipeline_to_dicts
 from atmos_studio.qt_gui.gl_viewport import normalize_viewport_quality
 from atmos_studio.qt_gui.theme import normalize_ui_scale
 from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
@@ -614,6 +615,7 @@ class StateHistoryMixin:
             "iso_style_extra": copy.deepcopy(getattr(self, "_iso_style_extra", {})),
             "annotations": copy.deepcopy(self._annotations),
             "probes": probes_to_dicts(self.doc.probes) if hasattr(self, "doc") else [],
+            "pipeline": pipeline_to_dicts(self.doc.pipeline) if hasattr(self, "doc") else [],
             "key_light_azimuth": self._key_light_azimuth,
             "key_light_elevation": self._key_light_elevation,
             "boundary_bounds": [
@@ -972,6 +974,12 @@ class StateHistoryMixin:
                     self.chk_unwrap.blockSignals(False)
             if hasattr(self, "_sync_pbc_mode_segment_ui"):
                 self._sync_pbc_mode_segment_ui()
+            if hasattr(self, "doc"):
+                want_pipeline = snap.get("pipeline", [])
+                if isinstance(want_pipeline, list) and want_pipeline != pipeline_to_dicts(self.doc.pipeline):
+                    # Pipeline edits change the evaluated structure: re-inspect like a boundary change.
+                    self.doc.set_pipeline(want_pipeline, strict=False)
+                    boundary_changed = True
             self._refresh_atom_appearance_ui()
             self._refresh_light_source_ui()
             if boundary_changed and hasattr(self, "_schedule_inspect"):

@@ -82,6 +82,7 @@ from atmos_studio.core import (
     validate_style_dict,
     validate_view_dict,
 )
+from atmos_studio.core.color_by import normalize_scope
 from atmos_studio.elements import (
     ATOM_MATERIAL_PRESETS,
     normalize_atom_style_name,
@@ -2572,7 +2573,7 @@ class AgentControllerMixin:
                             except ValueError:
                                 pass
                         if "color_by_scope" in act:
-                            cb_state["scope"] = str(act["color_by_scope"]).strip().lower()
+                            cb_state["scope"] = normalize_scope(act["color_by_scope"])
                         self._set_color_by_state(cb_state)
                     if "poly_alpha" in act and hasattr(self, "slider_poly_alpha"):
                         raw_pa = float(act["poly_alpha"])

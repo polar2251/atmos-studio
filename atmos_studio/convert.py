@@ -151,6 +151,7 @@ _NEUTRAL_NON_VECTOR_TOP_KEYS: frozenset[str] = frozenset({
     "uids",
     "image_shifts",
     "scalars",
+    "named_selections",
     "color_by",
     "color_by_colors",
 })
@@ -606,6 +607,22 @@ def _structure_scalars(payload: dict[str, Any], n_atoms: int) -> dict[str, list[
     }
 
 
+def _remap_named_selections(raw: Any, n_old: int, source_index: Sequence[int]) -> dict[str, list[int]] | None:
+    """Carry ``named_selections`` onto a new atom list where new atom ``j`` copies old atom ``source_index[j]``.
+
+    Every periodic copy of a selected atom stays selected. Returns ``None`` when ``raw`` holds no groups.
+    """
+    if not isinstance(raw, dict) or not raw:
+        return None
+    out: dict[str, list[int]] = {}
+    for name, idx in raw.items():
+        if not isinstance(idx, (list, tuple, np.ndarray)):
+            continue
+        members = {int(i) for i in idx if 0 <= int(i) < n_old}
+        out[str(name)] = [j for j, src in enumerate(source_index) if int(src) in members]
+    return out or None
+
+
 def _atom_keys(payload: dict[str, Any]) -> list[tuple[int, tuple[int, int, int]]]:
     return list(zip(structure_uids(payload), structure_image_shifts(payload)))
 
@@ -714,6 +731,18 @@ def slice_neutral_dict(
         return out
 
     keep_indices = [int(i) for i in np.nonzero(keep_mask)[0]]
+    # If ghost overlays exist and slicing removed every real atom, drop ghost overlays too so they never become real atoms.
+    gs_raw = out.get("ghost_start_index")
+    gs_old: int | None = None
+    if gs_raw is not None:
+        try:
+            gs_cand = int(gs_raw)
+        except (TypeError, ValueError):
+            gs_cand = n
+        if 0 < gs_cand < n:
+            gs_old = gs_cand
+            if not any(i < gs_old for i in keep_indices):
+                keep_indices = []
     old_to_new = {old_i: new_i for new_i, old_i in enumerate(keep_indices)}
 
     base_uids = structure_uids(out)
@@ -727,6 +756,17 @@ def slice_neutral_dict(
         out["scalars"] = {k: [col[i] for i in keep_indices] for k, col in base_scalars.items()}
     else:
         out.pop("scalars", None)
+    sliced_groups = _remap_named_selections(out.get("named_selections"), n, keep_indices)
+    if sliced_groups is not None:
+        out["named_selections"] = sliced_groups
+    else:
+        out.pop("named_selections", None)
+    if gs_raw is not None:
+        n_real_kept = sum(1 for i in keep_indices if gs_old is not None and i < gs_old)
+        if gs_old is not None and 0 < n_real_kept < len(keep_indices):
+            out["ghost_start_index"] = n_real_kept
+        else:
+            out.pop("ghost_start_index", None)
     out.pop("color_by_colors", None)
     out.pop("color_by", None)
     raw_vecs = out.get("vectors")
@@ -1358,6 +1398,8 @@ def transform_neutral_dict(
         frac = _wrap_fractional_coords(frac, pbc_flags, eps=1e-7)
         pos_arr = origin_arr + frac @ cell_mat
 
+    # source_index[j] = input atom copied into output atom j (None while the atom list is unchanged)
+    source_index: list[int] | None = None
     if not is_identity_boundary(bounds):
         if not has_cell or abs(det) <= 1e-12:
             if strict_nonperiodic_replicate:
@@ -1395,6 +1437,7 @@ def transform_neutral_dict(
                 for s in base_shifts_t
             ]
             scalars_out = {sk: list(col) * rep_factor for sk, col in scalars_out.items()}
+            source_index = list(range(n_orig)) * rep_factor
             rep_top_keys = [
                 "alphas",
                 "radius_scales",
@@ -1510,6 +1553,7 @@ def transform_neutral_dict(
                 for k, b in zip(kept_list, kept_block_shifts)
             ]
             scalars_out = {sk: [col[k] for k in kept_list] for sk, col in scalars_out.items()}
+            source_index = kept_list
 
             # VESTA convention: keep the unit cell wireframe unstretched, disable PBC on active axes
             # so distance measurements between periodic images stay true Euclidean distances.
@@ -1594,6 +1638,13 @@ def transform_neutral_dict(
         out["scalars"] = scalars_out
     else:
         out.pop("scalars", None)
+    groups = _remap_named_selections(
+        out.get("named_selections"), n_orig, source_index if source_index is not None else range(n_orig)
+    )
+    if groups is not None:
+        out["named_selections"] = groups
+    else:
+        out.pop("named_selections", None)
     if crop_z is not None:
         out = slice_neutral_dict(out, crop_z=crop_z)
     return out

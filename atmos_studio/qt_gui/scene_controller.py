@@ -33,8 +33,10 @@ from atmos_studio.core.color_by import (
     compute_property_colors,
     DIVERGING_COLORMAPS,
     global_color_by_range,
+    normalize_scope,
     resolve_color_by_column,
 )
+from atmos_studio.core.pipeline import evaluate_pipeline_frames, pipeline_from_dicts, pipeline_to_dicts
 from atmos_studio.core import (
     compute_adsorbate_spotlight_alphas,
     compute_atom_alphas,
@@ -365,7 +367,36 @@ class SceneControllerMixin:
                     sp.blockSignals(False)
             if not getattr(self, "_opening_builtin_sample", False):
                 self._set_pbc_mode_ui("wrap", trigger_inspect=False)
+            if hasattr(self, "doc"):
+                # Pipeline steps describe one structure, like the boundary and probes
+                self.doc.clear_pipeline()
         self._schedule_inspect()
+
+    _PIPELINE_ACTIONS = frozenset(
+        {
+            "add_pipeline_step",
+            "remove_pipeline_step",
+            "toggle_pipeline_step",
+            "update_pipeline_step",
+            "move_pipeline_step",
+            "clear_pipeline",
+            "set_pipeline",
+        }
+    )
+
+    def apply_pipeline_action(self, action: str, /, **kwargs: Any) -> Any:
+        """Edit the analysis pipeline through the Document and re-evaluate the loaded structure.
+
+        The re-inspect records one undo snapshot (including the pipeline), so each edit is
+        a single undo step. Invalid steps raise ``ValueError`` before anything changes.
+        """
+        if action not in self._PIPELINE_ACTIONS:
+            raise ValueError(f"Not a pipeline action: {action!r}")
+        before = pipeline_to_dicts(self.doc.pipeline)
+        result = self.doc.dispatch(action, **kwargs)
+        if pipeline_to_dicts(self.doc.pipeline) != before and self._structure_cache is not None:
+            self._schedule_inspect()
+        return result
 
     def load_builtin_sample(self, sample_key: str, *, apply_preset: bool = False) -> None:
         """Load one of the built-in showcase structures cleanly from the Dev examples tab or Agent."""
@@ -886,6 +917,15 @@ class SceneControllerMixin:
         unwrap = bool(hasattr(self, "chk_unwrap") and self.chk_unwrap.isChecked())
         wrap = bool(self.chk_wrap.isChecked()) and (not unwrap)
         type_map_txt = self.entry_type_map.text().strip() or None if hasattr(self, "entry_type_map") else None
+        doc = getattr(self, "doc", None)
+        # Snapshot the pipeline on the GUI thread; an empty/all-disabled pipeline keeps the direct read path.
+        pipeline_steps = pipeline_from_dicts(pipeline_to_dicts(doc.pipeline)) if doc is not None and doc.has_active_pipeline else []
+        pipeline_rules = doc.bond_rules if doc is not None else None
+        if not hasattr(self, "_pipeline_diag_by_seq"):
+            self._pipeline_diag_by_seq = {}
+        if not hasattr(self, "_pipeline_diag_lock"):
+            self._pipeline_diag_lock = threading.Lock()
+        diag_lock = self._pipeline_diag_lock
 
         def worker() -> None:
             try:
@@ -896,14 +936,31 @@ class SceneControllerMixin:
                 from collections import Counter
                 from atmos_studio.convert import read_structure_frames
 
-                frames = read_structure_frames(
-                    p,
-                    type_map=type_map_txt,
-                    replicate=rep,
-                    wrap=wrap,
-                    boundary=bnd,
-                    unwrap=unwrap,
-                )
+                if pipeline_steps:
+                    # Physics steps see the raw unit cell; Boundary/Wrap/Unwrap and view slices follow.
+                    unit_frames = read_structure_frames(
+                        p, type_map=type_map_txt, replicate=(1, 1, 1), wrap=False, boundary=None, unwrap=False
+                    )
+                    frames, diag = evaluate_pipeline_frames(
+                        unit_frames,
+                        pipeline_steps,
+                        replicate=rep,
+                        boundary=bnd,
+                        wrap=wrap,
+                        unwrap=unwrap,
+                        bond_rules=pipeline_rules,
+                    )
+                    with diag_lock:
+                        self._pipeline_diag_by_seq[req_seq] = diag
+                else:
+                    frames = read_structure_frames(
+                        p,
+                        type_map=type_map_txt,
+                        replicate=rep,
+                        wrap=wrap,
+                        boundary=bnd,
+                        unwrap=unwrap,
+                    )
                 if frames:
                     f0 = frames[0]
                     syms0 = f0.get("symbols", [])
@@ -1106,9 +1163,24 @@ class SceneControllerMixin:
         ]
 
     def _on_inspect_done(self, req_seq: int, req_path: str, summary: str, frames_obj: Any, err: str) -> None:
+        diag_store = getattr(self, "_pipeline_diag_by_seq", None)
+        diag_lock = getattr(self, "_pipeline_diag_lock", None)
+        pipeline_diag: dict[str, str] | None = None
+        if isinstance(diag_store, dict):
+            if diag_lock is not None:
+                with diag_lock:
+                    pipeline_diag = diag_store.pop(req_seq, None)
+                    for stale_seq in [k for k in list(diag_store) if k < self._inspect_seq]:
+                        diag_store.pop(stale_seq, None)
+            else:
+                pipeline_diag = diag_store.pop(req_seq, None)
+                for stale_seq in [k for k in list(diag_store) if k < self._inspect_seq]:
+                    diag_store.pop(stale_seq, None)
         cur_path = extract_input_path(self.entry_input.text())
         if req_seq != self._inspect_seq or (cur_path and cur_path != req_path):
             return
+        if hasattr(self, "doc"):
+            self.doc.pipeline_diagnostics = dict(pipeline_diag or {})
         if err or not frames_obj:
             self._pending_dev_preset_actions = None
             self._pending_ai_actions_after_inspect = None
@@ -1330,7 +1402,11 @@ class SceneControllerMixin:
             except Exception as exc:
                 self._last_error_message = str(exc)
                 self._flash_status(f"Post-load action failed: {exc}", 3600)
-        if not self._busy:
+        pipeline_errors = [f"{sid} {msg}" for sid, msg in (pipeline_diag or {}).items() if msg.startswith("error:")]
+        if pipeline_errors:
+            self._last_error_message = "; ".join(pipeline_errors)
+            self._flash_status(f"Pipeline step failed: {pipeline_errors[0]}", 4200)
+        elif not self._busy:
             self._flash_status(f"Loaded {Path(req_path).name} (GL 3D ready)", 1800)
         else:
             self.lbl_status.setText(f"Loaded {Path(req_path).name} (GL 3D ready)")
@@ -1968,6 +2044,45 @@ class SceneControllerMixin:
         key = combo.currentData()
         return str(key) if key else "none"
 
+    def _color_by_scope(self) -> str:
+        """Current scope: ``all`` / ``selected`` / ``unselected`` or ``@<named selection>``."""
+        combo = getattr(self, "combo_color_by_scope", None)
+        if combo is None:
+            return "all"
+        return normalize_scope(combo.currentText())
+
+    @staticmethod
+    def _find_scope_index(combo: Any, text: str) -> int:
+        # Built-in scopes match case-insensitively; selection names are case-sensitive.
+        flags = Qt.MatchFlag.MatchFixedString
+        if text.startswith("@"):
+            flags |= Qt.MatchFlag.MatchCaseSensitive
+        return combo.findText(text, flags)
+
+    def _refresh_color_by_scopes(self) -> None:
+        """List the loaded structure's named selections as ``@name`` scopes, keeping the current choice."""
+        combo = getattr(self, "combo_color_by_scope", None)
+        if combo is None:
+            return
+        struct = getattr(self, "_structure_cache", None)
+        raw = struct.get("named_selections") if isinstance(struct, dict) else None
+        names = [f"@{k}" for k in raw] if isinstance(raw, dict) else []
+        cur = combo.currentText()
+        if cur.startswith("@") and cur not in names:
+            # Keep a chosen selection whose step is disabled so re-enabling restores the coloring.
+            names.append(cur)
+        existing = [combo.itemText(i) for i in range(combo.count())]
+        base = [t for t in existing if not t.startswith("@")]
+        if existing == base + names:
+            return
+        prev = combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.addItems(base + names)
+            combo.setCurrentIndex(max(0, self._find_scope_index(combo, cur)))
+        finally:
+            combo.blockSignals(prev)
+
     def _color_by_state(self) -> dict[str, Any]:
         """Serializable Color-by-Property widget state (undo/redo, sessions, render cache key)."""
         if not hasattr(self, "combo_color_by"):
@@ -1975,7 +2090,7 @@ class SceneControllerMixin:
         return {
             "column": self._color_by_column(),
             "cmap": self.combo_z_colormap.currentText().strip().lower(),
-            "scope": self.combo_color_by_scope.currentText().strip().lower(),
+            "scope": self._color_by_scope(),
             "global_range": bool(self.chk_color_by_global.isChecked()),
             "vmin": self.edit_color_by_min.text().strip(),
             "vmax": self.edit_color_by_max.text().strip(),
@@ -2005,7 +2120,12 @@ class SceneControllerMixin:
             cm_idx = self.combo_z_colormap.findText(str(st["cmap"]).strip().lower())
             if cm_idx >= 0:
                 self.combo_z_colormap.setCurrentIndex(cm_idx)
-            sc_idx = self.combo_color_by_scope.findText(str(st["scope"]), Qt.MatchFlag.MatchFixedString)
+            scope_txt = str(st["scope"] or "all").strip()
+            sc_idx = self._find_scope_index(self.combo_color_by_scope, scope_txt)
+            if sc_idx < 0 and scope_txt.startswith("@"):
+                # Named selection not evaluated yet (e.g. restoring before re-inspect): keep the choice.
+                self.combo_color_by_scope.addItem(scope_txt)
+                sc_idx = self.combo_color_by_scope.count() - 1
             self.combo_color_by_scope.setCurrentIndex(max(0, sc_idx))
             self.chk_color_by_global.setChecked(bool(st["global_range"]))
             self.edit_color_by_min.setText(str(st["vmin"] or ""))
@@ -2044,6 +2164,7 @@ class SceneControllerMixin:
             combo.setCurrentIndex(idx if idx >= 0 else 0)
         finally:
             combo.blockSignals(prev)
+        self._refresh_color_by_scopes()
         self._sync_color_by_controls_enabled()
 
     def _sync_color_by_controls_enabled(self) -> None:
@@ -2125,9 +2246,11 @@ class SceneControllerMixin:
         key = self._color_by_column()
         if key == "none" or not isinstance(struct, dict):
             return None
-        scope = self.combo_color_by_scope.currentText().strip().lower()
+        scope = self._color_by_scope()
         # Recorded even when the column is absent so selection changes do not re-trigger rebuilds.
-        self._color_by_colored_selection = None if scope == "all" else frozenset(self._selected_atoms)
+        self._color_by_colored_selection = (
+            frozenset(self._selected_atoms) if scope in ("selected", "unselected") else None
+        )
         try:
             col = resolve_color_by_column(struct, key)
         except ValueError:
@@ -2137,17 +2260,23 @@ class SceneControllerMixin:
             values = color_by_values(struct, col.key, cn_values=cn_vals)
         except ValueError:
             return None
-        res = compute_property_colors(
-            struct,
-            col.key,
-            self.combo_z_colormap.currentText().strip().lower(),
-            scope=scope,
-            selected=self._selected_atoms,
-            vmin=self._parse_optional_float(self.edit_color_by_min),
-            vmax=self._parse_optional_float(self.edit_color_by_max),
-            value_range=self._color_by_global_range(col.key),
-            values=values,
-        )
+        try:
+            res = compute_property_colors(
+                struct,
+                col.key,
+                self.combo_z_colormap.currentText().strip().lower(),
+                scope=scope,
+                selected=self._selected_atoms,
+                vmin=self._parse_optional_float(self.edit_color_by_min),
+                vmax=self._parse_optional_float(self.edit_color_by_max),
+                value_range=self._color_by_global_range(col.key),
+                values=values,
+            )
+        except ValueError:
+            if not scope.startswith("@"):
+                raise
+            # Scope names a selection this structure does not define (step disabled or removed).
+            return None
         return res
 
     @staticmethod
@@ -2176,7 +2305,7 @@ class SceneControllerMixin:
         """True when a ``selected``/``unselected`` scope was colored for a different selection."""
         if self._color_by_column() == "none" or not hasattr(self, "combo_color_by_scope"):
             return False
-        if self.combo_color_by_scope.currentText().strip().lower() == "all":
+        if self._color_by_scope() not in ("selected", "unselected"):
             return False
         return getattr(self, "_color_by_colored_selection", None) != frozenset(self._selected_atoms)
 
@@ -4763,11 +4892,7 @@ class SceneControllerMixin:
             gs_norm = int(gs_raw) if gs_raw is not None else None
             raw_rs = frame.get("radius_scales")
             rs_norm = list(raw_rs) if isinstance(raw_rs, list) else None
-            cb_scope_txt = (
-                self.combo_color_by_scope.currentText().strip().lower()
-                if hasattr(self, "combo_color_by_scope")
-                else "all"
-            )
+            cb_scope_txt = self._color_by_scope()
             covers_all = color_by_on and cb_scope_txt == "all" and gs_norm is None
             has_frame_col_ov = (
                 (not covers_all and isinstance(frame.get("colors"), list))
@@ -4775,12 +4900,19 @@ class SceneControllerMixin:
                 or bool(frame.get("atom_materials"))
                 or bool(frame.get("atom_styles"))
             )
+            scope_membership_same = True
+            if color_by_on and cb_scope_txt.startswith("@"):
+                grp = cb_scope_txt[1:]
+                prev_ns = (prev_struct.get("named_selections") or {}) if isinstance(prev_struct, dict) else {}
+                cur_ns = frame.get("named_selections") or {}
+                scope_membership_same = prev_ns.get(grp) == cur_ns.get(grp)
             if (
                 sl_norm == list(getattr(vp, "site_labels", [""] * n))
                 and gs_norm == getattr(vp, "_ghost_start_index", None)
                 and rs_norm == getattr(self, "_vp_radius_scales", None)
                 and bool(frame.get("has_cell", True)) == bool(vp.has_cell)
                 and not has_frame_col_ov
+                and scope_membership_same
             ):
                 can_fast_path = True
 
