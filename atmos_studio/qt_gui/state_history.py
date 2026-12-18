@@ -582,6 +582,7 @@ class StateHistoryMixin:
             "fade_unselected": bool(self.chk_fade_unselected.isChecked()),
             "show_selection_outline": bool(self.chk_selection_outline.isChecked()),
             "light_atoms": sorted(self._light_atom_indices),
+            "style_light_entries": copy.deepcopy(getattr(self, "_style_light_entries", [])),
             "light_color": self._light_custom_color,
             "light_power": int(self.slider_light_power.value()),
             "light_halo": int(self.slider_light_halo.value()),
@@ -856,6 +857,8 @@ class StateHistoryMixin:
             self._selected_atoms = {int(i) for i in snap.get("selected_atoms", [])}
             self._selection_order = [int(i) for i in snap.get("selection_order", [])]
             self._light_atom_indices = {int(i) for i in snap.get("light_atoms", [])}
+            if "style_light_entries" in snap and isinstance(snap.get("style_light_entries"), list):
+                self._style_light_entries = copy.deepcopy(snap["style_light_entries"])
             self._light_custom_color = str(snap.get("light_color", ""))
             self._dof_focus_atoms = {int(i) for i in snap.get("dof_focus_atoms", [])}
             self._custom_element_colors = dict(snap.get("custom_element_colors", {}))

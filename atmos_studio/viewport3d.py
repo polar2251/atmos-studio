@@ -33,6 +33,7 @@ from atmos_studio.core.schema import (
     validate_style_dict,
     validate_view_dict,
 )
+from atmos_studio.core.topology import BondRules
 from atmos_studio.core.vectors import (
     _COLORMAP_STOPS,
     DEFAULT_MAGMOM_COLOR,
@@ -727,8 +728,13 @@ def _find_bonds(
     positions: Any,
     bond_cfg: dict[str, Any],
     ghost_start_index: int | None = None,
+    bond_rules: BondRules | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Vectorized spatial bond finder using optional SciPy ``cKDTree`` or pure-NumPy cell list."""
+    """Vectorized spatial bond finder using optional SciPy ``cKDTree`` or pure-NumPy cell list.
+
+    Unified ``bond_rules`` replace the style ``cutoffs`` / ``covalent_tolerance`` table with the shared
+    per-pair ``(min, max)`` window; ``bond_cfg`` still decides whether bonds are shown at all.
+    """
     mode = str(bond_cfg.get("mode", "table"))
     pos_f64 = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
     n = min(len(symbols), len(pos_f64))
@@ -736,33 +742,37 @@ def _find_bonds(
         return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
     pos_f64 = pos_f64[:n]
 
-    table: dict[tuple[str, str], float] = {}
-    for key, val in bond_cfg.get("cutoffs", {}).items():
-        parts = [p.strip() for p in str(key).replace("_", "-").split("-") if p.strip()]
-        if len(parts) == 2:
-            c = float(val)
-            table[(parts[0], parts[1])] = c
-            table[(parts[1], parts[0])] = c
-
-    tol = float(bond_cfg.get("covalent_tolerance", 1.2))
     unique_elems = sorted(set(symbols[:n]))
     e_to_id = {el: idx for idx, el in enumerate(unique_elems)}
     n_el = len(unique_elems)
-    cut_mat = np.zeros((n_el, n_el), dtype=np.float64)
-    for ii, ei in enumerate(unique_elems):
-        for jj in range(ii, n_el):
-            ej = unique_elems[jj]
-            if mode == "table":
-                c = table.get((ei, ej), 0.0)
-            elif mode == "auto":
-                ri = COVALENT_RADII.get(ei, 0.75)
-                rj = COVALENT_RADII.get(ej, 0.75)
-                c = table.get((ei, ej), (ri + rj) * tol)
-            else:
-                c = table.get((ei, ej), 0.0)
-            if c > 0.0:
-                cut_mat[ii, jj] = c
-                cut_mat[jj, ii] = c
+    lo_mat: np.ndarray | None = None
+    if bond_rules is not None and bond_rules.is_unified:
+        lo_mat, cut_mat = bond_rules.cutoff_matrices(unique_elems)
+    else:
+        table: dict[tuple[str, str], float] = {}
+        for key, val in bond_cfg.get("cutoffs", {}).items():
+            parts = [p.strip() for p in str(key).replace("_", "-").split("-") if p.strip()]
+            if len(parts) == 2:
+                c = float(val)
+                table[(parts[0], parts[1])] = c
+                table[(parts[1], parts[0])] = c
+
+        tol = float(bond_cfg.get("covalent_tolerance", 1.2))
+        cut_mat = np.zeros((n_el, n_el), dtype=np.float64)
+        for ii, ei in enumerate(unique_elems):
+            for jj in range(ii, n_el):
+                ej = unique_elems[jj]
+                if mode == "table":
+                    c = table.get((ei, ej), 0.0)
+                elif mode == "auto":
+                    ri = COVALENT_RADII.get(ei, 0.75)
+                    rj = COVALENT_RADII.get(ej, 0.75)
+                    c = table.get((ei, ej), (ri + rj) * tol)
+                else:
+                    c = table.get((ei, ej), 0.0)
+                if c > 0.0:
+                    cut_mat[ii, jj] = c
+                    cut_mat[jj, ii] = c
 
     max_cut = float(np.max(cut_mat))
     if max_cut <= 0.0:
@@ -770,6 +780,14 @@ def _find_bonds(
 
     elem_ids = np.asarray([e_to_id[s] for s in symbols[:n]], dtype=np.int32)
     cut_sq_mat = cut_mat * cut_mat
+
+    def _drop_short(bi: np.ndarray, bj: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        if lo_mat is None or len(bi) == 0 or not np.any(lo_mat > 0.0):
+            return bi, bj
+        lo_sq = (lo_mat * lo_mat)[elem_ids[bi], elem_ids[bj]]
+        dv = pos_f64[bj] - pos_f64[bi]
+        keep = np.einsum("ij,ij->i", dv, dv) >= lo_sq
+        return bi[keep], bj[keep]
 
     if n >= 400:
         try:
@@ -804,11 +822,11 @@ def _find_bonds(
             ia = ia[hit]
             ib = ib[hit]
             lex = np.lexsort((ib, ia))
-            return ia[lex], ib[lex]
+            return _drop_short(ia[lex], ib[lex])
         except Exception:
             pass
 
-    return _find_bonds_numpy(elem_ids, pos_f64, cut_sq_mat, max_cut, ghost_start_index=ghost_start_index)
+    return _drop_short(*_find_bonds_numpy(elem_ids, pos_f64, cut_sq_mat, max_cut, ghost_start_index=ghost_start_index))
 
 
 def _interactive_lod_scale(n_atoms: int) -> float:
@@ -4814,6 +4832,22 @@ def merge_ghost_structure(
     raw_sls = main_struct.get("site_labels")
     if isinstance(raw_sls, list) and len(raw_sls) == n_main:
         merged["site_labels"] = [str(x) for x in raw_sls] + [""] * n_ghost
+    raw_uids = main_struct.get("uids")
+    if isinstance(raw_uids, list) and len(raw_uids) == n_main:
+        base_uids = [int(u) for u in raw_uids]
+        next_u = (max(base_uids) + 1) if base_uids else 0
+        merged["uids"] = base_uids + list(range(next_u, next_u + n_ghost))
+    raw_shifts = main_struct.get("image_shifts")
+    if isinstance(raw_shifts, list) and len(raw_shifts) == n_main:
+        merged["image_shifts"] = [list(s) for s in raw_shifts] + [[0, 0, 0] for _ in range(n_ghost)]
+    raw_scalars = main_struct.get("scalars")
+    if isinstance(raw_scalars, dict):
+        padded_scalars: dict[str, list[Any]] = {}
+        for sk, scol in raw_scalars.items():
+            if isinstance(scol, list) and len(scol) == n_main:
+                padded_scalars[str(sk)] = list(scol) + [None] * n_ghost
+        if padded_scalars:
+            merged["scalars"] = padded_scalars
     def _pad_ghost_vec_rows(raw_rows: Any, key_name: str) -> list[list[float | None]]:
         arr = coerce_vector_array_f64(raw_rows, n_main, key_name=key_name)
         out_rows: list[list[float | None]] = [
@@ -4930,8 +4964,12 @@ def find_coordination_polyhedra(
     alpha: float | None = None,
     cell_vecs: Any = None,
     pbc: Any = None,
+    bond_rules: BondRules | None = None,
 ) -> list[dict[str, Any]]:
-    """Build coordination polyhedra for non-Group-1/2 cations and style-configured centers."""
+    """Build coordination polyhedra for non-Group-1/2 cations and style-configured centers.
+
+    Unified ``bond_rules`` replace the single center-ligand ``cutoff`` with the shared per-pair window.
+    """
     pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
     n = min(len(symbols), len(pos))
     if n < 5:
@@ -4975,10 +5013,25 @@ def find_coordination_polyhedra(
     if len(all_lig_pts) < min_verts:
         return []
 
-    cell_size = max(eff_cutoff, 0.5)
     center_indices = [i for i in range(n) if symbols[i] in poly_centers]
     if not center_indices:
         return []
+
+    # Unified rules: per (center, ligand) element window instead of one global cutoff
+    pair_windows: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
+    if bond_rules is not None and bond_rules.is_unified:
+        all_lig_syms = [str(symbols[k]) for k in lig_idx] * len(shifts)
+        lig_elems = sorted(set(all_lig_syms))
+        lig_el_id = np.asarray([lig_elems.index(s) for s in all_lig_syms], dtype=np.int32)
+        pair_windows = {}
+        for c_sym in sorted({str(symbols[i]) for i in center_indices}):
+            rng = [bond_rules.pair_range(c_sym, le) for le in lig_elems]
+            lo_e = np.asarray([r[0] for r in rng], dtype=np.float64)
+            hi_e = np.asarray([r[1] for r in rng], dtype=np.float64)
+            pair_windows[c_sym] = (lo_e[lig_el_id], hi_e[lig_el_id])
+        eff_cutoff = max(float(np.max(w[1])) for w in pair_windows.values())
+
+    cell_size = max(eff_cutoff, 0.5)
 
     tree_lists: list[list[int]] | None = None
     try:
@@ -5021,7 +5074,11 @@ def find_coordination_polyhedra(
         nbr_arr = np.asarray(nbr_indices, dtype=np.int32)
         nbr_pts = all_lig_pts[nbr_arr]
         dists = np.linalg.norm(nbr_pts - pi, axis=1)
-        cand_mask = np.flatnonzero((dists >= 0.4) & (dists <= eff_cutoff))
+        if pair_windows is not None:
+            lo_c, hi_c = pair_windows[sym]
+            cand_mask = np.flatnonzero((dists >= np.maximum(0.4, lo_c[nbr_arr])) & (dists <= hi_c[nbr_arr]))
+        else:
+            cand_mask = np.flatnonzero((dists >= 0.4) & (dists <= eff_cutoff))
         if len(cand_mask) < min_verts:
             continue
         order = cand_mask[np.argsort(dists[cand_mask])]

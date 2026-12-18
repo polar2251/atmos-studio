@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from atmos_studio.cli import package_dir, resolve_style_path
+from atmos_studio.convert import remap_atom_values_by_uid, uid_index_mapper
 from atmos_studio.core import (
     compute_adsorbate_spotlight_alphas,
     compute_atom_alphas,
@@ -1007,6 +1008,89 @@ class SceneControllerMixin:
         if hasattr(self, "_sync_favorite_toolbar_states"):
             self._sync_favorite_toolbar_states()
 
+    def _remap_atom_state_by_uid(self, old_struct: dict[str, Any], new_struct: dict[str, Any]) -> None:
+        """Carry selection, per-atom overrides, light pins, DoF focus and pins across a boundary/wrap change.
+
+        Index-like state follows the same periodic copy (else the home copy); per-atom visual
+        overrides reach every displayed copy of the atom (see ``remap_atom_values_by_uid``).
+        """
+        to_new = uid_index_mapper(old_struct, new_struct)
+
+        def _map_list(idxs: Any) -> list[int]:
+            out: list[int] = []
+            seen: set[int] = set()
+            for i in idxs:
+                j = to_new(int(i))
+                if j is not None and j not in seen:
+                    seen.add(j)
+                    out.append(j)
+            return out
+
+        sel_order = _map_list(self._selection_order)
+        self._selected_atoms = set(_map_list(sorted(self._selected_atoms)))
+        self._selection_order = [i for i in sel_order if i in self._selected_atoms]
+        self._light_atom_indices = set(_map_list(sorted(self._light_atom_indices)))
+        self._dof_focus_atoms = set(_map_list(sorted(self._dof_focus_atoms)))
+        new_style_lights: list[dict[str, Any]] = []
+        seen_light_idx: set[int] = set()
+        for entry in self._style_light_entries:
+            if "index" not in entry:
+                new_style_lights.append(entry)
+                continue
+            j_light = to_new(int(entry["index"]))
+            if j_light is not None and j_light not in seen_light_idx:
+                seen_light_idx.add(j_light)
+                new_style_lights.append({**entry, "index": j_light})
+        self._style_light_entries = new_style_lights
+
+        for attr in ("_custom_atom_colors", "_custom_atom_materials", "_custom_atom_styles", "_inline_atom_alphas"):
+            vals = getattr(self, attr, None)
+            if isinstance(vals, dict) and vals:
+                setattr(self, attr, remap_atom_values_by_uid(old_struct, new_struct, vals))
+        hidden = getattr(self, "_inline_hidden_atoms", None)
+        if hidden:
+            self._inline_hidden_atoms = set(remap_atom_values_by_uid(old_struct, new_struct, {i: True for i in hidden}))
+
+        new_ann: list[dict[str, Any]] = []
+        for ann in self._annotations:
+            raw_idx = ann.get("indices") if isinstance(ann, dict) else None
+            if not isinstance(raw_idx, (list, tuple)):
+                new_ann.append(ann)
+                continue
+            mapped = [to_new(int(i)) for i in raw_idx]
+            if any(j is None for j in mapped):
+                continue
+            if len(set(mapped)) != len(mapped):
+                kind = str(ann.get("kind") or ann.get("type") or "").strip().lower()
+                if kind not in ("caption", "note", "callout"):
+                    continue  # a measurement between two copies that collapsed onto one atom
+                mapped = list(dict.fromkeys(mapped))
+            new_ann.append({**ann, "indices": mapped})
+        self._annotations = new_ann
+
+    def _clip_atom_state_to_count(self, n_atoms: int) -> None:
+        """Drop per-atom state that points past ``n_atoms`` (state already indexed for the new structure)."""
+        self._selected_atoms = {i for i in self._selected_atoms if 0 <= i < n_atoms}
+        self._selection_order = [i for i in self._selection_order if i in self._selected_atoms]
+        self._light_atom_indices = {i for i in self._light_atom_indices if 0 <= i < n_atoms}
+        self._dof_focus_atoms = {i for i in self._dof_focus_atoms if 0 <= i < n_atoms}
+        self._style_light_entries = [
+            e for e in self._style_light_entries if "index" not in e or 0 <= int(e["index"]) < n_atoms
+        ]
+        for attr in ("_custom_atom_colors", "_custom_atom_materials", "_custom_atom_styles", "_inline_atom_alphas"):
+            vals = getattr(self, attr, None)
+            if isinstance(vals, dict):
+                setattr(self, attr, {k: v for k, v in vals.items() if 0 <= int(k) < n_atoms})
+        if isinstance(getattr(self, "_inline_hidden_atoms", None), set):
+            self._inline_hidden_atoms = {i for i in self._inline_hidden_atoms if 0 <= i < n_atoms}
+        self._annotations = [
+            a
+            for a in self._annotations
+            if not isinstance(a, dict)
+            or not isinstance(a.get("indices"), (list, tuple))
+            or all(0 <= int(i) < n_atoms for i in a["indices"])
+        ]
+
     def _on_inspect_done(self, req_seq: int, req_path: str, summary: str, frames_obj: Any, err: str) -> None:
         cur_path = extract_input_path(self.entry_input.text())
         if req_seq != self._inspect_seq or (cur_path and cur_path != req_path):
@@ -1039,9 +1123,11 @@ class SceneControllerMixin:
             and (self._structure_cache is not None)
         )
         prev_n_atoms = len(self._structure_cache.get("symbols", [])) if isinstance(self._structure_cache, dict) else -1
-        new_n_atoms = len(frames[0].get("symbols", [])) if frames else 0
-        preserve_atom_indices = in_place_transform and (prev_n_atoms == new_n_atoms)
         prev_traj_idx = int(getattr(self, "_trajectory_index", 0)) if in_place_transform else 0
+        target_traj_idx = max(0, min(prev_traj_idx, len(frames) - 1)) if frames else 0
+        new_frame = frames[target_traj_idx] if frames else {}
+        new_n_atoms = len(new_frame.get("symbols", [])) if new_frame else 0
+        preserve_atom_indices = in_place_transform and (prev_n_atoms == new_n_atoms)
         prev_cam_quat = tuple(self._vp_scene.quat) if (in_place_transform and self._vp_scene is not None) else None
         prev_use_inter_cam = bool(getattr(self, "_use_interactive_cam", False)) if in_place_transform else False
 
@@ -1049,7 +1135,16 @@ class SceneControllerMixin:
         self._skip_history_clear_on_next_inspect = False
         self._last_loaded_structure_path = str(req_path)
 
-        if not preserve_atom_indices:
+        keep_atom_state = preserve_atom_indices
+        if in_place_transform and frames and isinstance(self._structure_cache, dict):
+            if skip_hist_clear:
+                # Undo/redo already restored per-atom state indexed for the incoming structure
+                self._clip_atom_state_to_count(new_n_atoms)
+            else:
+                self._remap_atom_state_by_uid(self._structure_cache, new_frame)
+            keep_atom_state = True
+
+        if not keep_atom_state:
             self._selected_atoms.clear()
             self._selection_order.clear()
             self._light_atom_indices.clear()
@@ -1078,14 +1173,14 @@ class SceneControllerMixin:
             if want_reset:
                 self._reset_per_structure_display_state(reset_named_style=bool(self._pending_dev_preset_actions))
 
-        self._refresh_atom_appearance_ui()
-        self._refresh_light_source_ui()
-        self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
         self._trajectory_frames = frames
-        self._trajectory_index = max(0, min(prev_traj_idx, len(frames) - 1)) if frames else 0
+        self._trajectory_index = target_traj_idx
         active_frame = dict(frames[self._trajectory_index]) if frames else {}
         self._base_structure_cache = dict(active_frame)
         self._structure_cache = dict(active_frame)
+        self._refresh_atom_appearance_ui()
+        self._refresh_light_source_ui()
+        self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
         raw_pre_isos = active_frame.get("isosurfaces")
         if isinstance(raw_pre_isos, list) and raw_pre_isos:
             self._preextracted_isosurfaces = copy.deepcopy(raw_pre_isos)

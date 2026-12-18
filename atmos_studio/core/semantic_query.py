@@ -20,135 +20,9 @@ import numpy as np
 from atmos_studio.core.diagnostics import classify_system
 from atmos_studio.core.measurements import auto_detect_adsorbate_indices
 from atmos_studio.core.profile import summarize_learned_preferences
-from atmos_studio.elements import ALKALI_ALKALINE_METALS, COVALENT_RADII, METAL_ELEMENTS
-
-_ANIONS: frozenset[str] = frozenset({"O", "S", "Se", "N", "F", "Cl", "Br", "I"})
-
-
-def _pbc_neighbor_lists(
-    symbols: list[str],
-    positions: np.ndarray,
-    *,
-    cell: np.ndarray | None = None,
-    pbc: Sequence[bool] | None = None,
-    mode: str = "auto",
-    tol: float = 1.18,
-    max_cutoff: float = 2.85,
-) -> list[list[int]]:
-    """Compute neighbor index lists with optional periodic boundary conditions."""
-    n = len(symbols)
-    neighbors: list[list[int]] = [[] for _ in range(n)]
-    has_any_pbc = cell is not None and pbc is not None and any(bool(x) for x in pbc)
-    if n == 0 or (n == 1 and not has_any_pbc):
-        return neighbors
-
-    pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
-    uniq = sorted(set(symbols))
-    e_id = {el: i for i, el in enumerate(uniq)}
-    m = len(uniq)
-    cut_mat = np.zeros((m, m), dtype=np.float64)
-    for i, ei in enumerate(uniq):
-        ri = float(COVALENT_RADII.get(ei, 0.75))
-        for j in range(i, m):
-            ej = uniq[j]
-            rj = float(COVALENT_RADII.get(ej, 0.75))
-            if mode == "metal_anion":
-                is_ma = (ei in _ANIONS) != (ej in _ANIONS)
-                if is_ma:
-                    c = min(max_cutoff, (ri + rj) * tol)
-                elif ei not in METAL_ELEMENTS and ej not in METAL_ELEMENTS and ei not in _ANIONS and ej not in _ANIONS:
-                    c = min(2.0, (ri + rj) * 1.18)
-                else:
-                    c = 0.0
-            else:
-                c = min(max_cutoff, (ri + rj) * tol)
-            cut_mat[i, j] = c
-            cut_mat[j, i] = c
-
-    max_cut = float(np.max(cut_mat))
-    if max_cut <= 0.0:
-        return neighbors
-
-    e_arr = np.asarray([e_id[s] for s in symbols], dtype=np.int32)
-    has_pbc = cell is not None and pbc is not None and any(bool(x) for x in pbc)
-    work_pos = pos
-    shift_tuples: list[tuple[int, int, int]] = [(0, 0, 0)]
-    shifts: list[np.ndarray] = [np.zeros(3, dtype=np.float64)]
-    if has_pbc and cell is not None and pbc is not None:
-        c_arr = np.asarray(cell, dtype=np.float64).reshape(3, 3)
-        det = float(np.linalg.det(c_arr))
-        if abs(det) > 1e-9:
-            inv_c = np.linalg.inv(c_arr)
-            frac = pos @ inv_c
-            for ax in range(3):
-                if bool(pbc[ax]):
-                    frac[:, ax] = np.mod(frac[:, ax], 1.0)
-            work_pos = frac @ c_arr
-            vol = abs(det)
-            ranges: list[tuple[int, ...]] = []
-            for ax in range(3):
-                if not bool(pbc[ax]):
-                    ranges.append((0,))
-                else:
-                    face_area = float(np.linalg.norm(np.cross(c_arr[(ax + 1) % 3], c_arr[(ax + 2) % 3])))
-                    height = vol / max(face_area, 1e-9)
-                    n_img = min(3, max(1, int(math.ceil((max_cut + 1e-6) / max(height, 1e-6)))))
-                    ranges.append(tuple(range(-n_img, n_img + 1)))
-            shift_tuples = [(sx, sy, sz) for sx in ranges[0] for sy in ranges[1] for sz in ranges[2]]
-            shifts = [sx * c_arr[0] + sy * c_arr[1] + sz * c_arr[2] for sx, sy, sz in shift_tuples]
-
-    # Build shifted image coordinates if periodic
-    if len(shifts) > 1:
-        img_pos_list = [work_pos + sh for sh in shifts]
-        all_pos = np.vstack(img_pos_list)
-        all_orig = np.tile(np.arange(n, dtype=np.int32), len(shifts))
-        all_e = np.tile(e_arr, len(shifts))
-        all_shift_idx = np.repeat(np.arange(len(shifts), dtype=np.int32), n)
-    else:
-        all_pos = work_pos
-        all_orig = np.arange(n, dtype=np.int32)
-        all_e = e_arr
-        all_shift_idx = np.zeros(n, dtype=np.int32)
-
-    if n >= 200:
-        try:
-            from scipy.spatial import cKDTree
-
-            tree_all = cKDTree(all_pos)
-            tree_src = cKDTree(work_pos)
-            cand_lists = tree_src.query_ball_tree(tree_all, r=max_cut + 1e-6)
-            for i, cands in enumerate(cand_lists):
-                ei_idx = int(e_arr[i])
-                pi = work_pos[i]
-                seen_img: set[tuple[int, int]] = set()
-                for c_idx in cands:
-                    j_orig = int(all_orig[c_idx])
-                    sh_i = int(all_shift_idx[c_idx])
-                    if j_orig == i and shift_tuples[sh_i] == (0, 0, 0):
-                        continue
-                    c_lim = float(cut_mat[ei_idx, int(all_e[c_idx])])
-                    if c_lim <= 0.0:
-                        continue
-                    d_sq = float(np.sum((all_pos[c_idx] - pi) ** 2))
-                    if 1e-6 < d_sq <= c_lim * c_lim and (j_orig, sh_i) not in seen_img:
-                        seen_img.add((j_orig, sh_i))
-                        neighbors[i].append(j_orig)
-            return neighbors
-        except Exception:
-            pass
-
-    # Vectorized numpy fallback for smaller structures (N < 200 or no scipy)
-    for sh_tup, sh in zip(shift_tuples, shifts):
-        diff = (work_pos[None, :, :] + sh[None, None, :]) - work_pos[:, None, :]
-        dist_sq = np.einsum("ijk,ijk->ij", diff, diff)
-        lim_mat = cut_mat[e_arr[:, None], e_arr[None, :]]
-        mask = (dist_sq > 1e-6) & (dist_sq <= lim_mat * lim_mat)
-        if sh_tup == (0, 0, 0):
-            np.fill_diagonal(mask, False)
-        ii, jj = np.where(mask)
-        for a, b in zip(ii.tolist(), jj.tolist()):
-            neighbors[a].append(b)
-    return neighbors
+from atmos_studio.core.topology import ANIONS as _ANIONS
+from atmos_studio.core.topology import BondRules, compute_neighbor_lists
+from atmos_studio.elements import ALKALI_ALKALINE_METALS, METAL_ELEMENTS
 
 
 def _pbc_within_radius(
@@ -262,8 +136,13 @@ def compute_coordination_numbers(
     *,
     tol: float = 1.18,
     max_cutoff: float = 2.85,
+    bond_rules: BondRules | None = None,
 ) -> dict[str, Any]:
-    """Compute per-atom coordination numbers and modal CN per element."""
+    """Compute per-atom coordination numbers and modal CN per element.
+
+    ``bond_rules`` in unified mode replaces the historical ``tol``/``max_cutoff`` cutoffs so CN
+    agrees with viewport bonds and polyhedra built from the same rules.
+    """
     syms = [str(s) for s in neutral.get("symbols", [])]
     pos = np.asarray(neutral.get("positions", []), dtype=np.float64).reshape(-1, 3) if syms else np.zeros((0, 3))
     n = min(len(syms), len(pos))
@@ -276,7 +155,16 @@ def compute_coordination_numbers(
     cell = np.asarray(neutral["cell"], dtype=np.float64).reshape(3, 3) if neutral.get("has_cell") and neutral.get("cell") is not None else None
     pbc = _infer_effective_pbc(pos, cell, neutral.get("pbc")) if cell is not None else None
     nb_mode = "metal_anion" if sys_class == "oxide_crystal" else "auto"
-    neighbors = _pbc_neighbor_lists(syms, pos, cell=cell, pbc=pbc, mode=nb_mode, tol=tol, max_cutoff=max_cutoff)
+    neighbors = compute_neighbor_lists(
+        syms,
+        pos,
+        cell=cell,
+        pbc=pbc,
+        rules=bond_rules,
+        legacy_mode=nb_mode,
+        legacy_tol=tol,
+        legacy_max_cutoff=max_cutoff,
+    )
     cn = [len(nb) for nb in neighbors]
 
     by_el: dict[str, Counter[int]] = {}
@@ -425,6 +313,7 @@ def query_atoms(
     *,
     selected: Sequence[int] | None = None,
     cn_data: dict[str, Any] | None = None,
+    bond_rules: BondRules | None = None,
 ) -> list[int]:
     """Evaluate a declarative chemical/geometric query and return sorted matching atom indices.
 
@@ -432,8 +321,14 @@ def query_atoms(
         - ``elem=Mn & cn<6``
         - ``within(elem=Mn & cn<6, 2.5) & elem=O``
         - ``top_layers=2 | adsorbate``
-        - ``force>0.2``
+        - ``force>0.2`` / ``fnorm>0.2`` (force magnitude, eV/A)
         - ``site=Li_4h & z>6.0``
+        - ``fc>0.5`` / ``frac_z>0.5`` (fractional coordinates along a, b, c)
+        - ``uid=12``, ``type=2``, ``charge<-0.5`` / ``q<-0.5``, ``energy>-3.2``, ``mz<0`` (signed moment)
+        - any numeric column of ``neutral["scalars"]`` by name
+
+    ``magmom`` compares the moment magnitude ``|m|``. Atoms whose scalar value is missing never match.
+    A key naming a property this structure does not carry raises ``ValueError``.
     """
     if not isinstance(neutral, dict):
         return []
@@ -451,7 +346,10 @@ def query_atoms(
     cell = np.asarray(neutral["cell"], dtype=np.float64).reshape(3, 3) if neutral.get("has_cell") and neutral.get("cell") is not None else None
     pbc = _infer_effective_pbc(pos, cell, neutral.get("pbc")) if cell is not None else None
 
+    raw_vectors = neutral.get("vectors") if isinstance(neutral.get("vectors"), dict) else {}
     raw_forces = neutral.get("forces")
+    if raw_forces is None:
+        raw_forces = raw_vectors.get("forces")
     force_norms: np.ndarray | None = None
     if raw_forces is not None:
         try:
@@ -463,10 +361,9 @@ def query_atoms(
 
     raw_mags = neutral.get("magmoms")
     if raw_mags is None:
-        raw_vecs = neutral.get("vectors")
-        if isinstance(raw_vecs, dict):
-            raw_mags = raw_vecs.get("magmoms")
+        raw_mags = raw_vectors.get("magmoms")
     mag_arr: np.ndarray | None = None
+    mz_arr: np.ndarray | None = None
     if raw_mags is not None:
         try:
             m_arr = np.asarray(raw_mags, dtype=np.float64)
@@ -474,10 +371,39 @@ def query_atoms(
             # Never flatten (N, 3) into (3N,): that would read components instead of atoms.
             if m_arr.ndim == 1 and len(m_arr) >= n:
                 mag_arr = np.abs(m_arr[:n])
+                mz_arr = m_arr[:n]
             elif m_arr.ndim == 2 and m_arr.shape[1] == 3 and len(m_arr) >= n:
                 mag_arr = np.linalg.norm(m_arr[:n], axis=1)
+                mz_arr = m_arr[:n, 2]
         except Exception:
             mag_arr = None
+            mz_arr = None
+
+    # Per-atom scalar columns (``None`` entries become NaN and never match a comparison)
+    raw_scalars = neutral.get("scalars") if isinstance(neutral.get("scalars"), dict) else {}
+    scalar_cols: dict[str, Any] = {
+        str(k): v for k, v in raw_scalars.items() if isinstance(v, (list, tuple, np.ndarray)) and len(v) >= n
+    }
+
+    def _scalar_array(name: str) -> np.ndarray:
+        vals = list(scalar_cols[name])[:n]
+        return np.asarray([np.nan if v is None else float(v) for v in vals], dtype=np.float64)
+
+    def _find_scalar(*names: str) -> str | None:
+        for nm in names:
+            if nm in scalar_cols:
+                return nm
+        low_map = {k.lower(): k for k in scalar_cols}
+        for nm in names:
+            if nm.lower() in low_map:
+                return low_map[nm.lower()]
+        return None
+
+    def _missing(prop: str) -> ValueError:
+        return ValueError(f"Property {prop!r} is not present in this structure")
+
+    def _select_by(values: np.ndarray, op: str, rhs: float) -> set[int]:
+        return {i for i in range(n) if math.isfinite(float(values[i])) and _cmp_float(float(values[i]), op, rhs)}
 
     cn_cache: dict[str, Any] | None = cn_data
     layers_cache: list[list[int]] | None = None
@@ -485,7 +411,7 @@ def query_atoms(
     def _get_cn() -> dict[str, Any]:
         nonlocal cn_cache
         if cn_cache is None:
-            cn_cache = compute_coordination_numbers(neutral)
+            cn_cache = compute_coordination_numbers(neutral, bond_rules=bond_rules)
         return cn_cache
 
     def _get_layers() -> list[list[int]]:
@@ -610,10 +536,11 @@ def query_atoms(
             return {i for i, sym in enumerate(syms) if sym in _ANIONS}
 
         # Comparison predicates: key op val
-        m_cmp = re.match(r"^([a-zA-Z_]+)\s*(==|!=|<=|>=|=|<|>)\s*(.+)$", s)
+        m_cmp = re.match(r"^([a-zA-Z_][a-zA-Z0-9_]*)\s*(==|!=|<=|>=|=|<|>)\s*(.+)$", s)
         if not m_cmp:
             raise ValueError(f"Unsupported semantic query token: {s!r}")
-        key = m_cmp.group(1).strip().lower()
+        key_raw = m_cmp.group(1).strip()
+        key = key_raw.lower()
         op = m_cmp.group(2).strip()
         val_raw = m_cmp.group(3).strip()
 
@@ -625,7 +552,7 @@ def query_atoms(
 
         if key in ("site", "site_label"):
             if sl_list is None:
-                return set()
+                raise _missing("site_labels")
             wanted_s = {t.strip() for t in val_raw.split(",") if t.strip()}
             if op == "!=":
                 return {i for i in range(n) if sl_list[i] not in wanted_s}
@@ -671,19 +598,72 @@ def query_atoms(
                 out_l2.update(lay)
             return out_l2
 
-        if key in ("force", "forces"):
+        if key in ("force", "forces", "fnorm"):
+            if raw_forces is None:
+                raise _missing("forces")
             if force_norms is None:
                 return set()
-            rhs_f = float(val_raw)
-            return {i for i in range(n) if _cmp_float(float(force_norms[i]), op, rhs_f)}
+            return _select_by(force_norms, op, float(val_raw))
 
         if key in ("magmom", "magmoms", "mag"):
+            if raw_mags is None:
+                sc_mag_abs = _find_scalar("magmom")
+                if sc_mag_abs is not None:
+                    return _select_by(np.abs(_scalar_array(sc_mag_abs)), op, float(val_raw))
+                raise _missing("magmoms")
             if mag_arr is None:
                 return set()
-            rhs_m = float(val_raw)
-            return {i for i in range(n) if _cmp_float(float(mag_arr[i]), op, rhs_m)}
+            return _select_by(mag_arr, op, float(val_raw))
 
-        raise ValueError(f"Unknown semantic query key: {key!r}")
+        if key == "mz":
+            sc_mag = _find_scalar("magmom")
+            if sc_mag is not None:
+                return _select_by(_scalar_array(sc_mag), op, float(val_raw))
+            if raw_mags is None:
+                raise _missing("magmoms")
+            if mz_arr is None:
+                return set()
+            return _select_by(mz_arr, op, float(val_raw))
+
+        if key == "uid":
+            raw_uids = neutral.get("uids")
+            uid_vals = (
+                np.asarray(raw_uids[:n], dtype=np.float64)
+                if isinstance(raw_uids, (list, tuple, np.ndarray)) and len(raw_uids) >= n
+                else np.arange(n, dtype=np.float64)
+            )
+            return _select_by(uid_vals, op, float(val_raw))
+
+        frac_axis = {"frac_x": 0, "frac_y": 1, "frac_z": 2, "fa": 0, "fb": 1, "fc": 2}.get(key)
+        if frac_axis is not None:
+            if cell is None or abs(float(np.linalg.det(cell))) <= 1e-9:
+                raise _missing("cell")
+            origin = np.asarray(neutral.get("origin", [0.0, 0.0, 0.0]), dtype=np.float64).reshape(3)
+            frac = (pos - origin) @ np.linalg.inv(cell)
+            return _select_by(frac[:, frac_axis], op, float(val_raw))
+
+        scalar_aliases: dict[str, tuple[str, ...]] = {
+            "q": ("charge",),
+            "charge": ("charge",),
+            "charges": ("charge",),
+            "energy": ("energy",),
+            "energies": ("energy",),
+            "pe": ("energy",),
+            "type": ("type",),
+            "mol_id": ("mol_id",),
+            "molid": ("mol_id",),
+            "tag": ("tags",),
+            "tags": ("tags",),
+            "mass": ("mass",),
+            "masses": ("mass",),
+        }
+        sc_name = _find_scalar(*scalar_aliases.get(key, (key_raw,)))
+        if sc_name is not None:
+            return _select_by(_scalar_array(sc_name), op, float(val_raw))
+        if key in scalar_aliases:
+            raise _missing(scalar_aliases[key][0])
+        avail = ", ".join(sorted(scalar_cols)) or "none"
+        raise ValueError(f"Unknown query key {key_raw!r} (per-atom scalar columns: {avail})")
 
     # Normalize textual boolean words outside identifiers
     norm_q = re.sub(r"\s+and\s+", " & ", str(query or "").strip(), flags=re.IGNORECASE)
@@ -696,6 +676,7 @@ def analyze_structure_semantics(
     *,
     selected: Sequence[int] | None = None,
     language: str = "auto",
+    bond_rules: BondRules | None = None,
 ) -> dict[str, Any]:
     """Inspect an atomic structure and generate compact stats + proactive Findings proposals."""
     is_ko = str(language or "auto").strip().lower() == "ko"
@@ -716,7 +697,7 @@ def analyze_structure_semantics(
     syms = syms[:n]
     pos = pos[:n]
     sys_class = classify_system(neutral)
-    cn_data = compute_coordination_numbers(neutral)
+    cn_data = compute_coordination_numbers(neutral, bond_rules=bond_rules)
     layers = _cluster_z_layers(pos[:, 2])
 
     findings: list[dict[str, Any]] = []
