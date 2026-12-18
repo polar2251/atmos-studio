@@ -6419,7 +6419,7 @@ class UiBuildersMixin:
             ("Ball and Stick", "Ball & Stick"),
         ):
             cb_atom_style.addItem(a_lbl, a_key)
-        cb_texture = _make_combo(["Studio", "Chalk", "Flat", "Metallic", "Glossy"])
+        cb_texture = _make_combo([s.title for s in FINISHES.values()])
         cb_palette = StyledComboBox()
         cb_palette.setMaxVisibleItems(8)
         for p_key, p_lbl in (

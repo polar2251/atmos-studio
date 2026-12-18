@@ -154,6 +154,8 @@ def compute_coordination_numbers(
     sys_class = classify_system(neutral)
     cell = np.asarray(neutral["cell"], dtype=np.float64).reshape(3, 3) if neutral.get("has_cell") and neutral.get("cell") is not None else None
     pbc = _infer_effective_pbc(pos, cell, neutral.get("pbc")) if cell is not None else None
+    if bond_rules is None and isinstance(neutral.get("bond_rules"), dict):
+        bond_rules = BondRules.from_dict(neutral["bond_rules"])
     nb_mode = "metal_anion" if sys_class == "oxide_crystal" else "auto"
     neighbors = compute_neighbor_lists(
         syms,

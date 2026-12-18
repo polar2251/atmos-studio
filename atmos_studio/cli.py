@@ -965,14 +965,18 @@ def cmd_render(args: argparse.Namespace) -> int:
             payload.pop("polyhedra", None)
             payload_dirty = True
         elif need_poly_compute:
+            from atmos_studio.core.topology import BondRules
             from atmos_studio.viewport3d import find_coordination_polyhedra
 
+            raw_br = payload.get("bond_rules")
+            eff_br = BondRules.from_dict(raw_br) if isinstance(raw_br, dict) else None
             payload["polyhedra"] = find_coordination_polyhedra(
                 payload.get("symbols", []),
                 payload.get("positions", []),
                 style=style_dict,
                 cell_vecs=payload.get("cell") if payload.get("has_cell") else None,
                 pbc=payload.get("pbc"),
+                bond_rules=eff_br,
             )
             payload_dirty = True
 

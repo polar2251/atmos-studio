@@ -1208,6 +1208,8 @@ def evaluate_project(
     if pres["overlays"].get("legend"):
         overlays = style.get("overlays") if isinstance(style.get("overlays"), dict) else {}
         style["overlays"] = {**overlays, "legend": True}
+    elif isinstance(style.get("overlays"), dict) and style["overlays"].get("legend"):
+        style["overlays"] = {**style["overlays"], "legend": False}
     style = validate_style_dict(style)
 
     cb_res = _compute_color_by(structure, color_cfg, displayed if need_all else [structure], bond_rules=bond_rules)

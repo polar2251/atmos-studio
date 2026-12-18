@@ -1167,6 +1167,8 @@ class ViewportScene:
         symbols = list(structure["symbols"])
         positions = np.asarray(structure["positions"], dtype=np.float64).reshape(-1, 3)
         n_atoms = len(symbols)
+        if bond_rules is None and isinstance(structure.get("bond_rules"), dict):
+            bond_rules = BondRules.from_dict(structure["bond_rules"])
         style = validate_style_dict(upgrade_legacy_dict(style or {}, kind="style"))
         raw_sl = structure.get("site_labels")
         has_site_labels = isinstance(raw_sl, list) and len(raw_sl) == n_atoms and any(raw_sl)

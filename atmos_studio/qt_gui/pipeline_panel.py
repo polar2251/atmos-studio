@@ -479,8 +479,12 @@ class PipelineStackPanel(QFrame):
                 self.spin_slice_thickness.setValue(float(p.get("thickness", 4.0)))
             elif mode == "hkl":
                 self.edit_slice_hkl.setText(" ".join(str(int(round(float(v)))) for v in p.get("hkl", [0, 0, 1])))
-                off = p.get("offset")
-                self.edit_slice_offset.setText("" if off is None else _fmt(off))
+                if p.get("offset_d") is not None:
+                    self.edit_slice_offset.setText(f"{_fmt(p['offset_d'])} d")
+                elif p.get("offset") is not None:
+                    self.edit_slice_offset.setText(_fmt(p["offset"]))
+                else:
+                    self.edit_slice_offset.setText("")
                 self.spin_slice_thickness.setValue(0.0 if p.get("thickness") is None else float(p["thickness"]))
             else:
                 self.edit_slice_normal.setText(" ".join(_fmt(v) for v in p.get("normal", [0, 0, 1])))
@@ -523,9 +527,12 @@ class PipelineStackPanel(QFrame):
             params["thickness"] = thickness
         elif mode == "hkl":
             params["hkl"] = parse_vector3(self.edit_slice_hkl.text(), "Miller indices")
-            offset = _parse_optional_float(self.edit_slice_offset.text(), "Plane offset")
-            if offset is not None:
-                params["offset"] = offset
+            raw_off = self.edit_slice_offset.text().strip()
+            if raw_off:
+                if raw_off.lower().endswith("d"):
+                    params["offset_d"] = _parse_optional_float(raw_off[:-1], "Plane offset (d-spacings)")
+                else:
+                    params["offset"] = _parse_optional_float(raw_off, "Plane offset")
             if thickness > 0.0:
                 params["thickness"] = thickness
         else:
