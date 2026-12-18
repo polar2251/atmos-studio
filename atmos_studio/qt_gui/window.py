@@ -102,7 +102,9 @@ from atmos_studio.qt_gui.ui_builders import (
     _make_settings_gear_icon,
     _welcome_logo_spec,
 )
+from atmos_studio.core.document import Document
 from atmos_studio.qt_gui.agent_controller import AgentControllerMixin
+from atmos_studio.qt_gui.drawer_controller import DataDrawerControllerMixin
 from atmos_studio.qt_gui.scene_controller import SceneControllerMixin
 from atmos_studio.qt_gui.spatial_ux import SpatialUxMixin
 
@@ -325,6 +327,7 @@ class AtomicStudioQtWindow(
     AgentControllerMixin,
     StateHistoryMixin,
     SpatialUxMixin,
+    DataDrawerControllerMixin,
     QMainWindow,
 ):
     """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""
@@ -411,6 +414,8 @@ class AtomicStudioQtWindow(
         self._iso_reextract_timer.timeout.connect(self._on_iso_params_changed)
         self._ai_style_overrides: dict[str, Any] = {}
         self._annotations: list[dict[str, Any]] = []
+        # Scientific state (structure, selection, probes) shared with the data drawer
+        self.doc = Document()
         self._camera_bookmarks: dict[str, dict[str, Any]] = {}
         self.dev_sample_buttons: dict[str, QPushButton] = {}
         self._pending_dev_preset_actions: list[dict[str, Any]] | None = None
@@ -665,6 +670,7 @@ class AtomicStudioQtWindow(
         _add_shortcut("Ctrl+K", self.open_command_palette)
         _add_shortcut("Ctrl+Shift+P", self.open_command_palette)
         _add_shortcut("Ctrl+\\", lambda: self.toggle_inspector(animate=True))
+        _add_shortcut("Ctrl+J", self.toggle_data_drawer)
         _add_shortcut("Ctrl+,", self._show_settings_dialog)
         _add_shortcut(Qt.Key.Key_F1, self._show_shortcuts_dialog)
         _add_shortcut(Qt.Key.Key_Escape, self._on_escape_shortcut)
@@ -939,6 +945,8 @@ class AtomicStudioQtWindow(
                     tmr.stop()
                 except Exception:
                     pass
+        if hasattr(self, "data_drawer"):
+            self.data_drawer.stop_timers()
         if self._prompt_missing_blender:
             self.save_session_to()
         if self._prompt_missing_blender or QSettings.defaultFormat() == QSettings.Format.IniFormat:

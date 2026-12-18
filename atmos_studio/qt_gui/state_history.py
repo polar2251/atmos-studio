@@ -22,6 +22,7 @@ from atmos_studio.core import (
     validate_style_dict,
     validate_view_dict,
 )
+from atmos_studio.core.document import probes_to_dicts
 from atmos_studio.qt_gui.gl_viewport import normalize_viewport_quality
 from atmos_studio.qt_gui.theme import normalize_ui_scale
 from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
@@ -612,6 +613,7 @@ class StateHistoryMixin:
             "iso_norm_vol": bool(self.chk_iso_norm_vol.isChecked()) if hasattr(self, "chk_iso_norm_vol") else True,
             "iso_style_extra": copy.deepcopy(getattr(self, "_iso_style_extra", {})),
             "annotations": copy.deepcopy(self._annotations),
+            "probes": probes_to_dicts(self.doc.probes) if hasattr(self, "doc") else [],
             "key_light_azimuth": self._key_light_azimuth,
             "key_light_elevation": self._key_light_elevation,
             "boundary_bounds": [
@@ -926,6 +928,8 @@ class StateHistoryMixin:
                     self._extract_isosurfaces_into_cache(refresh_vp=False)
             raw_ann = snap.get("annotations")
             self._annotations = copy.deepcopy(raw_ann) if isinstance(raw_ann, list) else []
+            if hasattr(self, "doc"):
+                self.doc.load_probes(snap.get("probes", []))
             kl_az = snap.get("key_light_azimuth")
             kl_el = snap.get("key_light_elevation")
             self._key_light_azimuth = float(kl_az) if kl_az is not None else None

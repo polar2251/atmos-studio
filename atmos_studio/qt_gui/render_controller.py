@@ -85,6 +85,8 @@ class RenderControllerMixin:
         self.viewport.update()
 
     def _on_shortcut_copy(self) -> None:
+        if hasattr(self, "_copy_drawer_table_tsv") and self._copy_drawer_table_tsv():
+            return
         fw = _win_attr("QApplication", QApplication).focusWidget()
         if isinstance(fw, QPlainTextEdit):
             if fw.textCursor().hasSelection():

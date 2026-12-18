@@ -76,6 +76,58 @@ class ColorByResult:
         }
 
 
+def _optional_float(value: Any) -> float | None:
+    """Parse an optional bound (``None``/blank/non-finite -> ``None``)."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+@dataclass
+class ColorByConfig:
+    """Color-by-Property settings (``column="none"`` disables property coloring)."""
+
+    column: str = "none"
+    cmap: str = "cividis"
+    scope: str = "all"
+    global_range: bool = True
+    vmin: float | None = None
+    vmax: float | None = None
+
+    @property
+    def active(self) -> bool:
+        return str(self.column or "none").strip().lower() != "none"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "column": self.column,
+            "cmap": self.cmap,
+            "scope": self.scope,
+            "global_range": self.global_range,
+            "vmin": self.vmin,
+            "vmax": self.vmax,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "ColorByConfig":
+        """Build from a settings dict; blank or invalid ``vmin``/``vmax`` text becomes ``None``."""
+        d = dict(data or {})
+        return cls(
+            column=str(d.get("column") or "none"),
+            cmap=str(d.get("cmap") or "cividis").strip().lower(),
+            scope=str(d.get("scope") or "all").strip().lower(),
+            global_range=bool(d.get("global_range", True)),
+            vmin=_optional_float(d.get("vmin")),
+            vmax=_optional_float(d.get("vmax")),
+        )
+
+
 def _n_atoms(structure: dict[str, Any]) -> int:
     return len(structure.get("symbols", []) or [])
 

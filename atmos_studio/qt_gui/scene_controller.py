@@ -162,6 +162,8 @@ class SceneControllerMixin:
             self.chk_show_cell.blockSignals(False)
 
         if isinstance(style_dict.get("annotations"), list):
+            if hasattr(self, "_unpin_all_probes"):
+                self._unpin_all_probes()
             self._annotations = [dict(a) for a in style_dict["annotations"] if isinstance(a, dict)]
 
         if is_explicit_style or isinstance(style_dict.get("polyhedra"), dict) or isinstance(style_dict.get("light_sources"), list):
@@ -666,6 +668,8 @@ class SceneControllerMixin:
             self._sync_collapsible_badges()
         if hasattr(self, "_sync_tool_rail_visibility"):
             self._sync_tool_rail_visibility()
+        if hasattr(self, "_sync_data_drawer_visibility"):
+            self._sync_data_drawer_visibility()
 
     def _current_boundary_and_replicate(
         self,
@@ -1062,7 +1066,8 @@ class SceneControllerMixin:
         new_ann: list[dict[str, Any]] = []
         for ann in self._annotations:
             raw_idx = ann.get("indices") if isinstance(ann, dict) else None
-            if not isinstance(raw_idx, (list, tuple)):
+            if not isinstance(raw_idx, (list, tuple)) or "probe_id" in ann:
+                # Probe-linked annotations are re-resolved from their (uid, shift) anchors on rebuild
                 new_ann.append(ann)
                 continue
             mapped = [to_new(int(i)) for i in raw_idx]
@@ -1096,6 +1101,7 @@ class SceneControllerMixin:
             for a in self._annotations
             if not isinstance(a, dict)
             or not isinstance(a.get("indices"), (list, tuple))
+            or "probe_id" in a
             or all(0 <= int(i) < n_atoms for i in a["indices"])
         ]
 
@@ -1159,6 +1165,8 @@ class SceneControllerMixin:
             self._style_light_entries = []
             self._light_custom_color = ""
             self._annotations.clear()
+            if hasattr(self, "doc"):
+                self.doc.clear_probes()
             self._custom_atom_colors.clear()
             self._custom_atom_materials.clear()
             self._custom_atom_styles.clear()
@@ -1418,8 +1426,13 @@ class SceneControllerMixin:
                 svdw_ov = elems.setdefault("site_vdw_radii", {})
                 if isinstance(svdw_ov, dict):
                     svdw_ov.update(ai_elems["site_radii"])
-        if self._annotations:
-            data["annotations"] = copy.deepcopy(self._annotations)
+        # ``probe_id`` links an annotation to a drawer probe inside the window only (not part of style.v1)
+        style_annotations = [
+            {k: v for k, v in ann.items() if k != "probe_id"} if isinstance(ann, dict) else ann
+            for ann in self._annotations
+        ]
+        if style_annotations:
+            data["annotations"] = copy.deepcopy(style_annotations)
         else:
             data.pop("annotations", None)
         if hasattr(self, "chk_show_legend") and self.chk_show_legend.isChecked():
@@ -1643,6 +1656,8 @@ class SceneControllerMixin:
     ) -> None:
         if self._structure_cache is None:
             return
+        if hasattr(self, "_sync_probe_annotations"):
+            self._sync_probe_annotations()
         prev_cam = None
         prev_axes_pos = None
         prev_legend_pos = None
@@ -1884,7 +1899,18 @@ class SceneControllerMixin:
 
     def _on_annotation_moved(self) -> None:
         if self._vp_scene is not None:
-            self._annotations = copy.deepcopy(getattr(self._vp_scene, "annotations", []))
+            # Viewport annotations are normalized (no ``probe_id``); carry probe links over by identity key
+            probe_links = {
+                self._annotation_dedup_key(a): a["probe_id"]
+                for a in self._annotations
+                if isinstance(a, dict) and "probe_id" in a
+            }
+            moved = copy.deepcopy(getattr(self._vp_scene, "annotations", []))
+            for ann in moved:
+                pid = probe_links.get(self._annotation_dedup_key(ann)) if isinstance(ann, dict) else None
+                if pid is not None:
+                    ann["probe_id"] = pid
+            self._annotations = moved
             self._record_history_snapshot()
 
     def _refresh_vector_sources_combo(self, *, preserve_existing: bool = False) -> None:
@@ -3900,7 +3926,10 @@ class SceneControllerMixin:
         key = self._annotation_dedup_key(item)
         for idx, existing in enumerate(self._annotations):
             if self._annotation_dedup_key(existing) == key:
-                self._annotations[idx] = dict(item)
+                replaced = dict(item)
+                if "probe_id" in existing and "probe_id" not in replaced:
+                    replaced["probe_id"] = existing["probe_id"]
+                self._annotations[idx] = replaced
                 return
         self._annotations.append(dict(item))
 
@@ -3913,11 +3942,9 @@ class SceneControllerMixin:
         if kind is None:
             self._flash_status("Select 2–4 atoms first to pin distance, angle, or dihedral")
             return
-        n_at = len(self._structure_cache.get("symbols", []))
-        norm = normalize_annotations_list([{"type": kind, "indices": list(self._selection_order)}], n_at)
-        if not norm:
+        # Pinning registers a live probe (Data drawer > Probes) that owns the annotation
+        if self._pin_measurement_probe(kind, list(self._selection_order)) is None:
             return
-        self._upsert_annotation(norm[0])
         self._rebuild_viewport(reset_camera=False, trigger_preview=True)
         self._flash_status(f"Pinned {kind} annotation ({len(self._annotations)} total)")
 
@@ -3925,14 +3952,8 @@ class SceneControllerMixin:
         if self._structure_cache is None or len(self._selection_order) != 2:
             self._flash_status("Select exactly 2 atoms first to pin tilt angle from +z")
             return
-        n_at = len(self._structure_cache.get("symbols", []))
-        norm = normalize_annotations_list(
-            [{"type": "tilt", "indices": list(self._selection_order), "axis": "z"}],
-            n_at,
-        )
-        if not norm:
+        if self._pin_measurement_probe("tilt", list(self._selection_order), axis="z") is None:
             return
-        self._upsert_annotation(norm[0])
         self._rebuild_viewport(reset_camera=False, trigger_preview=True)
         self._flash_status(f"Pinned tilt annotation ({len(self._annotations)} total)")
 
@@ -4051,6 +4072,8 @@ class SceneControllerMixin:
             self._flash_status("No pinned annotations to clear")
             return
         self._annotations.clear()
+        if hasattr(self, "_unpin_all_probes"):
+            self._unpin_all_probes()  # probes stay listed in the data drawer, just no longer pinned
         self._sync_selection_action_states()
         self._rebuild_viewport(reset_camera=False, trigger_preview=True)
         self._flash_status("Cleared pinned annotations")
@@ -4152,6 +4175,8 @@ class SceneControllerMixin:
             self.emit_reverse_spatial_feedback(copy_to_clipboard=False)
         if hasattr(self, "_bump_scene_state_rev"):
             self._bump_scene_state_rev()
+        if hasattr(self, "_sync_document"):
+            self._sync_document()
         if trigger_blender:
             self._request_blender_preview()
 
@@ -4679,6 +4704,8 @@ class SceneControllerMixin:
             self._commit_pending_traj_rebond()
         if self.is_tab_active("selection") and self._structure_cache is not None:
             self._refresh_atom_list()
+        if hasattr(self, "_sync_document") and self._structure_cache is not None:
+            self._sync_document()  # scrubbing ended: the data drawer may compute CN again
         self._request_blender_preview()
 
     def _stop_traj_play(self) -> None:
@@ -4689,6 +4716,8 @@ class SceneControllerMixin:
             self.btn_play_traj.setChecked(False)
             self.btn_play_traj.setText("Play")
             self.btn_play_traj.blockSignals(False)
+        if hasattr(self, "_sync_document") and self._structure_cache is not None:
+            self._sync_document()  # playback ended: the data drawer may compute CN again
 
     def _advance_traj_play(self) -> None:
         if len(self._trajectory_frames) <= 1:
@@ -4890,6 +4919,9 @@ class SceneControllerMixin:
         if self._dof_focus_atoms or self.chk_dof.isChecked():
             self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
 
+        if hasattr(self, "_sync_probe_annotations") and self._sync_probe_annotations():
+            # Pinned probes whose atoms moved to other indices (or vanished) in this frame
+            vp.annotations = normalize_annotations_list(list(self._annotations), n)
         self._sync_selection_and_alphas(trigger_blender=False, sync_list=False)
         has_vecs = self._is_vp_vectors_active()
         self.viewport.mark_dirty(

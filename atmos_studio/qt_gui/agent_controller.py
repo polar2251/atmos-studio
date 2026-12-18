@@ -2716,6 +2716,8 @@ class AgentControllerMixin:
                 elif kind == "set_annotations" and self._structure_cache is not None:
                     if bool(act.get("clear", False)):
                         self._annotations.clear()
+                        if hasattr(self, "_unpin_all_probes"):
+                            self._unpin_all_probes()
                     raw_items = act.get("items") or act.get("annotations") or []
                     if isinstance(raw_items, list):
                         n_at = len(self._structure_cache.get("symbols", []))

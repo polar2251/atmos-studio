@@ -2998,6 +2998,12 @@ class UiBuildersMixin:
 
         self.v_splitter.addWidget(center_holder)
 
+        # Bottom data drawer (Atoms / Probes, Ctrl+J): hidden on Welcome, collapsed to a 30px bar by default
+        self.data_drawer = self._build_data_drawer()
+        self.v_splitter.addWidget(self.data_drawer)
+        self.canvas_stack.currentChanged.connect(lambda _i: self._sync_data_drawer_visibility())
+        self.v_splitter.splitterMoved.connect(self._on_v_splitter_moved)
+
         # Collapsible Log panel
         self.log_box = QPlainTextEdit()
         self.log_box.setReadOnly(True)
@@ -3005,7 +3011,9 @@ class UiBuildersMixin:
         self.log_box.hide()
         self.v_splitter.addWidget(self.log_box)
         self.v_splitter.setStretchFactor(0, 5)
-        self.v_splitter.setStretchFactor(1, 1)
+        self.v_splitter.setStretchFactor(1, 0)
+        self.v_splitter.setStretchFactor(2, 1)
+        self.v_splitter.setCollapsible(1, False)
 
         # ---- Collapsible Right Inspector (316-380px, clean calm layout matching mockup_1) ----
         self.sidebar = QFrame(self.splitter)
@@ -4115,6 +4123,8 @@ class UiBuildersMixin:
 
         adv_l.addWidget(QLabel("Colormap"), 3, 0)
         self.combo_z_colormap = StyledComboBox()
+        self.combo_z_colormap.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_z_colormap.setMinimumContentsLength(6)
         self.combo_z_colormap.addItems(list(COLOR_BY_COLORMAPS))
         self.combo_z_colormap.setToolTip(
             "Scientific colormap for property coloring (coolwarm / teal_burgundy are diverging)"
@@ -4124,6 +4134,8 @@ class UiBuildersMixin:
 
         adv_l.addWidget(QLabel("Scope"), 4, 0)
         self.combo_color_by_scope = StyledComboBox()
+        self.combo_color_by_scope.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_color_by_scope.setMinimumContentsLength(6)
         self.combo_color_by_scope.addItems(["All", "Selected", "Unselected"])
         self.combo_color_by_scope.setToolTip("Atoms outside the scope keep their element / site colors")
         self.combo_color_by_scope.currentTextChanged.connect(self._on_display_control_changed)
@@ -5678,6 +5690,7 @@ class UiBuildersMixin:
             {"id": "cam_b_star", "label": "Camera Preset: Along b* (reciprocal)", "category": "Camera", "shortcut": "", "keywords": "bstar b* reciprocal ac plane normal crystallographic", "callback": lambda: self._pick_view_preset("b*")},
             {"id": "cam_c_star", "label": "Camera Preset: Along c* (reciprocal)", "category": "Camera", "shortcut": "", "keywords": "cstar c* reciprocal ab plane normal surface slab crystallographic", "callback": lambda: self._pick_view_preset("c*")},
             {"id": "export_structure", "label": "Export Structure (POSCAR / CIF / EXTXYZ / XYZ / LAMMPS)...", "category": "File", "shortcut": "Ctrl+Shift+E", "keywords": "save write export poscar vasp cif extxyz xyz lammps data frame", "callback": self._on_export_structure},
+            {"id": "toggle_data_drawer", "label": "Toggle Data Drawer (Atoms / Probes)", "category": "View", "shortcut": "Ctrl+J", "keywords": "table spreadsheet atoms probes measurements distance angle filter csv", "callback": self.toggle_data_drawer},
             {"id": "save_bm1", "label": "Save Camera Bookmark 1", "category": "Bookmark", "shortcut": "Shift+1", "keywords": "camera save slot 1", "callback": lambda: self.save_camera_bookmark(1)},
             {"id": "recall_bm1", "label": "Recall Camera Bookmark 1", "category": "Bookmark", "shortcut": "1", "keywords": "camera recall slot 1", "callback": lambda: self.recall_camera_bookmark(1)},
             {"id": "save_bm2", "label": "Save Camera Bookmark 2", "category": "Bookmark", "shortcut": "Shift+2", "keywords": "camera save slot 2", "callback": lambda: self.save_camera_bookmark(2)},
@@ -5741,9 +5754,10 @@ class UiBuildersMixin:
             "  • Ctrl+O: Open structure file\n"
             "  • Ctrl+Shift+E: Export structure (POSCAR / CIF / EXTXYZ / XYZ / LAMMPS data)\n"
             "  • Ctrl+K / Ctrl+Shift+P: Command Palette\n"
+            "  • Ctrl+J: Toggle data drawer (Atoms table / live Probes)\n"
             "  • Ctrl+R: Render High-Res PNG\n"
             "  • Ctrl+Z / Ctrl+Y: Undo / Redo\n"
-            "  • Ctrl+C: Copy current image to clipboard\n"
+            "  • Ctrl+C: Copy current image to clipboard (TSV rows when a data drawer table has focus)\n"
             "  • R: Fit & reset camera\n"
             "  • Esc: Clear selection / measurement\n"
             "  • F1 or ?: Show this shortcuts dialog"
