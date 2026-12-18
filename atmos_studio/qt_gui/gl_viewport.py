@@ -49,6 +49,7 @@ from atmos_studio.viewport3d import (
     compute_annotation_visual,
     compute_vector_arrows,
     is_tilted_cell,
+    normalize_overlay_pos,
     quat_to_axes,
 )
 
@@ -1678,6 +1679,33 @@ void main() {
 """
 
 
+def colorbar_card_origin(
+    colorbar_pos: Any,
+    fx0: float,
+    fy0: float,
+    fw: float,
+    fh: float,
+    box_w: float,
+    box_h: float,
+    sc: float,
+) -> tuple[float, float]:
+    """Top-left corner of the colorbar card inside the render frame ``(fx0, fy0, fw, fh)``.
+
+    ``colorbar_pos=None`` keeps the default right-middle anchor; a normalized ``(u, v)`` places the
+    card at ``fx0 + u * fw, fy0 + v * fh`` clamped so the whole card stays inside the frame.
+    """
+    uv = normalize_overlay_pos(colorbar_pos)
+    if uv is None:
+        return fx0 + fw - box_w - 14.0 * sc, fy0 + max(48.0 * sc, (fh - box_h) * 0.5)
+    margin = 4.0 * sc
+    x_hi = max(fx0 + margin, fx0 + fw - box_w - margin)
+    y_hi = max(fy0 + margin, fy0 + fh - box_h - margin)
+    return (
+        max(fx0 + margin, min(x_hi, fx0 + uv[0] * fw)),
+        max(fy0 + margin, min(y_hi, fy0 + uv[1] * fh)),
+    )
+
+
 def draw_checkerboard(painter: QPainter, rect: QRectF, tile_px: int = 12) -> None:
     """Paint an alternating transparency checkerboard mosaic inside ``rect``."""
     step = max(4, int(tile_px))
@@ -1829,11 +1857,13 @@ class _ViewportOverlay(QWidget):
         if scene is None or (vp.has_blender_preview() and vp._preview_has_baked_overlays):
             vp._ann_hit_rects = []
             vp._legend_hit_rect = None
+            vp._colorbar_hit_rect = None
             return
 
         # 3. Atom labels + selection rings + measurement callout when showing live GL scene (or labels)
         vp._ann_hit_rects = []
         vp._legend_hit_rect = None
+        vp._colorbar_hit_rect = None
         if rect is not None:
             fx0, fy0, fw, fh = rect
             cx0 = fx0 + fw * 0.5
@@ -1901,7 +1931,17 @@ class _ViewportOverlay(QWidget):
                 self._paint_legend(painter, scene, hx0, hy0, hw, hh, hud_dark_bg, sc)
 
             if getattr(scene, "colormap_info", None) is not None:
-                self._paint_colorbar(painter, scene, fx0, fy0, fw, fh, hud_dark_bg, sc)
+                vp._colorbar_hit_rect = self._paint_colorbar(
+                    painter,
+                    scene,
+                    fx0,
+                    fy0,
+                    fw,
+                    fh,
+                    hud_dark_bg,
+                    sc,
+                    highlight=bool(vp._dragging and vp._drag_mode == "colorbar"),
+                )
 
             if scene.show_scale_bar:
                 self._paint_scale_bar(painter, scene, fx0, fy0, fw, fh, px_per_a, hud_dark_bg, sc)
@@ -1928,10 +1968,13 @@ class _ViewportOverlay(QWidget):
         fh: float,
         dark_bg: bool,
         sc: float,
-    ) -> None:
+        *,
+        highlight: bool = False,
+    ) -> QRectF | None:
+        """Paint the ``color_by`` colorbar card and return its rect (the drag hit area)."""
         info = getattr(scene, "colormap_info", None)
         if not info or len(info) < 3:
-            return
+            return None
         from PySide6.QtGui import QLinearGradient
         from atmos_studio.core.color_by import colormap_hex_array, format_colorbar_tick
 
@@ -1960,14 +2003,15 @@ class _ViewportOverlay(QWidget):
 
         box_w = max(title_w, bar_w + 8.0 * sc + tick_w) + 2.0 * pad
         box_h = title_h + 6.0 * sc + bar_h + 2.0 * pad
-        bx0 = fx0 + fw - box_w - 14.0 * sc
-        by0 = fy0 + max(48.0 * sc, (fh - box_h) * 0.5)
+        bx0, by0 = colorbar_card_origin(getattr(scene, "colorbar_pos", None), fx0, fy0, fw, fh, box_w, box_h, sc)
 
         painter.save()
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             bg_col = QColor(18, 24, 30, 206) if dark_bg else QColor(248, 250, 252, 224)
             bd_col = QColor(51, 65, 79, 230) if dark_bg else QColor(148, 163, 184, 210)
+            if highlight:
+                bd_col = QColor(82, 155, 151, 235)
             fg_col = QColor(235, 242, 246, 240) if dark_bg else QColor(15, 23, 42, 240)
             painter.setBrush(bg_col)
             painter.setPen(QPen(bd_col, 1.0))
@@ -2000,6 +2044,7 @@ class _ViewportOverlay(QWidget):
                 painter.drawText(QRectF(tx, ty, tick_w + 4.0, lbl_h), align, lbl)
         finally:
             painter.restore()
+        return QRectF(bx0, by0, box_w, box_h)
 
     @staticmethod
     def _paint_box_select(painter: QPainter, box: QRectF) -> None:
@@ -2637,6 +2682,7 @@ class AtomicGLViewport(QOpenGLWidget):
     camera_settled = Signal()
     axes_moved = Signal()
     legend_moved = Signal()
+    colorbar_moved = Signal()
     annotation_moved = Signal()
     # (atom index, mode) where mode is "replace" | "add" | "toggle" | "measure"
     atom_clicked = Signal(int, str)
@@ -2690,6 +2736,10 @@ class AtomicGLViewport(QOpenGLWidget):
         self._fallback_pixmap: QPixmap | None = None
         self._legend_hit_rect: QRectF | None = None
         self._drag_legend_offset: tuple[float, float] = (0.0, 0.0)
+        # Painted color_by colorbar card (drag hit area) and the grab offset inside it
+        self._colorbar_hit_rect: QRectF | None = None
+        self._drag_colorbar_offset: tuple[float, float] = (0.0, 0.0)
+        self._colorbar_hover: bool = False
         self._custom_bg_pixmap: QPixmap | None = None
         self._custom_bg_pil: Any = None
         self._custom_bg_is_dark: bool = True
@@ -2879,8 +2929,29 @@ class AtomicGLViewport(QOpenGLWidget):
         if norm not in VIEWPORT_TOOLS:
             norm = "select"
         self.active_tool = norm
-        self.setCursor(Qt.CursorShape.CrossCursor if norm == "measure" else Qt.CursorShape.ArrowCursor)
+        self._colorbar_hover = False
+        self.setCursor(self._tool_cursor())
         self.cancel_box_select()
+
+    def _tool_cursor(self) -> Qt.CursorShape:
+        return Qt.CursorShape.CrossCursor if self.active_tool == "measure" else Qt.CursorShape.ArrowCursor
+
+    def _colorbar_hit(self, pos: QPointF) -> bool:
+        """True when ``pos`` lies on the painted ``color_by`` colorbar card."""
+        rect = self._colorbar_hit_rect
+        return bool(
+            rect is not None
+            and self.scene is not None
+            and getattr(self.scene, "colormap_info", None) is not None
+            and rect.contains(pos)
+        )
+
+    def _set_colorbar_hover(self, hovering: bool) -> None:
+        """Open-hand cursor while the pointer rests on the draggable colorbar."""
+        if bool(hovering) == self._colorbar_hover:
+            return
+        self._colorbar_hover = bool(hovering)
+        self.setCursor(Qt.CursorShape.OpenHandCursor if hovering else self._tool_cursor())
 
     def set_measurement_hud_text(self, text: str) -> None:
         """Set or clear the top-right viewport measurement HUD readout (non-exported)."""
@@ -4902,6 +4973,7 @@ class AtomicGLViewport(QOpenGLWidget):
                     float(cm_i[2]),
                     title=cm_title,
                     dark_backdrop=dark_bg,
+                    colorbar_pos=getattr(sc, "colorbar_pos", None),
                 )
             if self.backdrop_mode == "dark":
                 out = composite_rgba_background(out, (14, 18, 22, 255))
@@ -4983,6 +5055,19 @@ class AtomicGLViewport(QOpenGLWidget):
                 self._total_drag_px = 0.0
                 self._overlay.update()
                 return
+            if self._colorbar_hit(pos):
+                cb_rect = self._colorbar_hit_rect
+                assert cb_rect is not None
+                self._dragging = True
+                self._drag_mode = "colorbar"
+                self._cam_drag_started = False
+                self._drag_colorbar_offset = (pos.x() - cb_rect.left(), pos.y() - cb_rect.top())
+                self._press_pos = pos
+                self._last_pos = pos
+                self._total_drag_px = 0.0
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                self._overlay.update()
+                return
             ax_hit = self._axes_center()
             if ax_hit is not None:
                 ax_cx, ax_cy, hit_r = ax_hit
@@ -5016,6 +5101,9 @@ class AtomicGLViewport(QOpenGLWidget):
 
     def mouseMoveEvent(self, event: Any) -> None:
         if not self._dragging or self.scene is None:
+            if not self.emblem_mode and self.scene is not None:
+                hover_pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
+                self._set_colorbar_hover(self._colorbar_hit(hover_pos))
             if (
                 self._interacting
                 or self.emblem_mode
@@ -5065,6 +5153,25 @@ class AtomicGLViewport(QOpenGLWidget):
             self._overlay.update()
             return
 
+        if self._drag_mode == "colorbar":
+            if self._total_drag_px < CLICK_DRAG_THRESHOLD_PX:
+                return
+            frame = self.frame_rect()
+            if frame is not None:
+                fx0, fy0, fw, fh = frame
+                cb_rect = self._colorbar_hit_rect
+                cw = cb_rect.width() if cb_rect is not None else 0.0
+                ch = cb_rect.height() if cb_rect is not None else 0.0
+                x_hi = max(fx0, fx0 + fw - cw)
+                y_hi = max(fy0, fy0 + fh - ch)
+                new_x0 = max(fx0, min(x_hi, pos.x() - self._drag_colorbar_offset[0]))
+                new_y0 = max(fy0, min(y_hi, pos.y() - self._drag_colorbar_offset[1]))
+                u = max(0.0, min(1.0, (new_x0 - fx0) / max(1.0, fw)))
+                v = max(0.0, min(1.0, (new_y0 - fy0) / max(1.0, fh)))
+                self.scene.colorbar_pos = (round(u, 4), round(v, 4))
+                self._overlay.update()
+            return
+
         if self._drag_mode == "axes":
             fx0, fy0, fw, fh = self._hud_bounds()
             u = max(0.06, min(0.94, (pos.x() - fx0) / max(1.0, fw)))
@@ -5108,6 +5215,7 @@ class AtomicGLViewport(QOpenGLWidget):
         pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
         was_axes = self._drag_mode == "axes"
         was_legend = self._drag_mode == "legend"
+        was_colorbar = self._drag_mode == "colorbar"
         was_ann = self._drag_mode == "annotation"
         was_box = self._drag_mode == "box"
         was_cam_drag = self._cam_drag_started
@@ -5118,6 +5226,7 @@ class AtomicGLViewport(QOpenGLWidget):
             and event.button() == Qt.MouseButton.LeftButton
             and not was_axes
             and not was_legend
+            and not was_colorbar
             and not was_ann
         )
         # Windows delivers the context-menu event after right-button release: a right-drag pan must not pop it up.
@@ -5148,6 +5257,14 @@ class AtomicGLViewport(QOpenGLWidget):
         if was_legend:
             self._overlay.update()
             self.legend_moved.emit()
+            return
+
+        if was_colorbar:
+            self._colorbar_hover = self._colorbar_hit(pos)
+            self.setCursor(Qt.CursorShape.OpenHandCursor if self._colorbar_hover else self._tool_cursor())
+            self._overlay.update()
+            if moved:
+                self.colorbar_moved.emit()
             return
 
         if was_axes:
@@ -5243,6 +5360,8 @@ class AtomicGLViewport(QOpenGLWidget):
 
     def leaveEvent(self, event: Any) -> None:
         self._clear_hover()
+        if not self._dragging:
+            self._set_colorbar_hover(False)
         super().leaveEvent(event)
 
     def wheelEvent(self, event: Any) -> None:

@@ -345,10 +345,104 @@ QFrame#SelectionScopeBanner {{
     border-radius: {t["r_sm"]}px;
 }}
 
-QFrame#RenderHeaderBar {{
+QFrame#AgentDock {{
+    background-color: {PALETTE["panel"]};
+    border: none;
+    border-left: 1px solid {PALETTE["border_subtle"]};
+}}
+
+QFrame#PipelineStack {{
+    background: transparent;
+    border: none;
+}}
+
+QFrame#PipelineEditor,
+QFrame#PipelineStepRow {{
     background-color: {PALETTE["card"]};
     border: 1px solid {PALETTE["border_subtle"]};
     border-radius: {t["r_sm"]}px;
+}}
+
+QFrame#PipelineStepRow[severity="warn"] {{
+    border: 1px solid #6B5A1E;
+}}
+
+QFrame#PipelineStepRow[severity="error"] {{
+    border: 1px solid #7A3B37;
+}}
+
+QLabel#StagePill {{
+    border-radius: 3px;
+    padding: 0px 5px;
+    font-size: {t["font_micro"]}px;
+    font-weight: 600;
+}}
+
+QLabel#StagePill[stage="l2a"] {{
+    background-color: #1C3A3D;
+    color: {PALETTE["accent_ring"]};
+    border: 1px solid {PALETTE["border_accent"]};
+}}
+
+QLabel#StagePill[stage="l2b"] {{
+    background-color: {PALETTE["surface"]};
+    color: {PALETTE["text_muted"]};
+    border: 1px solid {PALETTE["border_strong"]};
+}}
+
+QLabel#PipelineSummary {{
+    color: {PALETTE["text"]};
+    font-size: {t["font_muted"]}px;
+}}
+
+QFrame#PipelineStepRow[severity="off"] QLabel#PipelineSummary {{
+    color: {PALETTE["text_disabled"]};
+}}
+
+QLabel#PipelineDiag {{
+    color: {PALETTE["text_muted"]};
+    font-size: {t["font_micro"]}px;
+}}
+
+QLabel#PipelineDiag[severity="ok"] {{
+    color: {PALETTE["accent_text"]};
+}}
+
+QLabel#PipelineDiag[severity="warn"] {{
+    color: #EAB308;
+}}
+
+QLabel#PipelineDiag[severity="error"] {{
+    color: {PALETTE["danger"]};
+}}
+
+QLabel#PipelineDiag[severity="off"],
+QLabel#PipelineDiag[severity="pending"] {{
+    color: {PALETTE["text_disabled"]};
+}}
+
+QPushButton[pipeline_tool="true"] {{
+    background-color: {PALETTE["card"]};
+    color: {PALETTE["text_muted"]};
+    border: 1px solid {PALETTE["border_subtle"]};
+    border-radius: {t["r_sm"]}px;
+    padding: 1px 5px;
+    font-size: {t["font_micro"]}px;
+}}
+
+QPushButton[pipeline_tool="true"]:hover {{
+    background-color: {PALETTE["surface_hover"]};
+    border: 1px solid {PALETTE["hover_ring"]};
+    color: #F4F9F9;
+}}
+
+QPushButton[pipeline_tool="true"]:disabled {{
+    color: {PALETTE["text_disabled"]};
+    border: 1px solid {PALETTE["border"]};
+}}
+
+QLabel#MutedLabel[status="error"] {{
+    color: {PALETTE["danger"]};
 }}
 
 QPushButton#AccountStatusLink {{
@@ -692,7 +786,8 @@ QPushButton, QToolButton {{
 }}
 
 QPushButton[compact="true"] {{
-    padding: {btn_pad_v}px {max(5, int(round(7 * s)))}px;
+    min-width: 0px;
+    padding: {btn_pad_v}px {max(4, int(round(6 * s)))}px;
 }}
 
 QPushButton:hover, QToolButton:hover {{

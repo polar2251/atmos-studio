@@ -371,6 +371,7 @@ def _postprocess_rendered_png(
                 float(colorbar[2]),
                 title=str(colorbar[3]) if len(colorbar) >= 4 and colorbar[3] else "Z (Å)",
                 dark_backdrop=overlay_dark,
+                colorbar_pos=project_overlays.get("colorbar_pos"),
             )
 
     if eff_bg.lower() != "transparent":
@@ -463,6 +464,7 @@ def _render_project(args: argparse.Namespace) -> int:
             "axes": overlays["axes"],
             "labels": overlays["labels"],
             "dark_backdrop": pres["backdrop"] != "white",
+            "colorbar_pos": overlays.get("colorbar_pos"),
         }
         return cmd_render(ns)
 

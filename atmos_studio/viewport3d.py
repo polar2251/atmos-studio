@@ -876,6 +876,8 @@ class ViewportScene:
     axes_labels: bool = True
     axes_pos: tuple[float, float] = (0.12, 0.86)
     legend_pos: tuple[float, float] = (0.03, 0.03)
+    # Normalized top-left corner of the color_by colorbar card; ``None`` = default right-middle anchor
+    colorbar_pos: tuple[float, float] | None = None
     dark_backdrop: bool = True
     atom_alphas: np.ndarray = None  # type: ignore[assignment]
     selected_atoms: set[int] = field(default_factory=set)
@@ -949,6 +951,7 @@ class ViewportScene:
     _isos_ver: int = field(default=0, repr=False)
     _elem_lut_cache: Any = field(default=None, repr=False)
     _bond_cfg: dict[str, Any] | None = field(default=None, repr=False)
+    _bond_rules: BondRules | None = field(default=None, repr=False)
     _ghost_start_index: int | None = field(default=None, repr=False)
     _show_cell_box: bool = field(default=False, repr=False)
     _vdw_mask: np.ndarray | None = field(default=None, repr=False)
@@ -1094,6 +1097,7 @@ class ViewportScene:
                 pos_arr,
                 eff_cfg,
                 ghost_start_index=self._ghost_start_index,
+                bond_rules=self._bond_rules,
             )
             if self._vdw_mask is not None and len(bi) > 0 and len(self._vdw_mask) == n_atoms:
                 keep_mask = ~(self._vdw_mask[bi] & self._vdw_mask[bj])
@@ -1133,6 +1137,7 @@ class ViewportScene:
         axes_labels: bool = True,
         axes_pos: tuple[float, float] = (0.12, 0.86),
         legend_pos: tuple[float, float] = (0.03, 0.03),
+        colorbar_pos: tuple[float, float] | None = None,
         dark_backdrop: bool = True,
         atom_alphas: Any = None,
         selected_atoms: set[int] | None = None,
@@ -1146,6 +1151,7 @@ class ViewportScene:
         show_legend: bool | None = None,
         depth_fog: bool | None = None,
         precomputed_bonds: tuple[np.ndarray, np.ndarray] | None = None,
+        bond_rules: BondRules | None = None,
     ) -> ViewportScene:
         symbols = list(structure["symbols"])
         positions = np.asarray(structure["positions"], dtype=np.float64).reshape(-1, 3)
@@ -1423,6 +1429,7 @@ class ViewportScene:
                 positions,
                 bond_cfg,
                 ghost_start_index=ghost_start_idx,
+                bond_rules=bond_rules,
             )
             if len(bond_i) > 0 and vdw_mask is not None:
                 keep_mask = ~(vdw_mask[bond_i] & vdw_mask[bond_j])
@@ -1692,6 +1699,7 @@ class ViewportScene:
             axes_labels=axes_labels,
             axes_pos=axes_pos,
             legend_pos=legend_pos,
+            colorbar_pos=normalize_overlay_pos(colorbar_pos),
             dark_backdrop=dark_backdrop,
             atom_alphas=alphas_arr,
             selected_atoms=set(selected_atoms or ()),
@@ -1762,6 +1770,7 @@ class ViewportScene:
             _sprite_specs=sprite_specs,
             atom_rgb_f32=atom_rgb_f32,
             _bond_cfg=dict(bond_cfg),
+            _bond_rules=bond_rules,
             _ghost_start_index=ghost_start_idx,
             _show_cell_box=bool(has_cell and cell_enabled),
             _vdw_mask=vdw_mask,
@@ -3087,6 +3096,7 @@ class ViewportScene:
                 z_hi,
                 title=cb_title,
                 dark_backdrop=self.dark_backdrop,
+                colorbar_pos=self.colorbar_pos,
             )
 
         if self.show_legend:
@@ -4469,6 +4479,19 @@ def colormap_info_from_meta(meta: Any) -> tuple[str, float, float, str] | None:
     return (str(meta.get("cmap") or "viridis"), lo, hi, str(meta.get("title") or meta.get("column") or ""))
 
 
+def normalize_overlay_pos(value: Any) -> tuple[float, float] | None:
+    """Return a finite ``(u, v)`` pair clamped to ``[0, 1]``, or ``None`` for a missing/invalid position."""
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return None
+    try:
+        u, v = float(value[0]), float(value[1])
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(u) and math.isfinite(v)):
+        return None
+    return (max(0.0, min(1.0, u)), max(0.0, min(1.0, v)))
+
+
 def render_colorbar_overlay(
     target_img: Any,
     cmap_name: str,
@@ -4476,8 +4499,13 @@ def render_colorbar_overlay(
     z_max: float,
     title: str = "Z (Å)",
     dark_backdrop: bool = True,
+    colorbar_pos: tuple[float, float] | None = None,
 ) -> None:
-    """Draw a compact vertical publication colorbar legend onto ``target_img``."""
+    """Draw a compact vertical publication colorbar legend onto ``target_img``.
+
+    ``colorbar_pos`` is the normalized ``(u, v)`` top-left corner of the card (clamped inside the
+    image); ``None`` keeps the default right-middle anchor.
+    """
     if not _HAS_PIL or target_img is None:
         return
     fw, fh = target_img.size
@@ -4499,9 +4527,16 @@ def render_colorbar_overlay(
     pad = max(8, int(round(8.0 * s)))
     box_w = bar_w + max_tw + pad * 3
     box_h = title_h + bar_h + pad * 2
-    bx1 = fw - max(12, int(round(fw * 0.025)))
-    bx0 = bx1 - box_w
-    by0 = max(12, int(round((fh - box_h) * 0.45)))
+    uv = normalize_overlay_pos(colorbar_pos)
+    if uv is None:
+        bx1 = fw - max(12, int(round(fw * 0.025)))
+        bx0 = bx1 - box_w
+        by0 = max(12, int(round((fh - box_h) * 0.45)))
+    else:
+        margin = max(4, int(round(4.0 * s)))
+        bx0 = int(round(max(margin, min(max(margin, fw - box_w - margin), uv[0] * fw))))
+        by0 = int(round(max(margin, min(max(margin, fh - box_h - margin), uv[1] * fh))))
+        bx1 = bx0 + box_w
     by1 = by0 + box_h
 
     bg_col = (15, 23, 42, 195) if dark_backdrop else (248, 250, 252, 215)

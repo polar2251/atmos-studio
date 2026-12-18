@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
+    QWidget,
 )
 
 from atmos_studio.cli import package_dir
@@ -656,7 +657,10 @@ class AgentControllerMixin:
         sem_obj = getattr(self, "_last_structure_semantics", None)
         if sem_obj is None and self._structure_cache is not None:
             try:
-                sem_obj = analyze_structure_semantics(self._structure_cache)
+                sem_obj = analyze_structure_semantics(
+                    self._structure_cache,
+                    bond_rules=self._active_bond_rules() if hasattr(self, "_active_bond_rules") else None,
+                )
                 self._last_structure_semantics = sem_obj
             except Exception:
                 sem_obj = None
@@ -910,13 +914,18 @@ class AgentControllerMixin:
             if w is not None:
                 w.deleteLater()
         self._ai_finding_buttons = []
+        self._ai_finding_step_buttons = []
         if self._structure_cache is None:
             self._last_structure_semantics = None
             card.hide()
             return
         try:
             prof_lang = str(self._load_active_research_profile().get("language") or "auto").strip().lower()
-            sem = analyze_structure_semantics(self._structure_cache, language=prof_lang)
+            sem = analyze_structure_semantics(
+                self._structure_cache,
+                language=prof_lang,
+                bond_rules=self._active_bond_rules() if hasattr(self, "_active_bond_rules") else None,
+            )
         except Exception:
             self._last_structure_semantics = None
             card.hide()
@@ -935,7 +944,20 @@ class AgentControllerMixin:
             btn = WrappingChoiceButton(title_txt, "", tooltip=tip_txt, trailing_glyph="›")
             btn.setProperty("finding_chip", "true")
             btn.clicked.connect(lambda _c=False, f=dict(finding): self._apply_finding_spotlight(f))
-            lay.addWidget(btn)
+            row = QWidget()
+            row_l = QHBoxLayout(row)
+            row_l.setContentsMargins(0, 0, 0, 0)
+            row_l.setSpacing(4)
+            row_l.addWidget(btn, 1)
+            if str(finding.get("query") or "").strip() and hasattr(self, "_add_finding_select_step"):
+                btn_step = QPushButton("+ Select Step")
+                btn_step.setProperty("compact", "true")
+                btn_step.setProperty("pipeline_tool", "true")
+                btn_step.setToolTip(f"Keep this finding as a named pipeline selection\nQuery: {finding.get('query', '')}")
+                btn_step.clicked.connect(lambda _c=False, f=dict(finding): self._add_finding_select_step(f))
+                row_l.addWidget(btn_step, 0, Qt.AlignmentFlag.AlignTop)
+                self._ai_finding_step_buttons.append(btn_step)
+            lay.addWidget(row)
             self._ai_finding_buttons.append(btn)
         card.show()
 
@@ -980,8 +1002,8 @@ class AgentControllerMixin:
         if self._structure_cache is None:
             self._flash_status("Load a structure first to use Guide Me", 2200)
             return
-        if hasattr(self, "switch_tab"):
-            self.switch_tab("agent")
+        if hasattr(self, "toggle_agent_panel"):
+            self.toggle_agent_panel(True)
         prov = self._current_ai_provider()
         if prefer_ai and prov is not None and prov.authenticated and not self._ai_busy:
             self._request_ai_guide_proposal(feedback="", prev_card=None)
@@ -1055,6 +1077,7 @@ class AgentControllerMixin:
                     self._structure_cache,
                     selected=sorted(self._selected_atoms),
                     language=str(prof.get("language") or "auto"),
+                    bond_rules=self._active_bond_rules() if hasattr(self, "_active_bond_rules") else None,
                 )
                 self._last_structure_semantics = sem
             except Exception:

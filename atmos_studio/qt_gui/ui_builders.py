@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import sys
 from typing import Any
 import webbrowser
@@ -88,6 +89,9 @@ from atmos_studio import __version__ as _ATMOS_VERSION
 from atmos_studio.cli import _collect_style_files
 from atmos_studio.convert import infer_export_format, STRUCTURE_EXPORT_FORMATS
 from atmos_studio.core.color_by import COLOR_BY_COLORMAPS
+from atmos_studio.core.pipeline import PipelineStep
+from atmos_studio.core.semantic_query import query_atoms
+from atmos_studio.core.topology import BondRules
 from atmos_studio.core import (
     build_bug_report_payload,
     DEFAULT_ISO_ALPHA,
@@ -107,6 +111,7 @@ from atmos_studio.core import (
     save_research_profile,
     summarize_learned_preferences,
 )
+from atmos_studio.qt_gui.pipeline_panel import PipelineStackPanel
 from atmos_studio.qt_gui.gl_viewport import (
     AtomicGLViewport,
     draw_checkerboard,
@@ -161,28 +166,88 @@ def _win_attr(name: str, default: Any) -> Any:
 
 N_WELCOME_FRAMES = 48
 
-# Canonical inspector tab keys in QTabWidget page order (indices stay stable for compatibility).
-TAB_KEYS: tuple[str, ...] = ("view", "selection", "lighting", "agent", "render")
-# Order shown in the top mode bar (Render is reached via the Render split-button chevron).
-TOP_BAR_TAB_KEYS: tuple[str, ...] = ("view", "lighting", "selection", "agent")
+# Scientific Inspector lenses in QTabWidget page order (the index of each lens is its position here).
+LENS_KEYS: tuple[str, ...] = ("display", "structure", "analyze", "studio")
+# Back-compat export: the inspector pages *are* the lenses.
+TAB_KEYS: tuple[str, ...] = LENS_KEYS
+TOP_BAR_TAB_KEYS: tuple[str, ...] = LENS_KEYS
+# The Studio Agent is an independent panel, not an inspector page; tab-style requests for it open that panel.
+AGENT_PANEL_KEY = "agent"
 TAB_KEY_ALIASES: dict[str, str] = {
-    "appearance": "view",
-    "dev": "view",
-    "examples": "view",
-    "select": "selection",
-    "scene": "lighting",
-    "assist": "agent",
-    "ai": "agent",
+    "view": "display",
+    "appearance": "display",
+    "dev": "display",
+    "examples": "display",
+    "topology": "structure",
+    "boundary": "structure",
+    "pbc": "structure",
+    "selection": "analyze",
+    "select": "analyze",
+    "pipeline": "analyze",
+    "lighting": "studio",
+    "scene": "studio",
+    "render": "studio",
+    "export": "studio",
+    "ai": AGENT_PANEL_KEY,
+    "assist": AGENT_PANEL_KEY,
 }
+# Width (logical px) from which the Agent panel docks beside the inspector instead of swapping with it.
+AGENT_DOCK_WIDE_MIN_WIDTH = 1440
 
 
 def normalize_tab_key(name: Any) -> str:
-    """Map a tab key, legacy alias, or page index to a canonical ``TAB_KEYS`` entry (fallback ``"view"``)."""
+    """Map a lens key, legacy tab alias, or page index to a ``LENS_KEYS`` entry (fallback ``"display"``).
+
+    Agent requests (``"agent"``, ``"ai"``, ``"assist"``) return ``AGENT_PANEL_KEY`` because the
+    Studio Agent lives in its own panel rather than on an inspector page.
+    """
     if isinstance(name, int) and not isinstance(name, bool):
-        return TAB_KEYS[name] if 0 <= name < len(TAB_KEYS) else "view"
+        return LENS_KEYS[name] if 0 <= name < len(LENS_KEYS) else "display"
     key = str(name or "").strip().lower()
     key = TAB_KEY_ALIASES.get(key, key)
-    return key if key in TAB_KEYS else "view"
+    if key == AGENT_PANEL_KEY or key in LENS_KEYS:
+        return key
+    return "display"
+
+
+_PAIR_CUTOFF_RE = re.compile(r"^\s*([A-Za-z]{1,3})\s*-\s*([A-Za-z]{1,3})\s*:\s*(.+?)\s*$")
+
+
+def parse_pair_cutoffs(text: str) -> dict[str, list[float]]:
+    """Parse ``"Mn-O: 1.5..2.3, Li-O: ..2.4, C-H: 1.2"`` into ``BondRules.pair_cutoffs`` input.
+
+    Each comma/semicolon separated entry is ``A-B: min..max``, ``A-B: ..max`` (min 0) or ``A-B: max``.
+    Raises ``ValueError`` naming the malformed entry; range sanity is checked by ``BondRules``.
+    """
+    out: dict[str, list[float]] = {}
+    for raw in re.split(r"[,;]", str(text or "")):
+        entry = raw.strip()
+        if not entry:
+            continue
+        m = _PAIR_CUTOFF_RE.match(entry)
+        if m is None:
+            raise ValueError(f"Pair cutoff {entry!r} must look like 'Mn-O: 1.5..2.3'")
+        a, b, rng = m.group(1).capitalize(), m.group(2).capitalize(), m.group(3)
+        lo_txt, sep, hi_txt = rng.partition("..")
+        try:
+            if sep:
+                lo = float(lo_txt) if lo_txt.strip() else 0.0
+                hi = float(hi_txt)
+            else:
+                lo, hi = 0.0, float(rng)
+        except ValueError:
+            raise ValueError(f"Pair cutoff {entry!r} needs numeric distances in Å, e.g. 'Mn-O: 1.5..2.3'") from None
+        out[f"{a}-{b}"] = [lo, hi]
+    return out
+
+
+def format_pair_cutoffs(pairs: dict[tuple[str, str], tuple[float, float]]) -> str:
+    """Inverse of :func:`parse_pair_cutoffs` for ``BondRules.pair_cutoffs``."""
+    parts: list[str] = []
+    for (a, b), (lo, hi) in sorted(pairs.items()):
+        rng = f"..{hi:g}" if lo == 0.0 else f"{lo:g}..{hi:g}"
+        parts.append(f"{a}-{b}: {rng}")
+    return ", ".join(parts)
 
 
 _DEV_SAMPLE_SPECS: tuple[tuple[str, str, str, str], ...] = (
@@ -2577,12 +2642,12 @@ class UiBuildersMixin:
 
         tb_layout.addStretch(1)
 
-        # Centered Recessed Segmented Mode Switcher (4 editing modes; Render settings live in the Render split-button ⌄)
+        # Centered segmented lens switcher (Display / Structure / Analyze / Studio)
         nav_meta = {
-            "view": ("View", "Representation, structure, overlays, finish & advanced sections"),
-            "lighting": ("Lighting", "Key Light Hemisphere, camera presets, Bokeh depth of field & atom light sources"),
-            "selection": ("Selection", "Atom selection, coordinates, opacity & per-atom overrides"),
-            "agent": ("Agent", "Studio Agent AI assistant"),
+            "display": ("Display", "Representation, visible components, overlays, material finish & 3D vectors"),
+            "structure": ("Structure", "Display boundary & PBC, bonding topology rules, isosurfaces & structure export"),
+            "analyze": ("Analyze", "Structure findings, pipeline steps, color by property, selection & annotations"),
+            "studio": ("Studio", "Key light, depth fog, bokeh, atom light emitters, camera shots & render export"),
         }
         nav_specs = [(self.tab_index(k), *nav_meta[k]) for k in TOP_BAR_TAB_KEYS]
         self.top_mode_bar = TopModeBar(nav_specs, tb)
@@ -2678,8 +2743,8 @@ class UiBuildersMixin:
                 p.drawPath(path)
 
         self.btn_render_menu = _RenderSplitChevron(self._render_split_group)
-        self.btn_render_menu.setToolTip("Open / close Render & Export settings panel (Right-click for quick export menu)")
-        self.btn_render_menu.clicked.connect(lambda _c=False: self._on_nav_mode_clicked("render"))
+        self.btn_render_menu.setToolTip("Open the Studio lens with Render & Export settings (Right-click for quick export menu)")
+        self.btn_render_menu.clicked.connect(lambda _c=False: self._on_nav_mode_clicked("studio"))
         self.btn_render_menu.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.btn_render_menu.customContextMenuRequested.connect(self._show_render_dropdown_menu)
         rs_lay.addWidget(self.btn_render)
@@ -2734,6 +2799,11 @@ class UiBuildersMixin:
         self.btn_toggle_inspector.setChecked(True)
         self.btn_toggle_inspector.clicked.connect(lambda _c=False: self.toggle_inspector(animate=True))
 
+        self.btn_toggle_agent = VectorIconButton("agent", "Show / Hide Studio Agent panel (Ctrl+L)", size=30, parent=tb)
+        self.btn_toggle_agent.setCheckable(True)
+        self.btn_toggle_agent.setChecked(False)
+        self.btn_toggle_agent.clicked.connect(lambda _c=False: self.toggle_agent_panel())
+
         # Keep lightweight hidden compatibility hooks verified by test suite
         self.btn_cite = QPushButton("Cite", tb)
         self.btn_cite.clicked.connect(self._show_citation_dialog)
@@ -2751,6 +2821,7 @@ class UiBuildersMixin:
             self.btn_copy,
             self._render_split_group,
             self.btn_more,
+            self.btn_toggle_agent,
             self.btn_toggle_inspector,
         ):
             tb_layout.addWidget(w_item)
@@ -2768,8 +2839,13 @@ class UiBuildersMixin:
         ws_layout.setContentsMargins(0, 0, 0, 0)
         ws_layout.setSpacing(0)
 
+        # [canvas + data drawer | Studio Agent dock]; the dock is appended once the inspector is built.
+        self._workspace_row = QHBoxLayout()
+        self._workspace_row.setContentsMargins(0, 0, 0, 0)
+        self._workspace_row.setSpacing(0)
+        ws_layout.addLayout(self._workspace_row, 1)
         self.v_splitter = QSplitter(Qt.Orientation.Vertical)
-        ws_layout.addWidget(self.v_splitter, 1)
+        self._workspace_row.addWidget(self.v_splitter, 1)
 
         center_holder = QWidget()
         center_v = QVBoxLayout(center_holder)
@@ -2791,6 +2867,7 @@ class UiBuildersMixin:
         self.viewport.camera_settled.connect(self._on_gl_camera_settled)
         self.viewport.axes_moved.connect(self._on_axes_moved)
         self.viewport.legend_moved.connect(self._on_legend_moved)
+        self.viewport.colorbar_moved.connect(self._on_colorbar_moved)
         self.viewport.annotation_moved.connect(self._on_annotation_moved)
         self.viewport.atom_clicked.connect(self._on_gl_atom_clicked)
         self.viewport.atom_double_clicked.connect(self._on_gl_atom_double_clicked)
@@ -3030,7 +3107,7 @@ class UiBuildersMixin:
         sb_layout.setContentsMargins(12, 12, 12, 12)
         sb_layout.setSpacing(10)
 
-        # Contextual Selection Banner (hidden when 0 atoms selected so all 5 tabs reclaim 40px of vertical height)
+        # Contextual Selection Banner (hidden when 0 atoms selected so every lens reclaims 40px of vertical height)
         self.scope_banner = QFrame(self.sidebar)
         self.scope_banner.setObjectName("SelectionScopeBanner")
         scope_row = QHBoxLayout(self.scope_banner)
@@ -3046,8 +3123,6 @@ class UiBuildersMixin:
         scope_row.addWidget(self.btn_scope_clear)
         self.scope_banner.hide()
         sb_layout.addWidget(self.scope_banner)
-        self._last_non_render_tab_idx: int = 0
-        self._last_non_render_tab_key: str = "view"
 
         self.lammps_row_widget = QWidget()
         lm_lay = QHBoxLayout(self.lammps_row_widget)
@@ -3064,24 +3139,35 @@ class UiBuildersMixin:
         self.lammps_row_widget.hide()
         sb_layout.addWidget(self.lammps_row_widget)
 
-        # Stacked Inspector Pages (QTabWidget with hidden tabBar — driven cleanly by centered Top Bar mode switcher)
-        # Pages are added in TAB_KEYS order so tab_index()/active_tab_key() stay in sync with the widget.
+        # Stacked lens pages (QTabWidget with hidden tabBar — driven by the centered top-bar lens switcher).
+        # Pages are added in LENS_KEYS order so tab_index()/active_tab_key() stay in sync with the widget.
         self.tabs = QTabWidget()
-        tab_pages = {
-            "view": (self._build_view_tab, "View"),
-            "selection": (self._build_select_tab, "Select"),
-            "lighting": (self._build_scene_tab, "Scene"),
-            "agent": (self._build_ai_tab, "Agent"),
-            "render": (self._build_render_tab, "Render"),
+        lens_pages = {
+            "display": (self._build_display_lens, "Display"),
+            "structure": (self._build_structure_lens, "Structure"),
+            "analyze": (self._build_analyze_lens, "Analyze"),
+            "studio": (self._build_studio_lens, "Studio"),
         }
-        for tab_key in TAB_KEYS:
-            page_builder, page_title = tab_pages[tab_key]
+        for lens_key in LENS_KEYS:
+            page_builder, page_title = lens_pages[lens_key]
             self.tabs.addTab(page_builder(), page_title)
         self._examples_tab_idx = -1
-        self._render_tab_idx = self.tab_index("render")
         self.tabs.tabBar().hide()
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
         sb_layout.addWidget(self.tabs, 1)
+
+        # ---- Independent Studio Agent panel (Ctrl+L): docks beside the inspector on wide windows ----
+        self.agent_dock = QFrame(workspace)
+        self.agent_dock.setObjectName("AgentDock")
+        ad_layout = QVBoxLayout(self.agent_dock)
+        ad_layout.setContentsMargins(12, 12, 12, 12)
+        ad_layout.setSpacing(0)
+        ad_layout.addWidget(self._build_ai_tab(), 1)
+        self.agent_dock.hide()
+        self._agent_swapped_inspector = False
+        self._apply_agent_dock_width()
+        self._workspace_row.addWidget(self.agent_dock, 0)
+
         self._connect_favorite_state_signals()
         self._sync_favorite_toolbar_states()
         self._sync_top_nav_pills()
@@ -3478,7 +3564,7 @@ class UiBuildersMixin:
             return
         self._review_active = False
         self.review_strip.hide()
-        sel_tab_open = bool(self._inspector_open and self.is_tab_active("selection"))
+        sel_tab_open = bool(self._inspector_open and self.is_tab_active("analyze"))
         if len(self._selected_atoms) > 0 and on_vp and not sel_tab_open:
             self.selection_strip.show()
             if cam_qb is not None:
@@ -3677,14 +3763,50 @@ class UiBuildersMixin:
         self._reposition_canvas_overlays()
 
     def _sync_tool_rail_visibility(self) -> None:
-        """Show the left ToolRail only with a loaded structure on the 3D canvas and the inspector open."""
+        """Show the left ToolRail with a loaded structure on the 3D canvas while any side panel is open."""
         rail = getattr(self, "tool_rail", None)
         if rail is None:
             return
         on_vp = hasattr(self, "canvas_stack") and self.canvas_stack.currentWidget() is self.viewport
-        want = bool(on_vp and self._structure_cache is not None and self._inspector_open)
+        panel_open = bool(self._inspector_open or self.is_agent_panel_open())
+        want = bool(on_vp and self._structure_cache is not None and panel_open)
         if rail.isHidden() == want:
             rail.setVisible(want)
+
+    def toggle_full_canvas(self, *, animate: bool = False) -> None:
+        """Toggle full-canvas view (Tab): hide both Inspector and Agent dock, or restore them."""
+        ins_open = bool(self._inspector_open)
+        agent_open = self.is_agent_panel_open()
+        if ins_open or agent_open:
+            self._full_canvas_restore = (
+                ins_open,
+                agent_open,
+                bool(getattr(self, "_agent_swapped_inspector", False)),
+            )
+            if agent_open:
+                self._agent_panel_open = False
+                self._agent_swapped_inspector = False
+                dock = getattr(self, "agent_dock", None)
+                if dock is not None:
+                    fw = QApplication.focusWidget()
+                    if fw is not None and dock.isAncestorOf(fw):
+                        fw.clearFocus()
+                    dock.hide()
+                self._sync_agent_toggle_button()
+            if ins_open:
+                self.toggle_inspector(False, animate=animate)
+            else:
+                self._sync_tool_rail_visibility()
+                self._reposition_canvas_overlays()
+            return
+        prev_ins, prev_agent, prev_swapped = getattr(self, "_full_canvas_restore", (True, False, False))
+        if not prev_ins and not prev_agent:
+            prev_ins = True
+        if prev_ins:
+            self.toggle_inspector(True, animate=animate)
+        if prev_agent:
+            self._agent_swapped_inspector = bool(prev_swapped and not self._agent_dock_wide())
+            self.toggle_agent_panel(True)
 
     def toggle_inspector(self, visible: bool | None = None, *, animate: bool = False) -> None:
         """Show or hide the collapsible Right Inspector so the 3D viewport can take 100% width."""
@@ -3693,6 +3815,14 @@ class UiBuildersMixin:
         self._toggling_inspector = True
         try:
             target = (not self._inspector_open) if visible is None else bool(visible)
+            if target and self.is_agent_panel_open() and not self._agent_dock_wide():
+                # Narrow window: the Agent panel and the inspector share the right edge, so reopening
+                # the inspector closes the Agent (the active lens and tool are left untouched).
+                self._agent_panel_open = False
+                self._agent_swapped_inspector = False
+                if hasattr(self, "agent_dock"):
+                    self.agent_dock.hide()
+                self._sync_agent_toggle_button()
             self._inspector_open = target
             self._stop_inspector_anim()
             if not target and hasattr(self, "sidebar"):
@@ -3744,42 +3874,124 @@ class UiBuildersMixin:
             self._toggling_inspector = False
 
     def tab_index(self, key: Any) -> int:
-        """Return the ``QTabWidget`` page index for a tab key / alias (or pass-through index)."""
-        idx = TAB_KEYS.index(normalize_tab_key(key))
+        """Return the ``QTabWidget`` page index of a lens key / legacy alias (or pass-through index).
+
+        The Studio Agent has no inspector page, so agent aliases resolve to ``-1``.
+        """
+        lens = normalize_tab_key(key)
+        if lens == AGENT_PANEL_KEY:
+            return -1
+        idx = LENS_KEYS.index(lens)
         if hasattr(self, "tabs") and self.tabs.count() > 0:
             idx = min(idx, self.tabs.count() - 1)
         return idx
 
     def active_tab_key(self) -> str:
-        """Return the canonical key (``TAB_KEYS``) of the current inspector page."""
+        """Return the ``LENS_KEYS`` entry of the current inspector lens (independent of the Agent panel)."""
         if not hasattr(self, "tabs"):
-            return "view"
+            return "display"
         return normalize_tab_key(self.tabs.currentIndex())
 
     def is_tab_active(self, key: str) -> bool:
-        return hasattr(self, "tabs") and self.active_tab_key() == normalize_tab_key(key)
+        """True when *key* names the current lens, or (for agent aliases) when the Agent panel is open."""
+        lens = normalize_tab_key(key)
+        if lens == AGENT_PANEL_KEY:
+            return self.is_agent_panel_open()
+        return hasattr(self, "tabs") and self.active_tab_key() == lens
+
+    def set_active_tab(self, key: Any) -> None:
+        """Open the inspector on a lens; agent aliases open the independent Studio Agent panel instead."""
+        self.switch_tab(key)
+
+    def open_inspector_tab(self, key: Any) -> None:
+        """Alias of :meth:`set_active_tab` kept for scripts and the agent bridge."""
+        self.switch_tab(key)
 
     def _on_nav_mode_clicked(self, tab: Any) -> None:
-        """Open the inspector on *tab* (tab key, alias, or page index from ``TopModeBar``)."""
+        """Open the inspector on *tab* (lens key, alias, or page index from ``TopModeBar``)."""
+        key = normalize_tab_key(tab)
+        if key == AGENT_PANEL_KEY:
+            self.toggle_agent_panel(True)
+            return
         if not self._inspector_open:
             self.toggle_inspector(True, animate=True)
-        key = normalize_tab_key(tab)
         prev_key = self.active_tab_key()
-        if key == "render":
-            if prev_key != "render":
-                self._last_non_render_tab_key = prev_key
-        else:
-            self._last_non_render_tab_key = key
-        self._last_non_render_tab_idx = self.tab_index(self._last_non_render_tab_key)
         self.tabs.setCurrentIndex(self.tab_index(key))
         if prev_key == key:
             self._sync_favorite_toolbar_states()
             self._sync_top_nav_pills()
             self._sync_bottom_pills()
 
-    def _on_render_panel_back(self) -> None:
-        target = normalize_tab_key(getattr(self, "_last_non_render_tab_key", "view"))
-        self._on_nav_mode_clicked("view" if target == "render" else target)
+    # ---- Independent Studio Agent panel ----
+
+    def is_agent_panel_open(self) -> bool:
+        return bool(getattr(self, "_agent_panel_open", False))
+
+    def _agent_dock_wide(self) -> bool:
+        """True when the window is wide enough to show the Agent panel alongside the inspector."""
+        return self.width() >= AGENT_DOCK_WIDE_MIN_WIDTH
+
+    def _apply_agent_dock_width(self) -> None:
+        dock = getattr(self, "agent_dock", None)
+        if dock is None:
+            return
+        s = float(getattr(self, "_ui_scale", 1.0))
+        dock.setFixedWidth(max(316, min(350, round(330 * max(1.0, min(1.06, s))))))
+
+    def toggle_agent_panel(self, visible: bool | None = None) -> None:
+        """Show / hide the Studio Agent panel without touching the active lens or the Select/Measure tool.
+
+        Wide windows (>= ``AGENT_DOCK_WIDE_MIN_WIDTH``) dock the panel beside the inspector; narrower
+        windows temporarily hide the inspector while the Agent is open and restore it on close.
+        """
+        dock = getattr(self, "agent_dock", None)
+        if dock is None:
+            return
+        target = (not self.is_agent_panel_open()) if visible is None else bool(visible)
+        if target == self.is_agent_panel_open():
+            self._sync_agent_toggle_button()
+            return
+        self._agent_panel_open = target
+        if not target:
+            fw = QApplication.focusWidget()
+            if fw is not None and dock.isAncestorOf(fw):
+                fw.clearFocus()
+        self._sync_agent_panel_layout()
+        if target:
+            if not getattr(self, "_ai_auth_probed_once", True) and hasattr(self, "_probe_ai_auth_async"):
+                self._probe_ai_auth_async()
+            if hasattr(self, "entry_ai_prompt") and self.isVisible():
+                self.entry_ai_prompt.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _sync_agent_toggle_button(self) -> None:
+        btn = getattr(self, "btn_toggle_agent", None)
+        if btn is not None and btn.isChecked() != self.is_agent_panel_open():
+            btn.blockSignals(True)
+            btn.setChecked(self.is_agent_panel_open())
+            btn.blockSignals(False)
+            btn.update()
+
+    def _sync_agent_panel_layout(self) -> None:
+        """Place the Agent dock for the current window width (also called from ``resizeEvent``)."""
+        dock = getattr(self, "agent_dock", None)
+        if dock is None:
+            return
+        want_open = self.is_agent_panel_open()
+        swapped = bool(getattr(self, "_agent_swapped_inspector", False))
+        if want_open and not self._agent_dock_wide():
+            if self._inspector_open:
+                self._agent_swapped_inspector = True
+                self.toggle_inspector(False)
+        elif swapped:
+            # Agent closed, or the window grew wide enough for both panels: give the inspector back.
+            self._agent_swapped_inspector = False
+            if not self._inspector_open:
+                self.toggle_inspector(True)
+        if dock.isVisible() != want_open:
+            dock.setVisible(want_open)
+        self._sync_agent_toggle_button()
+        self._sync_tool_rail_visibility()
+        self._reposition_canvas_overlays()
 
     def _animate_tab_fade_in(self, idx: int) -> None:
         # Lightweight 10px horizontal content nudge without QGraphicsOpacityEffect software-pixmap overhead.
@@ -3824,7 +4036,7 @@ class UiBuildersMixin:
             return
         cur_idx = self.tabs.currentIndex()
         self.top_mode_bar.set_active_tab(cur_idx, self._inspector_open)
-        render_open = bool(self._inspector_open and self.is_tab_active("render"))
+        render_open = bool(self._inspector_open and self.is_tab_active("studio"))
         if hasattr(self, "btn_render_menu") and self.btn_render_menu.isCheckable():
             self.btn_render_menu.blockSignals(True)
             self.btn_render_menu.setChecked(render_open)
@@ -3874,6 +4086,7 @@ class UiBuildersMixin:
             max_w = max(350, round(380 * max(1.0, s)))
             self.sidebar.setMinimumWidth(min_w)
             self.sidebar.setMaximumWidth(max_w)
+        self._apply_agent_dock_width()
 
         if hasattr(self, "traj_bar"):
             btn_w = 26 if abs(s - 1.0) < 0.02 else max(22, round(26 * s))
@@ -3909,6 +4122,7 @@ class UiBuildersMixin:
             getattr(self, "btn_render_menu", None),
             getattr(self, "btn_more", None),
             getattr(self, "btn_toggle_inspector", None),
+            getattr(self, "btn_toggle_agent", None),
             getattr(self, "btn_strip_more", None),
             getattr(self, "tool_rail", None),
             getattr(self, "lbl_scope", None),
@@ -3946,7 +4160,8 @@ class UiBuildersMixin:
             self._scalable_widgets.append(widget)
         return widget
 
-    def _build_view_tab(self) -> QScrollArea:
+    def _build_display_lens(self) -> QScrollArea:
+        """Display lens: how the structure is drawn (representation, components, overlays, finish, cutaway, vectors)."""
         inner = QWidget()
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(2, 4, 4, 12)
@@ -3990,15 +4205,15 @@ class UiBuildersMixin:
 
         lay.addWidget(HairlineDivider())
 
-        # ---- Structure & Bonds ----
-        lay.addWidget(self._reg_scale(SectionHeader("Structure")))
+        # ---- Visible Components & Bonds ----
+        lay.addWidget(self._reg_scale(SectionHeader("Components")))
         struct_grid = QGridLayout()
         struct_grid.setHorizontalSpacing(6)
         struct_grid.setVerticalSpacing(5)
         self.chk_show_atoms = self._reg_scale(TonalToggleChip("Atoms"))
         self.chk_show_atoms.setChecked(True)
         self.chk_show_atoms.toggled.connect(self._on_display_control_changed)
-        self.chk_show_cell = self._reg_scale(TonalToggleChip("Crystal Lattice"))
+        self.chk_show_cell = self._reg_scale(TonalToggleChip("Crystal Cell"))
         self.chk_show_cell.setChecked(True)
         self.chk_show_cell.toggled.connect(self._on_display_control_changed)
         self.chk_cell_vectors = self._reg_scale(TonalToggleChip("Lattice (a,b,c)"))
@@ -4048,7 +4263,7 @@ class UiBuildersMixin:
         self.chk_show_axes.setChecked(True)
         self.chk_scale_bar = self._reg_scale(TonalToggleChip("Scale Bar (Å)"))
         self.chk_scale_bar.setChecked(True)
-        self.chk_show_legend = self._reg_scale(TonalToggleChip("Legend"))
+        self.chk_show_legend = self._reg_scale(TonalToggleChip("Element Legend"))
         self.chk_labels = self._reg_scale(TonalToggleChip("Atom Labels"))
         for chk in (
             self.chk_show_axes,
@@ -4081,13 +4296,8 @@ class UiBuildersMixin:
         self.chk_z_depth_fade.toggled.connect(lambda _c: self._sync_selection_and_alphas(trigger_blender=True))
         lay.addWidget(self.chk_z_depth_fade)
 
-        self.chk_auto_preview = self._reg_scale(ToggleSwitch("Auto Blender Preview"))
-        self.chk_auto_preview.setChecked(True)
-        self.chk_auto_preview.setToolTip("Automatically render fast low-res Cycles preview when camera drag stops")
-        lay.addWidget(self.chk_auto_preview)
-
-        # ---- Collapsible Accordion Sections (Slicing & Shading, Vectors, Isosurfaces, Supercell) ----
-        self.sec_slicing = self._reg_scale(CollapsibleSection("Slicing & Shading", expanded=False))
+        # ---- Collapsible Accordion Sections (Cutaway & Polyhedra, 3D Vectors) ----
+        self.sec_slicing = self._reg_scale(CollapsibleSection("Cutaway & Polyhedra", expanded=False))
         self.advanced_drawer = self.sec_slicing.body
         adv_l = QGridLayout()
         adv_l.setContentsMargins(0, 0, 0, 0)
@@ -4117,61 +4327,7 @@ class UiBuildersMixin:
         adv_l.addWidget(self.slider_slice_depth, 1, 1)
         adv_l.addWidget(self.lbl_slice_depth, 1, 2)
 
-        # ---- Color by Property (continuous per-atom coloring; colormap combo keeps its legacy name) ----
-        adv_l.addWidget(QLabel("Color by"), 2, 0)
-        self.combo_color_by = StyledComboBox()
-        self.combo_color_by.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.combo_color_by.setMinimumContentsLength(6)
-        self.combo_color_by.addItem("None", "none")
-        self.combo_color_by.setToolTip("Color atoms by a per-atom property (Z height, CN, |F|, magmom, scalar columns)")
-        self.combo_color_by.currentIndexChanged.connect(self._on_color_by_column_changed)
-        adv_l.addWidget(self.combo_color_by, 2, 1, 1, 2)
-
-        adv_l.addWidget(QLabel("Colormap"), 3, 0)
-        self.combo_z_colormap = StyledComboBox()
-        self.combo_z_colormap.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.combo_z_colormap.setMinimumContentsLength(6)
-        self.combo_z_colormap.addItems(list(COLOR_BY_COLORMAPS))
-        self.combo_z_colormap.setToolTip(
-            "Scientific colormap for property coloring (coolwarm / teal_burgundy are diverging)"
-        )
-        self.combo_z_colormap.currentTextChanged.connect(self._on_color_by_colormap_changed)
-        adv_l.addWidget(self.combo_z_colormap, 3, 1, 1, 2)
-
-        adv_l.addWidget(QLabel("Scope"), 4, 0)
-        self.combo_color_by_scope = StyledComboBox()
-        self.combo_color_by_scope.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.combo_color_by_scope.setMinimumContentsLength(6)
-        self.combo_color_by_scope.addItems(["All", "Selected", "Unselected"])
-        self.combo_color_by_scope.setToolTip("Atoms outside the scope keep their element / site colors")
-        self.combo_color_by_scope.currentTextChanged.connect(self._on_display_control_changed)
-        adv_l.addWidget(self.combo_color_by_scope, 4, 1, 1, 2)
-
-        adv_l.addWidget(QLabel("Range"), 5, 0)
-        cb_rng_row = QHBoxLayout()
-        cb_rng_row.setContentsMargins(0, 0, 0, 0)
-        cb_rng_row.setSpacing(4)
-        self.edit_color_by_min = QLineEdit()
-        self.edit_color_by_max = QLineEdit()
-        for ed, tip in ((self.edit_color_by_min, "Lower bound (blank = auto)"), (self.edit_color_by_max, "Upper bound (blank = auto)")):
-            ed.setPlaceholderText("Auto")
-            ed.setProperty("compact", "true")
-            ed.setMinimumWidth(42)
-            ed.setToolTip(tip)
-            ed.setValidator(_OptionalFiniteFloatValidator(ed))
-            ed.editingFinished.connect(self._on_display_control_changed)
-            cb_rng_row.addWidget(ed, 1)
-        adv_l.addLayout(cb_rng_row, 5, 1, 1, 2)
-
-        self.chk_color_by_global = self._reg_scale(ToggleSwitch("Global Range (trajectory)"))
-        self.chk_color_by_global.setChecked(True)
-        self.chk_color_by_global.setToolTip("Use one value range across all trajectory frames so colors do not flicker")
-        self.chk_color_by_global.toggled.connect(self._on_display_control_changed)
-        adv_l.addWidget(self.chk_color_by_global, 6, 0, 1, 3)
-        # Pre-populate Z Height / CN so legacy colormap-only selection can switch coloring on.
-        self._refresh_color_by_columns()
-
-        adv_l.addWidget(QLabel("Poly Alpha"), 7, 0)
+        adv_l.addWidget(QLabel("Poly Alpha"), 2, 0)
         self.slider_poly_alpha = HairlineSlider(Qt.Orientation.Horizontal, default_value=36)
         self.slider_poly_alpha.setRange(10, 90)
         self.slider_poly_alpha.setValue(36)
@@ -4185,17 +4341,12 @@ class UiBuildersMixin:
         self.lbl_poly_alpha.reset_requested.connect(
             lambda: (self.slider_poly_alpha.setValue(36), self._on_poly_alpha_released())
         )
-        adv_l.addWidget(self.slider_poly_alpha, 7, 1)
-        adv_l.addWidget(self.lbl_poly_alpha, 7, 2)
-
-        self.chk_depth_fog = self._reg_scale(ToggleSwitch("Depth Fog"))
-        self.chk_depth_fog.setToolTip("Atmospheric depth fog fade in OpenGL 3D viewport")
-        self.chk_depth_fog.toggled.connect(self._on_overlay_toggle_changed)
-        adv_l.addWidget(self.chk_depth_fog, 8, 0, 1, 3)
+        adv_l.addWidget(self.slider_poly_alpha, 2, 1)
+        adv_l.addWidget(self.lbl_poly_alpha, 2, 2)
         self.sec_slicing.body_layout.addLayout(adv_l)
         lay.addWidget(self.sec_slicing)
 
-        self.sec_vectors = self._reg_scale(CollapsibleSection("Vectors", expanded=False))
+        self.sec_vectors = self._reg_scale(CollapsibleSection("3D Vectors", expanded=False))
         vec_l = QGridLayout()
         vec_l.setContentsMargins(0, 0, 0, 0)
         vec_l.setSpacing(5)
@@ -4360,6 +4511,158 @@ class UiBuildersMixin:
         self.sec_vectors.body_layout.addLayout(vec_l)
         lay.addWidget(self.sec_vectors)
 
+        lay.addStretch(1)
+        self.view_scroll = self._wrap_scroll(inner)
+        return self.view_scroll
+
+    def _build_structure_lens(self) -> QScrollArea:
+        """Structure lens: periodic display boundary, bonding topology rules, volumetric grids & structure export."""
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(2, 4, 4, 12)
+        lay.setSpacing(12)
+
+        lay.addWidget(self._build_boundary_section())
+        lay.addWidget(self._build_topology_rules_section())
+        lay.addWidget(self._build_isosurface_section())
+
+        lay.addWidget(HairlineDivider())
+        lay.addWidget(self._reg_scale(SectionHeader("Export")))
+        self.btn_export_structure = QPushButton("Export Structure...")
+        self.btn_export_structure.setToolTip("Save the current frame as POSCAR, CIF, EXTXYZ, XYZ or LAMMPS data (Ctrl+Shift+E)")
+        self.btn_export_structure.clicked.connect(self._on_export_structure)
+        lay.addWidget(self.btn_export_structure)
+
+        lay.addStretch(1)
+        self.structure_scroll = self._wrap_scroll(inner)
+        return self.structure_scroll
+
+    def _build_topology_rules_section(self) -> CollapsibleSection:
+        """Bonding topology rules (``BondRules``) shared by bonds, CN, polyhedra and pipeline queries."""
+        self.sec_topology = self._reg_scale(CollapsibleSection("Topology Rules", expanded=True))
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(6)
+        grid.setColumnStretch(1, 1)
+
+        grid.addWidget(QLabel("Preset"), 0, 0)
+        self.combo_bond_rules_preset = StyledComboBox()
+        self.combo_bond_rules_preset.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_bond_rules_preset.setMinimumContentsLength(6)
+        self.combo_bond_rules_preset.addItem("Legacy (per-element cutoffs)", "legacy_v1")
+        self.combo_bond_rules_preset.addItem("Unified (covalent radii × tolerance)", "unified")
+        self.combo_bond_rules_preset.setToolTip(
+            "Legacy keeps the historical per-element bond cutoffs; Unified uses (r_cov,i + r_cov,j) × tolerance "
+            "with optional per-pair cutoffs, applied to bonds, coordination numbers, polyhedra and queries alike"
+        )
+        self.combo_bond_rules_preset.currentIndexChanged.connect(self._on_bond_rules_ui_changed)
+        grid.addWidget(self.combo_bond_rules_preset, 0, 1, 1, 2)
+
+        grid.addWidget(QLabel("Tolerance"), 1, 0)
+        self.spin_bond_tolerance = StyledDoubleSpinBox()
+        self.spin_bond_tolerance.setRange(0.80, 1.60)
+        self.spin_bond_tolerance.setDecimals(2)
+        self.spin_bond_tolerance.setSingleStep(0.05)
+        self.spin_bond_tolerance.setValue(1.20)
+        self.spin_bond_tolerance.setKeyboardTracking(False)
+        self.spin_bond_tolerance.setProperty("compact", "true")
+        self.spin_bond_tolerance.setToolTip("Scale on the summed covalent radii (Unified preset only)")
+        self.spin_bond_tolerance.valueChanged.connect(self._on_bond_rules_ui_changed)
+        grid.addWidget(self.spin_bond_tolerance, 1, 1, 1, 2)
+
+        grid.addWidget(QLabel("Pairs"), 2, 0)
+        self.entry_bond_pair_cutoffs = QLineEdit()
+        self.entry_bond_pair_cutoffs.setPlaceholderText("Mn-O: 1.5..2.3, Li-O: ..2.4")
+        self.entry_bond_pair_cutoffs.setToolTip(
+            "Optional per-pair distance windows in Å (Unified preset): 'A-B: min..max', comma separated; "
+            "omit min for 0, e.g. 'Li-O: ..2.4'"
+        )
+        self.entry_bond_pair_cutoffs.editingFinished.connect(self._on_bond_rules_ui_changed)
+        grid.addWidget(self.entry_bond_pair_cutoffs, 2, 1, 1, 2)
+
+        self.lbl_bond_rules_status = QLabel("")
+        self.lbl_bond_rules_status.setObjectName("MutedLabel")
+        self.lbl_bond_rules_status.setWordWrap(True)
+        grid.addWidget(self.lbl_bond_rules_status, 3, 0, 1, 3)
+
+        self.sec_topology.body_layout.addLayout(grid)
+        self._sync_bond_rules_ui()
+        return self.sec_topology
+
+    def _sync_bond_rules_ui(self) -> None:
+        """Mirror ``doc.bond_rules`` into the Topology Rules controls without re-applying them."""
+        if not hasattr(self, "combo_bond_rules_preset") or not hasattr(self, "doc"):
+            return
+        rules = self.doc.bond_rules
+        widgets = (self.combo_bond_rules_preset, self.spin_bond_tolerance, self.entry_bond_pair_cutoffs)
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            idx = self.combo_bond_rules_preset.findData(rules.preset)
+            self.combo_bond_rules_preset.setCurrentIndex(max(0, idx))
+            self.spin_bond_tolerance.setValue(float(rules.tolerance))
+            self.entry_bond_pair_cutoffs.setText(format_pair_cutoffs(rules.pair_cutoffs))
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+        self.spin_bond_tolerance.setEnabled(rules.is_unified)
+        self._set_bond_rules_status("")
+
+    def _set_bond_rules_status(self, text: str, *, error: bool = False) -> None:
+        lbl = getattr(self, "lbl_bond_rules_status", None)
+        if lbl is None:
+            return
+        lbl.setText(text)
+        lbl.setVisible(bool(text))
+        lbl.setProperty("status", "error" if error else "")
+        lbl.style().unpolish(lbl)
+        lbl.style().polish(lbl)
+
+    def _on_bond_rules_ui_changed(self, *_args: Any) -> None:
+        """Build ``BondRules`` from the Topology Rules controls and apply them (one undo step)."""
+        sender = self.sender() if hasattr(self, "sender") else None
+        preset = str(self.combo_bond_rules_preset.currentData() or "legacy_v1")
+        pair_err = ""
+        if sender is self.combo_bond_rules_preset and preset == "legacy_v1":
+            pairs: dict[Any, Any] = {}
+            self.entry_bond_pair_cutoffs.blockSignals(True)
+            self.entry_bond_pair_cutoffs.clear()
+            self.entry_bond_pair_cutoffs.blockSignals(False)
+        else:
+            try:
+                pairs = parse_pair_cutoffs(self.entry_bond_pair_cutoffs.text())
+            except ValueError as exc:
+                if sender is self.spin_bond_tolerance:
+                    pairs = dict(self.doc.bond_rules.pair_cutoffs)
+                    pair_err = str(exc)
+                else:
+                    self._set_bond_rules_status(str(exc), error=True)
+                    return
+        if pairs and preset == "legacy_v1":
+            preset = "unified"
+        try:
+            rules = BondRules(
+                preset=preset,
+                tolerance=float(self.spin_bond_tolerance.value()),
+                max_cutoff=self.doc.bond_rules.max_cutoff,
+                pair_cutoffs=pairs,
+            )
+        except ValueError as exc:
+            self._set_bond_rules_status(str(exc), error=True)
+            return
+        self.spin_bond_tolerance.setEnabled(rules.is_unified)
+        bad_pair_text = self.entry_bond_pair_cutoffs.text() if pair_err else ""
+        self.apply_bond_rules(rules)
+        if pair_err:
+            # Keep the user's unparsed pair text visible with its inline error while tolerance updates.
+            self.entry_bond_pair_cutoffs.blockSignals(True)
+            self.entry_bond_pair_cutoffs.setText(bad_pair_text)
+            self.entry_bond_pair_cutoffs.blockSignals(False)
+            self._set_bond_rules_status(pair_err, error=True)
+        else:
+            self._set_bond_rules_status("")
+
+    def _build_isosurface_section(self) -> CollapsibleSection:
         self.sec_isosurfaces = self._reg_scale(CollapsibleSection("Isosurfaces", expanded=False))
         iso_l = QGridLayout()
         iso_l.setContentsMargins(0, 0, 0, 0)
@@ -4493,9 +4796,11 @@ class UiBuildersMixin:
         iso_l.addLayout(iso_step_row, 10, 1, 1, 2)
 
         self.sec_isosurfaces.body_layout.addLayout(iso_l)
-        lay.addWidget(self.sec_isosurfaces)
+        return self.sec_isosurfaces
 
-        self.sec_supercell = self._reg_scale(CollapsibleSection("Boundary / Supercell", expanded=False))
+    def _build_boundary_section(self) -> CollapsibleSection:
+        """Fractional display boundary (supercell replicas), periodic coordinate mode and Z crop."""
+        self.sec_supercell = self._reg_scale(CollapsibleSection("Display Boundary & PBC", expanded=True))
         sup_l = QGridLayout()
         sup_l.setContentsMargins(0, 0, 0, 0)
         sup_l.setSpacing(6)
@@ -4586,18 +4891,210 @@ class UiBuildersMixin:
         crop_row.addWidget(self.entry_crop_z, 1)
         sup_l.addLayout(crop_row, 6, 1, 1, 2)
         self.sec_supercell.body_layout.addLayout(sup_l)
-        lay.addWidget(self.sec_supercell)
+        return self.sec_supercell
 
-        lay.addStretch(1)
-        self.view_scroll = self._wrap_scroll(inner)
-        return self.view_scroll
-
-    def _build_select_tab(self) -> QWidget:
+    def _build_analyze_lens(self) -> QScrollArea:
+        """Analyze lens: structure findings, pipeline stack, color by property, selection & annotations."""
         panel = QWidget()
         lay = QVBoxLayout(panel)
         lay.setContentsMargins(2, 4, 4, 10)
         lay.setSpacing(8)
 
+        lay.addWidget(self._build_findings_card())
+        self.pipeline_panel = PipelineStackPanel(self.apply_pipeline_action, panel)
+        lay.addWidget(self.pipeline_panel)
+        lay.addWidget(HairlineDivider())
+        lay.addWidget(self._build_color_by_section())
+        lay.addWidget(HairlineDivider())
+        self._build_selection_tools(panel, lay)
+        self.analyze_scroll = self._wrap_scroll(panel)
+        return self.analyze_scroll
+
+    def _build_findings_card(self) -> QFrame:
+        """Proactive Structure Findings (local semantic CN / defect / adsorbate scan, no model calls)."""
+        self.ai_findings_card = QFrame()
+        self.ai_findings_card.setObjectName("AgentFindingsCard")
+        fl = QVBoxLayout(self.ai_findings_card)
+        fl.setContentsMargins(8, 7, 8, 7)
+        fl.setSpacing(5)
+        f_hdr_row = QHBoxLayout()
+        f_hdr_row.setContentsMargins(0, 0, 0, 0)
+        f_hdr_row.setSpacing(4)
+        self.lbl_ai_findings_hdr = QLabel("Structure Findings")
+        self.lbl_ai_findings_hdr.setObjectName("SectionHeader")
+        self.lbl_ai_findings_hdr.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lbl_ai_findings_sys = QLabel("")
+        self.lbl_ai_findings_sys.setObjectName("MutedLabel")
+        self.lbl_ai_findings_sys.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.lbl_ai_findings_sys.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        f_hdr_row.addWidget(self.lbl_ai_findings_hdr, 1)
+        f_hdr_row.addWidget(self.lbl_ai_findings_sys, 1)
+        fl.addLayout(f_hdr_row)
+        self.ai_findings_list_layout = QVBoxLayout()
+        self.ai_findings_list_layout.setContentsMargins(0, 0, 0, 0)
+        self.ai_findings_list_layout.setSpacing(4)
+        fl.addLayout(self.ai_findings_list_layout)
+        self._ai_finding_buttons: list[QPushButton] = []
+        self._ai_finding_step_buttons: list[QPushButton] = []
+        self.ai_findings_card.hide()
+        return self.ai_findings_card
+
+    def _add_finding_select_step(self, finding: dict[str, Any]) -> PipelineStep | None:
+        """Turn a Structure Finding's query into a named ``@selection`` pipeline step."""
+        query = str(finding.get("query") or "").strip()
+        if not query:
+            return None
+        base = re.sub(r"\W+", "_", str(finding.get("id") or "finding")).strip("_").lower() or "finding"
+        if not (base[0].isalpha() or base[0] == "_"):
+            base = f"f_{base}"
+        taken = {str(s.params.get("name")) for s in self.doc.pipeline if s.kind == "select"}
+        name, n = base, 2
+        while name in taken:
+            name, n = f"{base}_{n}", n + 1
+        try:
+            step = self.apply_pipeline_action("add_pipeline_step", kind="select", params={"name": name, "expr": query})
+        except ValueError as exc:
+            self._flash_status(f"Could not add selection step: {exc}", 3200)
+            return None
+        self._flash_status(f"Added pipeline selection @{name}", 2200)
+        return step
+
+    def _build_color_by_section(self) -> QWidget:
+        """Color by Property: continuous per-atom coloring (colormap combo keeps its legacy name)."""
+        host = QWidget()
+        outer = QVBoxLayout(host)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(6)
+        outer.addWidget(self._reg_scale(SectionHeader("Color by Property")))
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(6)
+        grid.setColumnStretch(1, 1)
+
+        grid.addWidget(QLabel("Property"), 0, 0)
+        self.combo_color_by = StyledComboBox()
+        self.combo_color_by.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_color_by.setMinimumContentsLength(6)
+        self.combo_color_by.addItem("None", "none")
+        self.combo_color_by.setToolTip(
+            "Color atoms by a per-atom property (Z height, CN, |F|, magmom, scalar and pipeline-computed columns)"
+        )
+        self.combo_color_by.currentIndexChanged.connect(self._on_color_by_column_changed)
+        grid.addWidget(self.combo_color_by, 0, 1, 1, 2)
+
+        grid.addWidget(QLabel("Colormap"), 1, 0)
+        self.combo_z_colormap = StyledComboBox()
+        self.combo_z_colormap.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_z_colormap.setMinimumContentsLength(6)
+        self.combo_z_colormap.addItems(list(COLOR_BY_COLORMAPS))
+        self.combo_z_colormap.setToolTip(
+            "Scientific colormap for property coloring (coolwarm / teal_burgundy are diverging)"
+        )
+        self.combo_z_colormap.currentTextChanged.connect(self._on_color_by_colormap_changed)
+        grid.addWidget(self.combo_z_colormap, 1, 1, 1, 2)
+
+        grid.addWidget(QLabel("Scope"), 2, 0)
+        self.combo_color_by_scope = StyledComboBox()
+        self.combo_color_by_scope.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_color_by_scope.setMinimumContentsLength(6)
+        self.combo_color_by_scope.addItems(["All", "Selected", "Unselected"])
+        self.combo_color_by_scope.setToolTip(
+            "Atoms outside the scope keep their element / site colors (@name scopes come from pipeline selections)"
+        )
+        self.combo_color_by_scope.currentTextChanged.connect(self._on_display_control_changed)
+        grid.addWidget(self.combo_color_by_scope, 2, 1, 1, 2)
+
+        grid.addWidget(QLabel("Range"), 3, 0)
+        cb_rng_row = QHBoxLayout()
+        cb_rng_row.setContentsMargins(0, 0, 0, 0)
+        cb_rng_row.setSpacing(4)
+        self.edit_color_by_min = QLineEdit()
+        self.edit_color_by_max = QLineEdit()
+        for ed, tip in ((self.edit_color_by_min, "Lower bound (blank = auto)"), (self.edit_color_by_max, "Upper bound (blank = auto)")):
+            ed.setPlaceholderText("Auto")
+            ed.setProperty("compact", "true")
+            ed.setMinimumWidth(42)
+            ed.setToolTip(tip)
+            ed.setValidator(_OptionalFiniteFloatValidator(ed))
+            ed.editingFinished.connect(self._on_display_control_changed)
+            cb_rng_row.addWidget(ed, 1)
+        grid.addLayout(cb_rng_row, 3, 1, 1, 2)
+
+        self.chk_color_by_global = self._reg_scale(ToggleSwitch("Global Range"))
+        self.chk_color_by_global.setChecked(True)
+        self.chk_color_by_global.setMinimumWidth(0)
+        self.chk_color_by_global.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.chk_color_by_global.setToolTip("Use one value range across all trajectory frames so colors do not flicker")
+        self.chk_color_by_global.toggled.connect(self._on_display_control_changed)
+        grid.addWidget(self.chk_color_by_global, 4, 0, 1, 3)
+        outer.addLayout(grid)
+        # Pre-populate Z Height / CN so legacy colormap-only selection can switch coloring on.
+        self._refresh_color_by_columns()
+        return host
+
+    def _on_selection_query_submitted(self) -> list[int] | None:
+        """Select the atoms matching the Analyze-lens query field (same grammar as pipeline selections)."""
+        text = self.entry_sel_query.text().strip()
+        if not text or self._structure_cache is None:
+            self._set_selection_query_error("")
+            return None
+        try:
+            matches = query_atoms(
+                self._structure_cache,
+                text,
+                selected=sorted(self._selected_atoms),
+                bond_rules=self.doc.bond_rules,
+            )
+        except ValueError as exc:
+            self._set_selection_query_error(str(exc))
+            return None
+        self._set_selection_query_error("")
+        self._selected_atoms = set(matches)
+        self._selection_order = list(matches)
+        self._sync_selection_and_alphas(trigger_blender=True)
+        self._record_history_snapshot()
+        self._flash_status(f"Query matched {len(matches)} atom{'s' if len(matches) != 1 else ''}", 1800)
+        return matches
+
+    def _on_selection_query_to_step(self) -> PipelineStep | None:
+        """Keep the query field as a named, re-evaluated ``@selection`` pipeline step."""
+        text = self.entry_sel_query.text().strip()
+        if not text:
+            self._set_selection_query_error("")
+            return None
+        if self._structure_cache is not None:
+            try:
+                query_atoms(
+                    self._structure_cache,
+                    text,
+                    selected=sorted(self._selected_atoms),
+                    bond_rules=self.doc.bond_rules,
+                )
+            except ValueError as exc:
+                self._set_selection_query_error(str(exc))
+                return None
+        taken = {str(s.params.get("name")) for s in self.doc.pipeline if s.kind == "select"}
+        name, n = "query", 2
+        while name in taken:
+            name, n = f"query_{n}", n + 1
+        try:
+            step = self.apply_pipeline_action("add_pipeline_step", kind="select", params={"name": name, "expr": text})
+        except ValueError as exc:
+            self._set_selection_query_error(str(exc))
+            return None
+        self._set_selection_query_error("")
+        self._flash_status(f"Added pipeline selection @{name}", 2200)
+        return step
+
+    def _set_selection_query_error(self, message: str) -> None:
+        lbl = getattr(self, "lbl_sel_query_error", None)
+        if lbl is None:
+            return
+        lbl.setText(message)
+        lbl.setVisible(bool(message))
+
+    def _build_selection_tools(self, panel: QWidget, lay: QVBoxLayout) -> None:
+        """Selection actions, query, coordinates table, fade, annotations and per-atom overrides."""
         # ---- 1. Selection Actions ----
         lay.addWidget(self._reg_scale(SectionHeader("Select")))
         btn_row = QHBoxLayout()
@@ -4615,6 +5112,35 @@ class UiBuildersMixin:
             btn_row.addWidget(b, 1)
         lay.addLayout(btn_row)
 
+        query_row = QHBoxLayout()
+        query_row.setSpacing(4)
+        self.entry_sel_query = QLineEdit()
+        self.entry_sel_query.setPlaceholderText("elem=O & cn<3")
+        self.entry_sel_query.setToolTip(
+            "Select atoms by query, e.g. 'elem=Mn & cn<6', 'within(elem=Pt, 2.5) & elem=O', 'top_layers=2', "
+            "'z_rel>4', '@surface' (Enter to select)"
+        )
+        self.entry_sel_query.setMinimumWidth(60)
+        self.entry_sel_query.returnPressed.connect(self._on_selection_query_submitted)
+        self.btn_sel_query = QPushButton("Select")
+        self.btn_sel_query.setProperty("compact", "true")
+        self.btn_sel_query.setToolTip("Select the atoms matching the query")
+        self.btn_sel_query.clicked.connect(self._on_selection_query_submitted)
+        self.btn_sel_query_step = QPushButton("+ Step")
+        self.btn_sel_query_step.setProperty("compact", "true")
+        self.btn_sel_query_step.setToolTip("Keep this query as a named @selection step in the pipeline")
+        self.btn_sel_query_step.clicked.connect(self._on_selection_query_to_step)
+        query_row.addWidget(self.entry_sel_query, 1)
+        query_row.addWidget(self.btn_sel_query)
+        query_row.addWidget(self.btn_sel_query_step)
+        lay.addLayout(query_row)
+        self.lbl_sel_query_error = QLabel("")
+        self.lbl_sel_query_error.setObjectName("PipelineDiag")
+        self.lbl_sel_query_error.setProperty("severity", "error")
+        self.lbl_sel_query_error.setWordWrap(True)
+        self.lbl_sel_query_error.hide()
+        lay.addWidget(self.lbl_sel_query_error)
+
         self._elem_chips_host = QWidget()
         self._elem_chips_layout = QGridLayout(self._elem_chips_host)
         self._elem_chips_layout.setContentsMargins(0, 0, 0, 0)
@@ -4626,6 +5152,9 @@ class UiBuildersMixin:
         shell_row = QHBoxLayout()
         shell_row.setSpacing(4)
         self.btn_expand_shell = QPushButton("Expand Shell")
+        self.btn_expand_shell.setProperty("compact", "true")
+        self.btn_expand_shell.setMinimumWidth(0)
+        self.btn_expand_shell.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.btn_expand_shell.setToolTip("Expand selection to neighboring atoms within cutoff distance (Å)")
         self.btn_expand_shell.clicked.connect(self._on_expand_shell)
         self.spin_shell_cutoff = StyledDoubleSpinBox()
@@ -4695,16 +5224,22 @@ class UiBuildersMixin:
         # Hidden backing checkboxes keep CLI/session/test compatibility synced bidirectionally with seg_fade_mode
         self.chk_fade_selected = QCheckBox("Fade Selected Atoms", panel)
         self.chk_fade_selected.setChecked(False)
+        self.chk_fade_selected.setMinimumWidth(0)
+        self.chk_fade_selected.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.chk_fade_selected.toggled.connect(self._on_fade_selected_toggled)
         self.chk_fade_selected.hide()
 
         self.chk_fade_unselected = QCheckBox("Fade Unselected Atoms", panel)
         self.chk_fade_unselected.setChecked(False)
+        self.chk_fade_unselected.setMinimumWidth(0)
+        self.chk_fade_unselected.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.chk_fade_unselected.toggled.connect(self._on_fade_unselected_toggled)
         self.chk_fade_unselected.hide()
 
         self.chk_selection_outline = QCheckBox("Show Selection Outline")
         self.chk_selection_outline.setChecked(True)
+        self.chk_selection_outline.setMinimumWidth(0)
+        self.chk_selection_outline.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.chk_selection_outline.setToolTip("Show or hide teal selection outline rings while keeping selection active")
         self.chk_selection_outline.toggled.connect(self._on_selection_outline_toggled)
         lay.addWidget(self.chk_selection_outline)
@@ -4738,6 +5273,10 @@ class UiBuildersMixin:
         self.btn_clear_annotations.setToolTip("Clear all pinned geometry and caption annotations")
         self.btn_clear_annotations.clicked.connect(self._on_clear_annotations)
         pin_grid.addWidget(self.btn_clear_annotations, 1, 1)
+        for pb in (self.btn_pin_measure, self.btn_pin_tilt, self.btn_pin_caption, self.btn_clear_annotations):
+            pb.setProperty("compact", "true")
+            pb.setMinimumWidth(0)
+            pb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         lay.addLayout(pin_grid)
 
         self.sec_per_atom = self._reg_scale(CollapsibleSection("Per-Atom Overrides", expanded=False))
@@ -4800,11 +5339,10 @@ class UiBuildersMixin:
         aal.addWidget(self.lbl_atom_appearance)
         self.sec_per_atom.body_layout.addWidget(app_atom_card)
         lay.addWidget(self.sec_per_atom)
-        return self._wrap_scroll(panel)
 
     def _build_atom_lights_section(self) -> CollapsibleSection:
-        """Atom Light Source section (placed in the Lighting tab, below Bokeh)."""
-        self.sec_atom_lights = self._reg_scale(CollapsibleSection("Atom Light Source", expanded=False))
+        """Atom Light Source section (placed in the Studio lens, below Bokeh)."""
+        self.sec_atom_lights = self._reg_scale(CollapsibleSection("Atom Light Emitters", expanded=False))
         light_card = QFrame()
         light_card.setObjectName("CardGroup")
         ll = QVBoxLayout(light_card)
@@ -4878,7 +5416,8 @@ class UiBuildersMixin:
         self.sec_atom_lights.body_layout.addWidget(light_card)
         return self.sec_atom_lights
 
-    def _build_scene_tab(self) -> QScrollArea:
+    def _build_studio_lens(self) -> QScrollArea:
+        """Studio lens: lighting, depth cues, camera optics & saved shots, backdrop and render export."""
         inner = QWidget()
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(2, 4, 4, 8)
@@ -4916,10 +5455,15 @@ class UiBuildersMixin:
         self.spin_key_elevation.valueCommitted.connect(self._on_key_light_spin_committed)
         lay.addWidget(self.key_light_readout)
 
+        self.chk_depth_fog = self._reg_scale(ToggleSwitch("Depth Fog"))
+        self.chk_depth_fog.setToolTip("Atmospheric depth fog fade in OpenGL 3D viewport")
+        self.chk_depth_fog.toggled.connect(self._on_overlay_toggle_changed)
+        lay.addWidget(self.chk_depth_fog)
+
         lay.addWidget(HairlineDivider())
 
-        # ---- Camera Presets ----
-        lay.addWidget(self._reg_scale(SectionHeader("Camera Presets")))
+        # ---- Camera Optics & Saved Shots ----
+        lay.addWidget(self._reg_scale(SectionHeader("Camera & Saved Shots")))
         p_grid = QGridLayout()
         p_grid.setSpacing(4)
         presets = [
@@ -5019,32 +5563,20 @@ class UiBuildersMixin:
         lay.addWidget(self.sec_bokeh)
         lay.addWidget(self._build_atom_lights_section())
 
+        lay.addWidget(HairlineDivider())
+        self._build_render_export_section(inner, lay)
+
+        self.chk_auto_preview = self._reg_scale(ToggleSwitch("Auto Blender Preview"))
+        self.chk_auto_preview.setChecked(True)
+        self.chk_auto_preview.setToolTip("Automatically render fast low-res Cycles preview when camera drag stops")
+        lay.addWidget(self.chk_auto_preview)
+
         lay.addStretch(1)
-        return self._wrap_scroll(inner)
+        self.studio_scroll = self._wrap_scroll(inner)
+        return self.studio_scroll
 
-    def _build_render_tab(self) -> QScrollArea:
-        inner = QWidget()
-        lay = QVBoxLayout(inner)
-        lay.setContentsMargins(2, 4, 4, 10)
-        lay.setSpacing(10)
-
-        # Panel context bar so users immediately know they are in Render & Export and how to return
-        hdr_bar = QFrame(inner)
-        hdr_bar.setObjectName("RenderHeaderBar")
-        hdr_l = QHBoxLayout(hdr_bar)
-        hdr_l.setContentsMargins(10, 6, 6, 6)
-        hdr_l.setSpacing(6)
-        hdr_title = QLabel("Render & Export", hdr_bar)
-        hdr_title.setObjectName("SectionHeader")
-        self.btn_render_panel_back = QPushButton("← Back", hdr_bar)
-        self.btn_render_panel_back.setProperty("ghost", "true")
-        self.btn_render_panel_back.setProperty("compact", "true")
-        self.btn_render_panel_back.setToolTip("Return to the previous editing tab")
-        self.btn_render_panel_back.clicked.connect(self._on_render_panel_back)
-        hdr_l.addWidget(hdr_title, 1)
-        hdr_l.addWidget(self.btn_render_panel_back)
-        lay.addWidget(hdr_bar)
-
+    def _build_render_export_section(self, inner: QWidget, lay: QVBoxLayout) -> None:
+        """Backdrop / export background, Cycles output settings and export actions."""
         # Hidden backing Canvas Backdrop picker (driven by top-bar BackdropDotPicker & Settings)
         self.combo_backdrop = StyledComboBox(inner)
         self.combo_backdrop.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -5059,7 +5591,7 @@ class UiBuildersMixin:
         self.combo_backdrop.activated.connect(self._on_backdrop_activated)
         self.combo_backdrop.hide()
 
-        lay.addWidget(SectionHeader("Export Style"))
+        lay.addWidget(self._reg_scale(SectionHeader("Backdrop & Style")))
         bg_grid = QGridLayout()
         bg_grid.setSpacing(6)
 
@@ -5095,7 +5627,7 @@ class UiBuildersMixin:
 
         lay.addWidget(HairlineDivider())
 
-        lay.addWidget(SectionHeader("Cycles Output"))
+        lay.addWidget(self._reg_scale(SectionHeader("Render & Export")))
         rg = QGridLayout()
         rg.setSpacing(6)
 
@@ -5154,10 +5686,12 @@ class UiBuildersMixin:
 
         lay.addLayout(rg)
 
-        lay.addWidget(HairlineDivider())
-        lay.addWidget(SectionHeader("Export Actions"))
         exp_grid = QGridLayout()
         exp_grid.setSpacing(6)
+        self.btn_studio_render_highres = QPushButton("Render High-Res PNG")
+        self.btn_studio_render_highres.setProperty("primary", "true")
+        self.btn_studio_render_highres.setToolTip("Render publication-grade PNG in Blender Cycles (Ctrl+R)")
+        self.btn_studio_render_highres.clicked.connect(self._on_render)
         btn_exp_panel = QPushButton("Top + Side")
         btn_exp_panel.setToolTip("Render Top + Side publication panel")
         btn_exp_panel.setProperty("compact", "true")
@@ -5174,14 +5708,12 @@ class UiBuildersMixin:
         btn_exp_folder.setToolTip("Show output folder")
         btn_exp_folder.setProperty("compact", "true")
         btn_exp_folder.clicked.connect(self._on_open_folder)
-        exp_grid.addWidget(btn_exp_panel, 0, 0)
-        exp_grid.addWidget(btn_exp_batch, 0, 1)
-        exp_grid.addWidget(btn_exp_blender, 1, 0)
-        exp_grid.addWidget(btn_exp_folder, 1, 1)
+        exp_grid.addWidget(self.btn_studio_render_highres, 0, 0, 1, 2)
+        exp_grid.addWidget(btn_exp_panel, 1, 0)
+        exp_grid.addWidget(btn_exp_batch, 1, 1)
+        exp_grid.addWidget(btn_exp_blender, 2, 0)
+        exp_grid.addWidget(btn_exp_folder, 2, 1)
         lay.addLayout(exp_grid)
-
-        lay.addStretch(1)
-        return self._wrap_scroll(inner)
 
     def _build_ai_tab(self) -> QScrollArea:
         inner = QWidget()
@@ -5296,33 +5828,6 @@ class UiBuildersMixin:
         body_lay.addWidget(self.lbl_ai_status)
         pl.addWidget(self.ai_account_body)
         lay.addWidget(prov_card)
-
-        # Proactive Structure Findings Card (local <50 ms semantic CN/defect/adsorbate scan, 0 tokens)
-        self.ai_findings_card = QFrame()
-        self.ai_findings_card.setObjectName("AgentFindingsCard")
-        fl = QVBoxLayout(self.ai_findings_card)
-        fl.setContentsMargins(8, 7, 8, 7)
-        fl.setSpacing(5)
-        f_hdr_row = QHBoxLayout()
-        f_hdr_row.setContentsMargins(0, 0, 0, 0)
-        f_hdr_row.setSpacing(4)
-        self.lbl_ai_findings_hdr = QLabel("Structure Findings")
-        self.lbl_ai_findings_hdr.setObjectName("SectionHeader")
-        self.lbl_ai_findings_hdr.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.lbl_ai_findings_sys = QLabel("")
-        self.lbl_ai_findings_sys.setObjectName("MutedLabel")
-        self.lbl_ai_findings_sys.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.lbl_ai_findings_sys.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        f_hdr_row.addWidget(self.lbl_ai_findings_hdr, 1)
-        f_hdr_row.addWidget(self.lbl_ai_findings_sys, 1)
-        fl.addLayout(f_hdr_row)
-        self.ai_findings_list_layout = QVBoxLayout()
-        self.ai_findings_list_layout.setContentsMargins(0, 0, 0, 0)
-        self.ai_findings_list_layout.setSpacing(4)
-        fl.addLayout(self.ai_findings_list_layout)
-        self._ai_finding_buttons: list[QPushButton] = []
-        self.ai_findings_card.hide()
-        lay.addWidget(self.ai_findings_card)
 
         # Chat & Control Card
         chat_card = QFrame()
@@ -5575,11 +6080,8 @@ class UiBuildersMixin:
         self._sync_top_nav_pills()
         self._sync_bottom_pills()
         self._animate_tab_fade_in(idx)
-        key = normalize_tab_key(idx)
-        if key == "selection" and self._structure_cache is not None:
+        if normalize_tab_key(idx) == "analyze" and self._structure_cache is not None:
             self._refresh_atom_list()
-        if key == "agent" and not self._ai_auth_probed_once:
-            self._probe_ai_auth_async()
 
     def _build_dev_tab(self) -> QWidget:
         """Built-in Examples tab (toggleable via Settings)."""
@@ -5664,8 +6166,14 @@ class UiBuildersMixin:
         self._sync_top_nav_pills()
         self._sync_bottom_pills()
 
-    def switch_tab(self, name: str) -> None:
-        """Open the inspector on a tab key (``TAB_KEYS``) or legacy alias (``select``, ``scene``, ``ai``...)."""
+    def switch_tab(self, name: Any) -> None:
+        """Open the inspector on a lens (``LENS_KEYS``) or legacy alias (``view``, ``selection``, ``render``...).
+
+        Agent aliases (``agent``, ``ai``) open the independent Studio Agent panel and leave the lens unchanged.
+        """
+        if normalize_tab_key(name) == AGENT_PANEL_KEY:
+            self.toggle_agent_panel(True)
+            return
         idx = self.tab_index(name)
         if not self._inspector_open:
             self.toggle_inspector(True)
@@ -5707,7 +6215,12 @@ class UiBuildersMixin:
             {"id": "recall_bm3", "label": "Recall Camera Bookmark 3", "category": "Bookmark", "shortcut": "3", "keywords": "camera recall slot 3", "callback": lambda: self.recall_camera_bookmark(3)},
             {"id": "render_png", "label": "Render High-Res Cycles PNG", "category": "Render", "shortcut": "Ctrl+R", "keywords": "export png blender", "callback": self._on_render},
             {"id": "copy_image", "label": "Copy Viewport Image", "category": "Render", "shortcut": "Ctrl+C", "keywords": "clipboard copy png", "callback": self._on_copy_image},
-            {"id": "guide_me", "label": "Studio Agent: Guide Me (Proposal Cards)", "category": "Agent", "shortcut": "", "keywords": "ai grill me guide propose", "callback": lambda: (self.switch_tab("agent"), self._start_guided_grill_me())},
+            {"id": "lens_display", "label": "Inspector: Display Lens", "category": "View", "shortcut": "", "keywords": "representation overlays finish vectors view", "callback": lambda: self.switch_tab("display")},
+            {"id": "lens_structure", "label": "Inspector: Structure Lens", "category": "View", "shortcut": "", "keywords": "boundary pbc supercell topology bond rules isosurface", "callback": lambda: self.switch_tab("structure")},
+            {"id": "lens_analyze", "label": "Inspector: Analyze Lens", "category": "View", "shortcut": "", "keywords": "findings pipeline compute select slice color by selection query", "callback": lambda: self.switch_tab("analyze")},
+            {"id": "lens_studio", "label": "Inspector: Studio Lens", "category": "View", "shortcut": "", "keywords": "lighting key light fog bokeh camera render export", "callback": lambda: self.switch_tab("studio")},
+            {"id": "toggle_agent_panel", "label": "Toggle Studio Agent Panel", "category": "Agent", "shortcut": "Ctrl+L", "keywords": "ai assistant chat agent panel", "callback": lambda: self.toggle_agent_panel()},
+            {"id": "guide_me", "label": "Studio Agent: Guide Me (Proposal Cards)", "category": "Agent", "shortcut": "", "keywords": "ai grill me guide propose", "callback": lambda: (self.toggle_agent_panel(True), self._start_guided_grill_me())},
             {"id": "research_profile", "label": "Research Profile & Standing Instructions...", "category": "Agent", "shortcut": "", "keywords": "profile memory journal preferences", "callback": self._show_research_profile_dialog},
             {"id": "agent_log", "label": "Studio Agent Log (View / Open Folder)...", "category": "Agent", "shortcut": "", "keywords": "agent log history debug jsonl", "callback": self._show_agent_log_dialog},
             {"id": "undo", "label": "Undo", "category": "Edit", "shortcut": "Ctrl+Z", "keywords": "history revert", "callback": self.undo},
@@ -5764,6 +6277,8 @@ class UiBuildersMixin:
             "  • Ctrl+Shift+E: Export structure (POSCAR / CIF / EXTXYZ / XYZ / LAMMPS data)\n"
             "  • Ctrl+K / Ctrl+Shift+P: Command Palette\n"
             "  • Ctrl+J: Toggle data drawer (Atoms table / live Probes)\n"
+            "  • Ctrl+L: Show / hide the Studio Agent panel (keeps the current lens and tool)\n"
+            "  • Ctrl+\\ or Tab: Show / hide the inspector\n"
             "  • Ctrl+R: Render High-Res PNG\n"
             "  • Ctrl+Z / Ctrl+Y: Undo / Redo\n"
             "  • Ctrl+C: Copy current image to clipboard (TSV rows when a data drawer table has focus)\n"

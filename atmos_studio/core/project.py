@@ -62,6 +62,8 @@ BOND_MODES: tuple[str, ...] = ("style", "table", "auto", "none")
 BOND_COLOR_MODES: tuple[str, ...] = ("style", "single", "bicolor")
 BACKDROPS: tuple[str, ...] = ("dark", "white", "transparent", "image")
 OVERLAY_KEYS: tuple[str, ...] = ("scale_bar", "axes", "legend", "labels")
+# Optional normalized ``[u, v]`` card positions (``null`` = the overlay's default anchor)
+OVERLAY_POSITION_KEYS: tuple[str, ...] = ("colorbar_pos",)
 ATOM_OVERRIDE_MAPS: tuple[str, ...] = ("colors", "materials", "styles")
 
 DEFAULT_DISPLAY: dict[str, Any] = {
@@ -519,6 +521,18 @@ def _validate_view(raw: Any) -> dict[str, Any]:
         raise _fail("presentation.view", str(exc)) from exc
 
 
+def _overlay_position(value: Any, where: str) -> list[float] | None:
+    """``None`` or a normalized ``[u, v]`` pair with both components in ``[0, 1]``."""
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise _fail(where, f"must be null or [u, v], got {value!r}")
+    uv = [_finite(v, where) for v in value]
+    if not all(0.0 <= v <= 1.0 for v in uv):
+        raise _fail(where, f"components must lie in [0, 1], got {value!r}")
+    return uv
+
+
 def _validate_save_bg(value: Any) -> str:
     text = str(value).strip()
     if _HEX_COLOR_RE.match(text):
@@ -627,8 +641,10 @@ def _validate_presentation(raw: Any) -> dict[str, Any]:
     out["backdrop"] = _choice(pres.get("backdrop", "dark"), BACKDROPS, "presentation.backdrop")
     out["save_bg"] = _validate_save_bg(pres.get("save_bg", "transparent"))
     ov = _require_mapping(pres.get("overlays") or {}, "presentation.overlays")
-    _reject_unknown(ov, frozenset(OVERLAY_KEYS), "presentation.overlays")
+    _reject_unknown(ov, frozenset({*OVERLAY_KEYS, *OVERLAY_POSITION_KEYS}), "presentation.overlays")
     out["overlays"] = {k: _bool(ov[k], f"presentation.overlays.{k}") if k in ov else DEFAULT_OVERLAYS[k] for k in OVERLAY_KEYS}
+    for key in OVERLAY_POSITION_KEYS:
+        out["overlays"][key] = _overlay_position(ov.get(key), f"presentation.overlays.{key}")
     if pres.get("editor") is not None:
         out["editor"] = copy.deepcopy(_require_mapping(pres["editor"], "presentation.editor"))
     return out
@@ -1178,6 +1194,10 @@ def evaluate_project(
     keymap = _apply_atom_overrides(structure, pres["atom_overrides"], warnings)
     _apply_dof(structure, view, pres["atom_overrides"]["dof_focus"], keymap)
     _apply_display_geometry(structure, style, pres["display"], bond_rules=bond_rules)
+    if bond_rules.is_unified:
+        structure["bond_rules"] = bond_rules.to_dict()
+    else:
+        structure.pop("bond_rules", None)
 
     probes = [Probe.from_dict(p) for p in proj["probes"]]
     annotations = merge_probe_annotations(style.get("annotations") or [], probes, structure)

@@ -150,8 +150,10 @@ class TestSpatialBridgeQtOffscreen(unittest.TestCase):
             self.app.processEvents()
             self.assertFalse(win.ai_sel_chip_frame.isHidden())
 
+            lens_before = win.active_tab_key()
             win._focus_agent_tab_with_selection()
-            self.assertEqual(win.tabs.currentIndex(), 3)
+            self.assertTrue(win.is_agent_panel_open())
+            self.assertEqual(win.active_tab_key(), lens_before)
 
             with tempfile.TemporaryDirectory(prefix="atmos_qt_fb_") as td:
                 dest = Path(td) / "spatial_selection.json"

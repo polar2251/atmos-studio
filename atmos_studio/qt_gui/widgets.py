@@ -1847,16 +1847,25 @@ class VectorIconButton(QPushButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+        # Only the Agent toggle shows a persistent checked state (the panel it opens is independent of the inspector).
+        active = self._kind == "agent" and self.isCheckable() and self.isChecked()
         if self.isDown():
             p.setPen(QPen(QColor(104, 198, 193, 185), 1.2))
             p.setBrush(QColor(82, 155, 151, 88))
+            p.drawRoundedRect(r, 7.0, 7.0)
+        elif active:
+            p.setPen(QPen(QColor(PALETTE["border_accent"]), 1.15))
+            p.setBrush(QColor("#1C3A3D"))
             p.drawRoundedRect(r, 7.0, 7.0)
         elif self._hovered and self.isEnabled():
             p.setPen(QPen(QColor(104, 198, 193, 150), 1.15))
             p.setBrush(QColor(82, 155, 151, 58))
             p.drawRoundedRect(r, 7.0, 7.0)
 
-        col = QColor("#F6FAFA" if (self._hovered and self.isEnabled()) else (PALETTE["text_muted"] if self.isEnabled() else PALETTE["text_disabled"]))
+        if active:
+            col = QColor(PALETTE["accent_ring"])
+        else:
+            col = QColor("#F6FAFA" if (self._hovered and self.isEnabled()) else (PALETTE["text_muted"] if self.isEnabled() else PALETTE["text_disabled"]))
         sc = max(0.82, self._size / 28.0)
         pen = QPen(col, max(1.45, 1.5 * sc), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
         p.setPen(pen)
@@ -1896,6 +1905,20 @@ class VectorIconButton(QPushButton):
             path.lineTo(cx, cy + 2.3 * sc)
             path.lineTo(cx + 3.6 * sc, cy - 1.5 * sc)
             p.drawPath(path)
+        elif self._kind == "agent":
+            # Speech bubble with a tail and three dots: the Studio Agent conversation panel.
+            bubble = QRectF(cx - 6.6 * sc, cy - 5.6 * sc, 13.2 * sc, 9.4 * sc)
+            path = QPainterPath()
+            path.addRoundedRect(bubble, 3.0 * sc, 3.0 * sc)
+            tail = QPainterPath()
+            tail.moveTo(cx - 3.4 * sc, bubble.bottom() - 0.2 * sc)
+            tail.lineTo(cx - 4.6 * sc, cy + 6.4 * sc)
+            tail.lineTo(cx - 0.6 * sc, bubble.bottom() - 0.2 * sc)
+            p.drawPath(path.united(tail))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(col)
+            for dx in (-3.2 * sc, 0.0, 3.2 * sc):
+                p.drawEllipse(QPointF(cx + dx, bubble.center().y()), 1.0 * sc, 1.0 * sc)
 
 
 class _ToolRailButton(QPushButton):
@@ -2521,6 +2544,8 @@ class CollapsibleSection(QFrame):
         self.header_btn.setChecked(self._expanded)
         self.header_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.header_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.header_btn.setMinimumWidth(0)
+        self.header_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.header_btn.clicked.connect(self._on_header_clicked)
         hdr_inner = QHBoxLayout(self.header_btn)
         hdr_inner.setContentsMargins(0, 0, 8, 0)

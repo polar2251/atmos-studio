@@ -38,6 +38,7 @@ from atmos_studio.core.color_by import (
 )
 from atmos_studio.core.pipeline import evaluate_pipeline_frames, pipeline_from_dicts, pipeline_to_dicts
 from atmos_studio.core.project import is_project_path
+from atmos_studio.core.topology import BondRules
 from atmos_studio.core import (
     compute_adsorbate_spotlight_alphas,
     compute_atom_alphas,
@@ -80,6 +81,7 @@ from atmos_studio.viewport3d import (
     find_coordination_polyhedra,
     find_dashed_contacts,
     normalize_annotations_list,
+    normalize_overlay_pos,
     preset_to_quat,
     quat_to_axes,
     render_emitter_glow_underlay,
@@ -371,9 +373,16 @@ class SceneControllerMixin:
                     sp.blockSignals(False)
             if not getattr(self, "_opening_builtin_sample", False):
                 self._set_pbc_mode_ui("wrap", trigger_inspect=False)
+            # A dragged colorbar position belongs to the previous figure's layout.
+            self._colorbar_pos = None
             if hasattr(self, "doc"):
-                # Pipeline steps describe one structure, like the boundary and probes
+                # Pipeline steps and bond rules describe one structure, like the boundary and probes
                 self.doc.clear_pipeline()
+                self.doc.set_bond_rules(BondRules())
+                self._color_by_cn_cache = None
+                self._color_by_range_cache = None
+                if hasattr(self, "_sync_bond_rules_ui"):
+                    self._sync_bond_rules_ui()
         if hasattr(self, "_project_restore_for"):
             restore = self._project_restore_for(p)
             if restore is not None:
@@ -402,9 +411,36 @@ class SceneControllerMixin:
             raise ValueError(f"Not a pipeline action: {action!r}")
         before = pipeline_to_dicts(self.doc.pipeline)
         result = self.doc.dispatch(action, **kwargs)
-        if pipeline_to_dicts(self.doc.pipeline) != before and self._structure_cache is not None:
+        changed = pipeline_to_dicts(self.doc.pipeline) != before
+        if changed and self._structure_cache is not None:
             self._schedule_inspect()
+        elif changed:
+            for step in self.doc.pipeline:
+                if step.enabled and step.kind in ("compute", "select"):
+                    self._offer_pipeline_output(step.kind, str(step.params["name"]))
+        self._refresh_pipeline_panel()
         return result
+
+    def _offer_pipeline_output(self, kind: str, name: str) -> None:
+        """List a step's output before re-evaluation: compute → Color by column, select → ``@name`` scope."""
+        if kind == "compute":
+            combo = getattr(self, "combo_color_by", None)
+            if combo is not None and combo.findData(name) < 0:
+                prev = combo.blockSignals(True)
+                combo.addItem(self._COLOR_BY_LABELS.get(name, name), name)
+                combo.blockSignals(prev)
+        elif kind == "select":
+            combo = getattr(self, "combo_color_by_scope", None)
+            scope = f"@{name}"
+            if combo is not None and self._find_scope_index(combo, scope) < 0:
+                prev = combo.blockSignals(True)
+                combo.addItem(scope)
+                combo.blockSignals(prev)
+
+    def _refresh_pipeline_panel(self) -> None:
+        panel = getattr(self, "pipeline_panel", None)
+        if panel is not None and hasattr(self, "doc"):
+            panel.refresh(self.doc.pipeline, self.doc.pipeline_diagnostics, evaluating=self._structure_cache is not None)
 
     def load_builtin_sample(self, sample_key: str, *, apply_preset: bool = False) -> None:
         """Load one of the built-in showcase structures cleanly from the Dev examples tab or Agent."""
@@ -695,6 +731,8 @@ class SceneControllerMixin:
         busy = bool(getattr(self, "_busy", False))
         if hasattr(self, "btn_render"):
             self.btn_render.setEnabled(has_doc and not busy)
+        if hasattr(self, "btn_studio_render_highres"):
+            self.btn_studio_render_highres.setEnabled(has_doc and not busy)
         if hasattr(self, "_render_split_group"):
             want_dis = "false" if has_doc else "true"
             if self._render_split_group.property("disabled_state") != want_dis:
@@ -1193,6 +1231,7 @@ class SceneControllerMixin:
             return
         if hasattr(self, "doc"):
             self.doc.pipeline_diagnostics = dict(pipeline_diag or {})
+            self._refresh_pipeline_panel()
         if err or not frames_obj:
             self._pending_dev_preset_actions = None
             self._pending_ai_actions_after_inspect = None
@@ -1668,6 +1707,7 @@ class SceneControllerMixin:
                 pos_arr,
                 bond_cfg,
                 ghost_start_index=int(ghost_start) if ghost_start is not None else None,
+                bond_rules=self._active_bond_rules(),
             )
             precomputed_bonds = (bi, bj)
             hb_has_cell = bool(self._structure_cache.get("has_cell", False))
@@ -1696,6 +1736,7 @@ class SceneControllerMixin:
                 style=style,
                 cell_vecs=self._structure_cache.get("cell") if self._structure_cache.get("has_cell") else None,
                 pbc=self._structure_cache.get("pbc"),
+                bond_rules=self._active_bond_rules(),
             )
             if self._structure_cache.get("polyhedra") != polys:
                 self._structure_cache["polyhedra"] = polys
@@ -1802,6 +1843,8 @@ class SceneControllerMixin:
             show_legend=bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
             depth_fog=bool(self.chk_depth_fog.isChecked()) if hasattr(self, "chk_depth_fog") else False,
             precomputed_bonds=precomputed_bonds,
+            bond_rules=self._active_bond_rules(),
+            colorbar_pos=getattr(self, "_colorbar_pos", None),
         )
         _vp_build_ms = (time.perf_counter() - _t_vp0) * 1000.0
         if b_mode == "none" and len(vp.bond_i) == 0:
@@ -2236,11 +2279,12 @@ class SceneControllerMixin:
             json.dumps(struct.get("cell") if struct.get("has_cell") else None, default=str),
             json.dumps(struct.get("pbc"), default=str),
             struct.get("ghost_start_index"),
+            json.dumps(rules.to_dict() if (rules := self._active_bond_rules()) is not None else None, sort_keys=True),
         )
         cache = getattr(self, "_color_by_cn_cache", None)
         if cache is not None and cache[0] == key:
             return cache[1]
-        vals = color_by_values(struct, "cn").tolist()
+        vals = color_by_values(struct, "cn", bond_rules=rules).tolist()
         self._color_by_cn_cache = (key, vals)
         return vals
 
@@ -2253,12 +2297,19 @@ class SceneControllerMixin:
             and len(frames) > 1
         ):
             return None
+        rules = self._active_bond_rules()
+        rules_key = json.dumps(rules.to_dict() if rules is not None else None, sort_keys=True)
         cache = getattr(self, "_color_by_range_cache", None)
-        if cache is not None and cache[0] is frames and cache[1] == (len(frames), column):
+        if cache is not None and cache[0] is frames and cache[1] == (len(frames), column, rules_key):
             return cache[2]
-        rng = global_color_by_range(frames, column)
-        self._color_by_range_cache = (frames, (len(frames), column), rng)
+        rng = global_color_by_range(frames, column, bond_rules=rules)
+        self._color_by_range_cache = (frames, (len(frames), column, rules_key), rng)
         return rng
+
+    def _active_bond_rules(self) -> BondRules | None:
+        """The document's bond rules, shared by bonds, polyhedra, CN coloring and ``cn`` queries."""
+        doc = getattr(self, "doc", None)
+        return doc.bond_rules if doc is not None else None
 
     def _compute_color_by(self, struct: dict[str, Any]) -> ColorByResult | None:
         """Property colors for ``struct`` from the current widgets (``None`` when off or column absent)."""
@@ -3668,6 +3719,36 @@ class SceneControllerMixin:
     def _on_legend_moved(self) -> None:
         self._recomposite_highres_overlay("legend")
 
+    def _on_colorbar_moved(self) -> None:
+        """Keep the dragged colorbar anchor across viewport rebuilds, Undo and saved projects."""
+        if self._vp_scene is not None:
+            self._colorbar_pos = normalize_overlay_pos(self._vp_scene.colorbar_pos)
+        self._recomposite_highres_overlay("colorbar")
+
+    def _colorbar_pos_list(self) -> list[float] | None:
+        """``[u, v]`` of the dragged colorbar, or ``None`` for the default right-middle anchor."""
+        uv = normalize_overlay_pos(getattr(self, "_colorbar_pos", None))
+        return [float(uv[0]), float(uv[1])] if uv is not None else None
+
+    def apply_bond_rules(self, rules: BondRules | dict[str, Any]) -> bool:
+        """Replace the document's bond rules and re-derive bonds, polyhedra and CN-based results.
+
+        Bond rules also feed ``cn`` in pipeline ``select``/``compute`` expressions, so a change
+        re-inspects the structure (one undo step) rather than only redrawing the viewport.
+        Returns ``True`` when the rules changed. Invalid rules raise ``ValueError``.
+        """
+        new_rules = rules if isinstance(rules, BondRules) else BondRules.from_dict(rules)
+        if new_rules.to_dict() == self.doc.bond_rules.to_dict():
+            return False
+        self.doc.set_bond_rules(new_rules)
+        self._color_by_cn_cache = None
+        self._color_by_range_cache = None
+        if hasattr(self, "_sync_bond_rules_ui"):
+            self._sync_bond_rules_ui()
+        if self._structure_cache is not None:
+            self._schedule_inspect()
+        return True
+
     def _on_axes_moved(self) -> None:
         self._recomposite_highres_overlay("axes")
 
@@ -4850,7 +4931,7 @@ class SceneControllerMixin:
     def _on_frame_slider_released(self) -> None:
         if self._traj_rebond_pending:
             self._commit_pending_traj_rebond()
-        if self.is_tab_active("selection") and self._structure_cache is not None:
+        if self.is_tab_active("analyze") and self._structure_cache is not None:
             self._refresh_atom_list()
         if hasattr(self, "_sync_document") and self._structure_cache is not None:
             self._sync_document()  # scrubbing ended: the data drawer may compute CN again
@@ -5009,6 +5090,7 @@ class SceneControllerMixin:
                 style=style,
                 cell_vecs=new_cell,
                 pbc=frame.get("pbc"),
+                bond_rules=self._active_bond_rules(),
             )
             frame["polyhedra"] = new_polyhedra
         elif had_poly:
@@ -5100,5 +5182,5 @@ class SceneControllerMixin:
         chips_sig = tuple(Counter(str(s) for s in syms).items())
         if self._elem_chips_sig != chips_sig:
             self._refresh_element_chips()
-        if self.is_tab_active("selection") and not self.slider_frame.isSliderDown():
+        if self.is_tab_active("analyze") and not self.slider_frame.isSliderDown():
             self._refresh_atom_list()

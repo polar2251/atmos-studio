@@ -83,6 +83,8 @@ _CANONICAL_SNAPSHOT_KEYS = frozenset(
         "show_axes",
         "show_legend",
         "show_labels",
+        "colorbar_pos",
+        "bond_rules",
     }
 )
 
@@ -267,6 +269,8 @@ class ProjectControllerMixin:
         if hasattr(self, "doc"):
             self.doc.set_bond_rules(BondRules.from_dict(exp["bond_rules"]))
             self.doc.set_pipeline(restore.project["pipeline"], strict=True)
+            self._sync_bond_rules_ui()
+            self._refresh_pipeline_panel()
         self._reset_display_on_next_inspect = True
 
     def _project_frame_index(self, n_frames: int) -> int | None:
@@ -334,6 +338,8 @@ class ProjectControllerMixin:
         snap["show_axes"] = bool(overlays["axes"])
         snap["show_legend"] = bool(overlays["legend"])
         snap["show_labels"] = bool(overlays["labels"])
+        cb_pos = overlays.get("colorbar_pos")
+        snap["colorbar_pos"] = [float(cb_pos[0]), float(cb_pos[1])] if cb_pos is not None else None
         render = pres["render"]
         if "samples" in render:
             snap["samples"] = int(render["samples"])
@@ -449,6 +455,7 @@ class ProjectControllerMixin:
             "axes": bool(self.chk_show_axes.isChecked()),
             "legend": bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
             "labels": bool(self.chk_labels.isChecked()),
+            "colorbar_pos": self._colorbar_pos_list(),
         }
         snap = self._capture_undo_state()
         pres["editor"] = json.loads(json.dumps({k: v for k, v in snap.items() if k not in _CANONICAL_SNAPSHOT_KEYS}))

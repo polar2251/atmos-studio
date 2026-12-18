@@ -132,6 +132,7 @@ class RenderControllerMixin:
         if rvp is not None:
             rvp.legend_pos = tuple(self._vp_scene.legend_pos)
             rvp.axes_pos = tuple(self._vp_scene.axes_pos)
+            rvp.colorbar_pos = self._vp_scene.colorbar_pos
         try:
             self._composite_and_save_highres(raw_img, target_path, rs)
             self._flash_status(f"Updated {label} position & saved {target_path.name}")
@@ -206,6 +207,13 @@ class RenderControllerMixin:
             geom_lights,
             json.dumps(self._ai_style_overrides, sort_keys=True),
             (
+                self._active_bond_rules().to_dict()
+                if hasattr(self, "_active_bond_rules")
+                and self._active_bond_rules() is not None
+                and self._active_bond_rules().is_unified
+                else None
+            ),
+            (
                 round(float(self._key_light_azimuth), 2) if self._key_light_azimuth is not None else None,
                 round(float(self._key_light_elevation), 2) if self._key_light_elevation is not None else None,
             ),
@@ -220,6 +228,11 @@ class RenderControllerMixin:
         snap = dict(self._structure_cache)
         if hasattr(self, "chk_show_atoms"):
             snap["show_atoms"] = bool(self.chk_show_atoms.isChecked())
+        rules = self._active_bond_rules() if hasattr(self, "_active_bond_rules") else None
+        if rules is not None and rules.is_unified:
+            snap["bond_rules"] = rules.to_dict()
+        else:
+            snap.pop("bond_rules", None)
         for key in ("alphas", "colors"):
             val = snap.get(key)
             if isinstance(val, list):
@@ -566,6 +579,8 @@ class RenderControllerMixin:
         self._busy = busy
         has_doc = self._structure_cache is not None
         self.btn_render.setEnabled(has_doc and not busy)
+        if hasattr(self, "btn_studio_render_highres"):
+            self.btn_studio_render_highres.setEnabled(has_doc and not busy)
         if hasattr(self, "btn_render_menu"):
             self.btn_render_menu.setEnabled(not busy)
         for act_attr in ("_act_render_png", "_act_render_panel", "_act_render_batch", "_act_open_blender"):
@@ -648,6 +663,7 @@ class RenderControllerMixin:
             snap_vp.target = self._vp_scene.target.copy()
             snap_vp.axes_pos = tuple(self._vp_scene.axes_pos)
             snap_vp.legend_pos = tuple(self._vp_scene.legend_pos)
+            snap_vp.colorbar_pos = self._vp_scene.colorbar_pos
             snap_vp.light_sources = [dict(lc) for lc in self._vp_scene.light_sources]
             snap_vp.selected_atoms = set(self._vp_scene.selected_atoms)
             snap_vp.selection_order = list(self._vp_scene.selection_order)
@@ -830,6 +846,7 @@ class RenderControllerMixin:
                 float(cm_i[2]),
                 title=cm_title,
                 dark_backdrop=overlay_dark,
+                colorbar_pos=getattr(rvp, "colorbar_pos", None),
             )
         final_img = _win_attr("composite_export_background", composite_export_background)(
             out_img,
@@ -928,6 +945,7 @@ class RenderControllerMixin:
         panel_labels = bool(self.chk_labels.isChecked())
         panel_show_legend = bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False
         panel_axes_pos = tuple(self._vp_scene.axes_pos) if self._vp_scene is not None else (0.12, 0.86)
+        panel_colorbar_pos = self._vp_scene.colorbar_pos if self._vp_scene is not None else None
         panel_dpi = int(self._target_dpi)
         panel_blender_exe = str(self._ensure_blender_ready() or "")
         panel_geom_key = panel_scene_key = panel_style_arg = ""
@@ -1139,6 +1157,7 @@ class RenderControllerMixin:
                                 float(cm_i[2]),
                                 title=cm_title,
                                 dark_backdrop=dark_bg,
+                                colorbar_pos=panel_colorbar_pos,
                             )
                         if preset == "c":
                             top_img = img

@@ -732,16 +732,29 @@ def _find_bonds_spatial(
     positions: list[Vector],
     bond_cfg: dict[str, Any],
     ghost_start_index: int | None = None,
+    bond_rules: Any = None,
 ) -> list[tuple[int, int]]:
     """Find bonded atom index pairs using shared vectorized spatial cell-list search."""
     if len(symbols) < 2:
         return []
     try:
         import numpy as np
+        from atmos_studio.core.topology import BondRules
         from atmos_studio.viewport3d import _find_bonds
 
+        parsed_rules = (
+            bond_rules
+            if isinstance(bond_rules, BondRules)
+            else (BondRules.from_dict(bond_rules) if isinstance(bond_rules, dict) else None)
+        )
         pos_arr = np.asarray([(float(p.x), float(p.y), float(p.z)) for p in positions], dtype=np.float64)
-        bi, bj = _find_bonds(symbols, pos_arr, bond_cfg, ghost_start_index=ghost_start_index)
+        bi, bj = _find_bonds(
+            symbols,
+            pos_arr,
+            bond_cfg,
+            ghost_start_index=ghost_start_index,
+            bond_rules=parsed_rules,
+        )
         return list(zip(bi.tolist(), bj.tolist()))
     except Exception:
         pass
@@ -1905,6 +1918,7 @@ def build_scene(
         positions,
         bond_cfg,
         ghost_start_index=int(ghost_start) if ghost_start is not None else None,
+        bond_rules=structure.get("bond_rules"),
     )
     has_any_style_override = any(atom_style_overrides)
     if has_any_style_override and any(st == "vdw" for st in eff_atom_styles):
