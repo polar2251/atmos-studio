@@ -44,7 +44,9 @@ if __package__:
         resolve_element_color,
         resolve_element_radius,
         resolve_per_atom_override,
+        resolve_atom_color_source,
         resolve_style_light_sources,
+        structure_colors_override_site,
     )
 else:
     _elements_path = _SCENE_BUILDER_DIR / "elements.py"
@@ -62,6 +64,8 @@ else:
     resolve_element_radius = _elements_mod.resolve_element_radius
     resolve_per_atom_override = _elements_mod.resolve_per_atom_override
     resolve_style_light_sources = _elements_mod.resolve_style_light_sources
+    structure_colors_override_site = _elements_mod.structure_colors_override_site
+    resolve_atom_color_source = _elements_mod.resolve_atom_color_source
 
 if __package__:
     if (_SCENE_BUILDER_DIR / "core" / "schema.py").is_file():
@@ -1643,17 +1647,19 @@ def build_scene(
     atom_colors: list[str] = []
     atom_mat_overrides: list[Any] = []
     atom_style_overrides: list[str] = []
+    analysis_cols = use_custom_cols and structure_colors_override_site(structure)
     for i, sym in enumerate(symbols):
         sl = site_labels[i]
-        ov_col = resolve_per_atom_override(raw_atom_cols, i, n_atoms)
-        if ov_col:
-            atom_colors.append(str(ov_col))
-        elif sl and sl in site_colors_cfg:
-            atom_colors.append(str(site_colors_cfg[sl]))
-        elif use_custom_cols and raw_colors[i]:
-            atom_colors.append(str(raw_colors[i]))
-        else:
-            atom_colors.append(resolve_element_color(sym, style, sl or None))
+        col_src = resolve_atom_color_source(
+            i,
+            sl,
+            atom_colors=raw_atom_cols,
+            colors=raw_colors if use_custom_cols else None,
+            site_colors=site_colors_cfg,
+            analysis_colors=analysis_cols,
+            n_atoms=n_atoms,
+        )
+        atom_colors.append(col_src if col_src is not None else resolve_element_color(sym, style, sl or None))
         atom_mat_overrides.append(resolve_per_atom_override(raw_atom_mats, i, n_atoms))
         atom_style_overrides.append(normalize_atom_style_name(resolve_per_atom_override(raw_atom_styles, i, n_atoms)))
 

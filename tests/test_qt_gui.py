@@ -5828,6 +5828,148 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
+    def test_export_dialog_atom_lights_in_lighting_and_tab_keys(self) -> None:
+        import tempfile
+        from unittest.mock import patch
+
+        from PySide6.QtGui import QKeySequence, QShortcut
+
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+        from atmos_studio.qt_gui.ui_builders import TAB_KEYS, ExportStructureDialog
+
+        neb = Path(__file__).resolve().parents[1] / "examples" / "05_neb_diffusion_5frames.xyz"
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+        try:
+            win.resize(1280, 820)
+            win.show()
+            self.app.processEvents()
+
+            # 1. Atom Light Source lives in the Lighting tab with unchanged attribute names
+            lighting_page = win.tabs.widget(win.tab_index("lighting"))
+            selection_page = win.tabs.widget(win.tab_index("selection"))
+            for w in (win.sec_atom_lights, win.btn_set_light, win.btn_clear_lights, win.slider_light_power):
+                self.assertTrue(lighting_page.isAncestorOf(w))
+                self.assertFalse(selection_page.isAncestorOf(w))
+
+            # 2. Key-based tab routing (QTabWidget indices unchanged)
+            self.assertEqual(TAB_KEYS, ("view", "selection", "lighting", "agent", "render"))
+            for key in TAB_KEYS:
+                win.switch_tab(key)
+                self.app.processEvents()
+                self.assertEqual(win.active_tab_key(), key)
+                self.assertEqual(win.tabs.currentIndex(), win.tab_index(key))
+            self.assertEqual(
+                [idx for idx, _lbl, _tip in win.top_mode_bar._all_items],
+                [win.tab_index(k) for k in ("view", "lighting", "selection", "agent")],
+            )
+            win._on_nav_mode_clicked("lighting")
+            win._on_nav_mode_clicked("render")
+            self.assertTrue(win.is_tab_active("render"))
+            win._on_render_panel_back()
+            self.assertEqual(win.active_tab_key(), "lighting")
+
+            # 3. Ctrl+Shift+E registered exactly once, no duplicate QShortcut keys
+            sc_keys = [
+                sc.key().toString(QKeySequence.SequenceFormat.PortableText) for sc in win.findChildren(QShortcut)
+            ]
+            self.assertEqual(sc_keys.count("Ctrl+Shift+E"), 1)
+            self.assertEqual(len(sc_keys), len(set(sc_keys)))
+
+            # 4. Document menu, Command Palette and Favorites entries (a*/b*/c*)
+            self.assertIn(win._act_export_structure, win._doc_menu.actions())
+            ids = {e["id"] for e in win.build_command_palette_entries()}
+            self.assertTrue({"export_structure", "cam_a_star", "cam_b_star", "cam_c_star"}.issubset(ids))
+            win.set_favorite_toolbar_ids(["cam_a", "cam_a_star", "cam_c_star", "cam_fit"], persist=False)
+            self.assertIn("a*", win.cam_quick_buttons)
+            self.assertIn("c*", win.cam_quick_buttons)
+
+            # 5. Without a structure the dialog is not opened
+            win._structure_cache = None
+            with patch.object(ExportStructureDialog, "exec", return_value=0) as ex_none:
+                win._on_export_structure()
+                ex_none.assert_not_called()
+
+            # 6. Export frame 3 of the NEB trajectory through the dialog
+            win.open_path(str(neb))
+            self.assertTrue(
+                _process_until(
+                    self.app,
+                    lambda: len(win._trajectory_frames) == 5 and win._vp_scene is not None,
+                    timeout_s=15.0,
+                )
+            )
+            win.slider_frame.setValue(2)
+            self.app.processEvents()
+            self.assertEqual(win._trajectory_index, 2)
+            with tempfile.TemporaryDirectory(prefix="atmos_export_dialog_") as td:
+                win._last_export_dir = td
+                dlg = win._build_export_structure_dialog()
+                self.assertIsInstance(dlg, ExportStructureDialog)
+                self.assertIn("_f3", Path(dlg.entry_path.text()).name)
+                self.assertEqual(Path(dlg.entry_path.text()).parent, Path(td))
+                dlg.combo_format.setCurrentIndex(dlg.combo_format.findData("poscar"))
+                dlg.chk_direct.setChecked(False)
+                summary = dlg.run_export()
+                self.assertIsNotNone(summary)
+                assert summary is not None
+                self.assertEqual(summary["frame_index"], 2)
+                self.assertEqual(summary["origin"], "file")
+                out_p = Path(summary["out_path"])
+                self.assertTrue(out_p.is_file())
+                self.assertIn("Cartesian", out_p.read_text(encoding="utf-8"))
+                self.assertFalse(dlg.lbl_result.isHidden())
+                self.assertIn("Saved", dlg.lbl_result.text())
+                self.assertIs(win._last_export_summary, summary)
+
+                dlg.combo_format.setCurrentIndex(dlg.combo_format.findData("lammps-data"))
+                self.assertTrue(dlg.entry_path.text().endswith(".data"))
+                self.assertFalse(dlg.entry_specorder.isHidden())
+                self.assertTrue(dlg.chk_direct.isHidden())
+                self.assertEqual(dlg.specorder(), ["Ag", "O"])
+                dlg.entry_specorder.setText("Xx")
+                self.assertIsNone(dlg.run_export())
+                self.assertIn("Export failed", dlg.lbl_result.text())
+                dlg.close()
+
+                # 7. LAMMPS source_frame dialog roundtrip preserves source type IDs when specorder is untouched
+                import ase.io
+                from ase import Atoms as AseAtoms
+
+                lmp_src = Path(td) / "order_src.data"
+                lmp_atoms = AseAtoms(
+                    symbols=["S", "Li", "P", "Li"],
+                    positions=[[0.5, 0.5, 0.5], [3.0, 0.5, 0.5], [0.5, 3.0, 0.5], [3.0, 3.0, 0.5]],
+                    cell=[6.0, 6.0, 6.0],
+                    pbc=True,
+                )
+                ase.io.write(str(lmp_src), lmp_atoms, format="lammps-data", specorder=["Li", "P", "S"], masses=True)
+                win.open_path(str(lmp_src))
+                self.assertTrue(
+                    _process_until(
+                        self.app,
+                        lambda: win._structure_cache is not None
+                        and len(win._structure_cache.get("symbols", [])) == 4
+                        and len(win._trajectory_frames) <= 1,
+                        timeout_s=15.0,
+                    )
+                )
+                dlg_lmp = win._build_export_structure_dialog()
+                dlg_lmp.combo_format.setCurrentIndex(dlg_lmp.combo_format.findData("lammps-data"))
+                dlg_lmp.entry_path.setText(str(Path(td) / "order_out.data"))
+                lmp_sum = dlg_lmp.run_export()
+                self.assertIsNotNone(lmp_sum)
+                assert lmp_sum is not None
+                self.assertEqual(lmp_sum["specorder"], ["Li", "P", "S"])
+                dlg_lmp.close()
+
+            with patch.object(ExportStructureDialog, "exec", return_value=0) as ex:
+                win._on_export_structure()
+                ex.assert_called_once()
+        finally:
+            win.close()
+            self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

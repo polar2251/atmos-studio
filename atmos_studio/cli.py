@@ -773,6 +773,7 @@ def cmd_render(args: argparse.Namespace) -> int:
             from atmos_studio.viewport3d import compute_z_colormap_colors
 
             payload["colors"] = compute_z_colormap_colors(payload["positions"], z_cmap_name)[0]
+            payload["z_colormap"] = z_cmap_name
             payload_dirty = True
 
         slice_mode_arg = str(getattr(args, "slice", None) or "none").strip().lower()

@@ -661,6 +661,7 @@ class AtomicStudioQtWindow(
         _add_shortcut("Ctrl+Shift+Z", self.redo)
         _add_shortcut("Ctrl+R", self._on_render)
         _add_shortcut("Ctrl+C", self._on_shortcut_copy)
+        _add_shortcut("Ctrl+Shift+E", self._on_export_structure)
         _add_shortcut("Ctrl+K", self.open_command_palette)
         _add_shortcut("Ctrl+Shift+P", self.open_command_palette)
         _add_shortcut("Ctrl+\\", lambda: self.toggle_inspector(animate=True))
@@ -821,7 +822,7 @@ class AtomicStudioQtWindow(
         if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
             prov = self._current_ai_provider()
             need_recheck = bool(self._ai_watching_provider_id) or (
-                self.tabs.currentIndex() == 3 and prov is not None and prov.installed and not prov.authenticated
+                self.is_tab_active("agent") and prov is not None and prov.installed and not prov.authenticated
             )
             if need_recheck:
                 self._probe_ai_auth_async()

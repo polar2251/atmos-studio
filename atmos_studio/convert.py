@@ -1497,6 +1497,276 @@ def read_structure_frames(
     return out
 
 
+# ---- Structure export ----
+
+# key -> (ASE writer format, default suffix, display label, requires a 3D cell)
+STRUCTURE_EXPORT_FORMATS: dict[str, tuple[str, str, str, bool]] = {
+    "poscar": ("vasp", ".vasp", "VASP POSCAR", True),
+    "cif": ("cif", ".cif", "CIF", True),
+    "extxyz": ("extxyz", ".extxyz", "Extended XYZ", False),
+    "xyz": ("xyz", ".xyz", "XYZ", False),
+    "lammps-data": ("lammps-data", ".data", "LAMMPS data", True),
+}
+EXPORT_SCOPES: tuple[str, ...] = ("source_frame", "displayed")
+
+
+def infer_export_format(path: str | Path) -> str | None:
+    """Infer a ``STRUCTURE_EXPORT_FORMATS`` key from an output filename (``None`` if unknown)."""
+    p = Path(path)
+    name = p.name.lower()
+    suffix = p.suffix.lower()
+    if suffix in (".vasp", ".poscar") or name.startswith(("poscar", "contcar")):
+        return "poscar"
+    if suffix == ".cif":
+        return "cif"
+    if suffix == ".extxyz":
+        return "extxyz"
+    if suffix == ".xyz":
+        return "xyz"
+    if suffix in (".data", ".lmp") or name.startswith("data."):
+        return "lammps-data"
+    return None
+
+
+def default_lammps_specorder(atoms_or_symbols: Any) -> list[str]:
+    """Deterministic LAMMPS type order: source ``type`` ids when present, else first appearance."""
+    arrays = getattr(atoms_or_symbols, "arrays", None)
+    if isinstance(arrays, dict) and "type" in arrays:
+        by_type: dict[int, str] = {}
+        for t, s in zip(arrays["type"], atoms_or_symbols.get_chemical_symbols()):
+            by_type.setdefault(int(t), str(s))
+        order = [by_type[t] for t in sorted(by_type)]
+        if len(set(order)) == len(order):
+            return order
+    if hasattr(atoms_or_symbols, "get_chemical_symbols"):
+        symbols = atoms_or_symbols.get_chemical_symbols()
+    else:
+        symbols = [str(s) for s in atoms_or_symbols]
+    return list(dict.fromkeys(str(s) for s in symbols))
+
+
+def neutral_dict_to_atoms(structure: dict[str, Any]):
+    """Build ``ase.Atoms`` from a neutral structure dict (ghost overlay atoms are dropped).
+
+    Carries ``forces`` / ``energy_ev`` as a single-point calculator and ``magmoms`` as initial
+    magnetic moments (scalar when collinear along z, else 3-vectors).
+    """
+    from ase import Atoms
+    from ase.calculators.singlepoint import SinglePointCalculator
+
+    symbols = [str(s) for s in structure.get("symbols", [])]
+    n = len(symbols)
+    gs_raw = structure.get("ghost_start_index")
+    if gs_raw is not None and 0 < int(gs_raw) <= n:
+        n = int(gs_raw)
+    pos = np.asarray(structure.get("positions", []), dtype=np.float64).reshape(-1, 3)[:n]
+    if pos.shape[0] != n:
+        raise ValueError(f"Structure has {n} symbols but {pos.shape[0]} positions")
+    has_cell = bool(structure.get("has_cell", True))
+    cell = np.asarray(structure.get("cell", np.zeros((3, 3))), dtype=np.float64).reshape(3, 3)
+    if has_cell and abs(float(np.linalg.det(cell))) > 1e-12:
+        raw_pbc = structure.get("pbc", [True, True, True])
+        pbc = [bool(p) for p in raw_pbc] if isinstance(raw_pbc, (list, tuple)) and len(raw_pbc) == 3 else [True] * 3
+        atoms = Atoms(symbols=symbols[:n], positions=pos, cell=cell, pbc=pbc)
+    else:
+        atoms = Atoms(symbols=symbols[:n], positions=pos)
+
+    def _rows3(key: str) -> np.ndarray | None:
+        raw = structure.get(key)
+        if not isinstance(raw, (list, tuple, np.ndarray)) or len(raw) < n or n == 0:
+            return None
+        rows: list[list[float]] = []
+        for r in list(raw)[:n]:
+            if r is None:
+                rows.append([np.nan, np.nan, np.nan])
+            elif isinstance(r, (list, tuple, np.ndarray)) and len(r) == 3:
+                rows.append([np.nan if c is None else float(c) for c in r])
+            else:
+                return None
+        return np.asarray(rows, dtype=np.float64)
+
+    forces = _rows3("forces")
+    if forces is not None and not np.all(np.isfinite(forces)):
+        forces = None
+    raw_mags = structure.get("magmoms")
+    if isinstance(raw_mags, (list, tuple, np.ndarray)) and len(raw_mags) >= n and n > 0:
+        mags3 = _rows3("magmoms")
+        if mags3 is not None:
+            mags3 = np.nan_to_num(mags3, nan=0.0)
+            if np.allclose(mags3[:, :2], 0.0):
+                atoms.set_initial_magnetic_moments(mags3[:, 2])
+            else:
+                atoms.set_initial_magnetic_moments(mags3)
+        else:
+            first_m = list(raw_mags)[:n]
+            if all(m is None or isinstance(m, (int, float, np.number)) for m in first_m):
+                mags1 = np.asarray([0.0 if m is None else float(m) for m in first_m], dtype=np.float64)
+                atoms.set_initial_magnetic_moments(np.nan_to_num(mags1, nan=0.0))
+    energy = structure.get("energy_ev")
+    calc_kw: dict[str, Any] = {}
+    if forces is not None:
+        calc_kw["forces"] = forces
+    if isinstance(energy, (int, float)) and math.isfinite(float(energy)):
+        calc_kw["energy"] = float(energy)
+    if calc_kw:
+        atoms.calc = SinglePointCalculator(atoms, **calc_kw)
+    return atoms
+
+
+def _source_supports_reread(source_path: Path | None, fmt: str | None = None) -> bool:
+    if source_path is None or not source_path.is_file():
+        return False
+    if source_path.suffix.lower() == ".json" and fmt is None:
+        return False
+    return not _is_volumetric_input(source_path, fmt)
+
+
+def export_structure_file(
+    out_path: str | Path,
+    structure: dict[str, Any] | None = None,
+    *,
+    source_path: str | Path | None = None,
+    frame_index: int = -1,
+    scope: str = "source_frame",
+    fmt: str | None = None,
+    direct: bool = True,
+    specorder: Sequence[str] | None = None,
+    type_map: str | list[str] | None = None,
+    lammps_style: str | None = None,
+) -> dict[str, Any]:
+    """Write one structure frame to POSCAR / CIF / EXTXYZ / XYZ / LAMMPS data and return a compact summary.
+
+    ``scope="source_frame"`` re-reads frame ``frame_index`` from ``source_path`` via ASE so constraints
+    (``FixAtoms`` / Selective dynamics), forces, magmoms, ``info`` and full float precision survive; it
+    falls back to ``structure`` when there is no re-readable source file (JSON, volumetric grid, in-memory).
+    ``scope="displayed"`` writes ``structure`` as given (boundary/supercell and wrap/unwrap already applied).
+    """
+    import ase.io
+
+    from atmos_studio.core.diagnostics import diagnose_structure
+
+    out = Path(out_path).expanduser()
+    fmt_key = str(fmt).strip().lower() if fmt else infer_export_format(out)
+    if fmt_key in ("vasp", "contcar"):
+        fmt_key = "poscar"
+    if fmt_key in ("lammps", "lmp", "data"):
+        fmt_key = "lammps-data"
+    if fmt_key not in STRUCTURE_EXPORT_FORMATS:
+        raise ValueError(
+            f"Unsupported export format {fmt!r} for {out.name}; choose one of {', '.join(STRUCTURE_EXPORT_FORMATS)}"
+        )
+    ase_fmt, _suffix, label, needs_cell = STRUCTURE_EXPORT_FORMATS[fmt_key]
+    scope_key = str(scope or "source_frame").strip().lower()
+    if scope_key not in EXPORT_SCOPES:
+        raise ValueError(f"Unknown export scope {scope!r}; expected one of {EXPORT_SCOPES}")
+
+    src = Path(source_path).expanduser() if source_path else None
+    if src is not None and src.exists() and out.exists():
+        try:
+            if out.resolve() == src.resolve():
+                raise ValueError(f"Refusing to overwrite the source file {src.name}; choose another name")
+        except OSError:
+            pass
+    notes: list[str] = []
+    origin = "structure"
+    atoms = None
+    if scope_key == "source_frame" and _source_supports_reread(src):
+        assert src is not None
+        atoms = read_structure(src, type_map=type_map, lammps_style=lammps_style, index=int(frame_index))
+        if isinstance(atoms, list):
+            atoms = atoms[0]
+        origin = "file"
+    if atoms is None:
+        if structure is None:
+            raise ValueError("No structure to export: provide a source file or a loaded structure dict")
+        if scope_key == "source_frame" and src is not None:
+            notes.append("Source file not re-readable; exported the loaded structure instead")
+        atoms = neutral_dict_to_atoms(structure)
+
+    n_atoms = len(atoms)
+    if n_atoms == 0:
+        raise ValueError("Refusing to export an empty structure")
+    if needs_cell and atoms.cell.rank < 3:
+        raise ValueError(f"{label} export requires a 3D periodic cell; use EXTXYZ or XYZ for molecules")
+
+    write_kw: dict[str, Any] = {}
+    spec_out: list[str] | None = None
+    if fmt_key == "poscar":
+        syms_pos = atoms.get_chemical_symbols()
+        species_order = list(dict.fromkeys(syms_pos))
+        grouped_idx = [i for sp in species_order for i, s in enumerate(syms_pos) if s == sp]
+        if grouped_idx != list(range(n_atoms)):
+            atoms = atoms[grouped_idx]
+            notes.append(f"Grouped atoms by species ({', '.join(species_order)}) for VASP POTCAR compatibility")
+        write_kw.update(direct=bool(direct), sort=False, vasp5=True)
+    elif fmt_key == "lammps-data":
+        present = list(dict.fromkeys(atoms.get_chemical_symbols()))
+        if specorder:
+            from ase.data import atomic_numbers
+
+            spec_out = [str(s).strip() for s in specorder if str(s).strip()]
+            bad = [s for s in spec_out if s not in atomic_numbers]
+            if bad:
+                raise ValueError(f"Unknown element(s) in LAMMPS specorder: {', '.join(bad)}")
+            if len(set(spec_out)) != len(spec_out):
+                raise ValueError(f"Duplicate element(s) in LAMMPS specorder: {spec_out}")
+            missing = [s for s in present if s not in spec_out]
+            if missing:
+                raise ValueError(f"LAMMPS specorder is missing element(s) present in the structure: {', '.join(missing)}")
+        else:
+            spec_out = default_lammps_specorder(atoms)
+        write_kw.update(specorder=spec_out, masses=True, units="metal", atom_style="atomic")
+        cell_arr = np.asarray(atoms.cell.array, dtype=np.float64)
+        if abs(cell_arr[0, 1]) > 1e-8 or abs(cell_arr[0, 2]) > 1e-8 or abs(cell_arr[1, 2]) > 1e-8:
+            notes.append("Cell is not lower-triangular; LAMMPS box and coordinates are rotated (a along x)")
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    ase.io.write(str(out), atoms, format=ase_fmt, **write_kw)
+
+    diag_neutral = atoms_to_neutral_dict(atoms, source=str(out), wrap=False)
+    if needs_cell:
+        if not all(bool(p) for p in atoms.pbc):
+            notes.append(f"{label} assumes 3D periodicity; diagnostics checked with full PBC")
+        diag_neutral["pbc"] = [True, True, True]
+    diag = diagnose_structure(diag_neutral)
+    warnings_out = [
+        {"code": str(it.get("code", "")), "severity": str(it.get("severity", "")), "fix_hint": str(it.get("fix_hint", ""))}
+        for it in diag.get("issues", [])
+        if str(it.get("severity", "")) in ("warn", "error")
+    ]
+    constrained: set[int] = set()
+    for c in atoms.constraints:
+        idx = getattr(c, "index", None)
+        if idx is not None:
+            arr = np.atleast_1d(np.asarray(idx))
+            constrained.update(int(i) for i in (np.flatnonzero(arr) if arr.dtype == bool else arr))
+    n_fixed = len(constrained)
+    if n_fixed > 0 and fmt_key not in ("poscar", "extxyz"):
+        notes.append(f"{n_fixed} constrained atom(s) not stored in {label} format")
+    calc_res = getattr(getattr(atoms, "calc", None), "results", {}) or {}
+
+    summary: dict[str, Any] = {
+        "out_path": str(out),
+        "format": fmt_key,
+        "format_label": label,
+        "scope": scope_key,
+        "origin": origin,
+        "frame_index": int(frame_index) if origin == "file" else None,
+        "atom_count": n_atoms,
+        "formula": atoms.get_chemical_formula(),
+        "n_fixed": n_fixed,
+        "has_forces": "forces" in calc_res or "forces" in atoms.arrays,
+        "diagnostics": str(diag.get("status", "ok")),
+        "warnings": warnings_out,
+        "notes": notes,
+    }
+    if fmt_key == "poscar":
+        summary["direct"] = bool(direct)
+    if spec_out is not None:
+        summary["specorder"] = list(spec_out)
+    return summary
+
+
 def convert_file(
     input_path: Path,
     output_json: Path,

@@ -57,8 +57,10 @@ from atmos_studio.elements import (
     resolve_atom_radius_for_style,
     resolve_element_color,
     resolve_element_radius,
+    resolve_atom_color_source,
     resolve_per_atom_override,
     resolve_style_light_sources,
+    structure_colors_override_site,
 )
 
 try:
@@ -1273,18 +1275,19 @@ class ViewportScene:
             lut_rgh: list[float] = []
             lut_rgb: list[tuple[float, float, float]] = []
             gids_list: list[int] = []
+            analysis_cols = use_custom_cols and structure_colors_override_site(structure)
 
             for i, sym in enumerate(symbols):
                 sl = site_labels[i]
-                ov_col = resolve_per_atom_override(raw_atom_cols, i, n_atoms) if has_raw_atom_cols else None
-                if ov_col:
-                    col_src: str | None = str(ov_col)
-                elif sl and sl in site_colors_cfg:
-                    col_src = str(site_colors_cfg[sl])
-                elif use_custom_cols and raw_colors[i]:
-                    col_src = str(raw_colors[i])
-                else:
-                    col_src = None
+                col_src = resolve_atom_color_source(
+                    i,
+                    sl,
+                    atom_colors=raw_atom_cols if has_raw_atom_cols else None,
+                    colors=raw_colors if use_custom_cols else None,
+                    site_colors=site_colors_cfg,
+                    analysis_colors=analysis_cols,
+                    n_atoms=n_atoms,
+                )
                 mat_ov = resolve_per_atom_override(raw_atom_mats, i, n_atoms) if has_raw_atom_mats else None
                 if isinstance(mat_ov, dict):
                     mat_key: Any = tuple(

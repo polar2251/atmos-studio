@@ -56,6 +56,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDoubleSpinBox,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -85,6 +86,7 @@ from PySide6.QtWidgets import (
 
 from atmos_studio import __version__ as _ATMOS_VERSION
 from atmos_studio.cli import _collect_style_files
+from atmos_studio.convert import infer_export_format, STRUCTURE_EXPORT_FORMATS
 from atmos_studio.core import (
     build_bug_report_payload,
     DEFAULT_ISO_ALPHA,
@@ -157,6 +159,29 @@ def _win_attr(name: str, default: Any) -> Any:
 
 
 N_WELCOME_FRAMES = 48
+
+# Canonical inspector tab keys in QTabWidget page order (indices stay stable for compatibility).
+TAB_KEYS: tuple[str, ...] = ("view", "selection", "lighting", "agent", "render")
+# Order shown in the top mode bar (Render is reached via the Render split-button chevron).
+TOP_BAR_TAB_KEYS: tuple[str, ...] = ("view", "lighting", "selection", "agent")
+TAB_KEY_ALIASES: dict[str, str] = {
+    "appearance": "view",
+    "dev": "view",
+    "examples": "view",
+    "select": "selection",
+    "scene": "lighting",
+    "assist": "agent",
+    "ai": "agent",
+}
+
+
+def normalize_tab_key(name: Any) -> str:
+    """Map a tab key, legacy alias, or page index to a canonical ``TAB_KEYS`` entry (fallback ``"view"``)."""
+    if isinstance(name, int) and not isinstance(name, bool):
+        return TAB_KEYS[name] if 0 <= name < len(TAB_KEYS) else "view"
+    key = str(name or "").strip().lower()
+    key = TAB_KEY_ALIASES.get(key, key)
+    return key if key in TAB_KEYS else "view"
 
 
 _DEV_SAMPLE_SPECS: tuple[tuple[str, str, str, str], ...] = (
@@ -331,6 +356,9 @@ FAVORITE_TOOLBAR_CATALOG: tuple[tuple[str, str, str, str, str | None], ...] = (
     ("cam_a", "a", "Camera", "Align camera along a axis", None),
     ("cam_b", "b", "Camera", "Align camera along b axis", None),
     ("cam_c", "c", "Camera", "Align camera along c axis", None),
+    ("cam_a_star", "a*", "Camera", "Look down reciprocal a* (normal to the bc lattice plane)", None),
+    ("cam_b_star", "b*", "Camera", "Look down reciprocal b* (normal to the ac lattice plane)", None),
+    ("cam_c_star", "c*", "Camera", "Look down reciprocal c* (normal to the ab plane, e.g. slab surface)", None),
     ("cam_iso", "ISO", "Camera", "Isometric camera view", None),
     ("cam_side", "Side", "Camera", "Side oblique camera view", None),
     ("cam_fit", "Fit", "Camera", "Fit view to structure (R)", None),
@@ -2241,6 +2269,243 @@ class _CommandPaletteDialog(QDialog):
         return super().eventFilter(obj, event)
 
 
+def format_export_summary_html(summary: dict[str, Any]) -> str:
+    """Compact post-export notice: file, atom count, coordinate/type details, and PBC diagnostics."""
+    esc = html.escape
+    name = Path(str(summary.get("out_path", ""))).name
+    lines = [
+        f"<b style='color:{PALETTE['text']};'>Saved {esc(name)}</b> "
+        f"<span style='color:{PALETTE['text_muted']};'>· {esc(str(summary.get('format_label', '')))} · "
+        f"{int(summary.get('atom_count', 0))} atoms ({esc(str(summary.get('formula', '')))})</span>"
+    ]
+    details: list[str] = []
+    if "direct" in summary:
+        details.append("Direct (fractional)" if summary.get("direct") else "Cartesian")
+    if int(summary.get("n_fixed", 0)) > 0 and summary.get("format") in ("poscar", "extxyz"):
+        details.append(f"{int(summary['n_fixed'])} constrained atoms kept")
+    if summary.get("has_forces") and summary.get("format") == "extxyz":
+        details.append("forces kept")
+    spec = summary.get("specorder")
+    if spec:
+        details.append("types " + " ".join(f"{i}={esc(str(s))}" for i, s in enumerate(spec, start=1)))
+    if summary.get("origin") == "file" and summary.get("frame_index") is not None:
+        details.append(f"source frame {int(summary['frame_index']) + 1 if int(summary['frame_index']) >= 0 else 'last'}")
+    elif summary.get("scope") == "displayed":
+        details.append("as displayed")
+    if details:
+        lines.append(f"<span style='color:{PALETTE['text_muted']};'>{esc(' · '.join(details))}</span>")
+    warns = summary.get("warnings") or []
+    if warns:
+        codes = ", ".join(dict.fromkeys(str(w.get("code", "")) for w in warns))
+        lines.append(f"<span style='color:{PALETTE['danger']};'>Check geometry: {esc(codes)}</span>")
+    for note in summary.get("notes") or []:
+        lines.append(f"<span style='color:{PALETTE['info']};'>{esc(str(note))}</span>")
+    return "<br>".join(lines)
+
+
+class ExportStructureDialog(QDialog):
+    """Export the current frame (or the displayed structure) to POSCAR / CIF / EXTXYZ / XYZ / LAMMPS data."""
+
+    SCOPES: tuple[tuple[str, str, str], ...] = (
+        (
+            "source_frame",
+            "Current Frame (preserve constraints/arrays)",
+            "Re-read the current frame from the source file so Selective dynamics, forces, magmoms and full precision are kept",
+        ),
+        (
+            "displayed",
+            "As Displayed (with boundary/wrap)",
+            "Write the structure exactly as shown, including boundary/supercell replication and wrap/unwrap",
+        ),
+    )
+
+    def __init__(self, owner: Any, context: dict[str, Any], parent: QWidget | None = None) -> None:
+        super().__init__(parent if parent is not None else owner)
+        self._owner = owner
+        self._ctx = dict(context)
+        self.last_summary: dict[str, Any] | None = None
+        self.setWindowTitle("Export Structure")
+        self.setMinimumWidth(480)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(10)
+
+        card = QFrame(self)
+        card.setObjectName("CardGroup")
+        grid = QGridLayout(card)
+        grid.setContentsMargins(10, 10, 10, 10)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+
+        def _muted(text: str) -> QLabel:
+            lbl = QLabel(text, card)
+            lbl.setObjectName("MutedLabel")
+            return lbl
+
+        self.combo_format = StyledComboBox(card)
+        for key, (_ase, suffix, label, _cell) in STRUCTURE_EXPORT_FORMATS.items():
+            self.combo_format.addItem(f"{label} ({suffix})", key)
+        self.combo_format.setToolTip("Output file format (written via ASE)")
+        grid.addWidget(_muted("Format"), 0, 0)
+        grid.addWidget(self.combo_format, 0, 1, 1, 2)
+
+        self.combo_scope = StyledComboBox(card)
+        for key, label, tip in self.SCOPES:
+            self.combo_scope.addItem(label, key)
+            self.combo_scope.setItemData(self.combo_scope.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
+        grid.addWidget(_muted("Scope"), 1, 0)
+        grid.addWidget(self.combo_scope, 1, 1, 1, 2)
+
+        self.chk_direct = QCheckBox("Direct (fractional) coordinates", card)
+        self.chk_direct.setChecked(True)
+        self.chk_direct.setToolTip("POSCAR only: unchecked writes Cartesian coordinates")
+        grid.addWidget(self.chk_direct, 2, 1, 1, 2)
+
+        self.lbl_specorder = _muted("Type order")
+        self.entry_specorder = QLineEdit(card)
+        self._initial_specorder_text = " ".join(str(s) for s in self._ctx.get("specorder", []))
+        self.entry_specorder.setText(self._initial_specorder_text)
+        self.entry_specorder.setPlaceholderText("Element per LAMMPS atom type, e.g. Li P S")
+        self.entry_specorder.setToolTip("LAMMPS atom type 1, 2, 3... map to these elements in order (must match pair_coeff)")
+        grid.addWidget(self.lbl_specorder, 3, 0)
+        grid.addWidget(self.entry_specorder, 3, 1, 1, 2)
+
+        self.entry_path = QLineEdit(card)
+        self.entry_path.setText(str(self._ctx.get("default_path", "")))
+        self.btn_browse = QPushButton("Browse...", card)
+        self.btn_browse.setProperty("ghost", "true")
+        self.btn_browse.clicked.connect(self._browse)
+        grid.addWidget(_muted("File"), 4, 0)
+        grid.addWidget(self.entry_path, 4, 1)
+        grid.addWidget(self.btn_browse, 4, 2)
+        grid.setColumnStretch(1, 1)
+        root.addWidget(card)
+
+        self.lbl_preview = QLabel(self)
+        self.lbl_preview.setObjectName("MutedLabel")
+        self.lbl_preview.setWordWrap(True)
+        root.addWidget(self.lbl_preview)
+
+        self.lbl_result = QLabel(self)
+        self.lbl_result.setObjectName("ExportResultLabel")
+        self.lbl_result.setWordWrap(True)
+        self.lbl_result.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.lbl_result.hide()
+        root.addWidget(self.lbl_result)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        self.btn_close = QPushButton("Close", self)
+        self.btn_close.setProperty("ghost", "true")
+        self.btn_close.clicked.connect(self.reject)
+        self.btn_export = QPushButton("Export", self)
+        self.btn_export.setProperty("primary", "true")
+        self.btn_export.setDefault(True)
+        self.btn_export.clicked.connect(self.run_export)
+        btn_row.addWidget(self.btn_close)
+        btn_row.addWidget(self.btn_export)
+        root.addLayout(btn_row)
+
+        fmt0 = infer_export_format(self.entry_path.text()) or "poscar"
+        self.combo_format.setCurrentIndex(max(0, self.combo_format.findData(fmt0)))
+        self.combo_format.currentIndexChanged.connect(self._on_format_changed)
+        self.combo_scope.currentIndexChanged.connect(lambda _i=0: self._refresh_preview())
+        self.chk_direct.toggled.connect(lambda _c=False: self._refresh_preview())
+        self.entry_specorder.textChanged.connect(lambda _t="": self._refresh_preview())
+        self.entry_path.textChanged.connect(lambda _t="": self._refresh_preview())
+        self._on_format_changed()
+
+    def selected_format(self) -> str:
+        return str(self.combo_format.currentData() or "poscar")
+
+    def selected_scope(self) -> str:
+        return str(self.combo_scope.currentData() or "source_frame")
+
+    def specorder(self) -> list[str]:
+        return [t for t in self.entry_specorder.text().replace(",", " ").split() if t]
+
+    def _on_format_changed(self, *_args: Any) -> None:
+        fmt = self.selected_format()
+        self.chk_direct.setVisible(fmt == "poscar")
+        is_lmp = fmt == "lammps-data"
+        self.lbl_specorder.setVisible(is_lmp)
+        self.entry_specorder.setVisible(is_lmp)
+        cur = self.entry_path.text().strip()
+        if cur and infer_export_format(cur) != fmt:
+            p = Path(cur)
+            stem = p.stem if p.suffix else p.name
+            if stem.upper() in ("POSCAR", "CONTCAR"):
+                stem = str(self._ctx.get("stem", "structure"))
+            self.entry_path.setText(str(p.with_name(f"{stem}{STRUCTURE_EXPORT_FORMATS[fmt][1]}")))
+        self._refresh_preview()
+
+    def _refresh_preview(self) -> None:
+        fmt = self.selected_format()
+        scope = self.selected_scope()
+        parts = [Path(self.entry_path.text().strip() or "?").name]
+        if scope == "source_frame":
+            if self._ctx.get("can_reread"):
+                n_fr = int(self._ctx.get("n_frames", 1))
+                fr = f" · frame {int(self._ctx.get('frame_index', 0)) + 1}/{n_fr}" if n_fr > 1 else ""
+                parts.append(f"from {self._ctx.get('source_name', 'source')}{fr}")
+            else:
+                parts.append("loaded structure (no re-readable source file)")
+        else:
+            parts.append(f"{int(self._ctx.get('atom_count', 0))} displayed atoms")
+        if fmt == "poscar":
+            parts.append("Direct" if self.chk_direct.isChecked() else "Cartesian")
+        if fmt == "lammps-data":
+            spec = self.specorder()
+            parts.append("types " + " ".join(f"{i}={s}" for i, s in enumerate(spec, start=1)) if spec else "types: auto")
+        self.lbl_preview.setText(" · ".join(parts))
+
+    def _browse(self) -> None:
+        fmt = self.selected_format()
+        _ase, suffix, label, _cell = STRUCTURE_EXPORT_FORMATS[fmt]
+        pattern = f"*{suffix} POSCAR* CONTCAR*" if fmt == "poscar" else (f"*{suffix} *.lmp" if fmt == "lammps-data" else f"*{suffix}")
+        path, _ = _win_attr("QFileDialog", QFileDialog).getSaveFileName(
+            self, "Export Structure", self.entry_path.text().strip(), f"{label} ({pattern});;All files (*)"
+        )
+        if path:
+            self.entry_path.setText(path)
+            inferred = infer_export_format(path)
+            if inferred and inferred != fmt:
+                self.combo_format.setCurrentIndex(max(0, self.combo_format.findData(inferred)))
+
+    def run_export(self) -> dict[str, Any] | None:
+        """Export with the current dialog settings; show the result or error inline (no extra popups)."""
+        path = self.entry_path.text().strip()
+        self.lbl_result.show()
+        if not path:
+            self.lbl_result.setText(f"<span style='color:{PALETTE['danger']};'>Choose an output file name.</span>")
+            return None
+        fmt = self.selected_format()
+        scope = self.selected_scope()
+        spec_arg: list[str] | None = None
+        if fmt == "lammps-data":
+            cur_txt = " ".join(self.specorder())
+            if scope == "source_frame" and self._ctx.get("can_reread") and cur_txt == self._initial_specorder_text:
+                spec_arg = None  # Let export_structure_file preserve source LAMMPS type IDs
+            else:
+                spec_arg = self.specorder()
+        try:
+            summary = self._owner.export_structure(
+                path,
+                fmt=fmt,
+                scope=scope,
+                direct=self.chk_direct.isChecked(),
+                specorder=spec_arg,
+            )
+        except (ValueError, OSError, KeyError, RuntimeError, NotImplementedError) as exc:
+            self.lbl_result.setText(f"<span style='color:{PALETTE['danger']};'>Export failed: {html.escape(str(exc))}</span>")
+            return None
+        self.last_summary = summary
+        self.lbl_result.setText(format_export_summary_html(summary))
+        return summary
+
+
 class UiBuildersMixin:
     """UI layout builders, dialogs, overlays, and tab navigation mixin."""
 
@@ -2296,6 +2561,10 @@ class UiBuildersMixin:
         self._doc_menu.addMenu(self._recent_menu)
         self._doc_menu.addMenu(self._examples_menu)
         self._doc_menu.addSeparator()
+        self._act_export_structure = self._doc_menu.addAction(
+            "Export Structure...\tCtrl+Shift+E", self._on_export_structure
+        )
+        self._act_export_structure.setToolTip("Save the current frame as POSCAR, CIF, EXTXYZ, XYZ or LAMMPS data")
         self._doc_menu.addAction("Save View (.view.json)...", self._on_save_view_json)
         self._doc_menu.addAction("Save Companion Pack (.style + .view)...", self._on_save_companion_pack)
         self.btn_open.clicked.connect(self._show_doc_pill_menu)
@@ -2304,12 +2573,13 @@ class UiBuildersMixin:
         tb_layout.addStretch(1)
 
         # Centered Recessed Segmented Mode Switcher (4 editing modes; Render settings live in the Render split-button ⌄)
-        nav_specs = [
-            (0, "View", "Representation, structure, overlays, finish & advanced sections"),
-            (2, "Lighting", "Key Light Hemisphere, camera presets & Bokeh depth of field"),
-            (1, "Selection", "Atom selection, coordinates, opacity & per-atom overrides"),
-            (3, "Agent", "Studio Agent AI assistant"),
-        ]
+        nav_meta = {
+            "view": ("View", "Representation, structure, overlays, finish & advanced sections"),
+            "lighting": ("Lighting", "Key Light Hemisphere, camera presets, Bokeh depth of field & atom light sources"),
+            "selection": ("Selection", "Atom selection, coordinates, opacity & per-atom overrides"),
+            "agent": ("Agent", "Studio Agent AI assistant"),
+        }
+        nav_specs = [(self.tab_index(k), *nav_meta[k]) for k in TOP_BAR_TAB_KEYS]
         self.top_mode_bar = TopModeBar(nav_specs, tb)
         self.top_mode_bar.mode_clicked.connect(self._on_nav_mode_clicked)
         tb_layout.addWidget(self.top_mode_bar)
@@ -2404,7 +2674,7 @@ class UiBuildersMixin:
 
         self.btn_render_menu = _RenderSplitChevron(self._render_split_group)
         self.btn_render_menu.setToolTip("Open / close Render & Export settings panel (Right-click for quick export menu)")
-        self.btn_render_menu.clicked.connect(lambda _c=False: self._on_nav_mode_clicked(4))
+        self.btn_render_menu.clicked.connect(lambda _c=False: self._on_nav_mode_clicked("render"))
         self.btn_render_menu.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.btn_render_menu.customContextMenuRequested.connect(self._show_render_dropdown_menu)
         rs_lay.addWidget(self.btn_render)
@@ -2762,6 +3032,7 @@ class UiBuildersMixin:
         self.scope_banner.hide()
         sb_layout.addWidget(self.scope_banner)
         self._last_non_render_tab_idx: int = 0
+        self._last_non_render_tab_key: str = "view"
 
         self.lammps_row_widget = QWidget()
         lm_lay = QHBoxLayout(self.lammps_row_widget)
@@ -2779,13 +3050,20 @@ class UiBuildersMixin:
         sb_layout.addWidget(self.lammps_row_widget)
 
         # Stacked Inspector Pages (QTabWidget with hidden tabBar — driven cleanly by centered Top Bar mode switcher)
+        # Pages are added in TAB_KEYS order so tab_index()/active_tab_key() stay in sync with the widget.
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_view_tab(), "View")
-        self.tabs.addTab(self._build_select_tab(), "Select")
-        self.tabs.addTab(self._build_scene_tab(), "Scene")
-        self.tabs.addTab(self._build_ai_tab(), "Agent")
+        tab_pages = {
+            "view": (self._build_view_tab, "View"),
+            "selection": (self._build_select_tab, "Select"),
+            "lighting": (self._build_scene_tab, "Scene"),
+            "agent": (self._build_ai_tab, "Agent"),
+            "render": (self._build_render_tab, "Render"),
+        }
+        for tab_key in TAB_KEYS:
+            page_builder, page_title = tab_pages[tab_key]
+            self.tabs.addTab(page_builder(), page_title)
         self._examples_tab_idx = -1
-        self._render_tab_idx = self.tabs.addTab(self._build_render_tab(), "Render")
+        self._render_tab_idx = self.tab_index("render")
         self.tabs.tabBar().hide()
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
         sb_layout.addWidget(self.tabs, 1)
@@ -2850,6 +3128,8 @@ class UiBuildersMixin:
             return lambda _c=False: self._pick_view_preset("b")
         if tool_id == "cam_c":
             return lambda _c=False: self._pick_view_preset("c")
+        if tool_id in ("cam_a_star", "cam_b_star", "cam_c_star"):
+            return lambda _c=False, k=f"{tool_id[4]}*": self._pick_view_preset(k)
         if tool_id == "cam_iso":
             return lambda _c=False: self._pick_view_preset("iso")
         if tool_id == "cam_side":
@@ -3183,7 +3463,7 @@ class UiBuildersMixin:
             return
         self._review_active = False
         self.review_strip.hide()
-        sel_tab_open = bool(self._inspector_open and hasattr(self, "tabs") and self.tabs.currentIndex() == 1)
+        sel_tab_open = bool(self._inspector_open and self.is_tab_active("selection"))
         if len(self._selected_atoms) > 0 and on_vp and not sel_tab_open:
             self.selection_strip.show()
             if cam_qb is not None:
@@ -3448,25 +3728,43 @@ class UiBuildersMixin:
         finally:
             self._toggling_inspector = False
 
-    def _on_nav_mode_clicked(self, tab_idx: int) -> None:
+    def tab_index(self, key: Any) -> int:
+        """Return the ``QTabWidget`` page index for a tab key / alias (or pass-through index)."""
+        idx = TAB_KEYS.index(normalize_tab_key(key))
+        if hasattr(self, "tabs") and self.tabs.count() > 0:
+            idx = min(idx, self.tabs.count() - 1)
+        return idx
+
+    def active_tab_key(self) -> str:
+        """Return the canonical key (``TAB_KEYS``) of the current inspector page."""
+        if not hasattr(self, "tabs"):
+            return "view"
+        return normalize_tab_key(self.tabs.currentIndex())
+
+    def is_tab_active(self, key: str) -> bool:
+        return hasattr(self, "tabs") and self.active_tab_key() == normalize_tab_key(key)
+
+    def _on_nav_mode_clicked(self, tab: Any) -> None:
+        """Open the inspector on *tab* (tab key, alias, or page index from ``TopModeBar``)."""
         if not self._inspector_open:
             self.toggle_inspector(True, animate=True)
-        prev_idx = self.tabs.currentIndex()
-        if prev_idx != 4 and tab_idx == 4:
-            self._last_non_render_tab_idx = prev_idx
-        elif tab_idx != 4:
-            self._last_non_render_tab_idx = tab_idx
-        self.tabs.setCurrentIndex(tab_idx)
-        if prev_idx == tab_idx:
+        key = normalize_tab_key(tab)
+        prev_key = self.active_tab_key()
+        if key == "render":
+            if prev_key != "render":
+                self._last_non_render_tab_key = prev_key
+        else:
+            self._last_non_render_tab_key = key
+        self._last_non_render_tab_idx = self.tab_index(self._last_non_render_tab_key)
+        self.tabs.setCurrentIndex(self.tab_index(key))
+        if prev_key == key:
             self._sync_favorite_toolbar_states()
             self._sync_top_nav_pills()
             self._sync_bottom_pills()
 
     def _on_render_panel_back(self) -> None:
-        target = int(getattr(self, "_last_non_render_tab_idx", 0))
-        if target < 0 or target >= 4:
-            target = 0
-        self._on_nav_mode_clicked(target)
+        target = normalize_tab_key(getattr(self, "_last_non_render_tab_key", "view"))
+        self._on_nav_mode_clicked("view" if target == "render" else target)
 
     def _animate_tab_fade_in(self, idx: int) -> None:
         # Lightweight 10px horizontal content nudge without QGraphicsOpacityEffect software-pixmap overhead.
@@ -3511,7 +3809,7 @@ class UiBuildersMixin:
             return
         cur_idx = self.tabs.currentIndex()
         self.top_mode_bar.set_active_tab(cur_idx, self._inspector_open)
-        render_open = bool(self._inspector_open and cur_idx == 4)
+        render_open = bool(self._inspector_open and self.is_tab_active("render"))
         if hasattr(self, "btn_render_menu") and self.btn_render_menu.isCheckable():
             self.btn_render_menu.blockSignals(True)
             self.btn_render_menu.setChecked(render_open)
@@ -4440,7 +4738,10 @@ class UiBuildersMixin:
         aal.addWidget(self.lbl_atom_appearance)
         self.sec_per_atom.body_layout.addWidget(app_atom_card)
         lay.addWidget(self.sec_per_atom)
+        return self._wrap_scroll(panel)
 
+    def _build_atom_lights_section(self) -> CollapsibleSection:
+        """Atom Light Source section (placed in the Lighting tab, below Bokeh)."""
         self.sec_atom_lights = self._reg_scale(CollapsibleSection("Atom Light Source", expanded=False))
         light_card = QFrame()
         light_card.setObjectName("CardGroup")
@@ -4513,8 +4814,7 @@ class UiBuildersMixin:
         ll.addLayout(lhalo_row)
 
         self.sec_atom_lights.body_layout.addWidget(light_card)
-        lay.addWidget(self.sec_atom_lights)
-        return self._wrap_scroll(panel)
+        return self.sec_atom_lights
 
     def _build_scene_tab(self) -> QScrollArea:
         inner = QWidget()
@@ -4655,6 +4955,7 @@ class UiBuildersMixin:
         df_blur_row.addWidget(self.lbl_dof_blur)
         self.sec_bokeh.body_layout.addLayout(df_blur_row)
         lay.addWidget(self.sec_bokeh)
+        lay.addWidget(self._build_atom_lights_section())
 
         lay.addStretch(1)
         return self._wrap_scroll(inner)
@@ -5212,9 +5513,10 @@ class UiBuildersMixin:
         self._sync_top_nav_pills()
         self._sync_bottom_pills()
         self._animate_tab_fade_in(idx)
-        if idx == 1 and self._structure_cache is not None:
+        key = normalize_tab_key(idx)
+        if key == "selection" and self._structure_cache is not None:
             self._refresh_atom_list()
-        if idx == 3 and not self._ai_auth_probed_once:
+        if key == "agent" and not self._ai_auth_probed_once:
             self._probe_ai_auth_async()
 
     def _build_dev_tab(self) -> QWidget:
@@ -5301,21 +5603,8 @@ class UiBuildersMixin:
         self._sync_bottom_pills()
 
     def switch_tab(self, name: str) -> None:
-        mapping = {
-            "view": 0,
-            "appearance": 0,
-            "select": 1,
-            "selection": 1,
-            "scene": 2,
-            "lighting": 2,
-            "agent": 3,
-            "assist": 3,
-            "ai": 3,
-            "dev": 0,
-            "examples": 0,
-            "render": getattr(self, "_render_tab_idx", 4),
-        }
-        idx = min(max(0, self.tabs.count() - 1), mapping.get(name.strip().lower(), 0))
+        """Open the inspector on a tab key (``TAB_KEYS``) or legacy alias (``select``, ``scene``, ``ai``...)."""
+        idx = self.tab_index(name)
         if not self._inspector_open:
             self.toggle_inspector(True)
         self.tabs.setCurrentIndex(idx)
@@ -5338,7 +5627,13 @@ class UiBuildersMixin:
             {"id": "vectors_magmoms", "label": "Vectors: Magnetic Moments", "category": "Vectors", "shortcut": "", "keywords": "magmoms spin arrows", "callback": lambda: self.combo_vectors.setCurrentText("magmoms")},
             {"id": "cam_iso", "label": "Camera Preset: ISO", "category": "Camera", "shortcut": "", "keywords": "isometric view", "callback": lambda: self._pick_view_preset("iso")},
             {"id": "cam_side", "label": "Camera Preset: Side Oblique", "category": "Camera", "shortcut": "", "keywords": "side oblique slab", "callback": lambda: self._pick_view_preset("side-oblique")},
+            {"id": "cam_a", "label": "Camera Preset: Along a", "category": "Camera", "shortcut": "", "keywords": "align a axis lattice", "callback": lambda: self._pick_view_preset("a")},
+            {"id": "cam_b", "label": "Camera Preset: Along b", "category": "Camera", "shortcut": "", "keywords": "align b axis lattice", "callback": lambda: self._pick_view_preset("b")},
             {"id": "cam_c", "label": "Camera Preset: Top (c)", "category": "Camera", "shortcut": "", "keywords": "top c axis", "callback": lambda: self._pick_view_preset("c")},
+            {"id": "cam_a_star", "label": "Camera Preset: Along a* (reciprocal)", "category": "Camera", "shortcut": "", "keywords": "astar a* reciprocal bc plane normal crystallographic", "callback": lambda: self._pick_view_preset("a*")},
+            {"id": "cam_b_star", "label": "Camera Preset: Along b* (reciprocal)", "category": "Camera", "shortcut": "", "keywords": "bstar b* reciprocal ac plane normal crystallographic", "callback": lambda: self._pick_view_preset("b*")},
+            {"id": "cam_c_star", "label": "Camera Preset: Along c* (reciprocal)", "category": "Camera", "shortcut": "", "keywords": "cstar c* reciprocal ab plane normal surface slab crystallographic", "callback": lambda: self._pick_view_preset("c*")},
+            {"id": "export_structure", "label": "Export Structure (POSCAR / CIF / EXTXYZ / XYZ / LAMMPS)...", "category": "File", "shortcut": "Ctrl+Shift+E", "keywords": "save write export poscar vasp cif extxyz xyz lammps data frame", "callback": self._on_export_structure},
             {"id": "save_bm1", "label": "Save Camera Bookmark 1", "category": "Bookmark", "shortcut": "Shift+1", "keywords": "camera save slot 1", "callback": lambda: self.save_camera_bookmark(1)},
             {"id": "recall_bm1", "label": "Recall Camera Bookmark 1", "category": "Bookmark", "shortcut": "1", "keywords": "camera recall slot 1", "callback": lambda: self.recall_camera_bookmark(1)},
             {"id": "save_bm2", "label": "Save Camera Bookmark 2", "category": "Bookmark", "shortcut": "Shift+2", "keywords": "camera save slot 2", "callback": lambda: self.save_camera_bookmark(2)},
@@ -5400,6 +5695,7 @@ class UiBuildersMixin:
             "  • Ctrl+A / Ctrl+I: Select all / Invert selection\n"
             "  • Arrow Keys / Shift+Arrow: Orbit 5° / Pan camera\n"
             "  • Ctrl+O: Open structure file\n"
+            "  • Ctrl+Shift+E: Export structure (POSCAR / CIF / EXTXYZ / XYZ / LAMMPS data)\n"
             "  • Ctrl+K / Ctrl+Shift+P: Command Palette\n"
             "  • Ctrl+R: Render High-Res PNG\n"
             "  • Ctrl+Z / Ctrl+Y: Undo / Redo\n"
@@ -5409,6 +5705,18 @@ class UiBuildersMixin:
             "  • F1 or ?: Show this shortcuts dialog"
         )
         _win_attr("QMessageBox", QMessageBox).information(self, "Keyboard & Mouse Shortcuts", msg)
+
+    def _build_export_structure_dialog(self) -> ExportStructureDialog:
+        """Build (without executing) the ``Ctrl+Shift+E`` Export Structure dialog for the loaded structure."""
+        return ExportStructureDialog(self, self._export_structure_context(), self)
+
+    def _on_export_structure(self) -> None:
+        if self._structure_cache is None:
+            self._flash_status("Load a structure first to export it", 2600)
+            return
+        dlg = self._build_export_structure_dialog()
+        self._export_dialog = dlg
+        dlg.exec()
 
     def _build_settings_dialog(self) -> tuple[QDialog, Any, Any]:
         """Build the Settings dialog and return ``(dialog, collect_fn, reset_fn)``."""
@@ -6044,7 +6352,7 @@ class UiBuildersMixin:
                 "Feature Request",
             ]
         )
-        if self._last_error_message and hasattr(self, "tabs") and self.tabs.currentIndex() == 3:
+        if self._last_error_message and self.is_tab_active("agent"):
             combo_cat.setCurrentText("AI Agent / Model Issue")
         row_cat.addWidget(lbl_cat)
         row_cat.addWidget(combo_cat, 1)

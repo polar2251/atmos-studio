@@ -484,6 +484,100 @@ class SceneControllerMixin:
             self.entry_output.setText(str(Path(path).with_suffix(".png")))
             self.open_path(path)
 
+    def _export_structure_context(self) -> dict[str, Any]:
+        """Describe the loaded structure for the Export Structure dialog (source, frame, defaults)."""
+        from atmos_studio.convert import _source_supports_reread, default_lammps_specorder
+
+        raw = extract_input_path(self.entry_input.text()) if hasattr(self, "entry_input") else ""
+        src = Path(raw).expanduser() if raw else None
+        frames = getattr(self, "_trajectory_frames", None) or []
+        n_frames = len(frames)
+        if n_frames > 1:
+            frame_idx = max(0, min(n_frames - 1, int(getattr(self, "_trajectory_index", 0))))
+        else:
+            frame_idx = 0
+        sc = self._structure_cache or {}
+        syms = [str(s) for s in sc.get("symbols", [])]
+        gs_raw = sc.get("ghost_start_index")
+        if gs_raw is not None and 0 < int(gs_raw) <= len(syms):
+            syms = syms[: int(gs_raw)]
+        stem = src.stem if (src is not None and src.suffix) else (src.name if src is not None else "structure")
+        stem = f"{stem}_f{frame_idx + 1}" if n_frames > 1 else f"{stem}_export"
+        last_dir = str(getattr(self, "_last_export_dir", "") or "")
+        if last_dir and Path(last_dir).is_dir():
+            out_dir = Path(last_dir)
+        elif src is not None and src.parent.is_dir() and package_dir().resolve() not in src.resolve().parents:
+            out_dir = src.parent
+        else:
+            out_dir = Path.home()
+        default_spec = default_lammps_specorder(syms)
+        type_map_txt = (
+            (self.entry_type_map.text().strip() or None) if hasattr(self, "entry_type_map") else None
+        )
+        if type_map_txt:
+            try:
+                from ase.data import chemical_symbols
+                from atmos_studio.convert import parse_type_map
+
+                z_map = parse_type_map(type_map_txt)
+                if z_map:
+                    mapped = [chemical_symbols[z_map[t]] for t in sorted(z_map)]
+                    if all(s in mapped for s in default_spec):
+                        default_spec = mapped
+            except Exception:
+                pass
+        return {
+            "source_path": str(src) if src is not None else "",
+            "source_name": src.name if src is not None else "",
+            "can_reread": _source_supports_reread(src),
+            "frame_index": frame_idx,
+            "n_frames": max(1, n_frames),
+            "atom_count": len(syms),
+            "specorder": default_spec,
+            "stem": stem,
+            "default_path": str(out_dir / f"{stem}.vasp"),
+        }
+
+    def export_structure(
+        self,
+        out_path: str | Path,
+        *,
+        fmt: str | None = None,
+        scope: str = "source_frame",
+        direct: bool = True,
+        specorder: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Export the current frame (``source_frame``) or the displayed structure (``displayed``)."""
+        from atmos_studio.convert import export_structure_file
+
+        if self._structure_cache is None:
+            raise ValueError("Load a structure first")
+        ctx = self._export_structure_context()
+        out_p = Path(out_path).expanduser()
+        src_p = Path(ctx["source_path"]) if ctx["source_path"] else None
+        if src_p is not None and src_p.exists() and out_p.exists() and out_p.resolve() == src_p.resolve():
+            raise ValueError(f"Refusing to overwrite the source file {src_p.name}; choose another name")
+        type_map_txt = (
+            (self.entry_type_map.text().strip() or None) if hasattr(self, "entry_type_map") else None
+        )
+        summary = export_structure_file(
+            out_p,
+            self._structure_cache,
+            source_path=src_p,
+            frame_index=int(ctx["frame_index"]),
+            scope=scope,
+            fmt=fmt,
+            direct=direct,
+            specorder=specorder or None,
+            type_map=type_map_txt,
+        )
+        self._last_export_summary = summary
+        self._last_export_dir = str(out_p.parent)
+        n_warn = len(summary.get("warnings") or [])
+        warn_txt = f" · {n_warn} geometry warning{'s' if n_warn != 1 else ''}" if n_warn else ""
+        self._flash_status(f"Exported {out_p.name} ({summary['atom_count']} atoms){warn_txt}", 4200)
+        return summary
+
     def _browse_output(self) -> None:
         initial = self.entry_output.text().strip() or "render.png"
         path, selected_filter = _win_attr("QFileDialog", QFileDialog).getSaveFileName(
@@ -1347,13 +1441,37 @@ class SceneControllerMixin:
             main_cnt = int(gs_raw) if gs_raw is not None and 0 < int(gs_raw) <= n else n
             cols_main, z_lo, z_hi = compute_z_colormap_colors(pos[:main_cnt], cmap_name)
             new_cols = cols_main + (["#CBD5E1"] * (n - main_cnt) if main_cnt < n else [])
-            if self._structure_cache.get("colors") != new_cols:
+            if (
+                self._structure_cache.get("colors") != new_cols
+                or self._structure_cache.get("z_colormap") != cmap_name
+            ):
                 self._structure_cache["colors"] = new_cols
+                self._structure_cache["z_colormap"] = cmap_name
                 self._written_struct_version = -1
                 struct_mutated = True
             cmap_info = (cmap_name, z_lo, z_hi)
-        elif "colors" in self._structure_cache:
-            self._structure_cache.pop("colors", None)
+        elif "z_colormap" in self._structure_cache:
+            self._structure_cache.pop("z_colormap", None)
+            base_cols: list[str] | None = None
+            if (
+                self._trajectory_frames
+                and 0 <= self._trajectory_index < len(self._trajectory_frames)
+                and isinstance(self._trajectory_frames[self._trajectory_index].get("colors"), list)
+                and len(self._trajectory_frames[self._trajectory_index]["colors"]) == n
+                and not self._trajectory_frames[self._trajectory_index].get("z_colormap")
+            ):
+                base_cols = list(self._trajectory_frames[self._trajectory_index]["colors"])
+            elif (
+                isinstance(self._base_structure_cache, dict)
+                and isinstance(self._base_structure_cache.get("colors"), list)
+                and len(self._base_structure_cache["colors"]) == n
+                and not self._base_structure_cache.get("z_colormap")
+            ):
+                base_cols = list(self._base_structure_cache["colors"])
+            if base_cols is not None:
+                self._structure_cache["colors"] = base_cols
+            else:
+                self._structure_cache.pop("colors", None)
             self._written_struct_version = -1
             struct_mutated = True
 
@@ -4253,7 +4371,7 @@ class SceneControllerMixin:
     def _on_frame_slider_released(self) -> None:
         if self._traj_rebond_pending:
             self._commit_pending_traj_rebond()
-        if hasattr(self, "tabs") and self.tabs.currentIndex() == 1 and self._structure_cache is not None:
+        if self.is_tab_active("selection") and self._structure_cache is not None:
             self._refresh_atom_list()
         self._request_blender_preview()
 
@@ -4402,7 +4520,13 @@ class SceneControllerMixin:
             cols_main, z_lo, z_hi = compute_z_colormap_colors(pos[:main_cnt], cmap_name)
             new_cols = cols_main + (["#CBD5E1"] * (n - main_cnt) if main_cnt < n else [])
             frame["colors"] = new_cols
-            vp.set_colors(new_cols)
+            frame["z_colormap"] = cmap_name
+            # Explicit per-atom colors keep top priority over the analysis coloring.
+            vp_cols = list(new_cols)
+            for k_ov, v_ov in self._custom_atom_colors.items():
+                if v_ov and 0 <= int(k_ov) < n:
+                    vp_cols[int(k_ov)] = str(v_ov)
+            vp.set_colors(vp_cols)
             vp.colormap_info = (cmap_name, z_lo, z_hi)
 
         had_bonds = len(vp.bond_i) > 0
@@ -4476,5 +4600,5 @@ class SceneControllerMixin:
         chips_sig = tuple(Counter(str(s) for s in syms).items())
         if self._elem_chips_sig != chips_sig:
             self._refresh_element_chips()
-        if hasattr(self, "tabs") and self.tabs.currentIndex() == 1 and not self.slider_frame.isSliderDown():
+        if self.is_tab_active("selection") and not self.slider_frame.isSliderDown():
             self._refresh_atom_list()
