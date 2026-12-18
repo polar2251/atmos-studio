@@ -12,10 +12,11 @@ from typing import Any
 import weakref
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
+    QContextMenuEvent,
     QFont,
     QFontMetrics,
     QImage,
@@ -49,6 +50,8 @@ from atmos_studio.viewport3d import (
     is_tilted_cell,
     quat_to_axes,
 )
+
+from .theme import PALETTE
 
 try:
     import OpenGL
@@ -143,6 +146,12 @@ def _append_cone_tris(
         p1 = ring[k]
         for vx, vy, vz in (base_c, p0, p1):
             poly_verts.append([vx, vy, vz, bnx, bny, bnz, rr, gg, bb, aa])
+
+
+# Left-button pointer tools (switched from the left ToolRail or V / M keys).
+VIEWPORT_TOOLS: tuple[str, ...] = ("select", "measure")
+# Pointer press shorter than this (in px) counts as a click rather than a drag.
+CLICK_DRAG_THRESHOLD_PX = 4.0
 
 
 VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
@@ -1902,6 +1911,23 @@ class _ViewportOverlay(QWidget):
             if include_active_pixmap and not for_export and vp._measurement_hud_text:
                 self._paint_measurement_hud(painter, vp, cw, ch, hud_dark_bg, sc)
 
+        if not for_export and vp.box_select_rect is not None:
+            self._paint_box_select(painter, vp.box_select_rect)
+
+    @staticmethod
+    def _paint_box_select(painter: QPainter, box: QRectF) -> None:
+        painter.save()
+        try:
+            edge = QColor(PALETTE["accent_ring"])
+            fill = QColor(PALETTE["accent_ring"])
+            fill.setAlpha(36)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            painter.setPen(QPen(edge, 1.0))
+            painter.setBrush(fill)
+            painter.drawRect(box.adjusted(0.5, 0.5, -0.5, -0.5))
+        finally:
+            painter.restore()
+
     def _paint_render_frame_guide(
         self,
         painter: QPainter,
@@ -2525,7 +2551,11 @@ class AtomicGLViewport(QOpenGLWidget):
     axes_moved = Signal()
     legend_moved = Signal()
     annotation_moved = Signal()
-    atom_clicked = Signal(int, bool)
+    # (atom index, mode) where mode is "replace" | "add" | "toggle" | "measure"
+    atom_clicked = Signal(int, str)
+    atom_double_clicked = Signal(int)
+    empty_clicked = Signal()
+    box_selected = Signal(list)
     interaction_started = Signal()
 
     def __init__(self, parent: QWidget | None = None, emblem_mode: bool = False) -> None:
@@ -2703,7 +2733,9 @@ class AtomicGLViewport(QOpenGLWidget):
         self._drag_ann_start_off: tuple[float, float] = (0.0, 0.0)
 
         self.ui_scale: float = 1.0
-        self.atom_selection_enabled: bool = False
+        self.active_tool: str = "select"
+        self.box_select_rect: QRectF | None = None
+        self._suppress_context_menu: bool = False
         self.show_render_frame: bool = True
         self._render_frame_pill_rect: QRectF | None = None
         self.show_fps_overlay: bool = False
@@ -2741,9 +2773,27 @@ class AtomicGLViewport(QOpenGLWidget):
         self.ui_scale = round(max(0.85, min(1.25, s)), 2)
         self._overlay.update()
 
-    def set_atom_selection_enabled(self, enabled: bool) -> None:
-        """Enable or disable viewport left-click atom selection (active on Selection tab only)."""
-        self.atom_selection_enabled = bool(enabled)
+    def cancel_box_select(self) -> bool:
+        """Abort any active Shift+drag box selection and clear its marquee rectangle."""
+        was_active = self._drag_mode == "box" or self.box_select_rect is not None
+        if not was_active:
+            return False
+        if self._drag_mode == "box":
+            self._dragging = False
+            self._drag_mode = None
+            self._interacting = False
+        self.box_select_rect = None
+        self._overlay.update()
+        return True
+
+    def set_active_tool(self, tool: str) -> None:
+        """Switch the left-button pointer tool (``"select"`` or ``"measure"``); independent of inspector tabs."""
+        norm = str(tool or "").strip().lower()
+        if norm not in VIEWPORT_TOOLS:
+            norm = "select"
+        self.active_tool = norm
+        self.setCursor(Qt.CursorShape.CrossCursor if norm == "measure" else Qt.CursorShape.ArrowCursor)
+        self.cancel_box_select()
 
     def set_measurement_hud_text(self, text: str) -> None:
         """Set or clear the top-right viewport measurement HUD readout (non-exported)."""
@@ -4799,6 +4849,8 @@ class AtomicGLViewport(QOpenGLWidget):
             return
         pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
         btn = event.button()
+        if btn == Qt.MouseButton.RightButton:
+            self._suppress_context_menu = False
 
         # Check annotation pill hit & Reference Axes gizmo hit on left press
         if btn == Qt.MouseButton.LeftButton:
@@ -4846,6 +4898,9 @@ class AtomicGLViewport(QOpenGLWidget):
 
         # Defer clearing Blender review preview until drag exceeds click threshold (4px),
         # so atom picking and right-click context menus preserve the active review state.
+        if self._drag_mode == "box" or self.box_select_rect is not None:
+            self.box_select_rect = None
+            self._overlay.update()
         self._dragging = True
         self._cam_drag_started = False
         self._press_pos = pos
@@ -4853,7 +4908,9 @@ class AtomicGLViewport(QOpenGLWidget):
         self._total_drag_px = 0.0
 
         is_shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
-        if btn in (Qt.MouseButton.MiddleButton, Qt.MouseButton.RightButton) or is_shift:
+        if btn == Qt.MouseButton.LeftButton and is_shift and self.active_tool == "select":
+            self._drag_mode = "box"
+        elif btn in (Qt.MouseButton.MiddleButton, Qt.MouseButton.RightButton) or is_shift:
             self._drag_mode = "pan"
         else:
             self._drag_mode = "orbit"
@@ -4917,8 +4974,14 @@ class AtomicGLViewport(QOpenGLWidget):
             self._overlay.update()
             return
 
+        if self._drag_mode == "box":
+            if self._total_drag_px >= CLICK_DRAG_THRESHOLD_PX or self.box_select_rect is not None:
+                self.box_select_rect = QRectF(self._press_pos, pos).normalized()
+                self._overlay.update()
+            return
+
         if not self._cam_drag_started:
-            if self._total_drag_px < 4.0:
+            if self._total_drag_px < CLICK_DRAG_THRESHOLD_PX:
                 return
             self._cam_drag_started = True
             self._clear_hover()
@@ -4947,21 +5010,41 @@ class AtomicGLViewport(QOpenGLWidget):
         was_axes = self._drag_mode == "axes"
         was_legend = self._drag_mode == "legend"
         was_ann = self._drag_mode == "annotation"
+        was_box = self._drag_mode == "box"
         was_cam_drag = self._cam_drag_started
+        moved = self._total_drag_px >= CLICK_DRAG_THRESHOLD_PX
         was_click = (
             not was_cam_drag
-            and self._total_drag_px < 4.0
+            and not moved
             and event.button() == Qt.MouseButton.LeftButton
             and not was_axes
             and not was_legend
             and not was_ann
         )
+        # Windows delivers the context-menu event after right-button release: a right-drag pan must not pop it up.
+        if event.button() == Qt.MouseButton.RightButton:
+            self._suppress_context_menu = moved
+        box_rect = self.box_select_rect
 
         self._dragging = False
         self._drag_mode = None
         self._cam_drag_started = False
         self._drag_ann_idx = -1
         self._interacting = False
+        self.box_select_rect = None
+        if box_rect is not None and not was_box:
+            self._overlay.update()
+
+        if was_box:
+            if box_rect is not None and moved:
+                self._overlay.update()
+                self.box_selected.emit(self.atoms_in_widget_rect(box_rect))
+                return
+            if event.button() == Qt.MouseButton.LeftButton:
+                idx = self.pick_atom(pos.x(), pos.y())
+                if idx is not None:
+                    self.atom_clicked.emit(idx, "add")
+            return
 
         if was_legend:
             self._overlay.update()
@@ -4979,12 +5062,13 @@ class AtomicGLViewport(QOpenGLWidget):
             return
 
         if was_click:
-            if not self.atom_selection_enabled:
-                return
+            mods = event.modifiers()
             idx = self.pick_atom(pos.x(), pos.y())
-            if idx is not None:
-                additive = bool(event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
-                self.atom_clicked.emit(idx, additive)
+            if idx is None:
+                if not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)):
+                    self.empty_clicked.emit()
+                return
+            self.atom_clicked.emit(idx, self._click_mode(mods))
             return
 
         if not was_cam_drag:
@@ -4995,6 +5079,68 @@ class AtomicGLViewport(QOpenGLWidget):
         self.update()
         self._overlay.update()
         self.camera_settled.emit()
+
+    def _click_mode(self, mods: Any) -> str:
+        if self.active_tool == "measure":
+            return "measure"
+        if mods & Qt.KeyboardModifier.ControlModifier:
+            return "toggle"
+        if mods & Qt.KeyboardModifier.ShiftModifier:
+            return "add"
+        return "replace"
+
+    def atoms_in_widget_rect(self, rect: QRectF) -> list[int]:
+        """Return visible atoms whose projected centers lie inside widget-space ``rect``."""
+        if self.scene is None:
+            return []
+        frame = self.frame_rect()
+        if frame is None:
+            return []
+        fx0, fy0, fw, fh = frame
+        r = rect.normalized()
+        return self.scene.atoms_in_frame_box(
+            (r.left() - fx0) / max(1.0, fw),
+            (r.top() - fy0) / max(1.0, fh),
+            (r.right() - fx0) / max(1.0, fw),
+            (r.bottom() - fy0) / max(1.0, fh),
+            self.res_w,
+            self.res_h,
+            frame_w_px=fw,
+            frame_h_px=fh,
+        )
+
+    def mouseDoubleClickEvent(self, event: Any) -> None:
+        """Select-tool double-click on an atom selects its bonded fragment; otherwise behaves like a press."""
+        if (
+            not self.emblem_mode
+            and self.scene is not None
+            and event.button() == Qt.MouseButton.LeftButton
+            and self.active_tool == "select"
+            and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
+        ):
+            pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
+            idx = self.pick_atom(pos.x(), pos.y())
+            if idx is not None:
+                self._clear_hover()
+                # Swallow the trailing release so it does not re-emit a single-atom click.
+                self._dragging = False
+                self._drag_mode = None
+                self.atom_double_clicked.emit(idx)
+                event.accept()
+                return
+        self.mousePressEvent(event)
+
+    def event(self, ev: Any) -> bool:
+        if (
+            ev.type() == QEvent.Type.ContextMenu
+            and self._suppress_context_menu
+            and isinstance(ev, QContextMenuEvent)
+            and ev.reason() == QContextMenuEvent.Reason.Mouse
+        ):
+            self._suppress_context_menu = False
+            ev.accept()
+            return True
+        return super().event(ev)
 
     def leaveEvent(self, event: Any) -> None:
         self._clear_hover()

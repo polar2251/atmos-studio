@@ -140,6 +140,7 @@ from atmos_studio.qt_gui.widgets import (
     StyledSpinBox,
     ToggleSwitch,
     TonalToggleChip,
+    ToolRail,
     TopModeBar,
     VectorIconButton,
 )
@@ -2515,10 +2516,24 @@ class UiBuildersMixin:
         self.viewport.legend_moved.connect(self._on_legend_moved)
         self.viewport.annotation_moved.connect(self._on_annotation_moved)
         self.viewport.atom_clicked.connect(self._on_gl_atom_clicked)
+        self.viewport.atom_double_clicked.connect(self._on_gl_atom_double_clicked)
+        self.viewport.empty_clicked.connect(self._on_gl_empty_clicked)
+        self.viewport.box_selected.connect(self._on_gl_box_selected)
         self.viewport.interaction_started.connect(self._on_gl_interaction_started)
 
         self.canvas_stack.addWidget(self.welcome_widget)
-        center_v.addWidget(self.canvas_stack, 1)
+        self.canvas_stack.currentChanged.connect(lambda _i: self._sync_tool_rail_visibility())
+
+        # Slim left ToolRail (Select [V] / Measure [M]); hidden on Welcome and in Tab full-canvas focus
+        self.tool_rail = ToolRail()
+        self.tool_rail.tool_selected.connect(self.set_active_tool)
+        self.tool_rail.hide()
+        canvas_row = QHBoxLayout()
+        canvas_row.setContentsMargins(0, 0, 0, 0)
+        canvas_row.setSpacing(0)
+        canvas_row.addWidget(self.tool_rail)
+        canvas_row.addWidget(self.canvas_stack, 1)
+        center_v.addLayout(canvas_row, 1)
 
         # Floating Centered Bottom Selection Pill (hovers over 3D canvas like mockup_2; 0px when hidden)
         self.selection_strip = QFrame(self.viewport)
@@ -3366,6 +3381,16 @@ class UiBuildersMixin:
             self.sidebar.setVisible(False)
         self._reposition_canvas_overlays()
 
+    def _sync_tool_rail_visibility(self) -> None:
+        """Show the left ToolRail only with a loaded structure on the 3D canvas and the inspector open."""
+        rail = getattr(self, "tool_rail", None)
+        if rail is None:
+            return
+        on_vp = hasattr(self, "canvas_stack") and self.canvas_stack.currentWidget() is self.viewport
+        want = bool(on_vp and self._structure_cache is not None and self._inspector_open)
+        if rail.isHidden() == want:
+            rail.setVisible(want)
+
     def toggle_inspector(self, visible: bool | None = None, *, animate: bool = False) -> None:
         """Show or hide the collapsible Right Inspector so the 3D viewport can take 100% width."""
         if getattr(self, "_toggling_inspector", False):
@@ -3392,6 +3417,8 @@ class UiBuildersMixin:
                 self.btn_toggle_inspector.setChecked(target)
                 self.btn_toggle_inspector.blockSignals(False)
 
+            # Rail visibility first so the splitter + rail width change land in the same GL resize.
+            self._sync_tool_rail_visibility()
             # Resize splitter/GL viewport at most ONCE to avoid repeated WGL FBO reallocations.
             self._finish_inspector_anim(target)
 
@@ -3570,6 +3597,7 @@ class UiBuildersMixin:
             getattr(self, "btn_more", None),
             getattr(self, "btn_toggle_inspector", None),
             getattr(self, "btn_strip_more", None),
+            getattr(self, "tool_rail", None),
             getattr(self, "lbl_scope", None),
             getattr(self, "combo_texture", None),
             getattr(self, "combo_palette", None),
@@ -5184,8 +5212,6 @@ class UiBuildersMixin:
         self._sync_top_nav_pills()
         self._sync_bottom_pills()
         self._animate_tab_fade_in(idx)
-        if hasattr(self, "viewport") and hasattr(self.viewport, "set_atom_selection_enabled"):
-            self.viewport.set_atom_selection_enabled(idx == 1)
         if idx == 1 and self._structure_cache is not None:
             self._refresh_atom_list()
         if idx == 3 and not self._ai_auth_probed_once:
@@ -5363,10 +5389,15 @@ class UiBuildersMixin:
         msg = (
             "Mouse Controls:\n"
             "  • Left-Drag: 60fps OpenGL orbit (triggers Cycles preview on release)\n"
-            "  • Right-Drag / Middle-Drag / Shift+Left-Drag: Pan view\n"
+            "  • Right-Drag / Middle-Drag: Pan view (Shift+Left-Drag pans in Measure tool)\n"
             "  • Scroll Wheel: Zoom in / out\n"
-            "  • Click Atom: Toggle select & measure geometry\n\n"
+            "  • Select tool: Click atom = select · Shift+Click = add · Ctrl+Click = toggle\n"
+            "    Double-Click atom = bonded fragment · Shift+Drag = box select · Click empty = clear\n"
+            "  • Measure tool: Click up to 4 atoms (position → distance → angle → dihedral)\n\n"
             "Keyboard Shortcuts:\n"
+            "  • V / M: Select / Measure tool\n"
+            "  • F: Focus camera on selection (fit all if nothing selected)\n"
+            "  • Ctrl+A / Ctrl+I: Select all / Invert selection\n"
             "  • Arrow Keys / Shift+Arrow: Orbit 5° / Pan camera\n"
             "  • Ctrl+O: Open structure file\n"
             "  • Ctrl+K / Ctrl+Shift+P: Command Palette\n"
@@ -5374,7 +5405,7 @@ class UiBuildersMixin:
             "  • Ctrl+Z / Ctrl+Y: Undo / Redo\n"
             "  • Ctrl+C: Copy current image to clipboard\n"
             "  • R: Fit & reset camera\n"
-            "  • Esc: Clear selection\n"
+            "  • Esc: Clear selection / measurement\n"
             "  • F1 or ?: Show this shortcuts dialog"
         )
         _win_attr("QMessageBox", QMessageBox).information(self, "Keyboard & Mouse Shortcuts", msg)

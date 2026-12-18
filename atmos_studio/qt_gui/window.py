@@ -694,15 +694,48 @@ class AtomicStudioQtWindow(
         return AtomicStudioQtWindow._is_text_input_widget(QApplication.focusWidget())
 
     def _on_escape_shortcut(self) -> None:
-        self._clear_selection()
+        if self._focus_is_text_input():
+            return
+        if hasattr(self, "viewport") and hasattr(self.viewport, "cancel_box_select"):
+            if self.viewport.cancel_box_select():
+                return
+        if self._selected_atoms or self._selection_order:
+            self._clear_selection()
+            self._record_history_snapshot()
 
     def keyPressEvent(self, event: Any) -> None:
         mods = event.modifiers()
+        key = event.key()
         has_cmd_mod = bool(
             mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier)
         )
+        # Ctrl+A / Ctrl+I select-all / invert atoms; delivered here only when no focused widget consumed the key.
+        if (
+            mods == Qt.KeyboardModifier.ControlModifier
+            and key in (Qt.Key.Key_A, Qt.Key.Key_I)
+            and self._structure_cache is not None
+            and not self._focus_is_text_input()
+        ):
+            if key == Qt.Key.Key_A:
+                self._select_all_atoms()
+            else:
+                self._invert_selection()
+            event.accept()
+            return
         if not has_cmd_mod and not self._focus_is_text_input():
-            key = event.key()
+            if mods == Qt.KeyboardModifier.NoModifier and self._vp_scene is not None:
+                if key == Qt.Key.Key_V:
+                    self.set_active_tool("select")
+                    event.accept()
+                    return
+                if key == Qt.Key.Key_M:
+                    self.set_active_tool("measure")
+                    event.accept()
+                    return
+                if key == Qt.Key.Key_F:
+                    self._focus_selected_atoms()
+                    event.accept()
+                    return
             if (
                 key == Qt.Key.Key_Tab
                 and mods == Qt.KeyboardModifier.NoModifier

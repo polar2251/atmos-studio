@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections import Counter
 import copy
-import html
 import json
 import math
 from pathlib import Path
@@ -59,6 +58,7 @@ from atmos_studio.elements import (
     resolve_element_color,
     resolve_style_light_sources,
 )
+from atmos_studio.qt_gui.gl_viewport import VIEWPORT_TOOLS
 from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
 from atmos_studio.viewport3d import (
     atom_label,
@@ -561,6 +561,8 @@ class SceneControllerMixin:
             self._sync_selection_action_states()
         if hasattr(self, "_sync_collapsible_badges"):
             self._sync_collapsible_badges()
+        if hasattr(self, "_sync_tool_rail_visibility"):
+            self._sync_tool_rail_visibility()
 
     def _current_boundary_and_replicate(
         self,
@@ -3084,22 +3086,109 @@ class SceneControllerMixin:
             self._bump_scene_state_rev()
         self._request_blender_preview()
 
-    def _on_gl_atom_clicked(self, idx: int, additive: bool) -> None:
+    def set_active_tool(self, tool: str) -> None:
+        """Switch the viewport pointer tool (``"select"`` / ``"measure"``) and keep the ToolRail in sync.
+
+        The viewport's ``active_tool`` is the single source of truth.
+        """
+        norm = str(tool or "").strip().lower()
+        if norm not in VIEWPORT_TOOLS:
+            return
+        if hasattr(self, "viewport"):
+            self.viewport.set_active_tool(norm)
+        rail = getattr(self, "tool_rail", None)
+        if rail is not None:
+            rail.set_active_tool(norm)
+
+    def _on_gl_atom_clicked(self, idx: int, mode: str | bool = "replace") -> None:
+        """Apply a viewport atom click.
+
+        ``mode``: ``"replace"`` (plain click), ``"add"`` (Shift), ``"toggle"`` (Ctrl) or ``"measure"``
+        (Measure tool: append up to 4 atoms, a 5th click starts a new measurement). A bool is accepted
+        as shorthand for ``"add"`` (True) / ``"replace"`` (False).
+        """
+        if isinstance(mode, bool):
+            mode = "add" if mode else "replace"
+        idx = int(idx)
         self._atom_popover_dismissed = False
-        if not additive:
+        if mode == "toggle":
             if idx in self._selected_atoms:
-                self._selected_atoms.remove(idx)
+                self._selected_atoms.discard(idx)
                 self._selection_order = [i for i in self._selection_order if i != idx]
             else:
                 self._selected_atoms.add(idx)
                 if idx not in self._selection_order:
                     self._selection_order.append(idx)
-        else:
+        elif mode == "add":
             self._selected_atoms.add(idx)
             if idx not in self._selection_order:
                 self._selection_order.append(idx)
+        elif mode == "measure":
+            order = [i for i in self._selection_order if i in self._selected_atoms]
+            if len(order) != len(self._selected_atoms) or len(order) >= 4:
+                order = []
+            if idx in order:
+                return
+            order.append(idx)
+            self._selection_order = order
+            self._selected_atoms = set(order)
+        else:
+            self._selected_atoms = {idx}
+            self._selection_order = [idx]
         self._sync_selection_and_alphas(trigger_blender=True)
         self._record_history_snapshot()
+
+    def _on_gl_atom_double_clicked(self, idx: int) -> None:
+        """Select the bonded fragment (molecule) containing ``idx``."""
+        if self._vp_scene is None:
+            return
+        frag = self._vp_scene.bonded_fragment(int(idx), visible_only=True)
+        if not frag:
+            return
+        self._atom_popover_dismissed = False
+        self._selected_atoms = set(frag)
+        self._selection_order = [int(idx)] + sorted(frag - {int(idx)})
+        self._sync_selection_and_alphas(trigger_blender=True)
+        self._record_history_snapshot()
+        self._flash_status(f"Selected bonded fragment ({len(frag)} atom(s))")
+
+    def _on_gl_empty_clicked(self) -> None:
+        if self._selected_atoms or self._selection_order:
+            self._clear_selection()
+            self._record_history_snapshot()
+
+    def _on_gl_box_selected(self, indices: list[int]) -> None:
+        """Shift+drag box: add atoms whose projected centers fall inside the box to the selection."""
+        new = [int(i) for i in indices if int(i) not in self._selected_atoms]
+        if not new:
+            return
+        self._atom_popover_dismissed = False
+        self._selected_atoms |= set(new)
+        self._selection_order = [i for i in self._selection_order if i in self._selected_atoms] + new
+        self._sync_selection_and_alphas(trigger_blender=True)
+        self._record_history_snapshot()
+        self._flash_status(f"Box selected {len(new)} atom(s) · {len(self._selected_atoms)} total")
+
+    def _focus_selected_atoms(self) -> None:
+        """Frame the camera on the selected atoms (keeping rotation); fall back to Fit View with no selection."""
+        if self._vp_scene is None:
+            return
+        if not self._selected_atoms:
+            self._on_fit_view()
+            return
+        aspect = self._res_w / max(1, self._res_h)
+        if not self._vp_scene.frame_atoms(self._selected_atoms, aspect=aspect):
+            self._on_fit_view()
+            return
+        self._use_interactive_cam = True
+        self._review_active = False
+        self.viewport.clear_blender_preview()
+        self._sync_dof_state(trigger_blender=False, clear_preview=True, redraw=False)
+        self._sync_bottom_pills()
+        self.viewport.update()
+        self.viewport._overlay.update()
+        self._record_history_snapshot()
+        self._request_blender_preview()
 
     def _dismiss_atom_popover(self) -> None:
         self._atom_popover_dismissed = True
@@ -3373,19 +3462,11 @@ class SceneControllerMixin:
         self._sync_collapsible_badges()
         if hasattr(self, "selection_strip") and n_sel > 0:
             n_ord = len(self._selection_order)
+            # The measured value lives only in the top-right measurement HUD; the strip carries count + actions.
             if n_ord in (2, 3, 4):
-                val_part = summary.split(": ", 1)[-1].split("  (", 1)[0]
-                kind_word = {2: "Distance", 3: "Angle", 4: "Dihedral"}.get(n_ord, "Measure")
                 pin_lbl = {2: "Pin Distance", 3: "Pin Angle", 4: "Pin Dihedral"}.get(n_ord, "Pin Measure")
                 self.btn_strip_pin.setText(pin_lbl)
-                short_html = (
-                    f'<span style="color:#EEF3F7; font-weight:600;">Selected ({n_sel})</span>'
-                    f'<span style="color:#8B98A5;"> &nbsp;·&nbsp; {html.escape(kind_word)} </span>'
-                    f'<span style="color:#EEF3F7; font-weight:600;">{html.escape(val_part)}</span>'
-                )
-            else:
-                short_html = f'<span style="color:#EEF3F7; font-weight:600;">Selected ({n_sel})</span>'
-            self.lbl_sel_strip.setText(short_html)
+            self.lbl_sel_strip.setText(f'<span style="color:#EEF3F7; font-weight:600;">Selected ({n_sel})</span>')
             self.btn_strip_pin.setVisible(n_ord in (2, 3, 4))
         self._sync_bottom_pills()
 
@@ -3657,6 +3738,7 @@ class SceneControllerMixin:
         self._selected_atoms = set(range(n))
         self._selection_order = list(range(n))
         self._sync_selection_and_alphas(trigger_blender=True)
+        self._record_history_snapshot()
 
     def _invert_selection(self) -> None:
         if self._structure_cache is None:
@@ -3665,6 +3747,7 @@ class SceneControllerMixin:
         self._selected_atoms = set(range(n)) - self._selected_atoms
         self._selection_order = sorted(self._selected_atoms)
         self._sync_selection_and_alphas(trigger_blender=True)
+        self._record_history_snapshot()
 
     def _clear_selection(self) -> None:
         self._selected_atoms.clear()

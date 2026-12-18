@@ -146,7 +146,7 @@ class TestSpatialBridgeQtOffscreen(unittest.TestCase):
 
             win._detach_agent_sel_chip()
             self.assertTrue(win.ai_sel_chip_frame.isHidden())
-            win._on_gl_atom_clicked(5, False)  # selection changed -> chip re-attaches automatically
+            win._on_gl_atom_clicked(5, "toggle")  # Ctrl+click toggles O6 off -> selection changed, chip re-attaches
             self.app.processEvents()
             self.assertFalse(win.ai_sel_chip_frame.isHidden())
 

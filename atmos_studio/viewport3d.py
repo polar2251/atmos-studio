@@ -7,6 +7,7 @@ rotated interactively in the desktop GUI reproduce 1:1 in Blender Cycles.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import combinations
 import math
@@ -1905,6 +1906,31 @@ class ViewportScene:
                 xs_c = max(xs_c, float(np.max(np.abs(ex_rel @ right))))
                 ys_c = max(ys_c, float(np.max(np.abs(ex_rel @ up))))
                 z_front = max(z_front, float(np.max(ex_rel @ back)))
+        self._apply_framing_extent(xs_c, ys_c, z_front, aspect)
+
+    def frame_atoms(self, indices: Iterable[int], aspect: float = 1.0) -> bool:
+        """Re-center and zoom the camera on a subset of atoms, keeping the current view rotation.
+
+        Returns ``False`` (camera untouched) when no index is valid.
+        """
+        n = len(self.positions)
+        idx = np.asarray(sorted({int(i) for i in indices if 0 <= int(i) < n}), dtype=np.int64)
+        if len(idx) == 0:
+            return False
+        pts = self.positions[idx]
+        rad = self.radii[idx]
+        self.target = 0.5 * (np.min(pts - rad[:, None], axis=0) + np.max(pts + rad[:, None], axis=0))
+        right, up, back = quat_to_axes(self.quat)
+        rel = pts - self.target
+        xs_c = float(np.max(np.abs(rel @ right) + rad))
+        ys_c = float(np.max(np.abs(rel @ up) + rad))
+        z_front = float(np.max(rel @ back + rad))
+        self._apply_framing_extent(xs_c, ys_c, z_front, aspect)
+        return True
+
+    def _apply_framing_extent(self, xs_c: float, ys_c: float, z_front: float, aspect: float) -> None:
+        """Set ``ortho_scale`` (and PERSP ``camera_location``) so view half-extents ``xs_c``/``ys_c`` fit the frame."""
+        _, _, back = quat_to_axes(self.quat)
         half_w = max(xs_c, 0.5) * self.margin
         half_h = max(ys_c, 0.5) * self.margin
         eff_aspect = max(0.05, float(aspect))
@@ -1992,6 +2018,28 @@ class ViewportScene:
             return None
         fw = max(4.0, float(frame_w_px))
         fh = max(4.0, float(frame_h_px))
+        ax, ay, az, valid_mask, px_per_a = self._project_atoms_px(fw, fh, res_w, res_h)
+        r_px = np.maximum(7.0, self.radii * px_per_a)
+
+        px = float(u_norm) * fw
+        py = float(v_norm) * fh
+        dx = px - ax
+        dy = py - ay
+        hit_indices = np.flatnonzero(valid_mask & (dx * dx + dy * dy <= r_px * r_px))
+        if len(self.atom_alphas) == len(self.positions) and len(hit_indices) > 0:
+            hit_indices = hit_indices[self.atom_alphas[hit_indices] > 0.01]
+        if len(hit_indices) == 0:
+            return None
+        return int(hit_indices[np.argmax(az[hit_indices])])
+
+    def _project_atoms_px(
+        self, fw: float, fh: float, res_w: int, res_h: int
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray | float]:
+        """Project all atom centers into frame pixels.
+
+        Returns ``(x_px, y_px, depth_toward_camera, in_front_mask, px_per_angstrom)``; the last item is a
+        per-atom array for PERSP and a scalar for ORTHO.
+        """
         cx0 = fw * 0.5
         cy0 = fh * 0.5
         right, up, back = quat_to_axes(self.quat)
@@ -2004,27 +2052,66 @@ class ViewportScene:
             px_per_a_arr = focal_px / safe_z
             ax = cx0 + (rel_cam @ right) * px_per_a_arr
             ay = cy0 - (rel_cam @ up) * px_per_a_arr
-            az = -z_depth
-            r_px = np.maximum(7.0, self.radii * px_per_a_arr)
-        else:
-            px_per_a = self.ortho_px_per_a(fw, fh, res_w, res_h)
-            rel = self.positions - self.target
-            ax = cx0 + (rel @ right) * px_per_a
-            ay = cy0 - (rel @ up) * px_per_a
-            az = rel @ back
-            valid_mask = np.ones(len(self.positions), dtype=bool)
-            r_px = np.maximum(7.0, self.radii * px_per_a)
+            return ax, ay, -z_depth, valid_mask, px_per_a_arr
+        px_per_a = self.ortho_px_per_a(fw, fh, res_w, res_h)
+        rel = self.positions - self.target
+        ax = cx0 + (rel @ right) * px_per_a
+        ay = cy0 - (rel @ up) * px_per_a
+        return ax, ay, rel @ back, np.ones(len(self.positions), dtype=bool), px_per_a
 
-        px = float(u_norm) * fw
-        py = float(v_norm) * fh
-        dx = px - ax
-        dy = py - ay
-        hit_indices = np.flatnonzero(valid_mask & (dx * dx + dy * dy <= r_px * r_px))
-        if len(self.atom_alphas) == len(self.positions) and len(hit_indices) > 0:
-            hit_indices = hit_indices[self.atom_alphas[hit_indices] > 0.01]
-        if len(hit_indices) == 0:
-            return None
-        return int(hit_indices[np.argmax(az[hit_indices])])
+    def atoms_in_frame_box(
+        self,
+        u0: float,
+        v0: float,
+        u1: float,
+        v1: float,
+        res_w: int,
+        res_h: int,
+        frame_w_px: float = 600.0,
+        frame_h_px: float = 600.0,
+    ) -> list[int]:
+        """Return visible atoms whose projected centers fall inside the normalized frame box ``(u0,v0)-(u1,v1)``."""
+        if not self.show_atoms or len(self.positions) == 0:
+            return []
+        fw = max(4.0, float(frame_w_px))
+        fh = max(4.0, float(frame_h_px))
+        ax, ay, _az, valid_mask, _ppa = self._project_atoms_px(fw, fh, res_w, res_h)
+        x_lo, x_hi = sorted((float(u0) * fw, float(u1) * fw))
+        y_lo, y_hi = sorted((float(v0) * fh, float(v1) * fh))
+        inside = valid_mask & (ax >= x_lo) & (ax <= x_hi) & (ay >= y_lo) & (ay <= y_hi)
+        if len(self.atom_alphas) == len(self.positions):
+            inside &= self.atom_alphas > 0.01
+        return [int(i) for i in np.flatnonzero(inside)]
+
+    def bonded_fragment(self, seed: int, *, visible_only: bool = False) -> set[int]:
+        """Return the atoms connected to ``seed`` through the current bond list (``{seed}`` if unbonded)."""
+        n = len(self.positions)
+        seed = int(seed)
+        if not (0 <= seed < n):
+            return set()
+        alphas = self.atom_alphas if (visible_only and len(self.atom_alphas) == n) else None
+        if alphas is not None and float(alphas[seed]) <= 0.01:
+            return set()
+        bi = np.asarray(self.bond_i, dtype=np.int64)
+        bj = np.asarray(self.bond_j, dtype=np.int64)
+        if len(bi) == 0 or len(bi) != len(bj):
+            return {seed}
+        adjacency: dict[int, list[int]] = defaultdict(list)
+        for a, b in zip(bi.tolist(), bj.tolist()):
+            if 0 <= a < n and 0 <= b < n:
+                if alphas is not None and (float(alphas[a]) <= 0.01 or float(alphas[b]) <= 0.01):
+                    continue
+                adjacency[a].append(b)
+                adjacency[b].append(a)
+        seen = {seed}
+        stack = [seed]
+        while stack:
+            cur = stack.pop()
+            for nxt in adjacency.get(cur, ()):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        return seen
 
     def _get_elem_ids(self) -> tuple[dict[str, int], np.ndarray]:
         cached = self._elem_lut_cache
