@@ -37,6 +37,7 @@ from atmos_studio.core.color_by import (
     resolve_color_by_column,
 )
 from atmos_studio.core.pipeline import evaluate_pipeline_frames, pipeline_from_dicts, pipeline_to_dicts
+from atmos_studio.core.project import is_project_path
 from atmos_studio.core import (
     compute_adsorbate_spotlight_alphas,
     compute_atom_alphas,
@@ -325,6 +326,9 @@ class SceneControllerMixin:
         view_override: str | None = None,
     ) -> None:
         p = Path(extract_input_path(path_str)).expanduser()
+        if hasattr(self, "open_project_path") and is_project_path(p):
+            self.open_project_path(p)
+            return
         self.entry_input.setText(format_input_display(str(p)))
         if not self.entry_output.text().strip():
             self.entry_output.setText(str(p.with_suffix(".png")))
@@ -370,6 +374,10 @@ class SceneControllerMixin:
             if hasattr(self, "doc"):
                 # Pipeline steps describe one structure, like the boundary and probes
                 self.doc.clear_pipeline()
+        if hasattr(self, "_project_restore_for"):
+            restore = self._project_restore_for(p)
+            if restore is not None:
+                self._apply_project_expansion(restore)
         self._schedule_inspect()
 
     _PIPELINE_ACTIONS = frozenset(
@@ -520,10 +528,14 @@ class SceneControllerMixin:
             self,
             "Select Atomic Structure",
             "",
-            "Structure files (*.cif *.vasp *.xyz *.extxyz *.data *.lmp *.json *.cube *.cub POSCAR CONTCAR CHGCAR* AECCAR* LOCPOT* ELFCAR*);;All files (*.*)",
+            "Structure files (*.cif *.vasp *.xyz *.extxyz *.data *.lmp *.json *.cube *.cub POSCAR CONTCAR CHGCAR* AECCAR* LOCPOT* ELFCAR*);;"
+            "ATMOS projects (*.atmos.json);;All files (*.*)",
         )
         if path:
-            self.entry_output.setText(str(Path(path).with_suffix(".png")))
+            from atmos_studio.core.project import is_project_path
+
+            if not is_project_path(path):
+                self.entry_output.setText(str(Path(path).with_suffix(".png")))
             self.open_path(path)
 
     def _export_structure_context(self) -> dict[str, Any]:
@@ -1187,6 +1199,8 @@ class SceneControllerMixin:
             if not self._busy and hasattr(self, "render_progress"):
                 self.render_progress.hide()
             self._flash_status(summary, 3600)
+            if hasattr(self, "_abort_project_restore"):
+                self._abort_project_restore(summary or "The source structure could not be read.")
             return
 
         frames = [dict(f) for f in frames_obj]
@@ -1211,6 +1225,9 @@ class SceneControllerMixin:
         prev_n_atoms = len(self._structure_cache.get("symbols", [])) if isinstance(self._structure_cache, dict) else -1
         prev_traj_idx = int(getattr(self, "_trajectory_index", 0)) if in_place_transform else 0
         target_traj_idx = max(0, min(prev_traj_idx, len(frames) - 1)) if frames else 0
+        project_frame = self._project_frame_index(len(frames)) if hasattr(self, "_project_frame_index") else None
+        if project_frame is not None:
+            target_traj_idx = project_frame
         new_frame = frames[target_traj_idx] if frames else {}
         new_n_atoms = len(new_frame.get("symbols", [])) if new_frame else 0
         preserve_atom_indices = in_place_transform and (prev_n_atoms == new_n_atoms)
@@ -1410,6 +1427,8 @@ class SceneControllerMixin:
             self._flash_status(f"Loaded {Path(req_path).name} (GL 3D ready)", 1800)
         else:
             self.lbl_status.setText(f"Loaded {Path(req_path).name} (GL 3D ready)")
+        if getattr(self, "_pending_project_restore", None) is not None:
+            self._finish_project_restore()
 
     @property
     def backdrop_mode(self) -> str:

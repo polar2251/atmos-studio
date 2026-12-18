@@ -265,8 +265,20 @@ def _postprocess_rendered_png(
     has_legend = bool(getattr(args, "legend", False)) or (
         isinstance(ov_cfg, dict) and bool(ov_cfg.get("legend", False))
     )
+    cb_colors = payload.get("color_by_colors")
+    colorbar: tuple[str, float, float, str] | None = None
+    if isinstance(cb_colors, list) and any(c for c in cb_colors):
+        from atmos_studio.viewport3d import colormap_info_from_meta
 
-    if not has_halos and not has_annotations and not has_legend and eff_bg.lower() == "transparent":
+        colorbar = colormap_info_from_meta(payload.get("color_by"))
+    # Scale bar / reference axes / atom labels are drawn for project renders, mirroring the GUI export.
+    project_overlays = getattr(args, "project_overlays", None) or {}
+    want_scale_bar = bool(project_overlays.get("scale_bar"))
+    want_axes = bool(project_overlays.get("axes"))
+    want_labels = bool(project_overlays.get("labels"))
+    has_scene_overlays = has_halos or has_annotations or has_legend or colorbar is not None or want_scale_bar or want_axes or want_labels
+
+    if not has_scene_overlays and eff_bg.lower() == "transparent":
         if target_dpi is not None:
             from atmos_studio.core.config import embed_png_dpi
 
@@ -280,13 +292,17 @@ def _postprocess_rendered_png(
         dpi_meta = im_in.info.get("dpi")
         img = im_in.convert("RGBA")
 
-    if has_halos or has_annotations or has_legend:
+    if has_scene_overlays:
         from atmos_studio.viewport3d import (
             ViewportScene,
             preset_to_quat,
             render_annotations_overlay,
+            render_atom_labels_and_selection_overlay,
+            render_colorbar_overlay,
             render_emitter_glow_underlay,
             render_legend_overlay,
+            render_reference_axes_overlay,
+            render_scale_bar_overlay,
         )
 
         vp = ViewportScene.from_neutral_dict(
@@ -310,15 +326,34 @@ def _postprocess_rendered_png(
         else:
             q = preset_to_quat(view_raw, vp.cell_vecs if vp.has_cell else None)
             vp.fit_camera(quat=q, aspect=aspect, crop_z=crop_z)
+        overlay_dark = (
+            eff_bg.lower() == "dark"
+            if eff_bg.lower() in ("dark", "white") or "dark_backdrop" not in project_overlays
+            else bool(project_overlays["dark_backdrop"])
+        )
         if has_halos:
             img = render_emitter_glow_underlay(img, vp, res_x, res_y)
+        if want_scale_bar:
+            render_scale_bar_overlay(img, vp.ortho_scale, res_x, res_y, dark_backdrop=overlay_dark)
+        if want_axes:
+            render_reference_axes_overlay(
+                img,
+                vp.quat,
+                axes_pos=tuple(vp.axes_pos),
+                show_labels=True,
+                dark_backdrop=overlay_dark,
+                cell_vecs=vp.cell_vecs if vp.has_cell else None,
+                show_disc=False,
+            )
+        if want_labels:
+            render_atom_labels_and_selection_overlay(img, vp, res_x, res_y, draw_labels=True, draw_selection=False)
         if has_annotations:
             render_annotations_overlay(
                 img,
                 vp,
                 res_x,
                 res_y,
-                dark_backdrop=(eff_bg.lower() == "dark"),
+                dark_backdrop=overlay_dark,
             )
         if has_legend:
             render_legend_overlay(
@@ -326,7 +361,16 @@ def _postprocess_rendered_png(
                 vp,
                 res_x,
                 res_y,
-                dark_backdrop=(eff_bg.lower() == "dark"),
+                dark_backdrop=overlay_dark,
+            )
+        if colorbar is not None:
+            render_colorbar_overlay(
+                img,
+                str(colorbar[0]),
+                float(colorbar[1]),
+                float(colorbar[2]),
+                title=str(colorbar[3]) if len(colorbar) >= 4 and colorbar[3] else "Z (Å)",
+                dark_backdrop=overlay_dark,
             )
 
     if eff_bg.lower() != "transparent":
@@ -340,7 +384,100 @@ def _postprocess_rendered_png(
     img.save(out_png, **save_kwargs)
 
 
+_PROJECT_FIXED_OPTIONS: tuple[tuple[str, Any], ...] = (
+    ("replicate", [1.0, 1.0, 1.0]),
+    ("boundary", None),
+    ("unwrap", False),
+    ("no_wrap", False),
+    ("format", None),
+    ("type_map", None),
+    ("lammps_style", None),
+    ("index", "-1"),
+)
+
+
+def _reject_project_expansion_flags(args: argparse.Namespace) -> bool:
+    """Print an error and return True when a source/expansion flag is given together with a project."""
+    for name, default in _PROJECT_FIXED_OPTIONS:
+        val = getattr(args, name, default)
+        if name == "replicate":
+            if val is None or all(abs(float(x) - 1.0) <= 1e-9 for x in val):
+                continue
+        elif val == default:
+            continue
+        flag = "--" + name.replace("_", "-")
+        print(f"ERROR: {flag} cannot be combined with a project; edit the project's source/expansion instead.", file=sys.stderr)
+        return True
+    return False
+
+
+def _render_project(args: argparse.Namespace) -> int:
+    """Render an ``.atmos.json`` project: evaluate it, then run the regular Cycles path on the result.
+
+    Explicit CLI options (``--style``, ``--view``, ``--resolution``, ``--samples``, ``--bonds`` ...)
+    override the project's presentation; expansion options are fixed by the project.
+    """
+    from atmos_studio.core.project import ProjectError, evaluate_project, project_stem, write_evaluated_inputs
+
+    if _reject_project_expansion_flags(args):
+        return 2
+    strict = bool(getattr(args, "strict", False))
+    try:
+        evaluated = evaluate_project(args.input, verify_hash=strict, strict_style=strict)
+    except (ProjectError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    for msg in evaluated.warnings:
+        print(f"WARNING: {msg}", file=sys.stderr)
+    pres = evaluated.presentation
+    display = pres["display"]
+    with tempfile.TemporaryDirectory(prefix="atmos_project_") as tmpdir:
+        paths = write_evaluated_inputs(evaluated, tmpdir)
+        ns = argparse.Namespace(**vars(args))
+        ns.input = paths["structure"]
+        if ns.out is None and getattr(ns, "save_blend", None) is None:
+            ns.out = evaluated.project_path.with_name(f"{project_stem(evaluated.project_path)}.png")
+        if ns.style is None:
+            ns.style = str(paths["style"])
+        if ns.view is None:
+            ns.view = str(paths["view"]) if "view" in paths else "iso"
+        if ns.samples is None:
+            ns.samples = pres["render"].get("samples")
+        if ns.dpi is None and getattr(ns, "_inferred_dpi", None) is None:
+            ns.dpi = pres["render"].get("dpi")
+        if ns.radius_scale is None:
+            ns.radius_scale = float(display["radius_scale"])
+        if ns.bonds is None and display["bonds"] != "style":
+            ns.bonds = display["bonds"]
+        if ns.bond_color is None and display["bond_color"] != "style":
+            ns.bond_color = display["bond_color"]
+        if getattr(ns, "polyhedra", None) is None and not display["polyhedra"]:
+            ns.polyhedra = "none"
+        ns.no_cell = bool(ns.no_cell) or not display["show_cell"]
+        save_bg = str(pres["save_bg"])
+        if ns.background is None and save_bg != "image":
+            ns.background = save_bg
+        overlays = pres["overlays"]
+        ns.project_overlays = {
+            "scale_bar": overlays["scale_bar"],
+            "axes": overlays["axes"],
+            "labels": overlays["labels"],
+            "dark_backdrop": pres["backdrop"] != "white",
+        }
+        return cmd_render(ns)
+
+
 def cmd_render(args: argparse.Namespace) -> int:
+    from atmos_studio.core.project import is_project_path
+
+    if is_project_path(args.input):
+        return _render_project(args)
+    if getattr(args, "style", None) is None:
+        args.style = "default"
+    if getattr(args, "view", None) is None:
+        args.view = "iso"
+    if getattr(args, "radius_scale", None) is None:
+        args.radius_scale = 1.0
     raw_res = getattr(args, "resolution", None)
     if isinstance(raw_res, (list, tuple)) and len(raw_res) == 2 and all(isinstance(v, int) for v in raw_res):
         resolved_res: tuple[int, int] | None = (int(raw_res[0]), int(raw_res[1]))
@@ -688,6 +825,11 @@ def cmd_render(args: argparse.Namespace) -> int:
 
             syms = list(payload.get("symbols", []))
             n_at = len(syms)
+            from atmos_studio.elements import resolve_per_atom_override
+
+            def _expand_per_atom_list(raw_ov: Any) -> list[str]:
+                return [str(resolve_per_atom_override(raw_ov, i, n_at) or "") for i in range(n_at)]
+
             if atom_color_specs:
                 by_el, by_idx = parse_atom_spec_assignments(atom_color_specs, num_atoms=n_at)
                 if by_el:
@@ -695,9 +837,7 @@ def cmd_render(args: argparse.Namespace) -> int:
                     elem_cols.update(by_el)
                     style_dirty = True
                 if by_idx:
-                    cur_ac = list(payload.get("atom_colors") or [""] * n_at)
-                    if len(cur_ac) != n_at:
-                        cur_ac = [""] * n_at
+                    cur_ac = _expand_per_atom_list(payload.get("atom_colors"))
                     for idx_k, val_c in by_idx.items():
                         cur_ac[idx_k] = val_c
                     payload["atom_colors"] = cur_ac
@@ -710,18 +850,14 @@ def cmd_render(args: argparse.Namespace) -> int:
                         by_el_mat[el_k] = val_m.lower()
                     style_dirty = True
                 if by_idx:
-                    cur_am = list(payload.get("atom_materials") or [""] * n_at)
-                    if len(cur_am) != n_at:
-                        cur_am = [""] * n_at
+                    cur_am = _expand_per_atom_list(payload.get("atom_materials"))
                     for idx_k, val_m in by_idx.items():
                         cur_am[idx_k] = val_m.lower()
                     payload["atom_materials"] = cur_am
                     payload_dirty = True
             if atom_style_specs:
                 by_el, by_idx = parse_atom_spec_assignments(atom_style_specs, num_atoms=n_at)
-                cur_as = list(payload.get("atom_styles") or [""] * n_at)
-                if len(cur_as) != n_at:
-                    cur_as = [""] * n_at
+                cur_as = _expand_per_atom_list(payload.get("atom_styles"))
                 for i_at, sym_at in enumerate(syms):
                     if sym_at in by_el:
                         cur_as[i_at] = normalize_atom_style_name(by_el[sym_at])
@@ -990,11 +1126,33 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     """Inspect a structure file and output formula, elements, site_labels, cell, and companion files."""
     from collections import Counter
 
+    from atmos_studio.core.project import ProjectError, evaluate_project, is_project_path
+
     in_path = args.input.expanduser().resolve()
     raw_bnd = getattr(args, "boundary", None)
     eff_bnd = tuple(float(x) for x in raw_bnd) if raw_bnd is not None else None
     want_unwrap = bool(getattr(args, "unwrap", False))
-    if (
+    project_info: dict[str, Any] | None = None
+    if is_project_path(in_path):
+        if _reject_project_expansion_flags(args):
+            return 2
+        try:
+            evaluated = evaluate_project(in_path)
+        except (ProjectError, OSError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        payload = evaluated.structure
+        project_info = {
+            "source": str(evaluated.source_path),
+            "frame_index": evaluated.frame_index,
+            "n_frames": evaluated.n_frames,
+            "pipeline_steps": len(evaluated.project["pipeline"]),
+            "pipeline_diagnostics": dict(evaluated.pipeline_diagnostics),
+            "color_by": evaluated.structure.get("color_by"),
+            "probes": len(evaluated.probes),
+            "warnings": list(evaluated.warnings),
+        }
+    elif (
         in_path.suffix.lower() == ".json"
         and all(abs(float(x) - 1.0) <= 1e-9 for x in args.replicate)
         and eff_bnd is None
@@ -1059,9 +1217,11 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         "z_min": round(min(zs), 4) if zs else 0.0,
         "z_max": round(max(zs), 4) if zs else 0.0,
         "volumetric": payload.get("volumetric"),
-        "companion_style": str(comp_style) if comp_style.is_file() else None,
-        "companion_view": str(comp_view) if comp_view.is_file() else None,
+        "companion_style": str(comp_style) if project_info is None and comp_style.is_file() else None,
+        "companion_view": str(comp_view) if project_info is None and comp_view.is_file() else None,
     }
+    if project_info is not None:
+        info["project"] = project_info
     if getattr(args, "check", False):
         from atmos_studio.core.diagnostics import diagnose_structure
 
@@ -1089,6 +1249,13 @@ def cmd_inspect(args: argparse.Namespace) -> int:
             )
         if info["companion_style"] or info["companion_view"]:
             print(f"  companions: style={info['companion_style']} view={info['companion_view']}")
+        if project_info is not None:
+            print(
+                f"  project: source={project_info['source']} frame={project_info['frame_index']}/{project_info['n_frames']} "
+                f"pipeline={project_info['pipeline_steps']} step(s) probes={project_info['probes']}"
+            )
+            for msg in project_info["warnings"]:
+                print(f"  WARNING: {msg}")
         diag = info.get("diagnostics")
         if isinstance(diag, dict):
             print(f"  diagnostics: status={diag['status']} class={diag['system_class']} issues={len(diag.get('issues', []))}")
@@ -1121,18 +1288,38 @@ def cmd_look(args: argparse.Namespace) -> int:
                 print(f"ERROR: invalid --focus atom index {tok_s!r} (expected integer or lo-hi range)", file=sys.stderr)
                 return 2
 
+    common = {
+        "auto_style": not bool(getattr(args, "no_auto", False)),
+        "check": not bool(getattr(args, "no_check", False)),
+        "layout": str(getattr(args, "layout", "2x2")),
+        "size": int(getattr(args, "size", 768)),
+        "view": str(getattr(args, "view", "iso")),
+        "focus_atoms": focus_list,
+        "style_path": getattr(args, "style", None),
+        "save_style": getattr(args, "save_style", None),
+        "save_view": getattr(args, "save_view", None),
+    }
+    from atmos_studio.core.project import ProjectError, is_project_path, look_project
+
+    if is_project_path(args.input):
+        if _reject_project_expansion_flags(args):
+            return 2
+        if getattr(args, "sync_gui", False):
+            print("ERROR: --sync-gui cannot be combined with a project; open the project in the GUI instead.", file=sys.stderr)
+            return 2
+        try:
+            res = look_project(args.input, out_png=args.out, **common)
+        except (ProjectError, OSError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        for msg in res["project"]["warnings"]:
+            print(f"WARNING: {msg}", file=sys.stderr)
+        return _print_look_result(res, as_json=bool(getattr(args, "json", False)))
+
     res = run_look(
         args.input,
         out_png=args.out,
-        auto_style=not bool(getattr(args, "no_auto", False)),
-        check=not bool(getattr(args, "no_check", False)),
-        layout=str(getattr(args, "layout", "2x2")),
-        size=int(getattr(args, "size", 768)),
-        view=str(getattr(args, "view", "iso")),
-        focus_atoms=focus_list,
-        style_path=getattr(args, "style", None),
-        save_style=getattr(args, "save_style", None),
-        save_view=getattr(args, "save_view", None),
+        **common,
         replicate=tuple(getattr(args, "replicate", [1, 1, 1])),
         boundary=tuple(float(x) for x in args.boundary) if getattr(args, "boundary", None) is not None else None,
         index=getattr(args, "index", "-1"),
@@ -1143,7 +1330,11 @@ def cmd_look(args: argparse.Namespace) -> int:
         unwrap=bool(getattr(args, "unwrap", False)),
         sync_gui=bool(getattr(args, "sync_gui", False)),
     )
-    if getattr(args, "json", False):
+    return _print_look_result(res, as_json=bool(getattr(args, "json", False)))
+
+
+def _print_look_result(res: dict[str, Any], *, as_json: bool) -> int:
+    if as_json:
         print(json.dumps(res, separators=(",", ":")))
     else:
         diag = res.get("diagnostics") or {}
@@ -1207,8 +1398,13 @@ def cmd_validate(args: argparse.Namespace) -> int:
         else:
             expanded_paths.append(Path(raw_str))
 
+    from atmos_studio.core.project import is_project_path
+
     failures = 0
     for file_path in expanded_paths:
+        if kind == "project" or (kind == "auto" and is_project_path(file_path)):
+            failures += 0 if _validate_project_file(file_path, strict=bool(getattr(args, "strict", False))) else 1
+            continue
         try:
             validate_file(file_path, kind=kind, upgrade=eff_upgrade)
             print(f"OK: {file_path}")
@@ -1216,6 +1412,25 @@ def cmd_validate(args: argparse.Namespace) -> int:
             print(f"ERROR: {file_path}: {exc}", file=sys.stderr)
             failures += 1
     return 1 if failures else 0
+
+
+def _validate_project_file(path: Path, *, strict: bool) -> bool:
+    """Check a project manifest, its source file (fingerprint, SHA-256) and its style; print the outcome."""
+    from atmos_studio.core.project import check_project
+
+    try:
+        project, src_path, frames, warnings = check_project(path, strict=strict)
+    except (ValueError, OSError) as exc:  # ProjectError is a ValueError; unreadable sources raise either
+        print(f"ERROR: {path}: {exc}", file=sys.stderr)
+        return False
+    for msg in warnings:
+        print(f"WARNING: {path}: {msg}", file=sys.stderr)
+    fp = project["source"].get("fingerprint") or {}
+    print(
+        f"OK: {path} (project -> {src_path.name}, {len(frames)} frame(s), "
+        f"{fp.get('n_atoms', '?')} atoms {fp.get('formula', '')}, {len(project['pipeline'])} pipeline step(s))"
+    )
+    return True
 
 
 def _stage_addon_bundle(target_dir: Path) -> None:
@@ -2811,9 +3026,22 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_ren = sub.add_parser("render", help="Convert structure and render headlessly in Blender")
-    p_ren.add_argument("input", type=Path, help="Input structure file or neutral JSON")
-    p_ren.add_argument("--style", default="default", help="Style name (in styles/) or path to style JSON")
-    p_ren.add_argument("--view", default="iso", help="View preset (iso, side-oblique, a, b, c) or view.json")
+    p_ren.add_argument("input", type=Path, help="Input structure file, neutral JSON or .atmos.json project")
+    p_ren.add_argument(
+        "--style",
+        default=None,
+        help="Style name (in styles/) or path to style JSON (default: 'default', or the project's style)",
+    )
+    p_ren.add_argument(
+        "--view",
+        default=None,
+        help="View preset (iso, side-oblique, a, b, c) or view.json (default: 'iso', or the project's view)",
+    )
+    p_ren.add_argument(
+        "--strict",
+        action="store_true",
+        help="Projects only: fail when the source file or referenced style changed since the project was saved",
+    )
     p_ren.add_argument("--out", "-o", type=Path, default=None, help="Output PNG path")
     p_ren.add_argument("--save-blend", type=Path, default=None, help="Save Blender .blend scene")
     p_ren.add_argument("--replicate", nargs=3, type=float, default=[1.0, 1.0, 1.0], metavar=("NX", "NY", "NZ"), help="Supercell repeat along a, b, c (supports decimals, e.g. 1.5 1.5 1)")
@@ -2831,12 +3059,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--samples", type=int, default=None, help="Override Cycles samples")
     p_ren.add_argument("--bonds", choices=["table", "auto", "none"], default=None)
     p_ren.add_argument("--bond-color", choices=["style", "single", "bicolor"], default=None)
-    p_ren.add_argument("--radius-scale", type=float, default=1.0, help="Scale factor for atom sphere radii")
+    p_ren.add_argument("--radius-scale", type=float, default=None, help="Scale factor for atom sphere radii (default: 1.0)")
     p_ren.add_argument("--no-cell", action="store_true", help="Hide periodic cell wireframe")
     p_ren.add_argument(
         "--polyhedra",
         choices=["style", "auto", "none"],
-        default="style",
+        default=None,
         help="Coordination polyhedra mode (style: follow style.json, auto: detect automatically, none: disable)",
     )
     p_ren.add_argument(
@@ -3194,11 +3422,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_sty = sub.add_parser("styles", help="List available built-in styles")
     p_sty.set_defaults(func=cmd_styles)
 
-    p_val = sub.add_parser("validate", help="Validate style.json or view.json files against v1.0 schemas")
-    p_val.add_argument("files", nargs="+", help="Style/view JSON file paths (or glob patterns)")
-    p_val.add_argument("--kind", choices=["auto", "style", "view"], default="auto", help="Schema kind (default: auto)")
+    p_val = sub.add_parser("validate", help="Validate style.json, view.json or .atmos.json project files")
+    p_val.add_argument("files", nargs="+", help="Style/view/project JSON file paths (or glob patterns)")
+    p_val.add_argument("--kind", choices=["auto", "style", "view", "project"], default="auto", help="Schema kind (default: auto)")
     p_val.add_argument("--upgrade", action="store_true", help="Upgrade legacy v0.1/v1/unversioned dicts in memory before validating")
-    p_val.add_argument("--strict", action="store_true", help="Require strict v1.0 schema_version and canonical keys (default)")
+    p_val.add_argument(
+        "--strict",
+        action="store_true",
+        help="Require strict v1.0 schema_version and canonical keys (default); for projects, also fail on SHA-256 changes",
+    )
     p_val.set_defaults(func=cmd_validate)
 
     p_inst = sub.add_parser("install-addon", help="Install the GUI N-panel addon into Blender")
@@ -3311,7 +3543,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "render" and args.out is None and args.save_blend is None:
-        parser.error("render requires at least --out or --save-blend")
+        from atmos_studio.core.project import is_project_path
+
+        if not is_project_path(args.input):
+            parser.error("render requires at least --out or --save-blend")
     return int(args.func(args))
 
 

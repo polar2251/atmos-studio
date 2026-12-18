@@ -105,6 +105,7 @@ from atmos_studio.qt_gui.ui_builders import (
 from atmos_studio.core.document import Document
 from atmos_studio.qt_gui.agent_controller import AgentControllerMixin
 from atmos_studio.qt_gui.drawer_controller import DataDrawerControllerMixin
+from atmos_studio.qt_gui.project_controller import ProjectControllerMixin
 from atmos_studio.qt_gui.scene_controller import SceneControllerMixin
 from atmos_studio.qt_gui.spatial_ux import SpatialUxMixin
 
@@ -328,6 +329,7 @@ class AtomicStudioQtWindow(
     StateHistoryMixin,
     SpatialUxMixin,
     DataDrawerControllerMixin,
+    ProjectControllerMixin,
     QMainWindow,
 ):
     """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""
@@ -667,6 +669,8 @@ class AtomicStudioQtWindow(
         _add_shortcut("Ctrl+R", self._on_render)
         _add_shortcut("Ctrl+C", self._on_shortcut_copy)
         _add_shortcut("Ctrl+Shift+E", self._on_export_structure)
+        _add_shortcut("Ctrl+S", self.save_project)
+        _add_shortcut("Ctrl+Shift+S", self.save_project_as)
         _add_shortcut("Ctrl+K", self.open_command_palette)
         _add_shortcut("Ctrl+Shift+P", self.open_command_palette)
         _add_shortcut("Ctrl+\\", lambda: self.toggle_inspector(animate=True))
@@ -938,7 +942,7 @@ class AtomicStudioQtWindow(
                 app.removeEventFilter(self)
             except Exception:
                 pass
-        for tmr_attr in ("_key_preview_timer", "_inspect_debounce", "_iso_reextract_timer", "_traj_play_timer", "_inspector_anim", "_tab_fade_anim", "_live_sync_timer"):
+        for tmr_attr in ("_key_preview_timer", "_inspect_debounce", "_iso_reextract_timer", "_traj_play_timer", "_inspector_anim", "_tab_fade_anim", "_live_sync_timer", "_bridge_timer"):
             tmr = getattr(self, tmr_attr, None)
             if tmr is not None:
                 try:

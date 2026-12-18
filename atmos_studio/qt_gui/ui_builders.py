@@ -2562,6 +2562,10 @@ class UiBuildersMixin:
         self._doc_menu.addMenu(self._recent_menu)
         self._doc_menu.addMenu(self._examples_menu)
         self._doc_menu.addSeparator()
+        self._act_save_project = self._doc_menu.addAction("Save Project (.atmos.json)\tCtrl+S", self.save_project)
+        self._act_save_project.setToolTip("Save source, pipeline, probes, color-by and the look as a portable .atmos.json project")
+        self._doc_menu.addAction("Save Project As...\tCtrl+Shift+S", self.save_project_as)
+        self._doc_menu.addSeparator()
         self._act_export_structure = self._doc_menu.addAction(
             "Export Structure...\tCtrl+Shift+E", self._on_export_structure
         )
@@ -2706,6 +2710,8 @@ class UiBuildersMixin:
         self._more_menu = QMenu(self.btn_more)
         self._more_menu.addAction("Fit View\tR", self._on_fit_view)
         self._more_menu.addAction("Command Palette...\tCtrl+K", self.open_command_palette)
+        self._more_menu.addAction("Save Project (.atmos.json)\tCtrl+S", self.save_project)
+        self._more_menu.addAction("Save Project As...\tCtrl+Shift+S", self.save_project_as)
         self._more_menu.addAction("Research Profile & Memory...", self._show_research_profile_dialog)
         self._more_menu.addAction("Studio Agent Log...", self._show_agent_log_dialog)
         self._more_menu.addSeparator()
@@ -5689,6 +5695,8 @@ class UiBuildersMixin:
             {"id": "cam_a_star", "label": "Camera Preset: Along a* (reciprocal)", "category": "Camera", "shortcut": "", "keywords": "astar a* reciprocal bc plane normal crystallographic", "callback": lambda: self._pick_view_preset("a*")},
             {"id": "cam_b_star", "label": "Camera Preset: Along b* (reciprocal)", "category": "Camera", "shortcut": "", "keywords": "bstar b* reciprocal ac plane normal crystallographic", "callback": lambda: self._pick_view_preset("b*")},
             {"id": "cam_c_star", "label": "Camera Preset: Along c* (reciprocal)", "category": "Camera", "shortcut": "", "keywords": "cstar c* reciprocal ab plane normal surface slab crystallographic", "callback": lambda: self._pick_view_preset("c*")},
+            {"id": "save_project", "label": "Save Project (.atmos.json)", "category": "File", "shortcut": "Ctrl+S", "keywords": "save project manifest atmos json pipeline probes reproducible headless", "callback": self.save_project},
+            {"id": "save_project_as", "label": "Save Project As...", "category": "File", "shortcut": "Ctrl+Shift+S", "keywords": "save as project manifest atmos json copy", "callback": self.save_project_as},
             {"id": "export_structure", "label": "Export Structure (POSCAR / CIF / EXTXYZ / XYZ / LAMMPS)...", "category": "File", "shortcut": "Ctrl+Shift+E", "keywords": "save write export poscar vasp cif extxyz xyz lammps data frame", "callback": self._on_export_structure},
             {"id": "toggle_data_drawer", "label": "Toggle Data Drawer (Atoms / Probes)", "category": "View", "shortcut": "Ctrl+J", "keywords": "table spreadsheet atoms probes measurements distance angle filter csv", "callback": self.toggle_data_drawer},
             {"id": "save_bm1", "label": "Save Camera Bookmark 1", "category": "Bookmark", "shortcut": "Shift+1", "keywords": "camera save slot 1", "callback": lambda: self.save_camera_bookmark(1)},
@@ -5751,7 +5759,8 @@ class UiBuildersMixin:
             "  • F: Focus camera on selection (fit all if nothing selected)\n"
             "  • Ctrl+A / Ctrl+I: Select all / Invert selection\n"
             "  • Arrow Keys / Shift+Arrow: Orbit 5° / Pan camera\n"
-            "  • Ctrl+O: Open structure file\n"
+            "  • Ctrl+O: Open structure file or .atmos.json project\n"
+            "  • Ctrl+S / Ctrl+Shift+S: Save project / Save project as (.atmos.json)\n"
             "  • Ctrl+Shift+E: Export structure (POSCAR / CIF / EXTXYZ / XYZ / LAMMPS data)\n"
             "  • Ctrl+K / Ctrl+Shift+P: Command Palette\n"
             "  • Ctrl+J: Toggle data drawer (Atoms table / live Probes)\n"

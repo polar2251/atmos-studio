@@ -130,6 +130,8 @@ class DataDrawerControllerMixin:
         drawer = getattr(self, "data_drawer", None)
         if drawer is not None and drawer.isVisibleTo(self):
             drawer.schedule_refresh(playing=self._is_trajectory_playing())
+        if hasattr(self, "_schedule_bridge_publish"):
+            self._schedule_bridge_publish()
 
     def _apply_drawer_selection(self, atoms: list[int]) -> None:
         n = len(self._structure_cache.get("symbols", [])) if self._structure_cache is not None else 0

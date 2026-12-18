@@ -3,6 +3,7 @@
 Provides:
 - Compact ~30-token ``@sel`` selection anchors for inline ``Ctrl+K`` commands
 - Compact ~40-token reverse spatial feedback (``~/.atmos/spatial_selection.json``)
+- Per-document bridge state (``~/.atmos/bridge/<doc_id>.json``, ``atmos.bridge.v2``)
 - Three schema-v1.0-valid visual variant presets (A: Studio, B: Publication, C: Spotlight)
 - Scene diff atom-index detector for 3D Ghost Diff overlays
 """
@@ -11,8 +12,11 @@ from __future__ import annotations
 
 from collections import Counter
 import copy
+import hashlib
 import json
+import os
 from pathlib import Path
+import re
 import time
 from typing import Any, Sequence
 
@@ -213,6 +217,138 @@ def read_spatial_selection(*, target_path: Path | None = None) -> dict[str, Any]
         return loaded if isinstance(loaded, dict) else None
     except Exception:
         return None
+
+
+# ---- Per-document bridge (v2): ~/.atmos/bridge/<doc_id>.json ----
+
+BRIDGE_SCHEMA_VERSION = "atmos.bridge.v2"
+_PROJECT_SUFFIX = ".atmos.json"
+
+
+def bridge_dir() -> Path:
+    """Directory holding one GUI -> agent bridge file per open document."""
+    return Path.home() / ".atmos" / "bridge"
+
+
+def _normalized_path_text(path: str | Path) -> str:
+    return os.path.normcase(str(Path(path).expanduser().resolve()))
+
+
+def doc_id_for_path(path: str | Path) -> str:
+    """Stable, filesystem-safe document id: sanitized stem + 8 hex digits of the absolute path hash.
+
+    ``C:/runs/01_Pt111.atmos.json`` -> ``01_pt111_1a2b3c4d``.
+    """
+    p = Path(path).expanduser()
+    name = p.name
+    stem = name[: -len(_PROJECT_SUFFIX)] if name.lower().endswith(_PROJECT_SUFFIX) else Path(name).stem
+    slug = re.sub(r"[^a-z0-9_-]+", "_", stem.lower()).strip("_-")[:48] or "structure"
+    digest = hashlib.sha256(_normalized_path_text(p).encode("utf-8")).hexdigest()[:8]
+    return f"{slug}_{digest}"
+
+
+def bridge_file_path(doc_id: str, *, root: Path | None = None) -> Path:
+    """``~/.atmos/bridge/<doc_id>.json`` (``doc_id`` must come from :func:`doc_id_for_path`)."""
+    if not re.fullmatch(r"[a-z0-9_-]{1,64}", str(doc_id)):
+        raise ValueError(f"Invalid bridge doc_id {doc_id!r}")
+    return (Path(root) if root is not None else bridge_dir()) / f"{doc_id}.json"
+
+
+def write_bridge_v2_state(
+    *,
+    source_path: str | Path,
+    manifest_path: str | Path | None = None,
+    sha256: str | None = None,
+    fingerprint: dict[str, Any] | None = None,
+    frame_index: int = 0,
+    selected_indices: Sequence[int] = (),
+    selected_uids: Sequence[Any] = (),
+    probes: Sequence[dict[str, Any]] = (),
+    pipeline_len: int = 0,
+    root: Path | None = None,
+) -> Path:
+    """Atomically publish the GUI state of one document for agents (CLI / MCP) to read.
+
+    The document is identified by its project manifest when one is open, else by its source file.
+    """
+    src = Path(source_path).expanduser().resolve()
+    manifest = Path(manifest_path).expanduser().resolve() if manifest_path else None
+    doc_id = doc_id_for_path(manifest if manifest is not None else src)
+    payload: dict[str, Any] = {
+        "schema_version": BRIDGE_SCHEMA_VERSION,
+        "doc_id": doc_id,
+        "manifest_path": str(manifest) if manifest is not None else None,
+        "source_path": str(src),
+        "sha256": sha256,
+        "fingerprint": dict(fingerprint) if fingerprint else None,
+        "frame_index": int(frame_index),
+        "selected_indices": [int(i) for i in selected_indices],
+        "selected_uids": [[int(u), [int(s) for s in shift]] for u, shift in selected_uids],
+        "probes": [dict(p) for p in probes],
+        "pipeline_len": int(pipeline_len),
+        "updated_at": time.time(),
+    }
+    target = bridge_file_path(doc_id, root=root)
+    atomic_write_json(target, payload)
+    return target
+
+
+def _read_bridge_file(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or data.get("schema_version") != BRIDGE_SCHEMA_VERSION:
+        return None
+    return data
+
+
+def load_bridge_v2_state(
+    target_path: str | Path,
+    *,
+    expected_fingerprint: dict[str, Any] | None = None,
+    expected_sha256: str | None = None,
+    root: Path | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Bridge state for ``target_path`` (a project manifest or a source file) as ``(state, error)``.
+
+    Looks up ``<doc_id>.json`` for the path itself, then any bridge file whose ``manifest_path`` or
+    ``source_path`` is that path (newest first). Returns ``(None, None)`` when no bridge file exists;
+    ``(None, message)`` when one exists but was written for a different structure (fingerprint or
+    SHA-256 mismatch), so callers never silently use another structure's selection.
+    """
+    want = _normalized_path_text(target_path)
+    base = Path(root) if root is not None else bridge_dir()
+    candidates: list[dict[str, Any]] = []
+    direct = _read_bridge_file(bridge_file_path(doc_id_for_path(target_path), root=root))
+    if direct is not None:
+        candidates.append(direct)
+    elif base.is_dir():
+        for fp in base.glob("*.json"):
+            data = _read_bridge_file(fp)
+            if data is None:
+                continue
+            paths = [data.get("manifest_path"), data.get("source_path")]
+            if any(p and _normalized_path_text(p) == want for p in paths):
+                candidates.append(data)
+        candidates.sort(key=lambda d: float(d.get("updated_at") or 0.0), reverse=True)
+    if not candidates:
+        return None, None
+    state = candidates[0]
+    if expected_fingerprint:
+        have = state.get("fingerprint")
+        if have and dict(have) != dict(expected_fingerprint):
+            return None, (
+                f"Bridge state {state.get('doc_id')} is for a different structure: expected "
+                f"{expected_fingerprint.get('n_atoms')} atoms {expected_fingerprint.get('formula')}, bridge has "
+                f"{have.get('n_atoms')} atoms {have.get('formula')}"
+            )
+    if expected_sha256 and state.get("sha256") and str(state["sha256"]).lower() != str(expected_sha256).lower():
+        return None, (
+            f"Bridge state {state.get('doc_id')} was written for another version of the source file "
+            f"(SHA-256 {str(state['sha256'])[:12]}... != {str(expected_sha256)[:12]}...)"
+        )
+    return state, None
 
 
 _OXIDE_ANIONS: frozenset[str] = frozenset({"O", "S", "Se", "N", "F", "Cl"})
