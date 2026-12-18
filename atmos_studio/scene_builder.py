@@ -46,6 +46,7 @@ if __package__:
         resolve_per_atom_override,
         resolve_atom_color_source,
         resolve_style_light_sources,
+        structure_color_by_colors,
         structure_colors_override_site,
     )
 else:
@@ -65,6 +66,7 @@ else:
     resolve_per_atom_override = _elements_mod.resolve_per_atom_override
     resolve_style_light_sources = _elements_mod.resolve_style_light_sources
     structure_colors_override_site = _elements_mod.structure_colors_override_site
+    structure_color_by_colors = _elements_mod.structure_color_by_colors
     resolve_atom_color_source = _elements_mod.resolve_atom_color_source
 
 if __package__:
@@ -216,8 +218,16 @@ def make_material(
     emission_strength: float = 0.0,
     ior: float | None = None,
     transmission_weight: float = 0.0,
+    color_attribute: str | None = None,
+    use_object_color: bool = False,
 ) -> bpy.types.Material:
-    """Create a Principled BSDF material with optional metallic, SSS, clearcoat, IOR, and AO shading."""
+    """Create a Principled BSDF material with optional metallic, SSS, clearcoat, IOR, and AO shading.
+
+    ``color_attribute`` drives the base color from a per-instance ``INSTANCER`` attribute (linear RGBA,
+    e.g. ``atom_rgba`` on Geometry Nodes points) instead of the constant ``hex_color``.
+    ``use_object_color`` drives the base color from ``ShaderNodeObjectInfo -> Color`` (per-object
+    ``obj.color`` in linear RGBA) so many colored bond cylinders can share one material.
+    """
     mat = bpy.data.materials.new(name)
     if mat.node_tree is None and hasattr(mat, "use_nodes"):
         mat.use_nodes = True
@@ -228,18 +238,31 @@ def make_material(
         out = nt.nodes.get("Material Output") or nt.nodes.new("ShaderNodeOutputMaterial")
         nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     rgba = srgb_hex_to_linear_rgba(hex_color)
+    attr_color = None
+    if color_attribute:
+        attr_node = nt.nodes.new("ShaderNodeAttribute")
+        attr_node.attribute_type = "INSTANCER"
+        attr_node.attribute_name = str(color_attribute)
+        attr_color = attr_node.outputs["Color"]
+    elif use_object_color:
+        oi_node = nt.nodes.new("ShaderNodeObjectInfo")
+        attr_color = oi_node.outputs["Color"]
 
     if ao_factor > 0.0:
         ao_node = nt.nodes.new("ShaderNodeAmbientOcclusion")
         ao_node.samples = 2
         ao_node.inputs["Distance"].default_value = float(ao_distance)
         ao_node.inputs["Color"].default_value = rgba
+        if attr_color is not None:
+            nt.links.new(attr_color, ao_node.inputs["Color"])
         try:
             mix = nt.nodes.new("ShaderNodeMix")
             mix.data_type = "RGBA"
             mix.blend_type = "MULTIPLY"
             mix.inputs[0].default_value = float(ao_factor)
             mix.inputs[6].default_value = rgba
+            if attr_color is not None:
+                nt.links.new(attr_color, mix.inputs[6])
             nt.links.new(ao_node.outputs["Color"], mix.inputs[7])
             nt.links.new(mix.outputs[2], bsdf.inputs["Base Color"])
         except Exception:
@@ -247,10 +270,14 @@ def make_material(
             mix_rgb.blend_type = "MULTIPLY"
             mix_rgb.inputs["Fac"].default_value = float(ao_factor)
             mix_rgb.inputs["Color1"].default_value = rgba
+            if attr_color is not None:
+                nt.links.new(attr_color, mix_rgb.inputs["Color1"])
             nt.links.new(ao_node.outputs["Color"], mix_rgb.inputs["Color2"])
             nt.links.new(mix_rgb.outputs["Color"], bsdf.inputs["Base Color"])
     else:
         bsdf.inputs["Base Color"].default_value = rgba
+        if attr_color is not None:
+            nt.links.new(attr_color, bsdf.inputs["Base Color"])
 
     bsdf.inputs["Roughness"].default_value = float(roughness)
     if "Metallic" in bsdf.inputs:
@@ -1530,24 +1557,41 @@ def setup_lighting(
             )
 
 
+GN_COLOR_ATTRIBUTE = "atom_rgba"
+GN_RADIUS_ATTRIBUTE = "atom_radius"
+
+
 def _create_geonodes_atom_instancer(
     group_name: str,
     proto_mesh: bpy.types.Mesh,
     coords: list[Vector],
     col: bpy.types.Collection,
-) -> None:
-    """Create a Geometry Nodes InstanceOnPoints host object for large atom counts."""
+    *,
+    rgba: list[tuple[float, float, float, float]],
+    radii: list[float],
+) -> bpy.types.Object:
+    """Instance a unit-sphere ``proto_mesh`` on points carrying per-point ``atom_rgba``/``atom_radius``.
+
+    ``atom_rgba`` (linear ``FLOAT_COLOR``) is read by the proto material through an ``INSTANCER``
+    Attribute node and ``atom_radius`` (``FLOAT``) drives Instance on Points ``Scale``, so one host
+    object and one material serve any number of distinct atom colors and radii.
+    """
     import numpy as np
 
+    n_pts = len(coords)
     proto_obj = bpy.data.objects.new(f"gn_proto_{group_name}", proto_mesh)
     proto_obj.hide_viewport = True
     proto_obj.hide_render = True
     col.objects.link(proto_obj)
 
     pts_mesh = bpy.data.meshes.new(f"gn_pts_{group_name}")
-    pts_mesh.vertices.add(len(coords))
+    pts_mesh.vertices.add(n_pts)
     flat_co = np.asarray([(float(v.x), float(v.y), float(v.z)) for v in coords], dtype=np.float32).ravel()
     pts_mesh.vertices.foreach_set("co", flat_co)
+    col_attr = pts_mesh.attributes.new(name=GN_COLOR_ATTRIBUTE, type="FLOAT_COLOR", domain="POINT")
+    col_attr.data.foreach_set("color", np.asarray(rgba, dtype=np.float32).reshape(-1))
+    rad_attr = pts_mesh.attributes.new(name=GN_RADIUS_ATTRIBUTE, type="FLOAT", domain="POINT")
+    rad_attr.data.foreach_set("value", np.asarray(radii, dtype=np.float32).reshape(-1))
     pts_mesh.update()
 
     host_obj = bpy.data.objects.new(f"gn_atoms_{group_name}", pts_mesh)
@@ -1565,11 +1609,16 @@ def _create_geonodes_atom_instancer(
     n_out = ng.nodes.new("NodeGroupOutput")
     n_obj = ng.nodes.new("GeometryNodeObjectInfo")
     n_obj.inputs["Object"].default_value = proto_obj
+    n_rad = ng.nodes.new("GeometryNodeInputNamedAttribute")
+    n_rad.data_type = "FLOAT"
+    n_rad.inputs["Name"].default_value = GN_RADIUS_ATTRIBUTE
     n_inst = ng.nodes.new("GeometryNodeInstanceOnPoints")
     ng.links.new(n_in.outputs["Geometry"], n_inst.inputs["Points"])
     ng.links.new(n_obj.outputs["Geometry"], n_inst.inputs["Instance"])
+    ng.links.new(n_rad.outputs["Attribute"], n_inst.inputs["Scale"])
     ng.links.new(n_inst.outputs["Instances"], n_out.inputs["Geometry"])
     mod.node_group = ng
+    return host_obj
 
 
 def build_scene(
@@ -1648,6 +1697,7 @@ def build_scene(
     atom_mat_overrides: list[Any] = []
     atom_style_overrides: list[str] = []
     analysis_cols = use_custom_cols and structure_colors_override_site(structure)
+    color_by_cols = structure_color_by_colors(structure)
     for i, sym in enumerate(symbols):
         sl = site_labels[i]
         col_src = resolve_atom_color_source(
@@ -1658,6 +1708,7 @@ def build_scene(
             site_colors=site_colors_cfg,
             analysis_colors=analysis_cols,
             n_atoms=n_atoms,
+            color_by_colors=color_by_cols,
         )
         atom_colors.append(col_src if col_src is not None else resolve_element_color(sym, style, sl or None))
         atom_mat_overrides.append(resolve_per_atom_override(raw_atom_mats, i, n_atoms))
@@ -1677,50 +1728,56 @@ def build_scene(
     ]
     has_any_mat_override = any(bool(m) for m in atom_mat_overrides)
 
+    # Per-color materials / proto spheres are created on demand: the per-object path (and bonds that
+    # reuse atom materials) need them, while the Geometry Nodes path shares one material per finish.
     proto_meshes: dict[tuple[str, float, float, str, tuple[tuple[str, float], ...]], bpy.types.Mesh] = {}
     elem_materials: dict[tuple[str, float, str, tuple[tuple[str, float], ...]], bpy.types.Material] = {}
     mat_variant_idx: dict[tuple[str, float, str], int] = {}
-    for sym, a_raw, col_h, mat_sig, kw in zip(symbols, alphas, atom_colors, atom_mat_sigs, atom_mat_kwargs_list):
-        a_val = round(a_raw, 3)
+
+    def _atom_material(i: int) -> bpy.types.Material:
+        sym, a_val, col_h, mat_sig = symbols[i], round(alphas[i], 3), atom_colors[i], atom_mat_sigs[i]
         mkey = (sym, a_val, col_h, mat_sig)
-        if mkey not in elem_materials:
+        mat = elem_materials.get(mkey)
+        if mat is None:
             base_k = (sym, a_val, col_h)
             v_idx = mat_variant_idx.get(base_k, 0)
             mat_variant_idx[base_k] = v_idx + 1
-            safe_col = col_h.lstrip("#")
             suffix = "" if v_idx == 0 else f"_v{v_idx}"
             mat = make_material(
-                f"mat_{sym}_{safe_col}_{int(round(a_val * 1000))}{suffix}",
+                f"mat_{sym}_{col_h.lstrip('#')}_{int(round(a_val * 1000))}{suffix}",
                 col_h,
                 alpha=a_val,
-                **kw,
+                **atom_mat_kwargs_list[i],
             )
             mat["atomic_element"] = sym
             if has_any_mat_override:
                 mat["atomic_has_override"] = 1
             elem_materials[mkey] = mat
+        return mat
 
-    atom_mat_objs: list[bpy.types.Material] = [
-        elem_materials[(sym, round(a, 3), col_h, m_sig)]
-        for sym, a, col_h, m_sig in zip(symbols, alphas, atom_colors, atom_mat_sigs)
-    ]
+    def _atom_proto(i: int) -> bpy.types.Mesh:
+        sym, a_val, col_h = symbols[i], round(alphas[i], 3), atom_colors[i]
+        rad_val = round(atom_radii[i], 4)
+        pkey = (sym, a_val, rad_val, col_h, atom_mat_sigs[i])
+        mesh = proto_meshes.get(pkey)
+        if mesh is None:
+            mesh = _create_uv_sphere_mesh(
+                name=f"proto_{sym}_{col_h.lstrip('#')}_{int(round(a_val * 1000))}_{int(round(rad_val * 10000))}_{len(proto_meshes)}",
+                radius=rad_val,
+                segments=segments,
+                ring_count=ring_count,
+                smooth=smooth,
+                mat=_atom_material(i),
+            )
+            proto_meshes[pkey] = mesh
+        return mesh
 
-    for sym, a_raw, rad_raw, col_h, mat_sig in zip(symbols, alphas, atom_radii, atom_colors, atom_mat_sigs):
-        a_val = round(a_raw, 3)
-        rad_val = round(rad_raw, 4)
-        pkey = (sym, a_val, rad_val, col_h, mat_sig)
-        if pkey in proto_meshes:
-            continue
-        mat = elem_materials[(sym, a_val, col_h, mat_sig)]
-        safe_col = col_h.lstrip("#")
-        proto_meshes[pkey] = _create_uv_sphere_mesh(
-            name=f"proto_{sym}_{safe_col}_{int(round(a_val * 1000))}_{int(round(rad_val * 10000))}_{len(proto_meshes)}",
-            radius=rad_val,
-            segments=segments,
-            ring_count=ring_count,
-            smooth=smooth,
-            mat=mat,
-        )
+    use_gn_atoms = bool(show_atoms and use_geonodes and n_atoms > 300 and hasattr(bpy.types, "GeometryNodeTree"))
+    if not use_gn_atoms:
+        for i in range(n_atoms):
+            _atom_material(i)
+        for i in range(n_atoms):
+            _atom_proto(i)
 
     resolved_lights = resolve_style_light_sources(
         symbols=symbols,
@@ -1731,43 +1788,55 @@ def build_scene(
     )
     emitter_map: dict[int, dict[str, Any]] = {int(entry["index"]): entry for entry in resolved_lights}
 
-    if show_atoms and use_geonodes and len(symbols) > 300 and hasattr(bpy.types, "GeometryNodeTree"):
-        grouped_coords: dict[tuple[Any, ...], list[Vector]] = defaultdict(list)
+    if use_gn_atoms:
+        # One host + one material per (element, alpha, finish); color & radius ride on point attributes.
+        grouped_idx: dict[tuple[Any, ...], list[int]] = defaultdict(list)
         emitter_indices: list[int] = []
-        for idx, (elem, pos, a_raw, rad_raw, col_h, m_sig) in enumerate(
-            zip(symbols, positions, alphas, atom_radii, atom_colors, atom_mat_sigs)
-        ):
-            if a_raw <= 0.005:
+        for idx in range(n_atoms):
+            if alphas[idx] <= 0.005:
                 continue
             if idx in emitter_map:
                 emitter_indices.append(idx)
                 continue
-            pkey = (elem, round(a_raw, 3), round(rad_raw, 4), col_h, m_sig)
-            grouped_coords[pkey].append(pos)
-        for g_idx, (pkey, coords) in enumerate(grouped_coords.items()):
-            elem, a_val, _, col_h, _ = pkey
-            safe_col = col_h.lstrip("#")
+            grouped_idx[(symbols[idx], round(alphas[idx], 3), atom_mat_sigs[idx])].append(idx)
+        for g_idx, ((elem, a_val, _), members) in enumerate(grouped_idx.items()):
+            first = members[0]
+            gname = f"{g_idx}_{elem}_{int(round(a_val * 1000))}"
+            g_mat = make_material(
+                f"mat_{elem}_gn{g_idx}_{int(round(a_val * 1000))}",
+                atom_colors[first],
+                alpha=a_val,
+                color_attribute=GN_COLOR_ATTRIBUTE,
+                **atom_mat_kwargs_list[first],
+            )
+            g_mat["atomic_element"] = elem
+            if has_any_mat_override:
+                g_mat["atomic_has_override"] = 1
+            unit_sphere = _create_uv_sphere_mesh(
+                name=f"proto_gn_{gname}",
+                radius=1.0,
+                segments=segments,
+                ring_count=ring_count,
+                smooth=smooth,
+                mat=g_mat,
+            )
             _create_geonodes_atom_instancer(
-                group_name=f"{g_idx}_{elem}_{safe_col}",
-                proto_mesh=proto_meshes[pkey],
-                coords=coords,
+                group_name=gname,
+                proto_mesh=unit_sphere,
+                coords=[positions[i] for i in members],
                 col=col,
+                rgba=[srgb_hex_to_linear_rgba(atom_colors[i])[:3] + (a_val,) for i in members],
+                radii=[float(atom_radii[i]) for i in members],
             )
         for idx in emitter_indices:
-            elem = symbols[idx]
-            pkey = (elem, round(alphas[idx], 3), round(atom_radii[idx], 4), atom_colors[idx], atom_mat_sigs[idx])
-            obj = bpy.data.objects.new(f"atom_{idx}_{elem}", proto_meshes[pkey])
+            obj = bpy.data.objects.new(f"atom_{idx}_{symbols[idx]}", _atom_proto(idx))
             obj.location = positions[idx]
             col.objects.link(obj)
     elif show_atoms:
-        for idx, (elem, pos, a_raw, rad_raw, col_h, m_sig) in enumerate(
-            zip(symbols, positions, alphas, atom_radii, atom_colors, atom_mat_sigs)
-        ):
+        for idx, (elem, pos, a_raw) in enumerate(zip(symbols, positions, alphas)):
             if a_raw <= 0.005:
                 continue
-            obj = bpy.data.objects.new(
-                f"atom_{idx}_{elem}", proto_meshes[(elem, round(a_raw, 3), round(rad_raw, 4), col_h, m_sig)]
-            )
+            obj = bpy.data.objects.new(f"atom_{idx}_{elem}", _atom_proto(idx))
             obj.location = pos
             col.objects.link(obj)
 
@@ -1919,6 +1988,30 @@ def build_scene(
             return bm
 
         if color_mode == "bicolor":
+            obj_bond_mats: dict[tuple[str, float, tuple[tuple[str, float], ...]], bpy.types.Material] = {}
+
+            def _get_bicolor_bond_mat(idx_a: int) -> tuple[bpy.types.Material, tuple[float, float, float, float] | None]:
+                if not use_gn_atoms:
+                    return _atom_material(idx_a), None
+                sym_a = symbols[idx_a]
+                a_val = round(alphas[idx_a], 3)
+                sig_a = atom_mat_sigs[idx_a]
+                bkey = (sym_a, a_val, sig_a)
+                bmat_s = obj_bond_mats.get(bkey)
+                if bmat_s is None:
+                    bmat_s = make_material(
+                        f"mat_bond_oi_{sym_a}_{len(obj_bond_mats)}_{int(round(a_val * 1000))}",
+                        atom_colors[idx_a],
+                        alpha=a_val,
+                        use_object_color=True,
+                        **atom_mat_kwargs_list[idx_a],
+                    )
+                    bmat_s["atomic_element"] = sym_a
+                    if has_any_mat_override:
+                        bmat_s["atomic_has_override"] = 1
+                    obj_bond_mats[bkey] = bmat_s
+                return bmat_s, srgb_hex_to_linear_rgba(atom_colors[idx_a])[:3] + (a_val,)
+
             for i, j in bond_pairs:
                 if alphas[i] <= 0.005 or alphas[j] <= 0.005:
                     continue
@@ -1927,13 +2020,14 @@ def build_scene(
                 eff_rad = pair_radii.get((ei, ej), b_rad)
                 if (ei, ej) in single_color_pairs:
                     explicit_hex = single_pair_colors.get((ei, ej))
+                    obj_col: tuple[float, float, float, float] | None = None
                     if explicit_hex:
                         bmat = _get_single_mat(explicit_hex, round(min(alphas[i], alphas[j]), 3))
                     elif ei == ej and atom_colors[i] == atom_colors[j] and atom_mat_sigs[i] == atom_mat_sigs[j]:
-                        bmat = atom_mat_objs[i]
+                        bmat, obj_col = _get_bicolor_bond_mat(i)
                     else:
                         bmat = _get_single_mat(str(bond_cfg.get("color", "#9CA3AF")), round(min(alphas[i], alphas[j]), 3))
-                    _create_cylinder_mesh(
+                    b_obj = _create_cylinder_mesh(
                         pi,
                         pj,
                         eff_rad,
@@ -1944,6 +2038,8 @@ def build_scene(
                         smooth=b_smooth,
                         proto_mesh=_get_bond_proto(bmat),
                     )
+                    if b_obj is not None and obj_col is not None:
+                        b_obj.color = obj_col
                     continue
 
                 if bicolor_split == "surface":
@@ -1952,9 +2048,9 @@ def build_scene(
                     pm = pi * (1.0 - t_split) + pj * t_split
                 else:
                     pm = (pi + pj) * 0.5
-                mat_i = atom_mat_objs[i]
-                mat_j = atom_mat_objs[j]
-                _create_cylinder_mesh(
+                mat_i, col_i = _get_bicolor_bond_mat(i)
+                mat_j, col_j = _get_bicolor_bond_mat(j)
+                obj_a = _create_cylinder_mesh(
                     pi,
                     pm,
                     eff_rad,
@@ -1965,7 +2061,9 @@ def build_scene(
                     smooth=b_smooth,
                     proto_mesh=_get_bond_proto(mat_i),
                 )
-                _create_cylinder_mesh(
+                if obj_a is not None and col_i is not None:
+                    obj_a.color = col_i
+                obj_b = _create_cylinder_mesh(
                     pm,
                     pj,
                     eff_rad,
@@ -1976,6 +2074,8 @@ def build_scene(
                     smooth=b_smooth,
                     proto_mesh=_get_bond_proto(mat_j),
                 )
+                if obj_b is not None and col_j is not None:
+                    obj_b.color = col_j
         else:
             default_bcol = str(bond_cfg.get("color", "#9CA3AF"))
             for i, j in bond_pairs:

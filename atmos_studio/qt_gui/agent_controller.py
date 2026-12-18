@@ -716,7 +716,12 @@ class AgentControllerMixin:
                 "z_depth_fade": bool(self.chk_z_depth_fade.isChecked()) if hasattr(self, "chk_z_depth_fade") else False,
                 "slice_mode": self.combo_slice_mode.currentText() if hasattr(self, "combo_slice_mode") else "none",
                 "slice_depth_pct": int(self.slider_slice_depth.value()) if hasattr(self, "slider_slice_depth") else 100,
-                "z_colormap": self.combo_z_colormap.currentText() if hasattr(self, "combo_z_colormap") else "none",
+                "z_colormap": (
+                    self.combo_z_colormap.currentText()
+                    if hasattr(self, "combo_z_colormap") and self._color_by_column() == "z"
+                    else "none"
+                ),
+                "color_by": self._color_by_state(),
                 "depth_fog": bool(self.chk_depth_fog.isChecked()) if hasattr(self, "chk_depth_fog") else False,
                 "vectors": self.combo_vectors.currentText() if hasattr(self, "combo_vectors") else "none",
                 "vector_scale": (
@@ -2153,6 +2158,11 @@ class AgentControllerMixin:
             self.combo_slice_mode,
             self.slider_slice_depth,
             self.combo_z_colormap,
+            getattr(self, "combo_color_by", self.combo_z_colormap),
+            getattr(self, "combo_color_by_scope", self.combo_z_colormap),
+            getattr(self, "chk_color_by_global", self.combo_z_colormap),
+            getattr(self, "edit_color_by_min", self.combo_z_colormap),
+            getattr(self, "edit_color_by_max", self.combo_z_colormap),
             self.combo_vectors,
             self.slider_vector_scale,
             getattr(self, "combo_vector_norm", self.combo_vectors),
@@ -2535,7 +2545,35 @@ class AgentControllerMixin:
                         self.lbl_slice_depth.setText(f"{sd_pct}%")
                         need_sync_alphas = True
                     if "z_colormap" in act and hasattr(self, "combo_z_colormap"):
-                        self._set_combo_case_insensitive(self.combo_z_colormap, str(act["z_colormap"]).strip().lower())
+                        # Legacy key: a colormap name colors by Z height, "none" turns property coloring off.
+                        self._apply_legacy_z_colormap(str(act["z_colormap"]))
+                    cb_act = act.get("color_by")
+                    if hasattr(self, "combo_color_by") and (
+                        cb_act is not None or any(k in act for k in ("color_by_colormap", "color_by_scope"))
+                    ):
+                        cb_state = self._color_by_state()
+                        col_changed = False
+                        if isinstance(cb_act, dict):
+                            cb_state.update({k: v for k, v in cb_act.items() if k in cb_state})
+                            col_changed = "column" in cb_act
+                        elif cb_act is not None:
+                            cb_state["column"] = str(cb_act).strip() or "none"
+                            col_changed = True
+                        if "color_by_colormap" in act:
+                            cb_state["cmap"] = str(act["color_by_colormap"]).strip().lower()
+                        elif col_changed and cb_state["column"].lower() != "none" and self._structure_cache is not None:
+                            try:
+                                from atmos_studio.core.color_by import DIVERGING_COLORMAPS, resolve_color_by_column
+
+                                col_info = resolve_color_by_column(self._structure_cache, cb_state["column"])
+                                cb_state["column"] = col_info.key
+                                if col_info.signed and cb_state["cmap"] not in DIVERGING_COLORMAPS:
+                                    cb_state["cmap"] = "teal_burgundy"
+                            except ValueError:
+                                pass
+                        if "color_by_scope" in act:
+                            cb_state["scope"] = str(act["color_by_scope"]).strip().lower()
+                        self._set_color_by_state(cb_state)
                     if "poly_alpha" in act and hasattr(self, "slider_poly_alpha"):
                         raw_pa = float(act["poly_alpha"])
                         pa_val = max(10.0, min(90.0, raw_pa * 100.0 if raw_pa <= 1.0 else raw_pa))

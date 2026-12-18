@@ -151,6 +151,8 @@ _NEUTRAL_NON_VECTOR_TOP_KEYS: frozenset[str] = frozenset({
     "uids",
     "image_shifts",
     "scalars",
+    "color_by",
+    "color_by_colors",
 })
 
 
@@ -725,6 +727,8 @@ def slice_neutral_dict(
         out["scalars"] = {k: [col[i] for i in keep_indices] for k, col in base_scalars.items()}
     else:
         out.pop("scalars", None)
+    out.pop("color_by_colors", None)
+    out.pop("color_by", None)
     raw_vecs = out.get("vectors")
     slice_top_keys: list[str] = [
         "alphas",
@@ -1584,6 +1588,8 @@ def transform_neutral_dict(
     out["origin"] = [float(origin_arr[0]), float(origin_arr[1]), float(origin_arr[2])]
     out["uids"] = uids_out
     out["image_shifts"] = shifts_out
+    out.pop("color_by_colors", None)
+    out.pop("color_by", None)
     if scalars_out:
         out["scalars"] = scalars_out
     else:

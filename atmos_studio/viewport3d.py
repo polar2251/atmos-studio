@@ -33,6 +33,7 @@ from atmos_studio.core.schema import (
     validate_style_dict,
     validate_view_dict,
 )
+from atmos_studio.core.color_by import format_colorbar_tick
 from atmos_studio.core.topology import BondRules
 from atmos_studio.core.vectors import (
     _COLORMAP_STOPS,
@@ -61,6 +62,7 @@ from atmos_studio.elements import (
     resolve_atom_color_source,
     resolve_per_atom_override,
     resolve_style_light_sources,
+    structure_color_by_colors,
     structure_colors_override_site,
 )
 
@@ -884,7 +886,8 @@ class ViewportScene:
     annotations: list[dict[str, Any]] = field(default_factory=list)
     dashed_pairs: list[tuple[int, int]] = field(default_factory=list)
     dashed_color: str = "#38BDF8"
-    colormap_info: tuple[str, float, float] | None = None
+    # ``(cmap, lo, hi)`` or ``(cmap, lo, hi, title)`` for the colorbar overlay
+    colormap_info: tuple[Any, ...] | None = None
     polyhedra: list[dict[str, Any]] = field(default_factory=list)
     isosurfaces: list[dict[str, Any]] = field(default_factory=list)
     show_cell_vectors: bool = False
@@ -1137,7 +1140,7 @@ class ViewportScene:
         show_scale_bar: bool = False,
         show_measure_overlay: bool = True,
         selection_order: list[int] | None = None,
-        colormap_info: tuple[str, float, float] | None = None,
+        colormap_info: tuple[Any, ...] | None = None,
         show_cell_vectors: bool = False,
         show_output_mask: bool = False,
         show_legend: bool | None = None,
@@ -1169,6 +1172,9 @@ class ViewportScene:
 
         raw_colors = structure.get("colors")
         use_custom_cols = isinstance(raw_colors, list) and len(raw_colors) == n_atoms
+        color_by_cols = structure_color_by_colors(structure)
+        if colormap_info is None and color_by_cols is not None:
+            colormap_info = colormap_info_from_meta(structure.get("color_by"))
         raw_atom_cols = structure.get("atom_colors")
         raw_atom_mats = structure.get("atom_materials")
         raw_atom_styles = structure.get("atom_styles")
@@ -1216,6 +1222,7 @@ class ViewportScene:
             and not has_raw_atom_mats
             and not has_raw_atom_styles
             and not use_custom_cols
+            and color_by_cols is None
             and not has_site_labels
         ):
             u_syms = list(dict.fromkeys(symbols))
@@ -1305,6 +1312,7 @@ class ViewportScene:
                     site_colors=site_colors_cfg,
                     analysis_colors=analysis_cols,
                     n_atoms=n_atoms,
+                    color_by_colors=color_by_cols,
                 )
                 mat_ov = resolve_per_atom_override(raw_atom_mats, i, n_atoms) if has_raw_atom_mats else None
                 if isinstance(mat_ov, dict):
@@ -3070,12 +3078,14 @@ class ViewportScene:
             )
 
         if self.colormap_info is not None:
-            cmap_name, z_lo, z_hi = self.colormap_info
+            cmap_name, z_lo, z_hi = self.colormap_info[:3]
+            cb_title = str(self.colormap_info[3]) if len(self.colormap_info) > 3 else "Z (Å)"
             render_colorbar_overlay(
                 sub_frame,
                 cmap_name,
                 z_lo,
                 z_hi,
+                title=cb_title,
                 dark_backdrop=self.dark_backdrop,
             )
 
@@ -4445,6 +4455,20 @@ def compute_z_colormap_colors(
     return out, z_min, z_max
 
 
+def colormap_info_from_meta(meta: Any) -> tuple[str, float, float, str] | None:
+    """Build ``(cmap, lo, hi, title)`` from a ``structure['color_by']`` description dict."""
+    if not isinstance(meta, dict):
+        return None
+    try:
+        lo = float(meta["lo"])
+        hi = float(meta["hi"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        return None
+    return (str(meta.get("cmap") or "viridis"), lo, hi, str(meta.get("title") or meta.get("column") or ""))
+
+
 def render_colorbar_overlay(
     target_img: Any,
     cmap_name: str,
@@ -4464,7 +4488,7 @@ def render_colorbar_overlay(
     font_px = max(10, int(round(min(fw, fh) * 0.022)))
     font = _load_overlay_font(font_px)
 
-    ticks = [f"{z_max:.1f}", f"{0.5 * (z_min + z_max):.1f}", f"{z_min:.1f}"]
+    ticks = [format_colorbar_tick(v, z_min, z_max) for v in (z_max, 0.5 * (z_min + z_max), z_min)]
     max_tw = font_px * 3.0
     title_h = font_px + 6 * s
     if font is not None:
@@ -4829,6 +4853,9 @@ def merge_ghost_structure(
     raw_cols = main_struct.get("colors")
     if isinstance(raw_cols, list) and len(raw_cols) == n_main:
         merged["colors"] = list(raw_cols) + [ghost_tint] * n_ghost
+    raw_cb_cols = main_struct.get("color_by_colors")
+    if isinstance(raw_cb_cols, list) and len(raw_cb_cols) == n_main:
+        merged["color_by_colors"] = list(raw_cb_cols) + [None] * n_ghost
     raw_sls = main_struct.get("site_labels")
     if isinstance(raw_sls, list) and len(raw_sls) == n_main:
         merged["site_labels"] = [str(x) for x in raw_sls] + [""] * n_ghost

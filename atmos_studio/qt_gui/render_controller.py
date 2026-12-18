@@ -35,6 +35,7 @@ from atmos_studio.viewport3d import (
     preset_to_quat,
     render_annotations_overlay,
     render_atom_labels_and_selection_overlay,
+    render_colorbar_overlay,
     render_emitter_glow_underlay,
     render_legend_overlay,
     render_reference_axes_overlay,
@@ -155,7 +156,9 @@ class RenderControllerMixin:
             for lc in sc.get("light_sources", [])
         ]
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
-        cmap_val = self.combo_z_colormap.currentText().strip().lower() if hasattr(self, "combo_z_colormap") else "none"
+        # Resolved per-atom property colors (covers column, colormap, scope/selection, and range).
+        cb_cols = sc.get("color_by_colors")
+        cmap_val = [sc.get("color_by"), hash(tuple(cb_cols)) if isinstance(cb_cols, list) else None]
         poly_alpha_val = int(self.slider_poly_alpha.value()) if hasattr(self, "slider_poly_alpha") else 36
         vec_cfg_val = self._current_vectors_cfg() if hasattr(self, "_current_vectors_cfg") else {}
         iso_cfg_val = self._current_isosurfaces_cfg() if hasattr(self, "_current_isosurfaces_cfg") else {}
@@ -814,6 +817,17 @@ class RenderControllerMixin:
                 r_h,
                 dark_backdrop=overlay_dark,
                 legend_pos=getattr(rvp, "legend_pos", (0.03, 0.03)),
+            )
+        if rvp is not None and getattr(rvp, "colormap_info", None) is not None:
+            cm_i = rvp.colormap_info
+            cm_title = str(cm_i[3]) if len(cm_i) >= 4 and cm_i[3] else "Z (Å)"
+            render_colorbar_overlay(
+                out_img,
+                str(cm_i[0]),
+                float(cm_i[1]),
+                float(cm_i[2]),
+                title=cm_title,
+                dark_backdrop=overlay_dark,
             )
         final_img = _win_attr("composite_export_background", composite_export_background)(
             out_img,

@@ -569,7 +569,7 @@ class StateHistoryMixin:
             "z_depth_fade": bool(self.chk_z_depth_fade.isChecked()) if hasattr(self, "chk_z_depth_fade") else False,
             "slice_mode": self.combo_slice_mode.currentText() if hasattr(self, "combo_slice_mode") else "none",
             "slice_depth": int(self.slider_slice_depth.value()) if hasattr(self, "slider_slice_depth") else 100,
-            "z_colormap": self.combo_z_colormap.currentText() if hasattr(self, "combo_z_colormap") else "none",
+            "color_by": self._color_by_state(),
             "backdrop": self.combo_backdrop.currentText(),
             "save_bg": self.combo_save_bg.currentText(),
             "resolution": [int(self._res_w), int(self._res_h), int(self._target_dpi)],
@@ -684,6 +684,11 @@ class StateHistoryMixin:
                 self.combo_slice_mode,
                 self.slider_slice_depth,
                 self.combo_z_colormap,
+                self.combo_color_by,
+                self.combo_color_by_scope,
+                self.chk_color_by_global,
+                self.edit_color_by_min,
+                self.edit_color_by_max,
                 self.combo_resolution,
                 self.spin_samples,
                 self.combo_backdrop,
@@ -802,7 +807,10 @@ class StateHistoryMixin:
             self.combo_slice_mode.setCurrentText(str(snap.get("slice_mode", "none")))
             self.slider_slice_depth.setValue(int(snap.get("slice_depth", 100)))
             self.lbl_slice_depth.setText(f"{self.slider_slice_depth.value()}%")
-            self.combo_z_colormap.setCurrentText(str(snap.get("z_colormap", "none")))
+            if isinstance(snap.get("color_by"), dict):
+                self._set_color_by_state(snap["color_by"])
+            else:
+                self._apply_legacy_z_colormap(str(snap.get("z_colormap", "none")))
             rp_val = str(snap.get("resolution_preset", "")).strip()
             if rp_val and self.combo_resolution.findText(rp_val) >= 0:
                 self.combo_resolution.setCurrentText(rp_val)

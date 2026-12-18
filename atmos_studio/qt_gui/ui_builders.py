@@ -87,6 +87,7 @@ from PySide6.QtWidgets import (
 from atmos_studio import __version__ as _ATMOS_VERSION
 from atmos_studio.cli import _collect_style_files
 from atmos_studio.convert import infer_export_format, STRUCTURE_EXPORT_FORMATS
+from atmos_studio.core.color_by import COLOR_BY_COLORMAPS
 from atmos_studio.core import (
     build_bug_report_payload,
     DEFAULT_ISO_ALPHA,
@@ -4102,14 +4103,57 @@ class UiBuildersMixin:
         adv_l.addWidget(self.slider_slice_depth, 1, 1)
         adv_l.addWidget(self.lbl_slice_depth, 1, 2)
 
-        adv_l.addWidget(QLabel("Z-Colormap"), 2, 0)
-        self.combo_z_colormap = StyledComboBox()
-        self.combo_z_colormap.addItems(["none", "viridis", "coolwarm", "plasma"])
-        self.combo_z_colormap.setToolTip("Color atoms along Z height with a scientific colormap")
-        self.combo_z_colormap.currentTextChanged.connect(self._on_display_control_changed)
-        adv_l.addWidget(self.combo_z_colormap, 2, 1, 1, 2)
+        # ---- Color by Property (continuous per-atom coloring; colormap combo keeps its legacy name) ----
+        adv_l.addWidget(QLabel("Color by"), 2, 0)
+        self.combo_color_by = StyledComboBox()
+        self.combo_color_by.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_color_by.setMinimumContentsLength(6)
+        self.combo_color_by.addItem("None", "none")
+        self.combo_color_by.setToolTip("Color atoms by a per-atom property (Z height, CN, |F|, magmom, scalar columns)")
+        self.combo_color_by.currentIndexChanged.connect(self._on_color_by_column_changed)
+        adv_l.addWidget(self.combo_color_by, 2, 1, 1, 2)
 
-        adv_l.addWidget(QLabel("Poly Alpha"), 3, 0)
+        adv_l.addWidget(QLabel("Colormap"), 3, 0)
+        self.combo_z_colormap = StyledComboBox()
+        self.combo_z_colormap.addItems(list(COLOR_BY_COLORMAPS))
+        self.combo_z_colormap.setToolTip(
+            "Scientific colormap for property coloring (coolwarm / teal_burgundy are diverging)"
+        )
+        self.combo_z_colormap.currentTextChanged.connect(self._on_color_by_colormap_changed)
+        adv_l.addWidget(self.combo_z_colormap, 3, 1, 1, 2)
+
+        adv_l.addWidget(QLabel("Scope"), 4, 0)
+        self.combo_color_by_scope = StyledComboBox()
+        self.combo_color_by_scope.addItems(["All", "Selected", "Unselected"])
+        self.combo_color_by_scope.setToolTip("Atoms outside the scope keep their element / site colors")
+        self.combo_color_by_scope.currentTextChanged.connect(self._on_display_control_changed)
+        adv_l.addWidget(self.combo_color_by_scope, 4, 1, 1, 2)
+
+        adv_l.addWidget(QLabel("Range"), 5, 0)
+        cb_rng_row = QHBoxLayout()
+        cb_rng_row.setContentsMargins(0, 0, 0, 0)
+        cb_rng_row.setSpacing(4)
+        self.edit_color_by_min = QLineEdit()
+        self.edit_color_by_max = QLineEdit()
+        for ed, tip in ((self.edit_color_by_min, "Lower bound (blank = auto)"), (self.edit_color_by_max, "Upper bound (blank = auto)")):
+            ed.setPlaceholderText("Auto")
+            ed.setProperty("compact", "true")
+            ed.setMinimumWidth(42)
+            ed.setToolTip(tip)
+            ed.setValidator(_OptionalFiniteFloatValidator(ed))
+            ed.editingFinished.connect(self._on_display_control_changed)
+            cb_rng_row.addWidget(ed, 1)
+        adv_l.addLayout(cb_rng_row, 5, 1, 1, 2)
+
+        self.chk_color_by_global = self._reg_scale(ToggleSwitch("Global Range (trajectory)"))
+        self.chk_color_by_global.setChecked(True)
+        self.chk_color_by_global.setToolTip("Use one value range across all trajectory frames so colors do not flicker")
+        self.chk_color_by_global.toggled.connect(self._on_display_control_changed)
+        adv_l.addWidget(self.chk_color_by_global, 6, 0, 1, 3)
+        # Pre-populate Z Height / CN so legacy colormap-only selection can switch coloring on.
+        self._refresh_color_by_columns()
+
+        adv_l.addWidget(QLabel("Poly Alpha"), 7, 0)
         self.slider_poly_alpha = HairlineSlider(Qt.Orientation.Horizontal, default_value=36)
         self.slider_poly_alpha.setRange(10, 90)
         self.slider_poly_alpha.setValue(36)
@@ -4123,13 +4167,13 @@ class UiBuildersMixin:
         self.lbl_poly_alpha.reset_requested.connect(
             lambda: (self.slider_poly_alpha.setValue(36), self._on_poly_alpha_released())
         )
-        adv_l.addWidget(self.slider_poly_alpha, 3, 1)
-        adv_l.addWidget(self.lbl_poly_alpha, 3, 2)
+        adv_l.addWidget(self.slider_poly_alpha, 7, 1)
+        adv_l.addWidget(self.lbl_poly_alpha, 7, 2)
 
         self.chk_depth_fog = self._reg_scale(ToggleSwitch("Depth Fog"))
         self.chk_depth_fog.setToolTip("Atmospheric depth fog fade in OpenGL 3D viewport")
         self.chk_depth_fog.toggled.connect(self._on_overlay_toggle_changed)
-        adv_l.addWidget(self.chk_depth_fog, 4, 0, 1, 3)
+        adv_l.addWidget(self.chk_depth_fog, 8, 0, 1, 3)
         self.sec_slicing.body_layout.addLayout(adv_l)
         lay.addWidget(self.sec_slicing)
 

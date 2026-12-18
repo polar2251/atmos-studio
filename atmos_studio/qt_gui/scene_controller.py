@@ -26,6 +26,15 @@ from PySide6.QtWidgets import (
 
 from atmos_studio.cli import package_dir, resolve_style_path
 from atmos_studio.convert import remap_atom_values_by_uid, uid_index_mapper
+from atmos_studio.core.color_by import (
+    available_color_by_columns,
+    color_by_values,
+    ColorByResult,
+    compute_property_colors,
+    DIVERGING_COLORMAPS,
+    global_color_by_range,
+    resolve_color_by_column,
+)
 from atmos_studio.core import (
     compute_adsorbate_spotlight_alphas,
     compute_atom_alphas,
@@ -65,7 +74,6 @@ from atmos_studio.viewport3d import (
     atom_label,
     compute_cell_parameters,
     compute_slice_mask,
-    compute_z_colormap_colors,
     find_coordination_polyhedra,
     find_dashed_contacts,
     normalize_annotations_list,
@@ -779,8 +787,8 @@ class SceneControllerMixin:
             tags: list[str] = []
             if hasattr(self, "combo_slice_mode") and self.combo_slice_mode.currentText().strip().lower() != "none":
                 tags.append(f"Slice {self.combo_slice_mode.currentText().strip().upper()}")
-            if hasattr(self, "combo_z_colormap") and self.combo_z_colormap.currentText().strip().lower() != "none":
-                tags.append(self.combo_z_colormap.currentText().strip())
+            if hasattr(self, "combo_color_by") and self._color_by_column() != "none":
+                tags.append(self.combo_color_by.currentText().strip())
             if hasattr(self, "chk_depth_fog") and self.chk_depth_fog.isChecked():
                 tags.append("Fog")
             self.sec_slicing.set_active_badge(" · ".join(tags[:2]) if tags else None)
@@ -954,7 +962,6 @@ class SceneControllerMixin:
 
         combo_defaults = (
             ("combo_slice_mode", "none"),
-            ("combo_z_colormap", "none"),
             ("combo_texture", "Studio"),
             ("combo_bonds", "style"),
             ("combo_bond_color", "style"),
@@ -967,6 +974,7 @@ class SceneControllerMixin:
                 if hasattr(w, "setCurrentText"):
                     w.setCurrentText(txt)
                 w.blockSignals(False)
+        self._set_color_by_state(dict(self._COLOR_BY_DEFAULT_STATE))
 
         if hasattr(self, "slider_scale"):
             self.slider_scale.blockSignals(True)
@@ -1185,6 +1193,7 @@ class SceneControllerMixin:
         if isinstance(raw_pre_isos, list) and raw_pre_isos:
             self._preextracted_isosurfaces = copy.deepcopy(raw_pre_isos)
         self._refresh_vector_sources_combo()
+        self._refresh_color_by_columns()
         self._structure_version += 1
         self._written_struct_version = -1
         self._struct_edit_seq += 1
@@ -1521,52 +1530,17 @@ class SceneControllerMixin:
 
     def _refresh_structure_annotations(
         self, style: dict[str, Any]
-    ) -> tuple[tuple[np.ndarray, np.ndarray] | None, tuple[str, float, float] | None]:
+    ) -> tuple[tuple[np.ndarray, np.ndarray] | None, tuple[Any, ...] | None]:
         if self._structure_cache is None:
             return None, None
         syms = self._structure_cache.get("symbols", [])
         pos = self._structure_cache.get("positions", [])
         n = len(syms)
         precomputed_bonds: tuple[np.ndarray, np.ndarray] | None = None
-        cmap_info: tuple[str, float, float] | None = None
         struct_mutated = False
-        cmap_name = self.combo_z_colormap.currentText().strip().lower() if hasattr(self, "combo_z_colormap") else "none"
-        if cmap_name in ("viridis", "coolwarm", "plasma") and n > 0 and len(pos) == n:
-            gs_raw = self._structure_cache.get("ghost_start_index")
-            main_cnt = int(gs_raw) if gs_raw is not None and 0 < int(gs_raw) <= n else n
-            cols_main, z_lo, z_hi = compute_z_colormap_colors(pos[:main_cnt], cmap_name)
-            new_cols = cols_main + (["#CBD5E1"] * (n - main_cnt) if main_cnt < n else [])
-            if (
-                self._structure_cache.get("colors") != new_cols
-                or self._structure_cache.get("z_colormap") != cmap_name
-            ):
-                self._structure_cache["colors"] = new_cols
-                self._structure_cache["z_colormap"] = cmap_name
-                self._written_struct_version = -1
-                struct_mutated = True
-            cmap_info = (cmap_name, z_lo, z_hi)
-        elif "z_colormap" in self._structure_cache:
-            self._structure_cache.pop("z_colormap", None)
-            base_cols: list[str] | None = None
-            if (
-                self._trajectory_frames
-                and 0 <= self._trajectory_index < len(self._trajectory_frames)
-                and isinstance(self._trajectory_frames[self._trajectory_index].get("colors"), list)
-                and len(self._trajectory_frames[self._trajectory_index]["colors"]) == n
-                and not self._trajectory_frames[self._trajectory_index].get("z_colormap")
-            ):
-                base_cols = list(self._trajectory_frames[self._trajectory_index]["colors"])
-            elif (
-                isinstance(self._base_structure_cache, dict)
-                and isinstance(self._base_structure_cache.get("colors"), list)
-                and len(self._base_structure_cache["colors"]) == n
-                and not self._base_structure_cache.get("z_colormap")
-            ):
-                base_cols = list(self._base_structure_cache["colors"])
-            if base_cols is not None:
-                self._structure_cache["colors"] = base_cols
-            else:
-                self._structure_cache.pop("colors", None)
+        cb_res = self._compute_color_by(self._structure_cache) if n > 0 and len(pos) == n else None
+        cmap_info = self._color_by_colormap_info(cb_res)
+        if self._store_color_by(self._structure_cache, cb_res):
             self._written_struct_version = -1
             struct_mutated = True
 
@@ -1948,6 +1922,237 @@ class SceneControllerMixin:
             else:
                 self.combo_vectors.setCurrentIndex(0)
         self.combo_vectors.blockSignals(False)
+
+    # ---- Color by Property ----
+
+    _COLOR_BY_LABELS: dict[str, str] = {"z": "Z Height", "cn": "CN", "fnorm": "|F| (Force)", "magmom": "Magmom"}
+    _COLOR_BY_DEFAULT_STATE: dict[str, Any] = {
+        "column": "none",
+        "cmap": "cividis",
+        "scope": "all",
+        "global_range": True,
+        "vmin": "",
+        "vmax": "",
+    }
+
+    def _color_by_column(self) -> str:
+        combo = getattr(self, "combo_color_by", None)
+        if combo is None:
+            return "none"
+        key = combo.currentData()
+        return str(key) if key else "none"
+
+    def _color_by_state(self) -> dict[str, Any]:
+        """Serializable Color-by-Property widget state (undo/redo, sessions, render cache key)."""
+        if not hasattr(self, "combo_color_by"):
+            return dict(self._COLOR_BY_DEFAULT_STATE)
+        return {
+            "column": self._color_by_column(),
+            "cmap": self.combo_z_colormap.currentText().strip().lower(),
+            "scope": self.combo_color_by_scope.currentText().strip().lower(),
+            "global_range": bool(self.chk_color_by_global.isChecked()),
+            "vmin": self.edit_color_by_min.text().strip(),
+            "vmax": self.edit_color_by_max.text().strip(),
+        }
+
+    def _set_color_by_state(self, state: dict[str, Any]) -> None:
+        """Restore Color-by-Property widgets without emitting change signals."""
+        if not hasattr(self, "combo_color_by"):
+            return
+        st = {**self._COLOR_BY_DEFAULT_STATE, **(state or {})}
+        widgets = (
+            self.combo_color_by,
+            self.combo_z_colormap,
+            self.combo_color_by_scope,
+            self.chk_color_by_global,
+            self.edit_color_by_min,
+            self.edit_color_by_max,
+        )
+        prev = [w.blockSignals(True) for w in widgets]
+        try:
+            col = str(st["column"] or "none")
+            idx = self.combo_color_by.findData(col)
+            if idx < 0 and col != "none":
+                self.combo_color_by.addItem(self._COLOR_BY_LABELS.get(col, col), col)
+                idx = self.combo_color_by.findData(col)
+            self.combo_color_by.setCurrentIndex(max(0, idx))
+            cm_idx = self.combo_z_colormap.findText(str(st["cmap"]).strip().lower())
+            if cm_idx >= 0:
+                self.combo_z_colormap.setCurrentIndex(cm_idx)
+            sc_idx = self.combo_color_by_scope.findText(str(st["scope"]), Qt.MatchFlag.MatchFixedString)
+            self.combo_color_by_scope.setCurrentIndex(max(0, sc_idx))
+            self.chk_color_by_global.setChecked(bool(st["global_range"]))
+            self.edit_color_by_min.setText(str(st["vmin"] or ""))
+            self.edit_color_by_max.setText(str(st["vmax"] or ""))
+        finally:
+            for w, was_blocked in zip(widgets, prev):
+                w.blockSignals(was_blocked)
+        self._sync_color_by_controls_enabled()
+
+    def _apply_legacy_z_colormap(self, cmap_name: str) -> None:
+        """Map a legacy ``z_colormap`` value onto Color by Property (``none`` turns coloring off)."""
+        name = str(cmap_name or "none").strip().lower()
+        if name in ("", "none"):
+            self._set_color_by_state({**self._color_by_state(), "column": "none"})
+        elif hasattr(self, "combo_z_colormap") and self.combo_z_colormap.findText(name) >= 0:
+            self._set_color_by_state({**self._color_by_state(), "column": "z", "cmap": name})
+
+    def _refresh_color_by_columns(self) -> None:
+        """Repopulate the column picker from the loaded structure, keeping the current column if still valid."""
+        combo = getattr(self, "combo_color_by", None)
+        if combo is None:
+            return
+        cur = self._color_by_column()
+        self._color_by_range_cache = None  # new frames/structure: recompute the trajectory-wide range
+        struct = getattr(self, "_structure_cache", None)
+        cols = available_color_by_columns(struct) if isinstance(struct, dict) else []
+        if not cols:
+            cols = [resolve_color_by_column({}, "z"), resolve_color_by_column({}, "cn")]
+        prev = combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.addItem("None", "none")
+            for c in cols:
+                combo.addItem(self._COLOR_BY_LABELS.get(c.key, c.key), c.key)
+            idx = combo.findData(cur)
+            combo.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            combo.blockSignals(prev)
+        self._sync_color_by_controls_enabled()
+
+    def _sync_color_by_controls_enabled(self) -> None:
+        if not hasattr(self, "chk_color_by_global"):
+            return
+        active = self._color_by_column() != "none"
+        for w in (self.combo_color_by_scope, self.edit_color_by_min, self.edit_color_by_max):
+            w.setEnabled(active)
+        frames = getattr(self, "_trajectory_frames", None)
+        self.chk_color_by_global.setEnabled(active and isinstance(frames, list) and len(frames) > 1)
+
+    def _on_color_by_column_changed(self, *_args: Any) -> None:
+        key = self._color_by_column()
+        struct = getattr(self, "_structure_cache", None)
+        if key != "none" and isinstance(struct, dict):
+            try:
+                signed = resolve_color_by_column(struct, key).signed
+            except ValueError:
+                signed = False
+            cm = self.combo_z_colormap.currentText().strip().lower()
+            # Signed quantities read best on a diverging map, magnitudes on a sequential one.
+            target = "teal_burgundy" if signed and cm not in DIVERGING_COLORMAPS else (
+                "cividis" if not signed and cm in DIVERGING_COLORMAPS else cm
+            )
+            if target != cm:
+                prev = self.combo_z_colormap.blockSignals(True)
+                self.combo_z_colormap.setCurrentText(target)
+                self.combo_z_colormap.blockSignals(prev)
+        self._sync_color_by_controls_enabled()
+        self._on_display_control_changed()
+
+    def _on_color_by_colormap_changed(self, *_args: Any) -> None:
+        # Legacy Z-Colormap behavior: picking a colormap while coloring is off colors by Z height.
+        if self._color_by_column() == "none":
+            idx = self.combo_color_by.findData("z")
+            if idx >= 0:
+                prev = self.combo_color_by.blockSignals(True)
+                self.combo_color_by.setCurrentIndex(idx)
+                self.combo_color_by.blockSignals(prev)
+            self._sync_color_by_controls_enabled()
+        self._on_display_control_changed()
+
+    def _color_by_cn_values(self, struct: dict[str, Any]) -> list[float] | None:
+        """Coordination numbers of ``struct`` cached on (symbols, positions, cell, pbc, ghosts)."""
+        syms = struct.get("symbols", [])
+        pos = np.ascontiguousarray(np.asarray(struct.get("positions", []), dtype=np.float64))
+        key = (
+            hash(tuple(syms)),
+            hash(pos.tobytes()),
+            json.dumps(struct.get("cell") if struct.get("has_cell") else None, default=str),
+            json.dumps(struct.get("pbc"), default=str),
+            struct.get("ghost_start_index"),
+        )
+        cache = getattr(self, "_color_by_cn_cache", None)
+        if cache is not None and cache[0] == key:
+            return cache[1]
+        vals = color_by_values(struct, "cn").tolist()
+        self._color_by_cn_cache = (key, vals)
+        return vals
+
+    def _color_by_global_range(self, column: str) -> tuple[float, float] | None:
+        frames = getattr(self, "_trajectory_frames", None)
+        if not (
+            hasattr(self, "chk_color_by_global")
+            and self.chk_color_by_global.isChecked()
+            and isinstance(frames, list)
+            and len(frames) > 1
+        ):
+            return None
+        cache = getattr(self, "_color_by_range_cache", None)
+        if cache is not None and cache[0] is frames and cache[1] == (len(frames), column):
+            return cache[2]
+        rng = global_color_by_range(frames, column)
+        self._color_by_range_cache = (frames, (len(frames), column), rng)
+        return rng
+
+    def _compute_color_by(self, struct: dict[str, Any]) -> ColorByResult | None:
+        """Property colors for ``struct`` from the current widgets (``None`` when off or column absent)."""
+        key = self._color_by_column()
+        if key == "none" or not isinstance(struct, dict):
+            return None
+        scope = self.combo_color_by_scope.currentText().strip().lower()
+        # Recorded even when the column is absent so selection changes do not re-trigger rebuilds.
+        self._color_by_colored_selection = None if scope == "all" else frozenset(self._selected_atoms)
+        try:
+            col = resolve_color_by_column(struct, key)
+        except ValueError:
+            return None
+        cn_vals = self._color_by_cn_values(struct) if col.key == "cn" else None
+        try:
+            values = color_by_values(struct, col.key, cn_values=cn_vals)
+        except ValueError:
+            return None
+        res = compute_property_colors(
+            struct,
+            col.key,
+            self.combo_z_colormap.currentText().strip().lower(),
+            scope=scope,
+            selected=self._selected_atoms,
+            vmin=self._parse_optional_float(self.edit_color_by_min),
+            vmax=self._parse_optional_float(self.edit_color_by_max),
+            value_range=self._color_by_global_range(col.key),
+            values=values,
+        )
+        return res
+
+    @staticmethod
+    def _color_by_colormap_info(res: ColorByResult | None) -> tuple[str, float, float, str] | None:
+        # No colorbar when the scope colors nothing (e.g. "Selected" with an empty selection).
+        if res is None or not any(res.colors):
+            return None
+        return (res.cmap, res.lo, res.hi, res.column.title)
+
+    @staticmethod
+    def _store_color_by(struct: dict[str, Any], res: ColorByResult | None) -> bool:
+        """Write (or clear) ``color_by_colors`` / ``color_by`` on ``struct``; return True if it changed."""
+        if res is None:
+            changed = "color_by_colors" in struct or "color_by" in struct
+            struct.pop("color_by_colors", None)
+            struct.pop("color_by", None)
+            return changed
+        meta = res.meta()
+        if struct.get("color_by_colors") == res.colors and struct.get("color_by") == meta:
+            return False
+        struct["color_by_colors"] = res.colors
+        struct["color_by"] = meta
+        return True
+
+    def _color_by_selection_stale(self) -> bool:
+        """True when a ``selected``/``unselected`` scope was colored for a different selection."""
+        if self._color_by_column() == "none" or not hasattr(self, "combo_color_by_scope"):
+            return False
+        if self.combo_color_by_scope.currentText().strip().lower() == "all":
+            return False
+        return getattr(self, "_color_by_colored_selection", None) != frozenset(self._selected_atoms)
 
     def _refresh_vector_color_btn(self) -> None:
         if not hasattr(self, "btn_vector_color"):
@@ -3858,6 +4063,12 @@ class SceneControllerMixin:
     ) -> None:
         if self._structure_cache is None:
             return
+        if self._color_by_selection_stale():
+            # Selected/Unselected color-by scope follows the selection: recolor and sync in one pass.
+            if alphas_override is None:
+                self._rebuild_viewport(reset_camera=False, trigger_preview=trigger_blender, record_undo=False)
+                return
+            self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
         n = len(self._structure_cache.get("symbols", []))
         if alphas_override is not None:
             alphas = list(alphas_override)
@@ -4511,19 +4722,21 @@ class SceneControllerMixin:
                 self._dismiss_atom_popover()
         can_fast_path = False
         gs_raw = frame.get("ghost_start_index")
-        cmap_name = (
-            self.combo_z_colormap.currentText().strip().lower()
-            if hasattr(self, "combo_z_colormap")
-            else "none"
-        )
+        color_by_on = self._color_by_column() != "none"
         if vp is not None and len(pos) == n and n == len(vp.positions) and syms == vp.symbols:
             raw_sl = frame.get("site_labels")
             sl_norm = [str(x) for x in raw_sl] if (isinstance(raw_sl, list) and len(raw_sl) == n) else [""] * n
             gs_norm = int(gs_raw) if gs_raw is not None else None
             raw_rs = frame.get("radius_scales")
             rs_norm = list(raw_rs) if isinstance(raw_rs, list) else None
+            cb_scope_txt = (
+                self.combo_color_by_scope.currentText().strip().lower()
+                if hasattr(self, "combo_color_by_scope")
+                else "all"
+            )
+            covers_all = color_by_on and cb_scope_txt == "all" and gs_norm is None
             has_frame_col_ov = (
-                (cmap_name not in ("viridis", "coolwarm", "plasma") and isinstance(frame.get("colors"), list))
+                (not covers_all and isinstance(frame.get("colors"), list))
                 or bool(frame.get("atom_colors"))
                 or bool(frame.get("atom_materials"))
                 or bool(frame.get("atom_styles"))
@@ -4536,6 +4749,12 @@ class SceneControllerMixin:
                 and not has_frame_col_ov
             ):
                 can_fast_path = True
+
+        cb_res: ColorByResult | None = None
+        if can_fast_path and color_by_on and n > 0:
+            cb_res = self._compute_color_by(frame)
+            # A frame lacking the column (e.g. no forces) must drop stale colors through a full rebuild.
+            can_fast_path = cb_res is not None
 
         if not can_fast_path:
             self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
@@ -4610,19 +4829,17 @@ class SceneControllerMixin:
         elif had_poly:
             new_polyhedra = []
 
-        if cmap_name in ("viridis", "coolwarm", "plasma") and n > 0:
-            main_cnt = int(gs_raw) if gs_raw is not None and 0 < int(gs_raw) <= n else n
-            cols_main, z_lo, z_hi = compute_z_colormap_colors(pos[:main_cnt], cmap_name)
-            new_cols = cols_main + (["#CBD5E1"] * (n - main_cnt) if main_cnt < n else [])
-            frame["colors"] = new_cols
-            frame["z_colormap"] = cmap_name
-            # Explicit per-atom colors keep top priority over the analysis coloring.
-            vp_cols = list(new_cols)
-            for k_ov, v_ov in self._custom_atom_colors.items():
-                if v_ov and 0 <= int(k_ov) < n:
-                    vp_cols[int(k_ov)] = str(v_ov)
+        if cb_res is not None:
+            self._store_color_by(frame, cb_res)
+            # Explicit per-atom colors keep top priority; atoms outside the scope keep their current
+            # base color (scope membership and ghost indices are unchanged on this path).
+            ov_idx = {int(k) for k, v in self._custom_atom_colors.items() if v}
+            vp_cols = list(vp.colors)
+            for i_c, c_val in enumerate(cb_res.colors):
+                if c_val is not None and i_c not in ov_idx:
+                    vp_cols[i_c] = c_val
             vp.set_colors(vp_cols)
-            vp.colormap_info = (cmap_name, z_lo, z_hi)
+            vp.colormap_info = self._color_by_colormap_info(cb_res)
 
         had_bonds = len(vp.bond_i) > 0
         if rebond:
