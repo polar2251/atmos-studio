@@ -350,6 +350,8 @@ class EditingControllerMixin:
         if select_added:
             select_uids = [int(u) for u in result.lineage.get("added_uids") or []]
         self._pending_edit_selection_uids = select_uids
+        if getattr(self, "_site_label_overrides", None):
+            self._site_label_overrides = {}
         self._note_edit(result.diagnostics, result.op)
         self._refresh_after_edit()
         self._flash_status(self._last_edit_summary, 4600 if self._last_edit_clash else 2800)

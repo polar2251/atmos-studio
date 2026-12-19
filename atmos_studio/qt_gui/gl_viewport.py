@@ -4212,7 +4212,11 @@ class AtomicGLViewport(QOpenGLWidget):
             max_span = max(max_span, float(np.max(norms_rel)))
             vec_pad = float(getattr(scene, "vector_max_len", 3.5)) if has_vecs else 0.0
             max_bound_r = max(max_bound_r, float(np.max(norms_rel + scene.radii)) + vec_pad)
-        for coll in (getattr(scene, "polyhedra", None) or (), getattr(scene, "isosurfaces", None) or ()):
+        for coll in (
+            getattr(scene, "polyhedra", None) or (),
+            getattr(scene, "isosurfaces", None) or (),
+            getattr(scene, "lattice_planes", None) or (),
+        ):
             for item in coll:
                 if not isinstance(item, dict):
                     continue
@@ -4603,6 +4607,44 @@ class AtomicGLViewport(QOpenGLWidget):
                         self._n_poly_cyls = 0
             elif dirty_poly or dirty_lines:
                 self._n_poly_cyls = 0
+
+            # (hkl) lattice planes: fan-triangulated translucent faces share the depth-sorted
+            # polyhedra face pass (two-sided shading, depth write off); crisp border as GL lines.
+            for plane in getattr(scene, "lattice_planes", None) or ():
+                if not plane.get("visible", True):
+                    continue
+                pl_v = np.asarray(plane.get("vertices", []), dtype=np.float64).reshape(-1, 3)
+                n_pv = len(pl_v)
+                if n_pv < 3:
+                    continue
+                lr, lg, lb = _hex_to_rgb01(str(plane.get("color", "#2B8C9E")))
+                la = max(0.0, min(1.0, float(plane.get("alpha", 0.45))))
+                if la < 0.005:
+                    continue
+                if dirty_poly:
+                    nxt = np.roll(pl_v, -1, axis=0)
+                    pl_n = np.sum(np.cross(pl_v, nxt), axis=0)  # Newell normal of the ordered polygon
+                    pl_n_len = float(np.linalg.norm(pl_n))
+                    if pl_n_len > 1e-9:
+                        pl_n = pl_n / pl_n_len
+                        fan = np.arange(1, n_pv - 1)
+                        tris = np.empty((len(fan), 3, 3), dtype=np.float64)
+                        tris[:, 0, :] = pl_v[0]
+                        tris[:, 1, :] = pl_v[fan]
+                        tris[:, 2, :] = pl_v[fan + 1]
+                        pl_block = np.empty((len(fan), 3, 10), dtype=np.float32)
+                        pl_block[:, :, 0:3] = tris
+                        pl_block[:, :, 3:6] = pl_n
+                        pl_block[:, :, 6:10] = (lr, lg, lb, la)
+                        poly_chunks.append(pl_block.reshape((-1, 10)))
+                if dirty_lines:
+                    er, eg, eb = lr * 0.62, lg * 0.62, lb * 0.62
+                    e_alpha = 0.55 + 0.4 * la
+                    for i in range(n_pv):
+                        p0 = pl_v[i]
+                        p1 = pl_v[(i + 1) % n_pv]
+                        line_verts.append([float(p0[0]), float(p0[1]), float(p0[2]), er, eg, eb, e_alpha])
+                        line_verts.append([float(p1[0]), float(p1[1]), float(p1[2]), er, eg, eb, e_alpha])
 
             if dirty_lines:
                 if line_verts:

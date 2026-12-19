@@ -996,6 +996,9 @@ class SceneControllerMixin:
             n_ls = len(getattr(self, "_light_atom_indices", set()) or set())
             self.sec_atom_lights.set_active_badge(f"{n_ls}" if n_ls > 0 else None)
 
+        if hasattr(self, "_sync_crystallography_panels"):
+            self._sync_crystallography_panels()
+
     def _browse_blender(self) -> None:
         path, _ = _win_attr("QFileDialog", QFileDialog).getOpenFileName(self, "Select Blender Executable", "", "Executable (*.exe *);;All files (*.*)")
         if path:
@@ -1310,6 +1313,8 @@ class SceneControllerMixin:
         self._dof_focus_atoms.clear()
         self._ai_style_overrides.clear()
         self._annotations.clear()
+        self._lattice_planes = []
+        self._site_label_overrides = {}
         self.doc.clear_probes()
         self._colorbar_pos = None
 
@@ -1352,6 +1357,8 @@ class SceneControllerMixin:
             structure_changed = True
         if hasattr(self, "_refresh_pipeline_panel"):
             self._refresh_pipeline_panel()
+        if hasattr(self, "_sync_crystallography_panels"):
+            self._sync_crystallography_panels()
 
         self._view_preset_value = "iso"
         self._view_file_value = ""
@@ -1581,6 +1588,10 @@ class SceneControllerMixin:
 
         if not in_place_transform:
             self._ai_style_overrides.clear()
+            # A different structure (or tab): planes and the Wyckoff label overlay belong to the old one.
+            # Tab switches and undo restore them right after through _apply_undo_state.
+            self._lattice_planes = []
+            self._site_label_overrides = {}
             self._loaded_style_had_vectors = False
             self._apply_vectors_style_dict(None, partial=False)
             self._loaded_style_had_isosurfaces = False
@@ -1909,6 +1920,12 @@ class SceneControllerMixin:
                         cell_cfg["color"] = "#CBD5E1"
                 except Exception:
                     pass
+        planes = getattr(self, "_lattice_planes", None)
+        if planes:
+            data["lattice_planes"] = copy.deepcopy(planes)
+        else:
+            # The workspace owns the plane list; an empty list means no planes (S3 wires style-file planes in)
+            data.pop("lattice_planes", None)
         return data
 
     def _effective_bonds_and_scale(self) -> tuple[float, str, str]:
@@ -1955,11 +1972,12 @@ class SceneControllerMixin:
     ) -> tuple[tuple[np.ndarray, np.ndarray] | None, tuple[Any, ...] | None]:
         if self._structure_cache is None:
             return None, None
+        # Wyckoff site-label overlay first: Color by, site colors and tooltips read the labels below
+        struct_mutated = bool(hasattr(self, "_apply_site_label_overrides") and self._apply_site_label_overrides())
         syms = self._structure_cache.get("symbols", [])
         pos = self._structure_cache.get("positions", [])
         n = len(syms)
         precomputed_bonds: tuple[np.ndarray, np.ndarray] | None = None
-        struct_mutated = False
         cb_res = self._compute_color_by(self._structure_cache) if n > 0 and len(pos) == n else None
         cmap_info = self._color_by_colormap_info(cb_res)
         if self._store_color_by(self._structure_cache, cb_res):
@@ -2053,6 +2071,19 @@ class SceneControllerMixin:
                     struct_mutated = True
             elif cache_key in self._structure_cache:
                 self._structure_cache.pop(cache_key, None)
+                self._written_struct_version = -1
+                struct_mutated = True
+
+        if hasattr(self, "_lattice_plane_meshes_for_display"):
+            # World-space (hkl) polygons for OpenGL and Blender alike (unit-cell Miller basis, displayed box)
+            plane_meshes = self._lattice_plane_meshes_for_display()
+            if plane_meshes is not None:
+                if self._structure_cache.get("lattice_planes") != plane_meshes:
+                    self._structure_cache["lattice_planes"] = plane_meshes
+                    self._written_struct_version = -1
+                    struct_mutated = True
+            elif "lattice_planes" in self._structure_cache:
+                self._structure_cache.pop("lattice_planes", None)
                 self._written_struct_version = -1
                 struct_mutated = True
         if struct_mutated:
@@ -5284,6 +5315,16 @@ class SceneControllerMixin:
                 prev_ns = (prev_struct.get("named_selections") or {}) if isinstance(prev_struct, dict) else {}
                 cur_ns = frame.get("named_selections") or {}
                 scope_membership_same = prev_ns.get(grp) == cur_ns.get(grp)
+            has_planes = bool(getattr(self, "_lattice_planes", None))
+            planes_box_same = True
+            if has_planes:
+                prev_cell = prev_struct.get("cell") if isinstance(prev_struct, dict) else None
+                prev_orig = prev_struct.get("origin") if isinstance(prev_struct, dict) else None
+                planes_box_same = (
+                    frame.get("cell") == prev_cell
+                    and frame.get("origin") == prev_orig
+                    and bool(getattr(vp, "lattice_planes", None))
+                )
             if (
                 sl_norm == list(getattr(vp, "site_labels", [""] * n))
                 and gs_norm == getattr(vp, "_ghost_start_index", None)
@@ -5291,6 +5332,7 @@ class SceneControllerMixin:
                 and bool(frame.get("has_cell", True)) == bool(vp.has_cell)
                 and not has_frame_col_ov
                 and scope_membership_same
+                and planes_box_same
             ):
                 can_fast_path = True
 
@@ -5315,6 +5357,8 @@ class SceneControllerMixin:
             frame["show_cell_vectors"] = True
         if vp.light_sources:
             frame["light_sources"] = copy.deepcopy(vp.light_sources)
+        if getattr(self, "_lattice_planes", None) and getattr(vp, "lattice_planes", None):
+            frame["lattice_planes"] = copy.deepcopy(vp.lattice_planes)
         for cache_key, src_map in (
             ("atom_colors", self._custom_atom_colors),
             ("atom_materials", self._custom_atom_materials),

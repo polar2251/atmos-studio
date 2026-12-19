@@ -440,6 +440,7 @@ FAVORITE_TOOLBAR_CATALOG: tuple[tuple[str, str, str, str, str | None], ...] = (
     ("cam_iso", "ISO", "Camera", "Isometric camera view", None),
     ("cam_side", "Side", "Camera", "Side oblique camera view", None),
     ("cam_fit", "Fit", "Camera", "Fit view to structure (R)", None),
+    ("cam_align", "[uvw]", "Camera", "Align camera along a lattice direction [uvw] or normal to a plane (hkl)", None),
     ("toggle_atom_style", "Space/B&S", "Display", "Toggle Space-Filling / Ball & Stick", None),
     ("toggle_cell", "Cell", "Display", "Toggle Crystal Lattice", "chk_show_cell"),
     ("toggle_poly", "Poly", "Display", "Toggle Coordination Polyhedra", "chk_polyhedra"),
@@ -3276,6 +3277,8 @@ class UiBuildersMixin:
             return lambda _c=False: self._pick_view_preset("side-oblique")
         if tool_id == "cam_fit":
             return lambda _c=False: self._on_fit_view()
+        if tool_id == "cam_align":
+            return lambda _c=False: self._show_align_popover(self._favorite_buttons_by_id.get("cam_align"))
         if tool_id == "toggle_atom_style":
             return lambda _c=False: self._toggle_atom_style_quick()
         if tool_id == "toggle_vectors":
@@ -4585,6 +4588,9 @@ class UiBuildersMixin:
         lay.setSpacing(12)
 
         lay.addWidget(self._build_boundary_section())
+        # Crystallography (read-only analysis + display overlays): space group, Wyckoff sites, (hkl) planes
+        lay.addWidget(self._reg_scale(self._build_symmetry_section()))
+        lay.addWidget(self._reg_scale(self._build_lattice_planes_section()))
         # Destructive L1 edits sit apart from the non-destructive Display Boundary & PBC above
         lay.addWidget(HairlineDivider())
         self.sec_build_ops = self._reg_scale(CollapsibleSection("Build Operations", expanded=False))
@@ -6275,6 +6281,9 @@ class UiBuildersMixin:
             {"id": "cam_a_star", "label": "Camera Preset: Along a* (reciprocal)", "category": "Camera", "shortcut": "", "keywords": "astar a* reciprocal bc plane normal crystallographic", "callback": lambda: self._pick_view_preset("a*")},
             {"id": "cam_b_star", "label": "Camera Preset: Along b* (reciprocal)", "category": "Camera", "shortcut": "", "keywords": "bstar b* reciprocal ac plane normal crystallographic", "callback": lambda: self._pick_view_preset("b*")},
             {"id": "cam_c_star", "label": "Camera Preset: Along c* (reciprocal)", "category": "Camera", "shortcut": "", "keywords": "cstar c* reciprocal ab plane normal surface slab crystallographic", "callback": lambda: self._pick_view_preset("c*")},
+            {"id": "cam_align_axis", "label": "Align Camera to [uvw] / ⊥(hkl)...", "category": "Camera", "shortcut": "", "keywords": "zone axis direction miller plane normal hkl uvw crystallographic orient", "callback": lambda: self._show_align_popover(None)},
+            {"id": "symmetry_panel", "label": "Show Symmetry & Wyckoff Sites", "category": "Structure", "shortcut": "", "keywords": "space group spglib wyckoff point group crystal system", "callback": lambda: self._reveal_crystallography_section("symmetry")},
+            {"id": "lattice_planes_panel", "label": "Add Lattice Planes (hkl)...", "category": "Structure", "shortcut": "", "keywords": "miller plane hkl d-spacing vesta", "callback": lambda: self._reveal_crystallography_section("planes")},
             {"id": "save_project", "label": "Save Project (.atmos.json)", "category": "File", "shortcut": "Ctrl+S", "keywords": "save project manifest atmos json pipeline probes reproducible headless", "callback": self.save_project},
             {"id": "save_project_as", "label": "Save Project As...", "category": "File", "shortcut": "Ctrl+Shift+S", "keywords": "save as project manifest atmos json copy", "callback": self.save_project_as},
             {"id": "export_structure", "label": "Export Structure (POSCAR / CIF / EXTXYZ / XYZ / LAMMPS)...", "category": "File", "shortcut": "Ctrl+Shift+E", "keywords": "save write export poscar vasp cif extxyz xyz lammps data frame", "callback": self._on_export_structure},

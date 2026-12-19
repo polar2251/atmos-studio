@@ -852,6 +852,78 @@ def _interactive_lod_scale(n_atoms: int) -> float:
     return 0.75
 
 
+def build_lattice_plane_meshes(
+    planes: Any,
+    cell: Any,
+    *,
+    origin: Any = (0.0, 0.0, 0.0),
+    boundary: tuple[float, float, float, float, float, float] | None = None,
+) -> list[dict[str, Any]]:
+    """World-space polygons for ``style.lattice_planes`` specs (JSON-safe, renderer-neutral).
+
+    ``cell`` is the lattice the Miller indices refer to (the unit cell, not a displayed
+    supercell); ``boundary`` is the displayed fractional box in that cell's coordinates
+    (default ``(0, 1, 0, 1, 0, 1)``); ``origin`` is the Cartesian cell origin. Each item is the
+    normalized spec plus ``d_spacing`` (Angstrom) and ``vertices`` (``K`` ordered ``[x, y, z]``,
+    empty when the plane misses the box). Raises ``ValueError`` on invalid specs or a singular cell.
+    """
+    from atmos_studio.core.crystallography import d_spacing, lattice_plane_polygon, normalize_lattice_planes
+
+    specs = normalize_lattice_planes(planes)
+    out: list[dict[str, Any]] = []
+    for spec in specs:
+        verts = lattice_plane_polygon(cell, spec["hkl"], spec["offset"], boundary=boundary, origin=origin)
+        item = dict(spec)
+        item["d_spacing"] = float(d_spacing(cell, spec["hkl"]))
+        item["vertices"] = [[float(v[0]), float(v[1]), float(v[2])] for v in verts]
+        out.append(item)
+    return out
+
+
+def coerce_lattice_plane_meshes(raw: Any) -> list[dict[str, Any]]:
+    """Sanitize precomputed ``structure["lattice_planes"]`` meshes (drop malformed vertex lists)."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        verts = np.asarray(item.get("vertices", []), dtype=np.float64)
+        if verts.size == 0:
+            verts = np.zeros((0, 3), dtype=np.float64)
+        if verts.ndim != 2 or verts.shape[1] != 3 or not np.all(np.isfinite(verts)):
+            continue
+        plane = dict(item)
+        plane["vertices"] = verts.tolist()
+        plane["color"] = str(item.get("color") or "#2B8C9E")
+        plane["alpha"] = max(0.0, min(1.0, float(item.get("alpha", 0.45))))
+        plane["visible"] = bool(item.get("visible", True))
+        out.append(plane)
+    return out
+
+
+def _resolve_lattice_plane_meshes(
+    structure: dict[str, Any],
+    style: dict[str, Any],
+    *,
+    has_cell: bool,
+    cell_vecs: np.ndarray,
+    origin: np.ndarray,
+) -> list[dict[str, Any]]:
+    """Precomputed GUI meshes win (they carry the unit-cell + boundary basis); else clip the
+    style specs against the displayed cell box."""
+    if isinstance(structure.get("lattice_planes"), list):
+        return coerce_lattice_plane_meshes(structure["lattice_planes"])
+    specs = style.get("lattice_planes")
+    if not specs or not has_cell:
+        return []
+    try:
+        return build_lattice_plane_meshes(specs, cell_vecs, origin=origin)
+    except ValueError:
+        # Singular / placeholder cell (e.g. molecule with has_cell set): nothing to clip against
+        return []
+
+
 @dataclass
 class ViewportScene:
     """In-memory 3D representation and camera state shared with Blender Cycles."""
@@ -904,6 +976,8 @@ class ViewportScene:
     colormap_info: tuple[Any, ...] | None = None
     polyhedra: list[dict[str, Any]] = field(default_factory=list)
     isosurfaces: list[dict[str, Any]] = field(default_factory=list)
+    # World-space (hkl) plane polygons: normalized spec + ``d_spacing`` + ``vertices`` (K x [x, y, z])
+    lattice_planes: list[dict[str, Any]] = field(default_factory=list)
     show_cell_vectors: bool = False
     show_output_mask: bool = False
     show_legend: bool = False
@@ -1700,6 +1774,9 @@ class ViewportScene:
                 if pk not in p_copy and pk in poly_cfg:
                     p_copy[pk] = poly_cfg[pk]
             norm_polys.append(p_copy)
+        lattice_plane_meshes = _resolve_lattice_plane_meshes(
+            structure, style, has_cell=has_cell, cell_vecs=cell_vecs, origin=origin
+        )
         return cls(
             symbols=symbols,
             positions=positions,
@@ -1743,6 +1820,7 @@ class ViewportScene:
             colormap_info=colormap_info,
             polyhedra=norm_polys,
             isosurfaces=decoded_isos,
+            lattice_planes=lattice_plane_meshes,
             show_cell_vectors=show_cell_vectors,
             show_output_mask=show_output_mask,
             show_legend=eff_legend,
@@ -2693,6 +2771,28 @@ class ViewportScene:
                         continue
                     ze = 0.5 * float(vz[ea] + vz[eb])
                     draw_items.append((ze, 1, ("poly_edge", float(vx[ea]), float(vy[ea]), float(vx[eb]), float(vy[eb]), edge_col)))
+
+        # 1c2. Translucent (hkl) lattice planes: one flat polygon + crisp border per plane
+        for plane in self.lattice_planes or ():
+            if not plane.get("visible", True):
+                continue
+            verts = np.asarray(plane.get("vertices", []), dtype=np.float64).reshape(-1, 3)
+            if len(verts) < 3:
+                continue
+            vx, vy, vz, _vps, v_valid = _proj_pts(verts)
+            if not bool(np.all(v_valid)):
+                continue
+            lr, lg, lb = _hex_to_rgb(str(plane.get("color", "#2B8C9E")))
+            la = max(0.0, min(1.0, float(plane.get("alpha", 0.45))))
+            if la < 0.005:
+                continue
+            poly2d = [(float(vx[i]), float(vy[i])) for i in range(len(verts))]
+            draw_items.append((float(np.mean(vz)), 1, ("poly_face", poly2d, (lr, lg, lb, max(12, min(235, int(round(255.0 * la))))))))
+            edge_rgba = (max(0, int(lr * 0.62)), max(0, int(lg * 0.62)), max(0, int(lb * 0.62)), 215)
+            for i in range(len(verts)):
+                j = (i + 1) % len(verts)
+                ze = 0.5 * float(vz[i] + vz[j])
+                draw_items.append((ze, 1, ("poly_edge", float(vx[i]), float(vy[i]), float(vx[j]), float(vy[j]), edge_rgba)))
 
         # 1d. Translucent volumetric isosurface triangles (two-sided depth-sorted CPU fallback)
         if self.isosurfaces:

@@ -105,6 +105,7 @@ from atmos_studio.qt_gui.ui_builders import (
 from atmos_studio.core.document import Document
 from atmos_studio.qt_gui.agent_controller import AgentControllerMixin
 from atmos_studio.qt_gui.agent_edit_gate import AgentEditGateMixin
+from atmos_studio.qt_gui.cryst_controller import CrystallographyControllerMixin
 from atmos_studio.qt_gui.document_tabs import DocumentTabsMixin
 from atmos_studio.qt_gui.drawer_controller import DataDrawerControllerMixin
 from atmos_studio.qt_gui.edit_controller import EditingControllerMixin
@@ -336,6 +337,7 @@ class AtomicStudioQtWindow(
     EditingControllerMixin,
     DocumentTabsMixin,
     AgentEditGateMixin,
+    CrystallographyControllerMixin,
     QMainWindow,
 ):
     """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""
@@ -422,6 +424,12 @@ class AtomicStudioQtWindow(
         self._iso_reextract_timer.timeout.connect(self._on_iso_params_changed)
         self._ai_style_overrides: dict[str, Any] = {}
         self._annotations: list[dict[str, Any]] = []
+        # Slice 2A crystallography workspace state (undoable, per document tab)
+        self._lattice_planes: list[dict[str, Any]] = []
+        self._site_label_overrides: dict[int, str] = {}
+        self._site_label_overlay_active: bool = False
+        self._symmetry_cache: dict[str, Any] = {}
+        self._derived_structure_dir: Path | None = None
         # Dragged color_by colorbar anchor (normalized top-left), None = default right-middle
         self._colorbar_pos: tuple[float, float] | None = None
         # Scientific state (structure, selection, probes) shared with the data drawer

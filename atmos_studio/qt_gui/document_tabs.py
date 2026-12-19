@@ -484,6 +484,10 @@ class DocumentTabsMixin:
         self._project_style_ref = None
         self._last_edit_summary = ""
         self._last_edit_clash = 0
+        # Crystallography workspace (planes, Wyckoff label overlay) belongs to the stashed tab
+        self._lattice_planes = []
+        self._site_label_overrides = {}
+        self._symmetry_cache = {}
         self._set_boundary_ui(_DEFAULT_BOUNDARY, True, False)
         self._colorbar_pos = None
         self._sync_bond_rules_ui()
@@ -641,6 +645,10 @@ class DocumentTabsMixin:
         self._explicit_style_active = False
         self._color_by_cn_cache = None
         self._color_by_range_cache = None
+        self._lattice_planes = []
+        self._site_label_overrides = {}
+        self._site_label_overlay_active = False
+        self._symmetry_cache = {}
         self.entry_input.setText("")
         if hasattr(self, "entry_type_map"):
             self.entry_type_map.setText("")
@@ -648,6 +656,8 @@ class DocumentTabsMixin:
         self._set_boundary_ui(_DEFAULT_BOUNDARY, True, False)
         self._sync_bond_rules_ui()
         self._refresh_pipeline_panel()
+        if hasattr(self, "_sync_crystallography_panels"):
+            self._sync_crystallography_panels()
         self.traj_bar.hide()
         self.canvas_stack.setCurrentWidget(self.welcome_widget)
         self.btn_open.set_document_info("Open Structure", "")

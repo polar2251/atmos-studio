@@ -633,6 +633,10 @@ class StateHistoryMixin:
             "unwrap_pbc": bool(self.chk_unwrap.isChecked()) if hasattr(self, "chk_unwrap") else False,
             "colorbar_pos": self._colorbar_pos_list(),
             "bond_rules": self.doc.bond_rules.to_dict() if hasattr(self, "doc") else None,
+            "lattice_planes": copy.deepcopy(getattr(self, "_lattice_planes", [])),
+            "site_label_overrides": {
+                str(int(k)): str(v) for k, v in getattr(self, "_site_label_overrides", {}).items()
+            },
         }
         if hasattr(self, "doc"):
             # Position in the L1 edit journal: undo/redo walks the Document's own edit stack to it
@@ -941,6 +945,9 @@ class StateHistoryMixin:
                     self._extract_isosurfaces_into_cache(refresh_vp=False)
             raw_ann = snap.get("annotations")
             self._annotations = copy.deepcopy(raw_ann) if isinstance(raw_ann, list) else []
+            if hasattr(self, "_restore_crystallography_state"):
+                # Lattice planes + Wyckoff site-label overlay; the rebuild below re-applies them
+                self._restore_crystallography_state(snap)
             if hasattr(self, "doc"):
                 self.doc.load_probes(snap.get("probes", []))
             kl_az = snap.get("key_light_azimuth")

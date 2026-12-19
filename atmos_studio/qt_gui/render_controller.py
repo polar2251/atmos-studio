@@ -218,6 +218,8 @@ class RenderControllerMixin:
                 round(float(self._key_light_azimuth), 2) if self._key_light_azimuth is not None else None,
                 round(float(self._key_light_elevation), 2) if self._key_light_elevation is not None else None,
             ),
+            sc.get("lattice_planes") or [],
+            sc.get("site_labels") or [],
         ]
         geom_key = json.dumps(geom_payload)
         scene_key = json.dumps(geom_payload + [fin_key])
@@ -250,6 +252,8 @@ class RenderControllerMixin:
             "vectors",
             "isosurfaces",
             "volumetric",
+            "lattice_planes",
+            "site_labels",
         ):
             val = snap.get(key)
             if val is not None:
@@ -317,7 +321,7 @@ class RenderControllerMixin:
         fin_mod = fin_key != "studio" or (
             identify_finish_from_material(self._resolve_raw_style_dict().get("material")) not in (None, "studio")
         )
-        if self._custom_element_colors or self._ai_style_overrides or fin_mod or dark_cell or is_vdw or pal_val != "jmol" or poly_a_mod or vec_mod or cell_override or key_light_mod:
+        if self._custom_element_colors or self._ai_style_overrides or fin_mod or dark_cell or is_vdw or pal_val != "jmol" or poly_a_mod or vec_mod or cell_override or key_light_mod or bool(getattr(self, "_lattice_planes", None)):
             eff_style_path = tmp_root / f"preview_style_{slot}.json"
             st_tmp = tmp_root / f".tmp_style_{slot}.json"
             st_tmp.write_text(
