@@ -254,7 +254,7 @@ class AgentEditGateMixin:
 
     # -- decisions --
 
-    def accept_agent_edit_proposal(self) -> bool:
+    def accept_agent_edit_proposal(self, *, record_undo: bool = True) -> bool:
         """Apply the staged proposal as one undoable step; False when nothing was applied."""
         proposal = self._agent_edit_proposal
         if proposal is None:
@@ -285,7 +285,7 @@ class AgentEditGateMixin:
         self._last_edit_summary = proposal.summary
         self._last_edit_clash = proposal.clash_count
         self._pending_edit_selection_uids = list(proposal.added_uids) or None
-        self._refresh_after_edit()  # one history snapshot: a single Ctrl+Z undoes every op of the proposal
+        self._refresh_after_edit(record_undo=record_undo)  # one history snapshot: a single Ctrl+Z undoes every op of the proposal
         self._flash_status(f"Applied agent edit · {proposal.summary}", 4600 if proposal.clash_count else 2800)
         self._agent_chat_note(f"[Accepted structure edit: {proposal.summary} — Ctrl+Z to undo]")
         return True

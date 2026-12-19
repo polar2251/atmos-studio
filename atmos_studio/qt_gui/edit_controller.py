@@ -366,12 +366,12 @@ class EditingControllerMixin:
         self._last_edit_clash = len(diag.clash_pairs)
         self._last_edit_summary = diag.summary or label
 
-    def _refresh_after_edit(self, *, from_history: bool = False) -> None:
+    def _refresh_after_edit(self, *, from_history: bool = False, record_undo: bool = True) -> None:
         """Re-expand the edited unit structure synchronously and rebuild every view of it.
 
         Runs the same L2a -> Boundary/Wrap -> L2b chain as a file inspect, then feeds the result
         through ``_on_inspect_done`` (in-place path: uid remap of selection and per-atom state,
-        camera kept). ``from_history`` skips recording a new undo snapshot.
+        camera kept). ``from_history`` / ``record_undo=False`` skip recording a new undo snapshot.
         """
         doc = self.doc
         unit = doc.unit_structure
@@ -396,11 +396,13 @@ class EditingControllerMixin:
         if not from_history:
             self._skip_history_clear_on_next_inspect = False
         self._edit_refresh_active = True
-        self._edit_refresh_suppress_preview = bool(from_history)
+        self._edit_refresh_suppress_undo = not bool(record_undo)
+        self._edit_refresh_suppress_preview = bool(from_history or not record_undo)
         try:
             self._on_inspect_done(seq, path, self._inspect_summary(Path(path).name, frames), frames, "")
         finally:
             self._edit_refresh_active = False
+            self._edit_refresh_suppress_undo = False
             self._edit_refresh_suppress_preview = False
             self._pending_edit_selection_uids = None
         self._sync_editing_state()

@@ -352,6 +352,8 @@ class DocumentTabsMixin:
     def _leave_active_document(self) -> None:
         """Drop transient interaction state that belongs to the document being left."""
         self._discard_agent_edit_proposal(silent=True)
+        if hasattr(self, "_close_agent_compare"):
+            self._close_agent_compare()
         self.viewport.cancel_gizmo_drag()
         self.viewport.cancel_pending_build_click()
         if self.viewport.active_tool != "select":
@@ -452,6 +454,8 @@ class DocumentTabsMixin:
         self._stash_active_session()
         self._leave_active_document()
         self._install_session(index)
+        if hasattr(self, "_on_compare_document_switched"):
+            self._on_compare_document_switched()
         return True
 
     def _new_session_slot(self) -> DocumentSession | None:
@@ -606,6 +610,8 @@ class DocumentTabsMixin:
             if idx < self._active_doc:
                 self._active_doc -= 1
             self._sync_document_tabs()
+            if hasattr(self, "_on_compare_document_switched"):
+                self._on_compare_document_switched(active_changed=False)
             return True
         self._leave_active_document()
         if len(sessions) == 1:
@@ -613,10 +619,14 @@ class DocumentTabsMixin:
             return True
         del sessions[idx]
         self._install_session(min(idx, len(sessions) - 1))
+        if hasattr(self, "_on_compare_document_switched"):
+            self._on_compare_document_switched()
         return True
 
     def _show_welcome_after_close(self) -> None:
         """The last document was closed: empty workspace on the Welcome screen."""
+        if hasattr(self, "close_compare"):
+            self.close_compare()  # the Welcome screen never keeps a stale right pane
         self._inspect_seq += 1
         self.viewport.clear_blender_preview()
         self.doc = Document()

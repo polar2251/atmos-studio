@@ -535,6 +535,8 @@ class CrystallographyControllerMixin:
         self.viewport.update()
         if hasattr(self.viewport, "_overlay") and self.viewport._overlay is not None:
             self.viewport._overlay.update()
+        if hasattr(self, "_compare_note_left_refit"):
+            self._compare_note_left_refit(self._vp_scene)  # Split Compare: refresh left baseline and mirror aligned camera
         if k == "hkl":
             return f"Aligned ⊥{format_miller(idx)} · d = {d_spacing(cell, idx):.2f} Å"
         if all(abs(float(v) - round(float(v))) <= 1e-6 for v in idx):

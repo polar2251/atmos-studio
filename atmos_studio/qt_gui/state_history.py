@@ -482,6 +482,8 @@ class StateHistoryMixin:
                 self._parse_qsettings_bool(qs.value("ai_account_expanded"), True),
                 persist=False,
             )
+        if hasattr(self, "_restore_agent_split_settings"):
+            self._restore_agent_split_settings(qs)
         if qs.contains("inspector_width") and hasattr(self, "sidebar") and hasattr(self, "splitter"):
             try:
                 raw_val = qs.value("inspector_width")
@@ -529,6 +531,8 @@ class StateHistoryMixin:
         else:
             qs.setValue("favorite_toolbar_pos", "")
         qs.setValue("ai_account_expanded", bool(getattr(self, "_ai_account_expanded", True)))
+        if hasattr(self, "_save_agent_split_settings"):
+            self._save_agent_split_settings(qs)
         qs.setValue("inspector_width", iw)
         qs.sync()
 
@@ -857,6 +861,8 @@ class StateHistoryMixin:
                     self.combo_save_bg.setCurrentText(sb_val)
             self.welcome_widget.set_backdrop_mode(self.backdrop_mode)
             self.viewport.set_backdrop_mode(self.backdrop_mode)
+            if hasattr(self, "_sync_compare_backdrop"):
+                self._sync_compare_backdrop(self.backdrop_mode)
             self._sync_backdrop_dots()
             self._sync_save_bg_menu_checks()
             self.slider_opacity.setValue(int(snap.get("opacity", 30)))
@@ -965,7 +971,7 @@ class StateHistoryMixin:
             if hasattr(self, "_restore_crystallography_state"):
                 # Lattice planes + Wyckoff site-label overlay; the rebuild below re-applies them
                 self._restore_crystallography_state(snap)
-            if hasattr(self, "doc"):
+            if hasattr(self, "doc") and not getattr(self, "_agent_sandbox_active", False):
                 self.doc.load_probes(snap.get("probes", []))
             kl_az = snap.get("key_light_azimuth")
             kl_el = snap.get("key_light_elevation")
@@ -1071,6 +1077,8 @@ class StateHistoryMixin:
                 self._use_interactive_cam = True
                 if self._dof_focus_atoms:
                     self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
+                if hasattr(self, "_sync_camera_left_to_right"):
+                    self._sync_camera_left_to_right()
             self._sync_selection_and_alphas(trigger_blender=True, sync_list=False)
         finally:
             self._restoring_history = False
@@ -1182,6 +1190,8 @@ class StateHistoryMixin:
         if "dark_backdrop" in recipe:
             self.welcome_widget.set_backdrop_mode(self.backdrop_mode)
             self.viewport.set_backdrop_mode(self.backdrop_mode)
+            if hasattr(self, "_sync_compare_backdrop"):
+                self._sync_compare_backdrop(self.backdrop_mode)
             self._sync_backdrop_dots()
 
         if self._structure_cache is not None:
@@ -1200,6 +1210,8 @@ class StateHistoryMixin:
                 self.viewport.mark_geometry_dirty()
                 self.viewport.update()
                 self.viewport._overlay.update()
+                if hasattr(self, "_sync_camera_left_to_right"):
+                    self._sync_camera_left_to_right()
             self._record_history_snapshot()
             if trigger_preview:
                 self._request_blender_preview()
