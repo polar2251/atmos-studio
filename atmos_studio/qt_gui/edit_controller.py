@@ -70,6 +70,9 @@ _EDIT_KIND_LABELS: dict[str, str] = {
     "make_supercell": "supercell",
     "cleave_surface": "cleave",
     "transform_cell": "cell transform",
+    "add_fragment": "add fragment",
+    "cap_hydrogens": "cap H",
+    "set_positions": "set positions",
 }
 
 

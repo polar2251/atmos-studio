@@ -64,6 +64,13 @@ from atmos_studio.core.composer import (
     select_key_panels,
 )
 from atmos_studio.core.diagnostics import classify_system, diagnose_structure
+from atmos_studio.core.fragments import (
+    CATEGORIES as FRAGMENT_CATEGORIES,
+    Fragment,
+    fragment_charge_warning,
+    get_fragment,
+    list_fragments,
+)
 from atmos_studio.core.director import (
     MAX_DIRECTOR_ROUNDS,
     build_director_critique_prompt,
@@ -178,7 +185,43 @@ from atmos_studio.core.vectors import (
     sample_colormap_hex,
 )
 
+# The molecular builder imports ``atmos_studio.convert``, which imports this package, so its names
+# are resolved on first access instead of at package import.
+_BUILDER_EXPORTS = frozenset({
+    "BUILDER_ACTIONS",
+    "SITE_KINDS",
+    "CapHPlan",
+    "FragmentPlan",
+    "GeometryEditPlan",
+    "SurfaceSite",
+    "detect_surface_sites",
+    "expand_builder_op",
+    "plan_adsorbate_placement",
+    "plan_cap_hydrogens",
+    "plan_declash",
+    "plan_graft_fragment",
+    "plan_place_fragment",
+    "plan_set_angle",
+    "plan_set_dihedral",
+    "plan_set_distance",
+})
+
+
+def __getattr__(name: str):
+    if name in _BUILDER_EXPORTS:
+        from atmos_studio.core import molecular_builder
+
+        return getattr(molecular_builder, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = [
+    *sorted(_BUILDER_EXPORTS),
+    "FRAGMENT_CATEGORIES",
+    "Fragment",
+    "fragment_charge_warning",
+    "get_fragment",
+    "list_fragments",
     "AiProviderInfo",
     "BOHR_TO_ANGSTROM",
     "BlenderPreviewWorker",
