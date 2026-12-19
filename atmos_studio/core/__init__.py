@@ -205,6 +205,18 @@ _BUILDER_EXPORTS = frozenset({
     "plan_set_dihedral",
     "plan_set_distance",
 })
+# The relax worker module is loaded on first use as well (it runs RDKit / MLIPs in a subprocess).
+_RELAX_EXPORTS = frozenset({
+    "RELAX_BACKENDS",
+    "RelaxResult",
+    "RelaxWorkerError",
+    "Smiles3DResult",
+    "WorkerProbeResult",
+    "build_smiles_3d",
+    "probe_relax_backends",
+    "resolve_worker_python",
+    "run_quick_relax",
+})
 
 
 def __getattr__(name: str):
@@ -212,11 +224,16 @@ def __getattr__(name: str):
         from atmos_studio.core import molecular_builder
 
         return getattr(molecular_builder, name)
+    if name in _RELAX_EXPORTS:
+        from atmos_studio.core import relax_worker
+
+        return getattr(relax_worker, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = [
     *sorted(_BUILDER_EXPORTS),
+    *sorted(_RELAX_EXPORTS),
     "FRAGMENT_CATEGORIES",
     "Fragment",
     "fragment_charge_warning",
