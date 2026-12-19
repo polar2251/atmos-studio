@@ -27,6 +27,7 @@ from typing import Any
 import urllib.error
 import urllib.request
 
+from atmos_studio.core.agent_context import build_compact_studio_prompt
 from atmos_studio.elements import normalize_atom_style_name, parse_atom_spec_assignments
 
 
@@ -1190,11 +1191,20 @@ def build_ai_prompt(
     scene_context: dict[str, Any],
     history: list[tuple[str, str]] | None = None,
     profile_block: str = "",
+    *,
+    compact: bool = True,
 ) -> str:
-    """Assemble prompt containing the unified ATMOS skill, optional capped Research Profile, live scene state, and history."""
+    """Assemble the Studio Agent prompt.
+
+    ``compact=True`` (default) uses the Studio Agent 2.0 low-token prompt: cache-stable static
+    prefix + diff-only scene state. ``compact=False`` embeds the full SKILL.md and raw state.
+    """
+    if compact:
+        return build_compact_studio_prompt(user_message, scene_context, history, profile_block)
     skill_body = re.sub(r"\A---\r?\n[\s\S]*?\r?\n---\r?\n*", "", load_studio_agent_skill()).strip()
     ctx_clean = dict(scene_context or {})
-    inline_profile = str(profile_block or ctx_clean.pop("research_profile_block", "") or "").strip()
+    ctx_profile = ctx_clean.pop("research_profile_block", "")
+    inline_profile = str(profile_block or ctx_profile or "").strip()
     parts: list[str] = [skill_body]
     if inline_profile:
         parts.extend(["", inline_profile])
