@@ -356,7 +356,7 @@ class TestSplitCompare(unittest.TestCase):
         self.assertIn("Split Compare: Compare with File...", labels)
         self.assertIn("Split Compare: Toggle Camera Sync", labels)
 
-    def test_s2_review_persp_sync_header_buttons_and_preview_clearing(self) -> None:
+    def test_persp_sync_header_buttons_and_preview_clearing(self) -> None:
         import copy
 
         win = self._window()
@@ -398,7 +398,7 @@ class TestSplitCompare(unittest.TestCase):
         self.assertTrue(win._use_interactive_cam)
         self.assertTrue(bool(cleared))
 
-    def test_s2_review_three_tab_pan_switch_and_inactive_close(self) -> None:
+    def test_three_tab_pan_switch_and_inactive_close(self) -> None:
         win = self._window()
         self._open(win, CU)
         third = EXAMPLES / "04_perovskite_BaTiO3_2x2x2.cif"

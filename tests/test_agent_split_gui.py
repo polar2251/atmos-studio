@@ -699,6 +699,82 @@ class TestAgentSplitGui(unittest.TestCase):
             f"Agent dock overflowed with token badge visible: min_w={inner.minimumSizeHint().width()} > vp_w={vp_w}",
         )
 
+    def test_sandbox_restores_doc_index_with_pinned_probe_and_keeps_user_sync_pref(self) -> None:
+        win = self._window()
+        self._open(win, CU)
+        win.chk_ai_split_compare.setChecked(True)
+        win._selected_atoms = {0, 1}
+        win.doc.set_structure(win._structure_cache)
+        win.doc.selection = [0, 1]
+        win.doc.add_probe("distance", indices=[0, 1], pinned=True)
+        orig_rev = win.doc.revision
+        orig_index = win.doc._index
+        orig_sel = list(win.doc.selection)
+
+        fake = _FakeAgent(
+            "Delete atom 0 and top view.",
+            [
+                {"action": "edit_structure", "ops": [{"kind": "delete_atoms", "params": {"indices": [0]}}]},
+                {"action": "set_camera", "preset": "side-oblique"},
+            ],
+        )
+        self._patched(fake)
+        self._send_and_wait(win, "Delete atom 0 and look from top")
+        # P1 #1: doc._index, revision, and selection remain untouched after L1 edit sandbox with pinned probe
+        self.assertIs(win.doc._index, orig_index)
+        self.assertEqual(win.doc.revision, orig_rev)
+        self.assertEqual(win.doc.selection, orig_sel)
+        # P2 #1: camera-reorienting Agent proposal disables sync transiently without clobbering manual Compare sync
+        self.assertFalse(win.compare_sync_enabled)
+        win.discard_staged_agent_compare()
+        self.assertTrue(win.compare_current_snapshot())
+        self.assertTrue(win.compare_sync_enabled)
+
+    def test_open_tab_on_nonperiodic_molecule_uses_extxyz(self) -> None:
+        win = self._window()
+        mol = EXAMPLES / "02_hbond_ring_water_ammonia.xyz"
+        self._open(win, mol)
+        win.chk_ai_split_compare.setChecked(True)
+        doc0 = win.doc
+        n0 = len(doc0.unit_structure["symbols"])
+        fake = _FakeAgent("Removed one atom.", [{"action": "edit_structure", "ops": [{"kind": "delete_atoms", "params": {"indices": [0]}}]}])
+        self._patched(fake)
+        self._send_and_wait(win, "Delete atom 0")
+        self.assertIsNotNone(win._staged_agent_compare)
+        win.compare_pane.btn_open_tab.click()
+        self.assertTrue(
+            _process_until(
+                self.app,
+                lambda: len(win.open_documents) == 2
+                and win.doc is not doc0
+                and win.doc.unit_structure is not None,
+            )
+        )
+        self.assertEqual(len(win.doc.unit_structure["symbols"]), n0 - 1)
+        written = list((self.tmp / "derived").glob("*_proposed*.extxyz"))
+        self.assertEqual(len(written), 1)
+
+    def test_combined_delete_and_use_selected_remaps_target_atom_uid(self) -> None:
+        win = self._window()
+        self._open(win, CU)
+        win.chk_ai_split_compare.setChecked(True)
+        win._selected_atoms = {2}
+        fake = _FakeAgent(
+            "Deleted atom 0 and styled selected atom.",
+            [
+                {"action": "edit_structure", "ops": [{"kind": "delete_atoms", "params": {"indices": [0]}}]},
+                {"action": "set_display", "use_selected": True, "atom_style": "ball-and-stick"},
+            ],
+        )
+        self._patched(fake)
+        self._send_and_wait(win, "Delete atom 0 and style the selected atom as ball-and-stick")
+        self.assertIsNotNone(win._staged_agent_compare)
+        win.compare_pane.btn_apply.click()
+        self.app.processEvents()
+        # Original atom 2 shifted to index 1 after deleting atom 0
+        self.assertEqual(win._custom_atom_styles.get(1), "ball_stick")
+        self.assertNotIn(2, win._custom_atom_styles)
+
 
 class TestAgentSplitHelpers(unittest.TestCase):
     def test_downscale_and_badge_helpers(self) -> None:

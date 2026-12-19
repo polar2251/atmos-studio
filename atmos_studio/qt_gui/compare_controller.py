@@ -37,6 +37,7 @@ class CompareControllerMixin:
     _compare_active: bool = False
     _compare_mode: str = ""
     _compare_sync_enabled: bool = True
+    _compare_user_sync_pref: bool = True
     _camera_syncing: bool = False
     _compare_left_base_target: np.ndarray | None = None
     _compare_right_base_target: np.ndarray | None = None
@@ -126,8 +127,7 @@ class CompareControllerMixin:
             vp.interaction_started.connect(self._on_compare_interaction_started)
             vp.camera_settled.connect(self._on_compare_camera_settled)
             self._compare_vp_connected = True
-        if sync is not None:
-            self._compare_sync_enabled = bool(sync)
+        self._compare_sync_enabled = self._compare_user_sync_pref if sync is None else bool(sync)
 
         override = str(backdrop_mode).strip().lower() if backdrop_mode else None
         self._compare_backdrop_override = override
@@ -173,6 +173,7 @@ class CompareControllerMixin:
             self._notify_agent_compare_closed()
         self._compare_active = False
         self._compare_mode = ""
+        self._compare_sync_enabled = self._compare_user_sync_pref
         self._compare_left_base_target = None
         self._compare_right_base_target = None
         self._compare_backdrop_override = None
@@ -325,6 +326,7 @@ class CompareControllerMixin:
 
     def set_compare_sync(self, enabled: bool) -> None:
         """Turn camera sync on/off; turning it on snaps the right camera to the left one."""
+        self._compare_user_sync_pref = bool(enabled)
         self._compare_sync_enabled = bool(enabled)
         pane = getattr(self, "compare_pane", None)
         if pane is not None:

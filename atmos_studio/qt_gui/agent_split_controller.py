@@ -20,7 +20,7 @@ Split staging
       preview identical to what ``Apply`` produces.
 
     ``Apply`` replays the staged actions (and structure edits) on the live document as one undo step;
-    ``Open Tab`` opens the edited structure as a new document; ``✕`` / ``Esc`` / ``Stop`` discard.
+    ``Open Tab`` opens the edited structure as a new document; ``×`` / ``Esc`` / ``Stop`` discard.
 """
 
 from __future__ import annotations
@@ -118,6 +118,7 @@ _WINDOW_SIDE_EFFECTS = (
     "_refresh_inline_sel_anchor",
     "_sync_editing_state",
     "_unpin_all_probes",
+    "_sync_compare_backdrop",
 )
 # Plain window attributes that the action code touches but the undo snapshot does not carry
 _SANDBOX_ATTRS = (
@@ -397,7 +398,7 @@ class AgentSplitControllerMixin:
         self._close_agent_compare()
 
     def _on_agent_compare_closed(self) -> None:
-        """``close_compare`` hook (✕ / Esc / menu) while the pane showed an Agent proposal."""
+        """``close_compare`` hook (× / Esc / menu) while the pane showed an Agent proposal."""
         staged = self._staged_agent_compare
         self._staged_agent_compare = None
         if staged is not None and not self._agent_split_applying:
@@ -576,15 +577,20 @@ class AgentSplitControllerMixin:
         orig_bd = self.backdrop_mode
         orig_finish = self._current_finish_key()
         reorient = actions_reorient_camera(actions)
+        req_sel = set(getattr(self, "_ai_req_selected_atoms", set()))
         applied = 0
         with self._agent_sandbox() as box:
             if edited_display is not None:
+                self._selected_atoms = set(req_sel)
                 if hasattr(self, "_remap_atom_state_by_uid"):
                     self._remap_atom_state_by_uid(orig_cache, edited_display)
+                remapped_sel = set(self._selected_atoms)
                 self._structure_cache = dict(edited_display)
                 self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
+            else:
+                remapped_sel = set(req_sel)
             if actions:
-                self._ai_active_selected_atoms = set(getattr(self, "_ai_req_selected_atoms", set()))
+                self._ai_active_selected_atoms = set(remapped_sel)
                 try:
                     applied = int(self.apply_ai_actions(list(actions), record_undo=False, trigger_preview=False) or 0)
                 finally:
@@ -595,9 +601,19 @@ class AgentSplitControllerMixin:
         if scene is None:
             raise ValueError("no scene to compare")
         if not reorient:
+            cell_changed = False
+            if edited_display is not None:
+                cell_changed = len(edited_display.get("symbols") or []) != len(orig_cache.get("symbols") or []) or not np.allclose(
+                    np.asarray(edited_display.get("cell") or np.zeros((3, 3)), dtype=float),
+                    np.asarray(orig_cache.get("cell") or np.zeros((3, 3)), dtype=float),
+                    atol=1e-3,
+                )
             for name in _CAMERA_FIELDS:
                 val = getattr(orig_scene, name)
                 setattr(scene, name, val.copy() if isinstance(val, np.ndarray) else val)
+            if cell_changed:
+                aspect = float(self._res_w) / max(1.0, float(self._res_h))
+                scene.fit_camera(quat=orig_scene.quat, aspect=aspect)
         bd = str(box.get("backdrop") or orig_bd)
         finish = str(box.get("finish") or orig_finish)
         return {
@@ -624,6 +640,9 @@ class AgentSplitControllerMixin:
         orig_scene = self._vp_scene
         has_doc = hasattr(self, "doc") and self.doc is not None
         orig_doc_structure = getattr(self.doc, "structure", None) if has_doc else None
+        orig_doc_index = getattr(self.doc, "_index", _MISSING) if has_doc else _MISSING
+        orig_doc_revision = getattr(self.doc, "revision", _MISSING) if has_doc else _MISSING
+        orig_doc_selection = list(getattr(self.doc, "selection", ())) if has_doc and hasattr(self.doc, "selection") else None
         orig_doc_probes = copy.deepcopy(getattr(self.doc, "probes", None)) if has_doc else None
         orig_doc_orphaned = copy.deepcopy(getattr(self.doc, "orphaned_probes", None)) if has_doc else None
         saved_attrs: dict[str, Any] = {}
@@ -660,6 +679,12 @@ class AgentSplitControllerMixin:
                 self._vp_scene = orig_scene
                 if has_doc:
                     self.doc.structure = orig_doc_structure
+                    if orig_doc_index is not _MISSING:
+                        self.doc._index = orig_doc_index
+                    if orig_doc_revision is not _MISSING:
+                        self.doc.revision = orig_doc_revision
+                    if orig_doc_selection is not None:
+                        self.doc.selection = list(orig_doc_selection)
                     if orig_doc_probes is not None:
                         self.doc.probes = orig_doc_probes
                     if orig_doc_orphaned is not None:
@@ -760,6 +785,12 @@ class AgentSplitControllerMixin:
         applied = 0
         edits_ok = False
         action_err = ""
+        pre_sel = set(staged.get("selected_atoms") or set())
+        pre_uids: set[str] | None = None
+        if edit_ops and pre_sel and isinstance(self._structure_cache, dict):
+            raw_uids = self._structure_cache.get("atom_uids")
+            if isinstance(raw_uids, (list, tuple)):
+                pre_uids = {str(raw_uids[i]) for i in pre_sel if 0 <= int(i) < len(raw_uids)}
         try:
             self.close_compare()
             if edit_ops:
@@ -772,8 +803,16 @@ class AgentSplitControllerMixin:
                     # Commit edits first so companion visual actions evaluate on the edited structure;
                     # defer the history push when visual actions follow so everything lands in 1 Undo step.
                     edits_ok = bool(self.accept_agent_edit_proposal(record_undo=not bool(actions)))
-            if actions:
-                self._ai_active_selected_atoms = set(staged.get("selected_atoms") or set())
+            if actions and (not edit_ops or edits_ok):
+                if edit_ops:
+                    post_uids = (self._structure_cache or {}).get("atom_uids") if isinstance(self._structure_cache, dict) else None
+                    if pre_uids is not None and isinstance(post_uids, (list, tuple)):
+                        target_sel = {idx for idx, u in enumerate(post_uids) if str(u) in pre_uids}
+                    else:
+                        target_sel = set(self._selected_atoms) if pre_sel else set()
+                else:
+                    target_sel = set(pre_sel)
+                self._ai_active_selected_atoms = target_sel
                 try:
                     applied = int(self.apply_ai_actions(actions, record_undo=True, trigger_preview=True) or 0)
                 except Exception as exc:
@@ -827,8 +866,14 @@ class AgentSplitControllerMixin:
         from atmos_studio.convert import export_structure_file
 
         try:
-            path = self._derived_structure_path("proposed")
-            export_structure_file(path, unit, scope="unit", fmt="poscar")
+            raw_cell = unit.get("cell")
+            has_3d_cell = False
+            if unit.get("has_cell", True) and raw_cell is not None:
+                arr_cell = np.asarray(raw_cell, dtype=float)
+                has_3d_cell = arr_cell.shape == (3, 3) and int(np.linalg.matrix_rank(arr_cell)) == 3
+            suffix, fmt = (".vasp", "poscar") if has_3d_cell else (".extxyz", "extxyz")
+            path = self._derived_structure_path("proposed", suffix=suffix)
+            export_structure_file(path, unit, scope="unit", fmt=fmt)
         except (OSError, ValueError) as exc:
             self._flash_status(f"Could not write the proposed structure: {exc}", 4600)
             return False
@@ -851,7 +896,7 @@ class AgentSplitControllerMixin:
         return True
 
     def discard_staged_agent_compare(self) -> None:
-        """Same as ✕ / Esc on the Agent pane: drop the proposal, leave the scene as it is."""
+        """Same as × / Esc on the Agent pane: drop the proposal, leave the scene as it is."""
         if self.is_compare_active() and self.compare_mode == "agent":
             self.close_compare()  # the close hook logs and notes the discard
         else:
