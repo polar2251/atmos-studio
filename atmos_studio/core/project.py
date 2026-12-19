@@ -5,6 +5,9 @@ A project records *how* a figure is made from one source structure file, never t
 ``source``
     Path (relative to the manifest when possible), SHA-256 and a fingerprint (atom count and Hill
     formula of the chosen frame) of the input file, plus ``frame_index`` and the LAMMPS ``type_map``.
+``edit_journal``
+    Optional ordered L1 structure edits (:mod:`atmos_studio.core.edit_journal`) replayed on the source
+    frame before anything else; ``[]`` (or absent) leaves the source structure untouched.
 ``expansion``
     Supercell ``replicate``, fractional ``boundary``, the PBC mode (``raw`` / ``wrap`` / ``unwrap``) and
     the bond rules shared by bonds, CN and polyhedra.
@@ -17,8 +20,8 @@ A project records *how* a figure is made from one source structure file, never t
     GUI-only widget state.
 
 :func:`evaluate_project` turns a manifest into the displayed structure, the effective style and view:
-analysis steps on the unit cell, then Boundary/Wrap/Unwrap expansion, then view slices, then per-atom
-overrides, pinned-probe annotations and property colors. The GUI, ``atmos render`` and the MCP tools
+structure edits on the source frame, analysis steps on the unit cell, then Boundary/Wrap/Unwrap
+expansion, then view slices, then per-atom overrides, pinned-probe annotations and property colors. The GUI, ``atmos render`` and the MCP tools
 all go through it, so a saved project renders the same everywhere.
 
 Per-atom data is keyed by atom anchor strings: ``"17"`` for the home copy of uid 17 and
@@ -51,6 +54,7 @@ from atmos_studio.core.document import (
     probe_annotation_spec,
     probes_to_dicts,
 )
+from atmos_studio.core.edit_journal import EditOp, edit_ops_from_dicts, edit_ops_to_dicts, replay_edit_journal
 from atmos_studio.core.pipeline import evaluate_pipeline_frames, pipeline_from_dicts, pipeline_to_dicts
 from atmos_studio.core.schema import upgrade_legacy_dict, validate_style_dict, validate_view_dict
 from atmos_studio.core.topology import BondRules
@@ -77,7 +81,9 @@ DEFAULT_DISPLAY: dict[str, Any] = {
 }
 DEFAULT_OVERLAYS: dict[str, bool] = {"scale_bar": True, "axes": True, "legend": False, "labels": False}
 
-_TOP_LEVEL_KEYS = frozenset({"schema_version", "source", "expansion", "pipeline", "color_by", "probes", "presentation"})
+_TOP_LEVEL_KEYS = frozenset(
+    {"schema_version", "source", "edit_journal", "expansion", "pipeline", "color_by", "probes", "presentation"}
+)
 _SOURCE_KEYS = frozenset({"path", "sha256", "fingerprint", "frame_index", "type_map"})
 _EXPANSION_KEYS = frozenset({"replicate", "boundary", "pbc_mode", "bond_rules"})
 _PRESENTATION_KEYS = frozenset(
@@ -463,6 +469,13 @@ def _validate_expansion(raw: Any) -> dict[str, Any]:
     return {"replicate": replicate, "boundary": boundary, "pbc_mode": pbc_mode, "bond_rules": rules.to_dict()}
 
 
+def _validate_edit_journal(raw: Any) -> list[dict[str, Any]]:
+    try:
+        return edit_ops_to_dicts(edit_ops_from_dicts(raw))
+    except ValueError as exc:
+        raise ProjectError(str(exc)) from exc
+
+
 def _validate_pipeline(raw: Any) -> list[dict[str, Any]]:
     if raw is None:
         return []
@@ -662,15 +675,19 @@ def validate_project_dict(data: Any) -> dict[str, Any]:
     _reject_unknown(root, _TOP_LEVEL_KEYS, "project")
     if "source" not in root:
         raise _fail("source", "is required")
-    return {
-        "schema_version": PROJECT_SCHEMA_VERSION,
-        "source": _validate_source(root["source"]),
-        "expansion": _validate_expansion(root.get("expansion")),
-        "pipeline": _validate_pipeline(root.get("pipeline")),
-        "color_by": _validate_color_by(root.get("color_by")),
-        "probes": _validate_probes(root.get("probes")),
-        "presentation": _validate_presentation(root.get("presentation")),
-    }
+    out: dict[str, Any] = {"schema_version": PROJECT_SCHEMA_VERSION, "source": _validate_source(root["source"])}
+    journal = _validate_edit_journal(root.get("edit_journal"))
+    if journal:
+        # Omitted when empty so unedited projects stay byte-identical and readable by earlier versions
+        out["edit_journal"] = journal
+    out.update(
+        expansion=_validate_expansion(root.get("expansion")),
+        pipeline=_validate_pipeline(root.get("pipeline")),
+        color_by=_validate_color_by(root.get("color_by")),
+        probes=_validate_probes(root.get("probes")),
+        presentation=_validate_presentation(root.get("presentation")),
+    )
+    return out
 
 
 # ---- Load / save ----
@@ -739,8 +756,12 @@ def build_project_dict(
     probes: Sequence[Probe | Mapping[str, Any]] = (),
     presentation: Mapping[str, Any] | None = None,
     source_sha256: str | None = None,
+    edit_journal: Sequence[EditOp | Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
-    """Assemble and validate a manifest; ``unit_structure`` is the unexpanded frame used for the fingerprint."""
+    """Assemble and validate a manifest.
+
+    ``unit_structure`` is the unexpanded source frame *before* ``edit_journal`` (it fingerprints the file).
+    """
     src = Path(source_path).expanduser().resolve()
     rules = bond_rules if isinstance(bond_rules, BondRules) else BondRules.from_dict(bond_rules)
     cb = color_by if isinstance(color_by, ColorByConfig) else ColorByConfig.from_dict(dict(color_by or {}))
@@ -754,6 +775,7 @@ def build_project_dict(
             "frame_index": int(frame_index),
             "type_map": type_map or None,
         },
+        "edit_journal": [op.to_dict() if isinstance(op, EditOp) else dict(op) for op in edit_journal],
         "expansion": {
             "replicate": [float(v) for v in replicate],
             "boundary": [float(v) for v in boundary] if boundary is not None else None,
@@ -1154,9 +1176,9 @@ def evaluate_project(
 ) -> EvaluatedProject:
     """Evaluate a project into its displayed structure, effective style and view.
 
-    Order: analysis steps on the unit cell -> Boundary / replicate / wrap / unwrap -> view
-    slices -> anchor-keyed atom overrides, lights and DoF focus -> pinned probe annotations ->
-    property colors (``color_by_colors`` + ``color_by`` meta for the colorbar).
+    Order: structure edits on the source frame -> analysis steps on the unit cell -> Boundary /
+    replicate / wrap / unwrap -> view slices -> anchor-keyed atom overrides, lights and DoF focus ->
+    pinned probe annotations -> property colors (``color_by_colors`` + ``color_by`` meta for the colorbar).
     """
     ppath = Path(project_path).expanduser().resolve()
     proj = validate_project_dict(project) if project is not None else load_project(ppath)
@@ -1170,6 +1192,17 @@ def evaluate_project(
     pbc_mode = exp["pbc_mode"]
     bond_rules = BondRules.from_dict(exp["bond_rules"])
     color_cfg = ColorByConfig.from_dict(proj["color_by"])
+    source_frame, source_n_frames = idx, n_frames
+    journal = proj.get("edit_journal") or []
+    if journal:
+        # Edits turn the chosen frame into a single standalone structure (L1 before L2a)
+        try:
+            edited, _ops = replay_edit_journal(unit_frames[idx], journal)
+        except ValueError as exc:
+            raise ProjectError(f"edit_journal: {exc}") from exc
+        if n_frames > 1:
+            warnings.append(f"edit_journal applies to frame {idx} only; the other {n_frames - 1} frame(s) are not shown")
+        unit_frames, n_frames, idx = [edited], 1, 0
     # Trajectory unwrapping and a trajectory-wide color range depend on every frame.
     need_all = n_frames > 1 and (pbc_mode == "unwrap" or (color_cfg.active and color_cfg.global_range))
     frames_in = unit_frames if need_all else [unit_frames[idx]]
@@ -1227,8 +1260,8 @@ def evaluate_project(
         structure=structure,
         style=style,
         view=view,
-        frame_index=idx,
-        n_frames=n_frames,
+        frame_index=0 if journal else source_frame,
+        n_frames=1 if journal else source_n_frames,
         pipeline_diagnostics=dict(diagnostics),
         warnings=warnings,
         probes=probes,
