@@ -854,6 +854,28 @@ class TestPipelineGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
+    def test_hkl_slice_bare_d_offset_rejected(self) -> None:
+        from atmos_studio.qt_gui.pipeline_panel import PipelineStackPanel
+
+        doc = Document()
+        panel = PipelineStackPanel(doc.dispatch)
+        try:
+            panel.open_editor("slice")
+            panel.combo_slice_mode.setCurrentIndex(panel.combo_slice_mode.findData("hkl"))
+            panel.edit_slice_hkl.setText("1 1 0")
+            panel.edit_slice_offset.setText("d")
+            self.assertIsNone(panel.submit_editor())
+            self.assertEqual(len(doc.pipeline), 0)
+            self.assertIn("must be a number", panel.lbl_editor_error.text())
+
+            panel.edit_slice_offset.setText("0.5 d")
+            step = panel.submit_editor()
+            self.assertIsNotNone(step)
+            self.assertEqual(step.params["offset_d"], 0.5)
+        finally:
+            panel.close()
+            self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

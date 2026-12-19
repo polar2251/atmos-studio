@@ -83,6 +83,8 @@ def _compact_ghost(text: str, tip: str) -> QPushButton:
     btn = QPushButton(text)
     btn.setProperty("ghost", "true")
     btn.setProperty("compact", "true")
+    btn.setFixedWidth(24)
+    btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
     btn.setToolTip(tip)
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
     btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -167,11 +169,14 @@ class SymmetryWyckoffPanel(QWidget):
         self.table_wyckoff.setToolTip("Click a row to select every atom of that orbit")
         hdr = self.table_wyckoff.horizontalHeader()
         hdr.setMinimumSectionSize(26)
-        hdr.setStretchLastSection(False)
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setStretchLastSection(True)
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.table_wyckoff.setColumnWidth(0, 68)
+        self.table_wyckoff.setColumnWidth(1, 52)
+        self.table_wyckoff.setColumnWidth(2, 42)
         self.table_wyckoff.verticalHeader().setDefaultSectionSize(22)
         self.table_wyckoff.setMaximumHeight(WYCKOFF_TABLE_MAX_H)
         self.table_wyckoff.setMinimumWidth(0)
@@ -598,6 +603,7 @@ class AlignAxisPopover(QFrame):
         for cap, sp in zip(self._captions, self.spins):
             idx_row.addWidget(cap)
             idx_row.addWidget(sp, 1)
+            sp.valueChanged.connect(lambda _v: self.lbl_error.hide())
         lay.addLayout(idx_row)
 
         self.lbl_error = QLabel("")
@@ -642,6 +648,7 @@ class AlignAxisPopover(QFrame):
         self.close()
 
     def popup_at(self, global_pos: QPoint) -> None:
+        self.lbl_error.hide()
         self.adjustSize()
         pos = QPoint(global_pos)
         screen = QGuiApplication.screenAt(pos) or QGuiApplication.primaryScreen()

@@ -497,7 +497,8 @@ class VolumetricGrid:
         elif self.format == "vasp":
             units = "e/A^3" if eff_norm else "a.u."
         elif self.format == "cube":
-            units = "e/A^3" if eff_norm else "a.u."
+            if eff_norm != bool(self.volume_normalized) or not self.units or self.units in ("a.u.", "e/A^3"):
+                units = "e/A^3" if eff_norm else "a.u."
         return {
             "source_path": self.source_path,
             "format": self.format,
@@ -657,6 +658,20 @@ def parse_cube_text(
     comment1 = lines[0]
     comment2 = lines[1]
     castep_periodic = ("castep2cube" in comment2.lower()) or ("castep2cube" in comment1.lower())
+    atmos_meta = comment1.strip() == "ATMOS volumetric grid"
+    stored_norm = False
+    stored_units: str | None = None
+    stored_pbc: tuple[bool, bool, bool] | None = None
+    if atmos_meta:
+        m_norm = re.search(r"\bvolume_normalized\s+(True|False)\b", comment2)
+        if m_norm:
+            stored_norm = m_norm.group(1) == "True"
+        m_units = re.search(r"\bunits\s+(\S+)", comment2)
+        if m_units:
+            stored_units = m_units.group(1)
+        m_pbc = re.search(r"\bpbc\s+([01]{3})\b", comment2)
+        if m_pbc:
+            stored_pbc = (m_pbc.group(1)[0] == "1", m_pbc.group(1)[1] == "1", m_pbc.group(1)[2] == "1")
 
     axes_perm: list[int] = [0, 1, 2]
     m_loop = re.search(
@@ -761,9 +776,9 @@ def parse_cube_text(
     file_shape = (raw_shape[axes_perm[0]], raw_shape[axes_perm[1]], raw_shape[axes_perm[2]])
     inv_perm = tuple(int(k) for k in np.argsort(axes_perm))
 
-    eff_norm = bool(normalize_volume) if normalize_volume is not None else False
+    eff_norm = stored_norm if normalize_volume is None else bool(normalize_volume)
     v_cell = float(abs(np.linalg.det(cell)))
-    if eff_norm and v_cell <= 1e-12:
+    if eff_norm != stored_norm and v_cell <= 1e-12:
         raise ValueError(f"Cannot normalize .cube volume with singular cell (|det|={v_cell}).")
 
     data_blocks: dict[str, np.ndarray] = {}
@@ -778,15 +793,18 @@ def parse_cube_text(
             sy = slice(0, -1) if block.shape[1] > 1 else slice(None)
             sz = slice(0, -1) if block.shape[2] > 1 else slice(None)
             block = np.ascontiguousarray(block[sx, sy, sz], dtype=np.float64)
-        if eff_norm:
+        if eff_norm and not stored_norm:
             block = block / v_cell
+        elif not eff_norm and stored_norm:
+            block = block * v_cell
         ch_name = f"mo_{orbital_ids[val_i]}" if val_i < len(orbital_ids) else ("total" if val_i == 0 else f"val_{val_i}")
         if val_i == 0 and ch_name != "total":
             data_blocks["total"] = block
         data_blocks[ch_name] = block
 
-    pbc_grid = (True, True, True) if castep_periodic else (False, False, False)
+    pbc_grid = stored_pbc if stored_pbc is not None else ((True, True, True) if castep_periodic else (False, False, False))
     pbc_cell = pbc_grid
+    units = stored_units if (stored_units and eff_norm == stored_norm) else ("e/A^3" if eff_norm else "a.u.")
     return VolumetricGrid(
         symbols=symbols,
         positions=positions,
@@ -798,7 +816,7 @@ def parse_cube_text(
         default_channel="total" if "total" in data_blocks else next(iter(data_blocks)),
         format="cube",
         pbc_grid=pbc_grid,
-        units="e/A^3" if eff_norm else "a.u.",
+        units=units,
         volume_normalized=eff_norm,
         cell_volume=v_cell,
         source_path=source_path,

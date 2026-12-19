@@ -532,9 +532,7 @@ class RenderControllerMixin:
             tmp_sfd, tmp_sname = tempfile.mkstemp(prefix="atomic_qt_struct_", suffix=".json")
             os.close(tmp_sfd)
             spath = Path(tmp_sname)
-            struct_out = dict(self._structure_cache)
-            if hasattr(self, "chk_show_atoms"):
-                struct_out["show_atoms"] = bool(self.chk_show_atoms.isChecked())
+            struct_out = self._snapshot_structure_cache() or dict(self._structure_cache)
             spath.write_text(json.dumps(struct_out), encoding="utf-8")
             self._temp_view_files.append(spath)
             eff_input = str(spath)
@@ -952,7 +950,7 @@ class RenderControllerMixin:
             else (self._is_dark_backdrop() if save_bg == "transparent" else (save_bg != "white"))
         )
         transparent_panel = save_bg in ("transparent", "image")
-        panel_struct = dict(self._structure_cache) if self._structure_cache is not None else None
+        panel_struct = self._snapshot_structure_cache() if self._structure_cache is not None else None
         panel_style = self._resolve_style_dict(for_dark_bg=dark_bg) if panel_struct else None
         panel_crop_z = self._parse_crop_z_tuple()
         panel_scale_bar = bool(self.chk_scale_bar.isChecked())

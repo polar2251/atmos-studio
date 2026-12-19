@@ -255,11 +255,31 @@ class SceneControllerMixin:
 
         ov_cfg = style_dict.get("overlays")
         if isinstance(ov_cfg, dict):
-            for key, chk in (("axes", self.chk_show_axes), ("show_axes", self.chk_show_axes), ("scale_bar", self.chk_scale_bar), ("show_scale_bar", self.chk_scale_bar), ("labels", self.chk_labels), ("show_labels", self.chk_labels)):
+            ov_pairs: list[tuple[str, Any]] = [
+                ("axes", self.chk_show_axes),
+                ("show_axes", self.chk_show_axes),
+                ("scale_bar", self.chk_scale_bar),
+                ("show_scale_bar", self.chk_scale_bar),
+                ("labels", self.chk_labels),
+                ("show_labels", self.chk_labels),
+            ]
+            if hasattr(self, "chk_show_legend"):
+                ov_pairs.extend([("legend", self.chk_show_legend), ("show_legend", self.chk_show_legend)])
+            if hasattr(self, "chk_depth_fog"):
+                ov_pairs.append(("depth_fog", self.chk_depth_fog))
+            for key, chk in ov_pairs:
                 if key in ov_cfg:
                     chk.blockSignals(True)
                     chk.setChecked(bool(ov_cfg[key]))
                     chk.blockSignals(False)
+        if (
+            hasattr(self, "chk_depth_fog")
+            and "depth_fog" in ren_cfg
+            and not (isinstance(ov_cfg, dict) and "depth_fog" in ov_cfg)
+        ):
+            self.chk_depth_fog.blockSignals(True)
+            self.chk_depth_fog.setChecked(bool(ren_cfg["depth_fog"]))
+            self.chk_depth_fog.blockSignals(False)
 
         if syms:
             resolved_lights = resolve_style_light_sources(

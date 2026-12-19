@@ -247,6 +247,7 @@ class AgentSplitControllerMixin:
     _agent_compare_struct_ver: int = -1
     _agent_sandbox_active: bool = False
     _agent_split_applying: bool = False
+    _agent_frame_sig_connected: bool = False
     _ai_last_est_tokens: int = 0
 
     # -- settings / widgets --
@@ -318,6 +319,16 @@ class AgentSplitControllerMixin:
         vp.atom_clicked.connect(lambda *_a: self._on_agent_user_explored())
         vp.box_selected.connect(lambda *_a: self._on_agent_user_explored())
         vp.empty_clicked.connect(lambda *_a: self._on_agent_user_explored())
+        self._ensure_agent_frame_signal()
+
+    def _ensure_agent_frame_signal(self) -> None:
+        """Connect ``slider_frame.valueChanged`` lazily (the slider is built after the viewport)."""
+        if self._agent_frame_sig_connected:
+            return
+        slider = getattr(self, "slider_frame", None)
+        if slider is not None:
+            slider.valueChanged.connect(lambda _v: self._revalidate_staged_agent_compare())
+            self._agent_frame_sig_connected = True
 
     # -- vision snapshot + token badge --
 
@@ -376,6 +387,7 @@ class AgentSplitControllerMixin:
             sync=True,
         )
         if ok:
+            self._ensure_agent_frame_signal()
             self._agent_compare_struct_ver = int(self._structure_version)
         return ok
 
@@ -408,12 +420,14 @@ class AgentSplitControllerMixin:
                 box.appendPlainText("[Discarded Agent proposal — the scene is unchanged]")
 
     def _revalidate_staged_agent_compare(self) -> None:
-        """After a structure (re)load: an Agent pane computed on the old structure is closed."""
+        """After a structure (re)load or frame switch: an Agent pane computed on the old structure is closed."""
         if self._agent_split_applying or not self.is_compare_active() or self.compare_mode != "agent":
             return
-        if int(self._structure_version) == int(self._agent_compare_struct_ver):
+        staged = self._staged_agent_compare
+        ver_changed = int(self._structure_version) != int(self._agent_compare_struct_ver)
+        if not ver_changed and (staged is None or not self._staged_agent_compare_is_stale(staged)):
             return
-        had_staged = self._staged_agent_compare is not None
+        had_staged = staged is not None
         self._staged_agent_compare = None
         self.close_compare()
         if had_staged:
@@ -497,6 +511,7 @@ class AgentSplitControllerMixin:
                 material_finish=built.get("finish"),
             )
             if ok:
+                self._ensure_agent_frame_signal()
                 self._agent_compare_struct_ver = int(self._structure_version)
                 self._staged_agent_compare = {
                     "seq": int(seq),
@@ -569,7 +584,7 @@ class AgentSplitControllerMixin:
             if reason:
                 raise ValueError(reason)
             doc = self.doc
-            proposal = propose_edits(doc.unit_structure, list(edit_ops), n_frames=int(doc.n_frames or 1))
+            proposal = propose_edits(doc.unit_structure, list(edit_ops), n_frames=int(doc.n_frames or 1), bond_rules=doc.bond_rules)
             edited_display = self._evaluate_edited_display(proposal.after)
 
         orig_scene = self._vp_scene
@@ -719,6 +734,13 @@ class AgentSplitControllerMixin:
         combo = getattr(self, "combo_crop_z", None)
         if combo is not None:
             state["combo_crop_z"] = combo.currentText()
+        for cname in ("combo_save_bg", "combo_vectors"):
+            cb = getattr(self, cname, None)
+            if cb is not None:
+                state[f"{cname}__items"] = (
+                    [(cb.itemText(i), cb.itemData(i)) for i in range(cb.count())],
+                    cb.currentIndex(),
+                )
         lbl = getattr(self, "lbl_status", None)
         if lbl is not None:
             state["lbl_status"] = lbl.text()
@@ -729,6 +751,23 @@ class AgentSplitControllerMixin:
 
     def _restore_sandbox_widget_state(self, state: dict[str, Any]) -> None:
         for name, value in state.items():
+            if name.endswith("__items"):
+                cb = getattr(self, name[: -len("__items")], None)
+                if cb is None:
+                    continue
+                items, cur_idx = value
+                cb.blockSignals(True)
+                try:
+                    cur_items = [(cb.itemText(i), cb.itemData(i)) for i in range(cb.count())]
+                    if cur_items != items:
+                        cb.clear()
+                        for txt, data in items:
+                            cb.addItem(txt, data)
+                    if 0 <= cur_idx < cb.count():
+                        cb.setCurrentIndex(cur_idx)
+                finally:
+                    cb.blockSignals(False)
+                continue
             w: QWidget | None = getattr(self, name, None)
             if w is None:
                 continue
