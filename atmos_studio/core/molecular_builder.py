@@ -1277,7 +1277,13 @@ def _pick_site(sites: list[SurfaceSite], params: Mapping[str, Any], frame: _Fram
     return best_site
 
 
-def expand_builder_op(structure: Mapping[str, Any], action: str, params: Mapping[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
+def expand_builder_op(
+    structure: Mapping[str, Any],
+    action: str,
+    params: Mapping[str, Any] | None = None,
+    *,
+    bond_rules: BondRules | None = None,
+) -> tuple[str, dict[str, Any]]:
     """Resolve a builder shorthand into the journal op that records it: ``(kind, params)``.
 
     Shorthands are :data:`BUILDER_ACTIONS` plus ``cap_hydrogens`` without ``positions``. Atoms are
@@ -1310,10 +1316,11 @@ def expand_builder_op(structure: Mapping[str, Any], action: str, params: Mapping
                 _need(p, "fragment", action),
                 replace_target=p.get("replace_target"),
                 bond_length=p.get("bond_length"),
+                bond_rules=bond_rules,
             )
         else:
             _allow(p, {"fragment", "site", "site_index", "near", "side", "height", "azimuth_deg"}, action)
-            sites = detect_surface_sites(structure, side=str(p.get("side", "top")))
+            sites = detect_surface_sites(structure, side=str(p.get("side", "top")), bond_rules=bond_rules)
             site = _pick_site(sites, p, _frame(structure))
             plan = plan_adsorbate_placement(
                 structure, _need(p, "fragment", action), site, height=p.get("height", 2.0), azimuth_deg=p.get("azimuth_deg")
@@ -1326,7 +1333,7 @@ def expand_builder_op(structure: Mapping[str, Any], action: str, params: Mapping
         _allow(p, {"indices", "uids", "target"}, action)
         count = {"set_distance": 2, "set_angle": 3, "set_dihedral": 4}[action]
         planner = {"set_distance": plan_set_distance, "set_angle": plan_set_angle, "set_dihedral": plan_set_dihedral}[action]
-        geo = planner(structure, *_refs(structure, p, action, count), _need(p, "target", action))
+        geo = planner(structure, *_refs(structure, p, action, count), _need(p, "target", action), bond_rules=bond_rules)
         return "set_positions", geo.op_params
     if action == "declash":
         _allow(p, {"indices", "uids", "min_ratio", "max_steps", "max_disp"}, action)
@@ -1338,7 +1345,7 @@ def expand_builder_op(structure: Mapping[str, Any], action: str, params: Mapping
         return "set_positions", geo.op_params
     if action == "cap_hydrogens":
         _allow(p, {"indices", "uids"}, action)
-        cap = plan_cap_hydrogens(structure, _refs(structure, p, action))
+        cap = plan_cap_hydrogens(structure, _refs(structure, p, action), bond_rules=bond_rules)
         if not cap.parent_uids:
             raise ValueError(f"cap_hydrogens: {cap.summary}")
         return "cap_hydrogens", cap.op_params

@@ -34,7 +34,7 @@ FRAGMENT_CATEGORIES: tuple[tuple[str, str | None], ...] = (
     ("Catalysis", "catalysis"),
     ("Functional Groups", "functional_groups"),
 )
-ADSORPTION_SITES: tuple[str, ...] = ("top", "bridge", "fcc_hollow", "hcp_hollow")
+ADSORPTION_SITES: tuple[str, ...] = ("top", "bridge", "fcc_hollow", "hcp_hollow", "hollow")
 RELAX_BACKEND_CHOICES: tuple[tuple[str, str], ...] = (
     ("Declash (Built-in)", "declash"),
     ("RDKit MMFF94", "rdkit_mmff"),

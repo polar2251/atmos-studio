@@ -160,6 +160,7 @@ def propose_edits(
     ops: Sequence[Mapping[str, Any]],
     *,
     n_frames: int = 1,
+    bond_rules: Any = None,
 ) -> EditProposal:
     """Apply ``ops`` in order to a copy of ``unit`` and diff the outcome against it.
 
@@ -179,8 +180,8 @@ def propose_edits(
         try:
             params = dict(raw.get("params") or {})
             op_kind = kind
-            if kind in BUILDER_ACTIONS or (kind == "cap_hydrogens" and "positions" not in params):
-                op_kind, params = expand_builder_op(current, kind, params)
+            if kind in BUILDER_ACTIONS or (kind == "cap_hydrogens" and params.get("positions") is None):
+                op_kind, params = expand_builder_op(current, kind, params, bond_rules=bond_rules)
             params = _resolve_indices(current, params)
             res = apply_edit_op(current, EditOp(id=f"proposal_{k + 1}", kind=op_kind, params=params), diagnose=False)
         except ValueError as exc:

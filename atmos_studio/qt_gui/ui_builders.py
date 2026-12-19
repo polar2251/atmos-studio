@@ -5214,6 +5214,8 @@ class UiBuildersMixin:
         self.btn_sel_spot.clicked.connect(self._apply_spotlight)
         for b in (self.btn_sel_all, self.btn_sel_inv, self.btn_sel_clr, self.btn_sel_spot):
             b.setProperty("compact", "true")
+            b.setMinimumWidth(0)
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             btn_row.addWidget(b, 1)
         lay.addLayout(btn_row)
 

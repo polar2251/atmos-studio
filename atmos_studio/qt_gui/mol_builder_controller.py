@@ -165,6 +165,7 @@ class MolBuilderControllerMixin:
         panel.cancel_requested.connect(lambda: self._cancel_mol_worker())
         panel.worker_browse_requested.connect(self._browse_worker_python)
         panel.worker_probe_requested.connect(lambda: self.probe_worker_python())
+        panel.edit_worker_python.textChanged.connect(lambda text: self._set_mol_worker_python(text))
         panel.edit_worker_python.editingFinished.connect(lambda: self._set_mol_worker_python(panel.worker_python()))
         sec.body_layout.addWidget(panel)
         sec.toggled.connect(lambda expanded: expanded and self._sync_mol_builder_panel())
@@ -465,6 +466,17 @@ class MolBuilderControllerMixin:
             plan = _PROBE_PLANNERS[probe.kind](unit, *rows, target, bond_rules=self.doc.bond_rules)
         except ValueError as exc:
             return self._mol_refuse(str(exc), 5200)
+        measured = self.doc.evaluate(probe).value
+        if measured is not None:
+            diff = abs(float(measured) - float(plan.before_value))
+            if probe.kind == "dihedral":
+                diff = min(diff, abs(360.0 - (diff % 360.0)))
+            if diff > 1e-2:
+                return self._mol_refuse(
+                    f"This {probe.kind} spans a non-minimum-image periodic copy ({measured:.3f} vs unit {plan.before_value:.3f}); "
+                    "edit atoms inside the unit cell",
+                    5200,
+                )
         if not plan.moved_indices or not plan.uid_positions:
             return self._mol_refuse(f"{plan.summary}: nothing to move")
         if self._commit_edit("set_positions", plan.op_params) is None:

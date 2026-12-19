@@ -1006,6 +1006,8 @@ def resolve_worker_python(python_exe: str | os.PathLike[str] | None = None) -> s
         if not found:
             raise RelaxWorkerError(f"Python interpreter not found: {text}", error_kind="bad_python")
         _reject_pythonw(found)
+        if _is_windows_store_stub(found):
+            raise RelaxWorkerError(f"{found} is a Windows Store alias, not a real Python interpreter", error_kind="bad_python")
         if frozen and _same_file(found, sys.executable):
             raise RelaxWorkerError(f"{found} is ATMOS itself; choose a Python interpreter (conda/venv python)", error_kind="bad_python")
         return found

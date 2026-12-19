@@ -180,7 +180,7 @@ class AgentEditGateMixin:
         if reason:
             raise ValueError(reason)
         doc = self.doc
-        proposal = propose_edits(doc.unit_structure, list(ops), n_frames=int(doc.n_frames or 1))
+        proposal = propose_edits(doc.unit_structure, list(ops), n_frames=int(doc.n_frames or 1), bond_rules=doc.bond_rules)
         self._agent_edit_origin = origin
         self._agent_edit_proposal = proposal
         self._agent_edit_signature = self._agent_edit_doc_signature()
