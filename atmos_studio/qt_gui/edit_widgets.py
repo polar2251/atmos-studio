@@ -6,7 +6,6 @@ All borders are solid hex colors (no translucent borders on rounded widgets).
 
 from __future__ import annotations
 
-from ase.data import chemical_symbols
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -273,6 +272,8 @@ class ToolOptionsPill(QFrame):
         self.entry_element.setFixedWidth(52)
         self.entry_element.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.entry_element.setToolTip("Element symbol (Ctrl+E) · Enter to apply · Esc to cancel")
+        from ase.data import chemical_symbols
+
         completer = QCompleter([s for s in chemical_symbols[1:]], self.entry_element)
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.entry_element.setCompleter(completer)

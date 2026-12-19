@@ -5689,7 +5689,7 @@ class TestQtGui(unittest.TestCase):
             self.assertFalse(win.tool_rail.isHidden())
             self.assertLessEqual(win.tool_rail.width(), 44)
             self.assertEqual(win.tool_rail.active_tool, "select")
-            self.assertEqual(list(win.tool_rail.buttons), ["select", "measure"])
+            self.assertEqual(list(win.tool_rail.buttons), ["select", "measure", "move", "build"])
             win.toggle_inspector(False)
             self.app.processEvents()
             self.assertTrue(win.tool_rail.isHidden())

@@ -605,10 +605,13 @@ class TestSlice2BWorkbench(unittest.TestCase):
         self.assertTrue(win.cleave_to_new_tab({"hkl": [1, 1, 1], "layers": 2, "vacuum": 6.0}))
         self.assertEqual(len(win.open_documents), 2)
         self.assertIn("slab", win._document_display_name())
-        # Switching back to tab 0 restores "move" tool
+        self.assertIs(win.data_drawer._doc, win.doc)
+        # Switching back to tab 0 restores "move" tool and rebinds DataDrawer._doc
         win.switch_document(0)
         self.assertEqual(win.viewport.active_tool, "move")
+        self.assertIs(win.data_drawer._doc, win.doc)
         win.switch_document(1)
+        self.assertIs(win.data_drawer._doc, win.doc)
         # Open a cell-less XYZ into tab 1 -> clears slab title and disables cell-requiring Build Ops
         mol_xyz = self.tmp / "h2.xyz"
         mol_xyz.write_text("2\nH2\nH 0 0 0\nH 0 0 0.74\n", encoding="utf-8")

@@ -267,6 +267,19 @@ class EditingControllerMixin:
         self._reposition_agent_edit_bar()
         if hasattr(self, "_sync_document_tabs") and len(getattr(self, "_doc_sessions", [])) > 1:
             self._sync_document_tabs()
+        # Keep an already-visible status_toast clear when ToolOptionsPill / EditingChip expands or moves
+        toast = getattr(self, "status_toast", None)
+        if (
+            toast is not None
+            and not toast.isHidden()
+            and not getattr(self, "_repositioning_overlays_guard", False)
+            and hasattr(self, "_reposition_canvas_overlays")
+        ):
+            self._repositioning_overlays_guard = True
+            try:
+                self._reposition_canvas_overlays()
+            finally:
+                self._repositioning_overlays_guard = False
 
     def edit_overlay_rect(self) -> tuple[int, int, int, int] | None:
         """``(x, y, w, h)`` covering visible edit overlays in viewport coordinates, or ``None``."""

@@ -72,7 +72,7 @@ class AgentEditReviewBar(QFrame):
         rad = max(8, round(10 * s))
         self.setStyleSheet(
             f"QFrame#AgentEditBar {{ background-color: {_BAR_BG}; border: 1px solid {PALETTE['accent_ring']}; border-radius: {rad}px; }}"
-            f"QLabel#AgentEditTag {{ color: {PALETTE['accent']}; font-size: {max(9, round(10 * s))}px; font-weight: 700; "
+            f"QLabel#AgentEditTag {{ color: {PALETTE['accent_text']}; font-size: {max(9, round(10 * s))}px; font-weight: 700; "
             f"letter-spacing: 1px; background: transparent; border: none; }}"
             f"QLabel#AgentEditSummary {{ color: {PALETTE['text']}; font-size: {fs}px; background: transparent; border: none; }}"
             f"QLabel#AgentEditSummary[warn=\"true\"] {{ color: {PALETTE['danger']}; }}"
@@ -80,7 +80,7 @@ class AgentEditReviewBar(QFrame):
             f"border: 1px solid {PALETTE['border_subtle']}; border-radius: {max(6, round(7 * s))}px; "
             f"padding: 3px 10px; font-size: {fs}px; }}"
             f"QPushButton#AgentEditReject:hover {{ color: {PALETTE['text']}; border: 1px solid {PALETTE['border_strong']}; }}"
-            f"QPushButton#AgentEditAccept {{ background-color: {PALETTE['accent']}; color: {PALETTE['accent_text']}; "
+            f"QPushButton#AgentEditAccept {{ background-color: {PALETTE['accent']}; color: #F4F9F9; "
             f"border: 1px solid {PALETTE['accent']}; border-radius: {max(6, round(7 * s))}px; "
             f"padding: 3px 12px; font-size: {fs}px; font-weight: 600; }}"
             f"QPushButton#AgentEditAccept:hover {{ border: 1px solid {PALETTE['accent_ring']}; }}"

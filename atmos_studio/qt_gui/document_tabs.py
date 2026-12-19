@@ -363,6 +363,9 @@ class DocumentTabsMixin:
 
     def _bind_session_fields(self, session: DocumentSession) -> None:
         self.doc = session.doc
+        drawer = getattr(self, "data_drawer", None)
+        if drawer is not None and hasattr(drawer, "set_document"):
+            drawer.set_document(self.doc)
         self._history = session.history
         self.entry_input.setText(session.source_text)
         if hasattr(self, "entry_type_map"):
@@ -464,6 +467,9 @@ class DocumentTabsMixin:
         self._doc_sessions.append(session)
         self._active_doc = len(self._doc_sessions) - 1
         self.doc = session.doc
+        drawer = getattr(self, "data_drawer", None)
+        if drawer is not None and hasattr(drawer, "set_document"):
+            drawer.set_document(self.doc)
         self._history = session.history
         self.entry_input.setText("")
         if hasattr(self, "entry_type_map"):
@@ -564,6 +570,10 @@ class DocumentTabsMixin:
         session.doc = slab
         session.title = f"{stem} ({hkl}) slab"
         self.doc = slab
+        drawer = getattr(self, "data_drawer", None)
+        if drawer is not None and hasattr(drawer, "set_document"):
+            drawer.set_document(self.doc)
+        self._sync_bond_rules_ui()
         self.entry_input.setText(source_text)
         if hasattr(self, "entry_type_map"):
             self.entry_type_map.setText(type_map)
@@ -606,6 +616,9 @@ class DocumentTabsMixin:
         self._inspect_seq += 1
         self.viewport.clear_blender_preview()
         self.doc = Document()
+        drawer = getattr(self, "data_drawer", None)
+        if drawer is not None and hasattr(drawer, "set_document"):
+            drawer.set_document(self.doc)
         self._history = type(self._history)(max_depth=_HISTORY_DEPTH)
         self._doc_sessions[:] = [DocumentSession(doc=self.doc, history=self._history)]
         self._active_doc = 0
@@ -633,6 +646,8 @@ class DocumentTabsMixin:
             self.entry_type_map.setText("")
         self.entry_output.setText("")
         self._set_boundary_ui(_DEFAULT_BOUNDARY, True, False)
+        self._sync_bond_rules_ui()
+        self._refresh_pipeline_panel()
         self.traj_bar.hide()
         self.canvas_stack.setCurrentWidget(self.welcome_widget)
         self.btn_open.set_document_info("Open Structure", "")

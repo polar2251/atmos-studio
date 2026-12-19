@@ -691,6 +691,34 @@ class DataDrawer(QFrame):
         self._apply_expanded_geometry()
         self._update_bar()
 
+    def set_document(self, document: Document) -> None:
+        """Rebind the drawer to another open :class:`Document` (multi-document tab switch/open/close)."""
+        if self._doc is document:
+            return
+        self._refresh_timer.stop()
+        self._filter_timer.stop()
+        self._selection_timer.stop()
+        self._doc = document
+        self._atoms_revision = -1
+        self._atoms_source_path = None
+        self._cn_key = None
+        self._cn_data = None
+        self._cn_applied_key = None
+        self._applied_selection = ()
+        self._filter_text = ""
+        self._filter_error = ""
+        if hasattr(self, "filter_edit"):
+            prev = self.filter_edit.blockSignals(True)
+            self.filter_edit.setText("")
+            self.filter_edit.blockSignals(prev)
+        if self.atoms_model.filter_active:
+            self.atoms_model.set_filter(None)
+        self._show_filter_error("")
+        self._update_badge()
+        self._update_bar()
+        if self._expanded:
+            self.refresh_now()
+
     # -- construction --
 
     def _build_bar(self) -> QWidget:

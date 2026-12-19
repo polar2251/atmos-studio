@@ -84,7 +84,7 @@ from atmos_studio.core import (
     validate_view_dict,
 )
 from atmos_studio.core.color_by import normalize_scope
-from atmos_studio.core.edit_proposal import split_structure_edit_actions
+from atmos_studio.core.edit_proposal import is_structure_edit_action, split_structure_edit_actions
 from atmos_studio.elements import (
     normalize_atom_style_name,
     resolve_style_light_sources,
@@ -2090,12 +2090,7 @@ class AgentControllerMixin:
             raw_list, edit_ops = split_structure_edit_actions(raw_list)
         except ValueError as exc:
             edit_err = str(exc)
-            raw_list = [
-                it
-                for it in raw_list
-                if str(it.get("action") or it.get("type") or it.get("op") or "").strip().lower()
-                not in ("edit_structure", "structure_edit")
-            ]
+            raw_list = [it for it in raw_list if not is_structure_edit_action(it)]
         if not raw_list:
             if edit_ops or edit_err:
                 self._report_agent_edit_request(edit_ops, error=edit_err)
@@ -2269,6 +2264,8 @@ class AgentControllerMixin:
                         continue
                     for w in widgets:
                         w.blockSignals(False)
+                    if not self._resolve_unsaved_edits("open another file"):
+                        return applied
                     trailing = copy.deepcopy(raw_list[act_idx + 1 :])
                     self.open_path(str(cand), style_override=act.get("style"), view_override=act.get("view"))
                     if trailing:
@@ -2350,10 +2347,10 @@ class AgentControllerMixin:
                     for w in widgets:
                         w.blockSignals(False)
                     trailing = copy.deepcopy(raw_list[act_idx + 1 :])
-                    self.load_builtin_sample(samp)
-                    if trailing:
+                    started = self.load_builtin_sample(samp)
+                    if started and trailing:
                         self._pending_ai_actions_after_inspect = trailing
-                    return applied + 1
+                    return applied + (1 if started else 0)
                 if kind == "render_high_res":
                     pending_render = True
                     applied += 1

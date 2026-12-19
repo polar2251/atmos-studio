@@ -749,7 +749,7 @@ class AtomicStudioQtWindow(
             atoms_views = [getattr(self, "list_atoms", None)]
             drawer = getattr(self, "data_drawer", None)
             if drawer is not None:
-                atoms_views.append(getattr(drawer, "atoms_table", None))
+                atoms_views.append(getattr(drawer, "atoms_view", None))
             return any(v is not None and (w is v or v.isAncestorOf(w)) for v in atoms_views)
         return True
 

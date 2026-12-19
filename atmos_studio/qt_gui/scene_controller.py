@@ -477,10 +477,10 @@ class SceneControllerMixin:
         if panel is not None and hasattr(self, "doc"):
             panel.refresh(self.doc.pipeline, self.doc.pipeline_diagnostics, evaluating=self._structure_cache is not None)
 
-    def load_builtin_sample(self, sample_key: str, *, apply_preset: bool = False) -> None:
+    def load_builtin_sample(self, sample_key: str, *, apply_preset: bool = False) -> bool:
         """Load one of the built-in showcase structures cleanly from the Dev examples tab or Agent."""
         if not self._resolve_unsaved_edits("load a sample"):
-            return
+            return False
         rel_map = {k: rel for k, _lbl, rel, _tip in (*_DEV_SAMPLE_SPECS, *_LEGACY_SAMPLE_SPECS) if rel}
         rel = rel_map.get(sample_key, "")
         target: Path | None = None
@@ -556,7 +556,7 @@ class SceneControllerMixin:
             }
             if sample_key not in fallback:
                 self.lbl_status.setText(f"Sample file not found: {rel or sample_key}")
-                return
+                return False
             out_json = Path(self._preview_tmp_dir.name) / f"sample_{sample_key}.json"
             out_json.write_text(json.dumps(fallback[sample_key]), encoding="utf-8")
             target = out_json
@@ -590,6 +590,7 @@ class SceneControllerMixin:
             self._active_dev_sample_key = sample_key
             self._refresh_dev_presets_card(sample_key)
         self.lbl_status.setText(f"Loading built-in sample: {target.name}")
+        return True
 
     def _on_input_entered(self) -> None:
         raw = extract_input_path(self.entry_input.text())
