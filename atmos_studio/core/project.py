@@ -1243,6 +1243,8 @@ def evaluate_project(
         style["overlays"] = {**overlays, "legend": True}
     elif isinstance(style.get("overlays"), dict) and style["overlays"].get("legend"):
         style["overlays"] = {**style["overlays"], "legend": False}
+    if isinstance(style.get("lattice_planes"), list) and not style["lattice_planes"]:
+        style.pop("lattice_planes")  # an empty plane list is the same as none; keep the effective style minimal
     style = validate_style_dict(style)
 
     cb_res = _compute_color_by(structure, color_cfg, displayed if need_all else [structure], bond_rules=bond_rules)

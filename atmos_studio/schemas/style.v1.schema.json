@@ -139,6 +139,24 @@
         "stride": { "type": "integer", "minimum": 1 },
         "downsample": { "type": "integer", "minimum": 1 }
       }
+    },
+    "lattice_plane": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hkl"],
+      "properties": {
+        "hkl": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": { "type": "integer" }
+        },
+        "offset": { "type": "number" },
+        "color": { "$ref": "#/$defs/hex_color" },
+        "alpha": { "$ref": "#/$defs/unit_interval" },
+        "visible": { "type": "boolean" },
+        "label": { "type": "string" }
+      }
     }
   },
   "properties": {
@@ -547,6 +565,10 @@
           "items": { "$ref": "#/$defs/isosurface_spec" }
         }
       ]
+    },
+    "lattice_planes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/lattice_plane" }
     }
   }
 }
