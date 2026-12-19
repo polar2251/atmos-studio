@@ -117,7 +117,7 @@ import numpy as np
 # smiles -> (canonical, formal charge, radical electrons on atom 0, all symbols incl. H)
 _LIBRARY = {
     "CCO": ("CCO", 0, 0, ["C", "C", "O", "H", "H", "H", "H", "H", "H"]),
-    "[PF6-]": ("F[P-](F)(F)(F)(F)F", -1, 0, ["P", "F", "F", "F", "F", "F", "F"]),
+    "F[P-](F)(F)(F)(F)F": ("F[P-](F)(F)(F)(F)F", -1, 0, ["P", "F", "F", "F", "F", "F", "F"]),
     "[CH3]": ("[CH3]", 0, 1, ["C", "H", "H", "H"]),
 }
 
@@ -522,7 +522,7 @@ class TestSmilesWithFakeRdkit(_TempDirCase):
     def test_charged_and_open_shell_warnings(self) -> None:
         from atmos_studio.core.fragments import fragment_charge_warning
 
-        anion = rw.build_smiles_3d("[PF6-]")
+        anion = rw.build_smiles_3d("F[P-](F)(F)(F)(F)F")
         self.assertEqual((anion.formal_charge, anion.formula, anion.optimizer_used), (-1, "F6P", "uff"))
         self.assertEqual(anion.warning, fragment_charge_warning(-1).replace("this fragment", anion.canonical_smiles))
         radical = rw.build_smiles_3d("[CH3]")
@@ -555,7 +555,7 @@ class TestRealRdkit(unittest.TestCase):
         self.assertEqual((eth.formula, eth.formal_charge, eth.spin_multiplicity, eth.warning), ("C2H6O", 0, 1, None))
         self.assertEqual(eth.optimizer_used, "mmff94")
         np.testing.assert_allclose(np.mean(eth.positions, axis=0), 0.0, atol=1e-9)
-        anion = rw.build_smiles_3d("[PF6-]")
+        anion = rw.build_smiles_3d("F[P-](F)(F)(F)(F)F")
         self.assertEqual((anion.formula, anion.formal_charge), ("F6P", -1))
         self.assertEqual(anion.warning, fragment_charge_warning(-1).replace("this fragment", anion.canonical_smiles))
 
