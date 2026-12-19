@@ -352,6 +352,7 @@ class DocumentTabsMixin:
     def _leave_active_document(self) -> None:
         """Drop transient interaction state that belongs to the document being left."""
         self._discard_agent_edit_proposal(silent=True)
+        self._cancel_mol_worker(silent=True, keep_probe=True)
         if hasattr(self, "_close_agent_compare"):
             self._close_agent_compare()
         self.viewport.cancel_gizmo_drag()

@@ -429,6 +429,24 @@ class ProbeRow:
 
 PROBE_COL_LABEL, PROBE_COL_TYPE, PROBE_COL_ATOMS, PROBE_COL_VALUE, PROBE_COL_UNIT, PROBE_COL_PIN, PROBE_COL_DELETE = range(7)
 _PROBE_HEADERS = ("Label", "Type", "Atoms", "Value", "Unit", "Pin", "")
+# Probe kinds whose Value cell sets the geometry (double-click / Enter): one rigid side moves
+EDITABLE_PROBE_KINDS: tuple[str, ...] = ("distance", "angle", "dihedral")
+_VALUE_UNIT_CHARS = "Å°"
+
+
+def parse_probe_value(text: Any) -> float | None:
+    """Number typed into a probe Value cell (``"1.25 Å"``, ``"109.5°"``, ``"120 deg"``); ``None`` if not one."""
+    s = str(text if text is not None else "").strip()
+    for tail in ("degrees", "degree", "deg", "angstrom", "ang", "A"):
+        if s.lower().endswith(tail.lower()) and len(s) > len(tail):
+            s = s[: -len(tail)]
+            break
+    s = s.strip().strip(_VALUE_UNIT_CHARS).strip()
+    try:
+        value = float(s)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
 
 
 def probe_rows(doc: Document) -> list[ProbeRow]:
@@ -450,9 +468,15 @@ def probe_rows(doc: Document) -> list[ProbeRow]:
 
 
 class ProbesTableModel(QAbstractTableModel):
-    """Probe rows: Label, Type, Atoms, Value, Unit, Pin (checkbox) and a delete cell."""
+    """Probe rows: Label, Type, Atoms, Value, Unit, Pin (checkbox) and a delete cell.
+
+    The Value cell of a distance / angle / dihedral probe is editable: a new number is emitted as
+    ``value_edited(probe_id, value)`` (queued, after the editor closed) for the window to apply as
+    a geometry edit. The row itself is not changed here; the next refresh shows the outcome.
+    """
 
     pin_toggled = Signal(str)
+    value_edited = Signal(str, float)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -506,10 +530,16 @@ class ProbesTableModel(QAbstractTableModel):
             return int((Qt.AlignmentFlag.AlignRight if right else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignVCenter)
         return None
 
+    def value_editable(self, row: int) -> bool:
+        r = self.row_at(row)
+        return r is not None and r.kind in EDITABLE_PROBE_KINDS and r.value is not None
+
     def flags(self, index: QModelIndex) -> Qt.ItemFlag:  # type: ignore[override]
         base = super().flags(index)
         if index.isValid() and index.column() == PROBE_COL_PIN:
             return base | Qt.ItemFlag.ItemIsUserCheckable
+        if index.isValid() and index.column() == PROBE_COL_VALUE and self.value_editable(index.row()):
+            return base | Qt.ItemFlag.ItemIsEditable
         return base
 
     def data(self, index: QModelIndex, role: int = int(Qt.ItemDataRole.DisplayRole)) -> Any:  # type: ignore[override]
@@ -533,6 +563,8 @@ class ProbesTableModel(QAbstractTableModel):
             if c == PROBE_COL_DELETE:
                 return "×"
             return None
+        if role == int(Qt.ItemDataRole.EditRole) and c == PROBE_COL_VALUE:
+            return format_probe_value(r.value, r.kind, precise=True)
         if role == int(Qt.ItemDataRole.CheckStateRole) and c == PROBE_COL_PIN:
             return Qt.CheckState.Checked if r.pinned else Qt.CheckState.Unchecked
         if role == int(Qt.ItemDataRole.TextAlignmentRole):
@@ -551,10 +583,14 @@ class ProbesTableModel(QAbstractTableModel):
                 return "Delete probe"
             if c == PROBE_COL_PIN:
                 return "Pin as a viewport annotation"
+            if c == PROBE_COL_VALUE and self.value_editable(index.row()):
+                return f"{r.summary}\nDouble-click or Enter to set this {r.kind} (one undo step)"
             return r.summary
         return None
 
     def setData(self, index: QModelIndex, value: Any, role: int = int(Qt.ItemDataRole.EditRole)) -> bool:  # type: ignore[override]
+        if index.isValid() and index.column() == PROBE_COL_VALUE and role == int(Qt.ItemDataRole.EditRole):
+            return self._set_value(index, value)
         if not index.isValid() or index.column() != PROBE_COL_PIN or role != int(Qt.ItemDataRole.CheckStateRole):
             return False
         r = self.row_at(index.row())
@@ -566,6 +602,19 @@ class ProbesTableModel(QAbstractTableModel):
         r.pinned = want
         self.dataChanged.emit(index, index, [role])
         self.pin_toggled.emit(r.probe_id)
+        return True
+
+    def _set_value(self, index: QModelIndex, value: Any) -> bool:
+        """Validate a typed Value; emit it once the delegate is done (a refresh may reset the model)."""
+        if not self.value_editable(index.row()):
+            return False
+        r = self.row_at(index.row())
+        target = parse_probe_value(value)
+        if r is None or target is None:
+            return False
+        if r.value is not None and abs(target - float(r.value)) <= 1e-9:
+            return False
+        QTimer.singleShot(0, self, lambda pid=r.probe_id, v=float(target): self.value_edited.emit(pid, v))
         return True
 
 
@@ -622,6 +671,11 @@ class DrawerTableView(QTableView):
             self.copy_tsv_to_clipboard()
             event.accept()
             return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.state() != QAbstractItemView.State.EditingState:
+            current = self.currentIndex()
+            if current.isValid() and current.flags() & Qt.ItemFlag.ItemIsEditable and self.edit(current, QAbstractItemView.EditTrigger.EditKeyPressed, event):
+                event.accept()
+                return
         super().keyPressEvent(event)
 
 
@@ -647,6 +701,7 @@ class DataDrawer(QFrame):
     probe_delete_requested = Signal(str)
     probes_clear_requested = Signal()
     probe_activated = Signal(str)
+    probe_value_edited = Signal(str, float)  # probe id, target value (Å or degrees)
 
     def __init__(self, document: Document, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -831,9 +886,14 @@ class DataDrawer(QFrame):
         v.addLayout(tools)
         self.probes_model = ProbesTableModel(self)
         self.probes_model.pin_toggled.connect(self.probe_pin_toggled.emit)
+        self.probes_model.value_edited.connect(self.probe_value_edited.emit)
         self.probes_view = DrawerTableView()
         self.probes_view.setModel(self.probes_model)
         self.probes_view.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        # Only the Value cell of distance / angle / dihedral rows is editable (see ProbesTableModel.flags)
+        self.probes_view.setEditTriggers(
+            QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed
+        )
         hh = self.probes_view.horizontalHeader()
         hh.setStretchLastSection(False)
         hh.setSectionResizeMode(PROBE_COL_ATOMS, QHeaderView.ResizeMode.Stretch)

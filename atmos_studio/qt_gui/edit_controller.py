@@ -105,6 +105,8 @@ class EditingControllerMixin:
         pill.element_rejected.connect(lambda text: self._flash_status(f"Unknown element '{text}'", 2800))
         pill.action_changed.connect(lambda _a: self._sync_editing_state())
         pill.element_focus_released.connect(lambda: self.viewport.setFocus())
+        pill.cap_h_requested.connect(lambda: self.preview_cap_hydrogens())
+        pill.fragment_requested.connect(lambda: self.reveal_molecular_builder())
         pill.hide()
         self.tool_options_pill = pill
 
@@ -120,6 +122,7 @@ class EditingControllerMixin:
         card.substitute_requested.connect(lambda: self._substitute_selected())
         card.fix_requested.connect(self._toggle_fixed_selected)
         card.delete_requested.connect(self._delete_selected_atoms)
+        card.cap_h_requested.connect(lambda: self.preview_cap_hydrogens())
         self.selection_context_card = card
         return card
 
@@ -198,6 +201,7 @@ class EditingControllerMixin:
             self.btn_open.set_dirty(bool(doc.dirty) and self._structure_cache is not None)
         self._sync_selection_context_card()
         self._sync_build_operations()
+        self._sync_mol_builder_panel()
         self._sync_document_tabs()
         if relayout or show_chip or show_pill:
             self._reposition_edit_overlays()

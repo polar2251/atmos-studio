@@ -49,6 +49,7 @@ class DataDrawerControllerMixin:
         drawer.probe_delete_requested.connect(self._on_drawer_probe_delete)
         drawer.probes_clear_requested.connect(self._on_drawer_probes_clear)
         drawer.probe_activated.connect(self._on_drawer_probe_activated)
+        drawer.probe_value_edited.connect(self.edit_probe_value)
         drawer.expanded_changed.connect(self._on_data_drawer_expanded_changed)
         drawer.hide()
         return drawer
