@@ -36,6 +36,7 @@ from atmos_studio.core.color_by import (
     normalize_scope,
     resolve_color_by_column,
 )
+from atmos_studio.core.edit_tools import EDIT_TOOLS, display_indices_for_uids
 from atmos_studio.core.pipeline import evaluate_pipeline_frames, pipeline_from_dicts, pipeline_to_dicts
 from atmos_studio.core.project import is_project_path
 from atmos_studio.core.topology import BondRules
@@ -416,6 +417,8 @@ class SceneControllerMixin:
             restore = self._project_restore_for(p)
             if restore is not None:
                 self._apply_project_expansion(restore)
+        # An explicit open re-reads the source: the next inspect resets the L0 unit frame and the edit journal
+        self._edit_source_fresh = True
         self._schedule_inspect()
 
     _PIPELINE_ACTIONS = frozenset(
@@ -1009,16 +1012,48 @@ class SceneControllerMixin:
         if not hasattr(self, "_pipeline_diag_lock"):
             self._pipeline_diag_lock = threading.Lock()
         diag_lock = self._pipeline_diag_lock
+        if not hasattr(self, "_unit_frame_by_seq"):
+            self._unit_frame_by_seq = {}
+        # L1 edits: once the structure was edited, Boundary/Wrap/pipeline changes re-expand the edited unit
+        # in memory instead of re-reading the file; a fresh open (or a new path) captures a new L0 unit frame.
+        fresh_source = bool(getattr(self, "_edit_source_fresh", False))
+        self._edit_source_fresh = False
+        same_base = (
+            doc is not None
+            and doc.base_unit_structure is not None
+            and str(getattr(self, "_edit_base_path", "")) == str(path)
+            and str(getattr(self, "_edit_base_type_map", "")) == str(type_map_txt or "")
+        )
+        edited_unit = (
+            doc.unit_structure
+            if same_base and not fresh_source and doc.unit_structure is not doc.base_unit_structure
+            else None
+        )
+        capture_unit = doc is not None and edited_unit is None and (fresh_source or not same_base)
 
         def worker() -> None:
             try:
                 p = Path(path).expanduser()
+                if edited_unit is not None:
+                    frames, diag = evaluate_pipeline_frames(
+                        [edited_unit],
+                        pipeline_steps,
+                        replicate=rep,
+                        boundary=bnd,
+                        wrap=wrap,
+                        unwrap=unwrap,
+                        bond_rules=pipeline_rules,
+                    )
+                    with diag_lock:
+                        self._pipeline_diag_by_seq[req_seq] = diag
+                    self._bridge.inspect_done.emit(req_seq, path, self._inspect_summary(p.name, frames), frames, "")
+                    return
                 if not p.is_file():
                     self._bridge.inspect_done.emit(req_seq, path, f"File not found: {p.name}", None, "missing")
                     return
-                from collections import Counter
                 from atmos_studio.convert import read_structure_frames
 
+                unit_frames: list[dict[str, Any]] | None = None
                 if pipeline_steps:
                     # Physics steps see the raw unit cell; Boundary/Wrap/Unwrap and view slices follow.
                     unit_frames = read_structure_frames(
@@ -1044,27 +1079,44 @@ class SceneControllerMixin:
                         boundary=bnd,
                         unwrap=unwrap,
                     )
-                if frames:
-                    f0 = frames[0]
-                    syms0 = f0.get("symbols", [])
-                    counts = Counter(syms0)
-                    formula = "".join(f"{el}{cnt if cnt > 1 else ''}" for el, cnt in counts.items()) or "empty"
-                    has_cell0 = bool(f0.get("has_cell", False))
-                    if has_cell0:
-                        a_l, b_l, c_l, al, be, ga = compute_cell_parameters(f0["cell"])
-                        cell_txt = f" | cell {a_l:.2f}×{b_l:.2f}×{c_l:.2f} Å ({al:.1f}°, {be:.1f}°, {ga:.1f}°)"
-                    else:
-                        cell_txt = " | non-periodic"
-                    summary = f"{p.name} | {len(syms0)} atoms ({formula}){cell_txt}"
-                else:
-                    summary = f"{p.name} | 0 atoms"
-                if len(frames) > 1:
-                    summary = f"{summary} | {len(frames)} frames"
-                self._bridge.inspect_done.emit(req_seq, path, summary, frames, "")
+                if capture_unit:
+                    # L0 unit frame for L1 edits; trajectories are not editable, so only single frames are kept
+                    unit: dict[str, Any] | None = None
+                    if len(frames) == 1:
+                        if unit_frames is None:
+                            unit_frames = read_structure_frames(
+                                p, type_map=type_map_txt, replicate=(1, 1, 1), wrap=False, boundary=None, unwrap=False
+                            )
+                        unit = dict(unit_frames[0]) if len(unit_frames) == 1 else None
+                    with diag_lock:
+                        self._unit_frame_by_seq[req_seq] = (unit, len(frames))
+                self._bridge.inspect_done.emit(req_seq, path, self._inspect_summary(p.name, frames), frames, "")
             except Exception as exc:
                 self._bridge.inspect_done.emit(req_seq, path, f"Inspect error: {exc}", None, str(exc))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    @staticmethod
+    def _inspect_summary(name: str, frames: list[dict[str, Any]]) -> str:
+        """``"file | N atoms (formula) | cell …"`` line shown in the document pill tooltip and status."""
+        from collections import Counter
+
+        if frames:
+            f0 = frames[0]
+            syms0 = f0.get("symbols", [])
+            counts = Counter(syms0)
+            formula = "".join(f"{el}{cnt if cnt > 1 else ''}" for el, cnt in counts.items()) or "empty"
+            if bool(f0.get("has_cell", False)):
+                a_l, b_l, c_l, al, be, ga = compute_cell_parameters(f0["cell"])
+                cell_txt = f" | cell {a_l:.2f}×{b_l:.2f}×{c_l:.2f} Å ({al:.1f}°, {be:.1f}°, {ga:.1f}°)"
+            else:
+                cell_txt = " | non-periodic"
+            summary = f"{name} | {len(syms0)} atoms ({formula}){cell_txt}"
+        else:
+            summary = f"{name} | 0 atoms"
+        if len(frames) > 1:
+            summary = f"{summary} | {len(frames)} frames"
+        return summary
 
     def _ensure_viewport_mounted(self) -> None:
         if self.canvas_stack.indexOf(self.viewport) < 0:
@@ -1385,6 +1437,14 @@ class SceneControllerMixin:
                 pipeline_diag = diag_store.pop(req_seq, None)
                 for stale_seq in [k for k in list(diag_store) if k < self._inspect_seq]:
                     diag_store.pop(stale_seq, None)
+        unit_store = getattr(self, "_unit_frame_by_seq", None)
+        unit_capture: tuple[dict[str, Any] | None, int] | None = None
+        if isinstance(unit_store, dict) and diag_lock is not None:
+            with diag_lock:
+                unit_capture = unit_store.pop(req_seq, None)
+                for stale_seq in [k for k in list(unit_store) if k < self._inspect_seq]:
+                    unit_store.pop(stale_seq, None)
+        edit_refresh = bool(getattr(self, "_edit_refresh_active", False))
         cur_path = extract_input_path(self.entry_input.text())
         if req_seq != self._inspect_seq or (cur_path and cur_path != req_path):
             return
@@ -1402,6 +1462,16 @@ class SceneControllerMixin:
             return
 
         frames = [dict(f) for f in frames_obj]
+        if unit_capture is not None and hasattr(self, "doc"):
+            unit_frame, n_source_frames = unit_capture
+            self.doc.n_frames = int(n_source_frames)
+            self.doc.set_base_unit_structure(unit_frame if n_source_frames == 1 else None)
+            self._edit_base_path = str(req_path)
+            self._edit_base_type_map = str(self.entry_type_map.text().strip() if hasattr(self, "entry_type_map") else "")
+            self._last_edit_summary = ""
+            self._last_edit_clash = 0
+            if n_source_frames > 1 and hasattr(self, "viewport") and self.viewport.active_tool in ("move", "build"):
+                self.set_active_tool("select")
         self._structure_summary = summary
         self._raw_preview_pil = None
         self._atom_list_sig = None
@@ -1431,6 +1501,10 @@ class SceneControllerMixin:
         preserve_atom_indices = in_place_transform and (prev_n_atoms == new_n_atoms)
         prev_cam_quat = tuple(self._vp_scene.quat) if (in_place_transform and self._vp_scene is not None) else None
         prev_use_inter_cam = bool(getattr(self, "_use_interactive_cam", False)) if in_place_transform else False
+        # An L1 edit keeps the camera exactly where it is, even when atoms were added or deleted
+        keep_camera = preserve_atom_indices or (edit_refresh and in_place_transform)
+        if edit_refresh and in_place_transform:
+            prev_use_inter_cam = True
 
         skip_hist_clear = bool(getattr(self, "_skip_history_clear_on_next_inspect", False))
         self._skip_history_clear_on_next_inspect = False
@@ -1444,6 +1518,12 @@ class SceneControllerMixin:
             else:
                 self._remap_atom_state_by_uid(self._structure_cache, new_frame)
             keep_atom_state = True
+        pending_sel_uids = getattr(self, "_pending_edit_selection_uids", None)
+        self._pending_edit_selection_uids = None
+        if pending_sel_uids is not None and keep_atom_state:
+            sel_idx = display_indices_for_uids(new_frame, pending_sel_uids, home_only=True)
+            self._selected_atoms = set(sel_idx)
+            self._selection_order = list(sel_idx)
 
         if not keep_atom_state:
             self._selected_atoms.clear()
@@ -1567,13 +1647,13 @@ class SceneControllerMixin:
             self.traj_bar.hide()
 
         self._rebuild_viewport(
-            reset_camera=(not preserve_atom_indices),
-            trigger_preview=True,
+            reset_camera=(not keep_camera),
+            trigger_preview=not bool(getattr(self, "_edit_refresh_suppress_preview", False)),
             record_undo=not skip_hist_clear,
         )
         if (
             in_place_transform
-            and (not preserve_atom_indices)
+            and (not keep_camera)
             and prev_use_inter_cam
             and prev_cam_quat is not None
             and self._vp_scene is not None
@@ -1621,6 +1701,8 @@ class SceneControllerMixin:
         if pipeline_errors:
             self._last_error_message = "; ".join(pipeline_errors)
             self._flash_status(f"Pipeline step failed: {pipeline_errors[0]}", 4200)
+        elif edit_refresh:
+            pass  # the edit controller reports the edit's diagnostics instead of "Loaded"
         elif not self._busy:
             self._flash_status(f"Loaded {Path(req_path).name} (GL 3D ready)", 1800)
         else:
@@ -3915,18 +3997,28 @@ class SceneControllerMixin:
         self._request_blender_preview()
 
     def set_active_tool(self, tool: str) -> None:
-        """Switch the viewport pointer tool (``"select"`` / ``"measure"``) and keep the ToolRail in sync.
+        """Switch the viewport pointer tool (select / measure / move / build) and keep the ToolRail in sync.
 
-        The viewport's ``active_tool`` is the single source of truth.
+        The viewport's ``active_tool`` is the single source of truth. The editing tools are refused
+        (with a status note) while a multi-frame trajectory is loaded.
         """
         norm = str(tool or "").strip().lower()
         if norm not in VIEWPORT_TOOLS:
             return
+        rail = getattr(self, "tool_rail", None)
+        if norm in EDIT_TOOLS and hasattr(self, "_edit_block_reason"):
+            reason = self._edit_block_reason()
+            if reason:
+                self._flash_status(reason, 3200)
+                if rail is not None and hasattr(self, "viewport"):
+                    rail.set_active_tool(self.viewport.active_tool)
+                return
         if hasattr(self, "viewport"):
             self.viewport.set_active_tool(norm)
-        rail = getattr(self, "tool_rail", None)
         if rail is not None:
             rail.set_active_tool(norm)
+        if hasattr(self, "_sync_editing_state"):
+            self._sync_editing_state()
 
     def _on_gl_atom_clicked(self, idx: int, mode: str | bool = "replace") -> None:
         """Apply a viewport atom click.

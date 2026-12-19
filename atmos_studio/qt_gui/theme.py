@@ -663,6 +663,12 @@ QSpinBox[compact="true"], QDoubleSpinBox[compact="true"] {{
     padding: {btn_pad_v}px {pad_sm}px;
 }}
 
+QLineEdit#ElementPicker {{
+    padding: {btn_pad_v}px {max(3, round(4 * s))}px;
+    min-height: {max(20, round(24 * s))}px;
+    font-weight: 600;
+}}
+
 QSpinBox::up-button, QDoubleSpinBox::up-button {{
     subcontrol-origin: border;
     subcontrol-position: top right;

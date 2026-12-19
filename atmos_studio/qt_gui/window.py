@@ -105,6 +105,7 @@ from atmos_studio.qt_gui.ui_builders import (
 from atmos_studio.core.document import Document
 from atmos_studio.qt_gui.agent_controller import AgentControllerMixin
 from atmos_studio.qt_gui.drawer_controller import DataDrawerControllerMixin
+from atmos_studio.qt_gui.edit_controller import EditingControllerMixin
 from atmos_studio.qt_gui.project_controller import ProjectControllerMixin
 from atmos_studio.qt_gui.scene_controller import SceneControllerMixin
 from atmos_studio.qt_gui.spatial_ux import SpatialUxMixin
@@ -330,6 +331,7 @@ class AtomicStudioQtWindow(
     SpatialUxMixin,
     DataDrawerControllerMixin,
     ProjectControllerMixin,
+    EditingControllerMixin,
     QMainWindow,
 ):
     """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""
@@ -682,6 +684,7 @@ class AtomicStudioQtWindow(
         _add_shortcut("Ctrl+Shift+P", self.open_command_palette)
         _add_shortcut("Ctrl+\\", lambda: self.toggle_inspector(animate=True))
         _add_shortcut("Ctrl+J", self.toggle_data_drawer)
+        _add_shortcut("Ctrl+E", self.focus_build_element_picker)
         _add_shortcut("Ctrl+L", self.toggle_agent_panel)
         _add_shortcut("Ctrl+,", self._show_settings_dialog)
         _add_shortcut(Qt.Key.Key_F1, self._show_shortcuts_dialog)
@@ -715,12 +718,31 @@ class AtomicStudioQtWindow(
     def _on_escape_shortcut(self) -> None:
         if self._focus_is_text_input():
             return
+        if hasattr(self, "viewport") and self._cancel_edit_interaction():
+            return
         if hasattr(self, "viewport") and hasattr(self.viewport, "cancel_box_select"):
             if self.viewport.cancel_box_select():
                 return
         if self._selected_atoms or self._selection_order:
             self._clear_selection()
             self._record_history_snapshot()
+
+    def _focus_allows_atom_delete(self) -> bool:
+        """Allow Del/Backspace to delete atoms from the viewport or Atoms table, never from Probes/other tables."""
+        from PySide6.QtWidgets import QAbstractItemView
+
+        w = QApplication.focusWidget()
+        if w is None:
+            return True
+        if self._is_text_input_widget(w):
+            return False
+        if isinstance(w, QAbstractItemView):
+            atoms_views = [getattr(self, "list_atoms", None)]
+            drawer = getattr(self, "data_drawer", None)
+            if drawer is not None:
+                atoms_views.append(getattr(drawer, "atoms_table", None))
+            return any(v is not None and (w is v or v.isAncestorOf(w)) for v in atoms_views)
+        return True
 
     def keyPressEvent(self, event: Any) -> None:
         mods = event.modifiers()
@@ -751,6 +773,19 @@ class AtomicStudioQtWindow(
                     self.set_active_tool("measure")
                     event.accept()
                     return
+                if key == Qt.Key.Key_G:
+                    self.set_active_tool("move")
+                    event.accept()
+                    return
+                if key == Qt.Key.Key_B:
+                    self.set_active_tool("build")
+                    event.accept()
+                    return
+                if key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self._selected_atoms:
+                    if self._focus_allows_atom_delete():
+                        self._delete_selected_atoms()
+                        event.accept()
+                        return
                 if key == Qt.Key.Key_F:
                     self._focus_selected_atoms()
                     event.accept()

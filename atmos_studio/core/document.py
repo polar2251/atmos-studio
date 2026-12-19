@@ -792,7 +792,8 @@ class Document:
         # A displayed structure that *is* the unit structure (no expansion in between) follows the edit
         follow = self.structure is not None and self.structure is previous
         self._unit_structure = structure
-        self.dirty = True
+        saved_ops = getattr(self, "_saved_journal_snapshot", [])
+        self.dirty = [op.to_dict() for op in self.edit_journal] != saved_ops
         self._reconcile_probes()
         if follow:
             self.set_structure(self.unit_structure)
@@ -814,6 +815,7 @@ class Document:
         self._edit_stack.clear()
         self._unit_structure = replayed_unit
         self.edit_journal = list(ops)
+        self._saved_journal_snapshot = [op.to_dict() for op in self.edit_journal]
         self.orphaned_probes.clear()
         self._sync_op_counter()
         self._reconcile_probes()
@@ -883,6 +885,7 @@ class Document:
         return self.edit_journal
 
     def mark_saved(self) -> None:
+        self._saved_journal_snapshot = [op.to_dict() for op in self.edit_journal]
         self.dirty = False
 
     # -- settings --

@@ -53,6 +53,8 @@ _CANONICAL_SNAPSHOT_KEYS = frozenset(
         "atom_style",
         "palette",
         "pipeline",
+        "edit_cursor",  # undo-timeline position in the L1 edit journal; never restored from an editor blob
+        "edit_ops",  # the journal behind that position (undo replay only)
         "probes",
         "color_by",
         "boundary_bounds",

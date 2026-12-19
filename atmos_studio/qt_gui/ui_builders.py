@@ -2890,9 +2890,12 @@ class UiBuildersMixin:
         self.viewport.empty_clicked.connect(self._on_gl_empty_clicked)
         self.viewport.box_selected.connect(self._on_gl_box_selected)
         self.viewport.interaction_started.connect(self._on_gl_interaction_started)
+        # G Move / B Build: EDITING chip, Tool Options pill and the gizmo/build-click signals
+        self._build_editing_chrome()
 
         self.canvas_stack.addWidget(self.welcome_widget)
         self.canvas_stack.currentChanged.connect(lambda _i: self._sync_tool_rail_visibility())
+        self.canvas_stack.currentChanged.connect(lambda _i: self._sync_editing_state())
 
         # Slim left ToolRail (Select [V] / Measure [M]); hidden on Welcome and in Tab full-canvas focus
         self.tool_rail = ToolRail()
@@ -3638,6 +3641,8 @@ class UiBuildersMixin:
                     pill.setGeometry(px, py, pw, ph)
                     pill.raise_()
         self._reposition_atom_popover()
+        if hasattr(self, "_reposition_edit_overlays"):
+            self._reposition_edit_overlays()
         toast = getattr(self, "status_toast", None)
         if toast is not None and not toast.isHidden():
             host = toast.parentWidget()
@@ -3653,6 +3658,19 @@ class UiBuildersMixin:
                     tx = max(16, round(18 * s))
                 else:
                     ty = max(48, round(52 * s))
+            edit_rect = self.edit_overlay_rect() if hasattr(self, "edit_overlay_rect") else None
+            if edit_rect is not None and host is not None and host.isAncestorOf(self.viewport):
+                # Keep the toast clear of the top-left EDITING chip / Tool Options pill
+                ex, ey, ew, eh = edit_rect
+                origin = self.viewport.mapTo(host, QPoint(ex, ey))
+                ex0, ey0 = origin.x(), origin.y()
+                overlaps = tx < ex0 + ew + 8 and ty < ey0 + eh + 6
+                if overlaps:
+                    right_x = ex0 + ew + 12
+                    if right_x + tw <= hw - 16:
+                        tx = max(tx, right_x)
+                    else:
+                        ty = ey0 + eh + max(6, round(8 * s))
             toast.setGeometry(tx, ty, tw, th)
             toast.raise_()
 
@@ -4142,6 +4160,8 @@ class UiBuildersMixin:
             getattr(self, "btn_toggle_agent", None),
             getattr(self, "btn_strip_more", None),
             getattr(self, "tool_rail", None),
+            getattr(self, "editing_chip", None),
+            getattr(self, "tool_options_pill", None),
             getattr(self, "lbl_scope", None),
             getattr(self, "combo_texture", None),
             getattr(self, "combo_palette", None),
@@ -5183,6 +5203,8 @@ class UiBuildersMixin:
         shell_row.addWidget(self.btn_expand_shell, 1)
         shell_row.addWidget(self.spin_shell_cutoff)
         lay.addLayout(shell_row)
+        # Selection Context Card: Focus / Substitute / Fix-Unfix / Delete (shown with a selection)
+        lay.addWidget(self._build_selection_context_card())
 
         lay.addWidget(HairlineDivider())
 
