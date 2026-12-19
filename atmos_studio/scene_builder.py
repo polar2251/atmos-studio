@@ -220,6 +220,7 @@ def make_material(
     transmission_weight: float = 0.0,
     color_attribute: str | None = None,
     use_object_color: bool = False,
+    shader_mode: str = "",
 ) -> bpy.types.Material:
     """Create a Principled BSDF material with optional metallic, SSS, clearcoat, IOR, and AO shading.
 
@@ -227,7 +228,12 @@ def make_material(
     e.g. ``atom_rgba`` on Geometry Nodes points) instead of the constant ``hex_color``.
     ``use_object_color`` drives the base color from ``ShaderNodeObjectInfo -> Color`` (per-object
     ``obj.color`` in linear RGBA) so many colored bond cylinders can share one material.
+    ``shader_mode`` (``"clay"``, ``"frosted"``, ``"haze"``, ``"ink"``, ``"brushed"``) adds the
+    procedural node graph of that finish on top of the scalar inputs; see :func:`_build_finish_graph`.
     """
+    mode = str(shader_mode or "")
+    if mode not in _FINISH_GRAPH_MODES:
+        mode = ""
     mat = bpy.data.materials.new(name)
     if mat.node_tree is None and hasattr(mat, "use_nodes"):
         mat.use_nodes = True
@@ -248,7 +254,8 @@ def make_material(
         oi_node = nt.nodes.new("ShaderNodeObjectInfo")
         attr_color = oi_node.outputs["Color"]
 
-    if ao_factor > 0.0:
+    # Finish graphs (``mode``) wire the base color themselves in _build_finish_graph below.
+    if not mode and ao_factor > 0.0:
         ao_node = nt.nodes.new("ShaderNodeAmbientOcclusion")
         ao_node.samples = 2
         ao_node.inputs["Distance"].default_value = float(ao_distance)
@@ -274,7 +281,7 @@ def make_material(
                 nt.links.new(attr_color, mix_rgb.inputs["Color1"])
             nt.links.new(ao_node.outputs["Color"], mix_rgb.inputs["Color2"])
             nt.links.new(mix_rgb.outputs["Color"], bsdf.inputs["Base Color"])
-    else:
+    elif not mode:
         bsdf.inputs["Base Color"].default_value = rgba
         if attr_color is not None:
             nt.links.new(attr_color, bsdf.inputs["Base Color"])
@@ -319,12 +326,208 @@ def make_material(
             bsdf.inputs["Emission"].default_value = em_rgba
         if "Emission Strength" in bsdf.inputs:
             bsdf.inputs["Emission Strength"].default_value = float(emission_strength)
+    if mode:
+        _build_finish_graph(
+            nt,
+            bsdf,
+            mode,
+            attr_color if attr_color is not None else rgba,
+            ao_factor=float(ao_factor),
+            ao_distance=float(ao_distance),
+            keep_emission=float(emission_strength) > 0.0 and bool(emission_color),
+            alpha=float(alpha),
+        )
+    mat["atmos_shader_mode"] = mode
     if float(alpha) < 0.995 and hasattr(mat, "blend_method"):
         try:
             mat.blend_method = "BLEND"
         except Exception:
             pass
     return mat
+
+
+# -- Procedural finish graphs ----------------------------------------------------------------------
+# Each graph reads the base color from a socket (Geometry Nodes ``atom_rgba``, Object Info color) or a
+# constant, so ``color_by`` and bicolor bonds work with every finish. Mirrors the OpenGL shader modes.
+
+_FINISH_GRAPH_MODES: frozenset[str] = frozenset({"clay", "frosted", "haze", "ink", "brushed"})
+_INK_HEX = "#0D121C"
+
+_ColorLike = Any  # NodeSocket or RGBA tuple
+
+
+def _set_bsdf_input(bsdf: Any, names: tuple[str, ...], value: Any) -> None:
+    for name in names:
+        if name in bsdf.inputs:
+            bsdf.inputs[name].default_value = value
+            return
+
+
+def _link_or_set(nt: Any, value: _ColorLike, socket: Any) -> None:
+    if isinstance(value, (tuple, list)):
+        socket.default_value = tuple(value)
+    elif isinstance(value, (int, float)):
+        socket.default_value = value
+    else:
+        nt.links.new(value, socket)
+
+
+def _color_op(nt: Any, blend: str, a: _ColorLike, b: _ColorLike, fac: Any = 1.0) -> Any:
+    """``ShaderNodeMix`` (RGBA) ``mix(a, blend(a, b), fac)``; returns the color output socket."""
+    node = nt.nodes.new("ShaderNodeMix")
+    node.data_type = "RGBA"
+    node.blend_type = blend
+    if hasattr(node, "clamp_result"):
+        node.clamp_result = True
+    _link_or_set(nt, fac, node.inputs[0])
+    _link_or_set(nt, a, node.inputs[6])
+    _link_or_set(nt, b, node.inputs[7])
+    return node.outputs[2]
+
+
+def _scale_offset(nt: Any, col: _ColorLike, scale: float, offset: float = 0.0) -> Any:
+    """``col * scale + offset`` per channel."""
+    out = _color_op(nt, "MULTIPLY", col, (scale, scale, scale, 1.0))
+    if offset:
+        out = _color_op(nt, "ADD", out, (offset, offset, offset, 1.0))
+    return out
+
+
+def _with_ao(nt: Any, col: Any, ao_factor: float, ao_distance: float) -> Any:
+    """``col * mix(1, AO, ao_factor)`` from a Cycles Ambient Occlusion node."""
+    if ao_factor <= 0.0:
+        return col
+    ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao.samples = 4
+    ao.inputs["Distance"].default_value = float(ao_distance)
+    return _color_op(nt, "MULTIPLY", col, ao.outputs["AO"], fac=float(ao_factor))
+
+
+def _facing(nt: Any, blend: float) -> Any:
+    lw = nt.nodes.new("ShaderNodeLayerWeight")
+    lw.inputs["Blend"].default_value = float(blend)
+    return lw.outputs["Facing"]
+
+
+def _math(nt: Any, op: str, a: Any, b: float) -> Any:
+    node = nt.nodes.new("ShaderNodeMath")
+    node.operation = op
+    _link_or_set(nt, a, node.inputs[0])
+    node.inputs[1].default_value = float(b)
+    return node.outputs[0]
+
+
+def _map_range(nt: Any, value: Any, from_min: float, from_max: float, to_min: float, to_max: float) -> Any:
+    node = nt.nodes.new("ShaderNodeMapRange")
+    node.clamp = True
+    nt.links.new(value, node.inputs["Value"])
+    node.inputs["From Min"].default_value = from_min
+    node.inputs["From Max"].default_value = from_max
+    node.inputs["To Min"].default_value = to_min
+    node.inputs["To Max"].default_value = to_max
+    return node.outputs["Result"]
+
+
+def _normal_noise(nt: Any, scale: float, detail: float, roughness: float, stretch: tuple[float, float, float] | None = None) -> Any:
+    """Noise ``Fac`` over object-space normals, so grain size is independent of atom radius."""
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    vec = tc.outputs["Normal"]
+    if stretch is not None:
+        mapping = nt.nodes.new("ShaderNodeMapping")
+        nt.links.new(vec, mapping.inputs["Vector"])
+        mapping.inputs["Scale"].default_value = stretch
+        vec = mapping.outputs["Vector"]
+    noise = nt.nodes.new("ShaderNodeTexNoise")
+    if hasattr(noise, "noise_dimensions"):
+        noise.noise_dimensions = "3D"
+    nt.links.new(vec, noise.inputs["Vector"])
+    noise.inputs["Scale"].default_value = scale
+    noise.inputs["Detail"].default_value = detail
+    noise.inputs["Roughness"].default_value = roughness
+    return noise.outputs["Fac"]
+
+
+def _bump(nt: Any, bsdf: Any, height: Any, strength: float, distance: float) -> None:
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = strength
+    bump.inputs["Distance"].default_value = distance
+    nt.links.new(height, bump.inputs["Height"])
+    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+
+
+def _build_finish_graph(
+    nt: Any,
+    bsdf: Any,
+    mode: str,
+    color: _ColorLike,
+    *,
+    ao_factor: float,
+    ao_distance: float,
+    keep_emission: bool = False,
+    alpha: float = 1.0,
+) -> None:
+    """Wire the procedural graph of ``mode`` into ``bsdf`` (scalar inputs are already set)."""
+    if mode == "frosted":
+        fac = _facing(nt, 0.35)
+        body = _color_op(nt, "MIX", _scale_offset(nt, color, 1.18, 0.08), _scale_offset(nt, color, 0.62), fac=fac)
+        nt.links.new(_with_ao(nt, body, ao_factor, ao_distance), bsdf.inputs["Base Color"])
+        _set_bsdf_input(bsdf, ("IOR",), 1.45)
+        _set_bsdf_input(bsdf, ("Transmission Weight", "Transmission"), 0.78)
+    elif mode == "haze":
+        fac = _math(nt, "POWER", _facing(nt, 0.44), 2.2)
+        rim = _scale_offset(nt, color, 0.35, 0.65)
+        albedo = _color_op(nt, "MIX", _scale_offset(nt, color, 0.82), rim, fac=fac)
+        nt.links.new(_with_ao(nt, albedo, ao_factor, ao_distance), bsdf.inputs["Base Color"])
+        _set_bsdf_input(bsdf, ("Sheen Weight", "Sheen"), 1.0)
+        _set_bsdf_input(bsdf, ("Sheen Roughness",), 0.45)
+        if not keep_emission:
+            em_col = bsdf.inputs.get("Emission Color") or bsdf.inputs.get("Emission")
+            if em_col is not None and "Emission Strength" in bsdf.inputs:
+                nt.links.new(rim, em_col)
+                nt.links.new(_math(nt, "MULTIPLY", fac, 0.42), bsdf.inputs["Emission Strength"])
+    elif mode == "clay":
+        noise = _normal_noise(nt, 18.0, 10.0, 0.70)
+        speck = _map_range(nt, noise, 0.25, 0.75, 0.78, 1.12)
+        albedo = _color_op(nt, "MULTIPLY", color, speck)
+        nt.links.new(_with_ao(nt, albedo, ao_factor, ao_distance), bsdf.inputs["Base Color"])
+        nt.links.new(_map_range(nt, noise, 0.25, 0.75, 0.76, 0.96), bsdf.inputs["Roughness"])
+        _bump(nt, bsdf, noise, 0.32, 0.06)
+    elif mode == "ink":
+        albedo = _scale_offset(nt, color, 1.10, 0.06)
+        nt.links.new(_with_ao(nt, albedo, ao_factor, ao_distance), bsdf.inputs["Base Color"])
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        elems = ramp.color_ramp.elements
+        elems[0].position = 0.56
+        elems[0].color = (0.0, 0.0, 0.0, 1.0)
+        elems[1].position = 0.66
+        elems[1].color = (1.0, 1.0, 1.0, 1.0)
+        nt.links.new(_facing(nt, 0.44), ramp.inputs["Fac"])
+        ink = nt.nodes.new("ShaderNodeEmission")
+        ink.inputs["Color"].default_value = srgb_hex_to_linear_rgba(_INK_HEX)
+        ink.inputs["Strength"].default_value = 1.0
+        mix_sh = nt.nodes.new("ShaderNodeMixShader")
+        nt.links.new(ramp.outputs["Color"], mix_sh.inputs[0])
+        out = next((n for n in nt.nodes if n.bl_idname == "ShaderNodeOutputMaterial"), None)
+        if out is not None:
+            nt.links.new(bsdf.outputs["BSDF"], mix_sh.inputs[1])
+            nt.links.new(ink.outputs["Emission"], mix_sh.inputs[2])
+            if float(alpha) < 0.995:
+                transp = nt.nodes.new("ShaderNodeBsdfTransparent")
+                mix_a = nt.nodes.new("ShaderNodeMixShader")
+                mix_a.inputs[0].default_value = max(0.0, min(1.0, float(alpha)))
+                nt.links.new(transp.outputs["BSDF"], mix_a.inputs[1])
+                nt.links.new(mix_sh.outputs["Shader"], mix_a.inputs[2])
+                nt.links.new(mix_a.outputs["Shader"], out.inputs["Surface"])
+            else:
+                nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
+    elif mode == "brushed":
+        noise = _normal_noise(nt, 9.0, 8.0, 0.60, stretch=(1.5, 1.5, 16.0))
+        fac = _facing(nt, 0.30)
+        tint = _color_op(nt, "MIX", color, _scale_offset(nt, color, 0.65, 0.35), fac=fac)
+        nt.links.new(_with_ao(nt, tint, ao_factor, ao_distance), bsdf.inputs["Base Color"])
+        nt.links.new(_map_range(nt, noise, 0.30, 0.70, 0.16, 0.34), bsdf.inputs["Roughness"])
+        _set_bsdf_input(bsdf, ("Anisotropic",), 0.65)
+        _bump(nt, bsdf, noise, 0.14, 0.03)
 
 
 def _make_isosurface_material(
@@ -443,7 +646,7 @@ def _element_material_kwargs(
     style: dict[str, Any],
     site_label: str | None = None,
     atom_override: Any = None,
-) -> dict[str, float]:
+) -> dict[str, Any]:
     """Resolve material shader parameters for an element (supporting metal/nonmetal, site, and per-atom overrides)."""
     return resolve_atom_material_kwargs(elem, style, site_label=site_label, atom_override=atom_override)
 
@@ -1769,14 +1972,22 @@ def build_scene(
         for sym, sl, st_ov, r_val in zip(symbols, site_labels, atom_style_overrides, r_scales)
     ]
 
-    atom_mat_kwargs_list: list[dict[str, float]] = [
+    atom_mat_kwargs_list: list[dict[str, Any]] = [
         _element_material_kwargs(sym, style, site_label=sl or None, atom_override=mat_ov or None)
         for sym, sl, mat_ov in zip(symbols, site_labels, atom_mat_overrides)
     ]
-    atom_mat_sigs: list[tuple[tuple[str, float], ...]] = [
-        tuple((k, round(kw[k], 4)) for k in sorted(kw)) for kw in atom_mat_kwargs_list
+    # Cache signature: rounded scalars plus ``shader_mode``, so finish splits never share a material.
+    atom_mat_sigs: list[tuple[tuple[str, Any], ...]] = [
+        tuple((k, round(v, 4) if isinstance(v, float) else v) for k, v in sorted(kw.items()))
+        for kw in atom_mat_kwargs_list
     ]
     has_any_mat_override = any(bool(m) for m in atom_mat_overrides)
+    if scene.render.engine == "CYCLES" and any(kw.get("shader_mode") == "frosted" for kw in atom_mat_kwargs_list):
+        # Frosted finishes transmit light; refracted paths need a few extra bounces to stay bright.
+        c_frost = scene.cycles
+        c_frost.max_bounces = max(int(c_frost.max_bounces), 8)
+        c_frost.transmission_bounces = max(int(c_frost.transmission_bounces), 8)
+        c_frost.transparent_max_bounces = max(int(c_frost.transparent_max_bounces), 8)
 
     # Per-color materials / proto spheres are created on demand: the per-object path (and bonds that
     # reuse atom materials) need them, while the Geometry Nodes path shares one material per finish.
@@ -2659,6 +2870,10 @@ def _apply_fast_preview_cycles_settings(
     c.transparent_max_bounces = (
         max(base_trans, int(prof.get("translucent_bounces", 12))) if has_translucent else base_trans
     )
+    if any(m.get("atmos_shader_mode") == "frosted" for m in bpy.data.materials):
+        # Frosted spheres refract light: enter + exit needs at least a few transmission bounces.
+        c.max_bounces = max(int(c.max_bounces), 4)
+        c.transmission_bounces = max(int(c.transmission_bounces), 4)
     c.caustics_reflective = False
     c.caustics_refractive = False
     c.use_denoising = True
@@ -2698,7 +2913,7 @@ def _update_scene_materials_in_place(scene: bpy.types.Scene, style: dict[str, An
         return False
     skip_prefixes = ("mat_bond_", "mat_cell", "mat_cellvec_", "mat_poly_", "mat_iso_", "mat_dashed_", "mat_arrow_", "mat_vec_arrow")
     atom_mats = [m for m in bpy.data.materials if m.name.startswith("mat_") and not m.name.startswith(skip_prefixes)]
-    if not atom_mats or any(m.get("atomic_has_override") for m in atom_mats):
+    if not atom_mats or any(m.get("atomic_has_override") or m.get("atmos_shader_mode") for m in atom_mats):
         return False
 
     for mat in atom_mats:
@@ -2718,6 +2933,8 @@ def _update_scene_materials_in_place(scene: bpy.types.Scene, style: dict[str, An
         if bsdf is None:
             return False
         kw = _element_material_kwargs(elem, style)
+        if kw.get("shader_mode"):
+            return False  # A procedural finish graph needs a full material rebuild.
         bsdf.inputs["Roughness"].default_value = kw["roughness"]
         if "Metallic" in bsdf.inputs:
             bsdf.inputs["Metallic"].default_value = kw["metallic"]

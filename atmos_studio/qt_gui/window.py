@@ -675,6 +675,7 @@ class AtomicStudioQtWindow(
         _add_shortcut("Ctrl+R", self._on_render)
         _add_shortcut("Ctrl+C", self._on_shortcut_copy)
         _add_shortcut("Ctrl+Shift+E", self._on_export_structure)
+        _add_shortcut("Ctrl+Shift+R", self.reset_scene)
         _add_shortcut("Ctrl+S", self.save_project)
         _add_shortcut("Ctrl+Shift+S", self.save_project_as)
         _add_shortcut("Ctrl+K", self.open_command_palette)

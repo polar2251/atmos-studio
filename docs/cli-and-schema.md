@@ -13,7 +13,7 @@ Converts an atomic structure or volumetric file via ASE/NumPy and renders a publ
 |---|---|
 | **Style & View** | `--style <default\|studio\|matte\|ball_and_stick\|path.json>`, `--view <iso\|side-oblique\|a\|b\|c\|a*\|b*\|c*\|view.json>`, `--fit-view` |
 | **Output** | `-o, --out FILE.png`, `--save-blend FILE.blend`, `--resolution W H \| nature_1col \| nature_2col \| acs_1col \| acs_2col`, `--dpi N`, `--samples N`, `--background <transparent\|white\|dark\|#RRGGBB>`, `--blender PATH` |
-| **Atoms & Materials** | `--atom-style <vdw\|ball-and-stick\|licorice>`, `--texture <studio\|chalk\|flat\|metallic\|glossy\|atmos_porcelain\|atmos_mist\|atmos_satin\|atmos_signature>`, `--radius-scale F`, `--palette <jmol\|okabe_ito\|tol_muted>`, `--atom-color SPEC...`, `--atom-material SPEC...`, `--atom-style-override SPEC...` |
+| **Atoms & Materials** | `--atom-style <vdw\|ball-and-stick\|licorice>`, `--texture <studio\|clay\|metallic\|glossy\|atmos_frosted\|atmos_haze\|atmos_ink\|atmos_signature\|atmos_brushed\|chalk\|flat>`, `--radius-scale F`, `--palette <jmol\|okabe_ito\|tol_muted>`, `--atom-color SPEC...`, `--atom-material SPEC...`, `--atom-style-override SPEC...` |
 | **Bonds & Polyhedra** | `--bonds <table\|auto\|none>`, `--bond-color <style\|single\|bicolor>`, `--polyhedra <style\|auto\|none>`, `--no-cell` |
 | **3D Vectors** | `--vectors <none\|forces\|momenta\|magmoms\|displacement\|custom>`, `--vector-source KEY`, `--vector-scale F`, `--vector-color #RRGGBB`, `--vector-colormap <none\|viridis\|coolwarm\|plasma\|cividis\|teal_burgundy>`, `--vector-anchor <tail\|center>`, `--vector-normalization <none\|raw\|unit\|log\|sqrt\|median\|max\|percentile>`, `--vector-min-norm F`, `--vector-max-len F`, `--vector-shaft-radius R`, `--vector-head-radius R`, `--vector-head-fraction F`, `--vector-vmin F`, `--vector-vmax F` |
 | **Volumetric Isosurfaces** | `--isosurface FILE`, `--isovalue VAL`, `--iso-dual` / `--no-iso-dual`, `--iso-alpha A`, `--iso-pos-color #RRGGBB`, `--iso-neg-color #RRGGBB`, `--iso-style <translucent\|glass\|matte\|glossy\|flat\|studio>`, `--iso-source CH`, `--iso-format <auto\|cube\|chgcar\|vasp\|locpot\|elfcar\|aeccar>`, `--iso-stride N`, `--iso-normalize-volume` / `--no-iso-normalize-volume` |
@@ -90,7 +90,16 @@ Top-level keys (strictly closed; unknown keys raise `SchemaValidationError`):
 
 - `schema_version` (**required**, const `"1.0"`), `name`, `description`
 - `elements`: `colors`, `site_colors`, `color_fallback`, `color_palette` (`""`, `"jmol"`, `"okabe_ito"`, `"tol_muted"`), `radii`, `site_radii`, `vdw_radii`, `site_vdw_radii`, `radius_mode` (`""`, `"covalent"`, `"vdw"`), `radius_scale`, `radius_fallback`
-- `material`: global Principled BSDF parameters (`roughness`, `specular`, `metallic`, `subsurface_weight`, `subsurface_scale`, `coat_weight`, `coat_roughness`, `ao_factor`, `ao_distance`), `metal` / `nonmetal` profiles, `by_element`, `by_site`
+- `material`: optional named `finish` (alias `preset`) plus global Principled BSDF parameters (`roughness`, `specular`, `metallic`, `subsurface_weight`, `subsurface_scale`, `coat_weight`, `coat_roughness`, `ao_factor`, `ao_distance`), `metal` / `nonmetal` profiles, `by_element`, `by_site`. `by_element` / `by_site` entries accept a finish name or a profile dict; every profile dict (including `metal` / `nonmetal`) accepts an optional `finish`.
+  - Finish names (`finish_preset`): Core `studio` (default), `clay`, `metallic`, `glossy`; ATMOS `atmos_frosted`, `atmos_haze`, `atmos_ink`, `atmos_signature`; also `atmos_brushed`, `chalk`, `flat`. Earlier names still load: `atmos_porcelain` → `clay`, `atmos_mist` → `atmos_haze`, `atmos_satin` → `atmos_brushed`.
+  - `clay`, `atmos_frosted`, `atmos_haze`, `atmos_ink` and `atmos_brushed` select a procedural Cycles shader (speckled clay with bump grain, frosted glass transmission, Fresnel haze rim, ink silhouette, anisotropic brushed metal) that is mirrored in the OpenGL viewport. `atmos_signature` resolves per element class: `atmos_brushed` on metals, `atmos_haze` elsewhere.
+  - The scalars are always written next to the name, so readers that ignore `finish` still get a close Principled approximation. Explicit scalars after the name override the finish's values.
+
+  ```json
+  "material": {"finish": "atmos_signature",
+               "by_element": {"O": "atmos_ink"},
+               "by_site": {"C_ads": {"finish": "atmos_frosted", "roughness": 0.3}}}
+  ```
 - `atom_mesh`: `segments`, `ring_count`, `smooth`
 - `bonds`: `enabled`, `mode` (`table|auto|none`), `color_mode` (`single|bicolor`), `bicolor_split` (`center|surface`), `color`, `radius`, `roughness`, `specular`, `segments`, `smooth`, `skip_pbc`, `covalent_tolerance`, `cutoffs`, `pair_radii`, `single_color_pairs`
 - `cell`: `enabled`, `color`, `radius`, `roughness`, `specular`, `segments`, `smooth`

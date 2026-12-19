@@ -329,6 +329,12 @@ def _coerce_value_for_schema(
             and s_raw.lower() in _VIEW_PRESET_ALIASES
         ):
             return _VIEW_PRESET_ALIASES[s_raw.lower()]
+        from atmos_studio.finishes import FINISH_KEYS, normalize_finish_key
+
+        if set(FINISH_KEYS).issubset(choices):
+            norm_fin = normalize_finish_key(s_raw)
+            if norm_fin and norm_fin in choices:
+                return norm_fin
         for c in node["enum"]:
             if s_raw == str(c):
                 return c
@@ -878,6 +884,31 @@ def apply_patch_expressions(
 
         if s_lhs in _STYLE_SHORTHANDS:
             s_lhs = _STYLE_SHORTHANDS[s_lhs]
+
+        if s_lhs in ("material.finish", "material.preset"):
+            from atmos_studio.finishes import (
+                DEFAULT_FINISH,
+                FINISH_KEYS,
+                apply_finish_to_material_dict,
+                normalize_finish_key,
+            )
+
+            norm_fin = normalize_finish_key(rhs)
+            if not norm_fin:
+                hint = format_fuzzy_hint(rhs.strip(), list(FINISH_KEYS))
+                raise PatchError(
+                    f"Invalid value {rhs!r} for '{s_lhs}' (allowed: {list(FINISH_KEYS)}){hint}.",
+                    expr=expr,
+                    suggestion=fuzzy_suggest(rhs.strip(), list(FINISH_KEYS)),
+                )
+            new_style["material"] = apply_finish_to_material_dict(
+                new_style.get("material"),
+                norm_fin,
+                force=(norm_fin == DEFAULT_FINISH),
+            )
+            style_touched = True
+            changed.append(s_lhs)
+            continue
 
         chg = _apply_dotted_schema_patch(
             new_style,

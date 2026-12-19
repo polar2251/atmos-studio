@@ -772,6 +772,10 @@ class SceneControllerMixin:
                     self.btn_render_menu.update()
         if hasattr(self, "btn_copy"):
             self.btn_copy.setEnabled(has_doc)
+        if hasattr(self, "btn_reset_scene"):
+            self.btn_reset_scene.setEnabled(has_doc)
+        if hasattr(self, "_act_reset_scene"):
+            self._act_reset_scene.setEnabled(has_doc)
         if hasattr(self, "_sync_selection_action_states"):
             self._sync_selection_action_states()
         if hasattr(self, "_sync_collapsible_badges"):
@@ -1155,6 +1159,132 @@ class SceneControllerMixin:
             self._res_h = 1200
         if hasattr(self, "_sync_favorite_toolbar_states"):
             self._sync_favorite_toolbar_states()
+
+    _DEFAULT_BOUNDARY = (
+        ("spin_rep_min_x", 0.0),
+        ("spin_rep_x", 1.0),
+        ("spin_rep_min_y", 0.0),
+        ("spin_rep_y", 1.0),
+        ("spin_rep_min_z", 0.0),
+        ("spin_rep_z", 1.0),
+    )
+
+    def reset_scene(self) -> bool:
+        """Return the loaded scene to factory display defaults as one undoable step.
+
+        Resets style, finish, palette, overlays, per-atom overrides, annotations, probes,
+        boundary/PBC, crop, bond rules, the pipeline, backdrop, key light and camera. The
+        structure file itself is untouched. Returns ``False`` when nothing is loaded.
+        """
+        if self._structure_cache is None:
+            return False
+
+        self._reset_per_structure_display_state()
+        self._select_style_value("default")
+        self._explicit_style_active = False
+        self._select_finish(DEFAULT_FINISH, emit=False)
+        for attr, txt in (("combo_palette", "jmol"), ("combo_atom_style", "Van der Waals")):
+            w = getattr(self, attr, None)
+            if w is not None:
+                w.blockSignals(True)
+                w.setCurrentText(txt)
+                w.blockSignals(False)
+        for attr, val in (
+            ("chk_show_legend", False),
+            ("chk_show_axes", True),
+            ("chk_scale_bar", True),
+            ("chk_selection_outline", True),
+        ):
+            w = getattr(self, attr, None)
+            if w is not None:
+                w.blockSignals(True)
+                w.setChecked(val)
+                w.blockSignals(False)
+        if hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
+            self.combo_bond_color.setEnabled(self.combo_bonds.currentText().strip().lower() != "none")
+        self._apply_vectors_style_dict(None, partial=False)
+        if hasattr(self, "chk_iso_enabled"):
+            self.chk_iso_enabled.blockSignals(True)
+            self.chk_iso_enabled.setChecked(False)
+            self.chk_iso_enabled.blockSignals(False)
+            self._refresh_iso_ui_controls()
+            self._extract_isosurfaces_into_cache(refresh_vp=False)
+
+        self._selected_atoms.clear()
+        self._selection_order.clear()
+        self._custom_element_colors.clear()
+        self._custom_atom_colors.clear()
+        self._custom_atom_materials.clear()
+        self._custom_atom_styles.clear()
+        self._inline_atom_alphas = {}
+        self._inline_hidden_atoms = set()
+        self._light_atom_indices.clear()
+        self._style_light_entries = []
+        self._light_custom_color = ""
+        self._dof_focus_atoms.clear()
+        self._ai_style_overrides.clear()
+        self._annotations.clear()
+        self.doc.clear_probes()
+        self._colorbar_pos = None
+
+        self._key_light_azimuth = None
+        self._key_light_elevation = None
+        self._sync_key_light_ui(DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION)
+
+        if hasattr(self, "combo_backdrop"):
+            self.combo_backdrop.blockSignals(True)
+            self.combo_backdrop.setCurrentText("Dark")
+            self.combo_backdrop.blockSignals(False)
+            self._user_backdrop_choice = "Dark"
+            self._apply_backdrop_mode("dark", record_undo=False, trigger_preview=False)
+
+        structure_changed = False
+        for sp_name, def_v in self._DEFAULT_BOUNDARY:
+            sp = getattr(self, sp_name, None)
+            if sp is not None and abs(float(sp.value()) - def_v) > 1e-6:
+                structure_changed = True
+                sp.blockSignals(True)
+                sp.setValue(def_v)
+                sp.blockSignals(False)
+        pbc_was_wrap = bool(getattr(self, "chk_wrap", None) is None or self.chk_wrap.isChecked())
+        pbc_was_unwrap = bool(getattr(self, "chk_unwrap", None) is not None and self.chk_unwrap.isChecked())
+        if pbc_was_unwrap or not pbc_was_wrap:
+            structure_changed = True
+        self._set_pbc_mode_ui("wrap")
+        self._crop_z_mode = "none"
+        if hasattr(self, "combo_crop_z"):
+            self.combo_crop_z.blockSignals(True)
+            self.combo_crop_z.setCurrentText("none")
+            self.combo_crop_z.blockSignals(False)
+            self.entry_crop_z.setEnabled(False)
+        if self.doc.bond_rules.to_dict() != BondRules().to_dict():
+            self.doc.set_bond_rules(BondRules())
+            structure_changed = True
+            if hasattr(self, "_sync_bond_rules_ui"):
+                self._sync_bond_rules_ui()
+        if self.doc.clear_pipeline():
+            structure_changed = True
+        if hasattr(self, "_refresh_pipeline_panel"):
+            self._refresh_pipeline_panel()
+
+        self._view_preset_value = "iso"
+        self._view_file_value = ""
+        self._use_interactive_cam = False
+        if self._vp_scene is not None:
+            # A rebuild keeps the previous overlay anchors; put the axes and legend back at their defaults.
+            self._vp_scene.axes_pos = (0.12, 0.86)
+            self._vp_scene.legend_pos = (0.03, 0.03)
+        self._refresh_atom_appearance_ui()
+        self._refresh_light_source_ui()
+        self._sync_collapsible_badges()
+
+        if structure_changed:
+            # Re-evaluate the source like a boundary edit; the rebuild on arrival records the one undo step.
+            self._schedule_inspect()
+        else:
+            self._rebuild_viewport(reset_camera=True, trigger_preview=True, record_undo=True)
+        self._flash_status("Scene reset to defaults (Ctrl+Z to undo)")
+        return True
 
     def _remap_atom_state_by_uid(self, old_struct: dict[str, Any], new_struct: dict[str, Any]) -> None:
         """Carry selection, per-atom overrides, light pins, DoF focus and pins across a boundary/wrap change.
@@ -3534,14 +3664,14 @@ class SceneControllerMixin:
         else:
             self.backdrop_dots.clearSelection()
 
-    def _apply_backdrop_mode(self, mode: str, *, record_undo: bool = True) -> None:
+    def _apply_backdrop_mode(self, mode: str, *, record_undo: bool = True, trigger_preview: bool = True) -> None:
         self.welcome_widget.set_backdrop_mode(mode)
         self.viewport.set_backdrop_mode(mode)
         self._sync_backdrop_dots()
         if self._vp_scene is not None:
             self._vp_scene.dark_backdrop = self._is_dark_backdrop()
             self.viewport.dark_backdrop = self._is_dark_backdrop()
-            need_preview = bool(self.chk_show_cell.isChecked() and self._vp_scene.has_cell)
+            need_preview = bool(trigger_preview and self.chk_show_cell.isChecked() and self._vp_scene.has_cell)
             self.viewport.mark_geometry_dirty()
             self.viewport.update()
             self.viewport._overlay.update()

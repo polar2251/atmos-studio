@@ -349,32 +349,39 @@ def resolve_atom_material_kwargs(
     style: dict[str, Any],
     site_label: str | None = None,
     atom_override: Any = None,
-) -> dict[str, float]:
-    """Resolve Principled BSDF parameters supporting style, metal/nonmetal, element/site, and per-atom overrides."""
+) -> dict[str, Any]:
+    """Resolve shader parameters supporting style, metal/nonmetal, element/site, and per-atom overrides.
+
+    Returns the nine material scalars plus ``shader_mode`` (``""``, ``"clay"``, ``"frosted"``,
+    ``"haze"``, ``"ink"`` or ``"brushed"``). Each layer (base material, metal/nonmetal profile,
+    ``by_element``, ``by_site``, per-atom override) may name a finish, which sets the scalars and
+    shader mode; explicit scalars in the same layer then refine them. Pairing finishes resolve by
+    the element's metal class.
+    """
     mat_cfg = style.get("material", {})
     if not isinstance(mat_cfg, dict):
         mat_cfg = {}
-    merged: dict[str, float] = {k: float(mat_cfg.get(k, _MATERIAL_DEFAULTS[k])) for k in _MATERIAL_KEYS}
-
+    merged: dict[str, Any] = {k: float(_MATERIAL_DEFAULTS[k]) for k in _MATERIAL_KEYS}
+    merged["shader_mode"] = ""
     is_metal = elem in METAL_ELEMENTS
-    profile = mat_cfg.get("metal" if is_metal else "nonmetal")
-    if isinstance(profile, dict):
-        for k in _MATERIAL_KEYS:
-            if k in profile:
-                merged[k] = float(profile[k])
 
     def _apply_spec(spec: Any) -> None:
         if isinstance(spec, str):
             fin_key = _finishes.normalize_finish_key(spec)
             if fin_key:
-                merged.update(_finishes.finish_params(fin_key, is_metal=is_metal))
+                fin = _finishes.resolve_finish_spec(fin_key, is_metal=is_metal)
+                merged.update(fin.params)
+                merged["shader_mode"] = fin.shader_mode
         elif isinstance(spec, dict):
-            preset_name = spec.get("preset") or spec.get("finish")
+            preset_name = spec.get("finish") or spec.get("preset")
             if isinstance(preset_name, str):
                 _apply_spec(preset_name)
             for k in _MATERIAL_KEYS:
                 if k in spec and spec[k] is not None:
                     merged[k] = float(spec[k])
+
+    _apply_spec(mat_cfg)
+    _apply_spec(mat_cfg.get("metal" if is_metal else "nonmetal"))
 
     by_element = mat_cfg.get("by_element")
     if isinstance(by_element, dict) and elem in by_element:
@@ -391,72 +398,53 @@ def resolve_atom_material_kwargs(
     return merged
 
 
-def _bake_profile_dict(spec: dict[str, Any], *, is_metal: bool, allow_schema_enum: bool = True) -> dict[str, Any]:
-    baked: dict[str, Any] = {}
+def _canonical_profile_names(spec: dict[str, Any]) -> dict[str, Any]:
+    out = dict(spec)
     for name_key in ("preset", "finish"):
-        fin_key = _finishes.normalize_finish_key(spec.get(name_key)) if spec.get(name_key) else ""
-        if allow_schema_enum and fin_key in _finishes.SCHEMA_FINISH_PRESETS:
-            baked[name_key] = fin_key
-        elif fin_key:
-            baked.update(_finishes.finish_params(fin_key, is_metal=is_metal))
-    baked.update({k: v for k, v in spec.items() if k not in ("preset", "finish")})
-    return baked
+        fin_key = _finishes.normalize_finish_key(out.get(name_key)) if name_key in out else ""
+        if fin_key:
+            out[name_key] = fin_key
+    return out
 
 
 def bake_material_finish_names(mat: Any, *, site_elements: dict[str, str] | None = None) -> Any:
-    """Replace finish names outside the ``style.v1`` enum with their nine scalars.
+    """Canonicalize finish names in a ``style['material']`` dict so it validates as ``style.v1``.
 
-    Covers top-level ``preset``/``finish``, ``metal``/``nonmetal`` profiles, and ``by_element`` /
-    ``by_site`` entries. ``{"Pt": "atmos_satin"}`` becomes ``{"Pt": {<nine scalars>}}``; a pairing
-    finish resolves by element metal class (using ``site_elements`` when provided for ``by_site``).
-    Mutates and returns ``mat``.
+    Labels, titles and earlier names become registry keys (``"ATMOS Mist"`` -> ``"atmos_haze"``,
+    ``"Chalk"`` -> ``"chalk"``) in top-level ``finish``/``preset``, ``metal``/``nonmetal`` profiles and
+    ``by_element`` / ``by_site`` entries; unknown names are left for schema validation to report. A
+    bare finish name given as a
+    ``metal``/``nonmetal`` profile becomes a named profile carrying its scalars (a pairing finish
+    resolves by that profile's metal class). Pairing names elsewhere stay named and resolve per atom
+    at render time, so ``site_elements`` is accepted for API compatibility only. Mutates and
+    returns ``mat``.
     """
+    del site_elements
     if not isinstance(mat, dict):
         return mat
-    for name_key in ("preset", "finish"):
-        raw = mat.get(name_key)
-        if raw is not None:
-            fin_key = _finishes.normalize_finish_key(raw)
-            mat.pop(name_key, None)
-            if fin_key:
-                applied = _finishes.apply_finish_to_material_dict(mat, fin_key)
-                mat.clear()
-                mat.update(applied)
+    canon = _canonical_profile_names(mat)
+    mat.clear()
+    mat.update(canon)
     for sub_key, is_metal in (("metal", True), ("nonmetal", False)):
         sub = mat.get(sub_key)
         if isinstance(sub, str):
             fin_key = _finishes.normalize_finish_key(sub)
             if fin_key:
-                mat[sub_key] = _finishes.finish_params(fin_key, is_metal=is_metal)
+                fin = _finishes.resolve_finish_spec(fin_key, is_metal=is_metal)
+                mat[sub_key] = {**fin.params, "finish": fin.key}
         elif isinstance(sub, dict):
-            mat[sub_key] = _bake_profile_dict(sub, is_metal=is_metal, allow_schema_enum=False)
+            mat[sub_key] = _canonical_profile_names(sub)
     for map_key in ("by_element", "by_site"):
         entries = mat.get(map_key)
         if not isinstance(entries, dict):
             continue
         for target, spec in list(entries.items()):
-            t_str = str(target)
-            if map_key == "by_element":
-                is_metal = t_str in METAL_ELEMENTS
-            else:
-                el = (site_elements or {}).get(t_str, "")
-                if not el:
-                    prefix = ""
-                    for ch in t_str:
-                        if ch.isalpha():
-                            prefix += ch
-                        else:
-                            break
-                    el = prefix.capitalize() if prefix else ""
-                is_metal = el in METAL_ELEMENTS
             if isinstance(spec, str):
                 fin_key = _finishes.normalize_finish_key(spec)
-                if fin_key in _finishes.SCHEMA_FINISH_PRESETS:
+                if fin_key:
                     entries[target] = fin_key
-                elif fin_key:
-                    entries[target] = _finishes.finish_params(fin_key, is_metal=is_metal)
             elif isinstance(spec, dict):
-                entries[target] = _bake_profile_dict(spec, is_metal=is_metal, allow_schema_enum=True)
+                entries[target] = _canonical_profile_names(spec)
     return mat
 
 

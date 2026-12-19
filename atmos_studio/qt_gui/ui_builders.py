@@ -272,6 +272,16 @@ _LEGACY_SAMPLE_SPECS: tuple[tuple[str, str, str, str], ...] = (
 )
 
 
+def add_finish_combo_items(combo: QComboBox) -> None:
+    """Append finish titles: the eight gallery finishes, a separator, then the non-gallery finishes."""
+    specs = list(FINISHES.values())
+    combo.addItems([s.title for s in specs if s.in_gallery])
+    extra = [s.title for s in specs if not s.in_gallery]
+    if extra:
+        combo.insertSeparator(combo.count())
+        combo.addItems(extra)
+
+
 _DEV_DISPLAY_RESET: dict[str, Any] = {
     "action": "set_display",
     "show_atoms": True,
@@ -2672,6 +2682,9 @@ class UiBuildersMixin:
         self.btn_undo.clicked.connect(self.undo)
         self.btn_redo = VectorIconButton("redo", "Redo visual edit (Ctrl+Y)", size=30, parent=tb)
         self.btn_redo.clicked.connect(self.redo)
+        self.btn_reset_scene = VectorIconButton("reset", "Reset Scene & Display to Defaults (Ctrl+Shift+R)", size=30, parent=tb)
+        self.btn_reset_scene.clicked.connect(lambda _c=False: self.reset_scene())
+        self.btn_reset_scene.setEnabled(False)
         self.btn_copy = QPushButton("Copy", tb)
         self.btn_copy.setProperty("ghost", "true")
         self.btn_copy.setFixedHeight(36)
@@ -2775,6 +2788,7 @@ class UiBuildersMixin:
         self.btn_more = VectorIconButton("more", "Fit View, Command Palette, Cycles Log, Help & Settings", size=30, parent=tb)
         self._more_menu = QMenu(self.btn_more)
         self._more_menu.addAction("Fit View\tR", self._on_fit_view)
+        self._act_reset_scene = self._more_menu.addAction("Reset Scene to Defaults\tCtrl+Shift+R", self.reset_scene)
         self._more_menu.addAction("Command Palette...\tCtrl+K", self.open_command_palette)
         self._more_menu.addAction("Save Project (.atmos.json)\tCtrl+S", self.save_project)
         self._more_menu.addAction("Save Project As...\tCtrl+Shift+S", self.save_project_as)
@@ -2819,6 +2833,7 @@ class UiBuildersMixin:
         for w_item in (
             self.btn_undo,
             self.btn_redo,
+            self.btn_reset_scene,
             self.btn_copy,
             self._render_split_group,
             self.btn_more,
@@ -4120,6 +4135,7 @@ class UiBuildersMixin:
             getattr(self, "backdrop_dots", None),
             getattr(self, "btn_undo", None),
             getattr(self, "btn_redo", None),
+            getattr(self, "btn_reset_scene", None),
             getattr(self, "btn_render_menu", None),
             getattr(self, "btn_more", None),
             getattr(self, "btn_toggle_inspector", None),
@@ -5312,7 +5328,8 @@ class UiBuildersMixin:
         self.combo_sel_atom_material = StyledComboBox()
         self.combo_sel_atom_material.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_sel_atom_material.setMinimumContentsLength(4)
-        self.combo_sel_atom_material.addItems(["Default", *(spec.title for spec in FINISHES.values())])
+        self.combo_sel_atom_material.addItem("Default")
+        add_finish_combo_items(self.combo_sel_atom_material)
         self.combo_sel_atom_material.setToolTip("Override surface finish for selected atom(s) only")
         self.combo_sel_atom_material.currentTextChanged.connect(self._on_sel_atom_material_changed)
         aa_grid.addWidget(self.combo_sel_atom_material, 1, 1, 1, 2)
@@ -6226,6 +6243,7 @@ class UiBuildersMixin:
             {"id": "agent_log", "label": "Studio Agent Log (View / Open Folder)...", "category": "Agent", "shortcut": "", "keywords": "agent log history debug jsonl", "callback": self._show_agent_log_dialog},
             {"id": "undo", "label": "Undo", "category": "Edit", "shortcut": "Ctrl+Z", "keywords": "history revert", "callback": self.undo},
             {"id": "redo", "label": "Redo", "category": "Edit", "shortcut": "Ctrl+Y", "keywords": "history forward", "callback": self.redo},
+            {"id": "reset_scene", "label": "Reset Scene to Defaults", "category": "Edit", "shortcut": "Ctrl+Shift+R", "keywords": "reset clear defaults factory finish boundary pipeline overrides selection display", "callback": self.reset_scene},
         ]
         return entries
 
@@ -6276,6 +6294,7 @@ class UiBuildersMixin:
             "  • Ctrl+O: Open structure file or .atmos.json project\n"
             "  • Ctrl+S / Ctrl+Shift+S: Save project / Save project as (.atmos.json)\n"
             "  • Ctrl+Shift+E: Export structure (POSCAR / CIF / EXTXYZ / XYZ / LAMMPS data)\n"
+            "  • Ctrl+Shift+R: Reset scene & display to defaults (one undo step)\n"
             "  • Ctrl+K / Ctrl+Shift+P: Command Palette\n"
             "  • Ctrl+J: Toggle data drawer (Atoms table / live Probes)\n"
             "  • Ctrl+L: Show / hide the Studio Agent panel (keeps the current lens and tool)\n"
@@ -6419,7 +6438,8 @@ class UiBuildersMixin:
             ("Ball and Stick", "Ball & Stick"),
         ):
             cb_atom_style.addItem(a_lbl, a_key)
-        cb_texture = _make_combo([s.title for s in FINISHES.values()])
+        cb_texture = _make_combo([])
+        add_finish_combo_items(cb_texture)
         cb_palette = StyledComboBox()
         cb_palette.setMaxVisibleItems(8)
         for p_key, p_lbl in (

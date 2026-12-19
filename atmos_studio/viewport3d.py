@@ -65,6 +65,7 @@ from atmos_studio.elements import (
     structure_color_by_colors,
     structure_colors_override_site,
 )
+from atmos_studio.finishes import shader_mode_id
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -262,13 +263,15 @@ def _hex_to_rgb01(hex_col: str) -> tuple[float, float, float]:
         return (0.75, 0.78, 0.82)
 
 
-# Finish scalars the GL sphere shader reads per instance (``iFinish``), in column order.
+# Finish scalars the GL sphere shader reads per instance (``iFinish``), in column order; the shader
+# mode id (``iShaderMode``) follows them.
 SPHERE_FINISH_KEYS: tuple[str, str, str, str] = ("coat_weight", "coat_roughness", "subsurface_weight", "ao_factor")
+SPHERE_FINISH_COLS = len(SPHERE_FINISH_KEYS) + 1
 
 
-def _sphere_finish_row(kw: dict[str, Any]) -> tuple[float, float, float, float]:
-    """``iFinish`` instance values from resolved ``resolve_atom_material_kwargs`` output."""
-    return tuple(float(kw[k]) for k in SPHERE_FINISH_KEYS)  # type: ignore[return-value]
+def _sphere_finish_row(kw: dict[str, Any]) -> tuple[float, ...]:
+    """``iFinish`` + ``iShaderMode`` instance values from ``resolve_atom_material_kwargs`` output."""
+    return (*(float(kw[k]) for k in SPHERE_FINISH_KEYS), float(shader_mode_id(kw.get("shader_mode"))))
 
 
 def _pack_hex_colors_f32(colors: list[str]) -> np.ndarray:
@@ -933,7 +936,8 @@ class ViewportScene:
     single_pair_colors: dict[tuple[str, str], str] = field(default_factory=dict)
     atom_metallics: np.ndarray = None  # type: ignore[assignment]
     atom_roughnesses: np.ndarray = None  # type: ignore[assignment]
-    # (n, 4) float32: coat_weight, coat_roughness, subsurface_weight, ao_factor (GL instance cols 12-15).
+    # (n, 5) float32: coat_weight, coat_roughness, subsurface_weight, ao_factor, shader mode id
+    # (GL instance cols 12-16; ids from ``finishes.SHADER_MODES``).
     atom_finish_params: np.ndarray = None  # type: ignore[assignment]
     camera_type: str = "ORTHO"
     camera_location: np.ndarray | None = None
@@ -1273,7 +1277,7 @@ class ViewportScene:
                 rad_lut = np.empty(n_u, dtype=np.float64)
                 met_lut = np.empty(n_u, dtype=np.float64)
                 rgh_lut = np.empty(n_u, dtype=np.float64)
-                fin_lut = np.empty((n_u, 4), dtype=np.float32)
+                fin_lut = np.empty((n_u, SPHERE_FINISH_COLS), dtype=np.float32)
                 rgb_lut = np.empty((n_u, 3), dtype=np.float32)
                 for gid, sym in enumerate(u_syms):
                     sym_to_gid[sym] = gid
@@ -1309,7 +1313,7 @@ class ViewportScene:
                 radii = np.empty(0, dtype=np.float64)
                 atom_metallics = np.empty(0, dtype=np.float64)
                 atom_roughnesses = np.empty(0, dtype=np.float64)
-                atom_finish_params = np.empty((0, 4), dtype=np.float32)
+                atom_finish_params = np.empty((0, SPHERE_FINISH_COLS), dtype=np.float32)
                 atom_rgb_f32 = np.empty((0, 3), dtype=np.float32)
         else:
             base_elem_colors: dict[str, str] = {}
@@ -1322,7 +1326,7 @@ class ViewportScene:
             lut_rad: list[float] = []
             lut_met: list[float] = []
             lut_rgh: list[float] = []
-            lut_fin: list[tuple[float, float, float, float]] = []
+            lut_fin: list[tuple[float, ...]] = []
             lut_rgb: list[tuple[float, float, float]] = []
             gids_list: list[int] = []
             analysis_cols = use_custom_cols and structure_colors_override_site(structure)
@@ -1363,7 +1367,11 @@ class ViewportScene:
                         base_elem_colors[sym] = base_c
                     kw = resolve_atom_material_kwargs(sym, style, site_label=sl or None, atom_override=mat_ov or None)
                     is_default_col = (not use_custom_cols) and (not mat_ov) and (c == base_c)
-                    mat_tag = f"@{int(round(kw['roughness'] * 100))}_{int(round(kw['metallic'] * 100))}" if mat_ov else ""
+                    mat_tag = (
+                        f"@{int(round(kw['roughness'] * 100))}_{int(round(kw['metallic'] * 100))}{kw['shader_mode']}"
+                        if mat_ov
+                        else ""
+                    )
                     s_key = sym if is_default_col else f"{sym}:{c}{mat_tag}"
                     _register_sprite_key(s_key, sym, c, kw)
                     lut_c.append(c)
@@ -1399,7 +1407,7 @@ class ViewportScene:
                 radii = np.empty(0, dtype=np.float64)
                 atom_metallics = np.empty(0, dtype=np.float64)
                 atom_roughnesses = np.empty(0, dtype=np.float64)
-                atom_finish_params = np.empty((0, 4), dtype=np.float32)
+                atom_finish_params = np.empty((0, SPHERE_FINISH_COLS), dtype=np.float32)
                 atom_rgb_f32 = np.empty((0, 3), dtype=np.float32)
 
         raw_r_scales = structure.get("radius_scales")

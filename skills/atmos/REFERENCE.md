@@ -29,9 +29,9 @@ Validates `.style.json` and `.view.json` files (or glob patterns) against strict
 |---|---|
 | `--style` | Built-in (`default`, `studio`, `matte`, `ball_and_stick`) or path to custom `.style.json`. |
 | `--atom-style` | `vdw` (Bondi/Mantina/Alvarez Van der Waals space-filling, `bonds=none`), `ball-and-stick` (`table` bonds), `licorice` (`0.45x` + `table` bonds). |
-| `--texture` | Surface finish: `studio`, `chalk`, `flat`, `metallic`, `glossy`, `atmos_porcelain`, `atmos_mist`, `atmos_satin`, `atmos_signature` (Satin on metals, Porcelain on non-metals). Non-classic finishes are baked into `style.material` scalars, so saved styles stay `style.v1`. |
+| `--texture` | Surface finish. Core: `studio` (default), `clay`, `metallic`, `glossy`. ATMOS: `atmos_frosted`, `atmos_haze`, `atmos_ink`, `atmos_signature` (`atmos_brushed` on metals, `atmos_haze` on non-metals). Also `atmos_brushed`, `chalk`, `flat`. Earlier names map forward (`atmos_porcelain`→`clay`, `atmos_mist`→`atmos_haze`, `atmos_satin`→`atmos_brushed`). Saved as `style.material.finish` plus matching scalars (`style.v1`). |
 | `--atom-color SPEC [...]` | Override per-element or per-atom colors, e.g. `Pt=#D0D0E0 0,1=#FF5500` or `0-3=#AABBCC`. |
-| `--atom-material SPEC [...]` | Override per-element or per-atom finish (`studio\|chalk\|flat\|metallic\|glossy\|atmos_porcelain\|atmos_mist\|atmos_satin\|atmos_signature`), e.g. `C=glossy 0=chalk`. |
+| `--atom-material SPEC [...]` | Override per-element or per-atom finish (any `--texture` name), e.g. `Pt=atmos_brushed C=clay 0=atmos_ink`. |
 | `--atom-style-override SPEC [...]` | Override per-element or per-atom display style (`vdw\|ball-and-stick\|licorice\|default`), e.g. `100,101=ball-and-stick`. Hybrid `vdw` + `ball-and-stick` keeps adsorbate–surface bonds while suppressing `vdw–vdw` bulk bonds. |
 | `--radius-scale FLOAT` | Continuous sphere radius multiplier (`0.3..2.0`). |
 | `--bonds` / `--bond-color` | Bonds: `table` \| `auto` \| `none` (`auto` detects metal–adsorbate coordination without custom `cutoffs`). Color: `style` \| `single` \| `bicolor`. |
@@ -85,7 +85,7 @@ Validates `.style.json` and `.view.json` files (or glob patterns) against strict
 All strict `.style.json` and `.view.json` files MUST include `"schema_version": "1.0"` and adhere to `additionalProperties: false`:
 
 - **`elements`**: `colors`, `site_colors` (priority over `colors` via `.extxyz` `site_label`), `radii`, `site_radii`, `radius_mode: "vdw" | "covalent"` (`VDW_RADII` Z=1–109, optional `vdw_radii` / `site_vdw_radii`), `radius_scale`, `color_palette` (`"jmol"|"okabe_ito"|"tol_muted"`).
-- **`material`**: `roughness`, `metallic`, `specular`, `coat_weight`, `coat_roughness`, `subsurface_weight`, `ao_factor`, plus optional `"metal"` / `"nonmetal"` / `"by_element"` / `"by_site"` sub-dicts (`"studio"|"chalk"|"flat"|"metallic"|"glossy"`).
+- **`material`**: `roughness`, `metallic`, `specular`, `coat_weight`, `coat_roughness`, `subsurface_weight`, `ao_factor`, optional named `"finish"` (any `--texture` name), plus optional `"metal"` / `"nonmetal"` profile dicts and `"by_element"` / `"by_site"` maps (finish name or profile dict; every profile dict accepts `"finish"`), e.g. `{"finish": "atmos_signature", "by_element": {"O": "atmos_ink"}}`.
 - **`bonds`**: `enabled`, `mode`, `color_mode`, `color`, `bicolor_split` (`"center"` or `"surface"`), `radius`, `pair_radii`, `single_color_pairs`, `cutoffs`, `skip_pbc`.
 - **`polyhedra`**: `enabled`, `centers`, `ligands`, `cutoff`, `min_vertices`, `max_vertices`, `color`, `colors`, `alpha`, `roughness`, `metallic`, `specular`, `ior`, `coat_weight`, `coat_roughness`, `bevel_width`, `bevel_segments`, `inset_scale`, `edge_radius`, `edge_color`, `edge_metallic`, `edge_roughness`, `show_center_bonds`, `center_bond_radius`.
 - **`vectors`**: `enabled`, `mode`, `source`, `scale`, `color`, `colormap`, `anchor` (`"tail"|"center"`), `normalization`, `min_norm`, `max_len`, `shaft_radius`, `head_radius`, `head_fraction`, `vmin`, `vmax` (`null` or float with `vmax >= vmin`).

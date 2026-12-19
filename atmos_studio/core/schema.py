@@ -435,6 +435,50 @@ def upgrade_legacy_dict(data: dict[str, Any], kind: str = "auto") -> dict[str, A
             if "fstop" not in dof:
                 dof["fstop"] = ap_fstop
 
+    material = out.get("material")
+    if isinstance(material, dict):
+        # Canonicalize legacy ATMOS finish aliases while leaving unknown typos for validate_style_dict to reject.
+        _legacy_fin_aliases = {
+            "atmos_porcelain": "clay",
+            "porcelain": "clay",
+            "atmos porcelain": "clay",
+            "atmospheric porcelain": "clay",
+            "atmos_mist": "atmos_haze",
+            "mist": "atmos_haze",
+            "atmos mist": "atmos_haze",
+            "atmospheric mist": "atmos_haze",
+            "atmos_satin": "atmos_brushed",
+            "satin": "atmos_brushed",
+            "atmos satin": "atmos_brushed",
+            "atmospheric satin": "atmos_brushed",
+        }
+
+        def _canon_fin(val: Any) -> Any:
+            if isinstance(val, str):
+                k = val.strip().lower()
+                return _legacy_fin_aliases.get(k, val)
+            return val
+
+        for name_k in ("finish", "preset"):
+            if name_k in material:
+                material[name_k] = _canon_fin(material[name_k])
+        for sub_k in ("metal", "nonmetal"):
+            sub = material.get(sub_k)
+            if isinstance(sub, dict):
+                for name_k in ("finish", "preset"):
+                    if name_k in sub:
+                        sub[name_k] = _canon_fin(sub[name_k])
+        for map_k in ("by_element", "by_site"):
+            entries = material.get(map_k)
+            if isinstance(entries, dict):
+                for target, spec in list(entries.items()):
+                    if isinstance(spec, str):
+                        entries[target] = _canon_fin(spec)
+                    elif isinstance(spec, dict):
+                        for name_k in ("finish", "preset"):
+                            if name_k in spec:
+                                spec[name_k] = _canon_fin(spec[name_k])
+
     overlays = out.get("overlays")
     if isinstance(overlays, dict):
         for old_k, new_k in (("show_axes", "axes"), ("show_scale_bar", "scale_bar"), ("show_labels", "labels")):
