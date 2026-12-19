@@ -3111,7 +3111,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=lambda v: normalize_finish_key(v) or str(v).lower(),
         choices=list(FINISH_KEYS),
         default=None,
-        help="Surface material finish preset (atmos_signature = Satin metal + Porcelain nonmetal)",
+        help="Surface material finish preset (atmos_signature = Brushed metal + Haze nonmetal)",
     )
     p_ren.add_argument(
         "--atom-color",
@@ -3125,7 +3125,11 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         default=None,
         metavar="SPEC",
-        help="Override material finish per element or atom index (studio|chalk|flat|metallic|glossy|atmos_porcelain|atmos_mist|atmos_satin|atmos_signature), e.g. Pt=atmos_satin C=atmos_porcelain 0=chalk",
+        help=(
+            "Override material finish per element or atom index ("
+            + "|".join(FINISH_KEYS)
+            + "), e.g. Pt=atmos_brushed C=clay 0=atmos_ink"
+        ),
     )
     p_ren.add_argument(
         "--atom-style-override",

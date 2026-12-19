@@ -40,8 +40,9 @@ from atmos_studio.core.isosurface import (
     compute_two_sided_layer_alpha,
 )
 from atmos_studio.core.vectors import compute_vector_arrows_spec
-from atmos_studio.finishes import DEFAULT_FINISH, finish_params, normalize_finish_key
+from atmos_studio.finishes import DEFAULT_FINISH, normalize_finish_key, resolve_finish_spec, shader_mode_id
 from atmos_studio.viewport3d import (
+    SPHERE_FINISH_COLS,
     SPHERE_FINISH_KEYS,
     ViewportScene,
     atom_label,
@@ -104,11 +105,13 @@ def pack_sphere_instances(scene: ViewportScene, material_finish: str = DEFAULT_F
     """Per-atom sphere instance rows, ``(n, SPHERE_INSTANCE_FLOATS)`` float32.
 
     Columns: center 0-2, radius 3, rgb 4-6, alpha 7, metallic 8, roughness 9, selected 10,
-    outline 11, coat_weight 12, coat_roughness 13, subsurface_weight 14, ao_factor 15. Missing
-    per-atom material arrays fall back to ``material_finish``.
+    outline 11, coat_weight 12, coat_roughness 13, subsurface_weight 14, ao_factor 15, shader mode
+    id 16. Missing per-atom material arrays fall back to ``material_finish`` (a pairing finish then
+    uses its non-metal half).
     """
     n = len(scene.positions)
-    fin = finish_params(normalize_finish_key(material_finish) or DEFAULT_FINISH)
+    fin_spec = resolve_finish_spec(normalize_finish_key(material_finish) or DEFAULT_FINISH, is_metal=False)
+    fin = fin_spec.params
     arr = np.zeros((n, SPHERE_INSTANCE_FLOATS), dtype=np.float32)
     arr[:, 0:3] = scene.positions.astype(np.float32)
     arr[:, 3] = scene.radii.astype(np.float32)
@@ -124,10 +127,10 @@ def pack_sphere_instances(scene: ViewportScene, material_finish: str = DEFAULT_F
         arr[:, 9] = np.asarray(scene.atom_roughnesses, dtype=np.float32)
     else:
         arr[:, 9] = fin["roughness"]
-    if scene.atom_finish_params is not None and np.shape(scene.atom_finish_params) == (n, 4):
-        arr[:, 12:16] = np.asarray(scene.atom_finish_params, dtype=np.float32)
+    if scene.atom_finish_params is not None and np.shape(scene.atom_finish_params) == (n, SPHERE_FINISH_COLS):
+        arr[:, 12:17] = np.asarray(scene.atom_finish_params, dtype=np.float32)
     else:
-        arr[:, 12:16] = [fin[k] for k in SPHERE_FINISH_KEYS]
+        arr[:, 12:17] = [*(fin[k] for k in SPHERE_FINISH_KEYS), float(shader_mode_id(fin_spec.shader_mode))]
     if scene.show_selection_highlight and scene.selected_atoms:
         sel_idx = [i for i in scene.selected_atoms if 0 <= i < n]
         if sel_idx:
@@ -196,8 +199,9 @@ def _append_cone_tris(
 VIEWPORT_TOOLS: tuple[str, ...] = ("select", "measure")
 # Pointer press shorter than this (in px) counts as a click rather than a drag.
 CLICK_DRAG_THRESHOLD_PX = 4.0
-# Sphere instance layout: center(3) radius(1) rgba(4) metallic/roughness/selected/outline(4) iFinish(4).
-SPHERE_INSTANCE_FLOATS = 16
+# Sphere instance layout: center(3) radius(1) rgba(4) metallic/roughness/selected/outline(4) iFinish(4)
+# iShaderMode(1).
+SPHERE_INSTANCE_FLOATS = 17
 
 
 VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
@@ -369,6 +373,7 @@ layout(location = 1) in float iRadius;
 layout(location = 2) in vec4 iColorAlpha;
 layout(location = 3) in vec4 iMatParams; // x=metallic, y=roughness, z=selected, w=outlineHint
 layout(location = 4) in vec4 iFinish;    // x=coat_weight, y=coat_roughness, z=subsurface_weight, w=ao_factor
+layout(location = 5) in float iShaderMode; // finishes.SHADER_MODES id (0 = standard)
 
 uniform vec3 uTarget;
 uniform vec3 uCamRight;
@@ -387,6 +392,7 @@ out vec2 vRayXY;
 out vec4 vColorAlpha;
 out vec4 vMatParams;
 out vec4 vFinish;
+flat out int vShaderMode;
 out float vNdcZCenter;
 out float vNdcZRadius;
 out float vDiamPx;
@@ -413,6 +419,7 @@ void main() {
         vec2(-1.0,  1.0),
         vec2( 1.0,  1.0)
     );
+    vShaderMode = int(iShaderMode + 0.5);
     vec2 corner = corners[gl_VertexID] * 1.10;
     vec3 rel = iCenter - uTarget;
     float zc = dot(rel, uCamBack);
@@ -503,6 +510,7 @@ in vec2 vRayXY;
 in vec4 vColorAlpha;
 in vec4 vMatParams;
 in vec4 vFinish;
+flat in int vShaderMode;
 in float vNdcZCenter;
 in float vNdcZRadius;
 in float vDiamPx;
@@ -529,6 +537,24 @@ uniform vec3 uLightCol[16];
 uniform vec3 uKeyLightDir;
 
 out vec4 FragColor;
+
+// Procedural noise for the Clay / Brushed finishes (finishes._hash13 / _value_noise mirror these).
+float _hash13(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.zyx + 31.32);
+    return fract((p.x + p.y) * p.z);
+}
+
+float _vnoise(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    vec3 u = f * f * (3.0 - 2.0 * f);
+    float x00 = mix(_hash13(i), _hash13(i + vec3(1.0, 0.0, 0.0)), u.x);
+    float x10 = mix(_hash13(i + vec3(0.0, 1.0, 0.0)), _hash13(i + vec3(1.0, 1.0, 0.0)), u.x);
+    float x01 = mix(_hash13(i + vec3(0.0, 0.0, 1.0)), _hash13(i + vec3(1.0, 0.0, 1.0)), u.x);
+    float x11 = mix(_hash13(i + vec3(0.0, 1.0, 1.0)), _hash13(i + vec3(1.0, 1.0, 1.0)), u.x);
+    return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
+}
 
 void main() {
     float selected = vMatParams.z;
@@ -654,7 +680,7 @@ void main() {
     vec3 specTint = mix(vec3(1.0), baseCol, metallic * 0.78);
     vec3 lit = (diffWeight + specTint * (specKey + specFill)) * (1.0 - coatW * fCoat) + vec3(coatSpec);
 
-    // Rim: base Fresnel for polished surfaces plus a coat haze (Mist edge; Flat/Chalk stay clean).
+    // Rim: base Fresnel for polished surfaces plus a coat haze (Frosted/Glossy edge; Flat/Chalk stay clean).
     vec3 envCol = mix(vec3(0.16, 0.20, 0.26), baseCol * 0.45, uDarkBackdrop);
     float baseRim = edge * edge * edge * 0.35 * (1.0 - flatMask)
         * (1.0 - 0.8 * smoothstep(0.5, 0.9, rough))
@@ -662,8 +688,54 @@ void main() {
     float coatHaze = coatW * (fCoat - 0.04) * 0.9;
     lit += envCol * baseRim + vec3(0.70, 0.74, 0.80) * coatHaze;
 
+    // Procedural finish modes (finishes.SHADER_MODES); Nw keeps grain fixed to the sphere.
+    int shaderMode = vShaderMode;
+    float facing = clamp(nz, 1e-4, 1.0);
+    vec3 Nw = normalize(uCamRight * N.x + uCamUp * N.y + uCamBack * N.z);
+    if (shaderMode == 1) {
+        // Clay: value-noise speckle on albedo and diffuse, deep crevice occlusion.
+        float g = _vnoise(Nw * 9.0) * 0.65 + _vnoise(Nw * 23.0) * 0.35;
+        vec3 albedo = baseCol * (0.84 + 0.24 * g);
+        float crevice = 1.0 - aoF * 0.95 * (1.0 - smoothstep(0.0, 0.85, nz));
+        float dKey = clamp(diffKey + (g - 0.5) * 0.10, 0.0, 1.0);
+        lit = albedo * ((0.26 * crevice + 0.66 * dKey + 0.18 * diffFill) * hemiAo * crevice) + vec3(specKey * 0.35);
+    } else if (shaderMode == 2) {
+        // Frosted: lifted translucent core, deeper colored rim, back-light glow, glassy coat highlight.
+        float fac = 1.0 - pow(facing, 0.70);
+        vec3 core = min(baseCol * 1.18 + 0.08, vec3(1.0));
+        vec3 body = mix(core, baseCol * 0.62, fac);
+        float glow = (1.0 - fac) * (0.30 + 0.25 * smoothstep(-0.4, 0.6, -ndlKey));
+        lit = body * (0.50 + 0.30 * diffKey + 0.12 * diffFill) + core * (glow * 0.35)
+            + vec3(coatSpec * 1.4 + specKey * 0.6) + vec3(0.70, 0.74, 0.80) * coatHaze;
+    } else if (shaderMode == 3) {
+        // Haze: velvety core with a luminous atmospheric Fresnel rim.
+        float fac = pow(max(1.0 - pow(facing, 0.88), 1e-5), 2.2);
+        vec3 rimCol = baseCol * 0.35 + 0.65;
+        vec3 albedo = mix(baseCol * 0.82, rimCol, fac) * contactAo;
+        lit = albedo * ((0.30 + 0.60 * diffKey + 0.20 * diffFill) * hemiAo) + rimCol * (fac * 0.42);
+    } else if (shaderMode == 4) {
+        // Ink: soft editorial matte with a crisp dark contour.
+        vec3 albedo = min(baseCol * 1.10 + 0.06, vec3(1.0));
+        float fac = 1.0 - pow(facing, 0.88);
+        vec3 matte = albedo * (0.42 * contactAo + 0.52 * diffKey + 0.14 * diffFill);
+        lit = mix(matte, vec3(0.051, 0.071, 0.110), smoothstep(0.56, 0.66, fac));
+    } else if (shaderMode == 5) {
+        // Brushed: anisotropic streak highlight, fine brushed grain, anodized grazing shift.
+        float fac = 1.0 - pow(facing, 0.60);
+        float grain = _vnoise(Nw * vec3(4.5, 48.0, 4.5));
+        vec3 tint = mix(baseCol, baseCol * 0.65 + 0.35, fac) * (0.94 + 0.10 * grain);
+        vec3 T = normalize(cross(vec3(0.0, 1.0, 0.0), N) + vec3(1e-4, 0.0, 0.0));
+        vec3 B = cross(N, T);
+        float hn = max(dot(N, H_key), 0.05);
+        float ht = dot(T, H_key) / 0.42;
+        float hb = dot(B, H_key) / 0.09;
+        float aniso = exp(-(ht * ht + hb * hb) / (hn * hn)) * max(ndlKey, 0.0);
+        lit = tint * ((0.18 * contactAo + 0.30 * diffKey + 0.10 * diffFill) * hemiAo)
+            + mix(vec3(1.0), tint, 0.78) * (aniso * 0.95 + specFill) + vec3(coatSpec) + envCol * baseRim;
+    }
+
     if (uNumLights > 0) {
-        vec3 worldN = normalize(uCamRight * N.x + uCamUp * N.y + uCamBack * N.z);
+        vec3 worldN = Nw;
         vec3 Vw = (uIsPersp > 0.5) ? normalize(uCamPos - worldP) : normalize(uCamBack);
         for (int li = 0; li < uNumLights; ++li) {
             vec3 lPos = uLightPosInt[li].xyz;
@@ -684,7 +756,7 @@ void main() {
         }
     }
 
-    if (vMatParams.w > 0.5 && r > 0.91) {
+    if (vMatParams.w > 0.5 && shaderMode != 4 && r > 0.91) {
         float ringMix = smoothstep(0.91, 0.99, r) * 0.45;
         vec3 outlineCol = (uDarkBackdrop > 0.5) ? vec3(0.62, 0.66, 0.72) : vec3(0.32, 0.36, 0.42);
         lit = mix(lit, outlineCol, ringMix);
@@ -3422,7 +3494,7 @@ class AtomicGLViewport(QOpenGLWidget):
                 gl.glVertexAttribDivisor(loc, 1)
 
             stride_s = SPHERE_INSTANCE_FLOATS * 4
-            sphere_attribs = ((0, 3, 0), (1, 1, 3 * 4), (2, 4, 4 * 4), (3, 4, 8 * 4), (4, 4, 12 * 4))
+            sphere_attribs = ((0, 3, 0), (1, 1, 3 * 4), (2, 4, 4 * 4), (3, 4, 8 * 4), (4, 4, 12 * 4), (5, 1, 16 * 4))
             self._vao_sphere = int(gl.glGenVertexArrays(1))
             self._vbo_sphere = int(gl.glGenBuffers(1))
             gl.glBindVertexArray(self._vao_sphere)

@@ -1809,7 +1809,7 @@ class BackdropDotPicker(QWidget):
 
 
 class VectorIconButton(QPushButton):
-    """Borderless vector icon button painted with QPainter (undo, redo, inspector, more, chevron)."""
+    """Borderless vector icon button painted with QPainter (undo, redo, reset, inspector, more, chevron)."""
 
     def __init__(self, icon_kind: str, tooltip: str = "", size: int = 28, parent: QWidget | None = None) -> None:
         super().__init__("", parent)
@@ -1895,6 +1895,17 @@ class VectorIconButton(QPushButton):
             p.drawPath(path)
             p.drawLine(QPointF(cx + 5.2 * sc, cy - 1.5 * sc), QPointF(cx + 2.3 * sc, cy - 4.4 * sc))
             p.drawLine(QPointF(cx + 5.2 * sc, cy - 1.5 * sc), QPointF(cx + 2.3 * sc, cy + 1.4 * sc))
+        elif self._kind == "reset":
+            # Counter-clockwise circular arrow: restore the scene to its defaults.
+            rad = 5.4 * sc
+            start_deg, span_deg = 140.0, 275.0
+            p.drawArc(QRectF(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), round(start_deg * 16), round(span_deg * 16))
+            tip = math.radians(start_deg + span_deg)
+            tx, ty = cx + rad * math.cos(tip), cy - rad * math.sin(tip)
+            fwd = tip + math.pi * 0.5  # counter-clockwise travel direction at the arc's end
+            for side in (0.78, -0.78):
+                ang = fwd + math.pi * side
+                p.drawLine(QPointF(tx, ty), QPointF(tx + 3.2 * sc * math.cos(ang), ty - 3.2 * sc * math.sin(ang)))
         elif self._kind == "inspector":
             box = QRectF(cx - 6.8 * sc, cy - 5.4 * sc, 13.6 * sc, 10.8 * sc)
             p.drawRoundedRect(box, 2.2 * sc, 2.2 * sc)
@@ -2182,15 +2193,18 @@ class DocumentPillButton(QPushButton):
 
 
 class FinishSpherePicker(QWidget):
-    """Finish Gallery: ATMOS finishes on top, classic finishes below, shaded like the GL viewport.
+    """Finish Gallery: four ATMOS finishes on top, four Core finishes below, shaded like the GL viewport.
 
-    Items follow ``finishes.FINISHES`` order (classic first, so "Studio" stays index 0). Text APIs
-    accept keys, labels, and titles ("atmos_porcelain", "Porcelain", "ATMOS Porcelain").
+    Items follow ``finishes.FINISHES`` order (Core gallery first, so "Studio" stays index 0). Finishes
+    without a gallery sphere (``atmos_brushed``, ``chalk``, ``flat``) remain selectable items so styles
+    and projects that use them round-trip unchanged; while one is current, its name is shown in its
+    row header. Text APIs accept keys, labels, titles and earlier names ("atmos_haze", "Haze",
+    "ATMOS Haze", "atmos_mist").
     """
 
     currentTextChanged = Signal(str)
 
-    _ROWS: tuple[tuple[str, str], ...] = (("atmos", "ATMOS"), ("classic", "Classic"))
+    _ROWS: tuple[tuple[str, str], ...] = (("atmos", "ATMOS"), ("core", "Core"))
     _HEADER_H = 14.0
     _ROW_H = 52.0
 
@@ -2225,7 +2239,7 @@ class FinishSpherePicker(QWidget):
         self.update()
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(round(5 * 46 * self._ui_scale), self._total_height())
+        return QSize(round(4 * 46 * self._ui_scale), self._total_height())
 
     def sizeHint(self) -> QSize:
         return QSize(round(300 * self._ui_scale), self._total_height())
@@ -2266,7 +2280,7 @@ class FinishSpherePicker(QWidget):
         out: list[tuple[int, QRectF, QPointF, float]] = []
         top = 0.0
         for group, _title in self._ROWS:
-            members = [i for i, spec in enumerate(self._specs) if spec.group == group]
+            members = [i for i, spec in enumerate(self._specs) if spec.group == group and spec.in_gallery]
             cell_w = float(self.width()) / max(1, len(members))
             row_top = top + self._HEADER_H * s
             radius = min(15.0 * s, cell_w * 0.30)
@@ -2332,14 +2346,15 @@ class FinishSpherePicker(QWidget):
         header_font = _px_font(self.font(), max(8, round(9 * s)), QFont.Weight.DemiBold)
         header_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.8 * s)
         p.setFont(header_font)
-        p.setPen(QColor(PALETTE["text_muted"]))
+        current = self._specs[self._index]
         top = 0.0
-        for _group, title in self._ROWS:
-            p.drawText(
-                QRectF(4.0 * s, top, self.width() - 8.0 * s, self._HEADER_H * s),
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                title.upper(),
-            )
+        for group, title in self._ROWS:
+            header = QRectF(4.0 * s, top, self.width() - 8.0 * s, self._HEADER_H * s)
+            p.setPen(QColor(PALETTE["text_muted"]))
+            p.drawText(header, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title.upper())
+            if not current.in_gallery and current.group == group:
+                p.setPen(QColor(PALETTE["accent"]))
+                p.drawText(header, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, current.title.upper())
             top += (self._HEADER_H + self._ROW_H) * s
 
         label_font = _px_font(self.font(), max(9, round(11 * s)), QFont.Weight.Normal)

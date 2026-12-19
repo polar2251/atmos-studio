@@ -65,7 +65,7 @@
     },
     "finish_preset": {
       "type": "string",
-      "enum": ["studio", "chalk", "flat", "metallic", "glossy"]
+      "enum": ["studio", "clay", "chalk", "flat", "metallic", "glossy", "atmos_frosted", "atmos_haze", "atmos_ink", "atmos_brushed", "atmos_signature"]
     },
     "material_profile": {
       "type": "object",
@@ -208,6 +208,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "finish": { "$ref": "#/$defs/finish_preset" },
+        "preset": { "$ref": "#/$defs/finish_preset" },
         "roughness": { "$ref": "#/$defs/unit_interval" },
         "specular": { "$ref": "#/$defs/unit_interval" },
         "metallic": { "$ref": "#/$defs/unit_interval" },
