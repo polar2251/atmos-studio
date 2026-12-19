@@ -105,6 +105,7 @@ from atmos_studio.qt_gui.ui_builders import (
 from atmos_studio.core.document import Document
 from atmos_studio.qt_gui.agent_controller import AgentControllerMixin
 from atmos_studio.qt_gui.agent_edit_gate import AgentEditGateMixin
+from atmos_studio.qt_gui.compare_controller import CompareControllerMixin
 from atmos_studio.qt_gui.cryst_controller import CrystallographyControllerMixin
 from atmos_studio.qt_gui.volumetric_controller import VolumetricAnalysisControllerMixin
 from atmos_studio.qt_gui.document_tabs import DocumentTabsMixin
@@ -340,6 +341,7 @@ class AtomicStudioQtWindow(
     AgentEditGateMixin,
     CrystallographyControllerMixin,
     VolumetricAnalysisControllerMixin,
+    CompareControllerMixin,
     QMainWindow,
 ):
     """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""
@@ -752,6 +754,9 @@ class AtomicStudioQtWindow(
         if self._selected_atoms or self._selection_order:
             self._clear_selection()
             self._record_history_snapshot()
+            return
+        if self.is_compare_active():
+            self.close_compare()
 
     def _focus_allows_atom_delete(self) -> bool:
         """Allow Del/Backspace to delete atoms from the viewport or Atoms table, never from Probes/other tables."""
@@ -884,6 +889,7 @@ class AtomicStudioQtWindow(
                         self._vp_scene.camera_location = self._vp_scene.target + new_b * old_dist
                 self.viewport.update()
                 self.viewport._overlay.update()
+                self._sync_camera_left_to_right()
                 self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
                 self._key_preview_timer.start()
                 event.accept()
@@ -1067,6 +1073,10 @@ class AtomicStudioQtWindow(
                 tmp_p.unlink(missing_ok=True)
             except Exception:
                 pass
+        try:
+            self._teardown_compare()
+        except Exception:
+            pass
         if hasattr(self, "viewport") and self.viewport is not None:
             try:
                 self.viewport.cleanup_gl()

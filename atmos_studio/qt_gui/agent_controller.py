@@ -2637,6 +2637,8 @@ class AgentControllerMixin:
                         mode = self.backdrop_mode
                         self.welcome_widget.set_backdrop_mode(mode)
                         self.viewport.set_backdrop_mode(mode)
+                        if hasattr(self, "_sync_compare_backdrop"):
+                            self._sync_compare_backdrop(mode)
                     if "save_bg" in act:
                         sb = str(act["save_bg"]).strip()
                         if not self._set_combo_case_insensitive(self.combo_save_bg, sb) and sb.startswith("#") and len(sb) == 7:
@@ -3181,6 +3183,8 @@ class AgentControllerMixin:
                 self._use_interactive_cam = True
                 self.viewport.mark_geometry_dirty()
                 self.viewport.update()
+                if hasattr(self, "_sync_camera_left_to_right"):
+                    self._sync_camera_left_to_right()
             if post_align is not None:
                 try:
                     self._flash_status(self._fit_camera_to_axis(post_align[1], kind=post_align[0]), 3000)
@@ -3200,6 +3204,8 @@ class AgentControllerMixin:
                     self._vp_scene.zoom(1.0 / post_zoom)
                 self.viewport.mark_geometry_dirty()
                 self.viewport.update()
+                if hasattr(self, "_sync_camera_left_to_right"):
+                    self._sync_camera_left_to_right()
             for bm_slot in post_save_bookmarks:
                 self.save_camera_bookmark(bm_slot)
             if need_sync_lights:

@@ -1728,6 +1728,8 @@ class SceneControllerMixin:
             self._vp_scene.fit_camera(quat=prev_cam_quat, aspect=aspect)
             self._use_interactive_cam = True
             self.viewport.update()
+            if hasattr(self, "_compare_note_left_refit"):
+                self._compare_note_left_refit(self._vp_scene)
         self._update_document_pill()
         self._sync_loaded_document_state()
         if not in_place_transform:
@@ -1981,10 +1983,13 @@ class SceneControllerMixin:
                 raise SchemaValidationError(str(vp_file), f"Invalid JSON syntax: {exc}") from exc
             vd = validate_view_dict(upgrade_legacy_dict(raw_vd, kind="view"))
             vp.apply_view_dict(vd, aspect=aspect, crop_z=crop_z)
-            return
-        cell = vp.cell_vecs if vp.has_cell else None
-        q = preset_to_quat(self._view_preset_value, cell)
-        vp.fit_camera(quat=q, aspect=aspect, crop_z=crop_z)
+        else:
+            cell = vp.cell_vecs if vp.has_cell else None
+            q = preset_to_quat(self._view_preset_value, cell)
+            vp.fit_camera(quat=q, aspect=aspect, crop_z=crop_z)
+        if hasattr(self, "_compare_note_left_refit"):
+            # Split Compare: a re-fitted main camera is the new left baseline (mirrored when already shown)
+            self._compare_note_left_refit(vp)
 
     def _refresh_structure_annotations(
         self, style: dict[str, Any]
@@ -2229,6 +2234,8 @@ class SceneControllerMixin:
         )
         if self.canvas_stack.currentWidget() is not self.viewport:
             self.canvas_stack.setCurrentWidget(self.viewport)
+        if hasattr(self, "_sync_camera_left_to_right"):
+            self._sync_camera_left_to_right()
         self._sync_bottom_pills()
         if hasattr(self, "_sync_favorite_toolbar_states"):
             self._sync_favorite_toolbar_states()
@@ -3846,6 +3853,8 @@ class SceneControllerMixin:
     def _apply_backdrop_mode(self, mode: str, *, record_undo: bool = True, trigger_preview: bool = True) -> None:
         self.welcome_widget.set_backdrop_mode(mode)
         self.viewport.set_backdrop_mode(mode)
+        if hasattr(self, "_sync_compare_backdrop"):
+            self._sync_compare_backdrop(mode)
         self._sync_backdrop_dots()
         if self._vp_scene is not None:
             self._vp_scene.dark_backdrop = self._is_dark_backdrop()
@@ -3990,6 +3999,8 @@ class SceneControllerMixin:
         aspect = float(self._res_w) / max(1.0, float(self._res_h))
         crop_z = self._parse_crop_z_tuple()
         self._vp_scene.apply_view_dict(bm, aspect=aspect, crop_z=crop_z, fit_override=False)
+        if hasattr(self, "_sync_camera_left_to_right"):
+            self._sync_camera_left_to_right()
         self._sync_dof_state(trigger_blender=False, clear_preview=True, redraw=False)
         self._review_active = False
         self.viewport.clear_blender_preview()
@@ -3997,6 +4008,8 @@ class SceneControllerMixin:
         self.viewport.mark_geometry_dirty()
         self.viewport.update()
         self.viewport._overlay.update()
+        if hasattr(self, "_sync_camera_left_to_right"):
+            self._sync_camera_left_to_right()
         self._record_history_snapshot()
         self._request_blender_preview()
         self._flash_status(f"Recalled Camera Bookmark {slot}")
@@ -4204,6 +4217,8 @@ class SceneControllerMixin:
         self._sync_bottom_pills()
         self.viewport.update()
         self.viewport._overlay.update()
+        if hasattr(self, "_sync_camera_left_to_right"):
+            self._sync_camera_left_to_right()
         self._record_history_snapshot()
         self._request_blender_preview()
 

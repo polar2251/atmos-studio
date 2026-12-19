@@ -1852,8 +1852,8 @@ class VectorIconButton(QPushButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
-        # Only the Agent toggle shows a persistent checked state (the panel it opens is independent of the inspector).
-        active = self._kind == "agent" and self.isCheckable() and self.isChecked()
+        # Persistent checked state for independent panel/split toggles (Agent dock, Split Compare).
+        active = self._kind in ("agent", "split") and self.isCheckable() and self.isChecked()
         if self.isDown():
             p.setPen(QPen(QColor(104, 198, 193, 185), 1.2))
             p.setBrush(QColor(82, 155, 151, 88))
@@ -1910,6 +1910,11 @@ class VectorIconButton(QPushButton):
             box = QRectF(cx - 6.8 * sc, cy - 5.4 * sc, 13.6 * sc, 10.8 * sc)
             p.drawRoundedRect(box, 2.2 * sc, 2.2 * sc)
             p.drawLine(QPointF(cx + 2.0 * sc, cy - 5.2 * sc), QPointF(cx + 2.0 * sc, cy + 5.2 * sc))
+        elif self._kind == "split":
+            # Two equal panes side by side: Split Compare.
+            box = QRectF(cx - 6.8 * sc, cy - 5.4 * sc, 13.6 * sc, 10.8 * sc)
+            p.drawRoundedRect(box, 2.2 * sc, 2.2 * sc)
+            p.drawLine(QPointF(cx, cy - 5.2 * sc), QPointF(cx, cy + 5.2 * sc))
         elif self._kind == "more":
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(col)

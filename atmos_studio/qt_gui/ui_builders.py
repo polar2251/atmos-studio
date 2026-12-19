@@ -2840,6 +2840,13 @@ class UiBuildersMixin:
         self.btn_toggle_agent.setChecked(False)
         self.btn_toggle_agent.clicked.connect(lambda _c=False: self.toggle_agent_panel())
 
+        self.btn_compare_split = VectorIconButton(
+            "split", "Split Compare: view another tab, a file or a snapshot side by side", size=30, parent=tb
+        )
+        self.btn_compare_split.setCheckable(True)
+        self.btn_compare_split.setChecked(False)
+        self.btn_compare_split.clicked.connect(lambda _c=False: self._show_compare_menu())
+
         # Keep lightweight hidden compatibility hooks verified by test suite
         self.btn_cite = QPushButton("Cite", tb)
         self.btn_cite.clicked.connect(self._show_citation_dialog)
@@ -2858,6 +2865,7 @@ class UiBuildersMixin:
             self.btn_copy,
             self._render_split_group,
             self.btn_more,
+            self.btn_compare_split,
             self.btn_toggle_agent,
             self.btn_toggle_inspector,
         ):
@@ -2926,7 +2934,8 @@ class UiBuildersMixin:
         canvas_row.setContentsMargins(0, 0, 0, 0)
         canvas_row.setSpacing(0)
         canvas_row.addWidget(self.tool_rail)
-        canvas_row.addWidget(self.canvas_stack, 1)
+        # Split Compare: [canvas_stack | compare_pane]; the pane stays hidden (0 px) until a compare opens
+        canvas_row.addWidget(self._build_compare_splitter(self.canvas_stack), 1)
         center_v.addLayout(canvas_row, 1)
 
         # Floating Centered Bottom Selection Pill (hovers over 3D canvas like mockup_2; 0px when hidden)
@@ -4190,6 +4199,8 @@ class UiBuildersMixin:
             getattr(self, "btn_more", None),
             getattr(self, "btn_toggle_inspector", None),
             getattr(self, "btn_toggle_agent", None),
+            getattr(self, "btn_compare_split", None),
+            getattr(self, "compare_pane", None),
             getattr(self, "btn_strip_more", None),
             getattr(self, "tool_rail", None),
             getattr(self, "editing_chip", None),
@@ -6321,6 +6332,8 @@ class UiBuildersMixin:
             {"id": "redo", "label": "Redo", "category": "Edit", "shortcut": "Ctrl+Y", "keywords": "history forward", "callback": self.redo},
             {"id": "reset_scene", "label": "Reset Scene to Defaults", "category": "Edit", "shortcut": "Ctrl+Shift+R", "keywords": "reset clear defaults factory finish boundary pipeline overrides selection display", "callback": self.reset_scene},
         ]
+        if hasattr(self, "_compare_palette_entries"):
+            entries.extend(self._compare_palette_entries())
         return entries
 
     def open_command_palette(self) -> dict[str, Any] | None:
