@@ -104,6 +104,8 @@ from atmos_studio.qt_gui.ui_builders import (
 )
 from atmos_studio.core.document import Document
 from atmos_studio.qt_gui.agent_controller import AgentControllerMixin
+from atmos_studio.qt_gui.agent_edit_gate import AgentEditGateMixin
+from atmos_studio.qt_gui.document_tabs import DocumentTabsMixin
 from atmos_studio.qt_gui.drawer_controller import DataDrawerControllerMixin
 from atmos_studio.qt_gui.edit_controller import EditingControllerMixin
 from atmos_studio.qt_gui.project_controller import ProjectControllerMixin
@@ -332,6 +334,8 @@ class AtomicStudioQtWindow(
     DataDrawerControllerMixin,
     ProjectControllerMixin,
     EditingControllerMixin,
+    DocumentTabsMixin,
+    AgentEditGateMixin,
     QMainWindow,
 ):
     """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""
@@ -533,6 +537,8 @@ class AtomicStudioQtWindow(
         self._crop_z_custom: str = "2.0,4.0"
         self._pending_blender_exe: str = ""
         self._prompt_missing_blender = prompt_missing_blender
+        # Interactive launches ask Save/Discard/Cancel before unsaved structure edits are dropped
+        self.confirm_unsaved_edits = bool(prompt_missing_blender)
         self._init_spatial_ux_state()
         self._emit_spatial_feedback_to_disk = bool(prompt_missing_blender)
 
@@ -716,6 +722,9 @@ class AtomicStudioQtWindow(
         return AtomicStudioQtWindow._is_text_input_widget(QApplication.focusWidget())
 
     def _on_escape_shortcut(self) -> None:
+        if self.has_agent_edit_proposal:
+            self.reject_agent_edit_proposal()
+            return
         if self._focus_is_text_input():
             return
         if hasattr(self, "viewport") and self._cancel_edit_interaction():
@@ -764,6 +773,10 @@ class AtomicStudioQtWindow(
             event.accept()
             return
         if not has_cmd_mod and not self._focus_is_text_input():
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.has_agent_edit_proposal:
+                self.accept_agent_edit_proposal()
+                event.accept()
+                return
             if mods == Qt.KeyboardModifier.NoModifier and self._vp_scene is not None:
                 if key == Qt.Key.Key_V:
                     self.set_active_tool("select")
@@ -910,6 +923,8 @@ class AtomicStudioQtWindow(
                 struct_paths.append(p)
 
         if struct_paths:
+            if not self._resolve_unsaved_edits("open another file"):
+                return
             sp_str = str(style_paths[-1]) if style_paths else None
             vp_str = str(view_paths[-1]) if view_paths else None
             self.entry_output.setText(str(struct_paths[-1].with_suffix(".png")))
@@ -978,6 +993,9 @@ class AtomicStudioQtWindow(
             pass
 
     def closeEvent(self, event: Any) -> None:
+        if not self._closing and not self._confirm_close_all_documents():
+            event.ignore()
+            return
         self._closing = True
         app = QApplication.instance()
         if app is not None:

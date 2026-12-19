@@ -2138,7 +2138,88 @@ class _ViewportOverlay(QWidget):
         if fixed and scene.show_atoms and len(fixed) <= FIXED_MARKER_LIMIT:
             self._paint_fixed_markers(painter, vp, scene, fixed, fx0, fy0, fw, fh, sc)
         if vp.active_tool == "move" and vp.edit_gizmo is not None:
-            self._paint_move_gizmo(painter, vp, sc)
+            self._paint_move_gizmo(painter, vp, cw, ch, sc)
+        if vp.ghost_preview is not None:
+            self._paint_ghost_preview(painter, vp, scene, fx0, fy0, fw, fh, sc)
+
+    @staticmethod
+    def _paint_ghost_preview(
+        painter: QPainter,
+        vp: AtomicGLViewport,
+        scene: ViewportScene,
+        fx0: float,
+        fy0: float,
+        fw: float,
+        fh: float,
+        sc: float,
+    ) -> None:
+        """Staged agent edit: dashed rings for added atoms, crosses for deleted ones, arrows for moves."""
+        ghost = vp.ghost_preview
+        n = len(scene.positions)
+        accent = QColor(PALETTE["accent"])
+        danger = QColor(PALETTE["danger"])
+
+        def project(pt: Any) -> tuple[float, float, float] | None:
+            proj = scene.project_point_px(np.asarray(pt, dtype=np.float64), fw, fh, vp.res_w, vp.res_h)
+            if proj is None:
+                return None
+            return fx0 + proj[0], fy0 + proj[1], float(proj[2])
+
+        painter.save()
+        font = QFont("Segoe UI")
+        font.setPixelSize(max(9, round(10 * sc)))
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        # Deleted: red cross over the atom
+        painter.setPen(QPen(danger, max(1.4, 1.8 * sc), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        for i in ghost.deleted:
+            if not 0 <= i < n:
+                continue
+            p = project(scene.positions[i])
+            if p is None:
+                continue
+            half = max(3.0, min(9.0 * sc, float(scene.radii[i]) * p[2] * 0.6))
+            painter.drawLine(QPointF(p[0] - half, p[1] - half), QPointF(p[0] + half, p[1] + half))
+            painter.drawLine(QPointF(p[0] - half, p[1] + half), QPointF(p[0] + half, p[1] - half))
+        # Substituted: dashed ring with the new element
+        painter.setPen(QPen(accent, max(1.2, 1.5 * sc), Qt.PenStyle.DashLine))
+        for i, sym in ghost.swapped:
+            if not 0 <= i < n:
+                continue
+            p = project(scene.positions[i])
+            if p is None:
+                continue
+            r = max(5.0, float(scene.radii[i]) * p[2] + 2.0)
+            painter.drawEllipse(QPointF(p[0], p[1]), r, r)
+            painter.drawText(QRectF(p[0] + r * 0.7, p[1] - r - 12.0 * sc, 32.0 * sc, 14.0 * sc), Qt.AlignmentFlag.AlignLeft, sym)
+        # Moved: arrow from the current to the proposed position, dashed ring at the target
+        for start, end in ghost.moved:
+            a, b = project(start), project(end)
+            if a is None or b is None:
+                continue
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            length = float(np.hypot(dx, dy))
+            painter.setPen(QPen(accent, max(1.2, 1.5 * sc), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            if length >= 3.0:
+                ux, uy = dx / length, dy / length
+                head = min(8.0 * sc, length * 0.4)
+                painter.drawLine(QPointF(a[0], a[1]), QPointF(b[0], b[1]))
+                painter.drawLine(QPointF(b[0], b[1]), QPointF(b[0] - ux * head - uy * head * 0.5, b[1] - uy * head + ux * head * 0.5))
+                painter.drawLine(QPointF(b[0], b[1]), QPointF(b[0] - ux * head + uy * head * 0.5, b[1] - uy * head - ux * head * 0.5))
+            painter.setPen(QPen(accent, max(1.0, 1.2 * sc), Qt.PenStyle.DashLine))
+            painter.drawEllipse(QPointF(b[0], b[1]), max(4.0, 0.7 * b[2]), max(4.0, 0.7 * b[2]))
+        # Added: dashed seafoam ring sized like the element, labelled
+        painter.setPen(QPen(accent, max(1.4, 1.8 * sc), Qt.PenStyle.DashLine))
+        radii = vp.ghost_added_radii
+        for k, (pos, sym) in enumerate(ghost.added):
+            p = project(pos)
+            if p is None:
+                continue
+            r = max(5.0, (radii[k] if k < len(radii) else 0.5) * p[2])
+            painter.drawEllipse(QPointF(p[0], p[1]), r, r)
+            painter.drawText(QRectF(p[0] - 16.0 * sc, p[1] - 7.0 * sc, 32.0 * sc, 14.0 * sc), Qt.AlignmentFlag.AlignCenter, sym)
+        painter.restore()
 
     @staticmethod
     def _paint_fixed_markers(
@@ -2180,7 +2261,7 @@ class _ViewportOverlay(QWidget):
         painter.restore()
 
     @staticmethod
-    def _paint_move_gizmo(painter: QPainter, vp: AtomicGLViewport, sc: float) -> None:
+    def _paint_move_gizmo(painter: QPainter, vp: AtomicGLViewport, cw: int, ch: int, sc: float) -> None:
         geo = vp.gizmo_screen_geometry()
         gz = vp.edit_gizmo
         if geo is None or gz is None:
@@ -3196,6 +3277,9 @@ class AtomicGLViewport(QOpenGLWidget):
         self._build_click_timer = QTimer(self)
         self._build_click_timer.setSingleShot(True)
         self._build_click_timer.timeout.connect(self._flush_pending_build_click)
+        # Staged agent edit (core.edit_proposal.GhostGeometry) drawn until Accept/Reject
+        self.ghost_preview: Any = None
+        self.ghost_added_radii: list[float] = []
 
         self._hovered_atom_idx: int | None = None
         self._hover_pending_pos: QPointF | None = None
@@ -3223,6 +3307,19 @@ class AtomicGLViewport(QOpenGLWidget):
         except (TypeError, ValueError):
             s = 1.0
         self.ui_scale = round(max(0.85, min(1.25, s)), 2)
+        self._overlay.update()
+
+    def set_ghost_preview(self, ghost: Any, added_radii: list[float] | None = None) -> None:
+        """Draw a staged edit (``GhostGeometry``) over the scene; ``added_radii`` in Å per added atom."""
+        self.ghost_preview = ghost
+        self.ghost_added_radii = [float(r) for r in (added_radii or [])]
+        self._overlay.update()
+
+    def clear_ghost_preview(self) -> None:
+        if self.ghost_preview is None:
+            return
+        self.ghost_preview = None
+        self.ghost_added_radii = []
         self._overlay.update()
 
     def cancel_box_select(self) -> bool:

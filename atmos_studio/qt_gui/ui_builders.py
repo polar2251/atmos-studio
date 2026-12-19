@@ -113,6 +113,7 @@ from atmos_studio.core import (
     summarize_learned_preferences,
 )
 from atmos_studio.qt_gui.pipeline_panel import PipelineStackPanel
+from atmos_studio.qt_gui.document_tabs import MAX_OPEN_DOCS
 from atmos_studio.qt_gui.gl_viewport import (
     AtomicGLViewport,
     draw_checkerboard,
@@ -2428,7 +2429,11 @@ class ExportStructureDialog(QDialog):
         grid.addWidget(self.combo_format, 0, 1, 1, 2)
 
         self.combo_scope = StyledComboBox(card)
+        n_edits = int(self._ctx.get("n_edits", 0)) if self._ctx.get("edited") else 0
         for key, label, tip in self.SCOPES:
+            if key == "source_frame" and n_edits:
+                label = f"Edited Structure (unit cell, {n_edits} edit{'s' if n_edits != 1 else ''})"
+                tip = "Write the edited unit cell from memory (fixed atoms become POSCAR Selective dynamics)"
             self.combo_scope.addItem(label, key)
             self.combo_scope.setItemData(self.combo_scope.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
         grid.addWidget(_muted("Scope"), 1, 0)
@@ -2523,7 +2528,9 @@ class ExportStructureDialog(QDialog):
         scope = self.selected_scope()
         parts = [Path(self.entry_path.text().strip() or "?").name]
         if scope == "source_frame":
-            if self._ctx.get("can_reread"):
+            if self._ctx.get("edited"):
+                parts.append(f"edited unit cell · {int(self._ctx.get('unit_atom_count', 0))} atoms")
+            elif self._ctx.get("can_reread"):
                 n_fr = int(self._ctx.get("n_frames", 1))
                 fr = f" · frame {int(self._ctx.get('frame_index', 0)) + 1}/{n_fr}" if n_fr > 1 else ""
                 parts.append(f"from {self._ctx.get('source_name', 'source')}{fr}")
@@ -2563,7 +2570,12 @@ class ExportStructureDialog(QDialog):
         spec_arg: list[str] | None = None
         if fmt == "lammps-data":
             cur_txt = " ".join(self.specorder())
-            if scope == "source_frame" and self._ctx.get("can_reread") and cur_txt == self._initial_specorder_text:
+            if (
+                scope == "source_frame"
+                and self._ctx.get("can_reread")
+                and not self._ctx.get("edited")
+                and cur_txt == self._initial_specorder_text
+            ):
                 spec_arg = None  # Let export_structure_file preserve source LAMMPS type IDs
             else:
                 spec_arg = self.specorder()
@@ -2635,6 +2647,8 @@ class UiBuildersMixin:
             act_ex.triggered.connect(lambda _c=False, k=key: self.load_builtin_sample(k, apply_preset=True))
             self._example_actions[key] = act_ex
         self._act_open_file = self._doc_menu.addAction("Open Structure File...\tCtrl+O", self._browse_input)
+        self._act_open_new_tab = self._doc_menu.addAction("Open in New Tab...", self._browse_input_new_tab)
+        self._act_open_new_tab.setToolTip(f"Open another structure next to this one (up to {MAX_OPEN_DOCS} documents)")
         self._doc_menu.addMenu(self._recent_menu)
         self._doc_menu.addMenu(self._examples_menu)
         self._doc_menu.addSeparator()
@@ -2646,10 +2660,16 @@ class UiBuildersMixin:
             "Export Structure...\tCtrl+Shift+E", self._on_export_structure
         )
         self._act_export_structure.setToolTip("Save the current frame as POSCAR, CIF, EXTXYZ, XYZ or LAMMPS data")
+        self._act_export_edit_script = self._doc_menu.addAction(
+            "Export Edit Journal as ASE Script (.py)...", self._on_export_edit_script
+        )
         self._doc_menu.addAction("Save View (.view.json)...", self._on_save_view_json)
         self._doc_menu.addAction("Save Companion Pack (.style + .view)...", self._on_save_companion_pack)
+        self._doc_menu.addSeparator()
+        self._act_close_document = self._doc_menu.addAction("Close Document", self.close_document)
         self.btn_open.clicked.connect(self._show_doc_pill_menu)
         tb_layout.addWidget(self.btn_open)
+        tb_layout.addWidget(self._build_document_tab_strip(tb))
 
         tb_layout.addStretch(1)
 
@@ -3518,6 +3538,10 @@ class UiBuildersMixin:
         self._show_favorites_popover(btn.mapToGlobal(pos), focus_tool_id=tool_id)
 
     def _show_doc_pill_menu(self) -> None:
+        self._sync_edit_script_action()
+        loaded = self._structure_cache is not None
+        self._act_open_new_tab.setEnabled(not loaded or len(self._doc_sessions) < MAX_OPEN_DOCS)
+        self._act_close_document.setEnabled(loaded or len(self._doc_sessions) > 1)
         self._doc_menu.exec(self.btn_open.mapToGlobal(self.btn_open.rect().bottomLeft()))
 
     def _show_render_dropdown_menu(self, *_args: Any) -> None:
@@ -3600,8 +3624,7 @@ class UiBuildersMixin:
     def _update_document_pill(self) -> None:
         if not hasattr(self, "btn_open"):
             return
-        raw_path = extract_input_path(self.entry_input.text()) if hasattr(self, "entry_input") else ""
-        fname = Path(raw_path).name if raw_path else "Open Structure"
+        fname = self._document_display_name()
         n_atoms = len(self._structure_cache.get("symbols", [])) if isinstance(self._structure_cache, dict) else 0
         subtitle = f"{n_atoms} atoms" if n_atoms > 0 else ""
         self.btn_open.set_document_info(fname, subtitle)
@@ -4150,6 +4173,7 @@ class UiBuildersMixin:
         custom_list: list[Any] = [
             getattr(self, "top_mode_bar", None),
             getattr(self, "btn_open", None),
+            getattr(self, "doc_tab_strip", None),
             getattr(self, "backdrop_dots", None),
             getattr(self, "btn_undo", None),
             getattr(self, "btn_redo", None),
@@ -4176,6 +4200,7 @@ class UiBuildersMixin:
         for w in custom_list:
             if w is not None and hasattr(w, "set_ui_scale"):
                 w.set_ui_scale(s)
+        self._sync_document_tabs()  # re-apply the document pill's tab-mode width cap
 
         self._clamp_inspector_splitter()
         self._reposition_canvas_overlays()
@@ -4560,6 +4585,13 @@ class UiBuildersMixin:
         lay.setSpacing(12)
 
         lay.addWidget(self._build_boundary_section())
+        # Destructive L1 edits sit apart from the non-destructive Display Boundary & PBC above
+        lay.addWidget(HairlineDivider())
+        self.sec_build_ops = self._reg_scale(CollapsibleSection("Build Operations", expanded=False))
+        self.sec_build_ops.setToolTip("Destructive structure edits (journaled, undoable, saved and exported)")
+        self.sec_build_ops.body_layout.addWidget(self._build_operations_panel())
+        lay.addWidget(self.sec_build_ops)
+        lay.addWidget(HairlineDivider())
         lay.addWidget(self._build_topology_rules_section())
         lay.addWidget(self._build_isosurface_section())
 

@@ -247,13 +247,25 @@ def build_director_critique_prompt(
 
 
 def parse_director_actions(actions: Sequence[dict[str, Any]] | None) -> dict[str, Any]:
-    """Split AI actions into executable studio actions, ``director_done`` signal, and ``propose_choices`` cards."""
+    """Split AI actions into executable studio actions, ``director_done`` signal, ``propose_choices`` cards,
+    and L1 structure edits (``edit_ops``), which are only ever staged for review, never applied.
+
+    A malformed structure edit leaves ``edit_ops`` empty and sets ``edit_error``.
+    """
+    from atmos_studio.core.edit_proposal import is_structure_edit_action, split_structure_edit_actions
+
     exec_actions: list[dict[str, Any]] = []
     proposal_card: dict[str, Any] | None = None
     done_flag = False
     done_summary = ""
+    edit_error = ""
+    try:
+        remaining, edit_ops = split_structure_edit_actions(actions)
+    except ValueError as exc:
+        edit_error = str(exc)
+        remaining, edit_ops = [a for a in actions or () if not is_structure_edit_action(a)], []
 
-    for act in actions or ():
+    for act in remaining:
         if not isinstance(act, dict):
             continue
         kind = str(act.get("action") or "").strip().lower()
@@ -291,4 +303,6 @@ def parse_director_actions(actions: Sequence[dict[str, Any]] | None) -> dict[str
         "done": done_flag,
         "done_summary": done_summary,
         "proposal_card": proposal_card,
+        "edit_ops": edit_ops,
+        "edit_error": edit_error,
     }

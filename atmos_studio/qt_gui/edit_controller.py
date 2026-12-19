@@ -10,14 +10,24 @@ and walks the Document's own edit stack, so structures are never deep-copied int
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 import threading
 from typing import Any
 
 import numpy as np
+from PySide6.QtWidgets import QFileDialog
 
 from atmos_studio.convert import structure_uids
 from atmos_studio.core import extract_input_path
-from atmos_studio.core.edit_journal import EditDiagnostics, EditOp, EditResult, compact_formula, fixed_uids
+from atmos_studio.core.edit_journal import (
+    EditDiagnostics,
+    EditOp,
+    EditResult,
+    bottom_layer_uids,
+    compact_formula,
+    export_journal_as_ase_script,
+    fixed_uids,
+)
 from atmos_studio.core.edit_tools import (
     EDIT_TOOLS,
     display_indices_for_uids,
@@ -38,7 +48,16 @@ from atmos_studio.core.edit_tools import (
 from atmos_studio.core.pipeline import evaluate_pipeline_frames, pipeline_from_dicts, pipeline_to_dicts
 from atmos_studio.viewport3d import quat_to_axes
 
-from .edit_widgets import EditingChip, SelectionContextCard, ToolOptionsPill
+from .edit_widgets import NO_EDITS_TIP, BuildOperationsPanel, EditingChip, SelectionContextCard, ToolOptionsPill
+
+
+def _win_attr(name: str, default: Any) -> Any:
+    """Resolve *name* from ``atmos_studio.qt_gui.window`` at call time for mock.patch compatibility."""
+    win_mod = sys.modules.get("atmos_studio.qt_gui.window")
+    if win_mod is not None and hasattr(win_mod, name):
+        return getattr(win_mod, name)
+    return default
+
 
 _EDIT_KIND_LABELS: dict[str, str] = {
     "delete_atoms": "delete",
@@ -47,6 +66,10 @@ _EDIT_KIND_LABELS: dict[str, str] = {
     "translate_atoms": "move",
     "rotate_atoms": "rotate",
     "set_fixed_atoms": "fix/unfix",
+    "add_vacuum": "vacuum",
+    "make_supercell": "supercell",
+    "cleave_surface": "cleave",
+    "transform_cell": "cell transform",
 }
 
 
@@ -68,6 +91,7 @@ class EditingControllerMixin:
         self.editing_chip = EditingChip(self.viewport)
         self.editing_chip.undo_last_requested.connect(self._undo_last_edit)
         self.editing_chip.revert_all_requested.connect(self._revert_all_edits)
+        self.editing_chip.export_script_requested.connect(self._on_export_edit_script)
         self.editing_chip.hide()
 
         pill = ToolOptionsPill(self.viewport)
@@ -170,6 +194,8 @@ class EditingControllerMixin:
         if hasattr(self, "btn_open") and hasattr(self.btn_open, "set_dirty"):
             self.btn_open.set_dirty(bool(doc.dirty) and self._structure_cache is not None)
         self._sync_selection_context_card()
+        self._sync_build_operations()
+        self._sync_document_tabs()
         if relayout or show_chip or show_pill:
             self._reposition_edit_overlays()
 
@@ -238,12 +264,19 @@ class EditingControllerMixin:
             pw = min(hint.width(), max(120, vw - 2 * margin))
             pill.setGeometry(margin, y, pw, hint.height())
             pill.raise_()
+        self._reposition_agent_edit_bar()
+        if hasattr(self, "_sync_document_tabs") and len(getattr(self, "_doc_sessions", [])) > 1:
+            self._sync_document_tabs()
 
     def edit_overlay_rect(self) -> tuple[int, int, int, int] | None:
-        """``(x, y, w, h)`` covering the visible chip and pill in viewport coordinates, or ``None``."""
+        """``(x, y, w, h)`` covering visible edit overlays in viewport coordinates, or ``None``."""
         rects = [
             w.geometry()
-            for w in (getattr(self, "editing_chip", None), getattr(self, "tool_options_pill", None))
+            for w in (
+                getattr(self, "editing_chip", None),
+                getattr(self, "tool_options_pill", None),
+                getattr(self, "agent_edit_bar", None),
+            )
             if w is not None and not w.isHidden()
         ]
         if not rects:
@@ -649,3 +682,123 @@ class EditingControllerMixin:
             self._flash_status("Select atoms to delete")
             return None
         return self._delete_indices(sel)
+
+    # -- Build Operations (Structure lens) --
+
+    def _build_operations_panel(self) -> BuildOperationsPanel:
+        panel = BuildOperationsPanel()
+        panel.supercell_requested.connect(lambda p: self._commit_edit("make_supercell", dict(p)))
+        panel.vacuum_requested.connect(lambda p: self._commit_edit("add_vacuum", dict(p)))
+        panel.transform_requested.connect(lambda p: self._commit_edit("transform_cell", dict(p)))
+        panel.cleave_requested.connect(lambda p: self.cleave_to_new_tab(dict(p)))
+        panel.fix_selected_requested.connect(lambda: self._set_selected_fixed(True))
+        panel.unfix_selected_requested.connect(lambda: self._set_selected_fixed(False))
+        panel.fix_bottom_requested.connect(self._fix_bottom_layers)
+        panel.clear_fixed_requested.connect(self._clear_all_fixed)
+        panel.export_script_requested.connect(self._on_export_edit_script)
+        self.build_operations_panel = panel
+        return panel
+
+    def _sync_build_operations(self) -> None:
+        panel = getattr(self, "build_operations_panel", None)
+        if panel is None:
+            return
+        doc = self.doc
+        unit = doc.unit_structure if self._structure_cache is not None else None
+        reason = self._edit_block_reason()
+        panel.set_state(
+            block_reason=reason,
+            n_fixed=len(fixed_uids(unit)) if unit is not None else 0,
+            n_selected=len(self._selected_unit_uids()) if not reason else 0,
+            has_journal=bool(doc.edit_journal),
+            has_cell=structure_cell(unit) is not None,
+        )
+        section = getattr(self, "sec_build_ops", None)
+        if section is not None:
+            n_ops = len(doc.edit_journal)
+            section.set_active_badge(f"{n_ops} op{'' if n_ops == 1 else 's'}" if n_ops else "")
+
+    def _set_selected_fixed(self, fixed: bool) -> EditResult | None:
+        uids = self._selected_unit_uids()
+        if not uids:
+            self._flash_status("Select atoms to fix" if fixed else "Select atoms to unfix")
+            return None
+        if fixed:
+            return self._commit_edit("set_fixed_atoms", {"uids": uids, "fixed": [True, True, True], "mode": "set"})
+        return self._commit_edit("set_fixed_atoms", {"uids": uids, "mode": "clear"})
+
+    def _fix_bottom_layers(self, n_layers: int) -> EditResult | None:
+        reason = self._edit_block_reason()
+        if reason:
+            self._flash_status(reason, 3200)
+            return None
+        unit = self.doc.unit_structure
+        try:
+            uids = bottom_layer_uids(unit, int(n_layers))
+        except ValueError as exc:
+            self._flash_status(f"Cannot pick bottom layers: {exc}", 3600)
+            return None
+        if not uids:
+            self._flash_status("No atoms to fix")
+            return None
+        return self._commit_edit("set_fixed_atoms", {"uids": uids, "fixed": [True, True, True], "mode": "set"})
+
+    def _clear_all_fixed(self) -> EditResult | None:
+        unit = self.doc.unit_structure
+        if unit is None or not fixed_uids(unit):
+            self._flash_status("No fixed atoms")
+            return None
+        return self._commit_edit("set_fixed_atoms", {"uids": [], "mode": "clear"})
+
+    # -- ASE script export --
+
+    def _edit_script_source_path(self) -> Path | None:
+        """Absolute L0 source file the journal replays on (``None`` when nothing is loaded)."""
+        raw = str(getattr(self, "_edit_base_path", "") or "")
+        return Path(raw).expanduser().resolve() if raw else None
+
+    def _sync_edit_script_action(self) -> None:
+        act = getattr(self, "_act_export_edit_script", None)
+        if act is None:
+            return
+        has_ops = bool(self.doc.edit_journal)
+        act.setEnabled(has_ops)
+        act.setToolTip("Write the edit journal as a runnable ASE script" if has_ops else NO_EDITS_TIP)
+
+    def export_edit_script(self, out_path: str | Path) -> Path:
+        """Write the edit journal as a standalone ASE script that rebuilds the edited structure."""
+        ops = list(self.doc.edit_journal)
+        if not ops:
+            raise ValueError(NO_EDITS_TIP)
+        source = self._edit_script_source_path()
+        out = Path(out_path).expanduser()
+        if out.suffix.lower() != ".py":
+            out = out.with_name(out.name + ".py")
+        structure_out = out.with_name(f"{out.stem}_prepared.vasp")
+        text = export_journal_as_ase_script(
+            ops, source_path=str(source) if source is not None else "input.vasp", output_path=str(structure_out)
+        )
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8")
+        self._last_export_dir = str(out.parent)
+        self._flash_status(f"Exported {out.name} ({len(ops)} edit{'s' if len(ops) != 1 else ''})", 3200)
+        return out
+
+    def _on_export_edit_script(self) -> Path | None:
+        if not self.doc.edit_journal:
+            self._flash_status(NO_EDITS_TIP, 2800)
+            return None
+        source = self._edit_script_source_path()
+        stem = source.stem if source is not None else "structure"
+        last_dir = str(getattr(self, "_last_export_dir", "") or "")
+        base = Path(last_dir) if last_dir and Path(last_dir).is_dir() else (source.parent if source is not None else Path.home())
+        path, _ = _win_attr("QFileDialog", QFileDialog).getSaveFileName(
+            self, "Export Edit Journal as ASE Script", str(base / f"{stem}_edits.py"), "Python scripts (*.py)"
+        )
+        if not path:
+            return None
+        try:
+            return self.export_edit_script(path)
+        except (ValueError, OSError) as exc:
+            self._flash_status(f"Script export failed: {exc}", 4200)
+            return None

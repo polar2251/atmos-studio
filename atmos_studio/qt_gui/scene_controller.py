@@ -361,6 +361,9 @@ class SceneControllerMixin:
         if hasattr(self, "open_project_path") and is_project_path(p):
             self.open_project_path(p)
             return
+        session = self._active_session() if hasattr(self, "_active_session") else None
+        if session is not None:
+            session.title = ""
         self.entry_input.setText(format_input_display(str(p)))
         if not self.entry_output.text().strip():
             self.entry_output.setText(str(p.with_suffix(".png")))
@@ -476,6 +479,8 @@ class SceneControllerMixin:
 
     def load_builtin_sample(self, sample_key: str, *, apply_preset: bool = False) -> None:
         """Load one of the built-in showcase structures cleanly from the Dev examples tab or Agent."""
+        if not self._resolve_unsaved_edits("load a sample"):
+            return
         rel_map = {k: rel for k, _lbl, rel, _tip in (*_DEV_SAMPLE_SPECS, *_LEGACY_SAMPLE_SPECS) if rel}
         rel = rel_map.get(sample_key, "")
         target: Path | None = None
@@ -589,7 +594,7 @@ class SceneControllerMixin:
     def _on_input_entered(self) -> None:
         raw = extract_input_path(self.entry_input.text())
         if raw:
-            self.open_path(raw)
+            self.open_path_checked(raw)
 
     def _browse_input(self) -> None:
         path, _ = _win_attr("QFileDialog", QFileDialog).getOpenFileName(
@@ -602,6 +607,8 @@ class SceneControllerMixin:
         if path:
             from atmos_studio.core.project import is_project_path
 
+            if not self._resolve_unsaved_edits("open another file"):
+                return
             if not is_project_path(path):
                 self.entry_output.setText(str(Path(path).with_suffix(".png")))
             self.open_path(path)
@@ -623,8 +630,17 @@ class SceneControllerMixin:
         gs_raw = sc.get("ghost_start_index")
         if gs_raw is not None and 0 < int(gs_raw) <= len(syms):
             syms = syms[: int(gs_raw)]
+        doc = getattr(self, "doc", None)
+        n_edits = len(doc.edit_journal) if doc is not None else 0
+        edited = bool(n_edits) and n_frames <= 1 and doc.unit_structure is not None
+        unit_atoms = len(doc.unit_structure.get("symbols", []) or []) if edited else 0
         stem = src.stem if (src is not None and src.suffix) else (src.name if src is not None else "structure")
-        stem = f"{stem}_f{frame_idx + 1}" if n_frames > 1 else f"{stem}_export"
+        if edited:
+            stem = f"{stem}_edited"
+        elif n_frames > 1:
+            stem = f"{stem}_f{frame_idx + 1}"
+        else:
+            stem = f"{stem}_export"
         last_dir = str(getattr(self, "_last_export_dir", "") or "")
         if last_dir and Path(last_dir).is_dir():
             out_dir = Path(last_dir)
@@ -632,7 +648,12 @@ class SceneControllerMixin:
             out_dir = src.parent
         else:
             out_dir = Path.home()
-        default_spec = default_lammps_specorder(syms)
+        spec_syms = (
+            [str(s) for s in (doc.unit_structure.get("symbols", []) or [])]
+            if edited and doc is not None and doc.unit_structure is not None
+            else syms
+        )
+        default_spec = default_lammps_specorder(spec_syms)
         type_map_txt = (
             (self.entry_type_map.text().strip() or None) if hasattr(self, "entry_type_map") else None
         )
@@ -652,6 +673,9 @@ class SceneControllerMixin:
             "source_path": str(src) if src is not None else "",
             "source_name": src.name if src is not None else "",
             "can_reread": _source_supports_reread(src),
+            "edited": edited,
+            "n_edits": n_edits if edited else 0,
+            "unit_atom_count": unit_atoms,
             "frame_index": frame_idx,
             "n_frames": max(1, n_frames),
             "atom_count": len(syms),
@@ -669,7 +693,12 @@ class SceneControllerMixin:
         direct: bool = True,
         specorder: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Export the current frame (``source_frame``) or the displayed structure (``displayed``)."""
+        """Export the current frame (``source_frame``) or the displayed structure (``displayed``).
+
+        Once the structure carries L1 edits (a cleaved slab tab always does), the ``source_frame``
+        choice writes the edited unit cell (``scope="unit"``) from memory instead of re-reading the
+        unedited file; per-atom ``fixed_axes`` become POSCAR Selective dynamics.
+        """
         from atmos_studio.convert import export_structure_file
 
         if self._structure_cache is None:
@@ -682,9 +711,13 @@ class SceneControllerMixin:
         type_map_txt = (
             (self.entry_type_map.text().strip() or None) if hasattr(self, "entry_type_map") else None
         )
+        structure = self._structure_cache
+        if scope == "source_frame" and ctx["edited"]:
+            structure = self.doc.unit_structure
+            scope = "unit"
         summary = export_structure_file(
             out_p,
-            self._structure_cache,
+            structure,
             source_path=src_p,
             frame_index=int(ctx["frame_index"]),
             scope=scope,
@@ -977,7 +1010,7 @@ class SceneControllerMixin:
         for item_p in self._recent_files:
             act = QAction(Path(item_p).name, self)
             act.setToolTip(item_p)
-            act.triggered.connect(lambda _ch=False, p=item_p: self.open_path(p))
+            act.triggered.connect(lambda _ch=False, p=item_p: self.open_path_checked(p))
             self._recent_menu.addAction(act)
         if hasattr(self, "welcome_widget") and hasattr(self.welcome_widget, "set_recent_files"):
             self.welcome_widget.set_recent_files(self._recent_files)
@@ -1459,6 +1492,8 @@ class SceneControllerMixin:
             self._flash_status(summary, 3600)
             if hasattr(self, "_abort_project_restore"):
                 self._abort_project_restore(summary or "The source structure could not be read.")
+            if hasattr(self, "_on_document_load_failed"):
+                self._on_document_load_failed()
             return
 
         frames = [dict(f) for f in frames_obj]
@@ -1675,6 +1710,8 @@ class SceneControllerMixin:
         if hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
             self.combo_bond_color.setEnabled(self.combo_bonds.currentText().strip().lower() != "none")
         self._sync_collapsible_badges()
+        if hasattr(self, "_revalidate_agent_edit_proposal"):
+            self._revalidate_agent_edit_proposal()
         if hasattr(self, "_dismiss_proposal_card"):
             try:
                 self._dismiss_proposal_card()

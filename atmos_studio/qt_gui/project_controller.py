@@ -27,6 +27,7 @@ from atmos_studio.core import extract_input_path
 from atmos_studio.core import project as project_core
 from atmos_studio.core.color_by import ColorByConfig
 from atmos_studio.core.document import AnchorIndex, probes_to_dicts
+from atmos_studio.core.edit_journal import edit_ops_to_dicts
 from atmos_studio.core.pipeline import pipeline_to_dicts
 from atmos_studio.core.schema import upgrade_legacy_dict, validate_style_dict, validate_view_dict
 from atmos_studio.core.topology import BondRules
@@ -209,7 +210,13 @@ class ProjectControllerMixin:
         except (ValueError, OSError) as exc:  # ProjectError is a ValueError; unreadable sources raise either
             self._flash_status(f"Could not open project {ppath.name}", 4200)
             _win_attr("QMessageBox", QMessageBox).critical(self, "Open Project", f"Could not open {ppath.name}:\n\n{exc}")
+            if hasattr(self, "_on_document_load_failed"):
+                self._on_document_load_failed()
             return False
+
+        session = self._active_session() if hasattr(self, "_active_session") else None
+        if session is not None:
+            session.title = ""
 
         type_map = project["source"].get("type_map")
         self._remember_source_identity(source_path, type_map, unit_frames)
@@ -304,6 +311,8 @@ class ProjectControllerMixin:
         if restore is None or self._structure_cache is None:
             return
         warnings = list(restore.warnings)
+        if not self._restore_project_edit_journal(restore, warnings):
+            return
         snap = self._project_restore_snapshot(restore, warnings)
         self._apply_undo_state(snap)
         self._history.clear()
@@ -316,6 +325,36 @@ class ProjectControllerMixin:
             self._sync_document()
         note = f" ({len(warnings)} warning(s), see log)" if warnings else ""
         self._flash_status(f"Opened project {restore.path.name}{note}", 3600 if warnings else 2200)
+
+    def _restore_project_edit_journal(self, restore: ProjectRestore, warnings: list[str]) -> bool:
+        """Replay the project's L1 edits on the freshly read L0 frame and display the edited structure.
+
+        Runs before the snapshot so anchor-keyed atom overrides resolve against the edited atoms.
+        Returns False (project dropped, error shown) when the journal no longer replays.
+        """
+        journal = restore.project.get("edit_journal") or []
+        if not journal:
+            return True
+        doc = self.doc
+        if doc.n_frames > 1 or doc.base_unit_structure is None:
+            # A trajectory source: edits target one frame, which the window cannot isolate yet
+            warnings.append(
+                f"edit_journal ({len(journal)} edit(s)) was not applied: the source holds {doc.n_frames} frames"
+            )
+            return True
+        try:
+            doc.set_base_unit_structure(doc.base_unit_structure, edit_journal=journal)
+        except ValueError as exc:
+            self._project_path = None
+            self._project_style_ref = None
+            _win_attr("QMessageBox", QMessageBox).critical(
+                self, "Open Project", f"Could not open {restore.path.name}:\n\nedit_journal: {exc}"
+            )
+            return False
+        self._last_edit_summary = f"Restored {len(doc.edit_journal)} edit(s) from {restore.path.name}"
+        self._last_edit_clash = 0
+        self._refresh_after_edit(from_history=True)
+        return True
 
     def _project_restore_snapshot(self, restore: ProjectRestore, warnings: list[str]) -> dict[str, Any]:
         """Undo snapshot of the restored project: current state, then ``editor``, then canonical sections."""
@@ -430,7 +469,9 @@ class ProjectControllerMixin:
             probes=list(doc.probes),
             presentation=self._project_presentation(target),
             source_sha256=ident.sha256,
+            edit_journal=edit_ops_to_dicts(doc.edit_journal),
         )
+        # The fingerprint pins the unedited L0 frame read from the source; edits live in edit_journal
         if unit_fp is not None:
             project["source"]["fingerprint"] = unit_fp
         return project_core.validate_project_dict(project)
@@ -516,6 +557,8 @@ class ProjectControllerMixin:
         if self._project_style_ref is not None and "style_ref" not in project["presentation"]:
             self._project_style_ref = None
         self._project_path = out
+        self.doc.mark_saved()
+        self._sync_editing_state()
         self._flash_status(f"Saved project {out.name}", 2200)
         self._schedule_bridge_publish()
         return out
@@ -536,6 +579,11 @@ class ProjectControllerMixin:
             return None
         source = self._current_source_path()
         suggested = self._project_path or (project_core.default_project_path(source) if source is not None else Path("project.atmos.json"))
+        session = self._active_session() if hasattr(self, "_active_session") else None
+        out_png = self.entry_output.text().strip()
+        if self._project_path is None and session is not None and session.title and out_png:
+            # A derived document (cleaved slab) must not default onto the source structure's project file
+            suggested = Path(out_png).with_name(Path(out_png).stem + project_core.PROJECT_SUFFIX)
         path, _ = _win_attr("QFileDialog", QFileDialog).getSaveFileName(
             self, "Save Project", str(suggested), "ATMOS projects (*.atmos.json);;All files (*.*)"
         )

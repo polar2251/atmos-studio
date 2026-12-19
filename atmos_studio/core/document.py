@@ -888,6 +888,12 @@ class Document:
         self._saved_journal_snapshot = [op.to_dict() for op in self.edit_journal]
         self.dirty = False
 
+    def mark_unsaved(self) -> None:
+        """Flag a document that has never been saved (e.g. a slab cleaved into a new tab) as dirty
+        until :meth:`mark_saved`, whatever its journal is undone back to."""
+        self._saved_journal_snapshot = None
+        self.dirty = True
+
     # -- settings --
 
     def set_bond_rules(self, rules: BondRules | Mapping[str, Any] | None = None, **kwargs: Any) -> BondRules:

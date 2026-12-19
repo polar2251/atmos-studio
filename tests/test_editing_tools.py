@@ -248,12 +248,18 @@ class TestEditWidgets(unittest.TestCase):
         self.assertNotIn("rgba", chip.styleSheet())
         menu = chip.build_menu()
         labels = [a.text() for a in menu.actions() if not a.isSeparator()]
-        self.assertEqual(labels, ["moved 1 atom · CLASH 1", "Undo Last Edit", "Revert All Edits"])
+        self.assertEqual(
+            labels,
+            ["moved 1 atom · CLASH 1", "Undo Last Edit", "Revert All Edits", "Export Edit Journal as ASE Script (.py)..."],
+        )
         self.assertFalse(menu.actions()[0].isEnabled())
         fired: list[str] = []
         chip.revert_all_requested.connect(lambda: fired.append("revert"))
-        menu.actions()[-1].trigger()
-        self.assertEqual(fired, ["revert"])
+        chip.export_script_requested.connect(lambda: fired.append("script"))
+        by_text = {a.text(): a for a in menu.actions() if not a.isSeparator()}
+        by_text["Revert All Edits"].trigger()
+        by_text["Export Edit Journal as ASE Script (.py)..."].trigger()
+        self.assertEqual(fired, ["revert", "script"])
         chip.set_state("EDITING · Move", "", warn=False, can_undo=False, can_revert=False)
         self.assertFalse(chip.warn)
 

@@ -84,6 +84,7 @@ from atmos_studio.core import (
     validate_view_dict,
 )
 from atmos_studio.core.color_by import normalize_scope
+from atmos_studio.core.edit_proposal import split_structure_edit_actions
 from atmos_studio.elements import (
     normalize_atom_style_name,
     resolve_style_light_sources,
@@ -1646,6 +1647,9 @@ class AgentControllerMixin:
         proposal_card = parsed_dir["proposal_card"]
         director_done = bool(parsed_dir["done"])
         done_summary = str(parsed_dir.get("done_summary") or "").strip()
+        # Structure edits are never applied here: they are staged for an explicit Accept below
+        edit_ops = list(parsed_dir.get("edit_ops") or [])
+        edit_error = str(parsed_dir.get("edit_error") or "")
 
         if seq == getattr(self, "_ai_guide_proposal_seq", 0):
             was_refine = bool(getattr(self, "_ai_guide_is_refinement", False))
@@ -1712,6 +1716,8 @@ class AgentControllerMixin:
             and proposal_card is None
             and bool(exec_actions)
             and not has_terminal_action
+            and not edit_ops
+            and not edit_error
             and self._director_round < MAX_DIRECTOR_ROUNDS
             and prov is not None
             and prov.supports_image
@@ -1838,6 +1844,8 @@ class AgentControllerMixin:
             if self._director_applied_total > 0
             else "Agent reply ready"
         )
+        if edit_ops or edit_error:
+            self._report_agent_edit_request(edit_ops, edit_error, stale=stale_struct)
 
     @staticmethod
     def _set_combo_case_insensitive(combo: QComboBox, target_text: str) -> bool:
@@ -2073,6 +2081,25 @@ class AgentControllerMixin:
                 raw_list.extend(_win_attr("translate_cli_to_actions", translate_cli_to_actions)(item.get("cmd") or item.get("args") or ""))
             else:
                 raw_list.append(item)
+
+        # Structure edits (presets, proposal-card options, bridge calls) go through the review gate,
+        # staged AFTER companion visual actions validate & execute so the viewport/radii are current and atomic.
+        edit_ops: list[dict[str, Any]] = []
+        edit_err = ""
+        try:
+            raw_list, edit_ops = split_structure_edit_actions(raw_list)
+        except ValueError as exc:
+            edit_err = str(exc)
+            raw_list = [
+                it
+                for it in raw_list
+                if str(it.get("action") or it.get("type") or it.get("op") or "").strip().lower()
+                not in ("edit_structure", "structure_edit")
+            ]
+        if not raw_list:
+            if edit_ops or edit_err:
+                self._report_agent_edit_request(edit_ops, error=edit_err)
+            return 0
 
         # Up-front validation before mutating ANY UI widget, history, or scene state
         raw_list = validate_ai_actions_payload(raw_list)
@@ -3179,6 +3206,8 @@ class AgentControllerMixin:
             self._on_render_top_side_panel()
         elif pending_render and self._structure_cache is not None:
             self._on_render()
+        if edit_ops or edit_err:
+            self._report_agent_edit_request(edit_ops, error=edit_err)
         return applied
 
     def _run_compose_panels_action(self, act: dict[str, Any]) -> None:

@@ -10,13 +10,16 @@ from ase.data import chemical_symbols
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QCompleter,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMenu,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -24,11 +27,13 @@ from PySide6.QtWidgets import (
 from atmos_studio.core.edit_tools import BUILD_ACTIONS, QUICK_ELEMENTS, ROTATE_AXES, normalize_element
 
 from .theme import PALETTE, normalize_ui_scale
-from .widgets import StyledComboBox, StyledDoubleSpinBox
+from .widgets import StyledComboBox, StyledDoubleSpinBox, StyledSpinBox
 
 AMBER_TEXT = "#D9A85E"
 AMBER_BORDER = "#7A5F35"
 CHIP_BG = "#16252A"
+EXPORT_SCRIPT_LABEL = "Export Edit Journal as ASE Script (.py)..."
+NO_EDITS_TIP = "Make at least one structure edit first"
 
 BUILD_ACTION_LABELS: dict[str, str] = {
     "add": "Add",
@@ -49,6 +54,7 @@ class EditingChip(QPushButton):
 
     undo_last_requested = Signal()
     revert_all_requested = Signal()
+    export_script_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("EDITING", parent)
@@ -106,6 +112,7 @@ class EditingChip(QPushButton):
 
     def build_menu(self) -> QMenu:
         menu = QMenu(self)
+        menu.setToolTipsVisible(True)
         info = menu.addAction(self._summary or "No edits yet")
         info.setEnabled(False)
         menu.addSeparator()
@@ -113,6 +120,11 @@ class EditingChip(QPushButton):
         act_undo.setEnabled(self._can_undo)
         act_revert = menu.addAction("Revert All Edits", self.revert_all_requested.emit)
         act_revert.setEnabled(self._can_revert)
+        menu.addSeparator()
+        act_script = menu.addAction(EXPORT_SCRIPT_LABEL, self.export_script_requested.emit)
+        # The journal is non-empty exactly when there is something to revert
+        act_script.setEnabled(self._can_revert)
+        act_script.setToolTip("" if self._can_revert else NO_EDITS_TIP)
         return menu
 
     def _show_menu(self) -> None:
@@ -481,3 +493,340 @@ class SelectionContextCard(QFrame):
             b.setEnabled(editable)
             if not editable:
                 b.setToolTip(edit_block)
+
+
+def _shrinkable(w: QWidget) -> QWidget:
+    """Let a control give up width in a narrow inspector instead of forcing horizontal overflow."""
+    w.setMinimumWidth(0)
+    w.setSizePolicy(QSizePolicy.Policy.Ignored, w.sizePolicy().verticalPolicy())
+    return w
+
+
+def _int_spin(lo: int, hi: int, value: int, tip: str = "") -> StyledSpinBox:
+    sp = StyledSpinBox()
+    sp.setRange(lo, hi)
+    sp.setValue(value)
+    sp.setProperty("compact", "true")
+    sp.setKeyboardTracking(False)
+    if tip:
+        sp.setToolTip(tip)
+    return _shrinkable(sp)
+
+
+def _float_spin(lo: float, hi: float, value: float, step: float, decimals: int, suffix: str = "") -> StyledDoubleSpinBox:
+    sp = StyledDoubleSpinBox()
+    sp.setRange(lo, hi)
+    sp.setSingleStep(step)
+    sp.setDecimals(decimals)
+    sp.setValue(value)
+    if suffix:
+        sp.setSuffix(suffix)
+    sp.setProperty("compact", "true")
+    sp.setKeyboardTracking(False)
+    return _shrinkable(sp)
+
+
+def _action_button(text: str, tip: str, *, tonal: bool = True) -> QPushButton:
+    btn = QPushButton(text)
+    btn.setProperty("tonal" if tonal else "ghost", "true")
+    btn.setProperty("compact", "true")
+    btn.setToolTip(tip)
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    return _shrinkable(btn)
+
+
+class BuildOperationsPanel(QWidget):
+    """Structure lens controls for destructive unit-cell edits (each one journaled and undoable).
+
+    Emits plain parameter dicts; the window turns them into L1 edit ops. Unlike Display Boundary,
+    these change the cell and atoms that are saved and exported.
+    """
+
+    supercell_requested = Signal(object)  # {"reps": [na, nb, nc]} or {"matrix": 3x3}
+    cleave_requested = Signal(object)  # {"hkl", "layers", "vacuum"}
+    vacuum_requested = Signal(object)  # {"axis", "vacuum", "center"}
+    transform_requested = Signal(object)  # {"mode", ...}
+    fix_selected_requested = Signal()
+    unfix_selected_requested = Signal()
+    fix_bottom_requested = Signal(int)
+    clear_fixed_requested = Signal()
+    export_script_requested = Signal()
+
+    SUPERCELL_TIP = "Modifies unit cell & atoms (undoable) – distinct from Display Boundary"
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("BuildOperationsPanel")
+        self.setMinimumWidth(0)
+        self.setStyleSheet(
+            f"QLabel#BuildOpsCaption {{ color: {PALETTE['text_muted']}; }}"
+            f"QLabel#BuildOpsGroup {{ color: {PALETTE['text']}; font-weight: 600; }}"
+            f"QLabel#BuildOpsBadge {{ color: {PALETTE['accent_text']}; background-color: {CHIP_BG}; "
+            f"border: 1px solid {PALETTE['border_accent']}; border-radius: 8px; padding: 1px 7px; }}"
+            f"QLabel#BuildOpsBadge[empty=\"true\"] {{ color: {PALETTE['text_muted']}; "
+            f"border: 1px solid {PALETTE['border_subtle']}; }}"
+        )
+        self._block_reason = ""
+        self._n_selected = 0
+        self._has_journal = False
+        self._has_cell = True
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(6)
+
+        caption = QLabel("Destructive structure edits: they change the saved and exported cell. Ctrl+Z undoes each one.")
+        caption.setObjectName("BuildOpsCaption")
+        caption.setWordWrap(True)
+        root.addWidget(_shrinkable(caption))
+
+        # ---- Make Supercell ----
+        sc_head = QHBoxLayout()
+        sc_head.setSpacing(6)
+        sc_head.addWidget(self._group_label("Make Supercell"))
+        sc_head.addStretch(1)
+        self.btn_matrix = _ghost("Matrix", "Use a full 3×3 integer transformation matrix", checkable=True)
+        sc_head.addWidget(self.btn_matrix)
+        root.addLayout(sc_head)
+        rep_row = QHBoxLayout()
+        rep_row.setSpacing(4)
+        self.spin_reps = [_int_spin(1, 20, v, f"Repeats along {ax}") for v, ax in zip((2, 1, 1), "abc")]
+        for ax, sp in zip("abc", self.spin_reps):
+            rep_row.addWidget(self._caption(ax))
+            rep_row.addWidget(sp, 1)
+        root.addLayout(rep_row)
+        self.matrix_box = QWidget(self)
+        mgrid = QGridLayout(self.matrix_box)
+        mgrid.setContentsMargins(0, 0, 0, 0)
+        mgrid.setHorizontalSpacing(4)
+        mgrid.setVerticalSpacing(3)
+        self.matrix_spins: list[list[StyledSpinBox]] = []
+        for i in range(3):
+            row_spins = []
+            for j in range(3):
+                sp = _int_spin(-20, 20, 1 if i == j else 0, f"Row {'abc'[i]}′, column {'abc'[j]}")
+                mgrid.addWidget(sp, i, j)
+                row_spins.append(sp)
+            self.matrix_spins.append(row_spins)
+        self.matrix_box.setVisible(False)
+        self.btn_matrix.toggled.connect(self.matrix_box.setVisible)
+        root.addWidget(self.matrix_box)
+        self.btn_supercell = _action_button("Apply Supercell", self.SUPERCELL_TIP)
+        self.btn_supercell.clicked.connect(lambda: self.supercell_requested.emit(self.supercell_params()))
+        root.addWidget(self.btn_supercell)
+
+        # ---- Cleave Surface ----
+        root.addWidget(self._group_label("Cleave Surface"))
+        hkl_row = QHBoxLayout()
+        hkl_row.setSpacing(4)
+        self.spin_hkl = [_int_spin(-9, 9, 1, f"Miller index {n}") for n in "hkl"]
+        for n, sp in zip("hkl", self.spin_hkl):
+            hkl_row.addWidget(self._caption(n))
+            hkl_row.addWidget(sp, 1)
+        root.addLayout(hkl_row)
+        slab_row = QHBoxLayout()
+        slab_row.setSpacing(4)
+        self.spin_layers = _int_spin(1, 50, 4, "Number of atomic layers in the slab")
+        self.spin_cleave_vacuum = _float_spin(0.0, 100.0, 10.0, 1.0, 1, " Å")
+        self.spin_cleave_vacuum.setToolTip("Vacuum added on each side of the slab")
+        slab_row.addWidget(self._caption("Layers"))
+        slab_row.addWidget(self.spin_layers, 1)
+        slab_row.addWidget(self._caption("Vacuum"))
+        slab_row.addWidget(self.spin_cleave_vacuum, 1)
+        root.addLayout(slab_row)
+        self.btn_cleave = _action_button(
+            "Cleave to New Tab", "Open the slab as a new document; this bulk structure stays unchanged"
+        )
+        self.btn_cleave.clicked.connect(lambda: self.cleave_requested.emit(self.cleave_params()))
+        root.addWidget(self.btn_cleave)
+
+        # ---- Add Vacuum ----
+        root.addWidget(self._group_label("Add Vacuum"))
+        vac_row = QHBoxLayout()
+        vac_row.setSpacing(4)
+        self.combo_vacuum_axis = StyledComboBox()
+        self.combo_vacuum_axis.addItems(["a", "b", "c"])
+        self.combo_vacuum_axis.setCurrentText("c")
+        self.combo_vacuum_axis.setToolTip("Cell vector to lengthen")
+        _shrinkable(self.combo_vacuum_axis)
+        self.spin_vacuum = _float_spin(0.1, 100.0, 10.0, 1.0, 1, " Å")
+        self.spin_vacuum.setToolTip("Vacuum thickness added along the axis")
+        self.chk_vacuum_center = QCheckBox("Center")
+        self.chk_vacuum_center.setChecked(True)
+        self.chk_vacuum_center.setToolTip("Center the atoms in the enlarged cell")
+        vac_row.addWidget(self.combo_vacuum_axis, 1)
+        vac_row.addWidget(self.spin_vacuum, 1)
+        vac_row.addWidget(self.chk_vacuum_center)
+        root.addLayout(vac_row)
+        self.btn_vacuum = _action_button("Add Vacuum", "Lengthen the cell along the axis (undoable)")
+        self.btn_vacuum.clicked.connect(lambda: self.vacuum_requested.emit(self.vacuum_params()))
+        root.addWidget(self.btn_vacuum)
+
+        # ---- Cell Transform ----
+        root.addWidget(self._group_label("Cell Transform"))
+        tf_row = QHBoxLayout()
+        tf_row.setSpacing(4)
+        self.btn_center = _action_button("Center", "Move the atoms to the middle of the cell", tonal=False)
+        self.btn_wrap = _action_button("Wrap", "Wrap atoms back into the cell along periodic axes", tonal=False)
+        self.btn_niggli = _action_button("Niggli", "Niggli-reduce the cell (needs full periodicity)", tonal=False)
+        for b, mode in ((self.btn_center, "center"), (self.btn_wrap, "wrap"), (self.btn_niggli, "niggli")):
+            b.clicked.connect(lambda _c=False, m=mode: self.transform_requested.emit({"mode": m}))
+            tf_row.addWidget(b, 1)
+        root.addLayout(tf_row)
+        sc_row = QHBoxLayout()
+        sc_row.setSpacing(4)
+        self.spin_scale = _float_spin(0.5, 2.0, 1.0, 0.01, 4)
+        self.spin_scale.setToolTip("Uniform scale factor for the cell vectors")
+        self.btn_scale = _action_button("Scale", "Scale the cell by this factor (undoable)", tonal=False)
+        self.btn_scale.clicked.connect(lambda: self.transform_requested.emit(self.scale_params()))
+        sc_row.addWidget(self.spin_scale, 2)
+        sc_row.addWidget(self.btn_scale, 1)
+        root.addLayout(sc_row)
+        self.chk_scale_atoms = QCheckBox("Scale atoms with cell")
+        self.chk_scale_atoms.setChecked(True)
+        self.chk_scale_atoms.setToolTip("Keep fractional coordinates (atoms follow the cell)")
+        root.addWidget(self.chk_scale_atoms)
+
+        # ---- Constraints ----
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        head.addWidget(self._group_label("Constraints"))
+        head.addStretch(1)
+        self.lbl_fixed = QLabel("None fixed")
+        self.lbl_fixed.setObjectName("BuildOpsBadge")
+        self.lbl_fixed.setProperty("empty", "true")
+        self.lbl_fixed.setToolTip("Atoms with a fixed constraint (POSCAR Selective dynamics F F F)")
+        head.addWidget(self.lbl_fixed)
+        root.addLayout(head)
+        sel_row = QHBoxLayout()
+        sel_row.setSpacing(4)
+        self.btn_fix_sel = _action_button("Fix Selected", "Fix the selected atoms on all axes", tonal=False)
+        self.btn_unfix_sel = _action_button("Unfix Selected", "Release the selected atoms", tonal=False)
+        self.btn_fix_sel.clicked.connect(self.fix_selected_requested.emit)
+        self.btn_unfix_sel.clicked.connect(self.unfix_selected_requested.emit)
+        sel_row.addWidget(self.btn_fix_sel, 1)
+        sel_row.addWidget(self.btn_unfix_sel, 1)
+        root.addLayout(sel_row)
+        bot_row = QHBoxLayout()
+        bot_row.setSpacing(4)
+        self.spin_bottom_layers = _int_spin(1, 30, 2, "Layers counted from the bottom along c")
+        self.btn_fix_bottom = _action_button("Fix Bottom N Layers", "Fix every atom in the lowest N layers along c")
+        self.btn_fix_bottom.clicked.connect(lambda: self.fix_bottom_requested.emit(int(self.spin_bottom_layers.value())))
+        bot_row.addWidget(self._caption("N"))
+        bot_row.addWidget(self.spin_bottom_layers, 1)
+        bot_row.addWidget(self.btn_fix_bottom, 3)
+        root.addLayout(bot_row)
+        self.btn_clear_fixed = _action_button("Clear All Fixed", "Release every fixed atom", tonal=False)
+        self.btn_clear_fixed.clicked.connect(self.clear_fixed_requested.emit)
+        root.addWidget(self.btn_clear_fixed)
+
+        # ---- Footer ----
+        self.btn_export_script = _action_button(
+            "Export Edit Script (.py)...", "Write the edit journal as a runnable ASE script", tonal=False
+        )
+        self.btn_export_script.clicked.connect(self.export_script_requested.emit)
+        root.addWidget(self.btn_export_script)
+
+        self._cell_buttons = (
+            self.btn_supercell,
+            self.btn_cleave,
+            self.btn_vacuum,
+            self.btn_center,
+            self.btn_wrap,
+            self.btn_niggli,
+            self.btn_scale,
+        )
+        self._edit_buttons = (*self._cell_buttons, self.btn_fix_bottom)
+        self._tips = {b: b.toolTip() for b in (*self._edit_buttons, self.btn_fix_sel, self.btn_unfix_sel, self.btn_clear_fixed)}
+        self._n_fixed = 0
+        self._sync_enabled()
+
+    @staticmethod
+    def _group_label(text: str) -> QLabel:
+        lbl = QLabel(text)
+        lbl.setObjectName("BuildOpsGroup")
+        return lbl
+
+    @staticmethod
+    def _caption(text: str) -> QLabel:
+        lbl = QLabel(text)
+        lbl.setObjectName("BuildOpsCaption")
+        return lbl
+
+    # -- params --
+
+    def supercell_params(self) -> dict:
+        if self.btn_matrix.isChecked():
+            return {"matrix": [[int(sp.value()) for sp in row] for row in self.matrix_spins]}
+        return {"reps": [int(sp.value()) for sp in self.spin_reps]}
+
+    def cleave_params(self) -> dict:
+        return {
+            "hkl": [int(sp.value()) for sp in self.spin_hkl],
+            "layers": int(self.spin_layers.value()),
+            "vacuum": float(self.spin_cleave_vacuum.value()),
+        }
+
+    def vacuum_params(self) -> dict:
+        return {
+            "axis": "abc".index(self.combo_vacuum_axis.currentText()),
+            "vacuum": float(self.spin_vacuum.value()),
+            "center": bool(self.chk_vacuum_center.isChecked()),
+        }
+
+    def scale_params(self) -> dict:
+        return {"mode": "scale", "scale": float(self.spin_scale.value()), "scale_atoms": bool(self.chk_scale_atoms.isChecked())}
+
+    # -- state --
+
+    @property
+    def fixed_text(self) -> str:
+        return self.lbl_fixed.text()
+
+    def set_state(
+        self,
+        *,
+        block_reason: str,
+        n_fixed: int,
+        n_selected: int,
+        has_journal: bool,
+        has_cell: bool = True,
+    ) -> None:
+        """Refresh the fixed badge and enabled states; ``block_reason`` disables every edit with that tooltip."""
+        self._block_reason = block_reason
+        self._n_selected = max(0, int(n_selected))
+        self._has_journal = bool(has_journal)
+        self._has_cell = bool(has_cell)
+        self._n_fixed = max(0, int(n_fixed))
+        self.lbl_fixed.setText(f"{self._n_fixed} fixed" if self._n_fixed else "None fixed")
+        want = "false" if self._n_fixed else "true"
+        if self.lbl_fixed.property("empty") != want:
+            self.lbl_fixed.setProperty("empty", want)
+            self.lbl_fixed.style().unpolish(self.lbl_fixed)
+            self.lbl_fixed.style().polish(self.lbl_fixed)
+        self._sync_enabled()
+
+    def _sync_enabled(self) -> None:
+        blocked = bool(self._block_reason)
+        cell_tip = "Requires a periodic cell"
+        for b in self._edit_buttons:
+            needs_cell = b in self._cell_buttons
+            if blocked:
+                b.setEnabled(False)
+                b.setToolTip(self._block_reason)
+            elif needs_cell and not self._has_cell:
+                b.setEnabled(False)
+                b.setToolTip(cell_tip)
+            else:
+                b.setEnabled(True)
+                b.setToolTip(self._tips[b])
+        for b, ok, why in (
+            (self.btn_fix_sel, self._n_selected > 0, "Select atoms to fix"),
+            (self.btn_unfix_sel, self._n_selected > 0, "Select atoms to unfix"),
+            (self.btn_clear_fixed, self._n_fixed > 0, "No fixed atoms"),
+        ):
+            b.setEnabled(not blocked and ok)
+            b.setToolTip(self._block_reason or (self._tips[b] if ok else why))
+        self.btn_export_script.setEnabled(self._has_journal)
+        self.btn_export_script.setToolTip(
+            "Write the edit journal as a runnable ASE script" if self._has_journal else NO_EDITS_TIP
+        )
