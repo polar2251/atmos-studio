@@ -150,6 +150,8 @@ _NEUTRAL_NON_VECTOR_TOP_KEYS: frozenset[str] = frozenset({
     "volumetric",
     "uids",
     "image_shifts",
+    "next_uid",
+    "fixed_axes",
     "scalars",
     "named_selections",
     "color_by",
@@ -504,7 +506,7 @@ def _numeric_column(raw: Any, n_atoms: int) -> list[int | float | None] | None:
     return [float(v) if math.isfinite(v) else None for v in arr.astype(np.float64).tolist()]
 
 
-def _extract_uids_before_repeat(atoms) -> list[int]:
+def ase_atom_uids(atoms) -> list[int]:
     """Stable atom ids: unique positive integer ``atoms.arrays["id"]`` (LAMMPS) when valid, else ``0..N-1``."""
     n = len(atoms)
     raw = atoms.arrays.get("id")
@@ -520,6 +522,75 @@ def _extract_uids_before_repeat(atoms) -> list[int]:
             ):
                 return [int(v) for v in vals.tolist()]
     return list(range(n))
+
+
+def fixed_axes_from_atoms(atoms) -> list[list[bool]] | None:
+    """Per-atom ``[fa, fb, fc]`` constraint flags (``True`` = frozen) of ``atoms``; ``None`` when nothing is fixed.
+
+    ``FixAtoms`` gives ``[True, True, True]``; ``FixScaled`` (how ASE reads partial VASP ``Selective
+    dynamics`` flags, which refer to the lattice vectors a/b/c) and ``FixCartesian`` give their mask.
+    A ``FixCartesian`` mask is taken as is, which matches the lattice axes only for axis-aligned cells.
+    """
+    from ase.constraints import FixAtoms, FixCartesian, FixScaled
+
+    n = len(atoms)
+    mask = np.zeros((n, 3), dtype=bool)
+    for constraint in atoms.constraints:
+        if not isinstance(constraint, (FixAtoms, FixScaled, FixCartesian)):
+            continue
+        raw = getattr(constraint, "index", None)
+        if raw is None:
+            raw = getattr(constraint, "a", None)  # FixScaled in ASE < 3.23
+        if raw is None:
+            continue
+        idx = np.atleast_1d(np.asarray(raw))
+        if idx.dtype == np.bool_:
+            idx = np.flatnonzero(idx)
+        idx = idx.astype(np.int64)
+        if isinstance(constraint, FixAtoms):
+            mask[idx] = True
+        else:
+            mask[idx] |= np.asarray(getattr(constraint, "mask", (True, True, True)), dtype=bool).reshape(3)
+    if not mask.any():
+        return None
+    return [[bool(v) for v in row] for row in mask.tolist()]
+
+
+def fixed_axes_constraints(fixed_axes, cell=None) -> list:
+    """ASE constraints for per-atom ``[fa, fb, fc]`` flags (``True`` = frozen).
+
+    Fully fixed atoms become one ``FixAtoms``; partial masks become ``FixScaled`` (lattice axes, the
+    VASP ``Selective dynamics`` convention) grouped by mask, or ``FixCartesian`` when ``cell`` is ``None``.
+    """
+    from ase.constraints import FixAtoms, FixCartesian, FixScaled
+
+    rows = np.asarray(fixed_axes, dtype=bool).reshape(-1, 3)
+    constraints: list = []
+    full = np.flatnonzero(rows.all(axis=1))
+    if len(full):
+        constraints.append(FixAtoms(indices=[int(i) for i in full]))
+    groups: dict[tuple[bool, bool, bool], list[int]] = {}
+    for i in np.flatnonzero(rows.any(axis=1) & ~rows.all(axis=1)):
+        key = (bool(rows[i, 0]), bool(rows[i, 1]), bool(rows[i, 2]))
+        groups.setdefault(key, []).append(int(i))
+    for key, idx in groups.items():
+        if cell is None:
+            constraints.append(FixCartesian(idx, mask=list(key)))
+        else:
+            constraints.append(FixScaled(a=idx, mask=list(key), cell=cell))
+    return constraints
+
+
+def _fixed_axes_rows(raw: Any, n_atoms: int) -> list[list[bool]] | None:
+    """Validated ``fixed_axes`` rows for the first ``n_atoms`` atoms (``None`` when absent or malformed)."""
+    if not isinstance(raw, (list, tuple)) or len(raw) < n_atoms or n_atoms <= 0:
+        return None
+    rows: list[list[bool]] = []
+    for row in list(raw)[:n_atoms]:
+        if not isinstance(row, (list, tuple)) or len(row) != 3 or not all(isinstance(v, (bool, np.bool_)) for v in row):
+            return None
+        rows.append([bool(v) for v in row])
+    return rows
 
 
 def _extract_scalars_before_repeat(atoms) -> dict[str, list[int | float | None]]:
@@ -771,6 +842,7 @@ def slice_neutral_dict(
     out.pop("color_by", None)
     raw_vecs = out.get("vectors")
     slice_top_keys: list[str] = [
+        "fixed_axes",
         "alphas",
         "radius_scales",
         "colors",
@@ -781,6 +853,13 @@ def slice_neutral_dict(
         "displacement",
         "initial_magmoms",
     ]
+    if "fixed_axes" in out:
+        rows = out.get("fixed_axes")
+        if not isinstance(rows, (list, tuple)) or not any(
+            isinstance(r, (list, tuple)) and any(bool(v) for v in r) for r in rows
+        ):
+            out.pop("fixed_axes", None)
+
     if isinstance(raw_vecs, dict):
         for vk in raw_vecs.keys():
             vk_s = str(vk)
@@ -797,6 +876,13 @@ def slice_neutral_dict(
             out[list_key] = [raw_list[i] for i in keep_indices]
         elif isinstance(raw_list, np.ndarray) and len(raw_list) == n:
             out[list_key] = raw_list[keep_indices].tolist()
+
+    if "fixed_axes" in out:
+        rows = out.get("fixed_axes")
+        if not isinstance(rows, (list, tuple)) or not any(
+            isinstance(r, (list, tuple)) and any(bool(v) for v in r) for r in rows
+        ):
+            out.pop("fixed_axes", None)
 
     if isinstance(raw_vecs, dict):
         new_vecs: dict[str, Any] = {}
@@ -1216,10 +1302,12 @@ def atoms_to_neutral_dict(
     base_site_labels = _extract_site_labels_before_repeat(atoms)
     base_colors = _extract_colors_before_repeat(atoms)
     base_vectors = _extract_vectors_before_repeat(atoms, vector_sources=vector_sources)
-    base_uids = _extract_uids_before_repeat(atoms)
+    base_uids = ase_atom_uids(atoms)
     base_scalars = _extract_scalars_before_repeat(atoms)
+    base_fixed = fixed_axes_from_atoms(atoms)
 
     work = atoms.copy()
+    work.set_constraint()  # constraints travel as ``fixed_axes``; replication and wrapping never see them
     has_cell = bool(work.cell.rank == 3)
     pbc_flags = [bool(p) for p in work.pbc]
     if wrap and (not unwrap) and has_cell and any(pbc_flags):
@@ -1231,6 +1319,7 @@ def atoms_to_neutral_dict(
     uids = list(base_uids)
     image_shifts = [[0, 0, 0] for _ in range(len(base_uids))]
     scalars = {k: list(col) for k, col in base_scalars.items()}
+    fixed = [list(row) for row in base_fixed] if base_fixed is not None else None
     if not use_fractional_post and int_rep is not None and int_rep != (1, 1, 1):
         rx, ry, rz = int_rep
         if not has_cell:
@@ -1254,6 +1343,8 @@ def atoms_to_neutral_dict(
                 }
             uids = [base_uids[int(k)] for k in idx_map]
             scalars = {sk: [col[int(k)] for k in idx_map] for sk, col in base_scalars.items()}
+            if base_fixed is not None:
+                fixed = [list(base_fixed[int(k)]) for k in idx_map]
             # ASE ``repeat`` stacks blocks in (ix, iy, iz) nested order, n_base atoms per block
             block_shifts = [[ix, iy, iz] for ix in range(rx) for iy in range(ry) for iz in range(rz)]
             image_shifts = [list(block_shifts[pos_i // n_base]) for pos_i in range(len(idx_map))]
@@ -1290,6 +1381,8 @@ def atoms_to_neutral_dict(
     aligned_scalars = {sk: col for sk, col in scalars.items() if len(col) == n_out}
     if aligned_scalars:
         payload["scalars"] = aligned_scalars
+    if fixed is not None and len(fixed) == n_out:
+        payload["fixed_axes"] = fixed
     if site_labels is not None and len(site_labels) == n_out:
         payload["site_labels"] = site_labels
     if colors is not None and len(colors) == n_out:
@@ -1439,6 +1532,7 @@ def transform_neutral_dict(
             scalars_out = {sk: list(col) * rep_factor for sk, col in scalars_out.items()}
             source_index = list(range(n_orig)) * rep_factor
             rep_top_keys = [
+                "fixed_axes",
                 "alphas",
                 "radius_scales",
                 "colors",
@@ -1562,6 +1656,7 @@ def transform_neutral_dict(
                     pbc_flags[ax] = False
 
             rep_top_keys = [
+                "fixed_axes",
                 "alphas",
                 "radius_scales",
                 "colors",
@@ -1855,7 +1950,7 @@ STRUCTURE_EXPORT_FORMATS: dict[str, tuple[str, str, str, bool]] = {
     "xyz": ("xyz", ".xyz", "XYZ", False),
     "lammps-data": ("lammps-data", ".data", "LAMMPS data", True),
 }
-EXPORT_SCOPES: tuple[str, ...] = ("source_frame", "displayed")
+EXPORT_SCOPES: tuple[str, ...] = ("source_frame", "unit", "displayed")
 
 
 def infer_export_format(path: str | Path) -> str | None:
@@ -1907,8 +2002,9 @@ _ASE_RESERVED_ARRAYS: frozenset[str] = frozenset({
 def neutral_dict_to_atoms(structure: dict[str, Any]):
     """Build ``ase.Atoms`` from a neutral structure dict (ghost overlay atoms are dropped).
 
-    Carries ``forces`` / ``energy_ev`` as a single-point calculator and ``magmoms`` as initial
-    magnetic moments (scalar when collinear along z, else 3-vectors).
+    Carries ``forces`` / ``energy_ev`` as a single-point calculator, ``magmoms`` as initial
+    magnetic moments (scalar when collinear along z, else 3-vectors) and ``fixed_axes`` as
+    ``FixAtoms`` / ``FixScaled`` constraints (see :func:`fixed_axes_constraints`).
     """
     from ase import Atoms
     from ase.calculators.singlepoint import SinglePointCalculator
@@ -1994,6 +2090,12 @@ def neutral_dict_to_atoms(structure: dict[str, Any]):
         elif s_name not in atoms.arrays and s_name not in _ASE_RESERVED_ARRAYS:
             atoms.arrays[s_name] = vals.astype(np.int64) if is_int_col else vals
 
+    fixed_rows = _fixed_axes_rows(structure.get("fixed_axes"), n)
+    if fixed_rows is not None:
+        constraints = fixed_axes_constraints(fixed_rows, cell=atoms.cell if atoms.cell.rank == 3 else None)
+        if constraints:
+            atoms.set_constraint(constraints)
+
     energy = structure.get("energy_ev")
     if forces is not None:
         calc_kw["forces"] = forces
@@ -2030,6 +2132,8 @@ def export_structure_file(
     ``scope="source_frame"`` re-reads frame ``frame_index`` from ``source_path`` via ASE so constraints
     (``FixAtoms`` / Selective dynamics), forces, magmoms, ``info`` and full float precision survive; it
     falls back to ``structure`` when there is no re-readable source file (JSON, volumetric grid, in-memory).
+    ``scope="unit"`` writes the unexpanded ``structure`` dict directly (never re-reading disk, so L1
+    structure edits and ``fixed_axes`` are preserved).
     ``scope="displayed"`` writes ``structure`` as given (boundary/supercell and wrap/unwrap already applied).
     """
     import ase.io
@@ -2137,13 +2241,8 @@ def export_structure_file(
         for it in diag.get("issues", [])
         if str(it.get("severity", "")) in ("warn", "error")
     ]
-    constrained: set[int] = set()
-    for c in atoms.constraints:
-        idx = getattr(c, "index", None)
-        if idx is not None:
-            arr = np.atleast_1d(np.asarray(idx))
-            constrained.update(int(i) for i in (np.flatnonzero(arr) if arr.dtype == bool else arr))
-    n_fixed = len(constrained)
+    fixed_rows = fixed_axes_from_atoms(atoms)
+    n_fixed = sum(1 for row in fixed_rows if any(row)) if fixed_rows else 0
     if n_fixed > 0 and fmt_key not in ("poscar", "extxyz"):
         notes.append(f"{n_fixed} constrained atom(s) not stored in {label} format")
     calc_res = getattr(getattr(atoms, "calc", None), "results", {}) or {}

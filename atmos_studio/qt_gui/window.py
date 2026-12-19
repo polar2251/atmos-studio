@@ -104,7 +104,10 @@ from atmos_studio.qt_gui.ui_builders import (
 )
 from atmos_studio.core.document import Document
 from atmos_studio.qt_gui.agent_controller import AgentControllerMixin
+from atmos_studio.qt_gui.agent_edit_gate import AgentEditGateMixin
+from atmos_studio.qt_gui.document_tabs import DocumentTabsMixin
 from atmos_studio.qt_gui.drawer_controller import DataDrawerControllerMixin
+from atmos_studio.qt_gui.edit_controller import EditingControllerMixin
 from atmos_studio.qt_gui.project_controller import ProjectControllerMixin
 from atmos_studio.qt_gui.scene_controller import SceneControllerMixin
 from atmos_studio.qt_gui.spatial_ux import SpatialUxMixin
@@ -330,6 +333,9 @@ class AtomicStudioQtWindow(
     SpatialUxMixin,
     DataDrawerControllerMixin,
     ProjectControllerMixin,
+    EditingControllerMixin,
+    DocumentTabsMixin,
+    AgentEditGateMixin,
     QMainWindow,
 ):
     """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""
@@ -531,6 +537,8 @@ class AtomicStudioQtWindow(
         self._crop_z_custom: str = "2.0,4.0"
         self._pending_blender_exe: str = ""
         self._prompt_missing_blender = prompt_missing_blender
+        # Interactive launches ask Save/Discard/Cancel before unsaved structure edits are dropped
+        self.confirm_unsaved_edits = bool(prompt_missing_blender)
         self._init_spatial_ux_state()
         self._emit_spatial_feedback_to_disk = bool(prompt_missing_blender)
 
@@ -682,6 +690,7 @@ class AtomicStudioQtWindow(
         _add_shortcut("Ctrl+Shift+P", self.open_command_palette)
         _add_shortcut("Ctrl+\\", lambda: self.toggle_inspector(animate=True))
         _add_shortcut("Ctrl+J", self.toggle_data_drawer)
+        _add_shortcut("Ctrl+E", self.focus_build_element_picker)
         _add_shortcut("Ctrl+L", self.toggle_agent_panel)
         _add_shortcut("Ctrl+,", self._show_settings_dialog)
         _add_shortcut(Qt.Key.Key_F1, self._show_shortcuts_dialog)
@@ -713,7 +722,12 @@ class AtomicStudioQtWindow(
         return AtomicStudioQtWindow._is_text_input_widget(QApplication.focusWidget())
 
     def _on_escape_shortcut(self) -> None:
+        if self.has_agent_edit_proposal:
+            self.reject_agent_edit_proposal()
+            return
         if self._focus_is_text_input():
+            return
+        if hasattr(self, "viewport") and self._cancel_edit_interaction():
             return
         if hasattr(self, "viewport") and hasattr(self.viewport, "cancel_box_select"):
             if self.viewport.cancel_box_select():
@@ -721,6 +735,23 @@ class AtomicStudioQtWindow(
         if self._selected_atoms or self._selection_order:
             self._clear_selection()
             self._record_history_snapshot()
+
+    def _focus_allows_atom_delete(self) -> bool:
+        """Allow Del/Backspace to delete atoms from the viewport or Atoms table, never from Probes/other tables."""
+        from PySide6.QtWidgets import QAbstractItemView
+
+        w = QApplication.focusWidget()
+        if w is None:
+            return True
+        if self._is_text_input_widget(w):
+            return False
+        if isinstance(w, QAbstractItemView):
+            atoms_views = [getattr(self, "list_atoms", None)]
+            drawer = getattr(self, "data_drawer", None)
+            if drawer is not None:
+                atoms_views.append(getattr(drawer, "atoms_view", None))
+            return any(v is not None and (w is v or v.isAncestorOf(w)) for v in atoms_views)
+        return True
 
     def keyPressEvent(self, event: Any) -> None:
         mods = event.modifiers()
@@ -742,6 +773,10 @@ class AtomicStudioQtWindow(
             event.accept()
             return
         if not has_cmd_mod and not self._focus_is_text_input():
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.has_agent_edit_proposal:
+                self.accept_agent_edit_proposal()
+                event.accept()
+                return
             if mods == Qt.KeyboardModifier.NoModifier and self._vp_scene is not None:
                 if key == Qt.Key.Key_V:
                     self.set_active_tool("select")
@@ -751,6 +786,19 @@ class AtomicStudioQtWindow(
                     self.set_active_tool("measure")
                     event.accept()
                     return
+                if key == Qt.Key.Key_G:
+                    self.set_active_tool("move")
+                    event.accept()
+                    return
+                if key == Qt.Key.Key_B:
+                    self.set_active_tool("build")
+                    event.accept()
+                    return
+                if key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self._selected_atoms:
+                    if self._focus_allows_atom_delete():
+                        self._delete_selected_atoms()
+                        event.accept()
+                        return
                 if key == Qt.Key.Key_F:
                     self._focus_selected_atoms()
                     event.accept()
@@ -875,6 +923,8 @@ class AtomicStudioQtWindow(
                 struct_paths.append(p)
 
         if struct_paths:
+            if not self._resolve_unsaved_edits("open another file"):
+                return
             sp_str = str(style_paths[-1]) if style_paths else None
             vp_str = str(view_paths[-1]) if view_paths else None
             self.entry_output.setText(str(struct_paths[-1].with_suffix(".png")))
@@ -943,6 +993,9 @@ class AtomicStudioQtWindow(
             pass
 
     def closeEvent(self, event: Any) -> None:
+        if not self._closing and not self._confirm_close_all_documents():
+            event.ignore()
+            return
         self._closing = True
         app = QApplication.instance()
         if app is not None:

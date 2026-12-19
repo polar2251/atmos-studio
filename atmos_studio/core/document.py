@@ -1,4 +1,10 @@
-"""Qt-free workbench document: active structure, selection, bond rules, color-by settings, probes and pipeline.
+"""Qt-free workbench document: active structure, selection, bond rules, color-by settings, probes, pipeline and edits.
+
+The L1 edit journal (:mod:`atmos_studio.core.edit_journal`) lives next to the displayed structure:
+:attr:`Document.base_unit_structure` is the unexpanded source frame (L0), :attr:`Document.unit_structure`
+the result of replaying :attr:`Document.edit_journal` on it. Probes whose atoms an edit deletes move to
+:attr:`Document.orphaned_probes` and come back when undo restores those atoms. Without edits none of this
+runs.
 
 The analysis pipeline (:mod:`atmos_studio.core.pipeline`) is an ordered list of ``compute`` /
 ``select`` steps evaluated on the unit cell before Boundary/Wrap/Unwrap expansion and ``slice``
@@ -28,6 +34,15 @@ import numpy as np
 
 from atmos_studio.convert import structure_image_shifts, structure_uids
 from atmos_studio.core.color_by import ColorByConfig
+from atmos_studio.core.edit_journal import (
+    CommandUndoStack,
+    EditOp,
+    EditResult,
+    apply_edit_op,
+    edit_ops_from_dicts,
+    replay_edit_journal,
+    require_single_frame,
+)
 from atmos_studio.core.pipeline import (
     PipelineResult,
     PipelineStep,
@@ -418,9 +433,16 @@ class Document:
     pipeline: list[PipelineStep] = field(default_factory=list)
     pipeline_diagnostics: dict[str, str] = field(default_factory=dict)
     revision: int = 0
+    edit_journal: list[EditOp] = field(default_factory=list)
+    orphaned_probes: list[Probe] = field(default_factory=list)
+    base_unit_structure: dict[str, Any] | None = None
+    dirty: bool = False
     _index: AnchorIndex | None = field(default=None, init=False, repr=False, compare=False)
     _next_probe_number: int = field(default=1, init=False, repr=False, compare=False)
     _next_step_number: int = field(default=1, init=False, repr=False, compare=False)
+    _unit_structure: dict[str, Any] | None = field(default=None, init=False, repr=False, compare=False)
+    _edit_stack: CommandUndoStack = field(default_factory=CommandUndoStack, init=False, repr=False, compare=False)
+    _next_op_number: int = field(default=1, init=False, repr=False, compare=False)
 
     # -- structure & identity --
 
@@ -494,7 +516,7 @@ class Document:
     # -- probes --
 
     def _new_probe_id(self) -> str:
-        taken = {p.id for p in self.probes}
+        taken = {p.id for p in self.probes} | {p.id for p in self.orphaned_probes}
         while True:
             pid = f"p{self._next_probe_number}"
             self._next_probe_number += 1
@@ -568,11 +590,13 @@ class Document:
     def clear_probes(self) -> int:
         n = len(self.probes)
         self.probes.clear()
+        self.orphaned_probes.clear()
         return n
 
     def load_probes(self, data: Any) -> list[Probe]:
         """Replace probes from serialized dicts (undo/redo, sessions)."""
         self.probes = probes_from_dicts(data)
+        self.orphaned_probes.clear()
         nums = [int(p.id[1:]) for p in self.probes if p.id.startswith("p") and p.id[1:].isdigit()]
         self._next_probe_number = max([self._next_probe_number, *(n + 1 for n in nums)])
         return self.probes
@@ -716,6 +740,160 @@ class Document:
         self.pipeline_diagnostics.update(res.step_diagnostics)
         return res
 
+    # -- L1 edits --
+
+    @property
+    def unit_structure(self) -> dict[str, Any] | None:
+        """Unexpanded structure after the edit journal (the L0 frame itself while nothing was edited)."""
+        return self._unit_structure if self._unit_structure is not None else self.base_unit_structure
+
+    @property
+    def can_undo_edit(self) -> bool:
+        return self._edit_stack.can_undo
+
+    @property
+    def can_redo_edit(self) -> bool:
+        return self._edit_stack.can_redo
+
+    def _new_op_id(self) -> str:
+        taken = {op.id for op in self.edit_journal}
+        while f"op_{self._next_op_number}" in taken:
+            self._next_op_number += 1
+        return f"op_{self._next_op_number}"
+
+    def _sync_op_counter(self) -> None:
+        nums = [int(op.id[3:]) for op in self.edit_journal if op.id.startswith("op_") and op.id[3:].isdigit()]
+        self._next_op_number = max([self._next_op_number, *(n + 1 for n in nums)])
+
+    def _reconcile_probes(self) -> None:
+        """Quarantine probes on atoms the unit structure lacks; bring back orphans whose atoms returned."""
+        unit = self.unit_structure
+        if not isinstance(unit, Mapping):
+            return
+        alive = set(structure_uids(dict(unit)))
+
+        def resolvable(probe: Probe) -> bool:
+            return all(uid in alive for uid, _shift in probe.atoms)
+
+        order = {id(p): k for k, p in enumerate([*self.probes, *self.orphaned_probes])}
+
+        def number(probe: Probe) -> tuple[int, int]:
+            digits = probe.id[1:]
+            return (int(digits) if probe.id.startswith("p") and digits.isdigit() else 1 << 30, order[id(probe)])
+
+        live = [p for p in self.probes if resolvable(p)]
+        returning = [p for p in self.orphaned_probes if resolvable(p)]
+        self.orphaned_probes = [p for p in self.orphaned_probes if not resolvable(p)] + [
+            p for p in self.probes if not resolvable(p)
+        ]
+        self.probes = sorted(live + returning, key=number) if returning else live
+
+    def _commit_unit(self, previous: dict[str, Any] | None, structure: dict[str, Any] | None) -> None:
+        # A displayed structure that *is* the unit structure (no expansion in between) follows the edit
+        follow = self.structure is not None and self.structure is previous
+        self._unit_structure = structure
+        saved_ops = getattr(self, "_saved_journal_snapshot", [])
+        self.dirty = [op.to_dict() for op in self.edit_journal] != saved_ops
+        self._reconcile_probes()
+        if follow:
+            self.set_structure(self.unit_structure)
+
+    def set_base_unit_structure(
+        self,
+        structure: dict[str, Any] | None,
+        *,
+        edit_journal: Iterable[EditOp | Mapping[str, Any]] | None = None,
+    ) -> dict[str, Any] | None:
+        """Set the L0 unit frame and replay ``edit_journal`` on it (edit undo history is cleared)."""
+        ops = edit_ops_from_dicts(list(edit_journal or []))
+        replayed_unit: dict[str, Any] | None = None
+        if ops:
+            if structure is None:
+                raise ValueError("An edit journal needs a unit structure to replay on")
+            replayed_unit, ops = replay_edit_journal(structure, ops)
+        self.base_unit_structure = structure
+        self._edit_stack.clear()
+        self._unit_structure = replayed_unit
+        self.edit_journal = list(ops)
+        self._saved_journal_snapshot = [op.to_dict() for op in self.edit_journal]
+        self.orphaned_probes.clear()
+        self._sync_op_counter()
+        self._reconcile_probes()
+        self.dirty = False
+        return self.unit_structure
+
+    def apply_edit(self, kind: str, params: Mapping[str, Any] | None = None, *, op_id: str | None = None) -> EditResult:
+        """Apply one L1 edit to :attr:`unit_structure`, record it and make it undoable."""
+        require_single_frame(self.n_frames)
+        current = self.unit_structure
+        if current is None:
+            raise ValueError("No unit structure to edit; load a structure first")
+        op = EditOp(id=op_id or self._new_op_id(), kind=kind, params=dict(params or {}))
+        if any(o.id == op.id for o in self.edit_journal):
+            raise ValueError(f"Edit op id {op.id!r} already exists")
+        result = apply_edit_op(current, op, undoable=True)
+        assert result.command is not None
+        self._edit_stack.push(result.command)
+        self.edit_journal.append(result.op)
+        self._sync_op_counter()
+        self._commit_unit(current, result.structure)
+        return result
+
+    def undo_edit(self) -> EditOp | None:
+        """Revert the latest edit; returns its op (``None`` when there is nothing to undo)."""
+        current = self.unit_structure
+        step = self._edit_stack.undo(current) if current is not None else None
+        if step is None:
+            return None
+        structure, command = step
+        if self.edit_journal and self.edit_journal[-1].id == command.op.id:
+            self.edit_journal.pop()
+        self._commit_unit(current, structure)
+        return command.op
+
+    def redo_edit(self) -> EditOp | None:
+        """Re-apply the latest undone edit; returns its op (``None`` when there is nothing to redo)."""
+        current = self.unit_structure
+        step = self._edit_stack.redo(current) if current is not None else None
+        if step is None:
+            return None
+        structure, command = step
+        self.edit_journal.append(command.op)
+        self._commit_unit(current, structure)
+        return command.op
+
+    def clear_edit_journal(self) -> int:
+        """Drop every edit and return to the L0 frame; returns the number of edits removed."""
+        n = len(self.edit_journal)
+        previous = self.unit_structure
+        self.edit_journal = []
+        self._edit_stack.clear()
+        self._commit_unit(previous, None)
+        return n
+
+    def set_edit_journal(self, ops: Iterable[EditOp | Mapping[str, Any]]) -> list[EditOp]:
+        """Replace the journal and replay it on :attr:`base_unit_structure` (edit undo history is cleared)."""
+        journal = edit_ops_from_dicts(list(ops))
+        if self.base_unit_structure is None:
+            raise ValueError("No unit structure to replay the edit journal on")
+        previous = self.unit_structure
+        unit, recorded = replay_edit_journal(self.base_unit_structure, journal) if journal else (None, [])
+        self.edit_journal = list(recorded)
+        self._edit_stack.clear()
+        self._sync_op_counter()
+        self._commit_unit(previous, unit)
+        return self.edit_journal
+
+    def mark_saved(self) -> None:
+        self._saved_journal_snapshot = [op.to_dict() for op in self.edit_journal]
+        self.dirty = False
+
+    def mark_unsaved(self) -> None:
+        """Flag a document that has never been saved (e.g. a slab cleaved into a new tab) as dirty
+        until :meth:`mark_saved`, whatever its journal is undone back to."""
+        self._saved_journal_snapshot = None
+        self.dirty = True
+
     # -- settings --
 
     def set_bond_rules(self, rules: BondRules | Mapping[str, Any] | None = None, **kwargs: Any) -> BondRules:
@@ -753,6 +931,12 @@ class Document:
             "move_pipeline_step": self.move_pipeline_step,
             "clear_pipeline": self.clear_pipeline,
             "set_pipeline": self.set_pipeline,
+            "set_base_unit_structure": self.set_base_unit_structure,
+            "apply_edit": self.apply_edit,
+            "undo_edit": self.undo_edit,
+            "redo_edit": self.redo_edit,
+            "clear_edit_journal": self.clear_edit_journal,
+            "set_edit_journal": self.set_edit_journal,
         }
 
     @property

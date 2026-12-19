@@ -2014,17 +2014,60 @@ class _ToolRailButton(QPushButton):
             nx, ny = -uy * 2.6 * sc, ux * 2.6 * sc
             mx, my = (a.x() + b.x()) * 0.5, (a.y() + b.y()) * 0.5
             p.drawLine(QPointF(mx - nx, my - ny), QPointF(mx + nx, my + ny))
+        elif self.tool == "move":
+            # Three axis arrows from a common origin (up, right, and receding diagonal)
+            o = QPointF(cx - 1.6 * sc, cy + 1.6 * sc)
+            head = 2.4 * sc
+            for ex, ey in ((0.0, -6.6), (6.6, 0.0), (-4.4, 4.4)):
+                tip = QPointF(o.x() + ex * sc, o.y() + ey * sc)
+                p.drawLine(o, tip)
+                ln = math.hypot(ex, ey) or 1.0
+                ux, uy = ex / ln, ey / ln
+                for side in (1.0, -1.0):
+                    bx = tip.x() - ux * head + side * -uy * head * 0.62
+                    by = tip.y() - uy * head + side * ux * head * 0.62
+                    p.drawLine(tip, QPointF(bx, by))
+        elif self.tool == "build":
+            # An atom with a bond to a smaller "+" node: place a new atom
+            atom = QPointF(cx - 2.6 * sc, cy + 2.4 * sc)
+            p.drawEllipse(atom, 3.6 * sc, 3.6 * sc)
+            node = QPointF(cx + 3.9 * sc, cy - 3.9 * sc)
+            p.drawLine(QPointF(atom.x() + 2.6 * sc, atom.y() - 2.6 * sc), QPointF(node.x() - 1.5 * sc, node.y() + 1.5 * sc))
+            arm = 2.4 * sc
+            p.drawLine(QPointF(node.x() - arm, node.y()), QPointF(node.x() + arm, node.y()))
+            p.drawLine(QPointF(node.x(), node.y() - arm), QPointF(node.x(), node.y() + arm))
+
+
+class _ToolRailSeparator(QWidget):
+    """Short hairline between viewing tools (Select, Measure) and editing tools (Move, Build)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(20, 9)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, _event: Any) -> None:
+        p = QPainter(self)
+        p.setPen(QPen(QColor(PALETTE["border_strong"]), 1.0))
+        y = self.height() // 2
+        p.drawLine(3, y, self.width() - 3, y)
 
 
 class ToolRail(QFrame):
-    """Slim vertical viewport tool rail (Select [V] / Measure [M]) docked on the workspace's left edge."""
+    """Slim vertical viewport tool rail docked on the workspace's left edge.
+
+    ``V`` Select · ``M`` Measure, a hairline, then the editing tools ``G`` Move · ``B`` Build.
+    """
 
     tool_selected = Signal(str)
 
     TOOLS: tuple[tuple[str, str], ...] = (
         ("select", "Select  (V)\nClick: select · Shift: add · Ctrl: toggle\nDouble-click: bonded fragment · Shift+Drag: box select"),
         ("measure", "Measure  (M)\nClick up to 4 atoms: position → distance → angle → dihedral"),
+        ("move", "Move  (G)\nDrag a gizmo axis to translate the selection · Shift/Ctrl+Click: select"),
+        ("build", "Build  (B)\nClick: add atom · Double-click atom: substitute · Del: delete\nCtrl+E: element"),
     )
+    EDIT_TOOLS: tuple[str, ...] = ("move", "build")
     BASE_WIDTH = 40
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -2040,7 +2083,11 @@ class ToolRail(QFrame):
         self._layout.setContentsMargins(0, 8, 0, 8)
         self._layout.setSpacing(4)
         self.buttons: dict[str, _ToolRailButton] = {}
+        self.separator: _ToolRailSeparator | None = None
         for tool, tip in self.TOOLS:
+            if tool in self.EDIT_TOOLS and self.separator is None:
+                self.separator = _ToolRailSeparator(self)
+                self._layout.addWidget(self.separator, 0, Qt.AlignmentFlag.AlignHCenter)
             btn = _ToolRailButton(tool, tip, 36, self)
             btn.clicked.connect(lambda _checked=False, t=tool: self._on_button_clicked(t))
             self._layout.addWidget(btn, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -2081,6 +2128,7 @@ class DocumentPillButton(QPushButton):
         self._filename: str = "Open Structure"
         self._subtitle: str = "CIF · POSCAR · XYZ"
         self._hovered: bool = False
+        self._dirty: bool = False
         self._ui_scale: float = 1.0
         self.setFixedHeight(44)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
@@ -2102,11 +2150,28 @@ class DocumentPillButton(QPushButton):
         self.updateGeometry()
         self.update()
 
+    @property
+    def dirty(self) -> bool:
+        return self._dirty
+
+    def set_dirty(self, dirty: bool) -> None:
+        """Show a small seafoam dot after the filename while the structure has unsaved edits."""
+        dirty = bool(dirty)
+        if dirty == self._dirty:
+            return
+        self._dirty = dirty
+        self.setAccessibleDescription("Unsaved structure edits" if dirty else "")
+        self.updateGeometry()
+        self.update()
+
+    def _dirty_dot_space(self) -> float:
+        return 11.0 * self._ui_scale if self._dirty else 0.0
+
     def sizeHint(self) -> QSize:
         s = self._ui_scale
         fm_top = QFontMetrics(_px_font(self.font(), max(12, round(15 * min(1.08, s))), QFont.Weight.Medium))
         fm_sub = QFontMetrics(_px_font(self.font(), max(10, round(12 * min(1.08, s))), QFont.Weight.Normal))
-        w_top = fm_top.horizontalAdvance(self._filename) + round(18 * s)
+        w_top = fm_top.horizontalAdvance(self._filename) + round(18 * s + self._dirty_dot_space())
         w_sub = (fm_sub.horizontalAdvance(self._subtitle) + round(26 * s)) if self._subtitle else round(26 * s)
         max_w = round(264 * min(1.08, s))
         min_w = round(92 * min(1.02, s))
@@ -2155,16 +2220,21 @@ class DocumentPillButton(QPushButton):
 
         f_top = _px_font(self.font(), max(12, round(15 * min(1.08, s))), QFont.Weight.Medium)
         fm_top = QFontMetrics(f_top)
-        avail_w = max(52, int(r.width() - 14 * s))
+        dot_space = self._dirty_dot_space()
+        avail_w = max(52, int(r.width() - 14 * s - dot_space))
         elided_name = fm_top.elidedText(self._filename, Qt.TextElideMode.ElideMiddle, avail_w)
 
         p.setFont(f_top)
         p.setPen(QColor("#F1F5F9"))
-        p.drawText(
-            QRectF(r.left() + 7.0 * s, r.top() + 3.0 * s, r.width() - 14.0 * s, 20.0 * s),
-            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            elided_name,
-        )
+        name_rect = QRectF(r.left() + 7.0 * s, r.top() + 3.0 * s, r.width() - 14.0 * s - dot_space, 20.0 * s)
+        p.drawText(name_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided_name)
+        if self._dirty:
+            dot_x = name_rect.left() + min(float(fm_top.horizontalAdvance(elided_name)), name_rect.width()) + 6.0 * s
+            p.save()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(PALETTE["accent_ring"]))
+            p.drawEllipse(QPointF(dot_x, name_rect.center().y() + 0.5 * s), 3.0 * s, 3.0 * s)
+            p.restore()
 
         f_sub = _px_font(self.font(), max(10, round(12 * min(1.08, s))), QFont.Weight.Normal)
         fm_sub = QFontMetrics(f_sub)

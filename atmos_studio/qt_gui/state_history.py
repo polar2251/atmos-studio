@@ -23,6 +23,7 @@ from atmos_studio.core import (
     validate_view_dict,
 )
 from atmos_studio.core.document import probes_to_dicts
+from atmos_studio.core.edit_journal import edit_ops_to_dicts
 from atmos_studio.core.pipeline import pipeline_to_dicts
 from atmos_studio.core.topology import BondRules
 from atmos_studio.qt_gui.gl_viewport import normalize_viewport_quality
@@ -633,6 +634,12 @@ class StateHistoryMixin:
             "colorbar_pos": self._colorbar_pos_list(),
             "bond_rules": self.doc.bond_rules.to_dict() if hasattr(self, "doc") else None,
         }
+        if hasattr(self, "doc"):
+            # Position in the L1 edit journal: undo/redo walks the Document's own edit stack to it
+            journal = self.doc.edit_journal
+            snap["edit_cursor"] = [len(journal), journal[-1].id if journal else ""]
+            # Ops only (no structures): lets undo replay a journal whose ops left the Document's redo branch
+            snap["edit_ops"] = edit_ops_to_dicts(journal)
         if self._vp_scene is not None:
             cam_d: dict[str, Any] = {
                 "quat": [round(float(v), 6) for v in self._vp_scene.quat],
@@ -1001,11 +1008,19 @@ class StateHistoryMixin:
                             self._sync_bond_rules_ui()
             self._refresh_atom_appearance_ui()
             self._refresh_light_source_ui()
-            if boundary_changed and hasattr(self, "_schedule_inspect"):
+            edits_changed = hasattr(self, "_reconcile_edit_cursor") and self._reconcile_edit_cursor(
+                snap.get("edit_cursor"), snap.get("edit_ops")
+            )
+            if edits_changed:
+                # Synchronous re-expansion of the edited unit; it also picks up restored boundary/pipeline state
+                self._skip_history_clear_on_next_inspect = True
+                self._refresh_after_edit(from_history=True)
+            elif boundary_changed and hasattr(self, "_schedule_inspect"):
                 self._skip_history_clear_on_next_inspect = True
                 self._schedule_inspect()
                 return
-            self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
+            else:
+                self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
             cam = snap.get("camera")
             if isinstance(cam, dict) and self._vp_scene is not None:
                 self._vp_scene.quat = tuple(float(v) for v in cam["quat"])  # type: ignore[assignment]
@@ -1038,8 +1053,10 @@ class StateHistoryMixin:
             return
         snap = self._history.undo()
         if snap is not None:
+            self._edit_history_note = ""
             self._apply_undo_state(snap)
-            self._flash_status("Undo applied")
+            note = getattr(self, "_edit_history_note", "")
+            self._flash_status(f"Undo applied · {note}" if note else "Undo applied")
 
     def redo(self) -> None:
         if not self._history.can_redo:
@@ -1047,8 +1064,10 @@ class StateHistoryMixin:
             return
         snap = self._history.redo()
         if snap is not None:
+            self._edit_history_note = ""
             self._apply_undo_state(snap)
-            self._flash_status("Redo applied")
+            note = getattr(self, "_edit_history_note", "")
+            self._flash_status(f"Redo applied · {note}" if note else "Redo applied")
 
     def apply_figure_recipe(self, recipe: dict[str, Any], trigger_preview: bool = True) -> None:
         """Apply a saved figure recipe dictionary (``recipe_version == 1``) onto the Qt UI."""

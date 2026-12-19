@@ -30,9 +30,10 @@ from PySide6.QtGui import (
     QSurfaceFormat,
 )
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 from atmos_studio.core import compute_selection_measurement
+from atmos_studio.core.edit_tools import DRAG_EPSILON_A, axis_drag_distance, format_delta_readout, hit_test_gizmo
 from atmos_studio.core.isosurface import (
     DEFAULT_ISO_ALPHA,
     DEFAULT_ISO_NEG_COLOR,
@@ -195,10 +196,16 @@ def _append_cone_tris(
             poly_verts.append([vx, vy, vz, bnx, bny, bnz, rr, gg, bb, aa])
 
 
-# Left-button pointer tools (switched from the left ToolRail or V / M keys).
-VIEWPORT_TOOLS: tuple[str, ...] = ("select", "measure")
+# Left-button pointer tools (switched from the left ToolRail or V / M / G / B keys).
+VIEWPORT_TOOLS: tuple[str, ...] = ("select", "measure", "move", "build")
 # Pointer press shorter than this (in px) counts as a click rather than a drag.
 CLICK_DRAG_THRESHOLD_PX = 4.0
+# Move gizmo: on-screen arm length, grab tolerance, and muted axis colors (crimson, sage, slate blue).
+GIZMO_ARM_PX = 62.0
+GIZMO_HIT_TOLERANCE_PX = 7.0
+GIZMO_AXIS_COLORS: tuple[str, str, str] = ("#C46A6E", "#86AD7C", "#6F8FC4")
+# Fixed-atom markers are skipped above this many displayed atoms to keep the HUD cheap.
+FIXED_MARKER_LIMIT = 4000
 # Sphere instance layout: center(3) radius(1) rgba(4) metallic/roughness/selected/outline(4) iFinish(4)
 # iShaderMode(1).
 SPHERE_INSTANCE_FLOATS = 17
@@ -2006,6 +2013,8 @@ class _ViewportOverlay(QWidget):
             vp._ann_hit_rects = []
             vp._legend_hit_rect = None
             vp._colorbar_hit_rect = None
+            if not for_export:
+                self._paint_edit_layer(painter, vp, cw, ch, sc)
             return
 
         # 3. Atom labels + selection rings + measurement callout when showing live GL scene (or labels)
@@ -2103,8 +2112,223 @@ class _ViewportOverlay(QWidget):
             if include_active_pixmap and not for_export and vp._measurement_hud_text:
                 self._paint_measurement_hud(painter, vp, cw, ch, hud_dark_bg, sc)
 
+        if not for_export:
+            self._paint_edit_layer(painter, vp, cw, ch, sc)
+
         if not for_export and vp.box_select_rect is not None:
             self._paint_box_select(painter, vp.box_select_rect)
+
+    def _paint_edit_layer(self, painter: QPainter, vp: AtomicGLViewport, cw: int, ch: int, sc: float) -> None:
+        """Editing chrome: 1px seafoam frame, fixed-atom markers, and the Move gizmo with its Δ readout."""
+        scene = vp.scene
+        if vp.edit_frame_visible:
+            painter.save()
+            painter.setPen(QPen(QColor(PALETTE["accent"]), 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(0.5, 0.5, max(1.0, cw - 1.0), max(1.0, ch - 1.0)))
+            painter.restore()
+        if scene is None:
+            return
+        rect = vp.frame_rect()
+        if rect is None:
+            return
+        fx0, fy0, fw, fh = rect
+        n = len(scene.positions)
+        fixed = [i for i in vp.fixed_atom_indices if 0 <= i < n]
+        if fixed and scene.show_atoms and len(fixed) <= FIXED_MARKER_LIMIT:
+            self._paint_fixed_markers(painter, vp, scene, fixed, fx0, fy0, fw, fh, sc)
+        if vp.active_tool == "move" and vp.edit_gizmo is not None:
+            self._paint_move_gizmo(painter, vp, cw, ch, sc)
+        if vp.ghost_preview is not None:
+            self._paint_ghost_preview(painter, vp, scene, fx0, fy0, fw, fh, sc)
+
+    @staticmethod
+    def _paint_ghost_preview(
+        painter: QPainter,
+        vp: AtomicGLViewport,
+        scene: ViewportScene,
+        fx0: float,
+        fy0: float,
+        fw: float,
+        fh: float,
+        sc: float,
+    ) -> None:
+        """Staged agent edit: dashed rings for added atoms, crosses for deleted ones, arrows for moves."""
+        ghost = vp.ghost_preview
+        n = len(scene.positions)
+        accent = QColor(PALETTE["accent"])
+        danger = QColor(PALETTE["danger"])
+
+        def project(pt: Any) -> tuple[float, float, float] | None:
+            proj = scene.project_point_px(np.asarray(pt, dtype=np.float64), fw, fh, vp.res_w, vp.res_h)
+            if proj is None:
+                return None
+            return fx0 + proj[0], fy0 + proj[1], float(proj[2])
+
+        painter.save()
+        font = QFont("Segoe UI")
+        font.setPixelSize(max(9, round(10 * sc)))
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        # Deleted: red cross over the atom
+        painter.setPen(QPen(danger, max(1.4, 1.8 * sc), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        for i in ghost.deleted:
+            if not 0 <= i < n:
+                continue
+            p = project(scene.positions[i])
+            if p is None:
+                continue
+            half = max(3.0, min(9.0 * sc, float(scene.radii[i]) * p[2] * 0.6))
+            painter.drawLine(QPointF(p[0] - half, p[1] - half), QPointF(p[0] + half, p[1] + half))
+            painter.drawLine(QPointF(p[0] - half, p[1] + half), QPointF(p[0] + half, p[1] - half))
+        # Substituted: dashed ring with the new element
+        painter.setPen(QPen(accent, max(1.2, 1.5 * sc), Qt.PenStyle.DashLine))
+        for i, sym in ghost.swapped:
+            if not 0 <= i < n:
+                continue
+            p = project(scene.positions[i])
+            if p is None:
+                continue
+            r = max(5.0, float(scene.radii[i]) * p[2] + 2.0)
+            painter.drawEllipse(QPointF(p[0], p[1]), r, r)
+            painter.drawText(QRectF(p[0] + r * 0.7, p[1] - r - 12.0 * sc, 32.0 * sc, 14.0 * sc), Qt.AlignmentFlag.AlignLeft, sym)
+        # Moved: arrow from the current to the proposed position, dashed ring at the target
+        for start, end in ghost.moved:
+            a, b = project(start), project(end)
+            if a is None or b is None:
+                continue
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            length = float(np.hypot(dx, dy))
+            painter.setPen(QPen(accent, max(1.2, 1.5 * sc), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            if length >= 3.0:
+                ux, uy = dx / length, dy / length
+                head = min(8.0 * sc, length * 0.4)
+                painter.drawLine(QPointF(a[0], a[1]), QPointF(b[0], b[1]))
+                painter.drawLine(QPointF(b[0], b[1]), QPointF(b[0] - ux * head - uy * head * 0.5, b[1] - uy * head + ux * head * 0.5))
+                painter.drawLine(QPointF(b[0], b[1]), QPointF(b[0] - ux * head + uy * head * 0.5, b[1] - uy * head - ux * head * 0.5))
+            painter.setPen(QPen(accent, max(1.0, 1.2 * sc), Qt.PenStyle.DashLine))
+            painter.drawEllipse(QPointF(b[0], b[1]), max(4.0, 0.7 * b[2]), max(4.0, 0.7 * b[2]))
+        # Added: dashed seafoam ring sized like the element, labelled
+        painter.setPen(QPen(accent, max(1.4, 1.8 * sc), Qt.PenStyle.DashLine))
+        radii = vp.ghost_added_radii
+        for k, (pos, sym) in enumerate(ghost.added):
+            p = project(pos)
+            if p is None:
+                continue
+            r = max(5.0, (radii[k] if k < len(radii) else 0.5) * p[2])
+            painter.drawEllipse(QPointF(p[0], p[1]), r, r)
+            painter.drawText(QRectF(p[0] - 16.0 * sc, p[1] - 7.0 * sc, 32.0 * sc, 14.0 * sc), Qt.AlignmentFlag.AlignCenter, sym)
+        painter.restore()
+
+    @staticmethod
+    def _paint_fixed_markers(
+        painter: QPainter,
+        vp: AtomicGLViewport,
+        scene: ViewportScene,
+        indices: list[int],
+        fx0: float,
+        fy0: float,
+        fw: float,
+        fh: float,
+        sc: float,
+    ) -> None:
+        """A small slate anchor bar under each fixed atom: frozen, but quieter than the selection ring."""
+        painter.save()
+        bar = QColor(PALETTE["text_muted"])
+        pen = QPen(bar, max(1.2, 1.4 * sc), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        alphas = getattr(scene, "atom_alphas", None)
+        has_alphas = alphas is not None and len(alphas) == len(scene.positions)
+        for i in indices:
+            if has_alphas and float(alphas[i]) <= 0.005:
+                continue
+            proj = scene.project_point_px(scene.positions[i], fw, fh, vp.res_w, vp.res_h)
+            if proj is None:
+                continue
+            r_px = float(scene.radii[i]) * float(proj[2])
+            if r_px < 3.0:  # atoms smaller than a few px get no marker
+                continue
+            sx, sy = fx0 + proj[0], fy0 + proj[1]
+            half = min(7.0 * sc, max(3.0, r_px * 0.55))
+            y = sy + r_px * 0.62
+            painter.drawLine(QPointF(sx - half, y), QPointF(sx + half, y))
+            tick = half * 0.45
+            for k in (-1.0, 0.0, 1.0):
+                x = sx + k * half * 0.8
+                painter.drawLine(QPointF(x, y), QPointF(x - tick * 0.6, y + tick))
+        painter.restore()
+
+    @staticmethod
+    def _paint_move_gizmo(painter: QPainter, vp: AtomicGLViewport, cw: int, ch: int, sc: float) -> None:
+        geo = vp.gizmo_screen_geometry()
+        gz = vp.edit_gizmo
+        if geo is None or gz is None:
+            return
+        origin, tips, _vecs = geo
+        active = vp._gizmo_drag_axis if vp._gizmo_drag_axis is not None else vp._gizmo_hover_axis
+        painter.save()
+        o = QPointF(float(origin[0]), float(origin[1]))
+        # Back-to-front by screen length so foreshortened axes do not cover the long ones
+        order = sorted(range(3), key=lambda k: float(np.linalg.norm(tips[k] - origin)))
+        font = QFont("Segoe UI")
+        font.setPixelSize(max(10, round(11 * sc)))
+        font.setBold(True)
+        painter.setFont(font)
+        for k in order:
+            tip = QPointF(float(tips[k][0]), float(tips[k][1]))
+            vec = tips[k] - origin
+            length = float(np.linalg.norm(vec))
+            if length < 4.0:
+                continue
+            col = QColor(GIZMO_AXIS_COLORS[k])
+            hot = active == k
+            if hot:
+                col = col.lighter(135)
+            elif active is not None:
+                col.setAlpha(150)
+            width = (3.0 if hot else 2.2) * sc
+            painter.setPen(QPen(col, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            ux, uy = vec[0] / length, vec[1] / length
+            head = min(11.0 * sc, length * 0.35)
+            base = QPointF(tip.x() - ux * head, tip.y() - uy * head)
+            painter.drawLine(o, base)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(col)
+            half_w = head * 0.42
+            painter.drawPolygon(
+                QPolygonF(
+                    [
+                        tip,
+                        QPointF(base.x() - uy * half_w, base.y() + ux * half_w),
+                        QPointF(base.x() + uy * half_w, base.y() - ux * half_w),
+                    ]
+                )
+            )
+            painter.setPen(col)
+            lx, ly = tip.x() + ux * 9.0 * sc, tip.y() + uy * 9.0 * sc
+            painter.drawText(QRectF(lx - 10.0 * sc, ly - 8.0 * sc, 20.0 * sc, 16.0 * sc), Qt.AlignmentFlag.AlignCenter, gz["labels"][k])
+        painter.setPen(QPen(QColor(PALETTE["text"]), 1.2 * sc))
+        painter.setBrush(QColor(PALETTE["panel"]))
+        painter.drawEllipse(o, 3.4 * sc, 3.4 * sc)
+
+        if vp.edit_readout:
+            fm = QFontMetricsF(font)
+            text_w = fm.horizontalAdvance(vp.edit_readout)
+            pad_x, h = 8.0 * sc, 20.0 * sc
+            chip_w = text_w + 2 * pad_x
+            cx = max(4.0, min(max(4.0, cw - chip_w - 4.0), o.x() + 12.0 * sc))
+            cy = max(4.0, min(max(4.0, ch - h - 4.0), o.y() + 12.0 * sc))
+            chip = QRectF(cx, cy, chip_w, h)
+            bg = QColor(PALETTE["card"])
+            bg.setAlpha(236)
+            painter.setPen(QPen(QColor(PALETTE["border_strong"]), 1.0))
+            painter.setBrush(bg)
+            painter.drawRoundedRect(chip, 6.0 * sc, 6.0 * sc)
+            painter.setPen(QColor(PALETTE["text"]))
+            painter.drawText(chip, Qt.AlignmentFlag.AlignCenter, vp.edit_readout)
+        painter.restore()
 
     @staticmethod
     def _paint_colorbar(
@@ -2838,6 +3062,14 @@ class AtomicGLViewport(QOpenGLWidget):
     empty_clicked = Signal()
     box_selected = Signal(list)
     interaction_started = Signal()
+    # Move tool: Cartesian translation (np.ndarray, Å) of a finished gizmo drag
+    gizmo_drag_finished = Signal(object)
+    # Gizmo drag began (camera untouched) / ended without a commit (cancelled or below epsilon)
+    gizmo_drag_started = Signal()
+    gizmo_drag_aborted = Signal()
+    # Build tool: (atom index or -1 for empty space, widget x, widget y) of a single click
+    build_clicked = Signal(int, float, float)
+    build_double_clicked = Signal(int)
 
     def __init__(self, parent: QWidget | None = None, emblem_mode: bool = False) -> None:
         super().__init__(parent)
@@ -3030,6 +3262,25 @@ class AtomicGLViewport(QOpenGLWidget):
         self._measurement_hud_text: str = ""
         self._measurement_hud_rect: QRectF | None = None
 
+        # Editing layer (G Move / B Build): seafoam frame, fixed-atom markers, translate gizmo
+        self.edit_frame_visible: bool = False
+        self.fixed_atom_indices: list[int] = []
+        self.edit_gizmo: dict[str, Any] | None = None
+        self.edit_preview_indices: list[int] = []
+        self.edit_readout: str = ""
+        self._gizmo_hover_axis: int | None = None
+        self._gizmo_drag_axis: int | None = None
+        self._gizmo_screen_vec: np.ndarray = np.zeros(2)
+        self._gizmo_drag_delta: np.ndarray = np.zeros(3)
+        self._gizmo_base_positions: np.ndarray | None = None
+        self._pending_build_click: tuple[int, float, float] | None = None
+        self._build_click_timer = QTimer(self)
+        self._build_click_timer.setSingleShot(True)
+        self._build_click_timer.timeout.connect(self._flush_pending_build_click)
+        # Staged agent edit (core.edit_proposal.GhostGeometry) drawn until Accept/Reject
+        self.ghost_preview: Any = None
+        self.ghost_added_radii: list[float] = []
+
         self._hovered_atom_idx: int | None = None
         self._hover_pending_pos: QPointF | None = None
         self._last_hover_chip_text: str = ""
@@ -3058,6 +3309,19 @@ class AtomicGLViewport(QOpenGLWidget):
         self.ui_scale = round(max(0.85, min(1.25, s)), 2)
         self._overlay.update()
 
+    def set_ghost_preview(self, ghost: Any, added_radii: list[float] | None = None) -> None:
+        """Draw a staged edit (``GhostGeometry``) over the scene; ``added_radii`` in Å per added atom."""
+        self.ghost_preview = ghost
+        self.ghost_added_radii = [float(r) for r in (added_radii or [])]
+        self._overlay.update()
+
+    def clear_ghost_preview(self) -> None:
+        if self.ghost_preview is None:
+            return
+        self.ghost_preview = None
+        self.ghost_added_radii = []
+        self._overlay.update()
+
     def cancel_box_select(self) -> bool:
         """Abort any active Shift+drag box selection and clear its marquee rectangle."""
         was_active = self._drag_mode == "box" or self.box_select_rect is not None
@@ -3072,17 +3336,221 @@ class AtomicGLViewport(QOpenGLWidget):
         return True
 
     def set_active_tool(self, tool: str) -> None:
-        """Switch the left-button pointer tool (``"select"`` or ``"measure"``); independent of inspector tabs."""
+        """Switch the left-button pointer tool (one of ``VIEWPORT_TOOLS``); independent of inspector tabs."""
         norm = str(tool or "").strip().lower()
         if norm not in VIEWPORT_TOOLS:
             norm = "select"
+        if norm != self.active_tool:
+            self.cancel_gizmo_drag()
+            self.cancel_pending_build_click()
         self.active_tool = norm
         self._colorbar_hover = False
+        self._gizmo_hover_axis = None
         self.setCursor(self._tool_cursor())
         self.cancel_box_select()
+        self._overlay.update()
 
     def _tool_cursor(self) -> Qt.CursorShape:
-        return Qt.CursorShape.CrossCursor if self.active_tool == "measure" else Qt.CursorShape.ArrowCursor
+        if self.active_tool in ("measure", "build"):
+            return Qt.CursorShape.CrossCursor
+        if self.active_tool == "move" and self._gizmo_hover_axis is not None:
+            return Qt.CursorShape.SizeAllCursor
+        return Qt.CursorShape.ArrowCursor
+
+    # ---- editing layer (G Move / B Build) ----
+
+    def set_edit_layer(self, *, frame_visible: bool, fixed_indices: list[int] | None = None) -> None:
+        """Seafoam editing frame and the displayed atoms drawn with a fixed-constraint marker."""
+        fixed = list(fixed_indices or [])
+        if frame_visible == self.edit_frame_visible and fixed == self.fixed_atom_indices:
+            return
+        self.edit_frame_visible = bool(frame_visible)
+        self.fixed_atom_indices = fixed
+        self._overlay.update()
+
+    def set_edit_gizmo(
+        self,
+        center: Any,
+        axes: Any,
+        labels: tuple[str, str, str],
+        *,
+        preview_indices: list[int] | None = None,
+        lattice_lengths: Any = None,
+    ) -> None:
+        """Show the translate gizmo at ``center`` with unit ``axes`` rows (ignored during a drag)."""
+        if self._gizmo_drag_axis is not None:
+            return
+        self.edit_gizmo = {
+            "center": np.asarray(center, dtype=np.float64).reshape(3),
+            "axes": np.asarray(axes, dtype=np.float64).reshape(3, 3),
+            "labels": tuple(labels),
+            "lattice_lengths": None if lattice_lengths is None else [float(v) for v in lattice_lengths],
+        }
+        self.edit_preview_indices = list(preview_indices or [])
+        self._overlay.update()
+
+    def clear_edit_gizmo(self) -> None:
+        if self._gizmo_drag_axis is not None:
+            self.cancel_gizmo_drag()
+        if self.edit_gizmo is None and self._gizmo_hover_axis is None:
+            return
+        self.edit_gizmo = None
+        self.edit_preview_indices = []
+        self._gizmo_hover_axis = None
+        self.setCursor(self._tool_cursor())
+        self._overlay.update()
+
+    @property
+    def gizmo_dragging(self) -> bool:
+        return self._gizmo_drag_axis is not None
+
+    def gizmo_screen_geometry(self) -> tuple[np.ndarray, list[np.ndarray], list[np.ndarray]] | None:
+        """``(origin_px, tips_px, px_per_Å vectors)`` of the gizmo in widget coordinates, or ``None``."""
+        gz = self.edit_gizmo
+        if gz is None or self.scene is None:
+            return None
+        rect = self.frame_rect()
+        if rect is None:
+            return None
+        fx0, fy0, fw, fh = rect
+        center = gz["center"] + self._gizmo_drag_delta
+        proj = self.scene.project_point_px(center, fw, fh, self.res_w, self.res_h)
+        if proj is None or proj[2] <= 1e-9:
+            return None
+        sc = max(0.85, min(1.25, float(self.ui_scale)))
+        length_a = GIZMO_ARM_PX * sc / float(proj[2])
+        origin = np.array([fx0 + proj[0], fy0 + proj[1]])
+        tips: list[np.ndarray] = []
+        vecs: list[np.ndarray] = []
+        for axis in gz["axes"]:
+            tp = self.scene.project_point_px(center + axis * length_a, fw, fh, self.res_w, self.res_h)
+            tip = origin.copy() if tp is None else np.array([fx0 + tp[0], fy0 + tp[1]])
+            tips.append(tip)
+            vecs.append((tip - origin) / max(length_a, 1e-9))
+        return origin, tips, vecs
+
+    def gizmo_axis_at(self, x: float, y: float) -> int | None:
+        geo = self.gizmo_screen_geometry()
+        if geo is None:
+            return None
+        origin, tips, _vecs = geo
+        sc = max(0.85, min(1.25, float(self.ui_scale)))
+        return hit_test_gizmo((x, y), origin, tips, GIZMO_HIT_TOLERANCE_PX * sc)
+
+    def _set_gizmo_hover(self, axis: int | None) -> None:
+        if axis == self._gizmo_hover_axis:
+            return
+        self._gizmo_hover_axis = axis
+        self.setCursor(self._tool_cursor())
+        self._overlay.update()
+
+    def _begin_gizmo_drag(self, axis: int, pos: QPointF) -> bool:
+        geo = self.gizmo_screen_geometry()
+        if geo is None or self.scene is None:
+            return False
+        self._clear_hover()
+        self.clear_blender_preview()
+        self._gizmo_drag_axis = int(axis)
+        self._gizmo_screen_vec = np.asarray(geo[2][axis], dtype=np.float64)
+        self._gizmo_drag_delta = np.zeros(3)
+        self._gizmo_base_positions = np.array(self.scene.positions, dtype=np.float64, copy=True)
+        self._dragging = True
+        self._drag_mode = "gizmo"
+        self._cam_drag_started = False
+        self._press_pos = pos
+        self._last_pos = pos
+        self._total_drag_px = 0.0
+        self._interacting = True
+        self.edit_readout = ""
+        # Not interaction_started: that handler re-derives a PERSP camera location, which would move
+        # the projection the cached screen vector was measured in.
+        self.gizmo_drag_started.emit()
+        return True
+
+    def _update_gizmo_drag(self, pos: QPointF, mods: Any) -> None:
+        gz = self.edit_gizmo
+        axis = self._gizmo_drag_axis
+        base = self._gizmo_base_positions
+        if gz is None or axis is None or base is None or self.scene is None:
+            return
+        dist = axis_drag_distance((pos.x() - self._press_pos.x(), pos.y() - self._press_pos.y()), self._gizmo_screen_vec)
+        if mods & Qt.KeyboardModifier.ControlModifier:
+            dist = round(dist * 10.0) / 10.0  # Ctrl snaps to 0.1 Å
+        self._gizmo_drag_delta = gz["axes"][axis] * dist
+        idx = [i for i in self.edit_preview_indices if 0 <= i < len(base)]
+        if len(base) == len(self.scene.positions) and idx:
+            moved = base.copy()
+            moved[idx] += self._gizmo_drag_delta
+            self.scene.update_frame_positions(moved)
+            self.mark_dirty(atoms=True, bonds=True)
+        lengths = gz.get("lattice_lengths")
+        self.edit_readout = format_delta_readout(
+            dist, gz["labels"][axis], lattice_length=None if lengths is None else lengths[axis]
+        )
+        self.update()
+        self._overlay.update()
+
+    def _restore_gizmo_preview(self) -> None:
+        base = self._gizmo_base_positions
+        if base is not None and self.scene is not None and len(base) == len(self.scene.positions):
+            self.scene.update_frame_positions(base)
+            self.mark_dirty(atoms=True, bonds=True)
+        self._gizmo_base_positions = None
+        self._gizmo_drag_axis = None
+        self._gizmo_drag_delta = np.zeros(3)
+        self.edit_readout = ""
+
+    def cancel_gizmo_drag(self) -> bool:
+        """Abort a gizmo drag and put the previewed atoms back; True when a drag was active."""
+        if self._gizmo_drag_axis is None:
+            return False
+        self._restore_gizmo_preview()
+        if self._drag_mode == "gizmo":
+            self._dragging = False
+            self._drag_mode = None
+        self._interacting = False
+        self.update()
+        self._overlay.update()
+        self.gizmo_drag_aborted.emit()
+        return True
+
+    def _finish_gizmo_drag(self) -> None:
+        delta = np.array(self._gizmo_drag_delta, dtype=np.float64)
+        self._restore_gizmo_preview()
+        self.update()
+        self._overlay.update()
+        if float(np.linalg.norm(delta)) > DRAG_EPSILON_A:
+            self.gizmo_drag_finished.emit(delta)
+        else:
+            self.gizmo_drag_aborted.emit()
+
+    def _queue_build_click(self, idx: int | None, x: float, y: float) -> None:
+        """Hold a Build click for one double-click interval so a double-click can substitute instead."""
+        new_idx = -1 if idx is None else int(idx)
+        prev = self._pending_build_click
+        if prev is not None:
+            prev_idx, px, py = prev
+            drag_d = max(4.0, float(QApplication.startDragDistance()))
+            if prev_idx != new_idx or math.hypot(float(x) - px, float(y) - py) > drag_d:
+                self._flush_pending_build_click()
+        self._pending_build_click = (new_idx, float(x), float(y))
+        self._build_click_timer.start(max(120, int(QApplication.doubleClickInterval())))
+
+    def cancel_pending_build_click(self) -> bool:
+        self._build_click_timer.stop()
+        had = self._pending_build_click is not None
+        self._pending_build_click = None
+        return had
+
+    def _flush_pending_build_click(self) -> bool:
+        """Emit the held Build click now (timer timeout; tests call it directly)."""
+        self._build_click_timer.stop()
+        pending = self._pending_build_click
+        self._pending_build_click = None
+        if pending is None:
+            return False
+        self.build_clicked.emit(*pending)
+        return True
 
     def _colorbar_hit(self, pos: QPointF) -> bool:
         """True when ``pos`` lies on the painted ``color_by`` colorbar card."""
@@ -3183,6 +3651,7 @@ class AtomicGLViewport(QOpenGLWidget):
         material_finish: str = "studio",
         backdrop_mode: str | None = None,
     ) -> None:
+        self.cancel_pending_build_click()
         self.scene = scene
         self.res_w = max(16, int(res_w))
         self.res_h = max(16, int(res_h))
@@ -5131,6 +5600,14 @@ class AtomicGLViewport(QOpenGLWidget):
             return
         pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
         btn = event.button()
+        if self._gizmo_drag_axis is not None:
+            if btn == Qt.MouseButton.RightButton:
+                self._suppress_context_menu = True
+                self.cancel_gizmo_drag()
+            event.accept()  # a gizmo drag owns the pointer until released or cancelled
+            return
+        if btn in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+            self.cancel_pending_build_click()
         if btn == Qt.MouseButton.RightButton:
             self._suppress_context_menu = False
 
@@ -5190,6 +5667,13 @@ class AtomicGLViewport(QOpenGLWidget):
                     self._last_pos = pos
                     self._total_drag_px = 0.0
                     return
+            if (
+                self.active_tool == "move"
+                and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
+            ):
+                gz_axis = self.gizmo_axis_at(pos.x(), pos.y())
+                if gz_axis is not None and self._begin_gizmo_drag(gz_axis, pos):
+                    return
 
         # Defer clearing Blender review preview until drag exceeds click threshold (4px),
         # so atom picking and right-click context menus preserve the active review state.
@@ -5215,6 +5699,8 @@ class AtomicGLViewport(QOpenGLWidget):
             if not self.emblem_mode and self.scene is not None:
                 hover_pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
                 self._set_colorbar_hover(self._colorbar_hit(hover_pos))
+                if self.active_tool == "move" and self.edit_gizmo is not None:
+                    self._set_gizmo_hover(self.gizmo_axis_at(hover_pos.x(), hover_pos.y()))
             if (
                 self._interacting
                 or self.emblem_mode
@@ -5234,6 +5720,10 @@ class AtomicGLViewport(QOpenGLWidget):
         self._last_pos = pos
         self._total_drag_px += math.hypot(dx, dy)
         if dx == 0.0 and dy == 0.0:
+            return
+
+        if self._drag_mode == "gizmo":
+            self._update_gizmo_drag(pos, event.modifiers())
             return
 
         if self._drag_mode == "annotation":
@@ -5300,6 +5790,7 @@ class AtomicGLViewport(QOpenGLWidget):
         if not self._cam_drag_started:
             if self._total_drag_px < CLICK_DRAG_THRESHOLD_PX:
                 return
+            self.cancel_pending_build_click()
             self._cam_drag_started = True
             self._clear_hover()
             self.clear_blender_preview()
@@ -5324,6 +5815,14 @@ class AtomicGLViewport(QOpenGLWidget):
         if not self._dragging:
             return
         pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
+        if self._drag_mode == "gizmo":
+            if event.button() != Qt.MouseButton.LeftButton:
+                return  # another button let go mid-drag; the left button still owns the gizmo
+            self._dragging = False
+            self._drag_mode = None
+            self._interacting = False
+            self._finish_gizmo_drag()
+            return
         was_axes = self._drag_mode == "axes"
         was_legend = self._drag_mode == "legend"
         was_colorbar = self._drag_mode == "colorbar"
@@ -5391,6 +5890,11 @@ class AtomicGLViewport(QOpenGLWidget):
         if was_click:
             mods = event.modifiers()
             idx = self.pick_atom(pos.x(), pos.y())
+            if self.active_tool == "build" and not (
+                mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            ):
+                self._queue_build_click(idx, pos.x(), pos.y())
+                return
             if idx is None:
                 if not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)):
                     self.empty_clicked.emit()
@@ -5437,7 +5941,26 @@ class AtomicGLViewport(QOpenGLWidget):
         )
 
     def mouseDoubleClickEvent(self, event: Any) -> None:
-        """Select-tool double-click on an atom selects its bonded fragment; otherwise behaves like a press."""
+        """Select-tool double-click on an atom selects its bonded fragment; Build-tool double-click on an
+        atom substitutes it; otherwise behaves like a press."""
+        if (
+            not self.emblem_mode
+            and self.scene is not None
+            and event.button() == Qt.MouseButton.LeftButton
+            and self.active_tool == "build"
+            and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
+        ):
+            # The first click of the pair is still held; a double-click replaces it
+            self.cancel_pending_build_click()
+            pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
+            idx = self.pick_atom(pos.x(), pos.y())
+            if idx is not None:
+                self._clear_hover()
+                self._dragging = False
+                self._drag_mode = None
+                self.build_double_clicked.emit(idx)
+                event.accept()
+                return
         if (
             not self.emblem_mode
             and self.scene is not None
@@ -5473,11 +5996,16 @@ class AtomicGLViewport(QOpenGLWidget):
         self._clear_hover()
         if not self._dragging:
             self._set_colorbar_hover(False)
+            self._set_gizmo_hover(None)
         super().leaveEvent(event)
 
     def wheelEvent(self, event: Any) -> None:
         if self.emblem_mode or self.scene is None:
             return
+        if self._gizmo_drag_axis is not None:
+            event.accept()
+            return
+        self.cancel_pending_build_click()
         delta = event.angleDelta().y() if hasattr(event, "angleDelta") else 0
         if delta == 0:
             return
