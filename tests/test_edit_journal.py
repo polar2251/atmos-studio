@@ -96,7 +96,7 @@ class TestImportsAndOps(unittest.TestCase):
     def test_edit_op_validation_and_json_round_trip(self) -> None:
         from atmos_studio.core.edit_journal import EDIT_KINDS, EditOp, edit_ops_from_dicts, edit_ops_to_dicts
 
-        self.assertEqual(len(EDIT_KINDS), 10)
+        self.assertEqual(len(EDIT_KINDS), 13)
         op = EditOp(id="op_1", kind="make_supercell", params={"reps": [2, 2, 1]})
         self.assertEqual(op.params["matrix"], [[2, 0, 0], [0, 2, 0], [0, 0, 1]])
         self.assertIsNone(op.params["first_uid"])

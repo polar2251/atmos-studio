@@ -23,6 +23,7 @@ from atmos_studio.core.edit_journal import (
     diagnose_edit,
     require_single_frame,
 )
+from atmos_studio.core.molecular_builder import BUILDER_ACTIONS, expand_builder_op
 
 EDIT_ACTION = "edit_structure"
 MOVE_EPSILON_A = 1e-4  # Å; smaller displacements do not count as a move
@@ -34,7 +35,7 @@ _KIND_ALIASES = {"supercell": "make_supercell", "cleave": "cleave_surface", "vac
 def _edit_kind(value: Any) -> str | None:
     kind = str(value or "").strip().lower()
     kind = _KIND_ALIASES.get(kind, kind)
-    return kind if kind in EDIT_KINDS else None
+    return kind if kind in EDIT_KINDS or kind in BUILDER_ACTIONS else None
 
 
 def is_structure_edit_action(act: Any) -> bool:
@@ -62,7 +63,8 @@ def split_structure_edit_actions(
     def take(item: Mapping[str, Any], where: str) -> None:
         kind = _edit_kind(item.get("kind") or item.get("action"))
         if kind is None:
-            raise ValueError(f"{where}: unknown edit kind {item.get('kind')!r}; expected one of {', '.join(EDIT_KINDS)}")
+            expected = ", ".join((*EDIT_KINDS, *BUILDER_ACTIONS))
+            raise ValueError(f"{where}: unknown edit kind {item.get('kind')!r}; expected one of {expected}")
         params = item.get("params")
         if params is None:
             params = {k: v for k, v in item.items() if k not in ("action", "kind", "id")}
@@ -158,11 +160,14 @@ def propose_edits(
     ops: Sequence[Mapping[str, Any]],
     *,
     n_frames: int = 1,
+    bond_rules: Any = None,
 ) -> EditProposal:
     """Apply ``ops`` in order to a copy of ``unit`` and diff the outcome against it.
 
-    Raises ``ValueError`` (naming the failing op) for multi-frame documents, empty requests or
-    invalid params; ``unit`` is never modified.
+    Builder shorthands (``graft_fragment``, ``set_distance``, ``cap_hydrogens`` without positions, ...)
+    are planned against the structure as it stands at that op and recorded as the journal op they
+    expand to. Raises ``ValueError`` (naming the failing op) for multi-frame documents, empty
+    requests or invalid params; ``unit`` is never modified.
     """
     require_single_frame(n_frames)
     if not ops:
@@ -173,8 +178,12 @@ def propose_edits(
     for k, raw in enumerate(ops):
         kind = str(raw.get("kind") or "")
         try:
-            params = _resolve_indices(current, dict(raw.get("params") or {}))
-            res = apply_edit_op(current, EditOp(id=f"proposal_{k + 1}", kind=kind, params=params), diagnose=False)
+            params = dict(raw.get("params") or {})
+            op_kind = kind
+            if kind in BUILDER_ACTIONS or (kind == "cap_hydrogens" and params.get("positions") is None):
+                op_kind, params = expand_builder_op(current, kind, params, bond_rules=bond_rules)
+            params = _resolve_indices(current, params)
+            res = apply_edit_op(current, EditOp(id=f"proposal_{k + 1}", kind=op_kind, params=params), diagnose=False)
         except ValueError as exc:
             raise ValueError(f"edit {k + 1} ({kind or '?'}): {exc}") from exc
         current = res.structure

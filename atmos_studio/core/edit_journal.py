@@ -16,8 +16,12 @@ Conventions
     ``Selective dynamics`` ``F`` flag, ASE ``FixScaled`` mask); ``[True, True, True]`` is ``FixAtoms``.
     Without a cell the flags refer to x/y/z. The key is absent when no atom is fixed.
 Lineage kinds
-    ``1:1`` same atoms, ``1:0`` atoms removed, ``0:1`` atoms added, ``1:k`` atoms copied into new
-    atoms (``make_supercell``, ``cleave_surface``), ``k:1`` atoms merged (reserved).
+    ``1:1`` same atoms, ``1:0`` atoms removed, ``0:1`` atoms added, ``0:k`` a batch of atoms added
+    (``add_fragment``, ``cap_hydrogens``), ``1:k`` atoms copied into new atoms (``make_supercell``,
+    ``cleave_surface``), ``k:1`` atoms merged (reserved).
+Builder ops
+    ``add_fragment``, ``cap_hydrogens`` and ``set_positions`` store explicit Cartesian coordinates
+    planned by :mod:`atmos_studio.core.molecular_builder`, so replay and undo never re-run a planner.
 
 Structure dicts are never modified in place: every edit returns a new dict that shares unchanged
 rows with its input, so callers must treat structure dicts and their rows as read-only.
@@ -33,6 +37,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 import inspect
+import json
 import math
 from typing import Any, Callable, Mapping, NamedTuple, Sequence
 
@@ -60,6 +65,9 @@ EDIT_LINEAGE: dict[str, str] = {
     "make_supercell": "1:k",
     "cleave_surface": "1:k",
     "transform_cell": "1:1",
+    "add_fragment": "0:k",
+    "cap_hydrogens": "0:k",
+    "set_positions": "1:1",
 }
 EDIT_KINDS: tuple[str, ...] = tuple(EDIT_LINEAGE)
 TRANSFORM_CELL_MODES: tuple[str, ...] = ("center", "wrap", "niggli", "scale", "set_cell")
@@ -391,6 +399,40 @@ def _cell_matrix(value: Any, where: str) -> list[list[float]]:
     return out
 
 
+def _vec3_list(value: Any, where: str) -> list[list[float]]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple, np.ndarray)) or len(value) == 0:
+        raise _fail(where, f"must be a non-empty list of [x, y, z] positions, got {value!r}")
+    return [_vec3(v, f"{where}[{k}]") for k, v in enumerate(value)]
+
+
+def _element_list(value: Any, where: str) -> list[str]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple, np.ndarray)) or len(value) == 0:
+        raise _fail(where, f"must be a non-empty list of element symbols, got {value!r}")
+    return [_element(v, f"{where}[{k}]") for k, v in enumerate(value)]
+
+
+def _line(value: Any, where: str) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise _fail(where, "must be a single line")
+    return text or None
+
+
+def _metadata(value: Any, where: str) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise _fail(where, f"must be an object, got {value!r}")
+    out = _json_copy(value)
+    try:
+        json.dumps(out, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise _fail(where, f"must hold JSON values only ({exc})") from exc
+    return out
+
+
 def _known(params: Mapping[str, Any], allowed: set[str], where: str) -> None:
     unknown = sorted(set(params) - allowed)
     if unknown:
@@ -503,6 +545,64 @@ def normalize_edit_params(kind: str, params: Mapping[str, Any] | None) -> dict[s
         elif mode == "set_cell":
             out["cell"] = _cell_matrix(p.get("cell"), f"{w}.cell")
         return out
+    if kind == "add_fragment":
+        _known(p, {"symbols", "positions", "replace_uid", "formal_charge", "spin_multiplicity", "fragment_key", "label", "first_uid"}, w)
+        symbols = _element_list(p.get("symbols"), f"{w}.symbols")
+        positions = _vec3_list(p.get("positions"), f"{w}.positions")
+        if len(positions) != len(symbols):
+            raise _fail(w, f"has {len(symbols)} symbols but {len(positions)} positions")
+        spin = _int(p.get("spin_multiplicity", 1), f"{w}.spin_multiplicity")
+        if spin < 1:
+            raise _fail(f"{w}.spin_multiplicity", f"must be >= 1, got {spin}")
+        return {
+            "symbols": symbols,
+            "positions": positions,
+            "replace_uid": _optional_uid(p.get("replace_uid"), f"{w}.replace_uid"),
+            "formal_charge": _int(p.get("formal_charge", 0), f"{w}.formal_charge"),
+            "spin_multiplicity": spin,
+            "fragment_key": _line(p.get("fragment_key"), f"{w}.fragment_key"),
+            "label": _line(p.get("label"), f"{w}.label"),
+            "first_uid": _optional_uid(p.get("first_uid"), f"{w}.first_uid"),
+        }
+    if kind == "cap_hydrogens":
+        _known(p, {"positions", "parent_uids", "first_uid"}, w)
+        positions = _vec3_list(p.get("positions"), f"{w}.positions")
+        parents = p.get("parent_uids")
+        if isinstance(parents, (str, bytes)) or not isinstance(parents, (list, tuple, np.ndarray)) or len(parents) != len(positions):
+            raise _fail(f"{w}.parent_uids", f"must list one parent uid per hydrogen ({len(positions)}), got {parents!r}")
+        p_uids = []
+        for k, v in enumerate(parents):
+            uid = _int(v, f"{w}.parent_uids[{k}]")
+            if uid < 0:
+                raise _fail(f"{w}.parent_uids[{k}]", f"uid must be >= 0, got {uid}")
+            p_uids.append(uid)
+        return {
+            "positions": positions,
+            "parent_uids": p_uids,
+            "first_uid": _optional_uid(p.get("first_uid"), f"{w}.first_uid"),
+        }
+    if kind == "set_positions":
+        _known(p, {"uids", "positions", "source", "metadata"}, w)
+        raw_pos = p.get("positions")
+        raw_uids = p.get("uids")
+        if isinstance(raw_pos, Mapping):
+            if raw_uids is not None:
+                raise _fail(w, "give either {uid: [x, y, z]} positions or uids + positions, not both")
+            try:
+                raw_uids = [int(k) if isinstance(k, str) else k for k in raw_pos]
+            except ValueError as exc:
+                raise _fail(f"{w}.positions", f"keys must be atom uids, got {list(raw_pos)!r}") from exc
+            raw_pos = list(raw_pos.values())
+        uids = _uid_list(raw_uids, f"{w}.uids")
+        positions = _vec3_list(raw_pos, f"{w}.positions")
+        if len(positions) != len(uids) or (isinstance(raw_uids, (list, tuple, np.ndarray)) and len(raw_uids) != len(uids)):
+            raise _fail(w, f"needs one position per distinct uid, got {len(positions)} position(s) for uids {raw_uids!r}")
+        return {
+            "uids": uids,
+            "positions": positions,
+            "source": _line(p.get("source"), f"{w}.source") or "manual",
+            "metadata": _metadata(p.get("metadata"), f"{w}.metadata"),
+        }
     raise ValueError(f"Unknown edit kind {kind!r}; expected one of {', '.join(EDIT_KINDS)}")
 
 
@@ -949,35 +1049,52 @@ def _edit_substitute(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
     return _Outcome(out, _lineage("1:1", mapping=[(u, u) for u in uids]), p, head, "patch", idx, [], idx)
 
 
+def _first_free_uid(s: Mapping[str, Any], requested: int | None, where: str) -> int:
+    free = next_uid(s)
+    if requested is None:
+        return free
+    if requested < free:
+        raise ValueError(f"{where} {requested} would reuse uids (next free uid is {free})")
+    return int(requested)
+
+
+def _append_atoms(
+    s: dict[str, Any],
+    symbols: Sequence[str],
+    positions: Any,
+    uids: Sequence[int],
+    fixed: Sequence[Sequence[bool]] | None = None,
+) -> dict[str, Any]:
+    """``s`` with atoms appended; per-atom columns the caller does not set get their default rows."""
+    n, k = _n_atoms(s), len(symbols)
+    masks = [list(m) for m in fixed] if fixed is not None else [[False, False, False] for _ in range(k)]
+    explicit: dict[FieldPath, list[Any]] = {
+        ("symbols",): list(symbols),
+        ("positions",): _rows3(positions),
+        ("uids",): [int(u) for u in uids],
+        ("image_shifts",): [[0, 0, 0] for _ in range(k)],
+        ("fixed_axes",): masks,
+    }
+    fields = _field_map(s)
+    out = dict(s)
+    for path, col in fields.items():
+        rows = explicit[path] if path in explicit else [_default_row(path, col) for _ in range(k)]
+        _set_path(out, path, col + rows)
+    if ("fixed_axes",) not in fields and any(any(m) for m in masks):
+        out["fixed_axes"] = [[False, False, False] for _ in range(n)] + masks
+    out["next_uid"] = max(next_uid(s), max(int(u) for u in uids) + 1)
+    return out
+
+
 def _edit_add(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
     n = _n_atoms(s)
     pos = np.asarray(p["position"], dtype=np.float64)
     if p["fractional"]:
         cell = _require_cell(s, "add_atom with fractional coordinates")
         pos = _origin(s) + pos @ cell
-    uid = p["uid"]
-    if uid is None:
-        uid = next_uid(s)
-    elif uid < next_uid(s):
-        raise ValueError(f"add_atom: uid {uid} would reuse uids (next free uid is {next_uid(s)})")
-    params = {**p, "uid": int(uid)}
-    mask = list(p["fixed"])
-    fields = _field_map(s)
-    out = dict(s)
-    explicit: dict[FieldPath, Any] = {
-        ("symbols",): p["element"],
-        ("positions",): [float(pos[0]), float(pos[1]), float(pos[2])],
-        ("uids",): int(uid),
-        ("image_shifts",): [0, 0, 0],
-        ("fixed_axes",): mask,
-    }
-    for path, col in fields.items():
-        row = explicit[path] if path in explicit else _default_row(path, col)
-        _set_path(out, path, col + [row])
-    if ("fixed_axes",) not in fields and any(mask):
-        out["fixed_axes"] = [[False, False, False] for _ in range(n)] + [mask]
-    out["next_uid"] = max(next_uid(s), int(uid) + 1)
-    out = _finish(out)
+    uid = _first_free_uid(s, p["uid"], "add_atom: uid")
+    params = {**p, "uid": uid}
+    out = _finish(_append_atoms(s, [p["element"]], [pos], [uid], [p["fixed"]]))
     head = f"+{p['element']} (uid {uid})"
     return _Outcome(out, _lineage("0:1", mapping=[(None, uid)], added=[uid]), params, head, "insert", None, [], [n])
 
@@ -1201,6 +1318,56 @@ def _edit_transform_cell(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
     return _Outcome(out, _lineage("1:1", mapping=[(u, u) for u in s["uids"]]), p, head, "patch", None, [], None)
 
 
+def _edit_add_fragment(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
+    k = len(p["symbols"])
+    first = _first_free_uid(s, p["first_uid"], "add_fragment: first_uid")
+    params = {**p, "first_uid": first}
+    uids = list(range(first, first + k))
+    base, replaced = s, p["replace_uid"]
+    if replaced is not None:
+        (row,) = _index_of(s, [replaced], "add_fragment.replace_uid")
+        base = _gather(s, [i for i in range(_n_atoms(s)) if i != row])
+        if "fixed_axes" in base and _fixed_count(base) == 0:
+            base.pop("fixed_axes", None)
+    out = _finish(_append_atoms(base, p["symbols"], np.asarray(p["positions"], dtype=np.float64), uids))
+    n_out = _n_atoms(out)
+    head = f"+{p['label'] or p['fragment_key'] or compact_formula(p['symbols'])} ({_uid_text(uids)})"
+    if replaced is not None:
+        head += f" replacing uid {replaced}"
+    if p["formal_charge"]:
+        head += f", charge {p['formal_charge']:+d}"
+    mapping: list[tuple[int | None, int | None]] = [(None, u) for u in uids]
+    if replaced is None:
+        lineage = _lineage("0:k", mapping=mapping, added=uids)
+        return _Outcome(out, lineage, params, head, "insert", None, [], list(range(n_out - k, n_out)))
+    lineage = _lineage("0:k", mapping=[(replaced, None), *mapping], deleted=[replaced], added=uids)
+    return _Outcome(out, lineage, params, head, "checkpoint", None, [], list(range(n_out - k, n_out)))
+
+
+def _edit_cap_hydrogens(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
+    _index_of(s, p["parent_uids"], "cap_hydrogens.parent_uids")
+    k = len(p["positions"])
+    first = _first_free_uid(s, p["first_uid"], "cap_hydrogens: first_uid")
+    params = {**p, "first_uid": first}
+    uids = list(range(first, first + k))
+    n = _n_atoms(s)
+    out = _finish(_append_atoms(s, ["H"] * k, np.asarray(p["positions"], dtype=np.float64), uids))
+    parents = list(dict.fromkeys(p["parent_uids"]))
+    head = f"+{k}H on {len(parents)} atom(s) ({_uid_text(parents)})"
+    lineage = _lineage("0:k", mapping=[(None, u) for u in uids], added=uids)
+    return _Outcome(out, lineage, params, head, "insert", None, [], list(range(n, n + k)))
+
+
+def _edit_set_positions(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
+    idx = _index_of(s, p["uids"], "set_positions")
+    rows = _as_list(s["positions"])
+    for i, xyz in zip(idx, p["positions"]):
+        rows[i] = [float(v) for v in xyz]
+    out = _finish({**s, "positions": rows})
+    head = f"{p['source'].replace('_', ' ')}: moved {len(idx)} atom(s) ({_uid_text(p['uids'])})"
+    return _Outcome(out, _lineage("1:1", mapping=[(u, u) for u in p["uids"]]), p, head, "patch", idx, [], idx)
+
+
 _HANDLERS: dict[str, Callable[[dict[str, Any], dict[str, Any]], _Outcome]] = {
     "delete_atoms": _edit_delete,
     "substitute_element": _edit_substitute,
@@ -1212,6 +1379,9 @@ _HANDLERS: dict[str, Callable[[dict[str, Any], dict[str, Any]], _Outcome]] = {
     "make_supercell": _edit_supercell,
     "cleave_surface": _edit_cleave,
     "transform_cell": _edit_transform_cell,
+    "add_fragment": _edit_add_fragment,
+    "cap_hydrogens": _edit_cap_hydrogens,
+    "set_positions": _edit_set_positions,
 }
 
 
@@ -1378,7 +1548,7 @@ def replay_edit_journal(
 
 @dataclass
 class StructureDelta:
-    """Reversible difference between two structures related by one 1:1, 1:0 or 0:1 edit.
+    """Reversible difference between two structures related by one 1:1, 1:0, 0:1 or 0:k edit.
 
     ``mode="patch"`` stores only changed rows (``rows[path] = (indices, before, after)``);
     ``mode="delete"`` stores the removed rows (``rows[path]`` aligned with ``indices``);
@@ -1705,6 +1875,19 @@ def _script_lines(op: EditOp) -> list[str]:
                 lines.append("atoms.set_cell(new_cell, scale_atoms=False)")
                 lines.append("if not had_cell:")
                 lines.append("    atoms.pbc = True")
+    elif op.kind in ("add_fragment", "cap_hydrogens"):
+        symbols = p["symbols"] if op.kind == "add_fragment" else ["H"] * len(p["positions"])
+        if op.kind == "add_fragment" and p["replace_uid"] is not None:
+            lines.append(f"del atoms[index_of(atoms, [{p['replace_uid']}])]")
+        first = "next_uid" if p["first_uid"] is None else str(p["first_uid"])
+        k = len(symbols)
+        lines += [
+            f"atoms += Atoms({_py(symbols)}, positions={_py(p['positions'])})",
+            f"atoms.arrays[\"atmos_uid\"][-{k}:] = np.arange({first}, {first} + {k})",
+            f"next_uid = max(next_uid, {first} + {k})",
+        ]
+    elif op.kind == "set_positions":
+        lines.append(f"atoms.positions[index_of(atoms, {_py(p['uids'])})] = np.array({_py(p['positions'])})")
     return lines
 
 

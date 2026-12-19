@@ -945,6 +945,49 @@ class TestGridArithmeticAndWriters(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "at least one atom"):
                 write_volumetric_grid(Path(td) / "LOCPOT", a, {"symbols": [], "positions": []})
 
+    def test_atmos_cube_preserves_metadata_for_chgcar_and_locpot(self) -> None:
+        # 1. CHGCAR -> .cube -> CHGCAR & chained arithmetic keep volume_normalized, units and pbc_grid
+        cell = np.diag([5.0, 5.0, 5.0])  # V = 125 A^3
+        vol = abs(float(np.linalg.det(cell)))
+        g_a = _make_grid(np.full((4, 4, 4), 2.0), cell, fmt="chgcar", normalized=True, units="e/A^3")
+        g_b = _make_grid(np.full((4, 4, 4), 0.5), cell, fmt="chgcar", normalized=True, units="e/A^3")
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            p_b = write_volumetric_grid(tdp / "CHGCAR_B", g_b)
+            step1 = combine_volumetric_grids([g_a, g_b], [1.0, -1.0])
+            p_cube = write_volumetric_grid(tdp / "step1.cube", step1)
+            reloaded = load_volumetric_grid(p_cube)
+            self.assertTrue(reloaded.volume_normalized)
+            self.assertEqual(reloaded.units, "e/A^3")
+            self.assertEqual(reloaded.pbc_grid, (True, True, True))
+            np.testing.assert_allclose(reloaded.get_data(), 1.5, atol=1e-9)
+            # Explicit normalize_volume=True must not double-divide; False multiplies by V_cell
+            reloaded_true = load_volumetric_grid(p_cube, normalize_volume=True)
+            np.testing.assert_allclose(reloaded_true.get_data(), 1.5, atol=1e-9)
+            reloaded_false = load_volumetric_grid(p_cube, normalize_volume=False)
+            self.assertFalse(reloaded_false.volume_normalized)
+            np.testing.assert_allclose(reloaded_false.get_data(), 1.5 * vol, rtol=1e-9)
+            # Chained arithmetic (step1.cube - CHGCAR_B) must yield 1.5 - 0.5 = 1.0
+            step2 = combine_volumetric_grids([reloaded, load_volumetric_grid(p_b)], [1.0, -1.0])
+            np.testing.assert_allclose(step2.get_data(), 1.0, atol=1e-9)
+            # .cube -> CHGCAR round-trip preserves density values
+            back_chg = load_volumetric_grid(write_volumetric_grid(tdp / "CHGCAR_out", reloaded, fmt="chgcar"))
+            np.testing.assert_allclose(back_chg.get_data(), 1.5, rtol=1e-9)
+
+            # 2. LOCPOT -> .cube preserves units='eV' so work function raises no unit warning
+            loc = _locpot_grid()
+            p_loc_cube = write_volumetric_grid(tdp / "locpot_diff.cube", loc)
+            loc_back = load_volumetric_grid(p_loc_cube)
+            self.assertEqual(loc_back.units, "eV")
+            self.assertFalse(loc_back.volume_normalized)
+            self.assertEqual(loc_back.pbc_grid, (True, True, True))
+            self.assertEqual(loc_back.to_summary_dict()["units"], "eV")
+            prof = planar_average(loc_back, axis=2)
+            self.assertEqual(prof.unit, "eV")
+            wf = compute_work_function(prof, fermi_ev=-0.35, structure=_slab_structure())
+            self.assertEqual(wf.warnings, [])
+            self.assertAlmostEqual(wf.work_function_ev, 5.20, places=5)
+
 
 # ---------------------------------------------------------------------------
 # Schema and project integration

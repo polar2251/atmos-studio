@@ -847,6 +847,63 @@ class TestSlice2ACrystallographyGui(unittest.TestCase):
         self.assertIn('pl_obj.visible_shadow = False', sb_src)
         self.assertIn('pl_mat.surface_render_method = "BLENDED"', sb_src)
 
+    def test_qa_regressions_nonint_hkl_popover_and_row_layout(self) -> None:
+        win = self._open(self.cu_conv)
+        try:
+            win.resize(1024, 768)
+            win.show()
+            self.app.processEvents()
+
+            # Non-integer hkl must be rejected (never silently truncated to int)
+            self.assertFalse(win.add_lattice_plane([1.5, 0, 0]))
+            self.assertEqual(win._lattice_planes, [])
+            self.assertFalse(win.align_camera_to_axis([1.5, 0, 0], kind="hkl"))
+
+            # _symmetry_unavailable_note handles numpy ndarray pbc=[False, False, False]
+            unit_np_false = {
+                "symbols": ["Cu"],
+                "positions": [[0.0, 0.0, 0.0]],
+                "cell": CU_CELL,
+                "has_cell": True,
+                "pbc": np.array([False, False, False]),
+            }
+            self.assertTrue(bool(win._symmetry_unavailable_note(unit_np_false)))
+
+            # AlignAxisPopover clears stale error on spin edit and on reopen
+            win._reveal_crystallography_section("planes")
+            self.app.processEvents()
+            pop = win._show_align_popover(win.lattice_planes_panel.btn_align_view)
+            self.assertIsNotNone(pop)
+            pop.set_request("hkl", [0, 0, 0])
+            pop.btn_align.click()
+            self.app.processEvents()
+            self.assertTrue(pop.lbl_error.isVisibleTo(pop))
+            pop.spins[0].setValue(1)
+            self.assertFalse(pop.lbl_error.isVisibleTo(pop))
+            pop.set_request("hkl", [0, 0, 0])
+            pop.btn_align.click()
+            self.assertTrue(pop.lbl_error.isVisibleTo(pop))
+            pop.close()
+            pop = win._show_align_popover(win.lattice_planes_panel.btn_align_view)
+            self.assertFalse(pop.lbl_error.isVisibleTo(pop))
+            pop.close()
+
+            # _PlaneRow compact icon buttons stay <= 24px wide so title is not crushed
+            self.assertTrue(win.add_lattice_plane([1, 1, 1], offset=1.0))
+            self.app.processEvents()
+            row = win.lattice_planes_panel.rows[0]
+            self.assertLessEqual(row.btn_align.width(), 24)
+            self.assertLessEqual(row.btn_remove.width(), 24)
+
+            # WyckoffTable gives Frac column adequate width instead of starving it behind Wyckoff/Count headers
+            if HAS_SPGLIB:
+                win._reveal_crystallography_section("symmetry")
+                self.app.processEvents()
+                tbl = win.symmetry_panel.table_wyckoff
+                self.assertGreaterEqual(tbl.columnWidth(3), 80)
+        finally:
+            self._close(win)
+
 
 if __name__ == "__main__":
     unittest.main()

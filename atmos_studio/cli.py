@@ -2182,6 +2182,8 @@ def _standalone_add_data_entries(pkg: Path, root: Path, sep: str = os.pathsep) -
         add_data_entries.append(f"{pkg / 'core' / 'vectors.py'}{sep}atmos_studio/core")
     if (pkg / "core" / "isosurface.py").is_file():
         add_data_entries.append(f"{pkg / 'core' / 'isosurface.py'}{sep}atmos_studio/core")
+    if (pkg / "core" / "relax_worker.py").is_file():  # run as a script by an external Python
+        add_data_entries.append(f"{pkg / 'core' / 'relax_worker.py'}{sep}atmos_studio/core")
     for legal_name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         for base in (root, pkg, Path.cwd()):
             lp = base / legal_name

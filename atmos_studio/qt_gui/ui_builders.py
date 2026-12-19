@@ -4616,6 +4616,7 @@ class UiBuildersMixin:
         self.sec_build_ops.setToolTip("Destructive structure edits (journaled, undoable, saved and exported)")
         self.sec_build_ops.body_layout.addWidget(self._build_operations_panel())
         lay.addWidget(self.sec_build_ops)
+        lay.addWidget(self._reg_scale(self._build_mol_builder_section()))
         lay.addWidget(HairlineDivider())
         lay.addWidget(self._build_topology_rules_section())
         lay.addWidget(self._build_isosurface_section())
@@ -4623,6 +4624,8 @@ class UiBuildersMixin:
         lay.addWidget(HairlineDivider())
         lay.addWidget(self._reg_scale(SectionHeader("Export")))
         self.btn_export_structure = QPushButton("Export Structure...")
+        self.btn_export_structure.setMinimumWidth(0)
+        self.btn_export_structure.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.btn_export_structure.setToolTip("Save the current frame as POSCAR, CIF, EXTXYZ, XYZ or LAMMPS data (Ctrl+Shift+E)")
         self.btn_export_structure.clicked.connect(self._on_export_structure)
         lay.addWidget(self.btn_export_structure)
@@ -4643,6 +4646,8 @@ class UiBuildersMixin:
         self.combo_bond_rules_preset = StyledComboBox()
         self.combo_bond_rules_preset.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_bond_rules_preset.setMinimumContentsLength(6)
+        self.combo_bond_rules_preset.setMinimumWidth(0)
+        self.combo_bond_rules_preset.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.combo_bond_rules_preset.addItem("Legacy (per-element cutoffs)", "legacy_v1")
         self.combo_bond_rules_preset.addItem("Unified (covalent radii × tolerance)", "unified")
         self.combo_bond_rules_preset.setToolTip(
@@ -4666,6 +4671,8 @@ class UiBuildersMixin:
 
         grid.addWidget(QLabel("Pairs"), 2, 0)
         self.entry_bond_pair_cutoffs = QLineEdit()
+        self.entry_bond_pair_cutoffs.setMinimumWidth(0)
+        self.entry_bond_pair_cutoffs.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.entry_bond_pair_cutoffs.setPlaceholderText("Mn-O: 1.5..2.3, Li-O: ..2.4")
         self.entry_bond_pair_cutoffs.setToolTip(
             "Optional per-pair distance windows in Å (Unified preset): 'A-B: min..max', comma separated; "
@@ -5207,6 +5214,8 @@ class UiBuildersMixin:
         self.btn_sel_spot.clicked.connect(self._apply_spotlight)
         for b in (self.btn_sel_all, self.btn_sel_inv, self.btn_sel_clr, self.btn_sel_spot):
             b.setProperty("compact", "true")
+            b.setMinimumWidth(0)
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             btn_row.addWidget(b, 1)
         lay.addLayout(btn_row)
 
@@ -6373,6 +6382,8 @@ class UiBuildersMixin:
         ]
         if hasattr(self, "_compare_palette_entries"):
             entries.extend(self._compare_palette_entries())
+        if hasattr(self, "_mol_builder_palette_entries"):
+            entries.extend(self._mol_builder_palette_entries())
         return entries
 
     def open_command_palette(self) -> dict[str, Any] | None:

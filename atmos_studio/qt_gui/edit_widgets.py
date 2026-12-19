@@ -28,6 +28,7 @@ from atmos_studio.core.edit_tools import BUILD_ACTIONS, QUICK_ELEMENTS, ROTATE_A
 from .theme import PALETTE, normalize_ui_scale
 from .widgets import StyledComboBox, StyledDoubleSpinBox, StyledSpinBox
 
+CAP_H_TIP = "Preview H on the open valences of the selected atoms; metal-bound atoms are skipped (Enter accepts)"
 AMBER_TEXT = "#D9A85E"
 AMBER_BORDER = "#7A5F35"
 CHIP_BG = "#16252A"
@@ -179,6 +180,8 @@ class ToolOptionsPill(QFrame):
     element_rejected = Signal(str)
     action_changed = Signal(str)
     element_focus_released = Signal()
+    cap_h_requested = Signal()
+    fragment_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -294,6 +297,16 @@ class ToolOptionsPill(QFrame):
             brow2.addWidget(b)
         brow2.addStretch(1)
         bv.addLayout(brow2)
+        brow3 = QHBoxLayout()
+        brow3.setSpacing(3)
+        self.btn_cap_h = _ghost("Cap H", "Preview H on the open valences of the selected atoms (Enter accepts)")
+        self.btn_cap_h.clicked.connect(self.cap_h_requested.emit)
+        brow3.addWidget(self.btn_cap_h)
+        self.btn_fragment = _ghost("Fragment…", "Molecular Builder: graft, place or adsorb a library fragment")
+        self.btn_fragment.clicked.connect(self.fragment_requested.emit)
+        brow3.addWidget(self.btn_fragment)
+        brow3.addStretch(1)
+        bv.addLayout(brow3)
         outer.addWidget(self.build_page)
 
         self._sync_element_ui()
@@ -414,12 +427,13 @@ class ToolOptionsPill(QFrame):
 
 
 class SelectionContextCard(QFrame):
-    """Inspector card for the current selection: Focus · Substitute · Fix/Unfix · Delete."""
+    """Inspector card for the current selection: Focus · Substitute · Fix/Unfix · Cap H · Delete."""
 
     focus_requested = Signal()
     substitute_requested = Signal()
     fix_requested = Signal()
     delete_requested = Signal()
+    cap_h_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -443,24 +457,33 @@ class SelectionContextCard(QFrame):
         head.addWidget(self.lbl_title)
         head.addWidget(self.lbl_meta, 1)
         lay.addLayout(head)
-        row = QHBoxLayout()
-        row.setSpacing(4)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(4)
         self.btn_focus = QPushButton("Focus")
         self.btn_focus.setToolTip("Frame the selection (F)")
         self.btn_substitute = QPushButton("Substitute")
         self.btn_fix = QPushButton("Fix")
         self.btn_delete = QPushButton("Delete")
         self.btn_delete.setToolTip("Delete the selected atoms (Del)")
-        for b, sig in (
-            (self.btn_focus, self.focus_requested),
-            (self.btn_substitute, self.substitute_requested),
-            (self.btn_fix, self.fix_requested),
-            (self.btn_delete, self.delete_requested),
-        ):
+        self.btn_cap_h = QPushButton("Cap H")
+        self.btn_cap_h.setToolTip(CAP_H_TIP)
+        specs = (
+            (self.btn_focus, self.focus_requested, 0, 0),
+            (self.btn_substitute, self.substitute_requested, 0, 1),
+            (self.btn_fix, self.fix_requested, 0, 2),
+            (self.btn_cap_h, self.cap_h_requested, 1, 0),
+            (self.btn_delete, self.delete_requested, 1, 1),
+        )
+        for b, sig, r, c in specs:
             b.setProperty("compact", "true")
+            _shrinkable(b)
             b.clicked.connect(sig.emit)
-            row.addWidget(b, 1)
-        lay.addLayout(row)
+            grid.addWidget(b, r, c)
+        for col in range(3):
+            grid.setColumnStretch(col, 1)
+        lay.addLayout(grid)
         self.hide()
 
     def set_context(
@@ -489,8 +512,9 @@ class SelectionContextCard(QFrame):
             "Release the fixed constraint" if all_fixed else "Fix the selected atoms on all axes (Selective dynamics F F F)"
         )
         self.btn_delete.setToolTip("Delete the selected atoms (Del)")
+        self.btn_cap_h.setToolTip(CAP_H_TIP)
         editable = not edit_block
-        for b in (self.btn_substitute, self.btn_fix, self.btn_delete):
+        for b in (self.btn_substitute, self.btn_fix, self.btn_cap_h, self.btn_delete):
             b.setEnabled(editable)
             if not editable:
                 b.setToolTip(edit_block)

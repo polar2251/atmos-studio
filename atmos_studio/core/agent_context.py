@@ -518,6 +518,16 @@ _BARE_EDIT_KINDS = frozenset({
     "make_supercell",
     "cleave_surface",
     "transform_cell",
+    "add_fragment",
+    "cap_hydrogens",
+    "set_positions",
+    "place_fragment",
+    "graft_fragment",
+    "adsorb_fragment",
+    "set_distance",
+    "set_angle",
+    "set_dihedral",
+    "declash",
 })
 
 

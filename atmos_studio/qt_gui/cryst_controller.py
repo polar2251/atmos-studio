@@ -34,6 +34,7 @@ from atmos_studio.core.crystallography import (
     camera_quat_for_axis,
     d_spacing,
     format_miller,
+    miller_indices,
     normalize_lattice_planes,
     standardize_structure,
 )
@@ -184,7 +185,10 @@ class CrystallographyControllerMixin:
         if unit is None or structure_cell(unit) is None:
             return UNAVAILABLE_NOTE
         pbc = unit.get("pbc", True)
-        if pbc is False or (isinstance(pbc, (list, tuple)) and not any(bool(p) for p in pbc)):
+        if isinstance(pbc, (bool, np.bool_)):
+            if not bool(pbc):
+                return UNAVAILABLE_NOTE
+        elif isinstance(pbc, (list, tuple, np.ndarray)) and not any(bool(p) for p in pbc):
             return UNAVAILABLE_NOTE
         return ""
 
@@ -282,16 +286,17 @@ class CrystallographyControllerMixin:
         if self._lattice_plane_basis() is None:
             self._flash_status(UNAVAILABLE_NOTE, 3200)
             return False
-        spec = {
-            "hkl": [int(v) for v in hkl],
-            "offset": float(DEFAULT_LATTICE_PLANE_OFFSET if offset is None else offset),
-            "color": color or self._next_plane_color(),
-            "alpha": float(alpha),
-            "visible": bool(visible),
-        }
         try:
+            hkl_int = [int(v) for v in miller_indices(hkl, name="hkl")]
+            spec = {
+                "hkl": hkl_int,
+                "offset": float(DEFAULT_LATTICE_PLANE_OFFSET if offset is None else offset),
+                "color": color or self._next_plane_color(),
+                "alpha": float(alpha),
+                "visible": bool(visible),
+            }
             planes = normalize_lattice_planes([*self._lattice_planes, spec])
-        except ValueError as exc:
+        except (TypeError, ValueError) as exc:
             self._flash_status(f"Cannot add plane: {exc}", 3600)
             return False
         d_val = self._plane_d(spec["hkl"])
@@ -519,7 +524,9 @@ class CrystallographyControllerMixin:
             raise ValueError(UNAVAILABLE_NOTE)
         k = "hkl" if str(kind).strip().lower() in ("hkl", "plane", "normal") else "uvw"
         try:
-            idx: list[int] | list[float] = [int(v) for v in indices] if k == "hkl" else [float(v) for v in indices]
+            idx: list[int] | list[float] = (
+                [int(v) for v in miller_indices(indices, name="hkl")] if k == "hkl" else [float(v) for v in indices]
+            )
             quat = camera_quat_for_axis(cell, idx, kind=k)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Cannot align: {exc}") from exc

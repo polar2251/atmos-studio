@@ -530,7 +530,10 @@ class PipelineStackPanel(QFrame):
             raw_off = self.edit_slice_offset.text().strip()
             if raw_off:
                 if raw_off.lower().endswith("d"):
-                    params["offset_d"] = _parse_optional_float(raw_off[:-1], "Plane offset (d-spacings)")
+                    off_d = _parse_optional_float(raw_off[:-1], "Plane offset (d-spacings)")
+                    if off_d is None:
+                        raise ValueError(f"Plane offset (d-spacings) must be a number, got {raw_off!r}")
+                    params["offset_d"] = off_d
                 else:
                     params["offset"] = _parse_optional_float(raw_off, "Plane offset")
             if thickness > 0.0:

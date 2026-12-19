@@ -65,8 +65,13 @@ def _grid_unit(grid: VolumetricGrid, normalize_volume: bool | None) -> str:
     eff = bool(grid.volume_normalized) if normalize_volume is None else bool(normalize_volume)
     if grid.format in ("chgcar", "chg", "aeccar", "parchg"):
         return "e/A^3" if eff else "e"
-    if grid.format in ("vasp", "cube"):
+    if grid.format == "vasp":
         return "e/A^3" if eff else "a.u."
+    if grid.format == "cube":
+        raw_u = str(grid.units or "")
+        if eff != bool(grid.volume_normalized) or not raw_u or raw_u in ("a.u.", "e/A^3"):
+            return "e/A^3" if eff else "a.u."
+        return raw_u
     return str(grid.units)
 
 
@@ -839,9 +844,10 @@ def write_volumetric_grid(
         nx, ny, nz = data.shape
         steps = np.asarray(grid.step_vecs, dtype=np.float64).reshape(3, 3)
         b = 1.0 / BOHR_TO_ANGSTROM
+        pbc_bits = "".join("1" if bool(p) else "0" for p in tuple(grid.pbc_grid)[:3]).ljust(3, "0")
         lines = [
             "ATMOS volumetric grid",
-            f"channel {ch} units {grid.units} volume_normalized {bool(grid.volume_normalized)}",
+            f"channel {ch} units {grid.units or 'a.u.'} volume_normalized {bool(grid.volume_normalized)} pbc {pbc_bits}",
             f"{len(symbols):5d} {origin[0] * b:18.12f} {origin[1] * b:18.12f} {origin[2] * b:18.12f}",
         ]
         for n_i, vec in zip((nx, ny, nz), steps):

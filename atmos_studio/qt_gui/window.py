@@ -112,6 +112,7 @@ from atmos_studio.qt_gui.volumetric_controller import VolumetricAnalysisControll
 from atmos_studio.qt_gui.document_tabs import DocumentTabsMixin
 from atmos_studio.qt_gui.drawer_controller import DataDrawerControllerMixin
 from atmos_studio.qt_gui.edit_controller import EditingControllerMixin
+from atmos_studio.qt_gui.mol_builder_controller import MolBuilderControllerMixin
 from atmos_studio.qt_gui.project_controller import ProjectControllerMixin
 from atmos_studio.qt_gui.scene_controller import SceneControllerMixin
 from atmos_studio.qt_gui.spatial_ux import SpatialUxMixin
@@ -344,6 +345,7 @@ class AtomicStudioQtWindow(
     VolumetricAnalysisControllerMixin,
     CompareControllerMixin,
     AgentSplitControllerMixin,
+    MolBuilderControllerMixin,
     QMainWindow,
 ):
     """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""
@@ -564,6 +566,7 @@ class AtomicStudioQtWindow(
         # Interactive launches ask Save/Discard/Cancel before unsaved structure edits are dropped
         self.confirm_unsaved_edits = bool(prompt_missing_blender)
         self._init_spatial_ux_state()
+        self._init_mol_builder()
         self._emit_spatial_feedback_to_disk = bool(prompt_missing_blender)
 
         self._bridge = _WorkerBridge(self)
@@ -1052,6 +1055,7 @@ class AtomicStudioQtWindow(
         if self._ai_cancel_event is not None:
             self._ai_cancel_event.set()
             self._ai_cancel_event = None
+        self._cancel_mol_worker(silent=True)
         self._director_active = False
         if hasattr(self, "welcome_widget") and hasattr(self.welcome_widget, "_timer"):
             self.welcome_widget._timer.stop()

@@ -967,6 +967,49 @@ class TestProjectGui(unittest.TestCase):
                 cmd_args = sp_run.call_args.args[0]
                 self.assertIn(str(proj2.resolve()), [str(Path(a).resolve()) if a.endswith(".atmos.json") else a for a in cmd_args])
 
+    def test_style_overlays_depth_fog_and_legend_sync_on_load(self) -> None:
+        win = self._window()
+        try:
+            win.open_path(str(CU_BULK))
+            self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None))
+            win.chk_depth_fog.setChecked(False)
+            win.chk_show_legend.setChecked(False)
+            win._apply_loaded_style_state(
+                {"overlays": {"depth_fog": True, "legend": True}},
+                is_explicit_style=True,
+            )
+            self.assertTrue(win.chk_depth_fog.isChecked())
+            self.assertTrue(win.chk_show_legend.isChecked())
+
+            # render.depth_fog fallback when overlays.depth_fog is absent
+            win.chk_depth_fog.setChecked(False)
+            win._apply_loaded_style_state({"render": {"depth_fog": True}}, is_explicit_style=True)
+            self.assertTrue(win.chk_depth_fog.isChecked())
+        finally:
+            self._close(win)
+
+    def test_effective_cfg_for_cli_preserves_unified_bond_rules(self) -> None:
+        from atmos_studio.core.topology import BondRules
+
+        win = self._window()
+        try:
+            win.open_path(str(BATIO3))
+            self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None))
+            rules = BondRules(preset="unified", tolerance=1.15, pair_cutoffs={("Ti", "O"): (0.5, 2.3)})
+            win.apply_bond_rules(rules)
+            self.assertTrue(_process_until(self.app, lambda: win.doc.bond_rules.is_unified))
+            cli_cfg = win._effective_cfg_for_cli(win._collect_config())
+            dumped = json.loads(Path(cli_cfg.input_path).read_text(encoding="utf-8"))
+            self.assertEqual(dumped.get("bond_rules"), rules.to_dict())
+
+            win.apply_bond_rules(BondRules(preset="legacy_v1"))
+            self.assertTrue(_process_until(self.app, lambda: not win.doc.bond_rules.is_unified))
+            cli_cfg_legacy = win._effective_cfg_for_cli(win._collect_config())
+            dumped_legacy = json.loads(Path(cli_cfg_legacy.input_path).read_text(encoding="utf-8"))
+            self.assertNotIn("bond_rules", dumped_legacy)
+        finally:
+            self._close(win)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -775,6 +775,41 @@ class TestAgentSplitGui(unittest.TestCase):
         self.assertEqual(win._custom_atom_styles.get(1), "ball_stick")
         self.assertNotIn(2, win._custom_atom_styles)
 
+    def test_sandbox_restores_dynamically_added_combo_items(self) -> None:
+        win = self._window()
+        self._open(win, CU)
+        win.chk_ai_split_compare.setChecked(True)
+        save_bg_before = [win.combo_save_bg.itemText(i) for i in range(win.combo_save_bg.count())]
+        vectors_before = [win.combo_vectors.itemText(i) for i in range(win.combo_vectors.count())]
+        fake = _FakeAgent(
+            "Custom hex save_bg and vector source.",
+            [{"action": "set_display", "save_bg": "#123456", "vectors": "custom_vec_key"}],
+        )
+        self._patched(fake)
+        self._send_and_wait(win, "Use #123456 save background and custom_vec_key vectors")
+        self.assertIsNotNone(win._staged_agent_compare)
+        self.assertEqual([win.combo_save_bg.itemText(i) for i in range(win.combo_save_bg.count())], save_bg_before)
+        self.assertEqual([win.combo_vectors.itemText(i) for i in range(win.combo_vectors.count())], vectors_before)
+        win.discard_staged_agent_compare()
+        self.assertEqual([win.combo_save_bg.itemText(i) for i in range(win.combo_save_bg.count())], save_bg_before)
+        self.assertEqual([win.combo_vectors.itemText(i) for i in range(win.combo_vectors.count())], vectors_before)
+
+    def test_trajectory_frame_step_drops_stale_staged_proposal(self) -> None:
+        win = self._window()
+        neb = EXAMPLES / "05_neb_diffusion_5frames.xyz"
+        self._open(win, neb)
+        win.chk_ai_split_compare.setChecked(True)
+        fake = _FakeAgent("Highlight O.", [{"action": "set_element_colors", "colors": {"O": "#C0392B"}}])
+        self._patched(fake)
+        self._send_and_wait(win, "Color O red")
+        self.assertTrue(win.is_compare_active())
+        self.assertIsNotNone(win._staged_agent_compare)
+        win.slider_frame.setValue(2)
+        self.app.processEvents()
+        self.assertFalse(win.is_compare_active())
+        self.assertIsNone(win._staged_agent_compare)
+        self.assertIn("dropped", win.ai_chat_box.toPlainText().lower())
+
 
 class TestAgentSplitHelpers(unittest.TestCase):
     def test_downscale_and_badge_helpers(self) -> None:

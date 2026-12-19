@@ -23,10 +23,13 @@ from .theme import PALETTE, normalize_ui_scale
 
 _BAR_BG = "#121D21"
 _FALLBACK_RADIUS_A = 0.5
+# Who staged the proposal: the Studio Agent, or a Molecular Builder preview (Cap H). Same gate, own wording.
+_ORIGIN_TAGS = {"agent": "AGENT EDIT", "builder": "BUILDER PREVIEW"}
+_ORIGIN_NOUNS = {"agent": "agent edit", "builder": "builder edit"}
 
 
 class AgentEditReviewBar(QFrame):
-    """Floating ``AGENT EDIT · <diff> · [Reject] [Accept]`` bar over the viewport."""
+    """Floating ``AGENT EDIT`` / ``BUILDER PREVIEW · <diff> · [Reject] [Accept]`` bar over the viewport."""
 
     accept_clicked = Signal()
     reject_clicked = Signal()
@@ -126,10 +129,11 @@ class AgentEditReviewBar(QFrame):
 
 
 class AgentEditGateMixin:
-    """Stage, preview, accept or reject structure edits proposed by the Studio Agent."""
+    """Stage, preview, accept or reject structure edits proposed by the Studio Agent or Molecular Builder."""
 
     _agent_edit_proposal: EditProposal | None = None
     _agent_edit_signature: tuple[Any, ...] | None = None
+    _agent_edit_origin: str = "agent"
     agent_edit_bar: AgentEditReviewBar | None = None
 
     # -- state --
@@ -152,16 +156,32 @@ class AgentEditGateMixin:
         if box is not None:
             box.appendPlainText(text)
 
+    def _gate_chat_note(self, text: str) -> None:
+        """Chat note about the staged proposal; only Agent proposals are reported in the Agent chat."""
+        if self._agent_edit_origin == "agent":
+            self._agent_chat_note(text)
+
+    @property
+    def _gate_noun(self) -> str:
+        return _ORIGIN_NOUNS.get(self._agent_edit_origin, "agent edit")
+
     # -- staging --
 
-    def stage_agent_edit_proposal(self, ops: Sequence[dict[str, Any]]) -> EditProposal:
-        """Evaluate ``ops`` on a copy and show the ghost preview; raises ``ValueError`` when refused."""
+    def stage_agent_edit_proposal(self, ops: Sequence[dict[str, Any]], *, origin: str = "agent") -> EditProposal:
+        """Evaluate ``ops`` on a copy and show the ghost preview; raises ``ValueError`` when refused.
+
+        ``origin`` is ``"agent"`` (Studio Agent) or ``"builder"`` (Molecular Builder preview); it only
+        changes the bar tag and the wording of status / chat messages.
+        """
+        if origin not in _ORIGIN_TAGS:
+            raise ValueError(f"Unknown edit proposal origin {origin!r}")
         self._discard_agent_edit_proposal(silent=True)
         reason = self._edit_block_reason()
         if reason:
             raise ValueError(reason)
         doc = self.doc
-        proposal = propose_edits(doc.unit_structure, list(ops), n_frames=int(doc.n_frames or 1))
+        proposal = propose_edits(doc.unit_structure, list(ops), n_frames=int(doc.n_frames or 1), bond_rules=doc.bond_rules)
+        self._agent_edit_origin = origin
         self._agent_edit_proposal = proposal
         self._agent_edit_signature = self._agent_edit_doc_signature()
         if self.viewport.active_tool != "select":
@@ -173,7 +193,8 @@ class AgentEditGateMixin:
         if toast is not None:
             toast.hide()
         if hasattr(self, "lbl_status"):
-            self.lbl_status.setText(f"Agent edit staged · {proposal.summary} — Enter to accept, Esc to reject")
+            head = "Agent edit staged" if origin == "agent" else "Builder preview"
+            self.lbl_status.setText(f"{head} · {proposal.summary} — Enter to accept, Esc to reject")
         return proposal
 
     def _report_agent_edit_request(self, ops: Sequence[dict[str, Any]], error: str = "", *, stale: bool = False) -> None:
@@ -201,6 +222,7 @@ class AgentEditGateMixin:
         ghost = ghost_geometry(proposal, self._structure_cache)
         self.viewport.set_ghost_preview(ghost, self._ghost_added_radii(ghost))
         bar = self._ensure_agent_edit_bar()
+        bar.lbl_tag.setText(_ORIGIN_TAGS.get(self._agent_edit_origin, "AGENT EDIT"))
         bar.set_proposal(proposal.summary, n_ops=len(proposal.ops), clash=proposal.clash_count, truncated=ghost.truncated)
         bar.show()
         self._reposition_agent_edit_bar()
@@ -262,7 +284,7 @@ class AgentEditGateMixin:
         if self._agent_edit_doc_signature() != self._agent_edit_signature:
             self._discard_agent_edit_proposal(silent=True)
             self._flash_status("The structure changed after the proposal; it was discarded", 4200)
-            self._agent_chat_note("[Structure edit discarded: the structure changed before Accept]")
+            self._gate_chat_note("[Structure edit discarded: the structure changed before Accept]")
             return False
         reason = self._edit_block_reason()
         if reason:
@@ -278,24 +300,24 @@ class AgentEditGateMixin:
             for _ in range(applied):
                 doc.undo_edit()
             self._discard_agent_edit_proposal(silent=True)
-            self._flash_status(f"Agent edit not applied: {exc}", 4600)
-            self._agent_chat_note(f"[Structure edit not applied: {exc}]")
+            self._flash_status(f"{self._gate_noun.capitalize()} not applied: {exc}", 4600)
+            self._gate_chat_note(f"[Structure edit not applied: {exc}]")
             return False
         self._discard_agent_edit_proposal(silent=True)
         self._last_edit_summary = proposal.summary
         self._last_edit_clash = proposal.clash_count
         self._pending_edit_selection_uids = list(proposal.added_uids) or None
         self._refresh_after_edit(record_undo=record_undo)  # one history snapshot: a single Ctrl+Z undoes every op of the proposal
-        self._flash_status(f"Applied agent edit · {proposal.summary}", 4600 if proposal.clash_count else 2800)
-        self._agent_chat_note(f"[Accepted structure edit: {proposal.summary} — Ctrl+Z to undo]")
+        self._flash_status(f"Applied {self._gate_noun} · {proposal.summary}", 4600 if proposal.clash_count else 2800)
+        self._gate_chat_note(f"[Accepted structure edit: {proposal.summary} — Ctrl+Z to undo]")
         return True
 
     def reject_agent_edit_proposal(self) -> bool:
         if self._agent_edit_proposal is None:
             return False
         self._discard_agent_edit_proposal(silent=True)
-        self._flash_status("Agent edit rejected; the structure is unchanged", 2400)
-        self._agent_chat_note("[Rejected structure edit]")
+        self._flash_status(f"{self._gate_noun.capitalize()} rejected; the structure is unchanged", 2400)
+        self._gate_chat_note("[Rejected structure edit]")
         return True
 
     def _discard_agent_edit_proposal(self, *, silent: bool = False) -> None:
@@ -307,7 +329,7 @@ class AgentEditGateMixin:
         if self.agent_edit_bar is not None:
             self.agent_edit_bar.hide()
         if had and not silent:
-            self._flash_status("Staged agent edit discarded", 2400)
+            self._flash_status(f"Staged {self._gate_noun} discarded", 2400)
 
     def _revalidate_agent_edit_proposal(self) -> None:
         """After the display was rebuilt: redraw the ghost, or drop it when the document moved on."""
@@ -315,7 +337,7 @@ class AgentEditGateMixin:
             return
         if self._agent_edit_doc_signature() != self._agent_edit_signature or self._edit_block_reason():
             self._discard_agent_edit_proposal(silent=True)
-            self._flash_status("The structure changed; the staged agent edit was discarded", 3600)
-            self._agent_chat_note("[Structure edit discarded: the structure changed before Accept]")
+            self._flash_status(f"The structure changed; the staged {self._gate_noun} was discarded", 3600)
+            self._gate_chat_note("[Structure edit discarded: the structure changed before Accept]")
             return
         self._show_agent_edit_preview()
