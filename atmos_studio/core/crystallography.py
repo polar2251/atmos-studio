@@ -284,6 +284,40 @@ def normalize_lattice_planes(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
+LATTICE_PLANE_ARG_RE = re.compile(r"^\s*[+-]?\d+\s*,\s*[+-]?\d+\s*,\s*[+-]?\d+\s*(:.*)?$")
+"""Shape of a ``--plane`` value (``h,k,l[:...]``); lets callers tell ``-1,1,0`` apart from an option."""
+
+
+def parse_lattice_plane_arg(text: str) -> dict[str, Any]:
+    """Parse ``h,k,l[:offset[:color[:alpha]]]`` (e.g. ``-1,1,0:0.5:#2B8C9E:0.4``) into a plane spec.
+
+    Returns only the given keys (``hkl`` plus ``offset`` / ``color`` / ``alpha``), so
+    :func:`normalize_lattice_planes` can still cycle default colors across a list of planes.
+    Empty fields keep their defaults (``1,1,1::#2B8C9E``). Raises ``ValueError`` on a malformed
+    value or an invalid plane such as ``(000)``.
+    """
+    raw = str(text).strip()
+    fields = raw.split(":")
+    if not LATTICE_PLANE_ARG_RE.match(raw) or len(fields) > 4:
+        raise ValueError(f"plane {raw!r} must be h,k,l[:offset[:color[:alpha]]] with integer h, k, l")
+    spec: dict[str, Any] = {"hkl": [int(v) for v in fields[0].split(",")]}
+    for key, value in zip(("offset", "color", "alpha"), (f.strip() for f in fields[1:])):
+        if not value:
+            continue
+        if key == "color":
+            spec[key] = value
+            continue
+        try:
+            spec[key] = float(value)
+        except ValueError as exc:
+            raise ValueError(f"plane {raw!r}: {key} must be a number, got {value!r}") from exc
+    try:
+        normalize_lattice_planes([spec])
+    except ValueError as exc:
+        raise ValueError(f"plane {raw!r}: {str(exc).replace('lattice_planes[0]', 'plane')}") from exc
+    return spec
+
+
 # ---------------------------------------------------------------------------
 # Crystallographic view directions
 # ---------------------------------------------------------------------------

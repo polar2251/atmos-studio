@@ -4981,6 +4981,10 @@ class UiBuildersMixin:
         lay.addWidget(HairlineDivider())
         lay.addWidget(self._build_color_by_section())
         lay.addWidget(HairlineDivider())
+        # Quantitative analysis of the loaded crystal / grid (collapsed; computed only when needed)
+        lay.addWidget(self._reg_scale(self._build_polyhedra_inspector_section()))
+        lay.addWidget(self._reg_scale(self._build_volumetric_analysis_section()))
+        lay.addWidget(HairlineDivider())
         self._build_selection_tools(panel, lay)
         self.analyze_scroll = self._wrap_scroll(panel)
         return self.analyze_scroll
@@ -6284,6 +6288,10 @@ class UiBuildersMixin:
             {"id": "cam_align_axis", "label": "Align Camera to [uvw] / ⊥(hkl)...", "category": "Camera", "shortcut": "", "keywords": "zone axis direction miller plane normal hkl uvw crystallographic orient", "callback": lambda: self._show_align_popover(None)},
             {"id": "symmetry_panel", "label": "Show Symmetry & Wyckoff Sites", "category": "Structure", "shortcut": "", "keywords": "space group spglib wyckoff point group crystal system", "callback": lambda: self._reveal_crystallography_section("symmetry")},
             {"id": "lattice_planes_panel", "label": "Add Lattice Planes (hkl)...", "category": "Structure", "shortcut": "", "keywords": "miller plane hkl d-spacing vesta", "callback": lambda: self._reveal_crystallography_section("planes")},
+            {"id": "polyhedra_inspector", "label": "Polyhedra Distortion Inspector", "category": "Analyze", "shortcut": "", "keywords": "coordination octahedra distortion index quadratic elongation bond angle variance volume econ", "callback": lambda: self._reveal_analysis_section("polyhedra")},
+            {"id": "volumetric_slice", "label": "Volumetric 2D Slice (axis / hkl)", "category": "Analyze", "shortcut": "", "keywords": "cube chgcar elfcar charge density slice heatmap contour plane", "callback": lambda: self._reveal_analysis_section("volumetric", "slice")},
+            {"id": "work_function", "label": "Planar Average & Work Function (LOCPOT)", "category": "Analyze", "shortcut": "", "keywords": "locpot planar macroscopic average vacuum level fermi work function phi slab", "callback": lambda: self._reveal_analysis_section("volumetric", "planar")},
+            {"id": "grid_arithmetic", "label": "Grid Arithmetic (A − B − C)...", "category": "Analyze", "shortcut": "", "keywords": "charge density difference delta rho subtract combine cube chgcar isosurface", "callback": self.open_grid_arithmetic_dialog},
             {"id": "save_project", "label": "Save Project (.atmos.json)", "category": "File", "shortcut": "Ctrl+S", "keywords": "save project manifest atmos json pipeline probes reproducible headless", "callback": self.save_project},
             {"id": "save_project_as", "label": "Save Project As...", "category": "File", "shortcut": "Ctrl+Shift+S", "keywords": "save as project manifest atmos json copy", "callback": self.save_project_as},
             {"id": "export_structure", "label": "Export Structure (POSCAR / CIF / EXTXYZ / XYZ / LAMMPS)...", "category": "File", "shortcut": "Ctrl+Shift+E", "keywords": "save write export poscar vasp cif extxyz xyz lammps data frame", "callback": self._on_export_structure},

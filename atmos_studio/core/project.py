@@ -1247,6 +1247,36 @@ def evaluate_project(
         style.pop("lattice_planes")  # an empty plane list is the same as none; keep the effective style minimal
     style = validate_style_dict(style)
 
+    if isinstance(style.get("lattice_planes"), list) and style["lattice_planes"]:
+        from atmos_studio.core.crystallography import lattice_plane_polygon, normalize_lattice_planes
+
+        unit_src = unit_frames[idx]
+        if unit_src.get("has_cell") and isinstance(unit_src.get("cell"), list) and len(unit_src["cell"]) == 3:
+            bnd = exp["boundary"]
+            if bnd is not None:
+                box = tuple(float(v) for v in bnd)
+            else:
+                rep_e = exp["replicate"]
+                box = (0.0, float(rep_e[0]), 0.0, float(rep_e[1]), 0.0, float(rep_e[2]))
+            origin = structure.get("origin") or (0.0, 0.0, 0.0)
+            try:
+                norm_planes = normalize_lattice_planes(style["lattice_planes"])
+                meshes: list[dict[str, Any]] = []
+                for spec in norm_planes:
+                    meshes.append({
+                        **spec,
+                        "vertices": lattice_plane_polygon(
+                            unit_src["cell"],
+                            spec["hkl"],
+                            spec["offset"],
+                            boundary=box,
+                            origin=origin,
+                        ),
+                    })
+                structure["lattice_planes"] = meshes
+            except ValueError:
+                pass
+
     cb_res = _compute_color_by(structure, color_cfg, displayed if need_all else [structure], bond_rules=bond_rules)
     if cb_res is not None and any(cb_res.colors):
         structure["color_by_colors"] = cb_res.colors

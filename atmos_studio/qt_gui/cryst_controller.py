@@ -432,16 +432,17 @@ class CrystallographyControllerMixin:
         self._written_struct_version = -1
         return True
 
-    def _derived_structure_path(self, kind: str) -> Path:
+    def _derived_structure_path(self, kind: str, suffix: str = ".vasp") -> Path:
+        """Fresh ``<source stem>_<kind><suffix>`` in ``~/.atmos/derived`` (numbered, never overwritten)."""
         src = str(getattr(self, "_last_loaded_structure_path", "") or "")
         stem = (Path(src).stem if src else "") or "structure"
         out_dir = getattr(self, "_derived_structure_dir", None) or (Path.home() / ".atmos" / "derived")
         out_dir = Path(out_dir).expanduser()
         out_dir.mkdir(parents=True, exist_ok=True)
-        path = out_dir / f"{stem}_{kind}.vasp"
+        path = out_dir / f"{stem}_{kind}{suffix}"
         k = 2
         while path.exists():
-            path = out_dir / f"{stem}_{kind}_{k}.vasp"
+            path = out_dir / f"{stem}_{kind}_{k}{suffix}"
             k += 1
         return path
 
@@ -505,22 +506,24 @@ class CrystallographyControllerMixin:
 
     # -- camera alignment --
 
-    def align_camera_to_axis(self, indices: Sequence[int | float], kind: str = "uvw") -> bool:
-        """Point the camera along ``[uvw]`` or the ``(hkl)`` normal of the unit cell, fit, one undo step."""
+    def _fit_camera_to_axis(self, indices: Sequence[int | float], kind: str = "uvw") -> str:
+        """Point the camera along ``[uvw]`` or the ``(hkl)`` normal of the unit cell and fit the view.
+
+        Returns the status text. Records no undo step and starts no preview (callers do), so the
+        Studio Agent can fold it into one atomic action batch. Raises ``ValueError`` without a
+        scene or periodic cell, or for a zero / malformed axis.
+        """
         if self._vp_scene is None:
-            self._flash_status("Load a structure to align the camera", 2600)
-            return False
+            raise ValueError("Load a structure to align the camera")
         cell = self._lattice_plane_basis()
         if cell is None:
-            self._flash_status(UNAVAILABLE_NOTE, 3200)
-            return False
+            raise ValueError(UNAVAILABLE_NOTE)
         k = "hkl" if str(kind).strip().lower() in ("hkl", "plane", "normal") else "uvw"
         try:
             idx: list[int] | list[float] = [int(v) for v in indices] if k == "hkl" else [float(v) for v in indices]
             quat = camera_quat_for_axis(cell, idx, kind=k)
         except (TypeError, ValueError) as exc:
-            self._flash_status(f"Cannot align: {exc}", 3600)
-            return False
+            raise ValueError(f"Cannot align: {exc}") from exc
         self._view_file_value = ""
         self._use_interactive_cam = True
         aspect = float(self._res_w) / max(1.0, float(self._res_h))
@@ -533,17 +536,24 @@ class CrystallographyControllerMixin:
         self.viewport.update()
         if hasattr(self.viewport, "_overlay") and self.viewport._overlay is not None:
             self.viewport._overlay.update()
+        if k == "hkl":
+            return f"Aligned ⊥{format_miller(idx)} · d = {d_spacing(cell, idx):.2f} Å"
+        if all(abs(float(v) - round(float(v))) <= 1e-6 for v in idx):
+            label = format_miller([int(round(float(v))) for v in idx], "[]")
+        else:
+            label = "[" + " ".join(f"{float(v):g}" for v in idx) + "]"
+        return f"Aligned along {label}"
+
+    def align_camera_to_axis(self, indices: Sequence[int | float], kind: str = "uvw") -> bool:
+        """Point the camera along ``[uvw]`` or the ``(hkl)`` normal of the unit cell, fit, one undo step."""
+        try:
+            status = self._fit_camera_to_axis(indices, kind)
+        except ValueError as exc:
+            self._flash_status(str(exc), 3400)
+            return False
         self._record_history_snapshot()
         self._request_blender_preview()
-        if k == "hkl":
-            d_val = d_spacing(cell, idx)
-            self._flash_status(f"Aligned ⊥{format_miller(idx)} · d = {d_val:.2f} Å", 3000)
-        else:
-            if all(abs(float(v) - round(float(v))) <= 1e-6 for v in idx):
-                label = format_miller([int(round(float(v))) for v in idx], "[]")
-            else:
-                label = "[" + " ".join(f"{float(v):g}" for v in idx) + "]"
-            self._flash_status(f"Aligned along {label}", 3000)
+        self._flash_status(status, 3000)
         return True
 
     def _show_align_popover(self, anchor: Any = None) -> AlignAxisPopover | None:

@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from atmos_studio.cli import package_dir, resolve_style_path
 from atmos_studio.convert import remap_atom_values_by_uid, structure_uids, uid_index_mapper
+from atmos_studio.core.crystallography import normalize_lattice_planes
 from atmos_studio.core.color_by import (
     available_color_by_columns,
     color_by_values,
@@ -146,6 +147,8 @@ class SceneControllerMixin:
         sl = self._structure_cache.get("site_labels") if self._structure_cache else None
         self._apply_loaded_style_state(raw_st, syms=syms, site_labels=sl, is_explicit_style=True)
         self._rebuild_viewport(reset_camera=False, trigger_preview=True)
+        if hasattr(self, "_sync_collapsible_badges"):
+            self._sync_collapsible_badges()
 
     def _resolve_raw_style_dict(self) -> dict[str, Any]:
         try:
@@ -200,6 +203,16 @@ class SceneControllerMixin:
             if hasattr(self, "_unpin_all_probes"):
                 self._unpin_all_probes()
             self._annotations = [dict(a) for a in style_dict["annotations"] if isinstance(a, dict)]
+
+        # Planes are scene content like annotations: a style that lists them replaces the current
+        # set, a style without the key keeps it (a new structure already starts with none).
+        if isinstance(style_dict.get("lattice_planes"), list):
+            try:
+                self._lattice_planes = normalize_lattice_planes(style_dict["lattice_planes"])
+            except ValueError as exc:
+                self._lattice_planes = []
+                self._flash_status(f"Ignored invalid style lattice_planes: {exc}", 4200)
+            self._sync_lattice_planes_panel()
 
         if is_explicit_style or isinstance(style_dict.get("polyhedra"), dict) or isinstance(style_dict.get("light_sources"), list):
             explicit_rmode = str((style_dict.get("elements") or {}).get("radius_mode", "") or "").strip().lower()
@@ -998,6 +1011,8 @@ class SceneControllerMixin:
 
         if hasattr(self, "_sync_crystallography_panels"):
             self._sync_crystallography_panels()
+        if hasattr(self, "_sync_analysis_panels"):
+            self._sync_analysis_panels()
 
     def _browse_blender(self) -> None:
         path, _ = _win_attr("QFileDialog", QFileDialog).getOpenFileName(self, "Select Blender Executable", "", "Executable (*.exe *);;All files (*.*)")
@@ -1599,6 +1614,9 @@ class SceneControllerMixin:
             self._iso_file_path = ""
             self._iso_style_extra = {}
             self._preextracted_isosurfaces = []
+            self._grid_arithmetic_result = None
+            if hasattr(self, "volumetric_panel") and self.volumetric_panel is not None:
+                self.volumetric_panel.set_arithmetic_result("")
             self._apply_isosurfaces_style_dict(None, partial=False)
             if want_reset:
                 self._reset_per_structure_display_state(reset_named_style=bool(self._pending_dev_preset_actions))
@@ -1924,7 +1942,8 @@ class SceneControllerMixin:
         if planes:
             data["lattice_planes"] = copy.deepcopy(planes)
         else:
-            # The workspace owns the plane list; an empty list means no planes (S3 wires style-file planes in)
+            # The workspace owns the plane list (style files seed it in _apply_loaded_style_state);
+            # an empty list means no planes
             data.pop("lattice_planes", None)
         return data
 
@@ -3430,6 +3449,11 @@ class SceneControllerMixin:
         if grid is None:
             grid = load_volumetric_grid(p)
             self._volumetric_grid_cache[ck] = grid
+            while len(self._volumetric_grid_cache) > 6:
+                self._volumetric_grid_cache.pop(next(iter(self._volumetric_grid_cache)))
+        else:
+            self._volumetric_grid_cache.pop(ck, None)
+            self._volumetric_grid_cache[ck] = grid
         self._volumetric_grid = grid
         self._iso_file_path = str(p)
         if hasattr(self, "combo_iso_source"):
@@ -3462,6 +3486,8 @@ class SceneControllerMixin:
         if self._structure_cache is not None:
             self._structure_cache["volumetric"] = summary
         self._refresh_iso_ui_controls()
+        if hasattr(self, "_sync_volumetric_panel"):
+            self._sync_volumetric_panel()
         return True
 
     def _extract_isosurfaces_into_cache(self, *, refresh_vp: bool = True) -> None:
@@ -3557,6 +3583,8 @@ class SceneControllerMixin:
             return
         if ok and self._structure_cache is not None:
             self._extract_isosurfaces_into_cache(refresh_vp=True)
+            if hasattr(self, "_sync_collapsible_badges"):
+                self._sync_collapsible_badges()
             self._record_history_snapshot()
             self._request_blender_preview()
 

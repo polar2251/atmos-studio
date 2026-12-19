@@ -106,6 +106,7 @@ from atmos_studio.core.document import Document
 from atmos_studio.qt_gui.agent_controller import AgentControllerMixin
 from atmos_studio.qt_gui.agent_edit_gate import AgentEditGateMixin
 from atmos_studio.qt_gui.cryst_controller import CrystallographyControllerMixin
+from atmos_studio.qt_gui.volumetric_controller import VolumetricAnalysisControllerMixin
 from atmos_studio.qt_gui.document_tabs import DocumentTabsMixin
 from atmos_studio.qt_gui.drawer_controller import DataDrawerControllerMixin
 from atmos_studio.qt_gui.edit_controller import EditingControllerMixin
@@ -338,6 +339,7 @@ class AtomicStudioQtWindow(
     DocumentTabsMixin,
     AgentEditGateMixin,
     CrystallographyControllerMixin,
+    VolumetricAnalysisControllerMixin,
     QMainWindow,
 ):
     """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""
@@ -430,6 +432,13 @@ class AtomicStudioQtWindow(
         self._site_label_overlay_active: bool = False
         self._symmetry_cache: dict[str, Any] = {}
         self._derived_structure_dir: Path | None = None
+        # Analyze-lens analysis caches (derived from the structure / grid; not undo state)
+        self._polyhedra_cache: dict[str, Any] = {}
+        self._volumetric_view_state: tuple[Any, ...] | None = None
+        self._volumetric_slice: Any = None
+        self._planar_profile: Any = None
+        self._work_function: Any = None
+        self._grid_arithmetic_result: Any = None
         # Dragged color_by colorbar anchor (normalized top-left), None = default right-middle
         self._colorbar_pos: tuple[float, float] | None = None
         # Scientific state (structure, selection, probes) shared with the data drawer
