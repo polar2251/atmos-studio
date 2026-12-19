@@ -56,6 +56,9 @@ class CompareControllerMixin:
         pane = CompareViewportPane()
         pane.sync_toggled.connect(self.set_compare_sync)
         pane.close_requested.connect(self.close_compare)
+        if hasattr(self, "apply_staged_agent_compare"):
+            pane.apply_requested.connect(self.apply_staged_agent_compare)
+            pane.open_tab_requested.connect(self.open_staged_agent_in_new_tab)
         splitter.addWidget(pane)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 1)
@@ -97,11 +100,13 @@ class CompareControllerMixin:
         thinking: bool = False,
         sync: bool | None = None,
         backdrop_mode: str | None = None,
+        material_finish: str | None = None,
     ) -> bool:
         """Show ``scene`` in the right pane beside the main viewport (replacing any open compare).
 
-        ``backdrop_mode`` pins the right backdrop; by default it follows the main viewport. Returns
-        ``False`` (with a status note) on the Welcome screen or for a non-scene argument.
+        ``backdrop_mode`` pins the right backdrop and ``material_finish`` the right finish; by default
+        both follow the main viewport. Returns ``False`` (with a status note) on the Welcome screen or
+        for a non-scene argument.
         """
         if self._vp_scene is None or self.canvas_stack.currentWidget() is not self.viewport:
             self._flash_status(_NEEDS_STRUCTURE_NOTE, 3000)
@@ -112,6 +117,8 @@ class CompareControllerMixin:
         norm_mode = str(mode or "scene").strip().lower()
         if norm_mode not in COMPARE_MODES:
             norm_mode = "scene"
+        if self._compare_active and self._compare_mode == "agent" and norm_mode != "agent":
+            self._notify_agent_compare_closed()
         pane = self.compare_pane
         vp = pane.ensure_viewport()
         if not self._compare_vp_connected:
@@ -135,7 +142,7 @@ class CompareControllerMixin:
             res_h=self._res_h,
             dark_backdrop=bd != "white",
             structure_summary="",
-            material_finish=self._current_finish_key(),
+            material_finish=material_finish or self._current_finish_key(),
             backdrop_mode=bd,
         )
         scene.dark_backdrop = bool(vp.dark_backdrop)
@@ -162,6 +169,8 @@ class CompareControllerMixin:
         """Hide the right pane, drop its scene and give the canvas its full width back."""
         pane = getattr(self, "compare_pane", None)
         was_active = self._compare_active
+        if was_active and self._compare_mode == "agent":
+            self._notify_agent_compare_closed()
         self._compare_active = False
         self._compare_mode = ""
         self._compare_left_base_target = None
@@ -182,6 +191,11 @@ class CompareControllerMixin:
         self._sync_compare_button()
         if was_active:
             self._reposition_canvas_overlays()
+
+    def _notify_agent_compare_closed(self) -> None:
+        hook = getattr(self, "_on_agent_compare_closed", None)
+        if hook is not None:
+            hook()
 
     def compare_with_tab(self, tab_index: int) -> bool:
         """Compare another open (already loaded) document tab against the active one."""
@@ -439,6 +453,9 @@ class CompareControllerMixin:
     def _on_compare_document_switched(self, *, active_changed: bool = True) -> None:
         """After a tab switch or close: drop a compare against the now-active / closed tab, else re-baseline left."""
         if not self._compare_active:
+            return
+        if self._compare_mode == "agent" and active_changed:
+            self.close_compare()  # an Agent proposal belongs to the document it was computed on
             return
         src = self._compare_source_session
         sessions = list(getattr(self, "_doc_sessions", []))

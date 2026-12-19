@@ -83,6 +83,7 @@ from atmos_studio.core import (
     validate_style_dict,
     validate_view_dict,
 )
+from atmos_studio.core.agent_context import estimate_prompt_tokens, needs_visual_snapshot
 from atmos_studio.core.color_by import normalize_scope
 from atmos_studio.core.crystallography import normalize_lattice_planes
 from atmos_studio.core.edit_proposal import is_structure_edit_action, split_structure_edit_actions
@@ -92,6 +93,7 @@ from atmos_studio.elements import (
 )
 from atmos_studio.finishes import normalize_finish_key
 from atmos_studio.viewport3d import normalize_annotations_list
+from atmos_studio.qt_gui.agent_split_controller import image_long_edge
 from atmos_studio.qt_gui.state_history import _deep_merge_dict
 from atmos_studio.qt_gui.widgets import WrappingChoiceButton
 
@@ -681,7 +683,9 @@ class AgentControllerMixin:
             prof_block = format_profile_prompt_block(prof)
         except Exception:
             prof_block = ""
+        cryst_ctx = self._agent_crystallography_context()
         return {
+            **cryst_ctx,
             "loaded": self._structure_cache is not None,
             "summary": self._structure_summary,
             "atom_count": len(syms),
@@ -790,6 +794,20 @@ class AgentControllerMixin:
                 "samples": int(self.spin_samples.value()),
             },
         }
+
+    def _agent_crystallography_context(self) -> dict[str, Any]:
+        """Lattice planes and the *cached* space group (spglib is never run just for the prompt)."""
+        ctx: dict[str, Any] = {}
+        planes = list(getattr(self, "_lattice_planes", None) or [])
+        if planes:
+            ctx["lattice_planes"] = copy.deepcopy(planes)
+        info = self._current_symmetry_info() if hasattr(self, "_current_symmetry_info") else None
+        if info is not None:
+            ctx["symmetry"] = {
+                "space_group": f"{info.international} (#{int(info.number)})",
+                "orbits": len(info.orbits),
+            }
+        return ctx
 
     def _sync_agent_sel_chip(self, anchor: dict[str, Any] | None, *, reset_detach: bool = False) -> None:
         if reset_detach:
@@ -1369,25 +1387,36 @@ class AgentControllerMixin:
         except Exception as exc:
             self._flash_status(f"Could not attach pasted image: {exc}", 2400)
 
-    def _capture_agent_visual_image(self, round_num: int = 1, req_seq: int = 0) -> tuple[str | None, bool]:
+    def _capture_agent_visual_image(
+        self, prompt_text: str = "", round_num: int = 1, req_seq: int = 0
+    ) -> tuple[str | None, bool]:
         """Capture viewport snapshot, or stitch [Reference | Current] when a Reference Figure is attached.
 
-        Returns ``(image_path, is_side_by_side_ref)``.
+        The vision mode (Auto / Always / Off) decides whether the viewport is captured at all; Auto
+        keeps deterministic command turns text-only. A captured snapshot is downscaled to a 512 px long
+        edge. An explicitly attached Reference Figure is always sent. Returns
+        ``(image_path, is_side_by_side_ref)``.
         """
         prov = self._current_ai_provider()
         if prov is None or not prov.supports_image:
             return (None, False)
         ref_path = str(getattr(self, "_ai_ref_image_path", "") or "").strip()
+        has_ref = bool(ref_path) and Path(ref_path).is_file()
+        want_view = self._vp_scene is not None and needs_visual_snapshot(
+            str(prompt_text or ""),
+            mode=self.ai_vision_mode() if hasattr(self, "ai_vision_mode") else "auto",
+            has_ref_image=has_ref,
+            auto_director=bool(self._director_active and int(round_num) > 1),
+        )
         snap_out: Path | None = None
-        if self.chk_ai_attach_view.isChecked() and self._vp_scene is not None:
+        if want_view:
             try:
-                snap_pil = self.viewport.render_snapshot_pil()
-                if snap_pil is not None:
-                    snap_out = Path(self._preview_tmp_dir.name) / f"ai_view_s{req_seq}_r{round_num}.png"
-                    snap_pil.save(snap_out)
+                snap_out = self._save_agent_view_snapshot(
+                    Path(self._preview_tmp_dir.name) / f"ai_view_s{req_seq}_r{round_num}.png"
+                )
             except Exception:
                 snap_out = None
-        if ref_path and Path(ref_path).is_file():
+        if has_ref:
             if snap_out is not None and snap_out.is_file():
                 try:
                     stitched = Path(self._preview_tmp_dir.name) / f"ai_ref_compare_s{req_seq}_r{round_num}.png"
@@ -1441,13 +1470,28 @@ class AgentControllerMixin:
             self._director_active = False if _proposal_only else bool(
                 hasattr(self, "chk_ai_auto_director") and self.chk_ai_auto_director.isChecked()
             )
+            self._ai_user_explored_while_busy = False
+            split_staging = (
+                not _proposal_only
+                and self._structure_cache is not None
+                and hasattr(self, "_agent_split_toggle_on")
+                and self._agent_split_toggle_on()
+            )
+            if split_staging:
+                # One clean proposal turn into the right pane instead of 3 rounds over the live scene
+                self._director_active = False
+            elif not _proposal_only and hasattr(self, "_close_agent_compare"):
+                self._close_agent_compare()
         else:
             self._director_round = int(_director_round)
+            split_staging = False
 
         self._ai_req_seq += 1
         seq = self._ai_req_seq
         self._ai_guide_proposal_seq = seq if _proposal_only else 0
-        img_path, is_side_by_side = self._capture_agent_visual_image(round_num=self._director_round, req_seq=seq)
+        img_path, is_side_by_side = self._capture_agent_visual_image(
+            prompt_text=msg, round_num=self._director_round, req_seq=seq
+        )
         scene_ctx = self.build_ai_scene_summary()
         sel_detached = bool(getattr(self, "_agent_sel_detached", False))
         req_sel = set() if sel_detached else set(self._selected_atoms)
@@ -1466,6 +1510,18 @@ class AgentControllerMixin:
             effective_msg = msg
 
         full_prompt = _win_attr("build_ai_prompt", build_ai_prompt)(effective_msg, scene_ctx, self._ai_chat_history)
+        img_edge = image_long_edge(img_path) if img_path else 0
+        est_tokens = estimate_prompt_tokens(full_prompt, has_image=bool(img_path), image_long_edge=img_edge or 512)
+        vision_mode = self.ai_vision_mode() if hasattr(self, "ai_vision_mode") else "auto"
+        if hasattr(self, "_update_ai_token_badge"):
+            ref_path = str(getattr(self, "_ai_ref_image_path", "") or "").strip()
+            has_ref_only = bool(img_path) and not is_side_by_side and bool(ref_path) and img_path == ref_path
+            img_desc = (
+                "text + reference + 512 px viewport image"
+                if is_side_by_side
+                else ("text + reference image" if has_ref_only else "text + 512 px viewport image")
+            )
+            self._update_ai_token_badge(est_tokens, vision=bool(img_path), image_desc=img_desc)
         self._pending_ai_user_msg = self._director_goal if is_round_one else ""
         self._ai_req_struct_ver = int(self._structure_version)
         self._ai_req_state_rev = int(getattr(self, "_scene_state_rev", 0))
@@ -1485,6 +1541,8 @@ class AgentControllerMixin:
             chosen_model = self._custom_ai_models.get(f"_last:{prov.id}", "").strip() or (prov.default_model or "")
         r_tag = f" [Round {self._director_round}/{MAX_DIRECTOR_ROUNDS}]" if self._director_active else ""
         self.lbl_status.setText(f"Asking {prov.id} ({chosen_model or 'auto'}){r_tag}...")
+        if split_staging and hasattr(self, "_open_agent_thinking_compare"):
+            self._open_agent_thinking_compare(replace_other=True)
         self._ai_req_started_at = time.monotonic()
         self._log_agent_event(
             "user_prompt",
@@ -1496,6 +1554,9 @@ class AgentControllerMixin:
                 "auto_director": bool(self._director_active),
                 "has_image": bool(img_path),
                 "has_ref": bool(is_side_by_side),
+                "vision_mode": vision_mode,
+                "est_tokens": int(est_tokens),
+                "split_staging": bool(split_staging),
                 "prompt": msg,
             },
         )
@@ -1524,6 +1585,8 @@ class AgentControllerMixin:
         had_partial = self._director_active and self._director_applied_total > 0
         self._director_active = False
         self._pending_post_ai_compose = []
+        if hasattr(self, "_cancel_agent_split_staging"):
+            self._cancel_agent_split_staging()
         if had_partial and self._structure_cache is not None:
             self._record_history_snapshot()
             self._request_blender_preview()
@@ -1582,6 +1645,8 @@ class AgentControllerMixin:
             was_partial = self._director_active and self._director_applied_total > 0
             self._director_active = False
             self._pending_post_ai_compose = []
+            if hasattr(self, "_cancel_agent_split_staging"):
+                self._cancel_agent_split_staging()
             if was_partial and self._structure_cache is not None:
                 self._record_history_snapshot()
                 self._request_blender_preview()
@@ -1694,6 +1759,22 @@ class AgentControllerMixin:
             not stale_struct
             and int(getattr(self, "_scene_state_rev", 0)) != int(getattr(self, "_ai_req_state_rev", 0))
         )
+
+        # Split staging (toggle on, or the user explored while waiting): propose on the right, never overwrite the left
+        if hasattr(self, "_agent_split_staging_wanted") and self._agent_split_staging_wanted():
+            if self._stage_agent_response(
+                seq,
+                reply,
+                raw_actions,
+                exec_actions,
+                edit_ops,
+                edit_error,
+                proposal_card,
+                done_summary,
+                stale_struct,
+                user_msg,
+            ):
+                return
 
         _NON_CONTINUABLE_ACTIONS = {
             "open_path",

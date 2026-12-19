@@ -105,6 +105,7 @@ from atmos_studio.qt_gui.ui_builders import (
 from atmos_studio.core.document import Document
 from atmos_studio.qt_gui.agent_controller import AgentControllerMixin
 from atmos_studio.qt_gui.agent_edit_gate import AgentEditGateMixin
+from atmos_studio.qt_gui.agent_split_controller import AgentSplitControllerMixin
 from atmos_studio.qt_gui.compare_controller import CompareControllerMixin
 from atmos_studio.qt_gui.cryst_controller import CrystallographyControllerMixin
 from atmos_studio.qt_gui.volumetric_controller import VolumetricAnalysisControllerMixin
@@ -342,6 +343,7 @@ class AtomicStudioQtWindow(
     CrystallographyControllerMixin,
     VolumetricAnalysisControllerMixin,
     CompareControllerMixin,
+    AgentSplitControllerMixin,
     QMainWindow,
 ):
     """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""
@@ -464,6 +466,9 @@ class AtomicStudioQtWindow(
         self._ai_login_watch_id: int = 0
         self._ai_watching_provider_id: str = ""
         self._ai_ref_image_path: str = ""
+        # S3 Split staging: user orbited / clicked the left viewport while the Agent was running
+        self._ai_user_explored_while_busy: bool = False
+        self._staged_agent_compare: dict[str, Any] | None = None
         self._director_active: bool = False
         self._director_round: int = 0
         self._director_goal: str = ""

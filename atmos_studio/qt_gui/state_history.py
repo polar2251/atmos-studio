@@ -482,6 +482,8 @@ class StateHistoryMixin:
                 self._parse_qsettings_bool(qs.value("ai_account_expanded"), True),
                 persist=False,
             )
+        if hasattr(self, "_restore_agent_split_settings"):
+            self._restore_agent_split_settings(qs)
         if qs.contains("inspector_width") and hasattr(self, "sidebar") and hasattr(self, "splitter"):
             try:
                 raw_val = qs.value("inspector_width")
@@ -529,6 +531,8 @@ class StateHistoryMixin:
         else:
             qs.setValue("favorite_toolbar_pos", "")
         qs.setValue("ai_account_expanded", bool(getattr(self, "_ai_account_expanded", True)))
+        if hasattr(self, "_save_agent_split_settings"):
+            self._save_agent_split_settings(qs)
         qs.setValue("inspector_width", iw)
         qs.sync()
 
@@ -967,7 +971,7 @@ class StateHistoryMixin:
             if hasattr(self, "_restore_crystallography_state"):
                 # Lattice planes + Wyckoff site-label overlay; the rebuild below re-applies them
                 self._restore_crystallography_state(snap)
-            if hasattr(self, "doc"):
+            if hasattr(self, "doc") and not getattr(self, "_agent_sandbox_active", False):
                 self.doc.load_probes(snap.get("probes", []))
             kl_az = snap.get("key_light_azimuth")
             kl_el = snap.get("key_light_elevation")

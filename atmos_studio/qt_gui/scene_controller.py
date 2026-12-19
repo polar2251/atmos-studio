@@ -1714,7 +1714,7 @@ class SceneControllerMixin:
         self._rebuild_viewport(
             reset_camera=(not keep_camera),
             trigger_preview=not bool(getattr(self, "_edit_refresh_suppress_preview", False)),
-            record_undo=not skip_hist_clear,
+            record_undo=(not skip_hist_clear) and not bool(getattr(self, "_edit_refresh_suppress_undo", False)),
         )
         if (
             in_place_transform
@@ -1744,6 +1744,8 @@ class SceneControllerMixin:
         self._sync_collapsible_badges()
         if hasattr(self, "_revalidate_agent_edit_proposal"):
             self._revalidate_agent_edit_proposal()
+        if hasattr(self, "_revalidate_staged_agent_compare"):
+            self._revalidate_staged_agent_compare()
         if hasattr(self, "_dismiss_proposal_card"):
             try:
                 self._dismiss_proposal_card()

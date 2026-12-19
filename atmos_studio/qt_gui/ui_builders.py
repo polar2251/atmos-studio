@@ -113,6 +113,7 @@ from atmos_studio.core import (
     summarize_learned_preferences,
 )
 from atmos_studio.qt_gui.pipeline_panel import PipelineStackPanel
+from atmos_studio.qt_gui.agent_split_controller import VISION_MODE_ITEMS
 from atmos_studio.qt_gui.document_tabs import MAX_OPEN_DOCS
 from atmos_studio.qt_gui.gl_viewport import (
     AtomicGLViewport,
@@ -2919,6 +2920,8 @@ class UiBuildersMixin:
         self.viewport.empty_clicked.connect(self._on_gl_empty_clicked)
         self.viewport.box_selected.connect(self._on_gl_box_selected)
         self.viewport.interaction_started.connect(self._on_gl_interaction_started)
+        if hasattr(self, "_connect_agent_split_signals"):
+            self._connect_agent_split_signals()
         # G Move / B Build: EDITING chip, Tool Options pill and the gizmo/build-click signals
         self._build_editing_chrome()
 
@@ -5906,11 +5909,30 @@ class UiBuildersMixin:
         acct_grid.addWidget(self.btn_ai_key, 1, 2)
         body_lay.addLayout(acct_grid)
 
-        self.chk_ai_attach_view = QCheckBox("Attach Viewport Image")
+        # Studio Agent 2.0 vision gating: Auto attaches the 512 px viewport image only for visual requests
+        vision_row = QHBoxLayout()
+        vision_row.setContentsMargins(0, 0, 0, 0)
+        vision_row.setSpacing(6)
+        self.chk_ai_attach_view = QCheckBox("Viewport Image")
         self.chk_ai_attach_view.setChecked(True)
+        self.chk_ai_attach_view.setMinimumWidth(0)
         self.chk_ai_attach_view.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.chk_ai_attach_view.setToolTip("Send current viewport snapshot to vision-capable backends")
-        body_lay.addWidget(self.chk_ai_attach_view)
+        self.chk_ai_attach_view.setToolTip("Send a 512 px viewport snapshot to vision-capable backends (Off = text only)")
+        self.combo_ai_vision_mode = StyledComboBox()
+        for v_label, v_key in VISION_MODE_ITEMS:
+            self.combo_ai_vision_mode.addItem(v_label, v_key)
+        self.combo_ai_vision_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_ai_vision_mode.setMinimumContentsLength(4)
+        self.combo_ai_vision_mode.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.combo_ai_vision_mode.setToolTip(
+            "Viewport image per request — Auto: only for visual / aesthetic / framing requests and Auto-Director "
+            "verification rounds; Always: every request; Off: text only (an attached Ref figure is still sent)"
+        )
+        self.combo_ai_vision_mode.currentIndexChanged.connect(self._on_ai_vision_mode_changed)
+        self.chk_ai_attach_view.toggled.connect(self._on_ai_attach_view_toggled)
+        vision_row.addWidget(self.chk_ai_attach_view, 1)
+        vision_row.addWidget(self.combo_ai_vision_mode, 0)
+        body_lay.addLayout(vision_row)
 
         self.chk_ai_auto_director = QCheckBox("Auto-Director (3×)")
         self.chk_ai_auto_director.setChecked(True)
@@ -5919,6 +5941,16 @@ class UiBuildersMixin:
             "Automatically inspect the updated viewport and refine up to 3 rounds (single-step Undo, stop anytime)"
         )
         body_lay.addWidget(self.chk_ai_auto_director)
+
+        self.chk_ai_split_compare = QCheckBox("Compare in Split View")
+        self.chk_ai_split_compare.setChecked(False)
+        self.chk_ai_split_compare.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.chk_ai_split_compare.setToolTip(
+            "Show each Agent proposal beside the current view (Split Compare) and apply it only on Apply; "
+            "one proposal round instead of Auto-Director. Orbiting while the Agent works also stages the reply."
+        )
+        self.chk_ai_split_compare.toggled.connect(self._on_ai_split_compare_toggled)
+        body_lay.addWidget(self.chk_ai_split_compare)
 
         self.lbl_ai_status = QLabel("Checking free & subscription backends...")
         self.lbl_ai_status.setObjectName("MutedLabel")
@@ -6159,7 +6191,14 @@ class UiBuildersMixin:
         ai_act_row.addWidget(self.btn_ai_retry_alt)
         ai_act_row.addWidget(self.btn_ai_keep_turn)
         ai_act_row.addWidget(self.btn_ai_undo_turn)
-        ai_act_row.addStretch(1)
+        self.lbl_ai_token_budget = QLabel("")
+        self.lbl_ai_token_budget.setObjectName("MutedLabel")
+        self.lbl_ai_token_budget.setMinimumWidth(0)
+        self.lbl_ai_token_budget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.lbl_ai_token_budget.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.lbl_ai_token_budget.setToolTip("Estimated prompt size of the last Agent request")
+        self.lbl_ai_token_budget.hide()
+        ai_act_row.addWidget(self.lbl_ai_token_budget, 1)
         chl.addLayout(ai_act_row)
         lay.addWidget(chat_card, 1)
 
