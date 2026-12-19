@@ -1248,7 +1248,7 @@ def evaluate_project(
     style = validate_style_dict(style)
 
     if isinstance(style.get("lattice_planes"), list) and style["lattice_planes"]:
-        from atmos_studio.core.crystallography import lattice_plane_polygon, normalize_lattice_planes
+        from atmos_studio.core.crystallography import d_spacing, lattice_plane_polygon, normalize_lattice_planes
 
         unit_src = unit_frames[idx]
         if unit_src.get("has_cell") and isinstance(unit_src.get("cell"), list) and len(unit_src["cell"]) == 3:
@@ -1263,15 +1263,17 @@ def evaluate_project(
                 norm_planes = normalize_lattice_planes(style["lattice_planes"])
                 meshes: list[dict[str, Any]] = []
                 for spec in norm_planes:
+                    verts = lattice_plane_polygon(
+                        unit_src["cell"],
+                        spec["hkl"],
+                        spec["offset"],
+                        boundary=box,
+                        origin=origin,
+                    )
                     meshes.append({
                         **spec,
-                        "vertices": lattice_plane_polygon(
-                            unit_src["cell"],
-                            spec["hkl"],
-                            spec["offset"],
-                            boundary=box,
-                            origin=origin,
-                        ),
+                        "d_spacing": float(d_spacing(unit_src["cell"], spec["hkl"])),
+                        "vertices": [[float(v[0]), float(v[1]), float(v[2])] for v in verts],
                     })
                 structure["lattice_planes"] = meshes
             except ValueError:

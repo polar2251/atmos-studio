@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QColorDialog,
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -140,6 +141,8 @@ class SymmetryWyckoffPanel(QWidget):
             grid.addWidget(lbl, r, 1)
         grid.addWidget(_caption("symprec"), 3, 0)
         self.combo_symprec = StyledComboBox()
+        self.combo_symprec.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_symprec.setMinimumContentsLength(6)
         for text, val in SYMPREC_CHOICES:
             self.combo_symprec.addItem(text, val)
         self.combo_symprec.setCurrentIndex(self._symprec_index(DEFAULT_SYMPREC))

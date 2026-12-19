@@ -897,7 +897,12 @@ class StateHistoryMixin:
             self._loaded_style_had_vectors = bool(snap.get("loaded_style_had_vectors", False))
             self._loaded_style_had_isosurfaces = bool(snap.get("loaded_style_had_isosurfaces", False))
             if hasattr(self, "chk_iso_enabled"):
+                prev_iso_file = str(getattr(self, "_iso_file_path", "") or "")
                 iso_file = str(snap.get("iso_file", "") or "")
+                if iso_file != prev_iso_file:
+                    self._grid_arithmetic_result = None
+                    if hasattr(self, "volumetric_panel") and self.volumetric_panel is not None:
+                        self.volumetric_panel.set_arithmetic_result("")
                 if iso_file:
                     if (
                         iso_file != str(getattr(self, "_iso_file_path", "") or "")

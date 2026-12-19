@@ -991,16 +991,23 @@ class TestSlice2AVolumetricGui(unittest.TestCase):
 
     def test_s3_review_cli_unwrap_and_project_supercell_plane_basis(self) -> None:
         from atmos_studio.cli import _plane_box_for_payload
-        from atmos_studio.core.project import build_project_dict, evaluate_project, read_unit_frames, save_project
+        from atmos_studio.convert import read_structure_frames
+        from atmos_studio.core.project import (
+            build_project_dict,
+            evaluate_project,
+            read_unit_frames,
+            save_project,
+            write_evaluated_inputs,
+        )
 
-        # Unwrap keeps unit cell in payload["cell"], so _plane_box_for_payload must NOT divide by replicate
-        payload = {"has_cell": True, "cell": [list(row) for row in CU_CELL], "origin": [0.0, 0.0, 0.0]}
-        basis = _plane_box_for_payload(payload, (2, 2, 1), None, unwrap=True)
+        # Real convert.py scales cell by integer replicate even under unwrap=True; _plane_box_for_payload recovers unit cell
+        unwrapped_super = read_structure_frames(self.cu_conv, replicate=(2, 2, 1), unwrap=True)[0]
+        basis = _plane_box_for_payload(unwrapped_super, (2, 2, 1), None)
         self.assertIsNotNone(basis)
         np.testing.assert_allclose(basis[0], np.asarray(CU_CELL), atol=1e-9)
         self.assertEqual(basis[1], (0.0, 2.0, 0.0, 2.0, 0.0, 1.0))
 
-        # Project with 2x2x1 replicate + lattice_planes evaluates plane polygons against unit cell & [0,2]x[0,2]x[0,1]
+        # Project with 2x2x1 replicate + lattice_planes evaluates JSON-serializable plane polygons against unit cell & box
         proj_path = self.tmp / "cu_super_planes.atmos.json"
         unit = read_unit_frames(self.cu_conv)[0]
         proj = build_project_dict(
@@ -1014,10 +1021,15 @@ class TestSlice2AVolumetricGui(unittest.TestCase):
         ev = evaluate_project(proj_path)
         planes = ev.structure.get("lattice_planes") or []
         self.assertEqual(len(planes), 1)
+        self.assertAlmostEqual(planes[0]["d_spacing"], A_CU, places=5)
         xs = [v[0] for v in planes[0]["vertices"]]
         zs = [v[2] for v in planes[0]["vertices"]]
         self.assertAlmostEqual(max(xs), 2.0 * A_CU, places=5)
         self.assertAlmostEqual(zs[0], 0.5 * A_CU, places=5)
+        # Must serialize cleanly via write_evaluated_inputs (no raw numpy.ndarray)
+        written = write_evaluated_inputs(ev, self.tmp / "eval_out")
+        reloaded_struct = json.loads(written["structure"].read_text(encoding="utf-8"))
+        self.assertEqual(len(reloaded_struct["lattice_planes"][0]["vertices"]), 4)
 
     def test_s3_review_custom_two_grid_dialog_and_empty_slice_guard(self) -> None:
         from atmos_studio.qt_gui.volumetric_widgets import GridArithmeticDialog, SliceHeatmapView

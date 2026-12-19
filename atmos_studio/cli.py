@@ -277,12 +277,10 @@ def _plane_box_for_payload(
     payload: dict[str, Any],
     replicate: Any,
     boundary: tuple[float, ...] | None,
-    *,
-    unwrap: bool = False,
 ) -> tuple[Any, tuple[float, float, float, float, float, float]] | None:
     """Unit cell the Miller indices refer to and the displayed fractional box, matching
-    ``convert``: an integer ``[0, n]`` box was tiled into a supercell cell (unless ``unwrap``
-    kept the unit cell), other boxes keep the unit cell. ``None`` without a non-singular 3D cell."""
+    ``convert``: an integer ``[0, n]`` box was tiled into a supercell cell (including under
+    ``unwrap``), other boxes keep the unit cell. ``None`` without a non-singular 3D cell."""
     import numpy as np
 
     from atmos_studio.convert import is_integer_supercell_boundary, normalize_boundary_spec
@@ -292,7 +290,7 @@ def _plane_box_for_payload(
     cell = np.asarray(payload["cell"], dtype=np.float64).reshape((3, 3))
     bounds = normalize_boundary_spec(replicate=tuple(replicate), boundary=boundary)
     int_rep = is_integer_supercell_boundary(bounds)
-    if int_rep is not None and not unwrap:
+    if int_rep is not None:
         cell = cell / np.asarray(int_rep, dtype=np.float64)[:, None]
     if abs(float(np.linalg.det(cell))) <= 1e-9:
         return None
@@ -493,6 +491,9 @@ def _render_project(args: argparse.Namespace) -> int:
         print(f"WARNING: {msg}", file=sys.stderr)
     pres = evaluated.presentation
     display = pres["display"]
+    if getattr(args, "style", None) is not None:
+        # An explicit --style overrides (or clears) the project's saved lattice_planes
+        evaluated.structure.pop("lattice_planes", None)
     with tempfile.TemporaryDirectory(prefix="atmos_project_") as tmpdir:
         paths = write_evaluated_inputs(evaluated, tmpdir)
         ns = argparse.Namespace(**vars(args))
@@ -532,7 +533,6 @@ def _render_project(args: argparse.Namespace) -> int:
             evaluated.structure,
             exp["replicate"],
             tuple(exp["boundary"]) if exp["boundary"] is not None else None,
-            unwrap=(exp["pbc_mode"] == "unwrap"),
         )
         return cmd_render(ns)
 
@@ -993,7 +993,7 @@ def cmd_render(args: argparse.Namespace) -> int:
                 style_dict["lattice_planes"] = all_planes
                 style_dirty = True
             plane_basis = getattr(args, "_project_plane_basis", None) or _plane_box_for_payload(
-                payload, args.replicate, eff_bnd, unwrap=bool(getattr(args, "unwrap", False))
+                payload, args.replicate, eff_bnd
             )
             if plane_basis is None and cli_planes:
                 raise ValueError("--plane needs a structure with a periodic 3D cell")
@@ -2339,6 +2339,10 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "atmos_studio.core.composer",
             "--hidden-import",
             "atmos_studio.core.director",
+            "--collect-submodules",
+            "atmos_studio.core",
+            "--collect-all",
+            "spglib",
             "--hidden-import",
             "atmos_studio.mcp_server",
             "--hidden-import",

@@ -31,6 +31,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QComboBox,
     QDialog,
     QFileDialog,
     QGridLayout,
@@ -413,7 +414,7 @@ class PlanarProfileView(_PainterPlot):
         y_labels = [format_tick(v, y_ticks) for v in y_ticks]
         line_h = fm.height()
         left = max([fm.horizontalAdvance(t) for t in y_labels] + [fm.horizontalAdvance(str(prof.unit))]) + 14.0
-        plot = QRectF(rect.left() + left, rect.top() + line_h + 12.0, rect.width() - left - 12.0, rect.height() - 3.0 * line_h - 20.0)
+        plot = QRectF(rect.left() + left, rect.top() + line_h + 12.0, rect.width() - left - 12.0, rect.height() - 3.0 * line_h - 28.0)
         if plot.width() < 24 or plot.height() < 24 or period <= 0.0:
             return
 
@@ -453,7 +454,7 @@ class PlanarProfileView(_PainterPlot):
         for v, lbl in zip(y_ticks, y_labels):
             p.drawText(QPointF(plot.left() - 5.0 - fm.horizontalAdvance(lbl), py(v) + fm.ascent() / 2.0 - 1.0), lbl)
         x_caption = f"z along {self._axis_name} (Å)"
-        p.drawText(QPointF(plot.right() - fm.horizontalAdvance(x_caption), plot.bottom() + 6.0 + line_h + fm.ascent()), x_caption)
+        p.drawText(QPointF(plot.right() - fm.horizontalAdvance(x_caption), min(rect.bottom() - 4.0, plot.bottom() + 4.0 + line_h + fm.ascent())), x_caption)
         p.drawText(QPointF(rect.left() + 8.0, rect.top() + 6.0 + fm.ascent()), str(prof.unit))
 
         p.save()
@@ -716,6 +717,8 @@ class VolumetricAnalysisPanel(QWidget):
         plane_row = QHBoxLayout()
         plane_row.setSpacing(4)
         self.combo_slice_plane = StyledComboBox()
+        self.combo_slice_plane.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_slice_plane.setMinimumContentsLength(6)
         for key, label in SLICE_PLANES:
             self.combo_slice_plane.addItem(label, key)
         self.combo_slice_plane.setCurrentIndex(2)
@@ -723,6 +726,8 @@ class VolumetricAnalysisPanel(QWidget):
         _shrinkable(self.combo_slice_plane)
         self.combo_slice_plane.currentIndexChanged.connect(self._on_slice_plane_changed)
         self.combo_colormap = StyledComboBox()
+        self.combo_colormap.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_colormap.setMinimumContentsLength(6)
         for name in COLOR_BY_COLORMAPS:
             self.combo_colormap.addItem(name, name)
         self.combo_colormap.setToolTip("Perceptually uniform scientific colormap (coolwarm / teal_burgundy for signed fields)")
@@ -789,6 +794,8 @@ class VolumetricAnalysisPanel(QWidget):
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
         self.combo_planar_axis = StyledComboBox()
+        self.combo_planar_axis.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_planar_axis.setMinimumContentsLength(6)
         for key, label in PLANAR_AXES:
             self.combo_planar_axis.addItem(label, key)
         self.combo_planar_axis.setCurrentIndex(2)
@@ -1117,6 +1124,8 @@ class GridArithmeticDialog(QDialog):
         preset_row.setSpacing(6)
         preset_row.addWidget(_caption("Operation"))
         self.combo_preset = StyledComboBox()
+        self.combo_preset.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_preset.setMinimumContentsLength(8)
         for key, label, _w, _n in GRID_ARITHMETIC_PRESETS:
             self.combo_preset.addItem(label, key)
         self.combo_preset.currentIndexChanged.connect(self._apply_preset)

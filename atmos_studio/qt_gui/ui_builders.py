@@ -3668,7 +3668,12 @@ class UiBuildersMixin:
                     pill.raise_()
         self._reposition_atom_popover()
         if hasattr(self, "_reposition_edit_overlays"):
-            self._reposition_edit_overlays()
+            prev_guard = bool(getattr(self, "_repositioning_overlays_guard", False))
+            self._repositioning_overlays_guard = True
+            try:
+                self._reposition_edit_overlays()
+            finally:
+                self._repositioning_overlays_guard = prev_guard
         toast = getattr(self, "status_toast", None)
         if toast is not None and not toast.isHidden():
             host = toast.parentWidget()

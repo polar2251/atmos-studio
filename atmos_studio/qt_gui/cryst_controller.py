@@ -124,9 +124,8 @@ class CrystallographyControllerMixin:
         if disp is None:
             return None
         rep, bnd = self._current_boundary_and_replicate()
-        unwrap = bool(hasattr(self, "chk_unwrap") and self.chk_unwrap.isChecked())
         integer_rep = all(abs(r - round(r)) <= 1e-6 and round(r) >= 1 for r in rep)
-        if bnd is None and integer_rep and not unwrap:
+        if bnd is None and integer_rep:
             return disp / np.asarray([round(r) for r in rep], dtype=np.float64)[:, None]
         return disp
 

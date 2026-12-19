@@ -318,10 +318,12 @@ class RenderControllerMixin:
         )
         cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
         key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
+        raw_st = self._resolve_raw_style_dict()
         fin_mod = fin_key != "studio" or (
-            identify_finish_from_material(self._resolve_raw_style_dict().get("material")) not in (None, "studio")
+            identify_finish_from_material(raw_st.get("material")) not in (None, "studio")
         )
-        if self._custom_element_colors or self._ai_style_overrides or fin_mod or dark_cell or is_vdw or pal_val != "jmol" or poly_a_mod or vec_mod or cell_override or key_light_mod or bool(getattr(self, "_lattice_planes", None)):
+        planes_mod = bool(getattr(self, "_lattice_planes", None)) or bool(raw_st.get("lattice_planes"))
+        if self._custom_element_colors or self._ai_style_overrides or fin_mod or dark_cell or is_vdw or pal_val != "jmol" or poly_a_mod or vec_mod or cell_override or key_light_mod or planes_mod:
             eff_style_path = tmp_root / f"preview_style_{slot}.json"
             st_tmp = tmp_root / f".tmp_style_{slot}.json"
             st_tmp.write_text(
@@ -513,10 +515,12 @@ class RenderControllerMixin:
         )
         cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
         key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
+        raw_st = self._resolve_raw_style_dict()
         fin_mod = fin_key != "studio" or (
-            identify_finish_from_material(self._resolve_raw_style_dict().get("material")) not in (None, "studio")
+            identify_finish_from_material(raw_st.get("material")) not in (None, "studio")
         )
-        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_mod or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or iso_mod or cell_override or key_light_mod:
+        planes_mod = bool(getattr(self, "_lattice_planes", None)) or bool(raw_st.get("lattice_planes"))
+        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_mod or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or iso_mod or cell_override or key_light_mod or planes_mod:
             tmp_fd, tmp_name = tempfile.mkstemp(prefix="atomic_qt_style_", suffix=".json")
             os.close(tmp_fd)
             sp = Path(tmp_name)
@@ -1264,10 +1268,12 @@ class RenderControllerMixin:
         )
         cell_override = bool(self._explicit_style_active and self.chk_show_cell.isChecked())
         key_light_mod = self._key_light_azimuth is not None and self._key_light_elevation is not None
+        raw_st = self._resolve_raw_style_dict()
         fin_mod = fin_key != "studio" or (
-            identify_finish_from_material(self._resolve_raw_style_dict().get("material")) not in (None, "studio")
+            identify_finish_from_material(raw_st.get("material")) not in (None, "studio")
         )
-        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_mod or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or iso_mod or cell_override or key_light_mod:
+        planes_mod = bool(getattr(self, "_lattice_planes", None)) or bool(raw_st.get("lattice_planes"))
+        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_mod or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or iso_mod or cell_override or key_light_mod or planes_mod:
             st_p = Path(self._preview_tmp_dir.name) / "batch_style.json"
             st_p.write_text(json.dumps(self._resolve_style_dict(for_dark_bg=save_dark_cell), indent=2), encoding="utf-8")
             eff_style = str(st_p)
