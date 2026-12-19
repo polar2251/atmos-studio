@@ -510,7 +510,7 @@ class AgentSplitControllerMixin:
                     "diff_summary": diff_summary,
                 }
                 self.ai_chat_box.appendPlainText(f"Agent: {reply}{done_tag}\n{STAGED_NOTE}{edit_note}")
-                self.lbl_status.setText("Agent proposal staged in Split Compare")
+                self.lbl_status.setText("Staged in Split Compare")
             else:
                 self.ai_chat_box.appendPlainText(f"Agent: {reply}{done_tag}\n[Proposal could not be shown]{edit_note}")
         if proposal_card is not None:

@@ -124,7 +124,7 @@ class CompareViewportPane(QFrame):
         self.btn_open_tab.clicked.connect(lambda _c=False: self.open_tab_requested.emit())
         self.btn_open_tab.hide()
 
-        self.btn_close = QPushButton("✕", self.header)
+        self.btn_close = QPushButton("×", self.header)
         self.btn_close.setObjectName("CompareClose")
         self.btn_close.setToolTip(CLOSE_TOOLTIP)
         self.btn_close.setFocusPolicy(Qt.FocusPolicy.NoFocus)
