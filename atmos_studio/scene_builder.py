@@ -1064,6 +1064,187 @@ def compute_cell_corners(origin: Vector, cell_vecs: list[Vector]) -> list[Vector
     ]
 
 
+# Keep in sync with ``core.crystallography`` (the staged Blender addon cannot import atmos_studio.core).
+_LATTICE_PLANE_PALETTE_LOCAL: tuple[str, ...] = ("#2B8C9E", "#5E7891", "#8E3B52", "#B8873A")
+_LATTICE_PLANE_DEFAULT_ALPHA = 0.45
+_LATTICE_PLANE_DEFAULT_OFFSET = 1.0
+
+
+def clip_lattice_plane_local(
+    cell: Any,
+    hkl: Any,
+    offset: float = 1.0,
+    *,
+    boundary: Any = None,
+    origin: Any = (0.0, 0.0, 0.0),
+) -> list[tuple[float, float, float]]:
+    """Self-contained NumPy twin of ``core.crystallography.lattice_plane_polygon``.
+
+    Plane ``h*u + k*v + l*w = offset`` clipped to the fractional box ``boundary`` (default unit
+    cell); returns ordered Cartesian vertices (``[]`` when the plane misses / grazes the box or
+    the cell is singular).
+    """
+    import numpy as np
+
+    try:
+        a_mat = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+        h_raw = np.asarray(hkl, dtype=np.float64).reshape(3)
+        off = float(offset)
+        raw_b = (0.0, 1.0, 0.0, 1.0, 0.0, 1.0) if boundary is None else tuple(float(x) for x in boundary)
+        org = np.asarray(origin, dtype=np.float64).reshape(3)
+    except (TypeError, ValueError):
+        return []
+    if (
+        not np.all(np.isfinite(a_mat))
+        or abs(float(np.linalg.det(a_mat))) <= 1e-9
+        or not np.all(np.isfinite(h_raw))
+        or not math.isfinite(off)
+        or len(raw_b) != 6
+        or not np.all(np.isfinite(org))
+    ):
+        return []
+    h = np.rint(h_raw)
+    if not np.any(h):
+        return []
+    lo = np.asarray(raw_b[0::2], dtype=np.float64)
+    hi = np.asarray(raw_b[1::2], dtype=np.float64)
+    if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))) or np.any(hi <= lo):
+        return []
+    tol = 1e-9 * max(1.0, float(np.sum(np.abs(h) * np.maximum(np.abs(lo), np.abs(hi)))))
+
+    frac_pts: list[Any] = []
+    for ax in range(3):
+        o1, o2 = (ax + 1) % 3, (ax + 2) % 3
+        for s1 in (lo[o1], hi[o1]):
+            for s2 in (lo[o2], hi[o2]):
+                p0 = np.empty(3, dtype=np.float64)
+                p0[ax], p0[o1], p0[o2] = lo[ax], s1, s2
+                p1 = p0.copy()
+                p1[ax] = hi[ax]
+                e0 = float(h @ p0) - off
+                e1 = float(h @ p1) - off
+                if abs(e0) <= tol:
+                    frac_pts.append(p0)
+                if abs(e1) <= tol:
+                    frac_pts.append(p1)
+                if (e0 < -tol and e1 > tol) or (e0 > tol and e1 < -tol):
+                    frac_pts.append(p0 + (e0 / (e0 - e1)) * (p1 - p0))
+    if len(frac_pts) < 3:
+        return []
+    cart = np.asarray(frac_pts, dtype=np.float64) @ a_mat
+    uniq: list[Any] = []
+    for p in cart:
+        if all(float(np.linalg.norm(p - q)) > 1e-6 for q in uniq):
+            uniq.append(p)
+    if len(uniq) < 3:
+        return []
+    pts = np.asarray(uniq, dtype=np.float64)
+    g = h @ np.linalg.inv(a_mat).T
+    g_norm = float(np.linalg.norm(g))
+    if not math.isfinite(g_norm) or g_norm <= 1e-12:
+        return []
+    normal = g / g_norm
+    centroid = pts.mean(axis=0)
+    rel = pts - centroid
+    rel_norms = np.linalg.norm(rel, axis=1)
+    far = int(np.argmax(rel_norms))
+    far_norm = float(rel_norms[far])
+    if not math.isfinite(far_norm) or far_norm <= 1e-12:
+        return []
+    e1v = rel[far] / far_norm
+    e2v = np.cross(normal, e1v)
+    ordered = pts[np.argsort(np.arctan2(rel @ e2v, rel @ e1v), kind="stable")]
+    area_vec = np.zeros(3, dtype=np.float64)
+    for i in range(len(ordered)):
+        area_vec += np.cross(ordered[i] - centroid, ordered[(i + 1) % len(ordered)] - centroid)
+    if float(np.linalg.norm(area_vec)) <= 1e-10:
+        return []
+    return [(float(p[0]), float(p[1]), float(p[2])) for p in (ordered + org)]
+
+
+def resolve_lattice_plane_meshes(structure: dict[str, Any], style: dict[str, Any]) -> list[dict[str, Any]]:
+    """Lattice-plane polygons for Cycles, mirroring ``viewport3d._resolve_lattice_plane_meshes``.
+
+    The Studio GUI precomputes ``structure["lattice_planes"]`` against the unit cell and the displayed
+    boundary box (OpenGL parity); otherwise ``style["lattice_planes"]`` specs are clipped to the
+    displayed cell box of ``structure``.
+    """
+    def _safe_hex(raw: Any, fallback: str) -> str:
+        s = str(raw or "").strip().upper()
+        if len(s) == 7 and s.startswith("#") and all(ch in "0123456789ABCDEF" for ch in s[1:]):
+            return s
+        return fallback
+
+    pre = structure.get("lattice_planes")
+    if isinstance(pre, list):
+        out_pre: list[dict[str, Any]] = []
+        for idx, item in enumerate(pre):
+            if not isinstance(item, dict):
+                continue
+            verts = item.get("vertices") or []
+            if not isinstance(verts, (list, tuple)) or len(verts) < 3:
+                continue
+            parsed_verts: list[tuple[float, float, float]] = []
+            valid_verts = True
+            for v in verts:
+                if not isinstance(v, (list, tuple)) or len(v) != 3:
+                    valid_verts = False
+                    break
+                try:
+                    pt = (float(v[0]), float(v[1]), float(v[2]))
+                except (TypeError, ValueError):
+                    valid_verts = False
+                    break
+                if not all(math.isfinite(c) for c in pt):
+                    valid_verts = False
+                    break
+                parsed_verts.append(pt)
+            if not valid_verts:
+                continue
+            plane = dict(item)
+            plane["color"] = _safe_hex(
+                plane.get("color"), _LATTICE_PLANE_PALETTE_LOCAL[idx % len(_LATTICE_PLANE_PALETTE_LOCAL)]
+            )
+            try:
+                raw_a = float(plane.get("alpha", _LATTICE_PLANE_DEFAULT_ALPHA))
+            except (TypeError, ValueError):
+                raw_a = _LATTICE_PLANE_DEFAULT_ALPHA
+            plane["alpha"] = max(0.0, min(1.0, raw_a if math.isfinite(raw_a) else _LATTICE_PLANE_DEFAULT_ALPHA))
+            plane["vertices"] = parsed_verts
+            out_pre.append(plane)
+        return out_pre
+    specs = style.get("lattice_planes")
+    if not isinstance(specs, list) or not specs or not bool(structure.get("has_cell", True)):
+        return []
+    cell = structure.get("cell")
+    if not isinstance(cell, (list, tuple)) or len(cell) != 3:
+        return []
+    origin = structure.get("origin", [0.0, 0.0, 0.0])
+    out: list[dict[str, Any]] = []
+    for idx, spec in enumerate(specs):
+        if not isinstance(spec, dict) or not isinstance(spec.get("hkl"), (list, tuple)) or len(spec["hkl"]) != 3:
+            continue
+        try:
+            hkl = [int(round(float(v))) for v in spec["hkl"]]
+            offset = float(spec.get("offset", _LATTICE_PLANE_DEFAULT_OFFSET))
+            raw_a = float(spec.get("alpha", _LATTICE_PLANE_DEFAULT_ALPHA))
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(offset) and math.isfinite(raw_a)):
+            continue
+        color = _safe_hex(spec.get("color"), _LATTICE_PLANE_PALETTE_LOCAL[idx % len(_LATTICE_PLANE_PALETTE_LOCAL)])
+        out.append({
+            "hkl": hkl,
+            "offset": offset,
+            "color": color,
+            "alpha": max(0.0, min(1.0, raw_a)),
+            "visible": bool(spec.get("visible", True)),
+            "label": str(spec.get("label") or ""),
+            "vertices": clip_lattice_plane_local(cell, hkl, offset, origin=origin),
+        })
+    return out
+
+
 def _direction_to_quaternion(view_dir: Vector, up_hint: Vector | None = None) -> Quaternion:
     """Compute Blender camera orientation looking along ``-view_dir`` without pole singularities."""
     forward = (-view_dir).normalized()
@@ -2584,6 +2765,80 @@ def build_scene(
                                 proto_mesh=e_proto,
                             )
 
+    # (hkl) lattice planes: flat double-sided translucent polygons + subtle darker border rods
+    plane_items = [
+        p for p in resolve_lattice_plane_meshes(structure, style)
+        if bool(p.get("visible", True)) and len(p.get("vertices") or []) >= 3
+    ]
+    if plane_items:
+        plane_mats: dict[tuple[str, float], bpy.types.Material] = {}
+        plane_edge_mats: dict[str, bpy.types.Material] = {}
+        plane_edge_protos: dict[str, bpy.types.Mesh] = {}
+        for pl_idx, plane in enumerate(plane_items):
+            pl_hex = str(plane.get("color") or _LATTICE_PLANE_PALETTE_LOCAL[0]).upper()
+            pl_alpha = round(max(0.0, min(1.0, float(plane.get("alpha", _LATTICE_PLANE_DEFAULT_ALPHA)))), 3)
+            if pl_alpha < 0.005:
+                continue
+            pl_mat = plane_mats.get((pl_hex, pl_alpha))
+            if pl_mat is None:
+                pl_mat = make_material(
+                    f"mat_lplane_{len(plane_mats)}_{pl_hex.lstrip('#')}_{int(round(pl_alpha * 1000))}",
+                    pl_hex,
+                    roughness=0.42,
+                    specular=0.25,
+                    metallic=0.0,
+                    alpha=pl_alpha,
+                )
+                if hasattr(pl_mat, "use_backface_culling"):
+                    pl_mat.use_backface_culling = False
+                if hasattr(pl_mat, "show_transparent_back"):
+                    pl_mat.show_transparent_back = False
+                if hasattr(pl_mat, "surface_render_method"):
+                    pl_mat.surface_render_method = "BLENDED"
+                plane_mats[(pl_hex, pl_alpha)] = pl_mat
+            pl_verts = [tuple(float(c) for c in v) for v in plane["vertices"]]
+            pl_mesh = bpy.data.meshes.new(f"lattice_plane_{pl_idx}_mesh")
+            pl_mesh.from_pydata(pl_verts, [], [tuple(range(len(pl_verts)))])
+            for pg in pl_mesh.polygons:
+                pg.use_smooth = False
+            pl_mesh.update()
+            pl_mesh.materials.append(pl_mat)
+            pl_obj = bpy.data.objects.new(f"lattice_plane_{pl_idx}", pl_mesh)
+            if hasattr(pl_obj, "visible_shadow"):
+                pl_obj.visible_shadow = False
+            col.objects.link(pl_obj)
+
+            pl_edge_hex = _scale_srgb_hex(pl_hex, 0.62)
+            pl_emat = plane_edge_mats.get(pl_edge_hex)
+            if pl_emat is None:
+                pl_emat = make_material(
+                    f"mat_lplane_edge_{len(plane_edge_mats)}_{pl_edge_hex.lstrip('#')}",
+                    pl_edge_hex,
+                    roughness=0.35,
+                    specular=0.3,
+                )
+                plane_edge_mats[pl_edge_hex] = pl_emat
+                plane_edge_protos[pl_edge_hex] = _create_unit_cylinder_proto_mesh(
+                    f"proto_{pl_emat.name}", segments=10, smooth=True, mat=pl_emat
+                )
+            pl_vecs = [Vector(v) for v in pl_verts]
+            for e_i in range(len(pl_vecs)):
+                edge_obj = _create_cylinder_mesh(
+                    pl_vecs[e_i],
+                    pl_vecs[(e_i + 1) % len(pl_vecs)],
+                    0.018,
+                    pl_emat,
+                    f"lattice_plane_{pl_idx}_edge_{e_i}",
+                    col,
+                    segments=10,
+                    smooth=True,
+                    proto_mesh=plane_edge_protos[pl_edge_hex],
+                )
+                if edge_obj is not None and hasattr(edge_obj, "visible_shadow"):
+                    edge_obj.visible_shadow = False
+        if scene.render.engine == "CYCLES":
+            scene.cycles.transparent_max_bounces = max(int(scene.cycles.transparent_max_bounces), 12)
+
     # 3D atomic vector field arrows (unified math + instanced shaft & cone prototypes)
     raw_vec_cfg = style.get("vectors", {})
     vec_cfg = dict(raw_vec_cfg) if isinstance(raw_vec_cfg, dict) else {}
@@ -2831,7 +3086,7 @@ def _apply_final_cycles_settings(scene: bpy.types.Scene, style: dict[str, Any]) 
     c.diffuse_bounces = 4
     c.glossy_bounces = 4
     c.transmission_bounces = 12
-    has_iso_objs = any(o.name.startswith(("iso_", "poly_")) for o in bpy.data.objects)
+    has_iso_objs = any(o.name.startswith(("iso_", "poly_", "lattice_plane_")) for o in bpy.data.objects)
     c.transparent_max_bounces = max(16 if has_iso_objs else 8, int(render_cfg.get("transparent_max_bounces", 8)))
     c.use_adaptive_sampling = True
     c.adaptive_threshold = 0.01
@@ -2866,7 +3121,7 @@ def _apply_fast_preview_cycles_settings(
     c.glossy_bounces = int(prof.get("glossy_bounces", 1))
     c.transmission_bounces = int(prof.get("transmission_bounces", 2))
     base_trans = int(prof.get("transparent_max_bounces", 4))
-    has_translucent = any(o.name.startswith(("iso_", "poly_")) for o in bpy.data.objects)
+    has_translucent = any(o.name.startswith(("iso_", "poly_", "lattice_plane_")) for o in bpy.data.objects)
     c.transparent_max_bounces = (
         max(base_trans, int(prof.get("translucent_bounces", 12))) if has_translucent else base_trans
     )
@@ -2911,7 +3166,7 @@ def _update_scene_materials_in_place(scene: bpy.types.Scene, style: dict[str, An
         m.name.startswith("mat_iso_") for m in bpy.data.materials
     ):
         return False
-    skip_prefixes = ("mat_bond_", "mat_cell", "mat_cellvec_", "mat_poly_", "mat_iso_", "mat_dashed_", "mat_arrow_", "mat_vec_arrow")
+    skip_prefixes = ("mat_bond_", "mat_cell", "mat_cellvec_", "mat_poly_", "mat_iso_", "mat_lplane_", "mat_dashed_", "mat_arrow_", "mat_vec_arrow")
     atom_mats = [m for m in bpy.data.materials if m.name.startswith("mat_") and not m.name.startswith(skip_prefixes)]
     if not atom_mats or any(m.get("atomic_has_override") or m.get("atmos_shader_mode") for m in atom_mats):
         return False

@@ -633,6 +633,10 @@ class StateHistoryMixin:
             "unwrap_pbc": bool(self.chk_unwrap.isChecked()) if hasattr(self, "chk_unwrap") else False,
             "colorbar_pos": self._colorbar_pos_list(),
             "bond_rules": self.doc.bond_rules.to_dict() if hasattr(self, "doc") else None,
+            "lattice_planes": copy.deepcopy(getattr(self, "_lattice_planes", [])),
+            "site_label_overrides": {
+                str(int(k)): str(v) for k, v in getattr(self, "_site_label_overrides", {}).items()
+            },
         }
         if hasattr(self, "doc"):
             # Position in the L1 edit journal: undo/redo walks the Document's own edit stack to it
@@ -874,8 +878,6 @@ class StateHistoryMixin:
                 self._sync_fade_segment_ui()
             if hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
                 self.combo_bond_color.setEnabled(self.combo_bonds.currentText().strip().lower() != "none")
-            if hasattr(self, "_sync_collapsible_badges"):
-                self._sync_collapsible_badges()
 
             self._selected_atoms = {int(i) for i in snap.get("selected_atoms", [])}
             self._selection_order = [int(i) for i in snap.get("selection_order", [])]
@@ -895,9 +897,28 @@ class StateHistoryMixin:
             self._loaded_style_had_vectors = bool(snap.get("loaded_style_had_vectors", False))
             self._loaded_style_had_isosurfaces = bool(snap.get("loaded_style_had_isosurfaces", False))
             if hasattr(self, "chk_iso_enabled"):
+                prev_iso_file = str(getattr(self, "_iso_file_path", "") or "")
                 iso_file = str(snap.get("iso_file", "") or "")
-                if iso_file and iso_file != str(getattr(self, "_iso_file_path", "") or "") and Path(iso_file).is_file():
-                    self._load_volumetric_grid_into_state(iso_file, enable_by_default=False)
+                if iso_file != prev_iso_file:
+                    self._grid_arithmetic_result = None
+                    if hasattr(self, "volumetric_panel") and self.volumetric_panel is not None:
+                        self.volumetric_panel.set_arithmetic_result("")
+                if iso_file:
+                    if (
+                        iso_file != str(getattr(self, "_iso_file_path", "") or "")
+                        or getattr(self, "_volumetric_grid", None) is None
+                    ) and Path(iso_file).is_file():
+                        self._load_volumetric_grid_into_state(iso_file, enable_by_default=False)
+                else:
+                    self._volumetric_grid = None
+                    self._preextracted_isosurfaces = []
+                    if hasattr(self, "combo_iso_source"):
+                        self.combo_iso_source.blockSignals(True)
+                        self.combo_iso_source.clear()
+                        self.combo_iso_source.addItem("total")
+                        self.combo_iso_source.blockSignals(False)
+                    if hasattr(self, "_refresh_iso_ui_controls"):
+                        self._refresh_iso_ui_controls()
                 self._iso_file_path = iso_file
                 self._iso_pos_color = str(snap.get("iso_pos_color", "") or "")
                 self._iso_neg_color = str(snap.get("iso_neg_color", "") or "")
@@ -941,6 +962,9 @@ class StateHistoryMixin:
                     self._extract_isosurfaces_into_cache(refresh_vp=False)
             raw_ann = snap.get("annotations")
             self._annotations = copy.deepcopy(raw_ann) if isinstance(raw_ann, list) else []
+            if hasattr(self, "_restore_crystallography_state"):
+                # Lattice planes + Wyckoff site-label overlay; the rebuild below re-applies them
+                self._restore_crystallography_state(snap)
             if hasattr(self, "doc"):
                 self.doc.load_probes(snap.get("probes", []))
             kl_az = snap.get("key_light_azimuth")
@@ -1017,10 +1041,14 @@ class StateHistoryMixin:
                 self._refresh_after_edit(from_history=True)
             elif boundary_changed and hasattr(self, "_schedule_inspect"):
                 self._skip_history_clear_on_next_inspect = True
+                if hasattr(self, "_sync_collapsible_badges"):
+                    self._sync_collapsible_badges()
                 self._schedule_inspect()
                 return
             else:
                 self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
+            if hasattr(self, "_sync_collapsible_badges"):
+                self._sync_collapsible_badges()
             cam = snap.get("camera")
             if isinstance(cam, dict) and self._vp_scene is not None:
                 self._vp_scene.quat = tuple(float(v) for v in cam["quat"])  # type: ignore[assignment]

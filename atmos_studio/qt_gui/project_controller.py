@@ -89,6 +89,7 @@ _CANONICAL_SNAPSHOT_KEYS = frozenset(
         "show_labels",
         "colorbar_pos",
         "bond_rules",
+        "lattice_planes",  # presentation.style.lattice_planes; the editor blob never overrides it
     }
 )
 

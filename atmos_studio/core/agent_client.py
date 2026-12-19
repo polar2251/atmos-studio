@@ -729,7 +729,9 @@ Allowed action objects:
 19. {"action": "update_profile", "research_topic": str, "target_journal": str, "preferred_backdrop": "auto"|"White"|"Dark"|"Transparent", "preferred_palette": "auto"|"jmol"|"okabe_ito"|"tol_muted", "preferred_style_notes": str, "language": "auto"|"ko"|"en", "custom_instructions": str}
 20. {"action": "director_done", "summary": "<1-line verification summary when visual goal is satisfied>"}
 21. {"action": "undo"} / {"action": "redo"} / {"action": "copy_image"} / {"action": "render_high_res"} / {"action": "render_top_side"}
-22. {"action": "edit_structure", "ops": [{"kind": "delete_atoms"|"substitute_element"|"add_atom"|"translate_atoms"|"rotate_atoms"|"set_fixed_atoms"|"add_vacuum"|"make_supercell"|"cleave_surface"|"transform_cell", "params": {...}}]}  Destructive unit-cell edits. They are NEVER applied directly: ATMOS shows a ghost preview with a diff (composition, min distance, clashes, fixed count) and the user must Accept. Params: delete_atoms {"uids"|"indices": [int]}; substitute_element {"uids"|"indices", "element": "O"}; add_atom {"element", "position": [x,y,z] Å, "fractional": bool}; translate_atoms {"uids"|"indices", "delta": [dx,dy,dz], "fractional": bool}; rotate_atoms {"uids"|"indices", "axis": [x,y,z], "angle_deg": float, "center": [x,y,z]|null}; set_fixed_atoms {"uids"|"indices", "fixed": bool|[bx,by,bz], "mode": "set"|"clear"}; add_vacuum {"axis": 0|1|2|"a"|"b"|"c", "vacuum": Å>0, "center": bool}; make_supercell {"reps": [na,nb,nc]} or {"matrix": 3x3 int}; cleave_surface {"hkl": [h,k,l], "layers": int>=1, "vacuum": Å}; transform_cell {"mode": "center"|"wrap"|"niggli"|"scale", "scale": float, "scale_atoms": bool}. "indices" are 0-based unit-cell atom indices. Single-frame structures only; put every edit of one request in a single edit_structure action."""
+22. {"action": "edit_structure", "ops": [{"kind": "delete_atoms"|"substitute_element"|"add_atom"|"translate_atoms"|"rotate_atoms"|"set_fixed_atoms"|"add_vacuum"|"make_supercell"|"cleave_surface"|"transform_cell", "params": {...}}]}  Destructive unit-cell edits. They are NEVER applied directly: ATMOS shows a ghost preview with a diff (composition, min distance, clashes, fixed count) and the user must Accept. Params: delete_atoms {"uids"|"indices": [int]}; substitute_element {"uids"|"indices", "element": "O"}; add_atom {"element", "position": [x,y,z] Å, "fractional": bool}; translate_atoms {"uids"|"indices", "delta": [dx,dy,dz], "fractional": bool}; rotate_atoms {"uids"|"indices", "axis": [x,y,z], "angle_deg": float, "center": [x,y,z]|null}; set_fixed_atoms {"uids"|"indices", "fixed": bool|[bx,by,bz], "mode": "set"|"clear"}; add_vacuum {"axis": 0|1|2|"a"|"b"|"c", "vacuum": Å>0, "center": bool}; make_supercell {"reps": [na,nb,nc]} or {"matrix": 3x3 int}; cleave_surface {"hkl": [h,k,l], "layers": int>=1, "vacuum": Å}; transform_cell {"mode": "center"|"wrap"|"niggli"|"scale", "scale": float, "scale_atoms": bool}. "indices" are 0-based unit-cell atom indices. Single-frame structures only; put every edit of one request in a single edit_structure action.
+23. {"action": "set_lattice_planes", "planes": [{"hkl": [h,k,l], "offset": float (units of d_hkl, default 1.0), "color": "#RRGGBB", "alpha": 0..1, "visible": bool, "label": str}], "replace": bool (default true; false appends), "clear": bool}  Miller planes clipped to the unit cell (periodic structures only; (000) is invalid).
+24. {"action": "align_view", "uvw": [u,v,w]} or {"action": "align_view", "hkl": [h,k,l]}  Look down the [uvw] lattice direction or the (hkl) plane normal and fit the view (applied after other camera actions in the same batch)."""
 
 
 def load_studio_agent_skill() -> str:
@@ -839,7 +841,7 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         if "=" in tok and tok.startswith("--"):
             opt, val = tok.split("=", 1)
             opt_l = opt.lower()
-            if opt_l in multi_opts:
+            if opt_l in multi_opts or opt_l == "--plane":
                 parsed_multi.setdefault(opt_l, []).append(val)
             else:
                 parsed_single[opt_l] = val
@@ -855,6 +857,10 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         elif tok_l in ("--orbit",) and idx + 2 < n_tok:
             parsed_multi["--orbit"] = [rest[idx + 1], rest[idx + 2]]
             idx += 3
+        elif tok_l == "--plane" and idx + 1 < n_tok:
+            # One value per flag; it may start with '-' (e.g. -1,1,0)
+            parsed_multi.setdefault("--plane", []).append(rest[idx + 1])
+            idx += 2
         elif tok_l in ("--replicate",) and idx + 3 < n_tok:
             parsed_multi["--replicate"] = [rest[idx + 1], rest[idx + 2], rest[idx + 3]]
             idx += 4
@@ -977,6 +983,16 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         cam_act["unwrap"] = False
     if len(cam_act) > 1:
         actions.append(cam_act)
+
+    if "--plane" in parsed_multi:
+        from atmos_studio.core.crystallography import parse_lattice_plane_arg
+
+        # Like the headless renderer, --plane adds to the planes already shown
+        actions.append({
+            "action": "set_lattice_planes",
+            "planes": [parse_lattice_plane_arg(spec) for spec in parsed_multi["--plane"]],
+            "replace": False,
+        })
 
     if "--atom-color" in parsed_multi:
         by_el, by_idx = parse_atom_spec_assignments(parsed_multi["--atom-color"])
@@ -1396,6 +1412,32 @@ def validate_ai_actions_payload(actions: list[dict[str, Any]]) -> list[dict[str,
                 for ax in range(3):
                     if bvals[2 * ax + 1] <= bvals[2 * ax]:
                         raise ValueError(f"Action field 'set_camera.boundary' axis {ax} requires min < max.")
+        elif kind == "set_lattice_planes":
+            for bk in ("replace", "clear"):
+                if bk in act and not isinstance(act[bk], bool):
+                    raise ValueError(f"Action field 'set_lattice_planes.{bk}' must be true or false.")
+            if not act.get("clear"):
+                if not isinstance(act.get("planes"), list):
+                    raise ValueError("Action 'set_lattice_planes' needs a 'planes' list or \"clear\": true.")
+                from atmos_studio.core.crystallography import normalize_lattice_planes
+
+                try:
+                    normalize_lattice_planes(act["planes"])
+                except ValueError as exc:
+                    raise ValueError(f"Action 'set_lattice_planes': {exc}") from exc
+        elif kind == "align_view":
+            given = [k for k in ("uvw", "hkl") if act.get(k) is not None]
+            if len(given) != 1:
+                raise ValueError("Action 'align_view' needs exactly one of 'uvw' or 'hkl'.")
+            axis_key = given[0]
+            vec = act[axis_key]
+            if not isinstance(vec, (list, tuple)) or len(vec) != 3:
+                raise ValueError(f"Action field 'align_view.{axis_key}' must be a 3-element sequence.")
+            comps = [_parse_finite_action_float(v, f"align_view.{axis_key}[{i}]") for i, v in enumerate(vec)]
+            if axis_key == "hkl" and any(not c.is_integer() for c in comps):
+                raise ValueError(f"Action field 'align_view.hkl' must hold integers, got {vec!r}.")
+            if all(c == 0.0 for c in comps):
+                raise ValueError(f"Action field 'align_view.{axis_key}' must not be all zero.")
         elif kind == "set_lighting":
             for lk in ("sun_energy", "fill_energy", "rim_energy"):
                 if lk in act:

@@ -484,6 +484,10 @@ class DocumentTabsMixin:
         self._project_style_ref = None
         self._last_edit_summary = ""
         self._last_edit_clash = 0
+        # Crystallography workspace (planes, Wyckoff label overlay) belongs to the stashed tab
+        self._lattice_planes = []
+        self._site_label_overrides = {}
+        self._symmetry_cache = {}
         self._set_boundary_ui(_DEFAULT_BOUNDARY, True, False)
         self._colorbar_pos = None
         self._sync_bond_rules_ui()
@@ -641,6 +645,26 @@ class DocumentTabsMixin:
         self._explicit_style_active = False
         self._color_by_cn_cache = None
         self._color_by_range_cache = None
+        self._lattice_planes = []
+        self._site_label_overrides = {}
+        self._site_label_overlay_active = False
+        self._symmetry_cache = {}
+        self._volumetric_grid = None
+        self._iso_file_path = ""
+        self._preextracted_isosurfaces = []
+        self._iso_style_extra = {}
+        if hasattr(self, "_volumetric_grid_cache") and isinstance(self._volumetric_grid_cache, dict):
+            self._volumetric_grid_cache.clear()
+        self._polyhedra_cache = {}
+        self._volumetric_view_state = None
+        self._volumetric_slice = None
+        self._planar_profile = None
+        self._work_function = None
+        self._grid_arithmetic_result = None
+        if hasattr(self, "volumetric_panel") and self.volumetric_panel is not None:
+            self.volumetric_panel.set_arithmetic_result("")
+        if hasattr(self, "_apply_isosurfaces_style_dict"):
+            self._apply_isosurfaces_style_dict(None, partial=False)
         self.entry_input.setText("")
         if hasattr(self, "entry_type_map"):
             self.entry_type_map.setText("")
@@ -648,6 +672,8 @@ class DocumentTabsMixin:
         self._set_boundary_ui(_DEFAULT_BOUNDARY, True, False)
         self._sync_bond_rules_ui()
         self._refresh_pipeline_panel()
+        if hasattr(self, "_sync_crystallography_panels"):
+            self._sync_crystallography_panels()
         self.traj_bar.hide()
         self.canvas_stack.setCurrentWidget(self.welcome_widget)
         self.btn_open.set_document_info("Open Structure", "")

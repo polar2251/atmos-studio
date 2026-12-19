@@ -84,6 +84,7 @@ from atmos_studio.core import (
     validate_view_dict,
 )
 from atmos_studio.core.color_by import normalize_scope
+from atmos_studio.core.crystallography import normalize_lattice_planes
 from atmos_studio.core.edit_proposal import is_structure_edit_action, split_structure_edit_actions
 from atmos_studio.elements import (
     normalize_atom_style_name,
@@ -2179,6 +2180,7 @@ class AgentControllerMixin:
         post_zoom: float | None = None
         post_center_target: np.ndarray | None = None
         post_view_dict: dict[str, Any] | None = None
+        post_align: tuple[str, list[float]] | None = None
         post_save_bookmarks: list[int] = []
 
         widgets = (
@@ -2284,6 +2286,8 @@ class AgentControllerMixin:
                     if isinstance(st_dict, dict) and st_dict:
                         st_dict = validate_style_dict(upgrade_legacy_dict(st_dict, kind="style"))
                         _deep_merge_dict(self._ai_style_overrides, st_dict)
+                        # _lattice_planes owns the plane list (seeded below); keep no stale copy in the overrides
+                        self._ai_style_overrides.pop("lattice_planes", None)
                         syms_s = self._structure_cache.get("symbols", []) if self._structure_cache else []
                         sl_s = self._structure_cache.get("site_labels") if self._structure_cache else None
                         self._apply_loaded_style_state(st_dict, syms=syms_s, site_labels=sl_s, is_explicit_style=False)
@@ -2932,6 +2936,29 @@ class AgentControllerMixin:
                     need_sync_dof = True
                     applied += 1
 
+                elif kind == "set_lattice_planes":
+                    if act.get("clear"):
+                        new_planes: list[dict[str, Any]] = []
+                    elif act.get("replace", True):
+                        new_planes = normalize_lattice_planes(act.get("planes"))
+                    else:
+                        # Appended planes without a color continue the palette after the current ones
+                        new_planes = normalize_lattice_planes([*self._lattice_planes, *act.get("planes")])
+                    if new_planes and self._lattice_plane_basis() is None:
+                        self._flash_status("Lattice planes need a periodic 3D crystal cell.", 3200)
+                        continue
+                    if new_planes != self._lattice_planes:
+                        self._lattice_planes = new_planes
+                        self._sync_lattice_planes_panel()
+                        need_rebuild = True
+                    applied += 1
+
+                elif kind == "align_view":
+                    # Applied after the rebuild below so it also wins over presets in the same batch
+                    align_key = "hkl" if act.get("hkl") is not None else "uvw"
+                    post_align = (align_key, [float(v) for v in act[align_key]])
+                    applied += 1
+
                 elif kind == "set_camera":
                     if "preset" in act:
                         self._view_preset_value = str(act["preset"]).strip()
@@ -3154,6 +3181,11 @@ class AgentControllerMixin:
                 self._use_interactive_cam = True
                 self.viewport.mark_geometry_dirty()
                 self.viewport.update()
+            if post_align is not None:
+                try:
+                    self._flash_status(self._fit_camera_to_axis(post_align[1], kind=post_align[0]), 3000)
+                except ValueError as exc:
+                    self._flash_status(str(exc), 3400)
             if self._vp_scene is not None and (
                 post_orbit is not None or post_pan is not None or post_zoom is not None or post_center_target is not None
             ):
@@ -3176,6 +3208,8 @@ class AgentControllerMixin:
                 self._sync_selection_and_alphas(trigger_blender=False, alphas_override=spotlight_alphas)
             if need_sync_dof:
                 self._sync_dof_state(trigger_blender=False, clear_preview=True)
+            if hasattr(self, "_sync_collapsible_badges"):
+                self._sync_collapsible_badges()
             if record_undo:
                 self._record_history_snapshot()
             if trigger_preview and not pending_top_side and not pending_render and not pending_compose_actions:

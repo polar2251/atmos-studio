@@ -241,6 +241,63 @@ class _ResolutionAction(argparse.Action):
             setattr(namespace, "_inferred_dpi", int(inferred_dpi))
 
 
+def _plane_arg(text: str) -> dict[str, Any]:
+    """argparse ``type`` for ``--plane h,k,l[:offset[:color[:alpha]]]``."""
+    from atmos_studio.core.crystallography import parse_lattice_plane_arg
+
+    try:
+        return parse_lattice_plane_arg(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _attach_plane_values(argv: list[str]) -> list[str]:
+    """Rewrite ``--plane -1,1,0`` as ``--plane=-1,1,0``: argparse otherwise reads a value with a
+    leading minus as an unknown option."""
+    from atmos_studio.core.crystallography import LATTICE_PLANE_ARG_RE
+
+    out: list[str] = []
+    idx = 0
+    while idx < len(argv):
+        tok = argv[idx]
+        if tok == "--":
+            out.extend(argv[idx:])
+            break
+        nxt = argv[idx + 1] if idx + 1 < len(argv) else None
+        if tok == "--plane" and nxt is not None and nxt.startswith("-") and LATTICE_PLANE_ARG_RE.match(nxt):
+            out.append(f"--plane={nxt}")
+            idx += 2
+            continue
+        out.append(tok)
+        idx += 1
+    return out
+
+
+def _plane_box_for_payload(
+    payload: dict[str, Any],
+    replicate: Any,
+    boundary: tuple[float, ...] | None,
+) -> tuple[Any, tuple[float, float, float, float, float, float]] | None:
+    """Unit cell the Miller indices refer to and the displayed fractional box, matching
+    ``convert``: an integer ``[0, n]`` box was tiled into a supercell cell (including under
+    ``unwrap``), other boxes keep the unit cell. ``None`` without a non-singular 3D cell."""
+    import numpy as np
+
+    from atmos_studio.convert import is_integer_supercell_boundary, normalize_boundary_spec
+
+    if not payload.get("has_cell") or not isinstance(payload.get("cell"), list):
+        return None
+    cell = np.asarray(payload["cell"], dtype=np.float64).reshape((3, 3))
+    bounds = normalize_boundary_spec(replicate=tuple(replicate), boundary=boundary)
+    int_rep = is_integer_supercell_boundary(bounds)
+    if int_rep is not None:
+        cell = cell / np.asarray(int_rep, dtype=np.float64)[:, None]
+    if abs(float(np.linalg.det(cell))) <= 1e-9:
+        return None
+    box = (bounds[0][0], bounds[0][1], bounds[1][0], bounds[1][1], bounds[2][0], bounds[2][1])
+    return cell, box
+
+
 def _postprocess_rendered_png(
     out_png: Path,
     payload: dict[str, Any],
@@ -434,6 +491,9 @@ def _render_project(args: argparse.Namespace) -> int:
         print(f"WARNING: {msg}", file=sys.stderr)
     pres = evaluated.presentation
     display = pres["display"]
+    if getattr(args, "style", None) is not None:
+        # An explicit --style overrides (or clears) the project's saved lattice_planes
+        evaluated.structure.pop("lattice_planes", None)
     with tempfile.TemporaryDirectory(prefix="atmos_project_") as tmpdir:
         paths = write_evaluated_inputs(evaluated, tmpdir)
         ns = argparse.Namespace(**vars(args))
@@ -468,6 +528,12 @@ def _render_project(args: argparse.Namespace) -> int:
             "dark_backdrop": pres["backdrop"] != "white",
             "colorbar_pos": overlays.get("colorbar_pos"),
         }
+        exp = evaluated.project["expansion"]
+        ns._project_plane_basis = _plane_box_for_payload(
+            evaluated.structure,
+            exp["replicate"],
+            tuple(exp["boundary"]) if exp["boundary"] is not None else None,
+        )
         return cmd_render(ns)
 
 
@@ -915,6 +981,31 @@ def cmd_render(args: argparse.Namespace) -> int:
                 cur_anns.extend(parsed_ann)
                 style_dict["annotations"] = cur_anns
                 style_dirty = True
+
+        cli_planes = getattr(args, "plane", None) or []
+        style_planes = style_dict.get("lattice_planes") or []
+        if cli_planes or (style_planes and not isinstance(payload.get("lattice_planes"), list)):
+            from atmos_studio.core.crystallography import normalize_lattice_planes
+            from atmos_studio.viewport3d import build_lattice_plane_meshes
+
+            all_planes = normalize_lattice_planes([*style_planes, *cli_planes])
+            if cli_planes:
+                style_dict["lattice_planes"] = all_planes
+                style_dirty = True
+            plane_basis = getattr(args, "_project_plane_basis", None) or _plane_box_for_payload(
+                payload, args.replicate, eff_bnd
+            )
+            if plane_basis is None and cli_planes:
+                raise ValueError("--plane needs a structure with a periodic 3D cell")
+            if plane_basis is not None:
+                # Index against the unit cell and clip to the replicated box (GUI / OpenGL parity)
+                payload["lattice_planes"] = build_lattice_plane_meshes(
+                    all_planes,
+                    plane_basis[0],
+                    origin=payload.get("origin") or (0.0, 0.0, 0.0),
+                    boundary=plane_basis[1],
+                )
+                payload_dirty = True
 
         z_cmap_name = str(getattr(args, "z_colormap", None) or "none").strip().lower()
         if z_cmap_name != "none" and payload.get("positions"):
@@ -2248,6 +2339,10 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "atmos_studio.core.composer",
             "--hidden-import",
             "atmos_studio.core.director",
+            "--collect-submodules",
+            "atmos_studio.core",
+            "--collect-all",
+            "spglib",
             "--hidden-import",
             "atmos_studio.mcp_server",
             "--hidden-import",
@@ -3170,6 +3265,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Pin descriptive text caption onto atom(s): 'i[,j]=Caption text[@top-right][#RRGGBB]'",
     )
     p_ren.add_argument(
+        "--plane",
+        action="append",
+        type=_plane_arg,
+        default=None,
+        metavar="SPEC",
+        help="Draw a Miller lattice plane 'h,k,l[:offset[:#RRGGBB[:alpha]]]' clipped to the displayed cells "
+        "(repeatable); offset in units of d_hkl (default 1), e.g. --plane 1,1,1 --plane -1,1,0:0.5:#2B8C9E:0.4",
+    )
+    p_ren.add_argument(
         "--palette",
         type=str.lower,
         choices=["jmol", "okabe_ito", "tol_muted"],
@@ -3563,7 +3667,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_attach_plane_values(list(sys.argv[1:] if argv is None else argv)))
     if args.command == "render" and args.out is None and args.save_blend is None:
         from atmos_studio.core.project import is_project_path
 

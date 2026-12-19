@@ -60,6 +60,7 @@ _STYLE_KEYS: frozenset[str] = frozenset({
     "annotations",
     "vectors",
     "isosurfaces",
+    "lattice_planes",
 })
 
 
@@ -543,6 +544,13 @@ def _validate_style_semantics(data: dict[str, Any]) -> None:
         for idx, iso_item in enumerate(isos):
             if isinstance(iso_item, dict) and "isovalue" in iso_item and float(iso_item["isovalue"]) == 0.0:
                 raise SchemaValidationError(f"isosurfaces[{idx}].isovalue", "isovalue must be non-zero.")
+
+    planes = data.get("lattice_planes")
+    if isinstance(planes, list):
+        for idx, plane in enumerate(planes):
+            hkl = plane.get("hkl") if isinstance(plane, dict) else None
+            if isinstance(hkl, list) and len(hkl) == 3 and all(int(v) == 0 for v in hkl):
+                raise SchemaValidationError(f"lattice_planes[{idx}].hkl", "(0 0 0) does not define a lattice plane.")
 
 
 def _validate_view_semantics(data: dict[str, Any]) -> None:
