@@ -89,17 +89,12 @@ class CrystallographyControllerMixin:
         return sec
 
     def _reveal_crystallography_section(self, which: str) -> None:
-        """Command palette: open the Structure lens on the Symmetry or Lattice Planes section."""
+        """Command palette: reveal the Crystallography module on Symmetry or Lattice Planes."""
         sec = getattr(self, "sec_symmetry" if which == "symmetry" else "sec_lattice_planes", None)
-        scroll = getattr(self, "structure_scroll", None)
-        if sec is None or scroll is None:
+        if sec is None or not hasattr(self, "reveal_module"):
             return
-        if not bool(getattr(self, "_inspector_open", True)) and hasattr(self, "toggle_inspector"):
-            self.toggle_inspector(animate=False)
-        self.tabs.setCurrentWidget(scroll)
-        sec.set_expanded(True, animate=False)
+        self.reveal_module("crystallography", section=sec)
         self._sync_crystallography_panels()
-        scroll.ensureWidgetVisible(sec)
 
     # -- cell & structure context --
 

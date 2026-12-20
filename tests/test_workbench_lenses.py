@@ -38,38 +38,30 @@ class TestLensKeys(unittest.TestCase):
             normalize_tab_key,
         )
 
-        self.assertEqual(LENS_KEYS, ("display", "structure", "analyze", "studio"))
+        self.assertEqual(LENS_KEYS, ("view", "deck_1", "deck_2", "visitor"))
         self.assertEqual(TAB_KEYS, LENS_KEYS)
         self.assertEqual(AGENT_PANEL_KEY, "agent")
         expected = {
-            "display": "display",
-            "structure": "structure",
-            "analyze": "analyze",
-            "studio": "studio",
-            "view": "display",
-            "View": "display",
-            "examples": "display",
-            "selection": "analyze",
-            "select": "analyze",
-            " SELECT ": "analyze",
-            "lighting": "studio",
-            "scene": "studio",
-            "render": "studio",
-            "topology": "structure",
-            "pbc": "structure",
+            "view": "view",
+            "View": "view",
+            "display": "view",
+            "examples": "view",
+            "deck_1": "deck_1",
+            "deck_2": "deck_2",
+            "visitor": "visitor",
             "agent": "agent",
             "ai": "agent",
-            "": "display",
-            None: "display",
-            "no-such-tab": "display",
+            "": "view",
+            None: "view",
+            "no-such-tab": "view",
         }
         for raw, want in expected.items():
             self.assertEqual(normalize_tab_key(raw), want, f"normalize_tab_key({raw!r})")
         for idx, key in enumerate(LENS_KEYS):
             self.assertEqual(normalize_tab_key(idx), key)
-        self.assertEqual(normalize_tab_key(-1), "display")
-        self.assertEqual(normalize_tab_key(len(LENS_KEYS)), "display")
-        self.assertEqual(normalize_tab_key(True), "display")
+        self.assertEqual(normalize_tab_key(-1), "view")
+        self.assertEqual(normalize_tab_key(len(LENS_KEYS)), "view")
+        self.assertEqual(normalize_tab_key(True), "view")
 
     @unittest.skipUnless(HAS_PYSIDE6, "PySide6 is not installed")
     def test_parse_and_format_pair_cutoffs(self) -> None:
@@ -177,82 +169,67 @@ class TestWorkbenchLenses(unittest.TestCase):
     # -- 1. lenses & invariants --
 
     def test_four_lenses_titles_pages_and_tool_invariants(self) -> None:
-        from atmos_studio.qt_gui.ui_builders import LENS_KEYS
-
         win = self._window()
         try:
             self._load(win)
             self.assertEqual(win.tabs.count(), 4)
-            self.assertEqual([win.tabs.tabText(i) for i in range(4)], ["Display", "Structure", "Analyze", "Studio"])
-            self.assertEqual(
-                [lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["Display", "Structure", "Analyze", "Studio"]
-            )
-            pages = {key: win.tabs.widget(win.tab_index(key)) for key in LENS_KEYS}
-            self.assertIs(pages["display"], win.view_scroll)
-            self.assertIs(pages["structure"], win.structure_scroll)
-            self.assertIs(pages["analyze"], win.analyze_scroll)
-            self.assertIs(pages["studio"], win.studio_scroll)
+            self.assertEqual([win.tabs.tabText(i) for i in range(4)], ["View", "Module 1", "Module 2", "Temporary"])
+            self.assertEqual([lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["View", "+"])
+            self.assertIs(win.tabs.widget(0), win.view_scroll)
 
-            # Each lens owns its domain controls (legacy widget names unchanged)
-            owners = {
-                "display": (win.chk_show_atoms, win.combo_bonds, win.chk_show_legend, win.sec_slicing, win.sec_vectors),
-                "structure": (
-                    win.sec_supercell,
-                    win.spin_rep_x,
-                    win.sec_topology,
-                    win.combo_bond_rules_preset,
-                    win.sec_isosurfaces,
-                    win.btn_export_structure,
-                ),
-                "analyze": (
-                    win.ai_findings_card,
-                    win.pipeline_panel,
-                    win.combo_color_by,
-                    win.combo_z_colormap,
-                    win.combo_color_by_scope,
-                    win.entry_sel_query,
-                    win.btn_pin_measure,
-                    win.btn_clear_annotations,
-                ),
-                "studio": (
-                    win.spin_key_azimuth,
-                    win.chk_depth_fog,
-                    win.sec_bokeh,
-                    win.sec_atom_lights,
-                    win.combo_resolution,
-                    win.btn_studio_render_highres,
-                    win.chk_auto_preview,
-                ),
+            # Core View tab owns representation, overlays, boundary & quick select
+            for w in (
+                win.chk_show_atoms,
+                win.combo_bonds,
+                win.chk_show_legend,
+                win.sec_supercell,
+                win.spin_rep_x,
+                win.entry_sel_query,
+            ):
+                self.assertTrue(win.view_scroll.isAncestorOf(w), f"{w.objectName() or type(w).__name__} not in View core")
+
+            # Mountable modules own their domain controls (legacy widget names unchanged)
+            module_owners = {
+                "topology_polyhedra": (win.sec_topology, win.combo_bond_rules_preset),
+                "volumetric": (win.sec_isosurfaces,),
+                "structure_edit": (win.sec_build_ops, win.btn_export_structure),
+                "pipeline_properties": (win.pipeline_panel, win.combo_color_by, win.combo_z_colormap, win.combo_color_by_scope, win.sec_vectors),
+                "annotations_findings": (win.ai_findings_card, win.btn_pin_measure, win.btn_clear_annotations),
+                "appearance_overrides": (win.sec_slicing, win.sec_atom_lights),
+                "studio_render": (win.spin_key_azimuth, win.chk_depth_fog, win.sec_bokeh, win.combo_resolution, win.btn_studio_render_highres, win.chk_auto_preview),
             }
-            for key, widgets in owners.items():
+            for mod_key, widgets in module_owners.items():
+                mod_box = win._module_widgets[mod_key]
                 for w in widgets:
-                    self.assertTrue(pages[key].isAncestorOf(w), f"{w.objectName() or type(w).__name__} not in {key} lens")
-            self.assertFalse(any(page.isAncestorOf(win.entry_ai_prompt) for page in pages.values()))
+                    self.assertTrue(mod_box.isAncestorOf(w), f"{w.objectName() or type(w).__name__} not in {mod_key} module")
+            self.assertFalse(win.view_scroll.isAncestorOf(win.entry_ai_prompt))
             self.assertTrue(win.agent_dock.isAncestorOf(win.entry_ai_prompt))
             self.assertTrue(win.btn_studio_render_highres.isEnabled())
 
-            # I1: switching lenses (tabs, aliases, top bar) never changes the Select/Measure tool
+            # I1: switching views/modules never changes the Select/Measure tool
             for tool in ("measure", "select"):
                 win.set_active_tool(tool)
-                for key in ("analyze", "studio", "structure", "view", "render", "selection", 3, 0):
+                for key in ("analyze", "studio", "structure", "view", "render", "selection", 0):
                     win._on_nav_mode_clicked(key)
                     self.app.processEvents()
                     self.assertEqual(win.viewport.active_tool, tool)
                     self.assertEqual(win.tool_rail.active_tool, tool)
 
-            # I2: switching tools never changes the active lens
-            for key in LENS_KEYS:
-                win.switch_tab(key)
+            # I2: switching tools never changes the active inspector page
+            for target in ("view", "structure", "analyze", "studio"):
+                win.switch_tab(target)
+                page_before = win.active_tab_key()
                 for tool in ("measure", "select"):
                     win.set_active_tool(tool)
-                    self.assertEqual(win.active_tab_key(), key)
+                    self.assertEqual(win.active_tab_key(), page_before)
         finally:
             self._close(win)
 
     def _assert_agent_toggle_keeps_lens_and_tool(self, win, *, wide: bool) -> None:
         sc = self._shortcut(win, "Ctrl+L")
-        for lens, tool in (("structure", "measure"), ("analyze", "select"), ("studio", "measure")):
-            win.switch_tab(lens)
+        for target, tool in (("structure", "measure"), ("analyze", "select"), ("studio", "measure")):
+            win.switch_tab(target)
+            page_key = win.active_tab_key()
             win.set_active_tool(tool)
             self.app.processEvents()
             self.assertTrue(win._inspector_open)
@@ -263,7 +240,8 @@ class TestWorkbenchLenses(unittest.TestCase):
             self.assertTrue(win.agent_dock.isVisible())
             self.assertTrue(win.btn_toggle_agent.isChecked())
             self.assertTrue(win.is_tab_active("agent"))
-            self.assertEqual(win.active_tab_key(), lens)  # I5
+            self.assertEqual(win.active_tab_key(), page_key)  # I5
+            self.assertTrue(win.is_tab_active(target))
             self.assertEqual(win.viewport.active_tool, tool)  # I5
             self.assertTrue(316 <= win.agent_dock.width() <= 350, win.agent_dock.width())
             # Wide windows keep the inspector beside the Agent; narrow ones hand the right edge to the Agent.
@@ -276,7 +254,8 @@ class TestWorkbenchLenses(unittest.TestCase):
             self.assertTrue(win.agent_dock.isHidden())
             self.assertFalse(win.btn_toggle_agent.isChecked())
             self.assertTrue(win._inspector_open)
-            self.assertEqual(win.active_tab_key(), lens)
+            self.assertEqual(win.active_tab_key(), page_key)
+            self.assertTrue(win.is_tab_active(target))
             self.assertEqual(win.viewport.active_tool, tool)
 
         # The top-bar Agent button toggles the same panel
@@ -296,7 +275,7 @@ class TestWorkbenchLenses(unittest.TestCase):
             self.assertLess(win.width(), AGENT_DOCK_WIDE_MIN_WIDTH)
             self._assert_agent_toggle_keeps_lens_and_tool(win, wide=False)
 
-            # Re-opening the inspector on a narrow window closes the Agent, keeping lens & tool
+            # Re-opening the inspector on a narrow window closes the Agent, keeping active module & tool
             win.switch_tab("analyze")
             win.set_active_tool("measure")
             win.toggle_agent_panel(True)
@@ -305,7 +284,7 @@ class TestWorkbenchLenses(unittest.TestCase):
             self.app.processEvents()
             self.assertFalse(win.is_agent_panel_open())
             self.assertTrue(win._inspector_open)
-            self.assertEqual(win.active_tab_key(), "analyze")
+            self.assertTrue(win.is_tab_active("analyze"))
             self.assertEqual(win.viewport.active_tool, "measure")
 
             # Legacy routes to the Agent open the panel instead of an inspector page
@@ -313,7 +292,7 @@ class TestWorkbenchLenses(unittest.TestCase):
                 route()
                 self.app.processEvents()
                 self.assertTrue(win.is_agent_panel_open())
-                self.assertEqual(win.active_tab_key(), "analyze")
+                self.assertTrue(win.is_tab_active("analyze"))
                 win.toggle_agent_panel(False)
                 self.app.processEvents()
                 self.assertTrue(win._inspector_open)
@@ -345,11 +324,11 @@ class TestWorkbenchLenses(unittest.TestCase):
             win.resize(1200, 820)
             self.assertTrue(_process_until(self.app, lambda: not win._inspector_open))
             self.assertTrue(win.is_agent_panel_open())
-            self.assertEqual(win.active_tab_key(), "structure")
+            self.assertTrue(win.is_tab_active("structure"))
             win.resize(1600, 900)
             self.assertTrue(_process_until(self.app, lambda: win._inspector_open))
             self.assertTrue(win.is_agent_panel_open())
-            self.assertEqual(win.active_tab_key(), "structure")
+            self.assertTrue(win.is_tab_active("structure"))
             self.assertEqual(win.viewport.active_tool, "measure")
             win.toggle_agent_panel(False)
         finally:
@@ -362,13 +341,13 @@ class TestWorkbenchLenses(unittest.TestCase):
             for key in ("display", "structure", "analyze", "studio"):
                 entries[f"lens_{key}"]["callback"]()
                 self.app.processEvents()
-                self.assertEqual(win.active_tab_key(), key)
+                self.assertTrue(win.is_tab_active(key))
             agent = entries["toggle_agent_panel"]
             self.assertEqual(agent["shortcut"], "Ctrl+L")
             agent["callback"]()
             self.app.processEvents()
             self.assertTrue(win.is_agent_panel_open())
-            self.assertEqual(win.active_tab_key(), "studio")
+            self.assertTrue(win.is_tab_active("studio"))
             agent["callback"]()
             self.app.processEvents()
             self.assertFalse(win.is_agent_panel_open())

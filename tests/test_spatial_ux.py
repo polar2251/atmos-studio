@@ -182,6 +182,7 @@ class TestSpatialBridgeQtOffscreen(unittest.TestCase):
             self.assertEqual(str(win._vp_scene.colors[5]).upper(), "#CC6677")
 
             # 6. Core fix: Selected-atom color routing ("선택 원자들 전부 화이트로") vs global element protection
+            win.chk_ai_split_compare.setChecked(False)
             win._clear_selection()
             win._on_gl_atom_clicked(5, False)
             win._pending_ai_user_msg = "선택 원자들 전부 화이트로"

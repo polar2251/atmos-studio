@@ -633,7 +633,7 @@ class TestQtGui(unittest.TestCase):
                 win.switch_tab("view")
                 win.switch_tab("agent")
                 self.assertTrue(win.is_agent_panel_open())
-                self.assertEqual(win.active_tab_key(), "display")
+                self.assertEqual(win.active_tab_key(), "view")
 
                 prov_idx = win.combo_ai_provider.currentIndex()
                 prov = win._ai_providers[prov_idx]
@@ -4056,17 +4056,16 @@ class TestQtGui(unittest.TestCase):
             for sec in sections:
                 self.assertFalse(sec.is_expanded())
                 self.assertFalse(sec.body.isVisible())
-            # The Structure lens leads with its two primary sections already open
-            for sec in (win.sec_supercell, win.sec_topology):
-                self.assertTrue(sec.is_expanded())
-            structure_page = win.tabs.widget(win.tab_index("structure"))
-            self.assertTrue(structure_page.isAncestorOf(win.sec_supercell))
-            self.assertTrue(structure_page.isAncestorOf(win.sec_topology))
-            self.assertTrue(structure_page.isAncestorOf(win.sec_isosurfaces))
-            self.assertTrue(win.tabs.widget(win.tab_index("display")).isAncestorOf(win.sec_slicing))
+            # Boundary starts collapsed in View core; Topology Rules starts open inside its module
+            self.assertFalse(win.sec_supercell.is_expanded())
+            self.assertTrue(win.sec_topology.is_expanded())
+            self.assertTrue(win.view_scroll.isAncestorOf(win.sec_supercell))
+            self.assertTrue(win._module_widgets["topology_polyhedra"].isAncestorOf(win.sec_topology))
+            self.assertTrue(win._module_widgets["volumetric"].isAncestorOf(win.sec_isosurfaces))
+            self.assertTrue(win._module_widgets["appearance_overrides"].isAncestorOf(win.sec_slicing))
 
-            # Toggle accordion open/closed synchronously
-            win.switch_tab("view")
+            # Toggle accordion open/closed synchronously inside its revealed module
+            win.reveal_module("appearance_overrides")
             self.app.processEvents()
             win.sec_slicing.set_expanded(True, animate=False)
             self.app.processEvents()
@@ -5503,21 +5502,21 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.seg_fade_mode.currentText(), "off")
             self.assertFalse(win.slider_opacity.isEnabled())
 
-            # 3. Render & Export lives inside the Studio lens (no separate back-button page) & hides duplicate Canvas BG combo
+            # 3. Render & Export lives inside Studio & Render module & hides duplicate Canvas BG combo
             self.assertFalse(hasattr(win, "btn_render_panel_back"))
-            win._on_nav_mode_clicked(2)  # Analyze (page index)
-            self.assertEqual(win.active_tab_key(), "analyze")
-            win._on_nav_mode_clicked("render")  # legacy alias -> Studio
-            self.assertEqual(win.tabs.currentIndex(), win.tab_index("studio"))
+            win._on_nav_mode_clicked("analyze")
+            self.assertTrue(win.is_tab_active("analyze"))
+            win._on_nav_mode_clicked("render")  # legacy alias -> Studio & Render
+            self.assertTrue(win.is_module_visible("studio_render"))
             self.assertTrue(win.combo_backdrop.isHidden())
-            studio_page = win.tabs.widget(win.tab_index("studio"))
-            self.assertTrue(studio_page.isAncestorOf(win.btn_studio_render_highres))
-            self.assertTrue(studio_page.isAncestorOf(win.spin_key_azimuth))
+            studio_box = win._module_widgets["studio_render"]
+            self.assertTrue(studio_box.isAncestorOf(win.btn_studio_render_highres))
+            self.assertTrue(studio_box.isAncestorOf(win.spin_key_azimuth))
 
             # 4. Agent panel Title Case headers + concise placeholder + rich transcript API parity
             win._on_nav_mode_clicked("agent")
             self.assertTrue(win.is_agent_panel_open())
-            self.assertEqual(win.active_tab_key(), "studio")
+            self.assertTrue(win.is_module_visible("studio_render"))
             self.assertEqual(win.lbl_ai_account_hdr.text(), "▾  Account")
             self.assertLessEqual(len(win.entry_ai_prompt.placeholderText()), 24)
             win.ai_chat_box.appendPlainText("You: Test prompt\nAgent: Done.")
@@ -5905,32 +5904,25 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Atom Light Source lives in the Studio lens (legacy "lighting" alias) with unchanged attribute names
-            studio_page = win.tabs.widget(win.tab_index("lighting"))
-            analyze_page = win.tabs.widget(win.tab_index("selection"))
-            self.assertIs(studio_page, win.tabs.widget(win.tab_index("studio")))
-            self.assertIs(analyze_page, win.tabs.widget(win.tab_index("analyze")))
+            # 1. Atom Light Source lives in Appearance & Overrides module with unchanged attribute names
+            app_mod = win._module_widgets["appearance_overrides"]
+            pipe_mod = win._module_widgets["pipeline_properties"]
             for w in (win.sec_atom_lights, win.btn_set_light, win.btn_clear_lights, win.slider_light_power):
-                self.assertTrue(studio_page.isAncestorOf(w))
-                self.assertFalse(analyze_page.isAncestorOf(w))
+                self.assertTrue(app_mod.isAncestorOf(w))
+                self.assertFalse(pipe_mod.isAncestorOf(w))
 
-            # 2. Key-based lens routing (QTabWidget index == LENS_KEYS position)
-            self.assertEqual(LENS_KEYS, ("display", "structure", "analyze", "studio"))
+            # 2. Key-based modular page & legacy alias routing
+            self.assertEqual(LENS_KEYS, ("view", "deck_1", "deck_2", "visitor"))
             self.assertEqual(TAB_KEYS, LENS_KEYS)
-            for idx, key in enumerate(LENS_KEYS):
-                win.switch_tab(key)
-                self.app.processEvents()
-                self.assertEqual(win.active_tab_key(), key)
-                self.assertEqual(win.tabs.currentIndex(), idx)
-                self.assertEqual(win.tab_index(key), idx)
-            self.assertEqual(
-                [idx for idx, _lbl, _tip in win.top_mode_bar._all_items],
-                [win.tab_index(k) for k in LENS_KEYS],
-            )
+            win.switch_tab("view")
+            self.app.processEvents()
+            self.assertEqual(win.active_tab_key(), "view")
+            self.assertEqual(win.tabs.currentIndex(), 0)
             win._on_nav_mode_clicked("analyze")
+            self.assertTrue(win.is_tab_active("analyze"))
             win._on_nav_mode_clicked("render")
             self.assertTrue(win.is_tab_active("render"))
-            self.assertEqual(win.active_tab_key(), "studio")
+            self.assertTrue(win.is_module_visible("studio_render"))
             self.assertEqual(win.tab_index("agent"), -1)
 
             # 3. Ctrl+Shift+E registered exactly once, no duplicate QShortcut keys

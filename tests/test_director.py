@@ -194,6 +194,7 @@ class TestDirectorAndAgentUi(unittest.TestCase):
                 orig_backdrop = win.combo_backdrop.currentText()
                 with mock.patch("atmos_studio.qt_gui.window.run_agent_turn", side_effect=_fake_turn, create=True):
                     with mock.patch("atmos_studio.qt_gui.agent_controller.run_agent_turn", side_effect=_fake_turn):
+                        win.chk_ai_split_compare.setChecked(False)
                         win.chk_ai_auto_director.setChecked(True)
                         win.send_ai_message("Clone this reference figure style")
                         self.assertTrue(_wait_until(lambda: not win._ai_busy and len(calls) == 2, timeout_s=6.0))
@@ -265,9 +266,9 @@ class TestDirectorAndAgentUi(unittest.TestCase):
             self.assertFalse(scroll.horizontalScrollBar().isVisible())
             self.assertIn("180.00deg", win.btn_ai_sel_chip.toolTip())
             win.toggle_agent_panel(False)
-            win.switch_tab("analyze")
+            a_scroll = win.reveal_module("annotations_findings")
             _ensure_qapp().processEvents()
-            a_scroll = win.analyze_scroll
+            self.assertIsNotNone(a_scroll)
             self.assertTrue(a_scroll.isAncestorOf(win.ai_findings_card))
             self.assertLessEqual(a_scroll.widget().minimumSizeHint().width(), a_scroll.viewport().width())
             self.assertFalse(a_scroll.horizontalScrollBar().isVisible())

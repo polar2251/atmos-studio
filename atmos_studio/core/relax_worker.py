@@ -1,7 +1,6 @@
 """Quick relaxation and SMILES → 3D in a separate Python process.
 
-RDKit and the torch-based interatomic potentials (MACE, CHGNet, SevenNet, ORB, UMA) are never
-imported by ATMOS itself. :func:`run_relax_worker` starts this file as a script under a chosen
+RDKit and the torch-based MACE potential are never imported by ATMOS itself. :func:`run_relax_worker` starts this file as a script under a chosen
 interpreter (the current one, or a conda/venv Python when ATMOS runs frozen), writes one JSON request
 to its stdin and reads one JSON reply from its stdout; progress events arrive as JSON lines on stderr.
 
@@ -32,10 +31,12 @@ from collections import deque
 from dataclasses import dataclass, field
 import importlib
 import importlib.util
+import functools
 import itertools
 import json
 import math
 from pathlib import Path
+import pickle
 import queue
 import shutil
 import signal
@@ -52,16 +53,27 @@ RELAX_BACKENDS: Mapping[str, str] = MappingProxyType({
     "rdkit_uff": "RDKit UFF",
     "ase_emt": "ASE EMT",
     "mace": "MACE",
-    "chgnet": "CHGNet",
-    "sevennet": "SevenNet",
-    "orb": "ORB",
-    "uma": "UMA (FAIRChem)",
 })
-MLIP_BACKENDS: tuple[str, ...] = ("mace", "chgnet", "sevennet", "orb", "uma")
+MLIP_BACKENDS: tuple[str, ...] = ("mace",)
 DEVICES: tuple[str, ...] = ("auto", "cpu", "cuda")
 OPTIMIZERS: tuple[str, ...] = ("bfgs", "lbfgs")
 SMILES_OPTIMIZERS: tuple[str, ...] = ("mmff94", "uff", "none")
-UMA_TASKS: tuple[str, ...] = ("omat", "omol", "oc20", "odac", "omc")
+MACE_DTYPES: tuple[str, ...] = ("auto", "float64", "float32")
+CUEQ_MODES: tuple[str, ...] = ("auto", "on", "off")
+# (value of the ``model`` option, label); every name is known to mace-torch 0.3.15
+MACE_FOUNDATION_MODELS: tuple[tuple[str, str], ...] = (
+    ("mp:medium", "MACE-MP-0 medium"),
+    ("mp:small", "MACE-MP-0 small"),
+    ("mp:large", "MACE-MP-0 large"),
+    ("mp:medium-mpa-0", "MACE-MPA-0"),
+    ("mp:medium-omat-0", "MACE-OMAT-0"),
+    ("mp:mace-matpes-r2scan-0", "MACE-MatPES-r2SCAN-0"),
+    ("off:small", "MACE-OFF23 small (organic)"),
+    ("off:medium", "MACE-OFF23 medium (organic)"),
+)
+DEFAULT_MACE_MODEL = "mp:medium"
+MACE_MODEL_SUFFIXES: tuple[str, ...] = (".model", ".pt", ".pth")
+_MACE_OFF_NAMES = ("small", "medium", "large")
 EMT_ELEMENTS = frozenset({"H", "C", "N", "O", "Al", "Ni", "Cu", "Pd", "Ag", "Pt", "Au"})
 ERROR_KINDS: tuple[str, ...] = ("missing_backend", "invalid_input", "cancelled", "timeout", "worker_failed", "bad_python")
 
@@ -73,6 +85,13 @@ _MOVED_TOL = 1e-9  # Å
 _RDKIT_CHUNK = 50  # force-field iterations between progress reports
 _POLL_S = 0.05
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# Index = atomic number (0 is a placeholder), so the worker maps MACE atomic numbers without ase.
+_SYMBOLS: tuple[str, ...] = tuple(
+    "X H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr "
+    "Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu "
+    "Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg "
+    "Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og".split()
+)
 
 
 class RelaxWorkerError(RuntimeError):
@@ -135,6 +154,20 @@ class RelaxResult:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, eq=False)
+class MaceModelInfo:
+    """Metadata of a local MACE checkpoint, read on the CPU in the worker."""
+
+    path: str
+    heads: tuple[str, ...]
+    default_head: str | None
+    dtype: str  # "float32", "float64" or "" when unknown
+    r_max: float | None  # Å
+    elements: tuple[str, ...]
+    mtime: float
+    size: int
+
+
 # ---- Request validation (shared by host and worker) ----
 
 
@@ -190,12 +223,46 @@ class _RelaxOptions:
     fmax: float
     max_steps: int
     indices: tuple[int, ...] | None
-    model: str | None
+    model: str | None  # canonical "mp:<name>", "off:<name>" or "file:<path>" for MACE, else None
     device: str
     optimizer: str
     charge: int
-    spin_multiplicity: int
-    task: str | None
+    head: str | None = None
+    dtype: str = "auto"
+    cueq: str = "auto"
+
+
+def _mace_model_file(value: Any) -> Path:
+    text = _line(value, "model")
+    path = Path(os.path.expandvars(os.path.expanduser(text or "")))
+    if not text or not path.is_file():
+        raise _invalid(f"MACE model file not found: {text or '(empty path)'}")
+    return path.resolve()
+
+
+def _mace_model(value: Any) -> str:
+    """Canonical MACE ``model`` option.
+
+    ``None`` / ``""`` mean :data:`DEFAULT_MACE_MODEL`; ``mp:<name>`` and ``off:<name>`` pick a foundation
+    model, ``file:<path>`` (or a bare path / ``*.model``, ``*.pt``, ``*.pth``) a local checkpoint, and a
+    bare name such as ``medium`` means ``mp:medium``.
+    """
+    text = _line(value or None, "model")
+    if text is None:
+        return DEFAULT_MACE_MODEL
+    prefix, sep, rest = text.partition(":")
+    kind = prefix.lower()
+    if not (sep and kind in ("mp", "off", "file")):
+        looks_like_path = text.lower().endswith(MACE_MODEL_SUFFIXES) or "/" in text or "\\" in text
+        kind, rest = ("file", text) if looks_like_path else ("mp", text)
+    if kind == "file":
+        return f"file:{_mace_model_file(rest.strip())}"
+    name = rest.strip()
+    if not name or not all(ch.isalnum() or ch in "._-" for ch in name):
+        raise _invalid(f"model: invalid MACE foundation model name {rest!r}")
+    if kind == "off" and name not in _MACE_OFF_NAMES:
+        raise _invalid(f"Unknown MACE-OFF model {name!r}; available: {', '.join(_MACE_OFF_NAMES)}")
+    return f"{kind}:{name}"
 
 
 def _relax_options(request: Mapping[str, Any]) -> _RelaxOptions:
@@ -208,18 +275,19 @@ def _relax_options(request: Mapping[str, Any]) -> _RelaxOptions:
         if not isinstance(raw, (list, tuple)) or not raw:
             raise _invalid(f"indices: expected a non-empty list of atom indices (or omit it for all atoms), got {raw!r}")
         indices = tuple(dict.fromkeys(_integer(v, f"indices[{k}]", minimum=0) for k, v in enumerate(raw)))
-    task = request.get("task")
+    backend = _choice(request.get("backend"), tuple(RELAX_BACKENDS), "backend", "declash")
     return _RelaxOptions(
-        backend=_choice(request.get("backend"), tuple(RELAX_BACKENDS), "backend", "declash"),
+        backend=backend,
         fmax=fmax,
         max_steps=_integer(request.get("max_steps", 80), "max_steps", minimum=1, maximum=100_000),
         indices=indices,
-        model=_line(request.get("model"), "model"),
+        model=_mace_model(request.get("model")) if backend == "mace" else None,
         device=_choice(request.get("device"), DEVICES, "device", "auto"),
         optimizer=_choice(request.get("optimizer"), OPTIMIZERS, "optimizer", "bfgs"),
         charge=_integer(request.get("charge", 0), "charge", minimum=-50, maximum=50),
-        spin_multiplicity=_integer(request.get("spin_multiplicity", 1), "spin_multiplicity", minimum=1, maximum=50),
-        task=None if task is None else _choice(task, UMA_TASKS, "task", ""),
+        head=_line(request.get("head") or None, "head", limit=128),
+        dtype=_choice(request.get("dtype"), MACE_DTYPES, "dtype", "auto"),
+        cueq=_choice(request.get("cueq"), CUEQ_MODES, "cueq", "auto"),
     )
 
 
@@ -352,8 +420,8 @@ def _relax_reply(
     }
 
 
-def _force_summary(backend: str, moved: int, steps: int, converged: bool, energy: float | None, max_force: float | None, fmax: float) -> str:
-    text = f"{RELAX_BACKENDS[backend]}: moved {moved} atom(s) in {steps} step(s)"
+def _force_summary(label: str, moved: int, steps: int, converged: bool, energy: float | None, max_force: float | None, fmax: float) -> str:
+    text = f"{label}: moved {moved} atom(s) in {steps} step(s)"
     if energy is not None and math.isfinite(energy):
         text += f", E = {energy:.4f} eV"
     if max_force is not None and math.isfinite(max_force):
@@ -551,7 +619,7 @@ def _relax_rdkit(frame: _Frame, opts: _RelaxOptions, np: Any) -> dict[str, Any]:
     if any(frame.pbc):
         raise _invalid(
             "RDKit force fields handle isolated molecules only and this structure is periodic; "
-            "use 'declash', 'ase_emt' or an MLIP backend (mace, chgnet, sevennet, orb, uma) instead."
+            "use 'declash', 'ase_emt' or 'mace' instead."
         )
     Chem = _require("rdkit.Chem", "rdkit", "RDKit")
     AllChem = _require("rdkit.Chem.AllChem", "rdkit", "RDKit")
@@ -568,7 +636,7 @@ def _relax_rdkit(frame: _Frame, opts: _RelaxOptions, np: Any) -> dict[str, Any]:
     except (ValueError, RuntimeError) as exc:
         raise _invalid(
             f"RDKit could not assign bonds for a total charge of {opts.charge:+d} ({exc}); "
-            "check the charge, or use 'declash' or an ASE/MLIP backend."
+            "check the charge, or use 'declash', 'ase_emt' or 'mace'."
         ) from exc
     if opts.backend == "rdkit_mmff":
         props = AllChem.MMFFGetMoleculeProperties(mol)
@@ -608,7 +676,7 @@ def _relax_rdkit(frame: _Frame, opts: _RelaxOptions, np: Any) -> dict[str, Any]:
     final[frozen] = frame.positions[frozen]
     moved = np.flatnonzero(np.linalg.norm(final - frame.positions, axis=1) > _MOVED_TOL)
     converged = force <= opts.fmax
-    summary = _force_summary(opts.backend, len(moved), steps, converged, energy, force, opts.fmax)
+    summary = _force_summary(RELAX_BACKENDS[opts.backend], len(moved), steps, converged, energy, force, opts.fmax)
     partial = int(np.count_nonzero(frame.fixed_axes.any(axis=1) & ~frame.fixed_axes.all(axis=1)))
     if partial:
         summary += f"; {partial} partially fixed atom(s) held fully fixed"
@@ -633,67 +701,112 @@ def _emt_calculator(opts: _RelaxOptions, atoms: Any) -> tuple[Any, dict[str, Any
     return emt.EMT(), {}
 
 
+def mace_model_label(model: str | None) -> str:
+    """``MACE-MP-0 medium`` for a curated foundation model, the file name for a checkpoint."""
+    model = model or DEFAULT_MACE_MODEL
+    labels = dict(MACE_FOUNDATION_MODELS)
+    kind, _, rest = model.partition(":")
+    return labels.get(model) or (Path(rest).name if kind == "file" else model)
+
+
+def _backend_label(opts: _RelaxOptions) -> str:
+    if opts.backend != "mace":
+        return RELAX_BACKENDS[opts.backend]
+    head = f", head {opts.head}" if opts.head else ""
+    return f"MACE ({mace_model_label(opts.model)}{head})"
+
+
+def _cueq_available() -> bool:
+    try:
+        return importlib.util.find_spec("cuequivariance_torch") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _cueq_wanted(mode: str, device: str) -> bool:
+    if mode == "on":
+        if not _cueq_available():
+            raise RelaxWorkerError(
+                f"cuEquivariance was requested but cuequivariance_torch is not installed in {sys.executable} "
+                f"({sys.executable} -m pip install cuequivariance-torch cuequivariance-ops-torch-cu12), or set cuEq to auto/off.",
+                error_kind="missing_backend",
+            )
+        return True
+    return mode == "auto" and device == "cuda" and _cueq_available()
+
+
+def _model_elements(model: Any) -> tuple[str, ...] | None:
+    """Element symbols of ``model.atomic_numbers`` (``None`` when the model does not list them)."""
+    numbers = getattr(model, "atomic_numbers", None)
+    if numbers is None:
+        return None
+    values = numbers.tolist() if hasattr(numbers, "tolist") else list(numbers)
+    return tuple(_SYMBOLS[int(z)] for z in values if 0 < int(z) < len(_SYMBOLS))
+
+
+def _model_dtype(model: Any) -> str:
+    try:
+        return str(next(iter(model.parameters())).dtype).replace("torch.", "")
+    except (AttributeError, StopIteration, TypeError):
+        return ""
+
+
 def _mace_calculator(opts: _RelaxOptions, atoms: Any) -> tuple[Any, dict[str, Any]]:
     mace = _require("mace.calculators", "mace-torch", "MACE")
-    device, model = _torch_device(opts.device), opts.model or "medium"
-    return mace.mace_mp(model=model, device=device, default_dtype="float64"), {"model": model, "device": device}
-
-
-def _chgnet_calculator(opts: _RelaxOptions, atoms: Any) -> tuple[Any, dict[str, Any]]:
-    dynamics = _require("chgnet.model.dynamics", "chgnet", "CHGNet")
     device = _torch_device(opts.device)
-    model = None
-    if opts.model:
-        model = _require("chgnet.model", "chgnet", "CHGNet").CHGNet.load(model_name=opts.model, use_device=device)
-    return dynamics.CHGNetCalculator(model=model, use_device=device), {"model": opts.model or "default", "device": device}
-
-
-def _sevennet_calculator(opts: _RelaxOptions, atoms: Any) -> tuple[Any, dict[str, Any]]:
-    calculator = _require("sevenn.calculator", "sevenn", "SevenNet")
-    device = _torch_device(opts.device)
-    name, _, modal = (opts.model or "7net-0").partition("@")  # "7net-mf-ompa@mpa" selects a fidelity
-    kwargs: dict[str, Any] = {"model": name, "device": device}
-    if modal:
-        kwargs["modal"] = modal
-    return calculator.SevenNetCalculator(**kwargs), {"model": opts.model or name, "device": device}
-
-
-def _orb_calculator(opts: _RelaxOptions, atoms: Any) -> tuple[Any, dict[str, Any]]:
-    pretrained = _require("orb_models.forcefield.pretrained", "orb-models", "ORB")
-    calculator = _require("orb_models.forcefield.calculator", "orb-models", "ORB")
-    registry = getattr(pretrained, "ORB_PRETRAINED_MODELS", None)
-    if not isinstance(registry, Mapping):
-        raise RelaxWorkerError("This orb-models version has no ORB_PRETRAINED_MODELS registry; upgrade it (pip install -U orb-models)", error_kind="missing_backend")
-    name = opts.model or next((m for m in ("orb-v3-conservative-inf-omat", "orb-v2") if m in registry), "")
-    if name not in registry:
-        raise _invalid(f"Unknown ORB model {name!r}; available: {', '.join(sorted(registry))}")
-    device = _torch_device(opts.device)
-    loaded = registry[name](device=device)
-    if isinstance(loaded, tuple) and len(loaded) == 2:
-        calc = calculator.ORBCalculator(loaded[0], atoms_adapter=loaded[1], device=device)
+    model = opts.model or DEFAULT_MACE_MODEL
+    kind, _, name = model.partition(":")
+    if kind == "file":
+        load = functools.partial(mace.MACECalculator, model_paths=name)
+        dtype = "" if opts.dtype == "auto" else opts.dtype  # "": MACE keeps the checkpoint's trained dtype
     else:
-        calc = calculator.ORBCalculator(loaded, device=device)
-    return calc, {"model": name, "device": device}
+        known = _MACE_OFF_NAMES if kind == "off" else getattr(getattr(mace, "foundations_models", None), "mace_mp_names", None)
+        if isinstance(known, (list, tuple)) and name not in known:
+            names = ", ".join(str(n) for n in known if n)
+            raise _invalid(f"Unknown MACE foundation model {model!r}; mace-torch knows: {names}")
+        load = functools.partial(mace.mace_mp if kind == "mp" else mace.mace_off, model=name)
+        dtype = "float64" if opts.dtype == "auto" else opts.dtype
+    kwargs: dict[str, Any] = {"device": device, "default_dtype": dtype}
+    if opts.head:
+        kwargs["head"] = opts.head
+    calc, cueq = None, "off"
+    if _cueq_wanted(opts.cueq, device):
+        try:
+            calc, cueq = load(**kwargs, enable_cueq=True), "on"
+        except (RuntimeError, ValueError, ImportError, TypeError) as exc:
+            if opts.cueq == "on":
+                raise RelaxWorkerError(f"MACE could not enable cuEquivariance: {type(exc).__name__}: {exc}", error_kind="worker_failed") from exc
+            cueq = f"off ({type(exc).__name__}: {exc})"
+            _emit("status", backend="mace", message=f"cuEquivariance failed, using plain MACE kernels: {exc}")
+    if calc is None:
+        try:
+            calc = load(**kwargs)
+        except (FileNotFoundError, KeyError, ValueError, EOFError, AttributeError, pickle.UnpicklingError) as exc:
+            raise _invalid(f"MACE could not load {model}: {type(exc).__name__}: {exc}") from exc
+        except OSError as exc:
+            hint = " (offline? pre-download foundation models to ~/.cache/mace)" if kind != "file" else ""
+            raise _invalid(f"MACE could not load {model}{hint}: {type(exc).__name__}: {exc}") from exc
+        except RuntimeError as exc:
+            raise _invalid(f"MACE failed to load checkpoint {model}: {exc}") from exc
+    first = (getattr(calc, "models", None) or [None])[0]
+    supported = _model_elements(first)
+    if supported is not None:
+        missing = sorted(set(atoms.get_chemical_symbols()) - set(supported))
+        if missing:
+            raise _invalid(f"MACE model does not support element(s): {', '.join(missing)}")
+    details: dict[str, Any] = {"model": model, "device": device, "dtype": dtype or _model_dtype(first), "cueq": cueq}
+    heads = getattr(first, "heads", None) or ()
+    head = opts.head or (getattr(calc, "head", None) if len(heads) > 1 else None)
+    if head:
+        details["head"] = str(head)
+    return calc, details
 
 
-def _uma_calculator(opts: _RelaxOptions, atoms: Any) -> tuple[Any, dict[str, Any]]:
-    fairchem = _require("fairchem.core", "fairchem-core", "FAIRChem")
-    if not hasattr(fairchem, "FAIRChemCalculator") or not hasattr(fairchem, "pretrained_mlip"):
-        raise RelaxWorkerError("UMA needs fairchem-core >= 2 (pip install -U fairchem-core)", error_kind="missing_backend")
-    device, name = _torch_device(opts.device), opts.model or "uma-s-1p1"
-    task = opts.task or ("omat" if any(atoms.pbc) else "omol")
-    atoms.info.update(charge=opts.charge, spin=opts.spin_multiplicity)
-    predictor = fairchem.pretrained_mlip.get_predict_unit(name, device=device)
-    return fairchem.FAIRChemCalculator(predictor, task_name=task), {"model": name, "device": device, "task": task}
-
-
+# Backend key -> factory(opts, atoms) returning (ASE calculator, details for the reply metadata). Another
+# ASE calculator plugs in here, plus an entry in RELAX_BACKENDS (and MLIP_BACKENDS / _PACKAGES for the probe).
 _CALCULATORS: dict[str, Callable[[_RelaxOptions, Any], tuple[Any, dict[str, Any]]]] = {
     "ase_emt": _emt_calculator,
     "mace": _mace_calculator,
-    "chgnet": _chgnet_calculator,
-    "sevennet": _sevennet_calculator,
-    "orb": _orb_calculator,
-    "uma": _uma_calculator,
 }
 
 
@@ -718,7 +831,7 @@ def _relax_ase(frame: _Frame, opts: _RelaxOptions, np: Any) -> dict[str, Any]:
         if unsupported:
             raise _invalid(
                 f"ASE EMT covers {', '.join(sorted(EMT_ELEMENTS))} only, not {', '.join(unsupported)}; "
-                "use an MLIP backend (mace, chgnet, sevennet, orb, uma) or 'declash'."
+                "use 'mace' or 'declash'."
             )
     frozen = frame.fixed_axes.copy()
     frozen[~_selected(frame, opts, np)] = True
@@ -729,7 +842,8 @@ def _relax_ase(frame: _Frame, opts: _RelaxOptions, np: Any) -> dict[str, Any]:
     constraints = _require("ase.constraints", "ase", "ASE")
     atoms = ase.Atoms(frame.symbols, positions=frame.positions, cell=frame.cell, pbc=frame.pbc)
     atoms.set_constraint(_ase_constraints(constraints, frozen, frame.cell, np))
-    _emit("status", backend=opts.backend, message=f"Loading {RELAX_BACKENDS[opts.backend]}")
+    label = _backend_label(opts)
+    _emit("status", backend=opts.backend, message=f"Loading {label}")
     atoms.calc, details = _CALCULATORS[opts.backend](opts, atoms)
     optimizer = (optimize.BFGS if opts.optimizer == "bfgs" else optimize.LBFGS)(atoms, logfile=None)
 
@@ -752,7 +866,7 @@ def _relax_ase(frame: _Frame, opts: _RelaxOptions, np: Any) -> dict[str, Any]:
     return _relax_reply(
         backend=opts.backend, uids=frame.uids, final=final.tolist(), moved=moved.tolist(), steps=steps, converged=converged,
         energy_ev=energy, max_force_ev_a=force, fmax=opts.fmax,
-        summary=_force_summary(opts.backend, len(moved), steps, converged, energy, force, opts.fmax),
+        summary=_force_summary(label, len(moved), steps, converged, energy, force, opts.fmax),
         details={**details, "optimizer": opts.optimizer},
     )
 
@@ -765,10 +879,6 @@ _PACKAGES: dict[str, tuple[str, tuple[str, ...], str]] = {  # key: (module, dist
     "ase": ("ase", ("ase",), "ase"),
     "torch": ("torch", ("torch",), "torch"),
     "mace": ("mace", ("mace-torch",), "mace-torch"),
-    "chgnet": ("chgnet", ("chgnet",), "chgnet"),
-    "sevennet": ("sevenn", ("sevenn",), "sevenn"),
-    "orb": ("orb_models", ("orb-models",), "orb-models"),
-    "uma": ("fairchem", ("fairchem-core",), "fairchem-core"),
 }
 
 
@@ -809,12 +919,6 @@ def _cmd_probe(request: Mapping[str, Any]) -> dict[str, Any]:
         missing = [dep for dep in ("ase", "torch") if not backends[dep]["available"]]
         if backends[key]["available"] and missing:
             backends[key] = {**backends[key], "available": False, "detail": f"needs {' and '.join(missing)} as well"}
-    uma = backends.get("uma")
-    if uma and uma.get("available"):
-        ver = str(uma.get("version") or "")
-        head = ver.split(".", 1)[0]
-        if head.isdigit() and int(head) < 2:
-            backends["uma"] = {**uma, "available": False, "detail": f"fairchem-core {ver} found; UMA needs >= 2"}
     return {
         "python_executable": sys.executable,
         "python_version": ".".join(str(v) for v in sys.version_info[:3]),
@@ -910,10 +1014,46 @@ def _cmd_relax(request: Mapping[str, Any]) -> dict[str, Any]:
     return _relax_ase(frame, opts, np)
 
 
+def _default_head(heads: Sequence[str]) -> str | None:
+    """The fine-tuned head of a multi-head model (skipping ``pt_head``), else the first one."""
+    if len(heads) > 1:
+        return next((h for h in heads if h.lower() != "pt_head"), heads[0])
+    return heads[0] if heads else None
+
+
+def _cmd_inspect_mace_model(request: Mapping[str, Any]) -> dict[str, Any]:
+    """Checkpoint metadata, unpickled on the CPU only (no GPU memory, no cuEq conversion)."""
+    path = _mace_model_file(request.get("path"))
+    _require("mace", "mace-torch", "MACE")  # the pickled model references mace.modules
+    torch = _require("torch", "torch", "PyTorch")
+    try:
+        model = torch.load(str(path), map_location="cpu", weights_only=False)
+    except (OSError, EOFError, RuntimeError, ValueError, AttributeError, ImportError, pickle.UnpicklingError) as exc:
+        raise _invalid(f"{path.name} is not a readable MACE model: {type(exc).__name__}: {exc}") from exc
+    if not hasattr(model, "parameters"):
+        raise _invalid(f"{path.name} holds a {type(model).__name__}, not a saved MACE model (export the .model file from training)")
+    heads = tuple(str(h) for h in (getattr(model, "heads", None) or ()))
+    r_max = getattr(model, "r_max", None)
+    if r_max is not None:
+        r_max = float(r_max.item() if hasattr(r_max, "item") else r_max)
+    stat = path.stat()
+    return {
+        "path": str(path),
+        "heads": list(heads),
+        "default_head": _default_head(heads),
+        "dtype": _model_dtype(model),
+        "r_max": r_max,
+        "elements": list(_model_elements(model) or ()),
+        "mtime": stat.st_mtime,
+        "size": stat.st_size,
+    }
+
+
 _COMMANDS: dict[str, Callable[[Mapping[str, Any]], dict[str, Any]]] = {
     "probe": _cmd_probe,
     "smiles_to_3d": _cmd_smiles_to_3d,
     "relax": _cmd_relax,
+    "inspect_mace_model": _cmd_inspect_mace_model,
 }
 
 
@@ -1296,6 +1436,30 @@ def build_smiles_3d(
     )
 
 
+def inspect_mace_model(
+    path: str | os.PathLike[str],
+    *,
+    python_exe: str | os.PathLike[str] | None = None,
+    timeout_s: float | None = 60.0,
+    cancel_event: threading.Event | None = None,
+) -> MaceModelInfo:
+    """Heads, dtype, cutoff and elements of a local MACE checkpoint (read on the CPU in the worker)."""
+    file = _mace_model_file(os.fspath(path))
+    reply = run_relax_worker({"command": "inspect_mace_model", "path": str(file)}, python_exe=python_exe, timeout_s=timeout_s, cancel_event=cancel_event)
+    r_max = reply.get("r_max")
+    default_head = reply.get("default_head")
+    return MaceModelInfo(
+        path=str(reply["path"]),
+        heads=tuple(str(h) for h in reply.get("heads") or ()),
+        default_head=None if default_head is None else str(default_head),
+        dtype=str(reply.get("dtype") or ""),
+        r_max=None if r_max is None else float(r_max),
+        elements=tuple(str(e) for e in reply.get("elements") or ()),
+        mtime=float(reply["mtime"]),
+        size=int(reply["size"]),
+    )
+
+
 def _structure_payload(structure: Any) -> dict[str, Any]:
     if not isinstance(structure, Mapping):
         raise _invalid("structure: expected a neutral structure dict")
@@ -1335,11 +1499,12 @@ def run_quick_relax(
     max_steps: int = 80,
     indices: Sequence[int] | None = None,
     model: str | None = None,
+    head: str | None = None,
+    dtype: str = "auto",
+    cueq: str = "auto",
     device: str = "auto",
     optimizer: str = "bfgs",
     charge: int = 0,
-    spin_multiplicity: int = 1,
-    task: str | None = None,
     python_exe: str | os.PathLike[str] | None = None,
     timeout_s: float | None = 180.0,
     cancel_event: threading.Event | None = None,
@@ -1350,9 +1515,12 @@ def run_quick_relax(
 
     Atoms with ``fixed_axes`` stay fixed, and when ``indices`` is given every other atom does too.
     ``declash`` runs ``plan_declash`` in this process unless ``python_exe`` is given or
-    ``in_process_declash`` is false; every other backend runs in the worker subprocess. ``charge`` /
-    ``spin_multiplicity`` feed RDKit bond perception and UMA, ``task`` picks the UMA head
-    (default ``omol`` without PBC, else ``omat``; use ``oc20`` for adsorbates on surfaces).
+    ``in_process_declash`` is false; every other backend runs in a one-shot worker subprocess, so GPU
+    memory is released when it exits. ``charge`` feeds RDKit bond perception. For MACE, ``model`` is
+    ``mp:<name>`` / ``off:<name>`` (see :data:`MACE_FOUNDATION_MODELS`) or ``file:<path>`` of a local
+    checkpoint, ``head`` picks a head of a multi-head model, ``dtype`` is ``auto`` (float64 for
+    foundation models, the trained dtype for checkpoints), ``float64`` or ``float32``, and ``cueq``
+    (``auto`` / ``on`` / ``off``) controls cuEquivariance acceleration (``auto``: CUDA only).
     """
     request = _plain({
         "command": "relax",
@@ -1362,13 +1530,15 @@ def run_quick_relax(
         "max_steps": max_steps,
         "indices": None if indices is None else list(indices),
         "model": model,
+        "head": head,
+        "dtype": dtype,
+        "cueq": cueq,
         "device": device,
         "optimizer": optimizer,
         "charge": charge,
-        "spin_multiplicity": spin_multiplicity,
-        "task": task,
     })
     opts = _relax_options(request)
+    request["model"] = opts.model  # canonical, with an absolute checkpoint path
     if cancel_event is not None and cancel_event.is_set():
         raise RelaxWorkerError("Cancelled before the relaxation started", error_kind="cancelled")
     if opts.backend == "declash" and in_process_declash and python_exe is None:
@@ -1378,15 +1548,22 @@ def run_quick_relax(
 
 
 __all__ = [
+    "CUEQ_MODES",
+    "DEFAULT_MACE_MODEL",
     "DEVICES",
     "ERROR_KINDS",
+    "MACE_DTYPES",
+    "MACE_FOUNDATION_MODELS",
     "MLIP_BACKENDS",
     "RELAX_BACKENDS",
+    "MaceModelInfo",
     "RelaxResult",
     "RelaxWorkerError",
     "Smiles3DResult",
     "WorkerProbeResult",
     "build_smiles_3d",
+    "inspect_mace_model",
+    "mace_model_label",
     "probe_relax_backends",
     "resolve_worker_python",
     "run_quick_relax",

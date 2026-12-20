@@ -5305,7 +5305,7 @@ class SceneControllerMixin:
     def _on_frame_slider_released(self) -> None:
         if self._traj_rebond_pending:
             self._commit_pending_traj_rebond()
-        if self.is_tab_active("analyze") and self._structure_cache is not None:
+        if self.is_module_visible("structure_edit") and self._structure_cache is not None:
             self._refresh_atom_list()
         if hasattr(self, "_sync_document") and self._structure_cache is not None:
             self._sync_document()  # scrubbing ended: the data drawer may compute CN again
@@ -5569,5 +5569,5 @@ class SceneControllerMixin:
         chips_sig = tuple(Counter(str(s) for s in syms).items())
         if self._elem_chips_sig != chips_sig:
             self._refresh_element_chips()
-        if self.is_tab_active("analyze") and not self.slider_frame.isSliderDown():
+        if self.is_module_visible("structure_edit") and not self.slider_frame.isSliderDown():
             self._refresh_atom_list()
