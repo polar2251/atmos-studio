@@ -2662,6 +2662,14 @@ class UiBuildersMixin:
             act_ex.setStatusTip(p_sum or tip)
             act_ex.triggered.connect(lambda _c=False, k=key: self.load_builtin_sample(k, apply_preset=True))
             self._example_actions[key] = act_ex
+        from .qa_showcase import has_qa_showcase
+
+        self._act_qa_showcase_examples: QAction | None = None
+        if has_qa_showcase():
+            self._examples_menu.addSeparator()
+            act_qa = self._examples_menu.addAction("QA Showcase && Guide...", self.open_qa_showcase)
+            act_qa.setToolTip("Open local QA debug fixtures with per-file verification guides")
+            self._act_qa_showcase_examples = act_qa
         self._act_open_file = self._doc_menu.addAction("Open Structure File...\tCtrl+O", self._browse_input)
         self._act_open_new_tab = self._doc_menu.addAction("Open in New Tab...", self._browse_input_new_tab)
         self._act_open_new_tab.setToolTip(f"Open another structure next to this one (up to {MAX_OPEN_DOCS} documents)")
@@ -2849,6 +2857,10 @@ class UiBuildersMixin:
         self._act_toggle_log.setCheckable(True)
         self._act_toggle_log.toggled.connect(self._toggle_log_panel)
         self._more_menu.addAction("Keyboard Shortcuts...\tF1", self._show_shortcuts_dialog)
+        self._act_qa_showcase_more: QAction | None = None
+        if self._act_qa_showcase_examples is not None:
+            self._act_qa_showcase_more = self._more_menu.addAction("QA Showcase && Guide...", self.open_qa_showcase)
+            self._act_qa_showcase_more.setToolTip("Open local QA debug fixtures with per-file verification guides")
         self._more_menu.addAction("Cite ATMOS (BibTeX)...", self._show_citation_dialog)
         self._more_menu.addAction("Report Bug / Feedback...", self._show_report_dialog)
         self._more_menu.addSeparator()
@@ -3612,6 +3624,88 @@ class UiBuildersMixin:
 
     def _show_more_menu(self) -> None:
         self._more_menu.exec(self.btn_more.mapToGlobal(self.btn_more.rect().bottomRight()))
+
+    def open_qa_showcase(self) -> Any:
+        """Open (or focus) the non-modal QA Showcase & File Guide companion window."""
+        from .qa_showcase import QaShowcaseWindow, discover_qa_showcase_entries, find_debug_qa_dir
+
+        existing = getattr(self, "_qa_showcase_window", None)
+        if existing is not None:
+            try:
+                existing.setWindowState(
+                    (existing.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive
+                )
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+                return existing
+            except RuntimeError:
+                self._qa_showcase_window = None
+
+        entries = discover_qa_showcase_entries()
+        if not entries:
+            self._flash_status("QA Showcase folder (examples/_debug_qa) was not found", 3200)
+            return None
+        win = QaShowcaseWindow(entries, find_debug_qa_dir(), parent=self)
+        win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        win.open_entry_requested.connect(self._on_qa_showcase_open)
+        win.open_folder_requested.connect(self._on_qa_showcase_open_folder)
+
+        def _clear_ref() -> None:
+            if getattr(self, "_qa_showcase_window", None) is win:
+                self._qa_showcase_window = None
+
+        win.closed.connect(_clear_ref)
+        win.destroyed.connect(lambda _o=None: _clear_ref())
+        self._qa_showcase_window = win
+        win.show()
+        win.raise_()
+        win.activateWindow()
+        return win
+
+    def _on_qa_showcase_open_folder(self, folder: Path) -> None:
+        from atmos_studio.core import open_folder as _open_qa_folder
+
+        _open_qa_folder(folder)
+
+    def _on_qa_showcase_open(self, entry: Any, path: Path | None, new_tab: bool, reveal_module: bool) -> None:
+        from atmos_studio.core.project import is_project_path
+
+        qa_win = getattr(self, "_qa_showcase_window", None)
+        opened = True
+        if path is not None:
+            if not path.is_file():
+                opened = False
+                msg = f"파일을 찾을 수 없습니다: {path.name}"
+                self._flash_status(msg, 3600)
+                if qa_win is not None:
+                    qa_win.set_status(msg)
+                return
+            if new_tab:
+                opened = bool(self.open_in_new_tab(path))
+            elif is_project_path(path) and hasattr(self, "open_project_path"):
+                opened = bool(self.open_project_path(path))
+            else:
+                self.open_path(str(path))
+        if not opened:
+            msg = f"'{entry.title}'을(를) 열지 못했습니다 (최대 탭 수 초과 또는 프로젝트 로드 실패)."
+            if qa_win is not None:
+                qa_win.set_status(msg)
+            return
+        if reveal_module:
+            slab_mode = getattr(entry, "slab_mode", None)
+            mod_key = getattr(entry, "module_key", None)
+            if slab_mode and hasattr(self, "reveal_slab_builder"):
+                self.reveal_slab_builder(mode=slab_mode)
+            elif mod_key and hasattr(self, "reveal_module"):
+                self.reveal_module(mod_key)
+            drawer_tab = getattr(entry, "drawer_tab", None)
+            if drawer_tab and hasattr(self, "data_drawer"):
+                self.data_drawer.set_expanded(True)
+                self.data_drawer.set_tab(drawer_tab)
+        if qa_win is not None:
+            verb = "새 탭으로 열었습니다" if new_tab else ("도구를 열었습니다" if path is None else "열었습니다")
+            qa_win.set_status(f"{entry.title} — {verb}.")
 
     def _sync_save_bg_menu_checks(self) -> None:
         if not hasattr(self, "_save_bg_actions") or not hasattr(self, "combo_save_bg"):

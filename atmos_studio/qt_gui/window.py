@@ -1047,6 +1047,13 @@ class AtomicStudioQtWindow(
             self.data_drawer.stop_timers()
         if hasattr(self, "_close_all_plot_windows"):
             self._close_all_plot_windows()
+        qa_win = getattr(self, "_qa_showcase_window", None)
+        if qa_win is not None:
+            self._qa_showcase_window = None
+            try:
+                qa_win.close()
+            except RuntimeError:
+                pass
         if self._prompt_missing_blender:
             self.save_session_to()
         if self._prompt_missing_blender or QSettings.defaultFormat() == QSettings.Format.IniFormat:
