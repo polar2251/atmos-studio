@@ -4991,6 +4991,11 @@ class UiBuildersMixin:
 
         # 9. Studio & Render
         modules["studio_render"] = self._build_studio_module()
+
+        # 10. OVITO Analysis (RDF, CN, a-CNA, Displacement, MSD, NEB & 2-Doc Compare)
+        m_ana, l_ana = self._make_module_container("analysis_plots")
+        l_ana.addWidget(self._reg_scale(self._build_analysis_plots_section()))
+        modules["analysis_plots"] = m_ana
         return modules
 
     def _build_cutaway_section(self) -> CollapsibleSection:

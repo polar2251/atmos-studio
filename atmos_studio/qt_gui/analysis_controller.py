@@ -1,0 +1,842 @@
+"""Main-window glue for Slice 3 OVITO Deep Analysis, interactive Plot brushing, Frames & Compare."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+import threading
+from typing import Any, Callable, Mapping, Sequence
+
+import numpy as np
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QFileDialog
+
+from atmos_studio.convert import structure_uids
+from atmos_studio.core.edit_tools import display_indices_for_uids
+from atmos_studio.core.frame_store import FrameStore, FrameSummary, _extract_energy, summarize_frame
+
+from .analysis_widgets import AnalysisPanel
+from .data_drawer import FRAMES_TAB, PLOT_TAB
+from .plot_widget import SERIES_COLORS, BarBin, PlotSeries, PlotSpec
+from .widgets import CollapsibleSection
+
+_LOG = logging.getLogger(__name__)
+
+_ACNA_COLORS: dict[int, str] = {
+    0: "#7A8896",  # Other (cool gray)
+    1: "#5CD2C8",  # FCC (teal)
+    2: "#62B8D6",  # HCP (slate blue)
+    3: "#C96F7A",  # BCC (burgundy)
+    4: "#B68FD4",  # ICO (lavender)
+}
+
+# Threshold above which UI-triggered analyses offload to a background worker thread
+_ASYNC_ATOM_THRESHOLD = 2000
+_ASYNC_FRAME_THRESHOLD = 50
+
+
+class _AnalysisWorkerBridge(QObject):
+    """Marshals background analysis thread completions cleanly onto the Qt GUI thread."""
+
+    finished = Signal(int, object, str)  # (seq, result_or_None, error_msg)
+
+
+class AnalysisControllerMixin:
+    """Slice 3 OVITO analysis panel, Data Drawer Plot/Frames sync, brushing, and 2-doc compare."""
+
+    analysis_panel: AnalysisPanel | None = None
+    sec_analysis_plots: CollapsibleSection | None = None
+
+    def _build_analysis_plots_section(self) -> CollapsibleSection:
+        sec = CollapsibleSection("OVITO Analysis", expanded=True)
+        sec.setToolTip("RDF, CN histogram, adaptive CNA, displacement vectors, MSD, NEB barrier & 2-document comparison")
+        panel = AnalysisPanel()
+        panel.rdf_requested.connect(lambda opts: self.run_rdf_analysis(**opts, async_run=True))
+        panel.cn_requested.connect(lambda el: self.run_cn_histogram(element=el or None))
+        panel.acna_requested.connect(lambda color: self.run_acna_analysis(apply_color=color, async_run=True))
+        panel.displacement_requested.connect(lambda opts: self.run_displacement_analysis(**opts))
+        panel.msd_requested.connect(lambda opts: self.run_msd_analysis(**opts, async_run=True))
+        panel.neb_requested.connect(lambda: self.run_neb_analysis())
+        panel.compare_requested.connect(lambda opts: self.run_document_compare(**opts, async_run=True))
+        panel.compare_split_requested.connect(lambda tgt: self._open_compare_target_split(tgt))
+        sec.body_layout.addWidget(panel)
+        self.analysis_panel = panel
+        self.sec_analysis_plots = sec
+        return sec
+
+    # -- background worker helper (#10) --
+
+    def _ensure_analysis_bridge(self) -> _AnalysisWorkerBridge:
+        bridge = getattr(self, "_analysis_worker_bridge", None)
+        if bridge is None:
+            bridge = _AnalysisWorkerBridge(self if isinstance(self, QObject) else None)
+            bridge.finished.connect(self._on_analysis_worker_done)
+            self._analysis_worker_bridge = bridge
+            self._analysis_callbacks: dict[int, Callable[[Any], None]] = {}
+            self._analysis_seq = 0
+        return bridge
+
+    def _on_analysis_worker_done(self, seq: int, result: Any, err: str) -> None:
+        callbacks = getattr(self, "_analysis_callbacks", {})
+        cb = callbacks.pop(seq, None)
+        if seq != int(getattr(self, "_analysis_seq", 0)):
+            return  # Stale (user switched tabs or launched a newer analysis)
+        if err:
+            self._set_analysis_status(err, warn=True)
+            return
+        if cb is not None:
+            cb(result)
+
+    def _run_analysis_task(
+        self,
+        label: str,
+        fn: Callable[[], Any],
+        on_result: Callable[[Any], Any],
+        *,
+        async_run: bool = False,
+        work_atoms: int = 0,
+        work_frames: int = 1,
+        force_async: bool = False,
+    ) -> Any:
+        use_bg = bool(async_run) and (
+            force_async or work_atoms >= _ASYNC_ATOM_THRESHOLD or work_frames >= _ASYNC_FRAME_THRESHOLD
+        )
+        if not use_bg:
+            try:
+                res = fn()
+            except (ValueError, RuntimeError, OSError) as exc:
+                self._set_analysis_status(f"{label} failed: {exc}", warn=True)
+                return None
+            except Exception as exc:
+                _LOG.exception("Unexpected error during %s", label)
+                self._set_analysis_status(f"{label} failed: {exc}", warn=True)
+                return None
+            return on_result(res)
+
+        bridge = self._ensure_analysis_bridge()
+        self._analysis_seq = int(getattr(self, "_analysis_seq", 0)) + 1
+        seq = self._analysis_seq
+        self._analysis_callbacks[seq] = on_result
+        self._set_analysis_status(f"Computing {label}…")
+
+        def _worker() -> None:
+            try:
+                res = fn()
+                bridge.finished.emit(seq, res, "")
+            except (ValueError, RuntimeError, OSError) as exc:
+                bridge.finished.emit(seq, None, f"{label} failed: {exc}")
+            except Exception as exc:
+                _LOG.exception("Unexpected error during %s", label)
+                bridge.finished.emit(seq, None, f"{label} failed: {exc}")
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return None
+
+    # -- unit structure & trajectory helpers (#1) --
+
+    def _analysis_frames(self) -> Sequence[Mapping[str, Any]] | FrameStore:
+        """Return pre-expansion unit-cell frames for the active document."""
+        unit_frames = getattr(self, "_unit_trajectory_frames", None)
+        if isinstance(unit_frames, FrameStore) and len(unit_frames) > 0:
+            return unit_frames
+        if isinstance(unit_frames, (list, tuple)) and len(unit_frames) > 0:
+            return unit_frames
+        frames = getattr(self, "_trajectory_frames", None) or []
+        if frames:
+            return frames
+        unit = self._analysis_unit_structure()
+        return [unit] if unit is not None else []
+
+    def _analysis_unit_structure(self) -> dict[str, Any] | None:
+        """Return the active pre-expansion unit structure (current frame for trajectories)."""
+        unit_frames = getattr(self, "_unit_trajectory_frames", None)
+        if unit_frames is not None and len(unit_frames) > 1:
+            idx = max(0, min(int(getattr(self, "_trajectory_index", 0)), len(unit_frames) - 1))
+            fr = unit_frames[idx]
+            if isinstance(fr, Mapping) and fr.get("symbols"):
+                return dict(fr)
+        traj = getattr(self, "_trajectory_frames", None) or []
+        if len(traj) > 1:
+            idx = max(0, min(int(getattr(self, "_trajectory_index", 0)), len(traj) - 1))
+            fr = traj[idx]
+            if isinstance(fr, Mapping) and fr.get("symbols"):
+                return dict(fr)
+
+        doc = getattr(self, "doc", None)
+        if doc is not None and isinstance(doc.unit_structure, dict) and doc.unit_structure.get("symbols"):
+            return doc.unit_structure
+        if unit_frames is not None and len(unit_frames) == 1:
+            fr0 = unit_frames[0]
+            if isinstance(fr0, Mapping) and fr0.get("symbols"):
+                return dict(fr0)
+        base = getattr(self, "_base_structure_cache", None)
+        if isinstance(base, dict) and base.get("symbols"):
+            return base
+        cur = getattr(self, "_structure_cache", None)
+        return cur if isinstance(cur, dict) and cur.get("symbols") else None
+
+    @staticmethod
+    def _frames_cache_key(frames: Sequence[Mapping[str, Any]] | FrameStore) -> tuple[Any, ...]:
+        n = len(frames)
+        if n == 0:
+            return (0,)
+        if isinstance(frames, FrameStore):
+            return ("store", id(frames), n)
+        # Fast O(F) key using dict identities + energy scalar presence (no array math)
+        e_sig = tuple(_extract_energy(fr) for fr in frames)
+        return ("list", id(frames), n, id(frames[0]), id(frames[-1]), e_sig)
+
+    def _sync_analysis_module_state(self, *, force_summaries: bool = False) -> None:
+        panel = getattr(self, "analysis_panel", None)
+        unit = self._analysis_unit_structure()
+        frames = self._analysis_frames()
+        n_frames = len(frames)
+        cur_idx = int(getattr(self, "_trajectory_index", 0))
+
+        # Cached lightweight FrameSummaries (#6: never recompute forces norms on every click)
+        cache = getattr(self, "_analysis_summaries_cache", None)
+        key = self._frames_cache_key(frames)
+        summaries_changed = force_summaries or cache is None or cache[0] != key
+        if summaries_changed:
+            if isinstance(frames, FrameStore):
+                summaries = frames.all_frame_summaries()
+            elif n_frames > 0:
+                summaries = [summarize_frame(fr, i) for i, fr in enumerate(frames)]
+            else:
+                summaries = []
+            self._analysis_summaries_cache = (key, summaries)
+        else:
+            summaries = cache[1]
+
+        has_neb = n_frames >= 2 and all(s.energy is not None for s in summaries)
+
+        drawer = getattr(self, "data_drawer", None)
+        if drawer is not None:
+            if summaries_changed and hasattr(drawer, "set_frame_summaries"):
+                drawer.set_frame_summaries(summaries, current_index=cur_idx)
+            elif hasattr(drawer, "set_current_frame"):
+                drawer.set_current_frame(cur_idx)
+
+        if panel is None:
+            return
+        panel.set_elements(unit.get("symbols", ()) if unit is not None else ())
+        # Open sibling document tabs (#2: real _doc_sessions / _active_doc attributes)
+        other_tabs: list[tuple[int, str]] = []
+        sessions = getattr(self, "_doc_sessions", None) or []
+        cur_tab = int(getattr(self, "_active_doc", 0))
+        for idx, session in enumerate(sessions):
+            if idx != cur_tab:
+                other_tabs.append((idx, session.display_name()))
+        panel.set_compare_targets(other_tabs)
+        panel.set_context_state(has_structure=unit is not None, n_frames=n_frames, has_neb_energies=has_neb)
+
+    def _set_analysis_status(self, text: str, *, warn: bool = False) -> None:
+        if self.analysis_panel is not None:
+            self.analysis_panel.set_status(text, warn=warn)
+        if hasattr(self, "_flash_status"):
+            self._flash_status(text, 3200 if warn else 2400)
+
+    def _publish_plot(self, spec: PlotSpec, *, open_drawer: bool = True, track_revision: bool = True) -> None:
+        if track_revision:
+            doc = getattr(self, "doc", None)
+            spec.meta["doc_id"] = id(doc) if doc is not None else None
+            spec.meta["unit_id"] = id(doc.unit_structure) if (doc is not None and doc.unit_structure is not None) else None
+            spec.meta["frame_index"] = int(getattr(self, "_trajectory_index", 0))
+        drawer = getattr(self, "data_drawer", None)
+        if drawer is not None and hasattr(drawer, "set_plot"):
+            drawer.set_plot(spec, open_drawer=open_drawer)
+
+    def _unit_to_display_indices(self, unit_indices: Sequence[int]) -> list[int]:
+        """Map pre-expansion unit atom indices to matching displayed atom indices via ``uids``."""
+        unit = self._analysis_unit_structure()
+        disp = getattr(self, "_structure_cache", None)
+        if not isinstance(disp, dict) or not disp.get("symbols"):
+            return []
+        n_disp = len(disp["symbols"])
+        if unit is None or unit is disp or len(unit.get("symbols", [])) == n_disp:
+            return [int(i) for i in unit_indices if 0 <= int(i) < n_disp]
+        u_uids = structure_uids(unit)
+        wanted = [u_uids[int(i)] for i in unit_indices if 0 <= int(i) < len(u_uids)]
+        return display_indices_for_uids(disp, wanted, home_only=False)
+
+    def _on_plot_atoms_brushed(self, unit_indices: list[int]) -> None:
+        """Interactive histogram brushing -> select matching atoms in the 3D viewport."""
+        drawer = getattr(self, "data_drawer", None)
+        spec = drawer.plot_widget.spec if (drawer is not None and hasattr(drawer, "plot_widget")) else None
+        if spec is not None and "doc_id" in spec.meta:
+            doc = getattr(self, "doc", None)
+            cur_doc_id = id(doc) if doc is not None else None
+            cur_unit_id = id(doc.unit_structure) if (doc is not None and doc.unit_structure is not None) else None
+            cur_frame = int(getattr(self, "_trajectory_index", 0))
+            if (
+                spec.meta.get("doc_id") != cur_doc_id
+                or spec.meta.get("unit_id") != cur_unit_id
+                or spec.meta.get("frame_index") != cur_frame
+            ):
+                self._set_analysis_status("Plot is from an earlier structure/frame; recompute to brush.", warn=True)
+                return
+        disp_indices = self._unit_to_display_indices(unit_indices)
+        if hasattr(self, "_apply_drawer_selection"):
+            self._apply_drawer_selection(disp_indices)
+
+    def _on_drawer_frame_activated(self, frame_idx: int) -> None:
+        frames = getattr(self, "_trajectory_frames", None) or []
+        idx = int(frame_idx)
+        if 0 <= idx < len(frames):
+            if hasattr(self, "slider_frame"):
+                self.slider_frame.setValue(idx)
+            elif hasattr(self, "_set_trajectory_frame"):
+                self._set_trajectory_frame(idx)
+
+    def _default_plot_export_dir(self) -> Path:
+        raw = str(getattr(self, "_last_loaded_structure_path", "") or "").strip()
+        if raw:
+            p = Path(raw)
+            if p.parent.is_dir():
+                return p.parent
+        return Path.home()
+
+    def _export_drawer_plot(self, fmt: str) -> None:
+        drawer = getattr(self, "data_drawer", None)
+        if drawer is None or drawer.plot_widget.spec is None:
+            return
+        ext = fmt.lower()
+        filters = {"csv": "CSV (*.csv)", "png": "PNG Image (*.png)", "svg": "SVG Vector (*.svg)"}
+        default_path = str(self._default_plot_export_dir() / f"atmos_plot.{ext}")
+        path, _ = QFileDialog.getSaveFileName(self, f"Export Plot ({ext.upper()})", default_path, filters.get(ext, "All Files (*)"))
+        if not path:
+            return
+        try:
+            if ext == "csv":
+                drawer.plot_widget.export_csv(path)
+            elif ext == "png":
+                drawer.plot_widget.export_png(path)
+            elif ext == "svg":
+                drawer.plot_widget.export_svg(path)
+        except (ValueError, OSError) as exc:
+            self._set_analysis_status(f"Export failed: {exc}", warn=True)
+            return
+        self._set_analysis_status(f"Saved plot → {Path(path).name}")
+
+    def _map_unit_array_to_display(
+        self,
+        unit: Mapping[str, Any],
+        disp: Mapping[str, Any],
+        values: Sequence[Any] | np.ndarray,
+        *,
+        is_vector: bool = False,
+    ) -> list[Any] | None:
+        """Map a per-unit-atom scalar or 3-vector array onto every displayed atom (including supercells/boundary)."""
+        n_unit = len(unit.get("symbols") or ())
+        n_disp = len(disp.get("symbols") or ())
+        if n_disp == 0 or len(values) != n_unit:
+            return None
+        if n_disp == n_unit:
+            u_uids = structure_uids(dict(unit))
+            d_uids = structure_uids(dict(disp))
+            if u_uids == d_uids:
+                if is_vector:
+                    return np.asarray(values, dtype=np.float64).tolist()
+                return [float(v) if isinstance(v, (int, float, np.floating, np.integer)) else v for v in values]
+
+        u_uids = structure_uids(dict(unit))
+        d_uids = structure_uids(dict(disp))
+        uid_to_row = {u: idx for idx, u in enumerate(u_uids)}
+        if is_vector:
+            arr = np.asarray(values, dtype=np.float64).reshape(n_unit, 3)
+            out_v: list[list[float]] = []
+            for j, uid in enumerate(d_uids):
+                r = uid_to_row.get(uid)
+                if r is not None:
+                    out_v.append([float(arr[r, 0]), float(arr[r, 1]), float(arr[r, 2])])
+                else:
+                    out_v.append([0.0, 0.0, 0.0])
+            return out_v
+
+        norm_s = [float(v) if isinstance(v, (int, float, np.floating, np.integer)) else v for v in values]
+        out_s: list[Any] = []
+        for uid in d_uids:
+            r = uid_to_row.get(uid)
+            out_s.append(norm_s[r] if r is not None else float("nan"))
+        return out_s
+
+    def _inject_unit_scalar_and_vector(
+        self,
+        *,
+        unit: Mapping[str, Any] | None = None,
+        scalar_name: str | None = None,
+        scalar_values: np.ndarray | Sequence[Any] | None = None,
+        vector_name: str | None = None,
+        vector_values: np.ndarray | None = None,
+        force_rebuild: bool = False,
+    ) -> None:
+        """Copy-on-write attach computed arrays to displayed ``_structure_cache`` (never mutating unit/trajectory frames)."""
+        unit_ref = unit if unit is not None else self._analysis_unit_structure()
+        disp = getattr(self, "_structure_cache", None)
+        if unit_ref is None or not isinstance(disp, dict) or not disp.get("symbols"):
+            return
+
+        new_disp = dict(disp)
+        if scalar_name and scalar_values is not None:
+            mapped_s = self._map_unit_array_to_display(unit_ref, disp, scalar_values, is_vector=False)
+            if mapped_s is not None:
+                old_sc = disp.get("scalars")
+                new_sc = dict(old_sc) if isinstance(old_sc, Mapping) else {}
+                new_sc[scalar_name] = mapped_s
+                new_disp["scalars"] = new_sc
+
+        if vector_name and vector_values is not None:
+            mapped_v = self._map_unit_array_to_display(unit_ref, disp, vector_values, is_vector=True)
+            if mapped_v is not None:
+                new_disp[vector_name] = mapped_v
+                old_vecs = disp.get("vectors")
+                new_vecs = dict(old_vecs) if isinstance(old_vecs, Mapping) else {}
+                new_vecs[vector_name] = [list(r) for r in mapped_v]
+                new_disp["vectors"] = new_vecs
+
+        # Copy-on-write replace _structure_cache so Document.set_structure bumps revision & trajectory frames stay clean (#4)
+        self._structure_cache = new_disp
+        if hasattr(self, "_structure_version"):
+            self._structure_version = int(getattr(self, "_structure_version", 0)) + 1
+        if hasattr(self, "_refresh_color_by_columns"):
+            self._refresh_color_by_columns()
+        if hasattr(self, "_refresh_vector_sources_combo"):
+            self._refresh_vector_sources_combo()
+        if hasattr(self, "_sync_document"):
+            self._sync_document()
+        if force_rebuild and hasattr(self, "_rebuild_viewport"):
+            self._rebuild_viewport(reset_camera=False, record_undo=False)
+
+    # -- 1. RDF --
+
+    def run_rdf_analysis(
+        self,
+        *,
+        pair: str | None = None,
+        r_max: float = 6.0,
+        n_bins: int = 120,
+        async_run: bool = False,
+    ) -> Any:
+        from atmos_studio.core.analysis import compute_rdf
+
+        unit = self._analysis_unit_structure()
+        if unit is None:
+            self._set_analysis_status("Load a structure to compute RDF.", warn=True)
+            return None
+
+        def _finish(res: Any) -> Any:
+            pair_lbl = f"{res.pair[0]}–{res.pair[1]}" if res.pair else "All–All"
+            spec = PlotSpec(
+                kind="line",
+                title=f"RDF g(r) · {pair_lbl}",
+                subtitle=res.summary,
+                x_label="Distance r (Å)",
+                y_label="g(r)" if res.periodic else "Pairs / atom",
+                series=(PlotSeries(label="g(r)", x=res.r, y=res.g_r, color=SERIES_COLORS[0]),),
+                csv_header=("r_A", "g_r", "coord_r"),
+                csv_rows=tuple((f"{rv:.6f}", f"{gv:.6f}", f"{cv:.6f}") for rv, gv, cv in zip(res.r, res.g_r, res.coord_r)),
+            )
+            self._publish_plot(spec)
+            self._set_analysis_status(res.summary)
+            return res
+
+        return self._run_analysis_task(
+            "RDF",
+            lambda: compute_rdf(unit, r_max=r_max, n_bins=n_bins, pair=pair or None),
+            _finish,
+            async_run=async_run,
+            work_atoms=len(unit.get("symbols") or ()),
+        )
+
+    # -- 2. CN Histogram --
+
+    def run_cn_histogram(self, *, element: str | None = None) -> Any:
+        from atmos_studio.core.analysis import compute_cn_histogram
+
+        unit = self._analysis_unit_structure()
+        if unit is None:
+            self._set_analysis_status("Load a structure to compute CN histogram.", warn=True)
+            return None
+        rules = getattr(getattr(self, "doc", None), "bond_rules", None)
+
+        def _finish(res: Any) -> Any:
+            bars = tuple(
+                BarBin(label=f"CN={b}", value=float(c), atoms=res.bin_atoms.get(b, ()), color=SERIES_COLORS[0])
+                for b, c in zip(res.bins, res.counts)
+            )
+            spec = PlotSpec(
+                kind="bar",
+                title=f"CN Histogram ({res.element or 'All'})",
+                subtitle=f"{res.summary} · click/drag bars to select",
+                x_label="Coordination Number",
+                y_label="Atoms",
+                bars=bars,
+                csv_header=("cn", "count"),
+                csv_rows=tuple((b, c) for b, c in zip(res.bins, res.counts)),
+            )
+            self._publish_plot(spec)
+            self._set_analysis_status(res.summary)
+            return res
+
+        return self._run_analysis_task(
+            "CN histogram",
+            lambda: compute_cn_histogram(unit, bond_rules=rules, element=element or None),
+            _finish,
+            async_run=False,
+        )
+
+    # -- 3. Adaptive CNA --
+
+    def run_acna_analysis(self, *, apply_color: bool = False, async_run: bool = False) -> Any:
+        from atmos_studio.core.analysis import ACNA_LABELS, compute_acna
+
+        unit = self._analysis_unit_structure()
+        if unit is None:
+            self._set_analysis_status("Load a structure to run a-CNA.", warn=True)
+            return None
+
+        def _finish(res: Any) -> Any:
+            already_colored = (
+                apply_color
+                and hasattr(self, "combo_color_by")
+                and self.combo_color_by.currentData() == "structure_type"
+            )
+            self._inject_unit_scalar_and_vector(
+                unit=unit,
+                scalar_name="structure_type",
+                scalar_values=res.types,
+                force_rebuild=already_colored,
+            )
+            if apply_color and hasattr(self, "combo_color_by"):
+                idx = self.combo_color_by.findData("structure_type")
+                if idx >= 0 and self.combo_color_by.currentIndex() != idx:
+                    self.combo_color_by.setCurrentIndex(idx)
+            bars = tuple(
+                BarBin(
+                    label=ACNA_LABELS[k],
+                    value=float(res.counts[k]),
+                    atoms=res.type_atoms[k],
+                    color=_ACNA_COLORS[k],
+                )
+                for k in (1, 2, 3, 4, 0)
+            )
+            spec = PlotSpec(
+                kind="bar",
+                title="Adaptive CNA",
+                subtitle=f"{res.summary} · click bars to select",
+                x_label="Local Structure Type",
+                y_label="Atoms",
+                bars=bars,
+                csv_header=("type_id", "label", "count", "fraction"),
+                csv_rows=tuple((k, ACNA_LABELS[k], res.counts[k], f"{res.fractions[k]:.6f}") for k in (1, 2, 3, 4, 0)),
+            )
+            self._publish_plot(spec)
+            self._set_analysis_status(res.summary)
+            return res
+
+        return self._run_analysis_task(
+            "a-CNA",
+            lambda: compute_acna(unit),
+            _finish,
+            async_run=async_run,
+            work_atoms=len(unit.get("symbols") or ()),
+        )
+
+    # -- 4. Displacement Vectors --
+
+    def run_displacement_analysis(
+        self,
+        *,
+        ref_mode: str = "frame0",
+        mic: bool = True,
+        remove_com: bool = False,
+    ) -> Any:
+        from atmos_studio.core.analysis import compute_displacement
+
+        frames = self._analysis_frames()
+        if len(frames) < 2:
+            self._set_analysis_status("Displacement requires a multi-frame trajectory.", warn=True)
+            return None
+        cur_idx = max(0, min(int(getattr(self, "_trajectory_index", 0)), len(frames) - 1))
+        ref_idx = 0 if ref_mode == "frame0" else max(0, cur_idx - 1)
+        if ref_idx == cur_idx:
+            self._set_analysis_status("Scrub past Frame 0 to compute displacement against a reference frame.", warn=True)
+            return None
+
+        cur_unit = frames[cur_idx]
+        ref_unit = frames[ref_idx]
+
+        def _finish(res: Any) -> Any:
+            already_disp = hasattr(self, "combo_vectors") and self.combo_vectors.currentText() == "displacement"
+            self._inject_unit_scalar_and_vector(
+                unit=cur_unit,
+                scalar_name="disp_norm",
+                scalar_values=res.magnitudes,
+                vector_name="displacement",
+                vector_values=res.vectors,
+                force_rebuild=already_disp,
+            )
+            if hasattr(self, "combo_vectors") and self.combo_vectors.currentText() != "displacement":
+                self.combo_vectors.setCurrentText("displacement")
+            self._publish_displacement_histogram(
+                res.magnitudes,
+                title=f"Displacement |Δr| (F{cur_idx} vs F{ref_idx})",
+                subtitle=res.summary,
+            )
+            self._set_analysis_status(res.summary)
+            return res
+
+        return self._run_analysis_task(
+            "Displacement",
+            lambda: compute_displacement(cur_unit, ref_unit, mic=mic, remove_com=remove_com),
+            _finish,
+            async_run=False,
+        )
+
+    def _publish_displacement_histogram(self, mags: np.ndarray, *, title: str, subtitle: str) -> None:
+        if len(mags) == 0:
+            return
+        hi = max(float(np.max(mags)), 1e-6)
+        n_bins = min(12, max(5, int(round(np.sqrt(len(mags))))))
+        edges = np.linspace(0.0, hi * 1.001, n_bins + 1)
+        bin_idx = np.clip(np.digitize(mags, edges) - 1, 0, n_bins - 1)
+        bars: list[BarBin] = []
+        rows: list[tuple[Any, ...]] = []
+        for b in range(n_bins):
+            atoms = tuple(np.flatnonzero(bin_idx == b).tolist())
+            lbl = f"{edges[b]:.2f}"
+            bars.append(BarBin(label=lbl, value=float(len(atoms)), atoms=atoms, color=SERIES_COLORS[1]))
+            rows.append((f"{edges[b]:.4f}", f"{edges[b + 1]:.4f}", len(atoms)))
+        self._publish_plot(
+            PlotSpec(
+                kind="bar",
+                title=title,
+                subtitle=f"{subtitle} · click/drag bars to select",
+                x_label="|Δr| (Å)",
+                y_label="Atoms",
+                bars=tuple(bars),
+                csv_header=("bin_min_A", "bin_max_A", "count"),
+                csv_rows=tuple(rows),
+            )
+        )
+
+    # -- 5. MSD & Diffusion --
+
+    def run_msd_analysis(
+        self,
+        *,
+        element: str | None = None,
+        dt_fs: float = 1.0,
+        remove_com: bool = True,
+        async_run: bool = False,
+    ) -> Any:
+        from atmos_studio.core.analysis import compute_msd
+
+        frames = self._analysis_frames()
+        if len(frames) < 2:
+            self._set_analysis_status("MSD requires at least 2 trajectory frames.", warn=True)
+            return None
+        elem_arg = [element] if element else None
+        n_atoms = len(frames[0].get("symbols") or ()) if len(frames) > 0 else 0
+
+        def _finish(res: Any) -> Any:
+            series: list[PlotSeries] = []
+            header = ["time_ps", "total_msd_A2"]
+            if len(res.by_element) > 1:
+                series.append(PlotSeries(label="Total", x=res.time_ps, y=res.total_msd, color=SERIES_COLORS[0], dashed=True))
+                for idx, (el, arr) in enumerate(res.by_element.items()):
+                    c = SERIES_COLORS[(idx + 1) % len(SERIES_COLORS)]
+                    series.append(PlotSeries(label=el, x=res.time_ps, y=arr, color=c))
+                    header.append(f"{el}_msd_A2")
+            else:
+                el_lbl = next(iter(res.by_element.keys()), "Total")
+                series.append(PlotSeries(label=el_lbl, x=res.time_ps, y=res.total_msd, color=SERIES_COLORS[0]))
+
+            rows: list[tuple[Any, ...]] = []
+            for k in range(len(res.time_ps)):
+                r = [f"{res.time_ps[k]:.6f}", f"{res.total_msd[k]:.6f}"]
+                if len(res.by_element) > 1:
+                    for el in res.by_element:
+                        r.append(f"{res.by_element[el][k]:.6f}")
+                rows.append(tuple(r))
+
+            top_el = next(iter(res.by_element.keys()), "Total") if len(res.by_element) == 1 else max(
+                res.by_element, key=lambda e: res.diffusion_a2_per_ps[e], default="Total"
+            )
+            ann = f"D({top_el}) = {res.diffusion_cm2_per_s[top_el]:.2e} cm²/s"
+            spec = PlotSpec(
+                kind="line",
+                title="Mean Squared Displacement (MSD)",
+                subtitle=res.summary,
+                x_label="Lag time t (ps)",
+                y_label="MSD (Å²)",
+                annotation=ann,
+                series=tuple(series),
+                csv_header=tuple(header),
+                csv_rows=tuple(rows),
+            )
+            self._publish_plot(spec, track_revision=False)
+            self._set_analysis_status(res.summary)
+            return res
+
+        return self._run_analysis_task(
+            "MSD",
+            lambda: compute_msd(frames, elements=elem_arg, dt_fs=dt_fs, remove_com=remove_com),
+            _finish,
+            async_run=async_run,
+            work_atoms=n_atoms,
+            work_frames=len(frames),
+        )
+
+    # -- 6. NEB Reaction Coordinate & Barrier --
+
+    def run_neb_analysis(self) -> Any:
+        from atmos_studio.core.analysis import compute_neb_profile
+
+        frames = self._analysis_frames()
+        if len(frames) < 2:
+            self._set_analysis_status("NEB requires at least 2 trajectory images.", warn=True)
+            return None
+
+        def _finish(res: Any) -> Any:
+            spec = PlotSpec(
+                kind="line",
+                title="NEB Energy Profile",
+                subtitle=f"{res.summary} · click an image point to jump",
+                x_label="Reaction coordinate s (Å)",
+                y_label="ΔE (eV)",
+                annotation=f"Ea = {res.forward_barrier:.3f} eV",
+                series=(
+                    PlotSeries(label="Spline", x=res.curve_s, y=res.curve_e, color=SERIES_COLORS[0]),
+                    PlotSeries(
+                        label="Images",
+                        x=res.s_angstrom,
+                        y=res.rel_energies,
+                        color=SERIES_COLORS[3],
+                        markers=True,
+                        line=False,
+                        frame_indices=tuple(int(i) for i in res.frame_indices),
+                    ),
+                ),
+                csv_header=("image", "s_A", "s_norm", "energy_eV", "rel_energy_eV"),
+                csv_rows=tuple(
+                    (int(res.frame_indices[k]), f"{res.s_angstrom[k]:.6f}", f"{res.s_norm[k]:.6f}", f"{res.energies[k]:.6f}", f"{res.rel_energies[k]:.6f}")
+                    for k in range(len(res.frame_indices))
+                ),
+            )
+            self._publish_plot(spec, track_revision=False)
+            self._set_analysis_status(res.summary)
+            return res
+
+        return self._run_analysis_task(
+            "NEB profile",
+            lambda: compute_neb_profile(frames),
+            _finish,
+            async_run=False,
+        )
+
+    # -- 7. 2-Document Quantitative Comparison (#2) --
+
+    def _resolve_compare_target(self, target: Any) -> tuple[dict[str, Any] | None, str, int | None, str | None]:
+        """Return ``(struct_b, label, tab_index_or_None, file_path_or_None)``."""
+        if isinstance(target, int) and not isinstance(target, bool):
+            sessions = getattr(self, "_doc_sessions", None) or []
+            if 0 <= target < len(sessions):
+                session = sessions[target]
+                name = session.display_name()
+                unit: dict[str, Any] | None = None
+                if session.unit_frames:
+                    fi = max(0, min(int(session.frame_index), len(session.unit_frames) - 1))
+                    unit = dict(session.unit_frames[fi])
+                elif session.doc.unit_structure is not None and session.doc.unit_structure.get("symbols"):
+                    unit = dict(session.doc.unit_structure)
+                elif session.frames:
+                    fi = max(0, min(int(session.frame_index), len(session.frames) - 1))
+                    unit = dict(session.frames[fi])
+                if unit is None:
+                    self._set_analysis_status(f"Tab '{name}' has no loaded structure to compare.", warn=True)
+                    return None, name, target, None
+                return unit, name, target, None
+            self._set_analysis_status("Selected comparison tab is no longer open.", warn=True)
+            return None, "", None, None
+
+        path_str = str(target or "")
+        if path_str == "__browse__" or not path_str:
+            chosen, _ = QFileDialog.getOpenFileName(
+                self,
+                "Choose Comparison Structure",
+                str(self._default_plot_export_dir()),
+                "Structures (*.cif *.vasp *POSCAR* *CONTCAR* *.xyz *.extxyz *.lammpstrj *.data);;All Files (*)",
+            )
+            if not chosen:
+                return None, "", None, None
+            path_str = chosen
+        p = Path(path_str)
+        if not p.is_file():
+            self._set_analysis_status(f"File not found: {path_str}", warn=True)
+            return None, "", None, None
+        from atmos_studio.convert import atoms_to_neutral_dict, read_structure
+
+        atoms = read_structure(p)
+        return atoms_to_neutral_dict(atoms, source=str(p), wrap=False), p.name, None, str(p)
+
+    def run_document_compare(
+        self,
+        *,
+        target: Any = "__browse__",
+        kabsch: bool = False,
+        async_run: bool = False,
+    ) -> Any:
+        from atmos_studio.core.analysis import compare_structures
+
+        unit_a = self._analysis_unit_structure()
+        if unit_a is None:
+            self._set_analysis_status("Load a structure first to compare.", warn=True)
+            return None
+
+        # Resolve file dialog synchronously on GUI thread if needed; run compare cleanly
+        try:
+            unit_b, label_b, _tab_idx, _file_p = self._resolve_compare_target(target)
+        except (ValueError, RuntimeError, OSError) as exc:
+            self._set_analysis_status(f"Could not read comparison target: {exc}", warn=True)
+            return None
+        if unit_b is None:
+            return None
+
+        def _finish(res: Any) -> Any:
+            already_disp = hasattr(self, "combo_vectors") and self.combo_vectors.currentText() == "displacement"
+            self._inject_unit_scalar_and_vector(
+                unit=unit_a,
+                scalar_name="disp_norm",
+                scalar_values=res.magnitudes,
+                vector_name="displacement",
+                vector_values=res.vectors,
+                force_rebuild=already_disp,
+            )
+            if hasattr(self, "combo_vectors") and self.combo_vectors.currentText() != "displacement":
+                self.combo_vectors.setCurrentText("displacement")
+            self._publish_displacement_histogram(res.magnitudes, title=f"Compare Δr vs {label_b}", subtitle=res.summary)
+            self._set_analysis_status(res.summary)
+            return res
+
+        return self._run_analysis_task(
+            "Comparison",
+            lambda: compare_structures(unit_a, unit_b, kabsch=kabsch, mic=True),
+            _finish,
+            async_run=async_run,
+            work_atoms=len(unit_a.get("symbols") or ()),
+        )
+
+    def _open_compare_target_split(self, target: Any) -> None:
+        if isinstance(target, int) and not isinstance(target, bool) and hasattr(self, "compare_with_tab"):
+            self.compare_with_tab(target)
+            return
+        if hasattr(self, "compare_with_file"):
+            chosen, _ = QFileDialog.getOpenFileName(
+                self,
+                "Compare Side-by-Side with File",
+                str(self._default_plot_export_dir()),
+                "Structures (*.cif *.vasp *POSCAR* *CONTCAR* *.xyz *.extxyz *.data);;All Files (*)",
+            )
+            if chosen:
+                self.compare_with_file(chosen)

@@ -223,6 +223,31 @@ _RELAX_EXPORTS = frozenset({
 })
 
 
+_FRAME_STORE_EXPORTS = frozenset({
+    "FrameStore",
+    "FrameSummary",
+    "summarize_frame",
+    "unwrap_trajectory_positions",
+})
+_ANALYSIS_EXPORTS = frozenset({
+    "ACNA_LABELS",
+    "AcnaResult",
+    "CnHistogramResult",
+    "DisplacementResult",
+    "MsdResult",
+    "NebProfileResult",
+    "RdfResult",
+    "StructureCompareResult",
+    "compare_structures",
+    "compute_acna",
+    "compute_cn_histogram",
+    "compute_displacement",
+    "compute_msd",
+    "compute_neb_profile",
+    "compute_rdf",
+})
+
+
 def __getattr__(name: str):
     if name in _BUILDER_EXPORTS:
         from atmos_studio.core import molecular_builder
@@ -232,12 +257,22 @@ def __getattr__(name: str):
         from atmos_studio.core import relax_worker
 
         return getattr(relax_worker, name)
+    if name in _FRAME_STORE_EXPORTS:
+        from atmos_studio.core import frame_store
+
+        return getattr(frame_store, name)
+    if name in _ANALYSIS_EXPORTS:
+        from atmos_studio.core import analysis
+
+        return getattr(analysis, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = [
     *sorted(_BUILDER_EXPORTS),
     *sorted(_RELAX_EXPORTS),
+    *sorted(_FRAME_STORE_EXPORTS),
+    *sorted(_ANALYSIS_EXPORTS),
     "FRAGMENT_CATEGORIES",
     "Fragment",
     "fragment_charge_warning",

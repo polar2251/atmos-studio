@@ -113,6 +113,7 @@ from atmos_studio.qt_gui.document_tabs import DocumentTabsMixin
 from atmos_studio.qt_gui.drawer_controller import DataDrawerControllerMixin
 from atmos_studio.qt_gui.edit_controller import EditingControllerMixin
 from atmos_studio.qt_gui.mol_builder_controller import MolBuilderControllerMixin
+from atmos_studio.qt_gui.analysis_controller import AnalysisControllerMixin
 from atmos_studio.qt_gui.project_controller import ProjectControllerMixin
 from atmos_studio.qt_gui.scene_controller import SceneControllerMixin
 from atmos_studio.qt_gui.spatial_ux import SpatialUxMixin
@@ -346,6 +347,7 @@ class AtomicStudioQtWindow(
     CompareControllerMixin,
     AgentSplitControllerMixin,
     MolBuilderControllerMixin,
+    AnalysisControllerMixin,
     QMainWindow,
 ):
     """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""

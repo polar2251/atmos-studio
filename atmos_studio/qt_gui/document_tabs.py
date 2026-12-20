@@ -58,6 +58,7 @@ class DocumentSession:
     edit_base_path: str = ""
     edit_base_type_map: str = ""
     frames: list[dict[str, Any]] = field(default_factory=list)
+    unit_frames: list[dict[str, Any]] = field(default_factory=list)
     frame_index: int = 0
     summary: str = ""
     snapshot: dict[str, Any] | None = None
@@ -338,6 +339,7 @@ class DocumentTabsMixin:
             and self._last_loaded_structure_path == extract_input_path(session.source_text)
         )
         session.frames = list(self._trajectory_frames or []) if loaded else []
+        session.unit_frames = list(getattr(self, "_unit_trajectory_frames", None) or []) if loaded else []
         session.frame_index = int(self._trajectory_index) if loaded else 0
         session.summary = str(self._structure_summary or "") if loaded else ""
         session.snapshot = self._capture_undo_state() if loaded else None
@@ -363,6 +365,7 @@ class DocumentTabsMixin:
         self._pending_ai_actions_after_inspect = None
         self._pending_dev_preset_actions = None
         self._preview_seq += 1
+        self._analysis_seq = int(getattr(self, "_analysis_seq", 0)) + 1
 
     def _bind_session_fields(self, session: DocumentSession) -> None:
         self.doc = session.doc
@@ -424,6 +427,7 @@ class DocumentTabsMixin:
         self._skip_history_clear_on_next_inspect = True
         path = extract_input_path(session.source_text)
         self._edit_refresh_suppress_preview = True
+        self._unit_trajectory_frames = list(session.unit_frames) if session.unit_frames else list(session.frames)
         try:
             self._on_inspect_done(self._inspect_seq, path, session.summary, session.frames, "")
         finally:

@@ -34,6 +34,7 @@ from atmos_studio.core.edit_journal import (
     slab_contiguous_shifts,
 )
 from atmos_studio.core.fragments import Fragment, align_rotation, fragment_charge_warning, get_fragment, perpendicular
+from atmos_studio.core.pbc import image_shifts as _image_shifts, mic as _mic, reduce_basis as _reduce_basis
 from atmos_studio.core.topology import DEFAULT_COVALENT_RADIUS, UNIFIED, BondRules, compute_neighbor_lists
 from atmos_studio.elements import COVALENT_RADII, METAL_ELEMENTS
 
@@ -189,70 +190,6 @@ def _frame(structure: Mapping[str, Any], fixed_mask: Any = None) -> _Frame:
             fixed = np.array([r is not None and bool(np.any(r)) for r in rows], dtype=bool)
     pbc = _pbc(structure)
     return _Frame(symbols, pos, _cell(structure), (pbc[0], pbc[1], pbc[2]), structure_uids(dict(structure)), fixed)
-
-
-def _reduce_basis(vecs: np.ndarray) -> np.ndarray:
-    """Pairwise Lagrange-Gauss size reduction of 1–3 lattice vectors for sheared-cell PBC."""
-    b = np.array(vecs, dtype=float, copy=True)
-    m = len(b)
-    if m <= 1:
-        return b
-    for _ in range(32):
-        changed = False
-        for i in range(m):
-            for j in range(m):
-                if i == j:
-                    continue
-                denom = float(np.dot(b[j], b[j]))
-                if denom <= 1e-18:
-                    continue
-                mu = round(float(np.dot(b[i], b[j]) / denom))
-                if mu != 0:
-                    b[i] = b[i] - mu * b[j]
-                    changed = True
-        if not changed:
-            break
-    return b
-
-
-def _image_shifts(cell: np.ndarray | None, pbc: Sequence[bool], *, radius: float | None = None) -> np.ndarray:
-    """Cartesian lattice translations covering ``radius`` (or ``-1..1``) on the reduced periodic basis."""
-    if cell is None or not any(pbc):
-        return np.zeros((1, 3))
-    periodic = np.array(pbc, dtype=bool)
-    basis = _reduce_basis(cell[periodic])
-    if radius is None:
-        ranges = [(-1, 0, 1)] * len(basis)
-    else:
-        gram = basis @ basis.T
-        try:
-            ginv = np.linalg.inv(gram)
-            spacings = [1.0 / max(math.sqrt(max(float(ginv[k, k]), 1e-18)), 1e-9) for k in range(len(basis))]
-        except np.linalg.LinAlgError:
-            spacings = [max(float(np.linalg.norm(basis[k])), 1e-6) for k in range(len(basis))]
-        ranges = []
-        for sp in spacings:
-            n_max = max(1, min(6, int(math.ceil(float(radius) / sp))))
-            ranges.append(tuple(range(-n_max, n_max + 1)))
-    return np.array(list(itertools.product(*ranges)), dtype=float) @ basis
-
-
-def _mic(vectors: Any, cell: np.ndarray | None, pbc: Sequence[bool]) -> np.ndarray:
-    """Minimum-image form of displacement ``vectors`` (shape ``(3,)`` or ``(..., 3)``)."""
-    v = np.array(vectors, dtype=float)
-    if cell is None or not any(pbc):
-        return v
-    flat = v.reshape(-1, 3)
-    periodic = np.array(pbc, dtype=bool)
-    basis = _reduce_basis(cell[periodic])
-    # Project strictly onto the periodic subspace so tilted non-periodic cell vectors never leak lateral shifts
-    gram = basis @ basis.T
-    coords = flat @ basis.T @ np.linalg.inv(gram)
-    rem = flat - np.round(coords) @ basis
-    shifts = _image_shifts(cell, pbc)
-    cand = rem[:, None, :] + shifts[None, :, :]
-    best = np.argmin(np.einsum("ijk,ijk->ij", cand, cand), axis=1)
-    return cand[np.arange(len(flat)), best].reshape(v.shape)
 
 
 def _environment(
