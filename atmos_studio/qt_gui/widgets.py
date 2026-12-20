@@ -1088,11 +1088,14 @@ class TopModeBar(QWidget):
     """Centered pill-track mode switcher with full mockup labels and generous geometry."""
 
     mode_clicked = Signal(int)
+    context_menu_requested = Signal(int, object)
 
     def __init__(self, items: list[tuple[int, str, str]], parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._all_items = [(int(idx), str(label), str(tip)) for idx, label, tip in items]
         self._visible_map: dict[int, bool] = {idx: True for idx, _, _ in self._all_items}
+        self._ghost_ids: set[int] = set()
+        self._action_ids: set[int] = set()
         self._active_idx: int = self._all_items[0][0] if self._all_items else 0
         self._inspector_open: bool = True
         self._hover_pos: int = -1
@@ -1195,6 +1198,30 @@ class TopModeBar(QWidget):
             self._anim_x = active_seg.left()
             self._anim_w = active_seg.width()
 
+    def set_items(
+        self,
+        items: list[tuple[int, str, str]],
+        *,
+        ghost_ids: set[int] | None = None,
+        action_ids: set[int] | None = None,
+    ) -> None:
+        """Replace visible mode segments dynamically (e.g. View + 0..2 custom decks + Visitor + '+')."""
+        self._all_items = [(int(idx), str(label), str(tip)) for idx, label, tip in items]
+        self._visible_map = {idx: True for idx, _, _ in self._all_items}
+        self._ghost_ids = {int(i) for i in (ghost_ids or ())}
+        self._action_ids = {int(i) for i in (action_ids or ())}
+        self._hover_pos = -1
+        self._anim.stop()
+        segs = self._segment_rects()
+        active_seg = next((rect for idx, _, _, rect in segs if idx == self._active_idx), None)
+        if active_seg is not None:
+            self._anim_x = active_seg.left()
+            self._anim_w = active_seg.width()
+            self._anim_end_x = self._anim_x
+            self._anim_end_w = self._anim_w
+        self.updateGeometry()
+        self.update()
+
     def set_tab_visible(self, tab_idx: int, visible: bool) -> None:
         val = bool(visible)
         if self._visible_map.get(int(tab_idx)) == val:
@@ -1258,14 +1285,27 @@ class TopModeBar(QWidget):
         super().leaveEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        pos = self._hit_pos(float(event.position().x()))
+        segs = self._segment_rects()
         if event.button() == Qt.MouseButton.LeftButton:
-            pos = self._hit_pos(float(event.position().x()))
-            segs = self._segment_rects()
             if 0 <= pos < len(segs):
                 self.mode_clicked.emit(segs[pos][0])
                 event.accept()
                 return
         super().mousePressEvent(event)
+
+    def contextMenuEvent(self, event: Any) -> None:
+        segs = self._segment_rects()
+        if not segs:
+            super().contextMenuEvent(event)
+            return
+        pos = self._hit_pos(float(event.pos().x()))
+        if 0 <= pos < len(segs):
+            seg_id = segs[pos][0]
+        else:
+            seg_id = self._active_idx
+        self.context_menu_requested.emit(seg_id, event.globalPos())
+        event.accept()
 
     def paintEvent(self, _event: Any) -> None:
         segs = self._segment_rects()
@@ -1279,7 +1319,7 @@ class TopModeBar(QWidget):
         p.setBrush(QColor("#0F141A"))
         p.drawRoundedRect(r, 10.5 * s, 10.5 * s)
 
-        active_seg = next((rect for idx, _, _, rect in segs if idx == self._active_idx), None)
+        active_seg = next((rect for idx, _, _, rect in segs if idx == self._active_idx and idx not in self._action_ids), None)
         if self._inspector_open and active_seg is not None:
             ax = self._anim_x if self._anim.state() == QPropertyAnimation.State.Running else active_seg.left()
             aw = self._anim_w if self._anim.state() == QPropertyAnimation.State.Running else active_seg.width()
@@ -1293,7 +1333,9 @@ class TopModeBar(QWidget):
         px_sz = base_px if ratio >= 0.90 else (max(10, base_px - 1) if ratio >= 0.78 else (max(10, base_px - 2) if ratio >= 0.68 else max(10, base_px - 3)))
         f = _px_font(self.font(), px_sz, QFont.Weight.Medium)
         for i, (idx, label, _tip, rect) in enumerate(segs):
-            selected = self._inspector_open and idx == self._active_idx
+            is_action = idx in self._action_ids
+            is_ghost = idx in self._ghost_ids
+            selected = self._inspector_open and not is_action and idx == self._active_idx
             hovered = i == self._hover_pos
             if hovered and not selected:
                 p.setPen(QPen(QColor(104, 198, 193, 145), 1.1))
@@ -1303,10 +1345,28 @@ class TopModeBar(QWidget):
                 p.setPen(QPen(QColor(104, 198, 193, 145), 1.1))
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 7.5 * s, 7.5 * s)
-            f.setWeight(QFont.Weight.DemiBold if selected else QFont.Weight.Medium)
+            elif is_ghost and not selected:
+                pen = QPen(QColor(PALETTE["border_accent"]), 1.0)
+                pen.setStyle(Qt.PenStyle.DashLine)
+                p.setPen(pen)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 7.5 * s, 7.5 * s)
+            f.setWeight(QFont.Weight.DemiBold if (selected or is_action) else QFont.Weight.Medium)
+            f.setItalic(is_ghost)
             p.setFont(f)
-            p.setPen(QColor("#FFFFFF" if (selected or hovered) else PALETTE["text_muted"]))
-            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
+            if selected or hovered:
+                p.setPen(QColor("#FFFFFF"))
+            elif is_ghost or is_action:
+                p.setPen(QColor(PALETTE["accent_text"]))
+            else:
+                p.setPen(QColor(PALETTE["text_muted"]))
+            draw_label = label
+            if not is_action:
+                fm = QFontMetrics(f)
+                max_text_w = max(12, int(rect.width() - round(8 * s)))
+                if fm.horizontalAdvance(draw_label) > max_text_w:
+                    draw_label = fm.elidedText(draw_label, Qt.TextElideMode.ElideRight, max_text_w)
+            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, draw_label)
 
 
 class KeyLightHemisphereWidget(QWidget):
@@ -1940,6 +2000,19 @@ class VectorIconButton(QPushButton):
             p.setBrush(col)
             for dx in (-3.2 * sc, 0.0, 3.2 * sc):
                 p.drawEllipse(QPointF(cx + dx, bubble.center().y()), 1.0 * sc, 1.0 * sc)
+        elif self._kind == "modules":
+            # 2x2 rounded grid: custom inspector modules & presets.
+            cell = 4.6 * sc
+            gap = 2.0 * sc
+            ox = cx - cell - gap * 0.5
+            oy = cy - cell - gap * 0.5
+            for r_i in (0, 1):
+                for c_i in (0, 1):
+                    p.drawRoundedRect(
+                        QRectF(ox + c_i * (cell + gap), oy + r_i * (cell + gap), cell, cell),
+                        1.4 * sc,
+                        1.4 * sc,
+                    )
 
 
 class _ToolRailButton(QPushButton):

@@ -1,4 +1,5 @@
-"""Subprocess relax worker: probe, declash, ASE EMT, SMILES → 3D, cancellation and isolation."""
+"""Subprocess relax worker: probe, declash, ASE EMT, MACE dispatch and checkpoint inspection, SMILES → 3D,
+cancellation and isolation."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import tempfile
 import textwrap
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -26,7 +28,9 @@ WORKER = REPO_ROOT / "atmos_studio" / "core" / "relax_worker.py"
 HEAVY_PREFIXES = ("PySide6", "shiboken6", "ase", "spglib", "scipy", "matplotlib", "rdkit", "torch", "tkinter", "atmos_studio.qt_gui")
 HAS_ASE = importlib.util.find_spec("ase") is not None
 HAS_RDKIT = importlib.util.find_spec("rdkit") is not None
-PROBE_KEYS = {"declash", "rdkit", "ase", "ase_emt", "mace", "chgnet", "sevennet", "orb", "uma"}
+PROBE_KEYS = {"declash", "rdkit", "ase", "ase_emt", "mace"}
+SUPPORTED_BACKENDS = ("declash", "rdkit_mmff", "rdkit_uff", "ase_emt", "mace")
+LEGACY_MLIPS = ("chgnet", "sevennet", "orb", "uma")
 C_C_LIMIT = 0.78 * 2 * 0.76  # declash target distance for a C-C pair (min_ratio x covalent radius sum)
 
 
@@ -263,6 +267,7 @@ class TestProbe(_TempDirCase):
         self.assertTrue(probe.python_executable)
         self.assertEqual(probe.python_version, ".".join(str(v) for v in sys.version_info[:3]))
         self.assertTrue(PROBE_KEYS <= set(probe.backends), sorted(probe.backends))
+        self.assertFalse(set(LEGACY_MLIPS) & set(probe.backends), sorted(probe.backends))
         for info in probe.backends.values():
             self.assertEqual(set(info), {"available", "version", "detail"})
         self.assertTrue(probe.available("declash"))
@@ -479,10 +484,16 @@ class TestBackendGuards(unittest.TestCase):
             {"backend": "__import__('os').system('echo pwned')"},
             {"backend": "ase_emt", "device": "tpu"},
             {"backend": "ase_emt", "optimizer": "fire"},
-            {"backend": "uma", "task": "anything"},
             {"backend": "ase_emt", "fmax": 0.0},
             {"backend": "ase_emt", "max_steps": 0},
             {"backend": "mace", "model": "line\nbreak"},
+            {"backend": "mace", "model": "off:huge"},
+            {"backend": "mace", "model": "mp:bad name"},
+            {"backend": "mace", "model": "file:/no/such/dir/ft.model"},
+            {"backend": "mace", "model": "no_such_dir/ft.model"},
+            {"backend": "mace", "dtype": "float16"},
+            {"backend": "mace", "cueq": "maybe"},
+            {"backend": "mace", "head": "two\nlines"},
             {"indices": []},
         ]
         with mock.patch.object(rw.subprocess, "Popen") as popen:
@@ -496,6 +507,324 @@ class TestBackendGuards(unittest.TestCase):
         with self.assertRaises(RelaxWorkerError) as ctx:
             rw.run_relax_worker({"command": "relax", "backend": "exec", "structure": _overlap()})
         self.assertEqual(ctx.exception.error_kind, "invalid_input")
+        with self.assertRaises(RelaxWorkerError) as ctx:
+            rw.run_relax_worker({"command": "relax", "backend": "uma", "structure": _overlap()})
+        self.assertEqual(ctx.exception.error_kind, "invalid_input")
+
+    def test_five_backends_and_removed_mlips_are_rejected(self) -> None:
+        self.assertEqual(tuple(rw.RELAX_BACKENDS), SUPPORTED_BACKENDS)
+        self.assertEqual(rw.MLIP_BACKENDS, ("mace",))
+        self.assertEqual(set(rw._CALCULATORS), {"ase_emt", "mace"})
+        self.assertEqual(set(rw._PACKAGES), {"rdkit", "ase", "torch", "mace"})
+        self.assertFalse(hasattr(rw, "UMA_TASKS"))
+        self.assertNotIn("task", {f.name for f in rw._RelaxOptions.__dataclass_fields__.values()})
+        with mock.patch.object(rw.subprocess, "Popen") as popen:
+            for backend in LEGACY_MLIPS:
+                with self.assertRaises(RelaxWorkerError, msg=backend) as ctx:
+                    rw.run_quick_relax(_overlap(), backend=backend)
+                self.assertEqual(ctx.exception.error_kind, "invalid_input")
+                for name in SUPPORTED_BACKENDS:
+                    self.assertIn(name, str(ctx.exception))
+            popen.assert_not_called()
+
+
+# ---- MACE ----
+
+
+class _FakeMaceModel:
+    """Just the attributes ATMOS reads from a MACE ``torch.nn.Module``."""
+
+    def __init__(self, numbers=(1, 6, 8), heads=("Default",), dtype="float64", r_max=5.0):
+        self.atomic_numbers = np.array(numbers)
+        if heads is not None:
+            self.heads = list(heads)
+        self.r_max = np.float64(r_max)
+        self._dtype = dtype
+
+    def parameters(self):
+        return iter([SimpleNamespace(dtype=f"torch.{self._dtype}")])
+
+
+class _FakeMaceModule:
+    """Stand-in for ``mace.calculators``: records every constructor call."""
+
+    def __init__(self, model=None, cueq_error=None):
+        self.model = model or _FakeMaceModel()
+        self.cueq_error = cueq_error
+        self.calls: list[tuple[str, dict]] = []
+        self.foundations_models = SimpleNamespace(
+            mace_mp_names=[None, "small", "medium", "large", "medium-mpa-0", "medium-omat-0", "mace-matpes-r2scan-0"]
+        )
+
+    def _make(self, kind, kwargs):
+        self.calls.append((kind, dict(kwargs)))
+        if kwargs.get("enable_cueq") and self.cueq_error is not None:
+            raise self.cueq_error
+        heads = getattr(self.model, "heads", None) or [None]
+        return SimpleNamespace(models=[self.model], head=kwargs.get("head") or heads[0])
+
+    def mace_mp(self, **kwargs):
+        return self._make("mp", kwargs)
+
+    def mace_off(self, **kwargs):
+        return self._make("off", kwargs)
+
+    def MACECalculator(self, **kwargs):
+        return self._make("file", kwargs)
+
+
+class TestMaceDispatch(_TempDirCase):
+    def _calc(self, request, *, fake=None, symbols=("C", "H", "O"), device="cpu", cueq_available=False):
+        fake = fake or _FakeMaceModule()
+        opts = rw._relax_options({"backend": "mace", **request})
+        atoms = SimpleNamespace(get_chemical_symbols=lambda: list(symbols))
+        with (
+            mock.patch.object(rw, "_require", return_value=fake),
+            mock.patch.object(rw, "_torch_device", return_value=device),
+            mock.patch.object(rw, "_cueq_available", return_value=cueq_available),
+            mock.patch.object(rw, "_emit") as emit,
+        ):
+            calc, details = rw._mace_calculator(opts, atoms)
+        return fake, calc, details, emit
+
+    def _checkpoint(self, name="mace_ft.model") -> Path:
+        path = self.tmp / name
+        path.write_bytes(b"checkpoint")
+        return path
+
+    def test_model_option_is_canonical(self) -> None:
+        def canon(model):
+            return rw._relax_options({"backend": "mace", "model": model}).model
+
+        self.assertEqual(canon(None), "mp:medium")
+        self.assertEqual(canon(""), "mp:medium")
+        self.assertEqual(canon("medium"), "mp:medium")
+        self.assertEqual(canon("small"), "mp:small")
+        self.assertEqual(canon("medium-mpa-0"), "mp:medium-mpa-0")
+        self.assertEqual(canon("OFF:small"), "off:small")
+        for value, _label in rw.MACE_FOUNDATION_MODELS:
+            self.assertEqual(canon(value), value)
+        path = self._checkpoint()
+        self.assertEqual(canon(f"file:{path}"), f"file:{path.resolve()}")
+        self.assertEqual(canon(str(path)), f"file:{path.resolve()}")
+        self.assertIsNone(rw._relax_options({"backend": "ase_emt", "model": "medium"}).model)
+        opts = rw._relax_options({"backend": "mace"})
+        self.assertEqual((opts.head, opts.dtype, opts.cueq), (None, "auto", "auto"))
+
+    def test_foundation_models(self) -> None:
+        fake, _calc, details, _emit = self._calc({})
+        self.assertEqual(fake.calls, [("mp", {"model": "medium", "device": "cpu", "default_dtype": "float64"})])
+        self.assertEqual(details, {"model": "mp:medium", "device": "cpu", "dtype": "float64", "cueq": "off"})
+
+        fake, _calc, details, _emit = self._calc({"model": "medium"})
+        self.assertEqual(fake.calls[0][0], "mp")
+        self.assertEqual(fake.calls[0][1]["model"], "medium")
+
+        fake, _calc, details, _emit = self._calc({"model": "mp:mace-matpes-r2scan-0", "dtype": "float32"})
+        self.assertEqual(fake.calls, [("mp", {"model": "mace-matpes-r2scan-0", "device": "cpu", "default_dtype": "float32"})])
+        self.assertEqual(details["dtype"], "float32")
+
+        fake, _calc, details, _emit = self._calc({"model": "off:small"})
+        self.assertEqual(fake.calls, [("off", {"model": "small", "device": "cpu", "default_dtype": "float64"})])
+        self.assertEqual(details["model"], "off:small")
+
+        with self.assertRaises(RelaxWorkerError) as ctx:
+            self._calc({"model": "mp:medium-mpa-9"})
+        self.assertEqual(ctx.exception.error_kind, "invalid_input")
+        self.assertIn("medium-mpa-9", str(ctx.exception))
+
+    def test_local_checkpoint_head_and_dtype(self) -> None:
+        path = self._checkpoint()
+        model = _FakeMaceModel(numbers=(1, 6, 8), heads=("pt_head", "pbe"), dtype="float32")
+        fake, _calc, details, _emit = self._calc({"model": f"file:{path}", "head": "pbe"}, fake=_FakeMaceModule(model))
+        self.assertEqual(
+            fake.calls, [("file", {"model_paths": str(path.resolve()), "device": "cpu", "default_dtype": "", "head": "pbe"})]
+        )
+        self.assertEqual(details, {"model": f"file:{path.resolve()}", "device": "cpu", "dtype": "float32", "cueq": "off", "head": "pbe"})
+
+        # No head requested: the calculator's choice is recorded for a multi-head model
+        _fake, calc, details, _emit = self._calc({"model": str(path)}, fake=_FakeMaceModule(model))
+        self.assertEqual(details["head"], calc.head)
+
+        # Explicit precision overrides the checkpoint's own
+        for dtype in ("float64", "float32"):
+            fake, _calc, details, _emit = self._calc({"model": f"file:{path}", "dtype": dtype}, fake=_FakeMaceModule(model))
+            self.assertEqual((fake.calls[0][1]["default_dtype"], details["dtype"]), (dtype, dtype))
+
+        # A single-head checkpoint records no head
+        _fake, _calc, details, _emit = self._calc({"model": f"file:{path}"}, fake=_FakeMaceModule(_FakeMaceModel(heads=("Default",))))
+        self.assertNotIn("head", details)
+
+    def test_cueq_modes(self) -> None:
+        fake, _calc, details, _emit = self._calc({}, device="cuda", cueq_available=True)
+        self.assertTrue(fake.calls[0][1]["enable_cueq"])
+        self.assertEqual(details["cueq"], "on")
+
+        for device, available, mode in (("cpu", True, "auto"), ("cuda", False, "auto"), ("cuda", True, "off")):
+            fake, _calc, details, _emit = self._calc({"cueq": mode}, device=device, cueq_available=available)
+            self.assertNotIn("enable_cueq", fake.calls[0][1], (device, available, mode))
+            self.assertEqual(details["cueq"], "off")
+
+        fake, _calc, details, _emit = self._calc({"cueq": "on"}, device="cpu", cueq_available=True)
+        self.assertTrue(fake.calls[0][1]["enable_cueq"])
+        self.assertEqual(details["cueq"], "on")
+
+        with self.assertRaises(RelaxWorkerError) as ctx:
+            self._calc({"cueq": "on"}, device="cuda", cueq_available=False)
+        self.assertEqual(ctx.exception.error_kind, "missing_backend")
+        self.assertIn("cuequivariance", str(ctx.exception))
+
+    def test_cueq_auto_falls_back_and_says_why(self) -> None:
+        fake = _FakeMaceModule(cueq_error=RuntimeError("no cuEq kernel for this GPU"))
+        fake, _calc, details, emit = self._calc({}, fake=fake, device="cuda", cueq_available=True)
+        self.assertEqual(len(fake.calls), 2)
+        self.assertTrue(fake.calls[0][1]["enable_cueq"])
+        self.assertNotIn("enable_cueq", fake.calls[1][1])
+        self.assertEqual(details["cueq"], "off (RuntimeError: no cuEq kernel for this GPU)")
+        self.assertIn("no cuEq kernel", emit.call_args.kwargs["message"])
+
+        with self.assertRaises(RelaxWorkerError) as ctx:
+            self._calc({"cueq": "on"}, fake=_FakeMaceModule(cueq_error=TypeError("unexpected keyword enable_cueq")), device="cuda", cueq_available=True)
+        self.assertEqual(ctx.exception.error_kind, "worker_failed")
+        self.assertIn("enable_cueq", str(ctx.exception))
+
+    def test_unsupported_elements_are_rejected_before_relaxing(self) -> None:
+        path = self._checkpoint()
+        fake = _FakeMaceModule(_FakeMaceModel(numbers=(1, 6, 8)))
+        with self.assertRaises(RelaxWorkerError) as ctx:
+            self._calc({"model": f"file:{path}"}, fake=fake, symbols=("C", "H", "O", "Li", "P", "F"))
+        self.assertEqual(ctx.exception.error_kind, "invalid_input")
+        self.assertEqual(str(ctx.exception), "MACE model does not support element(s): F, Li, P")
+
+    def test_relax_never_reaches_the_optimizer_with_unsupported_elements(self) -> None:
+        if not HAS_ASE:
+            self.skipTest("ase is not installed")
+        path = self._checkpoint()
+        fake = _FakeMaceModule(_FakeMaceModel(numbers=(1, 8)))
+        opts = rw._relax_options({"backend": "mace", "model": f"file:{path}"})
+        frame = rw._frame(_overlap(), np)
+        real_require = rw._require
+        with (
+            mock.patch.object(rw, "_require", side_effect=lambda m, *a: fake if m == "mace.calculators" else real_require(m, *a)),
+            mock.patch.object(rw, "_torch_device", return_value="cpu"),
+            mock.patch.object(rw, "_cueq_available", return_value=False),
+            mock.patch.object(rw, "_emit"),
+            mock.patch("ase.optimize.BFGS") as bfgs,
+        ):
+            with self.assertRaises(RelaxWorkerError) as ctx:
+                rw._relax_ase(frame, opts, np)
+            bfgs.assert_not_called()
+        self.assertIn("does not support element(s): C", str(ctx.exception))
+
+    def test_run_quick_relax_sends_canonical_mace_options(self) -> None:
+        s = _overlap()
+        reply = {"backend": "mace", "uids": [10, 20, 30], "positions": s["positions"], "metadata": {"model": "mp:medium"}}
+        with mock.patch.object(rw, "run_relax_worker", return_value=reply) as worker:
+            res = rw.run_quick_relax(s, backend="mace", model="medium", head="pbe", dtype="float32", cueq="off", device="cpu")
+        request = worker.call_args.args[0]
+        self.assertEqual(
+            {k: request[k] for k in ("model", "head", "dtype", "cueq", "device")},
+            {"model": "mp:medium", "head": "pbe", "dtype": "float32", "cueq": "off", "device": "cpu"},
+        )
+        self.assertNotIn("task", request)
+        self.assertEqual(res.metadata["model"], "mp:medium")
+
+    def test_labels_and_symbols(self) -> None:
+        self.assertEqual(rw.mace_model_label("mp:medium"), "MACE-MP-0 medium")
+        self.assertEqual(rw.mace_model_label(None), "MACE-MP-0 medium")
+        self.assertEqual(rw.mace_model_label("file:/models/ft.model"), "ft.model")
+        self.assertEqual(rw.mace_model_label("mp:medium-0b3"), "mp:medium-0b3")
+        self.assertEqual((len(rw._SYMBOLS), rw._SYMBOLS[1], rw._SYMBOLS[8], rw._SYMBOLS[79], rw._SYMBOLS[118]), (119, "H", "O", "Au", "Og"))
+
+
+class TestInspectMaceModel(_TempDirCase):
+    def _inspect(self, model, *, name="mace_ft.model"):
+        path = self.tmp / name
+        path.write_bytes(b"x" * 64)
+        loads: list[dict] = []
+
+        def load(file, **kwargs):
+            loads.append({"file": file, **kwargs})
+            return model
+
+        modules = {"mace": SimpleNamespace(), "torch": SimpleNamespace(load=load)}
+        with mock.patch.object(rw, "_require", side_effect=lambda module, *a: modules[module]):
+            reply = rw._cmd_inspect_mace_model({"path": str(path)})
+        self.assertEqual(loads, [{"file": str(path.resolve()), "map_location": "cpu", "weights_only": False}])
+        return path, reply
+
+    def test_single_head(self) -> None:
+        path, info = self._inspect(_FakeMaceModel(numbers=(1, 6, 8), heads=("Default",), dtype="float64", r_max=5.0))
+        self.assertEqual(info["path"], str(path.resolve()))
+        self.assertEqual((info["heads"], info["default_head"]), (["Default"], "Default"))
+        self.assertEqual((info["dtype"], info["r_max"], info["elements"]), ("float64", 5.0, ["H", "C", "O"]))
+        self.assertEqual(info["size"], 64)
+        self.assertAlmostEqual(info["mtime"], path.stat().st_mtime)
+
+    def test_multi_head_skips_the_pretraining_head(self) -> None:
+        _path, info = self._inspect(_FakeMaceModel(numbers=(3, 9, 15), heads=("pt_head", "pbe", "r2scan"), dtype="float32", r_max=6.0))
+        self.assertEqual((info["heads"], info["default_head"]), (["pt_head", "pbe", "r2scan"], "pbe"))
+        self.assertEqual((info["dtype"], info["r_max"], info["elements"]), ("float32", 6.0, ["Li", "F", "P"]))
+        _path, info = self._inspect(_FakeMaceModel(heads=("Default", "pt_head")))
+        self.assertEqual(info["default_head"], "Default")
+        _path, info = self._inspect(_FakeMaceModel(heads=("pt_head", "Default")))
+        self.assertEqual(info["default_head"], "Default")
+        _path, info = self._inspect(_FakeMaceModel(heads=None))
+        self.assertEqual((info["heads"], info["default_head"]), ([], None))
+
+    def test_rejects_missing_files_and_state_dicts(self) -> None:
+        with mock.patch.object(rw.subprocess, "Popen") as popen:
+            with self.assertRaises(RelaxWorkerError) as ctx:
+                rw.inspect_mace_model(self.tmp / "nope.model")
+            popen.assert_not_called()
+        self.assertEqual(ctx.exception.error_kind, "invalid_input")
+        self.assertIn("not found", str(ctx.exception))
+        with self.assertRaises(RelaxWorkerError) as ctx:
+            self._inspect({"model_state_dict": {}})
+        self.assertEqual(ctx.exception.error_kind, "invalid_input")
+
+    def test_end_to_end_in_the_worker_with_a_fake_torch(self) -> None:
+        site = self.tmp / "fake_site"
+        (site / "torch").mkdir(parents=True)
+        (site / "mace").mkdir()
+        (site / "mace" / "__init__.py").write_text("", encoding="utf-8")
+        (site / "torch" / "__init__.py").write_text(_FAKE_TORCH, encoding="utf-8")
+        self.use_script(_launcher(self.tmp, extra_path=str(site)))
+        path = self.tmp / "ft.model"
+        path.write_text(json.dumps({"heads": ["pt_head", "pbe"], "z": [1, 6, 8, 16], "r_max": 5.5, "dtype": "float32"}), encoding="utf-8")
+        info = rw.inspect_mace_model(path)
+        self.assertIsInstance(info, rw.MaceModelInfo)
+        self.assertEqual(info.path, str(path.resolve()))
+        self.assertEqual((info.heads, info.default_head, info.dtype, info.r_max), (("pt_head", "pbe"), "pbe", "float32", 5.5))
+        self.assertEqual(info.elements, ("H", "C", "O", "S"))
+        self.assertEqual(info.size, path.stat().st_size)
+
+
+_FAKE_TORCH = '''
+import json
+
+
+class _Param:
+    def __init__(self, dtype):
+        self.dtype = dtype
+
+
+class _Model:
+    def __init__(self, spec):
+        self.heads = spec["heads"]
+        self.atomic_numbers = spec["z"]
+        self.r_max = spec["r_max"]
+        self._dtype = spec["dtype"]
+
+    def parameters(self):
+        yield _Param("torch." + self._dtype)
+
+
+def load(path, map_location=None, weights_only=True):
+    assert map_location == "cpu" and weights_only is False, (map_location, weights_only)
+    with open(path, encoding="utf-8") as fh:
+        return _Model(json.load(fh))
+'''
 
 
 # ---- SMILES → 3D ----
@@ -774,7 +1103,10 @@ class TestIsolation(unittest.TestCase):
                 "import sys, atmos_studio.core as core\n"
                 "assert 'atmos_studio.core.relax_worker' not in sys.modules\n"
                 "assert core.run_quick_relax.__module__ == 'atmos_studio.core.relax_worker'\n"
-                "assert set(core.__all__) >= {'RELAX_BACKENDS', 'RelaxWorkerError', 'build_smiles_3d', 'resolve_worker_python'}\n"
+                "assert set(core.__all__) >= {'RELAX_BACKENDS', 'RelaxWorkerError', 'build_smiles_3d', 'resolve_worker_python',"
+                " 'MACE_FOUNDATION_MODELS', 'MaceModelInfo', 'inspect_mace_model'}\n"
+                "assert core.inspect_mace_model.__module__ == 'atmos_studio.core.relax_worker'\n"
+                "assert core.MACE_FOUNDATION_MODELS[0] == ('mp:medium', 'MACE-MP-0 medium')\n"
                 "print('LAZY_RELAX_OK')",
             ],
             cwd=str(REPO_ROOT),

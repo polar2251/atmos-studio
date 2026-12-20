@@ -167,19 +167,15 @@ class VolumetricAnalysisControllerMixin:
         return sec
 
     def _reveal_analysis_section(self, which: str, view: str | None = None) -> None:
-        """Command palette: open the Analyze lens on Polyhedra Distortion or Volumetric Analysis."""
+        """Command palette: reveal Polyhedra Distortion or Volumetric Analysis."""
         sec = getattr(self, "sec_polyhedra_inspector" if which == "polyhedra" else "sec_volumetric_analysis", None)
-        scroll = getattr(self, "analyze_scroll", None)
-        if sec is None or scroll is None:
+        if sec is None or not hasattr(self, "reveal_module"):
             return
-        if not bool(getattr(self, "_inspector_open", True)) and hasattr(self, "toggle_inspector"):
-            self.toggle_inspector(animate=False)
-        self.tabs.setCurrentWidget(scroll)
         if view is not None and which != "polyhedra":
             self.volumetric_panel.set_current_view(view)
-        sec.set_expanded(True, animate=False)
+        mod_key = "topology_polyhedra" if which == "polyhedra" else "volumetric"
+        self.reveal_module(mod_key, section=sec)
         self._sync_analysis_panels()
-        scroll.ensureWidgetVisible(sec)
 
     def _sync_analysis_panels(self) -> None:
         """Refresh both sections (cheap when nothing changed: results are cached per input)."""

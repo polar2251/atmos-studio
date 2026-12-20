@@ -2,7 +2,8 @@
 Cap H, SMILES → 3D and Quick Clean & Relax.
 
 A pure view: it emits plain values and the window (``MolBuilderControllerMixin``) owns planning, the
-L1 edit journal, undo and the background worker. The fragment list comes from the NumPy-only
+L1 edit journal, undo, the background worker and the saved local MACE models. The MACE model, head and
+advanced options are shown only while MACE is the backend. The fragment list comes from the NumPy-only
 ``core.fragments`` library and is filled on first show. Nothing here imports ase, RDKit or torch.
 Borders are solid hex colors; every combo box shrinks with ``AdjustToMinimumContentsLengthWithIcon``.
 """
@@ -23,6 +24,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from atmos_studio.core.relax_worker import CUEQ_MODES, DEFAULT_MACE_MODEL, DEVICES, MACE_DTYPES, MACE_FOUNDATION_MODELS
+
 from .edit_widgets import AMBER_BORDER, AMBER_TEXT, _action_button, _float_spin, _int_spin, _shrinkable
 from .theme import PALETTE
 from .widgets import StyledComboBox
@@ -41,12 +44,13 @@ RELAX_BACKEND_CHOICES: tuple[tuple[str, str], ...] = (
     ("RDKit UFF", "rdkit_uff"),
     ("ASE EMT", "ase_emt"),
     ("MACE", "mace"),
-    ("CHGNet", "chgnet"),
-    ("SevenNet", "sevennet"),
-    ("ORB", "orb"),
-    ("UMA", "uma"),
 )
+# MLIP backends of earlier versions; requests and saved choices naming them fall back to MACE
+LEGACY_MLIP_BACKENDS = frozenset({"chgnet", "sevennet", "orb", "uma"})
 RELAX_SCOPES: tuple[tuple[str, str], ...] = (("All free", "all"), ("Selected only", "selected"))
+MACE_FILE_FILTER = "MACE Model (*.model *.pt *.pth);;All Files (*)"
+MACE_BROWSE_HINT = "Load local fine-tuned MACE checkpoints you trust (.model, .pt)"
+MACE_OPTION_KEYS = ("model", "head", "device", "dtype", "cueq")
 SMILES_PLACEHOLDER = "SMILES, e.g. CCO or C1=CC=CC=C1"
 WARN_BG = "#1E1A13"
 
@@ -96,6 +100,31 @@ def _row(*widgets: QWidget, stretch: tuple[int, ...] | None = None) -> QHBoxLayo
     return row
 
 
+def legacy_backend_note(key: str) -> str:
+    return f"{key} is no longer available in ATMOS; using MACE instead"
+
+
+def _toggle(text: str, tip: str) -> QPushButton:
+    btn = QPushButton(f"{text} ▸")
+    btn.setProperty("ghost", "true")
+    btn.setProperty("compact", "true")
+    btn.setCheckable(True)
+    btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn.setToolTip(tip)
+    _shrinkable(btn)
+    return btn
+
+
+def _hint(text: str, tip: str = "") -> QLabel:
+    lbl = QLabel(text)
+    lbl.setObjectName("MolHint")
+    if tip:
+        lbl.setToolTip(tip)
+    _shrinkable(lbl)
+    return lbl
+
+
 def fragment_item_text(key: str, formula: str, name: str) -> str:
     """Combo text ``"<key> · <formula> · <name>"``."""
     return f"{key} · {formula} · {name}"
@@ -111,10 +140,13 @@ class MolecularBuilderPanel(QWidget):
     cap_h_requested = Signal()
     smiles_insert_requested = Signal(str)
     smiles_tab_requested = Signal(str)
-    relax_requested = Signal(object)  # {"backend", "scope", "fmax", "max_steps"}
+    relax_requested = Signal(object)  # {"backend", "scope", "fmax", "max_steps"} (+ MACE_OPTION_KEYS for MACE)
     cancel_requested = Signal()
     worker_browse_requested = Signal()
     worker_probe_requested = Signal()
+    mace_browse_requested = Signal()
+    mace_model_changed = Signal(str)  # "mp:<name>", "off:<name>" or "file:<path>"
+    mace_remove_requested = Signal(str)  # "file:<path>"
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -190,7 +222,7 @@ class MolecularBuilderPanel(QWidget):
 
         # ---- Quick Clean & Relax ----
         root.addWidget(_caption("Quick Clean & Relax"))
-        self.combo_backend = _combo(8, "Relaxation backend (all but Declash run in the worker Python)")
+        self.combo_backend = _combo(8, "Relaxation backend (all but Declash run in a one-shot worker Python process)")
         for text, key in RELAX_BACKEND_CHOICES:
             self.combo_backend.addItem(text, key)
         self.combo_scope = _combo(6, "Which atoms may move; fixed atoms (Selective dynamics) never move")
@@ -217,15 +249,9 @@ class MolecularBuilderPanel(QWidget):
         params.setColumnStretch(1, 1)
         params.setColumnStretch(3, 1)
         root.addLayout(params)
+        root.addWidget(self._build_mace_box())
 
-        self.btn_worker_toggle = QPushButton("Worker Python ▸")
-        self.btn_worker_toggle.setProperty("ghost", "true")
-        self.btn_worker_toggle.setProperty("compact", "true")
-        self.btn_worker_toggle.setCheckable(True)
-        self.btn_worker_toggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_worker_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_worker_toggle.setToolTip("Interpreter with RDKit / ASE / MLIP packages (empty: the Python running ATMOS)")
-        _shrinkable(self.btn_worker_toggle)
+        self.btn_worker_toggle = _toggle("Worker Python", "Interpreter with RDKit / ASE / MACE packages (empty: the Python running ATMOS)")
         self.btn_worker_toggle.toggled.connect(self._on_worker_toggled)
         root.addWidget(self.btn_worker_toggle)
         self.worker_box = QWidget(self)
@@ -270,7 +296,74 @@ class MolecularBuilderPanel(QWidget):
         self.btn_cancel.clicked.connect(self.cancel_requested.emit)
         self.btn_worker_browse.clicked.connect(self.worker_browse_requested.emit)
         self.btn_worker_probe.clicked.connect(self.worker_probe_requested.emit)
+        self.combo_backend.currentIndexChanged.connect(lambda _i: self._sync_mace_box())
+        self._sync_mace_box()
         self._sync_enabled()
+
+    def _build_mace_box(self) -> QWidget:
+        """MACE model / head / advanced options, shown only while MACE is the backend."""
+        self.mace_box = QWidget(self)
+        box = QVBoxLayout(self.mace_box)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(4)
+
+        self.combo_mace_model = _combo(10, "MACE foundation model or a saved local fine-tuned checkpoint")
+        for value, label in MACE_FOUNDATION_MODELS:
+            self.combo_mace_model.addItem(label, value)
+        self._n_foundation = self.combo_mace_model.count()
+        self.btn_mace_browse = self._button("Browse…", MACE_BROWSE_HINT, tonal=False)
+        self.btn_mace_remove = self._button("×", "Remove this local model from the list (the file stays on disk)", tonal=False)
+        self.btn_mace_remove.setMaximumWidth(28)
+        model_row = QHBoxLayout()
+        model_row.setContentsMargins(0, 0, 0, 0)
+        model_row.setSpacing(4)
+        model_row.addWidget(self.combo_mace_model, 4)
+        model_row.addWidget(self.btn_mace_browse, 1)
+        model_row.addWidget(self.btn_mace_remove)
+        box.addLayout(model_row)
+
+        self.head_box = QWidget(self.mace_box)
+        head_row = QHBoxLayout(self.head_box)
+        head_row.setContentsMargins(0, 0, 0, 0)
+        head_row.setSpacing(4)
+        self.combo_mace_head = _combo(6, "Head of the multi-head model used for energies and forces")
+        head_row.addWidget(_hint("Head"))
+        head_row.addWidget(self.combo_mace_head, 1)
+        self.head_box.hide()
+        box.addWidget(self.head_box)
+
+        self.lbl_mace_info = _hint("")
+        self.lbl_mace_info.setWordWrap(True)
+        self.lbl_mace_info.hide()
+        box.addWidget(self.lbl_mace_info)
+
+        self.btn_mace_advanced = _toggle("Advanced", "Device, floating-point precision and cuEquivariance acceleration")
+        self.btn_mace_advanced.toggled.connect(self._on_mace_advanced_toggled)
+        box.addWidget(self.btn_mace_advanced)
+        self.mace_advanced_box = QWidget(self.mace_box)
+        grid = QGridLayout(self.mace_advanced_box)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(2)
+        self.combo_mace_device = _combo(4, "auto: CUDA when PyTorch sees a GPU, else CPU")
+        self.combo_mace_dtype = _combo(4, "auto: float64 for foundation models, the trained precision for local checkpoints")
+        self.combo_mace_cueq = _combo(4, "cuEquivariance kernels; auto: on with CUDA when cuequivariance-torch is installed")
+        for col, (label, combo, values) in enumerate(
+            (("Device", self.combo_mace_device, DEVICES), ("dtype", self.combo_mace_dtype, MACE_DTYPES), ("cuEq", self.combo_mace_cueq, CUEQ_MODES))
+        ):
+            for value in values:
+                combo.addItem(value, value)
+            grid.addWidget(_hint(label, combo.toolTip()), 0, col)
+            grid.addWidget(combo, 1, col)
+            grid.setColumnStretch(col, 1)
+        self.mace_advanced_box.hide()
+        box.addWidget(self.mace_advanced_box)
+
+        self.combo_mace_model.currentIndexChanged.connect(self._on_mace_model_index)
+        self.btn_mace_browse.clicked.connect(self.mace_browse_requested.emit)
+        self.btn_mace_remove.clicked.connect(lambda: self.mace_remove_requested.emit(self.mace_model()))
+        self._sync_mace_remove()
+        return self.mace_box
 
     def _button(self, text: str, tip: str, *, tonal: bool = True) -> QPushButton:
         btn = _action_button(text, tip, tonal=tonal)
@@ -385,18 +478,111 @@ class MolecularBuilderPanel(QWidget):
         return str(self.combo_backend.currentData() or "declash")
 
     def set_backend(self, key: str) -> bool:
-        k = self.combo_backend.findData(key)
+        """Select ``key``; a removed MLIP backend (CHGNet, SevenNet, ORB, UMA) selects MACE with a warning."""
+        key = str(key or "").strip().lower()
+        legacy = key in LEGACY_MLIP_BACKENDS
+        k = self.combo_backend.findData("mace" if legacy else key)
         if k >= 0:
             self.combo_backend.setCurrentIndex(k)
+        if legacy:
+            self.set_status(legacy_backend_note(key), warn=True)
         return k >= 0
 
     def relax_options(self) -> dict[str, Any]:
-        return {
+        opts: dict[str, Any] = {
             "backend": self.backend(),
             "scope": str(self.combo_scope.currentData() or "all"),
             "fmax": float(self.spin_fmax.value()),
             "max_steps": int(self.spin_steps.value()),
         }
+        if opts["backend"] == "mace":
+            opts.update(self.mace_options())
+        return opts
+
+    # -- MACE --
+
+    def _sync_mace_box(self) -> None:
+        self.mace_box.setVisible(self.backend() == "mace")
+
+    def _sync_mace_remove(self) -> None:
+        self.btn_mace_remove.setVisible(self.mace_model().startswith("file:"))
+
+    def _on_mace_model_index(self, _index: int) -> None:
+        self._sync_mace_remove()
+        self.mace_model_changed.emit(self.mace_model())
+
+    def _on_mace_advanced_toggled(self, shown: bool) -> None:
+        self.mace_advanced_box.setVisible(shown)
+        self.btn_mace_advanced.setText("Advanced ▾" if shown else "Advanced ▸")
+
+    def mace_model(self) -> str:
+        return str(self.combo_mace_model.currentData() or DEFAULT_MACE_MODEL)
+
+    def set_mace_model(self, value: str) -> bool:
+        k = self.combo_mace_model.findData(str(value or DEFAULT_MACE_MODEL))
+        if k >= 0:
+            self.combo_mace_model.setCurrentIndex(k)
+        return k >= 0
+
+    def set_local_mace_models(self, items: list[tuple[str, str]], *, select: str | None = None) -> None:
+        """Replace the saved local models (``(value, text)`` pairs) below the foundation models.
+
+        The current choice is kept unless ``select`` names another one; ``mace_model_changed`` fires
+        once when the choice ends up different.
+        """
+        combo = self.combo_mace_model
+        before = self.mace_model()
+        want = select or before
+        combo.blockSignals(True)
+        while combo.count() > self._n_foundation:
+            combo.removeItem(combo.count() - 1)
+        if items:
+            combo.insertSeparator(combo.count())
+            for value, text in items:
+                combo.addItem(text, value)
+                combo.setItemData(combo.count() - 1, value.removeprefix("file:"), Qt.ItemDataRole.ToolTipRole)
+        k = combo.findData(want)
+        combo.setCurrentIndex(k if k >= 0 else combo.findData(DEFAULT_MACE_MODEL))
+        combo.blockSignals(False)
+        self._sync_mace_remove()
+        if self.mace_model() != before or select:
+            self.mace_model_changed.emit(self.mace_model())
+
+    def set_mace_heads(self, heads: tuple[str, ...] | list[str], default: str | None = None) -> None:
+        """Offer the heads of a multi-head model; the row stays hidden for single-head models."""
+        combo = self.combo_mace_head
+        combo.blockSignals(True)
+        combo.clear()
+        for head in heads:
+            combo.addItem(str(head), str(head))
+        k = combo.findData(default) if default else -1
+        combo.setCurrentIndex(k if k >= 0 else (0 if combo.count() else -1))
+        combo.blockSignals(False)
+        self.head_box.setVisible(len(heads) > 1)
+
+    def mace_head(self) -> str | None:
+        if self.head_box.isHidden():
+            return None
+        return str(self.combo_mace_head.currentData() or "") or None
+
+    def set_mace_info(self, text: str) -> None:
+        self.lbl_mace_info.setText(text)
+        self.lbl_mace_info.setToolTip(text)
+        self.lbl_mace_info.setVisible(bool(text))
+
+    def mace_options(self) -> dict[str, Any]:
+        return {
+            "model": self.mace_model(),
+            "head": self.mace_head(),
+            "device": str(self.combo_mace_device.currentData() or "auto"),
+            "dtype": str(self.combo_mace_dtype.currentData() or "auto"),
+            "cueq": str(self.combo_mace_cueq.currentData() or "auto"),
+        }
+
+    def set_mace_advanced(self, *, device: str = "auto", dtype: str = "auto", cueq: str = "auto") -> None:
+        for combo, value in ((self.combo_mace_device, device), (self.combo_mace_dtype, dtype), (self.combo_mace_cueq, cueq)):
+            k = combo.findData(str(value or "auto"))
+            combo.setCurrentIndex(k if k >= 0 else 0)
 
     def worker_python(self) -> str:
         return self.edit_worker_python.text().strip()

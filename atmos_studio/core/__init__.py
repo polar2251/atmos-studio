@@ -205,14 +205,18 @@ _BUILDER_EXPORTS = frozenset({
     "plan_set_dihedral",
     "plan_set_distance",
 })
-# The relax worker module is loaded on first use as well (it runs RDKit / MLIPs in a subprocess).
+# The relax worker module is loaded on first use as well (it runs RDKit / MACE in a subprocess).
 _RELAX_EXPORTS = frozenset({
+    "MACE_FOUNDATION_MODELS",
+    "MLIP_BACKENDS",
     "RELAX_BACKENDS",
+    "MaceModelInfo",
     "RelaxResult",
     "RelaxWorkerError",
     "Smiles3DResult",
     "WorkerProbeResult",
     "build_smiles_3d",
+    "inspect_mace_model",
     "probe_relax_backends",
     "resolve_worker_python",
     "run_quick_relax",

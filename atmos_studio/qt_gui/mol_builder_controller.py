@@ -12,9 +12,12 @@ another edit) or the request was cancelled.
 from __future__ import annotations
 
 import copy
+import json
 import math
+import os
 from pathlib import Path
 import threading
+import time
 from typing import Any, Callable
 
 import numpy as np
@@ -35,25 +38,40 @@ from atmos_studio.core.molecular_builder import (
     plan_set_distance,
 )
 from atmos_studio.core.relax_worker import (
+    DEFAULT_MACE_MODEL,
     RELAX_BACKENDS,
+    MaceModelInfo,
     RelaxResult,
     RelaxWorkerError,
     Smiles3DResult,
     WorkerProbeResult,
     build_smiles_3d,
+    inspect_mace_model,
+    mace_model_label,
     probe_relax_backends,
     run_quick_relax,
 )
 
 from .data_drawer import EDITABLE_PROBE_KINDS
 from .document_tabs import MAX_OPEN_DOCS
-from .mol_builder_widgets import MolecularBuilderPanel
+from .mol_builder_widgets import (
+    LEGACY_MLIP_BACKENDS,
+    MACE_FILE_FILTER,
+    MACE_OPTION_KEYS,
+    MolecularBuilderPanel,
+    legacy_backend_note,
+)
 from .widgets import CollapsibleSection
 
 WORKER_PYTHON_KEY = "relax_worker_python"
+MACE_MODELS_KEY = "relax/mace_models"
+MACE_SELECTION_KEY = "relax/mace_selection"
+MAX_SAVED_MACE_MODELS = 12
 RELAX_TIMEOUT_S = 600.0
 SMILES_TIMEOUT_S = 90.0
 PROBE_TIMEOUT_S = 30.0
+INSPECT_TIMEOUT_S = 120.0
+_DOC_FREE_TASKS = ("probe", "inspect")  # worker tasks that do not touch the open structure
 OPEN_SPACE_MARGIN = 2.0  # Å of clearance kept around an inserted molecule
 _RELAX_PAYLOAD_KEYS = ("symbols", "positions", "uids", "cell", "pbc", "fixed_axes", "has_cell")
 _PROBE_PLANNERS: dict[str, Callable[..., Any]] = {
@@ -133,6 +151,55 @@ def _worker_error_text(error: Any) -> str:
     return text
 
 
+def _path_key(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _mace_entry_text(entry: dict[str, Any]) -> str:
+    """Combo text ``"<alias> (<file name>)"``, with ``[missing]`` when the file is gone."""
+    name = Path(entry["path"]).name
+    text = f"{entry.get('alias') or Path(name).stem} ({name})"
+    return text if Path(entry["path"]).is_file() else f"{text} [missing]"
+
+
+def _mace_summary(entry: dict[str, Any]) -> str:
+    """``mace_ft.model · float32 · heads: pbe, pt_head · 4 elements``."""
+    parts = [Path(entry["path"]).name]
+    if entry.get("dtype"):
+        parts.append(str(entry["dtype"]))
+    heads = list(entry.get("heads") or [])
+    if len(heads) > 1:
+        parts.append(f"heads: {', '.join(heads)}")
+    if entry.get("r_max"):
+        parts.append(f"r_max {float(entry['r_max']):g} Å")
+    if entry.get("elements"):
+        parts.append(f"{len(entry['elements'])} elements")
+    return " · ".join(parts)
+
+
+def _mace_entry(info: MaceModelInfo, alias: str | None = None) -> dict[str, Any]:
+    return {
+        "alias": alias or Path(info.path).stem,
+        "path": info.path,
+        "mtime": info.mtime,
+        "size": info.size,
+        "heads": list(info.heads),
+        "default_head": info.default_head,
+        "dtype": info.dtype,
+        "r_max": info.r_max,
+        "elements": list(info.elements),
+        "last_used": time.time(),
+    }
+
+
+def _file_stamp(path: str) -> tuple[float, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_mtime, st.st_size
+
+
 class MolBuilderControllerMixin:
     """Molecular Builder section, Cap H preview, Probes geometry edits and the background worker."""
 
@@ -146,6 +213,7 @@ class MolBuilderControllerMixin:
         self._mol_cancel_event: threading.Event | None = None
         self._mol_task: dict[str, Any] | None = None
         self._mol_worker_python = ""
+        self._mace_models: list[dict[str, Any]] = []  # saved local checkpoints, most recent first
         self._mol_worker_bridge = _MolWorkerBridge(self)
         self._mol_worker_bridge.progress.connect(self._on_mol_task_progress)
         self._mol_worker_bridge.finished.connect(self._on_mol_task_finished)
@@ -167,6 +235,9 @@ class MolBuilderControllerMixin:
         panel.worker_probe_requested.connect(lambda: self.probe_worker_python())
         panel.edit_worker_python.textChanged.connect(lambda text: self._set_mol_worker_python(text))
         panel.edit_worker_python.editingFinished.connect(lambda: self._set_mol_worker_python(panel.worker_python()))
+        panel.mace_browse_requested.connect(self._browse_mace_model)
+        panel.mace_model_changed.connect(lambda value: self._on_mace_model_selected(value))
+        panel.mace_remove_requested.connect(lambda value: self.forget_mace_model(value))
         sec.body_layout.addWidget(panel)
         sec.toggled.connect(lambda expanded: expanded and self._sync_mol_builder_panel())
         self.mol_builder_panel = panel
@@ -174,19 +245,14 @@ class MolBuilderControllerMixin:
         return sec
 
     def reveal_molecular_builder(self, focus: str = "search") -> None:
-        """Open the Structure lens on the Molecular Builder (``focus``: ``"search"`` or ``"smiles"``)."""
+        """Reveal the Molecular Builder module (``focus``: ``"search"`` or ``"smiles"``)."""
         sec = self.sec_mol_builder
         panel = self.mol_builder_panel
-        scroll = getattr(self, "structure_scroll", None)
-        if sec is None or panel is None or scroll is None:
+        if sec is None or panel is None or not hasattr(self, "reveal_module"):
             return
-        if not bool(getattr(self, "_inspector_open", True)) and hasattr(self, "toggle_inspector"):
-            self.toggle_inspector(animate=False)
-        self.tabs.setCurrentWidget(scroll)
-        sec.set_expanded(True, animate=False)
+        self.reveal_module("mol_builder", section=sec)
         panel.ensure_library()
         self._sync_mol_builder_panel()
-        scroll.ensureWidgetVisible(sec)
         if focus == "smiles":
             panel.focus_smiles()
         else:
@@ -197,7 +263,7 @@ class MolBuilderControllerMixin:
         if panel is None:
             return
         state = getattr(self, "_mol_task", None)
-        if state is not None and state.get("task") != "probe" and state.get("payload", {}).get("mode") != "tab":
+        if state is not None and state.get("task") not in _DOC_FREE_TASKS and state.get("payload", {}).get("mode") != "tab":
             cur_base = str(getattr(self, "_edit_base_path", "") or "")
             if state.get("doc") is not self.doc or (cur_base and state.get("base_path") and cur_base != state["base_path"]):
                 self._cancel_mol_worker(silent=True, keep_probe=True)
@@ -497,9 +563,24 @@ class MolBuilderControllerMixin:
         panel = self.mol_builder_panel
         opts = dict(panel.relax_options() if panel is not None else {})
         opts.update(options or {})
-        backend = str(opts.get("backend") or "declash")
+        backend = str(opts.get("backend") or "declash").strip().lower()
+        note = ""
+        if backend in LEGACY_MLIP_BACKENDS:
+            note, backend = legacy_backend_note(backend), "mace"
         if backend not in RELAX_BACKENDS:
             return self._mol_refuse(f"Unknown relaxation backend {backend!r}")
+        mace_kwargs: dict[str, Any] = {}
+        if backend == "mace":
+            if panel is not None:
+                opts = {**panel.mace_options(), **opts}  # a legacy request carries no MACE options
+                explicit_model = (options or {}).get("model")
+                if explicit_model and explicit_model != panel.mace_model() and "head" not in (options or {}):
+                    opts.pop("head", None)
+            mace_kwargs = {k: opts[k] for k in MACE_OPTION_KEYS if opts.get(k)}
+            problem = self._mace_model_problem(str(mace_kwargs.get("model") or DEFAULT_MACE_MODEL))
+            if problem:
+                self._mol_status(problem, warn=True)
+                return self._mol_refuse(problem, 5200)
         fmax = float(opts.get("fmax", 0.05))
         max_steps = int(opts.get("max_steps", 80))
         indices: list[int] | None = None
@@ -532,14 +613,37 @@ class MolBuilderControllerMixin:
                 cancel_event=cancel,
                 on_progress=progress,
                 in_process_declash=True,
+                **mace_kwargs,
             )
 
-        self._launch_mol_task("relax", job, f"{label}: starting the worker…", {"backend": backend})
+        start = f"{label}: starting the worker…"
+        self._launch_mol_task("relax", job, f"{note} · {start}" if note else start, {"backend": backend, **mace_kwargs})
         return True
 
+    def _mace_model_problem(self, model: str) -> str:
+        """Why a local MACE checkpoint cannot relax the open structure ('' when it can, as far as known)."""
+        if not model.startswith("file:"):
+            return ""
+        path = model.removeprefix("file:")
+        if not Path(path).is_file():
+            return f"MACE model file is missing: {path}"
+        entry = self._saved_mace_model(path)
+        supported = set((entry or {}).get("elements") or ())
+        if not supported:
+            return ""
+        missing = sorted(set(map(str, self.doc.unit_structure.get("symbols") or ())) - supported)
+        if missing:
+            return f"{Path(path).name} does not support element(s): {', '.join(missing)}"
+        return ""
+
     def _commit_relax_result(self, result: RelaxResult) -> bool:
+        label = RELAX_BACKENDS.get(result.backend, result.backend)
+        model = result.metadata.get("model")
+        if result.backend == "mace" and model:
+            head = result.metadata.get("head")
+            label += f" ({mace_model_label(str(model))}{f', head {head}' if head else ''})"
         if result.op_params is None:
-            text = result.summary or f"{RELAX_BACKENDS.get(result.backend, result.backend)}: no atom moved"
+            text = result.summary or f"{label}: no atom moved"
             self._mol_status(text)
             self._flash_status(text, 3200)
             return False
@@ -547,9 +651,12 @@ class MolBuilderControllerMixin:
             self._mol_status("")
             return False
         parts = [
-            f"{RELAX_BACKENDS.get(result.backend, result.backend)}: {len(result.moved_indices)} atom(s) moved in {result.steps} step(s)",
+            f"{label}: {len(result.moved_indices)} atom(s) moved in {result.steps} step(s)",
             "converged" if result.converged else "not converged",
         ]
+        cueq = str(result.metadata.get("cueq") or "")
+        if cueq.startswith("off ("):
+            parts.append(f"cuEq {cueq}")
         if result.energy_ev is not None:
             parts.append(f"E = {result.energy_ev:.4f} eV")
         if result.max_force_ev_a is not None:
@@ -650,12 +757,118 @@ class MolBuilderControllerMixin:
             text += f" · missing {', '.join(RELAX_BACKENDS[k] for k in missing)}"
         self._mol_status(text)
 
+    # -- local MACE models --
+
+    def _saved_mace_model(self, path: str) -> dict[str, Any] | None:
+        key = _path_key(path)
+        return next((e for e in self._mace_models if _path_key(e["path"]) == key), None)
+
+    def _refresh_mace_models(self, select: str | None = None) -> None:
+        panel = self.mol_builder_panel
+        if panel is not None:
+            items = [(f"file:{e['path']}", _mace_entry_text(e)) for e in self._mace_models]
+            panel.set_local_mace_models(items, select=select)
+
+    def _browse_mace_model(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Local MACE model", "", MACE_FILE_FILTER)
+        if path:
+            self.add_mace_model(path)
+
+    def add_mace_model(self, path: str) -> bool:
+        """Save a local MACE checkpoint and select it; its heads / elements are read once in the worker."""
+        path = str(Path(path).expanduser().resolve())
+        stamp = _file_stamp(path)
+        if stamp is None:
+            text = f"MACE model file not found: {path}"
+            self._mol_status(text, warn=True)
+            return self._mol_refuse(text, 4200)
+        entry = self._saved_mace_model(path)
+        if entry is not None and (entry.get("mtime"), entry.get("size")) == stamp:
+            entry["last_used"] = time.time()
+            self._mace_models = [entry] + [e for e in self._mace_models if e is not entry]
+            self._refresh_mace_models(select=f"file:{entry['path']}")
+            return True
+        if self._mol_task is not None:
+            return self._mol_refuse("A worker task is already running; wait for it or click Cancel", 3200)
+        python_exe = self._mol_worker_python or None
+
+        def job(cancel: threading.Event, _progress: Callable[[dict[str, Any]], None]) -> MaceModelInfo:
+            return inspect_mace_model(path, python_exe=python_exe, timeout_s=INSPECT_TIMEOUT_S, cancel_event=cancel)
+
+        self._launch_mol_task("inspect", job, "Inspecting MACE model…", {"path": path})
+        return True
+
+    def _finish_mace_inspect(self, info: MaceModelInfo) -> None:
+        old = self._saved_mace_model(info.path)
+        entry = _mace_entry(info, alias=(old or {}).get("alias"))
+        rest = [e for e in self._mace_models if e is not old]
+        self._mace_models = [entry] + rest[: MAX_SAVED_MACE_MODELS - 1]
+        self._refresh_mace_models(select=f"file:{info.path}")
+        self._mol_status(f"MACE model ready: {_mace_summary(entry)}")
+
+    def _on_mace_model_selected(self, value: str) -> None:
+        panel = self.mol_builder_panel
+        if panel is None:
+            return
+        if self._mol_task is None:
+            self._mol_status("")
+        entry = self._saved_mace_model(value.removeprefix("file:")) if value.startswith("file:") else None
+        if entry is None:
+            panel.set_mace_heads(())
+            panel.set_mace_info("")
+            return
+        stamp = _file_stamp(entry["path"])
+        if stamp is None:
+            panel.set_mace_heads(())
+            panel.set_mace_info("")
+            self._mol_status(f"{Path(entry['path']).name} is missing on disk; browse to it again or remove it (×)", warn=True)
+            return
+        if not getattr(self, "_restoring_mol_settings", False) and (entry.get("mtime"), entry.get("size")) != stamp and self._mol_task is None:
+            self.add_mace_model(entry["path"])  # the file changed since it was inspected
+            return
+        entry["last_used"] = time.time()
+        panel.set_mace_heads(tuple(entry.get("heads") or ()), entry.get("default_head"))
+        panel.set_mace_info(_mace_summary(entry))
+
+    def forget_mace_model(self, value: str) -> bool:
+        """Drop a saved local model from the list (the file is kept)."""
+        entry = self._saved_mace_model(str(value).removeprefix("file:"))
+        if entry is None:
+            return False
+        self._mace_models = [e for e in self._mace_models if e is not entry]
+        self._refresh_mace_models(select=DEFAULT_MACE_MODEL)
+        self._mol_status(f"Removed {Path(entry['path']).name} from the MACE model list")
+        return True
+
     def _restore_mol_builder_settings(self, qs: Any) -> None:
         if qs.contains(WORKER_PYTHON_KEY):
             self._set_mol_worker_python(str(qs.value(WORKER_PYTHON_KEY) or ""))
+        try:
+            saved = json.loads(str(qs.value(MACE_MODELS_KEY) or "[]"))
+            selection = json.loads(str(qs.value(MACE_SELECTION_KEY) or "{}"))
+        except ValueError:
+            saved, selection = [], {}
+        if not isinstance(selection, dict):
+            selection = {}
+        self._mace_models = [e for e in saved if isinstance(e, dict) and isinstance(e.get("path"), str)][:MAX_SAVED_MACE_MODELS] if isinstance(saved, list) else []
+        panel = self.mol_builder_panel
+        if panel is None:
+            return
+        self._restoring_mol_settings = True
+        try:
+            panel.set_mace_advanced(device=selection.get("device"), dtype=selection.get("dtype"), cueq=selection.get("cueq"))
+            self._refresh_mace_models(select=str(selection.get("model") or DEFAULT_MACE_MODEL))
+            head = selection.get("head")
+            if head and panel.combo_mace_head.findData(head) >= 0:
+                panel.combo_mace_head.setCurrentIndex(panel.combo_mace_head.findData(head))
+        finally:
+            self._restoring_mol_settings = False
 
     def _save_mol_builder_settings(self, qs: Any) -> None:
         qs.setValue(WORKER_PYTHON_KEY, self._mol_worker_python)
+        qs.setValue(MACE_MODELS_KEY, json.dumps(self._mace_models[:MAX_SAVED_MACE_MODELS]))
+        if self.mol_builder_panel is not None:
+            qs.setValue(MACE_SELECTION_KEY, json.dumps(self.mol_builder_panel.mace_options()))
 
     # -- background tasks --
 
@@ -744,11 +957,13 @@ class MolBuilderControllerMixin:
             self._finish_smiles(state, result)
         elif task == "probe":
             self._finish_worker_probe(result)
+        elif task == "inspect":
+            self._finish_mace_inspect(result)
 
     def _cancel_mol_worker(self, *, silent: bool = False, keep_probe: bool = False) -> bool:
         """Stop the running worker request (its late reply is ignored); True when one was running."""
         state = getattr(self, "_mol_task", None)
-        if state is None or (keep_probe and state["task"] == "probe"):
+        if state is None or (keep_probe and state["task"] in _DOC_FREE_TASKS):
             return False
         if self._mol_cancel_event is not None:
             self._mol_cancel_event.set()
@@ -770,7 +985,7 @@ class MolBuilderControllerMixin:
             {"id": "mol_fragments", "label": "Molecular Builder: Fragment Library", "category": "Edit", "shortcut": "", "keywords": "molecule fragment adsorbate graft place electrolyte functional group library", "callback": lambda: self.reveal_molecular_builder("search")},
             {"id": "mol_cap_h", "label": "Molecular Builder: Cap Hydrogens (Preview)", "category": "Edit", "shortcut": "", "keywords": "cap hydrogen saturate valence add h passivate", "callback": lambda: self.preview_cap_hydrogens()},
             {"id": "mol_declash", "label": "Molecular Builder: Quick Declash", "category": "Edit", "shortcut": "", "keywords": "declash clean overlap clash push apart", "callback": lambda: self.run_mol_relax({"backend": "declash"})},
-            {"id": "mol_relax", "label": "Molecular Builder: Quick Relax", "category": "Edit", "shortcut": "", "keywords": "relax optimize geometry mlip mace chgnet rdkit mmff uff emt", "callback": lambda: self.run_mol_relax()},
+            {"id": "mol_relax", "label": "Molecular Builder: Quick Relax", "category": "Edit", "shortcut": "", "keywords": "relax optimize geometry mlip mace fine-tuned rdkit mmff uff emt", "callback": lambda: self.run_mol_relax()},
             {"id": "mol_smiles", "label": "Molecular Builder: SMILES to 3D", "category": "Edit", "shortcut": "", "keywords": "smiles rdkit 3d embed molecule build", "callback": lambda: self.reveal_molecular_builder("smiles")},
         ]
 

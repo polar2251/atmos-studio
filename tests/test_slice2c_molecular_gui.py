@@ -768,9 +768,9 @@ class TestSlice2CMolecularGUI(unittest.TestCase):
         self.app.processEvents()
         if not bool(getattr(win, "_inspector_open", True)):
             win.toggle_inspector(animate=False)
-        win.tabs.setCurrentWidget(win.structure_scroll)
+        scroll = win.reveal_module("mol_builder")
         self.app.processEvents()
-        scroll = win.structure_scroll
+        self.assertIsNotNone(scroll)
         self.assertFalse(win.sec_mol_builder.is_expanded())
         self.assertLessEqual(scroll.widget().minimumSizeHint().width(), scroll.viewport().width())
         win.reveal_molecular_builder()

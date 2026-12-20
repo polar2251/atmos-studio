@@ -115,6 +115,29 @@ from atmos_studio.core import (
 from atmos_studio.qt_gui.pipeline_panel import PipelineStackPanel
 from atmos_studio.qt_gui.agent_split_controller import VISION_MODE_ITEMS
 from atmos_studio.qt_gui.document_tabs import MAX_OPEN_DOCS
+from atmos_studio.qt_gui.inspector_modules import (
+    BUILTIN_PRESETS,
+    BUILTIN_PRESET_BY_KEY,
+    DEFAULT_PRESET_KEY,
+    DeckConfig,
+    InspectorLayoutState,
+    MAX_CUSTOM_DECKS,
+    MODULE_BY_KEY,
+    MODULE_CATALOG,
+    ModuleManagerPopover,
+    PresetSpec,
+    TOP_BAR_ADD_DECK_ID,
+    TOP_BAR_DECK_IDS,
+    TOP_BAR_VIEW_ID,
+    TOP_BAR_VISITOR_ID,
+    VisitorHeaderBar,
+    load_custom_presets,
+    load_inspector_layout,
+    module_choices_for_deck,
+    resolve_feature_module,
+    save_custom_presets,
+    save_inspector_layout,
+)
 from atmos_studio.qt_gui.gl_viewport import (
     AtomicGLViewport,
     draw_checkerboard,
@@ -169,28 +192,19 @@ def _win_attr(name: str, default: Any) -> Any:
 
 N_WELCOME_FRAMES = 48
 
-# Scientific Inspector lenses in QTabWidget page order (the index of each lens is its position here).
-LENS_KEYS: tuple[str, ...] = ("display", "structure", "analyze", "studio")
-# Back-compat export: the inspector pages *are* the lenses.
-TAB_KEYS: tuple[str, ...] = LENS_KEYS
-TOP_BAR_TAB_KEYS: tuple[str, ...] = LENS_KEYS
+# Inspector QTabWidget pages in fixed index order:
+# 0: View (core), 1: Custom Module Tab 1, 2: Custom Module Tab 2, 3: Temporary Visitor slot.
+PAGE_KEYS: tuple[str, ...] = ("view", "deck_1", "deck_2", "visitor")
+LENS_KEYS: tuple[str, ...] = PAGE_KEYS
+TAB_KEYS: tuple[str, ...] = PAGE_KEYS
+TOP_BAR_TAB_KEYS: tuple[str, ...] = ("view",)
 # The Studio Agent is an independent panel, not an inspector page; tab-style requests for it open that panel.
 AGENT_PANEL_KEY = "agent"
 TAB_KEY_ALIASES: dict[str, str] = {
-    "view": "display",
-    "appearance": "display",
-    "dev": "display",
-    "examples": "display",
-    "topology": "structure",
-    "boundary": "structure",
-    "pbc": "structure",
-    "selection": "analyze",
-    "select": "analyze",
-    "pipeline": "analyze",
-    "lighting": "studio",
-    "scene": "studio",
-    "render": "studio",
-    "export": "studio",
+    "display": "view",
+    "appearance": "view",
+    "dev": "view",
+    "examples": "view",
     "ai": AGENT_PANEL_KEY,
     "assist": AGENT_PANEL_KEY,
 }
@@ -199,18 +213,18 @@ AGENT_DOCK_WIDE_MIN_WIDTH = 1440
 
 
 def normalize_tab_key(name: Any) -> str:
-    """Map a lens key, legacy tab alias, or page index to a ``LENS_KEYS`` entry (fallback ``"display"``).
+    """Map a page key, legacy alias, or page index to a ``PAGE_KEYS`` entry (fallback ``"view"``).
 
     Agent requests (``"agent"``, ``"ai"``, ``"assist"``) return ``AGENT_PANEL_KEY`` because the
     Studio Agent lives in its own panel rather than on an inspector page.
     """
     if isinstance(name, int) and not isinstance(name, bool):
-        return LENS_KEYS[name] if 0 <= name < len(LENS_KEYS) else "display"
+        return PAGE_KEYS[name] if 0 <= name < len(PAGE_KEYS) else "view"
     key = str(name or "").strip().lower()
     key = TAB_KEY_ALIASES.get(key, key)
-    if key == AGENT_PANEL_KEY or key in LENS_KEYS:
+    if key == AGENT_PANEL_KEY or key in PAGE_KEYS:
         return key
-    return "display"
+    return "view"
 
 
 _PAIR_CUTOFF_RE = re.compile(r"^\s*([A-Za-z]{1,3})\s*-\s*([A-Za-z]{1,3})\s*:\s*(.+?)\s*$")
@@ -2675,17 +2689,27 @@ class UiBuildersMixin:
 
         tb_layout.addStretch(1)
 
-        # Centered segmented lens switcher (Display / Structure / Analyze / Studio)
-        nav_meta = {
-            "display": ("Display", "Representation, visible components, overlays, material finish & 3D vectors"),
-            "structure": ("Structure", "Display boundary & PBC, bonding topology rules, isosurfaces & structure export"),
-            "analyze": ("Analyze", "Structure findings, pipeline steps, color by property, selection & annotations"),
-            "studio": ("Studio", "Key light, depth fog, bokeh, atom light emitters, camera shots & render export"),
-        }
-        nav_specs = [(self.tab_index(k), *nav_meta[k]) for k in TOP_BAR_TAB_KEYS]
-        self.top_mode_bar = TopModeBar(nav_specs, tb)
+        # Centered modular inspector switcher (View + 0..2 custom module tabs + '+' + preset manager)
+        self._inspector_layout = InspectorLayoutState()
+        self._custom_inspector_presets: list[PresetSpec] = []
+        self._visitor_module: str | None = None
+        self._module_manager_popover: ModuleManagerPopover | None = None
+        self.top_mode_bar = TopModeBar(
+            [(TOP_BAR_VIEW_ID, "View", "Core representation, overlays, boundary & quick selection")],
+            tb,
+        )
         self.top_mode_bar.mode_clicked.connect(self._on_nav_mode_clicked)
+        self.top_mode_bar.context_menu_requested.connect(self._on_top_mode_context_menu)
         tb_layout.addWidget(self.top_mode_bar)
+
+        self.btn_inspector_presets = VectorIconButton(
+            "modules",
+            "Inspector module tabs & workspace presets",
+            size=30,
+            parent=tb,
+        )
+        self.btn_inspector_presets.clicked.connect(self._show_module_manager_popover)
+        tb_layout.addWidget(self.btn_inspector_presets)
 
         tb_layout.addStretch(1)
 
@@ -3191,22 +3215,44 @@ class UiBuildersMixin:
         self.lammps_row_widget.hide()
         sb_layout.addWidget(self.lammps_row_widget)
 
-        # Stacked lens pages (QTabWidget with hidden tabBar — driven by the centered top-bar lens switcher).
-        # Pages are added in LENS_KEYS order so tab_index()/active_tab_key() stay in sync with the widget.
+        # Stacked inspector pages (QTabWidget with hidden tabBar — driven by the centered TopModeBar).
+        # Fixed 4-page layout: 0 = View (core), 1 = Deck 1, 2 = Deck 2, 3 = temporary Visitor slot.
+        # All 9 optional modules are built once inside a hidden parking widget and reparented on demand.
+        self._module_parking = QWidget(self.sidebar)
+        self._module_parking.hide()
+        self._module_parking_layout = QVBoxLayout(self._module_parking)
+        self._module_parking_layout.setContentsMargins(0, 0, 0, 0)
+        self._module_parking_layout.setSpacing(0)
+
         self.tabs = QTabWidget()
-        lens_pages = {
-            "display": (self._build_display_lens, "Display"),
-            "structure": (self._build_structure_lens, "Structure"),
-            "analyze": (self._build_analyze_lens, "Analyze"),
-            "studio": (self._build_studio_lens, "Studio"),
-        }
-        for lens_key in LENS_KEYS:
-            page_builder, page_title = lens_pages[lens_key]
-            self.tabs.addTab(page_builder(), page_title)
+        self.view_scroll = self._build_view_page()
+        self._module_widgets = self._build_all_inspector_modules()
+        for mod_widget in self._module_widgets.values():
+            mod_widget.hide()
+            self._module_parking_layout.addWidget(mod_widget)
+
+        self.deck_scrolls: list[QScrollArea] = []
+        self._deck_inners: list[QWidget] = []
+        self._deck_layouts: list[QVBoxLayout] = []
+        self._deck_empty_hints: list[QLabel] = []
+        for d_idx in range(MAX_CUSTOM_DECKS):
+            scroll, inner, d_lay, hint = self._build_deck_page(d_idx)
+            self.deck_scrolls.append(scroll)
+            self._deck_inners.append(inner)
+            self._deck_layouts.append(d_lay)
+            self._deck_empty_hints.append(hint)
+
+        self.visitor_scroll, self._visitor_inner, self._visitor_layout, self._visitor_header = self._build_visitor_page()
+
+        self.tabs.addTab(self.view_scroll, "View")
+        self.tabs.addTab(self.deck_scrolls[0], "Module 1")
+        self.tabs.addTab(self.deck_scrolls[1], "Module 2")
+        self.tabs.addTab(self.visitor_scroll, "Temporary")
         self._examples_tab_idx = -1
         self.tabs.tabBar().hide()
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
         sb_layout.addWidget(self.tabs, 1)
+        self._apply_inspector_layout(persist=False)
 
         # ---- Independent Studio Agent panel (Ctrl+L): docks beside the inspector on wide windows ----
         self.agent_dock = QFrame(workspace)
@@ -3622,7 +3668,7 @@ class UiBuildersMixin:
             return
         self._review_active = False
         self.review_strip.hide()
-        sel_tab_open = bool(self._inspector_open and self.is_tab_active("analyze"))
+        sel_tab_open = bool(self._inspector_open and self.tabs.currentIndex() == TOP_BAR_VIEW_ID)
         if len(self._selected_atoms) > 0 and on_vp and not sel_tab_open:
             self.selection_strip.show()
             if cam_qb is not None:
@@ -3951,33 +3997,63 @@ class UiBuildersMixin:
             self._toggling_inspector = False
 
     def tab_index(self, key: Any) -> int:
-        """Return the ``QTabWidget`` page index of a lens key / legacy alias (or pass-through index).
+        """Return the ``QTabWidget`` page index of a page key, module key, or legacy alias.
 
         The Studio Agent has no inspector page, so agent aliases resolve to ``-1``.
         """
-        lens = normalize_tab_key(key)
-        if lens == AGENT_PANEL_KEY:
+        if isinstance(key, int) and not isinstance(key, bool):
+            return key if 0 <= key < (self.tabs.count() if hasattr(self, "tabs") else len(PAGE_KEYS)) else 0
+        raw = str(key or "").strip().lower()
+        if TAB_KEY_ALIASES.get(raw, raw) == AGENT_PANEL_KEY:
             return -1
-        idx = LENS_KEYS.index(lens)
-        if hasattr(self, "tabs") and self.tabs.count() > 0:
-            idx = min(idx, self.tabs.count() - 1)
-        return idx
+        if raw in PAGE_KEYS:
+            return PAGE_KEYS.index(raw)
+        mod = resolve_feature_module(raw)
+        if mod == "view":
+            return TOP_BAR_VIEW_ID
+        state = getattr(self, "_inspector_layout", None)
+        if state is not None:
+            d_idx = state.deck_index_of(mod)
+            if d_idx is not None:
+                return TOP_BAR_DECK_IDS[d_idx]
+        if getattr(self, "_visitor_module", None) == mod:
+            return TOP_BAR_VISITOR_ID
+        return TOP_BAR_VIEW_ID
 
     def active_tab_key(self) -> str:
-        """Return the ``LENS_KEYS`` entry of the current inspector lens (independent of the Agent panel)."""
+        """Return the active ``PAGE_KEYS`` entry (``view``, ``deck_1``, ``deck_2``, or ``visitor``)."""
         if not hasattr(self, "tabs"):
-            return "display"
+            return "view"
         return normalize_tab_key(self.tabs.currentIndex())
 
+    def is_module_visible(self, module_key: str) -> bool:
+        """True when *module_key* (or ``'view'``) sits on the currently selected inspector page."""
+        if not hasattr(self, "tabs"):
+            return False
+        cur = self.tabs.currentIndex()
+        mod = resolve_feature_module(module_key)
+        if mod == "view":
+            return cur == TOP_BAR_VIEW_ID
+        state = getattr(self, "_inspector_layout", None)
+        if state is not None and cur in TOP_BAR_DECK_IDS:
+            d_idx = TOP_BAR_DECK_IDS.index(cur)
+            if d_idx < len(state.decks) and mod in state.decks[d_idx].modules:
+                return True
+        return cur == TOP_BAR_VISITOR_ID and getattr(self, "_visitor_module", None) == mod
+
     def is_tab_active(self, key: str) -> bool:
-        """True when *key* names the current lens, or (for agent aliases) when the Agent panel is open."""
-        lens = normalize_tab_key(key)
-        if lens == AGENT_PANEL_KEY:
+        """True when *key* names the active page/module, or (for agent aliases) when Agent is open."""
+        raw = str(key or "").strip().lower()
+        if TAB_KEY_ALIASES.get(raw, raw) == AGENT_PANEL_KEY:
             return self.is_agent_panel_open()
-        return hasattr(self, "tabs") and self.active_tab_key() == lens
+        if not hasattr(self, "tabs"):
+            return False
+        if raw in PAGE_KEYS:
+            return self.active_tab_key() == raw
+        return self.is_module_visible(raw)
 
     def set_active_tab(self, key: Any) -> None:
-        """Open the inspector on a lens; agent aliases open the independent Studio Agent panel instead."""
+        """Open the inspector on a page or module; agent aliases open the independent Studio Agent."""
         self.switch_tab(key)
 
     def open_inspector_tab(self, key: Any) -> None:
@@ -3985,19 +4061,406 @@ class UiBuildersMixin:
         self.switch_tab(key)
 
     def _on_nav_mode_clicked(self, tab: Any) -> None:
-        """Open the inspector on *tab* (lens key, alias, or page index from ``TopModeBar``)."""
-        key = normalize_tab_key(tab)
-        if key == AGENT_PANEL_KEY:
-            self.toggle_agent_panel(True)
+        """Handle clicks on ``TopModeBar`` segments (View, Deck 1/2, Visitor, or '+' add tab)."""
+        if isinstance(tab, int) and not isinstance(tab, bool):
+            if tab == TOP_BAR_ADD_DECK_ID:
+                self.add_inspector_deck()
+                return
+            if not self._inspector_open:
+                self.toggle_inspector(True, animate=True)
+            prev_idx = self.tabs.currentIndex()
+            if 0 <= tab < self.tabs.count():
+                self.tabs.setCurrentIndex(tab)
+            if prev_idx == tab:
+                self._sync_favorite_toolbar_states()
+                self._sync_top_nav_pills()
+                self._sync_bottom_pills()
             return
-        if not self._inspector_open:
-            self.toggle_inspector(True, animate=True)
-        prev_key = self.active_tab_key()
-        self.tabs.setCurrentIndex(self.tab_index(key))
-        if prev_key == key:
-            self._sync_favorite_toolbar_states()
-            self._sync_top_nav_pills()
-            self._sync_bottom_pills()
+        self.switch_tab(tab)
+
+    def _on_top_mode_context_menu(self, seg_id: int, global_pos: Any) -> None:
+        """Right-click menu on custom deck tabs or the temporary Visitor tab."""
+        if seg_id in TOP_BAR_DECK_IDS:
+            deck_idx = TOP_BAR_DECK_IDS.index(seg_id)
+            if deck_idx >= len(self._inspector_layout.decks):
+                return
+            menu = QMenu(self)
+            menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+            deck = self._inspector_layout.decks[deck_idx]
+            menu.addAction("Rename Tab…", lambda i=deck_idx: self._prompt_rename_deck(i))
+            add_sub = menu.addMenu("Add Module")
+            unmounted, elsewhere = module_choices_for_deck(self._inspector_layout, deck_idx)
+            for spec in unmounted:
+                add_sub.addAction(spec.title, lambda i=deck_idx, k=spec.key: self.add_inspector_module(i, k))
+            if elsewhere:
+                if unmounted:
+                    add_sub.addSeparator()
+                for spec, owner_name in elsewhere:
+                    add_sub.addAction(
+                        f"{spec.title} (move from {owner_name})",
+                        lambda i=deck_idx, k=spec.key: self.add_inspector_module(i, k),
+                    )
+            menu.addSeparator()
+            menu.addAction("Manage Modules & Presets…", self._show_module_manager_popover)
+            menu.addAction(f"Close '{deck.name}' Tab", lambda i=deck_idx: self.remove_inspector_deck(i))
+            menu.exec(global_pos)
+        elif seg_id == TOP_BAR_VISITOR_ID and self._visitor_module is not None:
+            menu = QMenu(self)
+            menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+            for d_idx, deck in enumerate(self._inspector_layout.decks):
+                menu.addAction(f"Pin to {deck.name}", lambda i=d_idx: self.pin_visitor_module(i))
+            if self._inspector_layout.can_add_deck():
+                menu.addAction("+ Pin as New Tab", lambda: self.pin_visitor_module(-1))
+            menu.addSeparator()
+            menu.addAction("Close Temporary Tab", self.close_visitor_module)
+            menu.exec(global_pos)
+        elif seg_id == TOP_BAR_VIEW_ID:
+            menu = QMenu(self)
+            menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+            menu.addAction("Manage Modules & Presets…", self._show_module_manager_popover)
+            menu.exec(global_pos)
+
+    # ---- Modular Inspector Layout & Presets ----
+
+    def _restore_inspector_layout_settings(self, qs: Any) -> None:
+        self._custom_inspector_presets = load_custom_presets(qs)
+        self._inspector_layout = load_inspector_layout(qs)
+        self._apply_inspector_layout(persist=False)
+
+    def _save_inspector_layout_settings(self, qs: Any) -> None:
+        if hasattr(self, "_inspector_layout"):
+            save_inspector_layout(qs, self._inspector_layout)
+        if hasattr(self, "_custom_inspector_presets"):
+            save_custom_presets(qs, self._custom_inspector_presets)
+
+    def _clear_layout_widgets_to_parking(self, layout: QVBoxLayout, *, keep: set[QWidget]) -> None:
+        for idx in range(layout.count() - 1, -1, -1):
+            item = layout.itemAt(idx)
+            w = item.widget() if item is not None else None
+            if w is not None and w not in keep:
+                layout.takeAt(idx)
+                w.hide()
+                self._module_parking_layout.addWidget(w)
+
+    def _apply_inspector_layout(self, *, persist: bool = True) -> None:
+        if not hasattr(self, "_module_widgets") or not hasattr(self, "tabs"):
+            return
+        state = self._inspector_layout
+        # 1. Return all mountable modules to the hidden parking widget (never setParent(None)).
+        for d_idx, d_lay in enumerate(self._deck_layouts):
+            keep_set = {self._deck_empty_hints[d_idx], self._deck_footers[d_idx]}
+            self._clear_layout_widgets_to_parking(d_lay, keep=keep_set)
+        self._clear_layout_widgets_to_parking(self._visitor_layout, keep={self._visitor_header})
+
+        # 2. Mount modules into active custom decks (0..2).
+        for d_idx in range(MAX_CUSTOM_DECKS):
+            d_lay = self._deck_layouts[d_idx]
+            hint = self._deck_empty_hints[d_idx]
+            if d_idx < len(state.decks):
+                deck = state.decks[d_idx]
+                self.tabs.setTabText(TOP_BAR_DECK_IDS[d_idx], deck.name)
+                insert_pos = 0
+                for mod_key in deck.modules:
+                    w = self._module_widgets.get(mod_key)
+                    if w is not None:
+                        self._module_parking_layout.removeWidget(w)
+                        d_lay.insertWidget(insert_pos, w)
+                        w.show()
+                        insert_pos += 1
+                hint.setVisible(insert_pos == 0)
+            else:
+                self.tabs.setTabText(TOP_BAR_DECK_IDS[d_idx], f"Module {d_idx + 1}")
+                hint.setVisible(True)
+            self._deck_inners[d_idx].adjustSize()
+
+        # 3. Visitor slot: clear automatically if now mounted in a real deck.
+        if self._visitor_module is not None and state.deck_index_of(self._visitor_module) is not None:
+            self._visitor_module = None
+        if self._visitor_module is not None:
+            spec = MODULE_BY_KEY.get(self._visitor_module)
+            w = self._module_widgets.get(self._visitor_module)
+            if spec is not None and w is not None:
+                self._module_parking_layout.removeWidget(w)
+                self._visitor_layout.insertWidget(1, w)
+                w.show()
+                self._visitor_header.configure(
+                    spec.title,
+                    [d.name for d in state.decks],
+                    state.can_add_deck(),
+                )
+                self.tabs.setTabText(TOP_BAR_VISITOR_ID, spec.title)
+                self._visitor_inner.adjustSize()
+            else:
+                self._visitor_module = None
+
+        # 4. Sync TopModeBar segments: [ View | Deck 1 | Deck 2 | (Visitor) | + ]
+        nav_items: list[tuple[int, str, str]] = [
+            (TOP_BAR_VIEW_ID, "View", "Core representation, overlays, boundary & quick selection"),
+        ]
+        for d_idx, deck in enumerate(state.decks):
+            mod_names = ", ".join(MODULE_BY_KEY[m].title for m in deck.modules if m in MODULE_BY_KEY) or "Empty module tab"
+            nav_items.append((TOP_BAR_DECK_IDS[d_idx], deck.name, f"{deck.name}: {mod_names} (right-click to edit)"))
+        ghost_ids: set[int] = set()
+        if self._visitor_module is not None and self._visitor_module in MODULE_BY_KEY:
+            v_spec = MODULE_BY_KEY[self._visitor_module]
+            nav_items.append((TOP_BAR_VISITOR_ID, v_spec.title, f"Temporary · {v_spec.title} (click Pin or × to close)"))
+            ghost_ids.add(TOP_BAR_VISITOR_ID)
+        action_ids: set[int] = set()
+        if state.can_add_deck():
+            nav_items.append((TOP_BAR_ADD_DECK_ID, "+", "Add a custom module tab (up to 2)"))
+            action_ids.add(TOP_BAR_ADD_DECK_ID)
+        if hasattr(self, "top_mode_bar"):
+            self.top_mode_bar.set_items(nav_items, ghost_ids=ghost_ids, action_ids=action_ids)
+
+        # 5. Keep current page valid (never stay on a removed deck or closed visitor).
+        cur = self.tabs.currentIndex()
+        valid_pages = {TOP_BAR_VIEW_ID} | {TOP_BAR_DECK_IDS[i] for i in range(len(state.decks))}
+        if self._visitor_module is not None:
+            valid_pages.add(TOP_BAR_VISITOR_ID)
+        if cur not in valid_pages:
+            self.tabs.setCurrentIndex(TOP_BAR_VIEW_ID)
+
+        self._sync_top_nav_pills()
+        self._sync_bottom_pills()
+        if self.is_module_visible("structure_edit") and getattr(self, "_structure_cache", None) is not None and hasattr(self, "_refresh_atom_list"):
+            self._refresh_atom_list()
+        if persist and hasattr(self, "_save_qsettings"):
+            self._save_qsettings()
+
+    def apply_inspector_preset(self, preset_key: str, *, persist: bool = True) -> bool:
+        ok = self._inspector_layout.apply_preset(preset_key, self._custom_inspector_presets)
+        if not ok:
+            return False
+        self._visitor_module = None
+        self._apply_inspector_layout(persist=persist)
+        spec = BUILTIN_PRESET_BY_KEY.get(preset_key) or next(
+            (p for p in self._custom_inspector_presets if p.key == preset_key), None
+        )
+        if spec is not None and hasattr(self, "_flash_status"):
+            self._flash_status(f"Workspace preset: {spec.title}", 2000)
+        return True
+
+    def save_custom_inspector_preset(self, title: str) -> PresetSpec | None:
+        cleaned = " ".join(str(title or "").split()).strip()[:28]
+        if not cleaned:
+            return None
+        # Update in-place if the exact title already exists; otherwise build a unique Unicode-safe key.
+        existing_same = next((p for p in self._custom_inspector_presets if p.title.casefold() == cleaned.casefold()), None)
+        if existing_same is not None:
+            key = existing_same.key
+        else:
+            slug = re.sub(r"\W+", "_", cleaned.lower()).strip("_") or "preset"
+            taken = {p.key for p in self._custom_inspector_presets}
+            key = f"user:{slug}"
+            n = 2
+            while key in taken:
+                key = f"user:{slug}_{n}"
+                n += 1
+        existing = [p for p in self._custom_inspector_presets if p.key != key]
+        spec = PresetSpec(
+            key=key,
+            title=cleaned,
+            summary="Custom workspace preset",
+            decks=self._inspector_layout.decks,
+            builtin=False,
+        )
+        self._custom_inspector_presets = existing + [spec]
+        self._inspector_layout.preset = spec.key
+        self._apply_inspector_layout(persist=True)
+        if hasattr(self, "_flash_status"):
+            self._flash_status(f"Saved preset '{cleaned}'", 2200)
+        return spec
+
+    def delete_custom_inspector_preset(self, preset_key: str) -> bool:
+        before = len(self._custom_inspector_presets)
+        self._custom_inspector_presets = [p for p in self._custom_inspector_presets if p.key != preset_key]
+        if len(self._custom_inspector_presets) == before:
+            return False
+        if self._inspector_layout.preset == preset_key:
+            self._inspector_layout.preset = "custom" if self._inspector_layout.decks else DEFAULT_PRESET_KEY
+        self._apply_inspector_layout(persist=True)
+        return True
+
+    def add_inspector_deck(self, name: str | None = None, modules: Sequence[str] = (), *, switch: bool = True) -> int | None:
+        idx = self._inspector_layout.add_deck(name=name, modules=modules)
+        if idx is None:
+            if hasattr(self, "_flash_status"):
+                self._flash_status(f"Maximum {MAX_CUSTOM_DECKS} custom module tabs reached", 2400)
+            return None
+        self._apply_inspector_layout(persist=True)
+        if switch:
+            if not self._inspector_open:
+                self.toggle_inspector(True, animate=True)
+            self.tabs.setCurrentIndex(TOP_BAR_DECK_IDS[idx])
+        return idx
+
+    def remove_inspector_deck(self, deck_idx: int) -> bool:
+        if not self._inspector_layout.remove_deck(deck_idx):
+            return False
+        self._apply_inspector_layout(persist=True)
+        return True
+
+    def rename_inspector_deck(self, deck_idx: int, name: str) -> bool:
+        if not self._inspector_layout.rename_deck(deck_idx, name):
+            return False
+        self._apply_inspector_layout(persist=True)
+        return True
+
+    def _prompt_rename_deck(self, deck_idx: int) -> None:
+        if not (0 <= deck_idx < len(self._inspector_layout.decks)):
+            return
+        cur = self._inspector_layout.decks[deck_idx].name
+        from PySide6.QtWidgets import QInputDialog
+
+        text, ok = QInputDialog.getText(self, "Rename Module Tab", "Tab name:", text=cur)
+        if ok and text.strip():
+            self.rename_inspector_deck(deck_idx, text.strip())
+
+    def add_inspector_module(self, deck_idx: int, module_key: str) -> bool:
+        changed, moved_from = self._inspector_layout.add_module(deck_idx, module_key)
+        if not changed:
+            return False
+        self._apply_inspector_layout(persist=True)
+        spec = MODULE_BY_KEY.get(module_key)
+        if moved_from is not None and spec is not None and hasattr(self, "_flash_status"):
+            dst_name = self._inspector_layout.decks[deck_idx].name
+            self._flash_status(f"Moved '{spec.title}' to {dst_name}", 2200)
+        return True
+
+    def remove_inspector_module(self, deck_idx: int, module_key: str) -> bool:
+        if not self._inspector_layout.remove_module(deck_idx, module_key):
+            return False
+        self._apply_inspector_layout(persist=True)
+        return True
+
+    def move_inspector_module(self, deck_idx: int, module_key: str, delta: int) -> bool:
+        if not self._inspector_layout.move_module(deck_idx, module_key, delta):
+            return False
+        self._apply_inspector_layout(persist=True)
+        return True
+
+    def close_visitor_module(self) -> None:
+        if self._visitor_module is None:
+            return
+        self._visitor_module = None
+        self._apply_inspector_layout(persist=False)
+
+    def pin_visitor_module(self, target_deck_idx: int) -> bool:
+        mod_key = self._visitor_module
+        if not mod_key or mod_key not in MODULE_BY_KEY:
+            return False
+        spec = MODULE_BY_KEY[mod_key]
+        if target_deck_idx < 0:
+            new_idx = self.add_inspector_deck(name=spec.title, modules=(mod_key,), switch=True)
+            return new_idx is not None
+        ok = self.add_inspector_module(target_deck_idx, mod_key)
+        if ok:
+            self.tabs.setCurrentIndex(TOP_BAR_DECK_IDS[target_deck_idx])
+        return ok
+
+    def reveal_module(self, module_key: str, *, section: QWidget | None = None) -> QScrollArea | None:
+        """Open the inspector on *module_key*, mounting it in the temporary Visitor slot if unmounted."""
+        mod = resolve_feature_module(module_key)
+        if not self._inspector_open and hasattr(self, "toggle_inspector"):
+            self.toggle_inspector(True, animate=False)
+        if mod == "view":
+            self.tabs.setCurrentIndex(TOP_BAR_VIEW_ID)
+            target_scroll = self.view_scroll
+            target_widget = section
+        else:
+            d_idx = self._inspector_layout.deck_index_of(mod)
+            if d_idx is not None:
+                self.tabs.setCurrentIndex(TOP_BAR_DECK_IDS[d_idx])
+                target_scroll = self.deck_scrolls[d_idx]
+            else:
+                self._visitor_module = mod
+                self._apply_inspector_layout(persist=False)
+                self.tabs.setCurrentIndex(TOP_BAR_VISITOR_ID)
+                target_scroll = self.visitor_scroll
+            target_widget = section or self._module_widgets.get(mod)
+        if section is not None and hasattr(section, "set_expanded"):
+            section.set_expanded(True, animate=False)
+        if target_widget is not None:
+            if target_scroll.widget() is not None and target_scroll.widget().layout() is not None:
+                target_scroll.widget().layout().activate()
+            target_scroll.ensureWidgetVisible(target_widget)
+            QTimer.singleShot(
+                0,
+                target_scroll,
+                lambda s=target_scroll, w=target_widget: s.ensureWidgetVisible(w),
+            )
+        self._sync_top_nav_pills()
+        self._sync_bottom_pills()
+        return target_scroll
+
+    def reveal(self, feature_id: str, *, section: QWidget | None = None) -> QScrollArea | None:
+        """Unified feature opener (maps feature/legacy alias -> module or View core)."""
+        return self.reveal_module(resolve_feature_module(feature_id), section=section)
+
+    def _show_module_manager_popover(self) -> None:
+        anchor = getattr(self, "btn_inspector_presets", None) or getattr(self, "top_mode_bar", None)
+        cur_pop = self._module_manager_popover
+        if cur_pop is not None:
+            try:
+                if cur_pop.isVisible():
+                    cur_pop.close()
+                    self._module_manager_popover = None
+                    return
+            except RuntimeError:
+                pass
+            self._module_manager_popover = None
+        pop = ModuleManagerPopover(
+            get_state=lambda: self._inspector_layout,
+            get_custom_presets=lambda: self._custom_inspector_presets,
+            on_apply_preset=lambda k: self.apply_inspector_preset(k),
+            on_save_preset=lambda t: self.save_custom_inspector_preset(t),
+            on_delete_preset=lambda k: self.delete_custom_inspector_preset(k),
+            on_add_deck=lambda: self.add_inspector_deck(),
+            on_remove_deck=lambda i: self.remove_inspector_deck(i),
+            on_rename_deck=lambda i, n: self.rename_inspector_deck(i, n),
+            on_add_module=lambda i, m: self.add_inspector_module(i, m),
+            on_remove_module=lambda i, m: self.remove_inspector_module(i, m),
+            on_move_module=lambda i, m, d: self.move_inspector_module(i, m, d),
+            on_reopen=self._show_module_manager_popover,
+            parent=self,
+        )
+        pop.destroyed.connect(lambda *_a: setattr(self, "_module_manager_popover", None) if self._module_manager_popover is pop else None)
+        self._module_manager_popover = pop
+        if anchor is not None:
+            pt = anchor.mapToGlobal(QPoint(0, anchor.height() + 6))
+            scr = self.screen() or QApplication.primaryScreen()
+            if scr is not None:
+                geo = scr.availableGeometry()
+                x = max(geo.left() + 12, min(pt.x(), geo.right() - pop.width() - 12))
+                y = max(geo.top() + 12, min(pt.y(), geo.bottom() - pop.sizeHint().height() - 12))
+            else:
+                x, y = pt.x(), pt.y()
+            pop.move(x, y)
+        pop.show()
+
+    def _show_add_module_menu(self, deck_idx: int, anchor: QWidget | None = None) -> None:
+        if not (0 <= deck_idx < len(self._inspector_layout.decks)):
+            return
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        unmounted, elsewhere = module_choices_for_deck(self._inspector_layout, deck_idx)
+        for spec in unmounted:
+            act = menu.addAction(f"{spec.title}  —  {spec.category}")
+            act.setToolTip(spec.summary)
+            act.triggered.connect(lambda _c=False, i=deck_idx, k=spec.key: self.add_inspector_module(i, k))
+        if elsewhere:
+            if unmounted:
+                menu.addSeparator()
+            for spec, owner_name in elsewhere:
+                act = menu.addAction(f"{spec.title}  (move from {owner_name})")
+                act.triggered.connect(lambda _c=False, i=deck_idx, k=spec.key: self.add_inspector_module(i, k))
+        if not unmounted and not elsewhere:
+            empty_act = menu.addAction("All modules are already in this tab")
+            empty_act.setEnabled(False)
+        if anchor is not None:
+            menu.exec(anchor.mapToGlobal(QPoint(0, anchor.height() + 4)))
+        else:
+            menu.exec(self.cursor().pos())
 
     # ---- Independent Studio Agent panel ----
 
@@ -4113,7 +4576,7 @@ class UiBuildersMixin:
             return
         cur_idx = self.tabs.currentIndex()
         self.top_mode_bar.set_active_tab(cur_idx, self._inspector_open)
-        render_open = bool(self._inspector_open and self.is_tab_active("studio"))
+        render_open = bool(self._inspector_open and self.is_module_visible("studio_render"))
         if hasattr(self, "btn_render_menu") and self.btn_render_menu.isCheckable():
             self.btn_render_menu.blockSignals(True)
             self.btn_render_menu.setChecked(render_open)
@@ -4192,6 +4655,7 @@ class UiBuildersMixin:
 
         custom_list: list[Any] = [
             getattr(self, "top_mode_bar", None),
+            getattr(self, "btn_inspector_presets", None),
             getattr(self, "btn_open", None),
             getattr(self, "doc_tab_strip", None),
             getattr(self, "backdrop_dots", None),
@@ -4244,12 +4708,69 @@ class UiBuildersMixin:
             self._scalable_widgets.append(widget)
         return widget
 
-    def _build_display_lens(self) -> QScrollArea:
-        """Display lens: how the structure is drawn (representation, components, overlays, finish, cutaway, vectors)."""
+    def _make_module_container(self, module_key: str) -> tuple[QWidget, QVBoxLayout]:
+        box = QWidget()
+        box.setObjectName(f"InspectorModule_{module_key}")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 2)
+        lay.setSpacing(10)
+        return box, lay
+
+    def _build_deck_page(self, deck_idx: int) -> tuple[QScrollArea, QWidget, QVBoxLayout, QLabel]:
         inner = QWidget()
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(2, 4, 4, 12)
-        lay.setSpacing(12)
+        lay.setSpacing(10)
+
+        hint = QLabel("Empty module tab — click '+ Add Module' below or choose a Workspace Preset.", inner)
+        hint.setObjectName("MutedLabel")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+
+        footer = QWidget(inner)
+        f_lay = QHBoxLayout(footer)
+        f_lay.setContentsMargins(0, 4, 0, 0)
+        f_lay.setSpacing(6)
+        btn_add = QPushButton("+ Add Module", footer)
+        btn_add.setProperty("compact", "true")
+        btn_add.setMinimumWidth(0)
+        btn_add.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        btn_add.setToolTip("Mount a tool module in this custom tab")
+        btn_add.clicked.connect(lambda _c=False, i=deck_idx, b=btn_add: self._show_add_module_menu(i, b))
+        btn_presets = QPushButton("Presets…", footer)
+        btn_presets.setProperty("ghost", "true")
+        btn_presets.setProperty("compact", "true")
+        btn_presets.setMinimumWidth(0)
+        btn_presets.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        btn_presets.setToolTip("Switch workspace presets or customize module tabs")
+        btn_presets.clicked.connect(self._show_module_manager_popover)
+        f_lay.addWidget(btn_add, 3)
+        f_lay.addWidget(btn_presets, 2)
+        if not hasattr(self, "_deck_footers"):
+            self._deck_footers: list[QWidget] = []
+        self._deck_footers.append(footer)
+        lay.addWidget(footer)
+        lay.addStretch(1)
+        return self._wrap_scroll(inner), inner, lay, hint
+
+    def _build_visitor_page(self) -> tuple[QScrollArea, QWidget, QVBoxLayout, VisitorHeaderBar]:
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(2, 4, 4, 12)
+        lay.setSpacing(10)
+        header = VisitorHeaderBar(inner)
+        header.pin_to_deck_requested.connect(self.pin_visitor_module)
+        header.close_requested.connect(self.close_visitor_module)
+        lay.addWidget(header)
+        lay.addStretch(1)
+        return self._wrap_scroll(inner), inner, lay, header
+
+    def _build_view_page(self) -> QScrollArea:
+        """Core View tab: everyday representation, finish, components/overlays, boundary & quick select."""
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(2, 4, 4, 12)
+        lay.setSpacing(10)
 
         # ---- Element Palette (managed in Settings; hidden backing picker keeps sessions/CLI/AI synced) ----
         self.combo_palette = PaletteSwatchPicker(self)
@@ -4287,30 +4808,6 @@ class UiBuildersMixin:
         scale_row.addWidget(self.lbl_scale)
         lay.addLayout(scale_row)
 
-        lay.addWidget(HairlineDivider())
-
-        # ---- Visible Components & Bonds ----
-        lay.addWidget(self._reg_scale(SectionHeader("Components")))
-        struct_grid = QGridLayout()
-        struct_grid.setHorizontalSpacing(6)
-        struct_grid.setVerticalSpacing(5)
-        self.chk_show_atoms = self._reg_scale(TonalToggleChip("Atoms"))
-        self.chk_show_atoms.setChecked(True)
-        self.chk_show_atoms.toggled.connect(self._on_display_control_changed)
-        self.chk_show_cell = self._reg_scale(TonalToggleChip("Crystal Cell"))
-        self.chk_show_cell.setChecked(True)
-        self.chk_show_cell.toggled.connect(self._on_display_control_changed)
-        self.chk_cell_vectors = self._reg_scale(TonalToggleChip("Lattice (a,b,c)"))
-        self.chk_polyhedra = self._reg_scale(TonalToggleChip("Polyhedra"))
-        self.chk_hbonds = self._reg_scale(TonalToggleChip("H-Bonds"))
-        for chk in (self.chk_cell_vectors, self.chk_polyhedra, self.chk_hbonds):
-            chk.toggled.connect(self._on_display_control_changed)
-        struct_grid.addWidget(self.chk_show_atoms, 0, 0)
-        struct_grid.addWidget(self.chk_show_cell, 0, 1)
-        struct_grid.addWidget(self.chk_cell_vectors, 1, 0)
-        struct_grid.addWidget(self.chk_polyhedra, 1, 1)
-        lay.addLayout(struct_grid)
-
         bond_grid = QGridLayout()
         bond_grid.setHorizontalSpacing(6)
         bond_grid.setVerticalSpacing(5)
@@ -4332,17 +4829,37 @@ class UiBuildersMixin:
         bond_grid.addWidget(self.combo_bonds, 0, 1)
         bond_grid.addWidget(lbl_bc, 1, 0)
         bond_grid.addWidget(self.combo_bond_color, 1, 1)
-        bond_grid.addWidget(self.chk_hbonds, 2, 0, 1, 2)
         bond_grid.setColumnStretch(1, 1)
         lay.addLayout(bond_grid)
 
         lay.addWidget(HairlineDivider())
 
-        # ---- Figure Overlays ----
-        lay.addWidget(self._reg_scale(SectionHeader("Overlays")))
-        ov_grid = QGridLayout()
-        ov_grid.setHorizontalSpacing(6)
-        ov_grid.setVerticalSpacing(5)
+        # ---- Material Finish ----
+        lay.addWidget(self._reg_scale(SectionHeader("Finish")))
+        self.combo_texture = FinishSpherePicker()
+        self.combo_texture.setToolTip("Surface material finish for Cycles render & GL preview")
+        self.combo_texture.currentTextChanged.connect(self._on_display_control_changed)
+        lay.addWidget(self.combo_texture)
+
+        lay.addWidget(HairlineDivider())
+
+        # ---- Components & Overlays (single unified grid, no duplicate toggles) ----
+        lay.addWidget(self._reg_scale(SectionHeader("Components & Overlays")))
+        comp_grid = QGridLayout()
+        comp_grid.setHorizontalSpacing(6)
+        comp_grid.setVerticalSpacing(5)
+        self.chk_show_atoms = self._reg_scale(TonalToggleChip("Atoms"))
+        self.chk_show_atoms.setChecked(True)
+        self.chk_show_atoms.toggled.connect(self._on_display_control_changed)
+        self.chk_show_cell = self._reg_scale(TonalToggleChip("Crystal Cell"))
+        self.chk_show_cell.setChecked(True)
+        self.chk_show_cell.toggled.connect(self._on_display_control_changed)
+        self.chk_cell_vectors = self._reg_scale(TonalToggleChip("Lattice (a,b,c)"))
+        self.chk_polyhedra = self._reg_scale(TonalToggleChip("Polyhedra"))
+        self.chk_hbonds = self._reg_scale(TonalToggleChip("H-Bonds"))
+        for chk in (self.chk_cell_vectors, self.chk_polyhedra, self.chk_hbonds):
+            chk.toggled.connect(self._on_display_control_changed)
+
         self.chk_show_axes = self._reg_scale(TonalToggleChip("Ref Axes"))
         self.chk_show_axes.setChecked(True)
         self.chk_scale_bar = self._reg_scale(TonalToggleChip("Scale Bar (Å)"))
@@ -4356,32 +4873,128 @@ class UiBuildersMixin:
             self.chk_show_legend,
         ):
             chk.toggled.connect(self._on_overlay_toggle_changed)
-        ov_grid.addWidget(self.chk_show_axes, 0, 0)
-        ov_grid.addWidget(self.chk_scale_bar, 0, 1)
-        ov_grid.addWidget(self.chk_show_legend, 1, 0)
-        ov_grid.addWidget(self.chk_labels, 1, 1)
-        lay.addLayout(ov_grid)
+
+        comp_grid.addWidget(self.chk_show_atoms, 0, 0)
+        comp_grid.addWidget(self.chk_show_cell, 0, 1)
+        comp_grid.addWidget(self.chk_cell_vectors, 1, 0)
+        comp_grid.addWidget(self.chk_polyhedra, 1, 1)
+        comp_grid.addWidget(self.chk_hbonds, 2, 0)
+        comp_grid.addWidget(self.chk_show_axes, 2, 1)
+        comp_grid.addWidget(self.chk_scale_bar, 3, 0)
+        comp_grid.addWidget(self.chk_show_legend, 3, 1)
+        comp_grid.addWidget(self.chk_labels, 4, 0, 1, 2)
+        lay.addLayout(comp_grid)
 
         lay.addWidget(HairlineDivider())
 
-        # ---- Material Finish (ATMOS + Classic shaded spheres lit by live Key Light) ----
-        lay.addWidget(self._reg_scale(SectionHeader("Finish")))
-        self.combo_texture = FinishSpherePicker()
-        self.combo_texture.setToolTip("Surface material finish for Cycles render & GL preview")
-        self.combo_texture.currentTextChanged.connect(self._on_display_control_changed)
-        lay.addWidget(self.combo_texture)
+        # ---- Display Boundary & PBC (collapsed by default to keep View one-screen) ----
+        lay.addWidget(self._build_boundary_section())
 
         lay.addWidget(HairlineDivider())
 
-        # ---- Subsystem Toggles ----
+        # ---- Quick Select ----
+        self._build_quick_select_controls(inner, lay)
+
+        lay.addStretch(1)
+        return self._wrap_scroll(inner)
+
+    def _build_all_inspector_modules(self) -> dict[str, QWidget]:
+        """Build all mountable inspector modules once at startup (parked until mounted)."""
+        modules: dict[str, QWidget] = {}
+
+        # 1. Crystallography
+        m_cryst, l_cryst = self._make_module_container("crystallography")
+        l_cryst.addWidget(self._reg_scale(self._build_symmetry_section()))
+        l_cryst.addWidget(self._reg_scale(self._build_lattice_planes_section()))
+        modules["crystallography"] = m_cryst
+
+        # 2. Topology & Polyhedra
+        m_topo, l_topo = self._make_module_container("topology_polyhedra")
+        l_topo.addWidget(self._build_topology_rules_section())
+        poly_row = QHBoxLayout()
+        poly_row.setContentsMargins(2, 0, 2, 0)
+        poly_row.setSpacing(6)
+        lbl_pa = QLabel("Poly Alpha")
+        lbl_pa.setObjectName("MutedLabel")
+        self.slider_poly_alpha = HairlineSlider(Qt.Orientation.Horizontal, default_value=36)
+        self.slider_poly_alpha.setRange(10, 90)
+        self.slider_poly_alpha.setValue(36)
+        self.slider_poly_alpha.valueChanged.connect(self._on_poly_alpha_changed)
+        self.slider_poly_alpha.sliderReleased.connect(self._on_poly_alpha_released)
+        self.lbl_poly_alpha = self._reg_scale(ClickToEditValueLabel("36%"))
+        self.lbl_poly_alpha.setMinimumWidth(40)
+        self.lbl_poly_alpha.value_entered.connect(
+            lambda v: (self.slider_poly_alpha.setValue(max(10, min(90, int(round(v))))), self._on_poly_alpha_released())
+        )
+        self.lbl_poly_alpha.reset_requested.connect(
+            lambda: (self.slider_poly_alpha.setValue(36), self._on_poly_alpha_released())
+        )
+        poly_row.addWidget(lbl_pa)
+        poly_row.addWidget(self.slider_poly_alpha, 1)
+        poly_row.addWidget(self.lbl_poly_alpha)
+        l_topo.addLayout(poly_row)
+        l_topo.addWidget(self._reg_scale(self._build_polyhedra_inspector_section()))
+        modules["topology_polyhedra"] = m_topo
+
+        # 3. Structure Edit
+        m_edit, l_edit = self._make_module_container("structure_edit")
+        self.sec_build_ops = self._reg_scale(CollapsibleSection("Build Operations", expanded=False))
+        self.sec_build_ops.setToolTip("Destructive structure edits (journaled, undoable, saved and exported)")
+        self.sec_build_ops.body_layout.addWidget(self._build_operations_panel())
+        l_edit.addWidget(self.sec_build_ops)
+        l_edit.addWidget(self._build_coordinates_section())
+        self.btn_export_structure = QPushButton("Export Structure...")
+        self.btn_export_structure.setMinimumWidth(0)
+        self.btn_export_structure.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.btn_export_structure.setToolTip("Save the current frame as POSCAR, CIF, EXTXYZ, XYZ or LAMMPS data (Ctrl+Shift+E)")
+        self.btn_export_structure.clicked.connect(self._on_export_structure)
+        l_edit.addWidget(self.btn_export_structure)
+        modules["structure_edit"] = m_edit
+
+        # 4. Molecular Builder
+        m_mol, l_mol = self._make_module_container("mol_builder")
+        l_mol.addWidget(self._reg_scale(self._build_mol_builder_section()))
+        modules["mol_builder"] = m_mol
+
+        # 5. Volumetric
+        m_vol, l_vol = self._make_module_container("volumetric")
+        l_vol.addWidget(self._build_isosurface_section())
+        l_vol.addWidget(self._reg_scale(self._build_volumetric_analysis_section()))
+        modules["volumetric"] = m_vol
+
+        # 6. Pipeline & Properties
+        m_pipe, l_pipe = self._make_module_container("pipeline_properties")
+        self.pipeline_panel = PipelineStackPanel(self.apply_pipeline_action, m_pipe)
+        l_pipe.addWidget(self.pipeline_panel)
+        l_pipe.addWidget(self._build_color_by_section())
+        l_pipe.addWidget(self._build_vectors_section())
+        modules["pipeline_properties"] = m_pipe
+
+        # 7. Annotations & Findings
+        m_ann, l_ann = self._make_module_container("annotations_findings")
+        l_ann.addWidget(self._build_findings_card())
+        l_ann.addWidget(self._build_annotations_section())
+        modules["annotations_findings"] = m_ann
+
+        # 8. Appearance & Overrides
+        m_app, l_app = self._make_module_container("appearance_overrides")
         self.chk_z_depth_fade = self._reg_scale(ToggleSwitch("Z-Depth Fade"))
         self.chk_z_depth_fade.setChecked(False)
         self.chk_z_depth_fade.setToolTip("Apply smooth vertical depth-fade opacity attenuation across slab/cell height")
         self.chk_z_depth_fade.toggled.connect(lambda _c: self._sync_selection_and_alphas(trigger_blender=True))
-        lay.addWidget(self.chk_z_depth_fade)
+        l_app.addWidget(self.chk_z_depth_fade)
+        l_app.addWidget(self._build_cutaway_section())
+        l_app.addWidget(self._build_visibility_fade_section(m_app))
+        l_app.addWidget(self._build_per_atom_section())
+        l_app.addWidget(self._build_atom_lights_section())
+        modules["appearance_overrides"] = m_app
 
-        # ---- Collapsible Accordion Sections (Cutaway & Polyhedra, 3D Vectors) ----
-        self.sec_slicing = self._reg_scale(CollapsibleSection("Cutaway & Polyhedra", expanded=False))
+        # 9. Studio & Render
+        modules["studio_render"] = self._build_studio_module()
+        return modules
+
+    def _build_cutaway_section(self) -> CollapsibleSection:
+        self.sec_slicing = self._reg_scale(CollapsibleSection("Cutaway Slice", expanded=False))
         self.advanced_drawer = self.sec_slicing.body
         adv_l = QGridLayout()
         adv_l.setContentsMargins(0, 0, 0, 0)
@@ -4410,26 +5023,10 @@ class UiBuildersMixin:
         )
         adv_l.addWidget(self.slider_slice_depth, 1, 1)
         adv_l.addWidget(self.lbl_slice_depth, 1, 2)
-
-        adv_l.addWidget(QLabel("Poly Alpha"), 2, 0)
-        self.slider_poly_alpha = HairlineSlider(Qt.Orientation.Horizontal, default_value=36)
-        self.slider_poly_alpha.setRange(10, 90)
-        self.slider_poly_alpha.setValue(36)
-        self.slider_poly_alpha.valueChanged.connect(self._on_poly_alpha_changed)
-        self.slider_poly_alpha.sliderReleased.connect(self._on_poly_alpha_released)
-        self.lbl_poly_alpha = self._reg_scale(ClickToEditValueLabel("36%"))
-        self.lbl_poly_alpha.setMinimumWidth(40)
-        self.lbl_poly_alpha.value_entered.connect(
-            lambda v: (self.slider_poly_alpha.setValue(max(10, min(90, int(round(v))))), self._on_poly_alpha_released())
-        )
-        self.lbl_poly_alpha.reset_requested.connect(
-            lambda: (self.slider_poly_alpha.setValue(36), self._on_poly_alpha_released())
-        )
-        adv_l.addWidget(self.slider_poly_alpha, 2, 1)
-        adv_l.addWidget(self.lbl_poly_alpha, 2, 2)
         self.sec_slicing.body_layout.addLayout(adv_l)
-        lay.addWidget(self.sec_slicing)
+        return self.sec_slicing
 
+    def _build_vectors_section(self) -> CollapsibleSection:
         self.sec_vectors = self._reg_scale(CollapsibleSection("3D Vectors", expanded=False))
         vec_l = QGridLayout()
         vec_l.setContentsMargins(0, 0, 0, 0)
@@ -4593,46 +5190,7 @@ class UiBuildersMixin:
         vec_l.addLayout(vlim_row, 10, 1, 1, 2)
 
         self.sec_vectors.body_layout.addLayout(vec_l)
-        lay.addWidget(self.sec_vectors)
-
-        lay.addStretch(1)
-        self.view_scroll = self._wrap_scroll(inner)
-        return self.view_scroll
-
-    def _build_structure_lens(self) -> QScrollArea:
-        """Structure lens: periodic display boundary, bonding topology rules, volumetric grids & structure export."""
-        inner = QWidget()
-        lay = QVBoxLayout(inner)
-        lay.setContentsMargins(2, 4, 4, 12)
-        lay.setSpacing(12)
-
-        lay.addWidget(self._build_boundary_section())
-        # Crystallography (read-only analysis + display overlays): space group, Wyckoff sites, (hkl) planes
-        lay.addWidget(self._reg_scale(self._build_symmetry_section()))
-        lay.addWidget(self._reg_scale(self._build_lattice_planes_section()))
-        # Destructive L1 edits sit apart from the non-destructive Display Boundary & PBC above
-        lay.addWidget(HairlineDivider())
-        self.sec_build_ops = self._reg_scale(CollapsibleSection("Build Operations", expanded=False))
-        self.sec_build_ops.setToolTip("Destructive structure edits (journaled, undoable, saved and exported)")
-        self.sec_build_ops.body_layout.addWidget(self._build_operations_panel())
-        lay.addWidget(self.sec_build_ops)
-        lay.addWidget(self._reg_scale(self._build_mol_builder_section()))
-        lay.addWidget(HairlineDivider())
-        lay.addWidget(self._build_topology_rules_section())
-        lay.addWidget(self._build_isosurface_section())
-
-        lay.addWidget(HairlineDivider())
-        lay.addWidget(self._reg_scale(SectionHeader("Export")))
-        self.btn_export_structure = QPushButton("Export Structure...")
-        self.btn_export_structure.setMinimumWidth(0)
-        self.btn_export_structure.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.btn_export_structure.setToolTip("Save the current frame as POSCAR, CIF, EXTXYZ, XYZ or LAMMPS data (Ctrl+Shift+E)")
-        self.btn_export_structure.clicked.connect(self._on_export_structure)
-        lay.addWidget(self.btn_export_structure)
-
-        lay.addStretch(1)
-        self.structure_scroll = self._wrap_scroll(inner)
-        return self.structure_scroll
+        return self.sec_vectors
 
     def _build_topology_rules_section(self) -> CollapsibleSection:
         """Bonding topology rules (``BondRules``) shared by bonds, CN, polyhedra and pipeline queries."""
@@ -4901,7 +5459,7 @@ class UiBuildersMixin:
 
     def _build_boundary_section(self) -> CollapsibleSection:
         """Fractional display boundary (supercell replicas), periodic coordinate mode and Z crop."""
-        self.sec_supercell = self._reg_scale(CollapsibleSection("Display Boundary & PBC", expanded=True))
+        self.sec_supercell = self._reg_scale(CollapsibleSection("Display Boundary & PBC", expanded=False))
         sup_l = QGridLayout()
         sup_l.setContentsMargins(0, 0, 0, 0)
         sup_l.setSpacing(6)
@@ -4993,27 +5551,6 @@ class UiBuildersMixin:
         sup_l.addLayout(crop_row, 6, 1, 1, 2)
         self.sec_supercell.body_layout.addLayout(sup_l)
         return self.sec_supercell
-
-    def _build_analyze_lens(self) -> QScrollArea:
-        """Analyze lens: structure findings, pipeline stack, color by property, selection & annotations."""
-        panel = QWidget()
-        lay = QVBoxLayout(panel)
-        lay.setContentsMargins(2, 4, 4, 10)
-        lay.setSpacing(8)
-
-        lay.addWidget(self._build_findings_card())
-        self.pipeline_panel = PipelineStackPanel(self.apply_pipeline_action, panel)
-        lay.addWidget(self.pipeline_panel)
-        lay.addWidget(HairlineDivider())
-        lay.addWidget(self._build_color_by_section())
-        lay.addWidget(HairlineDivider())
-        # Quantitative analysis of the loaded crystal / grid (collapsed; computed only when needed)
-        lay.addWidget(self._reg_scale(self._build_polyhedra_inspector_section()))
-        lay.addWidget(self._reg_scale(self._build_volumetric_analysis_section()))
-        lay.addWidget(HairlineDivider())
-        self._build_selection_tools(panel, lay)
-        self.analyze_scroll = self._wrap_scroll(panel)
-        return self.analyze_scroll
 
     def _build_findings_card(self) -> QFrame:
         """Proactive Structure Findings (local semantic CN / defect / adsorbate scan, no model calls)."""
@@ -5198,10 +5735,9 @@ class UiBuildersMixin:
         lbl.setText(message)
         lbl.setVisible(bool(message))
 
-    def _build_selection_tools(self, panel: QWidget, lay: QVBoxLayout) -> None:
-        """Selection actions, query, coordinates table, fade, annotations and per-atom overrides."""
-        # ---- 1. Selection Actions ----
-        lay.addWidget(self._reg_scale(SectionHeader("Select")))
+    def _build_quick_select_controls(self, panel: QWidget, lay: QVBoxLayout) -> None:
+        """Compact selection controls hosted in the core View tab."""
+        lay.addWidget(self._reg_scale(SectionHeader("Quick Select")))
         btn_row = QHBoxLayout()
         btn_row.setSpacing(4)
         self.btn_sel_all = QPushButton("All")
@@ -5276,19 +5812,18 @@ class UiBuildersMixin:
         # Selection Context Card: Focus / Substitute / Fix-Unfix / Delete (shown with a selection)
         lay.addWidget(self._build_selection_context_card())
 
-        lay.addWidget(HairlineDivider())
-
-        # ---- 2. Coordinates Table ----
-        lay.addWidget(self._reg_scale(SectionHeader("Coordinates")))
+    def _build_coordinates_section(self) -> CollapsibleSection:
+        """Coordinates table hosted in the Structure Edit module."""
+        self.sec_coordinates = self._reg_scale(CollapsibleSection("Coordinates", expanded=True))
         self.seg_atom_coords = self._reg_scale(
             SegmentedControl(
                 [("cartesian", "Cartesian (Å)"), ("fractional", "Fractional (a,b,c)")],
-                parent=panel,
+                parent=self.sec_coordinates,
             )
         )
         self.seg_atom_coords.setToolTip("Switch atom coordinate table between Cartesian (Å) and Fractional (a, b, c) coordinates")
         self.seg_atom_coords.currentTextChanged.connect(self._on_atom_coord_mode_changed)
-        lay.addWidget(self.seg_atom_coords)
+        self.sec_coordinates.body_layout.addWidget(self.seg_atom_coords)
 
         self.atom_list = _AtomListView()
         self.atom_list.setMinimumHeight(148)
@@ -5296,12 +5831,13 @@ class UiBuildersMixin:
         sel_model = self.atom_list.selectionModel()
         if sel_model is not None:
             sel_model.selectionChanged.connect(self._on_atom_list_selection_changed)
-        lay.addWidget(self.atom_list, 1)
+        self.sec_coordinates.body_layout.addWidget(self.atom_list, 1)
+        return self.sec_coordinates
 
-        lay.addWidget(HairlineDivider())
-
-        # ---- 3. Visibility & Fade ----
-        lay.addWidget(self._reg_scale(SectionHeader("Visibility & Fade")))
+    def _build_visibility_fade_section(self, panel: QWidget) -> CollapsibleSection:
+        """Visibility & Fade controls hosted in the Appearance & Overrides module."""
+        self.sec_visibility_fade = self._reg_scale(CollapsibleSection("Visibility & Fade", expanded=True))
+        lay = self.sec_visibility_fade.body_layout
         self.seg_fade_mode = self._reg_scale(
             SegmentedControl(
                 [("off", "Off"), ("selected", "Fade Selected"), ("unselected", "Fade Others")],
@@ -5359,11 +5895,11 @@ class UiBuildersMixin:
         self.lbl_measurement.setWordWrap(True)
         self.lbl_measurement.hide()
         lay.addWidget(self.lbl_measurement)
+        return self.sec_visibility_fade
 
-        lay.addWidget(HairlineDivider())
-
-        # ---- 4. Annotations ----
-        lay.addWidget(self._reg_scale(SectionHeader("Annotations")))
+    def _build_annotations_section(self) -> CollapsibleSection:
+        """Pinned measurement and caption controls hosted in the Annotations & Findings module."""
+        self.sec_annotations = self._reg_scale(CollapsibleSection("Annotations", expanded=True))
         pin_grid = QGridLayout()
         pin_grid.setSpacing(6)
         self.btn_pin_measure = QPushButton("Pin Measure")
@@ -5386,8 +5922,11 @@ class UiBuildersMixin:
             pb.setProperty("compact", "true")
             pb.setMinimumWidth(0)
             pb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        lay.addLayout(pin_grid)
+        self.sec_annotations.body_layout.addLayout(pin_grid)
+        return self.sec_annotations
 
+    def _build_per_atom_section(self) -> CollapsibleSection:
+        """Per-atom visual overrides hosted in the Appearance & Overrides module."""
         self.sec_per_atom = self._reg_scale(CollapsibleSection("Per-Atom Overrides", expanded=False))
         app_atom_card = QFrame()
         app_atom_card.setObjectName("CardGroup")
@@ -5448,7 +5987,7 @@ class UiBuildersMixin:
         self.lbl_atom_appearance.setWordWrap(True)
         aal.addWidget(self.lbl_atom_appearance)
         self.sec_per_atom.body_layout.addWidget(app_atom_card)
-        lay.addWidget(self.sec_per_atom)
+        return self.sec_per_atom
 
     def _build_atom_lights_section(self) -> CollapsibleSection:
         """Atom Light Source section (placed in the Studio lens, below Bokeh)."""
@@ -5526,12 +6065,9 @@ class UiBuildersMixin:
         self.sec_atom_lights.body_layout.addWidget(light_card)
         return self.sec_atom_lights
 
-    def _build_studio_lens(self) -> QScrollArea:
-        """Studio lens: lighting, depth cues, camera optics & saved shots, backdrop and render export."""
-        inner = QWidget()
-        lay = QVBoxLayout(inner)
-        lay.setContentsMargins(2, 4, 4, 8)
-        lay.setSpacing(10)
+    def _build_studio_module(self) -> QWidget:
+        """Studio & Render module: key light, depth fog, camera shots, bokeh, backdrop & Cycles export."""
+        inner, lay = self._make_module_container("studio_render")
 
         # ---- Key Light Hemisphere (Camera-space GL + Cycles AtomicSun) ----
         kl_hdr_row = QHBoxLayout()
@@ -5671,7 +6207,6 @@ class UiBuildersMixin:
         df_blur_row.addWidget(self.lbl_dof_blur)
         self.sec_bokeh.body_layout.addLayout(df_blur_row)
         lay.addWidget(self.sec_bokeh)
-        lay.addWidget(self._build_atom_lights_section())
 
         lay.addWidget(HairlineDivider())
         self._build_render_export_section(inner, lay)
@@ -5680,10 +6215,7 @@ class UiBuildersMixin:
         self.chk_auto_preview.setChecked(True)
         self.chk_auto_preview.setToolTip("Automatically render fast low-res Cycles preview when camera drag stops")
         lay.addWidget(self.chk_auto_preview)
-
-        lay.addStretch(1)
-        self.studio_scroll = self._wrap_scroll(inner)
-        return self.studio_scroll
+        return inner
 
     def _build_render_export_section(self, inner: QWidget, lay: QVBoxLayout) -> None:
         """Backdrop / export background, Cycles output settings and export actions."""
@@ -6226,7 +6758,7 @@ class UiBuildersMixin:
         self._sync_top_nav_pills()
         self._sync_bottom_pills()
         self._animate_tab_fade_in(idx)
-        if normalize_tab_key(idx) == "analyze" and self._structure_cache is not None:
+        if self.is_module_visible("structure_edit") and self._structure_cache is not None:
             self._refresh_atom_list()
 
     def _build_dev_tab(self) -> QWidget:
@@ -6313,19 +6845,38 @@ class UiBuildersMixin:
         self._sync_bottom_pills()
 
     def switch_tab(self, name: Any) -> None:
-        """Open the inspector on a lens (``LENS_KEYS``) or legacy alias (``view``, ``selection``, ``render``...).
+        """Open the inspector on a page key, module key, or legacy lens alias.
 
-        Agent aliases (``agent``, ``ai``) open the independent Studio Agent panel and leave the lens unchanged.
+        Agent aliases (``agent``, ``ai``) open the independent Studio Agent panel without changing
+        the active inspector page. Unmounted modules open cleanly in the temporary Visitor slot.
         """
-        if normalize_tab_key(name) == AGENT_PANEL_KEY:
+        if isinstance(name, int) and not isinstance(name, bool):
+            if not self._inspector_open:
+                self.toggle_inspector(True)
+            if 0 <= name < self.tabs.count():
+                self.tabs.setCurrentIndex(name)
+            self._sync_top_nav_pills()
+            self._sync_bottom_pills()
+            return
+        raw = str(name or "").strip().lower()
+        if TAB_KEY_ALIASES.get(raw, raw) == AGENT_PANEL_KEY:
             self.toggle_agent_panel(True)
             return
-        idx = self.tab_index(name)
-        if not self._inspector_open:
-            self.toggle_inspector(True)
-        self.tabs.setCurrentIndex(idx)
-        self._sync_top_nav_pills()
-        self._sync_bottom_pills()
+        if raw in PAGE_KEYS:
+            idx = PAGE_KEYS.index(raw)
+            if idx in TOP_BAR_DECK_IDS:
+                d_idx = TOP_BAR_DECK_IDS.index(idx)
+                if d_idx >= len(self._inspector_layout.decks):
+                    idx = TOP_BAR_VIEW_ID
+            elif idx == TOP_BAR_VISITOR_ID and self._visitor_module is None:
+                idx = TOP_BAR_VIEW_ID
+            if not self._inspector_open:
+                self.toggle_inspector(True)
+            self.tabs.setCurrentIndex(idx)
+            self._sync_top_nav_pills()
+            self._sync_bottom_pills()
+            return
+        self.reveal_module(resolve_feature_module(raw))
 
     def build_command_palette_entries(self) -> list[dict[str, Any]]:
         """Return executable entries displayed by the ``Ctrl+K`` command palette."""
@@ -6368,10 +6919,11 @@ class UiBuildersMixin:
             {"id": "recall_bm3", "label": "Recall Camera Bookmark 3", "category": "Bookmark", "shortcut": "3", "keywords": "camera recall slot 3", "callback": lambda: self.recall_camera_bookmark(3)},
             {"id": "render_png", "label": "Render High-Res Cycles PNG", "category": "Render", "shortcut": "Ctrl+R", "keywords": "export png blender", "callback": self._on_render},
             {"id": "copy_image", "label": "Copy Viewport Image", "category": "Render", "shortcut": "Ctrl+C", "keywords": "clipboard copy png", "callback": self._on_copy_image},
-            {"id": "lens_display", "label": "Inspector: Display Lens", "category": "View", "shortcut": "", "keywords": "representation overlays finish vectors view", "callback": lambda: self.switch_tab("display")},
-            {"id": "lens_structure", "label": "Inspector: Structure Lens", "category": "View", "shortcut": "", "keywords": "boundary pbc supercell topology bond rules isosurface", "callback": lambda: self.switch_tab("structure")},
-            {"id": "lens_analyze", "label": "Inspector: Analyze Lens", "category": "View", "shortcut": "", "keywords": "findings pipeline compute select slice color by selection query", "callback": lambda: self.switch_tab("analyze")},
-            {"id": "lens_studio", "label": "Inspector: Studio Lens", "category": "View", "shortcut": "", "keywords": "lighting key light fog bokeh camera render export", "callback": lambda: self.switch_tab("studio")},
+            {"id": "inspector_manage_modules", "label": "Inspector: Manage Modules & Presets...", "category": "View", "shortcut": "", "keywords": "modules tabs preset workspace customize deck", "callback": self._show_module_manager_popover},
+            {"id": "lens_display", "label": "Inspector: View (Core)", "category": "View", "shortcut": "", "keywords": "display representation overlays finish boundary select view", "callback": lambda: self.switch_tab("view")},
+            {"id": "lens_structure", "label": "Inspector: Structure Edit", "category": "View", "shortcut": "", "keywords": "structure build ops supercell slab coordinates export", "callback": lambda: self.reveal_module("structure_edit")},
+            {"id": "lens_analyze", "label": "Inspector: Pipeline & Properties", "category": "View", "shortcut": "", "keywords": "analyze findings pipeline compute color by vectors", "callback": lambda: self.reveal_module("pipeline_properties")},
+            {"id": "lens_studio", "label": "Inspector: Studio & Render", "category": "View", "shortcut": "", "keywords": "lighting key light fog bokeh camera render export", "callback": lambda: self.reveal_module("studio_render")},
             {"id": "toggle_agent_panel", "label": "Toggle Studio Agent Panel", "category": "Agent", "shortcut": "Ctrl+L", "keywords": "ai assistant chat agent panel", "callback": lambda: self.toggle_agent_panel()},
             {"id": "guide_me", "label": "Studio Agent: Guide Me (Proposal Cards)", "category": "Agent", "shortcut": "", "keywords": "ai grill me guide propose", "callback": lambda: (self.toggle_agent_panel(True), self._start_guided_grill_me())},
             {"id": "research_profile", "label": "Research Profile & Standing Instructions...", "category": "Agent", "shortcut": "", "keywords": "profile memory journal preferences", "callback": self._show_research_profile_dialog},
@@ -6380,6 +6932,28 @@ class UiBuildersMixin:
             {"id": "redo", "label": "Redo", "category": "Edit", "shortcut": "Ctrl+Y", "keywords": "history forward", "callback": self.redo},
             {"id": "reset_scene", "label": "Reset Scene to Defaults", "category": "Edit", "shortcut": "Ctrl+Shift+R", "keywords": "reset clear defaults factory finish boundary pipeline overrides selection display", "callback": self.reset_scene},
         ]
+        for spec in MODULE_CATALOG:
+            entries.append(
+                {
+                    "id": f"module_{spec.key}",
+                    "label": f"Module: {spec.title}",
+                    "category": "Modules",
+                    "shortcut": "",
+                    "keywords": f"module {spec.key} {spec.summary.lower()}",
+                    "callback": lambda k=spec.key: self.reveal_module(k),
+                }
+            )
+        for preset in list(BUILTIN_PRESETS) + list(getattr(self, "_custom_inspector_presets", [])):
+            entries.append(
+                {
+                    "id": f"preset_{preset.key}",
+                    "label": f"Workspace Preset: {preset.title}",
+                    "category": "Presets",
+                    "shortcut": "",
+                    "keywords": f"workspace preset layout {preset.title.lower()} {preset.summary.lower()}",
+                    "callback": lambda k=preset.key: self.apply_inspector_preset(k),
+                }
+            )
         if hasattr(self, "_compare_palette_entries"):
             entries.extend(self._compare_palette_entries())
         if hasattr(self, "_mol_builder_palette_entries"):

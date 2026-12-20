@@ -486,6 +486,8 @@ class StateHistoryMixin:
             self._restore_agent_split_settings(qs)
         if hasattr(self, "_restore_mol_builder_settings"):
             self._restore_mol_builder_settings(qs)
+        if hasattr(self, "_restore_inspector_layout_settings"):
+            self._restore_inspector_layout_settings(qs)
         if qs.contains("inspector_width") and hasattr(self, "sidebar") and hasattr(self, "splitter"):
             try:
                 raw_val = qs.value("inspector_width")
@@ -537,6 +539,8 @@ class StateHistoryMixin:
             self._save_agent_split_settings(qs)
         if hasattr(self, "_save_mol_builder_settings"):
             self._save_mol_builder_settings(qs)
+        if hasattr(self, "_save_inspector_layout_settings"):
+            self._save_inspector_layout_settings(qs)
         qs.setValue("inspector_width", iw)
         qs.sync()
 
