@@ -13,6 +13,7 @@ from pathlib import Path
 import sys
 import threading
 from typing import Any
+import weakref
 
 import numpy as np
 from PySide6.QtWidgets import QFileDialog
@@ -711,10 +712,18 @@ class EditingControllerMixin:
 
     def _build_operations_panel(self) -> BuildOperationsPanel:
         panel = BuildOperationsPanel()
+        self._slab_external_bulk: tuple[dict[str, Any], str] | None = None
+        self._slab_active_doc_stamp: tuple[Any, int, str, str] | None = None
         panel.supercell_requested.connect(lambda p: self._commit_edit("make_supercell", dict(p)))
         panel.vacuum_requested.connect(lambda p: self._commit_edit("add_vacuum", dict(p)))
         panel.transform_requested.connect(lambda p: self._commit_edit("transform_cell", dict(p)))
         panel.cleave_requested.connect(lambda p: self.cleave_to_new_tab(dict(p)))
+        panel.element_slab_requested.connect(lambda p: self.build_element_slab_to_new_tab(dict(p)))
+        panel.bulk_cleave_requested.connect(lambda p: self.cleave_custom_bulk_to_new_tab(dict(p)))
+        panel.bulk_analyze_active_requested.connect(lambda: self.analyze_bulk_for_slab())
+        panel.bulk_browse_requested.connect(self.browse_bulk_for_slab)
+        panel.bulk_custom_hkl_requested.connect(lambda hkl: self._on_bulk_custom_hkl(hkl))
+        panel.slab_preview_requested.connect(self._on_slab_preview_requested)
         panel.fix_selected_requested.connect(lambda: self._set_selected_fixed(True))
         panel.unfix_selected_requested.connect(lambda: self._set_selected_fixed(False))
         panel.fix_bottom_requested.connect(self._fix_bottom_layers)
@@ -723,6 +732,23 @@ class EditingControllerMixin:
         self.build_operations_panel = panel
         return panel
 
+    def _current_slab_doc_stamp(self) -> tuple[Any, int, str, str] | None:
+        if self._structure_cache is None:
+            return None
+        doc = self.doc
+        tail = doc.edit_journal[-1].id if doc.edit_journal else ""
+        return (weakref.ref(doc), len(doc.edit_journal), tail, str(getattr(self, "_edit_base_path", "")))
+
+    @staticmethod
+    def _same_slab_doc_stamp(
+        a: tuple[Any, int, str, str] | None, b: tuple[Any, int, str, str] | None
+    ) -> bool:
+        if a is None or b is None:
+            return a is b
+        ref_a, len_a, tail_a, path_a = a
+        ref_b, len_b, tail_b, path_b = b
+        return ref_a() is not None and ref_a() is ref_b() and len_a == len_b and tail_a == tail_b and path_a == path_b
+
     def _sync_build_operations(self) -> None:
         panel = getattr(self, "build_operations_panel", None)
         if panel is None:
@@ -730,6 +756,11 @@ class EditingControllerMixin:
         doc = self.doc
         unit = doc.unit_structure if self._structure_cache is not None else None
         reason = self._edit_block_reason()
+        cur_stamp = self._current_slab_doc_stamp()
+        if not self._same_slab_doc_stamp(cur_stamp, getattr(self, "_slab_active_doc_stamp", None)):
+            self._slab_active_doc_stamp = cur_stamp
+            if getattr(self, "_slab_external_bulk", None) is None:
+                panel.slab_builder.set_bulk_analysis(None)
         panel.set_state(
             block_reason=reason,
             n_fixed=len(fixed_uids(unit)) if unit is not None else 0,
@@ -741,6 +772,229 @@ class EditingControllerMixin:
         if section is not None:
             n_ops = len(doc.edit_journal)
             section.set_active_badge(f"{n_ops} op{'' if n_ops == 1 else 's'}" if n_ops else "")
+
+    # -- Slab Builder (Element Slab + Custom Bulk / Oxide) --
+
+    def reveal_slab_builder(self, *, mode: str | None = None) -> None:
+        """Reveal the Cell & Edit module and expand Build Operations to the Slab Builder."""
+        panel = getattr(self, "build_operations_panel", None)
+        sec = getattr(self, "sec_build_ops", None)
+        if hasattr(self, "reveal_module"):
+            self.reveal_module("structure_edit", section=sec)
+        if panel is not None:
+            if mode is not None:
+                panel.slab_builder.set_mode(mode)
+            elif getattr(self, "_structure_cache", None) is None:
+                panel.slab_builder.set_mode("element")
+            panel.slab_builder._schedule_preview()
+
+    @staticmethod
+    def _slab_slug(raw: str) -> str:
+        clean = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in str(raw))
+        clean = "_".join(part for part in clean.split("_") if part)
+        return clean[:64] or "slab"
+
+    def _open_derived_slab_tab(self, slug: str, structure: dict[str, Any], summary: str) -> Path | None:
+        """Write a generated slab as VASP POSCAR (preserving Selective dynamics) and open it in a tab."""
+        import contextlib
+        from atmos_studio.convert import export_structure_file
+        from .document_tabs import MAX_OPEN_DOCS
+
+        if len(getattr(self, "_doc_sessions", [])) >= MAX_OPEN_DOCS and getattr(self, "_structure_cache", None) is not None:
+            self._flash_status(f"Up to {MAX_OPEN_DOCS} documents can be open; close one to open a new slab tab", 4200)
+            return None
+        out_dir = Path(getattr(self, "_derived_structure_dir", None) or (Path.home() / ".atmos" / "derived")).expanduser()
+        safe = self._slab_slug(slug)
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            path = out_dir / f"{safe}.vasp"
+            k = 2
+            while path.exists():
+                path = out_dir / f"{safe}_{k}.vasp"
+                k += 1
+            export_structure_file(path, structure, scope="unit", fmt="vasp")
+        except (OSError, ValueError) as exc:
+            self._flash_status(f"Could not write slab: {exc}", 4600)
+            return None
+        if not self.open_in_new_tab(path):
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+            return None
+        self._flash_status(f"Built slab · {summary}", 4200)
+        return path
+
+    @staticmethod
+    def _element_slab_kwargs(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        return str(params.get("element", "Pt")), {
+            "hkl": tuple(int(v) for v in params.get("hkl", (1, 1, 1))),
+            "a": params.get("a"),
+            "c": params.get("c"),
+            "nx": params.get("nx"),
+            "ny": params.get("ny"),
+            "min_size": params.get("min_size"),
+            "layers": int(params.get("layers", 4)),
+            "vacuum": float(params.get("vacuum", 12.0)),
+            "orthogonal": bool(params.get("orthogonal", False)),
+            "fix_bottom_layers": int(params.get("fix_bottom_layers", 0)),
+        }
+
+    @staticmethod
+    def _bulk_cleave_kwargs(params: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "hkl": tuple(int(v) for v in params.get("hkl", (1, 1, 1))),
+            "layers": int(params.get("layers", 4)),
+            "nx": params.get("nx"),
+            "ny": params.get("ny"),
+            "min_size": params.get("min_size"),
+            "vacuum": float(params.get("vacuum", 10.0)),
+            "termination_index": int(params.get("termination_index", 0)),
+            "fix_bottom_layers": int(params.get("fix_bottom_layers", 0)),
+        }
+
+    def build_element_slab_to_new_tab(self, params: dict[str, Any]) -> Path | None:
+        """Build a standard element slab with custom lattice constant / facet / size and open it."""
+        from atmos_studio.core.slab_builder import build_element_slab
+
+        elem, kw = self._element_slab_kwargs(params)
+        try:
+            struct, preview = build_element_slab(elem, **kw)
+        except ValueError as exc:
+            self._flash_status(f"Slab build failed: {exc}", 4600)
+            return None
+        hkl_tag = "".join(str(v) if v >= 0 else f"m{-v}" for v in preview.hkl)
+        slug = f"{elem}_{hkl_tag}_{preview.nx}x{preview.ny}_{preview.layers}L"
+        return self._open_derived_slab_tab(slug, struct, preview.summary)
+
+    def _active_slab_bulk(self, *, use_external: bool = False) -> tuple[dict[str, Any] | None, str]:
+        ext = getattr(self, "_slab_external_bulk", None)
+        if use_external and ext is not None:
+            return ext[0], ext[1]
+        if self._structure_cache is None or self._edit_block_reason():
+            return (ext[0], ext[1]) if ext is not None else (None, "")
+        unit = self.doc.unit_structure
+        if unit is None or structure_cell(unit) is None:
+            return None, ""
+        raw = extract_input_path(self.entry_input.text())
+        return unit, (Path(raw).name if raw else "Active")
+
+    def analyze_bulk_for_slab(self, path: str | Path | None = None):
+        """Analyze active crystal or an external bulk/oxide file for BFDH facets & surface terminations."""
+        from atmos_studio.core.slab_builder import analyze_bulk_facets
+
+        panel = getattr(self, "build_operations_panel", None)
+        min_size = float(panel.slab_builder.spin_bulk_min_size.value()) if panel is not None else 10.0
+        external = path is not None
+        if external:
+            from atmos_studio.convert import atoms_to_neutral_dict, read_structure
+
+            p = Path(path).expanduser()
+            try:
+                atoms = read_structure(p)
+                bulk_struct = atoms_to_neutral_dict(atoms, wrap=False)
+            except (OSError, ValueError, RuntimeError) as exc:
+                self._flash_status(f"Could not read bulk file: {exc}", 4600)
+                return None
+            if structure_cell(bulk_struct) is None:
+                self._flash_status("Selected file has no 3D periodic cell", 4200)
+                return None
+            source_label = p.name
+        else:
+            bulk_struct, source_label = self._active_slab_bulk(use_external=False)
+            if bulk_struct is None:
+                self._flash_status("Load a periodic crystal to analyze cleavage planes", 3600)
+                return None
+        try:
+            res = analyze_bulk_facets(bulk_struct, max_index=1, min_size=min_size)
+        except ValueError as exc:
+            self._flash_status(f"Bulk analysis failed: {exc}", 4600)
+            return None
+        if external:
+            self._slab_external_bulk = (bulk_struct, source_label)
+        else:
+            self._slab_external_bulk = None
+            self._slab_active_doc_stamp = self._current_slab_doc_stamp()
+        if panel is not None:
+            panel.slab_builder.set_mode("bulk")
+            panel.slab_builder.set_bulk_analysis(res, source_label=source_label, external=external)
+        self._flash_status(
+            f"Analyzed {res.formula} ({res.spacegroup_symbol} #{res.spacegroup_number}) · {len(res.facets)} facets",
+            3600,
+        )
+        return res
+
+    def browse_bulk_for_slab(self):
+        """Open a file dialog to load a custom bulk/oxide crystal (.cif, POSCAR, etc.) for slab analysis."""
+        path, _ = _win_attr("QFileDialog", QFileDialog).getOpenFileName(
+            self,
+            "Select Bulk Crystal / Oxide for Slab Analysis",
+            "",
+            "Crystal structures (*.cif *.vasp *.poscar *.contcar *.xyz *.extxyz *.xsf POSCAR CONTCAR);;All files (*.*)",
+        )
+        if not path:
+            return None
+        return self.analyze_bulk_for_slab(path)
+
+    def _on_bulk_custom_hkl(self, hkl: Any) -> None:
+        from atmos_studio.core.slab_builder import analyze_surface_terminations
+
+        panel = getattr(self, "build_operations_panel", None)
+        if panel is None:
+            return
+        use_ext = bool(panel.slab_builder._bulk_external_active)
+        bulk, _ = self._active_slab_bulk(use_external=use_ext)
+        if bulk is None:
+            return
+        try:
+            terms = analyze_surface_terminations(bulk, tuple(int(v) for v in hkl))
+        except ValueError:
+            terms = ()
+        panel.slab_builder.set_bulk_terminations(terms)
+
+    def cleave_custom_bulk_to_new_tab(self, params: dict[str, Any]) -> Path | None:
+        """Cleave active or external bulk/oxide with chosen termination, lateral size & bottom-layer fixing."""
+        from atmos_studio.core.slab_builder import cleave_custom_bulk_slab
+
+        use_ext = bool(params.get("use_external_bulk", False))
+        bulk, source_label = self._active_slab_bulk(use_external=use_ext)
+        if bulk is None:
+            self._flash_status("Load or browse a periodic bulk crystal to cleave", 3600)
+            return None
+        try:
+            struct, preview = cleave_custom_bulk_slab(bulk, **self._bulk_cleave_kwargs(params))
+        except ValueError as exc:
+            self._flash_status(f"Cleave failed: {exc}", 4600)
+            return None
+        stem = Path(source_label).stem if source_label else "bulk"
+        hkl_tag = "".join(str(v) if v >= 0 else f"m{-v}" for v in preview.hkl)
+        slug = f"{stem}_{hkl_tag}_{preview.nx}x{preview.ny}_{preview.layers}L"
+        return self._open_derived_slab_tab(slug, struct, preview.summary)
+
+    def _on_slab_preview_requested(self, mode: str, params: dict[str, Any]) -> None:
+        from atmos_studio.core.slab_builder import build_element_slab, cleave_custom_bulk_slab
+
+        panel = getattr(self, "build_operations_panel", None)
+        if panel is None:
+            return
+        if mode == "element":
+            elem, kw = self._element_slab_kwargs(params)
+            try:
+                _, preview = build_element_slab(elem, **kw)
+            except ValueError as exc:
+                panel.slab_builder.set_preview(None, error=str(exc))
+                return
+            panel.slab_builder.set_preview(preview)
+            return
+
+        bulk, _ = self._active_slab_bulk(use_external=bool(params.get("use_external_bulk", False)))
+        if bulk is None:
+            panel.slab_builder.set_preview(None)
+            return
+        try:
+            _, preview = cleave_custom_bulk_slab(bulk, **self._bulk_cleave_kwargs(params))
+        except ValueError as exc:
+            panel.slab_builder.set_preview(None, error=str(exc))
+            return
+        panel.slab_builder.set_preview(preview)
 
     def _set_selected_fixed(self, fixed: bool) -> EditResult | None:
         uids = self._selected_unit_uids()

@@ -137,6 +137,7 @@ class MolecularBuilderPanel(QWidget):
     place_requested = Signal(str)
     new_tab_requested = Signal(str)
     adsorb_requested = Signal(str, str, float)  # key, site kind, height (Å)
+    slab_builder_requested = Signal()
     cap_h_requested = Signal()
     smiles_insert_requested = Signal(str)
     smiles_tab_requested = Signal(str)
@@ -203,6 +204,13 @@ class MolecularBuilderPanel(QWidget):
         site_row.addWidget(self.spin_height, 2)
         site_row.addWidget(self.btn_adsorb, 2)
         root.addLayout(site_row)
+
+        self.btn_slab_builder = self._button(
+            "Slab Builder →",
+            "Open the Slab Builder in Cell & Edit to build a metal or oxide slab for adsorption",
+            tonal=False,
+        )
+        root.addWidget(self.btn_slab_builder)
 
         # ---- Smart Cap H ----
         root.addWidget(_caption("Smart Cap H"))
@@ -288,6 +296,7 @@ class MolecularBuilderPanel(QWidget):
         self.btn_place.clicked.connect(lambda: self._emit_fragment(self.place_requested))
         self.btn_new_tab.clicked.connect(lambda: self._emit_fragment(self.new_tab_requested))
         self.btn_adsorb.clicked.connect(self._emit_adsorb)
+        self.btn_slab_builder.clicked.connect(self.slab_builder_requested.emit)
         self.btn_cap_h.clicked.connect(self.cap_h_requested.emit)
         self.btn_smiles_insert.clicked.connect(lambda: self._emit_smiles(self.smiles_insert_requested))
         self.btn_smiles_tab.clicked.connect(lambda: self._emit_smiles(self.smiles_tab_requested))
