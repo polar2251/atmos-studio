@@ -246,6 +246,20 @@ _ANALYSIS_EXPORTS = frozenset({
     "compute_neb_profile",
     "compute_rdf",
 })
+_SLAB_BUILDER_EXPORTS = frozenset({
+    "BulkAnalysisResult",
+    "ELEMENT_BULK_SPECS",
+    "ElementBulkSpec",
+    "FacetCandidate",
+    "SlabPreview",
+    "TerminationInfo",
+    "analyze_bulk_facets",
+    "analyze_surface_terminations",
+    "build_element_slab",
+    "cleave_custom_bulk_slab",
+    "format_hkl_label",
+    "suggest_lateral_repeats",
+})
 
 
 def __getattr__(name: str):
@@ -265,6 +279,10 @@ def __getattr__(name: str):
         from atmos_studio.core import analysis
 
         return getattr(analysis, name)
+    if name in _SLAB_BUILDER_EXPORTS:
+        from atmos_studio.core import slab_builder
+
+        return getattr(slab_builder, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 

@@ -226,6 +226,7 @@ class MolBuilderControllerMixin:
         panel.place_requested.connect(lambda key: self.place_library_fragment(key))
         panel.new_tab_requested.connect(lambda key: self.open_library_fragment_in_new_tab(key))
         panel.adsorb_requested.connect(lambda key, site, h: self.adsorb_library_fragment(key, site_kind=site, height=h))
+        panel.slab_builder_requested.connect(lambda: self.reveal_slab_builder())
         panel.cap_h_requested.connect(lambda: self.preview_cap_hydrogens())
         panel.smiles_insert_requested.connect(lambda text: self.smiles_to_3d(text, mode="insert"))
         panel.smiles_tab_requested.connect(lambda text: self.smiles_to_3d(text, mode="tab"))

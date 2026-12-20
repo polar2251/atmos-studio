@@ -569,6 +569,12 @@ class BuildOperationsPanel(QWidget):
 
     supercell_requested = Signal(object)  # {"reps": [na, nb, nc]} or {"matrix": 3x3}
     cleave_requested = Signal(object)  # {"hkl", "layers", "vacuum"}
+    element_slab_requested = Signal(object)  # params dict for build_element_slab
+    bulk_cleave_requested = Signal(object)  # params dict for cleave_custom_bulk_slab
+    bulk_analyze_active_requested = Signal()
+    bulk_browse_requested = Signal()
+    bulk_custom_hkl_requested = Signal(object)  # (h, k, l)
+    slab_preview_requested = Signal(str, object)  # ("element" | "bulk", params)
     vacuum_requested = Signal(object)  # {"axis", "vacuum", "center"}
     transform_requested = Signal(object)  # {"mode", ...}
     fix_selected_requested = Signal()
@@ -639,30 +645,24 @@ class BuildOperationsPanel(QWidget):
         self.btn_supercell.clicked.connect(lambda: self.supercell_requested.emit(self.supercell_params()))
         root.addWidget(self.btn_supercell)
 
-        # ---- Cleave Surface ----
-        root.addWidget(self._group_label("Cleave Surface"))
-        hkl_row = QHBoxLayout()
-        hkl_row.setSpacing(4)
-        self.spin_hkl = [_int_spin(-9, 9, 1, f"Miller index {n}") for n in "hkl"]
-        for n, sp in zip("hkl", self.spin_hkl):
-            hkl_row.addWidget(self._caption(n))
-            hkl_row.addWidget(sp, 1)
-        root.addLayout(hkl_row)
-        slab_row = QHBoxLayout()
-        slab_row.setSpacing(4)
-        self.spin_layers = _int_spin(1, 50, 4, "Number of atomic layers in the slab")
-        self.spin_cleave_vacuum = _float_spin(0.0, 100.0, 10.0, 1.0, 1, " Å")
-        self.spin_cleave_vacuum.setToolTip("Vacuum added on each side of the slab")
-        slab_row.addWidget(self._caption("Layers"))
-        slab_row.addWidget(self.spin_layers, 1)
-        slab_row.addWidget(self._caption("Vacuum"))
-        slab_row.addWidget(self.spin_cleave_vacuum, 1)
-        root.addLayout(slab_row)
-        self.btn_cleave = _action_button(
-            "Cleave to New Tab", "Open the slab as a new document; this bulk structure stays unchanged"
-        )
-        self.btn_cleave.clicked.connect(lambda: self.cleave_requested.emit(self.cleave_params()))
-        root.addWidget(self.btn_cleave)
+        # ---- Slab Builder (Element Slab + Bulk / Oxide Cleave) ----
+        root.addWidget(self._group_label("Slab Builder"))
+        from .slab_widgets import SlabBuilderWidget
+
+        sb = SlabBuilderWidget(self)
+        self.slab_builder = sb
+        self.spin_hkl = sb.spin_hkl
+        self.spin_layers = sb.spin_layers
+        self.spin_cleave_vacuum = sb.spin_cleave_vacuum
+        self.btn_cleave = sb.btn_cleave
+        sb.cleave_requested.connect(self.cleave_requested.emit)
+        sb.element_slab_requested.connect(self.element_slab_requested.emit)
+        sb.bulk_cleave_requested.connect(self.bulk_cleave_requested.emit)
+        sb.bulk_analyze_active_requested.connect(self.bulk_analyze_active_requested.emit)
+        sb.bulk_browse_requested.connect(self.bulk_browse_requested.emit)
+        sb.bulk_custom_hkl_requested.connect(self.bulk_custom_hkl_requested.emit)
+        sb.preview_requested.connect(self.slab_preview_requested.emit)
+        root.addWidget(sb)
 
         # ---- Add Vacuum ----
         root.addWidget(self._group_label("Add Vacuum"))
@@ -753,7 +753,6 @@ class BuildOperationsPanel(QWidget):
 
         self._cell_buttons = (
             self.btn_supercell,
-            self.btn_cleave,
             self.btn_vacuum,
             self.btn_center,
             self.btn_wrap,
@@ -785,11 +784,7 @@ class BuildOperationsPanel(QWidget):
         return {"reps": [int(sp.value()) for sp in self.spin_reps]}
 
     def cleave_params(self) -> dict:
-        return {
-            "hkl": [int(sp.value()) for sp in self.spin_hkl],
-            "layers": int(self.spin_layers.value()),
-            "vacuum": float(self.spin_cleave_vacuum.value()),
-        }
+        return self.slab_builder.cleave_params()
 
     def vacuum_params(self) -> dict:
         return {
@@ -851,6 +846,10 @@ class BuildOperationsPanel(QWidget):
         ):
             b.setEnabled(not blocked and ok)
             b.setToolTip(self._block_reason or (self._tips[b] if ok else why))
+        self.slab_builder.set_bulk_enabled(
+            enabled=(not blocked and self._has_cell),
+            tooltip=self._block_reason or cell_tip,
+        )
         self.btn_export_script.setEnabled(self._has_journal)
         self.btn_export_script.setToolTip(
             "Write the edit journal as a runnable ASE script" if self._has_journal else NO_EDITS_TIP
