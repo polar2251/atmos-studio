@@ -2838,7 +2838,7 @@ class UiBuildersMixin:
         self._more_menu.addAction("Command Palette...\tCtrl+K", self.open_command_palette)
         self._more_menu.addAction("Save Project (.atmos.json)\tCtrl+S", self.save_project)
         self._more_menu.addAction("Save Project As...\tCtrl+Shift+S", self.save_project_as)
-        self._more_menu.addAction("Research Profile & Memory...", self._show_research_profile_dialog)
+        self._more_menu.addAction("Research Profile && Memory...", self._show_research_profile_dialog)
         self._more_menu.addAction("Studio Agent Log...", self._show_agent_log_dialog)
         self._more_menu.addSeparator()
         self._act_toggle_live_sync = self._more_menu.addAction("Live Sync (atmos watch)")
@@ -4091,24 +4091,33 @@ class UiBuildersMixin:
             add_sub = menu.addMenu("Add Module")
             unmounted, elsewhere = module_choices_for_deck(self._inspector_layout, deck_idx)
             for spec in unmounted:
-                add_sub.addAction(spec.title, lambda i=deck_idx, k=spec.key: self.add_inspector_module(i, k))
+                add_sub.addAction(
+                    spec.title.replace("&", "&&"),
+                    lambda i=deck_idx, k=spec.key: self.add_inspector_module(i, k),
+                )
             if elsewhere:
                 if unmounted:
                     add_sub.addSeparator()
                 for spec, owner_name in elsewhere:
                     add_sub.addAction(
-                        f"{spec.title} (move from {owner_name})",
+                        f"{spec.title} (move from {owner_name})".replace("&", "&&"),
                         lambda i=deck_idx, k=spec.key: self.add_inspector_module(i, k),
                     )
             menu.addSeparator()
-            menu.addAction("Manage Modules & Presets…", self._show_module_manager_popover)
-            menu.addAction(f"Close '{deck.name}' Tab", lambda i=deck_idx: self.remove_inspector_deck(i))
+            menu.addAction("Manage Modules && Presets…", self._show_module_manager_popover)
+            menu.addAction(
+                f"Close '{deck.name}' Tab".replace("&", "&&"),
+                lambda i=deck_idx: self.remove_inspector_deck(i),
+            )
             menu.exec(global_pos)
         elif seg_id == TOP_BAR_VISITOR_ID and self._visitor_module is not None:
             menu = QMenu(self)
             menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
             for d_idx, deck in enumerate(self._inspector_layout.decks):
-                menu.addAction(f"Pin to {deck.name}", lambda i=d_idx: self.pin_visitor_module(i))
+                menu.addAction(
+                    f"Pin to {deck.name}".replace("&", "&&"),
+                    lambda i=d_idx: self.pin_visitor_module(i),
+                )
             if self._inspector_layout.can_add_deck():
                 menu.addAction("+ Pin as New Tab", lambda: self.pin_visitor_module(-1))
             menu.addSeparator()
@@ -4117,7 +4126,7 @@ class UiBuildersMixin:
         elif seg_id == TOP_BAR_VIEW_ID:
             menu = QMenu(self)
             menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-            menu.addAction("Manage Modules & Presets…", self._show_module_manager_popover)
+            menu.addAction("Manage Modules && Presets…", self._show_module_manager_popover)
             menu.exec(global_pos)
 
     # ---- Modular Inspector Layout & Presets ----
@@ -4438,25 +4447,31 @@ class UiBuildersMixin:
             pop.move(x, y)
         pop.show()
 
-    def _show_add_module_menu(self, deck_idx: int, anchor: QWidget | None = None) -> None:
+    def _build_add_module_menu(self, deck_idx: int) -> QMenu | None:
         if not (0 <= deck_idx < len(self._inspector_layout.decks)):
-            return
+            return None
         menu = QMenu(self)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         unmounted, elsewhere = module_choices_for_deck(self._inspector_layout, deck_idx)
         for spec in unmounted:
-            act = menu.addAction(f"{spec.title}  —  {spec.category}")
+            act = menu.addAction(f"{spec.title}  —  {spec.category}".replace("&", "&&"))
             act.setToolTip(spec.summary)
             act.triggered.connect(lambda _c=False, i=deck_idx, k=spec.key: self.add_inspector_module(i, k))
         if elsewhere:
             if unmounted:
                 menu.addSeparator()
             for spec, owner_name in elsewhere:
-                act = menu.addAction(f"{spec.title}  (move from {owner_name})")
+                act = menu.addAction(f"{spec.title}  (move from {owner_name})".replace("&", "&&"))
                 act.triggered.connect(lambda _c=False, i=deck_idx, k=spec.key: self.add_inspector_module(i, k))
         if not unmounted and not elsewhere:
             empty_act = menu.addAction("All modules are already in this tab")
             empty_act.setEnabled(False)
+        return menu
+
+    def _show_add_module_menu(self, deck_idx: int, anchor: QWidget | None = None) -> None:
+        menu = self._build_add_module_menu(deck_idx)
+        if menu is None:
+            return
         if anchor is not None:
             menu.exec(anchor.mapToGlobal(QPoint(0, anchor.height() + 4)))
         else:
