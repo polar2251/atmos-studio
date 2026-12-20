@@ -8,7 +8,7 @@ import threading
 from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QFileDialog
 
 from atmos_studio.convert import structure_uids
@@ -17,7 +17,7 @@ from atmos_studio.core.frame_store import FrameStore, FrameSummary, _extract_ene
 
 from .analysis_widgets import AnalysisPanel
 from .data_drawer import FRAMES_TAB, PLOT_TAB
-from .plot_widget import SERIES_COLORS, BarBin, PlotSeries, PlotSpec
+from .plot_widget import SERIES_COLORS, BarBin, PlotSeries, PlotSpec, PlotWindow, ScientificPlotWidget
 from .widgets import CollapsibleSection
 
 _LOG = logging.getLogger(__name__)
@@ -78,14 +78,16 @@ class AnalysisControllerMixin:
 
     def _on_analysis_worker_done(self, seq: int, result: Any, err: str) -> None:
         callbacks = getattr(self, "_analysis_callbacks", {})
-        cb = callbacks.pop(seq, None)
-        if seq != int(getattr(self, "_analysis_seq", 0)):
+        entry = callbacks.pop(seq, None)
+        if seq != int(getattr(self, "_analysis_seq", 0)) or entry is None:
             return  # Stale (user switched tabs or launched a newer analysis)
+        cb, start_gen = entry
+        if start_gen != int(getattr(self, "_analysis_load_gen", 0)):
+            return  # Document reloaded or switched while background task was running
         if err:
             self._set_analysis_status(err, warn=True)
             return
-        if cb is not None:
-            cb(result)
+        cb(result)
 
     def _run_analysis_task(
         self,
@@ -116,7 +118,8 @@ class AnalysisControllerMixin:
         bridge = self._ensure_analysis_bridge()
         self._analysis_seq = int(getattr(self, "_analysis_seq", 0)) + 1
         seq = self._analysis_seq
-        self._analysis_callbacks[seq] = on_result
+        start_gen = int(getattr(self, "_analysis_load_gen", 0))
+        self._analysis_callbacks[seq] = (on_result, start_gen)
         self._set_analysis_status(f"Computing {label}…")
 
         def _worker() -> None:
@@ -236,15 +239,100 @@ class AnalysisControllerMixin:
         if hasattr(self, "_flash_status"):
             self._flash_status(text, 3200 if warn else 2400)
 
-    def _publish_plot(self, spec: PlotSpec, *, open_drawer: bool = True, track_revision: bool = True) -> None:
+    def _capture_analysis_context(self) -> dict[str, Any]:
+        """Snapshot monotonic load generation, frame index, and source path at analysis launch time."""
+        return {
+            "load_gen": int(getattr(self, "_analysis_load_gen", 0)),
+            "frame_index": int(getattr(self, "_trajectory_index", 0)),
+            "source_path": str(getattr(self, "_last_loaded_structure_path", "") or ""),
+        }
+
+    def _publish_plot(
+        self,
+        spec: PlotSpec,
+        *,
+        open_drawer: bool = True,
+        track_revision: bool = True,
+        context: Mapping[str, Any] | None = None,
+    ) -> None:
+        ctx = dict(context) if context is not None else self._capture_analysis_context()
+        spec.meta["load_gen"] = int(ctx["load_gen"])
+        if ctx.get("source_path"):
+            spec.meta["source_path"] = str(ctx["source_path"])
         if track_revision:
-            doc = getattr(self, "doc", None)
-            spec.meta["doc_id"] = id(doc) if doc is not None else None
-            spec.meta["unit_id"] = id(doc.unit_structure) if (doc is not None and doc.unit_structure is not None) else None
-            spec.meta["frame_index"] = int(getattr(self, "_trajectory_index", 0))
+            spec.meta["frame_index"] = int(ctx["frame_index"])
+        panel = getattr(self, "analysis_panel", None)
+        pop_out = bool(panel is not None and panel.chk_open_in_window.isChecked())
         drawer = getattr(self, "data_drawer", None)
         if drawer is not None and hasattr(drawer, "set_plot"):
-            drawer.set_plot(spec, open_drawer=open_drawer)
+            drawer.set_plot(spec, open_drawer=(open_drawer and not pop_out))
+        if pop_out:
+            self.open_plot_in_window(spec, reuse_live=True)
+
+    def open_plot_in_window(
+        self,
+        spec: PlotSpec | None = None,
+        *,
+        reuse_live: bool = False,
+    ) -> PlotWindow | None:
+        """Open *spec* (or the active drawer plot) in a separate resizable :class:`PlotWindow`."""
+        target_spec = spec
+        if target_spec is None:
+            drawer = getattr(self, "data_drawer", None)
+            if drawer is not None and hasattr(drawer, "plot_widget"):
+                target_spec = drawer.plot_widget.spec
+        if target_spec is None:
+            self._set_analysis_status("No active plot to open in a window.", warn=True)
+            return None
+
+        windows: list[PlotWindow] = getattr(self, "_plot_windows", None)
+        if windows is None:
+            windows = []
+            self._plot_windows = windows
+
+        if reuse_live:
+            live: PlotWindow | None = getattr(self, "_live_plot_window", None)
+            if live is not None and live in windows:
+                live.set_plot(target_spec)
+                live.setWindowState(
+                    (live.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive
+                )
+                live.show()
+                live.raise_()
+                live.activateWindow()
+                return live
+
+        win = PlotWindow(target_spec, parent=None)
+        win.atoms_brushed.connect(lambda atoms, w=win: self._on_plot_atoms_brushed(atoms, spec=w.plot_widget.spec))
+        win.frame_clicked.connect(lambda idx, w=win: self._on_detached_frame_activated(idx, spec=w.plot_widget.spec))
+        win.export_requested.connect(lambda fmt, w=win: self._export_plot_widget(w.plot_widget, fmt))
+
+        def _cleanup(_obj: Any = None, w: PlotWindow = win) -> None:
+            if w in windows:
+                windows.remove(w)
+            if getattr(self, "_live_plot_window", None) is w:
+                self._live_plot_window = None
+
+        win.closed.connect(_cleanup)
+        win.destroyed.connect(_cleanup)
+        windows.append(win)
+        if reuse_live:
+            self._live_plot_window = win
+        win.show()
+        win.raise_()
+        win.activateWindow()
+        return win
+
+    def _close_all_plot_windows(self) -> None:
+        windows = list(getattr(self, "_plot_windows", None) or ())
+        for w in windows:
+            try:
+                w.close()
+            except RuntimeError:
+                pass
+        if hasattr(self, "_plot_windows"):
+            self._plot_windows.clear()
+        self._live_plot_window = None
 
     def _unit_to_display_indices(self, unit_indices: Sequence[int]) -> list[int]:
         """Map pre-expansion unit atom indices to matching displayed atom indices via ``uids``."""
@@ -259,25 +347,30 @@ class AnalysisControllerMixin:
         wanted = [u_uids[int(i)] for i in unit_indices if 0 <= int(i) < len(u_uids)]
         return display_indices_for_uids(disp, wanted, home_only=False)
 
-    def _on_plot_atoms_brushed(self, unit_indices: list[int]) -> None:
+    def _on_plot_atoms_brushed(self, unit_indices: list[int], *, spec: PlotSpec | None = None) -> None:
         """Interactive histogram brushing -> select matching atoms in the 3D viewport."""
-        drawer = getattr(self, "data_drawer", None)
-        spec = drawer.plot_widget.spec if (drawer is not None and hasattr(drawer, "plot_widget")) else None
-        if spec is not None and "doc_id" in spec.meta:
-            doc = getattr(self, "doc", None)
-            cur_doc_id = id(doc) if doc is not None else None
-            cur_unit_id = id(doc.unit_structure) if (doc is not None and doc.unit_structure is not None) else None
+        if spec is None:
+            drawer = getattr(self, "data_drawer", None)
+            spec = drawer.plot_widget.spec if (drawer is not None and hasattr(drawer, "plot_widget")) else None
+        if spec is not None and "load_gen" in spec.meta:
+            cur_gen = int(getattr(self, "_analysis_load_gen", 0))
             cur_frame = int(getattr(self, "_trajectory_index", 0))
             if (
-                spec.meta.get("doc_id") != cur_doc_id
-                or spec.meta.get("unit_id") != cur_unit_id
-                or spec.meta.get("frame_index") != cur_frame
+                spec.meta.get("load_gen") != cur_gen
+                or ("frame_index" in spec.meta and spec.meta.get("frame_index") != cur_frame)
             ):
                 self._set_analysis_status("Plot is from an earlier structure/frame; recompute to brush.", warn=True)
                 return
         disp_indices = self._unit_to_display_indices(unit_indices)
         if hasattr(self, "_apply_drawer_selection"):
             self._apply_drawer_selection(disp_indices)
+
+    def _on_detached_frame_activated(self, frame_idx: int, *, spec: PlotSpec | None = None) -> None:
+        if spec is not None and "load_gen" in spec.meta:
+            if spec.meta.get("load_gen") != int(getattr(self, "_analysis_load_gen", 0)):
+                self._set_analysis_status("Plot belongs to an earlier file or tab; switch back to jump frames.", warn=True)
+                return
+        self._on_drawer_frame_activated(frame_idx)
 
     def _on_drawer_frame_activated(self, frame_idx: int) -> None:
         frames = getattr(self, "_trajectory_frames", None) or []
@@ -288,35 +381,48 @@ class AnalysisControllerMixin:
             elif hasattr(self, "_set_trajectory_frame"):
                 self._set_trajectory_frame(idx)
 
-    def _default_plot_export_dir(self) -> Path:
-        raw = str(getattr(self, "_last_loaded_structure_path", "") or "").strip()
+    def _default_plot_export_dir(self, source_path: str | None = None) -> Path:
+        raw = str(source_path or getattr(self, "_last_loaded_structure_path", "") or "").strip()
         if raw:
             p = Path(raw)
             if p.parent.is_dir():
                 return p.parent
         return Path.home()
 
-    def _export_drawer_plot(self, fmt: str) -> None:
-        drawer = getattr(self, "data_drawer", None)
-        if drawer is None or drawer.plot_widget.spec is None:
+    def _export_plot_widget(self, plot_widget: ScientificPlotWidget, fmt: str) -> None:
+        if plot_widget.spec is None:
             return
         ext = fmt.lower()
         filters = {"csv": "CSV (*.csv)", "png": "PNG Image (*.png)", "svg": "SVG Vector (*.svg)"}
-        default_path = str(self._default_plot_export_dir() / f"atmos_plot.{ext}")
-        path, _ = QFileDialog.getSaveFileName(self, f"Export Plot ({ext.upper()})", default_path, filters.get(ext, "All Files (*)"))
+        src_hint = str(plot_widget.spec.meta.get("source_path") or "")
+        default_path = str(self._default_plot_export_dir(src_hint) / f"atmos_plot.{ext}")
+        dlg_parent = plot_widget.window() if plot_widget.window() is not None else self
+        path, _ = QFileDialog.getSaveFileName(dlg_parent, f"Export Plot ({ext.upper()})", default_path, filters.get(ext, "All Files (*)"))
         if not path:
             return
         try:
             if ext == "csv":
-                drawer.plot_widget.export_csv(path)
+                plot_widget.export_csv(path)
             elif ext == "png":
-                drawer.plot_widget.export_png(path)
+                plot_widget.export_png(path)
             elif ext == "svg":
-                drawer.plot_widget.export_svg(path)
+                plot_widget.export_svg(path)
         except (ValueError, OSError) as exc:
-            self._set_analysis_status(f"Export failed: {exc}", warn=True)
+            msg = f"Export failed: {exc}"
+            self._set_analysis_status(msg, warn=True)
+            if isinstance(dlg_parent, PlotWindow):
+                dlg_parent.set_status_message(msg)
             return
-        self._set_analysis_status(f"Saved plot → {Path(path).name}")
+        ok_msg = f"Saved plot → {Path(path).name}"
+        self._set_analysis_status(ok_msg)
+        if isinstance(dlg_parent, PlotWindow):
+            dlg_parent.set_status_message(ok_msg)
+
+    def _export_drawer_plot(self, fmt: str) -> None:
+        drawer = getattr(self, "data_drawer", None)
+        if drawer is None:
+            return
+        self._export_plot_widget(drawer.plot_widget, fmt)
 
     def _map_unit_array_to_display(
         self,

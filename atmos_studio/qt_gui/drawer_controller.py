@@ -52,6 +52,7 @@ class DataDrawerControllerMixin:
         drawer.probe_value_edited.connect(self.edit_probe_value)
         drawer.plot_atoms_brushed.connect(self._on_plot_atoms_brushed)
         drawer.plot_export_requested.connect(self._export_drawer_plot)
+        drawer.plot_popout_requested.connect(lambda: self.open_plot_in_window())
         drawer.frame_activated.connect(self._on_drawer_frame_activated)
         drawer.neb_plot_requested.connect(lambda: self.run_neb_analysis())
         drawer.expanded_changed.connect(self._on_data_drawer_expanded_changed)

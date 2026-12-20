@@ -153,6 +153,12 @@ class AnalysisPanel(QWidget):
         self.btn_compare_split = _compact_button("Split View", "Open target side-by-side in Split Compare", tonal=False)
         root.addLayout(_row(self.btn_compare, self.btn_compare_split))
 
+        self.chk_open_in_window = QCheckBox("Open in new window")
+        self.chk_open_in_window.setChecked(False)
+        self.chk_open_in_window.setToolTip("Automatically show computed graphs in a separate resizable window")
+        _shrinkable(self.chk_open_in_window)
+        root.addWidget(self.chk_open_in_window)
+
         self.lbl_analysis_status = QLabel("")
         self.lbl_analysis_status.setObjectName("AnaStatus")
         self.lbl_analysis_status.setWordWrap(True)

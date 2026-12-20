@@ -764,6 +764,7 @@ class DataDrawer(QFrame):
     probe_value_edited = Signal(str, float)  # probe id, target value (Å or degrees)
     plot_atoms_brushed = Signal(list)  # list[int] unit indices from bar histogram brush
     plot_export_requested = Signal(str)  # "csv" | "png" | "svg"
+    plot_popout_requested = Signal()  # open active plot in a detached resizable window
     frame_activated = Signal(int)  # frame index from Plot click or Frames table double-click
     neb_plot_requested = Signal()
 
@@ -996,6 +997,10 @@ class DataDrawer(QFrame):
         self.lbl_plot_summary.setObjectName("DrawerHint")
         self.lbl_plot_summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         tools.addWidget(self.lbl_plot_summary, 1)
+        self.btn_popout_plot = _small_button("↗ Window", "Open this graph in a separate resizable window")
+        self.btn_popout_plot.setEnabled(False)
+        self.btn_popout_plot.clicked.connect(lambda _c=False: self.plot_popout_requested.emit())
+        tools.addWidget(self.btn_popout_plot)
         self.btn_export_plot_csv = _small_button("CSV", "Export plot data as CSV")
         self.btn_export_plot_png = _small_button("PNG", "Export plot image as PNG")
         self.btn_export_plot_svg = _small_button("SVG", "Export vector plot as SVG")
@@ -1041,7 +1046,7 @@ class DataDrawer(QFrame):
         self.plot_widget.set_plot(spec)
         has_plot = spec is not None
         self.lbl_plot_summary.setText(spec.subtitle or spec.title if spec is not None else "No active plot")
-        for btn in (self.btn_export_plot_csv, self.btn_export_plot_png, self.btn_export_plot_svg):
+        for btn in (self.btn_popout_plot, self.btn_export_plot_csv, self.btn_export_plot_png, self.btn_export_plot_svg):
             btn.setEnabled(has_plot)
         if has_plot and open_drawer:
             self.set_tab(PLOT_TAB)
