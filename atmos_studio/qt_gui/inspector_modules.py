@@ -126,6 +126,12 @@ MODULE_CATALOG: tuple[ModuleSpec, ...] = (
         "Key light, camera shots, bokeh, backdrop/style & Cycles render",
         "Studio",
     ),
+    ModuleSpec(
+        "analysis_plots",
+        "OVITO Analysis",
+        "RDF, CN histogram, a-CNA, displacement, MSD, NEB & 2-doc Δr compare",
+        "Analyze",
+    ),
 )
 
 MODULE_BY_KEY: dict[str, ModuleSpec] = {spec.key: spec for spec in MODULE_CATALOG}
@@ -158,10 +164,10 @@ BUILTIN_PRESETS: tuple[PresetSpec, ...] = (
     PresetSpec(
         "md_trajectory",
         "MD & Trajectory",
-        "Pipeline modifiers, property coloring, vectors, fade & coordination",
+        "Pipeline modifiers, property coloring, vectors, RDF/CN/a-CNA/MSD & NEB",
         decks=(
             DeckConfig("Pipeline", ("pipeline_properties", "appearance_overrides")),
-            DeckConfig("Inspect", ("annotations_findings", "topology_polyhedra")),
+            DeckConfig("Analysis", ("analysis_plots", "annotations_findings")),
         ),
     ),
     PresetSpec(
@@ -237,6 +243,15 @@ FEATURE_TO_MODULE: dict[str, str] = {
     "bokeh": "studio_render",
     "render": "studio_render",
     "export": "studio_render",
+    "analysis_plots": "analysis_plots",
+    "analysis": "analysis_plots",
+    "rdf": "analysis_plots",
+    "cn": "analysis_plots",
+    "acna": "analysis_plots",
+    "displacement": "analysis_plots",
+    "msd": "analysis_plots",
+    "neb": "analysis_plots",
+    "compare": "analysis_plots",
 }
 
 

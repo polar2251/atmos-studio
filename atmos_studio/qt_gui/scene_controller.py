@@ -1151,14 +1151,24 @@ class SceneControllerMixin:
                         boundary=bnd,
                         unwrap=unwrap,
                     )
+                is_unexpanded = rep == (1, 1, 1) and bnd is None and not wrap and not unwrap
+                if unit_frames is None and is_unexpanded:
+                    unit_frames = frames
+                elif unit_frames is None and (capture_unit or len(frames) > 1):
+                    unit_frames = read_structure_frames(
+                        p, type_map=type_map_txt, replicate=(1, 1, 1), wrap=False, boundary=None, unwrap=False
+                    )
+                if unit_frames is not None:
+                    with diag_lock:
+                        uf_store = getattr(self, "_unit_frames_by_seq", None)
+                        if not isinstance(uf_store, dict):
+                            uf_store = {}
+                            self._unit_frames_by_seq = uf_store
+                        uf_store[req_seq] = unit_frames
                 if capture_unit:
                     # L0 unit frame for L1 edits; trajectories are not editable, so only single frames are kept
                     unit: dict[str, Any] | None = None
-                    if len(frames) == 1:
-                        if unit_frames is None:
-                            unit_frames = read_structure_frames(
-                                p, type_map=type_map_txt, replicate=(1, 1, 1), wrap=False, boundary=None, unwrap=False
-                            )
+                    if len(frames) == 1 and unit_frames is not None:
                         unit = dict(unit_frames[0]) if len(unit_frames) == 1 else None
                     with diag_lock:
                         self._unit_frame_by_seq[req_seq] = (unit, len(frames))
@@ -1515,11 +1525,17 @@ class SceneControllerMixin:
                     diag_store.pop(stale_seq, None)
         unit_store = getattr(self, "_unit_frame_by_seq", None)
         unit_capture: tuple[dict[str, Any] | None, int] | None = None
+        unit_frames_capture: list[dict[str, Any]] | None = None
         if isinstance(unit_store, dict) and diag_lock is not None:
             with diag_lock:
                 unit_capture = unit_store.pop(req_seq, None)
                 for stale_seq in [k for k in list(unit_store) if k < self._inspect_seq]:
                     unit_store.pop(stale_seq, None)
+                uf_store = getattr(self, "_unit_frames_by_seq", None)
+                if isinstance(uf_store, dict):
+                    unit_frames_capture = uf_store.pop(req_seq, None)
+                    for stale_seq in [k for k in list(uf_store) if k < self._inspect_seq]:
+                        uf_store.pop(stale_seq, None)
         edit_refresh = bool(getattr(self, "_edit_refresh_active", False))
         cur_path = extract_input_path(self.entry_input.text())
         if req_seq != self._inspect_seq or (cur_path and cur_path != req_path):
@@ -1642,6 +1658,12 @@ class SceneControllerMixin:
                 self._reset_per_structure_display_state(reset_named_style=bool(self._pending_dev_preset_actions))
 
         self._trajectory_frames = frames
+        if unit_frames_capture is frames_obj:
+            self._unit_trajectory_frames = frames
+        elif unit_frames_capture is not None:
+            self._unit_trajectory_frames = [dict(f) for f in unit_frames_capture]
+        elif not isinstance(getattr(self, "_unit_trajectory_frames", None), list) or len(getattr(self, "_unit_trajectory_frames", [])) != len(frames):
+            self._unit_trajectory_frames = frames
         self._trajectory_index = target_traj_idx
         active_frame = dict(frames[self._trajectory_index]) if frames else {}
         self._base_structure_cache = dict(active_frame)

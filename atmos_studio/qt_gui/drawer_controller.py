@@ -21,7 +21,7 @@ from atmos_studio.core.document import (
     delimited_text,
     probe_annotation_spec,
 )
-from atmos_studio.qt_gui.data_drawer import ATOMS_TAB, PROBES_TAB, DataDrawer, DrawerTableView
+from atmos_studio.qt_gui.data_drawer import ATOMS_TAB, FRAMES_TAB, PLOT_TAB, PROBES_TAB, DataDrawer, DrawerTableView
 
 PROBE_ID_KEY = "probe_id"
 
@@ -50,6 +50,10 @@ class DataDrawerControllerMixin:
         drawer.probes_clear_requested.connect(self._on_drawer_probes_clear)
         drawer.probe_activated.connect(self._on_drawer_probe_activated)
         drawer.probe_value_edited.connect(self.edit_probe_value)
+        drawer.plot_atoms_brushed.connect(self._on_plot_atoms_brushed)
+        drawer.plot_export_requested.connect(self._export_drawer_plot)
+        drawer.frame_activated.connect(self._on_drawer_frame_activated)
+        drawer.neb_plot_requested.connect(lambda: self.run_neb_analysis())
         drawer.expanded_changed.connect(self._on_data_drawer_expanded_changed)
         drawer.hide()
         return drawer
@@ -139,6 +143,8 @@ class DataDrawerControllerMixin:
         if hasattr(self, "_sync_editing_state"):
             # Selection/structure changed: move gizmo, fixed markers, context card, dirty dot
             self._sync_editing_state()
+        if hasattr(self, "_sync_analysis_module_state"):
+            self._sync_analysis_module_state()
 
     def _apply_drawer_selection(self, atoms: list[int]) -> None:
         n = len(self._structure_cache.get("symbols", [])) if self._structure_cache is not None else 0
@@ -338,7 +344,7 @@ class DataDrawerControllerMixin:
         if drawer is None or not drawer.expanded or not drawer.isVisibleTo(self):
             return None
         fw = _win_attr("QApplication", QApplication).focusWidget()
-        if isinstance(fw, DrawerTableView) and fw in (drawer.atoms_view, drawer.probes_view):
+        if isinstance(fw, DrawerTableView) and fw in (drawer.atoms_view, drawer.probes_view, drawer.frames_view):
             return fw
         return None
 
@@ -352,20 +358,29 @@ class DataDrawerControllerMixin:
         return True
 
     def _drawer_csv_text(self, kind: str) -> str:
-        """CSV text of the Probes table, or of the Atoms table rows as currently filtered and sorted."""
+        """CSV text of the Probes, Frames, or visible Atoms table."""
         self.doc.set_structure(self._structure_cache)
         if kind == PROBES_TAB:
             return delimited_text(PROBE_EXPORT_HEADER, self.doc.probe_export_rows(), ",")
         drawer = self.data_drawer
+        if kind == FRAMES_TAB:
+            rows = []
+            for r in range(drawer.frames_model.rowCount()):
+                s = drawer.frames_model.summary_at(r)
+                if s is None:
+                    continue
+                la, lb, lc = s.cell_lengths if s.cell_lengths else ("", "", "")
+                rows.append((s.index, s.n_atoms, s.energy if s.energy is not None else "", s.fmax if s.fmax is not None else "", s.volume if s.volume is not None else "", la, lb, lc))
+            return delimited_text(("frame", "n_atoms", "energy_eV", "fmax_eV_A", "volume_A3", "a_A", "b_A", "c_A"), rows, ",")
         drawer.ensure_atoms_current()
         drawer.ensure_cn()
         return drawer.atoms_model.delimited_text(None, ",")
 
     def _export_drawer_csv(self, kind: str, path: str | None = None) -> str | None:
-        """Write the Atoms (visible rows) or Probes table as CSV; asks for a path when ``path`` is None."""
+        """Write the Atoms, Probes, or Frames table as CSV; asks for a path when ``path`` is None."""
         if self._structure_cache is None:
             return None
-        kind = PROBES_TAB if kind == PROBES_TAB else ATOMS_TAB
+        kind = kind if kind in (PROBES_TAB, FRAMES_TAB) else ATOMS_TAB
         if path is None:
             stem = Path(str(getattr(self, "_last_loaded_structure_path", "") or "structure")).stem or "structure"
             default = str(Path.home() / f"{stem}_{kind}.csv")
