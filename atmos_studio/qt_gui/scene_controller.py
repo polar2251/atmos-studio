@@ -1603,6 +1603,8 @@ class SceneControllerMixin:
         skip_hist_clear = bool(getattr(self, "_skip_history_clear_on_next_inspect", False))
         self._skip_history_clear_on_next_inspect = False
         self._last_loaded_structure_path = str(req_path)
+        if not in_place_transform or edit_refresh:
+            self._analysis_load_gen = int(getattr(self, "_analysis_load_gen", 0)) + 1
 
         keep_atom_state = preserve_atom_indices
         if in_place_transform and frames and isinstance(self._structure_cache, dict):

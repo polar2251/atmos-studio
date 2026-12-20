@@ -23,8 +23,15 @@ from typing import Any
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QSizePolicy, QWidget
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from atmos_studio.qt_gui.theme import PALETTE
 
@@ -531,8 +538,13 @@ class ScientificPlotWidget(QWidget):
             ly = pr.top() + 8.0
             for ser in named[:5]:
                 lw = fm.horizontalAdvance(ser.label) + 18.0
-                p.setPen(QPen(QColor(ser.color), 2.0))
-                p.drawLine(QPointF(lx - lw, ly + 6.0), QPointF(lx - lw + 10.0, ly + 6.0))
+                if ser.markers and not ser.line:
+                    p.setPen(QPen(QColor(pal["well"]), 0.8))
+                    p.setBrush(QColor(ser.color))
+                    p.drawEllipse(QPointF(lx - lw + 5.0, ly + 6.0), 3.2, 3.2)
+                else:
+                    p.setPen(QPen(QColor(ser.color), 2.0))
+                    p.drawLine(QPointF(lx - lw, ly + 6.0), QPointF(lx - lw + 10.0, ly + 6.0))
                 p.setPen(QColor(pal["text"]))
                 p.drawText(QRectF(lx - lw + 14.0, ly - 1.0, lw - 14.0, 14.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, ser.label)
                 ly += 15.0
@@ -652,7 +664,10 @@ class ScientificPlotWidget(QWidget):
                 for ser in named[:5]:
                     lw = max(44.0, len(ser.label) * 6.4 + 20.0)
                     lx = lm + pw - 8.0 - lw
-                    elems.append(f'<line x1="{lx:.1f}" y1="{ly - 3:.1f}" x2="{lx + 12:.1f}" y2="{ly - 3:.1f}" stroke="{html.escape(ser.color)}" stroke-width="2"/>')
+                    if ser.markers and not ser.line:
+                        elems.append(f'<circle cx="{lx + 6.0:.1f}" cy="{ly - 3:.1f}" r="3.2" fill="{html.escape(ser.color)}" stroke="#FFFFFF" stroke-width="0.8"/>')
+                    else:
+                        elems.append(f'<line x1="{lx:.1f}" y1="{ly - 3:.1f}" x2="{lx + 12:.1f}" y2="{ly - 3:.1f}" stroke="{html.escape(ser.color)}" stroke-width="2"/>')
                     elems.append(f'<text x="{lx + 16:.1f}" y="{ly:.1f}" font-family="sans-serif" font-size="10" fill="#1E293B">{html.escape(ser.label)}</text>')
                     ly += 15.0
 
@@ -661,3 +676,95 @@ class ScientificPlotWidget(QWidget):
         elems.append("</svg>")
         out.write_text("\n".join(elems) + "\n", encoding="utf-8")
         return out
+
+
+_PLOT_WINDOW_QSS = (
+    f"QWidget#PlotWindow {{ background-color: {PALETTE['well']}; color: {PALETTE['text']}; }}"
+    f"QLabel#PlotWindowSummary {{ color: {PALETTE['text_muted']}; font-size: 11px; }}"
+    f"QPushButton#PlotWindowBtn {{ background-color: {PALETTE['surface']}; color: {PALETTE['text']}; "
+    f"border: 1px solid {PALETTE['border_strong']}; border-radius: 5px; padding: 3px 10px; font-size: 11px; }}"
+    f"QPushButton#PlotWindowBtn:hover {{ background-color: {PALETTE['surface_hover']}; border-color: {PALETTE['hover_ring']}; }}"
+    f"QPushButton#PlotWindowBtn:disabled {{ color: {PALETTE['text_disabled']}; }}"
+)
+
+
+class PlotWindow(QWidget):
+    """Detached, resizable window hosting a live :class:`ScientificPlotWidget` with CSV/PNG/SVG export."""
+
+    atoms_brushed = Signal(list)
+    frame_clicked = Signal(int)
+    export_requested = Signal(str)
+    closed = Signal()
+
+    def __init__(self, spec: PlotSpec | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setObjectName("PlotWindow")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.setStyleSheet(_PLOT_WINDOW_QSS)
+        self.setMinimumSize(420, 260)
+        self.resize(780, 440)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 8, 10, 10)
+        root.setSpacing(6)
+
+        bar = QHBoxLayout()
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(6)
+        self.lbl_summary = QLabel("No active plot", self)
+        self.lbl_summary.setObjectName("PlotWindowSummary")
+        self.lbl_summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        bar.addWidget(self.lbl_summary, 1)
+
+        self._export_buttons: list[QPushButton] = []
+        for lbl, fmt, tip in (
+            ("CSV", "csv", "Export plot data as CSV"),
+            ("PNG", "png", "Export high-DPI publication PNG"),
+            ("SVG", "svg", "Export vector SVG"),
+        ):
+            btn = QPushButton(lbl, self)
+            btn.setObjectName("PlotWindowBtn")
+            btn.setAutoDefault(False)
+            btn.setDefault(False)
+            btn.setToolTip(tip)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _c=False, f=fmt: self.export_requested.emit(f))
+            bar.addWidget(btn)
+            self._export_buttons.append(btn)
+        root.addLayout(bar)
+
+        self.plot_widget = ScientificPlotWidget(self)
+        self.plot_widget.atoms_brushed.connect(self.atoms_brushed.emit)
+        self.plot_widget.frame_clicked.connect(self.frame_clicked.emit)
+        root.addWidget(self.plot_widget, 1)
+
+        self.set_plot(spec)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def closeEvent(self, event: Any) -> None:
+        self.closed.emit()
+        super().closeEvent(event)
+
+    def set_status_message(self, text: str) -> None:
+        clean = str(text or "").strip()
+        if clean:
+            self.lbl_summary.setText(clean)
+
+    def set_plot(self, spec: PlotSpec | None) -> None:
+        self.plot_widget.set_plot(spec)
+        has_plot = spec is not None
+        if spec is not None:
+            self.setWindowTitle(f"ATMOS Plot — {spec.title}")
+            self.lbl_summary.setText(spec.subtitle or spec.title)
+        else:
+            self.setWindowTitle("ATMOS Plot")
+            self.lbl_summary.setText("No active plot")
+        for btn in self._export_buttons:
+            btn.setEnabled(has_plot)
+

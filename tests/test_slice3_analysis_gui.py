@@ -246,6 +246,91 @@ class TestSlice3AnalysisGui(unittest.TestCase):
         self.assertIsNotNone(scroll)
         self.assertLessEqual(win.analysis_panel.minimumSizeHint().width(), scroll.viewport().width())
 
+    def test_detached_plot_window_popout_brushing_and_cleanup(self) -> None:
+        win = self.win
+        self._load(CU_BULK)
+        win.apply_inspector_preset("md_trajectory", persist=False)
+        win.reveal_module("analysis_plots")
+        self.app.processEvents()
+
+        # 1. Pop out a-CNA plot via drawer button; brushing inside detached window selects atoms in main viewport
+        win.run_acna_analysis(apply_color=False)
+        self.assertTrue(win.data_drawer.btn_popout_plot.isEnabled())
+        pw_dlg = win.open_plot_in_window()
+        self.assertIsNotNone(pw_dlg)
+        self.assertTrue(pw_dlg.isVisible())
+        self.assertIn("Adaptive CNA", pw_dlg.windowTitle())
+
+        pw_dlg.plot_widget.grab()
+        self.app.processEvents()
+        win._selected_atoms.clear()
+        r0 = pw_dlg.plot_widget._bar_rects[0]
+        pw_dlg.plot_widget.mousePressEvent(_mouse(QEvent.Type.MouseButtonPress, r0.center()))
+        pw_dlg.plot_widget.mouseReleaseEvent(_mouse(QEvent.Type.MouseButtonRelease, r0.center()))
+        self.app.processEvents()
+        self.assertEqual(len(win._selected_atoms), len(win._structure_cache["symbols"]))
+
+        # 2. Auto pop-out mode reuses live window without forcing drawer open
+        win.data_drawer.set_expanded(False)
+        win.analysis_panel.chk_open_in_window.setChecked(True)
+        win.run_rdf_analysis(r_max=5.0, n_bins=60)
+        self.app.processEvents()
+        self.assertFalse(win.data_drawer.expanded)
+        self.assertIsNotNone(win._live_plot_window)
+        self.assertIn("RDF", win._live_plot_window.windowTitle())
+        self.assertEqual(len(win._plot_windows), 2)  # original popped-out a-CNA + live RDF window
+
+        # Re-running updates the SAME live window (and restores if minimized) instead of spawning a 3rd window
+        live_win = win._live_plot_window
+        live_win.setWindowState(live_win.windowState() | Qt.WindowState.WindowMinimized)
+        win.run_cn_histogram()
+        self.app.processEvents()
+        self.assertEqual(len(win._plot_windows), 2)
+        self.assertIn("CN Histogram", win._live_plot_window.windowTitle())
+        self.assertFalse(bool(win._live_plot_window.windowState() & Qt.WindowState.WindowMinimized))
+
+        # 3. Closing live window via Esc triggers closeEvent -> closed -> _cleanup, and auto mode creates a new one
+        from PySide6.QtCore import QCoreApplication
+        from PySide6.QtGui import QKeyEvent
+
+        live_win.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+        self.assertIsNone(win._live_plot_window)
+        self.assertEqual(len(win._plot_windows), 1)
+        win.run_rdf_analysis(r_max=5.0, n_bins=60)
+        self.app.processEvents()
+        self.assertIsNotNone(win._live_plot_window)
+        self.assertEqual(len(win._plot_windows), 2)
+
+        # 4. Stale guard on same-tab reload: detached NEB window from trajectory A must NOT scrub trajectory B (#1/#2)
+        win.analysis_panel.chk_open_in_window.setChecked(False)
+        self._load(NEB_XYZ)
+        for k, fr in enumerate(win._unit_trajectory_frames):
+            fr["energy"] = -100.0 + math.sin(math.pi * k / 4.0) * 0.85
+        win._sync_analysis_module_state(force_summaries=True)
+        win.run_neb_analysis()
+        neb_win = win.open_plot_in_window()
+        self.assertIsNotNone(neb_win)
+
+        # Load a second multi-frame trajectory into the SAME tab (same Document object, new load_gen)
+        traj2 = self.tmp / "traj2.xyz"
+        traj2.write_text(
+            "".join(f"2\n\nO 0 0 0\nH {0.96 + 0.05 * t:.3f} 0 0\n" for t in range(4)),
+            encoding="utf-8",
+        )
+        self._load(traj2)
+        self.assertEqual(win._trajectory_index, 0)
+        neb_win.frame_clicked.emit(3)
+        self.app.processEvents()
+        self.assertEqual(win._trajectory_index, 0)  # Blocked by monotonic load_gen!
+
+        # 5. Closing the main window via closeEvent closes all remaining detached PlotWindows
+        win.close()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+        self.assertEqual(len(win._plot_windows), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
