@@ -23,7 +23,18 @@ from typing import Any
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -150,10 +161,21 @@ class ScientificPlotWidget(QWidget):
         self._plot_rect = QRectF()
         self._x_bounds = (0.0, 1.0)
         self._y_bounds = (0.0, 1.0)
+        self._view_x: tuple[float, float] | None = None
+        self._view_y: tuple[float, float] | None = None
+        self._pan_anchor_px: QPointF | None = None
+        self._pan_start_x: tuple[float, float] | None = None
+        self._pan_start_y: tuple[float, float] | None = None
+        self._pan_moved: bool = False
+        self._press_frame_candidate: int | None = None
 
     @property
     def spec(self) -> PlotSpec | None:
         return self._spec
+
+    @property
+    def is_zoomed(self) -> bool:
+        return self._view_x is not None or self._view_y is not None
 
     def set_plot(self, spec: PlotSpec | None) -> None:
         self._spec = spec
@@ -161,7 +183,26 @@ class ScientificPlotWidget(QWidget):
         self._drag_start_bar = None
         self._brush_pending = False
         self._bar_rects.clear()
+        self._view_x = None
+        self._view_y = None
+        self._pan_anchor_px = None
+        self._pan_moved = False
+        self._press_frame_candidate = None
         self.update()
+
+    def reset_view(self) -> None:
+        """Reset zoom/pan bounds (line plots) or clear brushed bars (bar plots)."""
+        changed = False
+        if self._view_x is not None or self._view_y is not None:
+            self._view_x = None
+            self._view_y = None
+            changed = True
+        if self._spec is not None and self._spec.kind == "bar" and self._brushed_bars:
+            self._brushed_bars.clear()
+            self._emit_brushed_atoms()
+            changed = True
+        if changed:
+            self.update()
 
     def clear_plot(self) -> None:
         self.set_plot(None)
@@ -229,13 +270,92 @@ class ScientificPlotWidget(QWidget):
                         atoms.append(int(a))
         self.atoms_brushed.emit(atoms)
 
+    def _active_bounds(self, spec: PlotSpec) -> tuple[tuple[float, float], tuple[float, float]]:
+        xb, yb = self._compute_bounds(spec)
+        if spec.kind == "line":
+            if self._view_x is not None:
+                xb = self._view_x
+            if self._view_y is not None:
+                yb = self._view_y
+        return xb, yb
+
+    def _px_to_data(self, pos: QPointF) -> tuple[float, float]:
+        pr = self._plot_rect
+        xlo, xhi = self._x_bounds
+        ylo, yhi = self._y_bounds
+        xv = xlo + ((pos.x() - pr.left()) / max(1e-12, pr.width())) * (xhi - xlo)
+        yv = ylo + ((pr.bottom() - pos.y()) / max(1e-12, pr.height())) * (yhi - ylo)
+        return xv, yv
+
+    def _nearest_frame_at(self, spec: PlotSpec, pos: QPointF) -> int | None:
+        best_frame: int | None = None
+        best_dist = 24.0
+        for ser in spec.series:
+            if not ser.frame_indices:
+                continue
+            for k, f_idx in enumerate(ser.frame_indices):
+                if k >= len(ser.x) or k >= len(ser.y):
+                    break
+                px, py = self._map_x(float(ser.x[k])), self._map_y(float(ser.y[k]))
+                d = math.hypot(pos.x() - px, pos.y() - py)
+                if d < best_dist:
+                    best_dist = d
+                    best_frame = int(f_idx)
+        return best_frame
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        spec = self._spec
+        if spec is None or spec.kind != "line" or self._plot_rect.width() <= 0 or self._plot_rect.height() <= 0:
+            super().wheelEvent(event)
+            return
+        pos = event.position()
+        if not self._plot_rect.contains(pos):
+            super().wheelEvent(event)
+            return
+        delta = event.angleDelta().y()
+        if delta == 0:
+            super().wheelEvent(event)
+            return
+        factor = 0.82 if delta > 0 else (1.0 / 0.82)
+        mods = event.modifiers()
+        zoom_x = not bool(mods & Qt.KeyboardModifier.ControlModifier)
+        zoom_y = not bool(mods & Qt.KeyboardModifier.ShiftModifier)
+
+        base_x, base_y = self._compute_bounds(spec)
+        cur_x = self._view_x if self._view_x is not None else base_x
+        cur_y = self._view_y if self._view_y is not None else base_y
+        xv, yv = self._px_to_data(pos)
+
+        def _zoom_axis(lo: float, hi: float, anchor: float, base_span: float) -> tuple[float, float]:
+            span = (hi - lo) * factor
+            min_span = max(1e-9, base_span * 1e-4)
+            max_span = max(1.0, base_span * 50.0)
+            span = max(min_span, min(max_span, span))
+            ratio = (anchor - lo) / max(1e-12, hi - lo)
+            new_lo = anchor - ratio * span
+            return (new_lo, new_lo + span)
+
+        if zoom_x:
+            self._view_x = _zoom_axis(cur_x[0], cur_x[1], xv, max(1e-9, base_x[1] - base_x[0]))
+        if zoom_y:
+            self._view_y = _zoom_axis(cur_y[0], cur_y[1], yv, max(1e-9, base_y[1] - base_y[0]))
+        self.update()
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if self._spec is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.reset_view()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
         spec = self._spec
-        if spec is None or event.button() != Qt.MouseButton.LeftButton:
+        if spec is None:
             super().mousePressEvent(event)
             return
         pos = event.position()
-        if spec.kind == "bar" and spec.bars:
+        if spec.kind == "bar" and spec.bars and event.button() == Qt.MouseButton.LeftButton:
             bi = self._bar_at(pos)
             if bi is not None:
                 if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -250,24 +370,19 @@ class ScientificPlotWidget(QWidget):
                 self.update()
                 event.accept()
                 return
-        elif spec.kind == "line" and self._plot_rect.contains(pos):
-            best_frame: int | None = None
-            best_dist = 24.0
-            for ser in spec.series:
-                if not ser.frame_indices:
-                    continue
-                for k, f_idx in enumerate(ser.frame_indices):
-                    if k >= len(ser.x) or k >= len(ser.y):
-                        break
-                    px, py = self._map_x(float(ser.x[k])), self._map_y(float(ser.y[k]))
-                    d = math.hypot(pos.x() - px, pos.y() - py)
-                    if d < best_dist:
-                        best_dist = d
-                        best_frame = int(f_idx)
-            if best_frame is not None:
-                self.frame_clicked.emit(best_frame)
-                event.accept()
-                return
+        elif spec.kind == "line" and self._plot_rect.contains(pos) and event.button() in (
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.MiddleButton,
+            Qt.MouseButton.RightButton,
+        ):
+            self._pan_anchor_px = pos
+            self._pan_start_x, self._pan_start_y = self._active_bounds(spec)
+            self._pan_moved = False
+            self._press_frame_candidate = (
+                self._nearest_frame_at(spec, pos) if event.button() == Qt.MouseButton.LeftButton else None
+            )
+            event.accept()
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
@@ -286,6 +401,25 @@ class ScientificPlotWidget(QWidget):
                     self._brushed_bars = new_set
                     self._brush_pending = True
                     needs_repaint = True
+        elif (
+            self._spec is not None
+            and self._spec.kind == "line"
+            and self._pan_anchor_px is not None
+            and self._pan_start_x is not None
+            and self._pan_start_y is not None
+        ):
+            dx_px = pos.x() - self._pan_anchor_px.x()
+            dy_px = pos.y() - self._pan_anchor_px.y()
+            if math.hypot(dx_px, dy_px) >= 4.0:
+                self._pan_moved = True
+            if self._pan_moved and self._plot_rect.width() > 0 and self._plot_rect.height() > 0:
+                xspan = self._pan_start_x[1] - self._pan_start_x[0]
+                yspan = self._pan_start_y[1] - self._pan_start_y[0]
+                dx_val = -(dx_px / self._plot_rect.width()) * xspan
+                dy_val = (dy_px / self._plot_rect.height()) * yspan
+                self._view_x = (self._pan_start_x[0] + dx_val, self._pan_start_x[1] + dx_val)
+                self._view_y = (self._pan_start_y[0] + dy_val, self._pan_start_y[1] + dy_val)
+                needs_repaint = True
         elif self._spec is not None and self._spec.kind == "line" and (prev_in or now_in):
             needs_repaint = True
 
@@ -294,14 +428,28 @@ class ScientificPlotWidget(QWidget):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            should_emit = self._brush_pending
+        if event.button() == Qt.MouseButton.LeftButton and self._brush_pending:
             self._drag_start_bar = None
             self._brush_pending = False
-            if should_emit:
-                self._emit_brushed_atoms()
-                event.accept()
-                return
+            self._emit_brushed_atoms()
+            event.accept()
+            return
+        if self._pan_anchor_px is not None and event.button() in (
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.MiddleButton,
+            Qt.MouseButton.RightButton,
+        ):
+            was_click = not self._pan_moved
+            frame_hit = self._press_frame_candidate
+            self._pan_anchor_px = None
+            self._pan_start_x = None
+            self._pan_start_y = None
+            self._pan_moved = False
+            self._press_frame_candidate = None
+            if was_click and frame_hit is not None:
+                self.frame_clicked.emit(frame_hit)
+            event.accept()
+            return
         super().mouseReleaseEvent(event)
 
     def leaveEvent(self, event: Any) -> None:
@@ -341,7 +489,7 @@ class ScientificPlotWidget(QWidget):
 
         left_m, right_m, top_m, bot_m = 56.0, 18.0, 24.0, 34.0
         pr = QRectF(left_m, top_m, max(40.0, w - left_m - right_m), max(24.0, h - top_m - bot_m))
-        x_bounds, y_bounds = self._compute_bounds(spec)
+        x_bounds, y_bounds = self._active_bounds(spec)
         if update_geometry:
             self._plot_rect = pr
             self._x_bounds = x_bounds
@@ -500,20 +648,61 @@ class ScientificPlotWidget(QWidget):
                     if math.isfinite(float(xv)) and math.isfinite(float(yv)):
                         p.drawEllipse(QPointF(mx(float(xv)), my(float(yv))), 3.8, 3.8)
 
-        # Interactive crosshair & coordinate readout
+        # Interactive crosshair & nearest-data-point snap readout
         if show_hover and self._hover_pos is not None and pr.contains(self._hover_pos):
             hp = self._hover_pos
             cross_pen = QPen(QColor(pal["border_strong"]), 1.0, Qt.PenStyle.DotLine)
             p.setPen(cross_pen)
             p.drawLine(QPointF(hp.x(), pr.top()), QPointF(hp.x(), pr.bottom()))
             p.drawLine(QPointF(pr.left(), hp.y()), QPointF(pr.right(), hp.y()))
+
             xv_h = x_bounds[0] + ((hp.x() - pr.left()) / max(1e-12, pr.width())) * (x_bounds[1] - x_bounds[0])
             yv_h = y_bounds[0] + ((pr.bottom() - hp.y()) / max(1e-12, pr.height())) * (y_bounds[1] - y_bounds[0])
-            coord_txt = f"{_fmt_tick(xv_h)}, {_fmt_tick(yv_h)}"
-            cw = fm.horizontalAdvance(coord_txt) + 10.0
-            cx = hp.x() + 8.0 if (hp.x() + cw + 10.0 <= pr.right()) else (hp.x() - cw - 8.0)
-            cy = max(pr.top() + 4.0, hp.y() - 20.0)
-            cbox = QRectF(cx, cy, cw, 16.0)
+
+            # Snap to nearest finite point on any series within 28 px for exact curve readout
+            snap_pt: tuple[float, float, float, float, str, str] | None = None
+            best_d = 28.0
+            for ser in spec.series:
+                if len(ser.x) == 0 or len(ser.y) == 0:
+                    continue
+                xs_a = np.asarray(ser.x, dtype=np.float64)
+                ys_a = np.asarray(ser.y, dtype=np.float64)
+                m_len = min(len(xs_a), len(ys_a))
+                xs_a, ys_a = xs_a[:m_len], ys_a[:m_len]
+                finite = np.isfinite(xs_a) & np.isfinite(ys_a)
+                if not finite.any():
+                    continue
+                pxs = pr.left() + ((xs_a[finite] - x_bounds[0]) / max(1e-12, x_bounds[1] - x_bounds[0])) * pr.width()
+                pys = pr.bottom() - ((ys_a[finite] - y_bounds[0]) / max(1e-12, y_bounds[1] - y_bounds[0])) * pr.height()
+                ds = np.hypot(pxs - hp.x(), pys - hp.y())
+                ki = int(np.argmin(ds))
+                if float(ds[ki]) < best_d:
+                    best_d = float(ds[ki])
+                    snap_pt = (
+                        float(pxs[ki]),
+                        float(pys[ki]),
+                        float(xs_a[finite][ki]),
+                        float(ys_a[finite][ki]),
+                        ser.color,
+                        ser.label,
+                    )
+
+            if snap_pt is not None:
+                spx, spy, sxv, syv, scol, slbl = snap_pt
+                p.setPen(QPen(QColor(scol), 2.0))
+                p.setBrush(QColor(pal["well"]))
+                p.drawEllipse(QPointF(spx, spy), 4.5, 4.5)
+                prefix = f"{slbl}: " if slbl and len(spec.series) > 1 else ""
+                coord_txt = f"{prefix}x={_fmt_tick(sxv)}, y={_fmt_tick(syv)}"
+                anchor_x, anchor_y = spx, spy
+            else:
+                coord_txt = f"x={_fmt_tick(xv_h)}, y={_fmt_tick(yv_h)}"
+                anchor_x, anchor_y = hp.x(), hp.y()
+
+            cw = fm.horizontalAdvance(coord_txt) + 12.0
+            cx = anchor_x + 10.0 if (anchor_x + cw + 12.0 <= pr.right()) else (anchor_x - cw - 10.0)
+            cy = max(pr.top() + 4.0, anchor_y - 22.0)
+            cbox = QRectF(cx, cy, cw, 17.0)
             p.setPen(QPen(QColor(pal["border_strong"]), 0.8))
             p.setBrush(QColor(pal["card"]))
             p.drawRoundedRect(cbox, 3.0, 3.0)
@@ -605,7 +794,7 @@ class ScientificPlotWidget(QWidget):
         out = Path(path)
         lm, rm, tm, bm = 60.0, 20.0, 30.0, 42.0
         pw, ph = width - lm - rm, height - tm - bm
-        x_b, y_b = self._compute_bounds(spec)
+        x_b, y_b = self._active_bounds(spec)
 
         def mx(v: float) -> float:
             return lm + ((v - x_b[0]) / max(1e-12, x_b[1] - x_b[0])) * pw
@@ -716,6 +905,14 @@ class PlotWindow(QWidget):
         self.lbl_summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         bar.addWidget(self.lbl_summary, 1)
 
+        self.btn_reset = QPushButton("Reset View", self)
+        self.btn_reset.setObjectName("PlotWindowBtn")
+        self.btn_reset.setAutoDefault(False)
+        self.btn_reset.setDefault(False)
+        self.btn_reset.setToolTip("Reset zoom/pan (line plot) or clear brushed selection (bar plot)")
+        self.btn_reset.setCursor(Qt.CursorShape.PointingHandCursor)
+        bar.addWidget(self.btn_reset)
+
         self._export_buttons: list[QPushButton] = []
         for lbl, fmt, tip in (
             ("CSV", "csv", "Export plot data as CSV"),
@@ -734,8 +931,10 @@ class PlotWindow(QWidget):
         root.addLayout(bar)
 
         self.plot_widget = ScientificPlotWidget(self)
+        self.plot_widget.setToolTip("Wheel: zoom (Shift=X, Ctrl=Y) · Drag: pan / brush bars · Double-click: reset view")
         self.plot_widget.atoms_brushed.connect(self.atoms_brushed.emit)
         self.plot_widget.frame_clicked.connect(self.frame_clicked.emit)
+        self.btn_reset.clicked.connect(lambda _c=False: self.plot_widget.reset_view())
         root.addWidget(self.plot_widget, 1)
 
         self.set_plot(spec)
@@ -765,6 +964,7 @@ class PlotWindow(QWidget):
         else:
             self.setWindowTitle("ATMOS Plot")
             self.lbl_summary.setText("No active plot")
+        self.btn_reset.setEnabled(has_plot)
         for btn in self._export_buttons:
             btn.setEnabled(has_plot)
 

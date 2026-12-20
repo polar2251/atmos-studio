@@ -270,7 +270,7 @@ class TestSlice3AnalysisGui(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(len(win._selected_atoms), len(win._structure_cache["symbols"]))
 
-        # 2. Auto pop-out mode reuses live window without forcing drawer open
+        # 2. Auto pop-out mode reuses live window without forcing drawer open + wheel zoom / drag pan / reset work!
         win.data_drawer.set_expanded(False)
         win.analysis_panel.chk_open_in_window.setChecked(True)
         win.run_rdf_analysis(r_max=5.0, n_bins=60)
@@ -279,6 +279,42 @@ class TestSlice3AnalysisGui(unittest.TestCase):
         self.assertIsNotNone(win._live_plot_window)
         self.assertIn("RDF", win._live_plot_window.windowTitle())
         self.assertEqual(len(win._plot_windows), 2)  # original popped-out a-CNA + live RDF window
+
+        # Test interactive wheel zoom, drag pan, hover snap, and reset inside detached PlotWindow
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QWheelEvent
+
+        rdf_pw = win._live_plot_window.plot_widget
+        rdf_pw.grab()
+        self.app.processEvents()
+        center = rdf_pw._plot_rect.center()
+        xspan0 = rdf_pw._x_bounds[1] - rdf_pw._x_bounds[0]
+        we = QWheelEvent(
+            center,
+            center,
+            QPoint(0, 0),
+            QPoint(0, 120),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        rdf_pw.wheelEvent(we)
+        rdf_pw.grab()
+        self.assertTrue(rdf_pw.is_zoomed)
+        self.assertLess(rdf_pw._x_bounds[1] - rdf_pw._x_bounds[0], xspan0 * 0.9)
+        x0_after_zoom = rdf_pw._x_bounds[0]
+
+        # Drag pan shifts x_bounds
+        rdf_pw.mousePressEvent(_mouse(QEvent.Type.MouseButtonPress, center))
+        rdf_pw.mouseMoveEvent(_mouse(QEvent.Type.MouseMove, QPointF(center.x() + 40.0, center.y())))
+        rdf_pw.mouseReleaseEvent(_mouse(QEvent.Type.MouseButtonRelease, QPointF(center.x() + 40.0, center.y())))
+        rdf_pw.grab()
+        self.assertNotAlmostEqual(rdf_pw._x_bounds[0], x0_after_zoom, places=4)
+
+        # Double-click resets zoom/pan cleanly
+        rdf_pw.mouseDoubleClickEvent(_mouse(QEvent.Type.MouseButtonDblClick, center))
+        self.assertFalse(rdf_pw.is_zoomed)
 
         # Re-running updates the SAME live window (and restores if minimized) instead of spawning a 3rd window
         live_win = win._live_plot_window
