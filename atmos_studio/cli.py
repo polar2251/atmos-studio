@@ -2152,14 +2152,25 @@ def _resolve_gui_exe(target_exe: Path | None = None) -> Path:
     )
 
 
-def _collect_bundled_example_entries(ex_dir: Path, sep: str = os.pathsep) -> list[str]:
-    """Collect structure and companion files under ``examples/`` for PyInstaller ``--add-data``."""
+def _collect_bundled_example_entries(
+    ex_dir: Path, sep: str = os.pathsep, *, include_debug_qa: bool = True
+) -> list[str]:
+    """Collect structure and companion files under ``examples/`` for PyInstaller ``--add-data``.
+
+    ``examples/_debug_qa`` is untracked in git so clean/CI release builds exclude it automatically;
+    pass ``include_debug_qa=False`` to strip it explicitly when packaging from a local dev tree.
+    """
     allowed_exts = {".cif", ".vasp", ".xyz", ".extxyz", ".json", ".cube"}
     entries: list[str] = []
     if not ex_dir.is_dir():
         return entries
     for sp in sorted(ex_dir.rglob("*")):
-        if sp.is_file() and sp.suffix.lower() in allowed_exts:
+        if not include_debug_qa and "_debug_qa" in sp.relative_to(ex_dir).parts:
+            continue
+        if sp.is_file() and (
+            sp.suffix.lower() in allowed_exts
+            or sp.name.upper().startswith(("LOCPOT", "POSCAR", "CONTCAR", "CHGCAR"))
+        ):
             rel_parent = sp.relative_to(ex_dir).parent
             dest = "examples" if str(rel_parent) == "." else f"examples/{rel_parent.as_posix()}"
             entries.append(f"{sp}{sep}{dest}")
