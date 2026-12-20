@@ -254,6 +254,29 @@ class TestModularInspectorGUI(unittest.TestCase):
         pop.close()
         self.app.processEvents()
 
+    def test_module_titles_and_menu_ampersand_escaping(self) -> None:
+        import re
+
+        for spec in MODULE_CATALOG:
+            for forbidden in ("ovito", "vesta", "avogadro"):
+                self.assertNotIn(forbidden, spec.title.lower())
+        self.assertEqual(MODULE_BY_KEY["analysis_plots"].title, "Analysis & Plots")
+
+        win = self.win
+        win.add_inspector_deck("Analysis", ())
+        menu = win._build_add_module_menu(0)
+        self.assertIsNotNone(menu)
+        captured_texts = [act.text() for act in menu.actions() if not act.isSeparator()]
+        menu.close()
+
+        self.assertGreaterEqual(len(captured_texts), 10)
+        # Every ampersand in QMenu action text must be doubled ('&&') so Qt never draws '_' mnemonics
+        single_amp = re.compile(r"(?<!&)&(?!&)")
+        for txt in captured_texts:
+            self.assertIsNone(single_amp.search(txt), f"Unescaped '&' in QMenu action: {txt!r}")
+        self.assertTrue(any("Analysis && Plots" in t for t in captured_texts))
+        self.assertTrue(any("Bonds && Polyhedra" in t for t in captured_texts))
+
 
 if __name__ == "__main__":
     unittest.main()

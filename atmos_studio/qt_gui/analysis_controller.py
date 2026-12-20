@@ -48,7 +48,7 @@ class AnalysisControllerMixin:
     sec_analysis_plots: CollapsibleSection | None = None
 
     def _build_analysis_plots_section(self) -> CollapsibleSection:
-        sec = CollapsibleSection("OVITO Analysis", expanded=True)
+        sec = CollapsibleSection("Analysis & Plots", expanded=True)
         sec.setToolTip("RDF, CN histogram, adaptive CNA, displacement vectors, MSD, NEB barrier & 2-document comparison")
         panel = AnalysisPanel()
         panel.rdf_requested.connect(lambda opts: self.run_rdf_analysis(**opts, async_run=True))

@@ -80,13 +80,13 @@ MODULE_CATALOG: tuple[ModuleSpec, ...] = (
     ),
     ModuleSpec(
         "topology_polyhedra",
-        "Topology & Polyhedra",
+        "Bonds & Polyhedra",
         "Bond rules, polyhedra opacity & distortion / BVS inspector",
         "Structure",
     ),
     ModuleSpec(
         "structure_edit",
-        "Structure Edit",
+        "Cell & Edit",
         "Supercell / slab / fix build ops, coordinates table & export",
         "Structure",
     ),
@@ -98,14 +98,20 @@ MODULE_CATALOG: tuple[ModuleSpec, ...] = (
     ),
     ModuleSpec(
         "volumetric",
-        "Volumetric",
+        "Volumetric Grids",
         "Charge-density isosurfaces, 2D slices & planar averages",
         "Analyze",
     ),
     ModuleSpec(
         "pipeline_properties",
-        "Pipeline & Properties",
+        "Pipeline & Vectors",
         "Modifier pipeline stack, color by property & 3D vectors",
+        "Analyze",
+    ),
+    ModuleSpec(
+        "analysis_plots",
+        "Analysis & Plots",
+        "RDF, CN histogram, a-CNA, displacement, MSD, NEB & 2-doc Δr compare",
         "Analyze",
     ),
     ModuleSpec(
@@ -116,21 +122,15 @@ MODULE_CATALOG: tuple[ModuleSpec, ...] = (
     ),
     ModuleSpec(
         "appearance_overrides",
-        "Appearance & Overrides",
+        "Appearance & Cutaway",
         "Z-depth fade, cutaway slice, fade/opacity, per-atom overrides & lights",
         "Studio",
     ),
     ModuleSpec(
         "studio_render",
-        "Studio & Render",
+        "Lighting & Render",
         "Key light, camera shots, bokeh, backdrop/style & Cycles render",
         "Studio",
-    ),
-    ModuleSpec(
-        "analysis_plots",
-        "OVITO Analysis",
-        "RDF, CN histogram, a-CNA, displacement, MSD, NEB & 2-doc Δr compare",
-        "Analyze",
     ),
 )
 
@@ -586,7 +586,7 @@ class VisitorHeaderBar(QFrame):
         fm = QFontMetrics(self.font())
         for idx, name in enumerate(deck_names):
             full_lbl = f"Pin → {name}"
-            btn = QPushButton(fm.elidedText(full_lbl, Qt.TextElideMode.ElideRight, 118), self)
+            btn = QPushButton(fm.elidedText(full_lbl, Qt.TextElideMode.ElideRight, 118).replace("&", "&&"), self)
             btn.setObjectName("VisitorBtn")
             btn.setToolTip(full_lbl)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
