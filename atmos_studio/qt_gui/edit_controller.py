@@ -728,6 +728,7 @@ class EditingControllerMixin:
         panel.unfix_selected_requested.connect(lambda: self._set_selected_fixed(False))
         panel.fix_bottom_requested.connect(self._fix_bottom_layers)
         panel.clear_fixed_requested.connect(self._clear_all_fixed)
+        panel.show_fixed_markers_toggled.connect(lambda on: self.viewport.set_show_fixed_markers(bool(on)))
         panel.export_script_requested.connect(self._on_export_edit_script)
         self.build_operations_panel = panel
         return panel

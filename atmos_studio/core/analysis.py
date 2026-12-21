@@ -12,15 +12,17 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 import math
+import re
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from atmos_studio.core.edit_journal import compact_formula
 from atmos_studio.core.edit_tools import structure_cell
 from atmos_studio.core.frame_store import FrameStore, _extract_energy, unwrap_trajectory_positions
 from atmos_studio.core.pbc import mic as _mic
 from atmos_studio.core.semantic_query import compute_coordination_numbers
-from atmos_studio.core.topology import BondRules
+from atmos_studio.core.topology import BondRules, compute_neighbor_lists
 from atmos_studio.elements import ATOMIC_MASSES
 
 ACNA_LABELS: dict[int, str] = {
@@ -143,13 +145,34 @@ def _formula_from_symbols(symbols: Sequence[str]) -> str:
     return "".join(f"{el}{counts[el] if counts[el] > 1 else ''}" for el in order)
 
 
+_DEFAULT_ATOMIC_MASS = 12.0
+
+
 def _atomic_mass_weights(symbols: Sequence[str]) -> np.ndarray:
     """Return normalized mass weights ``w`` (sum=1) for mass-weighted COM drift removal."""
-    masses = np.asarray([float(ATOMIC_MASSES.get(str(s), 1.0)) for s in symbols], dtype=np.float64)
+    masses = np.asarray([float(ATOMIC_MASSES.get(str(s), _DEFAULT_ATOMIC_MASS)) for s in symbols], dtype=np.float64)
     total = float(masses.sum())
     if total <= 0.0 or not math.isfinite(total):
         return np.full(len(symbols), 1.0 / max(len(symbols), 1), dtype=np.float64)
     return masses / total
+
+
+_FORMULA_TOKEN_RE = re.compile(r"([A-Z][a-z]?)(\d*)")
+
+
+def _canonical_formula_key(formula: str) -> str:
+    """Normalize arbitrary element order (e.g. ``'PF6'`` -> ``'F6P'``) into Hill-ordered key."""
+    raw = str(formula or "").strip()
+    if not raw:
+        return ""
+    tokens = _FORMULA_TOKEN_RE.findall(raw)
+    if not tokens or "".join(f"{el}{cnt}" for el, cnt in tokens) != raw:
+        return raw
+    expanded: list[str] = []
+    for el, cnt in tokens:
+        n_el = int(cnt) if cnt else 1
+        expanded.extend([el] * min(n_el, 10000))
+    return compact_formula(expanded)
 
 
 # ---- 1. Radial Distribution Function (RDF) ----
@@ -763,10 +786,132 @@ def _msd_strided_chunk(r: np.ndarray, lag_cap: int, stride: int) -> np.ndarray:
     return out
 
 
+@dataclass(frozen=True)
+class MoleculeGroup:
+    """One identified molecule (from LAMMPS ``mol_id`` or bond-graph connected component)."""
+
+    mol_id: int
+    atom_indices: tuple[int, ...]
+    formula: str
+
+
+def _extract_mol_ids(structure: Mapping[str, Any], n_atoms: int) -> list[int] | None:
+    """Return integer ``mol_id`` per atom when valid LAMMPS molecule identifiers exist, else ``None``."""
+    scalars = structure.get("scalars")
+    if not isinstance(scalars, Mapping):
+        return None
+    raw = scalars.get("mol_id")
+    if raw is None:
+        raw = scalars.get("mol")
+    if raw is None:
+        raw = scalars.get("mol-id")
+    if not isinstance(raw, (list, tuple, np.ndarray)) or len(raw) != n_atoms:
+        return None
+    out: list[int] = []
+    for v in raw:
+        if v is None:
+            return None
+        try:
+            fv = float(v)
+            if not math.isfinite(fv):
+                return None
+            out.append(int(round(fv)))
+        except (TypeError, ValueError):
+            return None
+    # Treat all-zero dummy mol_id column as unset (common in atomic-style LAMMPS files)
+    if all(m == 0 for m in out):
+        return None
+    return out
+
+
+def identify_molecules(
+    structure: Mapping[str, Any],
+    *,
+    bond_rules: BondRules | None = None,
+) -> tuple[list[MoleculeGroup], str]:
+    """Partition atoms into molecules using LAMMPS ``mol_id`` first, else PBC bond-graph components.
+
+    Returns ``(molecules, source)`` where ``source`` is ``"lammps_mol"`` or ``"bonds"``.
+    """
+    syms = [str(s) for s in (structure.get("symbols") or ())]
+    n = len(syms)
+    if n == 0:
+        return [], "bonds"
+
+    mol_ids = _extract_mol_ids(structure, n)
+    if mol_ids is not None:
+        buckets: dict[int, list[int]] = {}
+        singles: list[MoleculeGroup] = []
+        for idx, mid in enumerate(mol_ids):
+            if mid == 0:
+                # LAMMPS full-style unbonded ions commonly share mol=0; treat each as an independent 1-atom species
+                singles.append(MoleculeGroup(mol_id=0, atom_indices=(idx,), formula=compact_formula([syms[idx]])))
+            else:
+                buckets.setdefault(mid, []).append(idx)
+        groups = [
+            MoleculeGroup(
+                mol_id=mid,
+                atom_indices=tuple(idxs),
+                formula=compact_formula([syms[i] for i in idxs]),
+            )
+            for mid, idxs in sorted(buckets.items())
+        ]
+        groups.extend(singles)
+        return groups, "lammps_mol"
+
+    pos = _positions_array(structure)
+    cell = structure_cell(structure)
+    pbc = _pbc_flags(structure, cell)
+    nbrs = compute_neighbor_lists(syms, pos, cell=cell, pbc=pbc, rules=bond_rules)
+    visited = [False] * n
+    groups = []
+    next_id = 1
+    for i in range(n):
+        if visited[i]:
+            continue
+        comp: list[int] = []
+        stack = [i]
+        visited[i] = True
+        while stack:
+            cur = stack.pop()
+            comp.append(cur)
+            for nb in nbrs[cur]:
+                if not visited[nb]:
+                    visited[nb] = True
+                    stack.append(nb)
+        comp.sort()
+        groups.append(
+            MoleculeGroup(
+                mol_id=next_id,
+                atom_indices=tuple(comp),
+                formula=compact_formula([syms[k] for k in comp]),
+            )
+        )
+        next_id += 1
+    return groups, "bonds"
+
+
+def summarize_molecule_species(
+    structure: Mapping[str, Any],
+    *,
+    bond_rules: BondRules | None = None,
+) -> tuple[list[tuple[str, int]], str]:
+    """Return ``([(formula, count), ...], source)`` sorted by descending count then formula."""
+    groups, source = identify_molecules(structure, bond_rules=bond_rules)
+    counts = Counter(g.formula for g in groups)
+    ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    return ordered, source
+
+
 def compute_msd(
     frames: Sequence[Mapping[str, Any]] | FrameStore,
     *,
     elements: Sequence[str] | None = None,
+    atom_indices: Sequence[int] | None = None,
+    group_by: str = "element",
+    molecule_formulas: Sequence[str] | None = None,
+    mol_ids: Sequence[int] | None = None,
+    bond_rules: BondRules | None = None,
     dt_fs: float = 1.0,
     max_lag: int | None = None,
     remove_com: bool = True,
@@ -777,6 +922,9 @@ def compute_msd(
 
     Uses NPT-safe fractional unwrapping, mass-weighted COM drift removal, and O(F log F) FFT
     autocorrelation processed in 4096-atom chunks so large trajectories stay memory-bounded.
+    Supports filtering by ``elements``, ``atom_indices`` (selected atoms), or ``group_by="molecule"``
+    (mass-weighted molecular COM MSD using LAMMPS ``mol_id`` when present, else bond connectivity,
+    optionally filtered by ``molecule_formulas``, ``mol_ids``, or overlapping ``atom_indices``).
     Set ``dim=2`` for 2D slab/surface diffusion (divisor 4 instead of 6).
     """
     n_frames = len(frames)
@@ -790,9 +938,13 @@ def compute_msd(
         raise ValueError(f"dim must be 1, 2, or 3, got {dim!r}")
     if max_lag is not None and int(max_lag) < 1:
         raise ValueError(f"max_lag must be >= 1, got {max_lag!r}")
+    mode = str(group_by or "element").strip().lower()
+    if mode not in ("element", "molecule"):
+        raise ValueError(f"group_by must be 'element' or 'molecule', got {group_by!r}")
 
     unwrapped, syms = unwrap_trajectory_positions(frames)
-    if remove_com and unwrapped.shape[1] > 0:
+    n_atoms = unwrapped.shape[1]
+    if remove_com and n_atoms > 0:
         w = _atomic_mass_weights(syms)
         com = np.einsum("fnk,n->fk", unwrapped, w)[:, None, :]
         unwrapped = unwrapped - (com - com[0:1])
@@ -802,52 +954,104 @@ def compute_msd(
     lags = np.arange(0, lag_cap + 1, dtype=np.int64)
     time_ps = lags.astype(np.float64) * (dt_f * 1e-3)
 
-    present = sorted(set(syms))
-    if elements:
-        wanted = [str(e).strip() for e in elements if str(e).strip() in present]
-        if not wanted:
-            raise ValueError(f"None of the requested elements {list(elements)!r} exist in this trajectory.")
-    else:
-        wanted = present
+    sel_set: set[int] | None = None
+    if atom_indices is not None:
+        sel_set = {int(i) for i in atom_indices if 0 <= int(i) < n_atoms}
+        if not sel_set:
+            raise ValueError("No valid atom indices in selection for MSD.")
 
-    elem_indices: dict[str, np.ndarray] = {
-        el: np.asarray([i for i, s in enumerate(syms) if s == el], dtype=np.int64) for el in wanted
-    }
-
-    by_element: dict[str, np.ndarray] = {}
+    by_series: dict[str, np.ndarray] = {}
     total_sum = np.zeros(lag_cap + 1, dtype=np.float64)
     total_n = 0
 
-    for el, idx in elem_indices.items():
-        el_sum = np.zeros(lag_cap + 1, dtype=np.float64)
-        for s_i in range(0, len(idx), _MSD_CHUNK):
-            sub_idx = idx[s_i : s_i + _MSD_CHUNK]
-            chunk = unwrapped[:, sub_idx, :]
-            if stride == 1:
-                el_sum += _msd_fft_chunk(chunk, lag_cap)
-            else:
-                el_sum += _msd_strided_chunk(chunk, lag_cap, stride)
-        total_sum += el_sum
-        total_n += len(idx)
-        by_element[el] = el_sum / float(len(idx)) if len(idx) > 0 else np.zeros(lag_cap + 1, dtype=np.float64)
+    if mode == "molecule":
+        mols, mol_src = identify_molecules(frames[0], bond_rules=bond_rules)
+        if not mols:
+            raise ValueError("No molecules found for molecular COM MSD.")
+        if mol_ids is not None:
+            want_mids = {int(m) for m in mol_ids}
+            mols = [m for m in mols if m.mol_id in want_mids]
+        if molecule_formulas:
+            want_forms = {_canonical_formula_key(f) for f in molecule_formulas if str(f).strip()}
+            mols = [m for m in mols if _canonical_formula_key(m.formula) in want_forms]
+        if sel_set is not None:
+            mols = [m for m in mols if any(i in sel_set for i in m.atom_indices)]
+        if not mols:
+            raise ValueError("No molecules matched the requested filter/selection for MSD.")
+
+        # Compute exact mass-weighted molecular COM trajectories (constant initial PBC shifts cancel in MSD)
+        masses = np.asarray([float(ATOMIC_MASSES.get(s, _DEFAULT_ATOMIC_MASS)) for s in syms], dtype=np.float64)
+        com_traj = np.empty((n_frames, len(mols), 3), dtype=np.float64)
+        for m_idx, mg in enumerate(mols):
+            idx_arr = np.asarray(mg.atom_indices, dtype=np.int64)
+            mw = masses[idx_arr]
+            mw_sum = float(mw.sum())
+            w_m = (mw / mw_sum) if mw_sum > 0.0 else np.full(len(idx_arr), 1.0 / len(idx_arr))
+            com_traj[:, m_idx, :] = np.einsum("fmk,m->fk", unwrapped[:, idx_arr, :], w_m)
+
+        # Group molecules by formula (or by individual mol_id when explicit mol_ids <= 6)
+        use_per_id = mol_ids is not None and len(mols) <= 6 and len({m.formula for m in mols}) == 1 and len(mols) > 1
+        series_map: dict[str, list[int]] = {}
+        for m_idx, mg in enumerate(mols):
+            lbl = f"mol {mg.mol_id} ({mg.formula})" if use_per_id else mg.formula
+            series_map.setdefault(lbl, []).append(m_idx)
+
+        wanted = sorted(series_map.keys())
+        for lbl in wanted:
+            m_idxs = np.asarray(series_map[lbl], dtype=np.int64)
+            s_sum = np.zeros(lag_cap + 1, dtype=np.float64)
+            for s_i in range(0, len(m_idxs), _MSD_CHUNK):
+                chunk = com_traj[:, m_idxs[s_i : s_i + _MSD_CHUNK], :]
+                s_sum += _msd_fft_chunk(chunk, lag_cap) if stride == 1 else _msd_strided_chunk(chunk, lag_cap, stride)
+            total_sum += s_sum
+            total_n += len(m_idxs)
+            by_series[lbl] = s_sum / float(len(m_idxs))
+
+        src_note = "LAMMPS mol" if mol_src == "lammps_mol" else "bonded"
+        mode_tag = f"COM, {src_note}, {len(mols)} mols"
+    else:
+        pool_indices = sorted(sel_set) if sel_set is not None else list(range(n_atoms))
+        present = sorted({syms[i] for i in pool_indices})
+        if elements:
+            wanted = [str(e).strip() for e in elements if str(e).strip() in present]
+            if not wanted:
+                raise ValueError(f"None of the requested elements {list(elements)!r} exist in this selection/trajectory.")
+        else:
+            wanted = present
+
+        elem_indices: dict[str, np.ndarray] = {
+            el: np.asarray([i for i in pool_indices if syms[i] == el], dtype=np.int64) for el in wanted
+        }
+
+        for el, idx in elem_indices.items():
+            el_sum = np.zeros(lag_cap + 1, dtype=np.float64)
+            for s_i in range(0, len(idx), _MSD_CHUNK):
+                sub_idx = idx[s_i : s_i + _MSD_CHUNK]
+                chunk = unwrapped[:, sub_idx, :]
+                el_sum += _msd_fft_chunk(chunk, lag_cap) if stride == 1 else _msd_strided_chunk(chunk, lag_cap, stride)
+            total_sum += el_sum
+            total_n += len(idx)
+            by_series[el] = el_sum / float(len(idx)) if len(idx) > 0 else np.zeros(lag_cap + 1, dtype=np.float64)
+
+        mode_tag = f"Selected N={total_n}" if sel_set is not None else f"{dim_i}D"
 
     total_msd = total_sum / float(total_n) if total_n > 0 else np.zeros(lag_cap + 1, dtype=np.float64)
 
     d_a2_ps: dict[str, float] = {"Total": _fit_diffusion_slope(time_ps, total_msd, dim=dim_i)}
-    for el in wanted:
-        d_a2_ps[el] = _fit_diffusion_slope(time_ps, by_element[el], dim=dim_i)
+    for lbl in wanted:
+        d_a2_ps[lbl] = _fit_diffusion_slope(time_ps, by_series[lbl], dim=dim_i)
     d_cm2_s = {k: v * 1e-4 for k, v in d_a2_ps.items()}
 
-    top_el = max(wanted, key=lambda e: d_a2_ps[e]) if wanted else "Total"
+    top_lbl = max(wanted, key=lambda e: d_a2_ps[e]) if wanted else "Total"
     summary = (
-        f"MSD ({n_frames} frames, dt={dt_f:g} fs, {dim_i}D): "
-        f"D({top_el}) = {d_cm2_s[top_el]:.2e} cm²/s ({d_a2_ps[top_el]:.4f} Å²/ps)"
+        f"MSD ({n_frames} frames, dt={dt_f:g} fs, {mode_tag}): "
+        f"D({top_lbl}) = {d_cm2_s[top_lbl]:.2e} cm²/s ({d_a2_ps[top_lbl]:.4f} Å²/ps)"
     )
     return MsdResult(
         lags=lags,
         time_ps=time_ps,
         total_msd=total_msd,
-        by_element=by_element,
+        by_element=by_series,
         diffusion_a2_per_ps=d_a2_ps,
         diffusion_cm2_per_s=d_cm2_s,
         dt_fs=dt_f,

@@ -203,6 +203,7 @@ _RESERVED_ARRAY_KEYS: frozenset[str] = frozenset({
     "id",
     "atom_id",
     "type",
+    "mol",
     "mol-id",
     "mol_id",
     "resid",
@@ -469,7 +470,7 @@ def _extract_magmoms_before_repeat(atoms) -> list[list[float | None]] | None:
 _STANDARD_SCALAR_SOURCES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("id", ("id",), ()),
     ("type", ("type",), ()),
-    ("mol_id", ("mol-id", "mol_id"), ()),
+    ("mol_id", ("mol", "mol-id", "mol_id"), ()),
     ("tags", ("tags",), ()),
     ("charge", ("charges", "charge", "q"), ("charges",)),
     ("energy", ("energies", "energy", "c_pe", "pe", "local_energy"), ("energies",)),

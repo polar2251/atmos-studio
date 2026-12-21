@@ -79,7 +79,7 @@ SLICE_PLANES: tuple[tuple[str, str], ...] = (
 PLANAR_AXES: tuple[tuple[str, str], ...] = (("a", "Along a"), ("b", "Along b"), ("c", "Along c"))
 DEFAULT_SLICE_OFFSET = 0.5
 OFFSET_SLIDER_STEPS = 1000
-FERMI_UNSET = -100.0  # spin-box minimum shown as "—" (no Fermi level, no Φ)
+FERMI_UNSET = -100.0  # spin-box minimum shown as "unset" (no Fermi level, no Φ)
 GRID_ARITHMETIC_PRESETS: tuple[tuple[str, str, tuple[float, float, float], int], ...] = (
     # key, label, weights (A, B, C), number of grids
     ("delta_rho", "Δρ = A − B − C", (1.0, -1.0, -1.0), 3),
@@ -528,7 +528,20 @@ class PlanarProfileView(_PainterPlot):
         text_y = y - 3.0
         if text_y - fm.ascent() < plot.top() + 2.0:
             text_y = y + 2.0 + fm.ascent()
-        p.drawText(QPointF(plot.right() - 4.0 - fm.horizontalAdvance(label), text_y), label)
+        if "_" in label:
+            base, sub = label.split("_", 1)
+            base_font = p.font()
+            sub_font = QFont(base_font)
+            sub_font.setPixelSize(max(7, round(max(9, base_font.pixelSize()) * 0.78)))
+            sub_fm = QFontMetricsF(sub_font)
+            total_w = fm.horizontalAdvance(base) + sub_fm.horizontalAdvance(sub)
+            x0 = plot.right() - 4.0 - total_w
+            p.drawText(QPointF(x0, text_y), base)
+            p.setFont(sub_font)
+            p.drawText(QPointF(x0 + fm.horizontalAdvance(base), text_y + 2.2), sub)
+            p.setFont(base_font)
+        else:
+            p.drawText(QPointF(plot.right() - 4.0 - fm.horizontalAdvance(label), text_y), label)
 
 
 # ---------------------------------------------------------------------------
@@ -807,14 +820,17 @@ class VolumetricAnalysisPanel(QWidget):
         self.spin_macro.setToolTip("Macroscopic (Baldereschi) average window in Å; set it to the interlayer spacing (0 = off)")
         self.spin_macro.valueChanged.connect(lambda _v: self.planar_changed.emit())
         self.spin_fermi = _float_spin(FERMI_UNSET, 100.0, FERMI_UNSET, 0.01, 4, " eV")
-        self.spin_fermi.setSpecialValueText("—")
-        self.spin_fermi.setToolTip("Fermi energy E_F (eV, e.g. E-fermi from OUTCAR); Φ = V_vac − E_F. — leaves Φ unset")
+        self.spin_fermi.setSpecialValueText("unset")
+        self.spin_fermi.setToolTip("Fermi energy E_F (eV, e.g. -0.35 from OUTCAR); Φ = V_vac − E_F. 'unset' leaves Φ uncomputed")
         self.spin_fermi.valueChanged.connect(lambda _v: self.planar_changed.emit())
+        lbl_ef = _caption("E<sub>F</sub>")
+        lbl_ef.setTextFormat(Qt.TextFormat.RichText)
+        lbl_ef.setToolTip("Fermi energy (eV)")
         grid.addWidget(_caption("Axis"), 0, 0)
         grid.addWidget(self.combo_planar_axis, 0, 1, 1, 3)
         grid.addWidget(_caption("Macro"), 1, 0)
         grid.addWidget(self.spin_macro, 1, 1)
-        grid.addWidget(_caption("E_F"), 1, 2)
+        grid.addWidget(lbl_ef, 1, 2)
         grid.addWidget(self.spin_fermi, 1, 3)
         lay.addLayout(grid)
 

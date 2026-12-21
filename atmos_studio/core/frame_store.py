@@ -18,6 +18,7 @@ import mmap
 import os
 from pathlib import Path
 import re
+import threading
 from typing import Any, Iterator, Mapping, Sequence
 
 import numpy as np
@@ -354,10 +355,16 @@ def _parse_lammps_frame(
         id_i = col_idx.get("id")
         elem_i = col_idx.get("element")
         type_i = col_idx.get("type")
+        mol_i = col_idx.get("mol")
+        if mol_i is None:
+            mol_i = col_idx.get("mol_id")
+        if mol_i is None:
+            mol_i = col_idx.get("mol-id")
         has_f = all(k in col_idx for k in ("fx", "fy", "fz"))
         has_v = all(k in col_idx for k in ("vx", "vy", "vz"))
         reserved = {
-            "id", "type", "element", "x", "y", "z", "xu", "yu", "zu",
+            "id", "type", "element", "mol", "mol_id", "mol-id",
+            "x", "y", "z", "xu", "yu", "zu",
             "xs", "ys", "zs", "xsu", "ysu", "zsu", "ix", "iy", "iz",
             "fx", "fy", "fz", "vx", "vy", "vz",
         }
@@ -387,6 +394,8 @@ def _parse_lammps_frame(
         scalars["type"] = []
     if id_i is not None:
         scalars["lammps_id"] = []
+    if mol_i is not None:
+        scalars["mol_id"] = []
     for c, _ in extra_cols:
         scalars[c] = []
 
@@ -420,6 +429,18 @@ def _parse_lammps_frame(
             scalars["lammps_id"].append(aid)
         else:
             uids.append(k)
+        if mol_i is not None:
+            mtok = parts[mol_i]
+            try:
+                scalars["mol_id"].append(int(mtok))
+            except ValueError:
+                try:
+                    fval = float(mtok)
+                except ValueError as exc:
+                    raise ValueError(f"Invalid LAMMPS mol identifier {mtok!r} in frame at byte {offset}") from exc
+                if not math.isfinite(fval) or abs(fval - round(fval)) > 1e-6:
+                    raise ValueError(f"Non-integer LAMMPS mol identifier {mtok!r} in frame at byte {offset}")
+                scalars["mol_id"].append(int(round(fval)))
 
         pos[k, 0] = float(parts[cx])
         pos[k, 1] = float(parts[cy])
@@ -884,6 +905,7 @@ class FrameStore:
         self._max_cache_atoms = max(1, int(max_cache_atoms))
         self._cache: OrderedDict[int, dict[str, Any]] = OrderedDict()
         self._cache_atoms: int = 0
+        self._lock = threading.Lock()
         self._summaries: dict[int, FrameSummary] = {}
         self._memory_frames: list[dict[str, Any]] | None = None
         self._offsets: list[int] = []
@@ -943,23 +965,25 @@ class FrameStore:
             raise IndexError(f"Frame index {index} out of range (0..{self._count - 1})")
         if self._memory_frames is not None:
             return dict(self._memory_frames[index])
-        cached = self._cache.get(index)
-        if cached is not None:
-            self._cache.move_to_end(index)
-            return dict(cached)
+        with self._lock:
+            cached = self._cache.get(index)
+            if cached is not None:
+                self._cache.move_to_end(index)
+                return dict(cached)
         frame = self._load_disk_frame(index)
         n_at = len(frame.get("symbols") or ())
-        self._cache[index] = frame
-        self._cache_atoms += n_at
-        while len(self._cache) > 1 and (len(self._cache) > self._cache_size or self._cache_atoms > self._max_cache_atoms):
-            _old_idx, old_frame = self._cache.popitem(last=False)
-            self._cache_atoms -= len(old_frame.get("symbols") or ())
-        if index not in self._summaries:
-            self._summaries[index] = summarize_frame(frame, index)
-        elif self._summaries[index].fmax is None:
-            fmax = _extract_fmax(frame)
-            if fmax is not None:
-                self._summaries[index] = replace(self._summaries[index], fmax=fmax)
+        with self._lock:
+            self._cache[index] = frame
+            self._cache_atoms += n_at
+            while len(self._cache) > 1 and (len(self._cache) > self._cache_size or self._cache_atoms > self._max_cache_atoms):
+                _old_idx, old_frame = self._cache.popitem(last=False)
+                self._cache_atoms -= len(old_frame.get("symbols") or ())
+            if index not in self._summaries:
+                self._summaries[index] = summarize_frame(frame, index)
+            elif self._summaries[index].fmax is None:
+                fmax = _extract_fmax(frame)
+                if fmax is not None:
+                    self._summaries[index] = replace(self._summaries[index], fmax=fmax)
         return dict(frame)
 
     def _load_disk_frame(self, index: int) -> dict[str, Any]:
