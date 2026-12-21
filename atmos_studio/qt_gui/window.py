@@ -17,6 +17,7 @@ import numpy as np
 from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QKeyEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QAbstractScrollArea,
     QAbstractSpinBox,
     QApplication,
     QColorDialog,
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSlider,
     QTextEdit,
     QWidget,
 )
@@ -640,6 +642,19 @@ class AtomicStudioQtWindow(
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         etype = event.type()
+        if etype == QEvent.Type.Wheel and isinstance(obj, (QAbstractSpinBox, QComboBox, QSlider)):
+            if obj.window() is self or (isinstance(obj, QWidget) and self.isAncestorOf(obj)):
+                # Block accidental wheel changes on spinboxes/combos/sliders and forward to enclosing scroll area
+                parent = obj.parentWidget()
+                while parent is not None:
+                    if isinstance(parent, QAbstractScrollArea):
+                        vp = parent.viewport()
+                        if vp is not None:
+                            QApplication.sendEvent(vp, event)
+                        return True
+                    parent = parent.parentWidget()
+                event.accept()
+                return True
         if etype in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
             if (
                 not getattr(self, "_closing", False)

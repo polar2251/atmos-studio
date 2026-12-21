@@ -581,6 +581,7 @@ class BuildOperationsPanel(QWidget):
     unfix_selected_requested = Signal()
     fix_bottom_requested = Signal(int)
     clear_fixed_requested = Signal()
+    show_fixed_markers_toggled = Signal(bool)
     export_script_requested = Signal()
 
     SUPERCELL_TIP = "Modifies unit cell & atoms (undoable) – distinct from Display Boundary"
@@ -743,6 +744,12 @@ class BuildOperationsPanel(QWidget):
         self.btn_clear_fixed = _action_button("Clear All Fixed", "Release every fixed atom", tonal=False)
         self.btn_clear_fixed.clicked.connect(self.clear_fixed_requested.emit)
         root.addWidget(self.btn_clear_fixed)
+        self.chk_show_fixed_markers = QCheckBox("Show lock markers")
+        self.chk_show_fixed_markers.setChecked(True)
+        self.chk_show_fixed_markers.setToolTip("Show or hide padlock badges on fixed atoms in the 3D viewport")
+        _shrinkable(self.chk_show_fixed_markers)
+        self.chk_show_fixed_markers.toggled.connect(self.show_fixed_markers_toggled.emit)
+        root.addWidget(self.chk_show_fixed_markers)
 
         # ---- Footer ----
         self.btn_export_script = _action_button(

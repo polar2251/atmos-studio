@@ -195,7 +195,10 @@ class MolecularBuilderPanel(QWidget):
         self.lbl_height.setObjectName("MolHint")
         self.spin_height = _float_spin(0.5, 6.0, 2.0, 0.1, 2)
         self.spin_height.setToolTip("Height of the binding atom above the site plane (Å)")
-        self.btn_adsorb = self._button("Adsorb", "Place the fragment on the least crowded site of this kind (one undo step)")
+        self.btn_adsorb = self._button(
+            "Adsorb",
+            "Place the fragment on the selected surface atom(s) if any, else the least crowded site of this kind (one undo step)",
+        )
         site_row = QHBoxLayout()
         site_row.setContentsMargins(0, 0, 0, 0)
         site_row.setSpacing(4)

@@ -30,16 +30,17 @@ from PySide6.QtWidgets import (
 from .theme import PALETTE
 from .widgets import StyledComboBox
 
-MAX_CUSTOM_DECKS = 2
+MAX_CUSTOM_DECKS = 4
 MAX_DECK_NAME_CHARS = 18
 DEFAULT_PRESET_KEY = "minimal"
 LAYOUT_SETTINGS_KEY = "inspector/layout_v1"
 CUSTOM_PRESETS_SETTINGS_KEY = "inspector/custom_presets_v1"
 
 TOP_BAR_VIEW_ID = 0
-TOP_BAR_DECK_IDS: tuple[int, int] = (1, 2)
-TOP_BAR_VISITOR_ID = 3
+TOP_BAR_DECK_IDS: tuple[int, ...] = tuple(range(1, 1 + MAX_CUSTOM_DECKS))
+TOP_BAR_VISITOR_ID = 1 + MAX_CUSTOM_DECKS
 TOP_BAR_ADD_DECK_ID = -2
+TOP_BAR_OVERFLOW_ID = -3
 
 
 @dataclass(frozen=True)

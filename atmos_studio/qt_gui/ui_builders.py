@@ -3257,8 +3257,8 @@ class UiBuildersMixin:
         self.visitor_scroll, self._visitor_inner, self._visitor_layout, self._visitor_header = self._build_visitor_page()
 
         self.tabs.addTab(self.view_scroll, "View")
-        self.tabs.addTab(self.deck_scrolls[0], "Module 1")
-        self.tabs.addTab(self.deck_scrolls[1], "Module 2")
+        for d_idx, d_scroll in enumerate(self.deck_scrolls):
+            self.tabs.addTab(d_scroll, f"Module {d_idx + 1}")
         self.tabs.addTab(self.visitor_scroll, "Temporary")
         self._examples_tab_idx = -1
         self.tabs.tabBar().hide()

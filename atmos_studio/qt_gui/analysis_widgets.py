@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -83,6 +84,7 @@ class AnalysisPanel(QWidget):
         self.setStyleSheet(_PANEL_QSS)
 
         self._last_elements: tuple[str, ...] | None = None
+        self._last_mol_species: tuple[tuple[str, int], ...] | None = None
         self._last_compare_targets: tuple[tuple[int, str], ...] | None = None
 
         root = QVBoxLayout(self)
@@ -128,8 +130,8 @@ class AnalysisPanel(QWidget):
         root.addLayout(_row(self.combo_disp_ref, self.chk_disp_mic, self.chk_disp_com, stretch=(3, 1, 2)))
         root.addWidget(self.btn_disp)
 
-        self.combo_msd_elem = _combo(5, "Element for MSD & Einstein diffusion coefficient D")
-        self.combo_msd_elem.addItem("All", "")
+        self.combo_msd_elem = _combo(7, "Target for MSD & diffusion D: All, Selected atoms, Element, or Molecule COM")
+        self.combo_msd_elem.addItem("All Elements", "")
         self.spin_msd_dt = _float_spin(0.1, 10000.0, 1.0, 1.0, 1)
         self.spin_msd_dt.setSuffix(" fs")
         self.spin_msd_dt.setMinimumWidth(0)
@@ -137,9 +139,18 @@ class AnalysisPanel(QWidget):
         self.chk_msd_com = QCheckBox("No COM")
         self.chk_msd_com.setChecked(True)
         self.chk_msd_com.setToolTip("Remove mass-weighted center-of-mass drift during MSD (recommended)")
+        self.edit_msd_filter = QLineEdit()
+        self.edit_msd_filter.setPlaceholderText("Filter: C,O · H2O,F6P · mol:1-4")
+        self.edit_msd_filter.setClearButtonEnabled(True)
+        self.edit_msd_filter.setProperty("compact", "true")
+        self.edit_msd_filter.setToolTip(
+            "Optional comma-separated filter: elements (C,O), molecule formulas (H2O,C3H4O3), or LAMMPS mol IDs (mol:1,2 or mol:1-5)"
+        )
+        _shrinkable(self.edit_msd_filter)
         self.btn_msd = _compact_button("MSD / D", "Compute unwrapped NPT-safe MSD(t) and diffusion coefficient D")
         self.btn_neb = _compact_button("NEB Barrier", "Plot NEB reaction coordinate, Hermite spline & energy barrier", tonal=False)
-        root.addLayout(_row(self.combo_msd_elem, self.spin_msd_dt, self.chk_msd_com, stretch=(2, 2, 2)))
+        root.addLayout(_row(self.combo_msd_elem, self.spin_msd_dt, self.chk_msd_com, stretch=(3, 2, 2)))
+        root.addWidget(self.edit_msd_filter)
         root.addLayout(_row(self.btn_msd, self.btn_neb))
 
         # ---- 2-Document Quantitative Comparison ----
@@ -193,6 +204,7 @@ class AnalysisPanel(QWidget):
             lambda _c=False: self.msd_requested.emit(
                 {
                     "element": str(self.combo_msd_elem.currentData() or ""),
+                    "filter_text": self.edit_msd_filter.text().strip(),
                     "dt_fs": float(self.spin_msd_dt.value()),
                     "remove_com": bool(self.chk_msd_com.isChecked()),
                 }
@@ -228,15 +240,39 @@ class AnalysisPanel(QWidget):
         self.combo_rdf_pair.setCurrentIndex(k if k >= 0 else 0)
         self.combo_rdf_pair.blockSignals(False)
 
-        for combo, keep in ((self.combo_cn_elem, cur_cn), (self.combo_msd_elem, cur_msd)):
-            combo.blockSignals(True)
-            combo.clear()
-            combo.addItem("All", "")
-            for el in uniq:
-                combo.addItem(el, el)
-            idx = combo.findData(keep)
-            combo.setCurrentIndex(idx if idx >= 0 else 0)
-            combo.blockSignals(False)
+        self.combo_cn_elem.blockSignals(True)
+        self.combo_cn_elem.clear()
+        self.combo_cn_elem.addItem("All", "")
+        for el in uniq:
+            self.combo_cn_elem.addItem(el, el)
+        idx = self.combo_cn_elem.findData(cur_cn)
+        self.combo_cn_elem.setCurrentIndex(idx if idx >= 0 else 0)
+        self.combo_cn_elem.blockSignals(False)
+
+        self._rebuild_msd_combo(cur_msd)
+
+    def set_molecule_species(self, species: Sequence[tuple[str, int]]) -> None:
+        key = tuple((str(f), int(c)) for f, c in species)
+        if key == self._last_mol_species:
+            return
+        self._last_mol_species = key
+        self._rebuild_msd_combo(str(self.combo_msd_elem.currentData() or ""))
+
+    def _rebuild_msd_combo(self, keep: str) -> None:
+        combo = self.combo_msd_elem
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("All Elements", "")
+        combo.addItem("Selected Atoms", "__selected__")
+        combo.addItem("All Molecules (COM)", "__mol_all__")
+        combo.addItem("Selected Mols (COM)", "__mol_selected__")
+        for el in (self._last_elements or ()):
+            combo.addItem(f"Elem: {el}", el)
+        for formula, count in (self._last_mol_species or ())[:24]:
+            combo.addItem(f"Mol: {formula} ({count})", f"mol_formula:{formula}")
+        idx = combo.findData(keep)
+        combo.setCurrentIndex(idx if idx >= 0 else 0)
+        combo.blockSignals(False)
 
     def set_compare_targets(self, tabs: Sequence[tuple[int, str]]) -> None:
         key = tuple((int(i), str(t)) for i, t in tabs)

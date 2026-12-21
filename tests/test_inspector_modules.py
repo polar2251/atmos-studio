@@ -38,7 +38,7 @@ from atmos_studio.qt_gui.window import AtomicStudioQtWindow
 
 
 class TestInspectorLayoutState(unittest.TestCase):
-    def test_minimal_default_and_max_two_decks(self) -> None:
+    def test_minimal_default_and_max_four_decks(self) -> None:
         st = InspectorLayoutState()
         self.assertEqual(st.preset, DEFAULT_PRESET_KEY)
         self.assertEqual(st.decks, ())
@@ -46,8 +46,10 @@ class TestInspectorLayoutState(unittest.TestCase):
 
         self.assertEqual(st.add_deck("Build", ("structure_edit", "mol_builder")), 0)
         self.assertEqual(st.add_deck("Inspect", ("volumetric",)), 1)
+        self.assertEqual(st.add_deck("Crystal", ("crystallography",)), 2)
+        self.assertEqual(st.add_deck("Analyze", ("analysis_plots",)), 3)
         self.assertFalse(st.can_add_deck())
-        self.assertIsNone(st.add_deck("Third"))
+        self.assertIsNone(st.add_deck("Fifth"))
         self.assertEqual(len(st.decks), MAX_CUSTOM_DECKS)
 
     def test_module_dedup_moves_across_decks_and_reorders(self) -> None:
@@ -74,11 +76,13 @@ class TestInspectorLayoutState(unittest.TestCase):
             "decks": [
                 {"name": "  ", "modules": ["mol_builder", "nonexistent_mod", "mol_builder"]},
                 {"name": "Second Very Long Tab Title Name", "modules": ["mol_builder", "volumetric"]},
-                {"name": "Third Ignored", "modules": ["studio_render"]},
+                {"name": "Third", "modules": ["studio_render"]},
+                {"name": "Fourth", "modules": ["crystallography"]},
+                {"name": "Fifth Ignored", "modules": ["analysis_plots"]},
             ],
         }
         st = InspectorLayoutState.from_dict(raw)
-        self.assertEqual(len(st.decks), 2)
+        self.assertEqual(len(st.decks), MAX_CUSTOM_DECKS)
         self.assertEqual(st.decks[0].name, "Module 1")
         self.assertEqual(st.decks[0].modules, ("mol_builder",))
         self.assertLessEqual(len(st.decks[1].name), 18)
@@ -143,28 +147,38 @@ class TestModularInspectorGUI(unittest.TestCase):
         self._qs_patch.stop()
         self._tmp.cleanup()
 
-    def test_starts_minimal_and_adds_up_to_two_decks(self) -> None:
+    def test_starts_minimal_and_adds_up_to_four_decks_with_narrow_overflow(self) -> None:
         win = self.win
         self.assertEqual(win._inspector_layout.preset, "minimal")
         self.assertEqual([lbl for _, lbl, _ in win.top_mode_bar._all_items], ["View", "+"])
         self.assertEqual(win.tabs.currentIndex(), TOP_BAR_VIEW_ID)
 
-        # Clicking '+' adds Deck 1 and switches to it
-        win._on_nav_mode_clicked(TOP_BAR_ADD_DECK_ID)
-        self.assertEqual(len(win._inspector_layout.decks), 1)
-        self.assertEqual(win.tabs.currentIndex(), TOP_BAR_DECK_IDS[0])
-        self.assertEqual([lbl for _, lbl, _ in win.top_mode_bar._all_items], ["View", "Module 1", "+"])
+        # Clicking '+' adds Decks 1..4 and hides '+' once full
+        for k in range(MAX_CUSTOM_DECKS):
+            win._on_nav_mode_clicked(TOP_BAR_ADD_DECK_ID)
+            self.assertEqual(len(win._inspector_layout.decks), k + 1)
+            self.assertEqual(win.tabs.currentIndex(), TOP_BAR_DECK_IDS[k])
+        self.assertEqual(
+            [lbl for _, lbl, _ in win.top_mode_bar._all_items],
+            ["View", "Module 1", "Module 2", "Module 3", "Module 4"],
+        )
 
-        # Clicking '+' again adds Deck 2 and hides '+'
-        win._on_nav_mode_clicked(TOP_BAR_ADD_DECK_ID)
-        self.assertEqual(len(win._inspector_layout.decks), 2)
-        self.assertEqual(win.tabs.currentIndex(), TOP_BAR_DECK_IDS[1])
-        self.assertEqual([lbl for _, lbl, _ in win.top_mode_bar._all_items], ["View", "Module 1", "Module 2"])
+        # On a narrow top bar, non-active tabs fold into '▾' while keeping View and active tab visible
+        win.top_mode_bar.resize(210, 40)
+        segs = win.top_mode_bar._segment_rects()
+        seg_ids = [idx for idx, _, _, _ in segs]
+        self.assertIn(TOP_BAR_VIEW_ID, seg_ids)
+        self.assertIn(TOP_BAR_DECK_IDS[3], seg_ids)
+        self.assertIn(win.top_mode_bar._overflow_id, seg_ids)
+        self.assertGreater(len(win.top_mode_bar._overflow_items), 0)
 
-        # Removing active Deck 2 falls back cleanly to View and restores '+'
-        self.assertTrue(win.remove_inspector_deck(1))
+        # Removing active Deck 4 falls back cleanly to View and restores '+'
+        self.assertTrue(win.remove_inspector_deck(3))
         self.assertEqual(win.tabs.currentIndex(), TOP_BAR_VIEW_ID)
-        self.assertEqual([lbl for _, lbl, _ in win.top_mode_bar._all_items], ["View", "Module 1", "+"])
+        self.assertEqual(
+            [lbl for _, lbl, _ in win.top_mode_bar._all_items],
+            ["View", "Module 1", "Module 2", "Module 3", "+"],
+        )
 
     def test_visitor_slot_reveal_pin_and_close(self) -> None:
         win = self.win

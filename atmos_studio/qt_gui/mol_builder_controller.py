@@ -411,11 +411,28 @@ class MolBuilderControllerMixin:
                     raise ValueError(f"site {site_index} is out of range (0..{len(matches) - 1} {kind} sites)")
                 site = matches[int(site_index)]
             else:
-                site = self._least_crowded_site(unit, matches, float(height))
+                site = self._pick_adsorption_site(unit, matches, float(height))
             plan = plan_adsorbate_placement(unit, frag, site, height=float(height))
         except ValueError as exc:
             return self._mol_refuse(f"Could not adsorb {frag.key}: {exc}", 4600)
         return self._commit_builder_op("add_fragment", plan.op_params, notes=[self._clash_note(plan.clash_count), plan.warning or ""])
+
+    def _pick_adsorption_site(self, unit: dict[str, Any], sites: list[Any], height: float) -> Any:
+        """Prefer sites anchored on the user's selected substrate atom(s), else least crowded."""
+        sel_uids = set(self._selected_unit_uids()) if hasattr(self, "_selected_unit_uids") else set()
+        if sel_uids:
+            uids = structure_uids(dict(unit))
+            sel_idx = {i for i, u in enumerate(uids) if u in sel_uids}
+            if sel_idx:
+                exact = [s for s in sites if set(s.host_indices) == sel_idx]
+                if exact:
+                    return self._least_crowded_site(unit, exact, height)
+                scored = [(len(set(s.host_indices) & sel_idx), s) for s in sites]
+                best_overlap = max((n for n, _ in scored), default=0)
+                if best_overlap > 0:
+                    subset = [s for n, s in scored if n == best_overlap]
+                    return self._least_crowded_site(unit, subset, height)
+        return self._least_crowded_site(unit, sites, height)
 
     @staticmethod
     def _least_crowded_site(unit: dict[str, Any], sites: list[Any], height: float) -> Any:

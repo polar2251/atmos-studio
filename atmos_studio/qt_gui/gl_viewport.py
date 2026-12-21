@@ -2135,7 +2135,7 @@ class _ViewportOverlay(QWidget):
         fx0, fy0, fw, fh = rect
         n = len(scene.positions)
         fixed = [i for i in vp.fixed_atom_indices if 0 <= i < n]
-        if fixed and scene.show_atoms and len(fixed) <= FIXED_MARKER_LIMIT:
+        if fixed and vp.show_fixed_markers and scene.show_atoms and len(fixed) <= FIXED_MARKER_LIMIT:
             self._paint_fixed_markers(painter, vp, scene, fixed, fx0, fy0, fw, fh, sc)
         if vp.active_tool == "move" and vp.edit_gizmo is not None:
             self._paint_move_gizmo(painter, vp, cw, ch, sc)
@@ -2233,12 +2233,14 @@ class _ViewportOverlay(QWidget):
         fh: float,
         sc: float,
     ) -> None:
-        """A small slate anchor bar under each fixed atom: frozen, but quieter than the selection ring."""
+        """Draw a crisp high-contrast padlock badge on each fixed (Selective dynamics) atom."""
         painter.save()
-        bar = QColor(PALETTE["text_muted"])
-        pen = QPen(bar, max(1.2, 1.4 * sc), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        body_fill = QColor("#D9A85E")
+        outline = QColor("#11161C")
+        shackle_pen = QPen(outline, max(1.6, 1.8 * sc), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        shackle_hi = QPen(body_fill, max(1.0, 1.15 * sc), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        body_pen = QPen(outline, max(0.9, 1.0 * sc))
         alphas = getattr(scene, "atom_alphas", None)
         has_alphas = alphas is not None and len(alphas) == len(scene.positions)
         for i in indices:
@@ -2248,16 +2250,32 @@ class _ViewportOverlay(QWidget):
             if proj is None:
                 continue
             r_px = float(scene.radii[i]) * float(proj[2])
-            if r_px < 3.0:  # atoms smaller than a few px get no marker
+            if r_px < 4.0:  # atoms smaller than a few px get no marker
                 continue
             sx, sy = fx0 + proj[0], fy0 + proj[1]
-            half = min(7.0 * sc, max(3.0, r_px * 0.55))
-            y = sy + r_px * 0.62
-            painter.drawLine(QPointF(sx - half, y), QPointF(sx + half, y))
-            tick = half * 0.45
-            for k in (-1.0, 0.0, 1.0):
-                x = sx + k * half * 0.8
-                painter.drawLine(QPointF(x, y), QPointF(x - tick * 0.6, y + tick))
+            # Scale padlock gently with atom radius, capped so dense slabs remain legible
+            bw = min(9.0 * sc, max(5.2, r_px * 0.44))
+            bh = bw * 0.78
+            sh_r = bw * 0.28
+            cx = sx
+            by = sy + r_px * 0.28 - bh * 0.35
+            # Shackle arch above lock body
+            sh_rect = QRectF(cx - sh_r, by - sh_r * 1.45, sh_r * 2.0, sh_r * 2.2)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(shackle_pen)
+            painter.drawArc(sh_rect, 0, 180 * 16)
+            painter.setPen(shackle_hi)
+            painter.drawArc(sh_rect, 0, 180 * 16)
+            # Rounded lock body
+            body_rect = QRectF(cx - bw * 0.5, by, bw, bh)
+            painter.setPen(body_pen)
+            painter.setBrush(body_fill)
+            painter.drawRoundedRect(body_rect, 1.4 * sc, 1.4 * sc)
+            # Tiny keyhole dot for instant recognition
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(outline)
+            kr = max(0.9, bw * 0.12)
+            painter.drawEllipse(QPointF(cx, by + bh * 0.50), kr, kr)
         painter.restore()
 
     @staticmethod
@@ -3265,6 +3283,7 @@ class AtomicGLViewport(QOpenGLWidget):
         # Editing layer (G Move / B Build): seafoam frame, fixed-atom markers, translate gizmo
         self.edit_frame_visible: bool = False
         self.fixed_atom_indices: list[int] = []
+        self.show_fixed_markers: bool = True
         self.edit_gizmo: dict[str, Any] | None = None
         self.edit_preview_indices: list[int] = []
         self.edit_readout: str = ""
@@ -3366,6 +3385,13 @@ class AtomicGLViewport(QOpenGLWidget):
             return
         self.edit_frame_visible = bool(frame_visible)
         self.fixed_atom_indices = fixed
+        self._overlay.update()
+
+    def set_show_fixed_markers(self, visible: bool) -> None:
+        want = bool(visible)
+        if want == self.show_fixed_markers:
+            return
+        self.show_fixed_markers = want
         self._overlay.update()
 
     def set_edit_gizmo(

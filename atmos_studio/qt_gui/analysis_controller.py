@@ -223,6 +223,25 @@ class AnalysisControllerMixin:
         if panel is None:
             return
         panel.set_elements(unit.get("symbols", ()) if unit is not None else ())
+        frames_for_mol = self._analysis_frames()
+        mol_cache_key = (int(getattr(self, "_analysis_load_gen", 0)), len(frames_for_mol))
+        if getattr(self, "_analysis_mol_species_key", None) != mol_cache_key:
+            mol_species: list[tuple[str, int]] = []
+            f0 = frames_for_mol[0] if len(frames_for_mol) > 0 else unit
+            if f0 is not None:
+                syms = f0.get("symbols") or ()
+                scalars = f0.get("scalars") if isinstance(f0.get("scalars"), dict) else {}
+                has_mol_col = any(k in scalars for k in ("mol_id", "mol", "mol-id"))
+                if len(syms) > 0 and ((has_mol_col and len(syms) <= 50000) or len(syms) <= 2000):
+                    try:
+                        from atmos_studio.core.analysis import summarize_molecule_species
+
+                        mol_species, _ = summarize_molecule_species(f0, bond_rules=self.doc.bond_rules)
+                    except ValueError:
+                        mol_species = []
+            self._analysis_mol_species_key = mol_cache_key
+            self._analysis_mol_species_cache = mol_species
+        panel.set_molecule_species(getattr(self, "_analysis_mol_species_cache", ()))
         # Open sibling document tabs (#2: real _doc_sessions / _active_doc attributes)
         other_tabs: list[tuple[int, str]] = []
         sessions = getattr(self, "_doc_sessions", None) or []
@@ -728,10 +747,94 @@ class AnalysisControllerMixin:
 
     # -- 5. MSD & Diffusion --
 
+    @staticmethod
+    def _parse_msd_filter(
+        element: str | None, filter_text: str | None, available_elements: set[str]
+    ) -> tuple[str, list[str] | None, list[str] | None, list[int] | None, bool]:
+        """Parse MSD combo + optional filter string into ``(group_by, elements, mol_formulas, mol_ids, use_selected)``."""
+        sel_val = str(element or "").strip()
+        ft = str(filter_text or "").strip()
+        group_by = "element"
+        elems: list[str] | None = None
+        mol_formulas: list[str] | None = None
+        mol_ids: list[int] | None = None
+        use_selected = False
+
+        if sel_val == "__selected__":
+            use_selected = True
+        elif sel_val == "__mol_all__":
+            group_by = "molecule"
+        elif sel_val == "__mol_selected__":
+            group_by = "molecule"
+            use_selected = True
+        elif sel_val.startswith("mol_formula:"):
+            group_by = "molecule"
+            mol_formulas = [sel_val.split(":", 1)[1]]
+        elif sel_val:
+            elems = [sel_val]
+
+        if ft:
+            raw_tokens = [tok.strip() for tok in ft.replace(";", ",").split(",") if tok.strip()]
+            parsed_mids: list[int] = []
+            parsed_elems: list[str] = []
+            parsed_forms: list[str] = []
+            in_mol_id_mode = False
+            for tok in raw_tokens:
+                low = tok.lower()
+                is_mol_prefix = low.startswith(("mol:", "mol_id:", "mol="))
+                if is_mol_prefix:
+                    in_mol_id_mode = True
+                if is_mol_prefix or (in_mol_id_mode and all(ch.isdigit() or ch in ("-", " ") for ch in tok)):
+                    spec = (tok.split(":", 1)[1] if ":" in tok else tok.split("=", 1)[1]) if is_mol_prefix else tok
+                    for part in spec.split():
+                        if "-" in part and not part.startswith("-"):
+                            lo_s, hi_s = part.split("-", 1)
+                            if lo_s.isdigit() and hi_s.isdigit():
+                                lo_i, hi_i = int(lo_s), int(hi_s)
+                                if lo_i <= hi_i and (hi_i - lo_i) <= 5000:
+                                    parsed_mids.extend(range(lo_i, hi_i + 1))
+                        elif part.lstrip("-").isdigit():
+                            parsed_mids.append(int(part))
+                elif group_by == "molecule" or any(ch.isdigit() for ch in tok):
+                    parsed_forms.append(tok)
+                elif tok in available_elements:
+                    parsed_elems.append(tok)
+                else:
+                    parsed_forms.append(tok)
+            if parsed_mids:
+                group_by = "molecule"
+                mol_ids = sorted(set(parsed_mids))
+                mol_formulas = None
+                elems = None
+            elif parsed_forms:
+                group_by = "molecule"
+                # Keep single-atom element tokens (e.g. "Li, PF6") alongside multi-atom formulas
+                mol_formulas = list(dict.fromkeys([*parsed_elems, *parsed_forms]))
+                elems = None
+            elif parsed_elems:
+                group_by = "element"
+                elems = parsed_elems
+        return group_by, elems, mol_formulas, mol_ids, use_selected
+
+    def _selected_frame0_indices(self, frame0: Mapping[str, Any]) -> list[int]:
+        """Map active viewport selection to frame-0 unit atom indices (by uid when available)."""
+        sel_uids = list(self._selected_unit_uids()) if hasattr(self, "_selected_unit_uids") else []
+        if not sel_uids:
+            return []
+        f0_uids = frame0.get("uids")
+        n0 = len(frame0.get("symbols") or ())
+        if isinstance(f0_uids, (list, tuple, np.ndarray)) and len(f0_uids) == n0:
+            u_to_i = {int(u): i for i, u in enumerate(f0_uids)}
+            mapped = [u_to_i[int(u)] for u in sel_uids if int(u) in u_to_i]
+            if mapped:
+                return mapped
+        return [int(i) for i in sel_uids if 0 <= int(i) < n0]
+
     def run_msd_analysis(
         self,
         *,
         element: str | None = None,
+        filter_text: str | None = None,
         dt_fs: float = 1.0,
         remove_com: bool = True,
         async_run: bool = False,
@@ -742,8 +845,19 @@ class AnalysisControllerMixin:
         if len(frames) < 2:
             self._set_analysis_status("MSD requires at least 2 trajectory frames.", warn=True)
             return None
-        elem_arg = [element] if element else None
-        n_atoms = len(frames[0].get("symbols") or ()) if len(frames) > 0 else 0
+        f0 = frames[0]
+        syms0 = [str(s) for s in (f0.get("symbols") or ())]
+        n_atoms = len(syms0)
+        group_by, elem_arg, mol_formulas, mol_ids, use_selected = self._parse_msd_filter(
+            element, filter_text, set(syms0)
+        )
+        atom_indices: list[int] | None = None
+        if use_selected:
+            atom_indices = self._selected_frame0_indices(f0)
+            if not atom_indices:
+                self._set_analysis_status("Select atoms in the viewport first for Selected MSD.", warn=True)
+                return None
+        rules = self.doc.bond_rules
 
         def _finish(res: Any) -> Any:
             series: list[PlotSeries] = []
@@ -772,7 +886,7 @@ class AnalysisControllerMixin:
             ann = f"D({top_el}) = {res.diffusion_cm2_per_s[top_el]:.2e} cm²/s"
             spec = PlotSpec(
                 kind="line",
-                title="Mean Squared Displacement (MSD)",
+                title="Mean Squared Displacement (MSD)" if group_by == "element" else "Molecular COM MSD",
                 subtitle=res.summary,
                 x_label="Lag time t (ps)",
                 y_label="MSD (Å²)",
@@ -787,7 +901,17 @@ class AnalysisControllerMixin:
 
         return self._run_analysis_task(
             "MSD",
-            lambda: compute_msd(frames, elements=elem_arg, dt_fs=dt_fs, remove_com=remove_com),
+            lambda: compute_msd(
+                frames,
+                elements=elem_arg,
+                atom_indices=atom_indices,
+                group_by=group_by,
+                molecule_formulas=mol_formulas,
+                mol_ids=mol_ids,
+                bond_rules=rules,
+                dt_fs=dt_fs,
+                remove_com=remove_com,
+            ),
             _finish,
             async_run=async_run,
             work_atoms=n_atoms,

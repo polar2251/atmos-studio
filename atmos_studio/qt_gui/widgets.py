@@ -9,6 +9,7 @@ from PySide6.QtCore import (
     Property,
     QEasingCurve,
     QEvent,
+    QPoint,
     QPointF,
     QPropertyAnimation,
     QRectF,
@@ -42,6 +43,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QSlider,
@@ -180,6 +182,11 @@ class StyledComboBox(QComboBox):
         super().__init__(parent)
         self._display_formatter: Callable[[str], str] | None = None
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        # Never change selection on accidental mouse wheel while scrolling the inspector.
+        event.ignore()
 
     def set_display_formatter(self, formatter: Callable[[str], str] | None) -> None:
         """Format displayed label text in the combobox and popup without changing ``currentText()``."""
@@ -322,8 +329,13 @@ class StyledSpinBox(QSpinBox):
         super().__init__(parent)
         self.setProperty("styled_spin", "true")
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self._hover_sub: str = ""
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        # Pass wheel events to enclosing scroll areas so inspector scrolling never alters values.
+        event.ignore()
 
     def minimumSizeHint(self) -> QSize:
         sz = super().minimumSizeHint()
@@ -356,8 +368,13 @@ class StyledDoubleSpinBox(QDoubleSpinBox):
         super().__init__(parent)
         self.setProperty("styled_spin", "true")
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self._hover_sub: str = ""
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        # Pass wheel events to enclosing scroll areas so inspector scrolling never alters values.
+        event.ignore()
 
     def minimumSizeHint(self) -> QSize:
         sz = super().minimumSizeHint()
@@ -377,6 +394,11 @@ class StyledDoubleSpinBox(QDoubleSpinBox):
             self._hover_sub = ""
             self.update()
         super().leaveEvent(event)
+
+    def focusInEvent(self, event: Any) -> None:
+        super().focusInEvent(event)
+        if self.specialValueText() and self.value() <= self.minimum() + 1e-12:
+            QTimer.singleShot(0, self.selectAll)
 
     def paintEvent(self, event: Any) -> None:
         super().paintEvent(event)
@@ -745,13 +767,8 @@ class HairlineSlider(QSlider):
         super().mouseDoubleClickEvent(event)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
-        if not self.hasFocus():
-            event.ignore()
-            return
-        before = self.value()
-        super().wheelEvent(event)
-        if self.value() != before and not self._dragging and not self.isSliderDown():
-            self._wheel_commit_timer.start()
+        # Ignore wheel events so scrolling an enclosing inspector never shifts slider values.
+        event.ignore()
 
     def keyReleaseEvent(self, event: QKeyEvent) -> None:
         super().keyReleaseEvent(event)
@@ -1096,6 +1113,8 @@ class TopModeBar(QWidget):
         self._visible_map: dict[int, bool] = {idx: True for idx, _, _ in self._all_items}
         self._ghost_ids: set[int] = set()
         self._action_ids: set[int] = set()
+        self._overflow_items: list[tuple[int, str, str]] = []
+        self._overflow_id: int = -3
         self._active_idx: int = self._all_items[0][0] if self._all_items else 0
         self._inspector_open: bool = True
         self._hover_pos: int = -1
@@ -1161,15 +1180,49 @@ class TopModeBar(QWidget):
     def _segment_rects(self) -> list[tuple[int, str, str, QRectF]]:
         nat = self._natural_segment_widths()
         if not nat:
+            self._overflow_items = []
             return []
         pad = 3.5 * self._ui_scale
-        nat_sum = sum(w for _, _, _, w in nat)
         avail = float(self.width()) - pad * 2.0
-        scale = min(1.0, avail / max(1.0, nat_sum)) if self.width() > 20 else 1.0
+        nat_sum = sum(w for _, _, _, w in nat)
+        shown = list(nat)
+        overflow: list[tuple[int, str, str]] = []
+
+        # On narrow windows, fold non-essential tabs into a compact '▾' overflow menu while
+        # always keeping the first tab (View), the active tab, and action buttons ('+') visible.
+        if self.width() > 40 and avail < nat_sum * 0.84 and len(nat) > 3:
+            ov_w = float(round(26 * self._ui_scale))
+            mandatory_ids = {nat[0][0], self._active_idx, *self._action_ids}
+            # Drop non-mandatory tabs from the right until remaining tabs + '▾' fit comfortably
+            kept = list(nat)
+            while len(kept) > 2:
+                cur_sum = sum(w for _, _, _, w in kept) + (ov_w if overflow else 0.0)
+                if cur_sum <= avail * 1.12:
+                    break
+                drop_pos = -1
+                for k in range(len(kept) - 1, 0, -1):
+                    if kept[k][0] not in mandatory_ids:
+                        drop_pos = k
+                        break
+                if drop_pos < 0:
+                    break
+                d_idx, d_lbl, d_tip, _d_w = kept.pop(drop_pos)
+                overflow.insert(0, (d_idx, d_lbl, d_tip))
+            if overflow:
+                # Insert '▾' just before trailing action items (e.g. '+')
+                ins = len(kept)
+                while ins > 0 and kept[ins - 1][0] in self._action_ids:
+                    ins -= 1
+                kept.insert(ins, (self._overflow_id, "▾", f"{len(overflow)} more tab(s)", ov_w))
+                shown = kept
+
+        self._overflow_items = overflow
+        shown_sum = sum(w for _, _, _, w in shown)
+        scale = min(1.0, avail / max(1.0, shown_sum)) if self.width() > 20 else 1.0
         x = pad
         out: list[tuple[int, str, str, QRectF]] = []
         h = max(24.0, float(self.height() or round(40 * self._ui_scale)) - pad * 2.0)
-        for idx, label, tip, raw_w in nat:
+        for idx, label, tip, raw_w in shown:
             w = raw_w * scale
             out.append((idx, label, tip, QRectF(x, pad, w, h)))
             x += w
@@ -1180,14 +1233,14 @@ class TopModeBar(QWidget):
         s = self._ui_scale
         h = max(32, round(40 * s))
         total_w = int(math.ceil(sum(w for _, _, _, w in nat) + 7.0 * s)) if nat else round(140 * s)
-        return QSize(min(round(560 * s), total_w), h)
+        return QSize(min(round(680 * s), total_w), h)
 
     def minimumSizeHint(self) -> QSize:
         nat = self._natural_segment_widths()
         s = self._ui_scale
         h = max(32, round(40 * s))
         total_w = int(math.ceil(sum(w for _, _, _, w in nat) + 7.0 * s)) if nat else round(140 * s)
-        return QSize(min(round(180 * s), total_w), h)
+        return QSize(min(round(160 * s), total_w), h)
 
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
@@ -1284,12 +1337,30 @@ class TopModeBar(QWidget):
         self.update()
         super().leaveEvent(event)
 
+    def _show_overflow_menu(self, seg_rect: QRectF) -> None:
+        if not self._overflow_items:
+            return
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        for idx, label, tip in self._overflow_items:
+            act = menu.addAction(label.replace("&", "&&"))
+            act.setToolTip(tip)
+            act.setCheckable(True)
+            act.setChecked(idx == self._active_idx and self._inspector_open)
+            act.triggered.connect(lambda _c=False, i=idx: self.mode_clicked.emit(i))
+        pos = self.mapToGlobal(QPoint(int(seg_rect.left()), int(seg_rect.bottom()) + 2))
+        menu.exec(pos)
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
         pos = self._hit_pos(float(event.position().x()))
         segs = self._segment_rects()
         if event.button() == Qt.MouseButton.LeftButton:
             if 0 <= pos < len(segs):
-                self.mode_clicked.emit(segs[pos][0])
+                seg_id, _lbl, _tip, seg_rect = segs[pos]
+                if seg_id == self._overflow_id:
+                    self._show_overflow_menu(seg_rect)
+                else:
+                    self.mode_clicked.emit(seg_id)
                 event.accept()
                 return
         super().mousePressEvent(event)
@@ -1302,6 +1373,9 @@ class TopModeBar(QWidget):
         pos = self._hit_pos(float(event.pos().x()))
         if 0 <= pos < len(segs):
             seg_id = segs[pos][0]
+            if seg_id == self._overflow_id:
+                event.accept()
+                return
         else:
             seg_id = self._active_idx
         self.context_menu_requested.emit(seg_id, event.globalPos())
@@ -1333,7 +1407,7 @@ class TopModeBar(QWidget):
         px_sz = base_px if ratio >= 0.90 else (max(10, base_px - 1) if ratio >= 0.78 else (max(10, base_px - 2) if ratio >= 0.68 else max(10, base_px - 3)))
         f = _px_font(self.font(), px_sz, QFont.Weight.Medium)
         for i, (idx, label, _tip, rect) in enumerate(segs):
-            is_action = idx in self._action_ids
+            is_action = idx in self._action_ids or idx == self._overflow_id
             is_ghost = idx in self._ghost_ids
             selected = self._inspector_open and not is_action and idx == self._active_idx
             hovered = i == self._hover_pos
