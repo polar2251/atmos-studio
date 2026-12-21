@@ -40,15 +40,18 @@ from atmos_studio.core.molecular_builder import (
 from atmos_studio.core.relax_worker import (
     DEFAULT_MACE_MODEL,
     RELAX_BACKENDS,
+    SCAN_UNITS,
     MaceModelInfo,
     RelaxResult,
     RelaxWorkerError,
+    ScanResult,
     Smiles3DResult,
     WorkerProbeResult,
     build_smiles_3d,
     inspect_mace_model,
     mace_model_label,
     probe_relax_backends,
+    run_constrained_scan,
     run_quick_relax,
 )
 
@@ -227,10 +230,12 @@ class MolBuilderControllerMixin:
         panel.new_tab_requested.connect(lambda key: self.open_library_fragment_in_new_tab(key))
         panel.adsorb_requested.connect(lambda key, site, h: self.adsorb_library_fragment(key, site_kind=site, height=h))
         panel.slab_builder_requested.connect(lambda: self.reveal_slab_builder())
+        panel.pack_requested.connect(lambda opts: self.run_pack_solvent(opts))
         panel.cap_h_requested.connect(lambda: self.preview_cap_hydrogens())
         panel.smiles_insert_requested.connect(lambda text: self.smiles_to_3d(text, mode="insert"))
         panel.smiles_tab_requested.connect(lambda text: self.smiles_to_3d(text, mode="tab"))
         panel.relax_requested.connect(lambda opts: self.run_mol_relax(opts))
+        panel.scan_requested.connect(lambda opts: self.run_constrained_scan_task(opts))
         panel.cancel_requested.connect(lambda: self._cancel_mol_worker())
         panel.worker_browse_requested.connect(self._browse_worker_python)
         panel.worker_probe_requested.connect(lambda: self.probe_worker_python())
@@ -273,6 +278,48 @@ class MolBuilderControllerMixin:
         n_sel = len(self._selected_atoms) if loaded else 0
         unit = self.doc.unit_structure if not reason else None
         panel.set_state(block_reason=reason, n_selected=n_sel, has_cell=unit is not None and structure_cell(unit) is not None)
+        self._sync_scan_selection_display(unit)
+
+    def _sync_scan_selection_display(self, unit: dict[str, Any] | None) -> None:
+        panel = self.mol_builder_panel
+        if panel is None:
+            return
+        if unit is None:
+            panel.set_scan_selection(None)
+            return
+        rows = list(dict.fromkeys(self._display_to_unit_indices(self._ordered_selection())))
+        kind_map = {2: "distance", 3: "angle", 4: "dihedral"}
+        kind = kind_map.get(len(rows))
+        if kind is None:
+            panel.set_scan_selection(None)
+            return
+        # Fast O(1) measurement on only the 2-4 selected rows (avoids O(n) validation per click)
+        raw_pos = unit.get("positions")
+        syms = unit.get("symbols") or ()
+        if raw_pos is None or any(not (0 <= i < len(raw_pos) and 0 <= i < len(syms)) for i in rows):
+            panel.set_scan_selection(None)
+            return
+        sub_pos = np.asarray([raw_pos[i] for i in rows], dtype=np.float64)
+        cell = structure_cell(unit)
+        raw_pbc = unit.get("pbc")
+        pbc = (
+            (bool(raw_pbc[0]), bool(raw_pbc[1]), bool(raw_pbc[2]))
+            if cell is not None and isinstance(raw_pbc, (list, tuple, np.ndarray)) and len(raw_pbc) == 3
+            else ((True, True, True) if cell is not None else (False, False, False))
+        )
+        from atmos_studio.core.relax_worker import _Frame as _RwFrame, _measure_internal as _rw_measure
+
+        sub_frame = _RwFrame(
+            [str(syms[i]) for i in rows],
+            sub_pos,
+            cell,
+            pbc,
+            list(range(len(rows))),
+            np.zeros((len(rows), 3), dtype=bool),
+        )
+        val = _rw_measure(sub_pos, sub_frame, kind, list(range(len(rows))), np)
+        lbl = "–".join(f"{syms[i]}{i + 1}" for i in rows)
+        panel.set_scan_selection(kind, lbl, val, atom_indices=tuple(rows))
 
     # -- helpers --
 
@@ -684,6 +731,324 @@ class MolBuilderControllerMixin:
         self._flash_status(text, 5200)
         return True
 
+    # -- Solvent / Electrolyte Box Packer --
+
+    def run_pack_solvent(self, options: dict[str, Any] | None = None) -> bool:
+        """Pack multi-component solvent / electrolyte into slab vacuum or a new periodic box."""
+        if self._mol_task is not None:
+            return self._mol_refuse("A worker task is already running; wait for it or click Cancel", 3200)
+        cap = self._tab_capacity_note()
+        if cap:
+            return self._mol_refuse(cap, 4200)
+        panel = self.mol_builder_panel
+        opts = dict(panel.pack_options() if panel is not None else {})
+        opts.update(options or {})
+        mode = str(opts.get("mode") or "slab").strip().lower()
+        components = list(opts.get("components") or ())
+        if not components:
+            return self._mol_refuse("Select or add at least one molecule species to pack", 3200)
+        tol = float(opts.get("tolerance", 2.0))
+        raw_seed = opts.get("seed")
+        seed = int(raw_seed) if raw_seed is not None else int(time.time_ns() % 2_000_000_000)
+        base_struct: dict[str, Any] | None = None
+        if mode == "slab":
+            reason = self._edit_block_reason()
+            if reason:
+                return self._mol_refuse(reason, 3200)
+            unit = self.doc.unit_structure
+            if unit is None or structure_cell(unit) is None:
+                return self._mol_refuse("Slab vacuum packing needs a 3D periodic cell; switch to New Periodic Box", 4200)
+            base_struct = copy.deepcopy(unit)
+        elif mode != "box":
+            return self._mol_refuse(f"Unknown pack mode {mode!r}")
+
+        def job(cancel: threading.Event, _progress: Callable[[dict[str, Any]], None]) -> Any:
+            from atmos_studio.core.packer import pack_into_structure, pack_new_box
+
+            if cancel.is_set():
+                raise RelaxWorkerError("Cancelled", error_kind="cancelled")
+            if mode == "slab" and base_struct is not None:
+                return pack_into_structure(
+                    base_struct,
+                    components,
+                    z_min=opts.get("z_min"),
+                    z_max=opts.get("z_max"),
+                    tolerance=tol,
+                    seed=seed,
+                    cancel_event=cancel,
+                )
+            box_l = float(opts.get("box_l", 15.0))
+            return pack_new_box(
+                components,
+                box_size=(box_l, box_l, box_l),
+                density_g_cm3=opts.get("density"),
+                tolerance=tol,
+                seed=seed,
+                cancel_event=cancel,
+            )
+
+        self._launch_mol_task("pack", job, "Packing solvent / electrolyte…", {"mode": "tab", "pack_mode": mode})
+        return True
+
+    def _finish_pack(self, res: Any) -> None:
+        from atmos_studio.convert import export_structure_file
+
+        out_dir = Path(getattr(self, "_derived_structure_dir", None) or (Path.home() / ".atmos" / "derived")).expanduser()
+        slug = "packed_slab" if "slab" in str(res.structure.get("source", "")) else "packed_box"
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            path = out_dir / f"{slug}.extxyz"
+            k = 2
+            while path.exists():
+                path = out_dir / f"{slug}_{k}.extxyz"
+                k += 1
+            export_structure_file(path, res.structure, scope="unit", fmt="extxyz")
+        except (OSError, ValueError) as exc:
+            msg = f"Could not write packed structure: {exc}"
+            self._mol_status(msg, warn=True)
+            self._flash_status(msg, 4600)
+            return
+        if not self.open_in_new_tab(path):
+            msg = f"Tab limit reached; saved packed structure to {path}"
+            self._mol_status(msg, warn=True)
+            self._flash_status(msg, 6000)
+            return
+        text = res.summary if not res.warning else f"{res.summary} · {res.warning}"
+        self._mol_status(text, warn=bool(res.warning))
+        self._flash_status(text, 6200 if res.warning else 4600)
+
+    # -- Constrained Relax & 1D PES Scan --
+
+    def run_constrained_scan_task(self, options: dict[str, Any] | None = None, *, atom_indices: list[int] | None = None) -> bool:
+        """Run single-target constrained relax (1 undo step) or 1D relaxed PES scan (new tab + interactive plot)."""
+        if self._mol_task is not None:
+            return self._mol_refuse("A worker task is already running; wait for it or click Cancel", 3200)
+        reason = self._edit_block_reason()
+        if reason:
+            return self._mol_refuse(reason, 3200)
+        rows = list(dict.fromkeys(atom_indices if atom_indices is not None else self._display_to_unit_indices(self._ordered_selection())))
+        kind_map = {2: "distance", 3: "angle", 4: "dihedral"}
+        kind = kind_map.get(len(rows))
+        if kind is None:
+            return self._mol_refuse("Select 2 (distance), 3 (angle), or 4 (dihedral) distinct atoms", 3600)
+        panel = self.mol_builder_panel
+        opts = dict(panel.scan_options() if panel is not None else {})
+        opts.update(options or {})
+        backend = str(opts.get("backend") or "declash").strip().lower()
+        if backend in LEGACY_MLIP_BACKENDS:
+            backend = "mace"
+        if backend in ("rdkit_mmff", "rdkit_uff"):
+            return self._mol_refuse("Constrained relax / 1D scan uses ASE constraints; choose MACE, ASE EMT, or Declash", 4600)
+        if backend not in RELAX_BACKENDS:
+            return self._mol_refuse(f"Unknown backend {backend!r}")
+        n_steps = max(1, int(opts.get("n_steps", 1)))
+        if n_steps >= 2:
+            cap = self._tab_capacity_note()
+            if cap:
+                return self._mol_refuse(cap, 4200)
+        mace_kwargs: dict[str, Any] = {}
+        if backend == "mace":
+            if panel is not None:
+                opts = {**panel.mace_options(), **opts}
+            mace_kwargs = {k: opts[k] for k in MACE_OPTION_KEYS if opts.get(k)}
+            problem = self._mace_model_problem(str(mace_kwargs.get("model") or DEFAULT_MACE_MODEL))
+            if problem:
+                self._mol_status(problem, warn=True)
+                return self._mol_refuse(problem, 5200)
+
+        unit = self.doc.unit_structure
+        start_val = float(opts.get("start_value", 2.0))
+        end_val = float(opts.get("end_value", start_val))
+        fmax = float(opts.get("fmax", 0.05))
+        max_steps = int(opts.get("max_steps", 80))
+        structure = {k: copy.deepcopy(unit[k]) for k in _RELAX_PAYLOAD_KEYS if unit.get(k) is not None}
+        saved_scalars = copy.deepcopy(unit["scalars"]) if isinstance(unit.get("scalars"), dict) else None
+        scan_timeout_s = max(RELAX_TIMEOUT_S, float(n_steps) * 120.0)
+
+        if backend == "declash" and n_steps == 1:
+            try:
+                res = run_constrained_scan(
+                    structure,
+                    constraint_kind=kind,
+                    atom_indices=rows,
+                    start_value=start_val,
+                    n_steps=1,
+                    backend="declash",
+                    max_steps=max_steps,
+                    in_process_declash=True,
+                )
+            except RelaxWorkerError as exc:
+                text = _worker_error_text(exc)
+                self._mol_status(text, warn=True)
+                return self._mol_refuse(text, 4600)
+            self._finish_scan_single(res)
+            return True
+
+        python_exe = self._mol_worker_python or None
+
+        def job(cancel: threading.Event, progress: Callable[[dict[str, Any]], None]) -> ScanResult:
+            return run_constrained_scan(
+                structure,
+                constraint_kind=kind,
+                atom_indices=rows,
+                start_value=start_val,
+                end_value=end_val,
+                n_steps=n_steps,
+                backend=backend,
+                fmax=fmax,
+                max_steps=max_steps,
+                python_exe=python_exe,
+                timeout_s=scan_timeout_s,
+                cancel_event=cancel,
+                on_progress=progress,
+                in_process_declash=True,
+                **mace_kwargs,
+            )
+
+        lbl = RELAX_BACKENDS[backend]
+        banner = f"Constrained {kind} ({lbl})…" if n_steps == 1 else f"1D {kind} scan ({n_steps} steps, {lbl})…"
+        self._launch_mol_task(
+            "scan",
+            job,
+            banner,
+            {
+                "n_steps": n_steps,
+                "mode": "tab" if n_steps >= 2 else "edit",
+                "structure": structure,
+                "scalars": saved_scalars,
+            },
+        )
+        return True
+
+    def _finish_scan_single(self, res: ScanResult) -> bool:
+        if res.op_params is None:
+            self._mol_status(res.summary)
+            self._flash_status(res.summary, 3600)
+            return False
+        if self._commit_edit("set_positions", res.op_params) is None:
+            self._mol_status("")
+            return False
+        warn = not (res.converged[0] if res.converged else True)
+        self._mol_status(res.summary, warn=warn)
+        self._flash_status(res.summary, 5200)
+        return True
+
+    def _finish_scan(self, state: dict[str, Any], res: ScanResult) -> None:
+        if len(res.frames_positions) <= 1:
+            if not self._mol_state_current(state):
+                text = "Constrained relax result dropped: the structure changed while it ran"
+                self._mol_status(text, warn=True)
+                self._flash_status(text, 4200)
+                return
+            self._finish_scan_single(res)
+            return
+
+        import ase.io
+        from atmos_studio.convert import neutral_dict_to_atoms
+
+        base = dict(state["payload"].get("structure") or {})
+        saved_scalars = state["payload"].get("scalars")
+        if isinstance(saved_scalars, dict):
+            base["scalars"] = saved_scalars
+        atoms_list: list[Any] = []
+        for idx, frame_pos in enumerate(res.frames_positions):
+            fr = dict(base)
+            fr["positions"] = [list(p) for p in frame_pos]
+            e_val = res.energies_ev[idx] if idx < len(res.energies_ev) else None
+            if e_val is not None:
+                fr["energy_ev"] = float(e_val)
+            else:
+                fr.pop("energy_ev", None)
+            at = neutral_dict_to_atoms(fr)
+            at.info["scan_kind"] = res.constraint_kind
+            at.info["scan_target"] = float(res.target_values[idx])
+            at.info["scan_actual"] = float(res.actual_values[idx])
+            atoms_list.append(at)
+
+        out_dir = Path(getattr(self, "_derived_structure_dir", None) or (Path.home() / ".atmos" / "derived")).expanduser()
+        slug = f"scan_{res.constraint_kind}_{_slug('_'.join(res.atom_labels))}"
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            path = out_dir / f"{slug}.extxyz"
+            k = 2
+            while path.exists():
+                path = out_dir / f"{slug}_{k}.extxyz"
+                k += 1
+            ase.io.write(str(path), atoms_list, format="extxyz")
+        except (OSError, ValueError) as exc:
+            msg = f"Could not write 1D scan trajectory: {exc}"
+            self._mol_status(msg, warn=True)
+            self._flash_status(msg, 4600)
+            return
+
+        if not self.open_in_new_tab(path):
+            msg = f"Tab limit reached; saved 1D scan trajectory to {path}"
+            self._mol_status(msg, warn=True)
+            self._flash_status(msg, 6000)
+            return
+
+        # M1: Defer PES plot publication until the new tab's async inspect finishes so load_gen & source_path match
+        self._pending_scan_plot = (_path_key(str(path)), res)
+        all_conv = all(res.converged)
+        self._mol_status(res.summary, warn=not all_conv)
+        self._flash_status(res.summary, 6000)
+
+    def _publish_scan_pes_plot(self, res: ScanResult) -> None:
+        if not hasattr(self, "_publish_plot"):
+            return
+        from .plot_widget import SERIES_COLORS, PlotSeries, PlotSpec
+
+        xs = np.asarray(res.actual_values, dtype=np.float64)
+        raw_es = [e for e in res.energies_ev if e is not None and math.isfinite(e)]
+        has_e = len(raw_es) == len(res.actual_values) and len(raw_es) > 0
+        if has_e:
+            es = np.asarray(res.energies_ev, dtype=np.float64)
+            e_min = float(np.min(es))
+            rel_e = es - e_min
+            y_label = "ΔE (eV)"
+            ann = f"ΔE_max = {float(np.max(rel_e)):.3f} eV"
+        else:
+            es = np.zeros_like(xs)
+            rel_e = np.zeros_like(xs)
+            y_label = "ΔE (eV, N/A for Declash)"
+            ann = "Geometry scan (Declash)"
+
+        coord_label = "–".join(res.atom_labels)
+        rows = tuple(
+            (
+                idx,
+                f"{res.target_values[idx]:.6f}",
+                f"{res.actual_values[idx]:.6f}",
+                "" if res.energies_ev[idx] is None else f"{float(res.energies_ev[idx]):.6f}",
+                f"{float(rel_e[idx]):.6f}",
+                "" if res.max_forces_ev_a[idx] is None else f"{float(res.max_forces_ev_a[idx]):.4f}",
+                bool(res.converged[idx]),
+            )
+            for idx in range(len(res.actual_values))
+        )
+        spec = PlotSpec(
+            kind="line",
+            title=f"Relaxed 1D PES Scan ({coord_label})",
+            subtitle=f"{res.summary} · click any point to view geometry",
+            x_label=f"{res.constraint_kind.title()} {coord_label} ({res.unit})",
+            y_label=y_label,
+            annotation=ann,
+            series=(
+                PlotSeries(
+                    label="Relaxed PES",
+                    x=xs,
+                    y=rel_e,
+                    color=SERIES_COLORS[0],
+                    markers=True,
+                    line=True,
+                    frame_indices=tuple(range(len(res.actual_values))),
+                ),
+            ),
+            csv_header=("step", "target", "actual", "energy_eV", "rel_energy_eV", "max_force_eV_A", "converged"),
+            csv_rows=rows,
+        )
+        self._publish_plot(spec, track_revision=False)
+
     # -- SMILES → 3D --
 
     def smiles_to_3d(self, smiles: str | None = None, *, mode: str = "insert") -> bool:
@@ -945,6 +1310,16 @@ class MolBuilderControllerMixin:
             if event.get("max_force_ev_a") is not None:
                 text += f" · max |F| = {float(event['max_force_ev_a']):.3f} eV/Å"
             self._mol_status(text)
+        elif event.get("atmos_event") == "scan_step":
+            idx = int(event.get("scan_index", 0)) + 1
+            total = int(event.get("n_steps", 1))
+            val = event.get("actual_value", event.get("target_value"))
+            text = f"1D scan: step {idx}/{total}"
+            if val is not None:
+                text += f" ({float(val):.2f})"
+            if event.get("energy_ev") is not None:
+                text += f" · E = {float(event['energy_ev']):.4f} eV"
+            self._mol_status(text)
         elif event.get("message"):
             self._mol_status(str(event["message"]))
 
@@ -973,6 +1348,10 @@ class MolBuilderControllerMixin:
             self._commit_relax_result(result)
         elif task == "smiles":
             self._finish_smiles(state, result)
+        elif task == "pack":
+            self._finish_pack(result)
+        elif task == "scan":
+            self._finish_scan(state, result)
         elif task == "probe":
             self._finish_worker_probe(result)
         elif task == "inspect":
@@ -981,7 +1360,10 @@ class MolBuilderControllerMixin:
     def _cancel_mol_worker(self, *, silent: bool = False, keep_probe: bool = False) -> bool:
         """Stop the running worker request (its late reply is ignored); True when one was running."""
         state = getattr(self, "_mol_task", None)
-        if state is None or (keep_probe and state["task"] in _DOC_FREE_TASKS):
+        if state is None:
+            return False
+        # M4: Switching tabs must not silently kill doc-free tasks or tab-spawning pack / 1D scan jobs
+        if keep_probe and (state["task"] in _DOC_FREE_TASKS or state.get("payload", {}).get("mode") == "tab"):
             return False
         if self._mol_cancel_event is not None:
             self._mol_cancel_event.set()
@@ -1004,8 +1386,20 @@ class MolBuilderControllerMixin:
             {"id": "mol_cap_h", "label": "Molecular Builder: Cap Hydrogens (Preview)", "category": "Edit", "shortcut": "", "keywords": "cap hydrogen saturate valence add h passivate", "callback": lambda: self.preview_cap_hydrogens()},
             {"id": "mol_declash", "label": "Molecular Builder: Quick Declash", "category": "Edit", "shortcut": "", "keywords": "declash clean overlap clash push apart", "callback": lambda: self.run_mol_relax({"backend": "declash"})},
             {"id": "mol_relax", "label": "Molecular Builder: Quick Relax", "category": "Edit", "shortcut": "", "keywords": "relax optimize geometry mlip mace fine-tuned rdkit mmff uff emt", "callback": lambda: self.run_mol_relax()},
+            {"id": "mol_pack", "label": "Molecular Builder: Pack Solvent / Box", "category": "Edit", "shortcut": "", "keywords": "packmol pack solvent electrolyte water box slab vacuum", "callback": lambda: self._reveal_pack_section()},
+            {"id": "mol_scan", "label": "Molecular Builder: Constrained Relax & 1D Scan", "category": "Edit", "shortcut": "", "keywords": "xtb scan constrained relax pes distance angle dihedral fixinternals", "callback": lambda: self._reveal_scan_section()},
             {"id": "mol_smiles", "label": "Molecular Builder: SMILES to 3D", "category": "Edit", "shortcut": "", "keywords": "smiles rdkit 3d embed molecule build", "callback": lambda: self.reveal_molecular_builder("smiles")},
         ]
+
+    def _reveal_pack_section(self) -> None:
+        self.reveal_molecular_builder("search")
+        if self.mol_builder_panel is not None:
+            self.mol_builder_panel.btn_pack_toggle.setChecked(True)
+
+    def _reveal_scan_section(self) -> None:
+        self.reveal_molecular_builder("search")
+        if self.mol_builder_panel is not None:
+            self.mol_builder_panel.btn_scan_toggle.setChecked(True)
 
 
 __all__ = ["MolBuilderControllerMixin", "open_space_point"]
