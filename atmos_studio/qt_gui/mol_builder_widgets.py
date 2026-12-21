@@ -28,7 +28,7 @@ from atmos_studio.core.relax_worker import CUEQ_MODES, DEFAULT_MACE_MODEL, DEVIC
 
 from .edit_widgets import AMBER_BORDER, AMBER_TEXT, _action_button, _float_spin, _int_spin, _shrinkable
 from .theme import PALETTE
-from .widgets import StyledComboBox
+from .widgets import CollapsibleSection, StyledComboBox
 
 FRAGMENT_CATEGORIES: tuple[tuple[str, str | None], ...] = (
     ("All", None),
@@ -170,28 +170,29 @@ class MolecularBuilderPanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(6)
 
-        # ---- Fragments & Adsorbates ----
-        root.addWidget(_caption("Fragments & Adsorbates"))
+        # ---- 1. Fragments & Adsorbates ----
+        self.sec_mol_fragments = CollapsibleSection("Fragments & Adsorbates", expanded=True, parent=self)
+        frag_lay = self.sec_mol_fragments.body_layout
         self.combo_category = _combo(6, "Fragment category")
         for text, cat in FRAGMENT_CATEGORIES:
             self.combo_category.addItem(text, cat)
         self.edit_search = _line_edit("Search", "Filter fragments by key, name, formula or alias (e.g. carbonate, PF6)")
-        root.addLayout(_row(self.combo_category, self.edit_search))
+        frag_lay.addLayout(_row(self.combo_category, self.edit_search))
         self.combo_fragment = _combo(10, "Library fragment: key · formula · name")
-        root.addWidget(self.combo_fragment)
+        frag_lay.addWidget(self.combo_fragment)
         self.lbl_charge_warning = QLabel("")
         self.lbl_charge_warning.setObjectName("MolChargeWarning")
         self.lbl_charge_warning.setWordWrap(True)
         _shrinkable(self.lbl_charge_warning)
         self.lbl_charge_warning.hide()
-        root.addWidget(self.lbl_charge_warning)
+        frag_lay.addWidget(self.lbl_charge_warning)
 
         self.btn_graft = self._button("Graft", "Bond the fragment to the selected atom; a terminal H is replaced (one undo step)")
         self.btn_place = self._button("Place", "Put the fragment in open space next to the structure (one undo step)")
         self.btn_new_tab = self._button(
             "New Tab", "Open the fragment as a standalone molecule in a new document tab", tonal=False
         )
-        root.addLayout(_row(self.btn_graft, self.btn_place, self.btn_new_tab))
+        frag_lay.addLayout(_row(self.btn_graft, self.btn_place, self.btn_new_tab))
 
         self.combo_site = _combo(6, "Adsorption site on the outermost substrate layer")
         for kind in ADSORPTION_SITES:
@@ -211,49 +212,54 @@ class MolecularBuilderPanel(QWidget):
         site_row.addWidget(self.lbl_height)
         site_row.addWidget(self.spin_height, 2)
         site_row.addWidget(self.btn_adsorb, 2)
-        root.addLayout(site_row)
+        frag_lay.addLayout(site_row)
 
         self.btn_slab_builder = self._button(
             "Slab Builder →",
-            "Open the Slab Builder in Cell & Edit to build a metal or oxide slab for adsorption",
+            "Jump to the Slab Builder section below to create a metal or oxide slab for adsorption",
             tonal=False,
         )
-        root.addWidget(self.btn_slab_builder)
+        frag_lay.addWidget(self.btn_slab_builder)
+        root.addWidget(self.sec_mol_fragments)
 
-        # ---- Pack Solvent / Box (collapsible) ----
-        self.btn_pack_toggle = _toggle(
-            "Pack Box",
-            "Fill slab vacuum or create a periodic solvent / electrolyte box (uses packmol if installed, else built-in PBC packer)",
+        # ---- 2. Pack Solvent / Box ----
+        self.sec_mol_pack = CollapsibleSection("Pack Solvent / Box", expanded=False, parent=self)
+        self.sec_mol_pack.setToolTip(
+            "Fill slab vacuum or create a periodic solvent / electrolyte box (uses packmol if installed, else built-in PBC packer)"
         )
+        self.btn_pack_toggle = self.sec_mol_pack.header_btn
         self.btn_pack_toggle.toggled.connect(self._on_pack_toggled)
-        root.addWidget(self.btn_pack_toggle)
-        root.addWidget(self._build_pack_box())
+        pack_w = self._build_pack_box()
+        pack_w.show()
+        self.sec_mol_pack.body_layout.addWidget(pack_w)
+        root.addWidget(self.sec_mol_pack)
 
-        # ---- Smart Cap H ----
-        root.addWidget(_caption("Smart Cap H"))
+        # ---- 3. Smart Cap H & SMILES → 3D ----
+        self.sec_mol_cap_smiles = CollapsibleSection("Smart Cap H & SMILES → 3D", expanded=False, parent=self)
+        cs_lay = self.sec_mol_cap_smiles.body_layout
         self.btn_cap_h = self._button(
             "Cap H (Preview)",
             "Preview H on the open valences of the selected atoms (metal and metal-bound atoms are skipped); Enter accepts",
         )
-        root.addWidget(self.btn_cap_h)
-
-        # ---- SMILES → 3D ----
-        root.addWidget(_caption("SMILES → 3D"))
+        cs_lay.addWidget(self.btn_cap_h)
+        cs_lay.addWidget(_caption("SMILES → 3D"))
         self.edit_smiles = _line_edit(SMILES_PLACEHOLDER, "Embedded with RDKit (ETKDG + MMFF94) in the worker Python")
-        root.addWidget(self.edit_smiles)
+        cs_lay.addWidget(self.edit_smiles)
         self.btn_smiles_insert = self._button("Insert", "Insert the 3D molecule into this structure (one undo step)")
         self.btn_smiles_tab = self._button("Tab", "Open the 3D molecule in a new document tab", tonal=False)
-        root.addLayout(_row(self.btn_smiles_insert, self.btn_smiles_tab))
+        cs_lay.addLayout(_row(self.btn_smiles_insert, self.btn_smiles_tab))
+        root.addWidget(self.sec_mol_cap_smiles)
 
-        # ---- Quick Clean & Relax ----
-        root.addWidget(_caption("Quick Clean & Relax"))
+        # ---- 4. Quick Clean & Relax ----
+        self.sec_mol_relax = CollapsibleSection("Quick Clean & Relax", expanded=False, parent=self)
+        rel_lay = self.sec_mol_relax.body_layout
         self.combo_backend = _combo(8, "Relaxation backend (all but Declash run in a one-shot worker Python process)")
         for text, key in RELAX_BACKEND_CHOICES:
             self.combo_backend.addItem(text, key)
         self.combo_scope = _combo(6, "Which atoms may move; fixed atoms (Selective dynamics) never move")
         for text, key in RELAX_SCOPES:
             self.combo_scope.addItem(text, key)
-        root.addLayout(_row(self.combo_backend, self.combo_scope, stretch=(3, 2)))
+        rel_lay.addLayout(_row(self.combo_backend, self.combo_scope, stretch=(3, 2)))
 
         params = QGridLayout()
         params.setContentsMargins(0, 0, 0, 0)
@@ -273,12 +279,12 @@ class MolecularBuilderPanel(QWidget):
         params.addWidget(self.spin_steps, 0, 3)
         params.setColumnStretch(1, 1)
         params.setColumnStretch(3, 1)
-        root.addLayout(params)
-        root.addWidget(self._build_mace_box())
+        rel_lay.addLayout(params)
+        rel_lay.addWidget(self._build_mace_box())
 
         self.btn_worker_toggle = _toggle("Worker Python", "Interpreter with RDKit / ASE / MACE packages (empty: the Python running ATMOS)")
         self.btn_worker_toggle.toggled.connect(self._on_worker_toggled)
-        root.addWidget(self.btn_worker_toggle)
+        rel_lay.addWidget(self.btn_worker_toggle)
         self.worker_box = QWidget(self)
         wl = QHBoxLayout(self.worker_box)
         wl.setContentsMargins(0, 0, 0, 0)
@@ -290,7 +296,7 @@ class MolecularBuilderPanel(QWidget):
         wl.addWidget(self.btn_worker_browse, 1)
         wl.addWidget(self.btn_worker_probe, 1)
         self.worker_box.hide()
-        root.addWidget(self.worker_box)
+        rel_lay.addWidget(self.worker_box)
 
         self.lbl_relax_status = QLabel("")
         self.lbl_relax_status.setObjectName("MolStatus")
@@ -298,21 +304,25 @@ class MolecularBuilderPanel(QWidget):
         _shrinkable(self.lbl_relax_status)  # a long path or package name must not widen the lens
         self.lbl_relax_status.setProperty("warn", "false")
         self.lbl_relax_status.hide()
-        root.addWidget(self.lbl_relax_status)
+        rel_lay.addWidget(self.lbl_relax_status)
 
         self.btn_run = self._button("Run", "Relax with the chosen backend; the result is one undo step")
         self.btn_cancel = self._button("Cancel", "Stop the running worker; the structure stays unchanged", tonal=False)
         self.btn_cancel.hide()
-        root.addLayout(_row(self.btn_run, self.btn_cancel))
+        rel_lay.addLayout(_row(self.btn_run, self.btn_cancel))
+        root.addWidget(self.sec_mol_relax)
 
-        # ---- Constrained Relax & 1D Scan (collapsible) ----
-        self.btn_scan_toggle = _toggle(
-            "Lock && Scan",
-            "Lock a selected distance (2 atoms), angle (3), or dihedral (4) for constrained relax or a 1D PES scan",
+        # ---- 5. Constrained Relax & 1D PES Scan ----
+        self.sec_mol_scan = CollapsibleSection("Lock & 1D PES Scan", expanded=False, parent=self)
+        self.sec_mol_scan.setToolTip(
+            "Lock a selected distance (2 atoms), angle (3), or dihedral (4) for constrained relax or a 1D PES scan"
         )
+        self.btn_scan_toggle = self.sec_mol_scan.header_btn
         self.btn_scan_toggle.toggled.connect(self._on_scan_toggled)
-        root.addWidget(self.btn_scan_toggle)
-        root.addWidget(self._build_scan_box())
+        scan_w = self._build_scan_box()
+        scan_w.show()
+        self.sec_mol_scan.body_layout.addWidget(scan_w)
+        root.addWidget(self.sec_mol_scan)
 
         # ---- wiring ----
         self.combo_category.currentIndexChanged.connect(lambda _i: self._refill_fragments())
@@ -763,8 +773,9 @@ class MolecularBuilderPanel(QWidget):
         self.btn_worker_toggle.setText("Worker Python ▾" if shown else "Worker Python ▸")
 
     def _on_pack_toggled(self, shown: bool) -> None:
-        self.pack_box.setVisible(shown)
-        self.btn_pack_toggle.setText("Pack Box ▾" if shown else "Pack Box ▸")
+        if self.sec_mol_pack.is_expanded() != bool(shown):
+            self.sec_mol_pack.set_expanded(bool(shown), animate=False)
+        self.pack_box.setVisible(True)
 
     def _sync_pack_mode(self) -> None:
         is_box = str(self.combo_pack_mode.currentData() or "slab") == "box"
@@ -829,8 +840,9 @@ class MolecularBuilderPanel(QWidget):
             self.pack_requested.emit(opts)
 
     def _on_scan_toggled(self, shown: bool) -> None:
-        self.scan_box.setVisible(shown)
-        self.btn_scan_toggle.setText("Lock && Scan ▾" if shown else "Lock && Scan ▸")
+        if self.sec_mol_scan.is_expanded() != bool(shown):
+            self.sec_mol_scan.set_expanded(bool(shown), animate=False)
+        self.scan_box.setVisible(True)
 
     def _sync_scan_mode(self) -> None:
         is_scan = str(self.combo_scan_mode.currentData() or "single") == "scan"

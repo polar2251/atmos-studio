@@ -147,149 +147,73 @@ class TestModularInspectorGUI(unittest.TestCase):
         self._qs_patch.stop()
         self._tmp.cleanup()
 
-    def test_starts_minimal_and_adds_up_to_four_decks_with_narrow_overflow(self) -> None:
+    def test_fixed_four_role_tabs_and_narrow_overflow(self) -> None:
         win = self.win
-        self.assertEqual(win._inspector_layout.preset, "minimal")
-        self.assertEqual([lbl for _, lbl, _ in win.top_mode_bar._all_items], ["View", "+"])
-        self.assertEqual(win.tabs.currentIndex(), TOP_BAR_VIEW_ID)
-
-        # Clicking '+' adds Decks 1..4 and hides '+' once full
-        for k in range(MAX_CUSTOM_DECKS):
-            win._on_nav_mode_clicked(TOP_BAR_ADD_DECK_ID)
-            self.assertEqual(len(win._inspector_layout.decks), k + 1)
-            self.assertEqual(win.tabs.currentIndex(), TOP_BAR_DECK_IDS[k])
+        self.assertEqual(win.tabs.count(), 4)
         self.assertEqual(
             [lbl for _, lbl, _ in win.top_mode_bar._all_items],
-            ["View", "Module 1", "Module 2", "Module 3", "Module 4"],
+            ["Scene", "Pipeline", "Build", "Analyze"],
         )
+        self.assertEqual(win.tabs.currentIndex(), 0)
 
-        # On a narrow top bar, non-active tabs fold into '▾' while keeping View and active tab visible
-        win.top_mode_bar.resize(210, 40)
+        # Switching to Analyze and resizing top_mode_bar narrow folds non-active tabs into '▾'
+        win.switch_tab("analyze")
+        self.assertEqual(win.tabs.currentIndex(), 3)
+        win.top_mode_bar.resize(190, 40)
         segs = win.top_mode_bar._segment_rects()
         seg_ids = [idx for idx, _, _, _ in segs]
-        self.assertIn(TOP_BAR_VIEW_ID, seg_ids)
-        self.assertIn(TOP_BAR_DECK_IDS[3], seg_ids)
+        self.assertIn(0, seg_ids)
+        self.assertIn(3, seg_ids)
         self.assertIn(win.top_mode_bar._overflow_id, seg_ids)
         self.assertGreater(len(win.top_mode_bar._overflow_items), 0)
 
-        # Removing active Deck 4 falls back cleanly to View and restores '+'
-        self.assertTrue(win.remove_inspector_deck(3))
-        self.assertEqual(win.tabs.currentIndex(), TOP_BAR_VIEW_ID)
-        self.assertEqual(
-            [lbl for _, lbl, _ in win.top_mode_bar._all_items],
-            ["View", "Module 1", "Module 2", "Module 3", "+"],
-        )
-
-    def test_visitor_slot_reveal_pin_and_close(self) -> None:
+    def test_reveal_module_routes_directly_to_role_tab_and_expands_section(self) -> None:
         win = self.win
-        # Unmounted module opens in Visitor slot
         win.reveal_module("volumetric", section=win.sec_isosurfaces)
-        self.assertEqual(win._visitor_module, "volumetric")
-        self.assertEqual(win.tabs.currentIndex(), TOP_BAR_VISITOR_ID)
+        self.assertEqual(win.tabs.currentIndex(), 3)
         self.assertTrue(win.is_module_visible("volumetric"))
         self.assertTrue(win.sec_isosurfaces.is_expanded())
-        self.assertIn(TOP_BAR_VISITOR_ID, win.top_mode_bar._ghost_ids)
 
-        # Pin as a new tab clears Visitor and mounts into Deck 1
-        self.assertTrue(win.pin_visitor_module(-1))
-        self.assertIsNone(win._visitor_module)
-        self.assertEqual(win.tabs.currentIndex(), TOP_BAR_DECK_IDS[0])
-        self.assertTrue(win.is_module_visible("volumetric"))
-
-        # Reveal another unmounted module -> Visitor again, then close returns to View
         win.reveal("symmetry", section=win.sec_symmetry)
-        self.assertEqual(win._visitor_module, "crystallography")
-        self.assertEqual(win.tabs.currentIndex(), TOP_BAR_VISITOR_ID)
-        win.close_visitor_module()
-        self.assertIsNone(win._visitor_module)
-        self.assertEqual(win.tabs.currentIndex(), TOP_BAR_VIEW_ID)
+        self.assertEqual(win.tabs.currentIndex(), 3)
+        self.assertTrue(win.sec_symmetry.is_expanded())
 
-    def test_reparenting_never_creates_orphan_windows_and_preserves_widgets(self) -> None:
+        win.reveal_module("mol_builder", section=win.mol_builder_panel.sec_mol_pack)
+        self.assertEqual(win.tabs.currentIndex(), 2)
+        self.assertTrue(win.mol_builder_panel.sec_mol_pack.is_expanded())
+
+        win.reveal_module("pipeline_properties")
+        self.assertEqual(win.tabs.currentIndex(), 1)
+        self.assertTrue(win.is_module_visible("pipeline_properties"))
+
+    def test_all_modules_stay_mounted_without_orphan_windows(self) -> None:
         win = self.win
-        for preset in BUILTIN_PRESETS:
-            self.assertTrue(win.apply_inspector_preset(preset.key, persist=False))
+        for idx in range(4):
+            win.switch_tab(idx)
             self.app.processEvents()
             top_levels = [w for w in self.app.topLevelWidgets() if w.isVisible() and w is not win]
-            self.assertEqual(top_levels, [], f"Leaked top-level widget under preset {preset.key}")
+            self.assertEqual(top_levels, [], f"Leaked top-level widget on role tab {idx}")
 
-        # Every catalog module is still alive and owns its sections
         for spec in MODULE_CATALOG:
             self.assertIn(spec.key, win._module_widgets)
         for attr in ("chk_show_atoms", "chk_polyhedra", "sec_supercell", "sec_mol_builder", "sec_isosurfaces", "pipeline_panel"):
             self.assertTrue(hasattr(win, attr), attr)
 
-    def test_custom_preset_and_layout_persist_across_restart(self) -> None:
-        win = self.win
-        win.add_inspector_deck("Surface", ("structure_edit", "mol_builder"))
-        win.add_inspector_deck("Fields", ("volumetric",))
-        saved = win.save_custom_inspector_preset("Lab Catalysis")
-        self.assertIsNotNone(saved)
-
-        qs = QSettings(self._qs_path, QSettings.Format.IniFormat)
-        restored_layout = load_inspector_layout(qs)
-        restored_presets = load_custom_presets(qs)
-        self.assertEqual([d.name for d in restored_layout.decks], ["Surface", "Fields"])
-        self.assertEqual([p.title for p in restored_presets], ["Lab Catalysis"])
-
-        # Re-open a fresh window against the same QSettings
-        win2 = AtomicStudioQtWindow()
-        try:
-            self.assertEqual([d.name for d in win2._inspector_layout.decks], ["Surface", "Fields"])
-            self.assertEqual([p.title for p in win2._custom_inspector_presets], ["Lab Catalysis"])
-        finally:
-            win2.close()
-
     def test_legacy_switch_tab_and_agent_independence(self) -> None:
         win = self.win
         win.switch_tab("studio")
         self.assertTrue(win.is_module_visible("studio_render"))
+        self.assertEqual(win.tabs.currentIndex(), 0)
         cur_before = win.tabs.currentIndex()
         win.switch_tab("agent")
         self.assertTrue(win.is_agent_panel_open())
         self.assertEqual(win.tabs.currentIndex(), cur_before)
 
-    def test_unicode_presets_do_not_collide_and_popover_closes(self) -> None:
-        win = self.win
-        win.apply_inspector_preset("catalysis", persist=False)
-        p1 = win.save_custom_inspector_preset("촉매 표면")
-        win.apply_inspector_preset("crystal", persist=False)
-        p2 = win.save_custom_inspector_preset("배터리 결정")
-        self.assertIsNotNone(p1)
-        self.assertIsNotNone(p2)
-        self.assertNotEqual(p1.key, p2.key)
-        self.assertEqual(len(win._custom_inspector_presets), 2)
-
-        win.resize(1024, 768)
-        win._show_module_manager_popover()
-        self.app.processEvents()
-        pop = win._module_manager_popover
-        self.assertIsNotNone(pop)
-        self.assertTrue(pop.isVisible())
-        pop.close()
-        self.app.processEvents()
-
-    def test_module_titles_and_menu_ampersand_escaping(self) -> None:
-        import re
-
+    def test_module_titles_and_ampersand_escaping(self) -> None:
         for spec in MODULE_CATALOG:
             for forbidden in ("ovito", "vesta", "avogadro"):
                 self.assertNotIn(forbidden, spec.title.lower())
         self.assertEqual(MODULE_BY_KEY["analysis_plots"].title, "Analysis & Plots")
-
-        win = self.win
-        win.add_inspector_deck("Analysis", ())
-        menu = win._build_add_module_menu(0)
-        self.assertIsNotNone(menu)
-        captured_texts = [act.text() for act in menu.actions() if not act.isSeparator()]
-        menu.close()
-
-        self.assertGreaterEqual(len(captured_texts), 10)
-        # Every ampersand in QMenu action text must be doubled ('&&') so Qt never draws '_' mnemonics
-        single_amp = re.compile(r"(?<!&)&(?!&)")
-        for txt in captured_texts:
-            self.assertIsNone(single_amp.search(txt), f"Unescaped '&' in QMenu action: {txt!r}")
-        self.assertTrue(any("Analysis && Plots" in t for t in captured_texts))
-        self.assertTrue(any("Bonds && Polyhedra" in t for t in captured_texts))
 
 
 if __name__ == "__main__":

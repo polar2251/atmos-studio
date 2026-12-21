@@ -42,6 +42,40 @@ TOP_BAR_VISITOR_ID = 1 + MAX_CUSTOM_DECKS
 TOP_BAR_ADD_DECK_ID = -2
 TOP_BAR_OVERFLOW_ID = -3
 
+# Fixed 4-role inspector architecture (OVITO-style vertical collapsible sections inside each role).
+ROLE_TABS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
+    (
+        "scene",
+        "Scene",
+        "Display, boundary, appearance overrides, annotations, lighting & Cycles render",
+        ("appearance_overrides", "annotations_findings", "studio_render"),
+    ),
+    (
+        "pipeline",
+        "Pipeline",
+        "Unified L1 Structure Edit + L2 Modifier Layer Stack, Color by Property & 3D Vectors",
+        ("pipeline_properties",),
+    ),
+    (
+        "build",
+        "Build",
+        "Fragments, adsorbates, box packer, relax & 1D PES scan, slab builder, supercell, constraints & export",
+        ("mol_builder", "structure_edit"),
+    ),
+    (
+        "analyze",
+        "Analyze",
+        "Crystallography & planes, bonds & polyhedra, volumetric grids & RDF/CN/a-CNA/MSD/NEB plots",
+        ("crystallography", "topology_polyhedra", "volumetric", "analysis_plots"),
+    ),
+)
+ROLE_TAB_KEYS: tuple[str, ...] = tuple(k for k, _lbl, _tip, _mods in ROLE_TABS)
+ROLE_TAB_INDEX: dict[str, int] = {k: idx for idx, k in enumerate(ROLE_TAB_KEYS)}
+MODULE_TO_ROLE_INDEX: dict[str, int] = {
+    "view": 0,
+    **{mod: idx for idx, (_k, _lbl, _tip, mods) in enumerate(ROLE_TABS) for mod in mods},
+}
+
 
 @dataclass(frozen=True)
 class ModuleSpec:
@@ -220,7 +254,7 @@ FEATURE_TO_MODULE: dict[str, str] = {
     "isosurfaces": "volumetric",
     "volumetric_slice": "volumetric",
     "work_function": "volumetric",
-    "analyze": "pipeline_properties",
+    "analyze": "analysis_plots",
     "pipeline": "pipeline_properties",
     "pipeline_properties": "pipeline_properties",
     "color_by": "pipeline_properties",

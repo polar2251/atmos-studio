@@ -27,13 +27,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from atmos_studio.core.edit_journal import EditOp
 from atmos_studio.core.pipeline import SLICE_AXES, STEP_STAGES, PipelineStep
 from atmos_studio.qt_gui.widgets import SectionHeader, StyledComboBox, StyledDoubleSpinBox
 
-STAGE_LABELS: dict[str, str] = {"l2a": "Physics", "l2b": "View"}
+STAGE_LABELS: dict[str, str] = {"l1": "Edit", "l2a": "Physics", "l2b": "View"}
 STAGE_TOOLTIPS: dict[str, str] = {
-    "l2a": "Physics stage: evaluated on the unit cell before Boundary, Wrap and Unwrap",
-    "l2b": "View stage: evaluated on the displayed atoms after Boundary, Wrap and Unwrap",
+    "l1": "Structure Edit layer (L1): non-destructively replayed on the Base Structure; toggle ON/OFF or Merge",
+    "l2a": "Physics stage (L2a): evaluated on the unit cell before Boundary, Wrap and Unwrap",
+    "l2b": "View stage (L2b): evaluated on the displayed atoms after Boundary, Wrap and Unwrap",
 }
 KIND_LABELS: dict[str, str] = {"compute": "Compute", "select": "Select", "slice": "Slice"}
 SLICE_MODE_LABELS: tuple[tuple[str, str], ...] = (
@@ -114,12 +116,146 @@ def _parse_optional_float(text: str, what: str) -> float | None:
         raise ValueError(f"{what} must be a number, got {raw!r}") from exc
 
 
+def edit_layer_summary(op: EditOp) -> str:
+    """Concise one-line label for an L1 structure edit layer."""
+    p = op.params
+    k = op.kind
+    if k == "delete_atoms":
+        n = len(p.get("uids") or [])
+        return f"Delete {n} atom{'s' if n != 1 else ''}"
+    if k == "substitute_element":
+        n = len(p.get("uids") or [])
+        return f"Substitute {n} → {p.get('element', '?')}"
+    if k == "add_atom":
+        return f"Add {p.get('element', '?')} atom"
+    if k == "translate_atoms":
+        n = len(p.get("uids") or [])
+        d = p.get("delta") or [0.0, 0.0, 0.0]
+        return f"Move {n} atom{'s' if n != 1 else ''} ({d[0]:+.2f}, {d[1]:+.2f}, {d[2]:+.2f})"
+    if k == "rotate_atoms":
+        n = len(p.get("uids") or [])
+        return f"Rotate {n} atom{'s' if n != 1 else ''} {float(p.get('angle_deg', 0.0)):g}°"
+    if k == "set_fixed_atoms":
+        mode = str(p.get("mode", "set"))
+        uids = p.get("uids") or []
+        if mode == "clear":
+            return "Clear all fixed" if not uids else f"Unfix {len(uids)} atom{'s' if len(uids) != 1 else ''}"
+        return f"Fix {len(uids)} atom{'s' if len(uids) != 1 else ''}"
+    if k == "add_vacuum":
+        ax = "abc"[int(p.get("axis", 2))]
+        return f"Add Vacuum +{_fmt(p.get('vacuum', 0.0))} Å ({ax})"
+    if k == "make_supercell":
+        mat = p.get("matrix") or [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+        if mat[0][1] == mat[0][2] == mat[1][0] == mat[1][2] == mat[2][0] == mat[2][1] == 0:
+            return f"Supercell {mat[0][0]}×{mat[1][1]}×{mat[2][2]}"
+        return "Supercell (3×3 matrix)"
+    if k == "cleave_surface":
+        hkl = "".join(str(int(v)) for v in (p.get("hkl") or [0, 0, 1]))
+        return f"Cleave ({hkl}) · {int(p.get('layers', 1))}L"
+    if k == "transform_cell":
+        mode = str(p.get("mode", "")).capitalize()
+        if mode == "Scale" and p.get("scale"):
+            sc = p["scale"]
+            return f"Scale Cell ×{_fmt(sc[0])}"
+        return f"Cell {mode}"
+    if k == "add_fragment":
+        lbl = str(p.get("label") or p.get("fragment_key") or "Fragment").strip()
+        n = len(p.get("symbols") or [])
+        return f"Add {lbl} (+{n})"
+    if k == "cap_hydrogens":
+        n = len(p.get("positions") or [])
+        return f"Cap +{n} H"
+    if k == "set_positions":
+        src = str(p.get("source") or "Relax").strip()
+        n = len(p.get("uids") or [])
+        return f"{src} ({n} atom{'s' if n != 1 else ''})"
+    return k.replace("_", " ").capitalize()
+
+
+class EditLayerRow(QFrame):
+    """One non-destructive L1 Structure Edit layer: ON/OFF toggle, stage pill, summary, diagnostic, delete."""
+
+    def __init__(self, op: EditOp, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("PipelineStepRow")
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.op_id = op.id
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 5, 4, 5)
+        outer.setSpacing(2)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(5)
+        self.chk_enabled = QCheckBox(self)
+        self.chk_enabled.setToolTip("Enable or disable this structure edit layer without losing it")
+        self.lbl_stage = QLabel(STAGE_LABELS["l1"], self)
+        self.lbl_stage.setObjectName("StagePill")
+        self.lbl_stage.setProperty("stage", "l1")
+        self.lbl_stage.setToolTip(STAGE_TOOLTIPS["l1"])
+        self.lbl_summary = QLabel(self)
+        self.lbl_summary.setObjectName("PipelineSummary")
+        self.lbl_summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lbl_summary.setMinimumWidth(0)
+        self.btn_delete = QPushButton("✕", self)
+        self.btn_delete.setProperty("pipeline_tool", "true")
+        self.btn_delete.setFixedSize(22, 22)
+        self.btn_delete.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_delete.setToolTip("Remove this edit layer and replay remaining layers")
+        top.addWidget(self.chk_enabled)
+        top.addWidget(self.lbl_stage)
+        top.addWidget(self.lbl_summary, 1)
+        top.addWidget(self.btn_delete)
+        outer.addLayout(top)
+
+        self.lbl_diag = QLabel(self)
+        self.lbl_diag.setObjectName("PipelineDiag")
+        self.lbl_diag.setWordWrap(True)
+        self.lbl_diag.setMinimumWidth(0)
+        self.lbl_diag.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        outer.addWidget(self.lbl_diag)
+        self.update_op(op, "")
+
+    @property
+    def severity(self) -> str:
+        return str(self.property("severity") or "ok")
+
+    def update_op(self, op: EditOp, diagnostic: str) -> None:
+        summary = edit_layer_summary(op)
+        self.lbl_summary.setText(summary)
+        self.lbl_summary.setToolTip(f"Edit layer {op.id} ({op.kind}): {summary}")
+        self.chk_enabled.blockSignals(True)
+        self.chk_enabled.setChecked(bool(op.enabled))
+        self.chk_enabled.blockSignals(False)
+        raw = str(diagnostic or "").strip()
+        if not op.enabled:
+            severity = "off"
+            msg = "Disabled (skipped on replay)"
+        elif raw.startswith("error:"):
+            severity = "error"
+            msg = raw
+        else:
+            severity = "ok"
+            msg = "Active"
+        self.lbl_diag.setText(msg)
+        self.lbl_diag.setToolTip(msg)
+        self.lbl_diag.setVisible(severity != "ok")
+        for w in (self, self.lbl_diag):
+            if w.property("severity") != severity:
+                w.setProperty("severity", severity)
+                w.style().unpolish(w)
+                w.style().polish(w)
+
+
 class PipelineStepRow(QFrame):
     """One step: enabled toggle, stage pill, summary, live diagnostic, move up/down and delete."""
 
     def __init__(self, step: PipelineStep, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("PipelineStepRow")
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.step_id = step.id
         outer = QVBoxLayout(self)
         outer.setContentsMargins(6, 5, 4, 5)
@@ -210,8 +346,10 @@ class PipelineStackPanel(QFrame):
     def __init__(self, dispatch: Callable[..., Any], parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("PipelineStack")
+        self.setMinimumWidth(0)
         self._dispatch = dispatch
         self.rows: dict[str, PipelineStepRow] = {}
+        self.edit_rows: dict[str, EditLayerRow] = {}
         self._steps_by_id: dict[str, PipelineStep] = {}
         self._editor_kind: str | None = None
         self._editing_step_id: str | None = None
@@ -223,13 +361,54 @@ class PipelineStackPanel(QFrame):
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
         hdr.setSpacing(6)
-        self.header = SectionHeader("Pipeline", self)
+        self.header = SectionHeader("Layer Stack", self)
+        self.header.setMinimumWidth(0)
         self.lbl_count = QLabel("", self)
         self.lbl_count.setObjectName("MutedLabel")
+        self.lbl_count.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.lbl_count.setMinimumWidth(0)
+        self.lbl_count.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         hdr.addWidget(self.header)
-        hdr.addStretch(1)
-        hdr.addWidget(self.lbl_count)
+        hdr.addWidget(self.lbl_count, 1)
         lay.addLayout(hdr)
+
+        # ---- L0 Base Structure + Merge L1 Layers row ----
+        self.base_card = QFrame(self)
+        self.base_card.setObjectName("PipelineStepRow")
+        self.base_card.setMinimumWidth(0)
+        self.base_card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        bc_lay = QHBoxLayout(self.base_card)
+        bc_lay.setContentsMargins(7, 5, 6, 5)
+        bc_lay.setSpacing(6)
+        lbl_l0 = QLabel("Base", self.base_card)
+        lbl_l0.setObjectName("StagePill")
+        lbl_l0.setProperty("stage", "l0")
+        self.lbl_base_structure = QLabel("No structure loaded", self.base_card)
+        self.lbl_base_structure.setObjectName("PipelineSummary")
+        self.lbl_base_structure.setMinimumWidth(0)
+        self.lbl_base_structure.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.btn_flatten_layers = QPushButton("Merge", self.base_card)
+        self.btn_flatten_layers.setProperty("compact", "true")
+        self.btn_flatten_layers.setProperty("ghost", "true")
+        self.btn_flatten_layers.setMinimumWidth(0)
+        self.btn_flatten_layers.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_flatten_layers.setToolTip(
+            "Bake all active L1 Structure Edit layers into a clean new document tab (preserves this tab's history)"
+        )
+        self.btn_flatten_layers.clicked.connect(lambda _c=False: self._run("flatten_edit_layers"))
+        self.btn_flatten_layers.hide()
+        bc_lay.addWidget(lbl_l0)
+        bc_lay.addWidget(self.lbl_base_structure, 1)
+        bc_lay.addWidget(self.btn_flatten_layers)
+        lay.addWidget(self.base_card)
+
+        # ---- L1 Non-Destructive Structure Edit Layers ----
+        self.edit_rows_host = QWidget(self)
+        self.edit_rows_layout = QVBoxLayout(self.edit_rows_host)
+        self.edit_rows_layout.setContentsMargins(0, 0, 0, 0)
+        self.edit_rows_layout.setSpacing(4)
+        self.edit_rows_host.hide()
+        lay.addWidget(self.edit_rows_host)
 
         add_row = QHBoxLayout()
         add_row.setContentsMargins(0, 0, 0, 0)
@@ -575,11 +754,44 @@ class PipelineStackPanel(QFrame):
 
     # -- step list --
 
-    def refresh(self, steps: Sequence[PipelineStep], diagnostics: Mapping[str, str], *, evaluating: bool = False) -> None:
-        """Rebuild rows for ``steps`` (reusing rows by step id) with their latest diagnostics.
+    def refresh(
+        self,
+        steps: Sequence[PipelineStep],
+        diagnostics: Mapping[str, str],
+        *,
+        evaluating: bool = False,
+        edit_ops: Sequence[EditOp] = (),
+        edit_diagnostics: Mapping[str, str] | None = None,
+        base_summary: str = "",
+    ) -> None:
+        """Rebuild L1 edit layers and L2 modifier rows with their latest diagnostics.
 
-        ``evaluating`` marks steps without a diagnostic as being evaluated (a structure is loaded).
+        ``evaluating`` marks L2 steps without a diagnostic as being evaluated (a structure is loaded).
         """
+        ops = list(edit_ops)
+        ediags = edit_diagnostics or {}
+        if base_summary:
+            self.lbl_base_structure.setText(base_summary)
+            self.lbl_base_structure.setToolTip(base_summary)
+        else:
+            self.lbl_base_structure.setText("Base Structure" if evaluating else "No structure loaded")
+        self.btn_flatten_layers.setVisible(bool(ops))
+
+        keep_ops = {o.id for o in ops}
+        for oid in [k for k in self.edit_rows if k not in keep_ops]:
+            erow = self.edit_rows.pop(oid)
+            self.edit_rows_layout.removeWidget(erow)
+            erow.deleteLater()
+        for pos, op in enumerate(ops):
+            erow = self.edit_rows.get(op.id)
+            if erow is None:
+                erow = EditLayerRow(op, self.edit_rows_host)
+                self._wire_edit_row(erow)
+                self.edit_rows[op.id] = erow
+            self.edit_rows_layout.insertWidget(pos, erow)
+            erow.update_op(op, str(ediags.get(op.id, "")))
+        self.edit_rows_host.setVisible(bool(ops))
+
         steps = list(steps)
         self._steps_by_id = {s.id: s for s in steps}
         keep = {s.id for s in steps}
@@ -606,11 +818,26 @@ class PipelineStackPanel(QFrame):
                 is_last=pos == len(steps) - 1,
                 evaluating=evaluating,
             )
-        self.lbl_empty.setVisible(not steps)
+        self.lbl_empty.setVisible(not steps and not ops)
         self.rows_host.setVisible(bool(steps))
-        n_err = sum(1 for r in self.rows.values() if r.severity == "error")
-        count = f"{len(steps)} step{'s' if len(steps) != 1 else ''}" if steps else ""
-        self.lbl_count.setText(f"{count} · {n_err} error{'s' if n_err != 1 else ''}" if n_err else count)
+        n_err = sum(1 for r in self.rows.values() if r.severity == "error") + sum(
+            1 for r in self.edit_rows.values() if r.severity == "error"
+        )
+        total = len(ops) + len(steps)
+        if ops and steps:
+            count = f"{len(ops)} edit · {len(steps)} mod"
+        elif ops:
+            count = f"{len(ops)} edit{'s' if len(ops) != 1 else ''}"
+        elif steps:
+            count = f"{len(steps)} step{'s' if len(steps) != 1 else ''}"
+        else:
+            count = ""
+        self.lbl_count.setText(f"{count} · {n_err} error{'s' if n_err != 1 else ''}" if n_err and total else count)
+
+    def _wire_edit_row(self, row: EditLayerRow) -> None:
+        oid = row.op_id
+        row.chk_enabled.toggled.connect(lambda on, o=oid: self._run("toggle_edit_layer", op_id=o, enabled=bool(on)))
+        row.btn_delete.clicked.connect(lambda _c=False, o=oid: self._run("remove_edit_layer", op_id=o))
 
     def _wire_row(self, row: PipelineStepRow) -> None:
         sid = row.step_id

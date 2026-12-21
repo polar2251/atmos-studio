@@ -37,6 +37,7 @@ from atmos_studio.core.color_by import (
     normalize_scope,
     resolve_color_by_column,
 )
+from atmos_studio.core.edit_journal import compact_formula
 from atmos_studio.core.edit_tools import EDIT_TOOLS, display_indices_for_uids
 from atmos_studio.core.pipeline import evaluate_pipeline_frames, pipeline_from_dicts, pipeline_to_dicts
 from atmos_studio.core.project import is_project_path
@@ -469,12 +470,48 @@ class SceneControllerMixin:
         }
     )
 
-    def apply_pipeline_action(self, action: str, /, **kwargs: Any) -> Any:
-        """Edit the analysis pipeline through the Document and re-evaluate the loaded structure.
+    _EDIT_LAYER_ACTIONS = frozenset(
+        {
+            "toggle_edit_layer",
+            "remove_edit_layer",
+            "flatten_edit_layers",
+        }
+    )
 
-        The re-inspect records one undo snapshot (including the pipeline), so each edit is
-        a single undo step. Invalid steps raise ``ValueError`` before anything changes.
+    def apply_pipeline_action(self, action: str, /, **kwargs: Any) -> Any:
+        """Edit the unified Layer Stack (L1 edits + L2 pipeline) through the Document and re-evaluate.
+
+        The re-inspect records one undo snapshot, so each edit is a single undo step.
         """
+        if action in self._EDIT_LAYER_ACTIONS:
+            reason = self._edit_block_reason() if hasattr(self, "_edit_block_reason") else ""
+            if reason:
+                if hasattr(self, "_flash_status"):
+                    self._flash_status(reason, 3200)
+                self._refresh_pipeline_panel()
+                return None
+            if action == "flatten_edit_layers":
+                # Open active merged structure in a clean derived tab so source/save/undo stay lossless
+                if hasattr(self, "_open_merged_layers_tab"):
+                    return self._open_merged_layers_tab()
+            try:
+                result = self.doc.dispatch(action, **kwargs)
+            except ValueError as exc:
+                if hasattr(self, "_flash_status"):
+                    self._flash_status(str(exc), 3200)
+                self._refresh_pipeline_panel()
+                return None
+            from atmos_studio.qt_gui.pipeline_panel import edit_layer_summary
+
+            if action == "toggle_edit_layer" and result is not None:
+                state_lbl = "Enabled" if result.enabled else "Disabled"
+                self._last_edit_summary = f"{state_lbl} · {edit_layer_summary(result)}"
+            elif action == "remove_edit_layer" and result is not None:
+                self._last_edit_summary = f"Removed · {edit_layer_summary(result)}"
+            if hasattr(self, "_refresh_after_edit"):
+                self._refresh_after_edit()
+            self._refresh_pipeline_panel()
+            return result
         if action not in self._PIPELINE_ACTIONS:
             raise ValueError(f"Not a pipeline action: {action!r}")
         before = pipeline_to_dicts(self.doc.pipeline)
@@ -508,7 +545,22 @@ class SceneControllerMixin:
     def _refresh_pipeline_panel(self) -> None:
         panel = getattr(self, "pipeline_panel", None)
         if panel is not None and hasattr(self, "doc"):
-            panel.refresh(self.doc.pipeline, self.doc.pipeline_diagnostics, evaluating=self._structure_cache is not None)
+            base = self.doc.base_unit_structure
+            base_summary = ""
+            if self.doc.n_frames > 1:
+                base_summary = f"Trajectory ({self.doc.n_frames} frames · edits single-frame only)"
+            elif isinstance(base, dict):
+                syms = base.get("symbols") or []
+                formula = compact_formula(syms) or "(empty)"
+                base_summary = f"{formula} ({len(syms)} atoms)"
+            panel.refresh(
+                self.doc.pipeline,
+                self.doc.pipeline_diagnostics,
+                evaluating=self._structure_cache is not None,
+                edit_ops=self.doc.edit_journal,
+                edit_diagnostics=self.doc.edit_diagnostics,
+                base_summary=base_summary,
+            )
 
     def load_builtin_sample(self, sample_key: str, *, apply_preset: bool = False) -> bool:
         """Load one of the built-in showcase structures cleanly from the Dev examples tab or Agent."""

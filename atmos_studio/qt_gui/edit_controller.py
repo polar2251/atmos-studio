@@ -204,6 +204,8 @@ class EditingControllerMixin:
         self._sync_build_operations()
         self._sync_mol_builder_panel()
         self._sync_document_tabs()
+        if hasattr(self, "_refresh_pipeline_panel"):
+            self._refresh_pipeline_panel()
         if relayout or show_chip or show_pill:
             self._reposition_edit_overlays()
 
@@ -449,6 +451,7 @@ class EditingControllerMixin:
             return len(cur) < target or (cur[-1] if cur else "") == tail
 
         before = ids()
+        before_dicts = [op.to_dict() for op in doc.edit_journal]
         changed: list[str] = []
         while doc.edit_journal and not on_path():
             op = doc.undo_edit()
@@ -463,13 +466,14 @@ class EditingControllerMixin:
                 doc.undo_edit()  # a different branch: replay below instead
                 break
             changed.append(_EDIT_KIND_LABELS.get(op.kind, op.kind))
-        if target_ids is not None and ids() != target_ids and doc.base_unit_structure is not None:
+        cur_dicts = [op.to_dict() for op in doc.edit_journal]
+        if isinstance(ops, list) and cur_dicts != ops and doc.base_unit_structure is not None:
             try:
-                doc.set_edit_journal(ops)
+                doc.set_edit_journal(ops, strict=False)
                 changed.append("journal replay")
             except ValueError as exc:
                 self._flash_status(f"Could not restore that structure edit: {exc}", 4200)
-        if ids() == before:
+        if [op.to_dict() for op in doc.edit_journal] == before_dicts:
             return False
         self._edit_history_note = ", ".join(changed[:3]) + (f" +{len(changed) - 3}" if len(changed) > 3 else "")
         self._last_edit_summary = f"Undo/redo · {self._edit_history_note}"
@@ -482,7 +486,11 @@ class EditingControllerMixin:
         if op is None:
             if self.doc.edit_journal and self.doc.base_unit_structure is not None:
                 op = self.doc.edit_journal[-1]
-                self.doc.set_edit_journal(self.doc.edit_journal[:-1])
+                try:
+                    self.doc.set_edit_journal(self.doc.edit_journal[:-1], strict=False)
+                except ValueError as exc:
+                    self._flash_status(f"Could not revert edit: {exc}", 3600)
+                    return
             else:
                 self._flash_status("No structure edit to undo")
                 return
@@ -766,9 +774,10 @@ class EditingControllerMixin:
             block_reason=reason,
             n_fixed=len(fixed_uids(unit)) if unit is not None else 0,
             n_selected=len(self._selected_unit_uids()) if not reason else 0,
-            has_journal=bool(doc.edit_journal),
+            has_journal=bool(self._active_exportable_edit_ops()),
             has_cell=structure_cell(unit) is not None,
         )
+        self._sync_edit_script_action()
         section = getattr(self, "sec_build_ops", None)
         if section is not None:
             n_ops = len(doc.edit_journal)
@@ -777,12 +786,14 @@ class EditingControllerMixin:
     # -- Slab Builder (Element Slab + Custom Bulk / Oxide) --
 
     def reveal_slab_builder(self, *, mode: str | None = None) -> None:
-        """Reveal the Cell & Edit module and expand Build Operations to the Slab Builder."""
+        """Reveal the Build tab and expand the Slab Builder section."""
         panel = getattr(self, "build_operations_panel", None)
-        sec = getattr(self, "sec_build_ops", None)
+        sec = getattr(panel, "sec_slab_builder", None) if panel is not None else getattr(self, "sec_build_ops", None)
         if hasattr(self, "reveal_module"):
             self.reveal_module("structure_edit", section=sec)
         if panel is not None:
+            if hasattr(panel, "sec_slab_builder"):
+                panel.sec_slab_builder.set_expanded(True, animate=False)
             if mode is not None:
                 panel.slab_builder.set_mode(mode)
             elif getattr(self, "_structure_cache", None) is None:
@@ -822,6 +833,48 @@ class EditingControllerMixin:
                 path.unlink(missing_ok=True)
             return None
         self._flash_status(f"Built slab · {summary}", 4200)
+        return path
+
+    def _open_merged_layers_tab(self) -> Path | None:
+        """Bake the active L1 layer stack into a standalone derived file and open it in a new tab."""
+        import contextlib
+        from atmos_studio.convert import export_structure_file
+        from atmos_studio.core.edit_journal import compact_formula
+        from .document_tabs import MAX_OPEN_DOCS
+
+        doc = self.doc
+        unit = doc.unit_structure
+        if not doc.edit_journal or unit is None:
+            return None
+        if len(getattr(self, "_doc_sessions", [])) >= MAX_OPEN_DOCS and getattr(self, "_structure_cache", None) is not None:
+            self._flash_status(f"Up to {MAX_OPEN_DOCS} documents can be open; close one to merge into a new tab", 4200)
+            return None
+        out_dir = Path(getattr(self, "_derived_structure_dir", None) or (Path.home() / ".atmos" / "derived")).expanduser()
+        src = self._edit_script_source_path()
+        stem = src.stem if src is not None else (compact_formula(unit.get("symbols") or []) or "merged")
+        safe = self._slab_slug(f"{stem}_merged")
+        has_cell = bool(unit.get("has_cell") and unit.get("cell") is not None)
+        fmt, ext = ("vasp", ".vasp") if has_cell else ("extxyz", ".extxyz")
+        n_active = len(self._active_exportable_edit_ops())
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            path = out_dir / f"{safe}{ext}"
+            k = 2
+            while path.exists():
+                path = out_dir / f"{safe}_{k}{ext}"
+                k += 1
+            export_structure_file(path, unit, scope="unit", fmt=fmt)
+        except (OSError, ValueError) as exc:
+            self._flash_status(f"Could not write merged structure: {exc}", 4600)
+            return None
+        if not self.open_in_new_tab(path):
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+            return None
+        self._flash_status(
+            f"Merged {n_active} active layer{'s' if n_active != 1 else ''} into new tab ({path.name})",
+            3600,
+        )
         return path
 
     @staticmethod
@@ -1036,18 +1089,26 @@ class EditingControllerMixin:
         raw = str(getattr(self, "_edit_base_path", "") or "")
         return Path(raw).expanduser().resolve() if raw else None
 
+    def _active_exportable_edit_ops(self) -> list[Any]:
+        diags = getattr(self.doc, "edit_diagnostics", {}) or {}
+        return [
+            op
+            for op in self.doc.edit_journal
+            if op.enabled and not str(diags.get(op.id, "")).startswith("error:")
+        ]
+
     def _sync_edit_script_action(self) -> None:
         act = getattr(self, "_act_export_edit_script", None)
         if act is None:
             return
-        has_ops = bool(self.doc.edit_journal)
+        has_ops = bool(self._active_exportable_edit_ops())
         act.setEnabled(has_ops)
-        act.setToolTip("Write the edit journal as a runnable ASE script" if has_ops else NO_EDITS_TIP)
+        act.setToolTip("Write the active edit layers as a runnable ASE script" if has_ops else NO_EDITS_TIP)
 
     def export_edit_script(self, out_path: str | Path) -> Path:
-        """Write the edit journal as a standalone ASE script that rebuilds the edited structure."""
-        ops = list(self.doc.edit_journal)
-        if not ops:
+        """Write the active edit layers as a standalone ASE script that rebuilds the edited structure."""
+        active_ops = self._active_exportable_edit_ops()
+        if not active_ops:
             raise ValueError(NO_EDITS_TIP)
         source = self._edit_script_source_path()
         out = Path(out_path).expanduser()
@@ -1055,16 +1116,19 @@ class EditingControllerMixin:
             out = out.with_name(out.name + ".py")
         structure_out = out.with_name(f"{out.stem}_prepared.vasp")
         text = export_journal_as_ase_script(
-            ops, source_path=str(source) if source is not None else "input.vasp", output_path=str(structure_out)
+            self.doc.edit_journal,
+            source_path=str(source) if source is not None else "input.vasp",
+            output_path=str(structure_out),
+            diagnostics=self.doc.edit_diagnostics,
         )
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text, encoding="utf-8")
         self._last_export_dir = str(out.parent)
-        self._flash_status(f"Exported {out.name} ({len(ops)} edit{'s' if len(ops) != 1 else ''})", 3200)
+        self._flash_status(f"Exported {out.name} ({len(active_ops)} edit{'s' if len(active_ops) != 1 else ''})", 3200)
         return out
 
     def _on_export_edit_script(self) -> Path | None:
-        if not self.doc.edit_journal:
+        if not self._active_exportable_edit_ops():
             self._flash_status(NO_EDITS_TIP, 2800)
             return None
         source = self._edit_script_source_path()

@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 from atmos_studio.core.edit_tools import BUILD_ACTIONS, QUICK_ELEMENTS, ROTATE_AXES, normalize_element
 
 from .theme import PALETTE, normalize_ui_scale
-from .widgets import StyledComboBox, StyledDoubleSpinBox, StyledSpinBox
+from .widgets import CollapsibleSection, StyledComboBox, StyledDoubleSpinBox, StyledSpinBox
 
 CAP_H_TIP = "Preview H on the open valences of the selected atoms; metal-bound atoms are skipped (Enter accepts)"
 AMBER_TEXT = "#D9A85E"
@@ -606,48 +606,8 @@ class BuildOperationsPanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(6)
 
-        caption = QLabel("Destructive structure edits: they change the saved and exported cell. Ctrl+Z undoes each one.")
-        caption.setObjectName("BuildOpsCaption")
-        caption.setWordWrap(True)
-        root.addWidget(_shrinkable(caption))
-
-        # ---- Make Supercell ----
-        sc_head = QHBoxLayout()
-        sc_head.setSpacing(6)
-        sc_head.addWidget(self._group_label("Make Supercell"))
-        sc_head.addStretch(1)
-        self.btn_matrix = _ghost("Matrix", "Use a full 3×3 integer transformation matrix", checkable=True)
-        sc_head.addWidget(self.btn_matrix)
-        root.addLayout(sc_head)
-        rep_row = QHBoxLayout()
-        rep_row.setSpacing(4)
-        self.spin_reps = [_int_spin(1, 20, v, f"Repeats along {ax}") for v, ax in zip((2, 1, 1), "abc")]
-        for ax, sp in zip("abc", self.spin_reps):
-            rep_row.addWidget(self._caption(ax))
-            rep_row.addWidget(sp, 1)
-        root.addLayout(rep_row)
-        self.matrix_box = QWidget(self)
-        mgrid = QGridLayout(self.matrix_box)
-        mgrid.setContentsMargins(0, 0, 0, 0)
-        mgrid.setHorizontalSpacing(4)
-        mgrid.setVerticalSpacing(3)
-        self.matrix_spins: list[list[StyledSpinBox]] = []
-        for i in range(3):
-            row_spins = []
-            for j in range(3):
-                sp = _int_spin(-20, 20, 1 if i == j else 0, f"Row {'abc'[i]}′, column {'abc'[j]}")
-                mgrid.addWidget(sp, i, j)
-                row_spins.append(sp)
-            self.matrix_spins.append(row_spins)
-        self.matrix_box.setVisible(False)
-        self.btn_matrix.toggled.connect(self.matrix_box.setVisible)
-        root.addWidget(self.matrix_box)
-        self.btn_supercell = _action_button("Apply Supercell", self.SUPERCELL_TIP)
-        self.btn_supercell.clicked.connect(lambda: self.supercell_requested.emit(self.supercell_params()))
-        root.addWidget(self.btn_supercell)
-
-        # ---- Slab Builder (Element Slab + Bulk / Oxide Cleave) ----
-        root.addWidget(self._group_label("Slab Builder"))
+        # ---- 1. Slab Builder (Element Slab + Bulk / Oxide Cleave) ----
+        self.sec_slab_builder = CollapsibleSection("Slab Builder", expanded=False, parent=self)
         from .slab_widgets import SlabBuilderWidget
 
         sb = SlabBuilderWidget(self)
@@ -663,10 +623,51 @@ class BuildOperationsPanel(QWidget):
         sb.bulk_browse_requested.connect(self.bulk_browse_requested.emit)
         sb.bulk_custom_hkl_requested.connect(self.bulk_custom_hkl_requested.emit)
         sb.preview_requested.connect(self.slab_preview_requested.emit)
-        root.addWidget(sb)
+        self.sec_slab_builder.body_layout.addWidget(sb)
+        root.addWidget(self.sec_slab_builder)
 
-        # ---- Add Vacuum ----
-        root.addWidget(self._group_label("Add Vacuum"))
+        # ---- 2. Make Supercell ----
+        self.sec_supercell_ops = CollapsibleSection("Make Supercell", expanded=False, parent=self)
+        sc_lay = self.sec_supercell_ops.body_layout
+        sc_head = QHBoxLayout()
+        sc_head.setSpacing(6)
+        sc_head.addWidget(self._caption("Unit-cell expansion (L1 layer)"))
+        sc_head.addStretch(1)
+        self.btn_matrix = _ghost("Matrix", "Use a full 3×3 integer transformation matrix", checkable=True)
+        sc_head.addWidget(self.btn_matrix)
+        sc_lay.addLayout(sc_head)
+        rep_row = QHBoxLayout()
+        rep_row.setSpacing(4)
+        self.spin_reps = [_int_spin(1, 20, v, f"Repeats along {ax}") for v, ax in zip((2, 1, 1), "abc")]
+        for ax, sp in zip("abc", self.spin_reps):
+            rep_row.addWidget(self._caption(ax))
+            rep_row.addWidget(sp, 1)
+        sc_lay.addLayout(rep_row)
+        self.matrix_box = QWidget(self)
+        mgrid = QGridLayout(self.matrix_box)
+        mgrid.setContentsMargins(0, 0, 0, 0)
+        mgrid.setHorizontalSpacing(4)
+        mgrid.setVerticalSpacing(3)
+        self.matrix_spins: list[list[StyledSpinBox]] = []
+        for i in range(3):
+            row_spins = []
+            for j in range(3):
+                sp = _int_spin(-20, 20, 1 if i == j else 0, f"Row {'abc'[i]}′, column {'abc'[j]}")
+                mgrid.addWidget(sp, i, j)
+                row_spins.append(sp)
+            self.matrix_spins.append(row_spins)
+        self.matrix_box.setVisible(False)
+        self.btn_matrix.toggled.connect(self.matrix_box.setVisible)
+        sc_lay.addWidget(self.matrix_box)
+        self.btn_supercell = _action_button("Apply Supercell", self.SUPERCELL_TIP)
+        self.btn_supercell.clicked.connect(lambda: self.supercell_requested.emit(self.supercell_params()))
+        sc_lay.addWidget(self.btn_supercell)
+        root.addWidget(self.sec_supercell_ops)
+
+        # ---- 3. Vacuum & Cell Transform ----
+        self.sec_cell_transform = CollapsibleSection("Vacuum & Cell Transform", expanded=False, parent=self)
+        ct_lay = self.sec_cell_transform.body_layout
+        ct_lay.addWidget(self._group_label("Add Vacuum"))
         vac_row = QHBoxLayout()
         vac_row.setSpacing(4)
         self.combo_vacuum_axis = StyledComboBox()
@@ -682,13 +683,12 @@ class BuildOperationsPanel(QWidget):
         vac_row.addWidget(self.combo_vacuum_axis, 1)
         vac_row.addWidget(self.spin_vacuum, 1)
         vac_row.addWidget(self.chk_vacuum_center)
-        root.addLayout(vac_row)
+        ct_lay.addLayout(vac_row)
         self.btn_vacuum = _action_button("Add Vacuum", "Lengthen the cell along the axis (undoable)")
         self.btn_vacuum.clicked.connect(lambda: self.vacuum_requested.emit(self.vacuum_params()))
-        root.addWidget(self.btn_vacuum)
+        ct_lay.addWidget(self.btn_vacuum)
 
-        # ---- Cell Transform ----
-        root.addWidget(self._group_label("Cell Transform"))
+        ct_lay.addWidget(self._group_label("Cell Transform"))
         tf_row = QHBoxLayout()
         tf_row.setSpacing(4)
         self.btn_center = _action_button("Center", "Move the atoms to the middle of the cell", tonal=False)
@@ -697,7 +697,7 @@ class BuildOperationsPanel(QWidget):
         for b, mode in ((self.btn_center, "center"), (self.btn_wrap, "wrap"), (self.btn_niggli, "niggli")):
             b.clicked.connect(lambda _c=False, m=mode: self.transform_requested.emit({"mode": m}))
             tf_row.addWidget(b, 1)
-        root.addLayout(tf_row)
+        ct_lay.addLayout(tf_row)
         sc_row = QHBoxLayout()
         sc_row.setSpacing(4)
         self.spin_scale = _float_spin(0.5, 2.0, 1.0, 0.01, 4)
@@ -706,23 +706,26 @@ class BuildOperationsPanel(QWidget):
         self.btn_scale.clicked.connect(lambda: self.transform_requested.emit(self.scale_params()))
         sc_row.addWidget(self.spin_scale, 2)
         sc_row.addWidget(self.btn_scale, 1)
-        root.addLayout(sc_row)
+        ct_lay.addLayout(sc_row)
         self.chk_scale_atoms = QCheckBox("Scale atoms with cell")
         self.chk_scale_atoms.setChecked(True)
         self.chk_scale_atoms.setToolTip("Keep fractional coordinates (atoms follow the cell)")
-        root.addWidget(self.chk_scale_atoms)
+        ct_lay.addWidget(self.chk_scale_atoms)
+        root.addWidget(self.sec_cell_transform)
 
-        # ---- Constraints ----
+        # ---- 4. Constraints (Fixed Atoms) ----
+        self.sec_constraints = CollapsibleSection("Constraints (Fixed Atoms)", expanded=False, parent=self)
+        con_lay = self.sec_constraints.body_layout
         head = QHBoxLayout()
         head.setSpacing(6)
-        head.addWidget(self._group_label("Constraints"))
+        head.addWidget(self._caption("Selective dynamics (F F F)"))
         head.addStretch(1)
         self.lbl_fixed = QLabel("None fixed")
         self.lbl_fixed.setObjectName("BuildOpsBadge")
         self.lbl_fixed.setProperty("empty", "true")
         self.lbl_fixed.setToolTip("Atoms with a fixed constraint (POSCAR Selective dynamics F F F)")
         head.addWidget(self.lbl_fixed)
-        root.addLayout(head)
+        con_lay.addLayout(head)
         sel_row = QHBoxLayout()
         sel_row.setSpacing(4)
         self.btn_fix_sel = _action_button("Fix Selected", "Fix the selected atoms on all axes", tonal=False)
@@ -731,7 +734,7 @@ class BuildOperationsPanel(QWidget):
         self.btn_unfix_sel.clicked.connect(self.unfix_selected_requested.emit)
         sel_row.addWidget(self.btn_fix_sel, 1)
         sel_row.addWidget(self.btn_unfix_sel, 1)
-        root.addLayout(sel_row)
+        con_lay.addLayout(sel_row)
         bot_row = QHBoxLayout()
         bot_row.setSpacing(4)
         self.spin_bottom_layers = _int_spin(1, 30, 2, "Layers counted from the bottom along c")
@@ -740,16 +743,17 @@ class BuildOperationsPanel(QWidget):
         bot_row.addWidget(self._caption("N"))
         bot_row.addWidget(self.spin_bottom_layers, 1)
         bot_row.addWidget(self.btn_fix_bottom, 3)
-        root.addLayout(bot_row)
+        con_lay.addLayout(bot_row)
         self.btn_clear_fixed = _action_button("Clear All Fixed", "Release every fixed atom", tonal=False)
         self.btn_clear_fixed.clicked.connect(self.clear_fixed_requested.emit)
-        root.addWidget(self.btn_clear_fixed)
+        con_lay.addWidget(self.btn_clear_fixed)
         self.chk_show_fixed_markers = QCheckBox("Show lock markers")
         self.chk_show_fixed_markers.setChecked(True)
         self.chk_show_fixed_markers.setToolTip("Show or hide padlock badges on fixed atoms in the 3D viewport")
         _shrinkable(self.chk_show_fixed_markers)
         self.chk_show_fixed_markers.toggled.connect(self.show_fixed_markers_toggled.emit)
-        root.addWidget(self.chk_show_fixed_markers)
+        con_lay.addWidget(self.chk_show_fixed_markers)
+        root.addWidget(self.sec_constraints)
 
         # ---- Footer ----
         self.btn_export_script = _action_button(
