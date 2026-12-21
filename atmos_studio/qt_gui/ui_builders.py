@@ -208,8 +208,143 @@ TAB_KEY_ALIASES: dict[str, str] = {
     "ai": AGENT_PANEL_KEY,
     "assist": AGENT_PANEL_KEY,
 }
-# Width (logical px) from which the Agent panel docks beside the inspector instead of swapping with it.
+# Kept for compatibility; Studio Agent now opens as an independent floating OS window.
 AGENT_DOCK_WIDE_MIN_WIDTH = 1440
+
+
+class StudioAgentWindow(QFrame):
+    """Independent movable, resizable, minimizable floating Studio Agent window (never captured in renders)."""
+
+    closed_by_user = Signal()
+
+    def __init__(self, parent: QWidget | None = None, *, host_window: Any = None) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setObjectName("AgentDock")
+        self.setWindowTitle("ATMOS — Studio Agent")
+        self.setMinimumSize(320, 108)
+        self._host_window = host_window
+        self._compact = True
+        self._expanded_size = QSize(410, 560)
+        self._compact_w = 410
+        self._body_widget: QWidget | None = None
+        self._toggle_btn: QPushButton | None = None
+        self._positioned_once = False
+
+    def attach_sections(self, body: QWidget, toggle_btn: QPushButton) -> None:
+        self._body_widget = body
+        self._toggle_btn = toggle_btn
+        self.set_compact(True, resize_window=True)
+
+    @property
+    def is_compact(self) -> bool:
+        return self._compact
+
+    def _available_screen_rect(self, ref_widget: QWidget | None = None) -> Any:
+        scr = None
+        for cand in (ref_widget, self._host_window, self):
+            if cand is not None and hasattr(cand, "screen"):
+                scr = cand.screen()
+                if scr is not None:
+                    break
+        if scr is None:
+            scr = QApplication.primaryScreen()
+        return scr.availableGeometry() if scr is not None else None
+
+    def _clamp_geometry_to_screen(self, ref_widget: QWidget | None = None) -> None:
+        avail = self._available_screen_rect(ref_widget)
+        if avail is None:
+            return
+        w = min(self.width(), max(320, avail.width() - 24))
+        h = min(self.height(), max(108, avail.height() - 48))
+        if w != self.width() or h != self.height():
+            self.resize(w, h)
+        x = max(avail.left() + 8, min(self.x(), avail.right() - w - 8))
+        y = max(avail.top() + 8, min(self.y(), avail.bottom() - h - 8))
+        if x != self.x() or y != self.y():
+            self.move(x, y)
+
+    def set_compact(self, compact: bool, *, resize_window: bool = True) -> None:
+        want = bool(compact)
+        is_normal = self.isVisible() and not (
+            self.windowState() & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowMinimized)
+        )
+        if not self._compact and want and is_normal:
+            ng = self.normalGeometry()
+            if ng.height() > 180:
+                self._expanded_size = QSize(max(340, ng.width()), max(360, ng.height()))
+        self._compact = want
+        if self._body_widget is not None:
+            self._body_widget.setVisible(not want)
+        if self._toggle_btn is not None:
+            self._toggle_btn.setText("Expand ▾" if want else "Compact ▴")
+            self._toggle_btn.setToolTip(
+                "Expand full Studio Agent chat, Guide, Ref, and Account settings"
+                if want
+                else "Collapse back to a small floating prompt bar"
+            )
+        if resize_window:
+            if want:
+                if is_normal:
+                    self._compact_w = max(340, self.normalGeometry().width())
+                self.setMaximumHeight(168)
+                self.resize(self._compact_w, 118)
+            else:
+                self.setMaximumHeight(16777215)
+                self.resize(self._expanded_size)
+            if self.isVisible():
+                self._clamp_geometry_to_screen()
+
+    def position_near(self, host: QWidget) -> None:
+        if self._positioned_once or not host.isVisible():
+            return
+        self._positioned_once = True
+        geo = host.frameGeometry()
+        x = geo.right() - self.width() - 28
+        y = geo.top() + 84
+        avail = self._available_screen_rect(host)
+        if avail is not None:
+            x = max(avail.left() + 8, min(x, avail.right() - self.width() - 8))
+            y = max(avail.top() + 8, min(y, avail.bottom() - self.height() - 8))
+        self.move(x, y)
+
+    def keyPressEvent(self, event: Any) -> None:  # type: ignore[override]
+        host = self._host_window
+        mods = event.modifiers()
+        key = event.key()
+        if host is not None:
+            if bool(mods & Qt.KeyboardModifier.ControlModifier) and key == Qt.Key.Key_L:
+                host.toggle_agent_panel(False)
+                event.accept()
+                return
+            if bool(mods & Qt.KeyboardModifier.ControlModifier) and key == Qt.Key.Key_Z:
+                if bool(mods & Qt.KeyboardModifier.ShiftModifier):
+                    host.redo()
+                else:
+                    host.undo()
+                event.accept()
+                return
+            if bool(mods & Qt.KeyboardModifier.ControlModifier) and key == Qt.Key.Key_Y:
+                host.redo()
+                event.accept()
+                return
+            if key == Qt.Key.Key_Escape and getattr(host, "has_agent_edit_proposal", False):
+                host.reject_agent_edit_proposal()
+                event.accept()
+                return
+            if (
+                key in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier))
+                and getattr(host, "has_agent_edit_proposal", False)
+                and not host._focus_is_text_input()
+            ):
+                host.accept_agent_edit_proposal()
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def closeEvent(self, event: Any) -> None:  # type: ignore[override]
+        event.accept()
+        self.closed_by_user.emit()
 
 
 def normalize_tab_key(name: Any) -> str:
@@ -1442,15 +1577,22 @@ class _PromptHistoryLineEdit(QPlainTextEdit):
 
     def _ensure_slash_popup(self) -> QListWidget:
         if self._slash_popup is None:
-            root = self.window() or self.parentWidget() or self
-            pop = QListWidget(root)
+            pop = QListWidget(None)
+            pop.setWindowFlags(Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+            pop.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
             pop.setObjectName("AgentSlashPopup")
             pop.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             pop.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             pop.hide()
             pop.itemClicked.connect(self._accept_slash_item)
+            self.destroyed.connect(pop.deleteLater)
             self._slash_popup = pop
         return self._slash_popup
+
+    def _resolve_main_window(self) -> Any:
+        win = self.window()
+        host = getattr(win, "_host_window", None) if win is not None else None
+        return host if host is not None else win
 
     def _hide_slash_popup(self) -> None:
         if self._slash_popup is not None:
@@ -1463,13 +1605,13 @@ class _PromptHistoryLineEdit(QPlainTextEdit):
         self._hide_slash_popup()
         if tpl == "__ATMOS_CMD_GUIDE__":
             self.setText("")
-            win = self.window()
+            win = self._resolve_main_window()
             if win is not None and hasattr(win, "_start_guided_grill_me"):
                 win._start_guided_grill_me()
             return
         if tpl == "__ATMOS_CMD_PROFILE__":
             self.setText("")
-            win = self.window()
+            win = self._resolve_main_window()
             if win is not None and hasattr(win, "_show_research_profile_dialog"):
                 win._show_research_profile_dialog()
             return
@@ -1501,14 +1643,19 @@ class _PromptHistoryLineEdit(QPlainTextEdit):
             pop.addItem(it)
         pop.setCurrentRow(0)
 
-        root = pop.parentWidget()
-        if root is not None:
-            pos = self.mapTo(root, QPoint(0, 0))
-            w = max(270, min(self.width() + 48, max(270, root.width() - 16)))
-            h = min(220, max(36, len(matches) * 26 + 8))
-            x = max(8, min(pos.x(), max(8, root.width() - w - 8)))
-            y = max(8, pos.y() - h - 4)
-            pop.setGeometry(x, y, w, h)
+        w = max(290, min(self.width() + 56, 460))
+        h = min(220, max(36, len(matches) * 26 + 8))
+        gpos = self.mapToGlobal(QPoint(0, 0))
+        gx = gpos.x()
+        gy = gpos.y() - h - 4
+        scr = self.screen() or QApplication.primaryScreen()
+        if scr is not None:
+            avail = scr.availableGeometry()
+            if gy < avail.top() + 8:
+                gy = self.mapToGlobal(QPoint(0, self.height())).y() + 4
+            gx = max(avail.left() + 8, min(gx, avail.right() - w - 8))
+            gy = max(avail.top() + 8, min(gy, avail.bottom() - h - 8))
+        pop.setGeometry(gx, gy, w, h)
         pop.show()
         pop.raise_()
 
@@ -2956,6 +3103,9 @@ class UiBuildersMixin:
         self.viewport.empty_clicked.connect(self._on_gl_empty_clicked)
         self.viewport.box_selected.connect(self._on_gl_box_selected)
         self.viewport.interaction_started.connect(self._on_gl_interaction_started)
+        self.viewport.measurement_hud_clicked.connect(
+            lambda txt: self._flash_status(f"Copied: {txt}", duration_ms=1800)
+        )
         if hasattr(self, "_connect_agent_split_signals"):
             self._connect_agent_split_signals()
         # G Move / B Build: EDITING chip, Tool Options pill and the gizmo/build-click signals
@@ -3266,17 +3416,38 @@ class UiBuildersMixin:
         sb_layout.addWidget(self.tabs, 1)
         self._apply_inspector_layout(persist=False)
 
-        # ---- Independent Studio Agent panel (Ctrl+L): docks beside the inspector on wide windows ----
-        self.agent_dock = QFrame(workspace)
-        self.agent_dock.setObjectName("AgentDock")
+        # ---- Independent Floating Studio Agent Window (Ctrl+L): movable, resizable, minimizable, never rendered ----
+        self.agent_dock = StudioAgentWindow(None, host_window=self)
+        self.destroyed.connect(self.agent_dock.deleteLater)
+        self.agent_dock.closed_by_user.connect(self._on_agent_window_closed)
+        from PySide6.QtGui import QShortcut as _QShortcut
+        _QShortcut(QKeySequence("Ctrl+L"), self.agent_dock, lambda: self.toggle_agent_panel(False))
         ad_layout = QVBoxLayout(self.agent_dock)
-        ad_layout.setContentsMargins(12, 12, 12, 12)
-        ad_layout.setSpacing(0)
-        ad_layout.addWidget(self._build_ai_tab(), 1)
+        ad_layout.setContentsMargins(10, 8, 10, 10)
+        ad_layout.setSpacing(6)
+
+        agent_top_row = QHBoxLayout()
+        agent_top_row.setContentsMargins(0, 0, 0, 0)
+        agent_top_row.setSpacing(6)
+        lbl_agent_win = QLabel("Studio Agent")
+        lbl_agent_win.setObjectName("SectionHeader")
+        self.btn_agent_compact = QPushButton("Expand ▾")
+        self.btn_agent_compact.setProperty("ghost", "true")
+        self.btn_agent_compact.setProperty("compact", "true")
+        self.btn_agent_compact.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_agent_compact.clicked.connect(
+            lambda _c=False: self.agent_dock.set_compact(not self.agent_dock.is_compact)
+        )
+        agent_top_row.addWidget(lbl_agent_win, 1)
+        agent_top_row.addWidget(self.btn_agent_compact, 0)
+        ad_layout.addLayout(agent_top_row)
+
+        ai_scroll = self._build_ai_tab()
+        ad_layout.addWidget(ai_scroll, 1)
+        ad_layout.addWidget(self._ai_prompt_footer, 0)
+        self.agent_dock.attach_sections(ai_scroll, self.btn_agent_compact)
         self.agent_dock.hide()
         self._agent_swapped_inspector = False
-        self._apply_agent_dock_width()
-        self._workspace_row.addWidget(self.agent_dock, 0)
 
         self._connect_favorite_state_signals()
         self._sync_favorite_toolbar_states()
@@ -3835,12 +4006,18 @@ class UiBuildersMixin:
             th = toast.sizeHint().height()
             tx = max(16, (hw - tw) // 2)
             ty = max(10, round(14 * s))
+            hud_rect = getattr(self.viewport, "_measurement_hud_rect", None)
             has_measure_hud = bool(getattr(self.viewport, "_measurement_hud_text", ""))
-            if has_measure_hud and (tx + tw > hw - round(270 * s)):
-                if tw + round(290 * s) <= hw:
-                    tx = max(16, round(18 * s))
-                else:
-                    ty = max(48, round(52 * s))
+            if has_measure_hud:
+                hud_left = hw - round(270 * s)
+                if hud_rect is not None and host is not None and host.isAncestorOf(self.viewport):
+                    hud_origin = self.viewport.mapTo(host, QPoint(int(hud_rect.left()), int(hud_rect.top())))
+                    hud_left = hud_origin.x() - round(12 * s)
+                if tx + tw > hud_left:
+                    if 16 + tw <= hud_left:
+                        tx = max(16, round(18 * s))
+                    else:
+                        ty = max(48, round(52 * s))
             edit_rect = self.edit_overlay_rect() if hasattr(self, "edit_overlay_rect") else None
             if edit_rect is not None and host is not None and host.isAncestorOf(self.viewport):
                 # Keep the toast clear of the top-left EDITING chip / Tool Options pill
@@ -3991,39 +4168,13 @@ class UiBuildersMixin:
             rail.setVisible(want)
 
     def toggle_full_canvas(self, *, animate: bool = False) -> None:
-        """Toggle full-canvas view (Tab): hide both Inspector and Agent dock, or restore them."""
+        """Toggle full-canvas view (Tab): collapse/restore the right Inspector (floating Agent stays independent)."""
         ins_open = bool(self._inspector_open)
-        agent_open = self.is_agent_panel_open()
-        if ins_open or agent_open:
-            self._full_canvas_restore = (
-                ins_open,
-                agent_open,
-                bool(getattr(self, "_agent_swapped_inspector", False)),
-            )
-            if agent_open:
-                self._agent_panel_open = False
-                self._agent_swapped_inspector = False
-                dock = getattr(self, "agent_dock", None)
-                if dock is not None:
-                    fw = QApplication.focusWidget()
-                    if fw is not None and dock.isAncestorOf(fw):
-                        fw.clearFocus()
-                    dock.hide()
-                self._sync_agent_toggle_button()
-            if ins_open:
-                self.toggle_inspector(False, animate=animate)
-            else:
-                self._sync_tool_rail_visibility()
-                self._reposition_canvas_overlays()
+        if ins_open:
+            self._full_canvas_restore = (True,)
+            self.toggle_inspector(False, animate=animate)
             return
-        prev_ins, prev_agent, prev_swapped = getattr(self, "_full_canvas_restore", (True, False, False))
-        if not prev_ins and not prev_agent:
-            prev_ins = True
-        if prev_ins:
-            self.toggle_inspector(True, animate=animate)
-        if prev_agent:
-            self._agent_swapped_inspector = bool(prev_swapped and not self._agent_dock_wide())
-            self.toggle_agent_panel(True)
+        self.toggle_inspector(True, animate=animate)
 
     def toggle_inspector(self, visible: bool | None = None, *, animate: bool = False) -> None:
         """Show or hide the collapsible Right Inspector so the 3D viewport can take 100% width."""
@@ -4032,14 +4183,6 @@ class UiBuildersMixin:
         self._toggling_inspector = True
         try:
             target = (not self._inspector_open) if visible is None else bool(visible)
-            if target and self.is_agent_panel_open() and not self._agent_dock_wide():
-                # Narrow window: the Agent panel and the inspector share the right edge, so reopening
-                # the inspector closes the Agent (the active lens and tool are left untouched).
-                self._agent_panel_open = False
-                self._agent_swapped_inspector = False
-                if hasattr(self, "agent_dock"):
-                    self.agent_dock.hide()
-                self._sync_agent_toggle_button()
             self._inspector_open = target
             self._stop_inspector_anim()
             if not target and hasattr(self, "sidebar"):
@@ -4584,33 +4727,50 @@ class UiBuildersMixin:
         dock = getattr(self, "agent_dock", None)
         if dock is None:
             return
+        if isinstance(dock, StudioAgentWindow):
+            qss = self.styleSheet()
+            if qss:
+                dock.setStyleSheet(qss)
+            return
         s = float(getattr(self, "_ui_scale", 1.0))
         dock.setFixedWidth(max(316, min(350, round(330 * max(1.0, min(1.06, s))))))
 
-    def toggle_agent_panel(self, visible: bool | None = None) -> None:
-        """Show / hide the Studio Agent panel without touching the active lens or the Select/Measure tool.
+    def _on_agent_window_closed(self) -> None:
+        self._agent_panel_open = False
+        self._sync_agent_toggle_button()
 
-        Wide windows (>= ``AGENT_DOCK_WIDE_MIN_WIDTH``) dock the panel beside the inspector; narrower
-        windows temporarily hide the inspector while the Agent is open and restore it on close.
-        """
+    def toggle_agent_panel(self, visible: bool | None = None) -> None:
+        """Show / hide (or raise / restore from minimized) the independent floating Studio Agent window."""
         dock = getattr(self, "agent_dock", None)
         if dock is None:
             return
-        target = (not self.is_agent_panel_open()) if visible is None else bool(visible)
-        if target == self.is_agent_panel_open():
-            self._sync_agent_toggle_button()
-            return
-        self._agent_panel_open = target
+        is_min = bool(dock.windowState() & Qt.WindowState.WindowMinimized)
+        currently_open = self.is_agent_panel_open() and dock.isVisible() and not is_min
+        if visible is None:
+            target = not currently_open
+        else:
+            target = bool(visible)
         if not target:
+            self._agent_panel_open = False
             fw = QApplication.focusWidget()
             if fw is not None and dock.isAncestorOf(fw):
                 fw.clearFocus()
-        self._sync_agent_panel_layout()
-        if target:
-            if not getattr(self, "_ai_auth_probed_once", True) and hasattr(self, "_probe_ai_auth_async"):
-                self._probe_ai_auth_async()
-            if hasattr(self, "entry_ai_prompt") and self.isVisible():
-                self.entry_ai_prompt.setFocus(Qt.FocusReason.OtherFocusReason)
+            dock.hide()
+            self._sync_agent_toggle_button()
+            return
+        self._agent_panel_open = True
+        self._apply_agent_dock_width()
+        if isinstance(dock, StudioAgentWindow):
+            dock.position_near(self)
+        dock.setWindowState((dock.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive)
+        dock.show()
+        dock.raise_()
+        dock.activateWindow()
+        if not getattr(self, "_ai_auth_probed_once", True) and hasattr(self, "_probe_ai_auth_async"):
+            self._probe_ai_auth_async()
+        if hasattr(self, "entry_ai_prompt"):
+            self.entry_ai_prompt.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._sync_agent_toggle_button()
 
     def _sync_agent_toggle_button(self) -> None:
         btn = getattr(self, "btn_toggle_agent", None)
@@ -4621,26 +4781,12 @@ class UiBuildersMixin:
             btn.update()
 
     def _sync_agent_panel_layout(self) -> None:
-        """Place the Agent dock for the current window width (also called from ``resizeEvent``)."""
+        """Sync floating Agent window stylesheet and button state (never hides or crowds the inspector)."""
         dock = getattr(self, "agent_dock", None)
         if dock is None:
             return
-        want_open = self.is_agent_panel_open()
-        swapped = bool(getattr(self, "_agent_swapped_inspector", False))
-        if want_open and not self._agent_dock_wide():
-            if self._inspector_open:
-                self._agent_swapped_inspector = True
-                self.toggle_inspector(False)
-        elif swapped:
-            # Agent closed, or the window grew wide enough for both panels: give the inspector back.
-            self._agent_swapped_inspector = False
-            if not self._inspector_open:
-                self.toggle_inspector(True)
-        if dock.isVisible() != want_open:
-            dock.setVisible(want_open)
+        self._apply_agent_dock_width()
         self._sync_agent_toggle_button()
-        self._sync_tool_rail_visibility()
-        self._reposition_canvas_overlays()
 
     def _animate_tab_fade_in(self, idx: int) -> None:
         # Lightweight 10px horizontal content nudge without QGraphicsOpacityEffect software-pixmap overhead.
@@ -6750,6 +6896,12 @@ class UiBuildersMixin:
         self.ai_proposal_card.hide()
         chl.addWidget(self.ai_proposal_card)
 
+        # Pinned prompt footer (always visible even in compact floating-bar mode)
+        self._ai_prompt_footer = QWidget()
+        foot_lay = QVBoxLayout(self._ai_prompt_footer)
+        foot_lay.setContentsMargins(0, 0, 0, 0)
+        foot_lay.setSpacing(4)
+
         # Context Pills Row (@sel chip + Reference Figure pill)
         self.ai_sel_chip_frame = QFrame()
         self.ai_sel_chip_frame.setObjectName("AgentSelChipRow")
@@ -6773,7 +6925,7 @@ class UiBuildersMixin:
         sel_chip_lay.addWidget(self.btn_ai_sel_chip, 1)
         sel_chip_lay.addWidget(self.btn_ai_sel_detach)
         self.ai_sel_chip_frame.hide()
-        chl.addWidget(self.ai_sel_chip_frame)
+        foot_lay.addWidget(self.ai_sel_chip_frame)
 
         self.ai_ref_img_frame = QFrame()
         self.ai_ref_img_frame.setObjectName("AgentSelChipRow")
@@ -6792,7 +6944,7 @@ class UiBuildersMixin:
         ref_lay.addWidget(self.lbl_ai_ref_img, 1)
         ref_lay.addWidget(self.btn_ai_ref_clear)
         self.ai_ref_img_frame.hide()
-        chl.addWidget(self.ai_ref_img_frame)
+        foot_lay.addWidget(self.ai_ref_img_frame)
 
         in_row = QHBoxLayout()
         in_row.setSpacing(4)
@@ -6824,7 +6976,7 @@ class UiBuildersMixin:
         in_row.addWidget(self.entry_ai_prompt, 1)
         in_row.addWidget(self.btn_ai_send, 0, Qt.AlignmentFlag.AlignBottom)
         in_row.addWidget(self.btn_ai_stop, 0, Qt.AlignmentFlag.AlignBottom)
-        chl.addLayout(in_row)
+        foot_lay.addLayout(in_row)
 
         ai_act_row = QHBoxLayout()
         ai_act_row.setSpacing(4)
@@ -6854,7 +7006,7 @@ class UiBuildersMixin:
         self.lbl_ai_token_budget.setToolTip("Estimated prompt size of the last Agent request")
         self.lbl_ai_token_budget.hide()
         ai_act_row.addWidget(self.lbl_ai_token_budget, 1)
-        chl.addLayout(ai_act_row)
+        foot_lay.addLayout(ai_act_row)
         lay.addWidget(chat_card, 1)
 
         self._refresh_ai_providers()
