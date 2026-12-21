@@ -75,6 +75,10 @@ DEFAULT_MACE_MODEL = "mp:medium"
 MACE_MODEL_SUFFIXES: tuple[str, ...] = (".model", ".pt", ".pth")
 _MACE_OFF_NAMES = ("small", "medium", "large")
 EMT_ELEMENTS = frozenset({"H", "C", "N", "O", "Al", "Ni", "Cu", "Pd", "Ag", "Pt", "Au"})
+SCAN_KINDS: tuple[str, ...] = ("distance", "angle", "dihedral")
+SCAN_ATOM_COUNTS: Mapping[str, int] = MappingProxyType({"distance": 2, "angle": 3, "dihedral": 4})
+SCAN_UNITS: Mapping[str, str] = MappingProxyType({"distance": "Å", "angle": "°", "dihedral": "°"})
+MAX_SCAN_STEPS = 50
 ERROR_KINDS: tuple[str, ...] = ("missing_backend", "invalid_input", "cancelled", "timeout", "worker_failed", "bad_python")
 
 _KCAL_MOL_TO_EV = 0.0433641043
@@ -166,6 +170,27 @@ class MaceModelInfo:
     elements: tuple[str, ...]
     mtime: float
     size: int
+
+
+@dataclass(frozen=True, eq=False)
+class ScanResult:
+    """Result of a constrained single-target relax (``n_steps=1``) or 1D relaxed PES scan."""
+
+    backend: str
+    constraint_kind: str  # "distance", "angle", or "dihedral"
+    atom_indices: tuple[int, ...]
+    atom_labels: tuple[str, ...]
+    unit: str  # "Å" or "°"
+    uids: tuple[int, ...]
+    target_values: tuple[float, ...]
+    actual_values: tuple[float, ...]
+    energies_ev: tuple[float | None, ...]
+    max_forces_ev_a: tuple[float | None, ...]
+    converged: tuple[bool, ...]
+    frames_positions: tuple[tuple[tuple[float, float, float], ...], ...]
+    summary: str
+    op_params: dict[str, Any] | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 # ---- Request validation (shared by host and worker) ----
@@ -1049,10 +1074,609 @@ def _cmd_inspect_mace_model(request: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _mic_vec(vec: Any, frame: _Frame, np: Any) -> Any:
+    """Shortest periodic image of a single 3D vector under ``frame.cell`` / ``frame.pbc``."""
+    v = np.asarray(vec, dtype=float).reshape(3)
+    if frame.cell is None or not any(frame.pbc):
+        return v
+    periodic = np.array(frame.pbc, dtype=bool)
+    basis = _reduce_basis(frame.cell[periodic], np)
+    gram_inv = np.linalg.inv(basis @ basis.T)
+    wrapped = v - np.round(v @ basis.T @ gram_inv) @ basis
+    best = wrapped
+    best_n2 = float(np.dot(best, best))
+    for combo in itertools.product((-1, 0, 1), repeat=len(basis)):
+        if not any(combo):
+            continue
+        cand = wrapped + np.asarray(combo, dtype=float) @ basis
+        n2 = float(np.dot(cand, cand))
+        if n2 < best_n2 - 1e-12:
+            best, best_n2 = cand, n2
+    return best
+
+
+def _rodrigues(axis: Any, rad: float, np: Any) -> Any:
+    u = np.asarray(axis, dtype=float).reshape(3)
+    n = float(np.linalg.norm(u))
+    if n <= 1e-12:
+        return np.eye(3)
+    u = u / n
+    c, s = math.cos(rad), math.sin(rad)
+    kx = np.array([[0.0, -u[2], u[1]], [u[2], 0.0, -u[0]], [-u[1], u[0], 0.0]])
+    return c * np.eye(3) + s * kx + (1.0 - c) * np.outer(u, u)
+
+
+def _measure_internal(pos: Any, frame: _Frame, kind: str, atom_indices: Sequence[int], np: Any) -> float:
+    """Measure internal coordinate (distance in Å, angle or dihedral in degrees) with MIC."""
+    if kind == "distance":
+        i, j = atom_indices
+        return float(np.linalg.norm(_mic_vec(pos[j] - pos[i], frame, np)))
+    if kind == "angle":
+        i, j, k = atom_indices
+        v1 = _mic_vec(pos[i] - pos[j], frame, np)
+        v2 = _mic_vec(pos[k] - pos[j], frame, np)
+        n1, n2 = float(np.linalg.norm(v1)), float(np.linalg.norm(v2))
+        if n1 <= 1e-12 or n2 <= 1e-12:
+            return 0.0
+        cos_a = max(-1.0, min(1.0, float(np.dot(v1, v2) / (n1 * n2))))
+        return float(math.degrees(math.acos(cos_a)))
+    i, j, k, l = atom_indices
+    b0 = _mic_vec(pos[j] - pos[i], frame, np)
+    b1 = _mic_vec(pos[k] - pos[j], frame, np)
+    b2 = _mic_vec(pos[l] - pos[k], frame, np)
+    b1_norm = float(np.linalg.norm(b1))
+    if b1_norm <= 1e-12:
+        return 0.0
+    b1_u = b1 / b1_norm
+    v = b0 - float(np.dot(b0, b1_u)) * b1_u
+    w = b2 - float(np.dot(b2, b1_u)) * b1_u
+    x = float(np.dot(v, w))
+    y = float(np.dot(np.cross(b1_u, v), w))
+    return float(math.degrees(math.atan2(y, x)))
+
+
+def _moving_group(
+    pos: Any,
+    frame: _Frame,
+    seed_atom: int,
+    cut_atom: int,
+    forbidden: set[int],
+    frozen_any: Any,
+    np: Any,
+    *,
+    radii: Any,
+    basis: Any,
+    b_pinv: Any,
+    exclude_seed: bool = False,
+    fallback: list[int] | None = None,
+) -> list[int]:
+    """Lazy vectorized BFS connected component of ``seed_atom`` with edge ``(seed_atom, cut_atom)`` cut.
+
+    Computes vectorized minimum-image distances only for visited atoms (typically 1-20), avoiding
+    any O(N^2) Python pair loop on large slabs (M3).
+    """
+    fb = list(fallback) if fallback is not None else [seed_atom]
+    visited = {seed_atom}
+    q = deque([seed_atom])
+    has_pbc = len(basis) > 0
+    while q:
+        cur = q.popleft()
+        rel = pos - pos[cur]
+        if has_pbc:
+            rel = rel - np.round(rel @ b_pinv) @ basis
+        cutoffs = 1.25 * (float(radii[cur]) + radii)
+        d2 = np.einsum("ij,ij->i", rel, rel)
+        nbs = np.flatnonzero((d2 <= cutoffs * cutoffs) & (np.arange(frame.n) != cur))
+        for nb_i in nbs.tolist():
+            if (cur == seed_atom and nb_i == cut_atom) or (cur == cut_atom and nb_i == seed_atom):
+                continue
+            if nb_i in forbidden or bool(frozen_any[nb_i]):
+                return fb
+            if nb_i not in visited:
+                visited.add(nb_i)
+                q.append(nb_i)
+    if exclude_seed:
+        visited.discard(seed_atom)
+    return sorted(visited) if visited else fb
+
+
+def _prepare_bond_bfs_ctx(frame: _Frame, np: Any) -> tuple[Any, Any, Any]:
+    table = _covalent_radii()
+    radii = np.array([table.get(s, _DEFAULT_COVALENT_RADIUS) for s in frame.symbols], dtype=float)
+    if frame.cell is not None and any(frame.pbc):
+        periodic = np.array(frame.pbc, dtype=bool)
+        basis = _reduce_basis(frame.cell[periodic], np)
+        b_pinv = basis.T @ np.linalg.inv(basis @ basis.T)
+    else:
+        basis = np.zeros((0, 3), dtype=float)
+        b_pinv = np.zeros((3, 0), dtype=float)
+    return radii, basis, b_pinv
+
+
+def _apply_internal_move(
+    pos: Any,
+    frame: _Frame,
+    kind: str,
+    atom_indices: Sequence[int],
+    target: float,
+    frozen: Any,
+    np: Any,
+    *,
+    bfs_ctx: tuple[Any, Any, Any] | None = None,
+    allow_partial_skip: bool = False,
+) -> Any:
+    """Move atom(s) so the internal coordinate matches ``target``, honoring ``frozen`` atoms."""
+    out = np.array(pos, dtype=float, copy=True)
+    frozen_any = frozen.any(axis=1)
+    frozen_all = frozen.all(axis=1)
+    radii, basis, b_pinv = bfs_ctx if bfs_ctx is not None else _prepare_bond_bfs_ctx(frame, np)
+    if kind == "distance":
+        i, j = atom_indices
+        if bool(frozen_any[j]) and not bool(frozen_any[i]):
+            anchor, mover = j, i
+        elif not bool(frozen_any[j]):
+            anchor, mover = i, j
+        elif allow_partial_skip and (not bool(frozen_all[i]) or not bool(frozen_all[j])):
+            # Both atoms partially fixed: move the free component along the bond or let FixInternals project
+            mover = j if not bool(frozen_all[j]) else i
+            anchor = i if mover == j else j
+            vec = _mic_vec(out[mover] - out[anchor], frame, np)
+            cur = float(np.linalg.norm(vec))
+            direction = vec / cur if cur > 1e-8 else np.array([0.0, 0.0, 1.0])
+            free_mask = ~frozen[mover]
+            delta = (float(target) - cur) * direction
+            delta[~free_mask] = 0.0
+            out[mover] = out[mover] + delta
+            return out
+        else:
+            raise _invalid("Cannot adjust distance: both selected atoms are fixed")
+        vec = _mic_vec(out[mover] - out[anchor], frame, np)
+        cur = float(np.linalg.norm(vec))
+        direction = vec / cur if cur > 1e-8 else np.array([0.0, 0.0, 1.0])
+        delta = (float(target) - cur) * direction
+        group = _moving_group(out, frame, mover, anchor, {anchor}, frozen_any, np, radii=radii, basis=basis, b_pinv=b_pinv)
+        for idx in group:
+            out[idx] = out[idx] + delta
+        return out
+    if kind == "angle":
+        i, j, k = atom_indices
+        if bool(frozen_any[k]) and not bool(frozen_any[i]):
+            other, pivot, mover = k, j, i
+        elif not bool(frozen_any[k]):
+            other, pivot, mover = i, j, k
+        elif allow_partial_skip and (not bool(frozen_all[i]) or not bool(frozen_all[k])):
+            return out
+        else:
+            raise _invalid("Cannot adjust angle: both outer atoms are fixed")
+        v_o = _mic_vec(out[other] - out[pivot], frame, np)
+        v_m = _mic_vec(out[mover] - out[pivot], frame, np)
+        cur_deg = _measure_internal(out, frame, "angle", (other, pivot, mover), np)
+        axis = np.cross(v_o, v_m)
+        if float(np.linalg.norm(axis)) <= 1e-8:
+            ref = np.array([1.0, 0.0, 0.0]) if abs(v_o[0]) < 0.9 * max(float(np.linalg.norm(v_o)), 1e-8) else np.array([0.0, 1.0, 0.0])
+            axis = np.cross(v_o, ref)
+        rot = _rodrigues(axis, math.radians(float(target) - cur_deg), np)
+        group = _moving_group(out, frame, mover, pivot, {other, pivot}, frozen_any, np, radii=radii, basis=basis, b_pinv=b_pinv)
+        origin = out[pivot].copy()
+        for idx in group:
+            rel = _mic_vec(out[idx] - origin, frame, np)
+            out[idx] = origin + rot @ rel
+        return out
+    i, j, k, l = atom_indices
+    if bool(frozen_any[l]) and not bool(frozen_any[i]):
+        # Reverse dihedral i-j-k-l -> l-k-j-i preserves sign
+        a0, a1, a2, mover = l, k, j, i
+    elif not bool(frozen_any[l]):
+        a0, a1, a2, mover = i, j, k, l
+    elif allow_partial_skip and (not bool(frozen_all[i]) or not bool(frozen_all[l])):
+        return out
+    else:
+        raise _invalid("Cannot adjust dihedral: both terminal atoms are fixed")
+    cur_deg = _measure_internal(out, frame, "dihedral", (a0, a1, a2, mover), np)
+    diff = ((float(target) - cur_deg + 180.0) % 360.0) - 180.0
+    axis = _mic_vec(out[a2] - out[a1], frame, np)
+    rot = _rodrigues(axis, math.radians(diff), np)
+    # S3: Rotate the entire a2-side fragment (BFS from a2 cutting central bond a1-a2), so methyl/OH groups spin intact
+    group = _moving_group(
+        out,
+        frame,
+        a2,
+        a1,
+        {a0, a1},
+        frozen_any,
+        np,
+        radii=radii,
+        basis=basis,
+        b_pinv=b_pinv,
+        exclude_seed=True,
+        fallback=[mover],
+    )
+    origin = out[a2].copy()
+    for idx in group:
+        rel = _mic_vec(out[idx] - origin, frame, np)
+        out[idx] = origin + rot @ rel
+    return out
+
+
+@dataclass(frozen=True)
+class _ScanOptions:
+    relax: _RelaxOptions
+    constraint_kind: str
+    atom_indices: tuple[int, ...]
+    start_value: float
+    end_value: float
+    n_steps: int
+
+
+def _scan_options(request: Mapping[str, Any], n_atoms: int) -> _ScanOptions:
+    relax = _relax_options(request)
+    if relax.backend in ("rdkit_mmff", "rdkit_uff"):
+        raise _invalid(
+            "Constrained relax / 1D scan uses ASE internal constraints; choose 'mace', 'ase_emt', or 'declash'."
+        )
+    kind = _choice(request.get("constraint_kind"), SCAN_KINDS, "constraint_kind", "distance")
+    need = SCAN_ATOM_COUNTS[kind]
+    raw_idx = request.get("atom_indices")
+    if not isinstance(raw_idx, (list, tuple)) or len(raw_idx) != need:
+        raise _invalid(f"atom_indices: {kind} constraint requires {need} atom indices, got {raw_idx!r}")
+    atom_indices = tuple(_integer(v, f"atom_indices[{k}]", minimum=0, maximum=n_atoms - 1) for k, v in enumerate(raw_idx))
+    if len(set(atom_indices)) != need:
+        raise _invalid(f"atom_indices: atoms must be distinct, got {atom_indices!r}")
+    n_steps = _integer(request.get("n_steps", 1), "n_steps", minimum=1, maximum=MAX_SCAN_STEPS)
+    start_val = _real(request.get("start_value"), "start_value")
+    end_val = start_val if n_steps == 1 else _real(request.get("end_value"), "end_value")
+    for label, v in (("start_value", start_val), ("end_value", end_val)):
+        if kind == "distance" and not (0.3 <= v <= 100.0):
+            raise _invalid(f"{label}: distance target must be in [0.3, 100.0] Å, got {v!r}")
+        if kind == "angle" and not (5.0 <= v <= 175.0):
+            raise _invalid(f"{label}: angle target must be in [5.0, 175.0]°, got {v!r}")
+        if kind == "dihedral" and not (-360.0 <= v <= 360.0):
+            raise _invalid(f"{label}: dihedral target must be in [-360.0, 360.0]°, got {v!r}")
+    return _ScanOptions(relax, kind, atom_indices, start_val, end_val, n_steps)
+
+
+class _AlternatingConstraint:
+    """Alternating projection combining ASE ``FixInternals`` with fixed-atom constraints cleanly."""
+
+    def __init__(self, internal: Any, others: Sequence[Any]) -> None:
+        self._internal = internal
+        self._others = list(others)
+
+    def adjust_positions(self, atoms: Any, newpositions: Any) -> None:
+        import numpy as np_m
+
+        for _ in range(48):
+            prev = newpositions.copy()
+            self._internal.adjust_positions(atoms, newpositions)
+            for c in self._others:
+                c.adjust_positions(atoms, newpositions)
+            if float(np_m.max(np_m.abs(newpositions - prev))) < 1e-10:
+                break
+
+    def adjust_forces(self, atoms: Any, forces: Any) -> None:
+        import numpy as np_m
+
+        for _ in range(48):
+            prev = forces.copy()
+            for c in self._others:
+                c.adjust_forces(atoms, forces)
+            self._internal.adjust_forces(atoms, forces)
+            if float(np_m.max(np_m.abs(forces - prev))) < 1e-10:
+                break
+        for c in self._others:
+            c.adjust_forces(atoms, forces)
+
+    def get_removed_dof(self, atoms: Any) -> int:
+        return sum(int(c.get_removed_dof(atoms)) for c in self._others) + int(self._internal.get_removed_dof(atoms))
+
+    def todict(self) -> dict[str, Any]:
+        return {}
+
+    def copy(self) -> "_AlternatingConstraint":
+        return _AlternatingConstraint(
+            self._internal.copy() if hasattr(self._internal, "copy") else self._internal,
+            [c.copy() if hasattr(c, "copy") else c for c in self._others],
+        )
+
+
+def _unwrap_actual(kind: str, actual: float, target: float) -> float:
+    """Keep dihedral values continuous relative to ``target`` across ±180° (S4)."""
+    if kind != "dihedral":
+        return float(actual)
+    return float(target) + (((float(actual) - float(target) + 180.0) % 360.0) - 180.0)
+
+
+def _scan_reply(
+    *,
+    frame: _Frame,
+    sopts: _ScanOptions,
+    targets: Sequence[float],
+    actuals: Sequence[float],
+    energies: Sequence[float | None],
+    forces: Sequence[float | None],
+    converged: Sequence[bool],
+    frames_pos: Sequence[Any],
+    details: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    labels = [f"{frame.symbols[i]}{i + 1}" for i in sopts.atom_indices]
+    unit = SCAN_UNITS[sopts.constraint_kind]
+    rows_all = [[[float(c) for c in row] for row in fp] for fp in frames_pos]
+    op_params = None
+    if sopts.n_steps == 1 and rows_all:
+        final = rows_all[0]
+        moved = [
+            i for i in range(frame.n)
+            if math.sqrt(sum((final[i][k] - float(frame.positions[i, k])) ** 2 for k in range(3))) > _MOVED_TOL
+        ]
+        if moved:
+            op_params = {
+                "uids": [int(frame.uids[i]) for i in moved],
+                "positions": [final[i] for i in moved],
+                "source": f"constrained_{sopts.relax.backend}",
+                "metadata": _plain({
+                    "backend": sopts.relax.backend,
+                    "constraint_kind": sopts.constraint_kind,
+                    "atom_indices": list(sopts.atom_indices),
+                    "target_value": targets[0],
+                    "actual_value": actuals[0],
+                    "energy_ev": energies[0],
+                    "max_force_ev_a": forces[0],
+                    "converged": converged[0],
+                    **dict(details or {}),
+                }),
+            }
+    coord_text = "–".join(labels)
+    lbl = _backend_label(sopts.relax)
+    if sopts.n_steps == 1:
+        summary = f"Constrained {sopts.constraint_kind} ({coord_text} = {actuals[0]:.3f} {unit}) · {lbl}"
+        if energies[0] is not None:
+            summary += f" · E = {energies[0]:.4f} eV"
+        if not converged[0]:
+            summary += " (not converged)"
+    else:
+        n_conv = sum(1 for c in converged if c)
+        summary = (
+            f"1D {sopts.constraint_kind} scan ({coord_text}: {targets[0]:.2f} → {targets[-1]:.2f} {unit}, "
+            f"{sopts.n_steps} steps, {n_conv}/{sopts.n_steps} converged) · {lbl}"
+        )
+    return {
+        "backend": sopts.relax.backend,
+        "constraint_kind": sopts.constraint_kind,
+        "atom_indices": list(sopts.atom_indices),
+        "atom_labels": labels,
+        "unit": unit,
+        "uids": [int(u) for u in frame.uids],
+        "target_values": [float(v) for v in targets],
+        "actual_values": [float(v) for v in actuals],
+        "energies_ev": _plain(list(energies)),
+        "max_forces_ev_a": _plain(list(forces)),
+        "converged": [bool(c) for c in converged],
+        "frames_positions": rows_all,
+        "summary": summary,
+        "op_params": op_params,
+        "metadata": _plain({"backend": sopts.relax.backend, **dict(details or {})}),
+    }
+
+
+def _scan_declash(
+    frame: _Frame,
+    sopts: _ScanOptions,
+    np: Any,
+    *,
+    emit_cb: Callable[..., None] | None = _emit,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
+    opts = sopts.relax
+    frozen = frame.fixed_axes.copy()
+    frozen[~_selected(frame, opts, np)] = True
+    if all(bool(frozen[i].any()) for i in sopts.atom_indices):
+        raise _invalid("Cannot constrain internal coordinate: all selected constraint atoms are fixed")
+    targets = [sopts.start_value] if sopts.n_steps == 1 else np.linspace(sopts.start_value, sopts.end_value, sopts.n_steps).tolist()
+    pos = frame.positions.copy()
+    bfs_ctx = _prepare_bond_bfs_ctx(frame, np)
+    actuals: list[float] = []
+    frames_pos: list[Any] = []
+    conv_flags: list[bool] = []
+    for k, tgt in enumerate(targets):
+        if cancel_event is not None and cancel_event.is_set():
+            raise RelaxWorkerError("Cancelled", error_kind="cancelled")
+        pos = _apply_internal_move(pos, frame, sopts.constraint_kind, sopts.atom_indices, float(tgt), frozen, np, bfs_ctx=bfs_ctx)
+        # Relieve clashes on non-constraint free atoms (S9: check .any(axis=1).all() to respect partial fixed_axes)
+        sub_fixed = frozen.copy()
+        for idx in sopts.atom_indices:
+            sub_fixed[idx] = True
+        if not sub_fixed.any(axis=1).all():
+            sub_frame = _Frame(frame.symbols, pos, frame.cell, frame.pbc, frame.uids, sub_fixed)
+            rep = _declash_standalone(sub_frame, opts, np)
+            pos = np.asarray(rep["positions"], dtype=float).reshape(frame.n, 3)
+            conv = bool(rep.get("converged", True))
+        else:
+            conv = True
+        actual = _unwrap_actual(
+            sopts.constraint_kind,
+            _measure_internal(pos, frame, sopts.constraint_kind, sopts.atom_indices, np),
+            float(tgt),
+        )
+        actuals.append(actual)
+        frames_pos.append(pos.copy())
+        conv_flags.append(conv)
+        if emit_cb is not None:
+            emit_cb(
+                "scan_step",
+                backend="declash",
+                scan_index=k,
+                n_steps=sopts.n_steps,
+                target_value=float(tgt),
+                actual_value=actual,
+                energy_ev=None,
+                max_force_ev_a=None,
+                converged=conv,
+            )
+    return _scan_reply(
+        frame=frame,
+        sopts=sopts,
+        targets=targets,
+        actuals=actuals,
+        energies=[None] * len(targets),
+        forces=[None] * len(targets),
+        converged=conv_flags,
+        frames_pos=frames_pos,
+        details={"steps_per_point": opts.max_steps},
+    )
+
+
+def _scan_ase(frame: _Frame, sopts: _ScanOptions, np: Any) -> dict[str, Any]:
+    opts = sopts.relax
+    if opts.backend == "ase_emt":
+        unsupported = sorted(set(frame.symbols) - EMT_ELEMENTS)
+        if unsupported:
+            raise _invalid(
+                f"ASE EMT covers {', '.join(sorted(EMT_ELEMENTS))} only, not {', '.join(unsupported)}; "
+                "use 'mace' or 'declash'."
+            )
+    frozen = frame.fixed_axes.copy()
+    frozen[~_selected(frame, opts, np)] = True
+    if frozen.all():
+        raise _invalid("Nothing to relax: every selected atom is fixed")
+    if all(bool(frozen[i].all()) for i in sopts.atom_indices):
+        raise _invalid("Cannot constrain internal coordinate: all selected constraint atoms are fixed")
+    ase = _require("ase", "ase", "ASE")
+    optimize = _require("ase.optimize", "ase", "ASE")
+    constraints = _require("ase.constraints", "ase", "ASE")
+    atoms = ase.Atoms(frame.symbols, positions=frame.positions, cell=frame.cell, pbc=frame.pbc)
+    # S2: Give fully-frozen atoms large virtual mass so mass-weighted FixInternals shifts free atoms cleanly
+    full_frozen = frozen.all(axis=1)
+    if bool(full_frozen.any()):
+        masses = np.asarray(atoms.get_masses(), dtype=float)
+        masses[full_frozen] = 1e6
+        atoms.set_masses(masses)
+    label = _backend_label(opts)
+    _emit("status", backend=opts.backend, message=f"Loading {label}")
+    atoms.calc, details = _CALCULATORS[opts.backend](opts, atoms)
+    fixed_constraints = _ase_constraints(constraints, frozen, frame.cell, np)
+
+    targets = [sopts.start_value] if sopts.n_steps == 1 else np.linspace(sopts.start_value, sopts.end_value, sopts.n_steps).tolist()
+    pos = frame.positions.copy()
+    bfs_ctx = _prepare_bond_bfs_ctx(frame, np)
+    use_mic = bool(frame.cell is not None and any(frame.pbc))
+
+    actuals: list[float] = []
+    energies: list[float | None] = []
+    forces_out: list[float | None] = []
+    conv_flags: list[bool] = []
+    frames_pos: list[Any] = []
+
+    for k, tgt in enumerate(targets):
+        pos = _apply_internal_move(
+            pos,
+            frame,
+            sopts.constraint_kind,
+            sopts.atom_indices,
+            float(tgt),
+            frozen,
+            np,
+            bfs_ctx=bfs_ctx,
+            allow_partial_skip=True,
+        )
+        atoms.set_constraint([])
+        atoms.set_positions(pos)
+        idx_list = list(sopts.atom_indices)
+        try:
+            if sopts.constraint_kind == "distance" and frame.n <= 2:
+                # ASE FixInternals requires 3*N > 6 (fails on diatomics); FixBondLength handles 2-atom systems cleanly
+                internal = constraints.FixBondLength(idx_list[0], idx_list[1])
+            elif sopts.constraint_kind == "distance":
+                internal = constraints.FixInternals(bonds=[[float(tgt), idx_list]], mic=use_mic)
+            elif sopts.constraint_kind == "angle":
+                internal = constraints.FixInternals(angles_deg=[[float(tgt), idx_list]], mic=use_mic)
+            else:
+                internal = constraints.FixInternals(dihedrals_deg=[[float(tgt), idx_list]], mic=use_mic)
+        except TypeError as exc:
+            raise RelaxWorkerError(
+                f"Constrained internal scan requires ASE >= 3.22 in {sys.executable} ({exc})",
+                error_kind="missing_backend",
+            ) from exc
+        if fixed_constraints:
+            atoms.set_constraint([_AlternatingConstraint(internal, fixed_constraints)])
+        else:
+            atoms.set_constraint([internal])
+
+        opt_cls = optimize.BFGS if opts.optimizer == "bfgs" else optimize.LBFGS
+        optimizer = opt_cls(atoms, logfile=None)
+        if sopts.n_steps == 1:
+            def report() -> None:
+                f_arr = atoms.get_forces()
+                _emit(
+                    "step",
+                    backend=opts.backend,
+                    step=int(optimizer.nsteps),
+                    max_steps=opts.max_steps,
+                    energy_ev=float(atoms.get_potential_energy()),
+                    max_force_ev_a=float(np.linalg.norm(f_arr, axis=1).max()),
+                )
+
+            optimizer.attach(report, interval=1)
+        optimizer.run(fmax=opts.fmax, steps=opts.max_steps)
+
+        energy = float(atoms.get_potential_energy())
+        force = float(np.linalg.norm(atoms.get_forces(), axis=1).max())
+        final = np.asarray(atoms.get_positions(), dtype=float).reshape(frame.n, 3)
+        if not np.all(np.isfinite(final)):
+            raise RelaxWorkerError(
+                f"{RELAX_BACKENDS[opts.backend]} diverged to non-finite coordinates at scan step {k + 1}",
+                error_kind="worker_failed",
+            )
+        pos = final
+        actual = _unwrap_actual(
+            sopts.constraint_kind,
+            _measure_internal(pos, frame, sopts.constraint_kind, sopts.atom_indices, np),
+            float(tgt),
+        )
+        conv = bool(force <= opts.fmax)
+        actuals.append(actual)
+        energies.append(energy)
+        forces_out.append(force)
+        conv_flags.append(conv)
+        frames_pos.append(pos.copy())
+        _emit(
+            "scan_step",
+            backend=opts.backend,
+            scan_index=k,
+            n_steps=sopts.n_steps,
+            target_value=float(tgt),
+            actual_value=actual,
+            energy_ev=energy,
+            max_force_ev_a=force,
+            converged=conv,
+        )
+
+    return _scan_reply(
+        frame=frame,
+        sopts=sopts,
+        targets=targets,
+        actuals=actuals,
+        energies=energies,
+        forces=forces_out,
+        converged=conv_flags,
+        frames_pos=frames_pos,
+        details={**details, "optimizer": opts.optimizer, "fmax": opts.fmax},
+    )
+
+
+def _cmd_constrained_scan(request: Mapping[str, Any]) -> dict[str, Any]:
+    np = _numpy()
+    frame = _frame(request.get("structure"), np)
+    sopts = _scan_options(request, frame.n)
+    if sopts.relax.backend == "declash":
+        return _scan_declash(frame, sopts, np)
+    return _scan_ase(frame, sopts, np)
+
+
 _COMMANDS: dict[str, Callable[[Mapping[str, Any]], dict[str, Any]]] = {
     "probe": _cmd_probe,
     "smiles_to_3d": _cmd_smiles_to_3d,
     "relax": _cmd_relax,
+    "constrained_scan": _cmd_constrained_scan,
     "inspect_mace_model": _cmd_inspect_mace_model,
 }
 
@@ -1547,6 +2171,90 @@ def run_quick_relax(
     return _relax_result(reply)
 
 
+def _scan_result(reply: Mapping[str, Any]) -> ScanResult:
+    op_params = reply.get("op_params")
+    return ScanResult(
+        backend=str(reply["backend"]),
+        constraint_kind=str(reply["constraint_kind"]),
+        atom_indices=tuple(int(i) for i in reply["atom_indices"]),
+        atom_labels=tuple(str(s) for s in reply["atom_labels"]),
+        unit=str(reply["unit"]),
+        uids=tuple(int(u) for u in reply["uids"]),
+        target_values=tuple(float(v) for v in reply["target_values"]),
+        actual_values=tuple(float(v) for v in reply["actual_values"]),
+        energies_ev=tuple(None if v is None else float(v) for v in reply["energies_ev"]),
+        max_forces_ev_a=tuple(None if v is None else float(v) for v in reply["max_forces_ev_a"]),
+        converged=tuple(bool(c) for c in reply["converged"]),
+        frames_positions=tuple(tuple(_xyz(row) for row in fr) for fr in reply["frames_positions"]),
+        summary=str(reply.get("summary", "")),
+        op_params=dict(op_params) if op_params else None,
+        metadata=dict(reply.get("metadata") or {}),
+    )
+
+
+def run_constrained_scan(
+    structure: Mapping[str, Any],
+    *,
+    constraint_kind: str,
+    atom_indices: Sequence[int],
+    start_value: float,
+    end_value: float | None = None,
+    n_steps: int = 1,
+    backend: str = "declash",
+    fmax: float = 0.05,
+    max_steps: int = 80,
+    indices: Sequence[int] | None = None,
+    model: str | None = None,
+    head: str | None = None,
+    dtype: str = "auto",
+    cueq: str = "auto",
+    device: str = "auto",
+    optimizer: str = "bfgs",
+    python_exe: str | os.PathLike[str] | None = None,
+    timeout_s: float | None = 600.0,
+    cancel_event: threading.Event | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+    in_process_declash: bool = True,
+) -> ScanResult:
+    """Run a single-target constrained relax (``n_steps=1``) or 1D relaxed PES scan (``n_steps>=2``)."""
+    payload_struct = _structure_payload(structure)
+    n_atoms = len(payload_struct.get("symbols") or ())
+    request = _plain({
+        "command": "constrained_scan",
+        "structure": payload_struct,
+        "constraint_kind": constraint_kind,
+        "atom_indices": [int(i) for i in atom_indices],
+        "start_value": start_value,
+        "end_value": start_value if end_value is None else end_value,
+        "n_steps": n_steps,
+        "backend": backend,
+        "fmax": fmax,
+        "max_steps": max_steps,
+        "indices": None if indices is None else list(indices),
+        "model": model,
+        "head": head,
+        "dtype": dtype,
+        "cueq": cueq,
+        "device": device,
+        "optimizer": optimizer,
+    })
+    sopts = _scan_options(request, n_atoms)
+    request["model"] = sopts.relax.model
+    if cancel_event is not None and cancel_event.is_set():
+        raise RelaxWorkerError("Cancelled before constrained scan started", error_kind="cancelled")
+    if sopts.relax.backend == "declash" and in_process_declash and python_exe is None:
+        np = _numpy()
+        frame = _frame(request["structure"], np)
+
+        def _inproc_emit(event: str, **fields: Any) -> None:
+            if on_progress is not None:
+                on_progress({"atmos_event": event, **_plain(fields)})
+
+        return _scan_result(_scan_declash(frame, sopts, np, emit_cb=_inproc_emit, cancel_event=cancel_event))
+    reply = run_relax_worker(request, python_exe=python_exe, timeout_s=timeout_s, cancel_event=cancel_event, on_progress=on_progress)
+    return _scan_result(reply)
+
+
 __all__ = [
     "CUEQ_MODES",
     "DEFAULT_MACE_MODEL",
@@ -1554,11 +2262,16 @@ __all__ = [
     "ERROR_KINDS",
     "MACE_DTYPES",
     "MACE_FOUNDATION_MODELS",
+    "MAX_SCAN_STEPS",
     "MLIP_BACKENDS",
     "RELAX_BACKENDS",
+    "SCAN_ATOM_COUNTS",
+    "SCAN_KINDS",
+    "SCAN_UNITS",
     "MaceModelInfo",
     "RelaxResult",
     "RelaxWorkerError",
+    "ScanResult",
     "Smiles3DResult",
     "WorkerProbeResult",
     "build_smiles_3d",
@@ -1566,6 +2279,7 @@ __all__ = [
     "mace_model_label",
     "probe_relax_backends",
     "resolve_worker_python",
+    "run_constrained_scan",
     "run_quick_relax",
     "run_relax_worker",
 ]

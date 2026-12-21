@@ -208,18 +208,36 @@ _BUILDER_EXPORTS = frozenset({
 # The relax worker module is loaded on first use as well (it runs RDKit / MACE in a subprocess).
 _RELAX_EXPORTS = frozenset({
     "MACE_FOUNDATION_MODELS",
+    "MAX_SCAN_STEPS",
     "MLIP_BACKENDS",
     "RELAX_BACKENDS",
+    "SCAN_ATOM_COUNTS",
+    "SCAN_KINDS",
+    "SCAN_UNITS",
     "MaceModelInfo",
     "RelaxResult",
     "RelaxWorkerError",
+    "ScanResult",
     "Smiles3DResult",
     "WorkerProbeResult",
     "build_smiles_3d",
     "inspect_mace_model",
     "probe_relax_backends",
     "resolve_worker_python",
+    "run_constrained_scan",
     "run_quick_relax",
+})
+
+_PACKER_EXPORTS = frozenset({
+    "DEFAULT_TOLERANCE_A",
+    "MAX_PACK_ATOMS",
+    "PackCancelledError",
+    "PackComponent",
+    "PackResult",
+    "estimate_box_length_from_density",
+    "find_packmol_executable",
+    "pack_into_structure",
+    "pack_new_box",
 })
 
 
@@ -283,12 +301,17 @@ def __getattr__(name: str):
         from atmos_studio.core import slab_builder
 
         return getattr(slab_builder, name)
+    if name in _PACKER_EXPORTS:
+        from atmos_studio.core import packer
+
+        return getattr(packer, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = [
     *sorted(_BUILDER_EXPORTS),
     *sorted(_RELAX_EXPORTS),
+    *sorted(_PACKER_EXPORTS),
     *sorted(_FRAME_STORE_EXPORTS),
     *sorted(_ANALYSIS_EXPORTS),
     "FRAGMENT_CATEGORIES",

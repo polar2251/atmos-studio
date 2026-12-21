@@ -1546,6 +1546,7 @@ class SceneControllerMixin:
         if err or not frames_obj:
             self._pending_dev_preset_actions = None
             self._pending_ai_actions_after_inspect = None
+            self._pending_scan_plot = None
             if not self._busy and hasattr(self, "render_progress"):
                 self.render_progress.hide()
             self._flash_status(summary, 3600)
@@ -1812,6 +1813,16 @@ class SceneControllerMixin:
             except Exception as exc:
                 self._last_error_message = str(exc)
                 self._flash_status(f"Post-load action failed: {exc}", 3600)
+        pending_scan = getattr(self, "_pending_scan_plot", None)
+        if pending_scan is not None:
+            import os as _os
+
+            target_key, scan_res = pending_scan
+            cur_key = _os.path.normcase(_os.path.abspath(str(req_path)))
+            if cur_key == target_key:
+                self._pending_scan_plot = None
+                if hasattr(self, "_publish_scan_pes_plot"):
+                    self._publish_scan_pes_plot(scan_res)
         pipeline_errors = [f"{sid} {msg}" for sid, msg in (pipeline_diag or {}).items() if msg.startswith("error:")]
         if pipeline_errors:
             self._last_error_message = "; ".join(pipeline_errors)

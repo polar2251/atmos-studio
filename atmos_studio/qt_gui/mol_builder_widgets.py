@@ -138,10 +138,12 @@ class MolecularBuilderPanel(QWidget):
     new_tab_requested = Signal(str)
     adsorb_requested = Signal(str, str, float)  # key, site kind, height (Å)
     slab_builder_requested = Signal()
+    pack_requested = Signal(object)  # {"mode", "components", "tolerance", "box_l", "density", "z_min", "z_max"}
     cap_h_requested = Signal()
     smiles_insert_requested = Signal(str)
     smiles_tab_requested = Signal(str)
     relax_requested = Signal(object)  # {"backend", "scope", "fmax", "max_steps"} (+ MACE_OPTION_KEYS for MACE)
+    scan_requested = Signal(object)  # {"mode", "start_value", "end_value", "n_steps", ...relax_options}
     cancel_requested = Signal()
     worker_browse_requested = Signal()
     worker_probe_requested = Signal()
@@ -160,6 +162,9 @@ class MolecularBuilderPanel(QWidget):
         self._has_cell = False
         self._busy = False
         self._tips: dict[QWidget, str] = {}
+        self._pack_queue: list[tuple[str, int]] = []
+        self._scan_kind: str | None = None
+        self._scan_atom_key: tuple[int, ...] = ()
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -214,6 +219,15 @@ class MolecularBuilderPanel(QWidget):
             tonal=False,
         )
         root.addWidget(self.btn_slab_builder)
+
+        # ---- Pack Solvent / Box (collapsible) ----
+        self.btn_pack_toggle = _toggle(
+            "Pack Box",
+            "Fill slab vacuum or create a periodic solvent / electrolyte box (uses packmol if installed, else built-in PBC packer)",
+        )
+        self.btn_pack_toggle.toggled.connect(self._on_pack_toggled)
+        root.addWidget(self.btn_pack_toggle)
+        root.addWidget(self._build_pack_box())
 
         # ---- Smart Cap H ----
         root.addWidget(_caption("Smart Cap H"))
@@ -291,6 +305,15 @@ class MolecularBuilderPanel(QWidget):
         self.btn_cancel.hide()
         root.addLayout(_row(self.btn_run, self.btn_cancel))
 
+        # ---- Constrained Relax & 1D Scan (collapsible) ----
+        self.btn_scan_toggle = _toggle(
+            "Lock && Scan",
+            "Lock a selected distance (2 atoms), angle (3), or dihedral (4) for constrained relax or a 1D PES scan",
+        )
+        self.btn_scan_toggle.toggled.connect(self._on_scan_toggled)
+        root.addWidget(self.btn_scan_toggle)
+        root.addWidget(self._build_scan_box())
+
         # ---- wiring ----
         self.combo_category.currentIndexChanged.connect(lambda _i: self._refill_fragments())
         self.edit_search.textChanged.connect(lambda _t: self._refill_fragments())
@@ -310,7 +333,138 @@ class MolecularBuilderPanel(QWidget):
         self.btn_worker_probe.clicked.connect(self.worker_probe_requested.emit)
         self.combo_backend.currentIndexChanged.connect(lambda _i: self._sync_mace_box())
         self._sync_mace_box()
+        self._sync_pack_mode()
+        self._sync_scan_mode()
         self._sync_enabled()
+
+    def _build_pack_box(self) -> QWidget:
+        """Compact collapsible solvent / electrolyte box packer controls."""
+        self.pack_box = QWidget(self)
+        box = QVBoxLayout(self.pack_box)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(4)
+
+        self.combo_pack_mode = _combo(8, "Pack into vacuum above the open slab, or create a standalone periodic box")
+        self.combo_pack_mode.addItem("On Slab Vacuum", "slab")
+        self.combo_pack_mode.addItem("New Periodic Box", "box")
+        box.addWidget(self.combo_pack_mode)
+
+        self.spin_pack_count = _int_spin(1, 500, 12, "Molecule count for the currently selected fragment above")
+        self.btn_pack_add = self._button("+ Add", "Add selected fragment × count to the multi-species pack queue", tonal=False)
+        self.btn_pack_clear = self._button("Clear", "Clear the pack species queue", tonal=False)
+        qrow = QHBoxLayout()
+        qrow.setContentsMargins(0, 0, 0, 0)
+        qrow.setSpacing(4)
+        qrow.addWidget(_hint("N"))
+        qrow.addWidget(self.spin_pack_count, 2)
+        qrow.addWidget(self.btn_pack_add, 2)
+        qrow.addWidget(self.btn_pack_clear, 2)
+        box.addLayout(qrow)
+
+        self.lbl_pack_queue = _hint("Direct: uses selected fragment × N (or click + Add for mixtures)")
+        self.lbl_pack_queue.setWordWrap(True)
+        box.addWidget(self.lbl_pack_queue)
+
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(4)
+        self.spin_pack_tol = _float_spin(0.8, 5.0, 2.0, 0.1, 2)
+        self.spin_pack_tol.setToolTip("Minimum atom-atom clearance tolerance (Å)")
+        self.lbl_pack_box_l = _hint("Box L", "Cubic periodic box side length (Å), used when density is manual")
+        self.spin_pack_box_l = _float_spin(4.0, 80.0, 15.0, 1.0, 2)
+        self.spin_pack_box_l.setToolTip("Cubic periodic box side length (Å)")
+        self.lbl_pack_density = _hint("ρ g/cm³", "Set > 0 to auto-size the cubic box from target mass density")
+        self.spin_pack_density = _float_spin(0.0, 3.0, 0.0, 0.05, 2)
+        self.spin_pack_density.setSpecialValueText("manual")
+        self.spin_pack_density.setToolTip("Target density in g/cm³ (0 = use Box L manually)")
+        self.lbl_pack_zmin = _hint("z min", "Lower z bound along c (Å); 0 = auto above slab top")
+        self.spin_pack_zmin = _float_spin(0.0, 200.0, 0.0, 0.5, 2)
+        self.spin_pack_zmin.setSpecialValueText("auto")
+        self.spin_pack_zmin.setToolTip("Lower z bound above slab (Å); 0 = auto")
+        self.lbl_pack_zmax = _hint("z max", "Upper z bound along c (Å); 0 = auto below periodic top")
+        self.spin_pack_zmax = _float_spin(0.0, 200.0, 0.0, 0.5, 2)
+        self.spin_pack_zmax.setSpecialValueText("auto")
+        self.spin_pack_zmax.setToolTip("Upper z bound below cell top (Å); 0 = auto")
+
+        grid.addWidget(_hint("Min d (Å)"), 0, 0)
+        grid.addWidget(self.spin_pack_tol, 0, 1)
+        grid.addWidget(self.lbl_pack_box_l, 0, 2)
+        grid.addWidget(self.spin_pack_box_l, 0, 3)
+        grid.addWidget(self.lbl_pack_density, 1, 0)
+        grid.addWidget(self.spin_pack_density, 1, 1)
+        grid.addWidget(self.lbl_pack_zmin, 2, 0)
+        grid.addWidget(self.spin_pack_zmin, 2, 1)
+        grid.addWidget(self.lbl_pack_zmax, 2, 2)
+        grid.addWidget(self.spin_pack_zmax, 2, 3)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        box.addLayout(grid)
+
+        self.btn_pack_run = self._button(
+            "Pack Box",
+            "Pack solvent / electrolyte molecules and open the resulting periodic structure in a new tab",
+        )
+        box.addWidget(self.btn_pack_run)
+
+        self.combo_pack_mode.currentIndexChanged.connect(lambda _i: self._sync_pack_mode())
+        self.btn_pack_add.clicked.connect(self._on_pack_add)
+        self.btn_pack_clear.clicked.connect(self._on_pack_clear)
+        self.btn_pack_run.clicked.connect(self._emit_pack)
+        self.pack_box.hide()
+        return self.pack_box
+
+    def _build_scan_box(self) -> QWidget:
+        """Compact collapsible Constrained Relax & 1D PES Scan controls."""
+        self.scan_box = QWidget(self)
+        box = QVBoxLayout(self.scan_box)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(4)
+
+        self.lbl_scan_coord = _hint("Select 2 (dist), 3 (angle), or 4 (dihedral) atoms")
+        self.lbl_scan_coord.setWordWrap(True)
+        box.addWidget(self.lbl_scan_coord)
+
+        self.combo_scan_mode = _combo(8, "Single constrained relax (one undo step) or multi-step 1D relaxed PES scan")
+        self.combo_scan_mode.addItem("Single Target", "single")
+        self.combo_scan_mode.addItem("1D PES Scan", "scan")
+        box.addWidget(self.combo_scan_mode)
+
+        sgrid = QGridLayout()
+        sgrid.setContentsMargins(0, 0, 0, 0)
+        sgrid.setHorizontalSpacing(4)
+        sgrid.setVerticalSpacing(4)
+        self.lbl_scan_start = _hint("Target")
+        self.spin_scan_start = _float_spin(0.3, 100.0, 2.0, 0.1, 3)
+        self.spin_scan_start.setSuffix(" Å")
+        self.spin_scan_start.setToolTip("Target internal coordinate value (or scan start)")
+        self.lbl_scan_end = _hint("End")
+        self.spin_scan_end = _float_spin(0.3, 100.0, 3.0, 0.1, 3)
+        self.spin_scan_end.setSuffix(" Å")
+        self.spin_scan_end.setToolTip("End coordinate value for 1D scan")
+        self.lbl_scan_steps = _hint("Steps")
+        self.spin_scan_steps = _int_spin(2, 50, 7, "Number of 1D scan points (warm-started sequentially)")
+
+        sgrid.addWidget(self.lbl_scan_start, 0, 0)
+        sgrid.addWidget(self.spin_scan_start, 0, 1)
+        sgrid.addWidget(self.lbl_scan_end, 0, 2)
+        sgrid.addWidget(self.spin_scan_end, 0, 3)
+        sgrid.addWidget(self.lbl_scan_steps, 1, 0)
+        sgrid.addWidget(self.spin_scan_steps, 1, 1)
+        sgrid.setColumnStretch(1, 1)
+        sgrid.setColumnStretch(3, 1)
+        box.addLayout(sgrid)
+
+        self.btn_scan_run = self._button(
+            "Run Lock",
+            "Relax using the backend above while locking the selected internal coordinate",
+        )
+        box.addWidget(self.btn_scan_run)
+
+        self.combo_scan_mode.currentIndexChanged.connect(lambda _i: self._sync_scan_mode())
+        self.btn_scan_run.clicked.connect(self._emit_scan)
+        self.scan_box.hide()
+        return self.scan_box
 
     def _build_mace_box(self) -> QWidget:
         """MACE model / head / advanced options, shown only while MACE is the backend."""
@@ -608,6 +762,140 @@ class MolecularBuilderPanel(QWidget):
         self.worker_box.setVisible(shown)
         self.btn_worker_toggle.setText("Worker Python ▾" if shown else "Worker Python ▸")
 
+    def _on_pack_toggled(self, shown: bool) -> None:
+        self.pack_box.setVisible(shown)
+        self.btn_pack_toggle.setText("Pack Box ▾" if shown else "Pack Box ▸")
+
+    def _sync_pack_mode(self) -> None:
+        is_box = str(self.combo_pack_mode.currentData() or "slab") == "box"
+        self.lbl_pack_box_l.setVisible(is_box)
+        self.spin_pack_box_l.setVisible(is_box)
+        self.lbl_pack_density.setVisible(is_box)
+        self.spin_pack_density.setVisible(is_box)
+        self.lbl_pack_zmin.setVisible(not is_box)
+        self.spin_pack_zmin.setVisible(not is_box)
+        self.lbl_pack_zmax.setVisible(not is_box)
+        self.spin_pack_zmax.setVisible(not is_box)
+        self._sync_enabled()
+
+    def _on_pack_add(self) -> None:
+        key = self.current_fragment_key()
+        if not key:
+            return
+        cnt = int(self.spin_pack_count.value())
+        for idx, (k, prev) in enumerate(self._pack_queue):
+            if k == key:
+                self._pack_queue[idx] = (k, prev + cnt)
+                break
+        else:
+            self._pack_queue.append((key, cnt))
+        self._refresh_pack_queue_label()
+
+    def _on_pack_clear(self) -> None:
+        self._pack_queue.clear()
+        self._refresh_pack_queue_label()
+
+    def _refresh_pack_queue_label(self) -> None:
+        if not self._pack_queue:
+            self.lbl_pack_queue.setText("Direct: uses selected fragment × N (or click + Add for mixtures)")
+        else:
+            parts = ", ".join(f"{cnt}×{key}" for key, cnt in self._pack_queue)
+            self.lbl_pack_queue.setText(f"Queue: {parts}")
+
+    def pack_options(self) -> dict[str, Any]:
+        comps = list(self._pack_queue)
+        if not comps:
+            key = self.current_fragment_key()
+            if key:
+                comps = [(key, int(self.spin_pack_count.value()))]
+        rho = float(self.spin_pack_density.value())
+        zmin = float(self.spin_pack_zmin.value())
+        zmax = float(self.spin_pack_zmax.value())
+        return {
+            "mode": str(self.combo_pack_mode.currentData() or "slab"),
+            "components": comps,
+            "tolerance": float(self.spin_pack_tol.value()),
+            "box_l": float(self.spin_pack_box_l.value()),
+            "density": rho if rho > 0.0 else None,
+            "z_min": zmin if zmin > 0.0 else None,
+            "z_max": zmax if zmax > 0.0 else None,
+        }
+
+    def _emit_pack(self) -> None:
+        if self._busy:
+            return
+        opts = self.pack_options()
+        if opts["components"]:
+            self.pack_requested.emit(opts)
+
+    def _on_scan_toggled(self, shown: bool) -> None:
+        self.scan_box.setVisible(shown)
+        self.btn_scan_toggle.setText("Lock && Scan ▾" if shown else "Lock && Scan ▸")
+
+    def _sync_scan_mode(self) -> None:
+        is_scan = str(self.combo_scan_mode.currentData() or "single") == "scan"
+        self.lbl_scan_start.setText("Start" if is_scan else "Target")
+        self.lbl_scan_end.setVisible(is_scan)
+        self.spin_scan_end.setVisible(is_scan)
+        self.lbl_scan_steps.setVisible(is_scan)
+        self.spin_scan_steps.setVisible(is_scan)
+        self.btn_scan_run.setText("Run Scan" if is_scan else "Run Lock")
+
+    def set_scan_selection(
+        self,
+        kind: str | None,
+        label: str = "",
+        measured: float | None = None,
+        *,
+        atom_indices: tuple[int, ...] = (),
+    ) -> None:
+        """Update the constrained relax / scan coordinate readout from current 2/3/4-atom selection."""
+        changed = atom_indices != self._scan_atom_key or kind != self._scan_kind
+        self._scan_kind = kind
+        self._scan_atom_key = tuple(atom_indices)
+        if kind is None or measured is None:
+            self.lbl_scan_coord.setText("Select 2 (dist), 3 (angle), or 4 (dihedral) atoms")
+            self._sync_enabled()
+            return
+        unit = " Å" if kind == "distance" else "°"
+        self.lbl_scan_coord.setText(f"{kind.title()}: {label} ({measured:.2f}{unit.strip()})")
+        if changed:
+            for sp in (self.spin_scan_start, self.spin_scan_end):
+                sp.blockSignals(True)
+                sp.setSuffix(unit)
+                if kind == "distance":
+                    sp.setRange(0.3, 100.0)
+                    sp.setSingleStep(0.1)
+                elif kind == "angle":
+                    sp.setRange(5.0, 175.0)
+                    sp.setSingleStep(5.0)
+                else:
+                    sp.setRange(-360.0, 360.0)
+                    sp.setSingleStep(15.0)
+                sp.blockSignals(False)
+            self.spin_scan_start.setValue(float(measured))
+            delta = 0.8 if kind == "distance" else (20.0 if kind == "angle" else 90.0)
+            hi = self.spin_scan_end.maximum()
+            lo = self.spin_scan_end.minimum()
+            self.spin_scan_end.setValue(min(hi, max(lo, float(measured) + delta)))
+        self._sync_enabled()
+
+    def scan_options(self) -> dict[str, Any]:
+        mode = str(self.combo_scan_mode.currentData() or "single")
+        opts = self.relax_options()
+        opts.update({
+            "mode": mode,
+            "start_value": float(self.spin_scan_start.value()),
+            "end_value": float(self.spin_scan_end.value()),
+            "n_steps": int(self.spin_scan_steps.value()) if mode == "scan" else 1,
+        })
+        return opts
+
+    def _emit_scan(self) -> None:
+        if self._busy or self._scan_kind is None:
+            return
+        self.scan_requested.emit(self.scan_options())
+
     def focus_search(self) -> None:
         self.edit_search.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self.edit_search.selectAll()
@@ -671,3 +959,21 @@ class MolecularBuilderPanel(QWidget):
         self.btn_worker_probe.setEnabled(not self._busy)
         self.combo_site.setEnabled(not blocked and self._has_cell)
         self.spin_height.setEnabled(not blocked and self._has_cell)
+        pack_mode = str(self.combo_pack_mode.currentData() or "slab")
+        can_pack = (not self._busy) and (bool(self._pack_queue) or has_frag) and (pack_mode == "box" or (not blocked and self._has_cell))
+        self.btn_pack_run.setEnabled(can_pack)
+        self.btn_pack_run.setToolTip(
+            "Wait for the running worker"
+            if self._busy
+            else ("Slab vacuum packing requires a periodic slab; switch to New Periodic Box for standalone solvent" if pack_mode == "slab" and (blocked or not self._has_cell) else self._tips[self.btn_pack_run])
+        )
+        can_scan = (not blocked) and (not self._busy) and (self._scan_kind is not None)
+        self.btn_scan_run.setEnabled(can_scan)
+        self.btn_scan_run.setToolTip(
+            blocked
+            or (
+                "Wait for the running worker"
+                if self._busy
+                else ("Select 2 (distance), 3 (angle), or 4 (dihedral) atoms first" if self._scan_kind is None else self._tips[self.btn_scan_run])
+            )
+        )
