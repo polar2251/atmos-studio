@@ -41,6 +41,7 @@ from atmos_studio.core.edit_journal import (
     apply_edit_op,
     edit_ops_from_dicts,
     replay_edit_journal,
+    replay_edit_journal_with_diagnostics,
     require_single_frame,
 )
 from atmos_studio.core.pipeline import (
@@ -434,6 +435,7 @@ class Document:
     pipeline_diagnostics: dict[str, str] = field(default_factory=dict)
     revision: int = 0
     edit_journal: list[EditOp] = field(default_factory=list)
+    edit_diagnostics: dict[str, str] = field(default_factory=dict)
     orphaned_probes: list[Probe] = field(default_factory=list)
     base_unit_structure: dict[str, Any] | None = None
     dirty: bool = False
@@ -803,18 +805,22 @@ class Document:
         structure: dict[str, Any] | None,
         *,
         edit_journal: Iterable[EditOp | Mapping[str, Any]] | None = None,
+        strict: bool | None = None,
     ) -> dict[str, Any] | None:
         """Set the L0 unit frame and replay ``edit_journal`` on it (edit undo history is cleared)."""
         ops = edit_ops_from_dicts(list(edit_journal or []))
         replayed_unit: dict[str, Any] | None = None
+        edit_diags: dict[str, str] = {}
         if ops:
             if structure is None:
                 raise ValueError("An edit journal needs a unit structure to replay on")
-            replayed_unit, ops = replay_edit_journal(structure, ops)
+            use_strict = (not any(not o.enabled for o in ops)) if strict is None else bool(strict)
+            replayed_unit, ops, edit_diags = replay_edit_journal_with_diagnostics(structure, ops, strict=use_strict)
         self.base_unit_structure = structure
         self._edit_stack.clear()
         self._unit_structure = replayed_unit
         self.edit_journal = list(ops)
+        self.edit_diagnostics = dict(edit_diags)
         self._saved_journal_snapshot = [op.to_dict() for op in self.edit_journal]
         self.orphaned_probes.clear()
         self._sync_op_counter()
@@ -835,6 +841,7 @@ class Document:
         assert result.command is not None
         self._edit_stack.push(result.command)
         self.edit_journal.append(result.op)
+        self.edit_diagnostics[result.op.id] = "ok"
         self._sync_op_counter()
         self._commit_unit(current, result.structure)
         return result
@@ -848,6 +855,7 @@ class Document:
         structure, command = step
         if self.edit_journal and self.edit_journal[-1].id == command.op.id:
             self.edit_journal.pop()
+            self.edit_diagnostics.pop(command.op.id, None)
         self._commit_unit(current, structure)
         return command.op
 
@@ -859,6 +867,7 @@ class Document:
             return None
         structure, command = step
         self.edit_journal.append(command.op)
+        self.edit_diagnostics[command.op.id] = "ok" if command.op.enabled else "disabled"
         self._commit_unit(current, structure)
         return command.op
 
@@ -867,22 +876,76 @@ class Document:
         n = len(self.edit_journal)
         previous = self.unit_structure
         self.edit_journal = []
+        self.edit_diagnostics.clear()
         self._edit_stack.clear()
         self._commit_unit(previous, None)
         return n
 
-    def set_edit_journal(self, ops: Iterable[EditOp | Mapping[str, Any]]) -> list[EditOp]:
+    def set_edit_journal(self, ops: Iterable[EditOp | Mapping[str, Any]], *, strict: bool = True) -> list[EditOp]:
         """Replace the journal and replay it on :attr:`base_unit_structure` (edit undo history is cleared)."""
         journal = edit_ops_from_dicts(list(ops))
         if self.base_unit_structure is None:
             raise ValueError("No unit structure to replay the edit journal on")
         previous = self.unit_structure
-        unit, recorded = replay_edit_journal(self.base_unit_structure, journal) if journal else (None, [])
+        if journal:
+            unit, recorded, diags = replay_edit_journal_with_diagnostics(
+                self.base_unit_structure, journal, strict=strict
+            )
+        else:
+            unit, recorded, diags = None, [], {}
         self.edit_journal = list(recorded)
+        self.edit_diagnostics = dict(diags)
         self._edit_stack.clear()
         self._sync_op_counter()
         self._commit_unit(previous, unit)
         return self.edit_journal
+
+    def toggle_edit_layer(self, op_id: str, enabled: bool | None = None) -> EditOp:
+        """Non-destructively enable or disable one L1 edit layer and replay downstream layers."""
+        require_single_frame(self.n_frames)
+        if self.base_unit_structure is None:
+            raise ValueError("No base structure loaded")
+        target = str(op_id)
+        idx = next((i for i, o in enumerate(self.edit_journal) if o.id == target), -1)
+        if idx < 0:
+            raise ValueError(f"Unknown edit layer {op_id!r}")
+        cur_op = self.edit_journal[idx]
+        want = (not cur_op.enabled) if enabled is None else bool(enabled)
+        updated = [
+            EditOp(id=o.id, kind=o.kind, params=dict(o.params), enabled=(want if i == idx else o.enabled))
+            for i, o in enumerate(self.edit_journal)
+        ]
+        self.set_edit_journal(updated, strict=False)
+        return self.edit_journal[idx]
+
+    def remove_edit_layer(self, op_id: str) -> EditOp:
+        """Remove one L1 edit layer from the stack and replay remaining layers."""
+        require_single_frame(self.n_frames)
+        if self.base_unit_structure is None:
+            raise ValueError("No base structure loaded")
+        target = str(op_id)
+        removed = next((o for o in self.edit_journal if o.id == target), None)
+        if removed is None:
+            raise ValueError(f"Unknown edit layer {op_id!r}")
+        remaining = [o for o in self.edit_journal if o.id != target]
+        self.set_edit_journal(remaining, strict=False)
+        return removed
+
+    def flatten_edit_layers(self) -> int:
+        """Merge active L1 edit layers cleanly into :attr:`base_unit_structure` and clear the layer stack."""
+        n = len(self.edit_journal)
+        if n == 0 or self.unit_structure is None:
+            return 0
+        merged = dict(self.unit_structure)
+        previous = self.unit_structure
+        self.base_unit_structure = merged
+        self.edit_journal = []
+        self.edit_diagnostics.clear()
+        self.orphaned_probes.clear()
+        self._edit_stack.clear()
+        self.mark_unsaved()
+        self._commit_unit(previous, None)
+        return n
 
     def mark_saved(self) -> None:
         self._saved_journal_snapshot = [op.to_dict() for op in self.edit_journal]
@@ -937,6 +1000,9 @@ class Document:
             "redo_edit": self.redo_edit,
             "clear_edit_journal": self.clear_edit_journal,
             "set_edit_journal": self.set_edit_journal,
+            "toggle_edit_layer": self.toggle_edit_layer,
+            "remove_edit_layer": self.remove_edit_layer,
+            "flatten_edit_layers": self.flatten_edit_layers,
         }
 
     @property

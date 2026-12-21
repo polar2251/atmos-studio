@@ -352,6 +352,9 @@ class ProjectControllerMixin:
                 self, "Open Project", f"Could not open {restore.path.name}:\n\nedit_journal: {exc}"
             )
             return False
+        for oid, msg in doc.edit_diagnostics.items():
+            if str(msg).startswith("error:"):
+                warnings.append(f"edit layer {oid}: {msg}")
         self._last_edit_summary = f"Restored {len(doc.edit_journal)} edit(s) from {restore.path.name}"
         self._last_edit_clash = 0
         self._refresh_after_edit(from_history=True)

@@ -611,11 +611,12 @@ def normalize_edit_params(kind: str, params: Mapping[str, Any] | None) -> dict[s
 
 @dataclass
 class EditOp:
-    """One recorded L1 edit (JSON form: ``{"id", "kind", "params"}``)."""
+    """One recorded L1 edit (JSON form: ``{"id", "kind", "params"}``, optional ``"enabled": false``)."""
 
     id: str
     kind: str
     params: dict[str, Any] = field(default_factory=dict)
+    enabled: bool = True
 
     def __post_init__(self) -> None:
         self.id = str(self.id or "").strip()
@@ -625,13 +626,17 @@ class EditOp:
         if self.kind not in EDIT_LINEAGE:
             raise ValueError(f"Unknown edit kind {self.kind!r}; expected one of {', '.join(EDIT_KINDS)}")
         self.params = normalize_edit_params(self.kind, self.params)
+        self.enabled = bool(self.enabled)
 
     @property
     def lineage(self) -> str:
         return EDIT_LINEAGE[self.kind]
 
     def to_dict(self) -> dict[str, Any]:
-        return {"id": self.id, "kind": self.kind, "params": _json_copy(self.params)}
+        out: dict[str, Any] = {"id": self.id, "kind": self.kind, "params": _json_copy(self.params)}
+        if not self.enabled:
+            out["enabled"] = False
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "EditOp":
@@ -640,7 +645,15 @@ class EditOp:
         params = data.get("params")
         if params is not None and not isinstance(params, Mapping):
             raise ValueError(f"Edit op {data.get('id')!r}: params must be a mapping")
-        return cls(id=str(data.get("id") or ""), kind=str(data.get("kind") or ""), params=dict(params or {}))
+        raw_enabled = data.get("enabled", True)
+        if not isinstance(raw_enabled, bool):
+            raise ValueError(f"Edit op {data.get('id')!r}: enabled must be a boolean, got {raw_enabled!r}")
+        return cls(
+            id=str(data.get("id") or ""),
+            kind=str(data.get("kind") or ""),
+            params=dict(params or {}),
+            enabled=raw_enabled,
+        )
 
 
 def _json_copy(value: Any) -> Any:
@@ -1506,7 +1519,7 @@ def apply_edit_op(
     edit = op if isinstance(op, EditOp) else EditOp.from_dict(op)
     before = _prepare(structure)
     outcome = _HANDLERS[edit.kind](before, dict(edit.params))
-    recorded = EditOp(id=edit.id, kind=edit.kind, params=outcome.params)
+    recorded = EditOp(id=edit.id, kind=edit.kind, params=outcome.params, enabled=edit.enabled)
     diagnostics = diagnose_edit(before, outcome.structure, scan=outcome.scan, head=outcome.head) if diagnose else None
     command = None
     if undoable:
@@ -1526,20 +1539,99 @@ def apply_edit_op(
     )
 
 
+def _reserved_uid_high_water(op: EditOp) -> int | None:
+    """Return the exclusive upper bound of uids reserved by ``op`` (if already allocated)."""
+    p = op.params
+    if op.kind == "add_atom" and p.get("uid") is not None:
+        return int(p["uid"]) + 1
+    if op.kind == "add_fragment" and p.get("first_uid") is not None:
+        return int(p["first_uid"]) + len(p.get("symbols") or [])
+    if op.kind == "cap_hydrogens" and p.get("first_uid") is not None:
+        return int(p["first_uid"]) + len(p.get("positions") or [])
+    if op.kind in ("make_supercell", "cleave_surface") and p.get("first_uid") is not None:
+        return int(p["first_uid"]) + 1
+    return None
+
+
+def _referenced_uids(op: EditOp) -> list[int]:
+    """Return all existing atom uids referenced by ``op``."""
+    p = op.params
+    if op.kind in ("delete_atoms", "substitute_element", "translate_atoms", "rotate_atoms", "set_fixed_atoms", "set_positions"):
+        return [int(u) for u in (p.get("uids") or [])]
+    if op.kind == "add_fragment" and p.get("replace_uid") is not None:
+        return [int(p["replace_uid"])]
+    if op.kind == "cap_hydrogens":
+        return [int(u) for u in (p.get("parent_uids") or [])]
+    return []
+
+
+def replay_edit_journal_with_diagnostics(
+    structure: Mapping[str, Any],
+    ops: Sequence[EditOp | Mapping[str, Any]],
+    *,
+    strict: bool = False,
+) -> tuple[dict[str, Any], list[EditOp], dict[str, str]]:
+    """Replay ``ops`` in order, skipping disabled layers and capturing per-op diagnostics.
+
+    Reserves uid ranges of disabled layers so new edits never collide on re-enable, and flags
+    downstream ops targeting shifted supercell/cleave copy uids as ``stale lineage`` errors.
+    """
+    current: dict[str, Any] = _prepare(structure)
+    recorded: list[EditOp] = []
+    diagnostics: dict[str, str] = {}
+    upstream_count_changed = False
+    drifted_uids: set[int] = set()
+
+    for op in edit_ops_from_dicts(list(ops)):
+        if not op.enabled:
+            recorded.append(op)
+            diagnostics[op.id] = "disabled"
+            if op.lineage != "1:1":
+                upstream_count_changed = True
+            hw = _reserved_uid_high_water(op)
+            if hw is not None and hw > int(current.get("next_uid", 0)):
+                current = dict(current)
+                current["next_uid"] = hw
+            continue
+
+        ref_uids = _referenced_uids(op)
+        if drifted_uids and any(u in drifted_uids for u in ref_uids):
+            msg = "stale lineage (upstream layer changed supercell/cleave atom numbering)"
+            if strict:
+                raise ValueError(f"edit {op.id} ({op.kind}): {msg}")
+            recorded.append(op)
+            diagnostics[op.id] = f"error: {msg}"
+            if op.lineage != "1:1":
+                upstream_count_changed = True
+            continue
+
+        try:
+            res = apply_edit_op(current, op, diagnose=False)
+        except ValueError as exc:
+            if strict:
+                raise ValueError(f"edit {op.id} ({op.kind}): {exc}") from exc
+            recorded.append(op)
+            diagnostics[op.id] = f"error: {exc}"
+            if op.lineage != "1:1":
+                upstream_count_changed = True
+            continue
+
+        if upstream_count_changed and op.kind in ("make_supercell", "cleave_surface") and op.params.get("first_uid") is not None:
+            first_u = int(op.params["first_uid"])
+            end_u = int(res.structure.get("next_uid", first_u))
+            drifted_uids.update(range(first_u, max(first_u, end_u)))
+        current = res.structure
+        recorded.append(res.op)
+        diagnostics[op.id] = "ok"
+    return current, recorded, diagnostics
+
+
 def replay_edit_journal(
     structure: Mapping[str, Any],
     ops: Sequence[EditOp | Mapping[str, Any]],
 ) -> tuple[dict[str, Any], list[EditOp]]:
-    """Apply ``ops`` in order without diagnostics; returns the edited structure and the recorded ops."""
-    current: dict[str, Any] = dict(structure)
-    recorded: list[EditOp] = []
-    for op in edit_ops_from_dicts(list(ops)):
-        try:
-            res = apply_edit_op(current, op, diagnose=False)
-        except ValueError as exc:
-            raise ValueError(f"edit {op.id} ({op.kind}): {exc}") from exc
-        current = res.structure
-        recorded.append(res.op)
+    """Apply enabled ``ops`` in order without diagnostics; returns the edited structure and recorded ops."""
+    current, recorded, _diags = replay_edit_journal_with_diagnostics(structure, ops, strict=True)
     return current, recorded
 
 
@@ -1896,14 +1988,19 @@ def export_journal_as_ase_script(
     *,
     source_path: str = "input.vasp",
     output_path: str = "prepared.vasp",
+    diagnostics: Mapping[str, str] | None = None,
 ) -> str:
     """Standalone Python (ASE + NumPy) that rebuilds the edited structure from ``source_path``.
 
-    The script reads the last frame of ``source_path`` (as ``ase.io.read`` does), replays the
-    journal with the same geometry kernels this module uses, writes ``fixed_axes`` back as
-    ``FixAtoms`` / ``FixScaled`` constraints and saves ``output_path`` (format from its extension).
+    Skips disabled layers and any layer marked with an ``"error:"`` replay diagnostic so the
+    exported script reproduces the active GUI structure cleanly.
     """
-    journal = edit_ops_from_dicts(list(ops))
+    diags = diagnostics or {}
+    journal = [
+        op
+        for op in edit_ops_from_dicts(list(ops))
+        if op.enabled and not str(diags.get(op.id, "")).startswith("error:")
+    ]
     kinds = {op.kind for op in journal}
     imports = [
         "from __future__ import annotations",

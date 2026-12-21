@@ -124,8 +124,12 @@ from atmos_studio.qt_gui.inspector_modules import (
     MAX_CUSTOM_DECKS,
     MODULE_BY_KEY,
     MODULE_CATALOG,
+    MODULE_TO_ROLE_INDEX,
     ModuleManagerPopover,
     PresetSpec,
+    ROLE_TABS,
+    ROLE_TAB_INDEX,
+    ROLE_TAB_KEYS,
     TOP_BAR_ADD_DECK_ID,
     TOP_BAR_DECK_IDS,
     TOP_BAR_VIEW_ID,
@@ -192,19 +196,40 @@ def _win_attr(name: str, default: Any) -> Any:
 
 N_WELCOME_FRAMES = 48
 
-# Inspector QTabWidget pages in fixed index order:
-# 0: View (core), 1: Custom Module Tab 1, 2: Custom Module Tab 2, 3: Temporary Visitor slot.
-PAGE_KEYS: tuple[str, ...] = ("view", "deck_1", "deck_2", "visitor")
+# Fixed 4-role inspector QTabWidget pages in order:
+# 0: Scene, 1: Pipeline, 2: Build, 3: Analyze.
+PAGE_KEYS: tuple[str, ...] = ROLE_TAB_KEYS
 LENS_KEYS: tuple[str, ...] = PAGE_KEYS
 TAB_KEYS: tuple[str, ...] = PAGE_KEYS
-TOP_BAR_TAB_KEYS: tuple[str, ...] = ("view",)
-# The Studio Agent is an independent panel, not an inspector page; tab-style requests for it open that panel.
+TOP_BAR_TAB_KEYS: tuple[str, ...] = PAGE_KEYS
+# The Studio Agent is an independent floating window, not an inspector page; tab-style requests open that window.
 AGENT_PANEL_KEY = "agent"
 TAB_KEY_ALIASES: dict[str, str] = {
-    "display": "view",
-    "appearance": "view",
-    "dev": "view",
-    "examples": "view",
+    "view": "scene",
+    "display": "scene",
+    "appearance": "scene",
+    "studio": "scene",
+    "render": "scene",
+    "lighting": "scene",
+    "camera": "scene",
+    "dev": "scene",
+    "examples": "scene",
+    "deck_1": "pipeline",
+    "deck_2": "build",
+    "visitor": "analyze",
+    "structure": "build",
+    "structure_edit": "build",
+    "mol_builder": "build",
+    "build_ops": "build",
+    "slab": "build",
+    "pipeline_properties": "pipeline",
+    "layers": "pipeline",
+    "modifiers": "pipeline",
+    "crystallography": "analyze",
+    "topology": "analyze",
+    "volumetric": "analyze",
+    "analysis": "analyze",
+    "analysis_plots": "analyze",
     "ai": AGENT_PANEL_KEY,
     "assist": AGENT_PANEL_KEY,
 }
@@ -348,18 +373,18 @@ class StudioAgentWindow(QFrame):
 
 
 def normalize_tab_key(name: Any) -> str:
-    """Map a page key, legacy alias, or page index to a ``PAGE_KEYS`` entry (fallback ``"view"``).
+    """Map a role key, legacy alias, or page index to a ``PAGE_KEYS`` entry (fallback ``"scene"``).
 
     Agent requests (``"agent"``, ``"ai"``, ``"assist"``) return ``AGENT_PANEL_KEY`` because the
-    Studio Agent lives in its own panel rather than on an inspector page.
+    Studio Agent lives in its own floating window rather than on an inspector page.
     """
     if isinstance(name, int) and not isinstance(name, bool):
-        return PAGE_KEYS[name] if 0 <= name < len(PAGE_KEYS) else "view"
+        return PAGE_KEYS[name] if 0 <= name < len(PAGE_KEYS) else "scene"
     key = str(name or "").strip().lower()
     key = TAB_KEY_ALIASES.get(key, key)
     if key == AGENT_PANEL_KEY or key in PAGE_KEYS:
         return key
-    return "view"
+    return "scene"
 
 
 _PAIR_CUTOFF_RE = re.compile(r"^\s*([A-Za-z]{1,3})\s*-\s*([A-Za-z]{1,3})\s*:\s*(.+?)\s*$")
@@ -2844,27 +2869,27 @@ class UiBuildersMixin:
 
         tb_layout.addStretch(1)
 
-        # Centered modular inspector switcher (View + 0..2 custom module tabs + '+' + preset manager)
+        # Centered 4-role inspector switcher: Scene | Pipeline | Build | Analyze
         self._inspector_layout = InspectorLayoutState()
         self._custom_inspector_presets: list[PresetSpec] = []
         self._visitor_module: str | None = None
         self._module_manager_popover: ModuleManagerPopover | None = None
         self.top_mode_bar = TopModeBar(
-            [(TOP_BAR_VIEW_ID, "View", "Core representation, overlays, boundary & quick selection")],
+            [(idx, title, tip) for idx, (_k, title, tip, _mods) in enumerate(ROLE_TABS)],
             tb,
         )
         self.top_mode_bar.mode_clicked.connect(self._on_nav_mode_clicked)
         self.top_mode_bar.context_menu_requested.connect(self._on_top_mode_context_menu)
         tb_layout.addWidget(self.top_mode_bar)
 
+        # Retained hidden for backward compatibility; all modules live directly inside the 4 fixed role tabs.
         self.btn_inspector_presets = VectorIconButton(
             "modules",
-            "Inspector module tabs & workspace presets",
+            "Inspector role tabs",
             size=30,
             parent=tb,
         )
-        self.btn_inspector_presets.clicked.connect(self._show_module_manager_popover)
-        tb_layout.addWidget(self.btn_inspector_presets)
+        self.btn_inspector_presets.hide()
 
         tb_layout.addStretch(1)
 
@@ -3377,9 +3402,25 @@ class UiBuildersMixin:
         self.lammps_row_widget.hide()
         sb_layout.addWidget(self.lammps_row_widget)
 
-        # Stacked inspector pages (QTabWidget with hidden tabBar — driven by the centered TopModeBar).
-        # Fixed 4-page layout: 0 = View (core), 1 = Deck 1, 2 = Deck 2, 3 = temporary Visitor slot.
-        # All 9 optional modules are built once inside a hidden parking widget and reparented on demand.
+        # OVITO-style Inspector Quick Filter (filters collapsible sections & offers 1-click cross-tab jump)
+        self.entry_inspector_filter = QLineEdit(self.sidebar)
+        self.entry_inspector_filter.setPlaceholderText("Filter tools (e.g. slab, msd, poly, bokeh)...")
+        self.entry_inspector_filter.setClearButtonEnabled(True)
+        self.entry_inspector_filter.setProperty("compact", "true")
+        self.entry_inspector_filter.setToolTip("Filter collapsible sections in the active tab or jump to matching tabs")
+        self.entry_inspector_filter.textChanged.connect(self._on_inspector_filter_changed)
+        sb_layout.addWidget(self.entry_inspector_filter)
+
+        self.btn_inspector_filter_jump = QPushButton("", self.sidebar)
+        self.btn_inspector_filter_jump.setProperty("ghost", "true")
+        self.btn_inspector_filter_jump.setProperty("compact", "true")
+        self.btn_inspector_filter_jump.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_inspector_filter_jump.clicked.connect(self._on_inspector_filter_jump)
+        self.btn_inspector_filter_jump.hide()
+        self._inspector_filter_jump_target: tuple[int, CollapsibleSection | None] | None = None
+        sb_layout.addWidget(self.btn_inspector_filter_jump)
+
+        # Stacked 4-role inspector pages (hidden tabBar — driven by centered TopModeBar: Scene | Pipeline | Build | Analyze).
         self._module_parking = QWidget(self.sidebar)
         self._module_parking.hide()
         self._module_parking_layout = QVBoxLayout(self._module_parking)
@@ -3389,30 +3430,50 @@ class UiBuildersMixin:
         self.tabs = QTabWidget()
         self.view_scroll = self._build_view_page()
         self._module_widgets = self._build_all_inspector_modules()
-        for mod_widget in self._module_widgets.values():
-            mod_widget.hide()
-            self._module_parking_layout.addWidget(mod_widget)
 
-        self.deck_scrolls: list[QScrollArea] = []
-        self._deck_inners: list[QWidget] = []
-        self._deck_layouts: list[QVBoxLayout] = []
-        self._deck_empty_hints: list[QLabel] = []
-        for d_idx in range(MAX_CUSTOM_DECKS):
-            scroll, inner, d_lay, hint = self._build_deck_page(d_idx)
-            self.deck_scrolls.append(scroll)
-            self._deck_inners.append(inner)
-            self._deck_layouts.append(d_lay)
-            self._deck_empty_hints.append(hint)
+        # Mount all modules directly into their 4 fixed role pages (OVITO vertical collapsible sections).
+        scene_lay = self.view_scroll.widget().layout()
+        if isinstance(scene_lay, QVBoxLayout):
+            insert_at = max(0, scene_lay.count() - 1)  # before trailing stretch
+            for mod_key in ROLE_TABS[0][3]:
+                w = self._module_widgets.get(mod_key)
+                if w is not None:
+                    scene_lay.insertWidget(insert_at, w)
+                    w.show()
+                    insert_at += 1
 
-        self.visitor_scroll, self._visitor_inner, self._visitor_layout, self._visitor_header = self._build_visitor_page()
+        def _make_role_page(mod_keys: tuple[str, ...]) -> QScrollArea:
+            inner = QWidget()
+            lay = QVBoxLayout(inner)
+            lay.setContentsMargins(0, 2, 4, 8)
+            lay.setSpacing(8)
+            for mk in mod_keys:
+                mw = self._module_widgets.get(mk)
+                if mw is not None:
+                    lay.addWidget(mw)
+                    mw.show()
+            lay.addStretch(1)
+            return self._wrap_scroll(inner)
 
-        self.tabs.addTab(self.view_scroll, "View")
-        for d_idx, d_scroll in enumerate(self.deck_scrolls):
-            self.tabs.addTab(d_scroll, f"Module {d_idx + 1}")
-        self.tabs.addTab(self.visitor_scroll, "Temporary")
+        self.pipeline_scroll = _make_role_page(ROLE_TABS[1][3])
+        self.build_scroll = _make_role_page(ROLE_TABS[2][3])
+        self.analyze_scroll = _make_role_page(ROLE_TABS[3][3])
+        self.role_scrolls: list[QScrollArea] = [
+            self.view_scroll,
+            self.pipeline_scroll,
+            self.build_scroll,
+            self.analyze_scroll,
+        ]
+        # Compatibility aliases
+        self.deck_scrolls: list[QScrollArea] = [self.pipeline_scroll, self.build_scroll, self.analyze_scroll]
+        self.visitor_scroll = self.analyze_scroll
+
+        for scroll, (_key, title, _tip, _mods) in zip(self.role_scrolls, ROLE_TABS):
+            self.tabs.addTab(scroll, title)
         self._examples_tab_idx = -1
         self.tabs.tabBar().hide()
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
+        self.tabs.currentChanged.connect(lambda _i: self._on_inspector_filter_changed(self.entry_inspector_filter.text()))
         sb_layout.addWidget(self.tabs, 1)
         self._apply_inspector_layout(persist=False)
 
@@ -4234,7 +4295,7 @@ class UiBuildersMixin:
             self._toggling_inspector = False
 
     def tab_index(self, key: Any) -> int:
-        """Return the ``QTabWidget`` page index of a page key, module key, or legacy alias.
+        """Return the fixed 4-role ``QTabWidget`` page index (0..3) for a role key, module key, or legacy alias.
 
         The Studio Agent has no inspector page, so agent aliases resolve to ``-1``.
         """
@@ -4243,40 +4304,32 @@ class UiBuildersMixin:
         raw = str(key or "").strip().lower()
         if TAB_KEY_ALIASES.get(raw, raw) == AGENT_PANEL_KEY:
             return -1
-        if raw in PAGE_KEYS:
-            return PAGE_KEYS.index(raw)
+        if raw in ROLE_TAB_INDEX:
+            return ROLE_TAB_INDEX[raw]
         mod = resolve_feature_module(raw)
-        if mod == "view":
-            return TOP_BAR_VIEW_ID
-        state = getattr(self, "_inspector_layout", None)
-        if state is not None:
-            d_idx = state.deck_index_of(mod)
-            if d_idx is not None:
-                return TOP_BAR_DECK_IDS[d_idx]
-        if getattr(self, "_visitor_module", None) == mod:
-            return TOP_BAR_VISITOR_ID
-        return TOP_BAR_VIEW_ID
+        if mod in MODULE_TO_ROLE_INDEX:
+            return MODULE_TO_ROLE_INDEX[mod]
+        mapped = TAB_KEY_ALIASES.get(raw, "")
+        if mapped in ROLE_TAB_INDEX:
+            return ROLE_TAB_INDEX[mapped]
+        return 0
 
     def active_tab_key(self) -> str:
-        """Return the active ``PAGE_KEYS`` entry (``view``, ``deck_1``, ``deck_2``, or ``visitor``)."""
+        """Return the active role tab key (``scene``, ``pipeline``, ``build``, or ``analyze``)."""
         if not hasattr(self, "tabs"):
-            return "view"
+            return "scene"
         return normalize_tab_key(self.tabs.currentIndex())
 
     def is_module_visible(self, module_key: str) -> bool:
-        """True when *module_key* (or ``'view'``) sits on the currently selected inspector page."""
+        """True when *module_key* lives on the currently selected role tab."""
         if not hasattr(self, "tabs"):
             return False
         cur = self.tabs.currentIndex()
-        mod = resolve_feature_module(module_key)
-        if mod == "view":
-            return cur == TOP_BAR_VIEW_ID
-        state = getattr(self, "_inspector_layout", None)
-        if state is not None and cur in TOP_BAR_DECK_IDS:
-            d_idx = TOP_BAR_DECK_IDS.index(cur)
-            if d_idx < len(state.decks) and mod in state.decks[d_idx].modules:
-                return True
-        return cur == TOP_BAR_VISITOR_ID and getattr(self, "_visitor_module", None) == mod
+        raw = str(module_key or "").strip().lower()
+        if raw in ROLE_TAB_INDEX:
+            return cur == ROLE_TAB_INDEX[raw]
+        mod = resolve_feature_module(raw)
+        return cur == MODULE_TO_ROLE_INDEX.get(mod, 0)
 
     def is_tab_active(self, key: str) -> bool:
         """True when *key* names the active page/module, or (for agent aliases) when Agent is open."""
@@ -4316,57 +4369,153 @@ class UiBuildersMixin:
         self.switch_tab(tab)
 
     def _on_top_mode_context_menu(self, seg_id: int, global_pos: Any) -> None:
-        """Right-click menu on custom deck tabs or the temporary Visitor tab."""
-        if seg_id in TOP_BAR_DECK_IDS:
-            deck_idx = TOP_BAR_DECK_IDS.index(seg_id)
-            if deck_idx >= len(self._inspector_layout.decks):
-                return
-            menu = QMenu(self)
-            menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-            deck = self._inspector_layout.decks[deck_idx]
-            menu.addAction("Rename Tab…", lambda i=deck_idx: self._prompt_rename_deck(i))
-            add_sub = menu.addMenu("Add Module")
-            unmounted, elsewhere = module_choices_for_deck(self._inspector_layout, deck_idx)
-            for spec in unmounted:
-                add_sub.addAction(
-                    spec.title.replace("&", "&&"),
-                    lambda i=deck_idx, k=spec.key: self.add_inspector_module(i, k),
-                )
-            if elsewhere:
-                if unmounted:
-                    add_sub.addSeparator()
-                for spec, owner_name in elsewhere:
-                    add_sub.addAction(
-                        f"{spec.title} (move from {owner_name})".replace("&", "&&"),
-                        lambda i=deck_idx, k=spec.key: self.add_inspector_module(i, k),
-                    )
-            menu.addSeparator()
-            menu.addAction("Manage Modules && Presets…", self._show_module_manager_popover)
-            menu.addAction(
-                f"Close '{deck.name}' Tab".replace("&", "&&"),
-                lambda i=deck_idx: self.remove_inspector_deck(i),
-            )
-            menu.exec(global_pos)
-        elif seg_id == TOP_BAR_VISITOR_ID and self._visitor_module is not None:
-            menu = QMenu(self)
-            menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-            for d_idx, deck in enumerate(self._inspector_layout.decks):
-                menu.addAction(
-                    f"Pin to {deck.name}".replace("&", "&&"),
-                    lambda i=d_idx: self.pin_visitor_module(i),
-                )
-            if self._inspector_layout.can_add_deck():
-                menu.addAction("+ Pin as New Tab", lambda: self.pin_visitor_module(-1))
-            menu.addSeparator()
-            menu.addAction("Close Temporary Tab", self.close_visitor_module)
-            menu.exec(global_pos)
-        elif seg_id == TOP_BAR_VIEW_ID:
-            menu = QMenu(self)
-            menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-            menu.addAction("Manage Modules && Presets…", self._show_module_manager_popover)
-            menu.exec(global_pos)
+        """Right-click menu on role tabs: quick expand/collapse all sections in the active tab."""
+        if not (0 <= seg_id < len(ROLE_TABS)):
+            return
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        menu.addAction("Expand All Sections in Tab", lambda idx=seg_id: self._set_role_tab_sections_expanded(idx, True))
+        menu.addAction("Collapse All Sections in Tab", lambda idx=seg_id: self._set_role_tab_sections_expanded(idx, False))
+        menu.exec(global_pos)
 
-    # ---- Modular Inspector Layout & Presets ----
+    def _set_role_tab_sections_expanded(self, role_idx: int, expanded: bool) -> None:
+        if not hasattr(self, "role_scrolls") or not (0 <= role_idx < len(self.role_scrolls)):
+            return
+        root = self.role_scrolls[role_idx].widget()
+        if root is None:
+            return
+        for sec in root.findChildren(CollapsibleSection):
+            if sec.header_btn.isHidden():
+                continue
+            sec.set_expanded(expanded, animate=False)
+
+    @staticmethod
+    def _plain_filter_text(raw: str) -> str:
+        clean = re.sub(r"<[^>]+>", " ", str(raw or ""))
+        return clean.lstrip("▸▾• ").replace("&&", "&").strip().lower()
+
+    def _section_title_matches(self, sec: CollapsibleSection, query: str) -> bool:
+        return query in self._plain_filter_text(sec._title)
+
+    def _section_matches_query(self, sec: CollapsibleSection, query: str) -> bool:
+        if self._section_title_matches(sec, query):
+            return True
+        for lbl in sec.findChildren(QLabel):
+            if query in self._plain_filter_text(lbl.text()):
+                return True
+        for btn in sec.findChildren(QPushButton):
+            if btn is sec.header_btn:
+                continue
+            if query in self._plain_filter_text(btn.text()):
+                return True
+        return False
+
+    def _on_inspector_filter_changed(self, text: str) -> None:
+        if not hasattr(self, "role_scrolls") or not hasattr(self, "tabs"):
+            return
+        query = str(text or "").strip().lower()
+        cur_idx = self.tabs.currentIndex()
+        self._inspector_filter_jump_target = None
+        jump_btn = getattr(self, "btn_inspector_filter_jump", None)
+        saved_vis: dict[int, tuple[CollapsibleSection, bool]] | None = getattr(self, "_filter_saved_vis", None)
+
+        if not query:
+            if saved_vis is not None:
+                for sec, was_vis in saved_vis.values():
+                    try:
+                        sec.setVisible(was_vis)
+                    except RuntimeError:
+                        pass
+                self._filter_saved_vis = None
+            if jump_btn is not None:
+                jump_btn.hide()
+            return
+
+        if saved_vis is None:
+            saved_vis = {}
+            for scroll in self.role_scrolls:
+                root = scroll.widget()
+                if root is None:
+                    continue
+                for sec in root.findChildren(CollapsibleSection):
+                    saved_vis[id(sec)] = (sec, not sec.isHidden())
+            self._filter_saved_vis = saved_vis
+
+        matched_here = 0
+        for idx, scroll in enumerate(self.role_scrolls):
+            root = scroll.widget()
+            if root is None:
+                continue
+            secs = [s for s in root.findChildren(CollapsibleSection) if not s.header_btn.isHidden()]
+            keep_ids: set[int] = set()
+            for sec in secs:
+                if self._section_title_matches(sec, query):
+                    keep_ids.add(id(sec))
+                    for desc in sec.findChildren(CollapsibleSection):
+                        keep_ids.add(id(desc))
+                elif self._section_matches_query(sec, query):
+                    keep_ids.add(id(sec))
+                else:
+                    continue
+                # Keep ancestor sections visible whenever a nested section matches
+                p = sec.parentWidget()
+                while p is not None and p is not root:
+                    if isinstance(p, CollapsibleSection):
+                        keep_ids.add(id(p))
+                    p = p.parentWidget()
+            for sec in secs:
+                hit = id(sec) in keep_ids
+                sec.setVisible(hit)
+                if hit and idx == cur_idx:
+                    matched_here += 1
+
+        if jump_btn is None:
+            return
+        if matched_here > 0:
+            jump_btn.hide()
+            return
+        # Search other role tabs, preferring section title matches before child control matches
+        fallback_match: tuple[int, CollapsibleSection] | None = None
+        for idx, scroll in enumerate(self.role_scrolls):
+            if idx == cur_idx:
+                continue
+            root = scroll.widget()
+            if root is None:
+                continue
+            for sec in root.findChildren(CollapsibleSection):
+                if sec.header_btn.isHidden():
+                    continue
+                if self._section_title_matches(sec, query):
+                    tab_title = ROLE_TABS[idx][1]
+                    sec_title = sec._title
+                    self._inspector_filter_jump_target = (idx, sec)
+                    jump_btn.setText(f"Match in {tab_title}: {sec_title} →".replace("&", "&&"))
+                    jump_btn.show()
+                    return
+                if fallback_match is None and self._section_matches_query(sec, query):
+                    fallback_match = (idx, sec)
+        if fallback_match is not None:
+            idx, sec = fallback_match
+            tab_title = ROLE_TABS[idx][1]
+            sec_title = sec._title
+            self._inspector_filter_jump_target = (idx, sec)
+            jump_btn.setText(f"Match in {tab_title}: {sec_title} →".replace("&", "&&"))
+            jump_btn.show()
+            return
+        jump_btn.hide()
+
+    def _on_inspector_filter_jump(self) -> None:
+        target = getattr(self, "_inspector_filter_jump_target", None)
+        if target is None:
+            return
+        role_idx, sec = target
+        self.tabs.setCurrentIndex(role_idx)
+        if sec is not None:
+            sec.set_expanded(True, animate=False)
+            self.role_scrolls[role_idx].ensureWidgetVisible(sec)
+        self._sync_top_nav_pills()
+
+    # ---- Fixed 4-Role Inspector Sync ----
 
     def _restore_inspector_layout_settings(self, qs: Any) -> None:
         self._custom_inspector_presets = load_custom_presets(qs)
@@ -4379,93 +4528,14 @@ class UiBuildersMixin:
         if hasattr(self, "_custom_inspector_presets"):
             save_custom_presets(qs, self._custom_inspector_presets)
 
-    def _clear_layout_widgets_to_parking(self, layout: QVBoxLayout, *, keep: set[QWidget]) -> None:
-        for idx in range(layout.count() - 1, -1, -1):
-            item = layout.itemAt(idx)
-            w = item.widget() if item is not None else None
-            if w is not None and w not in keep:
-                layout.takeAt(idx)
-                w.hide()
-                self._module_parking_layout.addWidget(w)
-
     def _apply_inspector_layout(self, *, persist: bool = True) -> None:
-        if not hasattr(self, "_module_widgets") or not hasattr(self, "tabs"):
+        if not hasattr(self, "tabs"):
             return
-        state = self._inspector_layout
-        # 1. Return all mountable modules to the hidden parking widget (never setParent(None)).
-        for d_idx, d_lay in enumerate(self._deck_layouts):
-            keep_set = {self._deck_empty_hints[d_idx], self._deck_footers[d_idx]}
-            self._clear_layout_widgets_to_parking(d_lay, keep=keep_set)
-        self._clear_layout_widgets_to_parking(self._visitor_layout, keep={self._visitor_header})
-
-        # 2. Mount modules into active custom decks (0..2).
-        for d_idx in range(MAX_CUSTOM_DECKS):
-            d_lay = self._deck_layouts[d_idx]
-            hint = self._deck_empty_hints[d_idx]
-            if d_idx < len(state.decks):
-                deck = state.decks[d_idx]
-                self.tabs.setTabText(TOP_BAR_DECK_IDS[d_idx], deck.name)
-                insert_pos = 0
-                for mod_key in deck.modules:
-                    w = self._module_widgets.get(mod_key)
-                    if w is not None:
-                        self._module_parking_layout.removeWidget(w)
-                        d_lay.insertWidget(insert_pos, w)
-                        w.show()
-                        insert_pos += 1
-                hint.setVisible(insert_pos == 0)
-            else:
-                self.tabs.setTabText(TOP_BAR_DECK_IDS[d_idx], f"Module {d_idx + 1}")
-                hint.setVisible(True)
-            self._deck_inners[d_idx].adjustSize()
-
-        # 3. Visitor slot: clear automatically if now mounted in a real deck.
-        if self._visitor_module is not None and state.deck_index_of(self._visitor_module) is not None:
-            self._visitor_module = None
-        if self._visitor_module is not None:
-            spec = MODULE_BY_KEY.get(self._visitor_module)
-            w = self._module_widgets.get(self._visitor_module)
-            if spec is not None and w is not None:
-                self._module_parking_layout.removeWidget(w)
-                self._visitor_layout.insertWidget(1, w)
-                w.show()
-                self._visitor_header.configure(
-                    spec.title,
-                    [d.name for d in state.decks],
-                    state.can_add_deck(),
-                )
-                self.tabs.setTabText(TOP_BAR_VISITOR_ID, spec.title)
-                self._visitor_inner.adjustSize()
-            else:
-                self._visitor_module = None
-
-        # 4. Sync TopModeBar segments: [ View | Deck 1 | Deck 2 | (Visitor) | + ]
-        nav_items: list[tuple[int, str, str]] = [
-            (TOP_BAR_VIEW_ID, "View", "Core representation, overlays, boundary & quick selection"),
-        ]
-        for d_idx, deck in enumerate(state.decks):
-            mod_names = ", ".join(MODULE_BY_KEY[m].title for m in deck.modules if m in MODULE_BY_KEY) or "Empty module tab"
-            nav_items.append((TOP_BAR_DECK_IDS[d_idx], deck.name, f"{deck.name}: {mod_names} (right-click to edit)"))
-        ghost_ids: set[int] = set()
-        if self._visitor_module is not None and self._visitor_module in MODULE_BY_KEY:
-            v_spec = MODULE_BY_KEY[self._visitor_module]
-            nav_items.append((TOP_BAR_VISITOR_ID, v_spec.title, f"Temporary · {v_spec.title} (click Pin or × to close)"))
-            ghost_ids.add(TOP_BAR_VISITOR_ID)
-        action_ids: set[int] = set()
-        if state.can_add_deck():
-            nav_items.append((TOP_BAR_ADD_DECK_ID, "+", "Add a custom module tab (up to 2)"))
-            action_ids.add(TOP_BAR_ADD_DECK_ID)
+        nav_items = [(idx, title, tip) for idx, (_k, title, tip, _mods) in enumerate(ROLE_TABS)]
         if hasattr(self, "top_mode_bar"):
-            self.top_mode_bar.set_items(nav_items, ghost_ids=ghost_ids, action_ids=action_ids)
-
-        # 5. Keep current page valid (never stay on a removed deck or closed visitor).
-        cur = self.tabs.currentIndex()
-        valid_pages = {TOP_BAR_VIEW_ID} | {TOP_BAR_DECK_IDS[i] for i in range(len(state.decks))}
-        if self._visitor_module is not None:
-            valid_pages.add(TOP_BAR_VISITOR_ID)
-        if cur not in valid_pages:
-            self.tabs.setCurrentIndex(TOP_BAR_VIEW_ID)
-
+            self.top_mode_bar.set_items(nav_items)
+        if not (0 <= self.tabs.currentIndex() < len(ROLE_TABS)):
+            self.tabs.setCurrentIndex(0)
         self._sync_top_nav_pills()
         self._sync_bottom_pills()
         if self.is_module_visible("structure_edit") and getattr(self, "_structure_cache", None) is not None and hasattr(self, "_refresh_atom_list"):
@@ -4605,27 +4675,28 @@ class UiBuildersMixin:
         return ok
 
     def reveal_module(self, module_key: str, *, section: QWidget | None = None) -> QScrollArea | None:
-        """Open the inspector on *module_key*, mounting it in the temporary Visitor slot if unmounted."""
-        mod = resolve_feature_module(module_key)
+        """Open the inspector on the fixed role tab owning *module_key* and scroll to *section*."""
+        raw = str(module_key or "").strip().lower()
+        if raw in ROLE_TAB_INDEX:
+            role_idx = ROLE_TAB_INDEX[raw]
+            mod = raw
+        else:
+            mod = resolve_feature_module(raw)
+            role_idx = MODULE_TO_ROLE_INDEX.get(mod, 0)
         if not self._inspector_open and hasattr(self, "toggle_inspector"):
             self.toggle_inspector(True, animate=False)
-        if mod == "view":
-            self.tabs.setCurrentIndex(TOP_BAR_VIEW_ID)
-            target_scroll = self.view_scroll
-            target_widget = section
-        else:
-            d_idx = self._inspector_layout.deck_index_of(mod)
-            if d_idx is not None:
-                self.tabs.setCurrentIndex(TOP_BAR_DECK_IDS[d_idx])
-                target_scroll = self.deck_scrolls[d_idx]
-            else:
-                self._visitor_module = mod
-                self._apply_inspector_layout(persist=False)
-                self.tabs.setCurrentIndex(TOP_BAR_VISITOR_ID)
-                target_scroll = self.visitor_scroll
-            target_widget = section or self._module_widgets.get(mod)
+        if hasattr(self, "entry_inspector_filter") and self.entry_inspector_filter.text():
+            self.entry_inspector_filter.clear()
+        self.tabs.setCurrentIndex(role_idx)
+        target_scroll = self.role_scrolls[role_idx]
+        target_widget = section or self._module_widgets.get(mod)
         if section is not None and hasattr(section, "set_expanded"):
             section.set_expanded(True, animate=False)
+            parent = section.parentWidget()
+            while parent is not None and parent is not target_scroll:
+                if isinstance(parent, CollapsibleSection) and not parent.is_expanded():
+                    parent.set_expanded(True, animate=False)
+                parent = parent.parentWidget()
         if target_widget is not None:
             if target_scroll.widget() is not None and target_scroll.widget().layout() is not None:
                 target_scroll.widget().layout().activate()
@@ -4953,6 +5024,7 @@ class UiBuildersMixin:
         inner.setObjectName("TabScrollContent")
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.viewport().setObjectName("TabScrollViewport")
         scroll.setWidget(inner)
@@ -5129,6 +5201,21 @@ class UiBuildersMixin:
         ):
             chk.toggled.connect(self._on_overlay_toggle_changed)
 
+        for chk in (
+            self.chk_show_atoms,
+            self.chk_show_cell,
+            self.chk_cell_vectors,
+            self.chk_polyhedra,
+            self.chk_hbonds,
+            self.chk_show_axes,
+            self.chk_scale_bar,
+            self.chk_show_legend,
+            self.chk_labels,
+        ):
+            chk.setMinimumWidth(0)
+            chk.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        comp_grid.setColumnStretch(0, 1)
+        comp_grid.setColumnStretch(1, 1)
         comp_grid.addWidget(self.chk_show_atoms, 0, 0)
         comp_grid.addWidget(self.chk_show_cell, 0, 1)
         comp_grid.addWidget(self.chk_cell_vectors, 1, 0)
@@ -5191,10 +5278,13 @@ class UiBuildersMixin:
         l_topo.addWidget(self._reg_scale(self._build_polyhedra_inspector_section()))
         modules["topology_polyhedra"] = m_topo
 
-        # 3. Structure Edit
+        # 3. Structure Edit (expanded wrapper exposing OVITO collapsible sub-sections directly inside Build tab)
         m_edit, l_edit = self._make_module_container("structure_edit")
-        self.sec_build_ops = self._reg_scale(CollapsibleSection("Build Operations", expanded=False))
-        self.sec_build_ops.setToolTip("Destructive structure edits (journaled, undoable, saved and exported)")
+        self.sec_build_ops = self._reg_scale(CollapsibleSection("Build Operations", expanded=True))
+        self.sec_build_ops.header_btn.hide()
+        self.sec_build_ops.body.setObjectName("CardGroup")
+        self.sec_build_ops.body_layout.setContentsMargins(0, 0, 0, 0)
+        self.sec_build_ops.setToolTip("Structure edits (journaled as non-destructive L1 layers, undoable, saved and exported)")
         self.sec_build_ops.body_layout.addWidget(self._build_operations_panel())
         l_edit.addWidget(self.sec_build_ops)
         l_edit.addWidget(self._build_coordinates_section())
@@ -6329,16 +6419,19 @@ class UiBuildersMixin:
         """Studio & Render module: key light, depth fog, camera shots, bokeh, backdrop & Cycles export."""
         inner, lay = self._make_module_container("studio_render")
 
-        # ---- Key Light Hemisphere (Camera-space GL + Cycles AtomicSun) ----
+        # ---- 1. Key Light & Depth Fog ----
+        self.sec_key_light = self._reg_scale(CollapsibleSection("Lighting & Key Light", expanded=False))
+        kl_lay = self.sec_key_light.body_layout
         kl_hdr_row = QHBoxLayout()
-        kl_hdr_row.addWidget(self._reg_scale(SectionHeader("Key Light")))
+        kl_hdr_row.addWidget(QLabel("Key Light"))
         kl_hdr_row.addStretch(1)
         self.btn_key_light_reset = QPushButton("Reset")
         self.btn_key_light_reset.setProperty("ghost", "true")
+        self.btn_key_light_reset.setProperty("compact", "true")
         self.btn_key_light_reset.setToolTip("Reset key light to default style lighting")
         self.btn_key_light_reset.clicked.connect(self._on_key_light_reset)
         kl_hdr_row.addWidget(self.btn_key_light_reset)
-        lay.addLayout(kl_hdr_row)
+        kl_lay.addLayout(kl_hdr_row)
 
         self.key_light_hemisphere = KeyLightHemisphereWidget(
             azimuth_deg=DEFAULT_KEY_LIGHT_AZIMUTH,
@@ -6347,7 +6440,7 @@ class UiBuildersMixin:
         self.key_light_hemisphere.light_changed.connect(self._on_key_light_dragged)
         self.key_light_hemisphere.light_committed.connect(self._on_key_light_committed)
         self.key_light_hemisphere.reset_requested.connect(self._on_key_light_reset)
-        lay.addWidget(self.key_light_hemisphere)
+        kl_lay.addWidget(self.key_light_hemisphere)
 
         self.key_light_readout = AngleReadoutCard(
             azimuth_deg=DEFAULT_KEY_LIGHT_AZIMUTH,
@@ -6359,17 +6452,17 @@ class UiBuildersMixin:
         self.spin_key_elevation.valueChanged.connect(self._on_key_light_spin_changed)
         self.spin_key_azimuth.valueCommitted.connect(self._on_key_light_spin_committed)
         self.spin_key_elevation.valueCommitted.connect(self._on_key_light_spin_committed)
-        lay.addWidget(self.key_light_readout)
+        kl_lay.addWidget(self.key_light_readout)
 
         self.chk_depth_fog = self._reg_scale(ToggleSwitch("Depth Fog"))
         self.chk_depth_fog.setToolTip("Atmospheric depth fog fade in OpenGL 3D viewport")
         self.chk_depth_fog.toggled.connect(self._on_overlay_toggle_changed)
-        lay.addWidget(self.chk_depth_fog)
+        kl_lay.addWidget(self.chk_depth_fog)
+        lay.addWidget(self.sec_key_light)
 
-        lay.addWidget(HairlineDivider())
-
-        # ---- Camera Optics & Saved Shots ----
-        lay.addWidget(self._reg_scale(SectionHeader("Camera & Saved Shots")))
+        # ---- 2. Camera & Saved Shots ----
+        self.sec_camera_shots = self._reg_scale(CollapsibleSection("Camera & Saved Shots", expanded=False))
+        cam_lay = self.sec_camera_shots.body_layout
         p_grid = QGridLayout()
         p_grid.setSpacing(4)
         presets = [
@@ -6387,7 +6480,7 @@ class UiBuildersMixin:
             b.setProperty("preset", "true")
             b.clicked.connect(lambda _ch=False, k=key: self._pick_view_preset(k))
             p_grid.addWidget(b, r, c)
-        lay.addLayout(p_grid)
+        cam_lay.addLayout(p_grid)
 
         bm_row = QHBoxLayout()
         bm_row.setSpacing(4)
@@ -6399,11 +6492,10 @@ class UiBuildersMixin:
             bb.clicked.connect(lambda _ch=False, s=slot: self._on_camera_bookmark_clicked(s))
             bm_row.addWidget(bb, 1)
             self.btn_cam_bookmarks[slot] = bb
-        lay.addLayout(bm_row)
+        cam_lay.addLayout(bm_row)
+        lay.addWidget(self.sec_camera_shots)
 
-        lay.addWidget(HairlineDivider())
-
-        # ---- Depth of Field (Bokeh) ----
+        # ---- 3. Depth of Field (Bokeh) ----
         self.sec_bokeh = self._reg_scale(CollapsibleSection("Bokeh (Depth of Field)", expanded=False))
         self.chk_dof = self._reg_scale(ToggleSwitch("Enable Bokeh (DOF)"))
         self.chk_dof.setChecked(False)
@@ -6468,13 +6560,15 @@ class UiBuildersMixin:
         self.sec_bokeh.body_layout.addLayout(df_blur_row)
         lay.addWidget(self.sec_bokeh)
 
-        lay.addWidget(HairlineDivider())
-        self._build_render_export_section(inner, lay)
+        # ---- 4. Render & Export ----
+        self.sec_render_export = self._reg_scale(CollapsibleSection("Render & Export", expanded=False))
+        self._build_render_export_section(inner, self.sec_render_export.body_layout)
 
         self.chk_auto_preview = self._reg_scale(ToggleSwitch("Auto Blender Preview"))
         self.chk_auto_preview.setChecked(True)
         self.chk_auto_preview.setToolTip("Automatically render fast low-res Cycles preview when camera drag stops")
-        lay.addWidget(self.chk_auto_preview)
+        self.sec_render_export.body_layout.addWidget(self.chk_auto_preview)
+        lay.addWidget(self.sec_render_export)
         return inner
 
     def _build_render_export_section(self, inner: QWidget, lay: QVBoxLayout) -> None:
@@ -7111,10 +7205,10 @@ class UiBuildersMixin:
         self._sync_bottom_pills()
 
     def switch_tab(self, name: Any) -> None:
-        """Open the inspector on a page key, module key, or legacy lens alias.
+        """Open the inspector on a fixed role tab (Scene / Pipeline / Build / Analyze), module key, or legacy alias.
 
-        Agent aliases (``agent``, ``ai``) open the independent Studio Agent panel without changing
-        the active inspector page. Unmounted modules open cleanly in the temporary Visitor slot.
+        Agent aliases (``agent``, ``ai``) open the independent floating Studio Agent window without changing
+        the active inspector tab.
         """
         if isinstance(name, int) and not isinstance(name, bool):
             if not self._inspector_open:
@@ -7128,21 +7222,14 @@ class UiBuildersMixin:
         if TAB_KEY_ALIASES.get(raw, raw) == AGENT_PANEL_KEY:
             self.toggle_agent_panel(True)
             return
-        if raw in PAGE_KEYS:
-            idx = PAGE_KEYS.index(raw)
-            if idx in TOP_BAR_DECK_IDS:
-                d_idx = TOP_BAR_DECK_IDS.index(idx)
-                if d_idx >= len(self._inspector_layout.decks):
-                    idx = TOP_BAR_VIEW_ID
-            elif idx == TOP_BAR_VISITOR_ID and self._visitor_module is None:
-                idx = TOP_BAR_VIEW_ID
+        if raw in ROLE_TAB_INDEX:
             if not self._inspector_open:
                 self.toggle_inspector(True)
-            self.tabs.setCurrentIndex(idx)
+            self.tabs.setCurrentIndex(ROLE_TAB_INDEX[raw])
             self._sync_top_nav_pills()
             self._sync_bottom_pills()
             return
-        self.reveal_module(resolve_feature_module(raw))
+        self.reveal_module(raw)
 
     def build_command_palette_entries(self) -> list[dict[str, Any]]:
         """Return executable entries displayed by the ``Ctrl+K`` command palette."""
@@ -7185,11 +7272,11 @@ class UiBuildersMixin:
             {"id": "recall_bm3", "label": "Recall Camera Bookmark 3", "category": "Bookmark", "shortcut": "3", "keywords": "camera recall slot 3", "callback": lambda: self.recall_camera_bookmark(3)},
             {"id": "render_png", "label": "Render High-Res Cycles PNG", "category": "Render", "shortcut": "Ctrl+R", "keywords": "export png blender", "callback": self._on_render},
             {"id": "copy_image", "label": "Copy Viewport Image", "category": "Render", "shortcut": "Ctrl+C", "keywords": "clipboard copy png", "callback": self._on_copy_image},
-            {"id": "inspector_manage_modules", "label": "Inspector: Manage Modules & Presets...", "category": "View", "shortcut": "", "keywords": "modules tabs preset workspace customize deck", "callback": self._show_module_manager_popover},
-            {"id": "lens_display", "label": "Inspector: View (Core)", "category": "View", "shortcut": "", "keywords": "display representation overlays finish boundary select view", "callback": lambda: self.switch_tab("view")},
-            {"id": "lens_structure", "label": "Inspector: Structure Edit", "category": "View", "shortcut": "", "keywords": "structure build ops supercell slab coordinates export", "callback": lambda: self.reveal_module("structure_edit")},
-            {"id": "lens_analyze", "label": "Inspector: Pipeline & Properties", "category": "View", "shortcut": "", "keywords": "analyze findings pipeline compute color by vectors", "callback": lambda: self.reveal_module("pipeline_properties")},
-            {"id": "lens_studio", "label": "Inspector: Studio & Render", "category": "View", "shortcut": "", "keywords": "lighting key light fog bokeh camera render export", "callback": lambda: self.reveal_module("studio_render")},
+            {"id": "lens_display", "label": "Inspector: Scene (Display & Render)", "category": "View", "shortcut": "", "keywords": "scene display representation overlays finish boundary select view", "callback": lambda: self.switch_tab("scene")},
+            {"id": "lens_pipeline", "label": "Inspector: Pipeline (Layer Stack & Vectors)", "category": "View", "shortcut": "", "keywords": "pipeline layers edits modifiers compute select slice color by vectors", "callback": lambda: self.switch_tab("pipeline")},
+            {"id": "lens_structure", "label": "Inspector: Build (Molecular & Slab Builder)", "category": "View", "shortcut": "", "keywords": "build structure fragments pack relax scan supercell slab coordinates export", "callback": lambda: self.switch_tab("build")},
+            {"id": "lens_analyze", "label": "Inspector: Analyze (Crystal, Grids & Plots)", "category": "View", "shortcut": "", "keywords": "analyze crystallography symmetry planes polyhedra volumetric rdf msd neb", "callback": lambda: self.switch_tab("analyze")},
+            {"id": "lens_studio", "label": "Inspector: Lighting & Render (Scene)", "category": "View", "shortcut": "", "keywords": "lighting key light fog bokeh camera render export", "callback": lambda: self.reveal_module("studio_render", section=getattr(self, "sec_render_export", None))},
             {"id": "toggle_agent_panel", "label": "Toggle Studio Agent Panel", "category": "Agent", "shortcut": "Ctrl+L", "keywords": "ai assistant chat agent panel", "callback": lambda: self.toggle_agent_panel()},
             {"id": "guide_me", "label": "Studio Agent: Guide Me (Proposal Cards)", "category": "Agent", "shortcut": "", "keywords": "ai grill me guide propose", "callback": lambda: (self.toggle_agent_panel(True), self._start_guided_grill_me())},
             {"id": "research_profile", "label": "Research Profile & Standing Instructions...", "category": "Agent", "shortcut": "", "keywords": "profile memory journal preferences", "callback": self._show_research_profile_dialog},

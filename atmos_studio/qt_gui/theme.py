@@ -377,6 +377,18 @@ QLabel#StagePill {{
     font-weight: 600;
 }}
 
+QLabel#StagePill[stage="l0"] {{
+    background-color: {PALETTE["card"]};
+    color: {PALETTE["text_muted"]};
+    border: 1px solid {PALETTE["border"]};
+}}
+
+QLabel#StagePill[stage="l1"] {{
+    background-color: {PALETTE["surface"]};
+    color: {PALETTE["accent_text"]};
+    border: 1px solid {PALETTE["border_accent"]};
+}}
+
 QLabel#StagePill[stage="l2a"] {{
     background-color: #1C3A3D;
     color: {PALETTE["accent_ring"]};

@@ -1196,10 +1196,18 @@ def evaluate_project(
     journal = proj.get("edit_journal") or []
     if journal:
         # Edits turn the chosen frame into a single standalone structure (L1 before L2a)
+        from atmos_studio.core.edit_journal import replay_edit_journal_with_diagnostics
+
+        has_disabled = any(isinstance(o, Mapping) and o.get("enabled") is False for o in journal)
         try:
-            edited, _ops = replay_edit_journal(unit_frames[idx], journal)
+            edited, _ops, edit_diags = replay_edit_journal_with_diagnostics(
+                unit_frames[idx], journal, strict=(not has_disabled)
+            )
         except ValueError as exc:
             raise ProjectError(f"edit_journal: {exc}") from exc
+        for oid, msg in edit_diags.items():
+            if str(msg).startswith("error:"):
+                warnings.append(f"edit layer {oid}: {msg}")
         if n_frames > 1:
             warnings.append(f"edit_journal applies to frame {idx} only; the other {n_frames - 1} frame(s) are not shown")
         unit_frames, n_frames, idx = [edited], 1, 0

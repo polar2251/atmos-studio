@@ -222,7 +222,11 @@ class MolBuilderControllerMixin:
         self._mol_worker_bridge.finished.connect(self._on_mol_task_finished)
 
     def _build_mol_builder_section(self) -> CollapsibleSection:
-        sec = CollapsibleSection("Molecular Builder", expanded=False)
+        # Expanded container exposing the 5 OVITO-style sub-sections directly inside the Build role tab
+        sec = CollapsibleSection("Molecular Builder", expanded=True)
+        sec.header_btn.hide()
+        sec.body.setObjectName("CardGroup")
+        sec.body_layout.setContentsMargins(0, 0, 0, 0)
         sec.setToolTip("Fragments and adsorbates, Smart Cap H, SMILES → 3D and quick relaxation (journaled, undoable)")
         panel = MolecularBuilderPanel()
         panel.graft_requested.connect(lambda key: self.graft_library_fragment(key))
@@ -251,12 +255,17 @@ class MolBuilderControllerMixin:
         return sec
 
     def reveal_molecular_builder(self, focus: str = "search") -> None:
-        """Reveal the Molecular Builder module (``focus``: ``"search"`` or ``"smiles"``)."""
+        """Reveal the Build tab and focus the Molecular Builder search or SMILES input."""
         sec = self.sec_mol_builder
         panel = self.mol_builder_panel
         if sec is None or panel is None or not hasattr(self, "reveal_module"):
             return
-        self.reveal_module("mol_builder", section=sec)
+        target_sec = (
+            getattr(panel, "sec_mol_cap_smiles", sec)
+            if focus == "smiles"
+            else getattr(panel, "sec_mol_fragments", sec)
+        )
+        self.reveal_module("mol_builder", section=target_sec)
         panel.ensure_library()
         self._sync_mol_builder_panel()
         if focus == "smiles":

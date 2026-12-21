@@ -38,30 +38,33 @@ class TestLensKeys(unittest.TestCase):
             normalize_tab_key,
         )
 
-        self.assertEqual(LENS_KEYS, ("view", "deck_1", "deck_2", "visitor"))
+        self.assertEqual(LENS_KEYS, ("scene", "pipeline", "build", "analyze"))
         self.assertEqual(TAB_KEYS, LENS_KEYS)
         self.assertEqual(AGENT_PANEL_KEY, "agent")
         expected = {
-            "view": "view",
-            "View": "view",
-            "display": "view",
-            "examples": "view",
-            "deck_1": "deck_1",
-            "deck_2": "deck_2",
-            "visitor": "visitor",
+            "scene": "scene",
+            "Scene": "scene",
+            "view": "scene",
+            "View": "scene",
+            "display": "scene",
+            "examples": "scene",
+            "pipeline": "pipeline",
+            "build": "build",
+            "structure": "build",
+            "analyze": "analyze",
             "agent": "agent",
             "ai": "agent",
-            "": "view",
-            None: "view",
-            "no-such-tab": "view",
+            "": "scene",
+            None: "scene",
+            "no-such-tab": "scene",
         }
         for raw, want in expected.items():
             self.assertEqual(normalize_tab_key(raw), want, f"normalize_tab_key({raw!r})")
         for idx, key in enumerate(LENS_KEYS):
             self.assertEqual(normalize_tab_key(idx), key)
-        self.assertEqual(normalize_tab_key(-1), "view")
-        self.assertEqual(normalize_tab_key(len(LENS_KEYS)), "view")
-        self.assertEqual(normalize_tab_key(True), "view")
+        self.assertEqual(normalize_tab_key(-1), "scene")
+        self.assertEqual(normalize_tab_key(len(LENS_KEYS)), "scene")
+        self.assertEqual(normalize_tab_key(True), "scene")
 
     @unittest.skipUnless(HAS_PYSIDE6, "PySide6 is not installed")
     def test_parse_and_format_pair_cutoffs(self) -> None:
@@ -173,8 +176,8 @@ class TestWorkbenchLenses(unittest.TestCase):
         try:
             self._load(win)
             self.assertEqual(win.tabs.count(), 4)
-            self.assertEqual([win.tabs.tabText(i) for i in range(4)], ["View", "Module 1", "Module 2", "Temporary"])
-            self.assertEqual([lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["View", "+"])
+            self.assertEqual([win.tabs.tabText(i) for i in range(4)], ["Scene", "Pipeline", "Build", "Analyze"])
+            self.assertEqual([lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["Scene", "Pipeline", "Build", "Analyze"])
             self.assertIs(win.tabs.widget(0), win.view_scroll)
 
             # Core View tab owns representation, overlays, boundary & quick select
@@ -740,15 +743,15 @@ class TestWorkbenchLenses(unittest.TestCase):
             # Narrow swap keeps the ToolRail visible while the Agent panel is open
             self.assertFalse(win.tool_rail.isHidden())
 
-            # Tab (toggle_full_canvas) hides both Agent and Inspector, then restores cleanly
+            # Tab (toggle_full_canvas) collapses & restores the right Inspector while floating Agent stays independent
             win.toggle_full_canvas(animate=False)
             self.app.processEvents()
-            self.assertFalse(win.is_agent_panel_open())
             self.assertFalse(win._inspector_open)
-            self.assertTrue(win.tool_rail.isHidden())
+            self.assertTrue(win.is_agent_panel_open())
 
             win.toggle_full_canvas(animate=False)
             self.app.processEvents()
+            self.assertTrue(win._inspector_open)
             self.assertTrue(win.is_agent_panel_open())
             self.assertFalse(win.tool_rail.isHidden())
         finally:
