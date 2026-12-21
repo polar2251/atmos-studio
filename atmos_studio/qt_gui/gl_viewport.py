@@ -582,12 +582,15 @@ void main() {
         float d2 = dot(Cperp, Cperp);
         r = sqrt(max(0.0, d2)) / R;
         r_aa = max(0.002, fwidth(r));
-        if (selected > 0.5 && r > 0.985 && r <= 1.045) {
+        float rim_outer = min(1.06, 1.0 + max(0.028, 1.6 * r_aa));
+        float rim_inner = max(0.92, 1.0 - max(0.014, 0.7 * r_aa));
+        float rim_edge = max(0.004, 0.8 * r_aa);
+        if (selected > 0.5 && r > rim_inner && r <= rim_outer) {
             if (b * D.z <= uPerspNear) {
                 discard;
             }
-            float rimAlpha = (1.0 - smoothstep(1.028, 1.045, r)) * smoothstep(0.980, 0.998, r);
-            FragColor = vec4(0.176, 0.831, 0.749, 0.92 * rimAlpha);
+            float rimAlpha = (1.0 - smoothstep(rim_outer - rim_edge, rim_outer, r)) * smoothstep(rim_inner, rim_inner + rim_edge, r);
+            FragColor = vec4(0.84, 0.90, 0.96, 0.90 * rimAlpha);
             float zcRim = vZcCenter + (vCamCenter.z - b * D.z) + 0.15 * R;
             float zNdcRim = clamp(-zcRim / max(1.0, uZHalfRange), -0.999, 0.999);
             gl_FragDepth = 0.5 * zNdcRim + 0.5;
@@ -620,14 +623,17 @@ void main() {
     } else {
         float r2 = dot(vQuad, vQuad);
         r = sqrt(max(r2, 0.0));
-        if (selected > 0.5 && r > 0.985 && r <= 1.045) {
-            float rimAlpha = (1.0 - smoothstep(1.028, 1.045, r)) * smoothstep(0.980, 0.998, r);
-            FragColor = vec4(0.176, 0.831, 0.749, 0.92 * rimAlpha);
+        r_aa = max(0.002, fwidth(r));
+        float rim_outer = min(1.06, 1.0 + max(0.028, 1.6 * r_aa));
+        float rim_inner = max(0.92, 1.0 - max(0.014, 0.7 * r_aa));
+        float rim_edge = max(0.004, 0.8 * r_aa);
+        if (selected > 0.5 && r > rim_inner && r <= rim_outer) {
+            float rimAlpha = (1.0 - smoothstep(rim_outer - rim_edge, rim_outer, r)) * smoothstep(rim_inner, rim_inner + rim_edge, r);
+            FragColor = vec4(0.84, 0.90, 0.96, 0.90 * rimAlpha);
             float zNdc = clamp(vNdcZCenter - 0.15 * vNdcZRadius, -0.999, 0.999);
             gl_FragDepth = 0.5 * zNdc + 0.5;
             return;
         }
-        r_aa = max(0.002, fwidth(r));
         if (r > 1.0 + 0.5 * r_aa) {
             discard;
         }
@@ -2008,6 +2014,7 @@ class _ViewportOverlay(QWidget):
         vp._hover_ring_rect = None
         vp._hover_chip_rect = None
         vp._fps_badge_rect = None
+        vp._measurement_hud_rect = None
 
         if scene is None or (vp.has_blender_preview() and vp._preview_has_baked_overlays):
             vp._ann_hit_rects = []
@@ -2054,7 +2061,7 @@ class _ViewportOverlay(QWidget):
                     diam_px = max(2.0, 2.0 * float(scene.radii[idx]) * eff_ppa)
                     if vp.has_blender_preview() and scene.show_selection_highlight and idx in scene.selected_atoms and diam_px >= 6.0:
                         r_ring = diam_px * 0.5 + 1.0
-                        painter.setPen(QPen(QColor(45, 212, 191, 235), max(1.2, min(2.2, diam_px * 0.035))))
+                        painter.setPen(QPen(QColor(214, 226, 240, 215), max(1.1, min(1.8, diam_px * 0.025))))
                         painter.setBrush(Qt.BrushStyle.NoBrush)
                         painter.drawEllipse(QPointF(sx, sy), r_ring, r_ring)
                     if scene.show_labels and diam_px >= 10.0 and not vp.is_interacting:
@@ -2123,7 +2130,7 @@ class _ViewportOverlay(QWidget):
         scene = vp.scene
         if vp.edit_frame_visible:
             painter.save()
-            painter.setPen(QPen(QColor(PALETTE["accent"]), 1.0))
+            painter.setPen(QPen(QColor("#3E4F61"), 1.0))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(QRectF(0.5, 0.5, max(1.0, cw - 1.0), max(1.0, ch - 1.0)))
             painter.restore()
@@ -2543,10 +2550,8 @@ class _ViewportOverlay(QWidget):
 
         painter.save()
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor(82, 155, 151, 95) if dark_bg else QColor(30, 122, 86, 85), 3.0 * sc))
-        painter.drawEllipse(QPointF(sx, sy), ring_r, ring_r)
-        painter.setPen(QPen(QColor(138, 230, 216, 228) if dark_bg else QColor(30, 122, 86, 230), 1.5 * sc))
-        painter.drawEllipse(QPointF(sx, sy), r_px + 2.2 * sc, r_px + 2.2 * sc)
+        painter.setPen(QPen(QColor(214, 226, 240, 195) if dark_bg else QColor(42, 68, 96, 210), 1.3 * sc))
+        painter.drawEllipse(QPointF(sx, sy), r_px + 2.0 * sc, r_px + 2.0 * sc)
 
         sym = str(scene.symbols[idx])
         lbl = atom_label(idx, sym)
@@ -2807,44 +2812,78 @@ class _ViewportOverlay(QWidget):
         res_h = vp.res_h if vp is not None else max(1, int(round(fh)))
         pts: list[QPointF] = []
         r_pxs: list[float] = []
-        for idx in order:
+        nums: list[int] = []
+        for num_i, idx in enumerate(order, start=1):
             proj = scene.project_point_px(scene.positions[idx], fw, fh, res_w, res_h)
             if proj is not None:
                 lx, ly, loc_px_per_a, _dz = proj
                 pts.append(QPointF(fx0 + lx, fy0 + ly))
                 r_pxs.append(max(8.0, float(scene.radii[idx]) * loc_px_per_a))
-            else:
+                nums.append(num_i)
+            elif scene.camera_type != "PERSP":
                 rel = scene.positions[idx] - scene.target
                 pts.append(QPointF(cx0 + float(np.dot(rel, right)) * px_per_a, cy0 - float(np.dot(rel, up)) * px_per_a))
                 r_pxs.append(max(8.0, float(scene.radii[idx]) * px_per_a))
+                nums.append(num_i)
+        if not pts:
+            return
 
-        pen = QPen(QColor(110, 200, 194, 215) if dark_bg else QColor(22, 120, 114, 238), 1.6 * sc, Qt.PenStyle.DashLine)
-        painter.setPen(pen)
-        for k in range(len(pts) - 1):
-            painter.drawLine(pts[k], pts[k + 1])
+        painter.save()
+        try:
+            line_col = QColor(214, 226, 240, 185) if dark_bg else QColor(32, 50, 70, 205)
+            pen = QPen(line_col, 1.2 * sc, Qt.PenStyle.DashLine)
+            pen.setDashPattern([4.0, 3.0])
+            painter.setPen(pen)
+            dot_r = 2.6 * sc
+            for k in range(len(pts) - 1):
+                if nums[k + 1] != nums[k] + 1:
+                    continue
+                dx = float(pts[k + 1].x() - pts[k].x())
+                dy = float(pts[k + 1].y() - pts[k].y())
+                if math.hypot(dx, dy) >= 22.0 * sc:
+                    painter.drawLine(pts[k], pts[k + 1])
+                    painter.save()
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(line_col)
+                    painter.drawEllipse(pts[k], dot_r, dot_r)
+                    painter.drawEllipse(pts[k + 1], dot_r, dot_r)
+                    painter.restore()
 
-        # Numbered pick badges (1, 2, 3, 4) positioned on each atom rim (no duplicate 2D halo ring)
-        num_font = QFont("Segoe UI")
-        num_font.setPixelSize(max(10, round(11 * sc)))
-        num_font.setBold(True)
-        num_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
-        painter.setFont(num_font)
-        badge_fill = QColor(79, 163, 160, 245) if dark_bg else QColor(22, 120, 114, 245)
-        badge_fg = QColor(7, 25, 24, 255) if dark_bg else QColor(248, 250, 252, 255)
-        badge_edge = QColor(14, 18, 22, 180) if dark_bg else QColor(248, 250, 252, 220)
-        for num_i, (pt, r_px) in enumerate(zip(pts, r_pxs), start=1):
-            bx_n = pt.x() + min(28.0 * sc, r_px * 0.68 + 6.0 * sc)
-            by_n = pt.y() - min(28.0 * sc, r_px * 0.68 + 6.0 * sc)
-            badge_r = 9.0 * sc
-            painter.setPen(QPen(badge_edge, 1.0))
-            painter.setBrush(badge_fill)
-            painter.drawEllipse(QPointF(bx_n, by_n), badge_r, badge_r)
-            painter.setPen(badge_fg)
-            painter.drawText(
-                QRectF(bx_n - badge_r, by_n - badge_r, badge_r * 2.0, badge_r * 2.0),
-                Qt.AlignmentFlag.AlignCenter,
-                str(num_i),
-            )
+            # Sleek dark-glass numbered micro-badges (1, 2, 3, 4) clamped inside frame & de-overlapped
+            num_font = QFont("Segoe UI")
+            num_font.setPixelSize(max(9, round(10.5 * sc)))
+            num_font.setWeight(QFont.Weight.DemiBold)
+            num_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+            painter.setFont(num_font)
+            badge_fill = QColor(20, 27, 35, 232) if dark_bg else QColor(246, 249, 252, 238)
+            badge_fg = QColor(242, 246, 250, 255) if dark_bg else QColor(20, 28, 38, 255)
+            badge_edge = QColor(124, 156, 186, 220) if dark_bg else QColor(72, 98, 124, 220)
+            badge_r = 8.2 * sc
+            min_bx = fx0 + badge_r + 2.0
+            max_bx = max(min_bx, fx0 + fw - badge_r - 2.0)
+            min_by = fy0 + badge_r + 2.0
+            max_by = max(min_by, fy0 + fh - badge_r - 2.0)
+            placed: list[tuple[float, float]] = []
+            for num_i, pt, r_px in zip(nums, pts, r_pxs):
+                off = min(30.0 * sc, r_px * 0.78 + 7.0 * sc)
+                bx_n = max(min_bx, min(max_bx, float(pt.x()) + off))
+                by_n = max(min_by, min(max_by, float(pt.y()) - off))
+                for _attempt in range(4):
+                    if all(math.hypot(bx_n - px0, by_n - py0) >= 2.0 * badge_r for px0, py0 in placed):
+                        break
+                    by_n = max(min_by, min(max_by, by_n + 2.15 * badge_r))
+                placed.append((bx_n, by_n))
+                painter.setPen(QPen(badge_edge, 1.0))
+                painter.setBrush(badge_fill)
+                painter.drawEllipse(QPointF(bx_n, by_n), badge_r, badge_r)
+                painter.setPen(badge_fg)
+                painter.drawText(
+                    QRectF(bx_n - badge_r, by_n - badge_r, badge_r * 2.0, badge_r * 2.0),
+                    Qt.AlignmentFlag.AlignCenter,
+                    str(num_i),
+                )
+        finally:
+            painter.restore()
 
     def _paint_measurement_hud(
         self,
@@ -2862,31 +2901,28 @@ class _ViewportOverlay(QWidget):
         painter.save()
         try:
             font = QFont("Segoe UI")
-            font.setPixelSize(max(11, round(12.5 * sc)))
+            font.setPixelSize(max(13, round(15.0 * sc)))
             font.setWeight(QFont.Weight.DemiBold)
             font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
             painter.setFont(font)
             fm = painter.fontMetrics()
-            pad_x = 12.0 * sc
-            pad_y = 7.0 * sc
-            max_w = max(160.0, float(cw) * 0.56)
-            elided = fm.elidedText(text, Qt.TextElideMode.ElideRight, int(max_w - 2.0 * pad_x))
-            bw = float(fm.horizontalAdvance(elided)) + 2.0 * pad_x
-            bh = float(fm.height()) + 2.0 * pad_y
-            margin = 14.0 * sc
+            max_w = max(180.0, float(cw) * 0.62)
+            elided = fm.elidedText(text, Qt.TextElideMode.ElideRight, int(max_w))
+            tw = float(fm.horizontalAdvance(elided))
+            th = float(fm.height())
+            margin = 16.0 * sc
             top_y = margin
             if vp.show_fps_overlay and vp._fps_badge_rect is not None:
-                top_y = max(top_y, float(vp._fps_badge_rect.bottom()) + 8.0 * sc)
-            rect = QRectF(max(margin, float(cw) - bw - margin), top_y, bw, bh)
-            vp._measurement_hud_rect = rect
-            bg_col = QColor(16, 22, 29, 232) if dark_bg else QColor(248, 250, 252, 244)
-            edge_col = QColor("#4E9794") if dark_bg else QColor(22, 120, 114, 210)
-            fg_col = QColor("#EEF6F7") if dark_bg else QColor("#0F172A")
-            painter.setPen(QPen(edge_col, 1.2))
-            painter.setBrush(bg_col)
-            painter.drawRoundedRect(rect, 8.0 * sc, 8.0 * sc)
+                top_y = max(top_y, float(vp._fps_badge_rect.bottom()) + 6.0 * sc)
+            rect = QRectF(max(margin, float(cw) - tw - margin), top_y, tw + 2.0, th + 2.0)
+            vp._measurement_hud_rect = rect.adjusted(-6.0, -4.0, 6.0, 4.0)
+            halo_col = QColor(6, 10, 14, 215) if dark_bg else QColor(255, 255, 255, 235)
+            fg_col = QColor("#F5F8FB") if dark_bg else QColor("#101720")
+            painter.setPen(halo_col)
+            for ox, oy in ((-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (1.0, 1.0)):
+                painter.drawText(rect.translated(ox, oy), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, elided)
             painter.setPen(fg_col)
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, elided)
+            painter.drawText(rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, elided)
         finally:
             painter.restore()
 
@@ -3088,6 +3124,7 @@ class AtomicGLViewport(QOpenGLWidget):
     # Build tool: (atom index or -1 for empty space, widget x, widget y) of a single click
     build_clicked = Signal(int, float, float)
     build_double_clicked = Signal(int)
+    measurement_hud_clicked = Signal(str)
 
     def __init__(self, parent: QWidget | None = None, emblem_mode: bool = False) -> None:
         super().__init__(parent)
@@ -5159,6 +5196,10 @@ class AtomicGLViewport(QOpenGLWidget):
         if not self._gl_ready or self._gl_failed:
             return
         t_gl_start = time.perf_counter() if self.show_fps_overlay else 0.0
+        dpr_vp = max(1.0, float(self.devicePixelRatioF()))
+        full_fb_w = max(1, int(self.width() * dpr_vp + 0.5))
+        full_fb_h = max(1, int(self.height() * dpr_vp + 0.5))
+        gl.glViewport(0, 0, full_fb_w, full_fb_h)
         mode = self.backdrop_mode
         dark_bg = (mode != "white") and (self.scene.dark_backdrop if self.scene is not None else self.dark_backdrop)
         if mode == "white":
@@ -5235,7 +5276,7 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glDepthMask(gl.GL_FALSE)
             gl.glUseProgram(self._prog_bg)
             dpr = max(1.0, float(self.devicePixelRatioF()))
-            gl.glUniform1f(self._uloc(self._prog_bg, "uTilePx"), float(12.0 * dpr))
+            gl.glUniform1f(self._uloc(self._prog_bg, "uTilePx"), float(12.0 * (dpr_eff if fbo_bound else dpr)))
             gl.glBindVertexArray(self._vao_bg)
             gl.glDrawArrays(gl.GL_TRIANGLE_STRIP, 0, 4)
             gl.glBindVertexArray(0)
@@ -5505,7 +5546,7 @@ class AtomicGLViewport(QOpenGLWidget):
                 gl.glDrawArrays(gl.GL_TRIANGLE_STRIP, 0, 4)
 
             gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
-            gl.glViewport(int(vp_rect[0]), int(vp_rect[1]), fb_w, fb_h)
+            gl.glViewport(int(vp_rect[0]), int(vp_rect[1]), orig_fb_w, orig_fb_h)
             gl.glUseProgram(self._prog_dof)
 
             gl.glActiveTexture(gl.GL_TEXTURE0)
@@ -5679,8 +5720,19 @@ class AtomicGLViewport(QOpenGLWidget):
         if btn == Qt.MouseButton.RightButton:
             self._suppress_context_menu = False
 
-        # Check annotation pill hit & Reference Axes gizmo hit on left press
+        # Check measurement HUD click-to-copy, annotation pill hit & Reference Axes gizmo hit on left press
         if btn == Qt.MouseButton.LeftButton:
+            if (
+                self._measurement_hud_rect is not None
+                and self._measurement_hud_text
+                and self._measurement_hud_rect.contains(pos)
+            ):
+                cb = QApplication.clipboard()
+                if cb is not None:
+                    cb.setText(self._measurement_hud_text)
+                self.measurement_hud_clicked.emit(self._measurement_hud_text)
+                event.accept()
+                return
             for ann_idx, arect in reversed(self._ann_hit_rects):
                 if arect.contains(pos) and 0 <= ann_idx < len(getattr(self.scene, "annotations", [])):
                     off = self.scene.annotations[ann_idx].get("offset_frac", [0.0, 0.0])

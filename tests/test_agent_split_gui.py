@@ -223,6 +223,8 @@ class TestAgentSplitGui(unittest.TestCase):
         if hasattr(win, "set_ui_scale"):
             win.set_ui_scale(1.15)
         win.toggle_agent_panel(True)
+        if hasattr(win.agent_dock, "set_compact"):
+            win.agent_dock.set_compact(False)
         self.app.processEvents()
         combo = win.combo_ai_vision_mode
         self.assertLess(combo.width(), 250)

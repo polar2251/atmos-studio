@@ -698,7 +698,6 @@ class AtomicStudioQtWindow(
         if hasattr(self, "btn_open"):
             self.btn_open.updateGeometry()
         if self.is_agent_panel_open():
-            # Crossing the wide-window threshold switches the Agent between docked and swapped layouts.
             self._sync_agent_panel_layout()
         self._clamp_inspector_splitter()
         self._reposition_canvas_overlays()
@@ -1067,6 +1066,12 @@ class AtomicStudioQtWindow(
             self._qa_showcase_window = None
             try:
                 qa_win.close()
+            except RuntimeError:
+                pass
+        agent_win = getattr(self, "agent_dock", None)
+        if agent_win is not None:
+            try:
+                agent_win.hide()
             except RuntimeError:
                 pass
         if self._prompt_missing_blender:

@@ -1024,6 +1024,9 @@ class AgentControllerMixin:
             return
         if hasattr(self, "toggle_agent_panel"):
             self.toggle_agent_panel(True)
+        dock = getattr(self, "agent_dock", None)
+        if dock is not None and hasattr(dock, "set_compact") and dock.is_compact:
+            dock.set_compact(False)
         prov = self._current_ai_provider()
         if prefer_ai and prov is not None and prov.authenticated and not self._ai_busy:
             self._request_ai_guide_proposal(feedback="", prev_card=None)
@@ -1148,6 +1151,9 @@ class AgentControllerMixin:
         lay = getattr(self, "proposal_options_layout", None)
         if frame is None or lay is None:
             return
+        dock = getattr(self, "agent_dock", None)
+        if dock is not None and hasattr(dock, "set_compact") and getattr(dock, "is_compact", False):
+            dock.set_compact(False)
         while lay.count():
             item = lay.takeAt(0)
             w = item.widget()
@@ -1428,6 +1434,9 @@ class AgentControllerMixin:
         return (str(snap_out) if snap_out is not None else None, False)
 
     def _on_ai_send_clicked(self) -> None:
+        dock = getattr(self, "agent_dock", None)
+        if dock is not None and hasattr(dock, "set_compact") and dock.is_compact:
+            dock.set_compact(False)
         self.send_ai_message(self.entry_ai_prompt.text())
 
     def send_ai_message(

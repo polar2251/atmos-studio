@@ -243,10 +243,10 @@ class TestWorkbenchLenses(unittest.TestCase):
             self.assertEqual(win.active_tab_key(), page_key)  # I5
             self.assertTrue(win.is_tab_active(target))
             self.assertEqual(win.viewport.active_tool, tool)  # I5
-            self.assertTrue(316 <= win.agent_dock.width() <= 350, win.agent_dock.width())
-            # Wide windows keep the inspector beside the Agent; narrow ones hand the right edge to the Agent.
-            self.assertEqual(win._inspector_open, wide)
-            self.assertEqual(win.sidebar.isVisible(), wide)
+            # Independent floating OS window: never hides or crowds the inspector at any width
+            self.assertIsNone(win.agent_dock.parent())
+            self.assertTrue(win._inspector_open)
+            self.assertTrue(win.sidebar.isVisible())
 
             sc.activated.emit()  # Ctrl+L again
             self.app.processEvents()
@@ -275,19 +275,23 @@ class TestWorkbenchLenses(unittest.TestCase):
             self.assertLess(win.width(), AGENT_DOCK_WIDE_MIN_WIDTH)
             self._assert_agent_toggle_keeps_lens_and_tool(win, wide=False)
 
-            # Re-opening the inspector on a narrow window closes the Agent, keeping active module & tool
+            # Floating Agent stays open independently even when toggling the inspector
             win.switch_tab("analyze")
             win.set_active_tool("measure")
             win.toggle_agent_panel(True)
-            self.assertFalse(win._inspector_open)
+            self.assertTrue(win._inspector_open)
+            win.toggle_inspector(False)
+            self.app.processEvents()
+            self.assertTrue(win.is_agent_panel_open())
             win.toggle_inspector(True)
             self.app.processEvents()
-            self.assertFalse(win.is_agent_panel_open())
+            self.assertTrue(win.is_agent_panel_open())
             self.assertTrue(win._inspector_open)
             self.assertTrue(win.is_tab_active("analyze"))
             self.assertEqual(win.viewport.active_tool, "measure")
+            win.toggle_agent_panel(False)
 
-            # Legacy routes to the Agent open the panel instead of an inspector page
+            # Legacy routes to the Agent open the floating window instead of an inspector page
             for route in (lambda: win.switch_tab("agent"), lambda: win.set_active_tab("ai"), lambda: win.open_inspector_tab("agent")):
                 route()
                 self.app.processEvents()
@@ -308,27 +312,18 @@ class TestWorkbenchLenses(unittest.TestCase):
             self.assertGreaterEqual(win.width(), AGENT_DOCK_WIDE_MIN_WIDTH)
             self._assert_agent_toggle_keeps_lens_and_tool(win, wide=True)
 
-            # Both panels visible side by side, the Agent between the viewport and the inspector
+            # Floating Agent stays visible and independent across main window resizes
             win.switch_tab("structure")
             win.set_active_tool("measure")
             win.toggle_agent_panel(True)
             self.app.processEvents()
             self.assertTrue(win._inspector_open and win.agent_dock.isVisible())
-            dock_x = win.agent_dock.mapTo(win, win.agent_dock.rect().topLeft()).x()
-            side_x = win.sidebar.mapTo(win, win.sidebar.rect().topLeft()).x()
-            vp_x = win.viewport.mapTo(win, win.viewport.rect().topLeft()).x()
-            self.assertLess(vp_x, dock_x)
-            self.assertLess(dock_x, side_x)
-
-            # Shrinking below the threshold swaps the inspector out; growing back restores it
             win.resize(1200, 820)
-            self.assertTrue(_process_until(self.app, lambda: not win._inspector_open))
-            self.assertTrue(win.is_agent_panel_open())
-            self.assertTrue(win.is_tab_active("structure"))
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open and win.is_agent_panel_open())
             win.resize(1600, 900)
-            self.assertTrue(_process_until(self.app, lambda: win._inspector_open))
-            self.assertTrue(win.is_agent_panel_open())
-            self.assertTrue(win.is_tab_active("structure"))
+            self.app.processEvents()
+            self.assertTrue(win._inspector_open and win.is_agent_panel_open())
             self.assertEqual(win.viewport.active_tool, "measure")
             win.toggle_agent_panel(False)
         finally:
