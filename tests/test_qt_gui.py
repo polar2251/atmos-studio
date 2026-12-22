@@ -5904,15 +5904,15 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Atom Light Source lives in Appearance & Overrides module with unchanged attribute names
-            app_mod = win._module_widgets["appearance_overrides"]
+            # 1. Atom Light Source lives in its fine-grained tool card with unchanged attribute names
+            light_card = win._tool_cards["atom_lights"]
             pipe_mod = win._module_widgets["pipeline_properties"]
             for w in (win.sec_atom_lights, win.btn_set_light, win.btn_clear_lights, win.slider_light_power):
-                self.assertTrue(app_mod.isAncestorOf(w))
+                self.assertTrue(light_card.isAncestorOf(w))
                 self.assertFalse(pipe_mod.isAncestorOf(w))
 
-            # 2. Key-based modular page & legacy alias routing
-            self.assertEqual(LENS_KEYS, ("view", "deck_1", "deck_2", "visitor"))
+            # 2. Key-based layer page & legacy alias routing
+            self.assertEqual(LENS_KEYS, ("view", "layer_1", "layer_2", "layer_3", "layer_4", "layer_5", "layer_6"))
             self.assertEqual(TAB_KEYS, LENS_KEYS)
             win.switch_tab("view")
             self.app.processEvents()

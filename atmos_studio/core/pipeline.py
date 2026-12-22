@@ -161,6 +161,9 @@ def validate_step_params(kind: str, params: Mapping[str, Any]) -> None:
         raise ValueError(f"Unknown pipeline step kind {kind!r}; expected one of {STEP_KINDS}")
 
 
+from atmos_studio.core.edit_journal import DEFAULT_LAYER_ID
+
+
 @dataclass
 class PipelineStep:
     """One pipeline operation; ``params`` depend on ``kind`` (see module docstring)."""
@@ -169,6 +172,7 @@ class PipelineStep:
     kind: str
     enabled: bool = True
     params: dict[str, Any] = field(default_factory=dict)
+    layer: str = DEFAULT_LAYER_ID
 
     def __post_init__(self) -> None:
         self.id = str(self.id or "").strip()
@@ -195,6 +199,7 @@ class PipelineStep:
                 elif isinstance(raw, tuple):
                     self.params[key] = list(raw)
         self.enabled = bool(self.enabled)
+        self.layer = str(self.layer or DEFAULT_LAYER_ID).strip() or DEFAULT_LAYER_ID
         validate_step_params(self.kind, self.params)
 
     @property
@@ -204,7 +209,10 @@ class PipelineStep:
 
 
 def step_to_dict(step: PipelineStep) -> dict[str, Any]:
-    return {"id": step.id, "kind": step.kind, "enabled": step.enabled, "params": copy.deepcopy(step.params)}
+    out: dict[str, Any] = {"id": step.id, "kind": step.kind, "enabled": step.enabled, "params": copy.deepcopy(step.params)}
+    if step.layer != DEFAULT_LAYER_ID:
+        out["layer"] = step.layer
+    return out
 
 
 def step_from_dict(data: Mapping[str, Any]) -> PipelineStep:
@@ -213,11 +221,19 @@ def step_from_dict(data: Mapping[str, Any]) -> PipelineStep:
     params = data.get("params", {})
     if not isinstance(params, Mapping):
         raise ValueError("Pipeline step 'params' must be a mapping")
+    if "layer" in data:
+        raw_layer = data["layer"]
+        if not isinstance(raw_layer, str) or not raw_layer.strip():
+            raise ValueError(f"Pipeline step 'layer' must be a non-empty string, got {raw_layer!r}")
+        layer_id = raw_layer.strip()
+    else:
+        layer_id = DEFAULT_LAYER_ID
     return PipelineStep(
         id=str(data.get("id") or ""),
         kind=str(data.get("kind") or ""),
         enabled=bool(data.get("enabled", True)),
         params=dict(params),
+        layer=layer_id,
     )
 
 
@@ -253,9 +269,15 @@ def pipeline_from_dicts(data: Any, *, strict: bool = False) -> list[PipelineStep
     return out
 
 
-def active_steps(steps: Iterable[PipelineStep], stage: str | None = None) -> list[PipelineStep]:
-    """Enabled steps, optionally restricted to one stage (``"l2a"`` / ``"l2b"``)."""
-    return [s for s in steps if s.enabled and (stage is None or s.stage == stage)]
+def active_steps(
+    steps: Iterable[PipelineStep],
+    stage: str | None = None,
+    *,
+    disabled_layers: Iterable[str] | None = None,
+) -> list[PipelineStep]:
+    """Enabled steps not in ``disabled_layers``, optionally restricted to one stage (``"l2a"`` / ``"l2b"``)."""
+    off_layers = set(disabled_layers or ())
+    return [s for s in steps if s.enabled and s.layer not in off_layers and (stage is None or s.stage == stage)]
 
 
 # ---- Safe expression evaluation ----
@@ -728,6 +750,7 @@ def evaluate_l2a(
     *,
     bond_rules: BondRules | None = None,
     strict: bool = False,
+    disabled_layers: Iterable[str] | None = None,
 ) -> PipelineResult:
     """Run enabled ``compute``/``select`` steps on the unit-cell ``structure``.
 
@@ -735,6 +758,7 @@ def evaluate_l2a(
     (``strict=True`` raises ``ValueError`` instead). Later steps see earlier columns and selections.
     """
     step_list = list(steps)
+    off_layers = set(disabled_layers or ())
     if not isinstance(structure, Mapping):
         return PipelineResult(structure=None)
     out = dict(structure)
@@ -755,7 +779,7 @@ def evaluate_l2a(
     for step in step_list:
         if step.stage != "l2a":
             continue
-        if not step.enabled:
+        if not step.enabled or step.layer in off_layers:
             result.step_diagnostics[step.id] = "disabled"
             continue
         name = str(step.params["name"])
@@ -808,9 +832,11 @@ def evaluate_l2b(
     steps: Iterable[PipelineStep],
     *,
     strict: bool = False,
+    disabled_layers: Iterable[str] | None = None,
 ) -> PipelineResult:
     """Run enabled ``slice`` steps on the displayed ``structure`` (atoms outside each slab are dropped)."""
     step_list = list(steps)
+    off_layers = set(disabled_layers or ())
     if not isinstance(structure, Mapping):
         return PipelineResult(structure=None)
     out = dict(structure)
@@ -820,7 +846,7 @@ def evaluate_l2b(
     for step in step_list:
         if step.stage != "l2b":
             continue
-        if not step.enabled:
+        if not step.enabled or step.layer in off_layers:
             result.step_diagnostics[step.id] = "disabled"
             continue
         try:
@@ -849,6 +875,7 @@ def evaluate_pipeline_frames(
     wrap: bool = True,
     unwrap: bool = False,
     bond_rules: BondRules | None = None,
+    disabled_layers: Iterable[str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """L2a on each unit-cell frame, then Boundary/Wrap/Unwrap expansion, then L2b on each displayed frame.
 
@@ -856,14 +883,15 @@ def evaluate_pipeline_frames(
     Returns the displayed frames and the diagnostics of the first frame.
     """
     step_list = list(steps)
-    run_l2a = bool(active_steps(step_list, "l2a"))
-    run_l2b = bool(active_steps(step_list, "l2b"))
-    diagnostics: dict[str, str] = {s.id: "disabled" for s in step_list if not s.enabled}
+    off_layers = set(disabled_layers or ())
+    run_l2a = bool(active_steps(step_list, "l2a", disabled_layers=off_layers))
+    run_l2b = bool(active_steps(step_list, "l2b", disabled_layers=off_layers))
+    diagnostics: dict[str, str] = {s.id: "disabled" for s in step_list if (not s.enabled or s.layer in off_layers)}
     displayed: list[dict[str, Any]] = []
     for k, frame in enumerate(frames):
         unit = dict(frame)
         if run_l2a:
-            res_a = evaluate_l2a(unit, step_list, bond_rules=bond_rules)
+            res_a = evaluate_l2a(unit, step_list, bond_rules=bond_rules, disabled_layers=off_layers)
             unit = res_a.structure if res_a.structure is not None else unit
             if k == 0:
                 diagnostics.update(res_a.step_diagnostics)
@@ -881,7 +909,7 @@ def evaluate_pipeline_frames(
         displayed = unwrap_trajectory_frames(displayed)
     if run_l2b:
         for k, frame in enumerate(displayed):
-            res_b = evaluate_l2b(frame, step_list)
+            res_b = evaluate_l2b(frame, step_list, disabled_layers=off_layers)
             if res_b.structure is not None:
                 displayed[k] = res_b.structure
             if k == 0:

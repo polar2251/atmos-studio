@@ -147,17 +147,17 @@ class TestModularInspectorGUI(unittest.TestCase):
         self._qs_patch.stop()
         self._tmp.cleanup()
 
-    def test_fixed_four_role_tabs_and_narrow_overflow(self) -> None:
+    def test_layer_tabs_and_narrow_overflow(self) -> None:
         win = self.win
-        self.assertEqual(win.tabs.count(), 4)
         self.assertEqual(
             [lbl for _, lbl, _ in win.top_mode_bar._all_items],
-            ["Scene", "Pipeline", "Build", "Analyze"],
+            ["View", "Layer 1", "+"],
         )
         self.assertEqual(win.tabs.currentIndex(), 0)
 
-        # Switching to Analyze and resizing top_mode_bar narrow folds non-active tabs into '▾'
-        win.switch_tab("analyze")
+        # Add Layer 2 & Layer 3 and verify narrow TopModeBar folds non-active tabs into '▾'
+        win.add_layer_tab("Layer 2")
+        win.add_layer_tab("Layer 3")
         self.assertEqual(win.tabs.currentIndex(), 3)
         win.top_mode_bar.resize(190, 40)
         segs = win.top_mode_bar._segment_rects()
@@ -167,19 +167,20 @@ class TestModularInspectorGUI(unittest.TestCase):
         self.assertIn(win.top_mode_bar._overflow_id, seg_ids)
         self.assertGreater(len(win.top_mode_bar._overflow_items), 0)
 
-    def test_reveal_module_routes_directly_to_role_tab_and_expands_section(self) -> None:
+    def test_reveal_module_mounts_fine_grained_tool_in_active_layer_and_expands(self) -> None:
         win = self.win
         win.reveal_module("volumetric", section=win.sec_isosurfaces)
-        self.assertEqual(win.tabs.currentIndex(), 3)
+        self.assertEqual(win.tabs.currentIndex(), 1)
         self.assertTrue(win.is_module_visible("volumetric"))
         self.assertTrue(win.sec_isosurfaces.is_expanded())
 
         win.reveal("symmetry", section=win.sec_symmetry)
-        self.assertEqual(win.tabs.currentIndex(), 3)
+        self.assertEqual(win.tabs.currentIndex(), 1)
         self.assertTrue(win.sec_symmetry.is_expanded())
 
         win.reveal_module("mol_builder", section=win.mol_builder_panel.sec_mol_pack)
-        self.assertEqual(win.tabs.currentIndex(), 2)
+        self.assertEqual(win.tabs.currentIndex(), 1)
+        self.assertIn("pack_box", win._layer_workspace.layers[0].tools)
         self.assertTrue(win.mol_builder_panel.sec_mol_pack.is_expanded())
 
         win.reveal_module("pipeline_properties")
@@ -188,11 +189,11 @@ class TestModularInspectorGUI(unittest.TestCase):
 
     def test_all_modules_stay_mounted_without_orphan_windows(self) -> None:
         win = self.win
-        for idx in range(4):
+        for idx in (0, 1):
             win.switch_tab(idx)
             self.app.processEvents()
             top_levels = [w for w in self.app.topLevelWidgets() if w.isVisible() and w is not win]
-            self.assertEqual(top_levels, [], f"Leaked top-level widget on role tab {idx}")
+            self.assertEqual(top_levels, [], f"Leaked top-level widget on tab {idx}")
 
         for spec in MODULE_CATALOG:
             self.assertIn(spec.key, win._module_widgets)
@@ -203,7 +204,7 @@ class TestModularInspectorGUI(unittest.TestCase):
         win = self.win
         win.switch_tab("studio")
         self.assertTrue(win.is_module_visible("studio_render"))
-        self.assertEqual(win.tabs.currentIndex(), 0)
+        self.assertEqual(win.tabs.currentIndex(), 1)
         cur_before = win.tabs.currentIndex()
         win.switch_tab("agent")
         self.assertTrue(win.is_agent_panel_open())

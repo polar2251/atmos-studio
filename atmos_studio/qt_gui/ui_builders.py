@@ -115,6 +115,22 @@ from atmos_studio.core import (
 from atmos_studio.qt_gui.pipeline_panel import PipelineStackPanel
 from atmos_studio.qt_gui.agent_split_controller import VISION_MODE_ITEMS
 from atmos_studio.qt_gui.document_tabs import MAX_OPEN_DOCS
+from atmos_studio.qt_gui.layer_workspace import (
+    LayerConfig,
+    LayerHeaderBar,
+    LayerToolCard,
+    LayerWorkspaceState,
+    MAX_LAYER_TABS,
+    ToolCatalogWidget,
+    TOOL_BY_KEY,
+    TOOL_CATALOG,
+    TOP_BAR_ADD_LAYER_ID,
+    TOP_BAR_LAYER_IDS,
+    TOP_BAR_VIEW_ID as LAYER_VIEW_ID,
+    load_layer_workspace,
+    resolve_feature_tool,
+    save_layer_workspace,
+)
 from atmos_studio.qt_gui.inspector_modules import (
     BUILTIN_PRESETS,
     BUILTIN_PRESET_BY_KEY,
@@ -196,40 +212,27 @@ def _win_attr(name: str, default: Any) -> Any:
 
 N_WELCOME_FRAMES = 48
 
-# Fixed 4-role inspector QTabWidget pages in order:
-# 0: Scene, 1: Pipeline, 2: Build, 3: Analyze.
-PAGE_KEYS: tuple[str, ...] = ROLE_TAB_KEYS
+# Inspector QTabWidget pages: 0 = View (core), 1..MAX_LAYER_TABS = Layer 1..Layer N.
+PAGE_KEYS: tuple[str, ...] = ("view", *(f"layer_{i}" for i in range(1, 1 + MAX_LAYER_TABS)))
 LENS_KEYS: tuple[str, ...] = PAGE_KEYS
 TAB_KEYS: tuple[str, ...] = PAGE_KEYS
-TOP_BAR_TAB_KEYS: tuple[str, ...] = PAGE_KEYS
+TOP_BAR_TAB_KEYS: tuple[str, ...] = ("view", "layer_1")
 # The Studio Agent is an independent floating window, not an inspector page; tab-style requests open that window.
 AGENT_PANEL_KEY = "agent"
 TAB_KEY_ALIASES: dict[str, str] = {
-    "view": "scene",
-    "display": "scene",
-    "appearance": "scene",
-    "studio": "scene",
-    "render": "scene",
-    "lighting": "scene",
-    "camera": "scene",
-    "dev": "scene",
-    "examples": "scene",
-    "deck_1": "pipeline",
-    "deck_2": "build",
-    "visitor": "analyze",
-    "structure": "build",
-    "structure_edit": "build",
-    "mol_builder": "build",
-    "build_ops": "build",
-    "slab": "build",
-    "pipeline_properties": "pipeline",
-    "layers": "pipeline",
-    "modifiers": "pipeline",
-    "crystallography": "analyze",
-    "topology": "analyze",
-    "volumetric": "analyze",
-    "analysis": "analyze",
-    "analysis_plots": "analyze",
+    "scene": "view",
+    "display": "view",
+    "appearance": "view",
+    "dev": "view",
+    "examples": "view",
+    "pipeline": "layer_1",
+    "build": "layer_1",
+    "structure": "layer_1",
+    "analyze": "layer_1",
+    "studio": "layer_1",
+    "deck_1": "layer_1",
+    "deck_2": "layer_2",
+    "visitor": "layer_1",
     "ai": AGENT_PANEL_KEY,
     "assist": AGENT_PANEL_KEY,
 }
@@ -373,18 +376,18 @@ class StudioAgentWindow(QFrame):
 
 
 def normalize_tab_key(name: Any) -> str:
-    """Map a role key, legacy alias, or page index to a ``PAGE_KEYS`` entry (fallback ``"scene"``).
+    """Map a page key, legacy alias, or page index to a ``PAGE_KEYS`` entry (fallback ``"view"``).
 
     Agent requests (``"agent"``, ``"ai"``, ``"assist"``) return ``AGENT_PANEL_KEY`` because the
     Studio Agent lives in its own floating window rather than on an inspector page.
     """
     if isinstance(name, int) and not isinstance(name, bool):
-        return PAGE_KEYS[name] if 0 <= name < len(PAGE_KEYS) else "scene"
+        return PAGE_KEYS[name] if 0 <= name < len(PAGE_KEYS) else "view"
     key = str(name or "").strip().lower()
     key = TAB_KEY_ALIASES.get(key, key)
     if key == AGENT_PANEL_KEY or key in PAGE_KEYS:
         return key
-    return "scene"
+    return "view"
 
 
 _PAIR_CUTOFF_RE = re.compile(r"^\s*([A-Za-z]{1,3})\s*-\s*([A-Za-z]{1,3})\s*:\s*(.+?)\s*$")
@@ -2869,23 +2872,28 @@ class UiBuildersMixin:
 
         tb_layout.addStretch(1)
 
-        # Centered 4-role inspector switcher: Scene | Pipeline | Build | Analyze
+        # Centered Layer Workspace switcher: View | Layer 1 | Layer 2 | ... | +
         self._inspector_layout = InspectorLayoutState()
+        self._layer_workspace = LayerWorkspaceState()
         self._custom_inspector_presets: list[PresetSpec] = []
         self._visitor_module: str | None = None
         self._module_manager_popover: ModuleManagerPopover | None = None
         self.top_mode_bar = TopModeBar(
-            [(idx, title, tip) for idx, (_k, title, tip, _mods) in enumerate(ROLE_TABS)],
+            [
+                (LAYER_VIEW_ID, "View", "Core representation, overlays, boundary & quick selection"),
+                (TOP_BAR_LAYER_IDS[0], "Layer 1", "Layer 1 — pick tools & stack edits/modifiers in order"),
+                (TOP_BAR_ADD_LAYER_ID, "+", f"Add a new Layer tab (up to {MAX_LAYER_TABS})"),
+            ],
             tb,
         )
         self.top_mode_bar.mode_clicked.connect(self._on_nav_mode_clicked)
         self.top_mode_bar.context_menu_requested.connect(self._on_top_mode_context_menu)
         tb_layout.addWidget(self.top_mode_bar)
 
-        # Retained hidden for backward compatibility; all modules live directly inside the 4 fixed role tabs.
+        # Retained hidden for backward compatibility; tools are picked directly inside each Layer tab's tool catalog.
         self.btn_inspector_presets = VectorIconButton(
             "modules",
-            "Inspector role tabs",
+            "Inspector layers",
             size=30,
             parent=tb,
         )
@@ -3402,25 +3410,7 @@ class UiBuildersMixin:
         self.lammps_row_widget.hide()
         sb_layout.addWidget(self.lammps_row_widget)
 
-        # OVITO-style Inspector Quick Filter (filters collapsible sections & offers 1-click cross-tab jump)
-        self.entry_inspector_filter = QLineEdit(self.sidebar)
-        self.entry_inspector_filter.setPlaceholderText("Filter tools (e.g. slab, msd, poly, bokeh)...")
-        self.entry_inspector_filter.setClearButtonEnabled(True)
-        self.entry_inspector_filter.setProperty("compact", "true")
-        self.entry_inspector_filter.setToolTip("Filter collapsible sections in the active tab or jump to matching tabs")
-        self.entry_inspector_filter.textChanged.connect(self._on_inspector_filter_changed)
-        sb_layout.addWidget(self.entry_inspector_filter)
-
-        self.btn_inspector_filter_jump = QPushButton("", self.sidebar)
-        self.btn_inspector_filter_jump.setProperty("ghost", "true")
-        self.btn_inspector_filter_jump.setProperty("compact", "true")
-        self.btn_inspector_filter_jump.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_inspector_filter_jump.clicked.connect(self._on_inspector_filter_jump)
-        self.btn_inspector_filter_jump.hide()
-        self._inspector_filter_jump_target: tuple[int, CollapsibleSection | None] | None = None
-        sb_layout.addWidget(self.btn_inspector_filter_jump)
-
-        # Stacked 4-role inspector pages (hidden tabBar — driven by centered TopModeBar: Scene | Pipeline | Build | Analyze).
+        # Hidden parking widget holding unmounted fine-grained tool cards (never orphan top-level windows).
         self._module_parking = QWidget(self.sidebar)
         self._module_parking.hide()
         self._module_parking_layout = QVBoxLayout(self._module_parking)
@@ -3430,50 +3420,43 @@ class UiBuildersMixin:
         self.tabs = QTabWidget()
         self.view_scroll = self._build_view_page()
         self._module_widgets = self._build_all_inspector_modules()
+        for mod_widget in self._module_widgets.values():
+            mod_widget.hide()
+            self._module_parking_layout.addWidget(mod_widget)
+        self._tool_cards: dict[str, LayerToolCard] = self._build_layer_tool_cards()
+        for card in self._tool_cards.values():
+            card.hide()
+            self._module_parking_layout.addWidget(card)
 
-        # Mount all modules directly into their 4 fixed role pages (OVITO vertical collapsible sections).
-        scene_lay = self.view_scroll.widget().layout()
-        if isinstance(scene_lay, QVBoxLayout):
-            insert_at = max(0, scene_lay.count() - 1)  # before trailing stretch
-            for mod_key in ROLE_TABS[0][3]:
-                w = self._module_widgets.get(mod_key)
-                if w is not None:
-                    scene_lay.insertWidget(insert_at, w)
-                    w.show()
-                    insert_at += 1
+        self.layer_scrolls: list[QScrollArea] = []
+        self._layer_headers: list[LayerHeaderBar] = []
+        self._layer_add_btns: list[QPushButton] = []
+        self._layer_catalogs: list[ToolCatalogWidget] = []
+        self._layer_pipeline_slots: list[QVBoxLayout] = []
+        self._layer_tool_layouts: list[QVBoxLayout] = []
+        self._layer_inners: list[QWidget] = []
+        for l_idx in range(MAX_LAYER_TABS):
+            scroll, inner, hdr_bar, btn_add, catalog, pipe_slot, tool_lay = self._build_layer_page(l_idx)
+            self.layer_scrolls.append(scroll)
+            self._layer_inners.append(inner)
+            self._layer_headers.append(hdr_bar)
+            self._layer_add_btns.append(btn_add)
+            self._layer_catalogs.append(catalog)
+            self._layer_pipeline_slots.append(pipe_slot)
+            self._layer_tool_layouts.append(tool_lay)
 
-        def _make_role_page(mod_keys: tuple[str, ...]) -> QScrollArea:
-            inner = QWidget()
-            lay = QVBoxLayout(inner)
-            lay.setContentsMargins(0, 2, 4, 8)
-            lay.setSpacing(8)
-            for mk in mod_keys:
-                mw = self._module_widgets.get(mk)
-                if mw is not None:
-                    lay.addWidget(mw)
-                    mw.show()
-            lay.addStretch(1)
-            return self._wrap_scroll(inner)
-
-        self.pipeline_scroll = _make_role_page(ROLE_TABS[1][3])
-        self.build_scroll = _make_role_page(ROLE_TABS[2][3])
-        self.analyze_scroll = _make_role_page(ROLE_TABS[3][3])
-        self.role_scrolls: list[QScrollArea] = [
-            self.view_scroll,
-            self.pipeline_scroll,
-            self.build_scroll,
-            self.analyze_scroll,
-        ]
+        self.tabs.addTab(self.view_scroll, "View")
+        for l_idx, l_scroll in enumerate(self.layer_scrolls):
+            self.tabs.addTab(l_scroll, f"Layer {l_idx + 1}")
         # Compatibility aliases
-        self.deck_scrolls: list[QScrollArea] = [self.pipeline_scroll, self.build_scroll, self.analyze_scroll]
-        self.visitor_scroll = self.analyze_scroll
+        self.role_scrolls: list[QScrollArea] = [self.view_scroll, *self.layer_scrolls]
+        self.deck_scrolls: list[QScrollArea] = list(self.layer_scrolls)
+        self.visitor_scroll = self.layer_scrolls[0]
 
-        for scroll, (_key, title, _tip, _mods) in zip(self.role_scrolls, ROLE_TABS):
-            self.tabs.addTab(scroll, title)
         self._examples_tab_idx = -1
         self.tabs.tabBar().hide()
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
-        self.tabs.currentChanged.connect(lambda _i: self._on_inspector_filter_changed(self.entry_inspector_filter.text()))
+        self.tabs.currentChanged.connect(self._on_active_layer_tab_changed)
         sb_layout.addWidget(self.tabs, 1)
         self._apply_inspector_layout(persist=False)
 
@@ -4294,42 +4277,98 @@ class UiBuildersMixin:
         finally:
             self._toggling_inspector = False
 
-    def tab_index(self, key: Any) -> int:
-        """Return the fixed 4-role ``QTabWidget`` page index (0..3) for a role key, module key, or legacy alias.
+    def active_layer_index(self) -> int:
+        """Index into ``_layer_workspace.layers`` for the active (or last-used) Layer tab."""
+        ws = getattr(self, "_layer_workspace", None)
+        if ws is None or not ws.layers:
+            return 0
+        if hasattr(self, "tabs"):
+            cur = self.tabs.currentIndex()
+            if cur in TOP_BAR_LAYER_IDS:
+                idx = TOP_BAR_LAYER_IDS.index(cur)
+                if 0 <= idx < len(ws.layers):
+                    self._last_active_layer_id = ws.layers[idx].id
+                    return idx
+        last_id = str(getattr(self, "_last_active_layer_id", "") or "")
+        if last_id:
+            li = ws.index_of_layer_id(last_id)
+            if li is not None:
+                return li
+        return 0
 
-        The Studio Agent has no inspector page, so agent aliases resolve to ``-1``.
-        """
+    def active_layer_id(self) -> str:
+        ws = getattr(self, "_layer_workspace", None)
+        if ws is None or not ws.layers:
+            return "layer_1"
+        return ws.layers[self.active_layer_index()].id
+
+    def tab_index(self, key: Any) -> int:
+        """Return the ``QTabWidget`` page index for View (0), Layer N (1..6), or a fine-grained tool key."""
         if isinstance(key, int) and not isinstance(key, bool):
             return key if 0 <= key < (self.tabs.count() if hasattr(self, "tabs") else len(PAGE_KEYS)) else 0
         raw = str(key or "").strip().lower()
         if TAB_KEY_ALIASES.get(raw, raw) == AGENT_PANEL_KEY:
             return -1
-        if raw in ROLE_TAB_INDEX:
-            return ROLE_TAB_INDEX[raw]
-        mod = resolve_feature_module(raw)
-        if mod in MODULE_TO_ROLE_INDEX:
-            return MODULE_TO_ROLE_INDEX[mod]
-        mapped = TAB_KEY_ALIASES.get(raw, "")
-        if mapped in ROLE_TAB_INDEX:
-            return ROLE_TAB_INDEX[mapped]
-        return 0
+        ws = getattr(self, "_layer_workspace", None)
+        if raw == "view" or TAB_KEY_ALIASES.get(raw) == "view":
+            return LAYER_VIEW_ID
+        if ws is not None:
+            l_by_id = ws.index_of_layer_id(raw)
+            if l_by_id is not None:
+                return TOP_BAR_LAYER_IDS[l_by_id]
+        if raw in PAGE_KEYS:
+            idx = PAGE_KEYS.index(raw)
+            if idx == 0:
+                return LAYER_VIEW_ID
+            if ws is not None and (idx - 1) < len(ws.layers):
+                return idx
+        tool_key = resolve_feature_tool(raw)
+        if tool_key == "view":
+            return LAYER_VIEW_ID
+        if ws is not None:
+            owner = ws.layer_index_of_tool(tool_key)
+            if owner is not None:
+                return TOP_BAR_LAYER_IDS[owner]
+        return TOP_BAR_LAYER_IDS[self.active_layer_index()]
 
     def active_tab_key(self) -> str:
-        """Return the active role tab key (``scene``, ``pipeline``, ``build``, or ``analyze``)."""
+        """Return ``'view'`` or the active layer id (``'layer_1'``, ``'layer_2'``, ...)."""
         if not hasattr(self, "tabs"):
-            return "scene"
-        return normalize_tab_key(self.tabs.currentIndex())
+            return "view"
+        cur = self.tabs.currentIndex()
+        if cur == LAYER_VIEW_ID:
+            return "view"
+        ws = getattr(self, "_layer_workspace", None)
+        if ws is not None and cur in TOP_BAR_LAYER_IDS:
+            idx = TOP_BAR_LAYER_IDS.index(cur)
+            if 0 <= idx < len(ws.layers):
+                return ws.layers[idx].id
+        return normalize_tab_key(cur)
 
     def is_module_visible(self, module_key: str) -> bool:
-        """True when *module_key* lives on the currently selected role tab."""
+        """True when *module_key* / tool key lives on the currently selected inspector page."""
         if not hasattr(self, "tabs"):
             return False
         cur = self.tabs.currentIndex()
         raw = str(module_key or "").strip().lower()
-        if raw in ROLE_TAB_INDEX:
-            return cur == ROLE_TAB_INDEX[raw]
-        mod = resolve_feature_module(raw)
-        return cur == MODULE_TO_ROLE_INDEX.get(mod, 0)
+        if raw in ("view", "scene", "display"):
+            return cur == LAYER_VIEW_ID
+        tool_key = resolve_feature_tool(raw)
+        if tool_key == "view":
+            return cur == LAYER_VIEW_ID
+        ws = getattr(self, "_layer_workspace", None)
+        if ws is not None and cur in TOP_BAR_LAYER_IDS:
+            l_idx = TOP_BAR_LAYER_IDS.index(cur)
+            if 0 <= l_idx < len(ws.layers):
+                if tool_key in ws.layers[l_idx].tools:
+                    return True
+                spec = TOOL_BY_KEY.get(tool_key)
+                if spec is not None and spec.pipeline_kind is not None:
+                    return True
+                # Pipeline stack itself is always hosted on the active Layer tab
+                if raw in ("pipeline", "pipeline_properties", "layers", "modifiers"):
+                    return True
+        return False
 
     def is_tab_active(self, key: str) -> bool:
         """True when *key* names the active page/module, or (for agent aliases) when Agent is open."""
@@ -4351,10 +4390,10 @@ class UiBuildersMixin:
         self.switch_tab(key)
 
     def _on_nav_mode_clicked(self, tab: Any) -> None:
-        """Handle clicks on ``TopModeBar`` segments (View, Deck 1/2, Visitor, or '+' add tab)."""
+        """Handle clicks on ``TopModeBar`` segments (View, Layer 1..N, or '+' add layer)."""
         if isinstance(tab, int) and not isinstance(tab, bool):
-            if tab == TOP_BAR_ADD_DECK_ID:
-                self.add_inspector_deck()
+            if tab == TOP_BAR_ADD_LAYER_ID:
+                self.add_layer_tab()
                 return
             if not self._inspector_open:
                 self.toggle_inspector(True, animate=True)
@@ -4369,179 +4408,477 @@ class UiBuildersMixin:
         self.switch_tab(tab)
 
     def _on_top_mode_context_menu(self, seg_id: int, global_pos: Any) -> None:
-        """Right-click menu on role tabs: quick expand/collapse all sections in the active tab."""
-        if not (0 <= seg_id < len(ROLE_TABS)):
+        """Right-click menu on Layer tabs: toggle ON/OFF, rename, merge, or remove."""
+        if seg_id in TOP_BAR_LAYER_IDS:
+            l_idx = TOP_BAR_LAYER_IDS.index(seg_id)
+            if 0 <= l_idx < len(self._layer_workspace.layers):
+                self._show_layer_context_menu(l_idx, global_pos)
+
+    def _show_layer_context_menu(self, layer_idx: int, global_pos: Any) -> None:
+        ws = self._layer_workspace
+        if not (0 <= layer_idx < len(ws.layers)):
             return
+        lyr = ws.layers[layer_idx]
         menu = QMenu(self)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        menu.addAction("Expand All Sections in Tab", lambda idx=seg_id: self._set_role_tab_sections_expanded(idx, True))
-        menu.addAction("Collapse All Sections in Tab", lambda idx=seg_id: self._set_role_tab_sections_expanded(idx, False))
+        act_en = menu.addAction(f"{'Disable' if lyr.enabled else 'Enable'} {lyr.name}".replace("&", "&&"))
+        act_en.triggered.connect(lambda _c=False, i=layer_idx, en=not lyr.enabled: self.set_layer_tab_enabled(i, en))
+        menu.addAction("Rename Layer…", lambda i=layer_idx: self._prompt_rename_layer(i))
+        if len(ws.layers) > 1:
+            merge_sub = menu.addMenu("Merge Layer Into")
+            for j, dst in enumerate(ws.layers):
+                if j == layer_idx:
+                    continue
+                merge_sub.addAction(
+                    dst.name.replace("&", "&&"),
+                    lambda s=layer_idx, d=j: self.merge_layer_tabs(s, d),
+                )
+        if hasattr(self, "doc") and self.doc.edit_journal:
+            menu.addAction("Merge Active Layers → New Tab", lambda: self.apply_pipeline_action("flatten_edit_layers"))
+        if len(ws.layers) > 1:
+            menu.addSeparator()
+            menu.addAction(
+                f"Remove '{lyr.name}'".replace("&", "&&"),
+                lambda i=layer_idx: self.remove_layer_tab(i),
+            )
         menu.exec(global_pos)
 
-    def _set_role_tab_sections_expanded(self, role_idx: int, expanded: bool) -> None:
-        if not hasattr(self, "role_scrolls") or not (0 <= role_idx < len(self.role_scrolls)):
-            return
-        root = self.role_scrolls[role_idx].widget()
-        if root is None:
-            return
-        for sec in root.findChildren(CollapsibleSection):
-            if sec.header_btn.isHidden():
-                continue
-            sec.set_expanded(expanded, animate=False)
+    def _build_layer_page(
+        self, layer_slot_idx: int
+    ) -> tuple[QScrollArea, QWidget, LayerHeaderBar, QPushButton, ToolCatalogWidget, QVBoxLayout, QVBoxLayout]:
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(0, 2, 4, 10)
+        lay.setSpacing(8)
 
-    @staticmethod
-    def _plain_filter_text(raw: str) -> str:
-        clean = re.sub(r"<[^>]+>", " ", str(raw or ""))
-        return clean.lstrip("▸▾• ").replace("&&", "&").strip().lower()
+        hdr = LayerHeaderBar(inner)
+        hdr.enabled_toggled.connect(lambda on, idx=layer_slot_idx: self.set_layer_tab_enabled(idx, on))
+        hdr.merge_to_tab_requested.connect(lambda: self.apply_pipeline_action("flatten_edit_layers"))
+        hdr.menu_requested.connect(
+            lambda anchor, idx=layer_slot_idx: self._show_layer_context_menu(
+                idx, anchor.mapToGlobal(QPoint(0, anchor.height() + 4))
+            )
+        )
+        lay.addWidget(hdr)
 
-    def _section_title_matches(self, sec: CollapsibleSection, query: str) -> bool:
-        return query in self._plain_filter_text(sec._title)
+        btn_add = QPushButton("+ Add Modification / Tool ▾", inner)
+        btn_add.setProperty("compact", "true")
+        btn_add.setCheckable(True)
+        btn_add.setChecked(False)
+        btn_add.setMinimumWidth(0)
+        btn_add.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        btn_add.setToolTip("Browse all tools & modifiers and insert them in order into this Layer")
+        lay.addWidget(btn_add)
 
-    def _section_matches_query(self, sec: CollapsibleSection, query: str) -> bool:
-        if self._section_title_matches(sec, query):
-            return True
-        for lbl in sec.findChildren(QLabel):
-            if query in self._plain_filter_text(lbl.text()):
-                return True
-        for btn in sec.findChildren(QPushButton):
-            if btn is sec.header_btn:
-                continue
-            if query in self._plain_filter_text(btn.text()):
-                return True
-        return False
+        catalog = ToolCatalogWidget(inner)
+        catalog.hide()
+        btn_add.toggled.connect(
+            lambda shown, c=catalog, b=btn_add: (
+                c.setVisible(shown),
+                b.setText("+ Add Modification / Tool ▴" if shown else "+ Add Modification / Tool ▾"),
+            )
+        )
+        catalog.tool_selected.connect(lambda tk, idx=layer_slot_idx: self._on_catalog_tool_picked(idx, tk))
+        lay.addWidget(catalog)
 
-    def _on_inspector_filter_changed(self, text: str) -> None:
-        if not hasattr(self, "role_scrolls") or not hasattr(self, "tabs"):
-            return
-        query = str(text or "").strip().lower()
-        cur_idx = self.tabs.currentIndex()
-        self._inspector_filter_jump_target = None
-        jump_btn = getattr(self, "btn_inspector_filter_jump", None)
-        saved_vis: dict[int, tuple[CollapsibleSection, bool]] | None = getattr(self, "_filter_saved_vis", None)
+        pipe_host = QWidget(inner)
+        pipe_host.setMinimumWidth(0)
+        pipe_slot = QVBoxLayout(pipe_host)
+        pipe_slot.setContentsMargins(0, 0, 0, 0)
+        pipe_slot.setSpacing(0)
+        lay.addWidget(pipe_host)
 
-        if not query:
-            if saved_vis is not None:
-                for sec, was_vis in saved_vis.values():
-                    try:
-                        sec.setVisible(was_vis)
-                    except RuntimeError:
-                        pass
-                self._filter_saved_vis = None
-            if jump_btn is not None:
-                jump_btn.hide()
-            return
+        tools_host = QWidget(inner)
+        tools_host.setMinimumWidth(0)
+        tool_lay = QVBoxLayout(tools_host)
+        tool_lay.setContentsMargins(0, 0, 0, 0)
+        tool_lay.setSpacing(8)
+        lay.addWidget(tools_host)
+        lay.addStretch(1)
+        return self._wrap_scroll(inner), inner, hdr, btn_add, catalog, pipe_slot, tool_lay
 
-        if saved_vis is None:
-            saved_vis = {}
-            for scroll in self.role_scrolls:
-                root = scroll.widget()
-                if root is None:
-                    continue
-                for sec in root.findChildren(CollapsibleSection):
-                    saved_vis[id(sec)] = (sec, not sec.isHidden())
-            self._filter_saved_vis = saved_vis
+    def _build_layer_tool_cards(self) -> dict[str, LayerToolCard]:
+        """Wrap every fine-grained tool in ``TOOL_CATALOG`` into a reorderable ``LayerToolCard``."""
+        cards: dict[str, LayerToolCard] = {}
 
-        matched_here = 0
-        for idx, scroll in enumerate(self.role_scrolls):
-            root = scroll.widget()
-            if root is None:
-                continue
-            secs = [s for s in root.findChildren(CollapsibleSection) if not s.header_btn.isHidden()]
-            keep_ids: set[int] = set()
-            for sec in secs:
-                if self._section_title_matches(sec, query):
-                    keep_ids.add(id(sec))
-                    for desc in sec.findChildren(CollapsibleSection):
-                        keep_ids.add(id(desc))
-                elif self._section_matches_query(sec, query):
-                    keep_ids.add(id(sec))
-                else:
-                    continue
-                # Keep ancestor sections visible whenever a nested section matches
-                p = sec.parentWidget()
-                while p is not None and p is not root:
-                    if isinstance(p, CollapsibleSection):
-                        keep_ids.add(id(p))
-                    p = p.parentWidget()
-            for sec in secs:
-                hit = id(sec) in keep_ids
-                sec.setVisible(hit)
-                if hit and idx == cur_idx:
-                    matched_here += 1
-
-        if jump_btn is None:
-            return
-        if matched_here > 0:
-            jump_btn.hide()
-            return
-        # Search other role tabs, preferring section title matches before child control matches
-        fallback_match: tuple[int, CollapsibleSection] | None = None
-        for idx, scroll in enumerate(self.role_scrolls):
-            if idx == cur_idx:
-                continue
-            root = scroll.widget()
-            if root is None:
-                continue
-            for sec in root.findChildren(CollapsibleSection):
-                if sec.header_btn.isHidden():
-                    continue
-                if self._section_title_matches(sec, query):
-                    tab_title = ROLE_TABS[idx][1]
-                    sec_title = sec._title
-                    self._inspector_filter_jump_target = (idx, sec)
-                    jump_btn.setText(f"Match in {tab_title}: {sec_title} →".replace("&", "&&"))
-                    jump_btn.show()
-                    return
-                if fallback_match is None and self._section_matches_query(sec, query):
-                    fallback_match = (idx, sec)
-        if fallback_match is not None:
-            idx, sec = fallback_match
-            tab_title = ROLE_TABS[idx][1]
-            sec_title = sec._title
-            self._inspector_filter_jump_target = (idx, sec)
-            jump_btn.setText(f"Match in {tab_title}: {sec_title} →".replace("&", "&&"))
-            jump_btn.show()
-            return
-        jump_btn.hide()
-
-    def _on_inspector_filter_jump(self) -> None:
-        target = getattr(self, "_inspector_filter_jump_target", None)
-        if target is None:
-            return
-        role_idx, sec = target
-        self.tabs.setCurrentIndex(role_idx)
-        if sec is not None:
+        def _prep_sec(sec: CollapsibleSection) -> CollapsibleSection:
+            sec.header_btn.hide()
             sec.set_expanded(True, animate=False)
-            self.role_scrolls[role_idx].ensureWidgetVisible(sec)
-        self._sync_top_nav_pills()
+            sec.body.setObjectName("CardGroup")
+            sec.body_layout.setContentsMargins(0, 0, 0, 0)
+            return sec
 
-    # ---- Fixed 4-Role Inspector Sync ----
+        # Composite focused boxes for multi-part fine-grained tools
+        coords_box = QWidget()
+        cl = QVBoxLayout(coords_box)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(6)
+        cl.addWidget(_prep_sec(self.sec_coordinates))
+        cl.addWidget(self.btn_export_structure)
+        cl.addWidget(self.build_operations_panel.btn_export_script)
+
+        cutaway_box = QWidget()
+        cut_l = QVBoxLayout(cutaway_box)
+        cut_l.setContentsMargins(0, 0, 0, 0)
+        cut_l.setSpacing(6)
+        cut_l.addWidget(self.chk_z_depth_fade)
+        cut_l.addWidget(_prep_sec(self.sec_slicing))
+
+        lighting_box = QWidget()
+        ll = QVBoxLayout(lighting_box)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(6)
+        ll.addWidget(self.sec_key_light)
+        ll.addWidget(self.sec_camera_shots)
+        ll.addWidget(self.sec_bokeh)
+
+        raw_map: dict[str, QWidget] = {
+            "slab_builder": _prep_sec(self.build_operations_panel.sec_slab_builder),
+            "fragments": _prep_sec(self.mol_builder_panel.sec_mol_fragments),
+            "pack_box": _prep_sec(self.mol_builder_panel.sec_mol_pack),
+            "cap_smiles": _prep_sec(self.mol_builder_panel.sec_mol_cap_smiles),
+            "relax": _prep_sec(self.mol_builder_panel.sec_mol_relax),
+            "pes_scan": _prep_sec(self.mol_builder_panel.sec_mol_scan),
+            "supercell": _prep_sec(self.build_operations_panel.sec_supercell_ops),
+            "cell_transform": _prep_sec(self.build_operations_panel.sec_cell_transform),
+            "constraints": _prep_sec(self.build_operations_panel.sec_constraints),
+            "coordinates": coords_box,
+            "color_by": self._color_by_widget,
+            "vectors": _prep_sec(self.sec_vectors),
+            "symmetry": _prep_sec(self.sec_symmetry),
+            "lattice_planes": _prep_sec(self.sec_lattice_planes),
+            "topology_bonds": self._module_widgets["topology_polyhedra"],
+            "volumetric": self._module_widgets["volumetric"],
+            "analysis_plots": self._module_widgets["analysis_plots"],
+            "cutaway": cutaway_box,
+            "visibility_fade": _prep_sec(self.sec_visibility_fade),
+            "per_atom": _prep_sec(self.sec_per_atom),
+            "atom_lights": _prep_sec(self.sec_atom_lights),
+            "annotations_findings": self._module_widgets["annotations_findings"],
+            "lighting_camera": lighting_box,
+            "render_export": _prep_sec(self.sec_render_export),
+        }
+
+        for spec in TOOL_CATALOG:
+            if spec.pipeline_kind is not None:
+                continue
+            w = raw_map.get(spec.key)
+            if w is None:
+                continue
+            card = LayerToolCard(spec, w)
+            card.move_up_requested.connect(lambda tk: self.move_layer_tool(tk, -1))
+            card.move_down_requested.connect(lambda tk: self.move_layer_tool(tk, +1))
+            card.remove_requested.connect(lambda tk: self.remove_layer_tool(tk))
+            cards[spec.key] = card
+        return cards
+
+    def _mount_pipeline_panel_on_active_layer(self) -> None:
+        panel = getattr(self, "pipeline_panel", None)
+        if panel is None or not hasattr(self, "_layer_pipeline_slots"):
+            return
+        l_idx = self.active_layer_index()
+        slot = self._layer_pipeline_slots[l_idx]
+        if slot.indexOf(panel) < 0:
+            slot.addWidget(panel)
+        panel.show()
+
+    def _on_active_layer_tab_changed(self, idx: int) -> None:
+        ws = getattr(self, "_layer_workspace", None)
+        if ws is None:
+            return
+        if idx in TOP_BAR_LAYER_IDS:
+            l_idx = TOP_BAR_LAYER_IDS.index(idx)
+            if 0 <= l_idx < len(ws.layers):
+                lyr = ws.layers[l_idx]
+                self._last_active_layer_id = lyr.id
+                if hasattr(self, "doc"):
+                    self.doc.active_layer = lyr.id
+                self._mount_pipeline_panel_on_active_layer()
+                self._layer_catalogs[l_idx].refresh_badges(ws, l_idx)
+                if hasattr(self, "_refresh_pipeline_panel"):
+                    self._refresh_pipeline_panel()
+                if "fragments" in lyr.tools or "pack_box" in lyr.tools:
+                    if hasattr(self, "mol_builder_panel") and self.mol_builder_panel is not None:
+                        self.mol_builder_panel.ensure_library()
+                        self._sync_mol_builder_panel()
+                if "coordinates" in lyr.tools and getattr(self, "_structure_cache", None) is not None and hasattr(self, "_refresh_atom_list"):
+                    self._refresh_atom_list()
+
+    def _sync_layer_enabled_from_doc(self) -> None:
+        """Sync ``_layer_workspace`` tabs & enabled flags from ``self.doc`` (creating missing layer tabs if referenced)."""
+        ws = getattr(self, "_layer_workspace", None)
+        if ws is None or not hasattr(self, "doc"):
+            return
+        off = set(self.doc.disabled_layers)
+        ref_ids: list[str] = []
+        for lid in sorted(off):
+            if lid not in ref_ids:
+                ref_ids.append(lid)
+        for op in self.doc.edit_journal:
+            if op.layer not in ref_ids:
+                ref_ids.append(op.layer)
+        for st in self.doc.pipeline:
+            if st.layer not in ref_ids:
+                ref_ids.append(st.layer)
+        changed = False
+        overflow_ids: list[str] = []
+        for lid in ref_ids:
+            if ws.index_of_layer_id(lid) is None:
+                if ws.can_add_layer():
+                    from atmos_studio.qt_gui.layer_workspace import LayerConfig
+
+                    suffix = lid.split("_")[-1]
+                    label = f"Layer {suffix}" if suffix.isdigit() else lid[:18]
+                    ws.layers = ws.layers + (LayerConfig(lid, label, (), lid not in off),)
+                    ws.sync_next_seq()
+                    changed = True
+                else:
+                    overflow_ids.append(lid)
+        if overflow_ids:
+            msg = f"Document references more than {MAX_LAYER_TABS} layers; hidden: {', '.join(overflow_ids)}"
+            if hasattr(self, "_append_log"):
+                self._append_log(f"Warning: {msg}")
+            if hasattr(self, "_flash_status"):
+                self._flash_status(msg, 4200)
+        for i, lyr in enumerate(ws.layers):
+            if ws.set_layer_enabled(i, lyr.id not in off):
+                changed = True
+        if changed:
+            self._apply_inspector_layout(persist=False)
+        else:
+            self._sync_layer_headers()
+
+    def _sync_layer_headers(self) -> None:
+        ws = getattr(self, "_layer_workspace", None)
+        if ws is None or not hasattr(self, "_layer_headers"):
+            return
+        has_edits = bool(
+            hasattr(self, "_active_exportable_edit_ops")
+            and self._active_exportable_edit_ops()
+        )
+        for idx, lyr in enumerate(ws.layers):
+            if idx < len(self._layer_headers):
+                self._layer_headers[idx].configure(lyr.name, enabled=lyr.enabled, has_any_edits=has_edits)
+
+    def _on_catalog_tool_picked(self, layer_idx: int, tool_key: str) -> None:
+        spec = TOOL_BY_KEY.get(tool_key)
+        if spec is None:
+            return
+        if spec.pipeline_kind is not None:
+            self._mount_pipeline_panel_on_active_layer()
+            self.pipeline_panel.open_editor(spec.pipeline_kind)
+            self._layer_add_btns[layer_idx].setChecked(False)
+            return
+        self.add_layer_tool(layer_idx, tool_key, expand=True)
+
+    # ---- Layer Workspace Actions & Persistence ----
 
     def _restore_inspector_layout_settings(self, qs: Any) -> None:
         self._custom_inspector_presets = load_custom_presets(qs)
         self._inspector_layout = load_inspector_layout(qs)
+        self._layer_workspace = load_layer_workspace(qs)
+        if hasattr(self, "doc"):
+            self.doc.disabled_layers = {l.id for l in self._layer_workspace.layers if not l.enabled}
+            self.doc.active_layer = self._layer_workspace.layers[0].id
         self._apply_inspector_layout(persist=False)
+        # Auto-open the scrollable tool catalog on startup for empty layers
+        for l_idx, lyr in enumerate(self._layer_workspace.layers):
+            if not lyr.tools and l_idx < len(self._layer_add_btns):
+                self._layer_add_btns[l_idx].setChecked(True)
 
     def _save_inspector_layout_settings(self, qs: Any) -> None:
         if hasattr(self, "_inspector_layout"):
             save_inspector_layout(qs, self._inspector_layout)
         if hasattr(self, "_custom_inspector_presets"):
             save_custom_presets(qs, self._custom_inspector_presets)
+        if hasattr(self, "_layer_workspace"):
+            save_layer_workspace(qs, self._layer_workspace)
 
     def _apply_inspector_layout(self, *, persist: bool = True) -> None:
-        if not hasattr(self, "tabs"):
+        if not hasattr(self, "_tool_cards") or not hasattr(self, "tabs"):
             return
-        nav_items = [(idx, title, tip) for idx, (_k, title, tip, _mods) in enumerate(ROLE_TABS)]
+        ws = self._layer_workspace
+        # 1. Park all tool cards cleanly (never setParent(None))
+        for tl in self._layer_tool_layouts:
+            for i in range(tl.count() - 1, -1, -1):
+                it = tl.itemAt(i)
+                w = it.widget() if it is not None else None
+                if w is not None:
+                    tl.takeAt(i)
+                    w.hide()
+                    self._module_parking_layout.addWidget(w)
+
+        # 2. Mount ordered fine-grained tool cards into each active Layer tab
+        for l_idx in range(MAX_LAYER_TABS):
+            tl = self._layer_tool_layouts[l_idx]
+            if l_idx < len(ws.layers):
+                lyr = ws.layers[l_idx]
+                self.tabs.setTabText(TOP_BAR_LAYER_IDS[l_idx], lyr.name)
+                for pos, tk in enumerate(lyr.tools):
+                    card = self._tool_cards.get(tk)
+                    if card is not None:
+                        self._module_parking_layout.removeWidget(card)
+                        tl.addWidget(card)
+                        card.set_order_bounds(is_first=pos == 0, is_last=pos == len(lyr.tools) - 1)
+                        card.show()
+                if "fragments" in lyr.tools or "pack_box" in lyr.tools:
+                    if hasattr(self, "mol_builder_panel") and self.mol_builder_panel is not None:
+                        self.mol_builder_panel.ensure_library()
+                self._layer_catalogs[l_idx].refresh_badges(ws, l_idx)
+            else:
+                self.tabs.setTabText(TOP_BAR_LAYER_IDS[l_idx], f"Layer {l_idx + 1}")
+            self._layer_inners[l_idx].adjustSize()
+
+        # 3. Sync TopModeBar: [ View | Layer 1 | Layer 2 | ... | + ]
+        nav_items: list[tuple[int, str, str]] = [
+            (LAYER_VIEW_ID, "View", "Core representation, overlays, boundary & quick selection"),
+        ]
+        ghost_ids: set[int] = set()
+        for l_idx, lyr in enumerate(ws.layers):
+            seg_id = TOP_BAR_LAYER_IDS[l_idx]
+            label = lyr.name if lyr.enabled else f"○ {lyr.name}"
+            tool_names = ", ".join(TOOL_BY_KEY[t].title for t in lyr.tools if t in TOOL_BY_KEY) or "Pick tools from + Add"
+            state_note = "" if lyr.enabled else " [OFF]"
+            nav_items.append((seg_id, label, f"{lyr.name}{state_note}: {tool_names} (right-click for Layer options)"))
+            if not lyr.enabled:
+                ghost_ids.add(seg_id)
+        action_ids: set[int] = set()
+        if ws.can_add_layer():
+            nav_items.append((TOP_BAR_ADD_LAYER_ID, "+", f"Add a new Layer tab (up to {MAX_LAYER_TABS})"))
+            action_ids.add(TOP_BAR_ADD_LAYER_ID)
         if hasattr(self, "top_mode_bar"):
-            self.top_mode_bar.set_items(nav_items)
-        if not (0 <= self.tabs.currentIndex() < len(ROLE_TABS)):
-            self.tabs.setCurrentIndex(0)
+            self.top_mode_bar.set_items(nav_items, ghost_ids=ghost_ids, action_ids=action_ids)
+
+        # 4. Keep current page valid & sync active_layer, pipeline panel, and layer headers
+        valid_pages = {LAYER_VIEW_ID} | {TOP_BAR_LAYER_IDS[i] for i in range(len(ws.layers))}
+        if self.tabs.currentIndex() not in valid_pages:
+            self.tabs.setCurrentIndex(TOP_BAR_LAYER_IDS[0])
+        if hasattr(self, "doc"):
+            self.doc.active_layer = self.active_layer_id()
+        self._mount_pipeline_panel_on_active_layer()
+        self._sync_layer_headers()
         self._sync_top_nav_pills()
         self._sync_bottom_pills()
-        if self.is_module_visible("structure_edit") and getattr(self, "_structure_cache", None) is not None and hasattr(self, "_refresh_atom_list"):
-            self._refresh_atom_list()
+        if hasattr(self, "_refresh_pipeline_panel"):
+            self._refresh_pipeline_panel()
         if persist and hasattr(self, "_save_qsettings"):
             self._save_qsettings()
+
+    def add_layer_tab(self, name: str | None = None, tools: Sequence[str] = (), *, switch: bool = True) -> int | None:
+        idx = self._layer_workspace.add_layer(name=name, tools=tools)
+        if idx is None:
+            if hasattr(self, "_flash_status"):
+                self._flash_status(f"Maximum {MAX_LAYER_TABS} Layer tabs reached", 2400)
+            return None
+        self._apply_inspector_layout(persist=True)
+        if switch:
+            if not self._inspector_open:
+                self.toggle_inspector(True, animate=True)
+            self.tabs.setCurrentIndex(TOP_BAR_LAYER_IDS[idx])
+            if not tools:
+                self._layer_add_btns[idx].setChecked(True)
+        return idx
+
+    def remove_layer_tab(self, layer_idx: int) -> bool:
+        removed = self._layer_workspace.remove_layer(layer_idx)
+        if removed is None:
+            return False
+        if hasattr(self, "doc"):
+            self.apply_pipeline_action("remove_layer_items", layer_id=removed.id)
+        self._apply_inspector_layout(persist=True)
+        return True
+
+    def rename_layer_tab(self, layer_idx: int, name: str) -> bool:
+        if not self._layer_workspace.rename_layer(layer_idx, name):
+            return False
+        self._apply_inspector_layout(persist=True)
+        return True
+
+    def _prompt_rename_layer(self, layer_idx: int) -> None:
+        if not (0 <= layer_idx < len(self._layer_workspace.layers)):
+            return
+        cur = self._layer_workspace.layers[layer_idx].name
+        from PySide6.QtWidgets import QInputDialog
+
+        text, ok = QInputDialog.getText(self, "Rename Layer Tab", "Layer name:", text=cur)
+        if ok and text.strip():
+            self.rename_layer_tab(layer_idx, text.strip())
+
+    def set_layer_tab_enabled(self, layer_idx: int, enabled: bool) -> bool:
+        ws = self._layer_workspace
+        if not (0 <= layer_idx < len(ws.layers)):
+            return False
+        lyr = ws.layers[layer_idx]
+        changed = ws.set_layer_enabled(layer_idx, enabled)
+        if hasattr(self, "doc"):
+            self.apply_pipeline_action("set_layer_enabled", layer_id=lyr.id, enabled=bool(enabled))
+        if changed:
+            self._apply_inspector_layout(persist=True)
+            if hasattr(self, "_flash_status"):
+                self._flash_status(f"{lyr.name} {'enabled' if enabled else 'muted (OFF)'}", 2000)
+        return True
+
+    def merge_layer_tabs(self, src_idx: int, dst_idx: int) -> bool:
+        ws = self._layer_workspace
+        if src_idx == dst_idx or not (0 <= src_idx < len(ws.layers)) or not (0 <= dst_idx < len(ws.layers)):
+            return False
+        src_lyr = ws.layers[src_idx]
+        dst_lyr = ws.layers[dst_idx]
+        ws.merge_tools(src_idx, dst_idx)
+        if hasattr(self, "doc"):
+            self.apply_pipeline_action("merge_layer_into", src_layer=src_lyr.id, dst_layer=dst_lyr.id)
+        new_dst_idx = ws.index_of_layer_id(dst_lyr.id)
+        self._apply_inspector_layout(persist=True)
+        if new_dst_idx is not None:
+            self.tabs.setCurrentIndex(TOP_BAR_LAYER_IDS[new_dst_idx])
+        if hasattr(self, "_flash_status"):
+            self._flash_status(f"Merged '{src_lyr.name}' into '{dst_lyr.name}'", 2400)
+        return True
+
+    def add_layer_tool(self, layer_idx: int, tool_key: str, *, expand: bool = True) -> bool:
+        ws = self._layer_workspace
+        if not (0 <= layer_idx < len(ws.layers)):
+            return False
+        owner = ws.layer_index_of_tool(tool_key)
+        changed, moved_from = ws.add_tool(layer_idx, tool_key)
+        if changed:
+            self._apply_inspector_layout(persist=True)
+            spec = TOOL_BY_KEY.get(tool_key)
+            if moved_from is not None and spec is not None and hasattr(self, "_flash_status"):
+                self._flash_status(f"Moved '{spec.title}' to {ws.layers[layer_idx].name}", 2000)
+        card = self._tool_cards.get(tool_key)
+        if card is not None and expand:
+            card.set_expanded(True)
+            scroll = self.layer_scrolls[layer_idx]
+            if scroll.widget() is not None and scroll.widget().layout() is not None:
+                scroll.widget().layout().activate()
+            scroll.ensureWidgetVisible(card)
+            QTimer.singleShot(0, scroll, lambda s=scroll, c=card: s.ensureWidgetVisible(c))
+        if tool_key == "coordinates" and getattr(self, "_structure_cache", None) is not None and hasattr(self, "_refresh_atom_list"):
+            self._refresh_atom_list()
+        elif tool_key in ("fragments", "pack_box", "cap_smiles", "relax", "pes_scan") and hasattr(self, "_sync_mol_builder_panel"):
+            if hasattr(self, "mol_builder_panel") and self.mol_builder_panel is not None:
+                self.mol_builder_panel.ensure_library()
+            self._sync_mol_builder_panel()
+        return changed or owner == layer_idx
+
+    def remove_layer_tool(self, tool_key: str) -> bool:
+        owner = self._layer_workspace.layer_index_of_tool(tool_key)
+        if owner is None:
+            return False
+        if not self._layer_workspace.remove_tool(owner, tool_key):
+            return False
+        self._apply_inspector_layout(persist=True)
+        return True
+
+    def move_layer_tool(self, tool_key: str, delta: int) -> bool:
+        owner = self._layer_workspace.layer_index_of_tool(tool_key)
+        if owner is None:
+            return False
+        if not self._layer_workspace.move_tool(owner, tool_key, delta):
+            return False
+        self._apply_inspector_layout(persist=True)
+        return True
 
     def apply_inspector_preset(self, preset_key: str, *, persist: bool = True) -> bool:
         ok = self._inspector_layout.apply_preset(preset_key, self._custom_inspector_presets)
@@ -4675,27 +5012,60 @@ class UiBuildersMixin:
         return ok
 
     def reveal_module(self, module_key: str, *, section: QWidget | None = None) -> QScrollArea | None:
-        """Open the inspector on the fixed role tab owning *module_key* and scroll to *section*."""
+        """Open the inspector on *module_key* / fine-grained tool, mounting it in the active Layer if needed."""
         raw = str(module_key or "").strip().lower()
-        if raw in ROLE_TAB_INDEX:
-            role_idx = ROLE_TAB_INDEX[raw]
-            mod = raw
-        else:
-            mod = resolve_feature_module(raw)
-            role_idx = MODULE_TO_ROLE_INDEX.get(mod, 0)
         if not self._inspector_open and hasattr(self, "toggle_inspector"):
             self.toggle_inspector(True, animate=False)
-        if hasattr(self, "entry_inspector_filter") and self.entry_inspector_filter.text():
-            self.entry_inspector_filter.clear()
-        self.tabs.setCurrentIndex(role_idx)
-        target_scroll = self.role_scrolls[role_idx]
-        target_widget = section or self._module_widgets.get(mod)
+        ws = self._layer_workspace
+        if raw in ("view", "scene", "display"):
+            self.tabs.setCurrentIndex(LAYER_VIEW_ID)
+            target_scroll = self.view_scroll
+            target_widget = section
+        elif raw in ("pipeline", "pipeline_properties", "layers", "modifiers"):
+            l_idx = self.active_layer_index()
+            self.tabs.setCurrentIndex(TOP_BAR_LAYER_IDS[l_idx])
+            self._mount_pipeline_panel_on_active_layer()
+            target_scroll = self.layer_scrolls[l_idx]
+            target_widget = section or self.pipeline_panel
+        else:
+            tool_key = resolve_feature_tool(raw)
+            if section is not None:
+                # Prefer the exact fine-grained tool card owning *section* if present
+                for tk, card in self._tool_cards.items():
+                    if section is card or section is card.body_widget or card.isAncestorOf(section):
+                        tool_key = tk
+                        break
+            if tool_key == "view":
+                self.tabs.setCurrentIndex(LAYER_VIEW_ID)
+                target_scroll = self.view_scroll
+                target_widget = section
+            else:
+                spec = TOOL_BY_KEY.get(tool_key)
+                if spec is not None and spec.pipeline_kind is not None:
+                    l_idx = self.active_layer_index()
+                    self.tabs.setCurrentIndex(TOP_BAR_LAYER_IDS[l_idx])
+                    self._mount_pipeline_panel_on_active_layer()
+                    self.pipeline_panel.open_editor(spec.pipeline_kind)
+                    target_scroll = self.layer_scrolls[l_idx]
+                    target_widget = self.pipeline_panel
+                else:
+                    owner = ws.layer_index_of_tool(tool_key)
+                    if owner is None:
+                        owner = self.active_layer_index()
+                        ws.add_tool(owner, tool_key)
+                        self._apply_inspector_layout(persist=False)
+                    self.tabs.setCurrentIndex(TOP_BAR_LAYER_IDS[owner])
+                    target_scroll = self.layer_scrolls[owner]
+                    card = self._tool_cards.get(tool_key)
+                    if card is not None:
+                        card.set_expanded(True)
+                    target_widget = section or card
         if section is not None and hasattr(section, "set_expanded"):
             section.set_expanded(True, animate=False)
             parent = section.parentWidget()
             while parent is not None and parent is not target_scroll:
-                if isinstance(parent, CollapsibleSection) and not parent.is_expanded():
-                    parent.set_expanded(True, animate=False)
+                if isinstance(parent, (CollapsibleSection, LayerToolCard)) and not parent.is_expanded():
+                    parent.set_expanded(True) if isinstance(parent, LayerToolCard) else parent.set_expanded(True, animate=False)
                 parent = parent.parentWidget()
         if target_widget is not None:
             if target_scroll.widget() is not None and target_scroll.widget().layout() is not None:
@@ -4711,8 +5081,8 @@ class UiBuildersMixin:
         return target_scroll
 
     def reveal(self, feature_id: str, *, section: QWidget | None = None) -> QScrollArea | None:
-        """Unified feature opener (maps feature/legacy alias -> module or View core)."""
-        return self.reveal_module(resolve_feature_module(feature_id), section=section)
+        """Unified feature opener (maps feature/legacy alias -> View or fine-grained tool in Layer tab)."""
+        return self.reveal_module(resolve_feature_tool(feature_id), section=section)
 
     def _show_module_manager_popover(self) -> None:
         anchor = getattr(self, "btn_inspector_presets", None) or getattr(self, "top_mode_bar", None)
@@ -5043,55 +5413,6 @@ class UiBuildersMixin:
         lay.setSpacing(10)
         return box, lay
 
-    def _build_deck_page(self, deck_idx: int) -> tuple[QScrollArea, QWidget, QVBoxLayout, QLabel]:
-        inner = QWidget()
-        lay = QVBoxLayout(inner)
-        lay.setContentsMargins(2, 4, 4, 12)
-        lay.setSpacing(10)
-
-        hint = QLabel("Empty module tab — click '+ Add Module' below or choose a Workspace Preset.", inner)
-        hint.setObjectName("MutedLabel")
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
-
-        footer = QWidget(inner)
-        f_lay = QHBoxLayout(footer)
-        f_lay.setContentsMargins(0, 4, 0, 0)
-        f_lay.setSpacing(6)
-        btn_add = QPushButton("+ Add Module", footer)
-        btn_add.setProperty("compact", "true")
-        btn_add.setMinimumWidth(0)
-        btn_add.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        btn_add.setToolTip("Mount a tool module in this custom tab")
-        btn_add.clicked.connect(lambda _c=False, i=deck_idx, b=btn_add: self._show_add_module_menu(i, b))
-        btn_presets = QPushButton("Presets…", footer)
-        btn_presets.setProperty("ghost", "true")
-        btn_presets.setProperty("compact", "true")
-        btn_presets.setMinimumWidth(0)
-        btn_presets.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        btn_presets.setToolTip("Switch workspace presets or customize module tabs")
-        btn_presets.clicked.connect(self._show_module_manager_popover)
-        f_lay.addWidget(btn_add, 3)
-        f_lay.addWidget(btn_presets, 2)
-        if not hasattr(self, "_deck_footers"):
-            self._deck_footers: list[QWidget] = []
-        self._deck_footers.append(footer)
-        lay.addWidget(footer)
-        lay.addStretch(1)
-        return self._wrap_scroll(inner), inner, lay, hint
-
-    def _build_visitor_page(self) -> tuple[QScrollArea, QWidget, QVBoxLayout, VisitorHeaderBar]:
-        inner = QWidget()
-        lay = QVBoxLayout(inner)
-        lay.setContentsMargins(2, 4, 4, 12)
-        lay.setSpacing(10)
-        header = VisitorHeaderBar(inner)
-        header.pin_to_deck_requested.connect(self.pin_visitor_module)
-        header.close_requested.connect(self.close_visitor_module)
-        lay.addWidget(header)
-        lay.addStretch(1)
-        return self._wrap_scroll(inner), inner, lay, header
-
     def _build_view_page(self) -> QScrollArea:
         """Core View tab: everyday representation, finish, components/overlays, boundary & quick select."""
         inner = QWidget()
@@ -5278,7 +5599,7 @@ class UiBuildersMixin:
         l_topo.addWidget(self._reg_scale(self._build_polyhedra_inspector_section()))
         modules["topology_polyhedra"] = m_topo
 
-        # 3. Structure Edit (expanded wrapper exposing OVITO collapsible sub-sections directly inside Build tab)
+        # 3. Structure Edit (expanded wrapper exposing collapsible sub-sections for tool cards)
         m_edit, l_edit = self._make_module_container("structure_edit")
         self.sec_build_ops = self._reg_scale(CollapsibleSection("Build Operations", expanded=True))
         self.sec_build_ops.header_btn.hide()
@@ -5311,7 +5632,8 @@ class UiBuildersMixin:
         m_pipe, l_pipe = self._make_module_container("pipeline_properties")
         self.pipeline_panel = PipelineStackPanel(self.apply_pipeline_action, m_pipe)
         l_pipe.addWidget(self.pipeline_panel)
-        l_pipe.addWidget(self._build_color_by_section())
+        self._color_by_widget = self._build_color_by_section()
+        l_pipe.addWidget(self._color_by_widget)
         l_pipe.addWidget(self._build_vectors_section())
         modules["pipeline_properties"] = m_pipe
 
@@ -5337,7 +5659,7 @@ class UiBuildersMixin:
         # 9. Studio & Render
         modules["studio_render"] = self._build_studio_module()
 
-        # 10. OVITO Analysis (RDF, CN, a-CNA, Displacement, MSD, NEB & 2-Doc Compare)
+        # 10. Analysis & Plots (RDF, CN, a-CNA, Displacement, MSD, NEB & 2-Doc Compare)
         m_ana, l_ana = self._make_module_container("analysis_plots")
         l_ana.addWidget(self._reg_scale(self._build_analysis_plots_section()))
         modules["analysis_plots"] = m_ana
@@ -7118,7 +7440,7 @@ class UiBuildersMixin:
         self._sync_top_nav_pills()
         self._sync_bottom_pills()
         self._animate_tab_fade_in(idx)
-        if self.is_module_visible("structure_edit") and self._structure_cache is not None:
+        if self.is_module_visible("coordinates") and self._structure_cache is not None:
             self._refresh_atom_list()
 
     def _build_dev_tab(self) -> QWidget:
@@ -7205,7 +7527,7 @@ class UiBuildersMixin:
         self._sync_bottom_pills()
 
     def switch_tab(self, name: Any) -> None:
-        """Open the inspector on a fixed role tab (Scene / Pipeline / Build / Analyze), module key, or legacy alias.
+        """Open View, a Layer tab (``layer_1``..``layer_6``), or mount & reveal a fine-grained tool.
 
         Agent aliases (``agent``, ``ai``) open the independent floating Studio Agent window without changing
         the active inspector tab.
@@ -7222,10 +7544,19 @@ class UiBuildersMixin:
         if TAB_KEY_ALIASES.get(raw, raw) == AGENT_PANEL_KEY:
             self.toggle_agent_panel(True)
             return
-        if raw in ROLE_TAB_INDEX:
+        if raw in ("view", "scene", "display"):
             if not self._inspector_open:
                 self.toggle_inspector(True)
-            self.tabs.setCurrentIndex(ROLE_TAB_INDEX[raw])
+            self.tabs.setCurrentIndex(LAYER_VIEW_ID)
+            self._sync_top_nav_pills()
+            self._sync_bottom_pills()
+            return
+        ws = self._layer_workspace
+        l_by_id = ws.index_of_layer_id(raw)
+        if l_by_id is not None:
+            if not self._inspector_open:
+                self.toggle_inspector(True)
+            self.tabs.setCurrentIndex(TOP_BAR_LAYER_IDS[l_by_id])
             self._sync_top_nav_pills()
             self._sync_bottom_pills()
             return
@@ -7255,7 +7586,7 @@ class UiBuildersMixin:
             {"id": "cam_c_star", "label": "Camera Preset: Along c* (reciprocal)", "category": "Camera", "shortcut": "", "keywords": "cstar c* reciprocal ab plane normal surface slab crystallographic", "callback": lambda: self._pick_view_preset("c*")},
             {"id": "cam_align_axis", "label": "Align Camera to [uvw] / ⊥(hkl)...", "category": "Camera", "shortcut": "", "keywords": "zone axis direction miller plane normal hkl uvw crystallographic orient", "callback": lambda: self._show_align_popover(None)},
             {"id": "symmetry_panel", "label": "Show Symmetry & Wyckoff Sites", "category": "Structure", "shortcut": "", "keywords": "space group spglib wyckoff point group crystal system", "callback": lambda: self._reveal_crystallography_section("symmetry")},
-            {"id": "lattice_planes_panel", "label": "Add Lattice Planes (hkl)...", "category": "Structure", "shortcut": "", "keywords": "miller plane hkl d-spacing vesta", "callback": lambda: self._reveal_crystallography_section("planes")},
+            {"id": "lattice_planes_panel", "label": "Add Lattice Planes (hkl)...", "category": "Structure", "shortcut": "", "keywords": "miller plane hkl d-spacing crystal", "callback": lambda: self._reveal_crystallography_section("planes")},
             {"id": "polyhedra_inspector", "label": "Polyhedra Distortion Inspector", "category": "Analyze", "shortcut": "", "keywords": "coordination octahedra distortion index quadratic elongation bond angle variance volume econ", "callback": lambda: self._reveal_analysis_section("polyhedra")},
             {"id": "volumetric_slice", "label": "Volumetric 2D Slice (axis / hkl)", "category": "Analyze", "shortcut": "", "keywords": "cube chgcar elfcar charge density slice heatmap contour plane", "callback": lambda: self._reveal_analysis_section("volumetric", "slice")},
             {"id": "work_function", "label": "Planar Average & Work Function (LOCPOT)", "category": "Analyze", "shortcut": "", "keywords": "locpot planar macroscopic average vacuum level fermi work function phi slab", "callback": lambda: self._reveal_analysis_section("volumetric", "planar")},
@@ -7272,11 +7603,11 @@ class UiBuildersMixin:
             {"id": "recall_bm3", "label": "Recall Camera Bookmark 3", "category": "Bookmark", "shortcut": "3", "keywords": "camera recall slot 3", "callback": lambda: self.recall_camera_bookmark(3)},
             {"id": "render_png", "label": "Render High-Res Cycles PNG", "category": "Render", "shortcut": "Ctrl+R", "keywords": "export png blender", "callback": self._on_render},
             {"id": "copy_image", "label": "Copy Viewport Image", "category": "Render", "shortcut": "Ctrl+C", "keywords": "clipboard copy png", "callback": self._on_copy_image},
-            {"id": "lens_display", "label": "Inspector: Scene (Display & Render)", "category": "View", "shortcut": "", "keywords": "scene display representation overlays finish boundary select view", "callback": lambda: self.switch_tab("scene")},
-            {"id": "lens_pipeline", "label": "Inspector: Pipeline (Layer Stack & Vectors)", "category": "View", "shortcut": "", "keywords": "pipeline layers edits modifiers compute select slice color by vectors", "callback": lambda: self.switch_tab("pipeline")},
-            {"id": "lens_structure", "label": "Inspector: Build (Molecular & Slab Builder)", "category": "View", "shortcut": "", "keywords": "build structure fragments pack relax scan supercell slab coordinates export", "callback": lambda: self.switch_tab("build")},
-            {"id": "lens_analyze", "label": "Inspector: Analyze (Crystal, Grids & Plots)", "category": "View", "shortcut": "", "keywords": "analyze crystallography symmetry planes polyhedra volumetric rdf msd neb", "callback": lambda: self.switch_tab("analyze")},
-            {"id": "lens_studio", "label": "Inspector: Lighting & Render (Scene)", "category": "View", "shortcut": "", "keywords": "lighting key light fog bokeh camera render export", "callback": lambda: self.reveal_module("studio_render", section=getattr(self, "sec_render_export", None))},
+            {"id": "lens_display", "label": "Inspector: View (Display & Boundary)", "category": "View", "shortcut": "", "keywords": "view scene display representation overlays finish boundary select", "callback": lambda: self.switch_tab("view")},
+            {"id": "lens_pipeline", "label": "Inspector: Layer Stack & Modifiers", "category": "View", "shortcut": "", "keywords": "layer pipeline stack edits modifiers compute select slice", "callback": lambda: self.reveal_module("pipeline")},
+            {"id": "lens_structure", "label": "Inspector: Build & Structure Tools", "category": "View", "shortcut": "", "keywords": "build structure fragments pack relax scan supercell slab coordinates export", "callback": lambda: self.reveal_module("structure")},
+            {"id": "lens_analyze", "label": "Inspector: Crystallography & Analysis", "category": "View", "shortcut": "", "keywords": "analyze crystallography symmetry planes polyhedra volumetric rdf msd neb", "callback": lambda: self.reveal_module("analyze")},
+            {"id": "lens_studio", "label": "Inspector: Render & Export (Cycles)", "category": "View", "shortcut": "", "keywords": "lighting key light fog bokeh camera render export studio", "callback": lambda: self.reveal_module("studio_render", section=getattr(self, "sec_render_export", None))},
             {"id": "toggle_agent_panel", "label": "Toggle Studio Agent Panel", "category": "Agent", "shortcut": "Ctrl+L", "keywords": "ai assistant chat agent panel", "callback": lambda: self.toggle_agent_panel()},
             {"id": "guide_me", "label": "Studio Agent: Guide Me (Proposal Cards)", "category": "Agent", "shortcut": "", "keywords": "ai grill me guide propose", "callback": lambda: (self.toggle_agent_panel(True), self._start_guided_grill_me())},
             {"id": "research_profile", "label": "Research Profile & Standing Instructions...", "category": "Agent", "shortcut": "", "keywords": "profile memory journal preferences", "callback": self._show_research_profile_dialog},
@@ -7285,26 +7616,15 @@ class UiBuildersMixin:
             {"id": "redo", "label": "Redo", "category": "Edit", "shortcut": "Ctrl+Y", "keywords": "history forward", "callback": self.redo},
             {"id": "reset_scene", "label": "Reset Scene to Defaults", "category": "Edit", "shortcut": "Ctrl+Shift+R", "keywords": "reset clear defaults factory finish boundary pipeline overrides selection display", "callback": self.reset_scene},
         ]
-        for spec in MODULE_CATALOG:
+        for spec in TOOL_CATALOG:
             entries.append(
                 {
-                    "id": f"module_{spec.key}",
-                    "label": f"Module: {spec.title}",
-                    "category": "Modules",
+                    "id": f"tool_{spec.key}",
+                    "label": f"Tool: {spec.title} ({spec.category})",
+                    "category": spec.category,
                     "shortcut": "",
-                    "keywords": f"module {spec.key} {spec.summary.lower()}",
+                    "keywords": f"tool layer modifier {spec.key} {spec.summary.lower()}",
                     "callback": lambda k=spec.key: self.reveal_module(k),
-                }
-            )
-        for preset in list(BUILTIN_PRESETS) + list(getattr(self, "_custom_inspector_presets", [])):
-            entries.append(
-                {
-                    "id": f"preset_{preset.key}",
-                    "label": f"Workspace Preset: {preset.title}",
-                    "category": "Presets",
-                    "shortcut": "",
-                    "keywords": f"workspace preset layout {preset.title.lower()} {preset.summary.lower()}",
-                    "callback": lambda k=preset.key: self.apply_inspector_preset(k),
                 }
             )
         if hasattr(self, "_compare_palette_entries"):

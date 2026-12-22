@@ -82,7 +82,7 @@ DEFAULT_DISPLAY: dict[str, Any] = {
 DEFAULT_OVERLAYS: dict[str, bool] = {"scale_bar": True, "axes": True, "legend": False, "labels": False}
 
 _TOP_LEVEL_KEYS = frozenset(
-    {"schema_version", "source", "edit_journal", "expansion", "pipeline", "color_by", "probes", "presentation"}
+    {"schema_version", "source", "edit_journal", "disabled_layers", "expansion", "pipeline", "color_by", "probes", "presentation"}
 )
 _SOURCE_KEYS = frozenset({"path", "sha256", "fingerprint", "frame_index", "type_map"})
 _EXPANSION_KEYS = frozenset({"replicate", "boundary", "pbc_mode", "bond_rules"})
@@ -663,6 +663,23 @@ def _validate_presentation(raw: Any) -> dict[str, Any]:
     return out
 
 
+def _validate_disabled_layers(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise _fail("disabled_layers", "must be a list of layer ids")
+    out: list[str] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(raw):
+        if not isinstance(item, str) or not item.strip():
+            raise _fail(f"disabled_layers[{idx}]", f"must be a non-empty string, got {item!r}")
+        lid = item.strip()
+        if lid not in seen:
+            seen.add(lid)
+            out.append(lid)
+    return out
+
+
 def validate_project_dict(data: Any) -> dict[str, Any]:
     """Validate a project manifest and return a normalized deep copy with defaults filled in.
 
@@ -680,6 +697,9 @@ def validate_project_dict(data: Any) -> dict[str, Any]:
     if journal:
         # Omitted when empty so unedited projects stay byte-identical and readable by earlier versions
         out["edit_journal"] = journal
+    disabled_layers = _validate_disabled_layers(root.get("disabled_layers"))
+    if disabled_layers:
+        out["disabled_layers"] = disabled_layers
     out.update(
         expansion=_validate_expansion(root.get("expansion")),
         pipeline=_validate_pipeline(root.get("pipeline")),
@@ -757,6 +777,7 @@ def build_project_dict(
     presentation: Mapping[str, Any] | None = None,
     source_sha256: str | None = None,
     edit_journal: Sequence[EditOp | Mapping[str, Any]] = (),
+    disabled_layers: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Assemble and validate a manifest.
 
@@ -776,6 +797,7 @@ def build_project_dict(
             "type_map": type_map or None,
         },
         "edit_journal": [op.to_dict() if isinstance(op, EditOp) else dict(op) for op in edit_journal],
+        "disabled_layers": [str(lid).strip() for lid in disabled_layers if str(lid or "").strip()],
         "expansion": {
             "replicate": [float(v) for v in replicate],
             "boundary": [float(v) for v in boundary] if boundary is not None else None,
@@ -1193,15 +1215,16 @@ def evaluate_project(
     bond_rules = BondRules.from_dict(exp["bond_rules"])
     color_cfg = ColorByConfig.from_dict(proj["color_by"])
     source_frame, source_n_frames = idx, n_frames
+    off_layers = frozenset(proj.get("disabled_layers") or ())
     journal = proj.get("edit_journal") or []
     if journal:
         # Edits turn the chosen frame into a single standalone structure (L1 before L2a)
         from atmos_studio.core.edit_journal import replay_edit_journal_with_diagnostics
 
-        has_disabled = any(isinstance(o, Mapping) and o.get("enabled") is False for o in journal)
+        has_disabled = bool(off_layers) or any(isinstance(o, Mapping) and o.get("enabled") is False for o in journal)
         try:
             edited, _ops, edit_diags = replay_edit_journal_with_diagnostics(
-                unit_frames[idx], journal, strict=(not has_disabled)
+                unit_frames[idx], journal, strict=(not has_disabled), disabled_layers=off_layers
             )
         except ValueError as exc:
             raise ProjectError(f"edit_journal: {exc}") from exc
@@ -1222,6 +1245,7 @@ def evaluate_project(
         wrap=pbc_mode == "wrap",
         unwrap=pbc_mode == "unwrap",
         bond_rules=bond_rules,
+        disabled_layers=off_layers,
     )
     structure = dict(displayed[idx if need_all else 0])
     for sid, msg in diagnostics.items():

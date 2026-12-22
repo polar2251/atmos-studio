@@ -559,7 +559,14 @@ class AgentSplitControllerMixin:
         wrap = bool(self.chk_wrap.isChecked()) and not unwrap
         steps = pipeline_from_dicts(pipeline_to_dicts(doc.pipeline)) if doc.has_active_pipeline else []
         frames, _diag = evaluate_pipeline_frames(
-            [unit], steps, replicate=rep, boundary=bnd, wrap=wrap, unwrap=unwrap, bond_rules=doc.bond_rules
+            [unit],
+            steps,
+            replicate=rep,
+            boundary=bnd,
+            wrap=wrap,
+            unwrap=unwrap,
+            bond_rules=doc.bond_rules,
+            disabled_layers=frozenset(doc.disabled_layers),
         )
         if not frames:
             raise ValueError("the edited structure has no atoms to display")

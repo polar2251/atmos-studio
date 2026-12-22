@@ -36,6 +36,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+import hashlib
 import inspect
 import json
 import math
@@ -354,6 +355,29 @@ def _element(value: Any, where: str) -> str:
     return sym
 
 
+def _uids_hash(uids: Sequence[int]) -> str:
+    """Short deterministic digest of an ordered atom-uid sequence (for exact 1:k stale-lineage checks)."""
+    raw = ",".join(str(int(u)) for u in uids).encode("ascii")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _optional_nonneg_int(value: Any, where: str) -> int | None:
+    if value is None:
+        return None
+    n = _int(value, where)
+    if n < 0:
+        raise _fail(where, f"must be >= 0, got {n}")
+    return n
+
+
+def _optional_str(value: Any, where: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise _fail(where, f"must be a non-empty string or null, got {value!r}")
+    return value.strip()
+
+
 def _optional_uid(value: Any, where: str) -> int | None:
     if value is None:
         return None
@@ -494,13 +518,23 @@ def normalize_edit_params(kind: str, params: Mapping[str, Any] | None) -> dict[s
             raise _fail(f"{w}.vacuum", f"must be > 0 Å, got {vacuum}")
         return {"axis": _axis(p.get("axis", 2), f"{w}.axis"), "vacuum": vacuum, "center": bool(p.get("center", True))}
     if kind == "make_supercell":
-        _known(p, {"matrix", "reps", "first_uid"}, w)
+        _known(p, {"matrix", "reps", "first_uid", "parent_uids_hash", "allocated_uids"}, w)
         if ("matrix" in p) == ("reps" in p):
             raise _fail(w, "needs exactly one of 'matrix' (3x3 integers) or 'reps' ([na, nb, nc])")
         raw = p["matrix"] if "matrix" in p else p["reps"]
-        return {"matrix": _int_matrix(raw, f"{w}.matrix"), "first_uid": _optional_uid(p.get("first_uid"), f"{w}.first_uid")}
+        out_sc: dict[str, Any] = {
+            "matrix": _int_matrix(raw, f"{w}.matrix"),
+            "first_uid": _optional_uid(p.get("first_uid"), f"{w}.first_uid"),
+        }
+        ph = _optional_str(p.get("parent_uids_hash"), f"{w}.parent_uids_hash")
+        if ph is not None:
+            out_sc["parent_uids_hash"] = ph
+        au = _optional_nonneg_int(p.get("allocated_uids"), f"{w}.allocated_uids")
+        if au is not None:
+            out_sc["allocated_uids"] = au
+        return out_sc
     if kind == "cleave_surface":
-        _known(p, {"hkl", "layers", "vacuum", "periodic", "tol", "first_uid"}, w)
+        _known(p, {"hkl", "layers", "vacuum", "periodic", "tol", "first_uid", "parent_uids_hash", "allocated_uids"}, w)
         hkl_raw = p.get("hkl")
         if not isinstance(hkl_raw, (list, tuple, np.ndarray)) or np.ndim(hkl_raw) != 1 or len(hkl_raw) != 3:
             raise _fail(f"{w}.hkl", f"must be 3 Miller indices, got {hkl_raw!r}")
@@ -516,7 +550,7 @@ def normalize_edit_params(kind: str, params: Mapping[str, Any] | None) -> dict[s
         tol = _float(p.get("tol", 1e-10), f"{w}.tol")
         if tol <= 0.0:
             raise _fail(f"{w}.tol", f"must be > 0, got {tol}")
-        return {
+        out_cl: dict[str, Any] = {
             "hkl": hkl,
             "layers": layers,
             "vacuum": vacuum,
@@ -524,6 +558,13 @@ def normalize_edit_params(kind: str, params: Mapping[str, Any] | None) -> dict[s
             "tol": tol,
             "first_uid": _optional_uid(p.get("first_uid"), f"{w}.first_uid"),
         }
+        ph = _optional_str(p.get("parent_uids_hash"), f"{w}.parent_uids_hash")
+        if ph is not None:
+            out_cl["parent_uids_hash"] = ph
+        au = _optional_nonneg_int(p.get("allocated_uids"), f"{w}.allocated_uids")
+        if au is not None:
+            out_cl["allocated_uids"] = au
+        return out_cl
     if kind == "transform_cell":
         _known(p, {"mode", "scale", "cell", "scale_atoms"}, w)
         mode = str(p.get("mode", "")).strip().lower()
@@ -609,14 +650,18 @@ def normalize_edit_params(kind: str, params: Mapping[str, Any] | None) -> dict[s
 # ---- Data types ----
 
 
+DEFAULT_LAYER_ID = "layer_1"
+
+
 @dataclass
 class EditOp:
-    """One recorded L1 edit (JSON form: ``{"id", "kind", "params"}``, optional ``"enabled": false``)."""
+    """One recorded L1 edit (JSON form: ``{"id", "kind", "params"}``, optional ``"enabled"``, ``"layer"``)."""
 
     id: str
     kind: str
     params: dict[str, Any] = field(default_factory=dict)
     enabled: bool = True
+    layer: str = DEFAULT_LAYER_ID
 
     def __post_init__(self) -> None:
         self.id = str(self.id or "").strip()
@@ -627,6 +672,7 @@ class EditOp:
             raise ValueError(f"Unknown edit kind {self.kind!r}; expected one of {', '.join(EDIT_KINDS)}")
         self.params = normalize_edit_params(self.kind, self.params)
         self.enabled = bool(self.enabled)
+        self.layer = str(self.layer or DEFAULT_LAYER_ID).strip() or DEFAULT_LAYER_ID
 
     @property
     def lineage(self) -> str:
@@ -636,6 +682,8 @@ class EditOp:
         out: dict[str, Any] = {"id": self.id, "kind": self.kind, "params": _json_copy(self.params)}
         if not self.enabled:
             out["enabled"] = False
+        if self.layer != DEFAULT_LAYER_ID:
+            out["layer"] = self.layer
         return out
 
     @classmethod
@@ -648,11 +696,15 @@ class EditOp:
         raw_enabled = data.get("enabled", True)
         if not isinstance(raw_enabled, bool):
             raise ValueError(f"Edit op {data.get('id')!r}: enabled must be a boolean, got {raw_enabled!r}")
+        raw_layer = data.get("layer", DEFAULT_LAYER_ID)
+        if not isinstance(raw_layer, str) or not raw_layer.strip():
+            raise ValueError(f"Edit op {data.get('id')!r}: layer must be a non-empty string, got {raw_layer!r}")
         return cls(
             id=str(data.get("id") or ""),
             kind=str(data.get("kind") or ""),
             params=dict(params or {}),
             enabled=raw_enabled,
+            layer=raw_layer.strip(),
         )
 
 
@@ -1189,11 +1241,16 @@ def _edit_supercell(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
         first = next_uid(s)
     elif first < next_uid(s):
         raise ValueError(f"make_supercell: first_uid {first} would reuse uids (next free uid is {next_uid(s)})")
-    params = {**p, "first_uid": int(first)}
+    new_uids = list(range(int(first), int(first) + n * (len(shifts) - 1)))
+    params = {
+        **p,
+        "first_uid": int(first),
+        "parent_uids_hash": p.get("parent_uids_hash") or _uids_hash(s["uids"]),
+        "allocated_uids": max(int(p.get("allocated_uids") or 0), len(new_uids)),
+    }
     out = _gather(s, list(range(n)) * len(shifts))
     blocks = [pos] + [pos + t @ cell for t in shifts[1:]]
     out["positions"] = _as_list(s["positions"]) + (_rows3(np.vstack(blocks[1:])) if len(blocks) > 1 and n else [])
-    new_uids = list(range(int(first), int(first) + n * (len(shifts) - 1)))
     out["uids"] = list(s["uids"]) + new_uids
     out["cell"] = _rows3(matrix.astype(np.float64) @ cell)
     out["next_uid"] = max(next_uid(s), int(first) + len(new_uids))
@@ -1236,7 +1293,12 @@ def _edit_cleave(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
         first = next_uid(s)
     elif first < next_uid(s):
         raise ValueError(f"cleave_surface: first_uid {first} would reuse uids (next free uid is {next_uid(s)})")
-    params = {**p, "first_uid": int(first)}
+    params = {
+        **p,
+        "first_uid": int(first),
+        "parent_uids_hash": p.get("parent_uids_hash") or _uids_hash(s["uids"]),
+        "allocated_uids": max(int(p.get("allocated_uids") or 0), len(src)),
+    }
     out = _gather(s, src)
     # The slab lives in a new Cartesian frame: frame-bound vectors and per-axis constraints do not carry over
     for key in ("fixed_axes", "vectors", *_CARTESIAN_VECTOR_KEYS):
@@ -1519,7 +1581,7 @@ def apply_edit_op(
     edit = op if isinstance(op, EditOp) else EditOp.from_dict(op)
     before = _prepare(structure)
     outcome = _HANDLERS[edit.kind](before, dict(edit.params))
-    recorded = EditOp(id=edit.id, kind=edit.kind, params=outcome.params, enabled=edit.enabled)
+    recorded = EditOp(id=edit.id, kind=edit.kind, params=outcome.params, enabled=edit.enabled, layer=edit.layer)
     diagnostics = diagnose_edit(before, outcome.structure, scan=outcome.scan, head=outcome.head) if diagnose else None
     command = None
     if undoable:
@@ -1539,7 +1601,7 @@ def apply_edit_op(
     )
 
 
-def _reserved_uid_high_water(op: EditOp) -> int | None:
+def _reserved_uid_high_water(op: EditOp, current: Mapping[str, Any] | None = None) -> int | None:
     """Return the exclusive upper bound of uids reserved by ``op`` (if already allocated)."""
     p = op.params
     if op.kind == "add_atom" and p.get("uid") is not None:
@@ -1549,7 +1611,19 @@ def _reserved_uid_high_water(op: EditOp) -> int | None:
     if op.kind == "cap_hydrogens" and p.get("first_uid") is not None:
         return int(p["first_uid"]) + len(p.get("positions") or [])
     if op.kind in ("make_supercell", "cleave_surface") and p.get("first_uid") is not None:
-        return int(p["first_uid"]) + 1
+        if p.get("allocated_uids") is not None:
+            return int(p["first_uid"]) + max(1, int(p["allocated_uids"]))
+        n_cur = max(1, len((current or {}).get("symbols") or []))
+        if op.kind == "make_supercell":
+            det = 1
+            if "matrix" in p and p["matrix"] is not None:
+                try:
+                    det = max(1, abs(int(round(float(np.linalg.det(np.asarray(p["matrix"], dtype=float)))))))
+                except (TypeError, ValueError):
+                    det = 1
+            return int(p["first_uid"]) + max(1, (det - 1) * n_cur)
+        layers = max(1, int(p.get("layers", 1) or 1))
+        return int(p["first_uid"]) + max(1, n_cur * layers)
     return None
 
 
@@ -1570,8 +1644,9 @@ def replay_edit_journal_with_diagnostics(
     ops: Sequence[EditOp | Mapping[str, Any]],
     *,
     strict: bool = False,
+    disabled_layers: Sequence[str] | set[str] | frozenset[str] | None = None,
 ) -> tuple[dict[str, Any], list[EditOp], dict[str, str]]:
-    """Replay ``ops`` in order, skipping disabled layers and capturing per-op diagnostics.
+    """Replay ``ops`` in order, skipping disabled layers/ops and capturing per-op diagnostics.
 
     Reserves uid ranges of disabled layers so new edits never collide on re-enable, and flags
     downstream ops targeting shifted supercell/cleave copy uids as ``stale lineage`` errors.
@@ -1579,19 +1654,25 @@ def replay_edit_journal_with_diagnostics(
     current: dict[str, Any] = _prepare(structure)
     recorded: list[EditOp] = []
     diagnostics: dict[str, str] = {}
+    off_layers = set(disabled_layers or ())
     upstream_count_changed = False
     drifted_uids: set[int] = set()
 
+    def _reserve_uid(cur: dict[str, Any], target_op: EditOp) -> dict[str, Any]:
+        hw = _reserved_uid_high_water(target_op, cur)
+        if hw is not None and hw > int(cur.get("next_uid", 0)):
+            nxt = dict(cur)
+            nxt["next_uid"] = hw
+            return nxt
+        return cur
+
     for op in edit_ops_from_dicts(list(ops)):
-        if not op.enabled:
+        if not op.enabled or op.layer in off_layers:
             recorded.append(op)
-            diagnostics[op.id] = "disabled"
+            diagnostics[op.id] = "disabled" if not op.enabled else "layer off"
             if op.lineage != "1:1":
                 upstream_count_changed = True
-            hw = _reserved_uid_high_water(op)
-            if hw is not None and hw > int(current.get("next_uid", 0)):
-                current = dict(current)
-                current["next_uid"] = hw
+            current = _reserve_uid(current, op)
             continue
 
         ref_uids = _referenced_uids(op)
@@ -1603,8 +1684,10 @@ def replay_edit_journal_with_diagnostics(
             diagnostics[op.id] = f"error: {msg}"
             if op.lineage != "1:1":
                 upstream_count_changed = True
+            current = _reserve_uid(current, op)
             continue
 
+        pre_parent_hash = _uids_hash(current["uids"]) if op.kind in ("make_supercell", "cleave_surface") else None
         try:
             res = apply_edit_op(current, op, diagnose=False)
         except ValueError as exc:
@@ -1614,12 +1697,21 @@ def replay_edit_journal_with_diagnostics(
             diagnostics[op.id] = f"error: {exc}"
             if op.lineage != "1:1":
                 upstream_count_changed = True
+            current = _reserve_uid(current, op)
             continue
 
-        if upstream_count_changed and op.kind in ("make_supercell", "cleave_surface") and op.params.get("first_uid") is not None:
-            first_u = int(op.params["first_uid"])
-            end_u = int(res.structure.get("next_uid", first_u))
-            drifted_uids.update(range(first_u, max(first_u, end_u)))
+        if op.kind in ("make_supercell", "cleave_surface") and op.params.get("first_uid") is not None:
+            expected_hash = op.params.get("parent_uids_hash")
+            parent_drifted = (
+                (expected_hash != pre_parent_hash)
+                if expected_hash is not None
+                else upstream_count_changed
+            )
+            if parent_drifted:
+                first_u = int(op.params["first_uid"])
+                alloc_end = first_u + int(op.params.get("allocated_uids") or 0)
+                end_u = max(alloc_end, int(res.structure.get("next_uid", first_u)))
+                drifted_uids.update(range(first_u, max(first_u, end_u)))
         current = res.structure
         recorded.append(res.op)
         diagnostics[op.id] = "ok"
@@ -1989,17 +2081,19 @@ def export_journal_as_ase_script(
     source_path: str = "input.vasp",
     output_path: str = "prepared.vasp",
     diagnostics: Mapping[str, str] | None = None,
+    disabled_layers: Sequence[str] | set[str] | frozenset[str] | None = None,
 ) -> str:
     """Standalone Python (ASE + NumPy) that rebuilds the edited structure from ``source_path``.
 
-    Skips disabled layers and any layer marked with an ``"error:"`` replay diagnostic so the
-    exported script reproduces the active GUI structure cleanly.
+    Skips disabled layers, muted layer tabs, and any layer marked with an ``"error:"`` replay diagnostic
+    so the exported script reproduces the active GUI structure cleanly.
     """
     diags = diagnostics or {}
+    off_layers = set(disabled_layers or ())
     journal = [
         op
         for op in edit_ops_from_dicts(list(ops))
-        if op.enabled and not str(diags.get(op.id, "")).startswith("error:")
+        if op.enabled and op.layer not in off_layers and not str(diags.get(op.id, "")).startswith("error:")
     ]
     kinds = {op.kind for op in journal}
     imports = [

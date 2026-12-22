@@ -450,6 +450,10 @@ class SceneControllerMixin:
                 self._color_by_range_cache = None
                 if hasattr(self, "_sync_bond_rules_ui"):
                     self._sync_bond_rules_ui()
+        if hasattr(self, "doc"):
+            self.doc.disabled_layers.clear()
+            if hasattr(self, "_sync_layer_enabled_from_doc"):
+                self._sync_layer_enabled_from_doc()
         if hasattr(self, "_project_restore_for"):
             restore = self._project_restore_for(p)
             if restore is not None:
@@ -473,8 +477,12 @@ class SceneControllerMixin:
     _EDIT_LAYER_ACTIONS = frozenset(
         {
             "toggle_edit_layer",
+            "move_edit_layer",
             "remove_edit_layer",
             "flatten_edit_layers",
+            "set_layer_enabled",
+            "merge_layer_into",
+            "remove_layer_items",
         }
     )
 
@@ -484,14 +492,14 @@ class SceneControllerMixin:
         The re-inspect records one undo snapshot, so each edit is a single undo step.
         """
         if action in self._EDIT_LAYER_ACTIONS:
-            reason = self._edit_block_reason() if hasattr(self, "_edit_block_reason") else ""
-            if reason:
-                if hasattr(self, "_flash_status"):
-                    self._flash_status(reason, 3200)
-                self._refresh_pipeline_panel()
-                return None
+            if action not in ("set_layer_enabled", "merge_layer_into", "remove_layer_items"):
+                reason = self._edit_block_reason() if hasattr(self, "_edit_block_reason") else ""
+                if reason:
+                    if hasattr(self, "_flash_status"):
+                        self._flash_status(reason, 3200)
+                    self._refresh_pipeline_panel()
+                    return None
             if action == "flatten_edit_layers":
-                # Open active merged structure in a clean derived tab so source/save/undo stay lossless
                 if hasattr(self, "_open_merged_layers_tab"):
                     return self._open_merged_layers_tab()
             try:
@@ -506,14 +514,22 @@ class SceneControllerMixin:
             if action == "toggle_edit_layer" and result is not None:
                 state_lbl = "Enabled" if result.enabled else "Disabled"
                 self._last_edit_summary = f"{state_lbl} · {edit_layer_summary(result)}"
+            elif action == "move_edit_layer":
+                self._last_edit_summary = "Reordered edit layer"
             elif action == "remove_edit_layer" and result is not None:
                 self._last_edit_summary = f"Removed · {edit_layer_summary(result)}"
-            if hasattr(self, "_refresh_after_edit"):
-                self._refresh_after_edit()
+            if self._structure_cache is not None:
+                if self.doc.edit_journal or action in ("toggle_edit_layer", "move_edit_layer", "remove_edit_layer", "set_layer_enabled", "merge_layer_into", "remove_layer_items"):
+                    if hasattr(self, "_refresh_after_edit") and self.doc.base_unit_structure is not None and self.doc.n_frames <= 1:
+                        self._refresh_after_edit()
+                    else:
+                        self._schedule_inspect()
             self._refresh_pipeline_panel()
             return result
         if action not in self._PIPELINE_ACTIONS:
             raise ValueError(f"Not a pipeline action: {action!r}")
+        if action == "add_pipeline_step" and "layer" not in kwargs and hasattr(self, "active_layer_id"):
+            kwargs = {**kwargs, "layer": self.active_layer_id()}
         before = pipeline_to_dicts(self.doc.pipeline)
         result = self.doc.dispatch(action, **kwargs)
         changed = pipeline_to_dicts(self.doc.pipeline) != before
@@ -553,6 +569,10 @@ class SceneControllerMixin:
                 syms = base.get("symbols") or []
                 formula = compact_formula(syms) or "(empty)"
                 base_summary = f"{formula} ({len(syms)} atoms)"
+            ws = getattr(self, "_layer_workspace", None)
+            active_lid = self.active_layer_id() if hasattr(self, "active_layer_id") else None
+            lnames = {l.id: l.name for l in ws.layers} if ws is not None else {}
+            multi_layer = bool(ws is not None and len(ws.layers) > 1)
             panel.refresh(
                 self.doc.pipeline,
                 self.doc.pipeline_diagnostics,
@@ -560,7 +580,13 @@ class SceneControllerMixin:
                 edit_ops=self.doc.edit_journal,
                 edit_diagnostics=self.doc.edit_diagnostics,
                 base_summary=base_summary,
+                layer_id=active_lid,
+                disabled_layers=self.doc.disabled_layers,
+                layer_names=lnames,
+                multi_layer=multi_layer,
             )
+            if hasattr(self, "_sync_layer_headers"):
+                self._sync_layer_headers()
 
     def load_builtin_sample(self, sample_key: str, *, apply_preset: bool = False) -> bool:
         """Load one of the built-in showcase structures cleanly from the Dev examples tab or Agent."""
@@ -1154,6 +1180,7 @@ class SceneControllerMixin:
             else None
         )
         capture_unit = doc is not None and edited_unit is None and (fresh_source or not same_base)
+        off_layers = frozenset(doc.disabled_layers) if doc is not None else frozenset()
 
         def worker() -> None:
             try:
@@ -1167,6 +1194,7 @@ class SceneControllerMixin:
                         wrap=wrap,
                         unwrap=unwrap,
                         bond_rules=pipeline_rules,
+                        disabled_layers=off_layers,
                     )
                     with diag_lock:
                         self._pipeline_diag_by_seq[req_seq] = diag
@@ -1191,6 +1219,7 @@ class SceneControllerMixin:
                         wrap=wrap,
                         unwrap=unwrap,
                         bond_rules=pipeline_rules,
+                        disabled_layers=off_layers,
                     )
                     with diag_lock:
                         self._pipeline_diag_by_seq[req_seq] = diag
@@ -5392,7 +5421,7 @@ class SceneControllerMixin:
     def _on_frame_slider_released(self) -> None:
         if self._traj_rebond_pending:
             self._commit_pending_traj_rebond()
-        if self.is_module_visible("structure_edit") and self._structure_cache is not None:
+        if self.is_module_visible("coordinates") and self._structure_cache is not None:
             self._refresh_atom_list()
         if hasattr(self, "_sync_document") and self._structure_cache is not None:
             self._sync_document()  # scrubbing ended: the data drawer may compute CN again
@@ -5656,5 +5685,5 @@ class SceneControllerMixin:
         chips_sig = tuple(Counter(str(s) for s in syms).items())
         if self._elem_chips_sig != chips_sig:
             self._refresh_element_chips()
-        if self.is_module_visible("structure_edit") and not self.slider_frame.isSliderDown():
+        if self.is_module_visible("coordinates") and not self.slider_frame.isSliderDown():
             self._refresh_atom_list()
