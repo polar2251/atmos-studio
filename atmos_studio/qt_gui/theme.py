@@ -370,6 +370,112 @@ QFrame#PipelineStepRow[severity="error"] {{
     border: 1px solid #7A3B37;
 }}
 
+QFrame#LayerHeaderBar {{
+    background-color: {PALETTE["card"]};
+    border: 1px solid {PALETTE["border"]};
+    border-radius: {t["r_sm"]}px;
+}}
+
+QFrame#ToolCatalog {{
+    background-color: {PALETTE["well"]};
+    border: 1px solid {PALETTE["border_strong"]};
+    border-radius: {t["r_sm"]}px;
+}}
+
+QLabel#CatalogCategoryLabel {{
+    color: {PALETTE["accent_text"]};
+    font-size: {t["font_micro"]}px;
+    font-weight: 700;
+    padding: 4px 4px 1px 4px;
+    background: transparent;
+}}
+
+QPushButton#CatalogItemBtn {{
+    background-color: transparent;
+    color: {PALETTE["text"]};
+    border: 1px solid transparent;
+    border-radius: {t["r_xs"]}px;
+    padding: 4px 7px;
+    font-size: {t["font_muted"]}px;
+    text-align: left;
+}}
+
+QPushButton#CatalogItemBtn:hover {{
+    background-color: {PALETTE["surface_hover"]};
+    border: 1px solid {PALETTE["border_accent"]};
+    color: #FFFFFF;
+}}
+
+QPushButton#CatalogItemBtn[mounted="here"] {{
+    background-color: rgba(77, 118, 150, 0.20);
+    color: {PALETTE["accent_text"]};
+    border: 1px solid {PALETTE["border_accent"]};
+    font-weight: 600;
+}}
+
+QPushButton#CatalogItemBtn[mounted="elsewhere"] {{
+    color: {PALETTE["text_muted"]};
+}}
+
+QFrame#LayerToolCard {{
+    background: transparent;
+    border: none;
+}}
+
+QFrame#LayerToolHeader {{
+    background-color: #1D2630;
+    border: 1px solid {PALETTE["border"]};
+    border-radius: {t["r_sm"]}px;
+}}
+
+QPushButton#LayerToolTitleBtn {{
+    background: transparent;
+    color: {PALETTE["text"]};
+    border: none;
+    padding: 2px 4px;
+    font-size: {t["font_control"]}px;
+    font-weight: 600;
+    text-align: left;
+}}
+
+QPushButton#LayerToolTitleBtn:hover {{
+    color: #FFFFFF;
+}}
+
+QLabel#MolCaption, QLabel#BuildOpsGroup {{
+    color: {PALETTE["text"]};
+    font-weight: 600;
+}}
+
+QLabel#MolHint, QLabel#MolStatus, QLabel#BuildOpsCaption {{
+    color: {PALETTE["text_muted"]};
+}}
+
+QLabel#MolStatus[warn="true"] {{
+    color: #D9A85E;
+}}
+
+QLabel#MolChargeWarning {{
+    color: #D9A85E;
+    background-color: #1E1A13;
+    border: 1px solid #7A5F35;
+    border-radius: 6px;
+    padding: 3px 6px;
+}}
+
+QLabel#BuildOpsBadge {{
+    color: {PALETTE["accent_text"]};
+    background-color: #16252A;
+    border: 1px solid {PALETTE["border_accent"]};
+    border-radius: 8px;
+    padding: 1px 7px;
+}}
+
+QLabel#BuildOpsBadge[empty="true"] {{
+    color: {PALETTE["text_muted"]};
+    border: 1px solid {PALETTE["border_subtle"]};
+}}
+
 QLabel#StagePill {{
     border-radius: 3px;
     padding: 0px 5px;

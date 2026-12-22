@@ -198,14 +198,23 @@ class EditLayerRow(QFrame):
         self.lbl_summary.setObjectName("PipelineSummary")
         self.lbl_summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.lbl_summary.setMinimumWidth(0)
+        self.btn_up = QPushButton("▲", self)
+        self.btn_down = QPushButton("▼", self)
         self.btn_delete = QPushButton("✕", self)
-        self.btn_delete.setProperty("pipeline_tool", "true")
-        self.btn_delete.setFixedSize(22, 22)
-        self.btn_delete.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_delete.setToolTip("Remove this edit layer and replay remaining layers")
+        for btn, tip in (
+            (self.btn_up, "Move edit layer earlier"),
+            (self.btn_down, "Move edit layer later"),
+            (self.btn_delete, "Remove this edit layer and replay remaining layers"),
+        ):
+            btn.setProperty("pipeline_tool", "true")
+            btn.setFixedSize(21, 21)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setToolTip(tip)
         top.addWidget(self.chk_enabled)
         top.addWidget(self.lbl_stage)
         top.addWidget(self.lbl_summary, 1)
+        top.addWidget(self.btn_up)
+        top.addWidget(self.btn_down)
         top.addWidget(self.btn_delete)
         outer.addLayout(top)
 
@@ -215,23 +224,38 @@ class EditLayerRow(QFrame):
         self.lbl_diag.setMinimumWidth(0)
         self.lbl_diag.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         outer.addWidget(self.lbl_diag)
-        self.update_op(op, "")
+        self.update_op(op, "", is_first=True, is_last=True)
 
     @property
     def severity(self) -> str:
         return str(self.property("severity") or "ok")
 
-    def update_op(self, op: EditOp, diagnostic: str) -> None:
+    def update_op(
+        self,
+        op: EditOp,
+        diagnostic: str,
+        *,
+        is_first: bool = True,
+        is_last: bool = True,
+        layer_tag: str = "",
+        layer_off: bool = False,
+    ) -> None:
         summary = edit_layer_summary(op)
-        self.lbl_summary.setText(summary)
+        prefix = f"[{layer_tag}] " if layer_tag else ""
+        self.lbl_summary.setText(f"{prefix}{summary}")
         self.lbl_summary.setToolTip(f"Edit layer {op.id} ({op.kind}): {summary}")
         self.chk_enabled.blockSignals(True)
         self.chk_enabled.setChecked(bool(op.enabled))
         self.chk_enabled.blockSignals(False)
+        self.btn_up.setEnabled(not is_first)
+        self.btn_down.setEnabled(not is_last)
         raw = str(diagnostic or "").strip()
         if not op.enabled:
             severity = "off"
             msg = "Disabled (skipped on replay)"
+        elif layer_off or raw == "layer off":
+            severity = "off"
+            msg = "Layer muted (skipped on replay)"
         elif raw.startswith("error:"):
             severity = "error"
             msg = raw
@@ -310,25 +334,41 @@ class PipelineStepRow(QFrame):
         return str(self.property("severity") or "pending")
 
     def update_step(
-        self, step: PipelineStep, diagnostic: str, *, is_first: bool, is_last: bool, evaluating: bool = False
+        self,
+        step: PipelineStep,
+        diagnostic: str,
+        *,
+        is_first: bool,
+        is_last: bool,
+        evaluating: bool = False,
+        layer_tag: str = "",
+        layer_off: bool = False,
     ) -> None:
         summary = step_summary(step)
         kind = KIND_LABELS[step.kind]
-        self.lbl_summary.setText(f"{kind}  {summary}")
-        self.lbl_summary.setToolTip(f"{kind} step {step.id}: {summary}")
+        prefix = f"[{layer_tag}] " if layer_tag else ""
+        self.lbl_summary.setText(f"{prefix}{kind}  {summary}")
+        self.lbl_summary.setToolTip(f"{prefix}{kind} step {step.id}: {summary}")
         self.chk_enabled.blockSignals(True)
         self.chk_enabled.setChecked(step.enabled)
         self.chk_enabled.blockSignals(False)
         self.btn_up.setEnabled(not is_first)
         self.btn_down.setEnabled(not is_last)
-        severity = "off" if not step.enabled else diagnostic_severity(diagnostic)
-        msg = str(diagnostic or "").strip()
-        if severity == "pending":
-            msg = "Evaluating…" if evaluating else "Evaluates when a structure is loaded"
-        elif severity == "off":
+        if not step.enabled:
+            severity = "off"
             msg = "Disabled"
-        elif severity == "warn":
-            msg = f"{msg} (nothing matched)"
+        elif layer_off:
+            severity = "off"
+            msg = "Layer muted (skipped)"
+        else:
+            severity = diagnostic_severity(diagnostic)
+            msg = str(diagnostic or "").strip()
+            if severity == "pending":
+                msg = "Evaluating…" if evaluating else "Evaluates when a structure is loaded"
+            elif severity == "off":
+                msg = "Disabled"
+            elif severity == "warn":
+                msg = f"{msg} (nothing matched)"
         self.lbl_diag.setText(msg)
         self.lbl_diag.setToolTip(msg)
         for w in (self, self.lbl_diag):
@@ -353,6 +393,8 @@ class PipelineStackPanel(QFrame):
         self._steps_by_id: dict[str, PipelineStep] = {}
         self._editor_kind: str | None = None
         self._editing_step_id: str | None = None
+        self._show_all_layers: bool = False
+        self._last_refresh_args: tuple[Any, ...] | None = None
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -361,14 +403,24 @@ class PipelineStackPanel(QFrame):
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
         hdr.setSpacing(6)
-        self.header = SectionHeader("Layer Stack", self)
+        self.header = SectionHeader("Modifications", self)
         self.header.setMinimumWidth(0)
+        self.btn_scope_all = QPushButton("This Layer", self)
+        self.btn_scope_all.setProperty("ghost", "true")
+        self.btn_scope_all.setProperty("compact", "true")
+        self.btn_scope_all.setCheckable(True)
+        self.btn_scope_all.setChecked(False)
+        self.btn_scope_all.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_scope_all.setToolTip("Toggle between this Layer's items only and all Layers combined")
+        self.btn_scope_all.toggled.connect(self._on_scope_all_toggled)
+        self.btn_scope_all.hide()
         self.lbl_count = QLabel("", self)
         self.lbl_count.setObjectName("MutedLabel")
         self.lbl_count.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.lbl_count.setMinimumWidth(0)
         self.lbl_count.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         hdr.addWidget(self.header)
+        hdr.addWidget(self.btn_scope_all)
         hdr.addWidget(self.lbl_count, 1)
         lay.addLayout(hdr)
 
@@ -754,6 +806,24 @@ class PipelineStackPanel(QFrame):
 
     # -- step list --
 
+    def _on_scope_all_toggled(self, show_all: bool) -> None:
+        self._show_all_layers = bool(show_all)
+        self.btn_scope_all.setText("All Layers" if show_all else "This Layer")
+        if self._last_refresh_args is not None:
+            steps, diagnostics, evaluating, edit_ops, edit_diagnostics, base_summary, layer_id, disabled_layers, layer_names, multi_layer = self._last_refresh_args
+            self.refresh(
+                steps,
+                diagnostics,
+                evaluating=evaluating,
+                edit_ops=edit_ops,
+                edit_diagnostics=edit_diagnostics,
+                base_summary=base_summary,
+                layer_id=layer_id,
+                disabled_layers=disabled_layers,
+                layer_names=layer_names,
+                multi_layer=multi_layer,
+            )
+
     def refresh(
         self,
         steps: Sequence[PipelineStep],
@@ -763,25 +833,54 @@ class PipelineStackPanel(QFrame):
         edit_ops: Sequence[EditOp] = (),
         edit_diagnostics: Mapping[str, str] | None = None,
         base_summary: str = "",
+        layer_id: str | None = None,
+        disabled_layers: Sequence[str] | set[str] | frozenset[str] | None = None,
+        layer_names: Mapping[str, str] | None = None,
+        multi_layer: bool = False,
     ) -> None:
-        """Rebuild L1 edit layers and L2 modifier rows with their latest diagnostics.
-
-        ``evaluating`` marks L2 steps without a diagnostic as being evaluated (a structure is loaded).
-        """
-        ops = list(edit_ops)
+        """Rebuild L1 edit layers and L2 modifier rows with their latest diagnostics."""
+        all_ops = list(edit_ops)
+        all_steps = list(steps)
         ediags = edit_diagnostics or {}
+        off_layers = set(disabled_layers or ())
+        lnames = layer_names or {}
+        self._last_refresh_args = (
+            all_steps,
+            dict(diagnostics),
+            evaluating,
+            all_ops,
+            dict(ediags),
+            base_summary,
+            layer_id,
+            off_layers,
+            dict(lnames),
+            multi_layer,
+        )
+        self.btn_scope_all.setVisible(bool(multi_layer and layer_id))
+        filter_lid = layer_id if (layer_id and multi_layer and not self._show_all_layers) else None
+
+        ops = [o for o in all_ops if o.layer == filter_lid] if filter_lid else all_ops
+        vis_steps = [s for s in all_steps if s.layer == filter_lid] if filter_lid else all_steps
+
         if base_summary:
-            self.lbl_base_structure.setText(base_summary)
-            self.lbl_base_structure.setToolTip(base_summary)
+            other_edits = len(all_ops) - len(ops)
+            extra = f" · +{other_edits} in other layers" if (filter_lid and other_edits > 0) else ""
+            self.lbl_base_structure.setText(f"{base_summary}{extra}")
+            self.lbl_base_structure.setToolTip(f"{base_summary}{extra}")
         else:
             self.lbl_base_structure.setText("Base Structure" if evaluating else "No structure loaded")
-        self.btn_flatten_layers.setVisible(bool(ops))
+        has_active_edits = any(
+            o.enabled and o.layer not in off_layers and not str(ediags.get(o.id, "")).startswith("error:")
+            for o in all_ops
+        )
+        self.btn_flatten_layers.setVisible(has_active_edits)
 
         keep_ops = {o.id for o in ops}
         for oid in [k for k in self.edit_rows if k not in keep_ops]:
             erow = self.edit_rows.pop(oid)
             self.edit_rows_layout.removeWidget(erow)
             erow.deleteLater()
+        show_tags = bool(multi_layer and not filter_lid)
         for pos, op in enumerate(ops):
             erow = self.edit_rows.get(op.id)
             if erow is None:
@@ -789,19 +888,25 @@ class PipelineStackPanel(QFrame):
                 self._wire_edit_row(erow)
                 self.edit_rows[op.id] = erow
             self.edit_rows_layout.insertWidget(pos, erow)
-            erow.update_op(op, str(ediags.get(op.id, "")))
+            erow.update_op(
+                op,
+                str(ediags.get(op.id, "")),
+                is_first=pos == 0,
+                is_last=pos == len(ops) - 1,
+                layer_tag=lnames.get(op.layer, op.layer) if show_tags else "",
+                layer_off=op.layer in off_layers,
+            )
         self.edit_rows_host.setVisible(bool(ops))
 
-        steps = list(steps)
-        self._steps_by_id = {s.id: s for s in steps}
-        keep = {s.id for s in steps}
+        self._steps_by_id = {s.id: s for s in all_steps}
+        keep = {s.id for s in vis_steps}
         if self._editing_step_id is not None and self._editing_step_id not in keep:
             self.close_editor()
         for sid in [k for k in self.rows if k not in keep]:
             row = self.rows.pop(sid)
             self.rows_layout.removeWidget(row)
             row.deleteLater()
-        for pos, step in enumerate(steps):
+        for pos, step in enumerate(vis_steps):
             row = self.rows.get(step.id)
             if row is None or row.lbl_stage.property("stage") != step.stage:
                 if row is not None:
@@ -815,21 +920,23 @@ class PipelineStackPanel(QFrame):
                 step,
                 str(diagnostics.get(step.id, "")),
                 is_first=pos == 0,
-                is_last=pos == len(steps) - 1,
+                is_last=pos == len(vis_steps) - 1,
                 evaluating=evaluating,
+                layer_tag=lnames.get(step.layer, step.layer) if show_tags else "",
+                layer_off=step.layer in off_layers,
             )
-        self.lbl_empty.setVisible(not steps and not ops)
-        self.rows_host.setVisible(bool(steps))
+        self.lbl_empty.setVisible(not vis_steps and not ops)
+        self.rows_host.setVisible(bool(vis_steps))
         n_err = sum(1 for r in self.rows.values() if r.severity == "error") + sum(
             1 for r in self.edit_rows.values() if r.severity == "error"
         )
-        total = len(ops) + len(steps)
-        if ops and steps:
-            count = f"{len(ops)} edit · {len(steps)} mod"
+        total = len(ops) + len(vis_steps)
+        if ops and vis_steps:
+            count = f"{len(ops)} edit · {len(vis_steps)} mod"
         elif ops:
             count = f"{len(ops)} edit{'s' if len(ops) != 1 else ''}"
-        elif steps:
-            count = f"{len(steps)} step{'s' if len(steps) != 1 else ''}"
+        elif vis_steps:
+            count = f"{len(vis_steps)} step{'s' if len(vis_steps) != 1 else ''}"
         else:
             count = ""
         self.lbl_count.setText(f"{count} · {n_err} error{'s' if n_err != 1 else ''}" if n_err and total else count)
@@ -837,7 +944,27 @@ class PipelineStackPanel(QFrame):
     def _wire_edit_row(self, row: EditLayerRow) -> None:
         oid = row.op_id
         row.chk_enabled.toggled.connect(lambda on, o=oid: self._run("toggle_edit_layer", op_id=o, enabled=bool(on)))
+        row.btn_up.clicked.connect(lambda _c=False, o=oid: self._move_edit(o, -1))
+        row.btn_down.clicked.connect(lambda _c=False, o=oid: self._move_edit(o, +1))
         row.btn_delete.clicked.connect(lambda _c=False, o=oid: self._run("remove_edit_layer", op_id=o))
+
+    def _move_edit(self, op_id: str, delta: int) -> None:
+        order = [self.edit_rows_layout.itemAt(i).widget() for i in range(self.edit_rows_layout.count())]
+        vis_ids = [w.op_id for w in order if isinstance(w, EditLayerRow)]
+        if op_id not in vis_ids:
+            return
+        pos = vis_ids.index(op_id)
+        tgt_pos = max(0, min(len(vis_ids) - 1, pos + int(delta)))
+        if tgt_pos == pos:
+            return
+        neighbor_id = vis_ids[tgt_pos]
+        full_ops = self._last_refresh_args[3] if self._last_refresh_args is not None else ()
+        full_ids = [op.id for op in full_ops]
+        if op_id in full_ids and neighbor_id in full_ids:
+            full_delta = full_ids.index(neighbor_id) - full_ids.index(op_id)
+        else:
+            full_delta = int(delta)
+        self._run("move_edit_layer", op_id=op_id, delta=full_delta)
 
     def _wire_row(self, row: PipelineStepRow) -> None:
         sid = row.step_id
@@ -854,9 +981,18 @@ class PipelineStackPanel(QFrame):
 
     def _move(self, step_id: str, delta: int) -> None:
         order = [self.rows_layout.itemAt(i).widget() for i in range(self.rows_layout.count())]
-        ids = [w.step_id for w in order if isinstance(w, PipelineStepRow)]
-        if step_id in ids:
-            self._run("move_pipeline_step", step_id=step_id, index=max(0, ids.index(step_id) + delta))
+        vis_ids = [w.step_id for w in order if isinstance(w, PipelineStepRow)]
+        if step_id not in vis_ids:
+            return
+        pos = vis_ids.index(step_id)
+        tgt_pos = max(0, min(len(vis_ids) - 1, pos + int(delta)))
+        if tgt_pos == pos:
+            return
+        neighbor_id = vis_ids[tgt_pos]
+        full_steps = self._last_refresh_args[0] if self._last_refresh_args is not None else ()
+        full_ids = [s.id for s in full_steps]
+        target_index = full_ids.index(neighbor_id) if neighbor_id in full_ids else tgt_pos
+        self._run("move_pipeline_step", step_id=step_id, index=target_index)
 
     def _run(self, action: str, **kwargs: Any) -> None:
         self._dispatch(action, **kwargs)

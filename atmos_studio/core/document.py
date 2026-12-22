@@ -36,6 +36,7 @@ from atmos_studio.convert import structure_image_shifts, structure_uids
 from atmos_studio.core.color_by import ColorByConfig
 from atmos_studio.core.edit_journal import (
     CommandUndoStack,
+    DEFAULT_LAYER_ID,
     EditOp,
     EditResult,
     apply_edit_op,
@@ -436,6 +437,8 @@ class Document:
     revision: int = 0
     edit_journal: list[EditOp] = field(default_factory=list)
     edit_diagnostics: dict[str, str] = field(default_factory=dict)
+    disabled_layers: set[str] = field(default_factory=set)
+    active_layer: str = DEFAULT_LAYER_ID
     orphaned_probes: list[Probe] = field(default_factory=list)
     base_unit_structure: dict[str, Any] | None = None
     dirty: bool = False
@@ -632,8 +635,8 @@ class Document:
 
     @property
     def has_active_pipeline(self) -> bool:
-        """True when at least one pipeline step is enabled (otherwise evaluation is skipped entirely)."""
-        return any(s.enabled for s in self.pipeline)
+        """True when at least one pipeline step is enabled and its layer is active."""
+        return any(s.enabled and s.layer not in self.disabled_layers for s in self.pipeline)
 
     def find_pipeline_step(self, step_id: str) -> PipelineStep | None:
         return next((s for s in self.pipeline if s.id == str(step_id)), None)
@@ -664,12 +667,19 @@ class Document:
         enabled: bool = True,
         index: int | None = None,
         step_id: str | None = None,
+        layer: str | None = None,
     ) -> PipelineStep:
         """Append (or insert at ``index``) a validated step; invalid params raise ``ValueError``."""
         sid = str(step_id).strip() if step_id else self._new_step_id()
         if self.find_pipeline_step(sid) is not None:
             raise ValueError(f"Pipeline step id {sid!r} already exists")
-        step = PipelineStep(id=sid, kind=kind, enabled=enabled, params=dict(params or {}))
+        step = PipelineStep(
+            id=sid,
+            kind=kind,
+            enabled=enabled,
+            params=dict(params or {}),
+            layer=str(layer or self.active_layer or DEFAULT_LAYER_ID),
+        )
         pos = len(self.pipeline) if index is None else max(0, min(int(index), len(self.pipeline)))
         self.pipeline.insert(pos, step)
         self._sync_step_counter()
@@ -704,6 +714,7 @@ class Document:
             kind=step.kind,
             enabled=step.enabled if enabled is None else bool(enabled),
             params=new_params,
+            layer=step.layer,
         )
         self.pipeline[self.pipeline.index(step)] = updated
         return updated
@@ -732,13 +743,19 @@ class Document:
 
     def evaluate_pipeline_l2a(self, unit_structure: Mapping[str, Any] | None, *, strict: bool = False) -> PipelineResult:
         """Run ``compute``/``select`` steps on an unexpanded structure using :attr:`bond_rules`."""
-        res = evaluate_l2a(unit_structure, self.pipeline, bond_rules=self.bond_rules, strict=strict)
+        res = evaluate_l2a(
+            unit_structure,
+            self.pipeline,
+            bond_rules=self.bond_rules,
+            strict=strict,
+            disabled_layers=self.disabled_layers,
+        )
         self.pipeline_diagnostics.update(res.step_diagnostics)
         return res
 
     def evaluate_pipeline_l2b(self, display_structure: Mapping[str, Any] | None, *, strict: bool = False) -> PipelineResult:
         """Run ``slice`` steps on a displayed (expanded) structure."""
-        res = evaluate_l2b(display_structure, self.pipeline, strict=strict)
+        res = evaluate_l2b(display_structure, self.pipeline, strict=strict, disabled_layers=self.disabled_layers)
         self.pipeline_diagnostics.update(res.step_diagnostics)
         return res
 
@@ -790,12 +807,23 @@ class Document:
         ]
         self.probes = sorted(live + returning, key=number) if returning else live
 
+    def _journal_dirty_signature(self) -> tuple[list[dict[str, Any]], list[str]]:
+        return ([op.to_dict() for op in self.edit_journal], sorted(self.disabled_layers))
+
+    def _refresh_dirty_flag(self) -> None:
+        saved = getattr(self, "_saved_journal_snapshot", None)
+        if saved is None:
+            self.dirty = True
+            return
+        saved_disabled = getattr(self, "_saved_disabled_layers", [])
+        cur_ops, cur_disabled = self._journal_dirty_signature()
+        self.dirty = (cur_ops != saved) or (cur_disabled != saved_disabled)
+
     def _commit_unit(self, previous: dict[str, Any] | None, structure: dict[str, Any] | None) -> None:
         # A displayed structure that *is* the unit structure (no expansion in between) follows the edit
         follow = self.structure is not None and self.structure is previous
         self._unit_structure = structure
-        saved_ops = getattr(self, "_saved_journal_snapshot", [])
-        self.dirty = [op.to_dict() for op in self.edit_journal] != saved_ops
+        self._refresh_dirty_flag()
         self._reconcile_probes()
         if follow:
             self.set_structure(self.unit_structure)
@@ -814,27 +842,41 @@ class Document:
         if ops:
             if structure is None:
                 raise ValueError("An edit journal needs a unit structure to replay on")
-            use_strict = (not any(not o.enabled for o in ops)) if strict is None else bool(strict)
-            replayed_unit, ops, edit_diags = replay_edit_journal_with_diagnostics(structure, ops, strict=use_strict)
+            has_disabled = bool(self.disabled_layers) or any(not o.enabled for o in ops)
+            use_strict = (not has_disabled) if strict is None else bool(strict)
+            replayed_unit, ops, edit_diags = replay_edit_journal_with_diagnostics(
+                structure, ops, strict=use_strict, disabled_layers=self.disabled_layers
+            )
         self.base_unit_structure = structure
         self._edit_stack.clear()
         self._unit_structure = replayed_unit
         self.edit_journal = list(ops)
         self.edit_diagnostics = dict(edit_diags)
         self._saved_journal_snapshot = [op.to_dict() for op in self.edit_journal]
+        self._saved_disabled_layers = sorted(self.disabled_layers)
         self.orphaned_probes.clear()
         self._sync_op_counter()
         self._reconcile_probes()
         self.dirty = False
         return self.unit_structure
 
-    def apply_edit(self, kind: str, params: Mapping[str, Any] | None = None, *, op_id: str | None = None) -> EditResult:
+    def apply_edit(
+        self,
+        kind: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        op_id: str | None = None,
+        layer: str | None = None,
+    ) -> EditResult:
         """Apply one L1 edit to :attr:`unit_structure`, record it and make it undoable."""
         require_single_frame(self.n_frames)
         current = self.unit_structure
         if current is None:
             raise ValueError("No unit structure to edit; load a structure first")
-        op = EditOp(id=op_id or self._new_op_id(), kind=kind, params=dict(params or {}))
+        layer_id = str(layer or self.active_layer or DEFAULT_LAYER_ID).strip() or DEFAULT_LAYER_ID
+        if layer_id in self.disabled_layers:
+            raise ValueError(f"Layer {layer_id!r} is disabled; enable it before applying structure edits")
+        op = EditOp(id=op_id or self._new_op_id(), kind=kind, params=dict(params or {}), layer=layer_id)
         if any(o.id == op.id for o in self.edit_journal):
             raise ValueError(f"Edit op id {op.id!r} already exists")
         result = apply_edit_op(current, op, undoable=True)
@@ -889,7 +931,7 @@ class Document:
         previous = self.unit_structure
         if journal:
             unit, recorded, diags = replay_edit_journal_with_diagnostics(
-                self.base_unit_structure, journal, strict=strict
+                self.base_unit_structure, journal, strict=strict, disabled_layers=self.disabled_layers
             )
         else:
             unit, recorded, diags = None, [], {}
@@ -912,11 +954,94 @@ class Document:
         cur_op = self.edit_journal[idx]
         want = (not cur_op.enabled) if enabled is None else bool(enabled)
         updated = [
-            EditOp(id=o.id, kind=o.kind, params=dict(o.params), enabled=(want if i == idx else o.enabled))
+            EditOp(id=o.id, kind=o.kind, params=dict(o.params), enabled=(want if i == idx else o.enabled), layer=o.layer)
             for i, o in enumerate(self.edit_journal)
         ]
         self.set_edit_journal(updated, strict=False)
         return self.edit_journal[idx]
+
+    def move_edit_layer(self, op_id: str, delta: int) -> int:
+        """Move an L1 edit op up or down in the journal and replay non-strictly."""
+        require_single_frame(self.n_frames)
+        if self.base_unit_structure is None:
+            raise ValueError("No base structure loaded")
+        target = str(op_id)
+        idx = next((i for i, o in enumerate(self.edit_journal) if o.id == target), -1)
+        if idx < 0:
+            raise ValueError(f"Unknown edit layer {op_id!r}")
+        new_idx = max(0, min(len(self.edit_journal) - 1, idx + int(delta)))
+        if new_idx == idx:
+            return idx
+        reordered = list(self.edit_journal)
+        op = reordered.pop(idx)
+        reordered.insert(new_idx, op)
+        self.set_edit_journal(reordered, strict=False)
+        return new_idx
+
+    def is_layer_enabled(self, layer_id: str) -> bool:
+        return str(layer_id or DEFAULT_LAYER_ID) not in self.disabled_layers
+
+    def set_layer_enabled(self, layer_id: str, enabled: bool) -> bool:
+        """Enable or disable an entire Layer tab (L1 edits + L2 modifiers tagged with ``layer_id``)."""
+        lid = str(layer_id or DEFAULT_LAYER_ID).strip() or DEFAULT_LAYER_ID
+        want = bool(enabled)
+        if want:
+            self.disabled_layers.discard(lid)
+        else:
+            self.disabled_layers.add(lid)
+        if self.edit_journal and self.base_unit_structure is not None:
+            self.set_edit_journal(self.edit_journal, strict=False)
+        else:
+            self._refresh_dirty_flag()
+        return want
+
+    def merge_layer_into(self, src_layer: str, dst_layer: str) -> tuple[int, int]:
+        """Reassign all L1 edits and L2 pipeline steps from ``src_layer`` into ``dst_layer``."""
+        src = str(src_layer or "").strip()
+        dst = str(dst_layer or DEFAULT_LAYER_ID).strip() or DEFAULT_LAYER_ID
+        if not src or src == dst:
+            return (0, 0)
+        carry_mute = (src in self.disabled_layers) and (dst not in self.disabled_layers)
+        n_edits = 0
+        new_ops: list[EditOp] = []
+        for o in self.edit_journal:
+            if o.layer == src:
+                n_edits += 1
+                eff_en = False if carry_mute else o.enabled
+                new_ops.append(EditOp(id=o.id, kind=o.kind, params=dict(o.params), enabled=eff_en, layer=dst))
+            else:
+                new_ops.append(o)
+        n_steps = 0
+        for i, s in enumerate(self.pipeline):
+            if s.layer == src:
+                n_steps += 1
+                eff_en = False if carry_mute else s.enabled
+                self.pipeline[i] = PipelineStep(id=s.id, kind=s.kind, enabled=eff_en, params=dict(s.params), layer=dst)
+        self.disabled_layers.discard(src)
+        if n_edits and self.base_unit_structure is not None:
+            self.set_edit_journal(new_ops, strict=False)
+        else:
+            self.edit_journal = new_ops
+            self._refresh_dirty_flag()
+        return (n_edits, n_steps)
+
+    def remove_layer_items(self, layer_id: str) -> tuple[int, int]:
+        """Remove all L1 edits and L2 steps belonging to ``layer_id`` and replay remaining layers."""
+        lid = str(layer_id or "").strip()
+        if not lid:
+            return (0, 0)
+        rem_ops = [o for o in self.edit_journal if o.layer != lid]
+        n_edits = len(self.edit_journal) - len(rem_ops)
+        rem_steps = [s for s in self.pipeline if s.layer != lid]
+        n_steps = len(self.pipeline) - len(rem_steps)
+        self.pipeline = rem_steps
+        self.pipeline_diagnostics = {k: v for k, v in self.pipeline_diagnostics.items() if self.find_pipeline_step(k)}
+        self.disabled_layers.discard(lid)
+        if n_edits and self.base_unit_structure is not None:
+            self.set_edit_journal(rem_ops, strict=False)
+        else:
+            self.edit_journal = rem_ops
+        return (n_edits, n_steps)
 
     def remove_edit_layer(self, op_id: str) -> EditOp:
         """Remove one L1 edit layer from the stack and replay remaining layers."""
@@ -949,6 +1074,7 @@ class Document:
 
     def mark_saved(self) -> None:
         self._saved_journal_snapshot = [op.to_dict() for op in self.edit_journal]
+        self._saved_disabled_layers = sorted(self.disabled_layers)
         self.dirty = False
 
     def mark_unsaved(self) -> None:
@@ -1001,8 +1127,12 @@ class Document:
             "clear_edit_journal": self.clear_edit_journal,
             "set_edit_journal": self.set_edit_journal,
             "toggle_edit_layer": self.toggle_edit_layer,
+            "move_edit_layer": self.move_edit_layer,
             "remove_edit_layer": self.remove_edit_layer,
             "flatten_edit_layers": self.flatten_edit_layers,
+            "set_layer_enabled": self.set_layer_enabled,
+            "merge_layer_into": self.merge_layer_into,
+            "remove_layer_items": self.remove_layer_items,
         }
 
     @property

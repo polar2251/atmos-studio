@@ -38,33 +38,34 @@ class TestLensKeys(unittest.TestCase):
             normalize_tab_key,
         )
 
-        self.assertEqual(LENS_KEYS, ("scene", "pipeline", "build", "analyze"))
+        self.assertEqual(LENS_KEYS, ("view", "layer_1", "layer_2", "layer_3", "layer_4", "layer_5", "layer_6"))
         self.assertEqual(TAB_KEYS, LENS_KEYS)
         self.assertEqual(AGENT_PANEL_KEY, "agent")
         expected = {
-            "scene": "scene",
-            "Scene": "scene",
-            "view": "scene",
-            "View": "scene",
-            "display": "scene",
-            "examples": "scene",
-            "pipeline": "pipeline",
-            "build": "build",
-            "structure": "build",
-            "analyze": "analyze",
+            "view": "view",
+            "View": "view",
+            "scene": "view",
+            "display": "view",
+            "examples": "view",
+            "layer_1": "layer_1",
+            "layer_2": "layer_2",
+            "pipeline": "layer_1",
+            "build": "layer_1",
+            "structure": "layer_1",
+            "analyze": "layer_1",
             "agent": "agent",
             "ai": "agent",
-            "": "scene",
-            None: "scene",
-            "no-such-tab": "scene",
+            "": "view",
+            None: "view",
+            "no-such-tab": "view",
         }
         for raw, want in expected.items():
             self.assertEqual(normalize_tab_key(raw), want, f"normalize_tab_key({raw!r})")
         for idx, key in enumerate(LENS_KEYS):
             self.assertEqual(normalize_tab_key(idx), key)
-        self.assertEqual(normalize_tab_key(-1), "scene")
-        self.assertEqual(normalize_tab_key(len(LENS_KEYS)), "scene")
-        self.assertEqual(normalize_tab_key(True), "scene")
+        self.assertEqual(normalize_tab_key(-1), "view")
+        self.assertEqual(normalize_tab_key(len(LENS_KEYS)), "view")
+        self.assertEqual(normalize_tab_key(True), "view")
 
     @unittest.skipUnless(HAS_PYSIDE6, "PySide6 is not installed")
     def test_parse_and_format_pair_cutoffs(self) -> None:
@@ -175,9 +176,7 @@ class TestWorkbenchLenses(unittest.TestCase):
         win = self._window()
         try:
             self._load(win)
-            self.assertEqual(win.tabs.count(), 4)
-            self.assertEqual([win.tabs.tabText(i) for i in range(4)], ["Scene", "Pipeline", "Build", "Analyze"])
-            self.assertEqual([lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["Scene", "Pipeline", "Build", "Analyze"])
+            self.assertEqual([lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["View", "Layer 1", "+"])
             self.assertIs(win.tabs.widget(0), win.view_scroll)
 
             # Core View tab owns representation, overlays, boundary & quick select
@@ -191,20 +190,23 @@ class TestWorkbenchLenses(unittest.TestCase):
             ):
                 self.assertTrue(win.view_scroll.isAncestorOf(w), f"{w.objectName() or type(w).__name__} not in View core")
 
-            # Mountable modules own their domain controls (legacy widget names unchanged)
-            module_owners = {
-                "topology_polyhedra": (win.sec_topology, win.combo_bond_rules_preset),
+            # Fine-grained OVITO tool cards own their domain controls (legacy widget names unchanged)
+            tool_owners = {
+                "topology_bonds": (win.sec_topology, win.combo_bond_rules_preset),
                 "volumetric": (win.sec_isosurfaces,),
-                "structure_edit": (win.sec_build_ops, win.btn_export_structure),
-                "pipeline_properties": (win.pipeline_panel, win.combo_color_by, win.combo_z_colormap, win.combo_color_by_scope, win.sec_vectors),
+                "coordinates": (win.btn_export_structure,),
+                "color_by": (win.combo_color_by, win.combo_z_colormap, win.combo_color_by_scope),
+                "vectors": (win.sec_vectors,),
                 "annotations_findings": (win.ai_findings_card, win.btn_pin_measure, win.btn_clear_annotations),
-                "appearance_overrides": (win.sec_slicing, win.sec_atom_lights),
-                "studio_render": (win.spin_key_azimuth, win.chk_depth_fog, win.sec_bokeh, win.combo_resolution, win.btn_studio_render_highres, win.chk_auto_preview),
+                "cutaway": (win.sec_slicing,),
+                "atom_lights": (win.sec_atom_lights,),
+                "lighting_camera": (win.spin_key_azimuth, win.chk_depth_fog, win.sec_bokeh),
+                "render_export": (win.combo_resolution, win.btn_studio_render_highres, win.chk_auto_preview),
             }
-            for mod_key, widgets in module_owners.items():
-                mod_box = win._module_widgets[mod_key]
+            for tool_key, widgets in tool_owners.items():
+                card = win._tool_cards[tool_key]
                 for w in widgets:
-                    self.assertTrue(mod_box.isAncestorOf(w), f"{w.objectName() or type(w).__name__} not in {mod_key} module")
+                    self.assertTrue(card.isAncestorOf(w), f"{w.objectName() or type(w).__name__} not in {tool_key} card")
             self.assertFalse(win.view_scroll.isAncestorOf(win.entry_ai_prompt))
             self.assertTrue(win.agent_dock.isAncestorOf(win.entry_ai_prompt))
             self.assertTrue(win.btn_studio_render_highres.isEnabled())

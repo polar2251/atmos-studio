@@ -1,4 +1,4 @@
-"""Tests for PR D: Unified L1+L2 Non-Destructive Layer Stack, 4 Fixed Role Tabs, OVITO Sections, and Quick Filter."""
+"""Tests for Layer Tabs (`View | Layer 1..6 | +`), Scrollable Tool Catalog, and Unified Non-Destructive Layer Stack."""
 
 from __future__ import annotations
 
@@ -125,133 +125,366 @@ class TestNonDestructiveEditLayersCore(unittest.TestCase):
         # Supercell itself still applied (4 atoms), and r_del_copy did NOT silently delete the wrong atom
         self.assertEqual(len(doc.unit_structure["symbols"]), 4)
 
+        # M1 (Claude review): removing an upstream delete before supercell ALSO triggers stale lineage via parent_uids_hash
+        doc_rm = Document()
+        doc_rm.set_base_unit_structure(_sample_structure())
+        d0 = doc_rm.apply_edit("delete_atoms", {"uids": [0]})
+        sc = doc_rm.apply_edit("make_supercell", {"reps": [2, 1, 1]})
+        copy_u = int(sc.op.params["first_uid"])
+        tr = doc_rm.apply_edit("translate_atoms", {"uids": [copy_u], "delta": [0.0, 0.0, 0.4]})
+        self.assertEqual(doc_rm.edit_diagnostics[tr.op.id], "ok")
+        doc_rm.remove_edit_layer(d0.op.id)
+        self.assertTrue(doc_rm.edit_diagnostics[tr.op.id].startswith("error: stale lineage"))
 
-class TestRoleTabsOvitoAndUnifiedLayerStackGUI(unittest.TestCase):
+        # M1 false-alarm check: muting an upstream delete BEFORE creating supercell must NOT flag valid copy edit
+        doc_fa = Document()
+        doc_fa.set_base_unit_structure(_sample_structure())
+        doc_fa.apply_edit("delete_atoms", {"uids": [0]}, layer="layer_1")
+        doc_fa.set_layer_enabled("layer_1", False)
+        sc2 = doc_fa.apply_edit("make_supercell", {"reps": [2, 1, 1]}, layer="layer_2")
+        copy_u2 = int(sc2.op.params["first_uid"])
+        tr2 = doc_fa.apply_edit("translate_atoms", {"uids": [copy_u2], "delta": [0.0, 0.0, 0.2]}, layer="layer_2")
+        doc_fa.set_edit_journal(doc_fa.edit_journal, strict=False)
+        self.assertEqual(doc_fa.edit_diagnostics[tr2.op.id], "ok")
+
+    def test_supercell_uid_reservation_muted_merge_and_dirty_flag(self) -> None:
+        # M2 (Claude review): muted layer with BOTH add_atom (uid 2) + 2x1x1 supercell (uids 3..5) must reserve up to 6
+        doc = Document()
+        doc.set_base_unit_structure(_sample_structure())  # 2 atoms (uids 0, 1)
+        r_add1 = doc.apply_edit("add_atom", {"element": "C", "position": [0.2, 0.2, 1.5]}, layer="layer_1")  # uid 2
+        self.assertEqual(int(r_add1.op.params["uid"]), 2)
+        r_sc = doc.apply_edit("make_supercell", {"reps": [2, 1, 1]}, layer="layer_1")  # 3 copies -> uids 3, 4, 5
+        self.assertEqual(len(doc.unit_structure["symbols"]), 6)
+        self.assertEqual(r_sc.op.params["allocated_uids"], 3)
+        doc.mark_saved()
+        self.assertFalse(doc.dirty)
+
+        # SF8: Muting layer_1 marks document dirty
+        doc.set_layer_enabled("layer_1", False)
+        self.assertTrue(doc.dirty)
+        self.assertEqual(len(doc.unit_structure["symbols"]), 2)
+        with self.assertRaises(ValueError):
+            doc.apply_edit("add_atom", {"element": "O", "position": [0.5, 0.5, 2.0]}, layer="layer_1")
+        r_add2 = doc.apply_edit("add_atom", {"element": "O", "position": [0.5, 0.5, 2.0]}, layer="layer_2")
+        self.assertGreaterEqual(int(r_add2.op.params["uid"]), 6)
+
+        # SF1: Merging muted layer_1 into active layer_2 carries mute as enabled=False (never flips on silently)
+        doc.merge_layer_into("layer_1", "layer_2")
+        self.assertFalse(doc.edit_journal[0].enabled)
+        self.assertFalse(doc.edit_journal[1].enabled)
+        self.assertTrue(doc.edit_journal[2].enabled)
+        self.assertEqual(len(doc.unit_structure["symbols"]), 3)
+        # Re-enabling both carried ops replays cleanly with zero UID collision!
+        doc.toggle_edit_layer(r_add1.op.id, True)
+        doc.toggle_edit_layer(r_sc.op.id, True)
+        self.assertEqual(doc.edit_diagnostics[r_sc.op.id], "ok")
+        self.assertEqual(doc.edit_diagnostics[r_add2.op.id], "ok")
+        self.assertEqual(len(doc.unit_structure["symbols"]), 7)
+
+
+class TestLayerWorkspaceAndToolCatalogGUI(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_role_tabs_ovito_sections_filter_and_unified_layer_stack(self) -> None:
+    def test_layer_tabs_tool_catalog_isolation_undo_project_and_overflow(self) -> None:
+        from PySide6.QtCore import QSettings
+        from unittest import mock
+
+        from atmos_studio.core.project import evaluate_project, load_project
+        from atmos_studio.qt_gui import state_history
+        from atmos_studio.qt_gui.layer_workspace import (
+            LAYER_WORKSPACE_SETTINGS_KEY,
+            MAX_LAYER_TABS,
+            TOOL_BY_KEY,
+            TOOL_CATALOG,
+            TOP_BAR_ADD_LAYER_ID,
+            LayerWorkspaceState,
+            load_layer_workspace,
+            save_layer_workspace,
+        )
         from atmos_studio.qt_gui.window import AtomicStudioQtWindow
 
+        # 0. Pure-state LayerWorkspaceState checks
+        ws = LayerWorkspaceState()
+        self.assertEqual(len(ws.layers), 1)
+        self.assertEqual(ws.layers[0].id, "layer_1")
+        self.assertEqual(ws.layers[0].name, "Layer 1")
+        self.assertTrue(ws.can_add_layer())
+        self.assertEqual(ws.add_layer("Adsorbate", ("fragments", "relax")), 1)
+        self.assertTrue(ws.move_tool(1, "relax", -1))
+        self.assertEqual(ws.layers[1].tools, ("relax", "fragments"))
+        changed, moved_from = ws.add_tool(0, "relax")
+        self.assertTrue(changed)
+        self.assertEqual(moved_from, 1)
+        self.assertEqual(ws.layers[0].tools, ("relax",))
+        self.assertEqual(ws.layers[1].tools, ("fragments",))
+        # Merge Layer 2 into Layer 1
+        self.assertTrue(ws.merge_tools(1, 0))
+        self.assertEqual(len(ws.layers), 1)
+        self.assertEqual(ws.layers[0].tools, ("relax", "fragments"))
+        # SF3: Monotonic layer ids never reuse removed/merged layer ids
+        removed_id = ws.layers[0].id
+        self.assertEqual(ws.add_layer("Temp"), 1)
+        temp_id = ws.layers[1].id
+        self.assertIsNotNone(ws.remove_layer(1))
+        self.assertEqual(ws.add_layer("Fresh"), 1)
+        self.assertNotEqual(ws.layers[1].id, temp_id)
+        self.assertNotEqual(ws.layers[1].id, removed_id)
+        # Max 6 layers cap
+        while ws.can_add_layer():
+            ws.add_layer()
+        self.assertEqual(len(ws.layers), MAX_LAYER_TABS)
+        self.assertIsNone(ws.add_layer("Overflow"))
+
         with tempfile.TemporaryDirectory() as tmp_dir:
-            win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
-            win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
-            win._derived_structure_dir = tmp_dir
-            try:
-                win.resize(1024, 768)
-                win.show()
-                self.app.processEvents()
+            qs_path = str(Path(tmp_dir) / "studio.ini")
+            with mock.patch.object(
+                state_history,
+                "_studio_qsettings",
+                lambda: QSettings(qs_path, QSettings.Format.IniFormat),
+            ):
+                # QSettings persistence round-trip
+                qs = state_history._studio_qsettings()
+                save_layer_workspace(qs, LayerWorkspaceState())
+                self.assertEqual(len(load_layer_workspace(qs).layers), 1)
 
-                # 1. Fixed 4 role tabs: Scene | Pipeline | Build | Analyze
-                self.assertEqual(win.tabs.count(), 4)
-                self.assertEqual([win.tabs.tabText(i) for i in range(4)], ["Scene", "Pipeline", "Build", "Analyze"])
-                self.assertEqual([lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["Scene", "Pipeline", "Build", "Analyze"])
+                win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+                win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
+                win._derived_structure_dir = tmp_dir
+                try:
+                    win.resize(1024, 768)
+                    win.show()
+                    self.app.processEvents()
 
-                # SF8: reveal("analyze") and switch_tab("analyze") both open Analyze tab (3)
-                win.reveal("analyze")
-                self.assertEqual(win.tabs.currentIndex(), 3)
-                win.switch_tab("pipeline")
-                self.assertEqual(win.tabs.currentIndex(), 1)
+                    # 1. Default TopModeBar = [ View | Layer 1 | + ]
+                    self.assertEqual([lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["View", "Layer 1", "+"])
+                    self.assertIn(TOP_BAR_ADD_LAYER_ID, win.top_mode_bar._action_ids)
 
-                # 2. OVITO fine-grained sections in Build tab + SF1 single '&' (never doubled '&&&&')
-                win.switch_tab("build")
-                self.app.processEvents()
-                for sec in (
-                    win.mol_builder_panel.sec_mol_fragments,
-                    win.mol_builder_panel.sec_mol_pack,
-                    win.mol_builder_panel.sec_mol_cap_smiles,
-                    win.mol_builder_panel.sec_mol_relax,
-                    win.mol_builder_panel.sec_mol_scan,
-                    win.build_operations_panel.sec_slab_builder,
-                    win.build_operations_panel.sec_supercell_ops,
-                    win.build_operations_panel.sec_cell_transform,
-                    win.build_operations_panel.sec_constraints,
-                ):
-                    self.assertTrue(win.build_scroll.isAncestorOf(sec))
-                    self.assertNotIn("&&", sec._title, f"Double ampersand in CollapsibleSection title: {sec._title!r}")
-                    self.assertNotIn("&&&&", sec.header_btn.text())
+                    # 2. Switch to Layer 1 -> OVITO scrollable catalog lists ALL 27 fine-grained tool titles
+                    win.switch_tab("layer_1")
+                    self.app.processEvents()
+                    self.assertEqual(win.active_tab_key(), "layer_1")
+                    cat1 = win._layer_catalogs[0]
+                    self.assertEqual(len(cat1._item_buttons), len(TOOL_CATALOG))
+                    self.assertGreaterEqual(len(TOOL_CATALOG), 25)
+                    # Live search filters catalog titles cleanly
+                    cat1.edit_search.setText("Slab Builder")
+                    self.app.processEvents()
+                    self.assertFalse(cat1._item_buttons["slab_builder"][1].isHidden())
+                    self.assertTrue(cat1._item_buttons["vectors"][1].isHidden())
+                    cat1.edit_search.clear()
+                    self.app.processEvents()
 
-                # 3. Inspector Quick Filter jumps across role tabs cleanly & restores visibilities on clear
-                win.switch_tab("scene")
-                win.entry_inspector_filter.setText("Slab Builder")
-                self.app.processEvents()
-                self.assertFalse(win.btn_inspector_filter_jump.isHidden())
-                self.assertIn("Build", win.btn_inspector_filter_jump.text())
-                win.btn_inspector_filter_jump.click()
-                self.app.processEvents()
-                self.assertEqual(win.tabs.currentIndex(), 2)
-                self.assertTrue(win.build_operations_panel.sec_slab_builder.is_expanded())
-                win.entry_inspector_filter.clear()
-                self.app.processEvents()
-                self.assertTrue(win.mol_builder_panel.sec_mol_fragments.isVisible())
+                    # Pick fine-grained tools in chosen order -> cards appear in exact order & reorder with ▲/▼
+                    cat1._item_buttons["supercell"][1].click()
+                    cat1._item_buttons["slab_builder"][1].click()
+                    self.app.processEvents()
+                    self.assertEqual(win._layer_workspace.layers[0].tools, ("supercell", "slab_builder"))
+                    self.assertEqual(win._tool_cards["slab_builder"].btn_up.isEnabled(), True)
+                    win._tool_cards["slab_builder"].btn_up.click()
+                    self.app.processEvents()
+                    self.assertEqual(win._layer_workspace.layers[0].tools, ("slab_builder", "supercell"))
 
-                # 4. Load structure -> apply L1 edit + L2 compute -> verify Unified Layer Stack in Pipeline tab
-                win.open_path(str(CU_BULK))
-                self.assertTrue(
-                    _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
-                )
-                win.switch_tab("pipeline")
-                self.app.processEvents()
+                    # Verify single '&' in CollapsibleSection / clean escaping in LayerToolCard buttons
+                    for tk, card in win._tool_cards.items():
+                        self.assertNotIn("&&&&", card.btn_toggle.text(), f"Double-escaped && in {tk}")
 
-                n0 = len(win.doc.base_unit_structure["symbols"])
-                self.assertGreater(n0, 0)
-
-                win._commit_edit("make_supercell", {"reps": [2, 1, 1]})
-                self.assertTrue(_process_until(self.app, lambda: len(win.doc.unit_structure["symbols"]) == 2 * n0))
-                win.apply_pipeline_action("add_pipeline_step", kind="compute", params={"name": "z_rel", "expr": "z - min(z)"})
-                self.app.processEvents()
-
-                panel = win.pipeline_panel
-                self.assertEqual(len(panel.edit_rows), 1)
-                self.assertEqual(len(panel.rows), 1)
-                self.assertFalse(panel.btn_flatten_layers.isHidden())
-                op_id = win.doc.edit_journal[0].id
-
-                # Toggle L1 Supercell layer OFF via checkbox -> atom count returns to n0 while layer stays in stack!
-                panel.edit_rows[op_id].chk_enabled.setChecked(False)
-                self.assertTrue(_process_until(self.app, lambda: len(win.doc.unit_structure["symbols"]) == n0))
-                self.assertEqual(len(panel.edit_rows), 1)
-                self.assertEqual(panel.edit_rows[op_id].severity, "off")
-                # SF6: ASE export action disabled when all layers are disabled
-                self.assertFalse(win._act_export_edit_script.isEnabled())
-
-                # Toggle L1 Supercell layer back ON -> 2*n0 atoms restored & script export re-enabled
-                panel.edit_rows[op_id].chk_enabled.setChecked(True)
-                self.assertTrue(_process_until(self.app, lambda: len(win.doc.unit_structure["symbols"]) == 2 * n0))
-                self.assertTrue(win._act_export_edit_script.isEnabled())
-
-                # M2 & M3: Merge -> Tab bakes 2*n0 structure into a clean new derived tab without losing original tab history!
-                tabs_before = len(getattr(win, "_doc_sessions", []))
-                panel.btn_flatten_layers.click()
-                self.assertTrue(
-                    _process_until(
-                        self.app,
-                        lambda: len(getattr(win, "_doc_sessions", [])) == tabs_before + 1
-                        and win.doc.base_unit_structure is not None
-                        and len(win.doc.base_unit_structure["symbols"]) == 2 * n0,
+                    # 3. Load structure -> apply Supercell in Layer 1 -> click '+' to add Layer 2 -> add O atom + Compute in Layer 2
+                    win.open_path(str(CU_BULK))
+                    self.assertTrue(
+                        _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
                     )
-                )
-                self.assertEqual(len(win.doc.edit_journal), 0)
-                self.assertTrue(Path(win._last_loaded_structure_path).is_file())
-                # Original tab still preserves its base structure and edit layer stack losslessly
-                win.switch_document(0)
-                self.app.processEvents()
-                self.assertEqual(len(win.doc.edit_journal), 1)
-                self.assertEqual(len(win.doc.base_unit_structure["symbols"]), n0)
+                    n0 = len(win.doc.base_unit_structure["symbols"])
+                    self.assertGreater(n0, 0)
 
-                # 5. Zero horizontal overflow at 1024x768 across all 4 role tabs
-                for idx, scroll in enumerate(win.role_scrolls):
-                    win.tabs.setCurrentIndex(idx)
+                    win.switch_tab("layer_1")
                     self.app.processEvents()
+                    win._commit_edit("make_supercell", {"reps": [2, 1, 1]})
+                    self.assertTrue(_process_until(self.app, lambda: len(win.doc.unit_structure["symbols"]) == 2 * n0))
+                    op1 = win.doc.edit_journal[0]
+                    self.assertEqual(op1.layer, "layer_1")
+                    self.assertNotIn("layer", op1.to_dict())  # backward-compatible omission for layer_1
+
+                    # Click '+' on TopModeBar to add Layer 2
+                    win._on_nav_mode_clicked(TOP_BAR_ADD_LAYER_ID)
                     self.app.processEvents()
-                    vp_w = scroll.viewport().width()
-                    min_w = scroll.widget().minimumSizeHint().width() if scroll.widget() is not None else 0
-                    self.assertLessEqual(min_w, vp_w, f"Horizontal overflow on role tab {idx}: min_w={min_w} > vp_w={vp_w}")
-                    self.assertEqual(scroll.horizontalScrollBar().maximum(), 0, f"Horizontal scrollbar appeared on role tab {idx}")
-            finally:
-                win.close()
-                self.app.processEvents()
+                    self.assertEqual([lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["View", "Layer 1", "Layer 2", "+"])
+                    self.assertEqual(win.active_tab_key(), "layer_2")
+
+                    # In Layer 2, pick "+ Compute Property" from OVITO catalog -> opens inline compute editor
+                    cat2 = win._layer_catalogs[1]
+                    cat2._item_buttons["mod_compute"][1].click()
+                    self.app.processEvents()
+                    self.assertFalse(win.pipeline_panel.editor.isHidden())
+                    self.assertEqual(win.pipeline_panel.editor_kind, "compute")
+                    win.pipeline_panel.edit_compute_name.setText("z_rel")
+                    win.pipeline_panel.edit_compute_expr.setText("z - min(z)")
+                    win.pipeline_panel.btn_editor_apply.click()
+                    self.app.processEvents()
+                    self.assertEqual(win.doc.pipeline[0].layer, "layer_2")
+
+                    # Also commit an L1 edit in Layer 2 (add O atom)
+                    win._commit_edit("add_atom", {"element": "O", "position": [0.5, 0.5, 2.5]})
+                    self.assertTrue(_process_until(self.app, lambda: len(win.doc.unit_structure["symbols"]) == 2 * n0 + 1))
+                    op2 = win.doc.edit_journal[1]
+                    self.assertEqual(op2.layer, "layer_2")
+                    self.assertEqual(op2.to_dict().get("layer"), "layer_2")
+
+                    # Scope toggle: "This Layer" shows only Layer 2's edit + modifier; "All Layers" shows both in order
+                    panel = win.pipeline_panel
+                    self.assertFalse(panel.btn_scope_all.isHidden())
+                    vis_edit_ids = lambda: [
+                        panel.edit_rows_layout.itemAt(i).widget().op_id
+                        for i in range(panel.edit_rows_layout.count())
+                        if panel.edit_rows_layout.itemAt(i).widget() is not None
+                    ]
+                    self.assertEqual(vis_edit_ids(), [op2.id])
+                    panel.btn_scope_all.click()
+                    self.app.processEvents()
+                    self.assertEqual(vis_edit_ids(), [op1.id, op2.id])
+                    panel.btn_scope_all.click()
+                    self.app.processEvents()
+
+                    # Filtered multi-layer ▲/▼ reorder moves relative to adjacent visible step (not unfiltered index!)
+                    win.apply_pipeline_action("add_pipeline_step", kind="compute", params={"name": "z_l1", "expr": "z"}, layer="layer_1")
+                    win.apply_pipeline_action("add_pipeline_step", kind="compute", params={"name": "z_l2b", "expr": "z * 2"}, layer="layer_2")
+                    self.app.processEvents()
+                    s_l2_first = [s.id for s in win.doc.pipeline if s.layer == "layer_2"][0]
+                    s_l2_second = [s.id for s in win.doc.pipeline if s.layer == "layer_2"][1]
+                    panel.rows[s_l2_first].btn_down.click()
+                    self.app.processEvents()
+                    self.assertEqual([s.id for s in win.doc.pipeline if s.layer == "layer_2"], [s_l2_second, s_l2_first])
+
+                    # Rename Layer 2 with '&' -> checkbox text escapes as '&&' cleanly
+                    win.rename_layer_tab(1, "Ads & Gas")
+                    self.app.processEvents()
+                    self.assertIn("&&", win._layer_headers[1].chk_layer_enabled.text())
+                    win.rename_layer_tab(1, "Layer 2")
+                    self.app.processEvents()
+
+                    # 4. Mute whole Layer 2 OFF -> O atom & z_rel turn off while Layer 1's 2*n0 supercell remains active!
+                    win._layer_headers[1].chk_layer_enabled.setChecked(False)
+                    self.assertTrue(_process_until(self.app, lambda: len(win.doc.unit_structure["symbols"]) == 2 * n0))
+                    self.assertIn("layer_2", win.doc.disabled_layers)
+                    self.assertEqual(win.doc.edit_diagnostics[op2.id], "layer off")
+                    self.assertIn("○ Layer 2", [lbl for _i, lbl, _t in win.top_mode_bar._all_items])
+
+                    # Project save + headless evaluate_project + GUI open_project_path preserve muted Layer 2 identically!
+                    proj_path = win.save_project_file(Path(tmp_dir) / "layered_test")
+                    proj_data = load_project(proj_path)
+                    self.assertEqual(proj_data.get("disabled_layers"), ["layer_2"])
+                    ev = evaluate_project(proj_path)
+                    self.assertEqual(len(ev.structure["symbols"]), 2 * n0)
+
+                    # Ctrl+Z (Undo) after muting Layer 2 restores Layer 2 ON and brings back 2*n0 + 1 atoms!
+                    win.undo()
+                    self.assertTrue(_process_until(self.app, lambda: len(win.doc.unit_structure["symbols"]) == 2 * n0 + 1))
+                    self.assertNotIn("layer_2", win.doc.disabled_layers)
+                    self.assertTrue(win._layer_headers[1].chk_layer_enabled.isChecked())
+
+                    # Re-opening saved project in GUI restores muted Layer 2 & 2*n0 atoms cleanly
+                    self.assertTrue(win.open_project_path(proj_path))
+                    self.assertTrue(
+                        _process_until(
+                            self.app,
+                            lambda: win._project_path == Path(proj_path).resolve()
+                            and "layer_2" in win.doc.disabled_layers
+                            and len(win.doc.unit_structure["symbols"]) == 2 * n0,
+                        )
+                    )
+                    # Re-enable Layer 2 before merging tests
+                    win._layer_headers[1].chk_layer_enabled.setChecked(True)
+                    self.assertTrue(_process_until(self.app, lambda: len(win.doc.unit_structure["symbols"]) == 2 * n0 + 1))
+
+                    # M4 (Claude review): cleave_to_new_tab from Layer 2 while Layer 1 is muted succeeds & tags layer_2
+                    win._layer_headers[0].chk_layer_enabled.setChecked(False)
+                    self.assertTrue(_process_until(self.app, lambda: "layer_1" in win.doc.disabled_layers))
+                    win.switch_tab("layer_2")
+                    self.app.processEvents()
+                    self.assertTrue(win.cleave_to_new_tab({"hkl": [1, 0, 0], "layers": 2, "vacuum": 6.0}))
+                    self.assertEqual(win.doc.edit_journal[-1].layer, "layer_2")
+                    self.assertIn("layer_1", win.doc.disabled_layers)
+                    self.assertFalse(win._layer_headers[0].chk_layer_enabled.isChecked())
+                    win.close_document()
+                    self.app.processEvents()
+                    win._layer_headers[0].chk_layer_enabled.setChecked(True)
+                    self.assertTrue(_process_until(self.app, lambda: "layer_1" not in win.doc.disabled_layers))
+
+                    # M3 (Claude review): project saved with an enabled op in error: state still reopens cleanly in GUI
+                    win.apply_pipeline_action("remove_edit_layer", op_id=op1.id)
+                    self.app.processEvents()
+                    r_a = win._commit_edit("add_atom", {"element": "N", "position": [0.5, 0.5, 3.0]})
+                    r_t = win._commit_edit("translate_atoms", {"uids": [int(r_a.op.params["uid"])], "delta": [0.0, 0.0, 0.2]})
+                    win.apply_pipeline_action("remove_edit_layer", op_id=r_a.op.id)
+                    self.app.processEvents()
+                    self.assertTrue(win.doc.edit_diagnostics[r_t.op.id].startswith("error:"))
+                    err_proj = win.save_project_file(Path(tmp_dir) / "conflict_reopen")
+                    win._project_path = None
+                    self.assertTrue(win.open_project_path(err_proj))
+                    self.assertTrue(
+                        _process_until(
+                            self.app,
+                            lambda: win._pending_project_restore is None
+                            and win._project_path == Path(err_proj).resolve()
+                            and any(str(v).startswith("error:") for v in win.doc.edit_diagnostics.values()),
+                        )
+                    )
+                    # Clean up conflict op & restore clean op1 + op2 for merge tests
+                    win.open_path(str(CU_BULK))
+                    self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and not win.doc.edit_journal))
+                    win.switch_tab("layer_1")
+                    win._commit_edit("make_supercell", {"reps": [2, 1, 1]})
+                    win.switch_tab("layer_2")
+                    win._commit_edit("add_atom", {"element": "O", "position": [0.5, 0.5, 2.5]})
+                    self.assertTrue(_process_until(self.app, lambda: len(win.doc.unit_structure["symbols"]) == 2 * n0 + 1))
+
+                    # 5. Merge Layer 2 into Layer 1 -> combines edits, pipeline steps & tools cleanly
+                    win._layer_catalogs[1]._item_buttons["fragments"][1].click()
+                    self.app.processEvents()
+                    self.assertTrue(win.merge_layer_tabs(1, 0))
+                    self.app.processEvents()
+                    self.assertEqual(len(win._layer_workspace.layers), 1)
+                    self.assertIn("fragments", win._layer_workspace.layers[0].tools)
+                    self.assertTrue(all(op.layer == "layer_1" for op in win.doc.edit_journal))
+                    self.assertTrue(all(st.layer == "layer_1" for st in win.doc.pipeline))
+
+                    # 6. Merge -> Tab bakes 2*n0 + 1 atoms into a clean derived tab losslessly
+                    tabs_before = len(getattr(win, "_doc_sessions", []))
+                    win._layer_headers[0].btn_merge_tab.click()
+                    self.assertTrue(
+                        _process_until(
+                            self.app,
+                            lambda: len(getattr(win, "_doc_sessions", [])) == tabs_before + 1
+                            and win.doc.base_unit_structure is not None
+                            and len(win.doc.base_unit_structure["symbols"]) == 2 * n0 + 1,
+                        )
+                    )
+                    self.assertEqual(len(win.doc.edit_journal), 0)
+                    win.switch_document(0)
+                    self.app.processEvents()
+                    self.assertEqual(len(win.doc.edit_journal), 2)
+                    self.assertEqual(len(win.doc.base_unit_structure["symbols"]), n0)
+
+                    # 7. Zero horizontal overflow at 1024x768 across View and 6 long-named Layers with all tool cards
+                    while win._layer_workspace.can_add_layer():
+                        n_i = len(win._layer_workspace.layers) + 1
+                        win.add_layer_tab(f"Long Layer Name {n_i}", switch=False)
+                    non_pipe_tools = [s.key for s in TOOL_CATALOG if s.pipeline_kind is None]
+                    for idx_t, tk in enumerate(non_pipe_tools):
+                        win.add_layer_tool(idx_t % MAX_LAYER_TABS, tk, expand=False)
+                    win._layer_add_btns[0].setChecked(True)
+                    for tab_idx, scroll in ((0, win.view_scroll), *((i + 1, win.layer_scrolls[i]) for i in range(MAX_LAYER_TABS))):
+                        win.tabs.setCurrentIndex(tab_idx)
+                        self.app.processEvents()
+                        self.app.processEvents()
+                        vp_w = scroll.viewport().width()
+                        min_w = scroll.widget().minimumSizeHint().width() if scroll.widget() is not None else 0
+                        self.assertLessEqual(min_w, vp_w, f"Horizontal overflow on tab {tab_idx}: min_w={min_w} > vp_w={vp_w}")
+                        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0, f"Horizontal scrollbar appeared on tab {tab_idx}")
+                finally:
+                    win.close()
+                    self.app.processEvents()
 
 
 if __name__ == "__main__":

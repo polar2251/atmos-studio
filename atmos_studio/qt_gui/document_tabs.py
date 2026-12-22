@@ -371,6 +371,10 @@ class DocumentTabsMixin:
 
     def _bind_session_fields(self, session: DocumentSession) -> None:
         self.doc = session.doc
+        if hasattr(self, "active_layer_id"):
+            self.doc.active_layer = self.active_layer_id()
+        if hasattr(self, "_sync_layer_enabled_from_doc"):
+            self._sync_layer_enabled_from_doc()
         drawer = getattr(self, "data_drawer", None)
         if drawer is not None and hasattr(drawer, "set_document"):
             drawer.set_document(self.doc)
@@ -441,6 +445,8 @@ class DocumentTabsMixin:
             session.doc.orphaned_probes = saved_orphans
             session.doc._reconcile_probes()
         self._sync_bond_rules_ui()
+        if hasattr(self, "_sync_layer_enabled_from_doc"):
+            self._sync_layer_enabled_from_doc()
         self._refresh_pipeline_panel()
         if session.tool != "select":
             self.set_active_tool(session.tool)
@@ -478,6 +484,10 @@ class DocumentTabsMixin:
         self._doc_sessions.append(session)
         self._active_doc = len(self._doc_sessions) - 1
         self.doc = session.doc
+        if hasattr(self, "active_layer_id"):
+            self.doc.active_layer = self.active_layer_id()
+        if hasattr(self, "_sync_layer_enabled_from_doc"):
+            self._sync_layer_enabled_from_doc()
         drawer = getattr(self, "data_drawer", None)
         if drawer is not None and hasattr(drawer, "set_document"):
             drawer.set_document(self.doc)
@@ -502,6 +512,8 @@ class DocumentTabsMixin:
         self._set_boundary_ui(_DEFAULT_BOUNDARY, True, False)
         self._colorbar_pos = None
         self._sync_bond_rules_ui()
+        if hasattr(self, "_sync_layer_enabled_from_doc"):
+            self._sync_layer_enabled_from_doc()
         self._refresh_pipeline_panel()
         return session
 
@@ -565,10 +577,14 @@ class DocumentTabsMixin:
         bulk = self.doc
         slab = Document()
         slab.n_frames = 1
+        slab.disabled_layers = set(bulk.disabled_layers)
+        slab.active_layer = self.active_layer_id() if hasattr(self, "active_layer_id") else bulk.active_layer
         slab.set_bond_rules(BondRules.from_dict(bulk.bond_rules.to_dict()))
         try:
             # The slab keeps the bulk's history: L0 + bulk edits + cleave reproduces it from the source file
-            slab.set_base_unit_structure(bulk.base_unit_structure, edit_journal=edit_ops_to_dicts(bulk.edit_journal))
+            slab.set_base_unit_structure(
+                bulk.base_unit_structure, edit_journal=edit_ops_to_dicts(bulk.edit_journal), strict=False
+            )
             result = slab.apply_edit("cleave_surface", params)
         except ValueError as exc:
             self._flash_status(f"Cleave failed: {exc}", 4600)
@@ -585,6 +601,8 @@ class DocumentTabsMixin:
         session.doc = slab
         session.title = f"{stem} ({hkl}) slab"
         self.doc = slab
+        if hasattr(self, "_sync_layer_enabled_from_doc"):
+            self._sync_layer_enabled_from_doc()
         drawer = getattr(self, "data_drawer", None)
         if drawer is not None and hasattr(drawer, "set_document"):
             drawer.set_document(self.doc)
@@ -637,6 +655,10 @@ class DocumentTabsMixin:
         self._inspect_seq += 1
         self.viewport.clear_blender_preview()
         self.doc = Document()
+        if hasattr(self, "active_layer_id"):
+            self.doc.active_layer = self.active_layer_id()
+        if hasattr(self, "_sync_layer_enabled_from_doc"):
+            self._sync_layer_enabled_from_doc()
         drawer = getattr(self, "data_drawer", None)
         if drawer is not None and hasattr(drawer, "set_document"):
             drawer.set_document(self.doc)
@@ -688,6 +710,8 @@ class DocumentTabsMixin:
         self.entry_output.setText("")
         self._set_boundary_ui(_DEFAULT_BOUNDARY, True, False)
         self._sync_bond_rules_ui()
+        if hasattr(self, "_sync_layer_enabled_from_doc"):
+            self._sync_layer_enabled_from_doc()
         self._refresh_pipeline_panel()
         if hasattr(self, "_sync_crystallography_panels"):
             self._sync_crystallography_panels()

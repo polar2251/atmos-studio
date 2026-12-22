@@ -352,10 +352,19 @@ class EditingControllerMixin:
         if reason:
             self._flash_status(reason, 3200)
             return None
+        if hasattr(self, "active_layer_id"):
+            self.doc.active_layer = self.active_layer_id()
         try:
             result = self.doc.apply_edit(kind, params)
         except ValueError as exc:
-            self._flash_status(f"Edit not applied: {exc}", 4200)
+            msg = str(exc)
+            ws = getattr(self, "_layer_workspace", None)
+            if ws is not None and "is disabled" in msg:
+                lid = self.doc.active_layer
+                li = ws.index_of_layer_id(lid)
+                if li is not None:
+                    msg = f"{ws.layers[li].name} is muted (OFF); enable it before applying structure edits"
+            self._flash_status(f"Edit not applied: {msg}", 4200)
             return None
         if select_added:
             select_uids = [int(u) for u in result.lineage.get("added_uids") or []]
@@ -391,9 +400,17 @@ class EditingControllerMixin:
         rep, bnd = self._current_boundary_and_replicate()
         unwrap = bool(hasattr(self, "chk_unwrap") and self.chk_unwrap.isChecked())
         wrap = bool(self.chk_wrap.isChecked()) and not unwrap
+        off_layers = frozenset(doc.disabled_layers)
         steps = pipeline_from_dicts(pipeline_to_dicts(doc.pipeline)) if doc.has_active_pipeline else []
         frames, diag = evaluate_pipeline_frames(
-            [unit], steps, replicate=rep, boundary=bnd, wrap=wrap, unwrap=unwrap, bond_rules=doc.bond_rules
+            [unit],
+            steps,
+            replicate=rep,
+            boundary=bnd,
+            wrap=wrap,
+            unwrap=unwrap,
+            bond_rules=doc.bond_rules,
+            disabled_layers=off_layers,
         )
         self._inspect_seq += 1
         seq = self._inspect_seq
@@ -872,7 +889,7 @@ class EditingControllerMixin:
                 path.unlink(missing_ok=True)
             return None
         self._flash_status(
-            f"Merged {n_active} active layer{'s' if n_active != 1 else ''} into new tab ({path.name})",
+            f"Merged {n_active} active edit{'s' if n_active != 1 else ''} into new tab ({path.name})",
             3600,
         )
         return path
@@ -1091,10 +1108,11 @@ class EditingControllerMixin:
 
     def _active_exportable_edit_ops(self) -> list[Any]:
         diags = getattr(self.doc, "edit_diagnostics", {}) or {}
+        off_layers = getattr(self.doc, "disabled_layers", set()) or set()
         return [
             op
             for op in self.doc.edit_journal
-            if op.enabled and not str(diags.get(op.id, "")).startswith("error:")
+            if op.enabled and op.layer not in off_layers and not str(diags.get(op.id, "")).startswith("error:")
         ]
 
     def _sync_edit_script_action(self) -> None:
@@ -1120,6 +1138,7 @@ class EditingControllerMixin:
             source_path=str(source) if source is not None else "input.vasp",
             output_path=str(structure_out),
             diagnostics=self.doc.edit_diagnostics,
+            disabled_layers=self.doc.disabled_layers,
         )
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text, encoding="utf-8")

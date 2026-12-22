@@ -56,6 +56,7 @@ _CANONICAL_SNAPSHOT_KEYS = frozenset(
         "pipeline",
         "edit_cursor",  # undo-timeline position in the L1 edit journal; never restored from an editor blob
         "edit_ops",  # the journal behind that position (undo replay only)
+        "disabled_layers",  # canonical top-level disabled_layers in .atmos.json
         "probes",
         "color_by",
         "boundary_bounds",
@@ -281,8 +282,11 @@ class ProjectControllerMixin:
                 spin.blockSignals(False)
         self._set_pbc_mode_ui(exp["pbc_mode"], trigger_inspect=False)
         if hasattr(self, "doc"):
+            self.doc.disabled_layers = set(restore.project.get("disabled_layers") or ())
             self.doc.set_bond_rules(BondRules.from_dict(exp["bond_rules"]))
             self.doc.set_pipeline(restore.project["pipeline"], strict=True)
+            if hasattr(self, "_sync_layer_enabled_from_doc"):
+                self._sync_layer_enabled_from_doc()
             self._sync_bond_rules_ui()
             self._refresh_pipeline_panel()
         self._reset_display_on_next_inspect = True
@@ -344,7 +348,7 @@ class ProjectControllerMixin:
             )
             return True
         try:
-            doc.set_base_unit_structure(doc.base_unit_structure, edit_journal=journal)
+            doc.set_base_unit_structure(doc.base_unit_structure, edit_journal=journal, strict=False)
         except ValueError as exc:
             self._project_path = None
             self._project_style_ref = None
@@ -474,6 +478,7 @@ class ProjectControllerMixin:
             presentation=self._project_presentation(target),
             source_sha256=ident.sha256,
             edit_journal=edit_ops_to_dicts(doc.edit_journal),
+            disabled_layers=sorted(doc.disabled_layers),
         )
         # The fingerprint pins the unedited L0 frame read from the source; edits live in edit_journal
         if unit_fp is not None:

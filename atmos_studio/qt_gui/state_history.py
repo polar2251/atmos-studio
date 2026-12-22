@@ -656,6 +656,7 @@ class StateHistoryMixin:
             snap["edit_cursor"] = [len(journal), journal[-1].id if journal else ""]
             # Ops only (no structures): lets undo replay a journal whose ops left the Document's redo branch
             snap["edit_ops"] = edit_ops_to_dicts(journal)
+            snap["disabled_layers"] = sorted(self.doc.disabled_layers)
         if self._vp_scene is not None:
             cam_d: dict[str, Any] = {
                 "quat": [round(float(v), 6) for v in self._vp_scene.quat],
@@ -1046,9 +1047,24 @@ class StateHistoryMixin:
                             self._sync_bond_rules_ui()
             self._refresh_atom_appearance_ui()
             self._refresh_light_source_ui()
+            layers_changed = False
+            if hasattr(self, "doc") and "disabled_layers" in snap:
+                want_off = {str(x).strip() for x in (snap.get("disabled_layers") or []) if str(x or "").strip()}
+                if want_off != set(self.doc.disabled_layers):
+                    self.doc.disabled_layers = set(want_off)
+                    self.doc._edit_stack.clear()
+                    layers_changed = True
             edits_changed = hasattr(self, "_reconcile_edit_cursor") and self._reconcile_edit_cursor(
                 snap.get("edit_cursor"), snap.get("edit_ops")
             )
+            if layers_changed and hasattr(self, "doc"):
+                if self.doc.base_unit_structure is not None and self.doc.edit_journal:
+                    self.doc.set_edit_journal(self.doc.edit_journal, strict=False)
+                    edits_changed = True
+                else:
+                    boundary_changed = True
+            if hasattr(self, "_sync_layer_enabled_from_doc"):
+                self._sync_layer_enabled_from_doc()
             if edits_changed:
                 # Synchronous re-expansion of the edited unit; it also picks up restored boundary/pipeline state
                 self._skip_history_clear_on_next_inspect = True
