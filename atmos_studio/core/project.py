@@ -54,7 +54,7 @@ from atmos_studio.core.document import (
     probe_annotation_spec,
     probes_to_dicts,
 )
-from atmos_studio.core.edit_journal import EditOp, edit_ops_from_dicts, edit_ops_to_dicts, replay_edit_journal
+from atmos_studio.core.edit_journal import EditOp, edit_ops_from_dicts, edit_ops_to_dicts
 from atmos_studio.core.pipeline import evaluate_pipeline_frames, pipeline_from_dicts, pipeline_to_dicts
 from atmos_studio.core.schema import upgrade_legacy_dict, validate_style_dict, validate_view_dict
 from atmos_studio.core.topology import BondRules

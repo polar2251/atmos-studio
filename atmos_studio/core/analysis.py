@@ -1139,6 +1139,20 @@ def compute_neb_profile(frames: Sequence[Mapping[str, Any]] | FrameStore) -> Neb
 
     dyds = np.zeros(n_frames, dtype=np.float64)
     has_forces = True
+    f0 = frames[0]
+    raw_uids0 = f0.get("uids")
+    n_at0 = len(f0.get("symbols") or [])
+    f0_info = f0.get("info") if isinstance(f0.get("info"), Mapping) else {}
+    tracked_uids = (
+        [int(u) for u in raw_uids0]
+        if (
+            isinstance(raw_uids0, (list, tuple, np.ndarray))
+            and len(raw_uids0) == n_at0
+            and len(set(raw_uids0)) == n_at0
+            and f0_info.get("has_explicit_ids") is not False
+        )
+        else None
+    )
     for k in range(n_frames):
         fr = frames[k]
         raw_f = fr.get("forces")
@@ -1151,6 +1165,17 @@ def compute_neb_profile(frames: Sequence[Mapping[str, Any]] | FrameStore) -> Neb
         if f_arr.shape != unwrapped[k].shape or not np.all(np.isfinite(f_arr)):
             has_forces = False
             break
+        if tracked_uids is not None:
+            fr_uids = fr.get("uids")
+            fr_info = fr.get("info") if isinstance(fr.get("info"), Mapping) else {}
+            if (
+                isinstance(fr_uids, (list, tuple, np.ndarray))
+                and len(fr_uids) == len(f_arr)
+                and fr_info.get("has_explicit_ids") is not False
+            ):
+                uid_to_row = {int(u): r for r, u in enumerate(fr_uids)}
+                if len(uid_to_row) == len(f_arr) and all(u in uid_to_row for u in tracked_uids):
+                    f_arr = f_arr[[uid_to_row[u] for u in tracked_uids]]
         dyds[k] = -float(np.sum(f_arr * tangents[k]))
 
     if not has_forces:

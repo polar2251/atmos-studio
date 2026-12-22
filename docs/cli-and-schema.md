@@ -19,7 +19,7 @@ Converts an atomic structure or volumetric file via ASE/NumPy and renders a publ
 | **Volumetric Isosurfaces** | `--isosurface FILE`, `--isovalue VAL`, `--iso-dual` / `--no-iso-dual`, `--iso-alpha A`, `--iso-pos-color #RRGGBB`, `--iso-neg-color #RRGGBB`, `--iso-style <translucent\|glass\|matte\|glossy\|flat\|studio>`, `--iso-source CH`, `--iso-format <auto\|cube\|chgcar\|vasp\|locpot\|elfcar\|aeccar>`, `--iso-stride N`, `--iso-normalize-volume` / `--no-iso-normalize-volume` |
 | **Camera, DOF & Lights** | `--zoom F`, `--orbit YAW PITCH`, `--center-element EL...`, `--focus-element EL...`, `--dof-blur F`, `--dof-fstop F`, `--light-element EL...`, `--light-color COL`, `--light-power F`, `--light-halo F` |
 | **Annotations & Slicing** | `--measure SPEC...`, `--tilt SPEC...`, `--caption SPEC...`, `--legend`, `--depth-fog`, `--slice <none\|x\|y\|z\|camera>`, `--slice-depth F`, `--z-depth-fade`, `--z-colormap <none\|viridis\|coolwarm\|plasma>` |
-| **Structure / ASE** | `--replicate NX NY NZ`, `--crop-z auto\|BOT,TOP`, `--no-wrap`, `--index IDX`, `--format FMT`, `--type-map MAP`, `--lammps-style ST` |
+| **Structure / ASE** | `--replicate NX NY NZ`, `--boundary XMIN XMAX YMIN YMAX ZMIN ZMAX`, `--crop-z auto\|BOT,TOP`, `--no-wrap`, `--unwrap`, `--index IDX`, `--format FMT`, `--type-map MAP`, `--lammps-style ST` |
 
 ### `atmos validate <files...> [--kind auto|style|view] [--upgrade] [--strict]`
 Validates `.style.json` and `.view.json` files (or glob patterns) against `style.v1.schema.json` and `view.v1.schema.json`.
@@ -63,13 +63,13 @@ Polls a structure (and optional `--style` / `--view` files) using stdlib only an
 - Flags: `--style PATH`, `--view PATH`, `--check` (run PBC diagnostics on each change), `--interval SEC`, `--sync-file PATH`, `--once`, `--json`.
 
 ### `atmos mcp` / `atmos-mcp` & `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command BIN]`
-- `atmos mcp` (also installed as `atmos-mcp`): Starts the zero-dependency JSON-RPC 2.0 Model Context Protocol (`MCP`) stdio server exposing six declarative tools (`atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_compose`, `atmos_render`, `atmos_validate`; `~906` total schema tokens) with fuzzy typo correction, semantic CN/defect queries (`query`, `include_semantics`), Research Profile retrieval (`include_profile`), and `include_selection=true` reverse spatial feedback.
+- `atmos mcp` (also installed as `atmos-mcp`): Starts the zero-dependency JSON-RPC 2.0 Model Context Protocol (`MCP`) stdio server exposing six declarative tools (`atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_compose`, `atmos_render`, `atmos_validate`; `3,756` schema bytes, `~939` tokens) with fuzzy typo correction, fractional `boundary` support on `atmos_inspect`, semantic CN/defect queries (`query`, `include_semantics`), Research Profile retrieval (`include_profile`), and `include_selection=true` reverse spatial feedback.
 - `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command atmos-mcp]`: Prints the JSON config snippet (default `print`) or registers the MCP server for the selected coding agent.
 
 ### `atmos inspect <input> [--check] [--json] [--replicate NX NY NZ] [--type-map MAP]`
 Prints chemical formula, atom counts, `site_label` tags, unit cell lengths/angles, Z bounds, available `vectors` keys, volumetric grid metadata (`grid_shape`, `value_range`, `voxel_size`, `channels`), detected companion `.style.json` / `.view.json` paths, and (with `--check`) deterministic PBC physics diagnostics.
 
-### `atmos convert <input> -o <output.json> [--replicate NX NY NZ] [--no-wrap] [--index IDX]`
+### `atmos convert <input> -o <output.json> [--replicate NX NY NZ] [--boundary XMIN XMAX YMIN YMAX ZMIN ZMAX] [--no-wrap] [--unwrap] [--index IDX]`
 Converts any ASE-supported structure (and embedded `forces`, `momenta`, `magmoms`, `displacement`, or volumetric grids) into ATMOS neutral JSON.
 
 ### `atmos styles`

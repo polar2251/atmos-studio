@@ -156,6 +156,7 @@ class _WelcomeCyclesWorker:
         self._lock = threading.Lock()
         self._stopped = False
         self._proc: subprocess.Popen[str] | None = None
+        self._thread: threading.Thread | None = None
         self._tmp_dir: tempfile.TemporaryDirectory[str] | None = None
         self._started = False
 
@@ -164,19 +165,25 @@ class _WelcomeCyclesWorker:
             if self._started or self._stopped:
                 return
             self._started = True
-        threading.Thread(target=self._run, args=(blender_exe,), daemon=True).start()
+            t = threading.Thread(target=self._run, args=(blender_exe,), daemon=True)
+            self._thread = t
+        t.start()
 
     def stop(self) -> None:
         with self._lock:
             self._stopped = True
             proc = self._proc
             self._proc = None
+            t = self._thread
         if proc is not None:
             try:
                 if proc.poll() is None:
                     proc.kill()
+                    proc.wait(timeout=1.5)
             except Exception:
                 pass
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout=1.5)
 
     def _run(self, blender_exe: str) -> None:
         tmp_obj: tempfile.TemporaryDirectory[str] | None = None
@@ -553,6 +560,7 @@ class AtomicStudioQtWindow(
 
         self._inspect_seq: int = 0
         self._preview_seq: int = 0
+        self._preview_seq_lock = threading.Lock()
         self._busy: bool = False
         self._render_cancelled: bool = False
         self._active_render_proc: subprocess.Popen[str] | None = None
@@ -887,7 +895,7 @@ class AtomicStudioQtWindow(
                 and self._vp_scene is not None
                 and self.canvas_stack.currentWidget() is self.viewport
             ):
-                self._preview_seq += 1
+                self._bump_preview_seq()
                 self._use_interactive_cam = True
                 self.viewport.clear_blender_preview()
                 is_shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
@@ -1083,6 +1091,7 @@ class AtomicStudioQtWindow(
                 pass
         self._ai_login_watch_id += 1
         self._ai_req_seq += 1
+        self._render_cancelled = True
         if self._ai_cancel_event is not None:
             self._ai_cancel_event.set()
             self._ai_cancel_event = None
@@ -1098,6 +1107,7 @@ class AtomicStudioQtWindow(
         if self._active_render_proc is not None and self._active_render_proc.poll() is None:
             try:
                 self._active_render_proc.kill()
+                self._active_render_proc.wait(timeout=2.0)
             except Exception:
                 pass
         try:

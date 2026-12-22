@@ -41,7 +41,6 @@ from atmos_studio.core.edit_journal import (
     EditResult,
     apply_edit_op,
     edit_ops_from_dicts,
-    replay_edit_journal,
     replay_edit_journal_with_diagnostics,
     require_single_frame,
 )
@@ -1041,6 +1040,7 @@ class Document:
             self.set_edit_journal(rem_ops, strict=False)
         else:
             self.edit_journal = rem_ops
+            self._refresh_dirty_flag()
         return (n_edits, n_steps)
 
     def remove_edit_layer(self, op_id: str) -> EditOp:

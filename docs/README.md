@@ -6,7 +6,9 @@ Welcome to the documentation for **ATMOS (`atmos-studio` v1.0.0)**, an open-sour
 
 | Guide | Contents |
 |---|---|
-| **[User Guide](user-guide.md)** | Desktop Studio layout (`View \| Lighting \| Selection \| Agent` + `Render \| ⌄`), `DocumentPillButton -> Built-in Examples`, `Favorites` hotbar, `CollapsibleSection` controls, 3D vectors, volumetric isosurfaces, selection tools, Studio Agent, and keyboard shortcuts. |
+| **[Overview](OVERVIEW.md)** | Current `v1.0.0` snapshot, canonical entrypoints, live metrics, and honest benchmark/audit limits. |
+| **[Glossary](GLOSSARY.md)** | Single canonical terminology table and deprecated/replaced terms. |
+| **[User Guide](user-guide.md)** | Desktop Studio layout (`View \| Layer 1..6 \| +`, 27-tool catalog, floating `StudioAgentWindow`, `Render \| ⌄`), `Built-in Examples`, `Favorites` hotbar, 3D vectors, volumetric isosurfaces, selection tools, and shortcuts. |
 | **[CLI & Schema v1.0 Reference](cli-and-schema.md)** | Complete `atmos` CLI reference (`render`, `inspect`, `look`, `patch`, `watch`, `convert`, `validate`, `styles`, `gui`, `mcp`, `install-mcp`, `install-addon`, `install-desktop`, `install-skill`) and strict `style.v1.schema.json` / `view.v1.schema.json` specification. |
 | **[Architecture & Benchmarks](architecture.md)** | Core module design, vectorized OpenGL 3.3 pipeline, pure-NumPy Marching Cubes, persistent Blender Cycles `--preview-server` daemon, quantitative OpenGL-Cycles parity, and PR-6 benchmark methodology. |
 

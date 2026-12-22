@@ -283,8 +283,7 @@ class RenderControllerMixin:
         if not blender_path.is_file():
             return
 
-        self._preview_seq += 1
-        seq = self._preview_seq
+        seq = self._bump_preview_seq()
         slot = seq % 4
         struct_json = tmp_root / f"preview_structure_v{self._structure_version}.json"
         struct_token = (self._structure_version, self._struct_edit_seq)
@@ -525,7 +524,7 @@ class RenderControllerMixin:
             os.close(tmp_fd)
             sp = Path(tmp_name)
             sp.write_text(json.dumps(self._resolve_style_dict(for_dark_bg=save_dark_cell), indent=2), encoding="utf-8")
-            self._temp_view_files.append(sp)
+            self._track_temp_view_file(sp)
             eff_style = str(sp)
 
         if self._structure_cache is not None:
@@ -534,7 +533,7 @@ class RenderControllerMixin:
             spath = Path(tmp_sname)
             struct_out = self._snapshot_structure_cache() or dict(self._structure_cache)
             spath.write_text(json.dumps(struct_out), encoding="utf-8")
-            self._temp_view_files.append(spath)
+            self._track_temp_view_file(spath)
             eff_input = str(spath)
             eff_rep = (1, 1, 1)
             eff_bnd = None
@@ -545,7 +544,7 @@ class RenderControllerMixin:
             os.close(tmp_vfd)
             vp_path = Path(tmp_vname)
             vp_path.write_text(json.dumps(vd, indent=2), encoding="utf-8")
-            self._temp_view_files.append(vp_path)
+            self._track_temp_view_file(vp_path)
             v_mode, v_file = "file", str(vp_path)
         else:
             v_mode, v_file = cfg.view_mode, cfg.view_file
@@ -666,7 +665,8 @@ class RenderControllerMixin:
 
         out_png = Path(cfg.output_path).expanduser() if cfg.output_path.strip() else in_path.with_suffix(".png")
         self.entry_output.setText(str(out_png))
-        args = _win_attr("build_render_cli_args", build_render_cli_args)(cli_cfg, out_png=out_png)
+        tmp_raw_png = out_png.with_name(f".{out_png.stem}.atmos_tmp_{os.getpid()}.png")
+        args = _win_attr("build_render_cli_args", build_render_cli_args)(cli_cfg, out_png=tmp_raw_png)
         if "--raw-rgba" not in args:
             args.append("--raw-rgba")
         snap_vp = None
@@ -683,6 +683,7 @@ class RenderControllerMixin:
             snap_vp.annotations = copy.deepcopy(self._vp_scene.annotations)
         self._last_highres_render = None
         self._render_snap = {
+            "final_path": out_png,
             "vp": snap_vp,
             "res_w": int(self._res_w),
             "res_h": int(self._res_h),
@@ -733,11 +734,11 @@ class RenderControllerMixin:
                     crop_z=crop_z_val,
                     fin_key=fin_key,
                 )
-                self._preview_seq += 1
+                warm_seq = self._bump_preview_seq()
                 warm_payload = {
                     "action": "render",
                     "mode": "final",
-                    "seq": self._preview_seq,
+                    "seq": warm_seq,
                     "blender_exe": blender_ready_exe,
                     "geom_key": geom_key,
                     "scene_key": scene_key,
@@ -752,7 +753,7 @@ class RenderControllerMixin:
                     "no_cell": not bool(cli_cfg.show_cell),
                     "fit_view": bool(cli_cfg.fit_view),
                     "view": view_arg,
-                    "out": str(out_png.resolve()),
+                    "out": str(tmp_raw_png.resolve()),
                 }
             except Exception:
                 warm_payload = None
@@ -767,7 +768,7 @@ class RenderControllerMixin:
                     warm_payload,
                     on_log=lambda line: self._bridge.render_log.emit(line),
                 )
-                self._bridge.render_done.emit("render", int(rc), str(out_png))
+                self._bridge.render_done.emit("render", int(rc), str(tmp_raw_png))
                 return
             proc = self._popen_cli(args)
             self._active_render_proc = proc
@@ -875,19 +876,51 @@ class RenderControllerMixin:
             "snap": dict(rs),
         }
 
+    def _bump_preview_seq(self) -> int:
+        lock = getattr(self, "_preview_seq_lock", None)
+        if lock is not None:
+            with lock:
+                self._preview_seq += 1
+                return self._preview_seq
+        self._preview_seq += 1
+        return self._preview_seq
+
+    def _track_temp_view_file(self, path: Path, *, max_keep: int = 32) -> None:
+        self._temp_view_files.append(path)
+        while len(self._temp_view_files) > max_keep:
+            old = self._temp_view_files.pop(0)
+            try:
+                old.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def _on_render_done(self, mode: str, rc: int, target_str: str) -> None:
         elapsed = time.monotonic() - self._task_start
         target_path = Path(target_str)
-        if self._render_cancelled and rc != 0:
+        if self._render_cancelled:
+            if mode == "render" and (self._render_snap or {}).get("final_path") is not None:
+                try:
+                    target_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                self._render_snap = None
             self._set_busy(False, f"Cancelled after {elapsed:.1f}s")
             return
         if rc != 0:
+            if mode == "render" and (self._render_snap or {}).get("final_path") is not None:
+                try:
+                    target_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                self._render_snap = None
             self._set_busy(False, f"Render failed (exit {rc}) after {elapsed:.1f}s")
             _win_attr("QMessageBox", QMessageBox).critical(self, "Render Failed", f"Blender CLI exited with status {rc}. Open Log for details.")
             return
         if mode == "render":
-            self._preview_seq += 1
+            self._bump_preview_seq()
             rs = dict(self._render_snap or {})
+            final_path = Path(rs.get("final_path", target_path))
+            is_temp_raw = final_path != target_path
             r_w = int(rs.get("res_w", self._res_w))
             r_h = int(rs.get("res_h", self._res_h))
             r_dpi = int(rs.get("dpi", self._target_dpi))
@@ -897,14 +930,19 @@ class RenderControllerMixin:
                     from PIL import Image
 
                     raw_img = Image.open(target_path).convert("RGBA")
-                    self._composite_and_save_highres(raw_img, target_path, rs)
+                    self._composite_and_save_highres(raw_img, final_path, rs)
                     composed_ok = True
                 except Exception as exc:
                     self._append_log(f"Post-process warning: {exc}")
                     self._flash_status(f"Post-process warning: {exc}", 3600)
                 finally:
+                    if is_temp_raw:
+                        try:
+                            target_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
                     self._render_snap = None
-            self._set_busy(False, f"Rendered {target_path.name} in {elapsed:.1f}s ({r_dpi} DPI)")
+            self._set_busy(False, f"Rendered {final_path.name} in {elapsed:.1f}s ({r_dpi} DPI)")
             if composed_ok and hasattr(self, "_record_user_preference_event"):
                 try:
                     self._record_user_preference_event(
@@ -917,10 +955,10 @@ class RenderControllerMixin:
                     )
                 except Exception:
                     pass
-            if composed_ok and hasattr(self, "review_strip") and target_path.is_file():
+            if composed_ok and hasattr(self, "review_strip") and final_path.is_file():
                 self.lbl_review_info.setText(
                     f'<span style="color:#8B98A5;">Saved </span>'
-                    f'<span style="color:#EEF3F7; font-weight:600;">{html.escape(target_path.name)}</span>'
+                    f'<span style="color:#EEF3F7; font-weight:600;">{html.escape(final_path.name)}</span>'
                     f'<span style="color:#8B98A5;"> &nbsp;·&nbsp; {r_w}×{r_h} &nbsp;·&nbsp; {r_dpi} DPI</span>'
                 )
                 self._review_active = True
@@ -1020,12 +1058,12 @@ class RenderControllerMixin:
                         return
                     rc = 1
                     if use_warm_panel:
-                        self._preview_seq += 1
+                        panel_seq = self._bump_preview_seq()
                         rc = self._preview_worker.render_final(
                             {
                                 "action": "render",
                                 "mode": "final",
-                                "seq": self._preview_seq,
+                                "seq": panel_seq,
                                 "blender_exe": panel_blender_exe,
                                 "geom_key": panel_geom_key,
                                 "scene_key": panel_scene_key,
@@ -1293,6 +1331,9 @@ class RenderControllerMixin:
             self._written_struct_version = -1
             self._queued_struct_token = None
 
+        batch_tmp_dir = Path(self._preview_tmp_dir.name)
+        batch_target_dpi = int(self._target_dpi)
+
         def worker() -> None:
             from PIL import Image
 
@@ -1307,7 +1348,7 @@ class RenderControllerMixin:
                     try:
                         from atmos_studio.convert import convert_file
 
-                        b_json = Path(self._preview_tmp_dir.name) / f"batch_item_{b_idx}.json"
+                        b_json = batch_tmp_dir / f"batch_item_{b_idx}.json"
                         convert_file(
                             inp,
                             b_json,
@@ -1318,12 +1359,12 @@ class RenderControllerMixin:
                             unwrap=cfg.unwrap,
                         )
                         b_geom_key = f"batch:{inp.resolve()}:{b_idx}:{cfg.replicate}:{cfg.boundary}:{cfg.wrap}:{cfg.unwrap}:{eff_style}"
-                        self._preview_seq += 1
+                        batch_seq = self._bump_preview_seq()
                         rc = self._preview_worker.render_final(
                             {
                                 "action": "render",
                                 "mode": "final",
-                                "seq": self._preview_seq,
+                                "seq": batch_seq,
                                 "blender_exe": cfg.blender_exe,
                                 "geom_key": b_geom_key,
                                 "scene_key": b_geom_key,
@@ -1393,10 +1434,10 @@ class RenderControllerMixin:
                         _win_attr("composite_export_background", composite_export_background)(Image.open(outp), save_bg, custom_bg_image=batch_custom_bg).save(
                             outp,
                             format="PNG",
-                            dpi=(self._target_dpi, self._target_dpi),
+                            dpi=(batch_target_dpi, batch_target_dpi),
                         )
                     else:
-                        _win_attr("embed_png_dpi", embed_png_dpi)(outp, self._target_dpi)
+                        _win_attr("embed_png_dpi", embed_png_dpi)(outp, batch_target_dpi)
                 done_cnt += 1
                 last_png = str(outp)
             self._bridge.batch_done.emit(0, done_cnt, len(in_paths), last_png)
@@ -1437,6 +1478,7 @@ class RenderControllerMixin:
         args = _win_attr("build_render_cli_args", build_render_cli_args)(cli_cfg, out_png=None, save_blend=blend_path)
         self._pending_blender_exe = exe
         self._task_start = time.monotonic()
+        self._render_cancelled = False
         self._set_busy(True, "Generating .blend scene...")
 
         def worker() -> None:

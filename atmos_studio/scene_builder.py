@@ -3163,7 +3163,7 @@ def _update_scene_materials_in_place(scene: bpy.types.Scene, style: dict[str, An
         else ([raw_iso_st] if isinstance(raw_iso_st, dict) else [])
     )
     if any(isinstance(x, dict) and bool(x.get("enabled", True)) for x in iso_specs_st) or any(
-        m.name.startswith("mat_iso_") for m in bpy.data.materials
+        m.name.startswith(("mat_iso_", "mat_bond_oi_")) for m in bpy.data.materials
     ):
         return False
     skip_prefixes = ("mat_bond_", "mat_cell", "mat_cellvec_", "mat_poly_", "mat_iso_", "mat_lplane_", "mat_dashed_", "mat_arrow_", "mat_vec_arrow")

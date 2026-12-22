@@ -659,7 +659,8 @@ def query_atoms(
         if frac_axis is not None:
             if cell is None or abs(float(np.linalg.det(cell))) <= 1e-9:
                 raise _missing("cell")
-            origin = np.asarray(neutral.get("origin", [0.0, 0.0, 0.0]), dtype=np.float64).reshape(3)
+            raw_origin = neutral.get("origin")
+            origin = np.zeros(3, dtype=np.float64) if raw_origin is None else np.asarray(raw_origin, dtype=np.float64).reshape(3)
             frac = (pos - origin) @ np.linalg.inv(cell)
             return _select_by(frac[:, frac_axis], op, float(val_raw))
 

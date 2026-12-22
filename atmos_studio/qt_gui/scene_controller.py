@@ -1842,7 +1842,11 @@ class SceneControllerMixin:
             trigger_preview=not bool(getattr(self, "_edit_refresh_suppress_preview", False)),
             record_undo=(not skip_hist_clear) and not bool(getattr(self, "_edit_refresh_suppress_undo", False)),
         )
-        if (
+        pending_cam = getattr(self, "_pending_history_camera", None)
+        if isinstance(pending_cam, dict) and self._vp_scene is not None and hasattr(self, "_apply_camera_snapshot"):
+            self._pending_history_camera = None
+            self._apply_camera_snapshot(pending_cam)
+        elif (
             in_place_transform
             and (not keep_camera)
             and prev_use_inter_cam
@@ -2356,7 +2360,7 @@ class SceneControllerMixin:
         self._sync_selection_and_alphas(trigger_blender=False, sync_list=False)
         self._update_measurement_label()
         self._ensure_viewport_mounted()
-        self._preview_seq += 1
+        self._bump_preview_seq()
         self._raw_preview_pil = None
         self._review_active = False
         self._last_highres_render = None
@@ -2405,7 +2409,7 @@ class SceneControllerMixin:
         if self._vp_scene is not None:
             self._vp_scene.key_light_azimuth = self._key_light_azimuth
             self._vp_scene.key_light_elevation = self._key_light_elevation
-            self._preview_seq += 1
+            self._bump_preview_seq()
             self._raw_preview_pil = None
             self._review_active = False
             self.viewport.clear_blender_preview()
@@ -2436,7 +2440,7 @@ class SceneControllerMixin:
         if self._vp_scene is not None:
             self._vp_scene.key_light_azimuth = None
             self._vp_scene.key_light_elevation = None
-            self._preview_seq += 1
+            self._bump_preview_seq()
             self._raw_preview_pil = None
             self._review_active = False
             self.viewport.clear_blender_preview()
@@ -2473,7 +2477,7 @@ class SceneControllerMixin:
         if self._vp_scene is not None and self._vp_base_radii is not None and len(self._vp_base_radii) == len(self._vp_scene.radii):
             self._vp_scene.radii = self._vp_base_radii * (val / 100.0)
             self._vp_scene._bond_cache_key = None
-            self._preview_seq += 1
+            self._bump_preview_seq()
             self._raw_preview_pil = None
             self.viewport.clear_blender_preview()
             has_vecs = self._is_vp_vectors_active()
@@ -3152,7 +3156,7 @@ class SceneControllerMixin:
         return vm != "none" or bool(vs)
 
     def _mark_vector_dirty(self) -> None:
-        self._preview_seq += 1
+        self._bump_preview_seq()
         self._raw_preview_pil = None
         self.viewport.clear_blender_preview()
         if self._is_vp_vectors_active():
@@ -3334,7 +3338,7 @@ class SceneControllerMixin:
         self._refresh_vector_color_btn()
         if self._vp_scene is not None:
             self._vp_scene.vector_color = self._vector_custom_color
-            self._preview_seq += 1
+            self._bump_preview_seq()
             self._raw_preview_pil = None
             self.viewport.clear_blender_preview()
             if self._is_vp_vectors_active():
@@ -3354,7 +3358,7 @@ class SceneControllerMixin:
             self._vp_scene.vector_color = (
                 DEFAULT_MAGMOM_COLOR if (vm == "magmoms" or vs in ("magmoms", "initial_magmoms")) else DEFAULT_VECTOR_COLOR
             )
-            self._preview_seq += 1
+            self._bump_preview_seq()
             self._raw_preview_pil = None
             self.viewport.clear_blender_preview()
             if self._is_vp_vectors_active():
@@ -3652,7 +3656,7 @@ class SceneControllerMixin:
                     self._struct_edit_seq += 1
                     if refresh_vp and self._vp_scene is not None:
                         self._vp_scene.isosurfaces = []
-                        self._preview_seq += 1
+                        self._bump_preview_seq()
                         self._raw_preview_pil = None
                         self.viewport.clear_blender_preview()
                         self.viewport.mark_dirty(isos=True)
@@ -3667,7 +3671,7 @@ class SceneControllerMixin:
                     from atmos_studio.core import decode_isosurface_mesh_payload
 
                     self._vp_scene.isosurfaces = [decode_isosurface_mesh_payload(m) for m in restored]
-                    self._preview_seq += 1
+                    self._bump_preview_seq()
                     self._raw_preview_pil = None
                     self.viewport.clear_blender_preview()
                     self.viewport.mark_dirty(isos=True)
@@ -3705,7 +3709,7 @@ class SceneControllerMixin:
             from atmos_studio.core import decode_isosurface_mesh_payload
 
             self._vp_scene.isosurfaces = [decode_isosurface_mesh_payload(m) for m in encoded]
-            self._preview_seq += 1
+            self._bump_preview_seq()
             self._raw_preview_pil = None
             self.viewport.clear_blender_preview()
             self.viewport.mark_dirty(isos=True)
@@ -3780,7 +3784,7 @@ class SceneControllerMixin:
                     item[k_st] = resolved[k_st]
         self._written_struct_version = -1
         self._struct_edit_seq += 1
-        self._preview_seq += 1
+        self._bump_preview_seq()
         self._raw_preview_pil = None
         self.viewport.clear_blender_preview()
         if self._vp_scene is not None:
@@ -3806,7 +3810,7 @@ class SceneControllerMixin:
             for im in self._vp_scene.isosurfaces:
                 if isinstance(im, dict):
                     im["alpha"] = alpha_f
-            self._preview_seq += 1
+            self._bump_preview_seq()
             self._raw_preview_pil = None
             self.viewport.clear_blender_preview()
             if self._vp_scene.isosurfaces:
@@ -3908,7 +3912,7 @@ class SceneControllerMixin:
             for p in self._vp_scene.polyhedra:
                 if isinstance(p, dict):
                     p["alpha"] = alpha_f
-            self._preview_seq += 1
+            self._bump_preview_seq()
             self._raw_preview_pil = None
             self.viewport.clear_blender_preview()
             if self._vp_scene.polyhedra:
@@ -4006,7 +4010,7 @@ class SceneControllerMixin:
                 if hasattr(self, "_bump_scene_state_rev"):
                     self._bump_scene_state_rev()
             if need_preview:
-                self._preview_seq += 1
+                self._bump_preview_seq()
                 self._raw_preview_pil = None
                 self.viewport.clear_blender_preview()
                 self._request_blender_preview()
@@ -4174,7 +4178,7 @@ class SceneControllerMixin:
             self._request_blender_preview()
 
     def _on_gl_interaction_started(self) -> None:
-        self._preview_seq += 1
+        self._bump_preview_seq()
         self._use_interactive_cam = True
         self._review_active = False
         self._last_highres_render = None
@@ -4228,6 +4232,7 @@ class SceneControllerMixin:
         self.doc.set_bond_rules(new_rules)
         self._color_by_cn_cache = None
         self._color_by_range_cache = None
+        self._analysis_mol_species_key = None
         if hasattr(self, "_sync_bond_rules_ui"):
             self._sync_bond_rules_ui()
         if self._structure_cache is not None:
@@ -4879,7 +4884,7 @@ class SceneControllerMixin:
             self._vp_scene.selection_order = list(self._selection_order)
             self._vp_scene.atom_alphas = np.clip(np.asarray(alphas, dtype=np.float64), 0.0, 1.0)
             if alphas_changed:
-                self._preview_seq += 1
+                self._bump_preview_seq()
                 self._raw_preview_pil = None
                 self.viewport.clear_blender_preview()
             has_vecs = self._is_vp_vectors_active()
@@ -4983,7 +4988,7 @@ class SceneControllerMixin:
         if self._vp_scene is not None:
             self._vp_scene.light_sources = list(lights)
             if clear_preview:
-                self._preview_seq += 1
+                self._bump_preview_seq()
                 self._raw_preview_pil = None
                 self.viewport.clear_blender_preview()
             self.viewport.mark_dirty(glows=True)
@@ -5268,7 +5273,7 @@ class SceneControllerMixin:
             self._vp_scene.dof_focus_offset = float(offset)
             self._vp_scene.dof_aperture = float(aperture)
             if clear_preview:
-                self._preview_seq += 1
+                self._bump_preview_seq()
                 self._raw_preview_pil = None
                 self.viewport.clear_blender_preview()
             if redraw:
@@ -5528,7 +5533,7 @@ class SceneControllerMixin:
             return
 
         assert vp is not None
-        self._preview_seq += 1
+        self._bump_preview_seq()
         self._raw_preview_pil = None
         self._review_active = False
         self._last_highres_render = None

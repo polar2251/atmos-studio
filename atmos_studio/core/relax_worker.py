@@ -1049,10 +1049,21 @@ def _default_head(heads: Sequence[str]) -> str | None:
 def _cmd_inspect_mace_model(request: Mapping[str, Any]) -> dict[str, Any]:
     """Checkpoint metadata, unpickled on the CPU only (no GPU memory, no cuEq conversion)."""
     path = _mace_model_file(request.get("path"))
+    trust_checkpoint = bool(request.get("trust_checkpoint", False))
     _require("mace", "mace-torch", "MACE")  # the pickled model references mace.modules
     torch = _require("torch", "torch", "PyTorch")
     try:
-        model = torch.load(str(path), map_location="cpu", weights_only=False)
+        try:
+            model = torch.load(str(path), map_location="cpu", weights_only=True)
+        except (TypeError, RuntimeError, ValueError, pickle.UnpicklingError) as safe_exc:
+            if not trust_checkpoint:
+                raise _invalid(
+                    f"{path.name} could not be loaded safely with weights_only=True ({type(safe_exc).__name__}); "
+                    "explicit trust confirmation (trust_checkpoint=True) is required to unpickle local checkpoints."
+                ) from safe_exc
+            model = torch.load(str(path), map_location="cpu", weights_only=False)
+    except RelaxWorkerError:
+        raise
     except (OSError, EOFError, RuntimeError, ValueError, AttributeError, ImportError, pickle.UnpicklingError) as exc:
         raise _invalid(f"{path.name} is not a readable MACE model: {type(exc).__name__}: {exc}") from exc
     if not hasattr(model, "parameters"):
@@ -2066,10 +2077,16 @@ def inspect_mace_model(
     python_exe: str | os.PathLike[str] | None = None,
     timeout_s: float | None = 60.0,
     cancel_event: threading.Event | None = None,
+    trust_checkpoint: bool = False,
 ) -> MaceModelInfo:
     """Heads, dtype, cutoff and elements of a local MACE checkpoint (read on the CPU in the worker)."""
     file = _mace_model_file(os.fspath(path))
-    reply = run_relax_worker({"command": "inspect_mace_model", "path": str(file)}, python_exe=python_exe, timeout_s=timeout_s, cancel_event=cancel_event)
+    reply = run_relax_worker(
+        {"command": "inspect_mace_model", "path": str(file), "trust_checkpoint": bool(trust_checkpoint)},
+        python_exe=python_exe,
+        timeout_s=timeout_s,
+        cancel_event=cancel_event,
+    )
     r_max = reply.get("r_max")
     default_head = reply.get("default_head")
     return MaceModelInfo(

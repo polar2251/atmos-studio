@@ -43,3 +43,6 @@ benchmarks/figures/
 venv/
 .DS_Store
 Thumbs.db
+
+# Local move-only archive
+_archive/

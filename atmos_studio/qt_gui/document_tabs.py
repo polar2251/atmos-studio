@@ -365,7 +365,7 @@ class DocumentTabsMixin:
         self._pending_ai_actions_after_inspect = None
         self._pending_dev_preset_actions = None
         self._pending_scan_plot = None
-        self._preview_seq += 1
+        self._bump_preview_seq()
         self._analysis_seq = int(getattr(self, "_analysis_seq", 0)) + 1
         self._analysis_load_gen = int(getattr(self, "_analysis_load_gen", 0)) + 1
 

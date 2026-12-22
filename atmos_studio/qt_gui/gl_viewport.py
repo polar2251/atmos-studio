@@ -5116,7 +5116,10 @@ class AtomicGLViewport(QOpenGLWidget):
                 gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
             return bool(ok)
         except Exception:
-            gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
+            try:
+                gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
+            except Exception:
+                pass
             return False
 
     def _draw_iso_pass(self, px_per_a: float) -> None:
@@ -6258,6 +6261,7 @@ class AtomicGLViewport(QOpenGLWidget):
         for tmr, slot in (
             (getattr(self, "_hover_timer", None), self._on_hover_timer),
             (getattr(self, "_wheel_settle_timer", None), self._on_wheel_settled),
+            (getattr(self, "_build_click_timer", None), getattr(self, "_flush_pending_build_click", None)),
         ):
             if tmr is None:
                 continue
@@ -6265,10 +6269,11 @@ class AtomicGLViewport(QOpenGLWidget):
                 tmr.stop()
             except RuntimeError:
                 pass
-            try:
-                tmr.timeout.disconnect(slot)
-            except (RuntimeError, TypeError):
-                pass
+            if slot is not None:
+                try:
+                    tmr.timeout.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
         try:
             ctx = self.context()
         except RuntimeError:

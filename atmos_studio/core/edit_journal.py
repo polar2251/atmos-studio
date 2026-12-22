@@ -113,7 +113,17 @@ _ROW_KEYS: frozenset[str] = frozenset(
         "initial_magmoms",
     }
 )
-_CARTESIAN_VECTOR_KEYS: tuple[str, ...] = ("forces", "momenta", "displacement")
+_CARTESIAN_VECTOR_KEYS: tuple[str, ...] = ("forces", "momenta", "displacement", "velocities")
+
+
+def _drop_frame_bound_vectors(out: dict[str, Any]) -> None:
+    """Drop Cartesian frame-bound vector arrays (including 3D vector magmoms)."""
+    for key in ("vectors", *_CARTESIAN_VECTOR_KEYS):
+        out.pop(key, None)
+    for mag_key in ("magmoms", "initial_magmoms"):
+        val = out.get(mag_key)
+        if isinstance(val, (list, tuple)) and val and isinstance(val[0], (list, tuple, np.ndarray)):
+            out.pop(mag_key, None)
 _CONTAINERS: tuple[str, ...] = ("scalars", "vectors")
 _MISSING: Any = type("_Missing", (), {"__repr__": lambda self: "<missing>"})()
 _DIRECT_SCAN_LIMIT = 4_000_000  # touched x total atom pairs scanned directly before using a neighbour list
@@ -1301,8 +1311,8 @@ def _edit_cleave(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
     }
     out = _gather(s, src)
     # The slab lives in a new Cartesian frame: frame-bound vectors and per-axis constraints do not carry over
-    for key in ("fixed_axes", "vectors", *_CARTESIAN_VECTOR_KEYS):
-        out.pop(key, None)
+    out.pop("fixed_axes", None)
+    _drop_frame_bound_vectors(out)
     new_uids = list(range(int(first), int(first) + len(src)))
     out.update(
         positions=_rows3(slab.positions),
@@ -1372,8 +1382,7 @@ def _edit_transform_cell(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
         head += "" if p["scale_atoms"] else " (atoms kept in place)"
     out = {**s, "positions": _rows3(rel + origin)}
     if drop_cartesian_vectors:
-        for key in ("vectors", *_CARTESIAN_VECTOR_KEYS):
-            out.pop(key, None)
+        _drop_frame_bound_vectors(out)
     if clear_partial_fixed and "fixed_axes" in out and _is_rows(out["fixed_axes"], _n_atoms(s)):
         kept_fixed = [
             [True, True, True] if (isinstance(r, (list, tuple)) and all(bool(v) for v in r)) else [False, False, False]

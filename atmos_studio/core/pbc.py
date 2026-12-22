@@ -65,7 +65,11 @@ def mic(vectors: Any, cell: np.ndarray | None, pbc: Sequence[bool]) -> np.ndarra
     basis = reduce_basis(cell[periodic])
     # Project strictly onto the periodic subspace so tilted non-periodic cell vectors never leak lateral shifts
     gram = basis @ basis.T
-    coords = flat @ basis.T @ np.linalg.inv(gram)
+    try:
+        ginv = np.linalg.inv(gram)
+    except np.linalg.LinAlgError:
+        return v
+    coords = flat @ basis.T @ ginv
     rem = flat - np.round(coords) @ basis
     shifts = image_shifts(cell, pbc)
     cand = rem[:, None, :] + shifts[None, :, :]

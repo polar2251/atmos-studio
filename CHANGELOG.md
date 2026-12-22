@@ -4,6 +4,17 @@ All notable changes to **ATMOS (`atmos-studio`)** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - v1.0.0 Branch Hygiene & Layer Workspace
+
+### Added
+- **User Layer Tabs & 27-Tool Scrollable Catalog (`#146`)**: Replaced fixed tabs with `View | Layer 1..6 | +` user Layer tabs, scrollable `ToolCatalogWidget`, unified L1+L2 non-destructive stack (`parent_uids_hash` / `allocated_uids`), Undo/Redo, and `.atmos.json` `disabled_layers` persistence.
+- **Floating Studio Agent Window (`#144`)**: Detached movable/resizable/minimizable `StudioAgentWindow` excluded from Cycles renders, with refined dark-slate UI contrast.
+- **Material Finishes Expansion**: Expanded to 11 finishes total — 8 gallery spheres (`Studio`, `Clay`, `Metallic`, `Glossy`, `ATMOS Frosted`, `ATMOS Haze`, `ATMOS Ink`, `ATMOS Signature`) plus 3 non-gallery presets (`ATMOS Brushed`, `Chalk`, `Flat`).
+- **Project Hygiene Docs**: Added `docs/OVERVIEW.md` and `docs/GLOSSARY.md` synchronized with live metrics (`17` window mixins, `3,756`-byte `MCP_TOOLS` schema including `boundary` on `atmos_inspect`, `5,098`-byte `SKILL.md`, `~/.atmos/bridge/<doc_id>.json` primary bridge).
+
+### Fixed
+- **Global Code-Review Hardening**: Fixed `cli.py` `UnboundLocalError` on `--texture`, delegated `viewport3d.minimum_image_vector` to `core/pbc.mic` (hexagonal/triclinic MIC accuracy + singular Gram guard), `convert.py` `data.*` detection & double `type_map` remap, `compute_neb_profile` UID force alignment, `core/agent_client.py` `run_cli_raw` JSON rejection & subcommand/flag allowlist, Windows PowerShell env-var login launcher, API key redaction in `agent_client.py`/`agent_log.py`, `relax_worker.py` `weights_only=True`-first MACE inspect with explicit trust confirmation, `render_controller.py` locked `_preview_seq` & late-cancel/closeEvent safety, `state_history.py` `try...finally` `blockSignals` & `boundary_changed` camera restore, `packer.py` finite density/`None`/`next_uid` handling, `edit_journal.py` `velocities` & 3D `magmoms` invalidation, `pipeline.py` strict boolean `enabled`, `semantic_query.py` `origin: None`, `measurements.py` `Sequence` import & `cKDTree` neighbor scaling, `crystallography.py` `cKDTree`/chunked `analyze_polyhedra`, `topology.py` `n_img` cap 6 + warning, `scene_builder.py` `mat_bond_oi_*` warm rebuild guard, `gl_viewport.py` `_build_click_timer` cleanup & guarded `glBindFramebuffer`, `analysis_controller.py` `bond_rules` cache key & worker snapshots, `core/__init__.py` `_SLAB_BUILDER_EXPORTS` + `PLE0604`, and removal of unused legacy deck/visitor UI code.
+
 ## [1.0.0] - 2026-12-09
 
 ### Added
@@ -37,7 +48,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Desktop Studio UI & UX**:
   - Parameterized `build_dark_stylesheet(ui_scale)` (`0.90` / `1.00` / `1.15`, `Ctrl++` / `Ctrl+-` / `Ctrl+0`), top bar with 4 centered mode tabs (`View`, `Lighting`, `Selection`, `Agent`) + right-side `Render | ⌄` split button opening the 5th `Render` inspector page, `CollapsibleSection` accordions, hover atom tooltips, `Tab` fullscreen canvas toggle, customizable draggable right-click `Favorites` hotbar, `Selection`-tab coordinate table & `AtomContextPopover`, render-frame passepartout guide, and `QSettings("DILabPNU", "ATMOS")` persistence.
 - **Platform Support & Package Metadata**:
-  - Desktop GUI and CI target **Windows** and **macOS** (`ubuntu-latest` dropped from CI matrix).
+  - Desktop GUI and CI target **Windows** (`windows-latest`, Python 3.10 & 3.12), **macOS** (`macos-latest`, Python 3.12), and **Linux headless** (`ubuntu-latest`, Python 3.12, zero Qt/OpenGL). (Note: the initial 2026-12-09 entry erroneously stated `ubuntu-latest` was dropped; `.github/workflows/ci.yml` includes `headless-linux` on `ubuntu-latest`.)
+  - `AtomicStudioQtWindow` (`qt_gui/window.py`) now composes **17** mixin controllers (grown from the initial 5).
   - Bumped version to `1.0.0` across `pyproject.toml`, `atmos_studio/__init__.py`, Blender add-on (`addon/atmos_studio/__init__.py` & `atmos_studio/addon/atmos_studio/__init__.py`), `CITATION.cff`, `.zenodo.json`, and `plugin.json`.
   - All `v1.0.0` features (including Studio Agent, Batch Render, and Top+Side Dual-View) remain 100% open and free under the MIT license.
 

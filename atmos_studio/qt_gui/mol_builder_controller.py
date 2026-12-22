@@ -22,7 +22,7 @@ from typing import Any, Callable
 
 import numpy as np
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from atmos_studio.convert import structure_uids
 from atmos_studio.core.edit_tools import structure_cell
@@ -702,6 +702,9 @@ class MolBuilderControllerMixin:
         if not Path(path).is_file():
             return f"MACE model file is missing: {path}"
         entry = self._saved_mace_model(path)
+        stamp = _file_stamp(path)
+        if entry is not None and stamp is not None and (entry.get("mtime"), entry.get("size")) != stamp:
+            return f"{Path(path).name} changed on disk; re-select it to inspect and confirm trust before relaxing"
         supported = set((entry or {}).get("elements") or ())
         if not supported:
             return ""
@@ -1161,12 +1164,27 @@ class MolBuilderControllerMixin:
             items = [(f"file:{e['path']}", _mace_entry_text(e)) for e in self._mace_models]
             panel.set_local_mace_models(items, select=select)
 
-    def _browse_mace_model(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Local MACE model", "", MACE_FILE_FILTER)
-        if path:
-            self.add_mace_model(path)
+    def _ask_trust_mace_checkpoint(self, path: str) -> bool:
+        if not getattr(self, "_prompt_missing_blender", False):
+            return False
+        reply = QMessageBox.question(
+            self,
+            "Trust Local MACE Checkpoint?",
+            f"Inspecting '{Path(path).name}' may need to unpickle a PyTorch checkpoint "
+            "if safe weights-only loading fails. Only proceed for files you trust.\n\n"
+            "Allow fallback unpickling if needed?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return reply == QMessageBox.StandardButton.Yes
 
-    def add_mace_model(self, path: str) -> bool:
+    def _browse_mace_model(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Select Trusted Local MACE Model", "", MACE_FILE_FILTER)
+        if not path:
+            return
+        self.add_mace_model(path, trust_checkpoint=self._ask_trust_mace_checkpoint(path))
+
+    def add_mace_model(self, path: str, *, trust_checkpoint: bool = False) -> bool:
         """Save a local MACE checkpoint and select it; its heads / elements are read once in the worker."""
         path = str(Path(path).expanduser().resolve())
         stamp = _file_stamp(path)
@@ -1185,7 +1203,13 @@ class MolBuilderControllerMixin:
         python_exe = self._mol_worker_python or None
 
         def job(cancel: threading.Event, _progress: Callable[[dict[str, Any]], None]) -> MaceModelInfo:
-            return inspect_mace_model(path, python_exe=python_exe, timeout_s=INSPECT_TIMEOUT_S, cancel_event=cancel)
+            return inspect_mace_model(
+                path,
+                python_exe=python_exe,
+                timeout_s=INSPECT_TIMEOUT_S,
+                cancel_event=cancel,
+                trust_checkpoint=trust_checkpoint,
+            )
 
         self._launch_mol_task("inspect", job, "Inspecting MACE model…", {"path": path})
         return True
@@ -1216,7 +1240,7 @@ class MolBuilderControllerMixin:
             self._mol_status(f"{Path(entry['path']).name} is missing on disk; browse to it again or remove it (×)", warn=True)
             return
         if not getattr(self, "_restoring_mol_settings", False) and (entry.get("mtime"), entry.get("size")) != stamp and self._mol_task is None:
-            self.add_mace_model(entry["path"])  # the file changed since it was inspected
+            self.add_mace_model(entry["path"], trust_checkpoint=self._ask_trust_mace_checkpoint(entry["path"]))  # the file changed since it was inspected
             return
         entry["last_used"] = time.time()
         panel.set_mace_heads(tuple(entry.get("heads") or ()), entry.get("default_head"))

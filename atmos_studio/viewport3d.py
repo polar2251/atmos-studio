@@ -396,11 +396,9 @@ def minimum_image_vector(
         pbc_flags = pbc_flags + (True,) * (3 - len(pbc_flags))
     if not any(pbc_flags):
         return dv
-    df = dv @ np.linalg.inv(cv)
-    for k in range(3):
-        if pbc_flags[k]:
-            df[k] -= round(float(df[k]))
-    return df @ cv
+    from atmos_studio.core.pbc import mic
+
+    return mic(dv, cv, pbc_flags)
 
 
 def _needs_light_outline(symbol: str, hex_color: str) -> bool:
@@ -2961,6 +2959,15 @@ class ViewportScene:
                     opq_pos = self.positions[opq_mask]
                     opq_rad = self.radii[opq_mask]
                     opq_r2 = opq_rad * opq_rad
+                    opq_tree = None
+                    opq_max_rad = float(np.max(opq_rad)) if len(opq_rad) > 0 else 0.0
+                    if len(opq_pos) >= 64 and len(vec_spec.starts) >= 16:
+                        try:
+                            from scipy.spatial import cKDTree
+
+                            opq_tree = cKDTree(opq_pos)
+                        except ImportError:
+                            opq_tree = None
 
                     for vi in range(len(vec_spec.starts)):
                         s_pt = vec_spec.starts[vi]
@@ -2969,14 +2976,31 @@ class ViewportScene:
                         L_shaft = float(vec_spec.shaft_lens[vi])
                         visible_spans: list[tuple[float, float]] = [(0.0, L_tot)]
                         if len(opq_pos) > 0:
-                            diff = s_pt - opq_pos
-                            proj = diff @ d_vec
-                            perp2 = np.sum(diff * diff, axis=1) - proj * proj
-                            hit_idx = np.flatnonzero(perp2 < opq_r2 - 1e-8)
-                            for hi in hit_idx.tolist():
-                                hc = math.sqrt(max(0.0, float(opq_r2[hi] - perp2[hi])))
-                                t_in = -float(proj[hi]) - hc
-                                t_out = -float(proj[hi]) + hc
+                            if opq_tree is not None:
+                                mid = s_pt + d_vec * (0.5 * L_tot)
+                                cand_idx = opq_tree.query_ball_point(mid, 0.5 * L_tot + opq_max_rad + 1e-6)
+                                if not cand_idx:
+                                    hit_idx = np.empty(0, dtype=np.int64)
+                                else:
+                                    cand_arr = np.asarray(cand_idx, dtype=np.int64)
+                                    diff = s_pt - opq_pos[cand_arr]
+                                    proj = diff @ d_vec
+                                    perp2 = np.sum(diff * diff, axis=1) - proj * proj
+                                    local_hits = np.flatnonzero(perp2 < opq_r2[cand_arr] - 1e-8)
+                                    hit_idx = cand_arr[local_hits]
+                                    hit_perp2 = perp2[local_hits]
+                                    hit_proj = proj[local_hits]
+                            else:
+                                diff = s_pt - opq_pos
+                                proj = diff @ d_vec
+                                perp2 = np.sum(diff * diff, axis=1) - proj * proj
+                                hit_idx = np.flatnonzero(perp2 < opq_r2 - 1e-8)
+                                hit_perp2 = perp2[hit_idx]
+                                hit_proj = proj[hit_idx]
+                            for h_pos, hi in enumerate(hit_idx.tolist()):
+                                hc = math.sqrt(max(0.0, float(opq_r2[hi] - hit_perp2[h_pos])))
+                                t_in = -float(hit_proj[h_pos]) - hc
+                                t_out = -float(hit_proj[h_pos]) + hc
                                 if t_out <= 0.0 or t_in >= L_tot:
                                     continue
                                 next_spans: list[tuple[float, float]] = []
@@ -3890,31 +3914,30 @@ def render_measurement_callout_overlay(
     px_per_a = (fw / max(1e-3, vp.ortho_scale)) if res_w >= res_h else (fh / max(1e-3, vp.ortho_scale))
     right, up, back = quat_to_axes(vp.quat)
 
-    pts2d: list[tuple[float, float]] = []
-    for idx in order:
-        rel = vp.positions[idx] - vp.target
-        pts2d.append((float(cx0 + np.dot(rel, right) * px_per_a), float(cy0 - np.dot(rel, up) * px_per_a)))
-
     pos = vp.positions
+    cell_v = vp.cell_vecs if getattr(vp, "has_cell", False) else None
+    pbc_v = getattr(vp, "pbc", None)
     if len(order) == 2:
-        dist = float(np.linalg.norm(pos[order[1]] - pos[order[0]]))
+        p0 = pos[order[0]]
+        dv = minimum_image_vector(p0, pos[order[1]], cell_v, pbc_v)
+        dist = float(np.linalg.norm(dv))
         badge = f"{dist:.2f} Å"
-        anchor = ((pts2d[0][0] + pts2d[1][0]) * 0.5, (pts2d[0][1] + pts2d[1][1]) * 0.5)
+        pts3d = [p0, p0 + dv]
     elif len(order) == 3:
-        v1 = pos[order[0]] - pos[order[1]]
-        v2 = pos[order[2]] - pos[order[1]]
+        p1 = pos[order[1]]
+        v1 = minimum_image_vector(p1, pos[order[0]], cell_v, pbc_v)
+        v2 = minimum_image_vector(p1, pos[order[2]], cell_v, pbc_v)
         d1, d2 = float(np.linalg.norm(v1)), float(np.linalg.norm(v2))
         if d1 < 1e-9 or d2 < 1e-9:
             return
         cos_a = max(-1.0, min(1.0, float(np.dot(v1, v2) / (d1 * d2))))
         badge = f"{math.degrees(math.acos(cos_a)):.1f}°"
-        mid_arms = ((pts2d[0][0] + pts2d[2][0]) * 0.5, (pts2d[0][1] + pts2d[2][1]) * 0.5)
-        anchor = (pts2d[1][0] + (mid_arms[0] - pts2d[1][0]) * 0.35, pts2d[1][1] + (mid_arms[1] - pts2d[1][1]) * 0.35)
+        pts3d = [p1 + v1, p1, p1 + v2]
     else:
         p0, p1, p2, p3 = pos[order[0]], pos[order[1]], pos[order[2]], pos[order[3]]
-        b0 = -(p1 - p0)
-        b1 = p2 - p1
-        b2 = p3 - p2
+        b0 = minimum_image_vector(p1, p0, cell_v, pbc_v)
+        b1 = minimum_image_vector(p1, p2, cell_v, pbc_v)
+        b2 = minimum_image_vector(p2, p3, cell_v, pbc_v)
         b1_n = float(np.linalg.norm(b1))
         if b1_n < 1e-9:
             return
@@ -3925,6 +3948,19 @@ def render_measurement_callout_overlay(
             return
         dih = math.degrees(math.atan2(float(np.dot(np.cross(b1_u, v), w)), float(np.dot(v, w))))
         badge = f"φ {dih:.1f}°"
+        pts3d = [p1 + b0, p1, p1 + b1, p1 + b1 + b2]
+
+    pts2d = []
+    for pt3 in pts3d:
+        rel = pt3 - vp.target
+        pts2d.append((float(cx0 + np.dot(rel, right) * px_per_a), float(cy0 - np.dot(rel, up) * px_per_a)))
+
+    if len(order) == 2:
+        anchor = ((pts2d[0][0] + pts2d[1][0]) * 0.5, (pts2d[0][1] + pts2d[1][1]) * 0.5)
+    elif len(order) == 3:
+        mid_arms = ((pts2d[0][0] + pts2d[2][0]) * 0.5, (pts2d[0][1] + pts2d[2][1]) * 0.5)
+        anchor = (pts2d[1][0] + (mid_arms[0] - pts2d[1][0]) * 0.35, pts2d[1][1] + (mid_arms[1] - pts2d[1][1]) * 0.35)
+    else:
         anchor = ((pts2d[1][0] + pts2d[2][0]) * 0.5, (pts2d[1][1] + pts2d[2][1]) * 0.5)
 
     draw = ImageDraw.Draw(target_img, "RGBA")

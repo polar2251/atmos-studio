@@ -226,7 +226,7 @@ QA_SHOWCASE_ENTRIES: tuple[QaShowcaseEntry, ...] = (
         title="12 · Li2MnO3 (C2/m) 결정학 · 격자면 · 다면체 왜곡",
         category="Slice 2A · Crystallography",
         rel_path="_debug_qa/12_slice2a_lmo_c2m_planes.atmos.json",
-        summary="단사정 Li2MnO3(C2/m, #12)에 (001)·(110) 반투명 격자면과 MnO6 다면체가 설정된 VESTA 기능 검증 시편.",
+        summary="단사정 Li2MnO3(C2/m, #12)에 (001)·(110) 반투명 격자면과 MnO6 다면체가 설정된 결정학·격자면·다면체 기능 검증 시편.",
         steps=(
             "Crystallography 모듈에서 Symmetry & Wyckoff(6개 궤도 클릭 선택, Apply Wyckoff as Site Labels, To Primitive/Conventional)를 테스트하세요.",
             "Lattice Planes (hkl)에서 실시간 d-간격 확인 및 ⊥ 버튼으로 해당 면 수직 카메라 정렬을 테스트하세요.",
