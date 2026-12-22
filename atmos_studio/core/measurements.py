@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
@@ -53,11 +53,30 @@ def find_neighbor_atoms(
     if not valid_seeds or n == 0:
         return set(valid_seeds)
     cutoff = max(0.1, float(cutoff_a))
+    r_cut = cutoff + 1e-6
     seed_pts = pos[valid_seeds]
-    diff = pos[:, None, :] - seed_pts[None, :, :]
-    dists = np.linalg.norm(diff, axis=2)
-    within = np.any(dists <= cutoff + 1e-6, axis=1)
-    return set(np.flatnonzero(within).tolist()) | set(valid_seeds)
+    hits: set[int] = set(valid_seeds)
+    if n * len(valid_seeds) <= 250_000:
+        diff = pos[:, None, :] - seed_pts[None, :, :]
+        dists = np.linalg.norm(diff, axis=2)
+        within = np.any(dists <= r_cut, axis=1)
+        hits.update(np.flatnonzero(within).tolist())
+        return hits
+    try:
+        from scipy.spatial import cKDTree
+
+        tree = cKDTree(pos)
+        for idxs in tree.query_ball_point(seed_pts, r=r_cut):
+            hits.update(int(j) for j in idxs)
+        return hits
+    except ImportError:
+        for start in range(0, len(seed_pts), 64):
+            chunk = seed_pts[start : start + 64]
+            diff = pos[:, None, :] - chunk[None, :, :]
+            dists = np.linalg.norm(diff, axis=2)
+            within = np.any(dists <= r_cut, axis=1)
+            hits.update(np.flatnonzero(within).tolist())
+        return hits
 
 
 def auto_detect_adsorbate_indices(symbols: list[str], positions: Any) -> set[int]:
@@ -168,7 +187,7 @@ def compute_selection_measurement(
         txt = f"{labels[0]}: ({x:.3f}, {y:.3f}, {z:.3f}) Å"
         if reference_positions is not None and order[0] < len(reference_positions):
             ref_p = np.asarray(reference_positions[order[0]], dtype=np.float64)
-            delta = pos[order[0]] - ref_p
+            delta = minimum_image_vector(ref_p, pos[order[0]], cell_vecs, pbc)
             dr = float(np.linalg.norm(delta))
             txt += f"  |  Δr {dr:.3f} Å (Δz {delta[2]:+.3f})"
         return txt

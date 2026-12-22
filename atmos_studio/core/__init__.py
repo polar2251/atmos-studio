@@ -309,11 +309,6 @@ def __getattr__(name: str):
 
 
 __all__ = [
-    *sorted(_BUILDER_EXPORTS),
-    *sorted(_RELAX_EXPORTS),
-    *sorted(_PACKER_EXPORTS),
-    *sorted(_FRAME_STORE_EXPORTS),
-    *sorted(_ANALYSIS_EXPORTS),
     "FRAGMENT_CATEGORIES",
     "Fragment",
     "fragment_charge_warning",
@@ -463,3 +458,13 @@ __all__ = [
     "validate_style_dict",
     "validate_view_dict",
 ]
+__all__.extend(
+    sorted(
+        _BUILDER_EXPORTS
+        | _RELAX_EXPORTS
+        | _PACKER_EXPORTS
+        | _FRAME_STORE_EXPORTS
+        | _ANALYSIS_EXPORTS
+        | _SLAB_BUILDER_EXPORTS
+    )
+)

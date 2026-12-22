@@ -1224,27 +1224,134 @@ def analyze_polyhedra(
     periodic_axes = np.asarray([unit.has_cell and p for p in unit.pbc], dtype=bool)
 
     out: list[PolyhedronMetrics] = []
+    lig_tree = None
+    lig_tree_orig = None
+    lig_tree_tot_base = None
+    use_kdtree = unit.has_cell and (len(lig_idx) * len(shifts) > 512)
+    if use_kdtree:
+        try:
+            from scipy.spatial import cKDTree
+
+            lig_frac_all = unit.frac[lig_idx]
+            lig_wrap = np.where(periodic_axes[None, :], -np.floor(lig_frac_all), 0.0).astype(np.int64)
+            lig_frac_w = lig_frac_all + lig_wrap
+            ext_ranges = tuple(
+                range(-max(abs(r[0]), abs(r[-1])) - 1, max(abs(r[0]), abs(r[-1])) + 2) if periodic_axes[ax] else (0,)
+                for ax, r in enumerate(ranges)
+            )
+            ext_shifts = np.asarray(
+                [(a, b, c) for a in ext_ranges[0] for b in ext_ranges[1] for c in ext_ranges[2]],
+                dtype=np.int64,
+            )
+            # Prune each periodic image shift to the cutoff shell [-m, 1+m] before building the KD-tree
+            vol = abs(float(np.linalg.det(unit.cell)))
+            margins = np.zeros(3, dtype=np.float64)
+            for ax in range(3):
+                if periodic_axes[ax]:
+                    face_area = float(np.linalg.norm(np.cross(unit.cell[(ax + 1) % 3], unit.cell[(ax + 2) % 3])))
+                    height = vol / max(face_area, 1e-9)
+                    margins[ax] = max_cut / max(height, 1e-6) + 1e-6
+            cart_chunks: list[np.ndarray] = []
+            orig_chunks: list[np.ndarray] = []
+            tot_chunks: list[np.ndarray] = []
+            base_lig_ids = np.arange(len(lig_idx), dtype=np.int64)
+            for sh in ext_shifts:
+                img_frac = lig_frac_w + sh[None, :]
+                keep = np.ones(len(lig_idx), dtype=bool)
+                for ax in range(3):
+                    if periodic_axes[ax]:
+                        keep &= (img_frac[:, ax] >= -margins[ax]) & (img_frac[:, ax] <= 1.0 + margins[ax])
+                if not np.any(keep):
+                    continue
+                cart_chunks.append(img_frac[keep] @ unit.cell)
+                orig_chunks.append(base_lig_ids[keep])
+                tot_chunks.append(lig_wrap[keep] + sh[None, :])
+            if cart_chunks:
+                lig_tree = cKDTree(np.concatenate(cart_chunks, axis=0))
+                lig_tree_orig = np.concatenate(orig_chunks)
+                lig_tree_tot_base = np.concatenate(tot_chunks, axis=0)
+        except ImportError:
+            lig_tree = None
+
     for ci in center_idx:
         c_sym = unit.symbols[ci]
         lo, hi = windows[c_sym]
-        if unit.has_cell:
-            d_frac = unit.frac[lig_idx] - unit.frac[ci]  # (L, 3)
-            base = np.where(periodic_axes[None, :], -np.round(d_frac), 0.0).astype(np.int64)
-            tot = base[:, None, :] + shifts[None, :, :]  # (L, S, 3)
-            vec = (d_frac[:, None, :] + tot) @ unit.cell  # (L, S, 3)
+        if lig_tree is not None and lig_tree_orig is not None and lig_tree_tot_base is not None:
+            c_frac = unit.frac[ci]
+            c_wrap = np.where(periodic_axes, -np.floor(c_frac), 0.0).astype(np.int64)
+            c_cart_w = (c_frac + c_wrap) @ unit.cell
+            cands = lig_tree.query_ball_point(c_cart_w, r=float(np.max(hi)) + 1e-6)
+            if not cands:
+                continue
+            cand_arr = np.asarray(cands, dtype=np.int64)
+            cand_li = lig_tree_orig[cand_arr]
+            cand_tot = lig_tree_tot_base[cand_arr] - c_wrap[None, :]
+            d_frac_c = unit.frac[lig_idx[cand_li]] - c_frac
+            cand_vec = (d_frac_c + cand_tot) @ unit.cell
+            cand_dist = np.linalg.norm(cand_vec, axis=1)
+            ok = (cand_dist >= lo[cand_li]) & (cand_dist <= hi[cand_li] + 1e-9)
+            if not np.any(ok):
+                continue
+            sel_li = cand_li[ok]
+            sel_tot = cand_tot[ok]
+            sel_vec = cand_vec[ok]
+            sel_dist = cand_dist[ok]
+            # Deduplicate identical (ligand, image shift) pairs if any
+            order = np.lexsort((sel_tot[:, 2], sel_tot[:, 1], sel_tot[:, 0], sel_li, sel_dist))
+            sel_li, sel_tot, sel_vec = sel_li[order], sel_tot[order], sel_vec[order]
+            if sel_li.size < min_v:
+                continue
+            sel_li, sel_tot, sel_vec = sel_li[:max_v], sel_tot[:max_v], sel_vec[:max_v]
+            if sel_li.size < min_v:
+                continue
+            li, vecs, tot_pairs = sel_li, sel_vec, sel_tot
         else:
-            tot = np.zeros((len(lig_idx), 1, 3), dtype=np.int64)
-            vec = (unit.cart[lig_idx] - unit.cart[ci])[:, None, :]
-        dist = np.linalg.norm(vec, axis=2)  # (L, S)
-        ok = (dist >= lo[:, None]) & (dist <= hi[:, None] + 1e-9)
-        li, si = np.nonzero(ok)
-        if li.size < min_v:
-            continue
-        order = np.lexsort((si, li, dist[li, si]))
-        li, si = li[order][:max_v], si[order][:max_v]
-        if li.size < min_v:
-            continue
-        vecs = vec[li, si]
+            if unit.has_cell:
+                chunk_sz = max(1, 200_000 // max(1, len(shifts)))
+                match_li: list[np.ndarray] = []
+                match_tot: list[np.ndarray] = []
+                match_vec: list[np.ndarray] = []
+                match_dist: list[np.ndarray] = []
+                for start in range(0, len(lig_idx), chunk_sz):
+                    sub_idx = lig_idx[start : start + chunk_sz]
+                    d_frac = unit.frac[sub_idx] - unit.frac[ci]
+                    base = np.where(periodic_axes[None, :], -np.round(d_frac), 0.0).astype(np.int64)
+                    tot_c = base[:, None, :] + shifts[None, :, :]
+                    vec_c = (d_frac[:, None, :] + tot_c) @ unit.cell
+                    dist_c = np.linalg.norm(vec_c, axis=2)
+                    lo_c = lo[start : start + chunk_sz, None]
+                    hi_c = hi[start : start + chunk_sz, None]
+                    ok_c = (dist_c >= lo_c) & (dist_c <= hi_c + 1e-9)
+                    li_c, si_c = np.nonzero(ok_c)
+                    if li_c.size:
+                        match_li.append(li_c + start)
+                        match_tot.append(tot_c[li_c, si_c])
+                        match_vec.append(vec_c[li_c, si_c])
+                        match_dist.append(dist_c[li_c, si_c])
+                if not match_li:
+                    continue
+                sel_li = np.concatenate(match_li)
+                sel_tot = np.concatenate(match_tot, axis=0)
+                sel_vec = np.concatenate(match_vec, axis=0)
+                sel_dist = np.concatenate(match_dist)
+            else:
+                vec_raw = unit.cart[lig_idx] - unit.cart[ci]
+                dist_raw = np.linalg.norm(vec_raw, axis=1)
+                ok = (dist_raw >= lo) & (dist_raw <= hi + 1e-9)
+                sel_li = np.nonzero(ok)[0]
+                if sel_li.size < min_v:
+                    continue
+                sel_tot = np.zeros((sel_li.size, 3), dtype=np.int64)
+                sel_vec = vec_raw[sel_li]
+                sel_dist = dist_raw[sel_li]
+            if sel_li.size < min_v:
+                continue
+            order = np.lexsort((sel_tot[:, 2], sel_tot[:, 1], sel_tot[:, 0], sel_li, sel_dist))
+            li = sel_li[order][:max_v]
+            tot_pairs = sel_tot[order][:max_v]
+            vecs = sel_vec[order][:max_v]
+            if li.size < min_v:
+                continue
         m = polyhedron_metrics_from_vectors(vecs)
         lig_atoms = [int(lig_idx[k]) for k in li]
         out.append(
@@ -1255,7 +1362,7 @@ def analyze_polyhedra(
                 ligand_symbols=[unit.symbols[j] for j in lig_atoms],
                 ligand_uids=[unit.uids[j] for j in lig_atoms],
                 ligand_indices=lig_atoms,
-                ligand_image_shifts=[tuple(int(x) for x in tot[k, s]) for k, s in zip(li, si)],
+                ligand_image_shifts=[tuple(int(x) for x in row) for row in tot_pairs],
                 ligand_vectors=[tuple(float(x) for x in row) for row in vecs],
                 bond_lengths=m["bond_lengths"],
                 cn=m["cn"],

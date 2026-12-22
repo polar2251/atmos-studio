@@ -11,12 +11,11 @@ from pathlib import Path
 import platform
 import re
 import sys
-from typing import Any
+from typing import Any, Sequence
 import webbrowser
 
 import numpy as np
 from PySide6.QtCore import (
-    QAbstractListModel,
     QAbstractTableModel,
     QEasingCurve,
     QEvent,
@@ -37,7 +36,6 @@ from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QColor,
-    QDoubleValidator,
     QFont,
     QIcon,
     QKeySequence,
@@ -56,7 +54,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
-    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -64,7 +61,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QListView,
     QListWidget,
     QListWidgetItem,
     QMenu,
@@ -74,8 +70,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QSlider,
-    QSpinBox,
     QSplitter,
     QStackedWidget,
     QTableView,
@@ -108,7 +102,6 @@ from atmos_studio.core import (
     parse_cycles_sample_progress,
     PROFILE_FIELD_MAX_CHARS,
     REPORT_EMAIL,
-    reset_learned_preferences,
     save_research_profile,
     summarize_learned_preferences,
 )
@@ -116,7 +109,6 @@ from atmos_studio.qt_gui.pipeline_panel import PipelineStackPanel
 from atmos_studio.qt_gui.agent_split_controller import VISION_MODE_ITEMS
 from atmos_studio.qt_gui.document_tabs import MAX_OPEN_DOCS
 from atmos_studio.qt_gui.layer_workspace import (
-    LayerConfig,
     LayerHeaderBar,
     LayerToolCard,
     LayerWorkspaceState,
@@ -132,31 +124,9 @@ from atmos_studio.qt_gui.layer_workspace import (
     save_layer_workspace,
 )
 from atmos_studio.qt_gui.inspector_modules import (
-    BUILTIN_PRESETS,
-    BUILTIN_PRESET_BY_KEY,
-    DEFAULT_PRESET_KEY,
-    DeckConfig,
-    InspectorLayoutState,
-    MAX_CUSTOM_DECKS,
     MODULE_BY_KEY,
-    MODULE_CATALOG,
-    MODULE_TO_ROLE_INDEX,
-    ModuleManagerPopover,
-    PresetSpec,
-    ROLE_TABS,
-    ROLE_TAB_INDEX,
-    ROLE_TAB_KEYS,
-    TOP_BAR_ADD_DECK_ID,
     TOP_BAR_DECK_IDS,
     TOP_BAR_VIEW_ID,
-    TOP_BAR_VISITOR_ID,
-    VisitorHeaderBar,
-    load_custom_presets,
-    load_inspector_layout,
-    module_choices_for_deck,
-    resolve_feature_module,
-    save_custom_presets,
-    save_inspector_layout,
 )
 from atmos_studio.qt_gui.gl_viewport import (
     AtomicGLViewport,
@@ -169,7 +139,6 @@ from atmos_studio.qt_gui.theme import (
     apply_studio_theme,
     normalize_ui_scale,
     PALETTE,
-    UI_SCALE_PRESETS,
     UI_SCALE_STEPS,
 )
 from atmos_studio.qt_gui.widgets import (
@@ -2873,11 +2842,7 @@ class UiBuildersMixin:
         tb_layout.addStretch(1)
 
         # Centered Layer Workspace switcher: View | Layer 1 | Layer 2 | ... | +
-        self._inspector_layout = InspectorLayoutState()
         self._layer_workspace = LayerWorkspaceState()
-        self._custom_inspector_presets: list[PresetSpec] = []
-        self._visitor_module: str | None = None
-        self._module_manager_popover: ModuleManagerPopover | None = None
         self.top_mode_bar = TopModeBar(
             [
                 (LAYER_VIEW_ID, "View", "Core representation, overlays, boundary & quick selection"),
@@ -4674,8 +4639,6 @@ class UiBuildersMixin:
     # ---- Layer Workspace Actions & Persistence ----
 
     def _restore_inspector_layout_settings(self, qs: Any) -> None:
-        self._custom_inspector_presets = load_custom_presets(qs)
-        self._inspector_layout = load_inspector_layout(qs)
         self._layer_workspace = load_layer_workspace(qs)
         if hasattr(self, "doc"):
             self.doc.disabled_layers = {l.id for l in self._layer_workspace.layers if not l.enabled}
@@ -4687,10 +4650,6 @@ class UiBuildersMixin:
                 self._layer_add_btns[l_idx].setChecked(True)
 
     def _save_inspector_layout_settings(self, qs: Any) -> None:
-        if hasattr(self, "_inspector_layout"):
-            save_inspector_layout(qs, self._inspector_layout)
-        if hasattr(self, "_custom_inspector_presets"):
-            save_custom_presets(qs, self._custom_inspector_presets)
         if hasattr(self, "_layer_workspace"):
             save_layer_workspace(qs, self._layer_workspace)
 
@@ -4880,137 +4839,6 @@ class UiBuildersMixin:
         self._apply_inspector_layout(persist=True)
         return True
 
-    def apply_inspector_preset(self, preset_key: str, *, persist: bool = True) -> bool:
-        ok = self._inspector_layout.apply_preset(preset_key, self._custom_inspector_presets)
-        if not ok:
-            return False
-        self._visitor_module = None
-        self._apply_inspector_layout(persist=persist)
-        spec = BUILTIN_PRESET_BY_KEY.get(preset_key) or next(
-            (p for p in self._custom_inspector_presets if p.key == preset_key), None
-        )
-        if spec is not None and hasattr(self, "_flash_status"):
-            self._flash_status(f"Workspace preset: {spec.title}", 2000)
-        return True
-
-    def save_custom_inspector_preset(self, title: str) -> PresetSpec | None:
-        cleaned = " ".join(str(title or "").split()).strip()[:28]
-        if not cleaned:
-            return None
-        # Update in-place if the exact title already exists; otherwise build a unique Unicode-safe key.
-        existing_same = next((p for p in self._custom_inspector_presets if p.title.casefold() == cleaned.casefold()), None)
-        if existing_same is not None:
-            key = existing_same.key
-        else:
-            slug = re.sub(r"\W+", "_", cleaned.lower()).strip("_") or "preset"
-            taken = {p.key for p in self._custom_inspector_presets}
-            key = f"user:{slug}"
-            n = 2
-            while key in taken:
-                key = f"user:{slug}_{n}"
-                n += 1
-        existing = [p for p in self._custom_inspector_presets if p.key != key]
-        spec = PresetSpec(
-            key=key,
-            title=cleaned,
-            summary="Custom workspace preset",
-            decks=self._inspector_layout.decks,
-            builtin=False,
-        )
-        self._custom_inspector_presets = existing + [spec]
-        self._inspector_layout.preset = spec.key
-        self._apply_inspector_layout(persist=True)
-        if hasattr(self, "_flash_status"):
-            self._flash_status(f"Saved preset '{cleaned}'", 2200)
-        return spec
-
-    def delete_custom_inspector_preset(self, preset_key: str) -> bool:
-        before = len(self._custom_inspector_presets)
-        self._custom_inspector_presets = [p for p in self._custom_inspector_presets if p.key != preset_key]
-        if len(self._custom_inspector_presets) == before:
-            return False
-        if self._inspector_layout.preset == preset_key:
-            self._inspector_layout.preset = "custom" if self._inspector_layout.decks else DEFAULT_PRESET_KEY
-        self._apply_inspector_layout(persist=True)
-        return True
-
-    def add_inspector_deck(self, name: str | None = None, modules: Sequence[str] = (), *, switch: bool = True) -> int | None:
-        idx = self._inspector_layout.add_deck(name=name, modules=modules)
-        if idx is None:
-            if hasattr(self, "_flash_status"):
-                self._flash_status(f"Maximum {MAX_CUSTOM_DECKS} custom module tabs reached", 2400)
-            return None
-        self._apply_inspector_layout(persist=True)
-        if switch:
-            if not self._inspector_open:
-                self.toggle_inspector(True, animate=True)
-            self.tabs.setCurrentIndex(TOP_BAR_DECK_IDS[idx])
-        return idx
-
-    def remove_inspector_deck(self, deck_idx: int) -> bool:
-        if not self._inspector_layout.remove_deck(deck_idx):
-            return False
-        self._apply_inspector_layout(persist=True)
-        return True
-
-    def rename_inspector_deck(self, deck_idx: int, name: str) -> bool:
-        if not self._inspector_layout.rename_deck(deck_idx, name):
-            return False
-        self._apply_inspector_layout(persist=True)
-        return True
-
-    def _prompt_rename_deck(self, deck_idx: int) -> None:
-        if not (0 <= deck_idx < len(self._inspector_layout.decks)):
-            return
-        cur = self._inspector_layout.decks[deck_idx].name
-        from PySide6.QtWidgets import QInputDialog
-
-        text, ok = QInputDialog.getText(self, "Rename Module Tab", "Tab name:", text=cur)
-        if ok and text.strip():
-            self.rename_inspector_deck(deck_idx, text.strip())
-
-    def add_inspector_module(self, deck_idx: int, module_key: str) -> bool:
-        changed, moved_from = self._inspector_layout.add_module(deck_idx, module_key)
-        if not changed:
-            return False
-        self._apply_inspector_layout(persist=True)
-        spec = MODULE_BY_KEY.get(module_key)
-        if moved_from is not None and spec is not None and hasattr(self, "_flash_status"):
-            dst_name = self._inspector_layout.decks[deck_idx].name
-            self._flash_status(f"Moved '{spec.title}' to {dst_name}", 2200)
-        return True
-
-    def remove_inspector_module(self, deck_idx: int, module_key: str) -> bool:
-        if not self._inspector_layout.remove_module(deck_idx, module_key):
-            return False
-        self._apply_inspector_layout(persist=True)
-        return True
-
-    def move_inspector_module(self, deck_idx: int, module_key: str, delta: int) -> bool:
-        if not self._inspector_layout.move_module(deck_idx, module_key, delta):
-            return False
-        self._apply_inspector_layout(persist=True)
-        return True
-
-    def close_visitor_module(self) -> None:
-        if self._visitor_module is None:
-            return
-        self._visitor_module = None
-        self._apply_inspector_layout(persist=False)
-
-    def pin_visitor_module(self, target_deck_idx: int) -> bool:
-        mod_key = self._visitor_module
-        if not mod_key or mod_key not in MODULE_BY_KEY:
-            return False
-        spec = MODULE_BY_KEY[mod_key]
-        if target_deck_idx < 0:
-            new_idx = self.add_inspector_deck(name=spec.title, modules=(mod_key,), switch=True)
-            return new_idx is not None
-        ok = self.add_inspector_module(target_deck_idx, mod_key)
-        if ok:
-            self.tabs.setCurrentIndex(TOP_BAR_DECK_IDS[target_deck_idx])
-        return ok
-
     def reveal_module(self, module_key: str, *, section: QWidget | None = None) -> QScrollArea | None:
         """Open the inspector on *module_key* / fine-grained tool, mounting it in the active Layer if needed."""
         raw = str(module_key or "").strip().lower()
@@ -5083,77 +4911,6 @@ class UiBuildersMixin:
     def reveal(self, feature_id: str, *, section: QWidget | None = None) -> QScrollArea | None:
         """Unified feature opener (maps feature/legacy alias -> View or fine-grained tool in Layer tab)."""
         return self.reveal_module(resolve_feature_tool(feature_id), section=section)
-
-    def _show_module_manager_popover(self) -> None:
-        anchor = getattr(self, "btn_inspector_presets", None) or getattr(self, "top_mode_bar", None)
-        cur_pop = self._module_manager_popover
-        if cur_pop is not None:
-            try:
-                if cur_pop.isVisible():
-                    cur_pop.close()
-                    self._module_manager_popover = None
-                    return
-            except RuntimeError:
-                pass
-            self._module_manager_popover = None
-        pop = ModuleManagerPopover(
-            get_state=lambda: self._inspector_layout,
-            get_custom_presets=lambda: self._custom_inspector_presets,
-            on_apply_preset=lambda k: self.apply_inspector_preset(k),
-            on_save_preset=lambda t: self.save_custom_inspector_preset(t),
-            on_delete_preset=lambda k: self.delete_custom_inspector_preset(k),
-            on_add_deck=lambda: self.add_inspector_deck(),
-            on_remove_deck=lambda i: self.remove_inspector_deck(i),
-            on_rename_deck=lambda i, n: self.rename_inspector_deck(i, n),
-            on_add_module=lambda i, m: self.add_inspector_module(i, m),
-            on_remove_module=lambda i, m: self.remove_inspector_module(i, m),
-            on_move_module=lambda i, m, d: self.move_inspector_module(i, m, d),
-            on_reopen=self._show_module_manager_popover,
-            parent=self,
-        )
-        pop.destroyed.connect(lambda *_a: setattr(self, "_module_manager_popover", None) if self._module_manager_popover is pop else None)
-        self._module_manager_popover = pop
-        if anchor is not None:
-            pt = anchor.mapToGlobal(QPoint(0, anchor.height() + 6))
-            scr = self.screen() or QApplication.primaryScreen()
-            if scr is not None:
-                geo = scr.availableGeometry()
-                x = max(geo.left() + 12, min(pt.x(), geo.right() - pop.width() - 12))
-                y = max(geo.top() + 12, min(pt.y(), geo.bottom() - pop.sizeHint().height() - 12))
-            else:
-                x, y = pt.x(), pt.y()
-            pop.move(x, y)
-        pop.show()
-
-    def _build_add_module_menu(self, deck_idx: int) -> QMenu | None:
-        if not (0 <= deck_idx < len(self._inspector_layout.decks)):
-            return None
-        menu = QMenu(self)
-        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        unmounted, elsewhere = module_choices_for_deck(self._inspector_layout, deck_idx)
-        for spec in unmounted:
-            act = menu.addAction(f"{spec.title}  —  {spec.category}".replace("&", "&&"))
-            act.setToolTip(spec.summary)
-            act.triggered.connect(lambda _c=False, i=deck_idx, k=spec.key: self.add_inspector_module(i, k))
-        if elsewhere:
-            if unmounted:
-                menu.addSeparator()
-            for spec, owner_name in elsewhere:
-                act = menu.addAction(f"{spec.title}  (move from {owner_name})".replace("&", "&&"))
-                act.triggered.connect(lambda _c=False, i=deck_idx, k=spec.key: self.add_inspector_module(i, k))
-        if not unmounted and not elsewhere:
-            empty_act = menu.addAction("All modules are already in this tab")
-            empty_act.setEnabled(False)
-        return menu
-
-    def _show_add_module_menu(self, deck_idx: int, anchor: QWidget | None = None) -> None:
-        menu = self._build_add_module_menu(deck_idx)
-        if menu is None:
-            return
-        if anchor is not None:
-            menu.exec(anchor.mapToGlobal(QPoint(0, anchor.height() + 4)))
-        else:
-            menu.exec(self.cursor().pos())
 
     # ---- Independent Studio Agent panel ----
 

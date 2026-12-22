@@ -995,7 +995,12 @@ def read_structure(
     read_kwargs: dict[str, Any] = {"index": index}
     inferred_fmt = fmt
     is_cif = (inferred_fmt == "cif") or (inferred_fmt is None and input_path.suffix.lower() == ".cif")
-    if inferred_fmt is None and input_path.suffix.lower() in {".data", ".lmp"}:
+    _NON_LAMMPS_SUFFIXES = {".cif", ".xyz", ".extxyz", ".vasp", ".poscar", ".contcar", ".traj", ".pdb", ".cube", ".cub", ".json"}
+    suf_low = input_path.suffix.lower()
+    if inferred_fmt is None and (
+        suf_low in {".data", ".lmp"}
+        or (input_path.name.lower().startswith("data.") and suf_low not in _NON_LAMMPS_SUFFIXES)
+    ):
         inferred_fmt = "lammps-data"
     if inferred_fmt is not None:
         read_kwargs["format"] = inferred_fmt
@@ -1003,7 +1008,7 @@ def read_structure(
         read_kwargs["store_tags"] = True
 
     z_map = parse_type_map(type_map)
-    if inferred_fmt == "lammps-data" or (fmt is None and input_path.name.lower().startswith("data.")):
+    if inferred_fmt == "lammps-data":
         if z_map:
             read_kwargs["Z_of_type"] = z_map
         if lammps_style:
@@ -2353,7 +2358,7 @@ def main(argv: list[str] | None = None) -> None:
         type=float,
         default=None,
         metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"),
-        help="VESTA-style fractional periodic boundary limits along a, b, c",
+        help="Fractional periodic boundary limits along a, b, c",
     )
     parser.add_argument("--no-wrap", action="store_true", help="Disable wrapping atoms into the unit cell")
     parser.add_argument("--unwrap", action="store_true", help="Unwrap PBC-split molecules and non-percolating slabs")

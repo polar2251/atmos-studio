@@ -1,7 +1,8 @@
-"""Main-window glue for Slice 3 OVITO Deep Analysis, interactive Plot brushing, Frames & Compare."""
+"""Main-window glue for Deep Analysis, interactive Plot brushing, Frames & Compare."""
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 import threading
@@ -224,7 +225,13 @@ class AnalysisControllerMixin:
             return
         panel.set_elements(unit.get("symbols", ()) if unit is not None else ())
         frames_for_mol = self._analysis_frames()
-        mol_cache_key = (int(getattr(self, "_analysis_load_gen", 0)), len(frames_for_mol))
+        doc_obj = getattr(self, "doc", None)
+        bond_rules_sig = (
+            json.dumps(doc_obj.bond_rules.to_dict(), sort_keys=True)
+            if (doc_obj is not None and hasattr(doc_obj, "bond_rules") and doc_obj.bond_rules is not None)
+            else ""
+        )
+        mol_cache_key = (int(getattr(self, "_analysis_load_gen", 0)), len(frames_for_mol), bond_rules_sig)
         if getattr(self, "_analysis_mol_species_key", None) != mol_cache_key:
             mol_species: list[tuple[str, int]] = []
             f0 = frames_for_mol[0] if len(frames_for_mol) > 0 else unit
@@ -534,6 +541,20 @@ class AnalysisControllerMixin:
 
     # -- 1. RDF --
 
+    @staticmethod
+    def _snapshot_struct_for_worker(struct: Mapping[str, Any]) -> dict[str, Any]:
+        snap: dict[str, Any] = {}
+        for k, v in struct.items():
+            if isinstance(v, np.ndarray):
+                snap[k] = v.copy()
+            elif isinstance(v, dict):
+                snap[k] = dict(v)
+            elif isinstance(v, list):
+                snap[k] = list(v)
+            else:
+                snap[k] = v
+        return snap
+
     def run_rdf_analysis(
         self,
         *,
@@ -565,12 +586,13 @@ class AnalysisControllerMixin:
             self._set_analysis_status(res.summary)
             return res
 
+        unit_snap = self._snapshot_struct_for_worker(unit)
         return self._run_analysis_task(
             "RDF",
-            lambda: compute_rdf(unit, r_max=r_max, n_bins=n_bins, pair=pair or None),
+            lambda: compute_rdf(unit_snap, r_max=r_max, n_bins=n_bins, pair=pair or None),
             _finish,
             async_run=async_run,
-            work_atoms=len(unit.get("symbols") or ()),
+            work_atoms=len(unit_snap.get("symbols") or ()),
         )
 
     # -- 2. CN Histogram --
@@ -659,12 +681,13 @@ class AnalysisControllerMixin:
             self._set_analysis_status(res.summary)
             return res
 
+        unit_snap = self._snapshot_struct_for_worker(unit)
         return self._run_analysis_task(
             "a-CNA",
-            lambda: compute_acna(unit),
+            lambda: compute_acna(unit_snap),
             _finish,
             async_run=async_run,
-            work_atoms=len(unit.get("symbols") or ()),
+            work_atoms=len(unit_snap.get("symbols") or ()),
         )
 
     # -- 4. Displacement Vectors --
@@ -899,10 +922,13 @@ class AnalysisControllerMixin:
             self._set_analysis_status(res.summary)
             return res
 
+        frames_snap: Sequence[Mapping[str, Any]] | FrameStore = (
+            frames if isinstance(frames, FrameStore) else [self._snapshot_struct_for_worker(fr) for fr in frames]
+        )
         return self._run_analysis_task(
             "MSD",
             lambda: compute_msd(
-                frames,
+                frames_snap,
                 elements=elem_arg,
                 atom_indices=atom_indices,
                 group_by=group_by,
@@ -915,7 +941,7 @@ class AnalysisControllerMixin:
             _finish,
             async_run=async_run,
             work_atoms=n_atoms,
-            work_frames=len(frames),
+            work_frames=len(frames_snap),
         )
 
     # -- 6. NEB Reaction Coordinate & Barrier --
@@ -1049,12 +1075,14 @@ class AnalysisControllerMixin:
             self._set_analysis_status(res.summary)
             return res
 
+        unit_a_snap = self._snapshot_struct_for_worker(unit_a)
+        unit_b_snap = self._snapshot_struct_for_worker(unit_b)
         return self._run_analysis_task(
             "Comparison",
-            lambda: compare_structures(unit_a, unit_b, kabsch=kabsch, mic=True),
+            lambda: compare_structures(unit_a_snap, unit_b_snap, kabsch=kabsch, mic=True),
             _finish,
             async_run=async_run,
-            work_atoms=len(unit_a.get("symbols") or ()),
+            work_atoms=len(unit_a_snap.get("symbols") or ()),
         )
 
     def _open_compare_target_split(self, target: Any) -> None:

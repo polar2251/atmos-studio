@@ -535,7 +535,7 @@ class EditingControllerMixin:
     # -- Move --
 
     def _on_gizmo_drag_started(self) -> None:
-        self._preview_seq += 1  # drop any Cycles preview still in flight for the pre-drag geometry
+        self._bump_preview_seq()  # drop any Cycles preview still in flight for the pre-drag geometry
         if hasattr(self, "atom_popover"):
             self.atom_popover.hide()
 

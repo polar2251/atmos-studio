@@ -7,10 +7,13 @@ Findings chips modified a scene.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import json
+import os
 from pathlib import Path
 from typing import Any, Sequence
+
+from atmos_studio.core.config import _sanitize_report_text
 
 _MAX_STR_LEN = 4000
 _MAX_LIST_ITEMS = 60
@@ -32,22 +35,23 @@ def current_agent_log_path(*, log_dir: Path | None = None, now: datetime | None 
 
 def _sanitize_value(val: Any, *, depth: int = 0) -> Any:
     if depth > 6:
-        return str(val)[:200]
+        return _sanitize_report_text(str(val)[:200])
     if val is None or isinstance(val, (bool, int, float)):
         return val
     if isinstance(val, str):
-        if len(val) > _MAX_STR_LEN:
-            return val[:_MAX_STR_LEN] + f"... [+{len(val) - _MAX_STR_LEN} chars]"
-        return val
+        clean = _sanitize_report_text(val)
+        if len(clean) > _MAX_STR_LEN:
+            return clean[:_MAX_STR_LEN] + f"... [+{len(clean) - _MAX_STR_LEN} chars]"
+        return clean
     if isinstance(val, Path):
-        return str(val)
+        return _sanitize_report_text(str(val))
     if isinstance(val, dict):
         out: dict[str, Any] = {}
         for idx, (k, v) in enumerate(val.items()):
             if idx >= _MAX_LIST_ITEMS:
                 out["_truncated_keys"] = len(val) - _MAX_LIST_ITEMS
                 break
-            out[str(k)] = _sanitize_value(v, depth=depth + 1)
+            out[_sanitize_report_text(str(k))] = _sanitize_value(v, depth=depth + 1)
         return out
     if isinstance(val, (list, tuple, set)):
         seq = list(val)
@@ -55,7 +59,7 @@ def _sanitize_value(val: Any, *, depth: int = 0) -> Any:
         if len(seq) > _MAX_LIST_ITEMS:
             clipped.append(f"... [+{len(seq) - _MAX_LIST_ITEMS} items]")
         return clipped
-    return str(val)[:500]
+    return _sanitize_report_text(str(val)[:500])
 
 
 def _prune_old_logs(directory: Path, *, now: datetime, keep_days: int = _RETENTION_DAYS) -> None:
@@ -90,15 +94,20 @@ def append_agent_log(
         is_new_file = not dest.exists()
         record: dict[str, Any] = {
             "ts": dt.isoformat(timespec="seconds"),
-            "event": str(event_type or "event").strip(),
+            "event": _sanitize_report_text(str(event_type or "event").strip()),
         }
         if isinstance(payload, dict):
             for k, v in payload.items():
-                record[str(k)] = _sanitize_value(v)
+                record[_sanitize_report_text(str(k))] = _sanitize_value(v)
         line = json.dumps(record, ensure_ascii=False)
         with dest.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
         if is_new_file:
+            if os.name != "nt":
+                try:
+                    os.chmod(dest, 0o600)
+                except OSError:
+                    pass
             _prune_old_logs(dest.parent, now=dt)
         return dest
     except Exception:

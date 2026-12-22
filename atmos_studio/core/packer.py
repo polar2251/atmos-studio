@@ -590,7 +590,12 @@ def pack_new_box(
     if not math.isfinite(tol) or tol < 0.8 or tol > 10.0:
         raise ValueError(f"Minimum clearance tolerance must be in [0.8, 10.0] Å, got {tolerance!r}")
 
-    rho_val = float(density_g_cm3) if (density_g_cm3 is not None and float(density_g_cm3) > 0.0) else None
+    rho_val: float | None = None
+    if density_g_cm3 is not None:
+        rho_cand = float(density_g_cm3)
+        if not math.isfinite(rho_cand) or rho_cand <= 0.0:
+            raise ValueError(f"density_g_cm3 must be finite and > 0, got {density_g_cm3!r}")
+        rho_val = rho_cand
     if rho_val is not None:
         side = estimate_box_length_from_density(components, rho_val)
         lx = ly = lz = side
@@ -819,7 +824,7 @@ def pack_into_structure(
             continue
         if isinstance(col, (list, tuple, np.ndarray)) and len(col) == len(base_syms):
             if k in ("charge", "magmom"):
-                extra_scalars[k] = [float(v) for v in col] + [0.0] * len(new_syms)
+                extra_scalars[k] = [None if v is None else float(v) for v in col] + [0.0] * len(new_syms)
             else:
                 dropped_scalar_names.append(str(k))
     drop_note = (
@@ -844,6 +849,12 @@ def pack_into_structure(
     else:
         base_uids = list(range(len(base_syms)))
         uid_start = len(base_syms)
+    raw_next_uid = base_structure.get("next_uid")
+    if raw_next_uid is not None:
+        try:
+            uid_start = max(uid_start, int(raw_next_uid))
+        except (TypeError, ValueError):
+            pass
     all_uids = base_uids + list(range(uid_start, uid_start + len(new_syms)))
 
     all_syms = base_syms + new_syms

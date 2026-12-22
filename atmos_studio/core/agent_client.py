@@ -697,8 +697,20 @@ def launch_provider_login(provider: AiProviderInfo) -> bool:
     cmd_parts = provider.login_cmd
     home_dir = str(Path.home())
     if sys.platform.startswith("win") or os.name == "nt":
-        quoted = subprocess.list2cmdline(cmd_parts)
-        subprocess.Popen(["cmd.exe", "/c", f"{quoted} || pause"], cwd=home_dir)
+        env = os.environ.copy()
+        env["ATMOS_LOGIN_EXE"] = str(cmd_parts[0])
+        env["ATMOS_LOGIN_ARGS"] = json.dumps([str(a) for a in cmd_parts[1:]])
+        ps_script = (
+            "$argsArr = ConvertFrom-Json $env:ATMOS_LOGIN_ARGS; "
+            "& $env:ATMOS_LOGIN_EXE @argsArr; "
+            "if ($LASTEXITCODE -ne 0) { Read-Host 'Press Enter to close' }"
+        )
+        subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-Command", ps_script],
+            cwd=home_dir,
+            env=env,
+            creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+        )
         return True
     subprocess.Popen(cmd_parts, cwd=home_dir)
     return True
@@ -804,7 +816,7 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
     sub = argv[0].lower()
     rest = argv[1:]
     if sub not in ("render", "gui"):
-        if sub in ("convert", "inspect", "validate"):
+        if sub in ("inspect", "validate"):
             return [{"action": "run_cli_raw", "argv": argv}]
         return []
 
@@ -826,7 +838,7 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
         "--measure", "--tilt", "--caption",
     }
     flag_opts = {
-        "--no-cell", "--fit-view", "--no-wrap", "--raw-rgba", "--legend", "--depth-fog", "--z-depth-fade",
+        "--no-cell", "--fit-view", "--no-wrap", "--unwrap", "--raw-rgba", "--legend", "--depth-fog", "--z-depth-fade",
         "--iso-dual", "--no-iso-dual", "--iso-normalize-volume", "--no-iso-normalize-volume",
     }
 
@@ -1302,6 +1314,26 @@ def _parse_action_int(val: Any, field_name: str) -> int:
         raise ValueError(f"Action field {field_name!r} must be integer, got {val!r}.") from exc
 
 
+_ALLOWED_RAW_CLI_SUBCOMMANDS = frozenset({"render", "validate", "inspect", "look", "styles", "compose"})
+
+
+def _validate_raw_cli_argv(raw_argv: Any) -> list[str]:
+    if not isinstance(raw_argv, (list, tuple)) or not raw_argv:
+        raise ValueError("Action 'run_cli_raw' requires a non-empty 'argv' list.")
+    argv = [str(x) for x in raw_argv if str(x).strip()]
+    if not argv:
+        raise ValueError("Action 'run_cli_raw' requires a non-empty 'argv' list.")
+    sub = argv[0].strip().lower()
+    if sub not in _ALLOWED_RAW_CLI_SUBCOMMANDS:
+        raise ValueError(f"Disallowed CLI subcommand in run_cli_raw: {argv[0]!r}.")
+    for tok in argv[1:]:
+        tl = tok.strip().lower()
+        flag_name = tl.split("=", 1)[0]
+        if flag_name.startswith(("--bl", "--py")):
+            raise ValueError(f"Disallowed CLI flag in run_cli_raw: {tok!r}.")
+    return argv
+
+
 def validate_ai_actions_payload(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Validate all AI action payloads, numeric finiteness, and types before mutating UI state."""
     validated: list[dict[str, Any]] = []
@@ -1311,6 +1343,11 @@ def validate_ai_actions_payload(actions: list[dict[str, Any]]) -> list[dict[str,
         _assert_finite_json_tree(act, f"actions[{idx}]")
         kind = str(act.get("action") or act.get("type") or act.get("op") or "").strip().lower()
         if not kind:
+            continue
+        if kind == "run_cli_raw":
+            clean_act = dict(act)
+            clean_act["argv"] = _validate_raw_cli_argv(act.get("argv"))
+            validated.append(clean_act)
             continue
         if kind == "set_display":
             for nk in (
@@ -1590,6 +1627,8 @@ def parse_ai_response(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
                     if act_name.lower() == "cli":
                         actions.extend(translate_cli_to_actions(item.get("cmd") or item.get("args") or ""))
                         continue
+                    if act_name.lower() == "run_cli_raw":
+                        raise ValueError("Untrusted JSON response may not invoke run_cli_raw directly.")
                     clean = dict(item)
                     clean["action"] = act_name
                     actions.append(clean)
@@ -1608,7 +1647,7 @@ def parse_ai_response(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
 
     # Fallback: extract atmos / atmos CLI commands from markdown bash blocks or bare lines
     cli_cmds: list[str] = []
-    prefixes = ("atmos ", "atmos.exe ", "atmos-studio ", "atmos ", "atmos.exe ")
+    prefixes = ("atmos ", "atmos.exe ", "atmos-studio ")
     for m in re.finditer(r"```(?:bash|sh|shell|powershell)?\s*([\s\S]*?)```", cleaned, flags=re.IGNORECASE):
         blk = m.group(1).replace("\\\n", " ").replace("\\\r\n", " ")
         for line in blk.splitlines():
@@ -1748,6 +1787,12 @@ def _run_cancellable_subprocess(
     return subprocess.CompletedProcess(cmd, int(rc), out_buf[0], err_buf[0]), cancelled
 
 
+def _redact_err(msg: str) -> str:
+    from atmos_studio.core.config import _sanitize_report_text
+
+    return _sanitize_report_text(msg)
+
+
 def run_agent_turn(
     provider: AiProviderInfo,
     prompt: str,
@@ -1836,8 +1881,10 @@ def run_agent_turn(
                     return (
                         "",
                         [],
-                        f"Gemini HTTP {exc.code} on '{requested_model}': {err_txt} "
-                        "(Try switching models in the Model dropdown.)",
+                        _redact_err(
+                            f"Gemini HTTP {exc.code} on '{requested_model}': {err_txt} "
+                            "(Try switching models in the Model dropdown.)"
+                        ),
                     )
                 except (TimeoutError, urllib.error.URLError) as exc:
                     if isinstance(exc, TimeoutError) or isinstance(
@@ -1877,7 +1924,7 @@ def run_agent_turn(
             if _looks_like_auth_error(combined):
                 return "", [], "Not signed in to Gemini CLI. Click 'Free Key' or Sign In with Google."
             if proc.returncode != 0 and not (proc.stdout or "").strip():
-                return "", [], combined or f"Gemini exited with status {proc.returncode}"
+                return "", [], _redact_err(combined) or f"Gemini exited with status {proc.returncode}"
             reply, actions = parse_ai_response(proc.stdout or combined)
             return reply, actions, ""
 
@@ -1939,7 +1986,7 @@ def run_agent_turn(
                 if proc.returncode != 0 and not msg:
                     if _looks_like_auth_error(combined):
                         return "", [], "Not signed in to Codex CLI. Click 'Sign In' to log in with your ChatGPT account."
-                    return "", [], combined.strip() or f"Codex exited with status {proc.returncode}"
+                    return "", [], _redact_err(combined.strip()) or f"Codex exited with status {proc.returncode}"
                 if not msg:
                     msg = proc.stdout.strip() or combined.strip()
                 if _looks_like_auth_error(msg) and not msg.lstrip().startswith("{"):
@@ -1971,9 +2018,9 @@ def run_agent_turn(
             if _looks_like_auth_error(combined):
                 return "", [], "Not signed in to Claude CLI. Click 'Sign In' to run 'claude auth login' with your Claude Pro subscription."
             if ("hit your" in low_comb and "limit" in low_comb) or "out of usage credits" in low_comb:
-                return "", [], combined
+                return "", [], _redact_err(combined)
             if proc.returncode != 0 and not (proc.stdout or "").strip():
-                return "", [], combined or f"Claude exited with status {proc.returncode}"
+                return "", [], _redact_err(combined) or f"Claude exited with status {proc.returncode}"
             reply, actions = parse_ai_response(proc.stdout or combined)
             return reply, actions, ""
 
@@ -1981,4 +2028,4 @@ def run_agent_turn(
     except subprocess.TimeoutExpired:
         return "", [], f"{provider.label} timed out after {int(timeout_s)}s."
     except Exception as exc:
-        return "", [], str(exc)
+        return "", [], _redact_err(str(exc))

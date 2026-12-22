@@ -409,7 +409,7 @@ class CompareControllerMixin:
             changed = self._mirror_camera(
                 vp.scene, self._vp_scene, self._compare_right_base_target, self._compare_left_base_target
             )
-            self._preview_seq += 1
+            self._bump_preview_seq()
             self.viewport.clear_blender_preview()
             self._redraw_mirrored(self.viewport, geometry=changed)
             self._on_gl_camera_changed()

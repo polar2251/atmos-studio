@@ -228,10 +228,13 @@ def step_from_dict(data: Mapping[str, Any]) -> PipelineStep:
         layer_id = raw_layer.strip()
     else:
         layer_id = DEFAULT_LAYER_ID
+    raw_enabled = data.get("enabled", True)
+    if not isinstance(raw_enabled, bool):
+        raise ValueError(f"Pipeline step 'enabled' must be a boolean, got {raw_enabled!r}")
     return PipelineStep(
         id=str(data.get("id") or ""),
         kind=str(data.get("kind") or ""),
-        enabled=bool(data.get("enabled", True)),
+        enabled=raw_enabled,
         params=dict(params),
         layer=layer_id,
     )

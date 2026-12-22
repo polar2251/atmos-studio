@@ -678,6 +678,35 @@ class StateHistoryMixin:
             return
         self._history.push(self._capture_undo_state())
 
+    def _apply_camera_snapshot(self, cam: dict[str, Any]) -> None:
+        if self._vp_scene is None:
+            return
+        self._vp_scene.quat = tuple(float(v) for v in cam["quat"])  # type: ignore[assignment]
+        self._vp_scene.ortho_scale = float(cam["ortho_scale"])
+        self._vp_scene.target = np.asarray(cam["target"], dtype=np.float64)
+        if "camera_type" in cam:
+            self._vp_scene.camera_type = str(cam["camera_type"])
+        if "camera_lens" in cam:
+            self._vp_scene.camera_lens = float(cam["camera_lens"])
+        if "dof_fstop" in cam:
+            self._vp_scene.dof_fstop = cam["dof_fstop"]
+        if isinstance(cam.get("axes_pos"), (list, tuple)) and len(cam["axes_pos"]) == 2:
+            self._vp_scene.axes_pos = (float(cam["axes_pos"][0]), float(cam["axes_pos"][1]))
+        if isinstance(cam.get("legend_pos"), (list, tuple)) and len(cam["legend_pos"]) == 2:
+            self._vp_scene.legend_pos = (float(cam["legend_pos"][0]), float(cam["legend_pos"][1]))
+        if isinstance(cam.get("colorbar_pos"), (list, tuple)) and len(cam["colorbar_pos"]) == 2:
+            self._vp_scene.colorbar_pos = (float(cam["colorbar_pos"][0]), float(cam["colorbar_pos"][1]))
+        if isinstance(cam.get("camera_location"), list) and len(cam["camera_location"]) == 3:
+            self._vp_scene.camera_location = np.asarray(cam["camera_location"], dtype=np.float64)
+        elif cam.get("camera_type") != "PERSP":
+            self._vp_scene.camera_location = None
+        self._use_interactive_cam = True
+        if self._dof_focus_atoms:
+            self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
+        if hasattr(self, "_sync_camera_left_to_right"):
+            self._sync_camera_left_to_right()
+        self.viewport.update()
+
     def _apply_undo_state(self, snap: dict[str, Any]) -> None:
         self._restoring_history = True
         try:
@@ -749,146 +778,148 @@ class StateHistoryMixin:
             )
             for w in widgets:
                 w.blockSignals(True)
-            self.combo_style.setCurrentText(str(snap.get("style", "default")))
-            self.combo_texture.setCurrentText(str(snap.get("texture", "Studio")))
-            self.combo_atom_style.setCurrentText(str(snap.get("atom_style", "Van der Waals")))
-            self.combo_palette.setCurrentText(str(snap.get("palette", "jmol")))
-            self.combo_bonds.setCurrentText(str(snap.get("bonds", "none")))
-            self.combo_bond_color.setCurrentText(str(snap.get("bond_color", "style")))
-            self.slider_scale.setValue(int(snap.get("scale", 100)))
-            self.lbl_scale.setText(f"{self.slider_scale.value() / 100.0:.2f}×")
-            self.chk_show_atoms.setChecked(bool(snap.get("show_atoms", True)))
-            self.chk_show_cell.setChecked(bool(snap.get("show_cell", True)))
-            self.chk_show_axes.setChecked(bool(snap.get("show_axes", True)))
-            self.chk_cell_vectors.setChecked(bool(snap.get("show_cell_vectors", False)))
-            self.chk_polyhedra.setChecked(bool(snap.get("show_polyhedra", False)))
-            self.slider_poly_alpha.setValue(int(snap.get("poly_alpha", 36)))
-            self.lbl_poly_alpha.setText(f"{self.slider_poly_alpha.value()}%")
-            self.chk_scale_bar.setChecked(bool(snap.get("show_scale_bar", True)))
-            self.chk_hbonds.setChecked(bool(snap.get("show_hbonds", False)))
-            self.chk_labels.setChecked(bool(snap.get("show_labels", False)))
-            self.chk_show_legend.setChecked(bool(snap.get("show_legend", False)))
-            self.chk_depth_fog.setChecked(bool(snap.get("depth_fog", False)))
-            vec_txt = str(snap.get("vectors", "none"))
-            if self.combo_vectors.findText(vec_txt) < 0 and vec_txt:
-                self.combo_vectors.addItem(vec_txt)
-            self.combo_vectors.setCurrentText(vec_txt)
-            self._vector_exact_scale = snap.get("vector_exact_scale")
-            self._vector_exact_min_norm = snap.get("vector_exact_min_norm")
-            self._vector_exact_max_len = snap.get("vector_exact_max_len")
-            self._vector_exact_shaft_radius = snap.get("vector_exact_shaft_radius")
-            self._vector_exact_head_radius = snap.get("vector_exact_head_radius")
-            self._vector_exact_head_fraction = snap.get("vector_exact_head_fraction")
-            self.slider_vector_scale.setValue(int(snap.get("vector_scale", 100)))
-            sc_disp = (
-                float(self._vector_exact_scale)
-                if self._vector_exact_scale is not None
-                else (self.slider_vector_scale.value() / 100.0)
-            )
-            self.lbl_vector_scale.setText(self._format_vector_scale_label(sc_disp) if hasattr(self, "_format_vector_scale_label") else f"{sc_disp:.2f}×")
-            if hasattr(self, "combo_vector_norm"):
-                self.combo_vector_norm.setCurrentText(str(snap.get("vector_norm", "median")))
-            if hasattr(self, "combo_vector_anchor"):
-                self.combo_vector_anchor.setCurrentText(str(snap.get("vector_anchor", "tail")))
-            if hasattr(self, "spin_vector_min_norm"):
-                self.spin_vector_min_norm.setValue(float(snap.get("vector_min_norm", 0.001)))
-            if hasattr(self, "spin_vector_max_len"):
-                self.spin_vector_max_len.setValue(float(snap.get("vector_max_len", 3.5)))
-            if hasattr(self, "slider_vector_shaft_radius"):
-                sr = int(snap.get("vector_shaft_radius", 10))
-                self.slider_vector_shaft_radius.setValue(sr)
-                if self._vector_exact_shaft_radius is not None:
-                    self.lbl_vector_shaft_radius.setText(
-                        self._format_vector_radius_label(float(self._vector_exact_shaft_radius))
-                        if hasattr(self, "_format_vector_radius_label")
-                        else f"{float(self._vector_exact_shaft_radius):.2f} Å"
-                    )
+            try:
+                self.combo_style.setCurrentText(str(snap.get("style", "default")))
+                self.combo_texture.setCurrentText(str(snap.get("texture", "Studio")))
+                self.combo_atom_style.setCurrentText(str(snap.get("atom_style", "Van der Waals")))
+                self.combo_palette.setCurrentText(str(snap.get("palette", "jmol")))
+                self.combo_bonds.setCurrentText(str(snap.get("bonds", "none")))
+                self.combo_bond_color.setCurrentText(str(snap.get("bond_color", "style")))
+                self.slider_scale.setValue(int(snap.get("scale", 100)))
+                self.lbl_scale.setText(f"{self.slider_scale.value() / 100.0:.2f}×")
+                self.chk_show_atoms.setChecked(bool(snap.get("show_atoms", True)))
+                self.chk_show_cell.setChecked(bool(snap.get("show_cell", True)))
+                self.chk_show_axes.setChecked(bool(snap.get("show_axes", True)))
+                self.chk_cell_vectors.setChecked(bool(snap.get("show_cell_vectors", False)))
+                self.chk_polyhedra.setChecked(bool(snap.get("show_polyhedra", False)))
+                self.slider_poly_alpha.setValue(int(snap.get("poly_alpha", 36)))
+                self.lbl_poly_alpha.setText(f"{self.slider_poly_alpha.value()}%")
+                self.chk_scale_bar.setChecked(bool(snap.get("show_scale_bar", True)))
+                self.chk_hbonds.setChecked(bool(snap.get("show_hbonds", False)))
+                self.chk_labels.setChecked(bool(snap.get("show_labels", False)))
+                self.chk_show_legend.setChecked(bool(snap.get("show_legend", False)))
+                self.chk_depth_fog.setChecked(bool(snap.get("depth_fog", False)))
+                vec_txt = str(snap.get("vectors", "none"))
+                if self.combo_vectors.findText(vec_txt) < 0 and vec_txt:
+                    self.combo_vectors.addItem(vec_txt)
+                self.combo_vectors.setCurrentText(vec_txt)
+                self._vector_exact_scale = snap.get("vector_exact_scale")
+                self._vector_exact_min_norm = snap.get("vector_exact_min_norm")
+                self._vector_exact_max_len = snap.get("vector_exact_max_len")
+                self._vector_exact_shaft_radius = snap.get("vector_exact_shaft_radius")
+                self._vector_exact_head_radius = snap.get("vector_exact_head_radius")
+                self._vector_exact_head_fraction = snap.get("vector_exact_head_fraction")
+                self.slider_vector_scale.setValue(int(snap.get("vector_scale", 100)))
+                sc_disp = (
+                    float(self._vector_exact_scale)
+                    if self._vector_exact_scale is not None
+                    else (self.slider_vector_scale.value() / 100.0)
+                )
+                self.lbl_vector_scale.setText(self._format_vector_scale_label(sc_disp) if hasattr(self, "_format_vector_scale_label") else f"{sc_disp:.2f}×")
+                if hasattr(self, "combo_vector_norm"):
+                    self.combo_vector_norm.setCurrentText(str(snap.get("vector_norm", "median")))
+                if hasattr(self, "combo_vector_anchor"):
+                    self.combo_vector_anchor.setCurrentText(str(snap.get("vector_anchor", "tail")))
+                if hasattr(self, "spin_vector_min_norm"):
+                    self.spin_vector_min_norm.setValue(float(snap.get("vector_min_norm", 0.001)))
+                if hasattr(self, "spin_vector_max_len"):
+                    self.spin_vector_max_len.setValue(float(snap.get("vector_max_len", 3.5)))
+                if hasattr(self, "slider_vector_shaft_radius"):
+                    sr = int(snap.get("vector_shaft_radius", 10))
+                    self.slider_vector_shaft_radius.setValue(sr)
+                    if self._vector_exact_shaft_radius is not None:
+                        self.lbl_vector_shaft_radius.setText(
+                            self._format_vector_radius_label(float(self._vector_exact_shaft_radius))
+                            if hasattr(self, "_format_vector_radius_label")
+                            else f"{float(self._vector_exact_shaft_radius):.2f} Å"
+                        )
+                    else:
+                        self.lbl_vector_shaft_radius.setText("Auto")
+                if hasattr(self, "slider_vector_head_radius"):
+                    hr = int(snap.get("vector_head_radius", 20))
+                    self.slider_vector_head_radius.setValue(hr)
+                    if self._vector_exact_head_radius is not None:
+                        self.lbl_vector_head_radius.setText(
+                            self._format_vector_radius_label(float(self._vector_exact_head_radius))
+                            if hasattr(self, "_format_vector_radius_label")
+                            else f"{float(self._vector_exact_head_radius):.2f} Å"
+                        )
+                    else:
+                        self.lbl_vector_head_radius.setText("Auto")
+                if hasattr(self, "slider_vector_head_fraction"):
+                    hf = int(snap.get("vector_head_fraction", 28))
+                    self.slider_vector_head_fraction.setValue(hf)
+                    if self._vector_exact_head_fraction is not None:
+                        pct = float(self._vector_exact_head_fraction) * 100.0
+                        self.lbl_vector_head_fraction.setText(
+                            f"{int(round(pct))}%" if abs(pct - round(pct)) < 1e-4 else f"{pct:.3g}%"
+                        )
+                    else:
+                        self.lbl_vector_head_fraction.setText(f"{hf}%")
+                self._vector_custom_color = str(snap.get("vector_color", "") or "")
+                if hasattr(self, "_refresh_vector_color_btn"):
+                    self._refresh_vector_color_btn()
+                if hasattr(self, "combo_vector_colormap"):
+                    self.combo_vector_colormap.setCurrentText(str(snap.get("vector_colormap", "none")))
+                if hasattr(self, "edit_vector_vmin"):
+                    self.edit_vector_vmin.setText(str(snap.get("vector_vmin", "") or ""))
+                if hasattr(self, "edit_vector_vmax"):
+                    self.edit_vector_vmax.setText(str(snap.get("vector_vmax", "") or ""))
+                self.chk_z_depth_fade.setChecked(bool(snap.get("z_depth_fade", False)))
+                self.combo_slice_mode.setCurrentText(str(snap.get("slice_mode", "none")))
+                self.slider_slice_depth.setValue(int(snap.get("slice_depth", 100)))
+                self.lbl_slice_depth.setText(f"{self.slider_slice_depth.value()}%")
+                if isinstance(snap.get("color_by"), dict):
+                    self._set_color_by_state(snap["color_by"])
                 else:
-                    self.lbl_vector_shaft_radius.setText("Auto")
-            if hasattr(self, "slider_vector_head_radius"):
-                hr = int(snap.get("vector_head_radius", 20))
-                self.slider_vector_head_radius.setValue(hr)
-                if self._vector_exact_head_radius is not None:
-                    self.lbl_vector_head_radius.setText(
-                        self._format_vector_radius_label(float(self._vector_exact_head_radius))
-                        if hasattr(self, "_format_vector_radius_label")
-                        else f"{float(self._vector_exact_head_radius):.2f} Å"
-                    )
+                    self._apply_legacy_z_colormap(str(snap.get("z_colormap", "none")))
+                rp_val = str(snap.get("resolution_preset", "")).strip()
+                if rp_val and self.combo_resolution.findText(rp_val) >= 0:
+                    self.combo_resolution.setCurrentText(rp_val)
+                res_vals = snap.get("resolution")
+                if isinstance(res_vals, list) and len(res_vals) == 3:
+                    self._res_w = max(16, int(res_vals[0]))
+                    self._res_h = max(16, int(res_vals[1]))
+                    self._target_dpi = max(72, int(res_vals[2]))
+                if "samples" in snap:
+                    self.spin_samples.setValue(max(1, min(512, int(snap["samples"]))))
+                bd_val = snap.get("backdrop")
+                if isinstance(bd_val, str) and self.combo_backdrop.findText(bd_val) >= 0:
+                    if bd_val != "Custom Image..." or self._custom_bg_pil is not None:
+                        self.combo_backdrop.setCurrentText(bd_val)
+                    else:
+                        self.combo_backdrop.setCurrentText("Dark")
                 else:
-                    self.lbl_vector_head_radius.setText("Auto")
-            if hasattr(self, "slider_vector_head_fraction"):
-                hf = int(snap.get("vector_head_fraction", 28))
-                self.slider_vector_head_fraction.setValue(hf)
-                if self._vector_exact_head_fraction is not None:
-                    pct = float(self._vector_exact_head_fraction) * 100.0
-                    self.lbl_vector_head_fraction.setText(
-                        f"{int(round(pct))}%" if abs(pct - round(pct)) < 1e-4 else f"{pct:.3g}%"
-                    )
-                else:
-                    self.lbl_vector_head_fraction.setText(f"{hf}%")
-            self._vector_custom_color = str(snap.get("vector_color", "") or "")
-            if hasattr(self, "_refresh_vector_color_btn"):
-                self._refresh_vector_color_btn()
-            if hasattr(self, "combo_vector_colormap"):
-                self.combo_vector_colormap.setCurrentText(str(snap.get("vector_colormap", "none")))
-            if hasattr(self, "edit_vector_vmin"):
-                self.edit_vector_vmin.setText(str(snap.get("vector_vmin", "") or ""))
-            if hasattr(self, "edit_vector_vmax"):
-                self.edit_vector_vmax.setText(str(snap.get("vector_vmax", "") or ""))
-            self.chk_z_depth_fade.setChecked(bool(snap.get("z_depth_fade", False)))
-            self.combo_slice_mode.setCurrentText(str(snap.get("slice_mode", "none")))
-            self.slider_slice_depth.setValue(int(snap.get("slice_depth", 100)))
-            self.lbl_slice_depth.setText(f"{self.slider_slice_depth.value()}%")
-            if isinstance(snap.get("color_by"), dict):
-                self._set_color_by_state(snap["color_by"])
-            else:
-                self._apply_legacy_z_colormap(str(snap.get("z_colormap", "none")))
-            rp_val = str(snap.get("resolution_preset", "")).strip()
-            if rp_val and self.combo_resolution.findText(rp_val) >= 0:
-                self.combo_resolution.setCurrentText(rp_val)
-            res_vals = snap.get("resolution")
-            if isinstance(res_vals, list) and len(res_vals) == 3:
-                self._res_w = max(16, int(res_vals[0]))
-                self._res_h = max(16, int(res_vals[1]))
-                self._target_dpi = max(72, int(res_vals[2]))
-            if "samples" in snap:
-                self.spin_samples.setValue(max(1, min(512, int(snap["samples"]))))
-            bd_val = snap.get("backdrop")
-            if isinstance(bd_val, str) and self.combo_backdrop.findText(bd_val) >= 0:
-                if bd_val != "Custom Image..." or self._custom_bg_pil is not None:
-                    self.combo_backdrop.setCurrentText(bd_val)
-                else:
-                    self.combo_backdrop.setCurrentText("Dark")
-            else:
-                self.combo_backdrop.setCurrentText("Dark" if snap.get("dark", True) else "White")
-            self._user_backdrop_choice = self.combo_backdrop.currentText()
-            sb_val = snap.get("save_bg")
-            if isinstance(sb_val, str) and sb_val:
-                if self.combo_save_bg.findText(sb_val) < 0 and sb_val.startswith("#") and len(sb_val) == 7:
-                    self.combo_save_bg.addItem(sb_val.upper())
-                if self.combo_save_bg.findText(sb_val) >= 0:
-                    self.combo_save_bg.setCurrentText(sb_val)
-            self.welcome_widget.set_backdrop_mode(self.backdrop_mode)
-            self.viewport.set_backdrop_mode(self.backdrop_mode)
-            if hasattr(self, "_sync_compare_backdrop"):
-                self._sync_compare_backdrop(self.backdrop_mode)
-            self._sync_backdrop_dots()
-            self._sync_save_bg_menu_checks()
-            self.slider_opacity.setValue(int(snap.get("opacity", 30)))
-            self.lbl_opacity.setText(f"{self.slider_opacity.value()}%")
-            self.chk_fade_selected.setChecked(bool(snap.get("fade_selected", False)))
-            self.chk_fade_unselected.setChecked(bool(snap.get("fade_unselected", False)))
-            self.chk_selection_outline.setChecked(bool(snap.get("show_selection_outline", True)))
-            self.slider_light_power.setValue(int(snap.get("light_power", 100)))
-            self.lbl_light_power.setText(f"{self.slider_light_power.value() / 100.0:.1f}×")
-            self.slider_light_halo.setValue(int(snap.get("light_halo", 100)))
-            self.lbl_light_halo.setText(f"{self.slider_light_halo.value()}%")
-            self.chk_dof.setChecked(bool(snap.get("dof_enabled", False)))
-            self.slider_dof_focus.setValue(int(snap.get("dof_focus_slider", 0)))
-            self.slider_dof_blur.setValue(int(snap.get("dof_blur_slider", 60)))
-            self.lbl_dof_blur.setText(f"{self.slider_dof_blur.value()}%")
-            for w in widgets:
-                w.blockSignals(False)
+                    self.combo_backdrop.setCurrentText("Dark" if snap.get("dark", True) else "White")
+                self._user_backdrop_choice = self.combo_backdrop.currentText()
+                sb_val = snap.get("save_bg")
+                if isinstance(sb_val, str) and sb_val:
+                    if self.combo_save_bg.findText(sb_val) < 0 and sb_val.startswith("#") and len(sb_val) == 7:
+                        self.combo_save_bg.addItem(sb_val.upper())
+                    if self.combo_save_bg.findText(sb_val) >= 0:
+                        self.combo_save_bg.setCurrentText(sb_val)
+                self.welcome_widget.set_backdrop_mode(self.backdrop_mode)
+                self.viewport.set_backdrop_mode(self.backdrop_mode)
+                if hasattr(self, "_sync_compare_backdrop"):
+                    self._sync_compare_backdrop(self.backdrop_mode)
+                self._sync_backdrop_dots()
+                self._sync_save_bg_menu_checks()
+                self.slider_opacity.setValue(int(snap.get("opacity", 30)))
+                self.lbl_opacity.setText(f"{self.slider_opacity.value()}%")
+                self.chk_fade_selected.setChecked(bool(snap.get("fade_selected", False)))
+                self.chk_fade_unselected.setChecked(bool(snap.get("fade_unselected", False)))
+                self.chk_selection_outline.setChecked(bool(snap.get("show_selection_outline", True)))
+                self.slider_light_power.setValue(int(snap.get("light_power", 100)))
+                self.lbl_light_power.setText(f"{self.slider_light_power.value() / 100.0:.1f}×")
+                self.slider_light_halo.setValue(int(snap.get("light_halo", 100)))
+                self.lbl_light_halo.setText(f"{self.slider_light_halo.value()}%")
+                self.chk_dof.setChecked(bool(snap.get("dof_enabled", False)))
+                self.slider_dof_focus.setValue(int(snap.get("dof_focus_slider", 0)))
+                self.slider_dof_blur.setValue(int(snap.get("dof_blur_slider", 60)))
+                self.lbl_dof_blur.setText(f"{self.slider_dof_blur.value()}%")
+            finally:
+                for w in widgets:
+                    w.blockSignals(False)
             if hasattr(self, "_sync_fade_segment_ui"):
                 self._sync_fade_segment_ui()
             if hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
@@ -1065,44 +1096,31 @@ class StateHistoryMixin:
                     boundary_changed = True
             if hasattr(self, "_sync_layer_enabled_from_doc"):
                 self._sync_layer_enabled_from_doc()
+            def _restore_camera_and_overlays() -> None:
+                cam = snap.get("camera")
+                if isinstance(cam, dict):
+                    self._apply_camera_snapshot(cam)
+
             if edits_changed:
+                self._pending_history_camera = None
                 # Synchronous re-expansion of the edited unit; it also picks up restored boundary/pipeline state
                 self._skip_history_clear_on_next_inspect = True
                 self._refresh_after_edit(from_history=True)
             elif boundary_changed and hasattr(self, "_schedule_inspect"):
                 self._skip_history_clear_on_next_inspect = True
+                cam_snap = snap.get("camera")
+                self._pending_history_camera = copy.deepcopy(cam_snap) if isinstance(cam_snap, dict) else None
+                _restore_camera_and_overlays()
                 if hasattr(self, "_sync_collapsible_badges"):
                     self._sync_collapsible_badges()
                 self._schedule_inspect()
                 return
             else:
+                self._pending_history_camera = None
                 self._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
             if hasattr(self, "_sync_collapsible_badges"):
                 self._sync_collapsible_badges()
-            cam = snap.get("camera")
-            if isinstance(cam, dict) and self._vp_scene is not None:
-                self._vp_scene.quat = tuple(float(v) for v in cam["quat"])  # type: ignore[assignment]
-                self._vp_scene.ortho_scale = float(cam["ortho_scale"])
-                self._vp_scene.target = np.asarray(cam["target"], dtype=np.float64)
-                if "camera_type" in cam:
-                    self._vp_scene.camera_type = str(cam["camera_type"])
-                if "camera_lens" in cam:
-                    self._vp_scene.camera_lens = float(cam["camera_lens"])
-                if "dof_fstop" in cam:
-                    self._vp_scene.dof_fstop = cam["dof_fstop"]
-                if isinstance(cam.get("axes_pos"), (list, tuple)) and len(cam["axes_pos"]) == 2:
-                    self._vp_scene.axes_pos = (float(cam["axes_pos"][0]), float(cam["axes_pos"][1]))
-                if isinstance(cam.get("legend_pos"), (list, tuple)) and len(cam["legend_pos"]) == 2:
-                    self._vp_scene.legend_pos = (float(cam["legend_pos"][0]), float(cam["legend_pos"][1]))
-                if isinstance(cam.get("camera_location"), list) and len(cam["camera_location"]) == 3:
-                    self._vp_scene.camera_location = np.asarray(cam["camera_location"], dtype=np.float64)
-                elif cam.get("camera_type") != "PERSP":
-                    self._vp_scene.camera_location = None
-                self._use_interactive_cam = True
-                if self._dof_focus_atoms:
-                    self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
-                if hasattr(self, "_sync_camera_left_to_right"):
-                    self._sync_camera_left_to_right()
+            _restore_camera_and_overlays()
             self._sync_selection_and_alphas(trigger_blender=True, sync_list=False)
         finally:
             self._restoring_history = False

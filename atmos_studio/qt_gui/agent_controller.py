@@ -2365,7 +2365,12 @@ class AgentControllerMixin:
                     return applied + 1
 
                 if kind == "run_cli_raw":
-                    argv = [str(x) for x in (act.get("argv") or []) if str(x).strip()]
+                    try:
+                        checked = validate_ai_actions_payload([act])
+                    except ValueError as exc:
+                        self._bridge.render_log.emit(f"Blocked unsafe CLI action: {exc}")
+                        continue
+                    argv = [str(x) for x in (checked[0].get("argv") or []) if str(x).strip()] if checked else []
                     if argv:
                         pending_raw_cli.append(argv)
                         applied += 1
@@ -2818,7 +2823,7 @@ class AgentControllerMixin:
                         if isinstance(act.get(sub_k), dict):
                             dst_sub = elem_ov.setdefault(sub_k, {})
                             for k2, v2 in act[sub_k].items():
-                                dst_sub[str(k2)] = v2 if isinstance(k2, str) and isinstance(v2, (str, int, float)) else v2
+                                dst_sub[str(k2)] = v2
                     need_rebuild = True
                     applied += 1
 

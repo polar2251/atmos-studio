@@ -750,7 +750,7 @@ class TestInspectMaceModel(_TempDirCase):
         modules = {"mace": SimpleNamespace(), "torch": SimpleNamespace(load=load)}
         with mock.patch.object(rw, "_require", side_effect=lambda module, *a: modules[module]):
             reply = rw._cmd_inspect_mace_model({"path": str(path)})
-        self.assertEqual(loads, [{"file": str(path.resolve()), "map_location": "cpu", "weights_only": False}])
+        self.assertEqual(loads, [{"file": str(path.resolve()), "map_location": "cpu", "weights_only": True}])
         return path, reply
 
     def test_single_head(self) -> None:
@@ -792,16 +792,21 @@ class TestInspectMaceModel(_TempDirCase):
         self.use_script(_launcher(self.tmp, extra_path=str(site)))
         path = self.tmp / "ft.model"
         path.write_text(json.dumps({"heads": ["pt_head", "pbe"], "z": [1, 6, 8, 16], "r_max": 5.5, "dtype": "float32"}), encoding="utf-8")
-        info = rw.inspect_mace_model(path)
+        info = rw.inspect_mace_model(path, trust_checkpoint=True)
         self.assertIsInstance(info, rw.MaceModelInfo)
         self.assertEqual(info.path, str(path.resolve()))
         self.assertEqual((info.heads, info.default_head, info.dtype, info.r_max), (("pt_head", "pbe"), "pbe", "float32", 5.5))
         self.assertEqual(info.elements, ("H", "C", "O", "S"))
         self.assertEqual(info.size, path.stat().st_size)
+        with self.assertRaises(RelaxWorkerError) as untrusted:
+            rw.inspect_mace_model(path, trust_checkpoint=False)
+        self.assertEqual(untrusted.exception.error_kind, "invalid_input")
+        self.assertIn("trust_checkpoint", str(untrusted.exception))
 
 
 _FAKE_TORCH = '''
 import json
+import pickle
 
 
 class _Param:
@@ -821,7 +826,9 @@ class _Model:
 
 
 def load(path, map_location=None, weights_only=True):
-    assert map_location == "cpu" and weights_only is False, (map_location, weights_only)
+    assert map_location == "cpu", map_location
+    if weights_only:
+        raise pickle.UnpicklingError("simulated legacy pickle checkpoint")
     with open(path, encoding="utf-8") as fh:
         return _Model(json.load(fh))
 '''

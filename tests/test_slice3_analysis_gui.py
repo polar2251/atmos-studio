@@ -79,7 +79,6 @@ class TestSlice3AnalysisGui(unittest.TestCase):
     def test_rdf_cn_acna_replicated_boundary_brushing_and_exports(self) -> None:
         win = self.win
         self._load(CU_BULK)
-        win.apply_inspector_preset("md_trajectory", persist=False)
         win.reveal_module("analysis_plots")
         self.app.processEvents()
         self.assertTrue(win.is_module_visible("analysis_plots"))
@@ -216,7 +215,6 @@ class TestSlice3AnalysisGui(unittest.TestCase):
         f1.write_text("2\n\nO 0 0 0\nH 0.96 0 0\n", encoding="utf-8")
         f2.write_text("2\n\nO 0 0 0\nH 1.16 0 0\n", encoding="utf-8")
         self._load(f1)
-        win.apply_inspector_preset("md_trajectory", persist=False)
         win.reveal_module("analysis_plots")
 
         # Create a plot on Tab 0, then open f2 in Tab 1 -> old plot MUST be cleared (#5)
@@ -249,7 +247,6 @@ class TestSlice3AnalysisGui(unittest.TestCase):
     def test_detached_plot_window_popout_brushing_and_cleanup(self) -> None:
         win = self.win
         self._load(CU_BULK)
-        win.apply_inspector_preset("md_trajectory", persist=False)
         win.reveal_module("analysis_plots")
         self.app.processEvents()
 

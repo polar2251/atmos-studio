@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import copy
 import glob
 import json
 import math
@@ -906,7 +905,6 @@ def cmd_render(args: argparse.Namespace) -> int:
                     payload_dirty = True
             if atom_mat_specs:
                 from atmos_studio.elements import bake_material_finish_names
-                from atmos_studio.finishes import FINISH_KEYS, normalize_finish_key
 
                 by_el, by_idx = parse_atom_spec_assignments(atom_mat_specs, num_atoms=n_at)
                 if by_el:
@@ -3151,7 +3149,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="atmos", description="ATMOS — Publication atomic & crystal structure studio CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_ren = sub.add_parser("render", help="Convert structure and render headlessly in Blender")
+    p_ren = sub.add_parser("render", allow_abbrev=False, help="Convert structure and render headlessly in Blender")
     p_ren.add_argument("input", type=Path, help="Input structure file, neutral JSON or .atmos.json project")
     p_ren.add_argument(
         "--style",
@@ -3171,7 +3169,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--out", "-o", type=Path, default=None, help="Output PNG path")
     p_ren.add_argument("--save-blend", type=Path, default=None, help="Save Blender .blend scene")
     p_ren.add_argument("--replicate", nargs=3, type=float, default=[1.0, 1.0, 1.0], metavar=("NX", "NY", "NZ"), help="Supercell repeat along a, b, c (supports decimals, e.g. 1.5 1.5 1)")
-    p_ren.add_argument("--boundary", nargs=6, type=float, default=None, metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"), help="VESTA-style fractional periodic boundary along a, b, c")
+    p_ren.add_argument("--boundary", nargs=6, type=float, default=None, metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"), help="Fractional periodic boundary limits along a, b, c")
     p_ren.add_argument("--crop-z", default=None, help="auto or bot,top margin in Angstrom")
     p_ren.add_argument(
         "--resolution",

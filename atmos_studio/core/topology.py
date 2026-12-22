@@ -13,6 +13,7 @@ same per-pair ``(min, max)`` distance window from :meth:`BondRules.pair_range`.
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
@@ -200,7 +201,14 @@ def _neighbor_lists_from_matrices(
                 else:
                     face_area = float(np.linalg.norm(np.cross(c_arr[(ax + 1) % 3], c_arr[(ax + 2) % 3])))
                     height = vol / max(face_area, 1e-9)
-                    n_img = min(3, max(1, int(math.ceil((max_cut + 1e-6) / max(height, 1e-6)))))
+                    raw_n_img = max(1, int(math.ceil((max_cut + 1e-6) / max(height, 1e-6))))
+                    if raw_n_img > 6:
+                        warnings.warn(
+                            f"Periodic bond image count clamped from {raw_n_img} to 6 along axis {ax} (cell height {height:.3f} Å, cutoff {max_cut:.3f} Å).",
+                            RuntimeWarning,
+                            stacklevel=2,
+                        )
+                    n_img = min(6, raw_n_img)
                     ranges.append(tuple(range(-n_img, n_img + 1)))
             shift_tuples = [(sx, sy, sz) for sx in ranges[0] for sy in ranges[1] for sz in ranges[2]]
             shifts = [sx * c_arr[0] + sy * c_arr[1] + sz * c_arr[2] for sx, sy, sz in shift_tuples]

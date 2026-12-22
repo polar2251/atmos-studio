@@ -81,6 +81,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "path": {"type": "string"},
                 "check": {"type": "boolean", "default": True},
                 "replicate": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                "boundary": {"type": "array", "items": {"type": "number"}, "minItems": 6, "maxItems": 6},
                 "index": {"type": "integer", "default": -1},
                 "include_selection": {"type": "boolean", "default": False},
                 "include_semantics": {"type": "boolean", "default": False},
@@ -793,8 +794,6 @@ def _patch_project(
     return [{"type": "text", "text": json.dumps(summary, separators=(",", ":"))}]
 
 
-import re
-
 _RE_ELEMENT = re.compile(r"^[A-Z][a-z]?$")
 _RE_INDEX_SPEC = re.compile(r"^\d+,\d+")
 _MAX_RPC_BYTES = 32 * 1024 * 1024  # 32 MB safety cap
@@ -886,7 +885,7 @@ def _tool_atmos_render(args: dict[str, Any]) -> list[dict[str, Any]]:
             cmd += ["--focus-element"] + clean_els
 
     t0 = time.perf_counter()
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()[-800:]
