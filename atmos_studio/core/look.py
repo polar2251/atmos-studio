@@ -743,6 +743,7 @@ def run_look(
         "size": [size_clamped, size_clamped],
         "elapsed_ms": elapsed_ms,
         "system_class": sys_class,
+        "pbc": [bool(x) for x in (neutral.get("pbc") or [False, False, False])[:3]],
         "recommended_render_cmd": " ".join(rec_parts),
     }
     if saved_style_str:

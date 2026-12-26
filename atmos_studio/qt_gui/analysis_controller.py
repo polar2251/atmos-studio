@@ -577,7 +577,7 @@ class AnalysisControllerMixin:
                 title=f"RDF g(r) · {pair_lbl}",
                 subtitle=res.summary,
                 x_label="Distance r (Å)",
-                y_label="g(r)" if res.periodic else "Pairs / atom",
+                y_label="g(r)",
                 series=(PlotSeries(label="g(r)", x=res.r, y=res.g_r, color=SERIES_COLORS[0]),),
                 csv_header=("r_A", "g_r", "coord_r"),
                 csv_rows=tuple((f"{rv:.6f}", f"{gv:.6f}", f"{cv:.6f}") for rv, gv, cv in zip(res.r, res.g_r, res.coord_r)),
@@ -586,6 +586,20 @@ class AnalysisControllerMixin:
             self._set_analysis_status(res.summary)
             return res
 
+        frames_all = self._analysis_frames()
+        n_traj = len(frames_all)
+        if n_traj > 1:
+            max_rdf_frames = 64
+            step = max(1, (n_traj + max_rdf_frames - 1) // max_rdf_frames)
+            sampled_frames = [self._snapshot_struct_for_worker(frames_all[i]) for i in range(0, n_traj, step)]
+            return self._run_analysis_task(
+                "RDF",
+                lambda: compute_rdf(frames=sampled_frames, r_max=r_max, n_bins=n_bins, pair=pair or None),
+                _finish,
+                async_run=async_run,
+                work_atoms=len(unit.get("symbols") or ()),
+                work_frames=len(sampled_frames),
+            )
         unit_snap = self._snapshot_struct_for_worker(unit)
         return self._run_analysis_task(
             "RDF",

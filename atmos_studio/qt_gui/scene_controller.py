@@ -3588,21 +3588,35 @@ class SceneControllerMixin:
                 w.blockSignals(False)
         self._refresh_iso_ui_controls()
 
-    def _load_volumetric_grid_into_state(self, path_str: str, *, enable_by_default: bool = True) -> bool:
+    def _load_volumetric_grid_into_state(
+        self,
+        path_str: str,
+        *,
+        enable_by_default: bool = True,
+        preloaded_grid: Any = None,
+    ) -> bool:
         p = Path(path_str).expanduser()
-        if not p.is_file():
+        if preloaded_grid is None and not p.is_file():
             self._flash_status(f"Volumetric grid not found: {p.name}", 3200)
             return False
-        ck = (str(p.resolve()), str(p.stat().st_mtime_ns))
-        grid = self._volumetric_grid_cache.get(ck)
-        if grid is None:
-            grid = load_volumetric_grid(p)
-            self._volumetric_grid_cache[ck] = grid
-            while len(self._volumetric_grid_cache) > 6:
-                self._volumetric_grid_cache.pop(next(iter(self._volumetric_grid_cache)))
+        if preloaded_grid is not None:
+            grid = preloaded_grid
+            if p.is_file():
+                ck = (str(p.resolve()), str(p.stat().st_mtime_ns))
+                self._volumetric_grid_cache[ck] = grid
+                while len(self._volumetric_grid_cache) > 6:
+                    self._volumetric_grid_cache.pop(next(iter(self._volumetric_grid_cache)))
         else:
-            self._volumetric_grid_cache.pop(ck, None)
-            self._volumetric_grid_cache[ck] = grid
+            ck = (str(p.resolve()), str(p.stat().st_mtime_ns))
+            grid = self._volumetric_grid_cache.get(ck)
+            if grid is None:
+                grid = load_volumetric_grid(p)
+                self._volumetric_grid_cache[ck] = grid
+                while len(self._volumetric_grid_cache) > 6:
+                    self._volumetric_grid_cache.pop(next(iter(self._volumetric_grid_cache)))
+            else:
+                self._volumetric_grid_cache.pop(ck, None)
+                self._volumetric_grid_cache[ck] = grid
         self._volumetric_grid = grid
         self._iso_file_path = str(p)
         if hasattr(self, "combo_iso_source"):

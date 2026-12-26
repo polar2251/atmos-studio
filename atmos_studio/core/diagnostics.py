@@ -8,6 +8,7 @@ and automated 2x2 contact-sheet overlays.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 import math
 from typing import Any
 
@@ -77,19 +78,34 @@ def _compute_axis_vacuum_gaps(
     cell: np.ndarray | None,
     has_valid_cell: bool,
     heights: np.ndarray,
+    pbc: Sequence[bool] | None = None,
 ) -> list[dict[str, Any]]:
-    """Compute exact periodic gap along each lattice axis (normal height projection)."""
+    """Compute periodic gap along periodic lattice axes (open-boundary span when non-periodic)."""
     if not has_valid_cell or cell is None or len(pos) == 0:
         return []
+    pbc_t = tuple(bool(pbc[ax]) if (pbc is not None and ax < len(pbc)) else True for ax in range(3))
     inv_cell = np.linalg.inv(cell)
-    frac = np.mod(pos @ inv_cell, 1.0)
+    frac_raw = pos @ inv_cell
     out: list[dict[str, Any]] = []
     for axis in range(3):
         h_k = float(heights[axis])
         if h_k <= 1e-6:
-            out.append({"axis": axis, "height_A": 0.0, "gap_A": 0.0, "gap_frac": 0.0, "is_vacuum": False})
+            out.append({"axis": axis, "height_A": 0.0, "gap_A": 0.0, "gap_frac": 0.0, "periodic": pbc_t[axis], "is_vacuum": False})
             continue
-        f_sorted = np.sort(frac[:, axis])
+        if not pbc_t[axis]:
+            # Non-periodic axis has no periodic wrap-around vacuum gap; report internal slab status without wrapping
+            out.append(
+                {
+                    "axis": axis,
+                    "height_A": round(h_k, 3),
+                    "gap_A": 0.0,
+                    "gap_frac": 0.0,
+                    "periodic": False,
+                    "is_vacuum": False,
+                }
+            )
+            continue
+        f_sorted = np.sort(np.mod(frac_raw[:, axis], 1.0))
         if len(f_sorted) == 1:
             max_df = 1.0
             gap_lo = float(f_sorted[0])
@@ -111,6 +127,7 @@ def _compute_axis_vacuum_gaps(
                 "gap_A": round(gap_a, 3),
                 "gap_frac": round(max_df, 4),
                 "gap_frac_bounds": [round(gap_lo, 4), round(gap_hi, 4)],
+                "periodic": True,
                 "is_vacuum": bool(is_vac),
             }
         )
@@ -153,13 +170,17 @@ def classify_system(
             return "oxide_crystal"
         return "molecule"
 
-    gaps = _axis_gaps if _axis_gaps is not None else _compute_axis_vacuum_gaps(pos[:n], cell, has_valid_cell, heights)
-    vac_axes = [g["axis"] for g in gaps if g.get("is_vacuum")]
+    gaps = _axis_gaps if _axis_gaps is not None else _compute_axis_vacuum_gaps(pos[:n], cell, has_valid_cell, heights, pbc=pbc)
+    open_axes = [
+        ax
+        for ax in range(3)
+        if any(g.get("axis") == ax and g.get("is_vacuum") for g in gaps) or not bool(pbc[ax])
+    ]
 
-    if len(vac_axes) == 3:
+    if len(open_axes) == 3:
         return "molecule"
 
-    if len(vac_axes) == 1:
+    if len(open_axes) == 1:
         # 2D slab or 2D sheet (e.g., Pt(111)+CO, Cu(111), MoS2 monolayer, CoN4-graphene)
         if metals and nonmetals and len(metals) >= 8 and len(nonmetals) < len(metals) * 0.5:
             return "slab_adsorbate"
@@ -463,28 +484,34 @@ def diagnose_structure(
             "geometry": {},
         }
 
-    axis_gaps = _compute_axis_vacuum_gaps(pos, cell, has_valid_cell, heights)
+    axis_gaps = _compute_axis_vacuum_gaps(pos, cell, has_valid_cell, heights, pbc=pbc)
     sys_class = classify_system(neutral, _axis_gaps=axis_gaps)
     vac_axes = [g["axis"] for g in axis_gaps if g.get("is_vacuum")]
 
-    # 3. Vacuum thickness check (for 2D periodic slabs: exactly 1 vacuum axis with PBC enabled)
+    # 3. Vacuum thickness check (strictly for 2D periodic slabs with PBC enabled on the vacuum axis)
     vacuum_info: dict[str, Any] | None = None
     if len(vac_axes) == 1:
         vac_ax0 = vac_axes[0]
         g_vac = axis_gaps[vac_ax0]
         axis_name = ("a", "b", "c")[vac_ax0]
-        vacuum_info = {"axis": axis_name, "gap_A": g_vac["gap_A"], "height_A": g_vac["height_A"]}
-        if bool(pbc[vac_ax0]) and float(g_vac["gap_A"]) < float(min_vacuum_a):
-            _add_issue(
-                "VACUUM_THIN",
-                "warn",
-                [],
-                float(g_vac["gap_A"]),
-                "A",
-                float(min_vacuum_a),
-                f"Increase {axis_name}-axis vacuum from {g_vac['gap_A']:.2f} A to >= {min_vacuum_a:.1f} A.",
-                axis=axis_name,
-            )
+        if bool(pbc[vac_ax0]):
+            vacuum_info = {
+                "axis": axis_name,
+                "gap_A": g_vac["gap_A"],
+                "height_A": g_vac["height_A"],
+                "periodic": True,
+            }
+            if float(g_vac["gap_A"]) < float(min_vacuum_a):
+                _add_issue(
+                    "VACUUM_THIN",
+                    "warn",
+                    [],
+                    float(g_vac["gap_A"]),
+                    "A",
+                    float(min_vacuum_a),
+                    f"Increase {axis_name}-axis vacuum from {g_vac['gap_A']:.2f} A to >= {min_vacuum_a:.1f} A.",
+                    axis=axis_name,
+                )
 
     # 4. Pairwise PBC checks: CLASH, FLOATING_ATOM, WRAP_SPLIT
     r_cov = _covalent_radii_array(symbols)
@@ -616,7 +643,8 @@ def diagnose_structure(
     if sys_class == "slab_adsorbate":
         metal_idx = [i for i in range(n) if symbols[i] in METAL_ELEMENTS]
         nonmetal_idx = [i for i in range(n) if symbols[i] not in METAL_ELEMENTS]
-        vac_ax = vac_axes[0] if vac_axes else 2
+        non_pbc_axes = [ax for ax in range(3) if has_valid_cell and not bool(pbc[ax])]
+        vac_ax = vac_axes[0] if vac_axes else (non_pbc_axes[0] if len(non_pbc_axes) == 1 else 2)
         if has_valid_cell and cell is not None:
             normal = np.cross(cell[(vac_ax + 1) % 3], cell[(vac_ax + 2) % 3])
             n_norm = float(np.linalg.norm(normal))

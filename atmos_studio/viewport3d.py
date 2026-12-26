@@ -34,7 +34,7 @@ from atmos_studio.core.schema import (
     validate_view_dict,
 )
 from atmos_studio.core.color_by import format_colorbar_tick
-from atmos_studio.core.topology import BondRules
+from atmos_studio.core.topology import ANIONS, BondRules
 from atmos_studio.core.vectors import (
     _COLORMAP_STOPS,
     DEFAULT_MAGMOM_COLOR,
@@ -5252,9 +5252,10 @@ def find_coordination_polyhedra(
         all_lig_syms = [str(symbols[k]) for k in lig_idx] * len(shifts)
         lig_elems = sorted(set(all_lig_syms))
         lig_el_id = np.asarray([lig_elems.index(s) for s in all_lig_syms], dtype=np.int32)
+        has_anions = any(str(el) in ANIONS for el in symbols)
         pair_windows = {}
         for c_sym in sorted({str(symbols[i]) for i in center_indices}):
-            rng = [bond_rules.pair_range(c_sym, le) for le in lig_elems]
+            rng = [bond_rules.pair_range(c_sym, le, has_anions=has_anions) for le in lig_elems]
             lo_e = np.asarray([r[0] for r in rng], dtype=np.float64)
             hi_e = np.asarray([r[1] for r in rng], dtype=np.float64)
             pair_windows[c_sym] = (lo_e[lig_el_id], hi_e[lig_el_id])

@@ -465,8 +465,10 @@ def _pack_builtin_pbc(
             return bool(float(np.einsum("ijk,ijk->ij", diff, diff).min()) < tol2)
         if len(basis) > 0:
             frac_b = np.einsum("ijk,kl->ijl", diff, b_pinv)
-            f_wrap = frac_b - np.round(frac_b)
-            cart_wrap = np.einsum("ijl,lk->ijk", f_wrap, basis)
+            shift_int = np.round(frac_b)
+            f_wrap = frac_b - shift_int
+            # Subtract only periodic lattice shifts so non-periodic perpendicular Δz stays intact
+            cart_wrap = diff - np.einsum("ijl,lk->ijk", shift_int, basis)
             d2 = np.einsum("ijk,ijk->ij", cart_wrap, cart_wrap)
             if float(d2.min()) < tol2:
                 return True
@@ -513,6 +515,22 @@ def _pack_builtin_pbc(
                 u = float(rng.random())
                 v = float(rng.random())
                 center = origin + u * a_vec + v * b_vec + w * c_vec
+                if any(pbc):
+                    # Wrap molecule COM into primary cell along periodic axes while keeping molecules whole
+                    c_rel = center - origin
+                    if ortho and orth_L is not None:
+                        for ax in range(3):
+                            if pbc[ax] and float(orth_L[ax]) > 1e-12:
+                                c_rel[ax] = math.fmod(float(c_rel[ax]), float(orth_L[ax]))
+                                if c_rel[ax] < 0.0:
+                                    c_rel[ax] += float(orth_L[ax])
+                    else:
+                        f_c = c_rel @ np.linalg.inv(cell)
+                        for ax in range(3):
+                            if pbc[ax]:
+                                f_c[ax] -= math.floor(float(f_c[ax]))
+                        c_rel = f_c @ cell
+                    center = origin + c_rel
                 cand = center[None, :] + rot_local
                 if not _has_clash(cand):
                     buf[filled : filled + m] = cand

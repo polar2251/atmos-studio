@@ -459,6 +459,17 @@ class VolumetricGrid:
     def channels(self) -> list[str]:
         return list(self.data_blocks.keys())
 
+    def unit_scaling(self) -> str:
+        """Return canonical unit scaling mode: ``'bohr_density'``, ``'vasp_charge_vol'``, or ``'potential_or_scalar'``."""
+        explicit = str(self.metadata.get("unit_scaling") or "").strip()
+        if explicit:
+            return explicit
+        if self.format in ("locpot", "elfcar") or self.units in ("eV", "dimensionless"):
+            return "potential_or_scalar"
+        if self.format == "cube" and not self.metadata.get("atmos_meta"):
+            return "bohr_density"
+        return "vasp_charge_vol"
+
     def get_data(self, channel: str | None = None, *, normalize_volume: bool | None = None) -> np.ndarray:
         """Return ``(nx, ny, nz)`` float64 scalar field for ``channel`` with optional volume scaling."""
         ch = (str(channel).strip() if channel else "") or self.default_channel
@@ -473,6 +484,12 @@ class VolumetricGrid:
         arr = self.data_blocks[ch]
         if normalize_volume is None or bool(normalize_volume) == bool(self.volume_normalized):
             return arr
+        unit_scaling = self.unit_scaling()
+        if unit_scaling == "potential_or_scalar":
+            return arr
+        if unit_scaling == "bohr_density":
+            bohr3 = BOHR_TO_ANGSTROM ** 3
+            return (arr / bohr3) if bool(normalize_volume) else (arr * bohr3)
         if self.cell_volume <= 1e-12:
             raise ValueError(f"Cannot change volume normalization with singular cell volume {self.cell_volume}.")
         if bool(normalize_volume) and not self.volume_normalized:
@@ -778,9 +795,20 @@ def parse_cube_text(
 
     eff_norm = stored_norm if normalize_volume is None else bool(normalize_volume)
     v_cell = float(abs(np.linalg.det(cell)))
-    if eff_norm != stored_norm and v_cell <= 1e-12:
+    if atmos_meta:
+        if stored_units in ("e/A^3", "e"):
+            unit_scaling = "vasp_charge_vol"
+        elif stored_units in ("eV", "dimensionless"):
+            unit_scaling = "potential_or_scalar"
+        else:
+            unit_scaling = "bohr_density"
+    else:
+        unit_scaling = "bohr_density"
+
+    if eff_norm != stored_norm and unit_scaling == "vasp_charge_vol" and v_cell <= 1e-12:
         raise ValueError(f"Cannot normalize .cube volume with singular cell (|det|={v_cell}).")
 
+    bohr3 = BOHR_TO_ANGSTROM ** 3
     data_blocks: dict[str, np.ndarray] = {}
     for val_i in range(nval):
         block = raw_vals[val_i::nval].reshape(file_shape)
@@ -793,10 +821,11 @@ def parse_cube_text(
             sy = slice(0, -1) if block.shape[1] > 1 else slice(None)
             sz = slice(0, -1) if block.shape[2] > 1 else slice(None)
             block = np.ascontiguousarray(block[sx, sy, sz], dtype=np.float64)
-        if eff_norm and not stored_norm:
-            block = block / v_cell
-        elif not eff_norm and stored_norm:
-            block = block * v_cell
+        if eff_norm != stored_norm:
+            if unit_scaling == "bohr_density":
+                block = (block / bohr3) if eff_norm else (block * bohr3)
+            elif unit_scaling == "vasp_charge_vol":
+                block = (block / v_cell) if eff_norm else (block * v_cell)
         ch_name = f"mo_{orbital_ids[val_i]}" if val_i < len(orbital_ids) else ("total" if val_i == 0 else f"val_{val_i}")
         if val_i == 0 and ch_name != "total":
             data_blocks["total"] = block
@@ -804,7 +833,11 @@ def parse_cube_text(
 
     pbc_grid = stored_pbc if stored_pbc is not None else ((True, True, True) if castep_periodic else (False, False, False))
     pbc_cell = pbc_grid
-    units = stored_units if (stored_units and eff_norm == stored_norm) else ("e/A^3" if eff_norm else "a.u.")
+    if unit_scaling == "potential_or_scalar" and stored_units:
+        units = stored_units
+        eff_norm = stored_norm
+    else:
+        units = stored_units if (stored_units and eff_norm == stored_norm) else ("e/A^3" if eff_norm else "a.u.")
     return VolumetricGrid(
         symbols=symbols,
         positions=positions,
@@ -824,6 +857,8 @@ def parse_cube_text(
             "nval": nval,
             "orbital_ids": orbital_ids,
             "castep_periodic": castep_periodic,
+            "atmos_meta": atmos_meta,
+            "unit_scaling": unit_scaling,
         },
     )
 
@@ -832,31 +867,107 @@ _FORTRAN_3EXP_RE = re.compile(r"(\d)([+-]\d{3})")
 
 
 def _read_vasp_float_block(lines: list[str], start_idx: int, n_vals: int) -> tuple[np.ndarray, int]:
-    """Read exactly ``n_vals`` Fortran-ordered floats starting at ``start_idx``."""
+    """Read exactly ``n_vals`` Fortran-ordered floats starting at ``start_idx`` using L2-resident chunks."""
     chunks: list[np.ndarray] = []
     collected = 0
     idx = start_idx
     n_lines = len(lines)
-    while idx < n_lines and collected < n_vals:
-        raw_line = lines[idx].strip()
-        idx += 1
-        if not raw_line:
-            continue
-        low = raw_line.lower()
-        if "augmentation" in low:
-            raise ValueError(f"Unexpected PAW augmentation header before {n_vals} grid floats completed.")
+    chunk_lines = 2048
+
+    def _parse_single_line(raw_line: str, line_no: int) -> np.ndarray:
         norm_line = _FORTRAN_3EXP_RE.sub(r"\1E\2", raw_line) if _FORTRAN_3EXP_RE.search(raw_line) else raw_line
         arr = np.fromstring(norm_line, sep=" ", dtype=np.float64)
-        n_toks = len(norm_line.split())
-        if arr.size == 0 or arr.size != n_toks:
-            raise ValueError(f"Invalid numeric token in VASP volumetric block at line {idx}: {raw_line!r}")
+        if arr.size == 0 or arr.size != len(norm_line.split()):
+            raise ValueError(f"Invalid numeric token in VASP volumetric block at line {line_no}: {raw_line!r}")
+        return arr
+
+    def _fallback_parse_chunk(raw_slice: list[str], end_idx: int, aug_rel: int) -> None:
+        nonlocal collected, idx
+        for off, ln in enumerate(raw_slice):
+            s_ln = ln.strip()
+            if not s_ln:
+                continue
+            line_arr = _parse_single_line(s_ln, idx + off + 1)
+            need = n_vals - collected
+            if line_arr.size >= need:
+                chunks.append(line_arr[:need])
+                collected += need
+                idx = idx + off + 1
+                break
+            chunks.append(line_arr)
+            collected += line_arr.size
+        if collected < n_vals and aug_rel >= 0:
+            raise ValueError(f"Unexpected PAW augmentation header before {n_vals} grid floats completed.")
+        if collected < n_vals:
+            idx = end_idx
+
+    while idx < n_lines and collected < n_vals:
+        end_idx = min(n_lines, idx + chunk_lines)
+        raw_slice = lines[idx:end_idx]
+        joined = " ".join(raw_slice)
+        # Fast SIMD guard before scanning lines for PAW augmentation header
+        aug_rel = -1
+        if "a" in joined or "A" in joined:
+            for k, s_ln in enumerate(raw_slice):
+                if ("a" in s_ln or "A" in s_ln) and "augmentation" in s_ln.lower():
+                    aug_rel = k
+                    break
+            if aug_rel >= 0:
+                raw_slice = raw_slice[:aug_rel]
+                joined = " ".join(raw_slice)
+        try:
+            raw_bytes = joined.encode("ascii")
+        except UnicodeEncodeError:
+            _fallback_parse_chunk(raw_slice, end_idx, aug_rel)
+            continue
+        if len(raw_bytes) == 0:
+            if aug_rel >= 0:
+                raise ValueError(f"Unexpected PAW augmentation header before {n_vals} grid floats completed.")
+            idx = end_idx
+            continue
+        b = np.frombuffer(raw_bytes, dtype=np.uint8)
+        is_ws = (b == 32) | ((b >= 9) & (b <= 13))
+        tok_count = int((~is_ws[0]) + np.count_nonzero(is_ws[:-1] & ~is_ws[1:]))
+        if tok_count == 0:
+            if aug_rel >= 0:
+                raise ValueError(f"Unexpected PAW augmentation header before {n_vals} grid floats completed.")
+            idx = end_idx
+            continue
+        is_digit = (b >= 48) & (b <= 57)
+        is_sign = (b == 43) | (b == 45)
+        has_fortran_3exp = bool(b.size >= 2 and np.any(is_digit[:-1] & is_sign[1:]))
+        if has_fortran_3exp:
+            norm_chunk, n_subs = _FORTRAN_3EXP_RE.subn(r"\1E\2", joined)
+            if n_subs:
+                b = np.frombuffer(norm_chunk.encode("ascii"), dtype=np.uint8)
+                is_ws = (b == 32) | ((b >= 9) & (b <= 13))
+                tok_count = int((~is_ws[0]) + np.count_nonzero(is_ws[:-1] & ~is_ws[1:]))
+        else:
+            norm_chunk = joined
+        arr = np.fromstring(norm_chunk, sep=" ", dtype=np.float64)
+        if arr.size != tok_count:
+            _fallback_parse_chunk(raw_slice, end_idx, aug_rel)
+            continue
         need = n_vals - collected
         if arr.size > need:
+            # Advance idx precisely to the line containing the (need)-th float
+            seen = 0
+            new_idx = idx
+            for off, ln in enumerate(raw_slice):
+                c_ln = len(ln.split())
+                seen += c_ln
+                if seen >= need:
+                    new_idx = idx + off + 1
+                    break
             chunks.append(arr[:need])
             collected += need
+            idx = new_idx
             break
+        if aug_rel >= 0 and arr.size < need:
+            raise ValueError(f"Unexpected PAW augmentation header before {n_vals} grid floats completed.")
         chunks.append(arr)
         collected += arr.size
+        idx = (idx + aug_rel) if aug_rel >= 0 else end_idx
     if collected != n_vals:
         raise ValueError(f"Truncated VASP volumetric block: expected {n_vals} values, got {collected}.")
     flat = np.concatenate(chunks) if len(chunks) > 1 else chunks[0]
@@ -1048,6 +1159,7 @@ def parse_vasp_grid_text(
         metadata={
             "n_blocks": len(blocks),
             "has_spin_diff": len(blocks) >= 2,
+            "unit_scaling": "potential_or_scalar" if norm_fmt in ("locpot", "elfcar") else "vasp_charge_vol",
         },
     )
 

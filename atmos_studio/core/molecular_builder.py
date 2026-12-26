@@ -35,7 +35,7 @@ from atmos_studio.core.edit_journal import (
 )
 from atmos_studio.core.fragments import Fragment, align_rotation, fragment_charge_warning, get_fragment, perpendicular
 from atmos_studio.core.pbc import image_shifts as _image_shifts, mic as _mic, reduce_basis as _reduce_basis
-from atmos_studio.core.topology import DEFAULT_COVALENT_RADIUS, UNIFIED, BondRules, compute_neighbor_lists
+from atmos_studio.core.topology import ANIONS, DEFAULT_COVALENT_RADIUS, UNIFIED, BondRules, compute_neighbor_lists
 from atmos_studio.elements import COVALENT_RADII, METAL_ELEMENTS
 
 SITE_KINDS: tuple[str, ...] = ("top", "bridge", "fcc_hollow", "hcp_hollow", "hollow")
@@ -306,8 +306,9 @@ def _bonded(frame: _Frame, graph: list[set[int]], rules: BondRules, i: int) -> l
     """Bonded neighbours of atom ``i`` and the vectors to them (one entry per bonded periodic image)."""
     out: list[tuple[int, np.ndarray]] = []
     shifts = _image_shifts(frame.cell, frame.pbc)
+    has_anions = any(str(el) in ANIONS for el in frame.symbols)
     for j in sorted(graph[i]):
-        cutoff = rules.pair_range(frame.symbols[i], frame.symbols[j])[1]
+        cutoff = rules.pair_range(frame.symbols[i], frame.symbols[j], has_anions=has_anions)[1]
         base = _mic(frame.positions[j] - frame.positions[i], frame.cell, frame.pbc)
         images = base + shifts
         lengths = np.linalg.norm(images, axis=1)

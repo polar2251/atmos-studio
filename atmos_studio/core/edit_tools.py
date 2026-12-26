@@ -15,6 +15,7 @@ import numpy as np
 
 from atmos_studio.convert import structure_image_shifts, structure_uids
 from atmos_studio.core.edit_journal import fixed_uids
+from atmos_studio.core.pbc import mic as _pbc_mic
 
 EDIT_TOOLS: tuple[str, ...] = ("move", "build")
 GIZMO_MODES: tuple[str, ...] = ("cartesian", "lattice")
@@ -264,12 +265,25 @@ def format_delta_readout(distance: float, label: str, *, lattice_length: float |
 # ---- build placement ----
 
 
-def minimum_image(vectors: Any, cell: Any) -> np.ndarray:
+def minimum_image(
+    vectors: Any,
+    cell: Any,
+    pbc: Sequence[bool] = (True, True, True),
+) -> np.ndarray:
     """Shortest periodic images of displacement ``vectors`` (rows) in a cell with rows a, b, c."""
     c = np.asarray(cell, dtype=np.float64).reshape(3, 3)
-    frac = np.asarray(vectors, dtype=np.float64).reshape(-1, 3) @ np.linalg.inv(c)
-    frac -= np.round(frac)
-    return frac @ c
+    if not np.all(np.isfinite(c)):
+        raise ValueError("cell must be a finite (3, 3) matrix")
+    pbc_t = tuple(bool(flag) for flag in pbc)
+    if len(pbc_t) != 3:
+        raise ValueError(f"pbc must have 3 elements, got {len(pbc_t)}")
+    if all(pbc_t):
+        np.linalg.inv(c)
+    elif any(pbc_t):
+        basis = c[np.asarray(pbc_t, dtype=bool)]
+        np.linalg.inv(basis @ basis.T)
+    vec = np.asarray(vectors, dtype=np.float64).reshape(-1, 3)
+    return _pbc_mic(vec, c, pbc_t).reshape(-1, 3)
 
 
 def outward_direction(
