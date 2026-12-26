@@ -143,9 +143,27 @@ class AnalysisControllerMixin:
         unit_frames = getattr(self, "_unit_trajectory_frames", None)
         if isinstance(unit_frames, FrameStore) and len(unit_frames) > 0:
             return unit_frames
+        unit_store = getattr(unit_frames, "store", None)
+        if (
+            isinstance(unit_store, FrameStore)
+            and not getattr(unit_frames, "pipeline_steps", None)
+            and len(unit_store) > 0
+        ):
+            return unit_store
         if isinstance(unit_frames, (list, tuple)) and len(unit_frames) > 0:
             return unit_frames
+        if unit_frames is not None and not isinstance(unit_frames, (str, bytes)) and len(unit_frames) > 0:
+            return unit_frames
         frames = getattr(self, "_trajectory_frames", None) or []
+        if isinstance(frames, FrameStore) and len(frames) > 0:
+            return frames
+        traj_store = getattr(frames, "store", None)
+        if (
+            isinstance(traj_store, FrameStore)
+            and not getattr(frames, "pipeline_steps", None)
+            and len(traj_store) > 0
+        ):
+            return traj_store
         if frames:
             return frames
         unit = self._analysis_unit_structure()
@@ -186,6 +204,10 @@ class AnalysisControllerMixin:
             return (0,)
         if isinstance(frames, FrameStore):
             return ("store", id(frames), n)
+        lazy_store = getattr(frames, "store", None)
+        if isinstance(lazy_store, FrameStore):
+            steps = getattr(frames, "pipeline_steps", None) or ()
+            return ("lazy_store", id(lazy_store), id(frames), n, len(steps))
         # Fast O(F) key using dict identities + energy scalar presence (no array math)
         e_sig = tuple(_extract_energy(fr) for fr in frames)
         return ("list", id(frames), n, id(frames[0]), id(frames[-1]), e_sig)
@@ -202,7 +224,7 @@ class AnalysisControllerMixin:
         key = self._frames_cache_key(frames)
         summaries_changed = force_summaries or cache is None or cache[0] != key
         if summaries_changed:
-            if isinstance(frames, FrameStore):
+            if isinstance(frames, FrameStore) or hasattr(frames, "all_frame_summaries"):
                 summaries = frames.all_frame_summaries()
             elif n_frames > 0:
                 summaries = [summarize_frame(fr, i) for i, fr in enumerate(frames)]
@@ -936,9 +958,13 @@ class AnalysisControllerMixin:
             self._set_analysis_status(res.summary)
             return res
 
-        frames_snap: Sequence[Mapping[str, Any]] | FrameStore = (
-            frames if isinstance(frames, FrameStore) else [self._snapshot_struct_for_worker(fr) for fr in frames]
-        )
+        lazy_store = getattr(frames, "store", None)
+        if isinstance(frames, FrameStore):
+            frames_snap: Sequence[Mapping[str, Any]] | FrameStore = frames
+        elif isinstance(lazy_store, FrameStore) and not getattr(frames, "pipeline_steps", None):
+            frames_snap = lazy_store
+        else:
+            frames_snap = [self._snapshot_struct_for_worker(fr) for fr in frames]
         return self._run_analysis_task(
             "MSD",
             lambda: compute_msd(

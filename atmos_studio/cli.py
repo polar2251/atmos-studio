@@ -253,6 +253,8 @@ def _plane_arg(text: str) -> dict[str, Any]:
 def _attach_plane_values(argv: list[str]) -> list[str]:
     """Rewrite ``--plane -1,1,0`` as ``--plane=-1,1,0``: argparse otherwise reads a value with a
     leading minus as an unknown option."""
+    if "--plane" not in argv:
+        return list(argv)
     from atmos_studio.core.crystallography import LATTICE_PLANE_ARG_RE
 
     out: list[str] = []

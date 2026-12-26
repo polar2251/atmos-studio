@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import time
+from typing import Any
 import unittest
 
 from atmos_studio.cli import build_parser
@@ -3967,7 +3968,6 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
 
         # Verify QSettings directly (IniFormat + temp dir isolation) and across a fresh window instance
-        from PySide6.QtCore import QSettings
         from atmos_studio.qt_gui.state_history import _studio_qsettings
 
         qs = _studio_qsettings()

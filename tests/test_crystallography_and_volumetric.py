@@ -181,10 +181,12 @@ class TestPureCoreIsolation(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "import sys, atmos_studio.core, atmos_studio.core.crystallography, atmos_studio.core.volumetric_ops\n"
-                "for prefix in ('spglib', 'ase', 'scipy', 'PySide6', 'shiboken6', 'OpenGL', 'bpy', 'tkinter', 'atmos_studio.qt_gui'):\n"
-                "    assert not any(m == prefix or m.startswith(prefix + '.') for m in sys.modules), prefix\n"
-                "print('S1_CORE_CLEAN_OK')",
+                (
+                    "import sys, atmos_studio.core, atmos_studio.core.crystallography, atmos_studio.core.volumetric_ops\n"
+                    "for prefix in ('spglib', 'ase', 'scipy', 'PySide6', 'shiboken6', 'OpenGL', 'bpy', 'tkinter', 'atmos_studio.qt_gui'):\n"
+                    "    assert not any(m == prefix or m.startswith(prefix + '.') for m in sys.modules), prefix\n"
+                    "print('S1_CORE_CLEAN_OK')"
+                ),
             ],
             cwd=str(REPO_ROOT),
             capture_output=True,
@@ -198,12 +200,14 @@ class TestPureCoreIsolation(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "import sys, json\n"
-                "from atmos_studio.core.crystallography import analyze_symmetry\n"
-                "s = {'symbols': ['Cu'], 'positions': [[0, 0, 0]], 'cell': [[0, 1.8, 1.8], [1.8, 0, 1.8], [1.8, 1.8, 0]], 'pbc': [True] * 3, 'has_cell': True}\n"
-                "info = analyze_symmetry(s)\n"
-                "assert 'spglib' in sys.modules and 'ase' not in sys.modules\n"
-                "print(info.number)",
+                (
+                    "import sys, json\n"
+                    "from atmos_studio.core.crystallography import analyze_symmetry\n"
+                    "s = {'symbols': ['Cu'], 'positions': [[0, 0, 0]], 'cell': [[0, 1.8, 1.8], [1.8, 0, 1.8], [1.8, 1.8, 0]], 'pbc': [True] * 3, 'has_cell': True}\n"
+                    "info = analyze_symmetry(s)\n"
+                    "assert 'spglib' in sys.modules and 'ase' not in sys.modules\n"
+                    "print(info.number)"
+                ),
             ],
             cwd=str(REPO_ROOT),
             capture_output=True,

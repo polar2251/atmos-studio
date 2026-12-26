@@ -43,6 +43,15 @@ def _win_attr(name: str, default: Any) -> Any:
     return default
 
 
+def _copy_or_keep_frames(frames: Any) -> Any:
+    """Shallow-copy list frame containers; keep lazy FrameStore/sequence containers by reference."""
+    if not frames:
+        return []
+    if isinstance(frames, list):
+        return list(frames)
+    return frames
+
+
 @dataclass
 class DocumentSession:
     """Everything one tab needs to come back exactly as it was left."""
@@ -57,8 +66,8 @@ class DocumentSession:
     project_style_ref: Any = None
     edit_base_path: str = ""
     edit_base_type_map: str = ""
-    frames: list[dict[str, Any]] = field(default_factory=list)
-    unit_frames: list[dict[str, Any]] = field(default_factory=list)
+    frames: Any = field(default_factory=list)
+    unit_frames: Any = field(default_factory=list)
     frame_index: int = 0
     summary: str = ""
     snapshot: dict[str, Any] | None = None
@@ -338,8 +347,8 @@ class DocumentTabsMixin:
             and bool(self._last_loaded_structure_path)
             and self._last_loaded_structure_path == extract_input_path(session.source_text)
         )
-        session.frames = list(self._trajectory_frames or []) if loaded else []
-        session.unit_frames = list(getattr(self, "_unit_trajectory_frames", None) or []) if loaded else []
+        session.frames = _copy_or_keep_frames(self._trajectory_frames) if loaded else []
+        session.unit_frames = _copy_or_keep_frames(getattr(self, "_unit_trajectory_frames", None)) if loaded else []
         session.frame_index = int(self._trajectory_index) if loaded else 0
         session.summary = str(self._structure_summary or "") if loaded else ""
         session.snapshot = self._capture_undo_state() if loaded else None
@@ -433,7 +442,11 @@ class DocumentTabsMixin:
         self._skip_history_clear_on_next_inspect = True
         path = extract_input_path(session.source_text)
         self._edit_refresh_suppress_preview = True
-        self._unit_trajectory_frames = list(session.unit_frames) if session.unit_frames else list(session.frames)
+        self._unit_trajectory_frames = (
+            _copy_or_keep_frames(session.unit_frames)
+            if session.unit_frames
+            else _copy_or_keep_frames(session.frames)
+        )
         try:
             self._on_inspect_done(self._inspect_seq, path, session.summary, session.frames, "")
         finally:

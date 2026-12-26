@@ -51,7 +51,6 @@ from atmos_studio.viewport3d import (
     collect_legend_entries,
     compute_annotation_arc_points,
     compute_annotation_visual,
-    compute_vector_arrows,
     is_tilted_cell,
     normalize_overlay_pos,
     quat_to_axes,

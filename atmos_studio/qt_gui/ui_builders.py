@@ -1362,10 +1362,10 @@ class _InstantEmblemCanvas(QWidget):
             right, up, back = quat_to_axes(scene.quat)
 
             items: list[tuple[float, tuple[Any, ...]]] = []
-            seg_p0, seg_p1, _, _, seg_cols = scene._get_trimmed_bond_segments()
-            if len(seg_p0) > 0:
-                r0 = seg_p0 - scene.target
-                r1 = seg_p1 - scene.target
+            p_start, p_end, _bi, _bj, _rads, cols_a, cols_b, split_ts = scene._get_bond_instances()
+            if len(p_start) > 0:
+                r0 = p_start - scene.target
+                r1 = p_end - scene.target
                 x0s = cx0 + (r0 @ right) * px_per_a
                 y0s = cy0 - (r0 @ up) * px_per_a
                 z0s = r0 @ back
@@ -1373,13 +1373,38 @@ class _InstantEmblemCanvas(QWidget):
                 y1s = cy0 - (r1 @ up) * px_per_a
                 z1s = r1 @ back
                 bw = max(2, int(round(2.0 * float(scene.bond_radius) * px_per_a)))
-                for k in range(len(seg_p0)):
-                    hx = str(seg_cols[k]).strip().lstrip("#")
-                    rgb = (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)) if len(hx) == 6 else (180, 190, 205)
-                    items.append((
-                        0.5 * (float(z0s[k]) + float(z1s[k])),
-                        ("bond", float(x0s[k]), float(y0s[k]), float(x1s[k]), float(y1s[k]), bw, rgb + (245,)),
-                    ))
+                if scene.bond_color_mode == "bicolor":
+                    xms = x0s + (x1s - x0s) * split_ts
+                    yms = y0s + (y1s - y0s) * split_ts
+                    zms = z0s + (z1s - z0s) * split_ts
+                    for k in range(len(p_start)):
+                        ca, cb = cols_a[k], cols_b[k]
+                        if ca == cb:
+                            hx = str(ca).strip().lstrip("#")
+                            rgb = (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)) if len(hx) == 6 else (180, 190, 205)
+                            items.append((
+                                0.5 * (float(z0s[k]) + float(z1s[k])),
+                                ("bond", float(x0s[k]), float(y0s[k]), float(x1s[k]), float(y1s[k]), bw, rgb + (245,)),
+                            ))
+                        else:
+                            for sx, sy, sz, ex, ey, ez, col_s in (
+                                (x0s[k], y0s[k], z0s[k], xms[k], yms[k], zms[k], ca),
+                                (xms[k], yms[k], zms[k], x1s[k], y1s[k], z1s[k], cb),
+                            ):
+                                hx = str(col_s).strip().lstrip("#")
+                                rgb = (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)) if len(hx) == 6 else (180, 190, 205)
+                                items.append((
+                                    0.5 * (float(sz) + float(ez)),
+                                    ("bond", float(sx), float(sy), float(ex), float(ey), bw, rgb + (245,)),
+                                ))
+                else:
+                    for k in range(len(p_start)):
+                        hx = str(cols_a[k]).strip().lstrip("#")
+                        rgb = (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)) if len(hx) == 6 else (180, 190, 205)
+                        items.append((
+                            0.5 * (float(z0s[k]) + float(z1s[k])),
+                            ("bond", float(x0s[k]), float(y0s[k]), float(x1s[k]), float(y1s[k]), bw, rgb + (245,)),
+                        ))
 
             if len(scene.positions) > 0:
                 arel = scene.positions - scene.target
@@ -2512,9 +2537,11 @@ def format_export_summary_html(summary: dict[str, Any]) -> str:
     esc = html.escape
     name = Path(str(summary.get("out_path", ""))).name
     lines = [
-        f"<b style='color:{PALETTE['text']};'>Saved {esc(name)}</b> "
-        f"<span style='color:{PALETTE['text_muted']};'>· {esc(str(summary.get('format_label', '')))} · "
-        f"{int(summary.get('atom_count', 0))} atoms ({esc(str(summary.get('formula', '')))})</span>"
+        (
+            f"<b style='color:{PALETTE['text']};'>Saved {esc(name)}</b> "
+            f"<span style='color:{PALETTE['text_muted']};'>· {esc(str(summary.get('format_label', '')))} · "
+            f"{int(summary.get('atom_count', 0))} atoms ({esc(str(summary.get('formula', '')))})</span>"
+        )
     ]
     details: list[str] = []
     if "direct" in summary:
@@ -3277,6 +3304,7 @@ class UiBuildersMixin:
         self.slider_frame = HairlineSlider(Qt.Orientation.Horizontal)
         self.slider_frame.setMinimum(0)
         self.slider_frame.setMaximum(0)
+        self.slider_frame.sliderPressed.connect(self._on_frame_slider_pressed)
         self.slider_frame.valueChanged.connect(self._on_frame_slider_changed)
         self.slider_frame.sliderReleased.connect(self._on_frame_slider_released)
         self.btn_next_frame = QPushButton("▶")

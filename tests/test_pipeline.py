@@ -102,8 +102,10 @@ class TestPipelinePurity(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "import sys, atmos_studio.core.pipeline, atmos_studio.core.document; "
-                "assert 'PySide6' not in sys.modules and 'bpy' not in sys.modules",
+                (
+                    "import sys, atmos_studio.core.pipeline, atmos_studio.core.document; "
+                    "assert 'PySide6' not in sys.modules and 'bpy' not in sys.modules"
+                ),
             ],
             capture_output=True,
             text=True,

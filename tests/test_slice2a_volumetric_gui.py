@@ -383,12 +383,14 @@ class TestLazyImports(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "import sys\n"
-                "import atmos_studio.qt_gui, atmos_studio.qt_gui.window\n"
-                "import atmos_studio.qt_gui.volumetric_controller, atmos_studio.qt_gui.volumetric_widgets\n"
-                "import atmos_studio.core.volumetric_ops, atmos_studio.core.crystallography\n"
-                "bad = sorted({'ase', 'spglib', 'scipy', 'matplotlib', 'tkinter'} & set(sys.modules))\n"
-                "assert not bad, bad\n",
+                (
+                    "import sys\n"
+                    "import atmos_studio.qt_gui, atmos_studio.qt_gui.window\n"
+                    "import atmos_studio.qt_gui.volumetric_controller, atmos_studio.qt_gui.volumetric_widgets\n"
+                    "import atmos_studio.core.volumetric_ops, atmos_studio.core.crystallography\n"
+                    "bad = sorted({'ase', 'spglib', 'scipy', 'matplotlib', 'tkinter'} & set(sys.modules))\n"
+                    "assert not bad, bad\n"
+                ),
             ],
             cwd=str(REPO_ROOT),
             env=env,

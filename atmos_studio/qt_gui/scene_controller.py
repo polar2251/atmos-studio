@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, OrderedDict
+from collections.abc import Sequence
 import copy
 import json
 import math
@@ -13,7 +14,7 @@ import time
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (
     QApplication,
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from atmos_studio.cli import package_dir, resolve_style_path
-from atmos_studio.convert import remap_atom_values_by_uid, structure_uids, uid_index_mapper
+from atmos_studio.convert import parse_type_map, remap_atom_values_by_uid, structure_uids, transform_neutral_dict, uid_index_mapper
 from atmos_studio.core.crystallography import normalize_lattice_planes
 from atmos_studio.core.color_by import (
     available_color_by_columns,
@@ -39,6 +40,7 @@ from atmos_studio.core.color_by import (
 )
 from atmos_studio.core.edit_journal import compact_formula
 from atmos_studio.core.edit_tools import EDIT_TOOLS, display_indices_for_uids
+from atmos_studio.core.frame_store import _ATOMIC_SYMBOLS, _detect_format, FrameStore
 from atmos_studio.core.pipeline import evaluate_pipeline_frames, pipeline_from_dicts, pipeline_to_dicts
 from atmos_studio.core.project import is_project_path
 from atmos_studio.core.topology import BondRules
@@ -106,6 +108,98 @@ def _win_attr(name: str, default: Any) -> Any:
     if win_mod is not None and hasattr(win_mod, name):
         return getattr(win_mod, name)
     return default
+
+
+def _lammps_sym_type_map(type_map_txt: str | None) -> dict[int, str] | None:
+    if not type_map_txt:
+        return None
+    z_map = parse_type_map(type_map_txt)
+    if not z_map:
+        return None
+    return {
+        int(tid): (_ATOMIC_SYMBOLS[int(z)] if 1 <= int(z) < len(_ATOMIC_SYMBOLS) else "X")
+        for tid, z in z_map.items()
+    }
+
+
+class _LazyFrameSequence(Sequence):
+    """Lazy frame view over a ``FrameStore`` applying wrap/boundary/pipeline on demand."""
+
+    def __init__(
+        self,
+        store: FrameStore,
+        *,
+        replicate: tuple[float, float, float] = (1, 1, 1),
+        boundary: Any = None,
+        wrap: bool = True,
+        pipeline_steps: list[Any] | None = None,
+        bond_rules: Any = None,
+        disabled_layers: frozenset[str] = frozenset(),
+        cache_size: int = 16,
+    ) -> None:
+        self.store = store
+        self.replicate = replicate
+        self.boundary = boundary
+        self.wrap = bool(wrap)
+        self.pipeline_steps = list(pipeline_steps or ())
+        self.bond_rules = bond_rules
+        self.disabled_layers = disabled_layers
+        self._cache: OrderedDict[int, dict[str, Any]] = OrderedDict()
+        self._cache_size = max(2, int(cache_size))
+        self._lock = threading.Lock()
+        self.first_diagnostics: dict[str, str] = {}
+
+    def __len__(self) -> int:
+        return len(self.store)
+
+    def frame_summary(self, index: int) -> Any:
+        return self.store.frame_summary(index)
+
+    def all_frame_summaries(self) -> list[Any]:
+        return self.store.all_frame_summaries()
+
+    def __getitem__(self, index: int | slice) -> Any:
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(len(self)))]
+        n = len(self.store)
+        if index < 0:
+            index += n
+        if not (0 <= index < n):
+            raise IndexError(f"Frame index {index} out of range")
+        with self._lock:
+            cached = self._cache.get(index)
+            if cached is not None:
+                self._cache.move_to_end(index)
+                return cached
+        unit = self.store[index]
+        if self.pipeline_steps:
+            frames_out, diag = evaluate_pipeline_frames(
+                [unit],
+                self.pipeline_steps,
+                replicate=self.replicate,
+                boundary=self.boundary,
+                wrap=self.wrap,
+                unwrap=False,
+                bond_rules=self.bond_rules,
+                disabled_layers=self.disabled_layers,
+            )
+            if index == 0 and not self.first_diagnostics:
+                self.first_diagnostics = dict(diag)
+            res = frames_out[0]
+        else:
+            res = transform_neutral_dict(
+                unit,
+                replicate=self.replicate,
+                wrap=self.wrap,
+                strict_nonperiodic_replicate=False,
+                boundary=self.boundary,
+                unwrap=False,
+            )
+        with self._lock:
+            self._cache[index] = res
+            if len(self._cache) > self._cache_size:
+                self._cache.popitem(last=False)
+        return res
 
 
 class SceneControllerMixin:
@@ -1205,40 +1299,74 @@ class SceneControllerMixin:
                     return
                 from atmos_studio.convert import read_structure_frames
 
-                unit_frames: list[dict[str, Any]] | None = None
-                if pipeline_steps:
-                    # Physics steps see the raw unit cell; Boundary/Wrap/Unwrap and view slices follow.
-                    unit_frames = read_structure_frames(
-                        p, type_map=type_map_txt, replicate=(1, 1, 1), wrap=False, boundary=None, unwrap=False
+                frames: Any = None
+                unit_frames: Any = None
+                used_frame_store = False
+                fmt = _detect_format(p)
+                if fmt in ("lammps_dump", "xyz", "xdatcar") and not unwrap:
+                    store = FrameStore(path=p, type_map=_lammps_sym_type_map(type_map_txt))
+                    n_frames = len(store)
+                    est_total_atoms = (
+                        store.frame_summary(0).n_atoms * n_frames if n_frames > 0 else 0
                     )
-                    frames, diag = evaluate_pipeline_frames(
-                        unit_frames,
-                        pipeline_steps,
-                        replicate=rep,
-                        boundary=bnd,
-                        wrap=wrap,
-                        unwrap=unwrap,
-                        bond_rules=pipeline_rules,
-                        disabled_layers=off_layers,
+                    use_lazy_store = n_frames > 1 and (
+                        n_frames >= 16 or p.stat().st_size >= 65_536 or est_total_atoms >= 1000
                     )
-                    with diag_lock:
-                        self._pipeline_diag_by_seq[req_seq] = diag
-                else:
-                    frames = read_structure_frames(
-                        p,
-                        type_map=type_map_txt,
-                        replicate=rep,
-                        wrap=wrap,
-                        boundary=bnd,
-                        unwrap=unwrap,
-                    )
-                is_unexpanded = rep == (1, 1, 1) and bnd is None and not wrap and not unwrap
-                if unit_frames is None and is_unexpanded:
-                    unit_frames = frames
-                elif unit_frames is None and (capture_unit or len(frames) > 1):
-                    unit_frames = read_structure_frames(
-                        p, type_map=type_map_txt, replicate=(1, 1, 1), wrap=False, boundary=None, unwrap=False
-                    )
+                    if use_lazy_store:
+                        used_frame_store = True
+                        unit_frames = store
+                        if pipeline_steps:
+                            lazy_seq = _LazyFrameSequence(
+                                store,
+                                replicate=rep,
+                                boundary=bnd,
+                                wrap=wrap,
+                                pipeline_steps=pipeline_steps,
+                                bond_rules=pipeline_rules,
+                                disabled_layers=off_layers,
+                            )
+                            _ = lazy_seq[0]
+                            with diag_lock:
+                                self._pipeline_diag_by_seq[req_seq] = dict(lazy_seq.first_diagnostics)
+                            frames = lazy_seq
+                        elif rep == (1, 1, 1) and bnd is None and not wrap:
+                            frames = store
+                        else:
+                            frames = _LazyFrameSequence(store, replicate=rep, boundary=bnd, wrap=wrap)
+                if not used_frame_store:
+                    if pipeline_steps:
+                        # Physics steps see the raw unit cell; Boundary/Wrap/Unwrap and view slices follow.
+                        unit_frames = read_structure_frames(
+                            p, type_map=type_map_txt, replicate=(1, 1, 1), wrap=False, boundary=None, unwrap=False
+                        )
+                        frames, diag = evaluate_pipeline_frames(
+                            unit_frames,
+                            pipeline_steps,
+                            replicate=rep,
+                            boundary=bnd,
+                            wrap=wrap,
+                            unwrap=unwrap,
+                            bond_rules=pipeline_rules,
+                            disabled_layers=off_layers,
+                        )
+                        with diag_lock:
+                            self._pipeline_diag_by_seq[req_seq] = diag
+                    else:
+                        frames = read_structure_frames(
+                            p,
+                            type_map=type_map_txt,
+                            replicate=rep,
+                            wrap=wrap,
+                            boundary=bnd,
+                            unwrap=unwrap,
+                        )
+                    is_unexpanded = rep == (1, 1, 1) and bnd is None and not wrap and not unwrap
+                    if unit_frames is None and is_unexpanded:
+                        unit_frames = frames
+                    elif unit_frames is None and (capture_unit or len(frames) > 1):
+                        unit_frames = read_structure_frames(
+                            p, type_map=type_map_txt, replicate=(1, 1, 1), wrap=False, boundary=None, unwrap=False
+                        )
                 if unit_frames is not None:
                     with diag_lock:
                         uf_store = getattr(self, "_unit_frames_by_seq", None)
@@ -1637,7 +1765,11 @@ class SceneControllerMixin:
                 self._on_document_load_failed()
             return
 
-        frames = [dict(f) for f in frames_obj]
+        frames: Any = (
+            frames_obj
+            if isinstance(frames_obj, (FrameStore, _LazyFrameSequence))
+            else [dict(f) for f in frames_obj]
+        )
         if unit_capture is not None and hasattr(self, "doc"):
             unit_frame, n_source_frames = unit_capture
             self.doc.n_frames = int(n_source_frames)
@@ -1652,8 +1784,11 @@ class SceneControllerMixin:
         self._raw_preview_pil = None
         self._atom_list_sig = None
         self._elem_chips_sig = None
+        self._scrubbing = False
         self._traj_rebond_pending = False
         self._traj_bonds_stale = False
+        self._traj_poly_pending = False
+        self._traj_hbonds_pending = False
 
         want_reset = bool(getattr(self, "_reset_display_on_next_inspect", False)) or bool(self._pending_dev_preset_actions)
         self._reset_display_on_next_inspect = False
@@ -1745,11 +1880,15 @@ class SceneControllerMixin:
         if unit_frames_capture is frames_obj:
             self._unit_trajectory_frames = frames
         elif unit_frames_capture is not None:
-            self._unit_trajectory_frames = [dict(f) for f in unit_frames_capture]
-        elif not isinstance(getattr(self, "_unit_trajectory_frames", None), list) or len(getattr(self, "_unit_trajectory_frames", [])) != len(frames):
+            self._unit_trajectory_frames = (
+                unit_frames_capture
+                if isinstance(unit_frames_capture, (FrameStore, _LazyFrameSequence))
+                else [dict(f) for f in unit_frames_capture]
+            )
+        elif not isinstance(getattr(self, "_unit_trajectory_frames", None), (list, FrameStore, _LazyFrameSequence)) or len(getattr(self, "_unit_trajectory_frames", [])) != len(frames):
             self._unit_trajectory_frames = frames
         self._trajectory_index = target_traj_idx
-        active_frame = dict(frames[self._trajectory_index]) if frames else {}
+        active_frame = dict(new_frame) if frames else {}
         self._base_structure_cache = dict(active_frame)
         self._structure_cache = dict(active_frame)
         self._refresh_atom_appearance_ui()
@@ -2476,7 +2615,7 @@ class SceneControllerMixin:
         self.lbl_scale.setText(f"{val / 100.0:.2f}×")
         if self._vp_scene is not None and self._vp_base_radii is not None and len(self._vp_base_radii) == len(self._vp_scene.radii):
             self._vp_scene.radii = self._vp_base_radii * (val / 100.0)
-            self._vp_scene._bond_cache_key = None
+            self._vp_scene._unified_bond_cache_key = None
             self._bump_preview_seq()
             self._raw_preview_pil = None
             self.viewport.clear_blender_preview()
@@ -2710,7 +2849,9 @@ class SceneControllerMixin:
         for w in (self.combo_color_by_scope, self.edit_color_by_min, self.edit_color_by_max):
             w.setEnabled(active)
         frames = getattr(self, "_trajectory_frames", None)
-        self.chk_color_by_global.setEnabled(active and isinstance(frames, list) and len(frames) > 1)
+        self.chk_color_by_global.setEnabled(
+            active and isinstance(frames, (list, tuple, FrameStore, _LazyFrameSequence)) and len(frames) > 1
+        )
 
     def _on_color_by_column_changed(self, *_args: Any) -> None:
         key = self._color_by_column()
@@ -2767,7 +2908,7 @@ class SceneControllerMixin:
         if not (
             hasattr(self, "chk_color_by_global")
             and self.chk_color_by_global.isChecked()
-            and isinstance(frames, list)
+            and isinstance(frames, (list, tuple, FrameStore, _LazyFrameSequence))
             and len(frames) > 1
         ):
             return None
@@ -5353,6 +5494,98 @@ class SceneControllerMixin:
             self.slider_frame.setValue(idx)
             self._request_blender_preview()
 
+    def _is_traj_scrubbing(self) -> bool:
+        slider_down = bool(hasattr(self, "slider_frame") and self.slider_frame.isSliderDown())
+        return bool(getattr(self, "_scrubbing", False) or slider_down)
+
+    def _on_frame_slider_pressed(self) -> None:
+        self._scrubbing = True
+
+    def _schedule_scrub_debounce_restore(self) -> None:
+        timer = getattr(self, "_traj_scrub_debounce_timer", None)
+        if timer is None:
+            timer = QTimer(self)  # type: ignore[arg-type]
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._on_traj_scrub_debounce)
+            self._traj_scrub_debounce_timer = timer
+        timer.start(120)
+
+    def _on_traj_scrub_debounce(self) -> None:
+        if hasattr(self, "slider_frame") and self.slider_frame.isSliderDown():
+            return
+        self._scrubbing = False
+        if getattr(self, "_traj_rebond_pending", False):
+            self._commit_pending_traj_rebond()
+        if getattr(self, "_traj_poly_pending", False) or getattr(self, "_traj_hbonds_pending", False):
+            self._commit_pending_traj_overlays()
+
+    def _commit_pending_traj_overlays(self) -> None:
+        poly_pending = bool(getattr(self, "_traj_poly_pending", False))
+        hb_pending = bool(getattr(self, "_traj_hbonds_pending", False))
+        self._traj_poly_pending = False
+        self._traj_hbonds_pending = False
+        if (not poly_pending and not hb_pending) or self._structure_cache is None or self._vp_scene is None:
+            return
+        vp = self._vp_scene
+        frame = self._structure_cache
+        syms = frame.get("symbols", [])
+        pos = frame.get("positions", [])
+        n = len(syms)
+        if len(pos) != n or n != len(vp.positions):
+            return
+        dirty_lines = False
+        dirty_poly = False
+        if poly_pending:
+            had_poly = bool(vp.polyhedra)
+            if self.chk_polyhedra.isChecked() and n >= 5:
+                style = self._resolve_style_dict()
+                new_polys = find_coordination_polyhedra(
+                    syms,
+                    pos,
+                    style=style,
+                    cell_vecs=vp.cell_vecs if vp.has_cell else None,
+                    pbc=frame.get("pbc"),
+                    bond_rules=self._active_bond_rules(),
+                )
+                frame["polyhedra"] = new_polys
+                vp.update_frame_positions(pos, rebond=False, new_polyhedra=new_polys)
+                dirty_poly = True
+                dirty_lines = True
+            elif had_poly:
+                frame.pop("polyhedra", None)
+                vp.update_frame_positions(pos, rebond=False, new_polyhedra=[])
+                dirty_poly = True
+                dirty_lines = True
+        if hb_pending:
+            had_dashed = bool(vp.dashed_pairs)
+            dashed_list: list[list[int]] = []
+            if self.chk_hbonds.isChecked() and n > 1:
+                dashed_list = [
+                    [ia, ib]
+                    for ia, ib in find_dashed_contacts(
+                        syms,
+                        vp.positions,
+                        bond_i=vp.bond_i,
+                        bond_j=vp.bond_j,
+                        mode="hbond",
+                        d_min=1.55,
+                        d_max=2.55,
+                        ghost_start_index=vp._ghost_start_index,
+                        cell=vp.cell_vecs if vp.has_cell else None,
+                        pbc=vp.pbc if vp.has_cell else None,
+                    )
+                ]
+            if frame.get("dashed_bonds", []) != dashed_list:
+                frame["dashed_bonds"] = dashed_list
+                self._written_struct_version = -1
+                self._struct_edit_seq += 1
+            vp.dashed_pairs = [(p[0], p[1]) for p in dashed_list]
+            if had_dashed or bool(vp.dashed_pairs):
+                dirty_lines = True
+        if dirty_lines or dirty_poly:
+            self.viewport.mark_dirty(lines=dirty_lines, poly=dirty_poly)
+            self.viewport.update()
+
     def _toggle_traj_play(self, playing: bool) -> None:
         if not hasattr(self, "_traj_play_timer"):
             return
@@ -5361,6 +5594,7 @@ class SceneControllerMixin:
             self._traj_play_timer.start()
         else:
             self._traj_play_timer.stop()
+            self._scrubbing = False
             self.btn_play_traj.setText("Play")
             if self.btn_play_traj.isChecked():
                 self.btn_play_traj.blockSignals(True)
@@ -5368,6 +5602,8 @@ class SceneControllerMixin:
                 self.btn_play_traj.blockSignals(False)
             if self._traj_rebond_pending:
                 self._commit_pending_traj_rebond()
+            if getattr(self, "_traj_poly_pending", False) or getattr(self, "_traj_hbonds_pending", False):
+                self._commit_pending_traj_overlays()
             if self._trajectory_frames:
                 self._request_blender_preview()
 
@@ -5406,6 +5642,7 @@ class SceneControllerMixin:
         self._traj_last_rebond_ms = (time.perf_counter() - t0) * 1000.0
         self._traj_rebond_pending = False
         self._traj_bonds_stale = False
+        self._traj_hbonds_pending = False
         had_dashed = bool(self._vp_scene.dashed_pairs)
         dashed_list: list[list[int]] = []
         if self.chk_hbonds.isChecked() and n > 1:
@@ -5438,8 +5675,14 @@ class SceneControllerMixin:
         self.viewport.update()
 
     def _on_frame_slider_released(self) -> None:
+        timer = getattr(self, "_traj_scrub_debounce_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._scrubbing = False
         if self._traj_rebond_pending:
             self._commit_pending_traj_rebond()
+        if getattr(self, "_traj_poly_pending", False) or getattr(self, "_traj_hbonds_pending", False):
+            self._commit_pending_traj_overlays()
         if self.is_module_visible("coordinates") and self._structure_cache is not None:
             self._refresh_atom_list()
         if hasattr(self, "_sync_document") and self._structure_cache is not None:
@@ -5449,11 +5692,14 @@ class SceneControllerMixin:
     def _stop_traj_play(self) -> None:
         if hasattr(self, "_traj_play_timer"):
             self._traj_play_timer.stop()
+        self._scrubbing = False
         if hasattr(self, "btn_play_traj"):
             self.btn_play_traj.blockSignals(True)
             self.btn_play_traj.setChecked(False)
             self.btn_play_traj.setText("Play")
             self.btn_play_traj.blockSignals(False)
+        if getattr(self, "_traj_poly_pending", False) or getattr(self, "_traj_hbonds_pending", False):
+            self._commit_pending_traj_overlays()
         if hasattr(self, "_sync_document") and self._structure_cache is not None:
             self._sync_document()  # playback ended: the data drawer may compute CN again
 
@@ -5568,6 +5814,7 @@ class SceneControllerMixin:
             if clean_map:
                 frame[cache_key] = clean_map
 
+        is_scrubbing = self._is_traj_scrubbing()
         mode = str(getattr(self, "_traj_bond_mode", "Auto") or "Auto")
         if mode == "Fixed":
             rebond = False
@@ -5576,7 +5823,7 @@ class SceneControllerMixin:
             rebond = True
         else:
             is_scrub_or_play = bool(
-                self.slider_frame.isSliderDown()
+                is_scrubbing
                 or (hasattr(self, "_traj_play_timer") and self._traj_play_timer.isActive())
             )
             if is_scrub_or_play and n > 3000 and (self._traj_last_rebond_ms > 8.0 or self._traj_last_rebond_ms <= 0.0):
@@ -5605,18 +5852,25 @@ class SceneControllerMixin:
         had_poly = bool(vp.polyhedra)
         new_polyhedra: list[dict[str, Any]] | None = None
         if self.chk_polyhedra.isChecked() and n >= 5:
-            style = self._resolve_style_dict()
-            new_polyhedra = find_coordination_polyhedra(
-                syms,
-                pos,
-                style=style,
-                cell_vecs=new_cell,
-                pbc=frame.get("pbc"),
-                bond_rules=self._active_bond_rules(),
-            )
-            frame["polyhedra"] = new_polyhedra
+            if is_scrubbing:
+                self._traj_poly_pending = True
+            else:
+                style = self._resolve_style_dict()
+                new_polyhedra = find_coordination_polyhedra(
+                    syms,
+                    pos,
+                    style=style,
+                    cell_vecs=new_cell,
+                    pbc=frame.get("pbc"),
+                    bond_rules=self._active_bond_rules(),
+                )
+                frame["polyhedra"] = new_polyhedra
+                self._traj_poly_pending = False
         elif had_poly:
             new_polyhedra = []
+            self._traj_poly_pending = False
+        else:
+            self._traj_poly_pending = False
 
         if cb_res is not None:
             self._store_color_by(frame, cb_res)
@@ -5656,25 +5910,35 @@ class SceneControllerMixin:
 
         had_dashed = bool(vp.dashed_pairs)
         if self.chk_hbonds.isChecked() and n > 1:
-            dashed_list = [
-                [ia, ib]
-                for ia, ib in find_dashed_contacts(
-                    syms,
-                    vp.positions,
-                    bond_i=vp.bond_i,
-                    bond_j=vp.bond_j,
-                    mode="hbond",
-                    d_min=1.55,
-                    d_max=2.55,
-                    ghost_start_index=vp._ghost_start_index,
-                    cell=vp.cell_vecs if vp.has_cell else None,
-                    pbc=vp.pbc if vp.has_cell else None,
-                )
-            ]
-            frame["dashed_bonds"] = dashed_list
-            vp.dashed_pairs = [(p[0], p[1]) for p in dashed_list]
+            if is_scrubbing:
+                self._traj_hbonds_pending = True
+            else:
+                dashed_list = [
+                    [ia, ib]
+                    for ia, ib in find_dashed_contacts(
+                        syms,
+                        vp.positions,
+                        bond_i=vp.bond_i,
+                        bond_j=vp.bond_j,
+                        mode="hbond",
+                        d_min=1.55,
+                        d_max=2.55,
+                        ghost_start_index=vp._ghost_start_index,
+                        cell=vp.cell_vecs if vp.has_cell else None,
+                        pbc=vp.pbc if vp.has_cell else None,
+                    )
+                ]
+                frame["dashed_bonds"] = dashed_list
+                vp.dashed_pairs = [(p[0], p[1]) for p in dashed_list]
+                self._traj_hbonds_pending = False
         elif had_dashed:
             vp.dashed_pairs = []
+            self._traj_hbonds_pending = False
+        else:
+            self._traj_hbonds_pending = False
+
+        if (self._traj_poly_pending or self._traj_hbonds_pending) and getattr(self, "_scrubbing", False) and not self.slider_frame.isSliderDown():
+            self._schedule_scrub_debounce_restore()
 
         if self._dof_focus_atoms or self.chk_dof.isChecked():
             self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)

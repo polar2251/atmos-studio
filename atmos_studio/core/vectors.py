@@ -573,37 +573,3 @@ def compute_vector_arrows_spec(
         rgb_f32=rgb_f32,
         hex_colors=hex_colors,
     )
-
-
-def compute_vector_arrows(
-    positions: Any,
-    vectors: Any,
-    scale: float = 1.0,
-    min_norm: float = 1e-3,
-    max_len: float = 3.5,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Build 3D ``(starts, ends, head_bases)`` arrays for non-zero per-atom vector arrows."""
-    pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
-    vec = np.asarray(vectors, dtype=np.float64).reshape(-1, 3)
-    n = min(len(pos), len(vec))
-    if n == 0:
-        empty = np.empty((0, 3), dtype=np.float64)
-        return empty, empty, empty
-    norms = _safe_norms_f64(vec[:n])
-    keep = np.all(np.isfinite(pos[:n]), axis=1) & np.all(np.isfinite(vec[:n]), axis=1) & np.isfinite(norms) & (norms > max(float(min_norm), 1e-9))
-    if not np.any(keep):
-        empty = np.empty((0, 3), dtype=np.float64)
-        return empty, empty, empty
-    v_k = vec[:n][keep]
-    p_k = pos[:n][keep]
-    n_k = norms[keep]
-    med = _safe_median_f64(n_k)
-    norm_scale = float(scale) * (1.25 / max(1e-6, med)) if med > 1e-6 else float(scale)
-    lengths = np.clip(n_k * norm_scale, 0.25, float(max_len))
-    v_max_k = np.max(np.abs(v_k), axis=1, keepdims=True)
-    v_scaled_k = v_k / v_max_k
-    dirs = v_scaled_k / np.sqrt(np.einsum("ij,ij->i", v_scaled_k, v_scaled_k))[:, None]
-    ends = p_k + dirs * lengths[:, None]
-    head_lens = np.minimum(lengths * 0.35, 0.42)
-    head_bases = ends - dirs * head_lens[:, None]
-    return p_k, ends, head_bases

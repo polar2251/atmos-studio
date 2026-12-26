@@ -370,99 +370,170 @@ def _parse_lammps_frame(
         }
         extra_cols = [(c, i) for c, i in col_idx.items() if c not in reserved]
 
-        raw_rows: list[list[str]] = []
+        raw_line_bytes: list[bytes] = []
         for _ in range(n_atoms):
             row_b = fh.readline()
             if not row_b:
                 break
-            parts = row_b.decode("utf-8", errors="replace").split()
-            if len(parts) >= len(cols):
-                raw_rows.append(parts)
-
-    n = len(raw_rows)
-    if id_i is not None and n > 1:
-        raw_rows.sort(key=lambda r: int(r[id_i]))
-
-    symbols: list[str] = []
-    uids: list[int] = []
-    pos = np.empty((n, 3), dtype=np.float64)
-    img_shifts = np.zeros((n, 3), dtype=np.int64)
-    forces = np.empty((n, 3), dtype=np.float64) if has_f else None
-    vel = np.empty((n, 3), dtype=np.float64) if has_v else None
-    scalars: dict[str, list[Any]] = {}
-    if type_i is not None:
-        scalars["type"] = []
-    if id_i is not None:
-        scalars["lammps_id"] = []
-    if mol_i is not None:
-        scalars["mol_id"] = []
-    for c, _ in extra_cols:
-        scalars[c] = []
+            if row_b.strip():
+                raw_line_bytes.append(row_b)
 
     fx_i, fy_i, fz_i = (col_idx["fx"], col_idx["fy"], col_idx["fz"]) if has_f else (0, 0, 0)
     vx_i, vy_i, vz_i = (col_idx["vx"], col_idx["vy"], col_idx["vz"]) if has_v else (0, 0, 0)
 
-    for k, parts in enumerate(raw_rows):
+    n_lines = len(raw_line_bytes)
+    n_cols = len(cols)
+    used_fast = False
+    n = 0
+    symbols: list[str] = []
+    uids: list[int] = []
+    pos = np.empty((0, 3), dtype=np.float64)
+    img_shifts = np.zeros((0, 3), dtype=np.int64)
+    forces: np.ndarray | None = None
+    vel: np.ndarray | None = None
+    scalars: dict[str, list[Any]] = {}
+
+    if elem_i is None and n_cols > 0 and n_lines > 0:
+        block_b = b"".join(raw_line_bytes)
+        if not block_b.translate(None, b"0123456789.-+eE \t\r\n"):
+            try:
+                arr = np.fromstring(block_b.decode("ascii"), dtype=np.float64, sep=" ")
+            except ValueError:
+                arr = np.empty(0, dtype=np.float64)
+        else:
+            arr = np.empty(0, dtype=np.float64)
+        if arr.size == n_lines * n_cols:
+            arr = arr.reshape(n_lines, n_cols)
+            type_ok = type_i is None or bool(np.all(np.isfinite(arr[:, type_i])))
+            id_ok = id_i is None or bool(np.all(np.isfinite(arr[:, id_i])))
+            img_ok = not has_img or bool(np.all(np.isfinite(arr[:, (ix_i, iy_i, iz_i)])))  # type: ignore[arg-type]
+            if type_ok and id_ok and img_ok:
+                if mol_i is not None:
+                    mol_col = arr[:, mol_i]
+                    bad_mol = ~(np.isfinite(mol_col) & (np.abs(mol_col - np.rint(mol_col)) <= 1e-6))
+                    if np.any(bad_mol):
+                        bad_val = float(mol_col[np.flatnonzero(bad_mol)[0]])
+                        raise ValueError(f"Non-integer LAMMPS mol identifier {bad_val!r} in frame at byte {offset}")
+                used_fast = True
+                n = n_lines
+                if id_i is not None and n > 1:
+                    id_col = arr[:, id_i]
+                    if bool(np.any(id_col[:-1] > id_col[1:])):
+                        arr = arr[np.argsort(id_col, kind="mergesort")]
+                pos = np.ascontiguousarray(arr[:, (cx, cy, cz)], dtype=np.float64)
+                img_shifts = (
+                    np.rint(arr[:, (ix_i, iy_i, iz_i)]).astype(np.int64)  # type: ignore[arg-type]
+                    if has_img
+                    else np.zeros((n, 3), dtype=np.int64)
+                )
+                forces = np.ascontiguousarray(arr[:, (fx_i, fy_i, fz_i)], dtype=np.float64) if has_f else None
+                vel = np.ascontiguousarray(arr[:, (vx_i, vy_i, vz_i)], dtype=np.float64) if has_v else None
+                if type_i is not None:
+                    t_list = np.rint(arr[:, type_i]).astype(np.int64).tolist()
+                    scalars["type"] = t_list
+                    sym_lut = {t: _parse_lammps_type_symbol(t, type_map) for t in set(t_list)}
+                    symbols = [sym_lut[t] for t in t_list]
+                else:
+                    symbols = ["X"] * n
+                if id_i is not None:
+                    uid_list = np.rint(arr[:, id_i]).astype(np.int64).tolist()
+                    uids = uid_list
+                    scalars["lammps_id"] = list(uid_list)
+                else:
+                    uids = list(range(n))
+                if mol_i is not None:
+                    scalars["mol_id"] = np.rint(arr[:, mol_i]).astype(np.int64).tolist()
+                for c, ci in extra_cols:
+                    scalars[c] = arr[:, ci].tolist()
+
+    if not used_fast:
+        raw_rows: list[list[str]] = []
+        for row_b in raw_line_bytes:
+            parts = row_b.decode("utf-8", errors="replace").split()
+            if len(parts) >= n_cols:
+                raw_rows.append(parts)
+
+        n = len(raw_rows)
+        if id_i is not None and n > 1:
+            raw_rows.sort(key=lambda r: int(r[id_i]))
+
+        symbols = []
+        uids = []
+        pos = np.empty((n, 3), dtype=np.float64)
+        img_shifts = np.zeros((n, 3), dtype=np.int64)
+        forces = np.empty((n, 3), dtype=np.float64) if has_f else None
+        vel = np.empty((n, 3), dtype=np.float64) if has_v else None
+        scalars = {}
         if type_i is not None:
-            tok = parts[type_i]
-            try:
-                t_val: int | str = int(tok)
-            except ValueError:
-                t_val = tok
-            scalars["type"].append(t_val)
-        else:
-            t_val = 0
-
-        if elem_i is not None:
-            symbols.append(parts[elem_i])
-        elif type_i is not None:
-            if isinstance(t_val, int):
-                symbols.append(_parse_lammps_type_symbol(t_val, type_map))
-            else:
-                symbols.append(str(t_val))
-        else:
-            symbols.append("X")
-
+            scalars["type"] = []
         if id_i is not None:
-            aid = int(parts[id_i])
-            uids.append(aid)
-            scalars["lammps_id"].append(aid)
-        else:
-            uids.append(k)
+            scalars["lammps_id"] = []
         if mol_i is not None:
-            mtok = parts[mol_i]
-            try:
-                scalars["mol_id"].append(int(mtok))
-            except ValueError:
-                try:
-                    fval = float(mtok)
-                except ValueError as exc:
-                    raise ValueError(f"Invalid LAMMPS mol identifier {mtok!r} in frame at byte {offset}") from exc
-                if not math.isfinite(fval) or abs(fval - round(fval)) > 1e-6:
-                    raise ValueError(f"Non-integer LAMMPS mol identifier {mtok!r} in frame at byte {offset}")
-                scalars["mol_id"].append(int(round(fval)))
+            scalars["mol_id"] = []
+        for c, _ in extra_cols:
+            scalars[c] = []
 
-        pos[k, 0] = float(parts[cx])
-        pos[k, 1] = float(parts[cy])
-        pos[k, 2] = float(parts[cz])
-        if has_img:
-            img_shifts[k, 0] = int(parts[ix_i])  # type: ignore[index]
-            img_shifts[k, 1] = int(parts[iy_i])  # type: ignore[index]
-            img_shifts[k, 2] = int(parts[iz_i])  # type: ignore[index]
-        if forces is not None:
-            forces[k, 0] = float(parts[fx_i])
-            forces[k, 1] = float(parts[fy_i])
-            forces[k, 2] = float(parts[fz_i])
-        if vel is not None:
-            vel[k, 0] = float(parts[vx_i])
-            vel[k, 1] = float(parts[vy_i])
-            vel[k, 2] = float(parts[vz_i])
-        for c, ci in extra_cols:
-            tok = parts[ci]
-            try:
-                scalars[c].append(float(tok))
-            except ValueError:
-                scalars[c].append(tok)
+        for k, parts in enumerate(raw_rows):
+            if type_i is not None:
+                tok = parts[type_i]
+                try:
+                    t_val: int | str = int(tok)
+                except ValueError:
+                    t_val = tok
+                scalars["type"].append(t_val)
+            else:
+                t_val = 0
+
+            if elem_i is not None:
+                symbols.append(parts[elem_i])
+            elif type_i is not None:
+                if isinstance(t_val, int):
+                    symbols.append(_parse_lammps_type_symbol(t_val, type_map))
+                else:
+                    symbols.append(str(t_val))
+            else:
+                symbols.append("X")
+
+            if id_i is not None:
+                aid = int(parts[id_i])
+                uids.append(aid)
+                scalars["lammps_id"].append(aid)
+            else:
+                uids.append(k)
+            if mol_i is not None:
+                mtok = parts[mol_i]
+                try:
+                    scalars["mol_id"].append(int(mtok))
+                except ValueError:
+                    try:
+                        fval = float(mtok)
+                    except ValueError as exc:
+                        raise ValueError(f"Invalid LAMMPS mol identifier {mtok!r} in frame at byte {offset}") from exc
+                    if not math.isfinite(fval) or abs(fval - round(fval)) > 1e-6:
+                        raise ValueError(f"Non-integer LAMMPS mol identifier {mtok!r} in frame at byte {offset}")
+                    scalars["mol_id"].append(int(round(fval)))
+
+            pos[k, 0] = float(parts[cx])
+            pos[k, 1] = float(parts[cy])
+            pos[k, 2] = float(parts[cz])
+            if has_img:
+                img_shifts[k, 0] = int(parts[ix_i])  # type: ignore[index]
+                img_shifts[k, 1] = int(parts[iy_i])  # type: ignore[index]
+                img_shifts[k, 2] = int(parts[iz_i])  # type: ignore[index]
+            if forces is not None:
+                forces[k, 0] = float(parts[fx_i])
+                forces[k, 1] = float(parts[fy_i])
+                forces[k, 2] = float(parts[fz_i])
+            if vel is not None:
+                vel[k, 0] = float(parts[vx_i])
+                vel[k, 1] = float(parts[vy_i])
+                vel[k, 2] = float(parts[vz_i])
+            for c, ci in extra_cols:
+                tok = parts[ci]
+                try:
+                    scalars[c].append(float(tok))
+                except ValueError:
+                    scalars[c].append(tok)
 
     was_unwrapped = coord_mode in ("unwrapped", "scaled_unwrapped")
     if coord_mode in ("scaled", "scaled_unwrapped") and has_cell:

@@ -21,8 +21,8 @@ import time
 from typing import Any, Callable
 
 import numpy as np
-from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QFileDialog, QMessageBox
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtWidgets import QFileDialog, QMessageBox, QPushButton
 
 from atmos_studio.convert import structure_uids
 from atmos_studio.core.edit_tools import structure_cell
@@ -43,6 +43,7 @@ from atmos_studio.core.relax_worker import (
     SCAN_UNITS,
     MaceModelInfo,
     RelaxResult,
+    RelaxWorkerDaemon,
     RelaxWorkerError,
     ScanResult,
     Smiles3DResult,
@@ -208,6 +209,7 @@ class MolBuilderControllerMixin:
 
     mol_builder_panel: MolecularBuilderPanel | None = None
     sec_mol_builder: CollapsibleSection | None = None
+    btn_release_worker: QPushButton | None = None
 
     # -- construction --
 
@@ -217,9 +219,11 @@ class MolBuilderControllerMixin:
         self._mol_task: dict[str, Any] | None = None
         self._mol_worker_python = ""
         self._mace_models: list[dict[str, Any]] = []  # saved local checkpoints, most recent first
+        self._relax_daemon = RelaxWorkerDaemon()
         self._mol_worker_bridge = _MolWorkerBridge(self)
         self._mol_worker_bridge.progress.connect(self._on_mol_task_progress)
         self._mol_worker_bridge.finished.connect(self._on_mol_task_finished)
+        self._mol_worker_bridge.destroyed.connect(lambda _obj=None, d=self._relax_daemon: d.shutdown())
 
     def _build_mol_builder_section(self) -> CollapsibleSection:
         # Expanded container exposing the 5 OVITO-style sub-sections directly inside the Build role tab
@@ -248,6 +252,17 @@ class MolBuilderControllerMixin:
         panel.mace_browse_requested.connect(self._browse_mace_model)
         panel.mace_model_changed.connect(lambda value: self._on_mace_model_selected(value))
         panel.mace_remove_requested.connect(lambda value: self.forget_mace_model(value))
+        btn_rel = QPushButton("Release Worker Memory", panel)
+        btn_rel.setProperty("ghost", "true")
+        btn_rel.setProperty("compact", "true")
+        btn_rel.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn_rel.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_rel.setMinimumWidth(0)
+        btn_rel.setToolTip("Unload the cached MACE / ASE calculator inside the warm worker to free RAM and GPU VRAM")
+        btn_rel.clicked.connect(lambda: self.release_relax_worker())
+        btn_rel.hide()
+        panel.sec_mol_relax.body_layout.addWidget(btn_rel)
+        self.btn_release_worker = btn_rel
         sec.body_layout.addWidget(panel)
         sec.toggled.connect(lambda expanded: expanded and self._sync_mol_builder_panel())
         self.mol_builder_panel = panel
@@ -674,6 +689,7 @@ class MolBuilderControllerMixin:
             return self._commit_relax_result(result)
         structure = {k: copy.deepcopy(unit[k]) for k in _RELAX_PAYLOAD_KEYS if unit.get(k) is not None}
         python_exe = self._mol_worker_python or None
+        daemon = getattr(self, "_relax_daemon", None)
 
         def job(cancel: threading.Event, progress: Callable[[dict[str, Any]], None]) -> RelaxResult:
             return run_quick_relax(
@@ -687,6 +703,7 @@ class MolBuilderControllerMixin:
                 cancel_event=cancel,
                 on_progress=progress,
                 in_process_declash=True,
+                daemon=daemon,
                 **mace_kwargs,
             )
 
@@ -897,6 +914,7 @@ class MolBuilderControllerMixin:
             return True
 
         python_exe = self._mol_worker_python or None
+        daemon = getattr(self, "_relax_daemon", None)
 
         def job(cancel: threading.Event, progress: Callable[[dict[str, Any]], None]) -> ScanResult:
             return run_constrained_scan(
@@ -914,6 +932,7 @@ class MolBuilderControllerMixin:
                 cancel_event=cancel,
                 on_progress=progress,
                 in_process_declash=True,
+                daemon=daemon,
                 **mace_kwargs,
             )
 
@@ -1083,9 +1102,16 @@ class MolBuilderControllerMixin:
         else:
             raise ValueError(f"Unknown SMILES mode {mode!r}")
         python_exe = self._mol_worker_python or None
+        daemon = getattr(self, "_relax_daemon", None)
 
         def job(cancel: threading.Event, _progress: Callable[[dict[str, Any]], None]) -> Smiles3DResult:
-            return build_smiles_3d(text, python_exe=python_exe, timeout_s=SMILES_TIMEOUT_S, cancel_event=cancel)
+            return build_smiles_3d(
+                text,
+                python_exe=python_exe,
+                timeout_s=SMILES_TIMEOUT_S,
+                cancel_event=cancel,
+                daemon=daemon,
+            )
 
         self._launch_mol_task("smiles", job, f"Embedding {text} with RDKit…", {"mode": mode, "smiles": text})
         return True
@@ -1137,9 +1163,15 @@ class MolBuilderControllerMixin:
         if self._mol_task is not None:
             return self._mol_refuse("A worker task is already running; wait for it or click Cancel", 3200)
         python_exe = self._mol_worker_python or None
+        daemon = getattr(self, "_relax_daemon", None)
 
         def job(cancel: threading.Event, _progress: Callable[[dict[str, Any]], None]) -> WorkerProbeResult:
-            return probe_relax_backends(python_exe=python_exe, timeout_s=PROBE_TIMEOUT_S, cancel_event=cancel)
+            return probe_relax_backends(
+                python_exe=python_exe,
+                timeout_s=PROBE_TIMEOUT_S,
+                cancel_event=cancel,
+                daemon=daemon,
+            )
 
         self._launch_mol_task("probe", job, "Probing the worker Python…")
         return True
@@ -1201,6 +1233,7 @@ class MolBuilderControllerMixin:
         if self._mol_task is not None:
             return self._mol_refuse("A worker task is already running; wait for it or click Cancel", 3200)
         python_exe = self._mol_worker_python or None
+        daemon = getattr(self, "_relax_daemon", None)
 
         def job(cancel: threading.Event, _progress: Callable[[dict[str, Any]], None]) -> MaceModelInfo:
             return inspect_mace_model(
@@ -1209,6 +1242,7 @@ class MolBuilderControllerMixin:
                 timeout_s=INSPECT_TIMEOUT_S,
                 cancel_event=cancel,
                 trust_checkpoint=trust_checkpoint,
+                daemon=daemon,
             )
 
         self._launch_mol_task("inspect", job, "Inspecting MACE model…", {"path": path})
@@ -1306,6 +1340,7 @@ class MolBuilderControllerMixin:
             "signature": self._agent_edit_doc_signature(),
             "payload": dict(payload or {}),
         }
+        self._sync_release_worker_btn()
         bridge = self._mol_worker_bridge
 
         def emit_progress(event: dict[str, Any]) -> None:
@@ -1344,6 +1379,7 @@ class MolBuilderControllerMixin:
                 text += f" · max |F| = {float(event['max_force_ev_a']):.3f} eV/Å"
             self._mol_status(text)
         elif event.get("atmos_event") == "scan_step":
+            state.setdefault("streamed_steps", []).append(dict(event))
             idx = int(event.get("scan_index", 0)) + 1
             total = int(event.get("n_steps", 1))
             val = event.get("actual_value", event.get("target_value"))
@@ -1352,9 +1388,41 @@ class MolBuilderControllerMixin:
                 text += f" ({float(val):.2f})"
             if event.get("energy_ev") is not None:
                 text += f" · E = {float(event['energy_ev']):.4f} eV"
+            if event.get("max_force_ev_a") is not None:
+                text += f" · max |F| = {float(event['max_force_ev_a']):.3f} eV/Å"
             self._mol_status(text)
         elif event.get("message"):
             self._mol_status(str(event["message"]))
+
+    def _sync_release_worker_btn(self) -> None:
+        btn = getattr(self, "btn_release_worker", None)
+        if btn is None:
+            return
+        daemon = getattr(self, "_relax_daemon", None)
+        alive = bool(daemon is not None and daemon.is_alive())
+        btn.setVisible(alive and self._mol_task is None)
+
+    def release_relax_worker(self) -> bool:
+        """Unload cached calculators in the warm worker daemon to free RAM / GPU VRAM."""
+        if self._mol_task is not None:
+            return self._mol_refuse("Cannot release worker memory while a task is running", 2800)
+        daemon = getattr(self, "_relax_daemon", None)
+        if daemon is None or not daemon.is_alive():
+            self._sync_release_worker_btn()
+            return False
+        ok = bool(daemon.release())
+        self._sync_release_worker_btn()
+        msg = "Released warm worker calculator cache" if ok else "Worker cache already released"
+        self._mol_status(msg)
+        self._flash_status(msg, 2800)
+        return ok
+
+    def shutdown_relax_daemon(self) -> None:
+        """Terminate the warm relax worker subprocess (called on window close)."""
+        daemon = getattr(self, "_relax_daemon", None)
+        if daemon is not None:
+            daemon.shutdown()
+        self._sync_release_worker_btn()
 
     def _on_mol_task_finished(self, seq: int, task: str, result: Any, error: Any) -> None:
         state = self._mol_task
@@ -1364,6 +1432,7 @@ class MolBuilderControllerMixin:
         self._mol_cancel_event = None
         if self.mol_builder_panel is not None:
             self.mol_builder_panel.set_busy(False)
+        self._sync_release_worker_btn()
         if error is not None:
             if getattr(error, "error_kind", "") == "cancelled":
                 self._mol_status("Cancelled; the structure is unchanged")
@@ -1392,6 +1461,8 @@ class MolBuilderControllerMixin:
 
     def _cancel_mol_worker(self, *, silent: bool = False, keep_probe: bool = False) -> bool:
         """Stop the running worker request (its late reply is ignored); True when one was running."""
+        if getattr(self, "_closing", False):
+            self.shutdown_relax_daemon()
         state = getattr(self, "_mol_task", None)
         if state is None:
             return False
@@ -1407,6 +1478,7 @@ class MolBuilderControllerMixin:
         if panel is not None:
             panel.set_busy(False)
             panel.set_status("" if silent else "Cancelled; the structure is unchanged")
+        self._sync_release_worker_btn()
         if not silent:
             self._flash_status("Molecular Builder task cancelled; the structure is unchanged", 2800)
         return True
@@ -1422,6 +1494,7 @@ class MolBuilderControllerMixin:
             {"id": "mol_pack", "label": "Molecular Builder: Pack Solvent / Box", "category": "Edit", "shortcut": "", "keywords": "packmol pack solvent electrolyte water box slab vacuum", "callback": lambda: self._reveal_pack_section()},
             {"id": "mol_scan", "label": "Molecular Builder: Constrained Relax & 1D Scan", "category": "Edit", "shortcut": "", "keywords": "xtb scan constrained relax pes distance angle dihedral fixinternals", "callback": lambda: self._reveal_scan_section()},
             {"id": "mol_smiles", "label": "Molecular Builder: SMILES to 3D", "category": "Edit", "shortcut": "", "keywords": "smiles rdkit 3d embed molecule build", "callback": lambda: self.reveal_molecular_builder("smiles")},
+            {"id": "mol_release_worker", "label": "Molecular Builder: Release Worker Memory", "category": "Edit", "shortcut": "", "keywords": "release unload mace gpu vram worker daemon memory cache", "callback": lambda: self.release_relax_worker()},
         ]
 
     def _reveal_pack_section(self) -> None:

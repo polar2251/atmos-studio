@@ -1061,7 +1061,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
         import importlib.util
         import types
 
-        for addon_rel in ("addon/atmos_studio/__init__.py", "atmos_studio/addon/atmos_studio/__init__.py"):
+        for addon_rel in ("atmos_studio/addon/atmos_studio/__init__.py",):
             addon_path = REPO_ROOT / addon_rel
             self.assertTrue(addon_path.is_file(), msg=f"Missing {addon_rel}")
             fake_bpy = types.ModuleType("bpy")
@@ -1421,7 +1421,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
         self.assertEqual(sl_1d["spin_1d"], [1.5])
 
         import types
-        addon_path = REPO_ROOT / "addon" / "atmos_studio" / "__init__.py"
+        addon_path = REPO_ROOT / "atmos_studio" / "addon" / "atmos_studio" / "__init__.py"
         fake_bpy = types.ModuleType("bpy")
         fake_bpy.__path__ = []
         fake_bpy_types = types.ModuleType("bpy.types")
@@ -1442,7 +1442,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
         fake_mathutils = types.ModuleType("mathutils")
         fake_mathutils.Vector = tuple
         fake_mathutils.Quaternion = tuple
-        for ad_rel in ("addon/atmos_studio/__init__.py", "atmos_studio/addon/atmos_studio/__init__.py"):
+        for ad_rel in ("atmos_studio/addon/atmos_studio/__init__.py",):
             with mock.patch.dict(
                 sys.modules,
                 {

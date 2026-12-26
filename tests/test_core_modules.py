@@ -17,10 +17,12 @@ class TestCoreModules(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "import sys, atmos_studio.core\n"
-                "for prefix in ('tkinter', 'PySide6', 'OpenGL', 'atmos_studio.qt_gui', 'atmos_studio.gui', 'ase'):\n"
-                "    assert not any(m == prefix or m.startswith(prefix + '.') for m in sys.modules), prefix\n"
-                "print('CORE_CLEAN_OK')",
+                (
+                    "import sys, atmos_studio.core\n"
+                    "for prefix in ('tkinter', 'PySide6', 'OpenGL', 'atmos_studio.qt_gui', 'atmos_studio.gui', 'ase'):\n"
+                    "    assert not any(m == prefix or m.startswith(prefix + '.') for m in sys.modules), prefix\n"
+                    "print('CORE_CLEAN_OK')"
+                ),
             ],
             cwd=str(repo_root),
             capture_output=True,

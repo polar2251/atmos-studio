@@ -308,8 +308,10 @@ def _run_packmol_orthorhombic(
             inp_lines.extend([
                 f"structure {f_xyz.name}",
                 f"  number {count}",
-                f"  inside box {ox + pad_xy:.6f} {oy + pad_xy:.6f} {oz + z_lo:.6f} "
-                f"{ox + lx - pad_xy:.6f} {oy + ly - pad_xy:.6f} {oz + z_hi:.6f}",
+                (
+                    f"  inside box {ox + pad_xy:.6f} {oy + pad_xy:.6f} {oz + z_lo:.6f} "
+                    f"{ox + lx - pad_xy:.6f} {oy + ly - pad_xy:.6f} {oz + z_hi:.6f}"
+                ),
                 "end structure",
                 "",
             ])

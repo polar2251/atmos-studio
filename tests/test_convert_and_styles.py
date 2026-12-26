@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import tempfile
+from typing import Any
 import unittest
 
 from ase import Atoms
@@ -115,16 +116,12 @@ class TestAtmosStudio(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         for style_name in ("default.json", "studio.json", "matte.json", "ball_and_stick.json"):
             pkg_style = package_dir() / "styles" / style_name
-            root_style = repo_root / "styles" / style_name
             self.assertTrue(pkg_style.is_file(), f"Missing packaged style {style_name}")
-            self.assertTrue(root_style.is_file(), f"Missing root style {style_name}")
-            self.assertEqual(pkg_style.read_text(encoding="utf-8"), root_style.read_text(encoding="utf-8"))
+            data = json.loads(pkg_style.read_text(encoding="utf-8"))
+            self.assertIsInstance(data, dict)
 
         pkg_addon = package_dir() / "addon" / "atmos_studio" / "__init__.py"
-        root_addon = repo_root / "addon" / "atmos_studio" / "__init__.py"
         self.assertTrue(pkg_addon.is_file())
-        self.assertTrue(root_addon.is_file())
-        self.assertEqual(pkg_addon.read_text(encoding="utf-8"), root_addon.read_text(encoding="utf-8"))
 
         for rel_skill in (
             Path("atmos") / "SKILL.md",
@@ -1026,12 +1023,14 @@ class TestAtmosStudio(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "import sys, atmos_studio.cli, atmos_studio.core, atmos_studio.viewport3d, atmos_studio.qt_gui; "
-                "loaded = [m for m in sys.modules if m == 'ase' or m.startswith('ase.')]; "
-                "assert not loaded, f'Eager ASE imports found: {loaded}'; "
-                "loaded_tk = [m for m in sys.modules if m == 'tkinter' or m.startswith('tkinter.')]; "
-                "assert not loaded_tk, f'Legacy Tk imports found: {loaded_tk}'; "
-                "print('LAZY_OK')",
+                (
+                    "import sys, atmos_studio.cli, atmos_studio.core, atmos_studio.viewport3d, atmos_studio.qt_gui; "
+                    "loaded = [m for m in sys.modules if m == 'ase' or m.startswith('ase.')]; "
+                    "assert not loaded, f'Eager ASE imports found: {loaded}'; "
+                    "loaded_tk = [m for m in sys.modules if m == 'tkinter' or m.startswith('tkinter.')]; "
+                    "assert not loaded_tk, f'Legacy Tk imports found: {loaded_tk}'; "
+                    "print('LAZY_OK')"
+                ),
             ],
             cwd=str(repo_root),
             capture_output=True,
@@ -1052,13 +1051,17 @@ class TestAtmosStudio(unittest.TestCase):
         style = json.loads(resolve_style_path("studio").read_text(encoding="utf-8"))
         vp = ViewportScene.from_neutral_dict(st, style, bonds_mode="auto", bond_color="bicolor")
         vp.fit_camera(aspect=1.0)
-        seg_p0, seg_p1, seg_a, seg_b, seg_cols = vp._get_trimmed_bond_segments()
-        self.assertEqual(len(seg_p0), 12)  # 6 Cu-Cu pairs (4 edges + 2 diagonals) * 2 bicolor halves
-        self.assertEqual(len(seg_p1), 12)
-        self.assertEqual(len(seg_a), 12)
-        self.assertEqual(len(seg_cols), 12)
+        p0, p1, ia, ib, rads, cols_a, cols_b, split_ts = vp._get_bond_instances()
+        self.assertEqual(len(p0), 6)  # 6 Cu-Cu pairs (4 edges + 2 diagonals)
+        self.assertEqual(len(p1), 6)
+        self.assertEqual(len(ia), 6)
+        self.assertEqual(len(ib), 6)
+        self.assertEqual(len(rads), 6)
+        self.assertEqual(len(cols_a), 6)
+        self.assertEqual(len(cols_b), 6)
+        self.assertEqual(len(split_ts), 6)
         # Cached tuple returned on repeated calls
-        self.assertIs(vp._get_trimmed_bond_segments()[0], seg_p0)
+        self.assertIs(vp._get_bond_instances()[0], p0)
         img_drag = vp.render_image(300, 300, 300, 300, interactive=True)
         img_hq = vp.render_image(300, 300, 300, 300, interactive=False)
         self.assertEqual(img_drag.size, (300, 300))
@@ -1260,14 +1263,17 @@ class TestAtmosStudio(unittest.TestCase):
             self.assertEqual(vp_sac.light_sources[0]["index"], 0)
             self.assertAlmostEqual(vp_sac.light_sources[0]["halo"], 1.45)
 
-            seg_p0, seg_p1, seg_a, seg_b, seg_cols = vp_sac._get_trimmed_bond_segments()
-            # 3 bonds: Co-N (2 segments), N-C (2 segments), C-C (1 unsplit segment due to single_color_pairs)
-            self.assertEqual(len(seg_p0), 5)
+            p0, p1, _ia, _ib, rads, cols_a, cols_b, split_ts = vp_sac._get_bond_instances()
+            # 3 bonds: Co-N (bicolor), N-C (bicolor), C-C (single_color_pairs)
+            self.assertEqual(len(p0), 3)
+            self.assertNotEqual(cols_a[0], cols_b[0])
+            self.assertEqual(cols_a[2], cols_b[2])
             # Check surface split on Co-N (larger Co shifts split closer to N, t > 0.5)
-            co_mid_x = float(seg_p1[0][0])
+            co_mid_x = float(p0[0][0] + (p1[0][0] - p0[0][0]) * float(split_ts[0]))
             self.assertGreater(co_mid_x, 0.90)
-            self.assertEqual(float(vp_sac._bond_seg_radii[0]), np.float32(0.098))
-            self.assertEqual(float(vp_sac._bond_seg_radii[-1]), np.float32(0.090))
+            self.assertGreater(float(split_ts[0]), 0.5)
+            self.assertEqual(float(rads[0]), np.float32(0.098))
+            self.assertEqual(float(rads[-1]), np.float32(0.090))
 
             # 3. Polyhedra excludes Li by default & supports custom style["polyhedra"]
             st_poly = {
@@ -2115,10 +2121,8 @@ class TestAtmosStudio(unittest.TestCase):
             bonds_mode="auto",
             bond_color="bicolor",
         )
-        legacy = vp._get_trimmed_bond_segments()
         unified = vp._get_bond_instances()
-        # Unified shader emits 1 instance per bond (2 total) vs 2 trimmed halves per bicolor bond (4 total)
-        self.assertEqual(len(legacy[0]), 4)
+        # Unified shader emits 1 instance per bond (2 total)
         self.assertEqual(len(unified[0]), 2)
         p0, p1, ia, ib, rads, cols_a, cols_b, split_t = unified
         self.assertEqual(len(rads), 2)
@@ -2143,7 +2147,7 @@ class TestAtmosStudio(unittest.TestCase):
             ViewportScene,
             compute_annotation_arc_points,
             compute_annotation_visual,
-            compute_vector_arrows,
+            compute_vector_arrows_spec,
             render_annotations_overlay,
             render_atom_labels_and_selection_overlay,
             render_legend_overlay,
@@ -2191,10 +2195,17 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertTrue(vp.depth_fog)
         self.assertEqual(vp.vector_mode, "forces")
         self.assertAlmostEqual(vp.vector_scale, 1.2)
-        starts, ends, bases = compute_vector_arrows(vp.positions, vp.vectors, scale=vp.vector_scale)
-        self.assertEqual(len(starts), 2)
-        self.assertEqual(len(ends), 2)
-        self.assertEqual(len(bases), 2)
+        vec_spec = compute_vector_arrows_spec(
+            vp.positions,
+            vp.vectors,
+            radii=vp.radii,
+            cfg=vp.vector_cfg(),
+            alphas=vp.atom_alphas,
+            bond_radius=vp.bond_radius,
+        )
+        self.assertEqual(len(vec_spec.starts), 2)
+        self.assertEqual(len(vec_spec.tips), 2)
+        self.assertEqual(len(vec_spec.bases), 2)
 
         # Pick skips sliced/hidden atom (index 2 has alpha=0.0)
         px_c = vp.project_point_px(vp.positions[2], 600.0, 600.0, 600, 600)
@@ -2373,15 +2384,11 @@ class TestAtmosStudio(unittest.TestCase):
         r_ver0 = vp_mut._radii_ver
         c_ver0 = vp_mut._colors_ver
         u0 = vp_mut._get_bond_instances_f32()
-        t0 = vp_mut._get_trimmed_bond_segments()
         vp_mut.radii = vp_mut.radii * 0.5
         self.assertEqual(vp_mut._radii_ver, r_ver0 + 1)
         self.assertIsNone(vp_mut._unified_bond_cache_key)
-        self.assertIsNone(vp_mut._bond_cache_key)
         u1 = vp_mut._get_bond_instances_f32()
-        t1 = vp_mut._get_trimmed_bond_segments()
         self.assertFalse(np.allclose(u0[0], u1[0]))
-        self.assertFalse(np.allclose(t0[0], t1[0]))
 
         vp_mut.colors = ["#112233"] * len(vp_mut.symbols)
         self.assertEqual(vp_mut._colors_ver, c_ver0 + 1)

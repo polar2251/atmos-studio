@@ -44,7 +44,6 @@ from atmos_studio.core.vectors import (
     VECTOR_NORMALIZATIONS,
     VectorArrowSpec,
     coerce_vector_array_f64,
-    compute_vector_arrows,
     compute_vector_arrows_spec,
     normalize_hex_color,
     resolve_vector_field_from_structure,
@@ -1023,9 +1022,6 @@ class ViewportScene:
     key_light_elevation: float | None = None
     _sprite_keys: list[str] = field(default_factory=list)
     _sprite_specs: dict[str, tuple[str, float, float, float, float, float, float, bool]] = field(default_factory=dict, repr=False)
-    _bond_cache_key: Any = field(default=None, repr=False)
-    _bond_cache_data: Any = field(default=None, repr=False)
-    _bond_seg_radii: np.ndarray | None = field(default=None, repr=False)
     _unified_bond_cache_key: Any = field(default=None, repr=False)
     _unified_bond_cache_data: Any = field(default=None, repr=False)
     _unified_bond_core_cache: Any = field(default=None, repr=False)
@@ -1061,7 +1057,6 @@ class ViewportScene:
             return
         if name == "radii":
             object.__setattr__(self, "_radii_ver", int(self.__dict__.get("_radii_ver", 0)) + 1)
-            object.__setattr__(self, "_bond_cache_key", None)
             object.__setattr__(self, "_unified_bond_cache_key", None)
         elif name == "colors":
             cols = list(value) if value is not None else []
@@ -1072,18 +1067,15 @@ class ViewportScene:
             object.__setattr__(self, "_unified_bond_cache_key", None)
         elif name == "positions":
             object.__setattr__(self, "_pos_ver", int(self.__dict__.get("_pos_ver", 0)) + 1)
-            object.__setattr__(self, "_bond_cache_key", None)
             object.__setattr__(self, "_unified_bond_cache_key", None)
         elif name in ("bond_i", "bond_j"):
             object.__setattr__(self, "_bonds_ver", int(self.__dict__.get("_bonds_ver", 0)) + 1)
-            object.__setattr__(self, "_bond_cache_key", None)
             object.__setattr__(self, "_unified_bond_cache_key", None)
         elif name == "isosurfaces":
             object.__setattr__(self, "_isos_ver", int(self.__dict__.get("_isos_ver", 0)) + 1)
         elif name == "symbols":
             object.__setattr__(self, "_symbols_ver", int(self.__dict__.get("_symbols_ver", 0)) + 1)
             object.__setattr__(self, "_elem_lut_cache", None)
-            object.__setattr__(self, "_bond_cache_key", None)
             object.__setattr__(self, "_unified_bond_cache_key", None)
             object.__setattr__(self, "_unified_bond_core_cache", None)
         elif name == "_unified_bond_cache_key" and value is None:
@@ -1091,7 +1083,6 @@ class ViewportScene:
 
     def bump_radii_ver(self) -> None:
         self._radii_ver += 1
-        self._bond_cache_key = None
         self._unified_bond_cache_key = None
         self._unified_bond_core_cache = None
 
@@ -1206,7 +1197,6 @@ class ViewportScene:
             self.vectors = coerced_vectors
         if coerced_polyhedra is not None:
             self.polyhedra = coerced_polyhedra
-        self._bond_cache_key = None
         self._unified_bond_cache_key = None
 
     @classmethod
@@ -2268,126 +2258,6 @@ class ViewportScene:
         self._elem_lut_cache = (self._symbols_ver, e_to_id, elem_ids)
         return e_to_id, elem_ids
 
-    def _get_trimmed_bond_segments(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]:
-        """Precompute surface-trimmed 3D bond segments (with split mode, pair radii & single-color pairs)."""
-        pr_sig = tuple(sorted(self.pair_radii.items())) if self.pair_radii else ()
-        scp_sig = tuple(sorted(self.single_color_pairs)) if self.single_color_pairs else ()
-        spc_sig = tuple(sorted(self.single_pair_colors.items())) if self.single_pair_colors else ()
-        cache_key = (
-            len(self.positions),
-            len(self.bond_i),
-            self._pos_ver,
-            self._bonds_ver,
-            self._radii_ver,
-            self._colors_ver,
-            self.bond_color_mode,
-            self.single_bond_color,
-            self.bicolor_split,
-            self.bond_radius,
-            pr_sig,
-            scp_sig,
-            spc_sig,
-        )
-        if self._bond_cache_key == cache_key and self._bond_cache_data is not None:
-            return self._bond_cache_data
-
-        if len(self.bond_i) == 0 or len(self.positions) == 0:
-            empty3 = np.empty((0, 3), dtype=np.float64)
-            empty1 = np.empty(0, dtype=np.int32)
-            data = (empty3, empty3, empty1, empty1, [])
-            self._bond_seg_radii = np.empty(0, dtype=np.float32)
-            self._bond_cache_key = cache_key
-            self._bond_cache_data = data
-            return data
-
-        bi = self.bond_i
-        bj = self.bond_j
-        pi3 = self.positions[bi]
-        pj3 = self.positions[bj]
-        dv = pj3 - pi3
-        dist3 = np.linalg.norm(dv, axis=1)
-        ti = np.minimum(0.55 * self.radii[bi], dist3 * 0.45)
-        tj = np.minimum(0.55 * self.radii[bj], dist3 * 0.45)
-        keep = (dist3 >= 1e-6) & ((dist3 - ti - tj) > 0.02)
-        if not np.any(keep):
-            empty3 = np.empty((0, 3), dtype=np.float64)
-            empty1 = np.empty(0, dtype=np.int32)
-            data = (empty3, empty3, empty1, empty1, [])
-            self._bond_seg_radii = np.empty(0, dtype=np.float32)
-            self._bond_cache_key = cache_key
-            self._bond_cache_data = data
-            return data
-
-        bi_k = bi[keep]
-        bj_k = bj[keep]
-        pi_k = pi3[keep]
-        pj_k = pj3[keep]
-        d_k = dist3[keep]
-        d_hat = dv[keep] / d_k[:, None]
-        p_start = pi_k + d_hat * ti[keep, None]
-        p_end = pj_k - d_hat * tj[keep, None]
-
-        if self.bond_color_mode == "bicolor":
-            seg_p0_l: list[np.ndarray] = []
-            seg_p1_l: list[np.ndarray] = []
-            seg_a_l: list[int] = []
-            seg_b_l: list[int] = []
-            seg_cols: list[str] = []
-            seg_rads: list[float] = []
-            is_surface = self.bicolor_split == "surface"
-            for m in range(len(bi_k)):
-                ia = int(bi_k[m])
-                ib = int(bj_k[m])
-                ea, eb = self.symbols[ia], self.symbols[ib]
-                brad = self.pair_radii.get((ea, eb), self.bond_radius)
-                if (ea, eb) in self.single_color_pairs:
-                    scol = self.single_pair_colors.get((ea, eb))
-                    if not scol:
-                        scol = self.colors[ia] if (ea == eb and self.colors[ia] == self.colors[ib]) else self.single_bond_color
-                    seg_p0_l.append(p_start[m])
-                    seg_p1_l.append(p_end[m])
-                    seg_a_l.append(ia)
-                    seg_b_l.append(ib)
-                    seg_cols.append(scol)
-                    seg_rads.append(brad)
-                else:
-                    if is_surface:
-                        dm = max(1e-6, float(d_k[m]))
-                        t_split = max(0.22, min(0.78, (dm + float(self.radii[ia]) - float(self.radii[ib])) / (2.0 * dm)))
-                    else:
-                        t_split = 0.5
-                    p_mid = pi_k[m] * (1.0 - t_split) + pj_k[m] * t_split
-                    seg_p0_l.extend((p_start[m], p_mid))
-                    seg_p1_l.extend((p_mid, p_end[m]))
-                    seg_a_l.extend((ia, ib))
-                    seg_b_l.extend((ia, ib))
-                    seg_cols.extend((self.colors[ia], self.colors[ib]))
-                    seg_rads.extend((brad, brad))
-            seg_p0 = np.asarray(seg_p0_l, dtype=np.float64)
-            seg_p1 = np.asarray(seg_p1_l, dtype=np.float64)
-            seg_a = np.asarray(seg_a_l, dtype=np.int32)
-            seg_b = np.asarray(seg_b_l, dtype=np.int32)
-            seg_colors = seg_cols
-            self._bond_seg_radii = np.asarray(seg_rads, dtype=np.float32)
-        else:
-            seg_p0 = p_start
-            seg_p1 = p_end
-            seg_a = bi_k
-            seg_b = bj_k
-            seg_colors = [self.single_bond_color] * len(seg_a)
-            if self.pair_radii:
-                self._bond_seg_radii = np.asarray(
-                    [self.pair_radii.get((self.symbols[int(ia)], self.symbols[int(ib)]), self.bond_radius) for ia, ib in zip(seg_a, seg_b)],
-                    dtype=np.float32,
-                )
-            else:
-                self._bond_seg_radii = np.full(len(seg_a), self.bond_radius, dtype=np.float32)
-
-        data = (seg_p0, seg_p1, seg_a, seg_b, seg_colors)
-        self._bond_cache_key = cache_key
-        self._bond_cache_data = data
-        return data
-
     def _get_bond_instances_f32(
         self,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -2873,24 +2743,60 @@ class ViewportScene:
                 z_min, z_span = 0.0, 1.0
 
             if len(self.bond_i) > 0:
-                seg_p0, seg_p1, seg_a, seg_b, seg_colors = self._get_trimmed_bond_segments()
-                if len(seg_p0) > 0:
-                    sx0, sy0, sz0, bps0, bv0 = _proj_pts(seg_p0)
-                    sx1, sy1, sz1, bps1, bv1 = _proj_pts(seg_p1)
-                    sz_mid = 0.5 * (sz0 + sz1)
-                    if len(self.atom_alphas) == len(self.positions):
-                        seg_alphas = np.minimum(self.atom_alphas[seg_a], self.atom_alphas[seg_b])
+                p_start, p_end, bi_k, bj_k, rads, cols_a, cols_b, split_ts = self._get_bond_instances()
+                if len(p_start) > 0:
+                    sx0, sy0, sz0, bps0, bv0 = _proj_pts(p_start)
+                    sx1, sy1, sz1, bps1, bv1 = _proj_pts(p_end)
+                    has_alphas = len(self.atom_alphas) == len(self.positions)
+                    if self.bond_color_mode == "bicolor":
+                        p_mid = p_start + (p_end - p_start) * split_ts[:, None]
+                        sxm, sym, szm, bpsm, bvm = _proj_pts(p_mid)
+                        for k in range(len(p_start)):
+                            ia = int(bi_k[k])
+                            ib = int(bj_k[k])
+                            aa = float(self.atom_alphas[ia]) if has_alphas else 1.0
+                            ab = float(self.atom_alphas[ib]) if has_alphas else 1.0
+                            r_b = float(rads[k])
+                            ca, cb = cols_a[k], cols_b[k]
+                            if ca == cb and abs(aa - ab) < 1e-6:
+                                if bv0[k] and bv1[k]:
+                                    bond_w = max(3, min(26, int(round(2.7 * r_b * 0.5 * (float(bps0[k]) + float(bps1[k]))))))
+                                    draw_items.append((
+                                        0.5 * (float(sz0[k]) + float(sz1[k])),
+                                        1,
+                                        ("bond", float(sx0[k]), float(sy0[k]), float(sx1[k]), float(sy1[k]), bond_w, ca, aa),
+                                    ))
+                            else:
+                                if bv0[k] and bvm[k]:
+                                    bond_w0 = max(3, min(26, int(round(2.7 * r_b * 0.5 * (float(bps0[k]) + float(bpsm[k]))))))
+                                    draw_items.append((
+                                        0.5 * (float(sz0[k]) + float(szm[k])),
+                                        1,
+                                        ("bond", float(sx0[k]), float(sy0[k]), float(sxm[k]), float(sym[k]), bond_w0, ca, aa),
+                                    ))
+                                if bvm[k] and bv1[k]:
+                                    bond_w1 = max(3, min(26, int(round(2.7 * r_b * 0.5 * (float(bpsm[k]) + float(bps1[k]))))))
+                                    draw_items.append((
+                                        0.5 * (float(szm[k]) + float(sz1[k])),
+                                        1,
+                                        ("bond", float(sxm[k]), float(sym[k]), float(sx1[k]), float(sy1[k]), bond_w1, cb, ab),
+                                    ))
                     else:
-                        seg_alphas = np.ones(len(seg_a), dtype=np.float64)
-                    for k in range(len(seg_p0)):
-                        if not (bv0[k] and bv1[k]):
-                            continue
-                        bond_w = max(3, min(26, int(round(2.7 * self.bond_radius * 0.5 * (float(bps0[k]) + float(bps1[k]))))))
-                        draw_items.append((
-                            float(sz_mid[k]),
-                            1,
-                            ("bond", float(sx0[k]), float(sy0[k]), float(sx1[k]), float(sy1[k]), bond_w, seg_colors[k], float(seg_alphas[k])),
-                        ))
+                        sz_mid = 0.5 * (sz0 + sz1)
+                        seg_alphas = (
+                            np.minimum(self.atom_alphas[bi_k], self.atom_alphas[bj_k])
+                            if has_alphas
+                            else np.ones(len(bi_k), dtype=np.float64)
+                        )
+                        for k in range(len(p_start)):
+                            if not (bv0[k] and bv1[k]):
+                                continue
+                            bond_w = max(3, min(26, int(round(2.7 * float(rads[k]) * 0.5 * (float(bps0[k]) + float(bps1[k]))))))
+                            draw_items.append((
+                                float(sz_mid[k]),
+                                1,
+                                ("bond", float(sx0[k]), float(sy0[k]), float(sx1[k]), float(sy1[k]), bond_w, cols_a[k], float(seg_alphas[k])),
+                            ))
 
             if len(self.dashed_pairs) > 0:
                 dr, dg, db, _ = _shade_rgba_tuple(self.dashed_color, 1.0)

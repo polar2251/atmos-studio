@@ -22,7 +22,7 @@ Scriptable atomistic toolkit (`atmos-studio`) for CLI/MCP agents and the PySide6
 5. **Validate & Render**: `atmos validate <files...> --strict` (`"schema_version": "1.0"`) → `atmos render <in> [--style s.style.json] [--view v.view.json] [flags] -o out.png`.
 
 ### Zero-Dep MCP (`atmos mcp` / `atmos-mcp`, `atmos install-mcp --target print`)
-6 tools (`906` tok): `atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_compose`, `atmos_render`, `atmos_validate`. Headless: `pip install atmos-studio` (GUI: `[gui]`).
+6 tools (`~939` tok): `atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_compose`, `atmos_render`, `atmos_validate`. Headless: `pip install atmos-studio` (GUI: `[gui]`).
 
 ---
 

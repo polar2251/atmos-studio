@@ -27,8 +27,10 @@ if __name__ == "__main__" and sys.path and _same_dir(sys.path[0] or os.curdir, o
     del sys.path[0]
 
 import ast
+import atexit
 from collections import deque
 from dataclasses import dataclass, field
+import gc
 import importlib
 import importlib.util
 import functools
@@ -46,6 +48,7 @@ import time
 import traceback
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Sequence
+import weakref
 
 RELAX_BACKENDS: Mapping[str, str] = MappingProxyType({
     "declash": "Declash (soft spheres)",
@@ -456,8 +459,16 @@ def _force_summary(label: str, moved: int, steps: int, converged: bool, energy: 
     return text
 
 
+_DAEMON_EMIT_CB: Callable[[str, Mapping[str, Any]], None] | None = None
+_DAEMON_CALC_GETTER: Callable[[_RelaxOptions, Any], tuple[Any, dict[str, Any]]] | None = None
+
+
 def _emit(event: str, **fields: Any) -> None:
-    """One progress line on stderr; stdout carries only the final reply."""
+    """One progress line on stderr; stdout carries only the final reply (or JSON-lines in daemon mode)."""
+    cb = _DAEMON_EMIT_CB
+    if cb is not None:
+        cb(event, fields)
+        return
     sys.stderr.write(json.dumps({"atmos_event": event, **_plain(fields)}) + "\n")
     sys.stderr.flush()
 
@@ -835,6 +846,13 @@ _CALCULATORS: dict[str, Callable[[_RelaxOptions, Any], tuple[Any, dict[str, Any]
 }
 
 
+def _get_calculator(opts: _RelaxOptions, atoms: Any) -> tuple[Any, dict[str, Any]]:
+    getter = _DAEMON_CALC_GETTER
+    if getter is not None:
+        return getter(opts, atoms)
+    return _CALCULATORS[opts.backend](opts, atoms)
+
+
 def _ase_constraints(constraints: Any, frozen: Any, cell: Any, np: Any) -> list[Any]:
     """``FixAtoms`` for fully frozen atoms; ``FixScaled`` (lattice axes) or ``FixCartesian`` for partial masks."""
     out: list[Any] = []
@@ -869,7 +887,7 @@ def _relax_ase(frame: _Frame, opts: _RelaxOptions, np: Any) -> dict[str, Any]:
     atoms.set_constraint(_ase_constraints(constraints, frozen, frame.cell, np))
     label = _backend_label(opts)
     _emit("status", backend=opts.backend, message=f"Loading {label}")
-    atoms.calc, details = _CALCULATORS[opts.backend](opts, atoms)
+    atoms.calc, details = _get_calculator(opts, atoms)
     optimizer = (optimize.BFGS if opts.optimizer == "bfgs" else optimize.LBFGS)(atoms, logfile=None)
 
     def report() -> None:
@@ -1563,7 +1581,7 @@ def _scan_ase(frame: _Frame, sopts: _ScanOptions, np: Any) -> dict[str, Any]:
         atoms.set_masses(masses)
     label = _backend_label(opts)
     _emit("status", backend=opts.backend, message=f"Loading {label}")
-    atoms.calc, details = _CALCULATORS[opts.backend](opts, atoms)
+    atoms.calc, details = _get_calculator(opts, atoms)
     fixed_constraints = _ase_constraints(constraints, frozen, frame.cell, np)
 
     targets = [sopts.start_value] if sopts.n_steps == 1 else np.linspace(sopts.start_value, sopts.end_value, sopts.n_steps).tolist()
@@ -1615,12 +1633,12 @@ def _scan_ase(frame: _Frame, sopts: _ScanOptions, np: Any) -> dict[str, Any]:
         opt_cls = optimize.BFGS if opts.optimizer == "bfgs" else optimize.LBFGS
         optimizer = opt_cls(atoms, logfile=None)
         if sopts.n_steps == 1:
-            def report() -> None:
+            def report(opt: Any = optimizer) -> None:
                 f_arr = atoms.get_forces()
                 _emit(
                     "step",
                     backend=opts.backend,
-                    step=int(optimizer.nsteps),
+                    step=int(opt.nsteps),
                     max_steps=opts.max_steps,
                     energy_ev=float(atoms.get_potential_energy()),
                     max_force_ev_a=float(np.linalg.norm(f_arr, axis=1).max()),
@@ -1699,6 +1717,34 @@ def _handle(request: Any) -> dict[str, Any]:
     return _COMMANDS[command](request)
 
 
+def _checkpoint_stamp(model: str | None) -> tuple[int | None, int | None]:
+    text = str(model or "")
+    if not text.startswith("file:"):
+        return None, None
+    path = Path(text.removeprefix("file:"))
+    try:
+        st = path.stat()
+        return int(st.st_mtime_ns), int(st.st_size)
+    except OSError:
+        return -1, -1
+
+
+def _calc_cache_key(opts: _RelaxOptions) -> tuple[Any, ...]:
+    if opts.backend == "ase_emt":
+        return ("ase_emt", None, None, "", "", "", None, None)
+    mtime_ns, size = _checkpoint_stamp(opts.model)
+    return (
+        opts.backend,
+        opts.model,
+        opts.head or "",
+        opts.device,
+        opts.dtype,
+        opts.cueq,
+        mtime_ns,
+        size,
+    )
+
+
 def _serve() -> int:
     """Worker entry point: one JSON request on stdin, one JSON reply on stdout."""
     if sys.stdout is not None:
@@ -1721,6 +1767,130 @@ def _serve() -> int:
             out.write(json.dumps(_plain(reply), allow_nan=False).encode("utf-8") + b"\n")
     finally:
         if not wrote:
+            try:
+                os.close(reply_fd)
+            except OSError:
+                pass
+    return 0
+
+
+def _serve_daemon() -> int:
+    """Persistent JSON-lines worker: keeps loaded MACE/EMT calculators warm across requests."""
+    global _DAEMON_EMIT_CB, _DAEMON_CALC_GETTER
+    if sys.stdout is not None:
+        sys.stdout.flush()
+    reply_fd = os.dup(1)
+    out: Any = None
+    prev_emit = _DAEMON_EMIT_CB
+    prev_getter = _DAEMON_CALC_GETTER
+    cache: dict[str, Any] = {"key": None, "calc": None, "details": None}
+    write_lock = threading.Lock()
+    active_id: list[Any] = [None]
+
+    def _write_line(obj: Mapping[str, Any]) -> None:
+        payload = json.dumps(_plain(obj), allow_nan=False).encode("utf-8") + b"\n"
+        with write_lock:
+            out.write(payload)
+            out.flush()
+
+    def _daemon_emit(event: str, fields: Mapping[str, Any]) -> None:
+        _write_line({"type": "step_update", "id": active_id[0], "atmos_event": event, **dict(fields)})
+
+    def _release_cache() -> None:
+        had_calc = cache["calc"] is not None
+        cache["key"] = None
+        cache["calc"] = None
+        cache["details"] = None
+        if had_calc:
+            gc.collect()
+            torch_mod = sys.modules.get("torch")
+            cuda = getattr(torch_mod, "cuda", None) if torch_mod is not None else None
+            if cuda is not None and getattr(cuda, "is_available", lambda: False)():
+                try:
+                    cuda.empty_cache()
+                except Exception:
+                    pass
+
+    def _daemon_get_calc(opts: _RelaxOptions, atoms: Any) -> tuple[Any, dict[str, Any]]:
+        key = _calc_cache_key(opts)
+        if cache["calc"] is not None and cache["key"] == key:
+            calc = cache["calc"]
+            details = dict(cache["details"] or {})
+            if opts.backend == "mace":
+                first = (getattr(calc, "models", None) or [None])[0]
+                supported = _model_elements(first)
+                if supported is not None:
+                    missing = sorted(set(atoms.get_chemical_symbols()) - set(supported))
+                    if missing:
+                        raise _invalid(f"MACE model does not support element(s): {', '.join(missing)}")
+            if hasattr(calc, "reset"):
+                try:
+                    calc.reset()
+                except Exception:
+                    pass
+            return calc, details
+        _release_cache()
+        calc, details = _CALCULATORS[opts.backend](opts, atoms)
+        cache["key"] = key
+        cache["calc"] = calc
+        cache["details"] = dict(details)
+        return calc, details
+
+    try:
+        os.dup2(2, 1)  # stray prints from backends land on stderr, not in JSON-lines stdout
+        sys.stdout = sys.stderr
+        out = os.fdopen(reply_fd, "wb", buffering=0)
+        _DAEMON_EMIT_CB = _daemon_emit
+        _DAEMON_CALC_GETTER = _daemon_get_calc
+        while True:
+            raw = sys.stdin.buffer.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", "replace").strip()
+            if not line:
+                continue
+            req_id: Any = None
+            try:
+                req = json.loads(line)
+                if not isinstance(req, Mapping):
+                    raise _invalid("request: expected a JSON object")
+                req_id = req.get("id")
+                active_id[0] = req_id
+                cmd = str(req.get("command") or "").strip().lower()
+                if cmd in ("release", "unload"):
+                    _release_cache()
+                    reply: dict[str, Any] = {"ok": True, "id": req_id, "released": True}
+                elif cmd in ("shutdown", "quit", "exit"):
+                    _release_cache()
+                    _write_line({"ok": True, "id": req_id, "shutdown": True})
+                    break
+                else:
+                    reply = {"ok": True, "id": req_id, **_handle(req)}
+            except RelaxWorkerError as exc:
+                reply = {"ok": False, "id": req_id, "error": str(exc), "error_kind": exc.error_kind}
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                reply = {"ok": False, "id": req_id, "error": f"request is not valid JSON: {exc}", "error_kind": "invalid_input"}
+            except Exception as exc:
+                reply = {
+                    "ok": False,
+                    "id": req_id,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "error_kind": "worker_failed",
+                    "traceback": traceback.format_exc(limit=12),
+                }
+            finally:
+                active_id[0] = None
+            _write_line(reply)
+    finally:
+        _DAEMON_EMIT_CB = prev_emit
+        _DAEMON_CALC_GETTER = prev_getter
+        _release_cache()
+        if out is not None:
+            try:
+                out.close()
+            except OSError:
+                pass
+        else:
             try:
                 os.close(reply_fd)
             except OSError:
@@ -2026,11 +2196,298 @@ def run_relax_worker(
     return reply
 
 
+_ACTIVE_DAEMONS: weakref.WeakSet["RelaxWorkerDaemon"] = weakref.WeakSet()
+_ACTIVE_DAEMONS_LOCK = threading.Lock()
+
+
+def _shutdown_all_daemons() -> None:
+    with _ACTIVE_DAEMONS_LOCK:
+        daemons = list(_ACTIVE_DAEMONS)
+    for daemon in daemons:
+        try:
+            daemon.shutdown()
+        except Exception:
+            pass
+
+
+atexit.register(_shutdown_all_daemons)
+
+
+def _read_json_lines(stream: Any, sink: queue.Queue[dict[str, Any] | None]) -> None:
+    try:
+        for raw in iter(stream.readline, b""):
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                sink.put(msg)
+    except OSError:
+        pass
+    finally:
+        sink.put(None)
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+class RelaxWorkerDaemon:
+    """Managed ``--daemon`` worker client keeping loaded MACE/EMT calculators warm across requests.
+
+    Thread-safe via ``_io_lock``. Cancelling or timing out kills the active subprocess immediately and
+    respawns a fresh worker on the next request so stale stdout is never consumed. Registered with
+    ``atexit`` so no orphan worker processes survive process exit.
+    """
+
+    def __init__(self) -> None:
+        self._io_lock = threading.Lock()
+        self._proc_lock = threading.Lock()
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._stdout_queue: queue.Queue[dict[str, Any] | None] | None = None
+        self._stderr_tail: deque[str] = deque(maxlen=40)
+        self._stderr_events: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._reader_threads: list[threading.Thread] = []
+        self._running_python: str = ""
+        self._running_script: str = ""
+        self._req_seq: int = 0
+        with _ACTIVE_DAEMONS_LOCK:
+            _ACTIVE_DAEMONS.add(self)
+
+    def is_alive(self) -> bool:
+        with self._proc_lock:
+            return self._proc is not None and self._proc.poll() is None
+
+    def _start_locked(self, python: str, script: Path) -> None:
+        popen_kwargs: dict[str, Any] = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "env": _child_env(python),
+            "creationflags": _NO_WINDOW,
+        }
+        if os.name != "nt":
+            popen_kwargs["start_new_session"] = True
+        try:
+            proc = subprocess.Popen([python, str(script), "--daemon"], **popen_kwargs)
+        except OSError as exc:
+            raise RelaxWorkerError(f"Could not start {python}: {exc}", error_kind="bad_python") from exc
+        q: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        tail: deque[str] = deque(maxlen=40)
+        events: queue.Queue[dict[str, Any]] = queue.Queue()
+        threads = [
+            threading.Thread(target=_read_json_lines, args=(proc.stdout, q), daemon=True),
+            threading.Thread(target=_watch_stderr, args=(proc.stderr, events, tail), daemon=True),
+        ]
+        for t in threads:
+            t.start()
+        with self._proc_lock:
+            self._proc = proc
+        self._stdout_queue = q
+        self._stderr_tail = tail
+        self._stderr_events = events
+        self._reader_threads = threads
+        self._running_python = python
+        self._running_script = str(script)
+
+    def _stop_proc_locked(self) -> None:
+        with self._proc_lock:
+            proc = self._proc
+            self._proc = None
+        if proc is not None:
+            _stop(proc)
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+        for t in self._reader_threads:
+            t.join(timeout=1.0)
+        self._reader_threads = []
+        self._stdout_queue = None
+        self._running_python = ""
+        self._running_script = ""
+
+    def _send_and_wait_locked(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        python: str,
+        timeout_s: float | None,
+        cancel_event: threading.Event | None,
+        on_progress: Callable[[dict[str, Any]], None] | None,
+    ) -> dict[str, Any]:
+        self._req_seq += 1
+        req_id = self._req_seq
+        line = json.dumps({"id": req_id, **_plain(dict(payload))}, allow_nan=False).encode("utf-8") + b"\n"
+        with self._proc_lock:
+            proc = self._proc
+        if proc is None or proc.stdin is None:
+            raise RelaxWorkerError("Relax daemon is not running", error_kind="worker_failed")
+        proc.stdin.write(line)
+        proc.stdin.flush()
+        q = self._stdout_queue
+        if q is None:
+            raise RelaxWorkerError("Relax daemon stdout queue missing", error_kind="worker_failed")
+        deadline = None if timeout_s is None else time.monotonic() + float(timeout_s)
+        while True:
+            _deliver(self._stderr_events, on_progress)
+            if cancel_event is not None and cancel_event.is_set():
+                self._stop_proc_locked()
+                raise RelaxWorkerError("Cancelled", error_kind="cancelled")
+            if deadline is not None and time.monotonic() > deadline:
+                self._stop_proc_locked()
+                raise RelaxWorkerError(f"The worker did not finish within {float(timeout_s):g} s", error_kind="timeout")
+            try:
+                msg = q.get(timeout=_POLL_S)
+            except queue.Empty:
+                if proc.poll() is not None:
+                    if self._reader_threads:
+                        self._reader_threads[0].join(timeout=0.5)
+                    if not q.empty():
+                        continue
+                    msg = None
+                else:
+                    continue
+            if msg is None:
+                _deliver(self._stderr_events, on_progress)
+                rc = proc.returncode
+                detail = "\n".join(self._stderr_tail) or "no output"
+                self._stop_proc_locked()
+                raise RelaxWorkerError(
+                    f"The worker ({python}) exited with code {rc} without a reply:\n{detail}",
+                    error_kind="worker_failed",
+                )
+            if msg.get("id") != req_id:
+                continue
+            if msg.get("type") == "step_update":
+                if on_progress is not None:
+                    on_progress(msg)
+                continue
+            if "ok" in msg:
+                _deliver(self._stderr_events, on_progress)
+                if not msg.get("ok"):
+                    raise RelaxWorkerError(
+                        str(msg.get("error") or "worker error"),
+                        error_kind=str(msg.get("error_kind") or "worker_failed"),
+                    )
+                return msg
+
+    def request(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        python_exe: str | os.PathLike[str] | None = None,
+        timeout_s: float | None = 120.0,
+        cancel_event: threading.Event | None = None,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Send one JSON request over stdin/stdout to the warm daemon (spawning/respawning as needed)."""
+        if cancel_event is not None and cancel_event.is_set():
+            raise RelaxWorkerError("Cancelled before the worker started", error_kind="cancelled")
+        try:
+            json.dumps(_plain(dict(payload)), allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise _invalid(f"payload is not JSON-serializable: {exc}") from exc
+        python = resolve_worker_python(python_exe)
+        script = _worker_script()
+        with self._io_lock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise RelaxWorkerError("Cancelled before the worker started", error_kind="cancelled")
+            with self._proc_lock:
+                cur_proc = self._proc
+            if (
+                cur_proc is None
+                or cur_proc.poll() is not None
+                or self._running_python != python
+                or self._running_script != str(script)
+            ):
+                self._stop_proc_locked()
+                self._start_locked(python, script)
+            try:
+                return self._send_and_wait_locked(
+                    payload,
+                    python=python,
+                    timeout_s=timeout_s,
+                    cancel_event=cancel_event,
+                    on_progress=on_progress,
+                )
+            except OSError:
+                # Broken pipe if the idle worker exited right before write: respawn once cleanly.
+                self._stop_proc_locked()
+                self._start_locked(python, script)
+                return self._send_and_wait_locked(
+                    payload,
+                    python=python,
+                    timeout_s=timeout_s,
+                    cancel_event=cancel_event,
+                    on_progress=on_progress,
+                )
+
+    def release(self, *, timeout_s: float = 5.0) -> bool:
+        """Unload cached calculators inside the running daemon without killing it."""
+        if not self.is_alive():
+            return False
+        if not self._io_lock.acquire(timeout=0.1):
+            return False
+        try:
+            if not self.is_alive():
+                return False
+            try:
+                self._send_and_wait_locked(
+                    {"command": "release"},
+                    python=self._running_python or sys.executable,
+                    timeout_s=timeout_s,
+                    cancel_event=None,
+                    on_progress=None,
+                )
+                return True
+            except Exception:
+                self._stop_proc_locked()
+                return False
+        finally:
+            self._io_lock.release()
+
+    def shutdown(self, *, timeout_s: float = 1.0) -> None:
+        """Gracefully shut down (or kill if busy) the daemon subprocess."""
+        if self._io_lock.acquire(timeout=0.15):
+            try:
+                with self._proc_lock:
+                    proc = self._proc
+                if proc is not None and proc.poll() is None and proc.stdin is not None:
+                    try:
+                        self._req_seq += 1
+                        msg = json.dumps({"id": self._req_seq, "command": "shutdown"}).encode("utf-8") + b"\n"
+                        proc.stdin.write(msg)
+                        proc.stdin.flush()
+                        proc.wait(timeout=timeout_s)
+                    except Exception:
+                        pass
+                self._stop_proc_locked()
+            finally:
+                self._io_lock.release()
+            return
+        with self._proc_lock:
+            proc = self._proc
+            self._proc = None
+        if proc is not None:
+            _stop(proc)
+
+
 def probe_relax_backends(
-    *, python_exe: str | os.PathLike[str] | None = None, timeout_s: float | None = 20.0, cancel_event: threading.Event | None = None
+    *,
+    python_exe: str | os.PathLike[str] | None = None,
+    timeout_s: float | None = 20.0,
+    cancel_event: threading.Event | None = None,
+    daemon: RelaxWorkerDaemon | None = None,
 ) -> WorkerProbeResult:
     """Which backends the worker interpreter can run (found by package lookup, nothing heavy is imported)."""
-    reply = run_relax_worker({"command": "probe"}, python_exe=python_exe, timeout_s=timeout_s, cancel_event=cancel_event)
+    dispatch = daemon.request if daemon is not None else run_relax_worker
+    reply = dispatch({"command": "probe"}, python_exe=python_exe, timeout_s=timeout_s, cancel_event=cancel_event)
     return WorkerProbeResult(
         python_executable=str(reply.get("python_executable", "")),
         python_version=str(reply.get("python_version", "")),
@@ -2047,6 +2504,7 @@ def build_smiles_3d(
     python_exe: str | os.PathLike[str] | None = None,
     timeout_s: float | None = 60.0,
     cancel_event: threading.Event | None = None,
+    daemon: RelaxWorkerDaemon | None = None,
 ) -> Smiles3DResult:
     """3D coordinates for ``smiles`` from RDKit (ETKDGv3, then MMFF94 / UFF unless ``optimize="none"``)."""
     clean_smiles = _line(smiles, "smiles", limit=2000)
@@ -2055,7 +2513,8 @@ def build_smiles_3d(
     opt = _choice(optimize, SMILES_OPTIMIZERS, "optimize", "mmff94")
     seed_i = _integer(seed, "seed", minimum=0, maximum=2**31 - 1)
     request = {"command": "smiles_to_3d", "smiles": clean_smiles, "optimize": opt, "seed": seed_i}
-    reply = run_relax_worker(request, python_exe=python_exe, timeout_s=timeout_s, cancel_event=cancel_event)
+    dispatch = daemon.request if daemon is not None else run_relax_worker
+    reply = dispatch(request, python_exe=python_exe, timeout_s=timeout_s, cancel_event=cancel_event)
     energy = reply.get("energy")
     return Smiles3DResult(
         smiles=str(reply["smiles"]),
@@ -2078,10 +2537,12 @@ def inspect_mace_model(
     timeout_s: float | None = 60.0,
     cancel_event: threading.Event | None = None,
     trust_checkpoint: bool = False,
+    daemon: RelaxWorkerDaemon | None = None,
 ) -> MaceModelInfo:
     """Heads, dtype, cutoff and elements of a local MACE checkpoint (read on the CPU in the worker)."""
     file = _mace_model_file(os.fspath(path))
-    reply = run_relax_worker(
+    dispatch = daemon.request if daemon is not None else run_relax_worker
+    reply = dispatch(
         {"command": "inspect_mace_model", "path": str(file), "trust_checkpoint": bool(trust_checkpoint)},
         python_exe=python_exe,
         timeout_s=timeout_s,
@@ -2151,6 +2612,7 @@ def run_quick_relax(
     cancel_event: threading.Event | None = None,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
     in_process_declash: bool = True,
+    daemon: RelaxWorkerDaemon | None = None,
 ) -> RelaxResult:
     """Relax ``structure`` (a neutral dict) with one of :data:`RELAX_BACKENDS`.
 
@@ -2184,7 +2646,8 @@ def run_quick_relax(
         raise RelaxWorkerError("Cancelled before the relaxation started", error_kind="cancelled")
     if opts.backend == "declash" and in_process_declash and python_exe is None:
         return _relax_result(_declash_in_process(request["structure"], opts))
-    reply = run_relax_worker(request, python_exe=python_exe, timeout_s=timeout_s, cancel_event=cancel_event, on_progress=on_progress)
+    dispatch = daemon.request if daemon is not None else run_relax_worker
+    reply = dispatch(request, python_exe=python_exe, timeout_s=timeout_s, cancel_event=cancel_event, on_progress=on_progress)
     return _relax_result(reply)
 
 
@@ -2232,6 +2695,7 @@ def run_constrained_scan(
     cancel_event: threading.Event | None = None,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
     in_process_declash: bool = True,
+    daemon: RelaxWorkerDaemon | None = None,
 ) -> ScanResult:
     """Run a single-target constrained relax (``n_steps=1``) or 1D relaxed PES scan (``n_steps>=2``)."""
     payload_struct = _structure_payload(structure)
@@ -2268,7 +2732,8 @@ def run_constrained_scan(
                 on_progress({"atmos_event": event, **_plain(fields)})
 
         return _scan_result(_scan_declash(frame, sopts, np, emit_cb=_inproc_emit, cancel_event=cancel_event))
-    reply = run_relax_worker(request, python_exe=python_exe, timeout_s=timeout_s, cancel_event=cancel_event, on_progress=on_progress)
+    dispatch = daemon.request if daemon is not None else run_relax_worker
+    reply = dispatch(request, python_exe=python_exe, timeout_s=timeout_s, cancel_event=cancel_event, on_progress=on_progress)
     return _scan_result(reply)
 
 
@@ -2287,6 +2752,7 @@ __all__ = [
     "SCAN_UNITS",
     "MaceModelInfo",
     "RelaxResult",
+    "RelaxWorkerDaemon",
     "RelaxWorkerError",
     "ScanResult",
     "Smiles3DResult",
@@ -2303,4 +2769,6 @@ __all__ = [
 
 
 if __name__ == "__main__":
+    if "--daemon" in sys.argv[1:]:
+        sys.exit(_serve_daemon())
     sys.exit(_serve())

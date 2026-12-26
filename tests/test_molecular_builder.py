@@ -728,12 +728,14 @@ class TestIsolation(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "import sys, atmos_studio.convert, atmos_studio.core as core\n"
-                "assert 'atmos_studio.core.molecular_builder' not in sys.modules\n"
-                "assert core.plan_cap_hydrogens.__module__ == 'atmos_studio.core.molecular_builder'\n"
-                "assert core.get_fragment('EC').key == 'EC'\n"
-                "assert set(core.__all__) >= {'plan_declash', 'list_fragments', 'FRAGMENT_CATEGORIES'}\n"
-                "print('LAZY_OK')",
+                (
+                    "import sys, atmos_studio.convert, atmos_studio.core as core\n"
+                    "assert 'atmos_studio.core.molecular_builder' not in sys.modules\n"
+                    "assert core.plan_cap_hydrogens.__module__ == 'atmos_studio.core.molecular_builder'\n"
+                    "assert core.get_fragment('EC').key == 'EC'\n"
+                    "assert set(core.__all__) >= {'plan_declash', 'list_fragments', 'FRAGMENT_CATEGORIES'}\n"
+                    "print('LAZY_OK')"
+                ),
             ],
             cwd=str(REPO_ROOT),
             capture_output=True,
