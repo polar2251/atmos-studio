@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import html
 import json
 import os
@@ -14,10 +15,13 @@ import threading
 import time
 from typing import Any
 
+import numpy as np
+from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit, QMessageBox, QPlainTextEdit
 
 from atmos_studio.cli import find_blender_executable, resolve_style_path
 from atmos_studio.finishes import identify_finish_from_material
+from atmos_studio.core.color_by import hex_colors_to_rgb_u8
 from atmos_studio.core import (
     BlenderPreviewWorker,
     build_render_cli_args,
@@ -140,9 +144,112 @@ class RenderControllerMixin:
         except Exception as exc:
             self._append_log(f"Re-composite warning: {exc}")
 
+    def _pack_structure_rgb_u8(self, sc: dict[str, Any]) -> np.ndarray | None:
+        """Return compact ``(N, 3) uint8`` RGB array for the active structure or ``color_by_colors``."""
+        cb_cols = sc.get("color_by_colors")
+        if isinstance(cb_cols, list) and cb_cols:
+            return hex_colors_to_rgb_u8(cb_cols)
+        vp = getattr(self, "_vp_scene", None)
+        n_sym = len(sc.get("symbols", []) or [])
+        if vp is not None and len(getattr(vp, "positions", ())) == n_sym and hasattr(vp, "pack_atom_rgb_u8"):
+            return vp.pack_atom_rgb_u8()
+        cols = sc.get("colors")
+        if isinstance(cols, list) and len(cols) == n_sym and n_sym > 0:
+            return hex_colors_to_rgb_u8(cols)
+        return None
+
+    def _compute_structure_digest(self, sc: dict[str, Any]) -> str:
+        """Compute a fast deterministic revision digest for structure arrays without 1 MB JSON dumps."""
+        struct_ver = int(getattr(self, "_structure_version", 0))
+        edit_seq = int(getattr(self, "_struct_edit_seq", 0))
+        h = hashlib.blake2b(digest_size=16)
+        h.update(f"{struct_ver}:{edit_seq}:{int(bool(sc.get('show_cell_vectors', False)))}:".encode("utf-8"))
+
+        cb_meta = sc.get("color_by")
+        if cb_meta is not None:
+            h.update(b"cbm:")
+            h.update(json.dumps(cb_meta, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+        cb_rgb_u8 = sc.get("color_by_rgb_u8")
+        cb_cols = sc.get("color_by_colors")
+        if isinstance(cb_rgb_u8, np.ndarray):
+            h.update(b"cbr:")
+            h.update(np.ascontiguousarray(cb_rgb_u8, dtype=np.uint8).tobytes())
+        elif isinstance(cb_cols, np.ndarray):
+            h.update(b"cbc:")
+            h.update(np.ascontiguousarray(cb_cols).tobytes())
+        elif isinstance(cb_cols, (list, tuple)) and len(cb_cols) > 0:
+            h.update(b"cbc:")
+            h.update("|".join("" if c is None else str(c) for c in cb_cols).encode("utf-8"))
+
+        alphas = sc.get("alphas")
+        if alphas is not None and len(alphas) > 0:
+            h.update(b"a:")
+            h.update(np.asarray(alphas, dtype=np.float32).tobytes())
+
+        dashed = sc.get("dashed_bonds")
+        if dashed is not None and len(dashed) > 0:
+            h.update(b"d:")
+            try:
+                h.update(np.asarray(dashed, dtype=np.int32).tobytes())
+            except (TypeError, ValueError):
+                h.update(json.dumps(dashed, separators=(",", ":")).encode("utf-8"))
+
+        polys = sc.get("polyhedra")
+        if polys is not None and len(polys) > 0:
+            h.update(f"p:{len(polys)}:".encode("utf-8"))
+            h.update(
+                "".join(
+                    f"{p.get('center', '')}:{p.get('color', '')}:{p.get('alpha', '')};"
+                    for p in polys
+                    if isinstance(p, dict)
+                ).encode("utf-8")
+            )
+
+        lights = sc.get("light_sources")
+        if lights is not None and len(lights) > 0:
+            geom_lights = [
+                (lc.get("index"), lc.get("color"), lc.get("intensity"))
+                for lc in lights
+                if isinstance(lc, dict)
+            ]
+            if geom_lights:
+                h.update(b"l:")
+                h.update(repr(geom_lights).encode("utf-8"))
+
+        planes = sc.get("lattice_planes")
+        if planes is not None and len(planes) > 0:
+            h.update(b"lp:")
+            planes_list = planes.tolist() if isinstance(planes, np.ndarray) else planes
+            h.update(json.dumps(planes_list, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+        slabels = sc.get("site_labels")
+        if slabels is not None and len(slabels) > 0:
+            h.update(b"sl:")
+            h.update("\0".join(str(x) for x in slabels).encode("utf-8"))
+
+        isos = sc.get("isosurfaces")
+        if isos is not None and len(isos) > 0:
+            iso_sig = [
+                (
+                    int(m.get("sign", 1)),
+                    int(m.get("vertex_count", len(m.get("vertices", [])))),
+                    int(m.get("face_count", len(m.get("faces", [])))),
+                    str(m.get("color", "")),
+                    round(float(m.get("alpha", 0.45)), 3),
+                    str(m.get("style", "")),
+                )
+                for m in isos
+                if isinstance(m, dict)
+            ]
+            if iso_sig:
+                h.update(b"iso:")
+                h.update(repr(iso_sig).encode("utf-8"))
+
+        return h.hexdigest()
+
     def _build_preview_cache_keys(
         self,
-        *,
         base_style_path: Path,
         style_mtime: float,
         r_scale: float,
@@ -153,34 +260,16 @@ class RenderControllerMixin:
         crop_z: str | None,
         fin_key: str,
     ) -> tuple[str, str]:
-        """Build matching (geom_key, scene_key) cache identifiers for warm preview/final reuse."""
+        """Build matching (geom_key, scene_key) cache identifiers via fast immutable revision digests."""
         sc = self._structure_cache or {}
-        geom_lights = [
-            {"index": lc.get("index"), "color": lc.get("color"), "intensity": lc.get("intensity")}
-            for lc in sc.get("light_sources", [])
-        ]
+        struct_digest = self._compute_structure_digest(sc)
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
-        # Resolved per-atom property colors (covers column, colormap, scope/selection, and range).
-        cb_cols = sc.get("color_by_colors")
-        cmap_val = [sc.get("color_by"), hash(tuple(cb_cols)) if isinstance(cb_cols, list) else None]
         poly_alpha_val = int(self.slider_poly_alpha.value()) if hasattr(self, "slider_poly_alpha") else 36
         vec_cfg_val = self._current_vectors_cfg() if hasattr(self, "_current_vectors_cfg") else {}
         iso_cfg_val = self._current_isosurfaces_cfg() if hasattr(self, "_current_isosurfaces_cfg") else {}
-        iso_sig = [
-            (
-                int(m.get("sign", 1)),
-                int(m.get("vertex_count", len(m.get("vertices", [])))),
-                int(m.get("face_count", len(m.get("faces", [])))),
-                str(m.get("color", "")),
-                round(float(m.get("alpha", 0.45)), 3),
-                str(m.get("style", "")),
-            )
-            for m in (sc.get("isosurfaces") or [])
-            if isinstance(m, dict)
-        ]
         show_atoms_val = bool(self.chk_show_atoms.isChecked()) if hasattr(self, "chk_show_atoms") else True
         geom_payload = [
-            self._structure_version,
+            struct_digest,
             str(base_style_path),
             style_mtime,
             sorted(self._custom_element_colors.items()),
@@ -189,11 +278,9 @@ class RenderControllerMixin:
             sorted(self._custom_atom_styles.items()),
             self.combo_atom_style.currentText(),
             pal_val,
-            cmap_val,
             poly_alpha_val,
             vec_cfg_val,
             iso_cfg_val,
-            iso_sig,
             b_mode,
             b_col,
             round(r_scale, 4),
@@ -201,12 +288,7 @@ class RenderControllerMixin:
             bool(show_cell),
             dark_cell,
             crop_z,
-            [round(float(a), 3) for a in sc.get("alphas", [])],
-            list(sc.get("dashed_bonds", [])),
-            len(sc.get("polyhedra", [])),
-            bool(sc.get("show_cell_vectors", False)),
-            geom_lights,
-            json.dumps(self._ai_style_overrides, sort_keys=True),
+            self._ai_style_overrides,
             (
                 self._active_bond_rules().to_dict()
                 if hasattr(self, "_active_bond_rules")
@@ -218,11 +300,10 @@ class RenderControllerMixin:
                 round(float(self._key_light_azimuth), 2) if self._key_light_azimuth is not None else None,
                 round(float(self._key_light_elevation), 2) if self._key_light_elevation is not None else None,
             ),
-            sc.get("lattice_planes") or [],
-            sc.get("site_labels") or [],
         ]
-        geom_key = json.dumps(geom_payload)
-        scene_key = json.dumps(geom_payload + [fin_key])
+        geom_bytes = json.dumps(geom_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        geom_key = hashlib.blake2b(geom_bytes, digest_size=16).hexdigest()
+        scene_key = f"{geom_key}:{fin_key}"
         return geom_key, scene_key
 
     def _snapshot_structure_cache(self) -> dict[str, Any] | None:
@@ -236,24 +317,29 @@ class RenderControllerMixin:
             snap["bond_rules"] = rules.to_dict()
         else:
             snap.pop("bond_rules", None)
-        for key in ("alphas", "colors"):
+        for key in ("alphas", "colors", "color_by_colors", "dashed_bonds", "polyhedra", "site_labels"):
             val = snap.get(key)
             if isinstance(val, list):
                 snap[key] = list(val)
+            elif isinstance(val, np.ndarray):
+                snap[key] = val.tolist()
+        isos = snap.get("isosurfaces")
+        if isinstance(isos, list):
+            snap["isosurfaces"] = [dict(m) if isinstance(m, dict) else m for m in isos]
+        vecs = snap.get("vectors")
+        if isinstance(vecs, dict):
+            snap["vectors"] = {
+                k: (v.tolist() if isinstance(v, np.ndarray) else (list(v) if isinstance(v, list) else v))
+                for k, v in vecs.items()
+            }
         for key in (
-            "dashed_bonds",
-            "polyhedra",
             "light_sources",
             "atom_colors",
             "atom_materials",
             "atom_styles",
             "dof",
             "annotations",
-            "vectors",
-            "isosurfaces",
-            "volumetric",
             "lattice_planes",
-            "site_labels",
         ):
             val = snap.get(key)
             if val is not None:
@@ -338,37 +424,23 @@ class RenderControllerMixin:
         )
         vq_preset = VIEWPORT_QUALITY_PRESETS[vq_key]
 
-        n_atoms = len(self._structure_cache.get("symbols", []))
-        use_draft_stage = bool(vq_preset.get("use_two_stage", False)) and (n_atoms > 2000) and (not stage_two)
-        self._preview_stage_two_pending = use_draft_stage
-        max_side = int(vq_preset["stage1_long_edge"]) if use_draft_stage else int(vq_preset["preview_long_edge"])
+        use_draft_stage = False
+        self._preview_stage_two_pending = False
+        max_side = int(vq_preset["preview_long_edge"])
         prev_w, prev_h = _win_attr("compute_preview_resolution", compute_preview_resolution)(self._res_w, self._res_h, max_side=max_side)
-        user_spp = max(1, int(self.spin_samples.value()))
-        if use_draft_stage:
-            prev_samples = min(int(vq_preset["stage1_samples"]), user_spp)
-            preview_profile = {
-                "max_bounces": 1,
-                "diffuse_bounces": 1,
-                "glossy_bounces": 0,
-                "transmission_bounces": 1,
-                "transparent_max_bounces": 4,
-                "translucent_bounces": 8,
-                "adaptive_threshold": 0.12,
-                "denoising_prefilter": "NONE",
-            }
-        else:
-            target_spp = int(vq_preset["preview_dof_samples" if self._vp_scene.dof_enabled else "preview_samples"])
-            prev_samples = min(target_spp, user_spp)
-            preview_profile = {
-                "max_bounces": int(vq_preset.get("preview_max_bounces", 2)),
-                "diffuse_bounces": int(vq_preset.get("preview_diffuse_bounces", 1)),
-                "glossy_bounces": int(vq_preset.get("preview_glossy_bounces", 1)),
-                "transmission_bounces": int(vq_preset.get("preview_transmission_bounces", 2)),
-                "transparent_max_bounces": int(vq_preset.get("preview_transparent_bounces", 6)),
-                "translucent_bounces": int(vq_preset.get("preview_translucent_bounces", 12)),
-                "adaptive_threshold": float(vq_preset.get("preview_adaptive_threshold", 0.06)),
-                "denoising_prefilter": str(vq_preset.get("preview_denoising_prefilter", "FAST")),
-            }
+        user_spp = max(8, int(self.spin_samples.value()))
+        target_spp = int(vq_preset["preview_dof_samples" if self._vp_scene.dof_enabled else "preview_samples"])
+        prev_samples = max(8, min(max(8, target_spp), user_spp))
+        preview_profile = {
+            "max_bounces": int(vq_preset.get("preview_max_bounces", 2)),
+            "diffuse_bounces": int(vq_preset.get("preview_diffuse_bounces", 1)),
+            "glossy_bounces": int(vq_preset.get("preview_glossy_bounces", 1)),
+            "transmission_bounces": int(vq_preset.get("preview_transmission_bounces", 2)),
+            "transparent_max_bounces": int(vq_preset.get("preview_transparent_bounces", 6)),
+            "translucent_bounces": int(vq_preset.get("preview_translucent_bounces", 12)),
+            "adaptive_threshold": float(vq_preset.get("preview_adaptive_threshold", 0.06)),
+            "denoising_prefilter": str(vq_preset.get("preview_denoising_prefilter", "FAST")),
+        }
         view_arg: str | dict[str, Any] = self._vp_scene.to_view_dict(prev_w, prev_h)
         r_scale, b_mode, b_col = self._effective_bonds_and_scale()
         crop_z = "auto" if self._crop_z_mode == "auto" else (self._crop_z_custom if self._crop_z_mode == "custom" else None)
@@ -795,73 +867,122 @@ class RenderControllerMixin:
         r_w = int(rs.get("res_w", self._res_w))
         r_h = int(rs.get("res_h", self._res_h))
         r_dpi = int(rs.get("dpi", self._target_dpi))
-        save_bg = str(rs.get("save_bg", self.save_bg_mode))
-        overlay_dark = (
-            (save_bg == "dark")
-            if save_bg in ("dark", "white")
-            else bool(rs.get("dark_backdrop", self._is_dark_backdrop()))
-        )
+        save_bg = str(rs.get("save_bg", self.save_bg_mode)).strip()
+        sb_low = save_bg.lower()
+        if sb_low == "dark":
+            overlay_dark = True
+        elif sb_low in ("white", "transparent"):
+            overlay_dark = False
+        elif sb_low == "image":
+            c_img = rs.get("custom_save_bg_image")
+            if c_img is not None:
+                try:
+                    from PIL import Image
+
+                    src_im = Image.open(c_img) if isinstance(c_img, (str, Path)) else c_img
+                    thumb = np.asarray(src_im.convert("RGB").resize((16, 16)), dtype=np.float32)
+                    lum = float(np.mean(0.299 * thumb[:, :, 0] + 0.587 * thumb[:, :, 1] + 0.114 * thumb[:, :, 2]))
+                    overlay_dark = lum < 150.0
+                except Exception:
+                    overlay_dark = bool(getattr(self.viewport, "_custom_bg_is_dark", True))
+            else:
+                overlay_dark = bool(getattr(self.viewport, "_custom_bg_is_dark", True))
+        elif sb_low.startswith("#") and len(sb_low) == 7:
+            try:
+                r_h, g_h, b_h = int(sb_low[1:3], 16), int(sb_low[3:5], 16), int(sb_low[5:7], 16)
+                overlay_dark = (0.299 * r_h + 0.587 * g_h + 0.114 * b_h) < 150.0
+            except ValueError:
+                overlay_dark = False
+        else:
+            overlay_dark = False
 
         preview_base = raw_img.copy()
         if rvp is not None and rvp.light_sources:
             preview_base = render_emitter_glow_underlay(preview_base, rvp, preview_base.width, preview_base.height)
 
         out_img = preview_base.copy()
-        if rs.get("scale_bar", self.chk_scale_bar.isChecked()) and rvp is not None:
-            render_scale_bar_overlay(out_img, rvp.ortho_scale, r_w, r_h, dark_backdrop=overlay_dark)
-        if rs.get("show_axes", self.chk_show_axes.isChecked()):
-            q = rvp.quat if rvp is not None else (1.0, 0.0, 0.0, 0.0)
-            cv = rvp.cell_vecs if (rvp is not None and rvp.has_cell) else None
-            ax_pos = tuple(rvp.axes_pos) if rvp is not None else (0.12, 0.86)
-            render_reference_axes_overlay(
-                out_img,
-                q,
-                axes_pos=ax_pos,
-                show_labels=True,
-                dark_backdrop=overlay_dark,
-                cell_vecs=cv,
-                show_disc=False,
-            )
-        draw_lbls = bool(rs.get("labels", self.chk_labels.isChecked()))
-        draw_sel = bool(rs.get("sel_outline", self._selected_atoms and self.chk_selection_outline.isChecked()))
-        if rvp is not None and (draw_lbls or draw_sel):
-            render_atom_labels_and_selection_overlay(
-                out_img,
-                rvp,
-                r_w,
-                r_h,
-                draw_labels=draw_lbls,
-                draw_selection=draw_sel,
-            )
-        if rvp is not None and getattr(rvp, "annotations", None):
-            render_annotations_overlay(
-                out_img,
-                rvp,
-                r_w,
-                r_h,
-                dark_backdrop=overlay_dark,
-            )
-        if rvp is not None and bool(rs.get("show_legend", False)):
-            render_legend_overlay(
-                out_img,
-                rvp,
-                r_w,
-                r_h,
-                dark_backdrop=overlay_dark,
-                legend_pos=getattr(rvp, "legend_pos", (0.03, 0.03)),
-            )
-        if rvp is not None and getattr(rvp, "colormap_info", None) is not None:
-            cm_i = rvp.colormap_info
-            cm_title = str(cm_i[3]) if len(cm_i) >= 4 and cm_i[3] else "Z (Å)"
-            render_colorbar_overlay(
-                out_img,
-                str(cm_i[0]),
-                float(cm_i[1]),
-                float(cm_i[2]),
-                title=cm_title,
-                dark_backdrop=overlay_dark,
-                colorbar_pos=getattr(rvp, "colorbar_pos", None),
-            )
+        if rvp is not None:
+            overlay = getattr(getattr(self, "viewport", None), "_overlay", None)
+            if overlay is not None and hasattr(overlay, "paint_onto"):
+                from PIL import Image
+
+                export_vp = copy.copy(rvp)
+                export_vp.show_scale_bar = bool(rs.get("scale_bar", self.chk_scale_bar.isChecked()))
+                export_vp.show_axes = bool(rs.get("show_axes", self.chk_show_axes.isChecked()))
+                export_vp.show_labels = bool(rs.get("labels", self.chk_labels.isChecked()))
+                export_vp.show_legend = bool(rs.get("show_legend", False))
+                export_vp.show_selection_highlight = bool(
+                    rs.get("sel_outline", self._selected_atoms and self.chk_selection_outline.isChecked())
+                )
+                export_vp.axes_labels = True
+                export_vp.dark_backdrop = overlay_dark
+                rgba_img = out_img.convert("RGBA")
+                ow, oh = rgba_img.size
+                raw_bytes = rgba_img.tobytes("raw", "RGBA")
+                qimg = QImage(raw_bytes, ow, oh, ow * 4, QImage.Format.Format_RGBA8888).copy()
+                painter = QPainter(qimg)
+                try:
+                    overlay.paint_onto(
+                        painter,
+                        ow,
+                        oh,
+                        include_active_pixmap=False,
+                        for_export=True,
+                        scene_override=export_vp,
+                        dark_bg_override=overlay_dark,
+                        export_full_frame=True,
+                    )
+                finally:
+                    painter.end()
+                out_img = Image.frombytes("RGBA", (qimg.width(), qimg.height()), bytes(qimg.constBits()), "raw", "RGBA")
+            else:
+                if rs.get("scale_bar", self.chk_scale_bar.isChecked()):
+                    render_scale_bar_overlay(out_img, rvp, r_w, r_h, dark_backdrop=overlay_dark, transparent_bg=(sb_low == "transparent"))
+                if rs.get("show_axes", self.chk_show_axes.isChecked()):
+                    cv = rvp.cell_vecs if rvp.has_cell else None
+                    render_reference_axes_overlay(
+                        out_img,
+                        rvp.quat,
+                        axes_pos=tuple(rvp.axes_pos),
+                        show_labels=True,
+                        dark_backdrop=overlay_dark,
+                        cell_vecs=cv,
+                        show_disc=False,
+                    )
+                draw_lbls = bool(rs.get("labels", self.chk_labels.isChecked()))
+                draw_sel = bool(rs.get("sel_outline", self._selected_atoms and self.chk_selection_outline.isChecked()))
+                if draw_lbls or draw_sel:
+                    render_atom_labels_and_selection_overlay(
+                        out_img,
+                        rvp,
+                        r_w,
+                        r_h,
+                        draw_labels=draw_lbls,
+                        draw_selection=draw_sel,
+                    )
+                if getattr(rvp, "annotations", None):
+                    render_annotations_overlay(out_img, rvp, r_w, r_h, dark_backdrop=overlay_dark)
+                if bool(rs.get("show_legend", False)):
+                    render_legend_overlay(
+                        out_img,
+                        rvp,
+                        r_w,
+                        r_h,
+                        dark_backdrop=overlay_dark,
+                        legend_pos=getattr(rvp, "legend_pos", (0.03, 0.03)),
+                    )
+                if getattr(rvp, "colormap_info", None) is not None:
+                    cm_i = rvp.colormap_info
+                    cm_title = str(cm_i[3]) if len(cm_i) >= 4 and cm_i[3] else "Z (Å)"
+                    render_colorbar_overlay(
+                        out_img,
+                        str(cm_i[0]),
+                        float(cm_i[1]),
+                        float(cm_i[2]),
+                        title=cm_title,
+                        dark_backdrop=overlay_dark,
+                        colorbar_pos=getattr(rvp, "colorbar_pos", None),
+                    )
         final_img = _win_attr("composite_export_background", composite_export_background)(
             out_img,
             save_bg,
@@ -1162,7 +1283,15 @@ class RenderControllerMixin:
                         if vp_p.light_sources:
                             img = render_emitter_glow_underlay(img, vp_p, img.width, img.height)
                         if panel_scale_bar:
-                            render_scale_bar_overlay(img, vp_p.ortho_scale, img.width, img.height, dark_backdrop=dark_bg)
+                            render_scale_bar_overlay(
+                                img,
+                                vp_p.ortho_scale,
+                                img.width,
+                                img.height,
+                                dark_backdrop=dark_bg,
+                                vp=vp_p,
+                                transparent_bg=transparent_panel,
+                            )
                         if panel_show_axes:
                             render_reference_axes_overlay(
                                 img,

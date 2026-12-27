@@ -18,12 +18,15 @@ bl_info = {
 }
 
 import json
+import logging
 import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+
+_LOG = logging.getLogger(__name__)
 
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, IntVectorProperty, StringProperty
@@ -38,8 +41,8 @@ def _load_addon_config() -> dict[str, str]:
     if _CONFIG_PATH.is_file():
         try:
             return json.loads(_CONFIG_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        except (OSError, ValueError) as exc:
+            _LOG.debug("Failed to load addon config.json: %s", exc)
     return {}
 
 
@@ -258,6 +261,10 @@ def _transform_neutral_json_dict(
             "alphas",
             "radius_scales",
             "colors",
+            "color_by_colors",
+            "atom_colors",
+            "atom_materials",
+            "atom_styles",
             "site_labels",
             "forces",
             "magmoms",
@@ -278,7 +285,19 @@ def _transform_neutral_json_dict(
         for list_key in rep_top_keys:
             raw_list = out.get(list_key)
             if isinstance(raw_list, list) and len(raw_list) == n_orig:
-                out[list_key] = [list(x) if isinstance(x, list) else x for x in (raw_list * rep_factor)]
+                out[list_key] = [
+                    list(x) if isinstance(x, list) else (dict(x) if isinstance(x, dict) else x)
+                    for x in (raw_list * rep_factor)
+                ]
+        raw_scalars = out.get("scalars")
+        if isinstance(raw_scalars, dict):
+            rep_scalars: dict[str, Any] = {}
+            for sk, s_rows in raw_scalars.items():
+                if isinstance(s_rows, list) and len(s_rows) == n_orig:
+                    rep_scalars[sk] = list(s_rows * rep_factor)
+                else:
+                    rep_scalars[sk] = s_rows
+            out["scalars"] = rep_scalars
         if isinstance(raw_vecs, dict):
             rep_vecs: dict[str, Any] = {}
             for vk, v_rows in raw_vecs.items():

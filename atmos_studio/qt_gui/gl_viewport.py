@@ -20,6 +20,7 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QFontMetricsF,
+    QGuiApplication,
     QImage,
     QPainter,
     QPainterPath,
@@ -72,6 +73,15 @@ except Exception:
     gl = None  # type: ignore[assignment]
     _HAS_PYOPENGL = False
     _GL_TEARDOWN_ERRORS = (RuntimeError,)
+
+
+def is_headless_qpa() -> bool:
+    """Return True when Qt runs under an offscreen, minimal, or headless QPA plugin."""
+    app = QGuiApplication.instance()
+    plat = str(QGuiApplication.platformName() or "").strip().lower() if app is not None else ""
+    if not plat:
+        plat = os.environ.get("QT_QPA_PLATFORM", "").strip().lower()
+    return plat in ("offscreen", "minimal", "headless")
 
 
 def _hex_to_rgb01(hex_col: str) -> tuple[float, float, float]:
@@ -222,8 +232,8 @@ VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
         "sort_dot_drag": 0.960,
         "iso_defer_tri_threshold": 30000,
         "preview_long_edge": 720,
-        "preview_samples": 2,
-        "preview_dof_samples": 4,
+        "preview_samples": 8,
+        "preview_dof_samples": 8,
         "preview_max_bounces": 2,
         "preview_diffuse_bounces": 1,
         "preview_glossy_bounces": 1,
@@ -234,7 +244,7 @@ VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
         "preview_denoising_prefilter": "NONE",
         "use_two_stage": False,
         "stage1_long_edge": 480,
-        "stage1_samples": 2,
+        "stage1_samples": 8,
     },
     "Medium": {
         "mesh_segments": 16,
@@ -247,7 +257,7 @@ VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
         "sort_dot_drag": 0.985,
         "iso_defer_tri_threshold": 100000,
         "preview_long_edge": 800,
-        "preview_samples": 6,
+        "preview_samples": 8,
         "preview_dof_samples": 10,
         "preview_max_bounces": 2,
         "preview_diffuse_bounces": 1,
@@ -257,9 +267,9 @@ VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
         "preview_translucent_bounces": 12,
         "preview_adaptive_threshold": 0.06,
         "preview_denoising_prefilter": "FAST",
-        "use_two_stage": True,
+        "use_two_stage": False,
         "stage1_long_edge": 512,
-        "stage1_samples": 2,
+        "stage1_samples": 8,
     },
     "High": {
         "mesh_segments": 32,
@@ -282,9 +292,9 @@ VIEWPORT_QUALITY_PRESETS: dict[str, dict[str, Any]] = {
         "preview_translucent_bounces": 16,
         "preview_adaptive_threshold": 0.03,
         "preview_denoising_prefilter": "FAST",
-        "use_two_stage": True,
+        "use_two_stage": False,
         "stage1_long_edge": 640,
-        "stage1_samples": 3,
+        "stage1_samples": 8,
     },
 }
 
@@ -541,8 +551,31 @@ uniform int uNumLights;
 uniform vec4 uLightPosInt[16];
 uniform vec3 uLightCol[16];
 uniform vec3 uKeyLightDir;
+uniform int uWboitPass;
 
-out vec4 FragColor;
+layout(location = 0) out vec4 FragColor;
+layout(location = 1) out vec4 FragReveal;
+
+void _emitWboit(vec3 col, float alpha, float fragD) {
+    if (uWboitPass == 0) {
+        FragColor = vec4(col, alpha);
+        FragReveal = vec4(0.0);
+        return;
+    }
+    float depthW = clamp(1.0 - fragD, 0.05, 1.0);
+    float w = clamp(alpha * max(1e-2, 300.0 * depthW * depthW * depthW), 1e-2, 1e3);
+    vec4 accum = vec4(col * (alpha * w), alpha * w);
+    if (uWboitPass == 1) {
+        FragColor = accum;
+        FragReveal = vec4(alpha);
+    } else if (uWboitPass == 2) {
+        FragColor = accum;
+        FragReveal = vec4(0.0);
+    } else {
+        FragColor = vec4(alpha);
+        FragReveal = vec4(0.0);
+    }
+}
 
 // Procedural noise for the Clay / Brushed finishes (finishes._hash13 / _value_noise mirror these).
 float _hash13(vec3 p) {
@@ -589,10 +622,11 @@ void main() {
                 discard;
             }
             float rimAlpha = (1.0 - smoothstep(rim_outer - rim_edge, rim_outer, r)) * smoothstep(rim_inner, rim_inner + rim_edge, r);
-            FragColor = vec4(0.84, 0.90, 0.96, 0.90 * rimAlpha);
             float zcRim = vZcCenter + (vCamCenter.z - b * D.z) + 0.15 * R;
             float zNdcRim = clamp(-zcRim / max(1.0, uZHalfRange), -0.999, 0.999);
-            gl_FragDepth = 0.5 * zNdcRim + 0.5;
+            float rimD = 0.5 * zNdcRim + 0.5;
+            gl_FragDepth = rimD;
+            _emitWboit(vec3(0.84, 0.90, 0.96), 0.90 * rimAlpha, rimD);
             return;
         }
         if (r > 1.0 + 0.5 * r_aa) {
@@ -628,9 +662,10 @@ void main() {
         float rim_edge = max(0.004, 0.8 * r_aa);
         if (selected > 0.5 && r > rim_inner && r <= rim_outer) {
             float rimAlpha = (1.0 - smoothstep(rim_outer - rim_edge, rim_outer, r)) * smoothstep(rim_inner, rim_inner + rim_edge, r);
-            FragColor = vec4(0.84, 0.90, 0.96, 0.90 * rimAlpha);
             float zNdc = clamp(vNdcZCenter - 0.15 * vNdcZRadius, -0.999, 0.999);
-            gl_FragDepth = 0.5 * zNdc + 0.5;
+            float rimD = 0.5 * zNdc + 0.5;
+            gl_FragDepth = rimD;
+            _emitWboit(vec3(0.84, 0.90, 0.96), 0.90 * rimAlpha, rimD);
             return;
         }
         if (r > 1.0 + 0.5 * r_aa) {
@@ -783,14 +818,15 @@ void main() {
     float zNdc = (uIsPersp > 0.5)
         ? clamp(-zcHit / max(1.0, uZHalfRange), -0.999, 0.999)
         : clamp(vNdcZCenter - nz * vNdcZRadius, -0.999, 0.999);
-    gl_FragDepth = 0.5 * zNdc + 0.5;
+    float fragD = 0.5 * zNdc + 0.5;
+    gl_FragDepth = fragD;
     vec3 finalCol = clamp(lit, 0.0, 1.0);
     if (uFogStrength > 0.001) {
         float zCamFog = (uIsPersp > 0.5) ? zcHit : dot(vWorldCenter - uTarget, uCamBack);
         float fogT = clamp((-zCamFog + uFogRadius) / max(1.0, 2.0 * uFogRadius), 0.0, 1.0) * uFogStrength;
         finalCol = mix(finalCol, uFogColor, fogT);
     }
-    FragColor = vec4(finalCol, alpha);
+    _emitWboit(finalCol, alpha, fragD);
 }
 """
 
@@ -828,6 +864,8 @@ out float vEyeDepth;
 flat out vec3 vCamA;
 flat out vec3 vCamB;
 flat out float vBondRad;
+flat out vec3 vPerp3;
+flat out vec3 vFront3;
 
 vec4 _capSphereBounds(vec3 C, float R) {
     float R2 = R * R;
@@ -876,6 +914,8 @@ void main() {
             vCamA = camA;
             vCamB = camB;
             vBondRad = iRadius;
+            vPerp3 = vec3(0.0, 1.0, 0.0);
+            vFront3 = vec3(0.0, 0.0, 1.0);
             return;
         }
         vec2 corners[4] = vec2[4](
@@ -919,6 +959,8 @@ void main() {
         vCamA = camA;
         vCamB = camB;
         vBondRad = iRadius;
+        vPerp3 = vec3(0.0, 1.0, 0.0);
+        vFront3 = vec3(0.0, 0.0, 1.0);
         return;
     }
 
@@ -930,6 +972,20 @@ void main() {
     float lenPx = length(dir);
     vec2 axis = (lenPx > 0.001) ? (dir / lenPx) : vec2(1.0, 0.0);
     vec2 perp = vec2(-axis.y, axis.x);
+    vec3 perp3 = vec3(perp.x, perp.y, 0.0);
+    vec3 front3 = vec3(0.0, 0.0, 1.0);
+    if (lenPx > 0.001) {
+        vec3 bCam = vec3(dot(r1 - r0, uCamRight), dot(r1 - r0, uCamUp), dot(r1 - r0, uCamBack));
+        float bLen = length(bCam);
+        if (bLen > 1e-6) {
+            bCam /= bLen;
+            vec3 fCand = cross(bCam, perp3);
+            float fLen = length(fCand);
+            if (fLen > 1e-5) {
+                front3 = fCand / fLen;
+            }
+        }
+    }
 
     vec2 pxPos = mix(p0, p1, q.x) + perp * (q.y * radPx);
     float zA = mix(z0, z1, q.x);
@@ -950,6 +1006,8 @@ void main() {
     vCamA = vec3(0.0);
     vCamB = vec3(0.0);
     vBondRad = iRadius;
+    vPerp3 = perp3;
+    vFront3 = front3;
 }
 """
 
@@ -969,6 +1027,8 @@ in float vEyeDepth;
 flat in vec3 vCamA;
 flat in vec3 vCamB;
 flat in float vBondRad;
+flat in vec3 vPerp3;
+flat in vec3 vFront3;
 
 uniform float uZHalfRange;
 uniform float uIsPersp;
@@ -985,8 +1045,31 @@ uniform int uNumLights;
 uniform vec4 uLightPosInt[16];
 uniform vec3 uLightCol[16];
 uniform vec3 uKeyLightDir;
+uniform int uWboitPass;
 
-out vec4 FragColor;
+layout(location = 0) out vec4 FragColor;
+layout(location = 1) out vec4 FragReveal;
+
+void _emitWboit(vec3 col, float alpha, float fragD) {
+    if (uWboitPass == 0) {
+        FragColor = vec4(col, alpha);
+        FragReveal = vec4(0.0);
+        return;
+    }
+    float depthW = clamp(1.0 - fragD, 0.05, 1.0);
+    float w = clamp(alpha * max(1e-2, 300.0 * depthW * depthW * depthW), 1e-2, 1e3);
+    vec4 accum = vec4(col * (alpha * w), alpha * w);
+    if (uWboitPass == 1) {
+        FragColor = accum;
+        FragReveal = vec4(alpha);
+    } else if (uWboitPass == 2) {
+        FragColor = accum;
+        FragReveal = vec4(0.0);
+    } else {
+        FragColor = vec4(alpha);
+        FragReveal = vec4(0.0);
+    }
+}
 
 float _rayCapCyl(vec3 D, vec3 A, vec3 B, float ra, float tMin, out vec3 outN, out float outS) {
     vec3 ba = B - A;
@@ -1071,21 +1154,22 @@ void main() {
 
         float zcHit = dot(uCamPos - uTarget, uCamBack) - Pcam.z;
         float zNdc = clamp(-zcHit / max(1.0, uZHalfRange), -0.999, 0.999);
-        gl_FragDepth = 0.5 * zNdc + 0.5;
+        float fragD = 0.5 * zNdc + 0.5;
+        gl_FragDepth = fragD;
         if (uFogStrength > 0.001) {
             float fogT = clamp((-zcHit + uFogRadius) / max(1.0, 2.0 * uFogRadius), 0.0, 1.0) * uFogStrength;
             col = mix(col, uFogColor, fogT);
         }
-        FragColor = vec4(col, vColorA.a);
+        _emitWboit(col, vColorA.a, fragD);
         return;
     }
 
     float across = clamp(vAlongAcross.y, -1.0, 1.0);
     float nz = sqrt(max(0.0, 1.0 - across * across));
-    float sideDot = L_key.x * across + L_key.z * nz;
-    float shade = 0.42 + 0.58 * max(0.0, sideDot);
+    vec3 N_ortho = normalize(vPerp3 * across + vFront3 * nz);
+    float shade = 0.42 + 0.58 * max(0.0, dot(N_ortho, L_key));
     vec3 H_key = normalize(L_key + vec3(0.0, 0.0, 1.0));
-    float spec = pow(max(0.0, H_key.z * nz + H_key.x * across), 24.0) * 0.38;
+    float spec = pow(max(0.0, dot(N_ortho, H_key)), 24.0) * 0.38;
     float a_aa = max(0.002, fwidth(across));
     float aa = 1.0 - smoothstep(1.0 - a_aa, 1.0, abs(across));
     vec3 baseCol = (vAlongAcross.x < vSplitT) ? vColorA.rgb : vColorB;
@@ -1104,12 +1188,13 @@ void main() {
 
     float zA = mix(vZStart, vZEnd, vAlongAcross.x);
     float zNdc = clamp(-zA / max(1.0, uZHalfRange) - nz * vRadiusNdcZ, -0.999, 0.999);
-    gl_FragDepth = 0.5 * zNdc + 0.5;
+    float fragD = 0.5 * zNdc + 0.5;
+    gl_FragDepth = fragD;
     if (uFogStrength > 0.001) {
         float fogT = clamp((-zA + uFogRadius) / max(1.0, 2.0 * uFogRadius), 0.0, 1.0) * uFogStrength;
         col = mix(col, uFogColor, fogT);
     }
-    FragColor = vec4(col, vColorA.a * aa);
+    _emitWboit(col, vColorA.a * aa, fragD);
 }
 """
 
@@ -1320,8 +1405,10 @@ uniform float uPerspNear;
 uniform float uFogStrength;
 uniform vec3 uFogColor;
 uniform float uFogRadius;
+uniform int uWboitPass;
 
-out vec4 FragColor;
+layout(location = 0) out vec4 FragColor;
+layout(location = 1) out vec4 FragReveal;
 
 void main() {
     if (uIsPersp > 0.5 && vEyeDepth <= uPerspNear) {
@@ -1344,7 +1431,25 @@ void main() {
         float fogT = clamp((-vCamZ + uFogRadius) / max(1.0, 2.0 * uFogRadius), 0.0, 1.0) * uFogStrength;
         lit = mix(lit, uFogColor, fogT);
     }
-    FragColor = vec4(lit, min(0.95, vColor.a + 0.14 * fresnel));
+    float outAlpha = min(0.95, vColor.a + 0.14 * fresnel);
+    if (uWboitPass == 0) {
+        FragColor = vec4(lit, outAlpha);
+        FragReveal = vec4(0.0);
+        return;
+    }
+    float depthW = clamp(1.0 - gl_FragCoord.z, 0.05, 1.0);
+    float w = clamp(outAlpha * max(1e-2, 300.0 * depthW * depthW * depthW), 1e-2, 1e3);
+    vec4 accum = vec4(lit * (outAlpha * w), outAlpha * w);
+    if (uWboitPass == 1) {
+        FragColor = accum;
+        FragReveal = vec4(outAlpha);
+    } else if (uWboitPass == 2) {
+        FragColor = accum;
+        FragReveal = vec4(0.0);
+    } else {
+        FragColor = vec4(outAlpha);
+        FragReveal = vec4(0.0);
+    }
 }
 """
 
@@ -1554,8 +1659,10 @@ uniform int uNumLights;
 uniform vec4 uLightPosInt[16];
 uniform vec3 uLightCol[16];
 uniform vec3 uKeyLightDir;
+uniform int uWboitPass;
 
-out vec4 FragColor;
+layout(location = 0) out vec4 FragColor;
+layout(location = 1) out vec4 FragReveal;
 
 void main() {
     if (uIsPersp > 0.5 && vEyeDepth <= uPerspNear) {
@@ -1612,14 +1719,62 @@ void main() {
 
     float zc = dot(vWorldPos - uTarget, uCamBack);
     float zNdc = clamp(-zc / max(1.0, uZHalfRange), -0.999, 0.999);
-    gl_FragDepth = 0.5 * zNdc + 0.5;
+    float fragD = 0.5 * zNdc + 0.5;
+    gl_FragDepth = fragD;
 
     if (uFogStrength > 0.001) {
         float fogT = clamp((-zc + uFogRadius) / max(1.0, 2.0 * uFogRadius), 0.0, 1.0) * uFogStrength;
         col = mix(col, uFogColor, fogT);
     }
     float outAlpha = (vColor.a >= 0.995) ? 1.0 : clamp(vColor.a + (1.0 - vColor.a) * rimK * fresnel, 0.0, 0.97);
-    FragColor = vec4(col, outAlpha);
+    if (uWboitPass == 0) {
+        FragColor = vec4(col, outAlpha);
+        FragReveal = vec4(0.0);
+        return;
+    }
+    float depthW = clamp(1.0 - fragD, 0.05, 1.0);
+    float w = clamp(outAlpha * max(1e-2, 300.0 * depthW * depthW * depthW), 1e-2, 1e3);
+    vec4 accum = vec4(col * (outAlpha * w), outAlpha * w);
+    if (uWboitPass == 1) {
+        FragColor = accum;
+        FragReveal = vec4(outAlpha);
+    } else if (uWboitPass == 2) {
+        FragColor = accum;
+        FragReveal = vec4(0.0);
+    } else {
+        FragColor = vec4(outAlpha);
+        FragReveal = vec4(0.0);
+    }
+}
+"""
+
+_WBOIT_COMP_FRAG = """
+#version 330 core
+in vec2 vUV;
+uniform sampler2D uAccumTex;
+uniform sampler2D uRevealTex;
+uniform sampler2D uOpaqueTex;
+uniform float uHasOpaqueTex;
+
+out vec4 FragColor;
+
+void main() {
+    vec4 accum = texture(uAccumTex, vUV);
+    float reveal = clamp(texture(uRevealTex, vUV).r, 0.0, 1.0);
+    vec3 avgCol = accum.rgb / max(accum.a, 1e-5);
+    float transAlpha = clamp(1.0 - reveal, 0.0, 1.0);
+    if (uHasOpaqueTex > 0.5) {
+        vec4 opq = texture(uOpaqueTex, vUV);
+        vec3 blended = (accum.a <= 1e-5 && reveal >= 0.9999)
+            ? opq.rgb
+            : mix(opq.rgb, avgCol, transAlpha);
+        FragColor = vec4(blended, opq.a);
+    } else {
+        if (reveal >= 0.9999 && accum.a <= 1e-5) {
+            discard;
+        }
+        FragColor = vec4(avgCol, transAlpha);
+    }
 }
 """
 
@@ -1970,18 +2125,35 @@ class _ViewportOverlay(QWidget):
         *,
         include_active_pixmap: bool = True,
         for_export: bool = False,
+        scene_override: ViewportScene | None = None,
+        dark_bg_override: bool | None = None,
+        export_full_frame: bool = False,
     ) -> None:
         vp = self._vp
         if vp is None:
             return
-        scene = vp.scene
+        scene = scene_override if scene_override is not None else vp.scene
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
-        rect = vp.frame_rect()
-        dark_bg = scene.dark_backdrop if scene is not None else vp.dark_backdrop
-        hud_dark_bg = bool(dark_bg and vp.backdrop_mode != "transparent")
-        sc = max(0.85, min(1.25, float(getattr(vp, "ui_scale", 1.0))))
+        rect = (0.0, 0.0, float(cw), float(ch)) if export_full_frame else vp.frame_rect()
+        dark_bg = (
+            bool(dark_bg_override)
+            if dark_bg_override is not None
+            else (scene.dark_backdrop if scene is not None else vp.dark_backdrop)
+        )
+        hud_dark_bg = (
+            bool(dark_bg_override)
+            if dark_bg_override is not None
+            else bool(dark_bg and vp.backdrop_mode != "transparent")
+        )
+        sc = (
+            max(0.75, min(float(cw), float(ch)) / 720.0)
+            if export_full_frame
+            else max(0.85, min(1.25, float(getattr(vp, "ui_scale", 1.0))))
+        )
+        eff_res_w = max(1, int(cw)) if export_full_frame else vp.res_w
+        eff_res_h = max(1, int(ch)) if export_full_frame else vp.res_h
 
         # 1. Fallback image or settled Blender Cycles Auto-Preview inside camera frame
         active_pm = vp.active_overlay_pixmap() if include_active_pixmap else None
@@ -2002,7 +2174,8 @@ class _ViewportOverlay(QWidget):
             return
 
         # 2. Studio render-frame passepartout & viewfinder border (strictly outside frame_rect; never exported)
-        vp._render_frame_pill_rect = None
+        if not for_export:
+            vp._render_frame_pill_rect = None
         if (
             rect is not None
             and not for_export
@@ -2010,31 +2183,34 @@ class _ViewportOverlay(QWidget):
         ):
             self._paint_render_frame_guide(painter, vp, rect, cw, ch, dark_bg, sc)
 
-        vp._hover_ring_rect = None
-        vp._hover_chip_rect = None
-        vp._fps_badge_rect = None
-        vp._measurement_hud_rect = None
+        if not for_export:
+            vp._hover_ring_rect = None
+            vp._hover_chip_rect = None
+            vp._fps_badge_rect = None
+            vp._measurement_hud_rect = None
 
-        if scene is None or (vp.has_blender_preview() and vp._preview_has_baked_overlays):
-            vp._ann_hit_rects = []
-            vp._legend_hit_rect = None
-            vp._colorbar_hit_rect = None
+        if scene is None or (not export_full_frame and vp.has_blender_preview() and vp._preview_has_baked_overlays):
             if not for_export:
+                vp._ann_hit_rects = []
+                vp._legend_hit_rect = None
+                vp._colorbar_hit_rect = None
                 self._paint_edit_layer(painter, vp, cw, ch, sc)
             return
 
         # 3. Atom labels + selection rings + measurement callout when showing live GL scene (or labels)
-        vp._ann_hit_rects = []
-        vp._legend_hit_rect = None
-        vp._colorbar_hit_rect = None
+        if not for_export:
+            vp._ann_hit_rects = []
+            vp._legend_hit_rect = None
+            vp._colorbar_hit_rect = None
         if rect is not None:
             fx0, fy0, fw, fh = rect
             cx0 = fx0 + fw * 0.5
             cy0 = fy0 + fh * 0.5
-            px_per_a = vp._px_per_angstrom_for_frame(fw, fh)
+            px_per_a = scene.ortho_px_per_a(fw, fh, eff_res_w, eff_res_h)
             right, up, back = quat_to_axes(scene.quat)
             show_sel_ring = bool(scene.show_selection_highlight and scene.selected_atoms)
-            if scene.show_atoms and len(scene.positions) > 0 and (scene.show_labels or (vp.has_blender_preview() and show_sel_ring)):
+            draw_sel_rings = bool(export_full_frame or vp.has_blender_preview()) and show_sel_ring
+            if scene.show_atoms and len(scene.positions) > 0 and (scene.show_labels or draw_sel_rings):
                 rel = scene.positions - scene.target
                 az = rel @ back
                 use_persp_ov = str(getattr(scene, "camera_type", "ORTHO")).upper() == "PERSP"
@@ -2043,12 +2219,12 @@ class _ViewportOverlay(QWidget):
                     ay = cy0 - (rel @ up) * px_per_a
                 alphas_ov = getattr(scene, "atom_alphas", None)
                 has_alphas_ov = alphas_ov is not None and len(alphas_ov) == len(scene.positions)
-                rgb_ov = _scene_atom_rgb_f32(scene) if (scene.show_labels and not vp.is_interacting) else None
+                rgb_ov = _scene_atom_rgb_f32(scene) if (scene.show_labels and (for_export or not vp.is_interacting)) else None
                 for idx in sorted(range(len(scene.positions)), key=lambda i: float(az[i])):
                     if has_alphas_ov and float(alphas_ov[idx]) <= 0.005:
                         continue
                     if use_persp_ov:
-                        proj = scene.project_point_px(scene.positions[idx], fw, fh, vp.res_w, vp.res_h)
+                        proj = scene.project_point_px(scene.positions[idx], fw, fh, eff_res_w, eff_res_h)
                         if proj is None:
                             continue
                         sx = fx0 + proj[0]
@@ -2058,14 +2234,14 @@ class _ViewportOverlay(QWidget):
                         sx, sy = float(ax[idx]), float(ay[idx])
                         eff_ppa = px_per_a
                     diam_px = max(2.0, 2.0 * float(scene.radii[idx]) * eff_ppa)
-                    if vp.has_blender_preview() and scene.show_selection_highlight and idx in scene.selected_atoms and diam_px >= 6.0:
+                    if draw_sel_rings and idx in scene.selected_atoms and diam_px >= 6.0:
                         r_ring = diam_px * 0.5 + 1.0
                         painter.setPen(QPen(QColor(214, 226, 240, 215), max(1.1, min(1.8, diam_px * 0.025))))
                         painter.setBrush(Qt.BrushStyle.NoBrush)
                         painter.drawEllipse(QPointF(sx, sy), r_ring, r_ring)
-                    if scene.show_labels and diam_px >= 10.0 and not vp.is_interacting:
+                    if scene.show_labels and diam_px >= 10.0 and (for_export or not vp.is_interacting):
                         lbl = atom_label(idx, scene.symbols[idx])
-                        px_sz = max(10, min(16, int(round(diam_px * 0.30 * sc))))
+                        px_sz = max(10, min(18 if export_full_frame else 16, int(round(diam_px * 0.30 * sc))))
                         font = QFont("Segoe UI")
                         font.setPixelSize(px_sz)
                         font.setBold(True)
@@ -2075,26 +2251,72 @@ class _ViewportOverlay(QWidget):
                         else:
                             r_c, g_c, b_c = _hex_to_rgb01(scene.colors[idx])
                         alum = 0.299 * r_c + 0.587 * g_c + 0.114 * b_c
-                        fg_col = QColor(15, 23, 42, 245) if alum > 0.61 else QColor(248, 250, 252, 245)
+                        fg_col = QColor(17, 24, 39, 245) if alum > 0.61 else QColor(248, 250, 252, 245)
                         painter.setPen(fg_col)
                         painter.drawText(QRectF(sx - 30.0 * sc, sy - 11.0 * sc, 60.0 * sc, 22.0 * sc), Qt.AlignmentFlag.AlignCenter, lbl)
 
             if scene.show_measure_overlay and len(scene.selection_order) in (2, 3, 4):
-                self._paint_measurement_callout(painter, scene, cx0, cy0, px_per_a, right, up, fx0, fy0, fw, fh, hud_dark_bg, sc)
+                self._paint_measurement_callout(
+                    painter,
+                    scene,
+                    cx0,
+                    cy0,
+                    px_per_a,
+                    right,
+                    up,
+                    fx0,
+                    fy0,
+                    fw,
+                    fh,
+                    hud_dark_bg,
+                    sc,
+                    res_w=eff_res_w,
+                    res_h=eff_res_h,
+                )
 
             if getattr(scene, "annotations", None):
-                self._paint_annotations(painter, scene, cx0, cy0, px_per_a, right, up, fx0, fy0, fw, fh, hud_dark_bg, sc)
+                self._paint_annotations(
+                    painter,
+                    scene,
+                    cx0,
+                    cy0,
+                    px_per_a,
+                    right,
+                    up,
+                    fx0,
+                    fy0,
+                    fw,
+                    fh,
+                    hud_dark_bg,
+                    sc,
+                    res_w=eff_res_w,
+                    res_h=eff_res_h,
+                    record_hits=not for_export,
+                )
 
+            hud_bounds = (0.0, 0.0, float(cw), float(ch)) if export_full_frame else vp._hud_bounds()
             if scene.show_axes:
-                hx0, hy0, hw, hh = vp._hud_bounds()
+                hx0, hy0, hw, hh = hud_bounds
                 self._paint_axes_gizmo(painter, scene, hx0, hy0, hw, hh, hud_dark_bg, sc)
 
             if getattr(scene, "show_legend", False):
-                hx0, hy0, hw, hh = vp._hud_bounds()
-                self._paint_legend(painter, scene, hx0, hy0, hw, hh, hud_dark_bg, sc)
+                hx0, hy0, hw, hh = hud_bounds
+                l_rect = self._paint_legend(
+                    painter,
+                    scene,
+                    hx0,
+                    hy0,
+                    hw,
+                    hh,
+                    hud_dark_bg,
+                    sc,
+                    force_uv_pos=bool(export_full_frame),
+                )
+                if not for_export:
+                    vp._legend_hit_rect = l_rect
 
             if getattr(scene, "colormap_info", None) is not None:
-                vp._colorbar_hit_rect = self._paint_colorbar(
+                cb_rect = self._paint_colorbar(
                     painter,
                     scene,
                     fx0,
@@ -2103,16 +2325,33 @@ class _ViewportOverlay(QWidget):
                     fh,
                     hud_dark_bg,
                     sc,
-                    highlight=bool(vp._dragging and vp._drag_mode == "colorbar"),
+                    highlight=bool(not for_export and vp._dragging and vp._drag_mode == "colorbar"),
                 )
+                if not for_export:
+                    vp._colorbar_hit_rect = cb_rect
 
             if scene.show_scale_bar:
-                self._paint_scale_bar(painter, scene, fx0, fy0, fw, fh, px_per_a, hud_dark_bg, sc)
+                self._paint_scale_bar(
+                    painter,
+                    scene,
+                    fx0,
+                    fy0,
+                    fw,
+                    fh,
+                    px_per_a,
+                    hud_dark_bg,
+                    sc,
+                    cw=cw,
+                    ch=ch,
+                    res_w=eff_res_w,
+                    res_h=eff_res_h,
+                    export_full_frame=export_full_frame,
+                )
 
-            if include_active_pixmap and vp._hovered_atom_idx is not None and not vp._interacting and not vp._dragging and scene.show_atoms:
+            if include_active_pixmap and not for_export and vp._hovered_atom_idx is not None and not vp._interacting and not vp._dragging and scene.show_atoms:
                 self._paint_hover_highlight_and_chip(painter, scene, fx0, fy0, fw, fh, cw, ch, hud_dark_bg, sc)
 
-            if include_active_pixmap and vp.show_fps_overlay and vp._fps_text:
+            if include_active_pixmap and not for_export and vp.show_fps_overlay and vp._fps_text:
                 self._paint_fps_badge(painter, scene, fx0, fy0, fw, fh, cw, ch, hud_dark_bg, sc)
 
             if include_active_pixmap and not for_export and vp._measurement_hud_text:
@@ -2405,10 +2644,10 @@ class _ViewportOverlay(QWidget):
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             bg_col = QColor(18, 24, 30, 206) if dark_bg else QColor(248, 250, 252, 224)
-            bd_col = QColor(51, 65, 79, 230) if dark_bg else QColor(148, 163, 184, 210)
+            bd_col = QColor(51, 65, 79, 230) if dark_bg else QColor(100, 116, 139, 180)
             if highlight:
                 bd_col = QColor(82, 155, 151, 235)
-            fg_col = QColor(235, 242, 246, 240) if dark_bg else QColor(15, 23, 42, 240)
+            fg_col = QColor(235, 242, 246, 240) if dark_bg else QColor(17, 24, 39, 255)
             painter.setBrush(bg_col)
             painter.setPen(QPen(bd_col, 1.0))
             painter.drawRoundedRect(QRectF(bx0, by0, box_w, box_h), 7.0 * sc, 7.0 * sc)
@@ -2670,6 +2909,13 @@ class _ViewportOverlay(QWidget):
         cy = max(fy0 + margin_r, min(fy0 + fh - margin_r, fy0 + scene.axes_pos[1] * fh))
 
         right, up, back = quat_to_axes(scene.quat)
+        if not dark_bg:
+            painter.save()
+            disc_r = arm_len * 1.32
+            painter.setPen(QPen(QColor(100, 116, 139, 165), 1.0))
+            painter.setBrush(QColor(248, 250, 252, 220))
+            painter.drawEllipse(QPointF(cx, cy), disc_r, disc_r)
+            painter.restore()
         if scene.has_cell and is_tilted_cell(scene.cell_vecs):
             cv = np.asarray(scene.cell_vecs, dtype=np.float64).reshape(3, 3)
             if dark_bg:
@@ -2681,12 +2927,12 @@ class _ViewportOverlay(QWidget):
             else:
                 basis = (
                     ("a", cv[0] / max(1e-8, float(np.linalg.norm(cv[0]))), QColor(184, 59, 59), QColor(150, 38, 38)),
-                    ("b", cv[1] / max(1e-8, float(np.linalg.norm(cv[1]))), QColor(30, 122, 86), QColor(20, 92, 64)),
-                    ("c", cv[2] / max(1e-8, float(np.linalg.norm(cv[2]))), QColor(42, 94, 150), QColor(30, 72, 120)),
+                    ("b", cv[1] / max(1e-8, float(np.linalg.norm(cv[1]))), QColor(20, 110, 74), QColor(17, 24, 39)),
+                    ("c", cv[2] / max(1e-8, float(np.linalg.norm(cv[2]))), QColor(36, 84, 138), QColor(17, 24, 39)),
                 )
         else:
-            col_xyz = QColor(168, 182, 196) if dark_bg else QColor(51, 65, 85)
-            tcol_xyz = QColor(186, 198, 210) if dark_bg else QColor(15, 23, 42)
+            col_xyz = QColor(168, 182, 196) if dark_bg else QColor(17, 24, 39)
+            tcol_xyz = QColor(186, 198, 210) if dark_bg else QColor(17, 24, 39)
             basis = (
                 ("x", np.array([1.0, 0.0, 0.0]), col_xyz, tcol_xyz),
                 ("y", np.array([0.0, 1.0, 0.0]), col_xyz, tcol_xyz),
@@ -2738,7 +2984,7 @@ class _ViewportOverlay(QWidget):
                 painter.drawText(QRectF(lx - lbl_box * 0.5, ly - lbl_box * 0.5, lbl_box, lbl_box), Qt.AlignmentFlag.AlignCenter, lbl)
 
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(210, 222, 232, 220) if dark_bg else QColor(30, 41, 59, 230))
+        painter.setBrush(QColor(210, 222, 232, 220) if dark_bg else QColor(17, 24, 39, 235))
         painter.drawEllipse(QPointF(cx, cy), 2.2 * sc, 2.2 * sc)
 
     def _paint_scale_bar(
@@ -2752,10 +2998,32 @@ class _ViewportOverlay(QWidget):
         px_per_a: float,
         dark_bg: bool,
         sc: float = 1.0,
+        *,
+        cw: int | None = None,
+        ch: int | None = None,
+        res_w: int | None = None,
+        res_h: int | None = None,
+        export_full_frame: bool = False,
     ) -> None:
-        max_bar_a = (fw * 0.45) / max(1e-6, px_per_a)
-        bar_a = choose_scale_bar_angstrom(scene.ortho_scale, max_angstrom=max_bar_a)
-        bar_px = max(24.0, bar_a * px_per_a)
+        vp = self._vp
+        rw = int(res_w if res_w is not None else (vp.res_w if vp is not None else max(1, int(round(fw)))))
+        rh = int(res_h if res_h is not None else (vp.res_h if vp is not None else max(1, int(round(fh)))))
+        eff_ppa = float(px_per_a)
+        if str(getattr(scene, "camera_type", "ORTHO")).upper() == "PERSP":
+            proj_t = scene.project_point_px(scene.target, fw, fh, rw, rh)
+            if proj_t is not None and proj_t[2] > 1e-6:
+                eff_ppa = float(proj_t[2])
+        else:
+            eff_ppa = scene.ortho_px_per_a(fw, fh, rw, rh)
+        is_vert = (
+            scene._is_vertical_sensor_fit(float(max(1, rw)), float(max(1, rh)))
+            if hasattr(scene, "_is_vertical_sensor_fit")
+            else (rw < rh)
+        )
+        eff_span_a = (float(fh) if is_vert else float(fw)) / max(1e-6, eff_ppa)
+        max_bar_a = (fw * 0.45) / max(1e-6, eff_ppa)
+        bar_a = choose_scale_bar_angstrom(eff_span_a, max_angstrom=max_bar_a)
+        bar_px = max(24.0, bar_a * eff_ppa)
         label = f"{bar_a:g} Å"
         font = QFont()
         font.setPixelSize(max(10, round(13 * sc)))
@@ -2767,20 +3035,43 @@ class _ViewportOverlay(QWidget):
         span_w = max(bar_px, tw + 8.0 * sc)
         pad_x = 24.0 * sc
         pad_y = 22.0 * sc
-        if scene.show_output_mask:
-            lx1 = fx0 + fw - pad_x
-            ly = fy0 + fh - pad_y
+        if export_full_frame or scene.show_output_mask:
+            anchor_x = fx0 + fw
+            anchor_y = fy0 + fh
         else:
-            lx1 = float(self.width()) - pad_x
-            ly = float(self.height()) - pad_y
-        lx0 = lx1 - bar_px
+            anchor_x = float(cw if cw is not None else self.width())
+            anchor_y = float(ch if ch is not None else self.height())
 
-        fg = QColor(220, 230, 238, 225) if dark_bg else QColor(15, 23, 42, 240)
+        if not dark_bg:
+            box_pad_x = 10.0 * sc
+            box_pad_y = 7.0 * sc
+            box_w = max(bar_px + 2.0 * box_pad_x, tw + 2.0 * box_pad_x)
+            box_h = fm.height() + 2.0 * box_pad_y + 6.0 * sc
+            bx1 = anchor_x - pad_x + box_pad_x
+            by1 = anchor_y - pad_y + box_pad_y
+            bx0 = bx1 - box_w
+            by0 = by1 - box_h
+            painter.save()
+            painter.setPen(QPen(QColor(100, 116, 139, 180), max(1.0, 1.0 * sc)))
+            painter.setBrush(QColor(248, 250, 252, 224))
+            painter.drawRoundedRect(QRectF(bx0, by0, box_w, box_h), 6.0 * sc, 6.0 * sc)
+            painter.restore()
+            cx_bar = 0.5 * (bx0 + bx1)
+            lx0 = cx_bar - bar_px * 0.5
+            lx1 = cx_bar + bar_px * 0.5
+            ly = anchor_y - pad_y
+            fg = QColor(17, 24, 39, 255)
+        else:
+            lx1 = anchor_x - pad_x
+            ly = anchor_y - pad_y
+            lx0 = lx1 - bar_px
+            cx_bar = 0.5 * (lx0 + lx1)
+            fg = QColor(220, 230, 238, 225)
+
         painter.setPen(QPen(fg, 1.5 * sc, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
         painter.drawLine(QPointF(lx0, ly), QPointF(lx1, ly))
         painter.drawLine(QPointF(lx0, ly - 3.5 * sc), QPointF(lx0, ly + 1.5 * sc))
         painter.drawLine(QPointF(lx1, ly - 3.5 * sc), QPointF(lx1, ly + 1.5 * sc))
-        cx_bar = 0.5 * (lx0 + lx1)
         painter.drawText(
             QRectF(cx_bar - span_w * 0.5, ly - fm.height() - 6.0 * sc, span_w, fm.height() + 2.0 * sc),
             Qt.AlignmentFlag.AlignCenter,
@@ -2802,18 +3093,21 @@ class _ViewportOverlay(QWidget):
         fh: float,
         dark_bg: bool,
         sc: float = 1.0,
+        *,
+        res_w: int | None = None,
+        res_h: int | None = None,
     ) -> None:
         order = [i for i in scene.selection_order if 0 <= i < len(scene.positions)]
         if len(order) not in (2, 3, 4):
             return
         vp = self._vp
-        res_w = vp.res_w if vp is not None else max(1, int(round(fw)))
-        res_h = vp.res_h if vp is not None else max(1, int(round(fh)))
+        eff_rw = int(res_w if res_w is not None else (vp.res_w if vp is not None else max(1, int(round(fw)))))
+        eff_rh = int(res_h if res_h is not None else (vp.res_h if vp is not None else max(1, int(round(fh)))))
         pts: list[QPointF] = []
         r_pxs: list[float] = []
         nums: list[int] = []
         for num_i, idx in enumerate(order, start=1):
-            proj = scene.project_point_px(scene.positions[idx], fw, fh, res_w, res_h)
+            proj = scene.project_point_px(scene.positions[idx], fw, fh, eff_rw, eff_rh)
             if proj is not None:
                 lx, ly, loc_px_per_a, _dz = proj
                 pts.append(QPointF(fx0 + lx, fy0 + ly))
@@ -2940,6 +3234,10 @@ class _ViewportOverlay(QWidget):
         fh: float,
         dark_bg: bool,
         sc: float = 1.0,
+        *,
+        res_w: int | None = None,
+        res_h: int | None = None,
+        record_hits: bool = True,
     ) -> None:
         vp = self._vp
         if vp is None:
@@ -2950,10 +3248,10 @@ class _ViewportOverlay(QWidget):
         font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         painter.setFont(font)
         fm = painter.fontMetrics()
-        bg_col = QColor(15, 23, 42, 225) if dark_bg else QColor(248, 250, 252, 242)
-        fg_col = QColor(248, 250, 252, 255) if dark_bg else QColor(15, 23, 42, 255)
-        vp_rw = int(vp.res_w)
-        vp_rh = int(vp.res_h)
+        bg_col = QColor(15, 23, 42, 225) if dark_bg else QColor(248, 250, 252, 232)
+        fg_col = QColor(248, 250, 252, 255) if dark_bg else QColor(17, 24, 39, 255)
+        vp_rw = int(res_w if res_w is not None else vp.res_w)
+        vp_rh = int(res_h if res_h is not None else vp.res_h)
         for ann_idx, ann in enumerate(getattr(scene, "annotations", [])):
             vis = compute_annotation_visual(
                 ann,
@@ -3009,7 +3307,8 @@ class _ViewportOverlay(QWidget):
             bx = max(fx0 + 6.0 * sc, min(fx0 + fw - bw - 6.0 * sc, anchor[0] - bw * 0.5))
             by = max(fy0 + 6.0 * sc, min(fy0 + fh - bh - 6.0 * sc, anchor[1] - bh * 0.5))
             rect = QRectF(bx, by, bw, bh)
-            vp._ann_hit_rects.append((ann_idx, rect))
+            if record_hits:
+                vp._ann_hit_rects.append((ann_idx, rect))
             painter.setPen(QPen(accent, 1))
             painter.setBrush(bg_col)
             painter.drawRoundedRect(rect, 5.0 * sc, 5.0 * sc)
@@ -3026,13 +3325,15 @@ class _ViewportOverlay(QWidget):
         fh: float,
         dark_bg: bool,
         sc: float = 1.0,
-    ) -> None:
+        *,
+        force_uv_pos: bool = False,
+    ) -> QRectF | None:
         vp = self._vp
         if vp is None:
-            return
+            return None
         items = [(lbl, col_hex) for lbl, col_hex, _cnt in collect_legend_entries(scene, max_items=10)]
         if not items:
-            return
+            return None
         painter.save()
         font_sym = QFont()
         font_sym.setPixelSize(max(10, round(14 * sc)))
@@ -3055,7 +3356,8 @@ class _ViewportOverlay(QWidget):
         lu = max(0.0, min(1.0, float(pos_uv[0]))) if isinstance(pos_uv, (tuple, list)) and len(pos_uv) == 2 else 0.03
         lv = max(0.0, min(1.0, float(pos_uv[1]))) if isinstance(pos_uv, (tuple, list)) and len(pos_uv) == 2 else 0.03
         if (
-            lu <= 0.05
+            not force_uv_pos
+            and lu <= 0.05
             and lv <= 0.05
             and not vp.has_blender_preview()
             and not scene.show_output_mask
@@ -3065,22 +3367,22 @@ class _ViewportOverlay(QWidget):
         else:
             x0 = max(fx0 + 10.0 * sc, min(max(fx0 + 10.0 * sc, fx0 + fw - card_w - 10.0 * sc), fx0 + lu * fw))
             y0 = max(fy0 + 10.0 * sc, min(max(fy0 + 10.0 * sc, fy0 + fh - card_h - 10.0 * sc), fy0 + lv * fh))
-        vp._legend_hit_rect = QRectF(x0, y0, card_w, card_h)
+        card_rect = QRectF(x0, y0, card_w, card_h)
 
         # Soft ambient drop shadow
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(0, 0, 0, 56 if dark_bg else 28))
         painter.drawRoundedRect(QRectF(x0 + 1.0, y0 + 2.5, card_w, card_h), 11.0 * sc, 11.0 * sc)
 
-        bg = QColor(22, 29, 37, 220) if dark_bg else QColor(248, 250, 252, 232)
-        if vp._dragging and vp._drag_mode == "legend":
+        bg = QColor(22, 29, 37, 220) if dark_bg else QColor(248, 250, 252, 226)
+        if not force_uv_pos and vp._dragging and vp._drag_mode == "legend":
             edge = QColor(82, 155, 151, 225)
         else:
-            edge = QColor(255, 255, 255, 22) if dark_bg else QColor(15, 23, 42, 42)
-        fg = QColor("#E8EEF4" if dark_bg else "#0F172A")
+            edge = QColor(255, 255, 255, 22) if dark_bg else QColor(100, 116, 139, 165)
+        fg = QColor("#E8EEF4" if dark_bg else "#111827")
         painter.setPen(QPen(edge, 1.0))
         painter.setBrush(bg)
-        painter.drawRoundedRect(QRectF(x0, y0, card_w, card_h), 11.0 * sc, 11.0 * sc)
+        painter.drawRoundedRect(card_rect, 11.0 * sc, 11.0 * sc)
 
         cy = y0 + pad_y
         for lbl, col_hex in items:
@@ -3098,6 +3400,7 @@ class _ViewportOverlay(QWidget):
             )
             cy += row_h + row_gap
         painter.restore()
+        return card_rect
 
 
 class AtomicGLViewport(QOpenGLWidget):
@@ -3128,7 +3431,8 @@ class AtomicGLViewport(QOpenGLWidget):
     def __init__(self, parent: QWidget | None = None, emblem_mode: bool = False) -> None:
         super().__init__(parent)
         self.emblem_mode: bool = bool(emblem_mode)
-        if not self.emblem_mode and os.environ.get("QT_QPA_PLATFORM", "").lower() != "offscreen":
+        headless_qpa = is_headless_qpa()
+        if not self.emblem_mode and not headless_qpa:
             fmt = QSurfaceFormat(self.format())
             changed = False
             if fmt.renderableType() != QSurfaceFormat.RenderableType.OpenGL:
@@ -3152,7 +3456,7 @@ class AtomicGLViewport(QOpenGLWidget):
                 changed = True
             if changed:
                 self.setFormat(fmt)
-        if not self.emblem_mode and sys.platform == "win32":
+        if not self.emblem_mode and sys.platform == "win32" and not headless_qpa:
             # Isolate GL inside a child HWND so QMainWindow keeps RasterSurface and never recreates its HWND.
             self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors, True)
             self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
@@ -3182,6 +3486,7 @@ class AtomicGLViewport(QOpenGLWidget):
 
         self._gl_ready: bool = False
         self._gl_failed: bool = not _HAS_PYOPENGL
+        self._about_to_destroy_connected: bool = False
         self._geom_dirty: bool = True
         self._dirty_atoms: bool = True
         self._dirty_bonds: bool = True
@@ -3201,6 +3506,20 @@ class AtomicGLViewport(QOpenGLWidget):
         self._prog_glow: int = 0
         self._prog_coc: int = 0
         self._prog_dof: int = 0
+        self._prog_wboit_comp: int = 0
+        self._wboit_supported: bool = False
+        self._wboit_mrt: bool = False
+        self._fbo_wboit_mrt: int = 0
+        self._fbo_wboit_accum: int = 0
+        self._fbo_wboit_reveal: int = 0
+        self._fbo_wboit_opaque: int = 0
+        self._tex_wboit_accum: int = 0
+        self._tex_wboit_reveal: int = 0
+        self._tex_wboit_opaque_color: int = 0
+        self._tex_wboit_depth: int = 0
+        self._wboit_size: tuple[int, int] = (0, 0)
+        self._wboit_attached_depth: int = 0
+        self._wboit_opaque_size: tuple[int, int] = (0, 0)
         self._vao_sphere: int = 0
         self._vbo_sphere: int = 0
         self._vbo_sphere_cap: int = 0
@@ -3696,10 +4015,13 @@ class AtomicGLViewport(QOpenGLWidget):
     def has_blender_preview(self) -> bool:
         return self._blender_pixmap is not None and not self._blender_pixmap.isNull()
 
+    def _use_software_fallback(self) -> bool:
+        return bool(self._gl_failed or (is_headless_qpa() and not self._gl_ready))
+
     def active_overlay_pixmap(self) -> QPixmap | None:
         if self._blender_pixmap is not None and not self._blender_pixmap.isNull():
             return self._blender_pixmap
-        if self._gl_failed and self._fallback_pixmap is not None and not self._fallback_pixmap.isNull():
+        if self._use_software_fallback() and self._fallback_pixmap is not None and not self._fallback_pixmap.isNull():
             return self._fallback_pixmap
         return None
 
@@ -3847,7 +4169,7 @@ class AtomicGLViewport(QOpenGLWidget):
         if isos:
             self._dirty_isos = True
         self._geom_dirty = True
-        if self._gl_failed:
+        if self._use_software_fallback():
             self._refresh_fallback_pixmap()
 
     def mark_geometry_dirty(self) -> None:
@@ -3884,8 +4206,50 @@ class AtomicGLViewport(QOpenGLWidget):
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
         self._overlay.setGeometry(self.rect())
-        if self._gl_failed:
+        if self._use_software_fallback():
             self._refresh_fallback_pixmap()
+
+    def resizeGL(self, w: int, h: int) -> None:
+        if not self._gl_ready or self._gl_failed:
+            return
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        fb_w = max(1, int(w * dpr + 0.5))
+        fb_h = max(1, int(h * dpr + 0.5))
+        if self._wboit_size != (0, 0) and self._wboit_size != (fb_w, fb_h):
+            self._wboit_size = (0, 0)
+            self._wboit_attached_depth = 0
+        if self._wboit_opaque_size != (0, 0) and self._wboit_opaque_size != (fb_w, fb_h):
+            self._wboit_opaque_size = (0, 0)
+
+    def paintEvent(self, event: Any) -> None:
+        if self._use_software_fallback() and self.scene is not None and (self._fallback_pixmap is None or self._fallback_pixmap.isNull()):
+            self._refresh_fallback_pixmap()
+        super().paintEvent(event)
+
+    def grabFramebuffer(self) -> QImage:
+        if self.gl_active:
+            img = super().grabFramebuffer()
+            if not img.isNull():
+                return img
+        cw = max(1, int(self.width()))
+        ch = max(1, int(self.height()))
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        pw = max(1, int(round(cw * dpr)))
+        ph = max(1, int(round(ch * dpr)))
+        qimg = QImage(pw, ph, QImage.Format.Format_RGBA8888)
+        qimg.setDevicePixelRatio(dpr)
+        if self.backdrop_mode == "dark":
+            qimg.fill(QColor(14, 18, 22, 255))
+        elif self.backdrop_mode == "white":
+            qimg.fill(QColor(255, 255, 255, 255))
+        else:
+            qimg.fill(QColor(0, 0, 0, 0))
+        if self.scene is not None and (self._fallback_pixmap is None or self._fallback_pixmap.isNull()):
+            self._refresh_fallback_pixmap()
+        painter = QPainter(qimg)
+        self._overlay.paint_onto(painter, cw, ch, include_active_pixmap=True, for_export=False)
+        painter.end()
+        return qimg
 
     def frame_rect(self) -> tuple[float, float, float, float] | None:
         cw = max(1.0, float(self.width()))
@@ -4012,6 +4376,11 @@ class AtomicGLViewport(QOpenGLWidget):
                 self._prog_dof = _compile_program(_DOF_VERT, _DOF_FRAG)
             except Exception:
                 self._prog_dof = 0
+            try:
+                self._prog_wboit_comp = _compile_program(_DOF_VERT, _WBOIT_COMP_FRAG)
+            except Exception:
+                self._prog_wboit_comp = 0
+            self._probe_wboit_support()
             self._vao_bg = int(gl.glGenVertexArrays(1))
 
             self._vao_glow = int(gl.glGenVertexArrays(1))
@@ -4137,9 +4506,10 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glEnable(gl.GL_BLEND)
             gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
             ctx = self.context()
-            if ctx is not None:
+            if ctx is not None and not self._about_to_destroy_connected:
                 try:
                     ctx.aboutToBeDestroyed.connect(self.cleanup_gl)
+                    self._about_to_destroy_connected = True
                 except Exception:
                     pass
             self._gl_ready = True
@@ -4317,16 +4687,19 @@ class AtomicGLViewport(QOpenGLWidget):
                 trans_arr = arr[trans_mask]
                 if len(trans_arr) > 0:
                     self._trans_sphere_arr = np.ascontiguousarray(trans_arr, dtype=np.float32)
-                    trans_sorted = sort_translucent_by_depth(
-                        self._trans_sphere_arr,
-                        self._trans_sphere_arr[:, 0:3],
-                        scene.target,
-                        back,
-                    )
+                    if self._wboit_supported:
+                        trans_upload = self._trans_sphere_arr
+                    else:
+                        trans_upload = sort_translucent_by_depth(
+                            self._trans_sphere_arr,
+                            self._trans_sphere_arr[:, 0:3],
+                            scene.target,
+                            back,
+                        )
                     self._n_atoms_trans = self._upload_vbo(
                         self._vbo_sphere_trans,
                         "_vbo_sphere_trans_cap",
-                        trans_sorted,
+                        trans_upload,
                         gl.GL_DYNAMIC_DRAW,
                     )
                 else:
@@ -4431,16 +4804,19 @@ class AtomicGLViewport(QOpenGLWidget):
                     self._trans_bond_mids = np.ascontiguousarray(
                         0.5 * (b_trans[:, 0:3] + b_trans[:, 3:6]), dtype=np.float32
                     )
-                    b_sorted = sort_translucent_by_depth(
-                        self._trans_bond_arr,
-                        self._trans_bond_mids,
-                        scene.target,
-                        back,
-                    )
+                    if self._wboit_supported:
+                        b_upload = self._trans_bond_arr
+                    else:
+                        b_upload = sort_translucent_by_depth(
+                            self._trans_bond_arr,
+                            self._trans_bond_mids,
+                            scene.target,
+                            back,
+                        )
                     self._n_bonds_trans = self._upload_vbo(
                         self._vbo_bond_trans,
                         "_vbo_bond_trans_cap",
-                        b_sorted,
+                        b_upload,
                         gl.GL_DYNAMIC_DRAW,
                     )
                 else:
@@ -4728,13 +5104,16 @@ class AtomicGLViewport(QOpenGLWidget):
                     poly_centroids = np.mean(poly_tris[:, :, 0:3], axis=1)
                     self._poly_tri_arr = np.ascontiguousarray(poly_tris, dtype=np.float32)
                     self._poly_tri_centroids = np.ascontiguousarray(poly_centroids, dtype=np.float32)
-                    poly_sorted = sort_translucent_by_depth(
-                        self._poly_tri_arr,
-                        self._poly_tri_centroids,
-                        scene.target,
-                        back,
-                    ).reshape((-1, 10))
-                    self._n_poly_verts = self._upload_vbo(self._vbo_poly, "_vbo_poly_cap", poly_sorted, gl.GL_DYNAMIC_DRAW)
+                    if self._wboit_supported:
+                        poly_upload = self._poly_tri_arr.reshape((-1, 10))
+                    else:
+                        poly_upload = sort_translucent_by_depth(
+                            self._poly_tri_arr,
+                            self._poly_tri_centroids,
+                            scene.target,
+                            back,
+                        ).reshape((-1, 10))
+                    self._n_poly_verts = self._upload_vbo(self._vbo_poly, "_vbo_poly_cap", poly_upload, gl.GL_DYNAMIC_DRAW)
                 else:
                     self._n_poly_verts = 0
 
@@ -4871,7 +5250,7 @@ class AtomicGLViewport(QOpenGLWidget):
                 self._iso_centroids_f32 = np.ascontiguousarray(all_iso_c, dtype=np.float32)
                 self._iso_all_opaque = bool(min_layer_a >= 0.995)
                 rel_tgt_iso = np.asarray(scene.target, dtype=np.float64) - self._iso_origin_f64
-                if self._iso_all_opaque:
+                if self._iso_all_opaque or self._wboit_supported:
                     sorted_f = self._iso_faces_u32
                 else:
                     sorted_f = sort_translucent_by_depth(
@@ -4901,7 +5280,9 @@ class AtomicGLViewport(QOpenGLWidget):
         gl.glBindBuffer(gl.GL_ARRAY_BUFFER, 0)
 
     def _resort_translucent_if_needed(self, back: np.ndarray) -> None:
-        if self.scene is None:
+        if self.scene is None or self._wboit_supported:
+            self._trans_bonds_need_resort = False
+            self._iso_needs_resort = False
             return
         drag_lod = self._is_drag_lod_active()
         has_atoms_t = self._n_atoms_trans > 1 and self._trans_sphere_arr is not None
@@ -5057,6 +5438,264 @@ class AtomicGLViewport(QOpenGLWidget):
             if loc_c >= 0:
                 gl.glUniform3fv(loc_c, self._n_lights, self._light_col[: self._n_lights])
 
+    def _set_wboit_pass_uniform(self, prog: int, wboit_pass: int) -> None:
+        loc = self._uloc(prog, "uWboitPass")
+        if loc >= 0:
+            gl.glUniform1i(loc, int(wboit_pass))
+
+    def _probe_wboit_support(self) -> None:
+        self._wboit_supported = False
+        self._wboit_mrt = False
+        if not self._prog_wboit_comp or is_headless_qpa():
+            return
+        try:
+            major = int(gl.glGetIntegerv(gl.GL_MAJOR_VERSION))
+            minor = int(gl.glGetIntegerv(gl.GL_MINOR_VERSION))
+        except Exception:
+            ver_s = str(gl.glGetString(gl.GL_VERSION) or b"").lstrip("b'\"")
+            major, minor = 3, 3
+            try:
+                parts = ver_s.split()[0].split(".")
+                major, minor = int(parts[0]), int(parts[1])
+            except Exception:
+                pass
+        if (major, minor) < (3, 3):
+            return
+        mrt_ok = bool(
+            (major, minor) >= (4, 0)
+            and hasattr(gl, "glBlendFunci")
+            and hasattr(gl, "glDrawBuffers")
+            and hasattr(gl, "glClearBufferfv")
+        )
+        default_fbo = int(self.defaultFramebufferObject())
+        probe_fbo = 0
+        probe_accum = 0
+        probe_reveal = 0
+        try:
+            probe_fbo = int(gl.glGenFramebuffers(1))
+            probe_accum = int(gl.glGenTextures(1))
+            probe_reveal = int(gl.glGenTextures(1))
+            gl.glBindTexture(gl.GL_TEXTURE_2D, probe_accum)
+            gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA16F, 16, 16, 0, gl.GL_RGBA, gl.GL_FLOAT, None)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_NEAREST)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_NEAREST)
+            gl.glBindTexture(gl.GL_TEXTURE_2D, probe_reveal)
+            gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA8, 16, 16, 0, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, None)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_NEAREST)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_NEAREST)
+            gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, probe_fbo)
+            gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0, gl.GL_TEXTURE_2D, probe_accum, 0)
+            accum_ok = gl.glCheckFramebufferStatus(gl.GL_FRAMEBUFFER) == gl.GL_FRAMEBUFFER_COMPLETE
+            if accum_ok and mrt_ok:
+                gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT1, gl.GL_TEXTURE_2D, probe_reveal, 0)
+                gl.glDrawBuffers(2, [gl.GL_COLOR_ATTACHMENT0, gl.GL_COLOR_ATTACHMENT1])
+                mrt_ok = gl.glCheckFramebufferStatus(gl.GL_FRAMEBUFFER) == gl.GL_FRAMEBUFFER_COMPLETE
+            self._wboit_supported = bool(accum_ok)
+            self._wboit_mrt = bool(accum_ok and mrt_ok)
+        except Exception:
+            self._wboit_supported = False
+            self._wboit_mrt = False
+        finally:
+            try:
+                gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
+                gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
+                if probe_fbo:
+                    gl.glDeleteFramebuffers(1, [probe_fbo])
+                texs = [t for t in (probe_accum, probe_reveal) if t]
+                if texs:
+                    gl.glDeleteTextures(len(texs), texs)
+            except Exception:
+                pass
+
+    def _ensure_wboit_opaque_fbo(self, fb_w: int, fb_h: int, default_fbo: int) -> bool:
+        if self._fbo_wboit_opaque and self._wboit_opaque_size == (fb_w, fb_h):
+            return True
+        try:
+            if not self._fbo_wboit_opaque:
+                self._fbo_wboit_opaque = int(gl.glGenFramebuffers(1))
+            if not self._tex_wboit_opaque_color:
+                self._tex_wboit_opaque_color = int(gl.glGenTextures(1))
+            if not self._tex_wboit_depth:
+                self._tex_wboit_depth = int(gl.glGenTextures(1))
+
+            gl.glBindTexture(gl.GL_TEXTURE_2D, self._tex_wboit_opaque_color)
+            gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA8, fb_w, fb_h, 0, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, None)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_LINEAR)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_LINEAR)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_T, gl.GL_CLAMP_TO_EDGE)
+
+            gl.glBindTexture(gl.GL_TEXTURE_2D, self._tex_wboit_depth)
+            gl.glTexImage2D(
+                gl.GL_TEXTURE_2D, 0, gl.GL_DEPTH_COMPONENT24, fb_w, fb_h, 0, gl.GL_DEPTH_COMPONENT, gl.GL_FLOAT, None
+            )
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_NEAREST)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_NEAREST)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_T, gl.GL_CLAMP_TO_EDGE)
+
+            gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._fbo_wboit_opaque)
+            gl.glFramebufferTexture2D(
+                gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0, gl.GL_TEXTURE_2D, self._tex_wboit_opaque_color, 0
+            )
+            gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_DEPTH_ATTACHMENT, gl.GL_TEXTURE_2D, self._tex_wboit_depth, 0)
+            ok = gl.glCheckFramebufferStatus(gl.GL_FRAMEBUFFER) == gl.GL_FRAMEBUFFER_COMPLETE
+            gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
+            gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
+            if ok:
+                self._wboit_opaque_size = (fb_w, fb_h)
+            return bool(ok)
+        except Exception:
+            try:
+                gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
+            except Exception:
+                pass
+            return False
+
+    def _ensure_wboit_fbos(self, fb_w: int, fb_h: int, depth_tex: int, default_fbo: int) -> bool:
+        if not self._wboit_supported or not depth_tex:
+            return False
+        need_alloc = self._wboit_size != (fb_w, fb_h)
+        need_depth = need_alloc or (self._wboit_attached_depth != int(depth_tex))
+        if not need_alloc and not need_depth:
+            return True
+        try:
+            if not self._tex_wboit_accum:
+                self._tex_wboit_accum = int(gl.glGenTextures(1))
+            if not self._tex_wboit_reveal:
+                self._tex_wboit_reveal = int(gl.glGenTextures(1))
+            if need_alloc:
+                gl.glBindTexture(gl.GL_TEXTURE_2D, self._tex_wboit_accum)
+                gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA16F, fb_w, fb_h, 0, gl.GL_RGBA, gl.GL_FLOAT, None)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_NEAREST)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_NEAREST)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_T, gl.GL_CLAMP_TO_EDGE)
+
+                gl.glBindTexture(gl.GL_TEXTURE_2D, self._tex_wboit_reveal)
+                gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA8, fb_w, fb_h, 0, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, None)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_NEAREST)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_NEAREST)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE)
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_T, gl.GL_CLAMP_TO_EDGE)
+
+            ok = True
+            if self._wboit_mrt:
+                if not self._fbo_wboit_mrt:
+                    self._fbo_wboit_mrt = int(gl.glGenFramebuffers(1))
+                gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._fbo_wboit_mrt)
+                gl.glFramebufferTexture2D(
+                    gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0, gl.GL_TEXTURE_2D, self._tex_wboit_accum, 0
+                )
+                gl.glFramebufferTexture2D(
+                    gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT1, gl.GL_TEXTURE_2D, self._tex_wboit_reveal, 0
+                )
+                gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_DEPTH_ATTACHMENT, gl.GL_TEXTURE_2D, int(depth_tex), 0)
+                gl.glDrawBuffers(2, [gl.GL_COLOR_ATTACHMENT0, gl.GL_COLOR_ATTACHMENT1])
+                ok = gl.glCheckFramebufferStatus(gl.GL_FRAMEBUFFER) == gl.GL_FRAMEBUFFER_COMPLETE
+            else:
+                if not self._fbo_wboit_accum:
+                    self._fbo_wboit_accum = int(gl.glGenFramebuffers(1))
+                if not self._fbo_wboit_reveal:
+                    self._fbo_wboit_reveal = int(gl.glGenFramebuffers(1))
+                gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._fbo_wboit_accum)
+                gl.glFramebufferTexture2D(
+                    gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0, gl.GL_TEXTURE_2D, self._tex_wboit_accum, 0
+                )
+                gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_DEPTH_ATTACHMENT, gl.GL_TEXTURE_2D, int(depth_tex), 0)
+                ok = gl.glCheckFramebufferStatus(gl.GL_FRAMEBUFFER) == gl.GL_FRAMEBUFFER_COMPLETE
+                if ok:
+                    gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._fbo_wboit_reveal)
+                    gl.glFramebufferTexture2D(
+                        gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0, gl.GL_TEXTURE_2D, self._tex_wboit_reveal, 0
+                    )
+                    gl.glFramebufferTexture2D(
+                        gl.GL_FRAMEBUFFER, gl.GL_DEPTH_ATTACHMENT, gl.GL_TEXTURE_2D, int(depth_tex), 0
+                    )
+                    ok = gl.glCheckFramebufferStatus(gl.GL_FRAMEBUFFER) == gl.GL_FRAMEBUFFER_COMPLETE
+
+            gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
+            gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
+            if ok:
+                self._wboit_size = (fb_w, fb_h)
+                self._wboit_attached_depth = int(depth_tex)
+            return bool(ok)
+        except Exception:
+            try:
+                gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
+            except Exception:
+                pass
+            return False
+
+    def _sort_all_translucent_fallback(self, back: np.ndarray) -> None:
+        if self.scene is None:
+            return
+        target = self.scene.target
+        if self._n_atoms_trans > 1 and self._trans_sphere_arr is not None:
+            s_sorted = sort_translucent_by_depth(self._trans_sphere_arr, self._trans_sphere_arr[:, 0:3], target, back)
+            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans)
+            gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, s_sorted.nbytes, s_sorted)
+        if self._n_bonds_trans > 1 and self._trans_bond_arr is not None and self._trans_bond_mids is not None:
+            b_sorted = sort_translucent_by_depth(self._trans_bond_arr, self._trans_bond_mids, target, back)
+            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond_trans)
+            gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, b_sorted.nbytes, b_sorted)
+        if (self._n_poly_verts // 3) > 1 and self._poly_tri_arr is not None and self._poly_tri_centroids is not None:
+            p_sorted = np.ascontiguousarray(
+                sort_translucent_by_depth(self._poly_tri_arr, self._poly_tri_centroids, target, back).reshape((-1, 10)),
+                dtype=np.float32,
+            )
+            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_poly)
+            gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, p_sorted.nbytes, p_sorted)
+        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, 0)
+        if (
+            not self._iso_all_opaque
+            and (self._n_iso_indices // 3) > 1
+            and self._iso_faces_u32 is not None
+            and self._iso_centroids_f32 is not None
+        ):
+            rel_tgt_iso = np.asarray(target, dtype=np.float64) - self._iso_origin_f64
+            f_sorted = np.ascontiguousarray(
+                sort_translucent_by_depth(self._iso_faces_u32, self._iso_centroids_f32, rel_tgt_iso, back),
+                dtype=np.uint32,
+            )
+            gl.glBindBuffer(gl.GL_ELEMENT_ARRAY_BUFFER, self._ebo_iso)
+            gl.glBufferSubData(gl.GL_ELEMENT_ARRAY_BUFFER, 0, f_sorted.nbytes, f_sorted)
+            gl.glBindBuffer(gl.GL_ELEMENT_ARRAY_BUFFER, 0)
+        self._last_sort_back = back.copy()
+        self._iso_last_sort_back = back.copy()
+
+    def _draw_translucent_passes(self, px_per_a: float, dark_bg: bool, drag_lod: bool, wboit_pass: int = 0) -> None:
+        gl.glDepthMask(gl.GL_FALSE)
+        if self._n_bonds_trans > 0 and not drag_lod:
+            gl.glUseProgram(self._prog_bond)
+            self._set_common_uniforms(self._prog_bond, px_per_a)
+            self._set_light_uniforms(self._prog_bond)
+            self._set_wboit_pass_uniform(self._prog_bond, wboit_pass)
+            gl.glBindVertexArray(self._vao_bond_trans)
+            gl.glDrawArraysInstanced(gl.GL_TRIANGLE_STRIP, 0, 4, self._n_bonds_trans)
+
+        if self._n_atoms_trans > 0:
+            gl.glUseProgram(self._prog_sphere)
+            self._set_common_uniforms(self._prog_sphere, px_per_a)
+            self._set_light_uniforms(self._prog_sphere)
+            self._set_wboit_pass_uniform(self._prog_sphere, wboit_pass)
+            gl.glUniform1f(self._uloc(self._prog_sphere, "uDarkBackdrop"), 1.0 if dark_bg else 0.0)
+            gl.glBindVertexArray(self._vao_sphere_trans)
+            gl.glDrawArraysInstanced(gl.GL_TRIANGLE_STRIP, 0, 4, self._n_atoms_trans)
+
+        if self._n_poly_verts > 0:
+            poly_prog = self._prog_poly or self._prog_flat
+            gl.glUseProgram(poly_prog)
+            self._set_common_uniforms(poly_prog, px_per_a)
+            self._set_light_uniforms(poly_prog)
+            self._set_wboit_pass_uniform(poly_prog, wboit_pass)
+            gl.glBindVertexArray(self._vao_poly)
+            gl.glDrawArrays(gl.GL_TRIANGLES, 0, self._n_poly_verts)
+
+        if self._n_iso_indices > 0 and self._prog_iso and not self._iso_all_opaque:
+            self._draw_iso_pass(px_per_a, wboit_pass=wboit_pass)
+        gl.glDepthMask(gl.GL_TRUE)
+
     def _ensure_dof_fbo(self, fb_w: int, fb_h: int, default_fbo: int) -> bool:
         if self._fbo_dof and self._dof_fbo_size == (fb_w, fb_h):
             return True
@@ -5121,12 +5760,13 @@ class AtomicGLViewport(QOpenGLWidget):
                 pass
             return False
 
-    def _draw_iso_pass(self, px_per_a: float) -> None:
+    def _draw_iso_pass(self, px_per_a: float, wboit_pass: int = 0) -> None:
         assert self.scene is not None
         gl.glDepthMask(gl.GL_TRUE if self._iso_all_opaque else gl.GL_FALSE)
         gl.glUseProgram(self._prog_iso)
         self._set_common_uniforms(self._prog_iso, px_per_a)
         self._set_light_uniforms(self._prog_iso)
+        self._set_wboit_pass_uniform(self._prog_iso, wboit_pass)
         iso_org = self._iso_origin_f64
         rel_tgt_i = np.asarray(self.scene.target, dtype=np.float64) - iso_org
         gl.glUniform3f(
@@ -5156,7 +5796,7 @@ class AtomicGLViewport(QOpenGLWidget):
                 rel_lights_i[:, 0:3] -= iso_org
                 gl.glUniform4fv(loc_pi, self._n_lights, rel_lights_i.astype(np.float32))
         gl.glBindVertexArray(self._vao_iso)
-        if self._iso_needs_resort and self._interacting and not self._iso_all_opaque:
+        if wboit_pass == 0 and self._iso_needs_resort and self._interacting and not self._iso_all_opaque:
             gl.glEnable(gl.GL_CULL_FACE)
             gl.glCullFace(gl.GL_FRONT)
             gl.glDrawElements(gl.GL_TRIANGLES, self._n_iso_indices, gl.GL_UNSIGNED_INT, None)
@@ -5201,7 +5841,8 @@ class AtomicGLViewport(QOpenGLWidget):
         dpr_vp = max(1.0, float(self.devicePixelRatioF()))
         full_fb_w = max(1, int(self.width() * dpr_vp + 0.5))
         full_fb_h = max(1, int(self.height() * dpr_vp + 0.5))
-        gl.glViewport(0, 0, full_fb_w, full_fb_h)
+        if callable(getattr(gl, "glViewport", None)):
+            gl.glViewport(0, 0, full_fb_w, full_fb_h)
         mode = self.backdrop_mode
         dark_bg = (mode != "white") and (self.scene.dark_backdrop if self.scene is not None else self.dark_backdrop)
         if mode == "white":
@@ -5265,13 +5906,52 @@ class AtomicGLViewport(QOpenGLWidget):
         max_dz = float(self._scene_bound_r) + abs(float(self.scene.dof_focus_offset))
         scene_max_coc_px = min(max_coc_px, max_dz * eff_dof_aperture * dof_px_per_a_dpr)
         use_dof = bool(dof_candidate and scene_max_coc_px >= 0.55)
-        default_fbo = int(self.defaultFramebufferObject()) if use_dof else 0
+        real_default_fbo = int(self.defaultFramebufferObject())
+        default_fbo = real_default_fbo if use_dof else 0
         fbo_bound = False
-        if use_dof and self._ensure_dof_fbo(fb_w, fb_h, default_fbo):
+        if use_dof and self._ensure_dof_fbo(fb_w, fb_h, real_default_fbo):
             gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._fbo_dof)
             gl.glViewport(0, 0, fb_w, fb_h)
             gl.glClear(gl.GL_COLOR_BUFFER_BIT | gl.GL_DEPTH_BUFFER_BIT)
             fbo_bound = True
+
+        px_per_a = self._px_per_angstrom()
+        drag_lod = self._is_drag_lod_active()
+        has_translucent = bool(
+            (self._n_bonds_trans > 0 and not drag_lod)
+            or self._n_atoms_trans > 0
+            or self._n_poly_verts > 0
+            or (self._n_iso_indices > 0 and self._prog_iso and not self._iso_all_opaque)
+        )
+        use_wboit = bool(has_translucent and self._wboit_supported and self._prog_wboit_comp)
+        wboit_opaque_bound = False
+        wboit_w = fb_w if fbo_bound else full_fb_w
+        wboit_h = fb_h if fbo_bound else full_fb_h
+        if use_wboit:
+            if fbo_bound:
+                depth_tex = self._tex_dof_depth
+                opaque_target_fbo = self._fbo_dof
+            else:
+                if self._ensure_wboit_opaque_fbo(full_fb_w, full_fb_h, real_default_fbo):
+                    depth_tex = self._tex_wboit_depth
+                    opaque_target_fbo = self._fbo_wboit_opaque
+                    wboit_opaque_bound = True
+                    gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._fbo_wboit_opaque)
+                    gl.glViewport(0, 0, full_fb_w, full_fb_h)
+                    gl.glClear(gl.GL_COLOR_BUFFER_BIT | gl.GL_DEPTH_BUFFER_BIT)
+                else:
+                    use_wboit = False
+                    self._wboit_supported = False
+                    self._sort_all_translucent_fallback(back_cam)
+            if use_wboit and not self._ensure_wboit_fbos(wboit_w, wboit_h, depth_tex, opaque_target_fbo):
+                use_wboit = False
+                self._wboit_supported = False
+                if wboit_opaque_bound:
+                    wboit_opaque_bound = False
+                    gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, real_default_fbo)
+                    gl.glViewport(0, 0, full_fb_w, full_fb_h)
+                    gl.glClear(gl.GL_COLOR_BUFFER_BIT | gl.GL_DEPTH_BUFFER_BIT)
+                self._sort_all_translucent_fallback(back_cam)
 
         if mode == "transparent" and self._prog_bg:
             gl.glDisable(gl.GL_DEPTH_TEST)
@@ -5332,9 +6012,6 @@ class AtomicGLViewport(QOpenGLWidget):
         gl.glEnable(gl.GL_BLEND)
         gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
 
-        px_per_a = self._px_per_angstrom()
-        drag_lod = self._is_drag_lod_active()
-
         # 1. Cell / lines (opaque geometry pass)
         if self._n_line_verts > 0:
             gl.glUseProgram(self._prog_flat)
@@ -5384,6 +6061,7 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glUseProgram(self._prog_bond)
             self._set_common_uniforms(self._prog_bond, px_per_a)
             self._set_light_uniforms(self._prog_bond)
+            self._set_wboit_pass_uniform(self._prog_bond, 0)
             gl.glBindVertexArray(self._vao_bond)
             gl.glDrawArraysInstanced(gl.GL_TRIANGLE_STRIP, 0, 4, self._n_bonds)
 
@@ -5392,6 +6070,7 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glUseProgram(self._prog_sphere)
             self._set_common_uniforms(self._prog_sphere, px_per_a)
             self._set_light_uniforms(self._prog_sphere)
+            self._set_wboit_pass_uniform(self._prog_sphere, 0)
             gl.glUniform1f(self._uloc(self._prog_sphere, "uDarkBackdrop"), 1.0 if dark_bg else 0.0)
             gl.glBindVertexArray(self._vao_sphere)
             gl.glDrawArraysInstanced(gl.GL_TRIANGLE_STRIP, 0, 4, self._n_atoms)
@@ -5487,40 +6166,76 @@ class AtomicGLViewport(QOpenGLWidget):
             gl.glDrawArraysInstanced(gl.GL_TRIANGLE_STRIP, 0, 4, self._n_glows)
             gl.glDepthMask(gl.GL_TRUE)
 
-        # 5. Back-to-front translucent bonds & atoms (depth write off so faded foreground never punches depth holes)
-        if self._n_bonds_trans > 0 and not drag_lod:
-            gl.glDepthMask(gl.GL_FALSE)
-            gl.glUseProgram(self._prog_bond)
-            self._set_common_uniforms(self._prog_bond, px_per_a)
-            self._set_light_uniforms(self._prog_bond)
-            gl.glBindVertexArray(self._vao_bond_trans)
-            gl.glDrawArraysInstanced(gl.GL_TRIANGLE_STRIP, 0, 4, self._n_bonds_trans)
-            gl.glDepthMask(gl.GL_TRUE)
+        # 5-6b. Translucent passes (WBOIT when supported, else depth-sorted alpha-blend fallback)
+        if has_translucent:
+            if use_wboit:
+                gl.glViewport(0, 0, wboit_w, wboit_h)
+                gl.glEnable(gl.GL_DEPTH_TEST)
+                gl.glDepthFunc(gl.GL_LEQUAL)
+                gl.glEnable(gl.GL_BLEND)
+                if self._wboit_mrt:
+                    gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._fbo_wboit_mrt)
+                    gl.glDrawBuffers(2, [gl.GL_COLOR_ATTACHMENT0, gl.GL_COLOR_ATTACHMENT1])
+                    zero4 = (ctypes.c_float * 4)(0.0, 0.0, 0.0, 0.0)
+                    one4 = (ctypes.c_float * 4)(1.0, 1.0, 1.0, 1.0)
+                    gl.glClearBufferfv(gl.GL_COLOR, 0, zero4)
+                    gl.glClearBufferfv(gl.GL_COLOR, 1, one4)
+                    gl.glBlendFunci(0, gl.GL_ONE, gl.GL_ONE)
+                    gl.glBlendFunci(1, gl.GL_ZERO, gl.GL_ONE_MINUS_SRC_COLOR)
+                    self._draw_translucent_passes(px_per_a, dark_bg, drag_lod, wboit_pass=1)
+                    gl.glDrawBuffers(1, [gl.GL_COLOR_ATTACHMENT0])
+                else:
+                    # OpenGL 3.3 Core 2-subpass WBOIT (no glBlendFunci dependency)
+                    gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._fbo_wboit_accum)
+                    gl.glClearColor(0.0, 0.0, 0.0, 0.0)
+                    gl.glClear(gl.GL_COLOR_BUFFER_BIT)
+                    gl.glBlendFunc(gl.GL_ONE, gl.GL_ONE)
+                    self._draw_translucent_passes(px_per_a, dark_bg, drag_lod, wboit_pass=2)
 
-        if self._n_atoms_trans > 0:
-            gl.glDepthMask(gl.GL_FALSE)
-            gl.glUseProgram(self._prog_sphere)
-            self._set_common_uniforms(self._prog_sphere, px_per_a)
-            self._set_light_uniforms(self._prog_sphere)
-            gl.glUniform1f(self._uloc(self._prog_sphere, "uDarkBackdrop"), 1.0 if dark_bg else 0.0)
-            gl.glBindVertexArray(self._vao_sphere_trans)
-            gl.glDrawArraysInstanced(gl.GL_TRIANGLE_STRIP, 0, 4, self._n_atoms_trans)
-            gl.glDepthMask(gl.GL_TRUE)
+                    gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._fbo_wboit_reveal)
+                    gl.glClearColor(1.0, 1.0, 1.0, 1.0)
+                    gl.glClear(gl.GL_COLOR_BUFFER_BIT)
+                    gl.glBlendFunc(gl.GL_ZERO, gl.GL_ONE_MINUS_SRC_COLOR)
+                    self._draw_translucent_passes(px_per_a, dark_bg, drag_lod, wboit_pass=3)
 
-        # 6. Translucent coordination polyhedra faces (shaded normal illumination, depth write off)
-        if self._n_poly_verts > 0:
-            poly_prog = self._prog_poly or self._prog_flat
-            gl.glDepthMask(gl.GL_FALSE)
-            gl.glUseProgram(poly_prog)
-            self._set_common_uniforms(poly_prog, px_per_a)
-            self._set_light_uniforms(poly_prog)
-            gl.glBindVertexArray(self._vao_poly)
-            gl.glDrawArrays(gl.GL_TRIANGLES, 0, self._n_poly_verts)
-            gl.glDepthMask(gl.GL_TRUE)
-
-        # 6b. Volumetric isosurfaces (two-sided depth-sorted translucent pass with float64 origin offset)
-        if self._n_iso_indices > 0 and self._prog_iso and not self._iso_all_opaque:
-            self._draw_iso_pass(px_per_a)
+                # Composite WBOIT result onto _fbo_dof (if DoF active) or defaultFramebufferObject
+                dest_fbo = self._fbo_dof if fbo_bound else real_default_fbo
+                gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, dest_fbo)
+                gl.glViewport(0, 0, wboit_w, wboit_h)
+                gl.glDisable(gl.GL_DEPTH_TEST)
+                gl.glDepthMask(gl.GL_FALSE)
+                gl.glUseProgram(self._prog_wboit_comp)
+                gl.glActiveTexture(gl.GL_TEXTURE0)
+                gl.glBindTexture(gl.GL_TEXTURE_2D, self._tex_wboit_accum)
+                gl.glUniform1i(self._uloc(self._prog_wboit_comp, "uAccumTex"), 0)
+                gl.glActiveTexture(gl.GL_TEXTURE1)
+                gl.glBindTexture(gl.GL_TEXTURE_2D, self._tex_wboit_reveal)
+                gl.glUniform1i(self._uloc(self._prog_wboit_comp, "uRevealTex"), 1)
+                if wboit_opaque_bound:
+                    gl.glDisable(gl.GL_BLEND)
+                    gl.glActiveTexture(gl.GL_TEXTURE2)
+                    gl.glBindTexture(gl.GL_TEXTURE_2D, self._tex_wboit_opaque_color)
+                    gl.glUniform1i(self._uloc(self._prog_wboit_comp, "uOpaqueTex"), 2)
+                    gl.glUniform1f(self._uloc(self._prog_wboit_comp, "uHasOpaqueTex"), 1.0)
+                else:
+                    gl.glEnable(gl.GL_BLEND)
+                    gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+                    gl.glUniform1f(self._uloc(self._prog_wboit_comp, "uHasOpaqueTex"), 0.0)
+                gl.glBindVertexArray(self._vao_bg)
+                gl.glDrawArrays(gl.GL_TRIANGLE_STRIP, 0, 4)
+                if wboit_opaque_bound:
+                    gl.glActiveTexture(gl.GL_TEXTURE2)
+                    gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
+                gl.glActiveTexture(gl.GL_TEXTURE1)
+                gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
+                gl.glActiveTexture(gl.GL_TEXTURE0)
+                gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
+                gl.glDepthMask(gl.GL_TRUE)
+                gl.glEnable(gl.GL_DEPTH_TEST)
+                gl.glEnable(gl.GL_BLEND)
+                gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+            else:
+                self._draw_translucent_passes(px_per_a, dark_bg, drag_lod, wboit_pass=0)
 
         # 7. Depth-of-Field (Bokeh) 1/4-res max-CoC tile prepass + fullscreen gather
         if fbo_bound and vp_rect is not None:
@@ -5604,14 +6319,6 @@ class AtomicGLViewport(QOpenGLWidget):
         """Return a PIL RGBA image of the current Blender preview or live OpenGL / fallback viewport with HUD."""
         from PIL import Image
         from atmos_studio.core import composite_rgba_background
-        from atmos_studio.viewport3d import (
-            render_annotations_overlay,
-            render_atom_labels_and_selection_overlay,
-            render_colorbar_overlay,
-            render_legend_overlay,
-            render_reference_axes_overlay,
-            render_scale_bar_overlay,
-        )
 
         if self._blender_pil is not None:
             out = self._blender_pil.copy().convert("RGBA")
@@ -5619,53 +6326,28 @@ class AtomicGLViewport(QOpenGLWidget):
                 return out
             sc = self.scene
             pw, ph = out.size
-            dark_bg = sc.dark_backdrop
-            if sc.show_scale_bar:
-                render_scale_bar_overlay(out, sc.ortho_scale, pw, ph, dark_backdrop=dark_bg)
-            if sc.show_axes:
-                cv = sc.cell_vecs if sc.has_cell else None
-                render_reference_axes_overlay(
-                    out,
-                    sc.quat,
-                    axes_pos=tuple(sc.axes_pos),
-                    show_labels=True,
-                    dark_backdrop=dark_bg,
-                    cell_vecs=cv,
-                    show_disc=False,
-                )
-            draw_sel = bool(sc.show_selection_highlight and sc.selected_atoms)
-            if sc.show_labels or draw_sel:
-                render_atom_labels_and_selection_overlay(
-                    out,
-                    sc,
+            hud_dark = (
+                bool(self._custom_bg_is_dark)
+                if self.backdrop_mode == "image"
+                else (self.backdrop_mode == "dark" and sc.dark_backdrop)
+            )
+            raw_bytes = out.tobytes("raw", "RGBA")
+            qimg = QImage(raw_bytes, pw, ph, pw * 4, QImage.Format.Format_RGBA8888).copy()
+            painter = QPainter(qimg)
+            try:
+                self._overlay.paint_onto(
+                    painter,
                     pw,
                     ph,
-                    draw_labels=bool(sc.show_labels),
-                    draw_selection=draw_sel,
+                    include_active_pixmap=False,
+                    for_export=True,
+                    scene_override=sc,
+                    dark_bg_override=hud_dark,
+                    export_full_frame=True,
                 )
-            if getattr(sc, "annotations", None):
-                render_annotations_overlay(out, sc, pw, ph, dark_backdrop=dark_bg)
-            if getattr(sc, "show_legend", False):
-                render_legend_overlay(
-                    out,
-                    sc,
-                    pw,
-                    ph,
-                    dark_backdrop=dark_bg,
-                    legend_pos=getattr(sc, "legend_pos", (0.03, 0.03)),
-                )
-            if getattr(sc, "colormap_info", None) is not None:
-                cm_i = sc.colormap_info
-                cm_title = str(cm_i[3]) if len(cm_i) >= 4 and cm_i[3] else "Z (Å)"
-                render_colorbar_overlay(
-                    out,
-                    str(cm_i[0]),
-                    float(cm_i[1]),
-                    float(cm_i[2]),
-                    title=cm_title,
-                    dark_backdrop=dark_bg,
-                    colorbar_pos=getattr(sc, "colorbar_pos", None),
-                )
+            finally:
+                painter.end()
+            out = Image.frombytes("RGBA", (qimg.width(), qimg.height()), bytes(qimg.constBits()), "raw", "RGBA")
             if self.backdrop_mode == "dark":
                 out = composite_rgba_background(out, (14, 18, 22, 255))
             elif self.backdrop_mode == "white":
@@ -5927,7 +6609,7 @@ class AtomicGLViewport(QOpenGLWidget):
             px_per_a = self._px_per_angstrom()
             self.scene.pan(dx / max(1e-3, px_per_a), dy / max(1e-3, px_per_a))
 
-        if self._gl_failed:
+        if self._use_software_fallback():
             self._refresh_fallback_pixmap()
         self.update()
         self._overlay.update()
@@ -6027,7 +6709,7 @@ class AtomicGLViewport(QOpenGLWidget):
         if not was_cam_drag:
             return
 
-        if self._gl_failed:
+        if self._use_software_fallback():
             self._refresh_fallback_pixmap()
         self.update()
         self._overlay.update()
@@ -6137,7 +6819,7 @@ class AtomicGLViewport(QOpenGLWidget):
         self.interaction_started.emit()
         factor = 0.9 if delta > 0 else 1.111
         self.scene.zoom(factor)
-        if self._gl_failed:
+        if self._use_software_fallback():
             self._refresh_fallback_pixmap()
         self.update()
         self._overlay.update()
@@ -6146,7 +6828,7 @@ class AtomicGLViewport(QOpenGLWidget):
 
     def _on_wheel_settled(self) -> None:
         self._interacting = False
-        if self._gl_failed:
+        if self._use_software_fallback():
             self._refresh_fallback_pixmap()
         self.update()
         self._overlay.update()
@@ -6169,8 +6851,10 @@ class AtomicGLViewport(QOpenGLWidget):
                 self._vbo_lines_cap, self._vbo_poly_cap, self._vbo_iso_cap, self._ebo_iso_cap, self._vbo_glow_cap,
                 self._fbo_dof, self._tex_dof_color, self._tex_dof_depth,
                 self._fbo_coc, self._tex_coc_tile, self._tex_custom_bg,
+                self._fbo_wboit_mrt, self._fbo_wboit_accum, self._fbo_wboit_reveal, self._fbo_wboit_opaque,
+                self._tex_wboit_accum, self._tex_wboit_reveal, self._tex_wboit_opaque_color, self._tex_wboit_depth,
                 self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly, self._prog_vec_mesh, self._prog_iso, self._prog_bg,
-                self._prog_bg_img, self._prog_glow, self._prog_coc, self._prog_dof,
+                self._prog_bg_img, self._prog_glow, self._prog_coc, self._prog_dof, self._prog_wboit_comp,
             ))
         ):
             return
@@ -6190,12 +6874,32 @@ class AtomicGLViewport(QOpenGLWidget):
                     self._vbo_lines, self._vbo_poly, self._vbo_iso, self._ebo_iso, self._vbo_glow,
                 ) if v
             ]
-            fbos = [f for f in (self._fbo_dof, self._fbo_coc) if f]
-            texs = [t for t in (self._tex_dof_color, self._tex_dof_depth, self._tex_coc_tile, self._tex_custom_bg) if t]
+            fbos = [
+                f for f in (
+                    self._fbo_dof,
+                    self._fbo_coc,
+                    self._fbo_wboit_mrt,
+                    self._fbo_wboit_accum,
+                    self._fbo_wboit_reveal,
+                    self._fbo_wboit_opaque,
+                ) if f
+            ]
+            texs = [
+                t for t in (
+                    self._tex_dof_color,
+                    self._tex_dof_depth,
+                    self._tex_coc_tile,
+                    self._tex_custom_bg,
+                    self._tex_wboit_accum,
+                    self._tex_wboit_reveal,
+                    self._tex_wboit_opaque_color,
+                    self._tex_wboit_depth,
+                ) if t
+            ]
             progs = [
                 p for p in (
                     self._prog_sphere, self._prog_bond, self._prog_flat, self._prog_poly, self._prog_vec_mesh, self._prog_iso,
-                    self._prog_bg, self._prog_bg_img, self._prog_glow, self._prog_coc, self._prog_dof,
+                    self._prog_bg, self._prog_bg_img, self._prog_glow, self._prog_coc, self._prog_dof, self._prog_wboit_comp,
                 ) if p
             ]
             has_gl_handles = bool(vaos or vbos or fbos or texs or progs)
@@ -6249,8 +6953,15 @@ class AtomicGLViewport(QOpenGLWidget):
             self._dof_fbo_size = (0, 0)
             self._fbo_coc = self._tex_coc_tile = 0
             self._coc_fbo_size = (0, 0)
+            self._fbo_wboit_mrt = self._fbo_wboit_accum = self._fbo_wboit_reveal = self._fbo_wboit_opaque = 0
+            self._tex_wboit_accum = self._tex_wboit_reveal = self._tex_wboit_opaque_color = self._tex_wboit_depth = 0
+            self._wboit_size = (0, 0)
+            self._wboit_attached_depth = 0
+            self._wboit_opaque_size = (0, 0)
+            self._wboit_supported = False
+            self._wboit_mrt = False
             self._prog_sphere = self._prog_bond = self._prog_flat = self._prog_poly = self._prog_vec_mesh = self._prog_iso = 0
-            self._prog_bg = self._prog_bg_img = self._prog_glow = self._prog_coc = self._prog_dof = 0
+            self._prog_bg = self._prog_bg_img = self._prog_glow = self._prog_coc = self._prog_dof = self._prog_wboit_comp = 0
             self._uniform_locs.clear()
             self._gl_ready = False
 
@@ -6278,9 +6989,10 @@ class AtomicGLViewport(QOpenGLWidget):
         except RuntimeError:
             ctx = None
         self.cleanup_gl()
-        if ctx is not None:
+        if ctx is not None and self._about_to_destroy_connected:
             try:
                 ctx.aboutToBeDestroyed.disconnect(self.cleanup_gl)
             except (RuntimeError, TypeError):
                 pass
+            self._about_to_destroy_connected = False
         super().closeEvent(event)

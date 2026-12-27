@@ -394,7 +394,15 @@ def _postprocess_rendered_png(
         if has_halos:
             img = render_emitter_glow_underlay(img, vp, res_x, res_y)
         if want_scale_bar:
-            render_scale_bar_overlay(img, vp.ortho_scale, res_x, res_y, dark_backdrop=overlay_dark)
+            render_scale_bar_overlay(
+                img,
+                vp.ortho_scale,
+                res_x,
+                res_y,
+                dark_backdrop=overlay_dark,
+                vp=vp,
+                transparent_bg=(eff_bg.lower() == "transparent"),
+            )
         if want_axes:
             render_reference_axes_overlay(
                 img,

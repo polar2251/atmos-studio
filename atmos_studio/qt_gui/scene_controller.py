@@ -83,7 +83,7 @@ from atmos_studio.finishes import (
     identify_finish_from_material,
     normalize_finish_key,
 )
-from atmos_studio.qt_gui.gl_viewport import VIEWPORT_TOOLS
+from atmos_studio.qt_gui.gl_viewport import is_headless_qpa, VIEWPORT_TOOLS
 from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
 from atmos_studio.viewport3d import (
     atom_label,
@@ -98,6 +98,7 @@ from atmos_studio.viewport3d import (
     render_emitter_glow_underlay,
     ViewportScene,
 )
+import atmos_studio.qt_gui.state_history as _state_history
 from atmos_studio.qt_gui.state_history import _deep_merge_dict
 from atmos_studio.qt_gui.ui_builders import _DEV_SAMPLE_PRESETS, _DEV_SAMPLE_SPECS, _LEGACY_SAMPLE_SPECS
 
@@ -959,14 +960,29 @@ class SceneControllerMixin:
 
     def _on_blender_path_changed(self, text: str = "") -> None:
         self._blender_probe_failed = False
+        self._auto_preview_device_resolved = False
         self._sync_blender_status_label(text)
 
     def _sync_blender_status_label(self, raw_path: str | None = None) -> None:
+        txt = str(raw_path if raw_path is not None else (self.entry_blender.text() if hasattr(self, "entry_blender") else "")).strip()
+        p = Path(txt).expanduser() if txt else None
+        exists = bool(p is not None and p.is_file())
+        if (
+            exists
+            and hasattr(self, "chk_auto_preview")
+            and not getattr(self, "_auto_preview_explicit", False)
+            and not getattr(self, "_auto_preview_device_resolved", False)
+        ):
+            devs = _win_attr("detect_blender_devices", _state_history.detect_blender_devices)(str(p))
+            has_gpu = any(str(d).upper() != "CPU" for d in (devs or ())) and not is_headless_qpa()
+            self._auto_preview_device_resolved = True
+            self.chk_auto_preview.blockSignals(True)
+            self.chk_auto_preview.setChecked(bool(has_gpu))
+            self.chk_auto_preview.blockSignals(False)
         lbl = getattr(self, "lbl_blender_status", None)
         btn = getattr(self, "btn_browse_blender", None)
         if lbl is None:
             return
-        txt = str(raw_path if raw_path is not None else (self.entry_blender.text() if hasattr(self, "entry_blender") else "")).strip()
         if not txt:
             new_status = ""
             lbl.setText("Not configured")
@@ -974,8 +990,7 @@ class SceneControllerMixin:
             if btn is not None:
                 btn.setText("Locate...")
         else:
-            p = Path(txt).expanduser()
-            exists = p.is_file()
+            assert p is not None
             ver_tag = ""
             for part in reversed(p.parts):
                 low = part.lower()
@@ -5549,11 +5564,15 @@ class SceneControllerMixin:
                 )
                 frame["polyhedra"] = new_polys
                 vp.update_frame_positions(pos, rebond=False, new_polyhedra=new_polys)
+                self._written_struct_version = -1
+                self._struct_edit_seq += 1
                 dirty_poly = True
                 dirty_lines = True
             elif had_poly:
                 frame.pop("polyhedra", None)
                 vp.update_frame_positions(pos, rebond=False, new_polyhedra=[])
+                self._written_struct_version = -1
+                self._struct_edit_seq += 1
                 dirty_poly = True
                 dirty_lines = True
         if hb_pending:

@@ -5,7 +5,11 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 from pathlib import Path
+import platform
+import shutil
+import subprocess
 import sys
 from typing import Any
 
@@ -26,7 +30,7 @@ from atmos_studio.core.document import probes_to_dicts
 from atmos_studio.core.edit_journal import edit_ops_to_dicts
 from atmos_studio.core.pipeline import pipeline_to_dicts
 from atmos_studio.core.topology import BondRules
-from atmos_studio.qt_gui.gl_viewport import normalize_viewport_quality
+from atmos_studio.qt_gui.gl_viewport import is_headless_qpa, normalize_viewport_quality
 from atmos_studio.viewport3d import normalize_overlay_pos
 from atmos_studio.qt_gui.theme import normalize_ui_scale
 from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
@@ -69,11 +73,53 @@ FACTORY_DEFAULTS: dict[str, Any] = {
     "show_axes": True,
     "show_scale_bar": True,
     "show_legend": False,
-    "auto_preview": True,
+    "auto_preview": False,
     "show_selection_outline": True,
     "adaptive_drag_lod": True,
     "traj_bond_mode": "Auto",
 }
+
+_BLENDER_DEVICES_CACHE: dict[tuple[str, int], tuple[str, ...]] = {}
+
+
+def detect_blender_devices(blender_exe: str | Path | None = None) -> list[str]:
+    """Return available Cycles compute backends (``['CPU']`` on CPU-only or headless hosts)."""
+    if os.environ.get("ATMOS_FORCE_CPU", "").strip().lower() in ("1", "true", "yes") or is_headless_qpa():
+        return ["CPU"]
+    if not blender_exe:
+        return ["CPU"]
+    try:
+        p = Path(str(blender_exe)).expanduser()
+        if not p.is_file():
+            return ["CPU"]
+        st = p.stat()
+        # Tiny placeholder scripts/files created by unit tests are CPU-only stubs.
+        if st.st_size < 65536:
+            return ["CPU"]
+        cache_key = (str(p.resolve()), int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))))
+    except OSError:
+        return ["CPU"]
+    cached = _BLENDER_DEVICES_CACHE.get(cache_key)
+    if cached is not None:
+        return list(cached)
+    devices: list[str] = ["CPU"]
+    if sys.platform == "darwin" and platform.machine().lower() in ("arm64", "aarch64"):
+        devices = ["METAL", "CPU"]
+    else:
+        nvsmi = shutil.which("nvidia-smi")
+        if nvsmi:
+            try:
+                kwargs: dict[str, Any] = {"capture_output": True, "text": True, "timeout": 1.5}
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                if flags:
+                    kwargs["creationflags"] = flags
+                res = subprocess.run([nvsmi, "-L"], **kwargs)
+                if res.returncode == 0 and "GPU " in (res.stdout or ""):
+                    devices = ["OPTIX", "CUDA", "CPU"]
+            except Exception:
+                pass
+    _BLENDER_DEVICES_CACHE[cache_key] = tuple(devices)
+    return list(devices)
 
 
 def _deep_merge_dict(dst: dict[str, Any], src: dict[str, Any]) -> dict[str, Any]:
@@ -212,6 +258,8 @@ class StateHistoryMixin:
         """Apply interface & Studio defaults to active controls, canvas, and optionally session file / QSettings."""
         if not isinstance(cfg, dict):
             return
+        if "auto_preview" in cfg:
+            self._auto_preview_explicit = True
         self.apply_session_dict(cfg)
         if self._structure_cache is not None:
             self._rebuild_viewport(reset_camera=False, trigger_preview=True)
@@ -432,8 +480,19 @@ class StateHistoryMixin:
                 return False
         return bool(default)
 
+    def _on_auto_preview_user_toggled(self, _checked: bool = False) -> None:
+        self._auto_preview_explicit = True
+
     def _load_qsettings(self) -> None:
+        if hasattr(self, "chk_auto_preview") and not getattr(self, "_auto_preview_signal_hooked", False):
+            self._auto_preview_signal_hooked = True
+            self.chk_auto_preview.toggled.connect(self._on_auto_preview_user_toggled)
         qs = _studio_qsettings()
+        if qs.contains("auto_preview") and hasattr(self, "chk_auto_preview"):
+            self._auto_preview_explicit = True
+            self.chk_auto_preview.blockSignals(True)
+            self.chk_auto_preview.setChecked(self._parse_qsettings_bool(qs.value("auto_preview"), False))
+            self.chk_auto_preview.blockSignals(False)
         if qs.contains("ui_scale") and hasattr(self, "_apply_ui_scale"):
             self._apply_ui_scale(qs.value("ui_scale"), persist=False)
         if qs.contains("viewport_quality") and hasattr(self, "viewport") and hasattr(self.viewport, "set_viewport_quality"):
@@ -523,6 +582,8 @@ class StateHistoryMixin:
             "show_render_frame",
             bool(getattr(self.viewport, "show_render_frame", True)) if hasattr(self, "viewport") else True,
         )
+        if getattr(self, "_auto_preview_explicit", False) and hasattr(self, "chk_auto_preview"):
+            qs.setValue("auto_preview", bool(self.chk_auto_preview.isChecked()))
         iw = int(getattr(self, "_last_inspector_width", 336))
         if getattr(self, "_inspector_open", True) and hasattr(self, "sidebar") and self.sidebar.isVisible():
             iw = max(self.sidebar.minimumWidth(), min(self.sidebar.maximumWidth(), int(self.sidebar.width())))

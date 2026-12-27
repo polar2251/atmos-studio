@@ -877,6 +877,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
 
             win._preview_worker.request = _capture_preview  # type: ignore[method-assign]
             win.entry_blender.setText(sys.executable)  # existing file so _request_blender_preview runs
+            win.chk_auto_preview.setChecked(True)
             try:
                 ok = _process_until(
                     self.app,

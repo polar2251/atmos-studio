@@ -6672,7 +6672,7 @@ class UiBuildersMixin:
         self._build_render_export_section(inner, self.sec_render_export.body_layout)
 
         self.chk_auto_preview = self._reg_scale(ToggleSwitch("Auto Blender Preview"))
-        self.chk_auto_preview.setChecked(True)
+        self.chk_auto_preview.setChecked(False)
         self.chk_auto_preview.setToolTip("Automatically render fast low-res Cycles preview when camera drag stops")
         self.sec_render_export.body_layout.addWidget(self.chk_auto_preview)
         lay.addWidget(self.sec_render_export)
@@ -7721,7 +7721,7 @@ class UiBuildersMixin:
             chk_axes.setChecked(bool(src.get("show_axes", True)))
             chk_scale.setChecked(bool(src.get("show_scale_bar", True)))
             chk_legend.setChecked(bool(src.get("show_legend", False)))
-            chk_auto_prev.setChecked(bool(src.get("auto_preview", True)))
+            chk_auto_prev.setChecked(bool(src.get("auto_preview", False)))
             chk_sel_out.setChecked(bool(src.get("show_selection_outline", True)))
             chk_adaptive_lod.setChecked(bool(src.get("adaptive_drag_lod", True)))
 

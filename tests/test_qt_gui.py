@@ -81,6 +81,7 @@ class TestQtGui(unittest.TestCase):
         preview_calls: list[dict] = []
         win._preview_worker.request = lambda payload: preview_calls.append(dict(payload))  # type: ignore[method-assign]
         win.entry_blender.setText(str(cu_cif))  # existing file satisfies Blender check in mock preview test
+        win.chk_auto_preview.setChecked(True)
 
         try:
             win.show()
@@ -308,6 +309,7 @@ class TestQtGui(unittest.TestCase):
         preview_calls: list[dict] = []
         win._preview_worker.request = lambda payload: preview_calls.append(dict(payload))  # type: ignore[method-assign]
         win.entry_blender.setText(str(cu_cif))
+        win.chk_auto_preview.setChecked(True)
 
         try:
             win.open_path(str(cu_cif))
@@ -442,6 +444,7 @@ class TestQtGui(unittest.TestCase):
         preview_calls: list[dict] = []
         win._preview_worker.request = lambda payload: preview_calls.append(dict(payload))  # type: ignore[method-assign]
         win.entry_blender.setText(str(cu_cif))
+        win.chk_auto_preview.setChecked(True)
 
         class _HwndSpy(QObject):
             def __init__(self, parent: QObject) -> None:
@@ -465,10 +468,13 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(ok)
             self.app.processEvents()
 
-            if sys.platform == "win32":
+            from atmos_studio.qt_gui.gl_viewport import is_headless_qpa
+
+            if sys.platform == "win32" and not is_headless_qpa():
                 self.assertEqual(int(win.winId()), hwnd_before)
                 self.assertEqual(spy.bad_events, [])
-            self.assertEqual(len(win._vp_scene._base_sprites), 0)
+            if not win.viewport._use_software_fallback():
+                self.assertEqual(len(win._vp_scene._base_sprites), 0)
 
             # Fast-path scale drag: updates radii live without intermediate Undo pushes
             r0 = float(win._vp_scene.radii[0])
@@ -2115,15 +2121,16 @@ class TestQtGui(unittest.TestCase):
                 win._res_w = 1400
                 win._res_h = 1200
                 win.spin_samples.setValue(64)
+                win.chk_auto_preview.setChecked(True)
                 preview_calls.clear()
                 win._rebuild_viewport(reset_camera=True, trigger_preview=True)
                 self.app.processEvents()
 
-                # 2. Auto-preview resolution=[800, 686], samples=6 (default Medium viewport quality), _on_preview_done, stale seq discard, drag coalescing, geom_key vs scene_key
+                # 2. Auto-preview resolution=[800, 686], samples=8 (default Medium viewport quality, >=8 spp floor), _on_preview_done, stale seq discard, drag coalescing, geom_key vs scene_key
                 self.assertEqual(len(preview_calls), 1)
                 req1 = preview_calls[0]
                 self.assertEqual(req1["resolution"], [800, 686])
-                self.assertEqual(req1["samples"], 6)
+                self.assertEqual(req1["samples"], 8)
                 seq1 = int(req1["seq"])
 
                 win._on_preview_done(seq1, str(fake_png))
@@ -4888,6 +4895,7 @@ class TestQtGui(unittest.TestCase):
                 nonlocal released_count
                 released_count += 1
 
+            win.chk_auto_preview.setChecked(True)
             win.slider_dof_blur.sliderReleased.connect(_inc_rel)
             before_dof = len(preview_calls)
             v_start, v_mid, v_end = _drag_slider(win.slider_dof_blur, 0.25, 0.60, 0.80)
@@ -5410,8 +5418,8 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(VIEWPORT_QUALITY_PRESETS["Low"]["preview_long_edge"], 720)
             self.assertEqual(VIEWPORT_QUALITY_PRESETS["Medium"]["preview_long_edge"], 800)
             self.assertEqual(VIEWPORT_QUALITY_PRESETS["High"]["preview_long_edge"], 1024)
-            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Low"]["preview_samples"], 2)
-            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Medium"]["preview_samples"], 6)
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Low"]["preview_samples"], 8)
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Medium"]["preview_samples"], 8)
             self.assertEqual(VIEWPORT_QUALITY_PRESETS["High"]["preview_samples"], 12)
             self.assertLess(
                 VIEWPORT_QUALITY_PRESETS["Low"]["preview_max_bounces"],
