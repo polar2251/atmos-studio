@@ -74,6 +74,9 @@ _CANONICAL_SNAPSHOT_KEYS = frozenset(
         "selection_order",
         "inline_atom_alphas",
         "inline_hidden_atoms",
+        "z_depth_fade",
+        "slice_mode",
+        "slice_depth",
         "samples",
         "backdrop",
         "save_bg",
@@ -320,6 +323,23 @@ class ProjectControllerMixin:
             return
         snap = self._project_restore_snapshot(restore, warnings)
         self._apply_undo_state(snap)
+        lw_data = (restore.project.get("presentation") or {}).get("editor", {}).get("layer_workspace")
+        if isinstance(lw_data, dict) and hasattr(self, "_layer_workspace"):
+            from atmos_studio.qt_gui.layer_workspace import LayerWorkspaceState
+
+            ws = LayerWorkspaceState.from_dict(lw_data)
+            off = set(self.doc.disabled_layers) if hasattr(self, "doc") else set()
+            for i in range(len(ws.layers)):
+                ws.set_layer_enabled(i, ws.layers[i].id not in off)
+            self._layer_workspace = ws
+            if hasattr(self, "_sync_layer_enabled_from_doc"):
+                self._sync_layer_enabled_from_doc()
+            if hasattr(self, "_apply_inspector_layout"):
+                self._apply_inspector_layout(persist=False)
+            tab_idx = lw_data.get("active_tab")
+            if isinstance(tab_idx, int) and not isinstance(tab_idx, bool) and hasattr(self, "tabs"):
+                if 0 <= tab_idx < self.tabs.count() and self.tabs.isTabVisible(tab_idx):
+                    self.tabs.setCurrentIndex(tab_idx)
         self._history.clear()
         self._record_history_snapshot()
         self._project_path = restore.path
@@ -386,6 +406,17 @@ class ProjectControllerMixin:
         snap["show_cell_vectors"] = bool(display["cell_vectors"])
         snap["show_hbonds"] = bool(display["hbonds"])
         snap["show_polyhedra"] = bool(display["polyhedra"])
+        cut = display.get("cutaway") or {}
+        if isinstance(cut, dict) and bool(cut.get("enabled", False)):
+            snap["slice_mode"] = str(cut.get("axis", "z")).strip().lower()
+            raw_d = float(cut.get("depth", 1.0))
+            pct = int(round(raw_d if raw_d > 1.0 else raw_d * 100.0))
+            snap["slice_depth"] = max(5, min(100, pct))
+        else:
+            snap["slice_mode"] = "none"
+            snap["slice_depth"] = 100
+        zf = display.get("z_depth_fade") or {}
+        snap["z_depth_fade"] = bool(zf.get("enabled", False)) if isinstance(zf, dict) else bool(zf)
         overlays = pres["overlays"]
         snap["show_scale_bar"] = bool(overlays["scale_bar"])
         snap["show_axes"] = bool(overlays["axes"])
@@ -421,6 +452,10 @@ class ProjectControllerMixin:
             snap[snap_key] = {int(i): str(v) for i, v in mapped.items()}
             if missing:
                 warnings.append(f"{len(missing)} per-atom {name[:-1]} override(s) refer to atoms not displayed ({', '.join(missing[:5])})")
+        mapped_alphas, missing_alphas = keymap.indexed(overrides.get("alphas") or {})
+        snap["inline_atom_alphas"] = {int(i): float(v) for i, v in mapped_alphas.items()}
+        if missing_alphas:
+            warnings.append(f"{len(missing_alphas)} per-atom alpha override(s) refer to atoms not displayed ({', '.join(missing_alphas[:5])})")
         light_entries: list[dict[str, Any]] = []
         for entry in overrides.get("lights") or []:
             j = keymap.index(entry["atom"])
@@ -494,6 +529,10 @@ class ProjectControllerMixin:
         if self._vp_scene is not None:
             pres["view"] = validate_view_dict(self._vp_scene.to_view_dict(self._res_w, self._res_h))
         radius_scale, bonds, bond_color = self._effective_bonds_and_scale()
+        s_mode = self.combo_slice_mode.currentText().strip().lower() if hasattr(self, "combo_slice_mode") else "none"
+        s_depth = float(self.slider_slice_depth.value()) / 100.0 if hasattr(self, "slider_slice_depth") else 1.0
+        cut_enabled = s_mode in ("x", "y", "z", "camera")
+        zf_enabled = bool(self.chk_z_depth_fade.isChecked()) if hasattr(self, "chk_z_depth_fade") else False
         pres["display"] = {
             "radius_scale": float(radius_scale),
             "bonds": bonds if bonds in project_core.BOND_MODES else "style",
@@ -502,6 +541,17 @@ class ProjectControllerMixin:
             "cell_vectors": bool(self.chk_cell_vectors.isChecked()),
             "hbonds": bool(self.chk_hbonds.isChecked()),
             "polyhedra": bool(self.chk_polyhedra.isChecked()),
+            "cutaway": {
+                "enabled": cut_enabled,
+                "axis": s_mode if cut_enabled else "z",
+                "depth": max(0.05, min(1.0, s_depth)),
+                "invert": False,
+            },
+            "z_depth_fade": {
+                "enabled": zf_enabled,
+                "min_alpha": 0.25,
+                "max_alpha": 1.0,
+            },
         }
         pres["render"] = {"samples": max(1, int(self.spin_samples.value())), "dpi": max(72, int(self._target_dpi))}
         pres["atom_overrides"] = self._project_atom_overrides()
@@ -515,7 +565,14 @@ class ProjectControllerMixin:
             "colorbar_pos": self._colorbar_pos_list(),
         }
         snap = self._capture_undo_state()
-        pres["editor"] = json.loads(json.dumps({k: v for k, v in snap.items() if k not in _CANONICAL_SNAPSHOT_KEYS}))
+        editor_blob = json.loads(json.dumps({k: v for k, v in snap.items() if k not in _CANONICAL_SNAPSHOT_KEYS}))
+        ws = getattr(self, "_layer_workspace", None)
+        if ws is not None and hasattr(ws, "to_dict"):
+            lw_dict = ws.to_dict()
+            if hasattr(self, "tabs"):
+                lw_dict["active_tab"] = int(self.tabs.currentIndex())
+            editor_blob["layer_workspace"] = lw_dict
+        pres["editor"] = editor_blob
         return pres
 
     def _store_project_style(self, pres: dict[str, Any], style: dict[str, Any], project_path: Path) -> None:
@@ -545,10 +602,17 @@ class ProjectControllerMixin:
             for e in self._build_light_sources_list()
             if 0 <= int(e["index"]) < len(keymap) and _HEX_COLOR_RE.match(str(e["color"]))
         ]
+        raw_alphas = getattr(self, "_inline_atom_alphas", None) or {}
+        alphas = {
+            int(i): round(max(0.0, min(1.0, float(v))), 4)
+            for i, v in raw_alphas.items()
+            if 0 <= int(i) < len(keymap)
+        }
         return {
             "colors": keymap.keyed(colors),
             "materials": keymap.keyed({i: str(v) for i, v in self._custom_atom_materials.items() if str(v).strip()}),
             "styles": keymap.keyed({i: str(v) for i, v in self._custom_atom_styles.items() if str(v).strip()}),
+            "alphas": keymap.keyed(alphas),
             "lights": lights,
             "dof_focus": keymap.keys_for(sorted(self._dof_focus_atoms)),
         }
@@ -612,6 +676,8 @@ class ProjectControllerMixin:
 
     def _schedule_bridge_publish(self) -> None:
         """Debounced, best-effort publication of the selection/probes for this document."""
+        if self.__dict__.get("_bridge_applying_external", False):
+            return
         if not getattr(self, "_emit_spatial_feedback_to_disk", False) or self._structure_cache is None:
             return
         timer = self.__dict__.get("_bridge_timer")

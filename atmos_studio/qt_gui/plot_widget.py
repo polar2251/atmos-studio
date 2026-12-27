@@ -144,6 +144,7 @@ class ScientificPlotWidget(QWidget):
 
     atoms_brushed = Signal(list)  # list[int] unit atom indices (emitted once on release)
     frame_clicked = Signal(int)  # frame index
+    playhead_clicked = Signal(int)  # alias emitted alongside frame_clicked
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -171,6 +172,8 @@ class ScientificPlotWidget(QWidget):
         self._spec_rev: int = 0
         self._backing_pixmap: QPixmap | None = None
         self._backing_cache_key: tuple[Any, ...] | None = None
+        self._playhead_frame: int | None = None
+        self._playhead_x_map: dict[int, float] = {}
 
     def _invalidate_cache(self) -> None:
         self._backing_pixmap = None
@@ -196,8 +199,45 @@ class ScientificPlotWidget(QWidget):
         self._pan_anchor_px = None
         self._pan_moved = False
         self._press_frame_candidate = None
+        self._playhead_x_map = self._build_playhead_x_map(spec)
         self._invalidate_cache()
         self.update()
+
+    @staticmethod
+    def _build_playhead_x_map(spec: PlotSpec | None) -> dict[int, float]:
+        out: dict[int, float] = {}
+        if spec is None or spec.kind != "line":
+            return out
+        for ser in spec.series:
+            if not ser.frame_indices:
+                continue
+            for k, f_idx in enumerate(ser.frame_indices):
+                if k >= len(ser.x):
+                    break
+                xv = float(ser.x[k])
+                if math.isfinite(xv):
+                    out.setdefault(int(f_idx), xv)
+        if not out and spec.meta.get("frame_indexed") and spec.series:
+            ser0 = spec.series[0]
+            for k in range(len(ser0.x)):
+                xv = float(ser0.x[k])
+                if math.isfinite(xv):
+                    out[k] = xv
+        return out
+
+    def set_playhead_frame(self, frame_index: int | None) -> None:
+        """Move the 1.5 px vertical playhead cursor without invalidating the backing pixmap."""
+        target = None if frame_index is None else int(frame_index)
+        if target == self._playhead_frame:
+            return
+        self._playhead_frame = target
+        self.update()
+
+    set_active_frame = set_playhead_frame
+
+    @property
+    def playhead_frame(self) -> int | None:
+        return self._playhead_frame
 
     def reset_view(self) -> None:
         """Reset zoom/pan bounds (line plots) or clear brushed bars (bar plots)."""
@@ -311,6 +351,14 @@ class ScientificPlotWidget(QWidget):
                 if d < best_dist:
                     best_dist = d
                     best_frame = int(f_idx)
+        if best_frame is not None or not self._plot_rect.contains(pos) or not self._playhead_x_map:
+            return best_frame
+        best_dx = 16.0
+        for f_idx, xv in self._playhead_x_map.items():
+            dx = abs(pos.x() - self._map_x(xv))
+            if dx < best_dx:
+                best_dx = dx
+                best_frame = f_idx
         return best_frame
 
     def wheelEvent(self, event: QWheelEvent) -> None:
@@ -458,6 +506,7 @@ class ScientificPlotWidget(QWidget):
             self._press_frame_candidate = None
             if was_click and frame_hit is not None:
                 self.frame_clicked.emit(frame_hit)
+                self.playhead_clicked.emit(frame_hit)
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -510,6 +559,25 @@ class ScientificPlotWidget(QWidget):
 
         p = QPainter(self)
         p.drawPixmap(0, 0, self._backing_pixmap)
+        if self._spec is not None and self._spec.kind == "line" and self._playhead_frame is not None:
+            xv = self._playhead_x_map.get(self._playhead_frame)
+            if xv is not None and self._plot_rect.width() > 0.0 and self._plot_rect.height() > 0.0:
+                pr = self._plot_rect
+                px = self._map_x(xv)
+                if pr.left() - 1.0 <= px <= pr.right() + 1.0:
+                    px_c = max(pr.left(), min(pr.right(), px))
+                    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                    p.setClipRect(pr.adjusted(-2.0, -6.0, 2.0, 2.0))
+                    p.setPen(QPen(QColor(PALETTE["accent_ring"]), 1.5))
+                    p.drawLine(QPointF(px_c, pr.top()), QPointF(px_c, pr.bottom()))
+                    tri = QPainterPath()
+                    tri.moveTo(px_c - 4.0, pr.top())
+                    tri.lineTo(px_c + 4.0, pr.top())
+                    tri.lineTo(px_c, pr.top() + 5.5)
+                    tri.closeSubpath()
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(QColor(PALETTE["accent_ring"]))
+                    p.drawPath(tri)
 
     def _paint_into(
         self,
@@ -928,6 +996,7 @@ class PlotWindow(QWidget):
 
     atoms_brushed = Signal(list)
     frame_clicked = Signal(int)
+    playhead_clicked = Signal(int)
     export_requested = Signal(str)
     closed = Signal()
 
@@ -980,10 +1049,16 @@ class PlotWindow(QWidget):
         self.plot_widget.setToolTip("Wheel: zoom (Shift=X, Ctrl=Y) · Drag: pan / brush bars · Double-click: reset view")
         self.plot_widget.atoms_brushed.connect(self.atoms_brushed.emit)
         self.plot_widget.frame_clicked.connect(self.frame_clicked.emit)
+        self.plot_widget.playhead_clicked.connect(self.playhead_clicked.emit)
         self.btn_reset.clicked.connect(lambda _c=False: self.plot_widget.reset_view())
         root.addWidget(self.plot_widget, 1)
 
         self.set_plot(spec)
+
+    def set_playhead_frame(self, frame_index: int | None) -> None:
+        self.plot_widget.set_playhead_frame(frame_index)
+
+    set_active_frame = set_playhead_frame
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Escape:

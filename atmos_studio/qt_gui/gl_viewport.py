@@ -2478,14 +2478,20 @@ class _ViewportOverlay(QWidget):
         fh: float,
         sc: float,
     ) -> None:
-        """Draw a crisp high-contrast padlock badge on each fixed (Selective dynamics) atom."""
+        """Draw padlock (F F F) or axis-mask pill (F F T, etc.) badges on fixed atoms."""
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         body_fill = QColor("#D9A85E")
         outline = QColor("#11161C")
+        partial_border = QColor("#5CD2C8")
         shackle_pen = QPen(outline, max(1.6, 1.8 * sc), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         shackle_hi = QPen(body_fill, max(1.0, 1.15 * sc), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         body_pen = QPen(outline, max(0.9, 1.0 * sc))
+        axes_map = getattr(vp, "fixed_atom_axes", {}) or {}
+        badge_font = QFont("Consolas")
+        badge_font.setPixelSize(max(7, round(8.5 * sc)))
+        badge_font.setBold(True)
+        bfm = QFontMetrics(badge_font)
         alphas = getattr(scene, "atom_alphas", None)
         has_alphas = alphas is not None and len(alphas) == len(scene.positions)
         for i in indices:
@@ -2498,6 +2504,19 @@ class _ViewportOverlay(QWidget):
             if r_px < 4.0:  # atoms smaller than a few px get no marker
                 continue
             sx, sy = fx0 + proj[0], fy0 + proj[1]
+            mask = axes_map.get(i, (True, True, True))
+            if not all(mask):
+                tag = "".join("F" if f else "T" for f in mask)
+                tw = float(bfm.horizontalAdvance(tag)) + 6.0 * sc
+                th = float(bfm.height()) + 2.0 * sc
+                pill = QRectF(sx - tw * 0.5, sy + max(1.0, r_px * 0.25) - th * 0.35, tw, th)
+                painter.setPen(QPen(partial_border, max(1.0, 1.1 * sc)))
+                painter.setBrush(outline)
+                painter.drawRoundedRect(pill, 2.5 * sc, 2.5 * sc)
+                painter.setFont(badge_font)
+                painter.setPen(body_fill)
+                painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, tag)
+                continue
             # Scale padlock gently with atom radius, capped so dense slabs remain legible
             bw = min(9.0 * sc, max(5.2, r_px * 0.44))
             bh = bw * 0.78
@@ -3638,6 +3657,7 @@ class AtomicGLViewport(QOpenGLWidget):
         # Editing layer (G Move / B Build): seafoam frame, fixed-atom markers, translate gizmo
         self.edit_frame_visible: bool = False
         self.fixed_atom_indices: list[int] = []
+        self.fixed_atom_axes: dict[int, tuple[bool, bool, bool]] = {}
         self.show_fixed_markers: bool = True
         self.edit_gizmo: dict[str, Any] | None = None
         self.edit_preview_indices: list[int] = []
@@ -3733,14 +3753,33 @@ class AtomicGLViewport(QOpenGLWidget):
 
     # ---- editing layer (G Move / B Build) ----
 
-    def set_edit_layer(self, *, frame_visible: bool, fixed_indices: list[int] | None = None) -> None:
+    def set_edit_layer(
+        self,
+        *,
+        frame_visible: bool,
+        fixed_indices: list[int] | None = None,
+        fixed_axes_map: dict[int, tuple[bool, bool, bool]] | None = None,
+    ) -> None:
         """Seafoam editing frame and the displayed atoms drawn with a fixed-constraint marker."""
         fixed = list(fixed_indices or [])
-        if frame_visible == self.edit_frame_visible and fixed == self.fixed_atom_indices:
+        axes_map = {int(k): tuple(bool(v) for v in val[:3]) for k, val in (fixed_axes_map or {}).items()}
+        if (
+            frame_visible == self.edit_frame_visible
+            and fixed == self.fixed_atom_indices
+            and axes_map == self.fixed_atom_axes
+        ):
             return
         self.edit_frame_visible = bool(frame_visible)
         self.fixed_atom_indices = fixed
+        self.fixed_atom_axes = axes_map
         self._overlay.update()
+
+    def _fixed_atom_badges(self) -> dict[int, str]:
+        """Return ``{display_index: "F F T" | "F F F" | ...}`` for all currently fixed atoms."""
+        return {
+            int(idx): " ".join("F" if f else "T" for f in self.fixed_atom_axes.get(int(idx), (True, True, True)))
+            for idx in self.fixed_atom_indices
+        }
 
     def set_show_fixed_markers(self, visible: bool) -> None:
         want = bool(visible)
@@ -6386,6 +6425,60 @@ class AtomicGLViewport(QOpenGLWidget):
             bits = bytes(qimg.constBits())
             return Image.frombytes("RGBA", (qimg.width(), qimg.height()), bits, "raw", "RGBA")
         return None
+
+    def render_gl_frame_pil(
+        self,
+        *,
+        size: tuple[int, int] | None = None,
+        include_overlays: bool = True,
+    ) -> Any:
+        """Capture the live OpenGL / software-fallback viewport directly to an in-memory PIL RGBA image."""
+        from PIL import Image
+
+        if self.scene is None:
+            return None
+        cw = max(128, int(self.width()))
+        ch = max(128, int(self.height()))
+        if self.gl_active:
+            qimg = self.grabFramebuffer().convertToFormat(QImage.Format.Format_RGBA8888)
+            if include_overlays:
+                dpr = max(1.0, float(qimg.width()) / max(1.0, float(max(1, self.width()))))
+                qimg.setDevicePixelRatio(dpr)
+                painter = QPainter(qimg)
+                try:
+                    self._overlay.paint_onto(
+                        painter,
+                        max(1, self.width()),
+                        max(1, self.height()),
+                        include_active_pixmap=False,
+                        for_export=True,
+                    )
+                finally:
+                    painter.end()
+            out = Image.frombytes("RGBA", (qimg.width(), qimg.height()), bytes(qimg.constBits()), "raw", "RGBA")
+        else:
+            self._refresh_fallback_pixmap()
+            qimg = QImage(cw, ch, QImage.Format.Format_RGBA8888)
+            if self.backdrop_mode == "dark":
+                qimg.fill(QColor(14, 18, 22, 255))
+            elif self.backdrop_mode == "white":
+                qimg.fill(QColor(255, 255, 255, 255))
+            else:
+                qimg.fill(QColor(0, 0, 0, 0))
+            painter = QPainter(qimg)
+            try:
+                if include_overlays:
+                    self._overlay.paint_onto(painter, cw, ch, include_active_pixmap=True, for_export=True)
+                elif self._fallback_pixmap is not None and not self._fallback_pixmap.isNull():
+                    painter.drawPixmap(0, 0, self._fallback_pixmap)
+            finally:
+                painter.end()
+            out = Image.frombytes("RGBA", (qimg.width(), qimg.height()), bytes(qimg.constBits()), "raw", "RGBA")
+        if size is not None:
+            tw, th = max(2, int(size[0])), max(2, int(size[1]))
+            if out.size != (tw, th):
+                out = out.resize((tw, th), Image.Resampling.LANCZOS)
+        return out
 
     def mousePressEvent(self, event: Any) -> None:
         self._clear_hover()

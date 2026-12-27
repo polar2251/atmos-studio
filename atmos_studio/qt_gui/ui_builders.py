@@ -2969,6 +2969,7 @@ class UiBuildersMixin:
         self._act_render_png = self._render_menu.addAction("Render High-Res PNG\tCtrl+R", self._on_render)
         self._act_render_panel = self._render_menu.addAction("Render Top + Side Panel", self._on_render_top_side_panel)
         self._act_render_batch = self._render_menu.addAction("Batch Render Folder...", self._on_batch_render)
+        self._act_export_animation = self._render_menu.addAction("Export Animation...", self._on_export_animation)
         self._render_menu.addSeparator()
         self._act_open_blender = self._render_menu.addAction("Open in Blender", self._on_open_in_blender)
         self._act_open_folder = self._render_menu.addAction("Show Output Folder", self._on_open_folder)
@@ -6919,7 +6920,7 @@ class UiBuildersMixin:
         body_lay.addLayout(vision_row)
 
         self.chk_ai_auto_director = QCheckBox("Auto-Director (3×)")
-        self.chk_ai_auto_director.setChecked(True)
+        self.chk_ai_auto_director.setChecked(False)
         self.chk_ai_auto_director.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.chk_ai_auto_director.setToolTip(
             "Automatically inspect the updated viewport and refine up to 3 rounds (single-step Undo, stop anytime)"
@@ -7002,6 +7003,7 @@ class UiBuildersMixin:
             'Free Google Gemini models available (may vary during high server demand). '
             'Sent externally only on Send.</div>'
         )
+        self._default_ai_chat_html = self.ai_chat_box.toHtml()
         chl.addWidget(self.ai_chat_box, 1)
 
         # Interactive Grill-Me Proposal Card (inside Agent tab; zero viewport overlays)

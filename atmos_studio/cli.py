@@ -2715,18 +2715,58 @@ def cmd_install_mcp(args: argparse.Namespace) -> int:
 
 
 def cmd_patch(args: argparse.Namespace) -> int:
-    """Apply 1-line declarative style/view/atom patches with strict v1.0 validation."""
+    """Apply 1-line declarative style/view/atom/project patches with strict v1.0 validation."""
     from atmos_studio.core.look import write_live_sync_trigger
     from atmos_studio.core.patch import PatchError, apply_patch_expressions, atomic_write_json
+    from atmos_studio.core.project import ProjectError, apply_project_patches, is_project_path
     from atmos_studio.core.schema import SCHEMA_VERSION
 
     target_path = Path(args.target).expanduser().resolve()
     kind_arg = str(getattr(args, "kind", "auto") or "auto").lower()
     if kind_arg == "auto":
-        name_low = target_path.name.lower()
-        kind = "view" if (name_low == "view.json" or name_low.endswith(".view.json")) else "style"
+        if is_project_path(target_path):
+            kind = "project"
+        else:
+            name_low = target_path.name.lower()
+            kind = "view" if (name_low == "view.json" or name_low.endswith(".view.json")) else "style"
     else:
         kind = kind_arg
+
+    sel_list: list[int] | None = None
+    raw_sel = getattr(args, "selection", None)
+    if raw_sel:
+        try:
+            sel_list = [int(x.strip()) for x in str(raw_sel).split(",") if x.strip()]
+        except ValueError:
+            print(f"ERROR: Invalid --selection {raw_sel!r} (expected comma-separated indices).", file=sys.stderr)
+            return 2
+
+    if kind == "project":
+        if not target_path.is_file():
+            print(f"ERROR: Project file not found: {target_path}", file=sys.stderr)
+            return 2
+        out_opt = Path(args.out).expanduser().resolve() if getattr(args, "out", None) else None
+        try:
+            summary = apply_project_patches(
+                target_path,
+                list(args.expressions),
+                selection=sel_list,
+                out_path=out_opt,
+                sync_gui=bool(getattr(args, "sync_gui", False)),
+                strict=bool(getattr(args, "strict", False)),
+            )
+        except (PatchError, ProjectError, OSError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        warnings = list(summary.get("warnings") or ())
+        if getattr(args, "json_out", False):
+            print(json.dumps(summary, separators=(",", ":")))
+        else:
+            out_disp = summary.get("output") or str(target_path)
+            print(f"Patched {out_disp} ({len(summary['changed'])} change(s): {', '.join(summary['changed'])})")
+            for w in warnings:
+                print(f"WARNING: {w}", file=sys.stderr)
+        return 0
 
     style_dict: dict[str, Any] | None = None
     view_dict: dict[str, Any] | None = None
@@ -2748,15 +2788,6 @@ def cmd_patch(args: argparse.Namespace) -> int:
             view_dict = {"schema_version": SCHEMA_VERSION}
         else:
             style_dict = {"schema_version": SCHEMA_VERSION}
-
-    sel_list: list[int] | None = None
-    raw_sel = getattr(args, "selection", None)
-    if raw_sel:
-        try:
-            sel_list = [int(x.strip()) for x in str(raw_sel).split(",") if x.strip()]
-        except ValueError:
-            print(f"ERROR: Invalid --selection {raw_sel!r} (expected comma-separated indices).", file=sys.stderr)
-            return 2
 
     symbols: list[str] | None = None
     site_labels: list[str] | None = None
@@ -3647,15 +3678,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_prof.add_argument("--json", dest="json_out", action="store_true", help="Print compact JSON summary")
     p_prof.set_defaults(func=cmd_profile)
 
-    p_patch = sub.add_parser("patch", help="Apply 1-line declarative style/view/atom patches with v1.0 validation")
-    p_patch.add_argument("target", type=Path, help="Target .style.json or .view.json path (created if missing)")
+    p_patch = sub.add_parser("patch", help="Apply 1-line declarative style/view/atom/project patches with v1.0 validation")
+    p_patch.add_argument("target", type=Path, help="Target .style.json, .view.json, or .atmos.json path")
     p_patch.add_argument(
         "expressions",
         nargs="+",
         help="One or more patch expressions (e.g. 'bonds.radius=0.14' 'atom[Pt].color=#475569')",
     )
     p_patch.add_argument("-o", "--out", type=Path, default=None, help="Write patched JSON to a different output path")
-    p_patch.add_argument("--kind", choices=["auto", "style", "view"], default="auto", help="Schema kind (default: auto)")
+    p_patch.add_argument("--kind", choices=["auto", "style", "view", "project"], default="auto", help="Schema kind (default: auto)")
+    p_patch.add_argument("--strict", action="store_true", help="Projects only: fail when source or referenced style SHA-256 changed")
     p_patch.add_argument("--selection", default=None, help="Comma-separated atom indices for @sel patches")
     p_patch.add_argument("--input", dest="input_path", type=Path, default=None, help="Optional structure path for --sync-gui")
     p_patch.add_argument("--sync-gui", action="store_true", help="Notify open ATMOS Studio GUI via live_sync.json")

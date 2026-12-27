@@ -12,9 +12,10 @@ import sys
 import threading
 import time
 from typing import Any
+import uuid
 
 import numpy as np
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QFileSystemWatcher, QPoint, Qt, QTimer
 from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (
     QApplication,
@@ -205,6 +206,103 @@ class _LazyFrameSequence(Sequence):
 
 class SceneControllerMixin:
     """Structure inspection, viewport scene building, camera, selection, lighting, DoF, and trajectory mixin."""
+
+    @property
+    def _frames(self) -> Any:
+        return getattr(self, "_trajectory_frames", [])
+
+    def _ensure_bridge_watcher(self) -> None:
+        """Watch ``~/.atmos/bridge/`` with debounce + Windows atomic-replace re-arming."""
+        from atmos_studio.core.spatial import bridge_dir, bridge_file_path, doc_id_for_path
+
+        bdir = bridge_dir()
+        try:
+            bdir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
+        watcher = self.__dict__.get("_bridge_watcher")
+        if watcher is None:
+            watcher = QFileSystemWatcher(self)
+            watcher.directoryChanged.connect(self._on_bridge_fs_event)
+            watcher.fileChanged.connect(self._on_bridge_fs_event)
+            self.__dict__["_bridge_watcher"] = watcher
+        timer = self.__dict__.get("_bridge_watch_timer")
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(45)
+            timer.timeout.connect(self._reload_bridge_state)
+            self.__dict__["_bridge_watch_timer"] = timer
+        dir_str = str(bdir)
+        if dir_str not in watcher.directories():
+            watcher.addPath(dir_str)
+        target = self._active_bridge_target_path()
+        if target is not None:
+            try:
+                bfile = bridge_file_path(doc_id_for_path(target), root=bdir)
+                if bfile.is_file() and str(bfile) not in watcher.files():
+                    watcher.addPath(str(bfile))
+            except (OSError, ValueError):
+                pass
+
+    def _active_bridge_target_path(self) -> Path | None:
+        proj = getattr(self, "_project_path", None)
+        if proj is not None:
+            return Path(proj)
+        raw = extract_input_path(self.entry_input.text()) if hasattr(self, "entry_input") else ""
+        if not raw:
+            return None
+        return Path(raw).expanduser().resolve()
+
+    def _on_bridge_fs_event(self, _changed_path: str = "") -> None:
+        if getattr(self, "_closing", False):
+            return
+        self._ensure_bridge_watcher()
+        timer = self.__dict__.get("_bridge_watch_timer")
+        if timer is not None:
+            timer.start()
+
+    def _reload_bridge_state(self) -> None:
+        if getattr(self, "_closing", False) or self._structure_cache is None:
+            return
+        from atmos_studio.core.spatial import bridge_dir, load_bridge_v2_state
+
+        self._ensure_bridge_watcher()
+        target = self._active_bridge_target_path()
+        if target is None:
+            return
+        state, err = load_bridge_v2_state(target, root=bridge_dir())
+        if err or not isinstance(state, dict):
+            return
+        fp = state.get("fingerprint")
+        n_disp = len(self._structure_cache.get("symbols") or ())
+        unit = getattr(getattr(self, "doc", None), "unit_structure", None)
+        n_unit = len(unit.get("symbols") or ()) if isinstance(unit, dict) else n_disp
+        if isinstance(fp, dict) and "n_atoms" in fp:
+            try:
+                fp_n = int(fp["n_atoms"])
+                if fp_n not in (n_disp, n_unit):
+                    return
+            except (TypeError, ValueError):
+                return
+        raw_sel = [int(i) for i in (state.get("selected_indices") or ()) if 0 <= int(i) < n_disp]
+        f_idx = int(state.get("frame_index") or 0)
+        sig = (round(float(state.get("updated_at") or 0.0), 6), tuple(raw_sel), f_idx)
+        if sig == self.__dict__.get("_last_bridge_applied_sig"):
+            return
+        self.__dict__["_last_bridge_applied_sig"] = sig
+
+        frames = getattr(self, "_trajectory_frames", None) or []
+        self.__dict__["_bridge_applying_external"] = True
+        try:
+            if len(frames) > 1 and 0 <= f_idx < len(frames) and f_idx != int(getattr(self, "_trajectory_index", 0)):
+                self.slider_frame.setValue(f_idx)
+            if set(raw_sel) != set(self._selected_atoms):
+                self._selected_atoms = set(raw_sel)
+                self._selection_order = list(raw_sel)
+                self._sync_selection_and_alphas(trigger_blender=False, sync_list=True)
+        finally:
+            self.__dict__["_bridge_applying_external"] = False
 
     def _current_finish_key(self) -> str:
         """Canonical key of the scene-wide finish picked in the Finish Gallery (``studio`` if unknown)."""
@@ -528,6 +626,24 @@ class SceneControllerMixin:
         self._refresh_dev_presets_card("")
         prev_loaded = str(getattr(self, "_last_loaded_structure_path", "") or "")
         is_new_file = bool(prev_loaded) and (prev_loaded != str(p))
+        if is_new_file and session is not None and hasattr(session, "agent_state"):
+            st = session.agent_state
+            if st.cancel_event is not None:
+                st.cancel_event.set()
+            if getattr(self, "_ai_cancel_event", None) is not None:
+                self._ai_cancel_event.set()
+            st.session_token = uuid.uuid4().hex
+            st.ai_busy = False
+            st.active_seq = 0
+            st.cancel_event = None
+            self._ai_cancel_event = None
+            self._ai_active_tab_seq = 0
+            self._ai_busy = False
+            if hasattr(self, "btn_ai_send"):
+                self.btn_ai_send.setEnabled(True)
+                self.btn_ai_send.setText("Send")
+            if hasattr(self, "btn_ai_stop"):
+                self.btn_ai_stop.hide()
         self._reset_display_on_next_inspect = is_new_file
         if is_new_file:
             for sp_name, def_v in (
@@ -1027,6 +1143,8 @@ class SceneControllerMixin:
         busy = bool(getattr(self, "_busy", False))
         if hasattr(self, "btn_render"):
             self.btn_render.setEnabled(has_doc and not busy)
+        if hasattr(self, "_act_export_animation"):
+            self._act_export_animation.setEnabled(has_doc and not busy)
         if hasattr(self, "btn_studio_render_highres"):
             self.btn_studio_render_highres.setEnabled(has_doc and not busy)
         if hasattr(self, "_render_split_group"):
@@ -1967,6 +2085,10 @@ class SceneControllerMixin:
         self._refresh_vector_sources_combo()
         self._refresh_color_by_columns()
         self._structure_version += 1
+        if not getattr(self, "_restoring_tab_session", False):
+            sess_rev = self._active_session() if hasattr(self, "_active_session") else None
+            if sess_rev is not None:
+                sess_rev.struct_revision += 1
         self._written_struct_version = -1
         self._struct_edit_seq += 1
         self._queued_struct_token = None
@@ -2126,6 +2248,7 @@ class SceneControllerMixin:
             self.lbl_status.setText(f"Loaded {Path(req_path).name} (GL 3D ready)")
         if getattr(self, "_pending_project_restore", None) is not None:
             self._finish_project_restore()
+        self._ensure_bridge_watcher()
 
     @property
     def backdrop_mode(self) -> str:
@@ -5822,6 +5945,10 @@ class SceneControllerMixin:
             self._light_atom_indices = {i for i in self._light_atom_indices if 0 <= i < n}
             self._dof_focus_atoms = {i for i in self._dof_focus_atoms if 0 <= i < n}
         self._structure_version += 1
+        if not getattr(self, "_restoring_tab_session", False):
+            sess_rev = self._active_session() if hasattr(self, "_active_session") else None
+            if sess_rev is not None:
+                sess_rev.struct_revision += 1
         self._written_struct_version = -1
         self._struct_edit_seq += 1
         self._queued_struct_token = None
@@ -6057,6 +6184,8 @@ class SceneControllerMixin:
         self.viewport.update()
         self.viewport._overlay.update()
         self._update_document_pill()
+        if hasattr(self, "_sync_analysis_playhead"):
+            self._sync_analysis_playhead(idx)
 
         chips_sig = tuple(Counter(str(s) for s in syms).items())
         if self._elem_chips_sig != chips_sig:

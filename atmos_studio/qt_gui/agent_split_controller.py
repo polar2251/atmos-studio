@@ -54,6 +54,7 @@ UNSTAGEABLE_ACTION_KINDS = frozenset(
         "copy_image",
         "compose_panels",
         "step_trajectory",
+        "cli",
         "run_cli_raw",
         "update_profile",
         "set_isosurface",
@@ -169,7 +170,10 @@ def _expand_actions_for_staging(actions: list[dict[str, Any]]) -> list[dict[str,
 
                 translate_cli = translate_cli_to_actions
             sub = translate_cli(act.get("cmd") or act.get("args") or "")
-            expanded.extend(item for item in sub if isinstance(item, dict))
+            if sub:
+                expanded.extend(item for item in sub if isinstance(item, dict))
+            else:
+                expanded.append(act)
         else:
             expanded.append(act)
     return expanded
@@ -513,8 +517,11 @@ class AgentSplitControllerMixin:
             if ok:
                 self._ensure_agent_frame_signal()
                 self._agent_compare_struct_ver = int(self._structure_version)
+                cur_sess = self._active_session() if hasattr(self, "_active_session") else None
                 self._staged_agent_compare = {
                     "seq": int(seq),
+                    "doc_id": cur_sess.doc_id if cur_sess is not None else "",
+                    "session_token": cur_sess.agent_state.session_token if cur_sess is not None else "",
                     "actions": copy.deepcopy(exec_actions),
                     "edit_ops": copy.deepcopy(edit_ops),
                     "reply": str(reply or ""),
@@ -796,6 +803,12 @@ class AgentSplitControllerMixin:
     # -- decisions --
 
     def _staged_agent_compare_is_stale(self, staged: dict[str, Any]) -> bool:
+        cur_sess = self._active_session() if hasattr(self, "_active_session") else None
+        if cur_sess is not None:
+            if staged.get("doc_id") and cur_sess.doc_id != staged.get("doc_id"):
+                return True
+            if staged.get("session_token") and cur_sess.agent_state.session_token != staged.get("session_token"):
+                return True
         return (
             int(self._structure_version) != int(staged.get("struct_ver", -1))
             or self.entry_input.text().strip() != str(staged.get("input", ""))

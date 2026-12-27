@@ -1,17 +1,19 @@
 """Zero-dependency Model Context Protocol (MCP) stdio server for ATMOS Studio.
 
-Exposes six ultra-compact, declarative tools over JSON-RPC 2.0 stdio transport:
+Exposes eight ultra-compact, declarative tools over JSON-RPC 2.0 stdio transport:
   1. ``atmos_look``     - 2x2 physics-annotated contact sheet PNG + ~120-token diagnostics JSON
   2. ``atmos_inspect``  - Fast structure metadata + PBC diagnostics, semantic CN/defect query & profile
   3. ``atmos_patch``    - 1-line declarative style/view/atom patch with v1.0 schema & fuzzy fix
   4. ``atmos_compose``  - Headless locked-camera multi-panel journal figure (PNG/PDF) composer
   5. ``atmos_render``   - Headless Blender Cycles render with OpenGL<->Cycles geometric parity
-  6. ``atmos_validate`` - Strict v1.0 schema validator for .style.json / .view.json files
+  6. ``atmos_validate`` - Strict v1.0 schema validator for .style.json / .view.json / .atmos.json files
+  7. ``atmos_edit``     - Declarative L1/builder/pack/relax edits on structure files or .atmos.json
+  8. ``atmos_analyze``  - Quantitative CN, RDF, a-CNA, MSD, displacement, NEB, geometry & Φ analysis
 
-``atmos_look``, ``atmos_inspect``, ``atmos_patch``, ``atmos_render`` and ``atmos_validate`` also accept
-``.atmos.json`` projects. The GUI selection is read from the per-document bridge
-(``~/.atmos/bridge/<doc_id>.json``) when the GUI published one for the target, otherwise from the
-legacy ``~/.atmos/spatial_selection.json``.
+``atmos_look``, ``atmos_inspect``, ``atmos_patch``, ``atmos_render``, ``atmos_validate``, ``atmos_edit``
+and ``atmos_analyze`` also accept ``.atmos.json`` projects. The GUI selection is read from the
+per-document bridge (``~/.atmos/bridge/<doc_id>.json``) when the GUI published one for the target,
+otherwise from the legacy ``~/.atmos/spatial_selection.json``.
 
 Designed with zero external dependencies (Python stdlib + atmos_studio core) so
 ``pip install atmos-studio`` works immediately with Antigravity, Claude Code,
@@ -20,16 +22,20 @@ Codex, Cursor, and headless HPC sessions.
 
 from __future__ import annotations
 
+import atexit
 import base64
 from collections import Counter
 import contextlib
+import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any, BinaryIO
 
@@ -49,6 +55,7 @@ from atmos_studio.core.semantic_query import analyze_structure_semantics, query_
 
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
+_LOG = logging.getLogger(__name__)
 
 MCP_TOOLS: list[dict[str, Any]] = [
     {
@@ -93,7 +100,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "atmos_patch",
-        "description": "1-line declarative style/view/atom patch with v1.0 validation & fuzzy hints; patches a .atmos.json input_path in place.",
+        "description": "1-line style/view/atom/project patch with v1.0 validation & fuzzy hints.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -109,6 +116,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "out_view": {"type": "string"},
                 "input_path": {"type": "string"},
                 "selection": {"type": "array", "items": {"type": "integer"}},
+                "strict": {"type": "boolean", "default": False},
                 "sync_gui": {"type": "boolean", "default": False},
             },
             "required": ["patches"],
@@ -169,8 +177,46 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1},
                 "kind": {"type": "string", "enum": ["auto", "style", "view", "project"], "default": "auto"},
+                "strict": {"type": "boolean", "default": False},
             },
             "required": ["paths"],
+        },
+    },
+    {
+        "name": "atmos_edit",
+        "description": "Apply L1/builder/pack/relax ops to structure or .atmos.json.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "out": {"type": "string"},
+                "ops": {"type": "array", "items": {"type": "object"}, "minItems": 1},
+                "index": {"type": "integer", "default": -1},
+                "strict": {"type": "boolean", "default": False},
+            },
+            "required": ["path", "ops"],
+        },
+    },
+    {
+        "name": "atmos_analyze",
+        "description": "Run CN, RDF, a-CNA, MSD, displacement, NEB, geometry or work-function analysis.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "kind": {
+                    "type": "string",
+                    "enum": ["cn", "rdf", "acna", "msd", "displacement", "neb", "geometry", "work_function"],
+                    "default": "cn",
+                },
+                "pair": {"type": "string"},
+                "r_max": {"type": "number", "default": 6.0},
+                "n_bins": {"type": "integer", "default": 120},
+                "index": {"type": "integer", "default": -1},
+                "axis": {"type": "string", "default": "c"},
+                "ref_path": {"type": "string"},
+            },
+            "required": ["path"],
         },
     },
 ]
@@ -581,7 +627,8 @@ def _tool_atmos_patch(args: dict[str, Any]) -> list[dict[str, Any]]:
     if in_p_opt is not None and is_project_path(in_p_opt):
         from atmos_studio.core.project import evaluate_project
 
-        evaluated = evaluate_project(in_p_opt)
+        strict = bool(args.get("strict", False))
+        evaluated = evaluate_project(in_p_opt, verify_hash=strict, strict_style=strict)
         payload = evaluated.structure
         sel_source = evaluated.source_path
         bridge_targets = [in_p_opt, sel_source]
@@ -592,14 +639,9 @@ def _tool_atmos_patch(args: dict[str, Any]) -> list[dict[str, Any]]:
         expected_fp = structure_fingerprint(payload) if payload is not None else None
     patch_project = evaluated is not None and style_path is None and view_path is None
     if patch_project:
-        from atmos_studio.core.project import project_style
-
         for key in ("out_style", "out_view"):
             if args.get(key):
                 raise ValueError(f"'{key}' needs 'style_path'/'view_path'; without them the project's presentation is patched in place.")
-        pres = evaluated.project["presentation"]
-        style_dict = project_style(evaluated.project, in_p_opt)
-        view_dict = dict(pres["view"]) if pres.get("view") is not None else {"schema_version": SCHEMA_VERSION}
 
     raw_sel = args.get("selection")
     selection = [int(x) for x in raw_sel] if isinstance(raw_sel, list) else None
@@ -626,8 +668,6 @@ def _tool_atmos_patch(args: dict[str, Any]) -> list[dict[str, Any]]:
             in_p_opt,
             evaluated,
             raw_patches,
-            style_dict=style_dict,
-            view_dict=view_dict,
             selection=selection,
             symbols=symbols,
             site_labels=site_labels,
@@ -701,96 +741,25 @@ def _patch_project(
     evaluated: Any,
     raw_patches: Any,
     *,
-    style_dict: dict[str, Any],
-    view_dict: dict[str, Any],
     selection: list[int] | None,
     symbols: list[str] | None,
     site_labels: list[str] | None,
     sel_skip: str | None,
 ) -> list[dict[str, Any]]:
-    """Patch a project's presentation in place and write the manifest back atomically.
+    """Patch a project's presentation in place and write the manifest back atomically."""
+    from atmos_studio.core.project import apply_project_patches
 
-    Per-atom colors that the style cannot express are kept as anchor-keyed ``atom_overrides``, so they
-    survive re-evaluation even when slices or replication change the display indices.
-    """
-    from atmos_studio.core.project import AtomKeyMap, save_project, set_project_style
-
-    project = evaluated.project
-    pres = project["presentation"]
-    res = apply_patch_expressions(
+    summary = apply_project_patches(
+        project_path,
         raw_patches,
-        style=style_dict,
-        view=view_dict,
+        evaluated=evaluated,
         selection=selection,
         symbols=symbols,
         site_labels=site_labels,
-        default_target="style",
+        sel_skip=sel_skip,
+        sync_gui=bool(args.get("sync_gui", False)),
+        strict=bool(args.get("strict", False)),
     )
-    if res["style_changed"] and res["style"] is not None:
-        st_new = res["style"]
-        set_project_style(project, project_path, st_new)
-        disp = pres.setdefault("display", {})
-        ov_cfg = pres.setdefault("overlays", {})
-        ren_cfg = pres.setdefault("render", {})
-        if isinstance(st_new.get("cell"), dict) and "enabled" in st_new["cell"]:
-            disp["show_cell"] = bool(st_new["cell"]["enabled"])
-        if isinstance(st_new.get("polyhedra"), dict) and "enabled" in st_new["polyhedra"]:
-            disp["polyhedra"] = bool(st_new["polyhedra"]["enabled"])
-        if isinstance(st_new.get("bonds"), dict) and ("enabled" in st_new["bonds"] or "mode" in st_new["bonds"]):
-            disp["bonds"] = "style" if bool(st_new["bonds"].get("enabled", True)) and str(st_new["bonds"].get("mode", "auto")).lower() != "none" else "none"
-        if isinstance(st_new.get("overlays"), dict) and "legend" in st_new["overlays"]:
-            ov_cfg["legend"] = bool(st_new["overlays"]["legend"])
-        if isinstance(st_new.get("render"), dict) and "samples" in st_new["render"]:
-            ren_cfg["samples"] = int(st_new["render"]["samples"])
-        if isinstance(st_new.get("background"), dict) and "mode" in st_new["background"]:
-            bg_mode = str(st_new["background"]["mode"]).strip().lower()
-            if bg_mode in ("transparent", "dark", "white"):
-                pres["save_bg"] = bg_mode
-    if res["view_changed"] and res["view"] is not None:
-        pres["view"] = res["view"]
-
-    keymap = AtomKeyMap(evaluated.structure)
-    colors = dict(pres["atom_overrides"].get("colors") or {})
-    materials = dict(pres["atom_overrides"].get("materials") or {})
-    styles = dict(pres["atom_overrides"].get("styles") or {})
-    warnings: list[str] = []
-    if sel_skip:
-        warnings.append(f"GUI selection ignored: {sel_skip}.")
-    overrides_changed = False
-    for ov in res["atom_overrides"]:
-        if ov.get("persisted_in_style", False):
-            continue
-        prop = str(ov.get("prop") or "")
-        if prop in ("color", "finish", "style") and ov["indices"]:
-            target = colors if prop == "color" else (materials if prop == "finish" else styles)
-            for key in keymap.keys_for(ov["indices"]):
-                if target.get(key) != ov["value"]:
-                    target[key] = ov["value"]
-                    overrides_changed = True
-            ov["persisted_in_project"] = True
-            continue
-        warnings.append(f"Atom override '{ov['prop']}' for indices {ov['indices']} cannot be stored in a project and was not applied.")
-    pres["atom_overrides"]["colors"] = colors
-    pres["atom_overrides"]["materials"] = materials
-    pres["atom_overrides"]["styles"] = styles
-
-    changed = bool(res["style_changed"] or res["view_changed"] or overrides_changed)
-    if changed:
-        save_project(project_path, project)
-    sync_written = False
-    if bool(args.get("sync_gui", False)):
-        write_live_sync_trigger(project_path)
-        sync_written = True
-    summary: dict[str, Any] = {
-        "ok": True,
-        "changed": res["changed"],
-        "project_path": str(project_path),
-        "project_written": changed,
-        "atom_overrides": res["atom_overrides"],
-        "sync_gui": sync_written,
-    }
-    if warnings:
-        summary["warnings"] = warnings
     return [{"type": "text", "text": json.dumps(summary, separators=(",", ":"))}]
 
 
@@ -813,7 +782,196 @@ def _reject_flag_token(val: str, field: str) -> str:
     return s
 
 
+_WARM_RENDER_LOCK = threading.Lock()
+_WARM_RENDER_WORKER: "_WarmMcpCyclesWorker | None" = None
+
+
+class _WarmMcpCyclesWorker:
+    """Persistent Cycles worker reused across repeated MCP ``atmos_render`` invocations."""
+
+    def __init__(self) -> None:
+        from atmos_studio.core.preview_worker import BlenderPreviewWorker
+
+        self._lock = threading.Lock()
+        self._seq = 0
+        self._worker = BlenderPreviewWorker(
+            on_done=lambda *_a: None,
+            on_error=lambda *_a: None,
+            on_status=None,
+        )
+
+    def render_blocking(
+        self,
+        in_path: Path,
+        out_path: Path,
+        *,
+        style: str | None = None,
+        view: str | None = None,
+        atom_style: str | None = None,
+        bonds: str | None = None,
+        polyhedra: str | None = None,
+        background: str | None = None,
+        resolution: list[int] | tuple[int, int] | None = None,
+        samples: int | None = None,
+    ) -> dict[str, Any]:
+        from atmos_studio.cli import find_blender_executable, resolve_style_path
+        from atmos_studio.convert import convert_file
+        from atmos_studio.core.config import composite_rgba_background
+        from atmos_studio.core.schema import upgrade_legacy_dict, validate_style_dict
+        from atmos_studio.finishes import DEFAULT_FINISH, apply_finish_to_material_dict, normalize_finish_key
+
+        blender_exe = find_blender_executable()
+        raw_style = style or "default"
+        try:
+            style_p = resolve_style_path(raw_style)
+            style_dict = validate_style_dict(
+                upgrade_legacy_dict(json.loads(style_p.read_text(encoding="utf-8")), kind="style")
+            )
+        except FileNotFoundError:
+            fin_key = normalize_finish_key(raw_style)
+            if not fin_key:
+                raise
+            style_p = resolve_style_path("default")
+            style_dict = validate_style_dict(
+                upgrade_legacy_dict(json.loads(style_p.read_text(encoding="utf-8")), kind="style")
+            )
+            if fin_key != DEFAULT_FINISH:
+                style_dict["material"] = apply_finish_to_material_dict(style_dict.get("material"), fin_key)
+        eff_bonds = bonds
+        eff_radius_scale = 1.0
+        if atom_style == "vdw":
+            style_dict.setdefault("elements", {})["radius_mode"] = "vdw"
+            if eff_bonds is None:
+                eff_bonds = "none"
+        elif atom_style == "ball-and-stick":
+            style_dict.get("elements", {}).pop("radius_mode", None)
+            if eff_bonds is None:
+                eff_bonds = "table"
+        elif atom_style == "licorice":
+            style_dict.get("elements", {}).pop("radius_mode", None)
+            eff_radius_scale = 0.45
+            if eff_bonds is None:
+                eff_bonds = "table"
+
+        def_res = (style_dict.get("camera", {}) or {}).get("default_resolution", [1400, 1400])
+        rw, rh = (int(resolution[0]), int(resolution[1])) if resolution else (int(def_res[0]), int(def_res[1]))
+        eff_samples = int(samples) if samples is not None else int((style_dict.get("render", {}) or {}).get("samples", 64))
+
+        with self._lock, tempfile.TemporaryDirectory(prefix="atmos_mcp_warm_") as td_str:
+            td = Path(td_str)
+            self._seq += 1
+            seq = self._seq
+            if in_path.suffix.lower() == ".json":
+                loaded = json.loads(in_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    if not loaded:
+                        raise ValueError(f"Empty JSON trajectory list: {in_path}")
+                    payload_dict = dict(loaded[-1])
+                    struct_json = td / "structure.json"
+                    struct_json.write_text(json.dumps(payload_dict), encoding="utf-8")
+                elif isinstance(loaded, dict):
+                    payload_dict = loaded
+                    struct_json = in_path
+                else:
+                    raise ValueError(f"Unsupported JSON root in {in_path}: {type(loaded).__name__}")
+            else:
+                struct_json = td / "structure.json"
+                payload_dict = convert_file(in_path, struct_json)
+
+            if polyhedra == "auto" or (polyhedra in (None, "style") and bool((style_dict.get("polyhedra") or {}).get("enabled"))):
+                from atmos_studio.viewport3d import find_coordination_polyhedra
+
+                payload_dict["polyhedra"] = find_coordination_polyhedra(
+                    payload_dict.get("symbols", []),
+                    payload_dict.get("positions", []),
+                    style=style_dict,
+                    cell_vecs=payload_dict.get("cell") if payload_dict.get("has_cell") else None,
+                    pbc=payload_dict.get("pbc"),
+                )
+                struct_json = td / "structure.json"
+                struct_json.write_text(json.dumps(payload_dict), encoding="utf-8")
+
+            st_stat = in_path.stat()
+            geom_meta = {
+                "src": str(in_path.resolve()),
+                "mtime_ns": int(st_stat.st_mtime_ns),
+                "size": int(st_stat.st_size),
+                "bonds": eff_bonds,
+                "radius_scale": eff_radius_scale,
+                "polyhedra": polyhedra,
+                "atom_style": atom_style,
+            }
+            geom_key = hashlib.sha256(json.dumps(geom_meta, sort_keys=True).encode("utf-8")).hexdigest()[:24]
+            scene_meta = {
+                "geom_key": geom_key,
+                "style": style_dict,
+                "samples": eff_samples,
+                "background": background,
+                "view": str(view or "iso"),
+                "resolution": [rw, rh],
+            }
+            scene_key = hashlib.sha256(json.dumps(scene_meta, sort_keys=True).encode("utf-8")).hexdigest()[:24]
+
+            style_json = td / "style.json"
+            style_json.write_text(json.dumps(style_dict, indent=2), encoding="utf-8")
+            rc = self._worker.render_final(
+                {
+                    "blender_exe": str(blender_exe),
+                    "seq": seq,
+                    "scene_key": scene_key,
+                    "geom_key": geom_key,
+                    "structure": str(struct_json),
+                    "style": str(style_json),
+                    "view": str(view or "iso"),
+                    "out": str(out_path),
+                    "resolution": [rw, rh],
+                    "samples": eff_samples,
+                    "bonds": eff_bonds,
+                    "radius_scale": eff_radius_scale,
+                    "no_cell": False,
+                }
+            )
+            if rc != 0 or not out_path.is_file():
+                raise RuntimeError(f"Warm Cycles worker failed (exit code {rc}).")
+
+            eff_bg = str(background or (style_dict.get("render", {}) or {}).get("background", "transparent") or "transparent").strip()
+            if eff_bg.lower() != "transparent":
+                from PIL import Image
+
+                with Image.open(out_path) as im_in:
+                    comp = composite_rgba_background(im_in.convert("RGBA"), eff_bg)
+                comp.save(out_path, format="PNG")
+        return {"status": "ok", "image": str(out_path)}
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._worker.stop()
+
+
+def _shutdown_warm_render_worker() -> None:
+    global _WARM_RENDER_WORKER
+    with _WARM_RENDER_LOCK:
+        worker = _WARM_RENDER_WORKER
+        _WARM_RENDER_WORKER = None
+    if worker is not None:
+        try:
+            worker.shutdown()
+        except Exception as exc:
+            _LOG.debug("Warm Cycles worker shutdown failed: %s", exc)
+
+
+def _get_warm_render_worker() -> _WarmMcpCyclesWorker:
+    global _WARM_RENDER_WORKER
+    with _WARM_RENDER_LOCK:
+        if _WARM_RENDER_WORKER is None:
+            _WARM_RENDER_WORKER = _WarmMcpCyclesWorker()
+            atexit.register(_shutdown_warm_render_worker)
+        return _WARM_RENDER_WORKER
+
+
 def _tool_atmos_render(args: dict[str, Any]) -> list[dict[str, Any]]:
+    from atmos_studio.core.project import is_project_path
+
     in_path = _resolve_existing_file(args.get("path"), "path")
     out_raw = str(args.get("out") or "").strip()
     if not out_raw:
@@ -884,12 +1042,31 @@ def _tool_atmos_render(args: dict[str, Any]) -> list[dict[str, Any]]:
         if clean_els:
             cmd += ["--focus-element"] + clean_els
 
+    has_cli_only = any(
+        args.get(k) is not None
+        for k in ("measure", "tilt", "focus_element", "dof_blur", "slice_mode", "slice_depth")
+    )
     t0 = time.perf_counter()
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    if not is_project_path(in_path) and not has_cli_only:
+        worker = _get_warm_render_worker()
+        worker.render_blocking(
+            in_path,
+            out_path,
+            style=args.get("style"),
+            view=args.get("view"),
+            atom_style=args.get("atom_style"),
+            bonds=args.get("bonds"),
+            polyhedra=args.get("polyhedra"),
+            background=args.get("background"),
+            resolution=args.get("resolution"),
+            samples=args.get("samples"),
+        )
+    else:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()[-800:]
+            raise RuntimeError(f"atmos render failed: {err}")
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-    if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()[-800:]
-        raise RuntimeError(f"atmos render failed: {err}")
 
     summary = {"status": "ok", "output": str(out_path), "elapsed_ms": elapsed_ms}
     content: list[dict[str, Any]] = []
@@ -907,6 +1084,7 @@ def _tool_atmos_validate(args: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(raw_paths, list) or not raw_paths:
         raise ValueError("Missing required non-empty array argument 'paths'.")
     kind = str(args.get("kind", "auto") or "auto")
+    strict = bool(args.get("strict", False))
     results: list[dict[str, Any]] = []
     all_ok = True
     for raw in raw_paths:
@@ -917,7 +1095,7 @@ def _tool_atmos_validate(args: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         if kind == "project" or (kind == "auto" and is_project_path(p)):
             try:
-                _project, _src, _frames, warnings = check_project(p)
+                _project, _src, _frames, warnings = check_project(p, strict=strict)
             except (ValueError, OSError) as exc:  # ProjectError is a ValueError
                 all_ok = False
                 results.append({"path": str(p), "ok": False, "error": str(exc)})
@@ -934,6 +1112,298 @@ def _tool_atmos_validate(args: dict[str, Any]) -> list[dict[str, Any]]:
             all_ok = False
             results.append({"path": str(p), "ok": False, "error": str(exc)})
     return [{"type": "text", "text": json.dumps({"ok": all_ok, "results": results}, separators=(",", ":"))}]
+
+
+def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
+    from atmos_studio.convert import export_structure_file, read_structure_frames
+    from atmos_studio.core.edit_journal import (
+        EditOp,
+        apply_edit_op,
+        edit_ops_to_dicts,
+        replay_edit_journal_with_diagnostics,
+    )
+    from atmos_studio.core.edit_proposal import propose_edits
+    from atmos_studio.core.packer import pack_into_structure, pack_new_box
+    from atmos_studio.core.project import (
+        evaluate_project,
+        hill_formula,
+        is_project_path,
+        read_unit_frames,
+        resolve_frame_index,
+        save_project,
+    )
+    from atmos_studio.core.relax_worker import run_quick_relax
+
+    in_path = _resolve_existing_file(args.get("path"), "path")
+    ops_raw = args.get("ops")
+    if not isinstance(ops_raw, list) or not ops_raw:
+        raise ValueError("Missing required non-empty array argument 'ops'.")
+    strict = bool(args.get("strict", False))
+    index = int(args.get("index", -1))
+    out_raw = args.get("out")
+    out_path = Path(str(out_raw)).expanduser().resolve() if out_raw else None
+
+    proj_obj: dict[str, Any] | None = None
+    if is_project_path(in_path):
+        ev = evaluate_project(in_path, verify_hash=strict, strict_style=strict)
+        proj_obj = dict(ev.project)
+        unit_frames = read_unit_frames(ev.source_path, proj_obj["source"].get("type_map"))
+        f_idx = resolve_frame_index(int(proj_obj["source"].get("frame_index", 0)), len(unit_frames))
+        cur = dict(unit_frames[f_idx])
+        if proj_obj.get("edit_journal"):
+            off_layers = frozenset(proj_obj.get("disabled_layers") or ())
+            has_disabled = bool(off_layers) or any(
+                isinstance(o, dict) and o.get("enabled") is False for o in proj_obj["edit_journal"]
+            )
+            cur, _, _ = replay_edit_journal_with_diagnostics(
+                cur,
+                proj_obj["edit_journal"],
+                strict=(not has_disabled),
+                disabled_layers=off_layers,
+            )
+    elif in_path.suffix.lower() == ".json":
+        loaded = json.loads(in_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, list):
+            if not loaded:
+                raise ValueError(f"Empty JSON trajectory list: {in_path}")
+            cur = dict(loaded[index])
+        else:
+            cur = dict(loaded)
+    else:
+        frames = read_structure_frames(in_path)
+        if not frames:
+            raise ValueError(f"No structure frames in {in_path}")
+        cur = dict(frames[index])
+
+    existing_ids: set[str] = {
+        str(op.get("id") or "")
+        for op in ((proj_obj or {}).get("edit_journal") or ())
+        if isinstance(op, dict) and str(op.get("id") or "").strip()
+    }
+
+    def _alloc_edit_id() -> str:
+        n = 1
+        while f"edit_{n}" in existing_ids:
+            n += 1
+        eid = f"edit_{n}"
+        existing_ids.add(eid)
+        return eid
+
+    applied_kinds: list[str] = []
+    new_journal_ops: list[dict[str, Any]] = []
+    for k, raw_op in enumerate(ops_raw):
+        if not isinstance(raw_op, dict) or not str(raw_op.get("kind") or "").strip():
+            raise ValueError(f"ops[{k}] must be an object with 'kind'.")
+        kind = str(raw_op["kind"]).strip().lower()
+        params = dict(raw_op.get("params") or {})
+        if kind == "pack":
+            if proj_obj is not None and out_path is None:
+                raise ValueError(
+                    "'pack' on a .atmos.json project requires 'out' because packing creates new molecules "
+                    "that cannot be stored as an L1 edit_journal op."
+                )
+            comps = params.pop("components", None)
+            if not comps:
+                raise ValueError("pack requires params.components")
+            if cur.get("has_cell") and "box_size" not in params and "density_g_cm3" not in params:
+                cur = pack_into_structure(cur, comps, **params).structure
+            else:
+                cur = pack_new_box(comps, **params).structure
+            applied_kinds.append("pack")
+        elif kind == "relax":
+            backend = str(params.pop("backend", "ase_emt"))
+            rel = run_quick_relax(cur, backend=backend, **params)
+            if rel.op_params is not None:
+                op_params = dict(rel.op_params)
+                if "uid_positions" in op_params and "uids" not in op_params and isinstance(op_params["uid_positions"], dict):
+                    up = op_params.pop("uid_positions")
+                    op_params["uids"] = [int(u) for u in up.keys()]
+                    op_params["positions"] = [list(v) for v in up.values()]
+                op_res = apply_edit_op(cur, EditOp(id=_alloc_edit_id(), kind="set_positions", params=op_params))
+                cur = op_res.structure
+                new_journal_ops.extend(edit_ops_to_dicts([op_res.op]))
+            applied_kinds.append(f"relax:{backend}")
+        else:
+            prop = propose_edits(cur, [{"kind": kind, "params": params}])
+            cur = prop.after
+            rekeyed = [
+                EditOp(id=_alloc_edit_id(), kind=op.kind, params=op.params, layer=op.layer, enabled=op.enabled)
+                for op in prop.ops
+            ]
+            new_journal_ops.extend(edit_ops_to_dicts(rekeyed))
+            applied_kinds.extend(op.kind for op in rekeyed)
+
+    diag = diagnose_structure(cur)
+    if strict and diag.get("status") == "error":
+        raise ValueError(f"Strict edit validation failed: {diag.get('issues')}")
+
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        if out_path.suffix.lower() == ".json":
+            atomic_write_json(out_path, cur)
+        else:
+            export_structure_file(out_path, cur, scope="displayed")
+    elif proj_obj is not None:
+        journal = list(proj_obj.get("edit_journal") or [])
+        journal.extend(new_journal_ops)
+        proj_obj["edit_journal"] = journal
+        save_project(in_path, proj_obj)
+
+    syms = [str(s) for s in cur.get("symbols") or []]
+    summary = {
+        "ok": True,
+        "input": str(in_path),
+        "output": str(out_path) if out_path else None,
+        "ops_applied": applied_kinds,
+        "atom_count": len(syms),
+        "formula": hill_formula(syms),
+        "diagnostics": diag,
+    }
+    return [{"type": "text", "text": json.dumps(summary, separators=(",", ":"))}]
+
+
+def _tool_atmos_analyze(args: dict[str, Any]) -> list[dict[str, Any]]:
+    from atmos_studio.convert import read_structure_frames
+    from atmos_studio.core.analysis import (
+        compute_acna,
+        compute_cn_histogram,
+        compute_displacement,
+        compute_msd,
+        compute_neb_profile,
+        compute_rdf,
+    )
+    from atmos_studio.core.measurements import summarize_structure_geometry
+    from atmos_studio.core.project import evaluate_project, is_project_path
+
+    in_path = _resolve_existing_file(args.get("path"), "path")
+    kind = str(args.get("kind") or "cn").strip().lower()
+    index = int(args.get("index", -1))
+
+    if kind == "work_function":
+        from atmos_studio.core.isosurface import load_volumetric_grid
+        from atmos_studio.core.volumetric_ops import compute_work_function, planar_average
+
+        grid = load_volumetric_grid(in_path)
+        prof = planar_average(grid, axis=str(args.get("axis") or "c"))
+        frames = read_structure_frames(in_path)
+        wf = compute_work_function(prof, structure=frames[index] if frames else None)
+        wf_summary = (
+            f"Φ={wf.work_function_ev:.3f} eV (E_vac={wf.vacuum_level_ev:.3f} eV, E_F={wf.fermi_ev:.3f} eV)"
+            if wf.work_function_ev is not None and wf.fermi_ev is not None
+            else f"E_vac={wf.vacuum_level_ev:.3f} eV"
+        )
+        out = {
+            "ok": True,
+            "kind": "work_function",
+            "vacuum_ev": float(wf.vacuum_level_ev),
+            "fermi_ev": float(wf.fermi_ev) if wf.fermi_ev is not None else None,
+            "work_function_ev": float(wf.work_function_ev) if wf.work_function_ev is not None else None,
+            "summary": wf_summary,
+            **wf.to_dict(),
+        }
+        return [{"type": "text", "text": json.dumps(out, separators=(",", ":"))}]
+
+    if is_project_path(in_path):
+        ev = evaluate_project(in_path)
+        frames = [ev.structure]
+        payload = ev.structure
+    elif in_path.suffix.lower() == ".json":
+        loaded = json.loads(in_path.read_text(encoding="utf-8"))
+        frames = [dict(x) for x in loaded] if isinstance(loaded, list) else [dict(loaded)]
+        payload = frames[index]
+    else:
+        frames = read_structure_frames(in_path)
+        if not frames:
+            raise ValueError(f"No structure frames in {in_path}")
+        for fr in frames:
+            if "energy" not in fr and fr.get("energy_ev") is not None:
+                fr["energy"] = fr["energy_ev"]
+        payload = frames[index]
+
+    if kind == "cn":
+        res = compute_cn_histogram(payload)
+        out = {
+            "ok": True,
+            "kind": "cn",
+            "mean_cn": round(float(res.mean_cn), 4),
+            "bins": list(res.bins),
+            "counts": list(res.counts),
+            "histogram": {str(b): int(c) for b, c in zip(res.bins, res.counts)},
+            "cn": {str(b): int(c) for b, c in zip(res.bins, res.counts)},
+            "summary": res.summary,
+        }
+    elif kind == "rdf":
+        res = compute_rdf(
+            payload if len(frames) == 1 else None,
+            frames=frames if len(frames) > 1 else None,
+            r_max=float(args.get("r_max", 6.0)),
+            n_bins=int(args.get("n_bins", 120)),
+            pair=args.get("pair"),
+        )
+        out = {
+            "ok": True,
+            "kind": "rdf",
+            "periodic": bool(res.periodic),
+            "n_frames": int(res.n_frames),
+            "r": [round(float(x), 4) for x in res.r.tolist()],
+            "g_r": [round(float(x), 4) for x in res.g_r.tolist()],
+            "coord_r": [round(float(x), 4) for x in res.coord_r.tolist()],
+            "summary": res.summary,
+        }
+    elif kind == "acna":
+        res = compute_acna(payload)
+        out = {
+            "ok": True,
+            "kind": "acna",
+            "counts": {res.labels[k]: int(v) for k, v in res.counts.items()},
+            "fractions": {res.labels[k]: round(float(v), 4) for k, v in res.fractions.items()},
+            "summary": res.summary,
+        }
+    elif kind == "msd":
+        res = compute_msd(frames)
+        out = {
+            "ok": True,
+            "kind": "msd",
+            "diffusion_cm2_s": {str(k): float(v) for k, v in res.diffusion_cm2_per_s.items()},
+            "diffusion_cm2_per_s": {str(k): float(v) for k, v in res.diffusion_cm2_per_s.items()},
+            "summary": res.summary,
+        }
+    elif kind == "displacement":
+        ref_raw = args.get("ref_path")
+        ref = read_structure_frames(_resolve_existing_file(ref_raw, "ref_path"))[0] if ref_raw else frames[0]
+        res = compute_displacement(ref, payload)
+        out = {
+            "ok": True,
+            "kind": "displacement",
+            "rmsd": round(float(res.rmsd), 5),
+            "max_disp": round(float(res.max_disp), 5),
+            "mean_disp": round(float(res.mean_disp), 5),
+            "summary": res.summary,
+        }
+    elif kind == "neb":
+        res = compute_neb_profile(frames)
+        out = {
+            "ok": True,
+            "kind": "neb",
+            "forward_barrier_ev": round(float(res.forward_barrier), 5),
+            "reverse_barrier_ev": round(float(res.reverse_barrier), 5),
+            "reaction_energy_ev": round(float(res.reaction_energy), 5),
+            "summary": res.summary,
+        }
+    elif kind == "geometry":
+        syms = [str(s) for s in payload.get("symbols") or []]
+        pos = payload.get("positions") or []
+        cell = payload.get("cell") if payload.get("has_cell") else None
+        out = {
+            "ok": True,
+            "kind": "geometry",
+            "geometry": summarize_structure_geometry(syms, pos, cell),
+            "diagnostics": diagnose_structure(payload),
+            "summary": f"{len(syms)} atoms",
+        }
+    else:
+        raise ValueError(f"Unsupported analysis kind: {kind!r}")
+    return [{"type": "text", "text": json.dumps(out, separators=(",", ":"))}]
 
 
 def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
@@ -989,6 +1459,8 @@ _TOOL_DISPATCH = {
     "atmos_compose": _tool_atmos_compose,
     "atmos_render": _tool_atmos_render,
     "atmos_validate": _tool_atmos_validate,
+    "atmos_edit": _tool_atmos_edit,
+    "atmos_analyze": _tool_atmos_analyze,
 }
 _TOOL_SCHEMAS = {str(t["name"]): t.get("inputSchema", {}) for t in MCP_TOOLS}
 
@@ -1211,7 +1683,7 @@ def main(argv: list[str] | None = None) -> int:
     if any(a in ("-h", "--help") for a in args):
         sys.stderr.write(
             "atmos-mcp: Zero-dependency MCP stdio server for ATMOS Studio.\n"
-            "Tools: atmos_look, atmos_inspect, atmos_patch, atmos_render, atmos_validate.\n"
+            "Tools: atmos_look, atmos_inspect, atmos_patch, atmos_compose, atmos_render, atmos_validate, atmos_edit, atmos_analyze.\n"
             "Connect via MCP client config (run `atmos install-mcp --target print`).\n"
         )
         return 0

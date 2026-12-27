@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+import functools
 import glob
 import hashlib
 import json
@@ -72,33 +73,56 @@ class AiProviderInfo:
     quota_hint: str = ""
 
 
+_CTRL_OR_SPACE_EDGE_RE = re.compile(r"^[\x00-\x20\x7f]+|[\x00-\x20\x7f]+$")
+_CTRL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
 def _ai_keys_file() -> Path:
     return Path.home() / ".atmos" / "ai_keys.json"
 
 
+def _sanitize_provider_key_entry(provider_id: Any, api_key: Any) -> tuple[str, str] | None:
+    if not isinstance(provider_id, str) or not isinstance(api_key, str):
+        return None
+    pid = _CTRL_OR_SPACE_EDGE_RE.sub("", provider_id).lower()
+    if not pid or _CTRL_CHAR_RE.search(pid):
+        return None
+    val = _CTRL_OR_SPACE_EDGE_RE.sub("", api_key)
+    if not val or _CTRL_CHAR_RE.search(val):
+        return None
+    return pid, val
+
+
 def load_saved_ai_keys() -> dict[str, str]:
-    """Load user-saved free-tier API keys from ``~/.atmos/ai_keys.json``."""
+    """Load and sanitize user-saved free-tier API keys from ``~/.atmos/ai_keys.json``."""
     kf = _ai_keys_file()
     if not kf.is_file():
         return {}
     try:
         raw = json.loads(kf.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            return {str(k).strip(): str(v).strip() for k, v in raw.items() if str(v or "").strip()}
-    except Exception:
-        pass
-    return {}
+    except (OSError, UnicodeDecodeError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    clean: dict[str, str] = {}
+    for k, v in raw.items():
+        pair = _sanitize_provider_key_entry(k, v)
+        if pair is not None:
+            clean[pair[0]] = pair[1]
+    return clean
 
 
 def save_ai_key(provider_id: str, api_key: str) -> None:
     """Persist (or remove when blank) a provider's free API key locally under ``~/.atmos``."""
-    pid = str(provider_id or "").strip().lower()
-    if not pid:
+    pid = _CTRL_OR_SPACE_EDGE_RE.sub("", str(provider_id or "")).lower()
+    if not pid or _CTRL_CHAR_RE.search(pid):
         return
     keys = load_saved_ai_keys()
-    val = str(api_key or "").strip()
-    if val:
-        keys[pid] = val
+    raw_val = _CTRL_OR_SPACE_EDGE_RE.sub("", str(api_key or ""))
+    if raw_val:
+        if _CTRL_CHAR_RE.search(raw_val):
+            raise ValueError("API key must not contain control characters.")
+        keys[pid] = raw_val
     else:
         keys.pop(pid, None)
     kf = _ai_keys_file()
@@ -773,6 +797,38 @@ def _strip_cli_prefix(tokens: list[str]) -> list[str]:
     return tokens
 
 
+@functools.lru_cache(maxsize=1)
+def _cli_render_option_groups() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """Derive ``(single_opts, multi_opts, flag_opts)`` directly from ``cli.build_parser()``."""
+    import argparse
+    from atmos_studio.cli import build_parser
+
+    parser = build_parser()
+    sub_actions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    single: set[str] = set()
+    multi: set[str] = set()
+    flags: set[str] = set()
+    if sub_actions:
+        choices = sub_actions[0].choices
+        for sub_name in ("render", "gui"):
+            sub_p = choices.get(sub_name)
+            if sub_p is None:
+                continue
+            for act in sub_p._actions:
+                opts = [o.lower() for o in getattr(act, "option_strings", ()) if o not in ("-h", "--help")]
+                if not opts:
+                    continue
+                if act.nargs == 0:
+                    flags.update(opts)
+                elif act.nargs == "+":
+                    multi.update(opts)
+                elif act.nargs is None and not isinstance(act, argparse._AppendAction):
+                    single.update(opts)
+    single.difference_update({"--orbit", "--replicate", "--boundary", "--plane"})
+    multi.difference_update({"--resolution"})
+    return frozenset(single), frozenset(multi), frozenset(flags)
+
+
 def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
     """Translate an ``atmos ...`` CLI command into Studio GUI action dicts."""
     if isinstance(cmd, (list, tuple)):
@@ -796,27 +852,7 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
             return [{"action": "run_cli_raw", "argv": argv}]
         return []
 
-    single_opts = {
-        "--style", "--atom-style", "--texture", "--palette", "--radius-scale", "--bonds", "--bond-color",
-        "--polyhedra", "--background", "--view", "--crop-z", "--zoom", "--samples",
-        "--out", "-o", "--save-blend", "--light-color", "--light-power", "--light-halo",
-        "--dof-blur", "--dof-fstop", "--vectors", "--vector-source", "--vector-scale",
-        "--vector-color", "--vector-colormap", "--vector-anchor", "--vector-normalization",
-        "--vector-min-norm", "--vector-max-len", "--vector-shaft-radius", "--vector-head-radius",
-        "--vector-head-fraction", "--vector-vmin", "--vector-vmax", "--slice", "--slice-depth",
-        "--z-colormap", "--format", "--type-map", "--lammps-style", "--index", "--blender", "--backend",
-        "--isosurface", "--isovalue", "--iso-alpha", "--iso-pos-color", "--iso-neg-color",
-        "--iso-style", "--iso-source", "--iso-format", "--iso-stride", "--iso-step",
-    }
-    multi_opts = {
-        "--center-element", "--focus-element", "--light-element",
-        "--atom-color", "--atom-material", "--atom-style-override",
-        "--measure", "--tilt", "--caption",
-    }
-    flag_opts = {
-        "--no-cell", "--fit-view", "--no-wrap", "--unwrap", "--raw-rgba", "--legend", "--depth-fog", "--z-depth-fade",
-        "--iso-dual", "--no-iso-dual", "--iso-normalize-volume", "--no-iso-normalize-volume",
-    }
+    single_opts, multi_opts, flag_opts = _cli_render_option_groups()
 
     pos_args: list[str] = []
     parsed_single: dict[str, str] = {}
@@ -1766,7 +1802,25 @@ def _run_cancellable_subprocess(
 def _redact_err(msg: str) -> str:
     from atmos_studio.core.config import _sanitize_report_text
 
-    return _sanitize_report_text(msg)
+    out = _sanitize_report_text(msg)
+    out = re.sub(r"AIza[0-9A-Za-z_\-]{6,}", "[REDACTED_KEY]", out)
+    out = re.sub(r"sk-[0-9A-Za-z_\-]{6,}", "[REDACTED_KEY]", out)
+    out = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._\-]{8,}", r"\1[REDACTED_KEY]", out)
+    secrets: list[str] = []
+    for env_k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        val = os.environ.get(env_k, "").strip()
+        if len(val) >= 6:
+            secrets.append(val)
+    try:
+        for val in load_saved_ai_keys().values():
+            if len(val) >= 6:
+                secrets.append(val)
+    except Exception:
+        pass
+    for sec in secrets:
+        if sec in out:
+            out = out.replace(sec, "[REDACTED_KEY]")
+    return out
 
 
 def run_agent_turn(
@@ -1986,17 +2040,34 @@ def run_agent_turn(
                     pass
 
         if provider.id == "claude":
-            cmd = [exe, "-p"]
-            if eff_model and eff_model != "auto":
-                cmd.extend(["--model", eff_model])
-            proc, was_cancelled = _run_cancellable_subprocess(
-                cmd,
-                prompt=prompt,
-                cwd=work_dir,
-                timeout_s=timeout_s,
-                env=env,
-                cancel_event=cancel_event,
-            )
+            with tempfile.TemporaryDirectory(prefix="atmos_claude_") as claude_tmp:
+                has_img = bool(image_path and Path(image_path).is_file())
+                claude_prompt = prompt
+                if has_img:
+                    src_img = Path(image_path).resolve()
+                    staged_img = Path(claude_tmp) / src_img.name
+                    shutil.copy2(src_img, staged_img)
+                    if str(image_path) in claude_prompt:
+                        claude_prompt = claude_prompt.replace(str(image_path), staged_img.name)
+                    if str(src_img) in claude_prompt:
+                        claude_prompt = claude_prompt.replace(str(src_img), staged_img.name)
+                    cmd = [exe, "-p", "--no-session-persistence", "--tools", "Read"]
+                else:
+                    cmd = [exe, "-p", "--no-session-persistence", "--tools", ""]
+                if eff_model and eff_model != "auto":
+                    cmd.extend(["--model", eff_model])
+                run_res = _run_cancellable_subprocess(
+                    cmd,
+                    prompt=claude_prompt,
+                    cwd=claude_tmp,
+                    timeout_s=timeout_s,
+                    env=env,
+                    cancel_event=cancel_event,
+                )
+                if isinstance(run_res, tuple):
+                    proc, was_cancelled = run_res
+                else:
+                    proc, was_cancelled = run_res, False
             if was_cancelled or (cancel_event is not None and cancel_event.is_set()):
                 return "", [], "Cancelled by user."
             combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()

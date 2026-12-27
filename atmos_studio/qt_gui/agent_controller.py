@@ -1547,6 +1547,30 @@ class AgentControllerMixin:
         cancel_ev = threading.Event()
         self._ai_cancel_event = cancel_ev
         self._ai_busy = True
+        self._ai_active_tab_seq = seq
+        active_sess = self._active_session() if hasattr(self, "_active_session") else None
+        job_doc_id = active_sess.doc_id if active_sess is not None else ""
+        job_token = active_sess.agent_state.session_token if active_sess is not None else ""
+        if active_sess is not None:
+            active_sess.agent_state.ai_busy = True
+            active_sess.agent_state.active_seq = seq
+            active_sess.agent_state.cancel_event = cancel_ev
+        bindings = getattr(self, "_ai_job_bindings", None)
+        if not isinstance(bindings, dict):
+            bindings = {}
+            self._ai_job_bindings = bindings
+        bindings[seq] = {
+            "doc_id": job_doc_id,
+            "session_token": job_token,
+            "cancel_event": cancel_ev,
+            "user_msg": self._pending_ai_user_msg,
+            "proposal_only": bool(_proposal_only),
+            "director_round": int(self._director_round),
+            "req_struct_rev": (int(active_sess.struct_revision) if active_sess is not None else int(self._structure_version)),
+            "req_state_rev": int(getattr(self, "_scene_state_rev", 0)),
+            "req_selected_atoms": set(req_sel),
+            "req_input": self.entry_input.text().strip(),
+        }
         self.btn_ai_send.setEnabled(False)
         self.btn_ai_send.setText(f"R{self._director_round}..." if self._director_active else "...")
         self.btn_ai_stop.show()
@@ -1594,11 +1618,29 @@ class AgentControllerMixin:
     def _on_ai_stop_clicked(self) -> None:
         if not self._ai_busy:
             return
-        if self._ai_cancel_event is not None:
-            self._ai_cancel_event.set()
-        self._ai_cancel_event = None
+        active_sess = self._active_session() if hasattr(self, "_active_session") else None
+        stop_seq = int(
+            getattr(self, "_ai_active_tab_seq", 0)
+            or (active_sess.agent_state.active_seq if active_sess is not None else 0)
+            or self._ai_req_seq
+        )
+        bindings = getattr(self, "_ai_job_bindings", None)
+        stopped_binding = bindings.get(stop_seq) if isinstance(bindings, dict) else None
+        ev_to_set = (
+            self._ai_cancel_event
+            or (stopped_binding.get("cancel_event") if isinstance(stopped_binding, dict) else None)
+            or (active_sess.agent_state.cancel_event if active_sess is not None else None)
+        )
+        if ev_to_set is not None:
+            ev_to_set.set()
         self._ai_req_seq += 1
+        self._ai_cancel_event = None
+        self._ai_active_tab_seq = 0
         self._ai_busy = False
+        if active_sess is not None:
+            active_sess.agent_state.ai_busy = False
+            active_sess.agent_state.active_seq = 0
+            active_sess.agent_state.cancel_event = None
         had_partial = self._director_active and self._director_applied_total > 0
         self._director_active = False
         self._pending_post_ai_compose = []
@@ -1649,12 +1691,76 @@ class AgentControllerMixin:
             self.btn_ai_keep_turn.hide()
 
     def _on_ai_response_done(self, seq: int, reply: str, actions_obj: Any, err: str) -> None:
-        if seq != self._ai_req_seq:
-            return
-        if self._ai_cancel_event is not None and self._ai_cancel_event.is_set():
-            return
+        bindings = getattr(self, "_ai_job_bindings", None)
+        binding = bindings.pop(seq, None) if isinstance(bindings, dict) else None
+        cur_sess = self._active_session() if hasattr(self, "_active_session") else None
+        cur_doc_id = cur_sess.doc_id if cur_sess is not None else ""
+        cur_token = cur_sess.agent_state.session_token if cur_sess is not None else ""
+        if binding is not None:
+            if binding["cancel_event"].is_set():
+                for s in getattr(self, "_doc_sessions", ()) or ():
+                    if s.doc_id == binding["doc_id"] and s.agent_state.session_token == binding["session_token"]:
+                        s.agent_state.ai_busy = False
+                        s.agent_state.active_seq = 0
+                        s.agent_state.cancel_event = None
+                        break
+                return
+            if binding["doc_id"] != cur_doc_id or binding["session_token"] != cur_token:
+                owner = next(
+                    (
+                        s
+                        for s in (getattr(self, "_doc_sessions", ()) or ())
+                        if s.doc_id == binding["doc_id"] and s.agent_state.session_token == binding["session_token"]
+                    ),
+                    None,
+                )
+                if owner is not None:
+                    st = owner.agent_state
+                    st.ai_busy = False
+                    st.active_seq = 0
+                    st.cancel_event = None
+                    st.director_active = False
+                    if err:
+                        st.pending_chat_lines.append(f"[Error] {err}")
+                    else:
+                        u_msg = str(binding.get("user_msg") or "")
+                        if u_msg:
+                            st.chat_history.append(("user", u_msg))
+                        st.chat_history.append(("assistant", reply))
+                        if len(st.chat_history) > 12:
+                            st.chat_history = st.chat_history[-12:]
+                        raw_bg = actions_obj if isinstance(actions_obj, list) else []
+                        parsed_bg = parse_director_actions(raw_bg)
+                        done_bg = str(parsed_bg.get("done_summary") or "").strip()
+                        done_tag_bg = f"\n[Verified: {done_bg}]" if done_bg else ""
+                        bg_note = (
+                            "\n[Background reply arrived while viewing another tab; scene left unchanged]"
+                            if (parsed_bg["exec_actions"] or parsed_bg["edit_ops"])
+                            else ""
+                        )
+                        if not binding.get("proposal_only"):
+                            st.pending_chat_lines.append(f"Agent: {reply}{done_tag_bg}{bg_note}")
+                        if parsed_bg["proposal_card"] is not None:
+                            st.proposal_card = copy.deepcopy(parsed_bg["proposal_card"])
+                return
+            tab_seq = int(
+                getattr(self, "_ai_active_tab_seq", 0)
+                or (cur_sess.agent_state.active_seq if cur_sess is not None else 0)
+            )
+            if tab_seq and seq != tab_seq:
+                return
+        else:
+            if seq != self._ai_req_seq:
+                return
+            if self._ai_cancel_event is not None and self._ai_cancel_event.is_set():
+                return
         self._ai_cancel_event = None
+        self._ai_active_tab_seq = 0
         self._ai_busy = False
+        if cur_sess is not None:
+            cur_sess.agent_state.ai_busy = False
+            cur_sess.agent_state.active_seq = 0
+            cur_sess.agent_state.cancel_event = None
         self.btn_ai_send.setEnabled(True)
         self.btn_ai_send.setText("Send")
         self.btn_ai_stop.hide()
@@ -1767,14 +1873,27 @@ class AgentControllerMixin:
                 self._flash_status("AI returned no card — showing local Guide cards", 2400)
             return
 
-        user_msg = getattr(self, "_pending_ai_user_msg", "")
+        if binding is not None:
+            user_msg = str(binding.get("user_msg") or "")
+            req_struct_rev = int(binding.get("req_struct_rev", 0))
+            cur_struct_rev = int(cur_sess.struct_revision) if cur_sess is not None else int(self._structure_version)
+            req_input = str(binding.get("req_input") or "")
+            req_state_rev = int(binding.get("req_state_rev", 0))
+            req_sel_atoms = set(binding.get("req_selected_atoms") or set())
+        else:
+            user_msg = getattr(self, "_pending_ai_user_msg", "")
+            req_struct_rev = int(self._ai_req_struct_ver)
+            cur_struct_rev = int(self._structure_version)
+            req_input = self._ai_req_input
+            req_state_rev = int(getattr(self, "_ai_req_state_rev", 0))
+            req_sel_atoms = set(getattr(self, "_ai_req_selected_atoms", set()))
         stale_struct = (
-            int(self._structure_version) != int(self._ai_req_struct_ver)
-            or self.entry_input.text().strip() != self._ai_req_input
+            cur_struct_rev != req_struct_rev
+            or self.entry_input.text().strip() != req_input
         )
         concurrent_edit = (
             not stale_struct
-            and int(getattr(self, "_scene_state_rev", 0)) != int(getattr(self, "_ai_req_state_rev", 0))
+            and int(getattr(self, "_scene_state_rev", 0)) != req_state_rev
         )
 
         # Split staging (toggle on, or the user explored while waiting): propose on the right, never overwrite the left
@@ -1830,7 +1949,7 @@ class AgentControllerMixin:
             will_continue = False
         else:
             before_snap = self._director_before_snap if self._director_before_snap is not None else self._capture_undo_state()
-            self._ai_active_selected_atoms = set(getattr(self, "_ai_req_selected_atoms", set()))
+            self._ai_active_selected_atoms = set(req_sel_atoms)
             try:
                 # Defer undo snapshot & heavy Blender preview until final round so entire Director run is 1 Undo step!
                 applied = self.apply_ai_actions(

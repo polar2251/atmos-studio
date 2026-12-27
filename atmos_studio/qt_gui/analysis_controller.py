@@ -280,6 +280,19 @@ class AnalysisControllerMixin:
                 other_tabs.append((idx, session.display_name()))
         panel.set_compare_targets(other_tabs)
         panel.set_context_state(has_structure=unit is not None, n_frames=n_frames, has_neb_energies=has_neb)
+        self._sync_analysis_playhead(cur_idx)
+
+    def _sync_analysis_playhead(self, frame_idx: int | None = None) -> None:
+        """Keep the 2D plot playhead cursor synced with the active 3D trajectory frame."""
+        idx = int(getattr(self, "_trajectory_index", 0)) if frame_idx is None else int(frame_idx)
+        drawer = getattr(self, "data_drawer", None)
+        if drawer is not None:
+            pw = getattr(drawer, "plot_widget", None)
+            if pw is not None and hasattr(pw, "set_playhead_frame"):
+                pw.set_playhead_frame(idx)
+        for pwin in getattr(self, "_plot_windows", ()) or ():
+            if hasattr(pwin, "set_playhead_frame"):
+                pwin.set_playhead_frame(idx)
 
     def _set_analysis_status(self, text: str, *, warn: bool = False) -> None:
         if self.analysis_panel is not None:
@@ -314,6 +327,7 @@ class AnalysisControllerMixin:
         drawer = getattr(self, "data_drawer", None)
         if drawer is not None and hasattr(drawer, "set_plot"):
             drawer.set_plot(spec, open_drawer=(open_drawer and not pop_out))
+        self._sync_analysis_playhead(int(ctx["frame_index"]))
         if pop_out:
             self.open_plot_in_window(spec, reuse_live=True)
 
@@ -342,6 +356,7 @@ class AnalysisControllerMixin:
             live: PlotWindow | None = getattr(self, "_live_plot_window", None)
             if live is not None and live in windows:
                 live.set_plot(target_spec)
+                live.set_playhead_frame(int(getattr(self, "_trajectory_index", 0)))
                 live.setWindowState(
                     (live.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive
                 )
@@ -351,6 +366,7 @@ class AnalysisControllerMixin:
                 return live
 
         win = PlotWindow(target_spec, parent=None)
+        win.set_playhead_frame(int(getattr(self, "_trajectory_index", 0)))
         win.atoms_brushed.connect(lambda atoms, w=win: self._on_plot_atoms_brushed(atoms, spec=w.plot_widget.spec))
         win.frame_clicked.connect(lambda idx, w=win: self._on_detached_frame_activated(idx, spec=w.plot_widget.spec))
         win.export_requested.connect(lambda fmt, w=win: self._export_plot_widget(w.plot_widget, fmt))

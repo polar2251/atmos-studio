@@ -229,7 +229,7 @@ class TestCoreModules(unittest.TestCase):
             self.assertEqual(acts, [])
             self.assertEqual(err, "")
             cmd_used = m_run.call_args.args[0]
-            self.assertEqual(cmd_used[1:], ["-p", "--model", "sonnet"])
+            self.assertEqual(cmd_used[1:], ["-p", "--no-session-persistence", "--tools", "", "--model", "sonnet"])
             self.assertEqual(m_run.call_args.kwargs.get("input"), "Test prompt")
 
     def test_translate_cli_to_actions_and_unified_response(self) -> None:
