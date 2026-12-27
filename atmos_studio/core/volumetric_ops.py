@@ -728,12 +728,22 @@ def combine_volumetric_grids(
         raise ValueError(f"weights must be finite, got {ws}")
     ref = gs[0]
     norm0 = bool(ref.volume_normalized)
+    ref_scaling = ref.unit_scaling()
     base = np.asarray(ref.get_data(channel, normalize_volume=norm0), dtype=np.float64)
     ref_cell = np.asarray(ref.cell, dtype=np.float64)
     ref_origin = np.asarray(ref.origin, dtype=np.float64).reshape(3)
     total = ws[0] * base
     for i, g in enumerate(gs[1:], start=2):
-        arr = np.asarray(g.get_data(channel, normalize_volume=norm0), dtype=np.float64)
+        g_scaling = g.unit_scaling()
+        if ref_scaling != g_scaling and "potential_or_scalar" not in (ref_scaling, g_scaling):
+            # Convert both physical charge densities through e/A^3 so CHGCAR <-> Gaussian .cube arithmetic stays exact
+            arr_ang = np.asarray(g.get_data(channel, normalize_volume=True), dtype=np.float64)
+            if ref_scaling == "bohr_density":
+                arr = arr_ang if norm0 else (arr_ang * (BOHR_TO_ANGSTROM ** 3))
+            else:
+                arr = arr_ang if norm0 else (arr_ang * float(g.cell_volume))
+        else:
+            arr = np.asarray(g.get_data(channel, normalize_volume=norm0), dtype=np.float64)
         if arr.shape != base.shape:
             raise ValueError(f"Grid {i} shape {tuple(arr.shape)} does not match Grid 1 {tuple(base.shape)}")
         diff = float(np.max(np.abs(np.asarray(g.cell, dtype=np.float64) - ref_cell)))
@@ -762,6 +772,8 @@ def combine_volumetric_grids(
             "combined_from": [str(g.source_path) for g in gs],
             "weights": ws,
             "channel": (str(channel).strip() if channel else "") or ref.default_channel,
+            "unit_scaling": ref_scaling,
+            "atmos_meta": bool(ref.metadata.get("atmos_meta", ref.format != "cube")),
         },
     )
 
@@ -859,7 +871,24 @@ def write_volumetric_grid(
         if nz % 6 == 0:
             body = _format_block(data.reshape(-1), 6, " %.10E")
         else:
-            body = "\n".join(_format_block(row, 6, " %.10E") for row in data.reshape(nx * ny, nz))
+            rows_2d = data.reshape(nx * ny, nz)
+            n_full6 = nz // 6
+            buf_full = io.StringIO()
+            if n_full6:
+                np.savetxt(buf_full, rows_2d[:, : n_full6 * 6].reshape(nx * ny * n_full6, 6), fmt=" %.10E", delimiter="")
+            full_lines = buf_full.getvalue().splitlines()
+            buf_rem = io.StringIO()
+            np.savetxt(buf_rem, rows_2d[:, n_full6 * 6 :], fmt=" %.10E", delimiter="")
+            rem_lines = buf_rem.getvalue().splitlines()
+            if n_full6:
+                interleaved: list[str] = []
+                for r_i in range(nx * ny):
+                    base_i = r_i * n_full6
+                    interleaved.extend(full_lines[base_i : base_i + n_full6])
+                    interleaved.append(rem_lines[r_i])
+                body = "\n".join(interleaved)
+            else:
+                body = "\n".join(rem_lines)
         out.write_text("\n".join(lines) + "\n" + body + "\n", encoding="utf-8")
         return out
 
@@ -868,7 +897,13 @@ def write_volumetric_grid(
     if not symbols:
         raise ValueError("VASP volumetric files need at least one atom (POSCAR species line)")
     if norm_fmt in ("chgcar", "aeccar"):
-        data = np.asarray(grid.get_data(ch, normalize_volume=False), dtype=np.float64)
+        g_scaling = grid.unit_scaling()
+        if g_scaling == "bohr_density":
+            if grid.cell_volume <= 1e-12:
+                raise ValueError(f"Cannot convert density grid to {norm_fmt.upper()} with singular cell volume {grid.cell_volume}.")
+            data = np.asarray(grid.get_data(ch, normalize_volume=True), dtype=np.float64) * float(grid.cell_volume)
+        else:
+            data = np.asarray(grid.get_data(ch, normalize_volume=False), dtype=np.float64)
     else:
         data = np.asarray(grid.get_data(ch), dtype=np.float64)
     if not np.all(np.isfinite(data)):

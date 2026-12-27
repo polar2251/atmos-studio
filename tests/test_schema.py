@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -44,15 +43,17 @@ class TestSchemaV1Freeze(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "import importlib.util, sys\n"
-                f"spec = importlib.util.spec_from_file_location('schema_isolated', {str(schema_py)!r})\n"
-                "mod = importlib.util.module_from_spec(spec)\n"
-                "spec.loader.exec_module(mod)\n"
-                "banned = ('tkinter', 'PySide6', 'OpenGL', 'ase', 'numpy', 'PIL', 'jsonschema')\n"
-                "for prefix in banned:\n"
-                "    assert not any(m == prefix or m.startswith(prefix + '.') for m in sys.modules), prefix\n"
-                "assert mod.SCHEMA_VERSION == '1.0'\n"
-                "print('SCHEMA_DIRECT_ISOLATION_OK')\n",
+                (
+                    "import importlib.util, sys\n"
+                    f"spec = importlib.util.spec_from_file_location('schema_isolated', {str(schema_py)!r})\n"
+                    "mod = importlib.util.module_from_spec(spec)\n"
+                    "spec.loader.exec_module(mod)\n"
+                    "banned = ('tkinter', 'PySide6', 'OpenGL', 'ase', 'numpy', 'PIL', 'jsonschema')\n"
+                    "for prefix in banned:\n"
+                    "    assert not any(m == prefix or m.startswith(prefix + '.') for m in sys.modules), prefix\n"
+                    "assert mod.SCHEMA_VERSION == '1.0'\n"
+                    "print('SCHEMA_DIRECT_ISOLATION_OK')\n"
+                ),
             ],
             cwd=str(self.REPO_ROOT),
             capture_output=True,
@@ -66,12 +67,14 @@ class TestSchemaV1Freeze(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "import sys, atmos_studio.core.schema as s\n"
-                "banned = ('tkinter', 'PySide6', 'OpenGL', 'atmos_studio.qt_gui', 'atmos_studio.gui', 'ase', 'jsonschema')\n"
-                "for prefix in banned:\n"
-                "    assert not any(m == prefix or m.startswith(prefix + '.') for m in sys.modules), prefix\n"
-                "assert s.SCHEMA_VERSION == '1.0'\n"
-                "print('SCHEMA_PKG_ISOLATION_OK')\n",
+                (
+                    "import sys, atmos_studio.core.schema as s\n"
+                    "banned = ('tkinter', 'PySide6', 'OpenGL', 'atmos_studio.qt_gui', 'atmos_studio.gui', 'ase', 'jsonschema')\n"
+                    "for prefix in banned:\n"
+                    "    assert not any(m == prefix or m.startswith(prefix + '.') for m in sys.modules), prefix\n"
+                    "assert s.SCHEMA_VERSION == '1.0'\n"
+                    "print('SCHEMA_PKG_ISOLATION_OK')\n"
+                ),
             ],
             cwd=str(self.REPO_ROOT),
             capture_output=True,
@@ -101,25 +104,15 @@ class TestSchemaV1Freeze(unittest.TestCase):
         self.assertIn('"schemas/*.json"', pyproject_txt)
 
     def test_all_bundled_presets_and_specimens_pass_strict(self) -> None:
-        root_styles = sorted((self.REPO_ROOT / "styles").glob("*.json"))
         pkg_styles = sorted((self.REPO_ROOT / "atmos_studio" / "styles").glob("*.json"))
         spec_styles = sorted((self.REPO_ROOT / "examples" / "dilab_specimens").glob("*/*.style.json"))
         spec_views = sorted((self.REPO_ROOT / "examples" / "dilab_specimens").glob("*/*.view.json"))
 
-        self.assertEqual(len(root_styles), 4)
         self.assertEqual(len(pkg_styles), 4)
         self.assertEqual(len(spec_styles), 5)
         self.assertEqual(len(spec_views), 5)
 
-        for p1, p2 in zip(root_styles, pkg_styles):
-            self.assertEqual(p1.name, p2.name)
-            self.assertEqual(
-                hashlib.sha256(p1.read_bytes()).digest(),
-                hashlib.sha256(p2.read_bytes()).digest(),
-                msg=f"{p1} and {p2} drifted out of byte-identical sync",
-            )
-
-        for path in root_styles + pkg_styles + spec_styles + spec_views:
+        for path in pkg_styles + spec_styles + spec_views:
             validated = validate_file(path, kind="auto", upgrade=False)
             self.assertEqual(validated["schema_version"], "1.0", msg=f"Missing v1.0 in {path}")
 
@@ -136,14 +129,16 @@ class TestSchemaV1Freeze(unittest.TestCase):
                 [
                     sys.executable,
                     "-c",
-                    "import importlib.util, sys\n"
-                    f"sys.path = [{str(Path(tmp))!r}] + [p for p in sys.path if 'Atmos' not in p]\n"
-                    f"spec = importlib.util.spec_from_file_location('addon_schema', {str(bundle / 'schema.py')!r})\n"
-                    "schema = importlib.util.module_from_spec(spec)\n"
-                    "spec.loader.exec_module(schema)\n"
-                    "st = schema.validate_style_dict(schema.upgrade_legacy_dict({'bonds': {'radius': 0.12}}))\n"
-                    "assert st['schema_version'] == '1.0'\n"
-                    "print('ADDON_SCHEMA_OK')\n",
+                    (
+                        "import importlib.util, sys\n"
+                        f"sys.path = [{str(Path(tmp))!r}] + [p for p in sys.path if 'Atmos' not in p]\n"
+                        f"spec = importlib.util.spec_from_file_location('addon_schema', {str(bundle / 'schema.py')!r})\n"
+                        "schema = importlib.util.module_from_spec(spec)\n"
+                        "spec.loader.exec_module(schema)\n"
+                        "st = schema.validate_style_dict(schema.upgrade_legacy_dict({'bonds': {'radius': 0.12}}))\n"
+                        "assert st['schema_version'] == '1.0'\n"
+                        "print('ADDON_SCHEMA_OK')\n"
+                    ),
                 ],
                 cwd=tmp,
                 capture_output=True,
@@ -496,7 +491,6 @@ class TestSchemaV1Freeze(unittest.TestCase):
                 "atmos_studio.cli",
                 "validate",
                 "--strict",
-                "styles/*.json",
                 "atmos_studio/styles/*.json",
                 "examples/dilab_specimens/*/*.style.json",
                 "examples/dilab_specimens/*/*.view.json",
@@ -506,7 +500,7 @@ class TestSchemaV1Freeze(unittest.TestCase):
             text=True,
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
-        self.assertEqual(len([ln for ln in proc.stdout.splitlines() if ln.startswith("OK: ")]), 18)
+        self.assertEqual(len([ln for ln in proc.stdout.splitlines() if ln.startswith("OK: ")]), 14)
 
     def test_scene_builder_direct_and_meipass_isolation_against_stale_addon(self) -> None:
         scene_script = self.REPO_ROOT / "atmos_studio" / "scene_builder.py"
@@ -531,10 +525,12 @@ class TestSchemaV1Freeze(unittest.TestCase):
                     sys.executable,
                     "-I",
                     "-c",
-                    "import runpy, sys\n"
-                    f"sys.path = [{str(stub_root)!r}] + [p for p in sys.path if 'Atmos' not in p]\n"
-                    f"sys.argv = [{str(scene_script)!r}, '--', '--preview-server']\n"
-                    f"runpy.run_path({str(scene_script)!r}, run_name='__main__')\n",
+                    (
+                        "import runpy, sys\n"
+                        f"sys.path = [{str(stub_root)!r}] + [p for p in sys.path if 'Atmos' not in p]\n"
+                        f"sys.argv = [{str(scene_script)!r}, '--', '--preview-server']\n"
+                        f"runpy.run_path({str(scene_script)!r}, run_name='__main__')\n"
+                    ),
                 ],
                 input='{"action": "quit"}\n',
                 cwd=tmp,
@@ -572,11 +568,13 @@ class TestSchemaV1Freeze(unittest.TestCase):
                     sys.executable,
                     "-I",
                     "-c",
-                    "import runpy, sys\n"
-                    f"sys._MEIPASS = {str(meipass)!r}\n"
-                    f"sys.path = [{str(stub_root)!r}] + [p for p in sys.path if 'Atmos' not in p]\n"
-                    f"sys.argv = [{str(sim_scene)!r}, '--', '--preview-server']\n"
-                    f"runpy.run_path({str(sim_scene)!r}, run_name='__main__')\n",
+                    (
+                        "import runpy, sys\n"
+                        f"sys._MEIPASS = {str(meipass)!r}\n"
+                        f"sys.path = [{str(stub_root)!r}] + [p for p in sys.path if 'Atmos' not in p]\n"
+                        f"sys.argv = [{str(sim_scene)!r}, '--', '--preview-server']\n"
+                        f"runpy.run_path({str(sim_scene)!r}, run_name='__main__')\n"
+                    ),
                 ],
                 input='{"action": "quit"}\n',
                 cwd=tmp,
@@ -667,9 +665,11 @@ class TestSchemaV1Freeze(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "import atmos_studio.viewport3d as vp\n"
-                "assert hasattr(vp, 'compute_cell_parameters')\n"
-                "print('VP_FIRST_OK')\n",
+                (
+                    "import atmos_studio.viewport3d as vp\n"
+                    "assert hasattr(vp, 'compute_cell_parameters')\n"
+                    "print('VP_FIRST_OK')\n"
+                ),
             ],
             cwd=str(self.REPO_ROOT),
             capture_output=True,
@@ -683,13 +683,15 @@ class TestSchemaV1Freeze(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "import sys, atmos_studio.core\n"
-                "banned = ('atmos_studio.viewport3d', 'atmos_studio.scene_builder', 'atmos_studio.convert', 'atmos_studio.cli')\n"
-                "for prefix in banned:\n"
-                "    assert not any(m == prefix or m.startswith(prefix + '.') for m in sys.modules), prefix\n"
-                "import atmos_studio.viewport3d as vp\n"
-                "assert hasattr(vp, 'ViewportScene')\n"
-                "print('CORE_THEN_VP_OK')\n",
+                (
+                    "import sys, atmos_studio.core\n"
+                    "banned = ('atmos_studio.viewport3d', 'atmos_studio.scene_builder', 'atmos_studio.convert', 'atmos_studio.cli')\n"
+                    "for prefix in banned:\n"
+                    "    assert not any(m == prefix or m.startswith(prefix + '.') for m in sys.modules), prefix\n"
+                    "import atmos_studio.viewport3d as vp\n"
+                    "assert hasattr(vp, 'ViewportScene')\n"
+                    "print('CORE_THEN_VP_OK')\n"
+                ),
             ],
             cwd=str(self.REPO_ROOT),
             capture_output=True,
@@ -720,6 +722,40 @@ class TestSchemaV1Freeze(unittest.TestCase):
         )
         self.assertEqual(proc_styles.returncode, 0, msg=proc_styles.stdout + proc_styles.stderr)
         self.assertIn("default", proc_styles.stdout)
+
+    def test_packaging_uses_atmos_studio_ssot_without_root_mirrors(self) -> None:
+        pyproject_txt = (self.REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        for pattern in ('"styles/*.json"', '"schemas/*.json"', '"addon/atmos_studio/*.py"', '"skills/*/*.md"'):
+            self.assertIn(pattern, pyproject_txt)
+
+        manifest_lines = [
+            ln.strip()
+            for ln in (self.REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        manifest_text = "\n".join(manifest_lines)
+        for required in ("atmos_studio/styles", "atmos_studio/addon", "atmos_studio/skills"):
+            self.assertIn(required, manifest_text)
+        for ln in manifest_lines:
+            self.assertFalse(ln.startswith(("recursive-include styles", "recursive-include addon", "include styles/", "include addon/")), ln)
+
+        pkg = self.REPO_ROOT / "atmos_studio"
+        entries = _standalone_add_data_entries(pkg, self.REPO_ROOT, sep="::")
+        pairs = [e.split("::", 1) for e in entries]
+        dsts = {dst for _src, dst in pairs}
+        for required_dst in ("atmos_studio/styles", "atmos_studio/addon/atmos_studio", "atmos_studio/skills"):
+            self.assertIn(required_dst, dsts)
+        root_styles_dir = (self.REPO_ROOT / "styles").resolve()
+        root_addon_dir = (self.REPO_ROOT / "addon").resolve()
+        for src_s, dst in pairs:
+            if dst.startswith("atmos_studio/"):
+                src_p = Path(src_s).resolve()
+                self.assertTrue(
+                    src_p.is_relative_to(pkg.resolve()),
+                    msg=f"Standalone data entry {src_s} -> {dst} must come from atmos_studio/",
+                )
+                self.assertFalse(src_p.is_relative_to(root_styles_dir))
+                self.assertFalse(src_p.is_relative_to(root_addon_dir))
 
 
 if __name__ == "__main__":

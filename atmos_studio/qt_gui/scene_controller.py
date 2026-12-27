@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, OrderedDict
+from collections.abc import Sequence
 import copy
 import json
 import math
@@ -11,9 +12,10 @@ import sys
 import threading
 import time
 from typing import Any
+import uuid
 
 import numpy as np
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QFileSystemWatcher, QPoint, Qt, QTimer
 from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (
     QApplication,
@@ -25,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from atmos_studio.cli import package_dir, resolve_style_path
-from atmos_studio.convert import remap_atom_values_by_uid, structure_uids, uid_index_mapper
+from atmos_studio.convert import parse_type_map, remap_atom_values_by_uid, structure_uids, transform_neutral_dict, uid_index_mapper
 from atmos_studio.core.crystallography import normalize_lattice_planes
 from atmos_studio.core.color_by import (
     available_color_by_columns,
@@ -39,6 +41,7 @@ from atmos_studio.core.color_by import (
 )
 from atmos_studio.core.edit_journal import compact_formula
 from atmos_studio.core.edit_tools import EDIT_TOOLS, display_indices_for_uids
+from atmos_studio.core.frame_store import _ATOMIC_SYMBOLS, _detect_format, FrameStore
 from atmos_studio.core.pipeline import evaluate_pipeline_frames, pipeline_from_dicts, pipeline_to_dicts
 from atmos_studio.core.project import is_project_path
 from atmos_studio.core.topology import BondRules
@@ -81,7 +84,7 @@ from atmos_studio.finishes import (
     identify_finish_from_material,
     normalize_finish_key,
 )
-from atmos_studio.qt_gui.gl_viewport import VIEWPORT_TOOLS
+from atmos_studio.qt_gui.gl_viewport import is_headless_qpa, VIEWPORT_TOOLS
 from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
 from atmos_studio.viewport3d import (
     atom_label,
@@ -96,6 +99,7 @@ from atmos_studio.viewport3d import (
     render_emitter_glow_underlay,
     ViewportScene,
 )
+import atmos_studio.qt_gui.state_history as _state_history
 from atmos_studio.qt_gui.state_history import _deep_merge_dict
 from atmos_studio.qt_gui.ui_builders import _DEV_SAMPLE_PRESETS, _DEV_SAMPLE_SPECS, _LEGACY_SAMPLE_SPECS
 
@@ -108,8 +112,202 @@ def _win_attr(name: str, default: Any) -> Any:
     return default
 
 
+def _lammps_sym_type_map(type_map_txt: str | None) -> dict[int, str] | None:
+    if not type_map_txt:
+        return None
+    z_map = parse_type_map(type_map_txt)
+    if not z_map:
+        return None
+    return {
+        int(tid): (_ATOMIC_SYMBOLS[int(z)] if 1 <= int(z) < len(_ATOMIC_SYMBOLS) else "X")
+        for tid, z in z_map.items()
+    }
+
+
+class _LazyFrameSequence(Sequence):
+    """Lazy frame view over a ``FrameStore`` applying wrap/boundary/pipeline on demand."""
+
+    def __init__(
+        self,
+        store: FrameStore,
+        *,
+        replicate: tuple[float, float, float] = (1, 1, 1),
+        boundary: Any = None,
+        wrap: bool = True,
+        pipeline_steps: list[Any] | None = None,
+        bond_rules: Any = None,
+        disabled_layers: frozenset[str] = frozenset(),
+        cache_size: int = 16,
+    ) -> None:
+        self.store = store
+        self.replicate = replicate
+        self.boundary = boundary
+        self.wrap = bool(wrap)
+        self.pipeline_steps = list(pipeline_steps or ())
+        self.bond_rules = bond_rules
+        self.disabled_layers = disabled_layers
+        self._cache: OrderedDict[int, dict[str, Any]] = OrderedDict()
+        self._cache_size = max(2, int(cache_size))
+        self._lock = threading.Lock()
+        self.first_diagnostics: dict[str, str] = {}
+
+    def __len__(self) -> int:
+        return len(self.store)
+
+    def frame_summary(self, index: int) -> Any:
+        return self.store.frame_summary(index)
+
+    def all_frame_summaries(self) -> list[Any]:
+        return self.store.all_frame_summaries()
+
+    def __getitem__(self, index: int | slice) -> Any:
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(len(self)))]
+        n = len(self.store)
+        if index < 0:
+            index += n
+        if not (0 <= index < n):
+            raise IndexError(f"Frame index {index} out of range")
+        with self._lock:
+            cached = self._cache.get(index)
+            if cached is not None:
+                self._cache.move_to_end(index)
+                return cached
+        unit = self.store[index]
+        if self.pipeline_steps:
+            frames_out, diag = evaluate_pipeline_frames(
+                [unit],
+                self.pipeline_steps,
+                replicate=self.replicate,
+                boundary=self.boundary,
+                wrap=self.wrap,
+                unwrap=False,
+                bond_rules=self.bond_rules,
+                disabled_layers=self.disabled_layers,
+            )
+            if index == 0 and not self.first_diagnostics:
+                self.first_diagnostics = dict(diag)
+            res = frames_out[0]
+        else:
+            res = transform_neutral_dict(
+                unit,
+                replicate=self.replicate,
+                wrap=self.wrap,
+                strict_nonperiodic_replicate=False,
+                boundary=self.boundary,
+                unwrap=False,
+            )
+        with self._lock:
+            self._cache[index] = res
+            if len(self._cache) > self._cache_size:
+                self._cache.popitem(last=False)
+        return res
+
+
 class SceneControllerMixin:
     """Structure inspection, viewport scene building, camera, selection, lighting, DoF, and trajectory mixin."""
+
+    @property
+    def _frames(self) -> Any:
+        return getattr(self, "_trajectory_frames", [])
+
+    def _ensure_bridge_watcher(self) -> None:
+        """Watch ``~/.atmos/bridge/`` with debounce + Windows atomic-replace re-arming."""
+        from atmos_studio.core.spatial import bridge_dir, bridge_file_path, doc_id_for_path
+
+        bdir = bridge_dir()
+        try:
+            bdir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
+        watcher = self.__dict__.get("_bridge_watcher")
+        if watcher is None:
+            watcher = QFileSystemWatcher(self)
+            watcher.directoryChanged.connect(self._on_bridge_fs_event)
+            watcher.fileChanged.connect(self._on_bridge_fs_event)
+            self.__dict__["_bridge_watcher"] = watcher
+        timer = self.__dict__.get("_bridge_watch_timer")
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(45)
+            timer.timeout.connect(self._reload_bridge_state)
+            self.__dict__["_bridge_watch_timer"] = timer
+        dir_str = str(bdir)
+        if dir_str not in watcher.directories():
+            watcher.addPath(dir_str)
+        target = self._active_bridge_target_path()
+        if target is not None:
+            try:
+                bfile = bridge_file_path(doc_id_for_path(target), root=bdir)
+                if bfile.is_file() and str(bfile) not in watcher.files():
+                    watcher.addPath(str(bfile))
+            except (OSError, ValueError):
+                pass
+
+    def _active_bridge_target_path(self) -> Path | None:
+        proj = getattr(self, "_project_path", None)
+        if proj is not None:
+            return Path(proj)
+        raw = extract_input_path(self.entry_input.text()) if hasattr(self, "entry_input") else ""
+        if not raw:
+            return None
+        return Path(raw).expanduser().resolve()
+
+    def _on_bridge_fs_event(self, _changed_path: str = "") -> None:
+        if getattr(self, "_closing", False):
+            return
+        self._ensure_bridge_watcher()
+        timer = self.__dict__.get("_bridge_watch_timer")
+        if timer is not None:
+            timer.start()
+
+    def _reload_bridge_state(self) -> None:
+        if getattr(self, "_closing", False) or self._structure_cache is None:
+            return
+        if self.__dict__.get("_bridge_writing", False):
+            return
+        pub_timer = getattr(self, "_bridge_timer", None)
+        if pub_timer is not None and pub_timer.isActive():
+            return
+        from atmos_studio.core.spatial import bridge_dir, load_bridge_v2_state
+
+        self._ensure_bridge_watcher()
+        target = self._active_bridge_target_path()
+        if target is None:
+            return
+        state, err = load_bridge_v2_state(target, root=bridge_dir())
+        if err or not isinstance(state, dict):
+            return
+        fp = state.get("fingerprint")
+        n_disp = len(self._structure_cache.get("symbols") or ())
+        unit = getattr(getattr(self, "doc", None), "unit_structure", None)
+        n_unit = len(unit.get("symbols") or ()) if isinstance(unit, dict) else n_disp
+        if isinstance(fp, dict) and "n_atoms" in fp:
+            try:
+                fp_n = int(fp["n_atoms"])
+                if fp_n not in (n_disp, n_unit):
+                    return
+            except (TypeError, ValueError):
+                return
+        raw_sel = [int(i) for i in (state.get("selected_indices") or ()) if 0 <= int(i) < n_disp]
+        f_idx = int(state.get("frame_index") or 0)
+        sig = (round(float(state.get("updated_at") or 0.0), 6), tuple(raw_sel), f_idx)
+        if sig in (self.__dict__.get("_last_bridge_applied_sig"), self.__dict__.get("_last_bridge_own_sig")):
+            return
+        self.__dict__["_last_bridge_applied_sig"] = sig
+
+        frames = getattr(self, "_trajectory_frames", None) or []
+        self.__dict__["_bridge_applying_external"] = True
+        try:
+            if len(frames) > 1 and 0 <= f_idx < len(frames) and f_idx != int(getattr(self, "_trajectory_index", 0)):
+                self.slider_frame.setValue(f_idx)
+            if set(raw_sel) != set(self._selected_atoms):
+                self._selected_atoms = set(raw_sel)
+                self._selection_order = list(raw_sel)
+                self._sync_selection_and_alphas(trigger_blender=False, sync_list=True)
+        finally:
+            self.__dict__["_bridge_applying_external"] = False
 
     def _current_finish_key(self) -> str:
         """Canonical key of the scene-wide finish picked in the Finish Gallery (``studio`` if unknown)."""
@@ -127,6 +325,8 @@ class SceneControllerMixin:
         finally:
             if not emit:
                 self.combo_texture.blockSignals(False)
+        if hasattr(self, "finish_gallery"):
+            self.finish_gallery.sync_from_picker()
         return True
 
     def _select_style_value(self, style_val: str) -> None:
@@ -296,19 +496,27 @@ class SceneControllerMixin:
                 self._light_custom_color = first_col if all(str(e.get("color", "")) == first_col for e in resolved_lights) else ""
                 p_val = max(20, min(300, int(round(float(resolved_lights[0].get("intensity", 1.0)) * 100))))
                 h_val = max(0, min(250, int(round(float(resolved_lights[0].get("halo", 1.0)) * 100))))
-                self.slider_light_power.blockSignals(True)
-                self.slider_light_power.setValue(p_val)
-                self.lbl_light_power.setText(f"{p_val / 100.0:.1f}×")
-                self.slider_light_power.blockSignals(False)
-                self.slider_light_halo.blockSignals(True)
-                self.slider_light_halo.setValue(h_val)
-                self.lbl_light_halo.setText(f"{h_val}%")
-                self.slider_light_halo.blockSignals(False)
+                self._light_power_fallback = p_val
+                self._light_halo_fallback = h_val
+                if hasattr(self, "slider_light_power"):
+                    self.slider_light_power.blockSignals(True)
+                    self.slider_light_power.setValue(p_val)
+                    if hasattr(self, "lbl_light_power"):
+                        self.lbl_light_power.setText(f"{p_val / 100.0:.1f}×")
+                    self.slider_light_power.blockSignals(False)
+                if hasattr(self, "slider_light_halo"):
+                    self.slider_light_halo.blockSignals(True)
+                    self.slider_light_halo.setValue(h_val)
+                    if hasattr(self, "lbl_light_halo"):
+                        self.lbl_light_halo.setText(f"{h_val}%")
+                    self.slider_light_halo.blockSignals(False)
                 self._refresh_light_source_ui()
             elif is_explicit_style:
                 self._style_light_entries = []
                 self._light_atom_indices.clear()
                 self._light_custom_color = ""
+                self._light_power_fallback = 100
+                self._light_halo_fallback = 100
                 self._refresh_light_source_ui()
 
         vec_cfg = style_dict.get("vectors")
@@ -391,6 +599,9 @@ class SceneControllerMixin:
         style_override: str | None = None,
         view_override: str | None = None,
     ) -> None:
+        if getattr(self, "_exporting_animation", False):
+            self._flash_status("Finish or cancel the active animation export first", 2600)
+            return
         p = Path(extract_input_path(path_str)).expanduser()
         if hasattr(self, "open_project_path") and is_project_path(p):
             self.open_project_path(p)
@@ -423,6 +634,24 @@ class SceneControllerMixin:
         self._refresh_dev_presets_card("")
         prev_loaded = str(getattr(self, "_last_loaded_structure_path", "") or "")
         is_new_file = bool(prev_loaded) and (prev_loaded != str(p))
+        if is_new_file and session is not None and hasattr(session, "agent_state"):
+            st = session.agent_state
+            if st.cancel_event is not None:
+                st.cancel_event.set()
+            if getattr(self, "_ai_cancel_event", None) is not None:
+                self._ai_cancel_event.set()
+            st.session_token = uuid.uuid4().hex
+            st.ai_busy = False
+            st.active_seq = 0
+            st.cancel_event = None
+            self._ai_cancel_event = None
+            self._ai_active_tab_seq = 0
+            self._ai_busy = False
+            if hasattr(self, "btn_ai_send"):
+                self.btn_ai_send.setEnabled(True)
+                self.btn_ai_send.setText("Send")
+            if hasattr(self, "btn_ai_stop"):
+                self.btn_ai_stop.hide()
         self._reset_display_on_next_inspect = is_new_file
         if is_new_file:
             for sp_name, def_v in (
@@ -865,14 +1094,29 @@ class SceneControllerMixin:
 
     def _on_blender_path_changed(self, text: str = "") -> None:
         self._blender_probe_failed = False
+        self._auto_preview_device_resolved = False
         self._sync_blender_status_label(text)
 
     def _sync_blender_status_label(self, raw_path: str | None = None) -> None:
+        txt = str(raw_path if raw_path is not None else (self.entry_blender.text() if hasattr(self, "entry_blender") else "")).strip()
+        p = Path(txt).expanduser() if txt else None
+        exists = bool(p is not None and p.is_file())
+        if (
+            exists
+            and hasattr(self, "chk_auto_preview")
+            and not getattr(self, "_auto_preview_explicit", False)
+            and not getattr(self, "_auto_preview_device_resolved", False)
+        ):
+            devs = _win_attr("detect_blender_devices", _state_history.detect_blender_devices)(str(p))
+            has_gpu = any(str(d).upper() != "CPU" for d in (devs or ())) and not is_headless_qpa()
+            self._auto_preview_device_resolved = True
+            self.chk_auto_preview.blockSignals(True)
+            self.chk_auto_preview.setChecked(bool(has_gpu))
+            self.chk_auto_preview.blockSignals(False)
         lbl = getattr(self, "lbl_blender_status", None)
         btn = getattr(self, "btn_browse_blender", None)
         if lbl is None:
             return
-        txt = str(raw_path if raw_path is not None else (self.entry_blender.text() if hasattr(self, "entry_blender") else "")).strip()
         if not txt:
             new_status = ""
             lbl.setText("Not configured")
@@ -880,8 +1124,7 @@ class SceneControllerMixin:
             if btn is not None:
                 btn.setText("Locate...")
         else:
-            p = Path(txt).expanduser()
-            exists = p.is_file()
+            assert p is not None
             ver_tag = ""
             for part in reversed(p.parts):
                 low = part.lower()
@@ -908,6 +1151,8 @@ class SceneControllerMixin:
         busy = bool(getattr(self, "_busy", False))
         if hasattr(self, "btn_render"):
             self.btn_render.setEnabled(has_doc and not busy)
+        if hasattr(self, "_act_export_animation"):
+            self._act_export_animation.setEnabled(has_doc and not busy)
         if hasattr(self, "btn_studio_render_highres"):
             self.btn_studio_render_highres.setEnabled(has_doc and not busy)
         if hasattr(self, "_render_split_group"):
@@ -924,10 +1169,52 @@ class SceneControllerMixin:
             self.btn_reset_scene.setEnabled(has_doc)
         if hasattr(self, "_act_reset_scene"):
             self._act_reset_scene.setEnabled(has_doc)
+        # UX-1 Welcome gating: disable/collapse scene-dependent right controls when _structure_cache is None
+        for w in getattr(self, "_view_scene_controls", ()):
+            w.setEnabled(has_doc)
+        if has_doc and hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
+            self.combo_bond_color.setEnabled(self.combo_bonds.currentText().strip().lower() != "none")
+        for attr in (
+            "pipeline_panel",
+            "sec_vectors",
+            "sec_slicing",
+            "sec_visibility_fade",
+            "sec_per_atom",
+            "sec_key_light",
+            "sec_camera_shots",
+            "sec_bokeh",
+        ):
+            w = getattr(self, attr, None)
+            if w is not None:
+                w.setEnabled(has_doc)
+        if not has_doc and hasattr(self, "sec_supercell"):
+            self.sec_supercell.set_expanded(False, animate=False)
         if hasattr(self, "_sync_selection_action_states"):
             self._sync_selection_action_states()
         if hasattr(self, "_sync_collapsible_badges"):
             self._sync_collapsible_badges()
+        ws = getattr(self, "_layer_workspace", None)
+        overflow = list(getattr(ws, "overflow_ids", ()) or ()) if ws is not None else []
+        if has_doc and overflow:
+            if not getattr(self, "_overflow_warned", False):
+                self._overflow_warned = True
+                msg = f"Document references >4 layers; hidden: {', '.join(overflow)}"
+                if hasattr(self, "_append_log"):
+                    self._append_log(f"Warning: {msg}")
+                if hasattr(self, "_flash_status"):
+                    self._flash_status(msg, 4200)
+            if not getattr(self, "_doc_overflow_active", False) and ws is not None:
+                ws.overflow_ids = ()
+                ws.sync_next_seq()
+                if hasattr(self, "_save_inspector_layout_settings"):
+                    try:
+                        from atmos_studio.qt_gui.state_history import _studio_qsettings
+
+                        self._save_inspector_layout_settings(_studio_qsettings())
+                    except Exception:
+                        pass
+        elif not has_doc:
+            self._overflow_warned = False
         if hasattr(self, "_sync_tool_rail_visibility"):
             self._sync_tool_rail_visibility()
         if hasattr(self, "_sync_data_drawer_visibility"):
@@ -1103,10 +1390,6 @@ class SceneControllerMixin:
             n_ov += len(getattr(self, "_custom_atom_colors", {}) or {})
             self.sec_per_atom.set_active_badge("Active" if n_ov > 0 else None)
 
-        if hasattr(self, "sec_atom_lights"):
-            n_ls = len(getattr(self, "_light_atom_indices", set()) or set())
-            self.sec_atom_lights.set_active_badge(f"{n_ls}" if n_ls > 0 else None)
-
         if hasattr(self, "_sync_crystallography_panels"):
             self._sync_crystallography_panels()
         if hasattr(self, "_sync_analysis_panels"):
@@ -1205,40 +1488,74 @@ class SceneControllerMixin:
                     return
                 from atmos_studio.convert import read_structure_frames
 
-                unit_frames: list[dict[str, Any]] | None = None
-                if pipeline_steps:
-                    # Physics steps see the raw unit cell; Boundary/Wrap/Unwrap and view slices follow.
-                    unit_frames = read_structure_frames(
-                        p, type_map=type_map_txt, replicate=(1, 1, 1), wrap=False, boundary=None, unwrap=False
+                frames: Any = None
+                unit_frames: Any = None
+                used_frame_store = False
+                fmt = _detect_format(p)
+                if fmt in ("lammps_dump", "xyz", "xdatcar") and not unwrap:
+                    store = FrameStore(path=p, type_map=_lammps_sym_type_map(type_map_txt))
+                    n_frames = len(store)
+                    est_total_atoms = (
+                        store.frame_summary(0).n_atoms * n_frames if n_frames > 0 else 0
                     )
-                    frames, diag = evaluate_pipeline_frames(
-                        unit_frames,
-                        pipeline_steps,
-                        replicate=rep,
-                        boundary=bnd,
-                        wrap=wrap,
-                        unwrap=unwrap,
-                        bond_rules=pipeline_rules,
-                        disabled_layers=off_layers,
+                    use_lazy_store = n_frames > 1 and (
+                        n_frames >= 16 or p.stat().st_size >= 65_536 or est_total_atoms >= 1000
                     )
-                    with diag_lock:
-                        self._pipeline_diag_by_seq[req_seq] = diag
-                else:
-                    frames = read_structure_frames(
-                        p,
-                        type_map=type_map_txt,
-                        replicate=rep,
-                        wrap=wrap,
-                        boundary=bnd,
-                        unwrap=unwrap,
-                    )
-                is_unexpanded = rep == (1, 1, 1) and bnd is None and not wrap and not unwrap
-                if unit_frames is None and is_unexpanded:
-                    unit_frames = frames
-                elif unit_frames is None and (capture_unit or len(frames) > 1):
-                    unit_frames = read_structure_frames(
-                        p, type_map=type_map_txt, replicate=(1, 1, 1), wrap=False, boundary=None, unwrap=False
-                    )
+                    if use_lazy_store:
+                        used_frame_store = True
+                        unit_frames = store
+                        if pipeline_steps:
+                            lazy_seq = _LazyFrameSequence(
+                                store,
+                                replicate=rep,
+                                boundary=bnd,
+                                wrap=wrap,
+                                pipeline_steps=pipeline_steps,
+                                bond_rules=pipeline_rules,
+                                disabled_layers=off_layers,
+                            )
+                            _ = lazy_seq[0]
+                            with diag_lock:
+                                self._pipeline_diag_by_seq[req_seq] = dict(lazy_seq.first_diagnostics)
+                            frames = lazy_seq
+                        elif rep == (1, 1, 1) and bnd is None and not wrap:
+                            frames = store
+                        else:
+                            frames = _LazyFrameSequence(store, replicate=rep, boundary=bnd, wrap=wrap)
+                if not used_frame_store:
+                    if pipeline_steps:
+                        # Physics steps see the raw unit cell; Boundary/Wrap/Unwrap and view slices follow.
+                        unit_frames = read_structure_frames(
+                            p, type_map=type_map_txt, replicate=(1, 1, 1), wrap=False, boundary=None, unwrap=False
+                        )
+                        frames, diag = evaluate_pipeline_frames(
+                            unit_frames,
+                            pipeline_steps,
+                            replicate=rep,
+                            boundary=bnd,
+                            wrap=wrap,
+                            unwrap=unwrap,
+                            bond_rules=pipeline_rules,
+                            disabled_layers=off_layers,
+                        )
+                        with diag_lock:
+                            self._pipeline_diag_by_seq[req_seq] = diag
+                    else:
+                        frames = read_structure_frames(
+                            p,
+                            type_map=type_map_txt,
+                            replicate=rep,
+                            wrap=wrap,
+                            boundary=bnd,
+                            unwrap=unwrap,
+                        )
+                    is_unexpanded = rep == (1, 1, 1) and bnd is None and not wrap and not unwrap
+                    if unit_frames is None and is_unexpanded:
+                        unit_frames = frames
+                    elif unit_frames is None and (capture_unit or len(frames) > 1):
+                        unit_frames = read_structure_frames(
+                            p, type_map=type_map_txt, replicate=(1, 1, 1), wrap=False, boundary=None, unwrap=False
+                        )
                 if unit_frames is not None:
                     with diag_lock:
                         uf_store = getattr(self, "_unit_frames_by_seq", None)
@@ -1637,7 +1954,11 @@ class SceneControllerMixin:
                 self._on_document_load_failed()
             return
 
-        frames = [dict(f) for f in frames_obj]
+        frames: Any = (
+            frames_obj
+            if isinstance(frames_obj, (FrameStore, _LazyFrameSequence))
+            else [dict(f) for f in frames_obj]
+        )
         if unit_capture is not None and hasattr(self, "doc"):
             unit_frame, n_source_frames = unit_capture
             self.doc.n_frames = int(n_source_frames)
@@ -1650,10 +1971,12 @@ class SceneControllerMixin:
                 self.set_active_tool("select")
         self._structure_summary = summary
         self._raw_preview_pil = None
-        self._atom_list_sig = None
         self._elem_chips_sig = None
+        self._scrubbing = False
         self._traj_rebond_pending = False
         self._traj_bonds_stale = False
+        self._traj_poly_pending = False
+        self._traj_hbonds_pending = False
 
         want_reset = bool(getattr(self, "_reset_display_on_next_inspect", False)) or bool(self._pending_dev_preset_actions)
         self._reset_display_on_next_inspect = False
@@ -1745,11 +2068,15 @@ class SceneControllerMixin:
         if unit_frames_capture is frames_obj:
             self._unit_trajectory_frames = frames
         elif unit_frames_capture is not None:
-            self._unit_trajectory_frames = [dict(f) for f in unit_frames_capture]
-        elif not isinstance(getattr(self, "_unit_trajectory_frames", None), list) or len(getattr(self, "_unit_trajectory_frames", [])) != len(frames):
+            self._unit_trajectory_frames = (
+                unit_frames_capture
+                if isinstance(unit_frames_capture, (FrameStore, _LazyFrameSequence))
+                else [dict(f) for f in unit_frames_capture]
+            )
+        elif not isinstance(getattr(self, "_unit_trajectory_frames", None), (list, FrameStore, _LazyFrameSequence)) or len(getattr(self, "_unit_trajectory_frames", [])) != len(frames):
             self._unit_trajectory_frames = frames
         self._trajectory_index = target_traj_idx
-        active_frame = dict(frames[self._trajectory_index]) if frames else {}
+        active_frame = dict(new_frame) if frames else {}
         self._base_structure_cache = dict(active_frame)
         self._structure_cache = dict(active_frame)
         self._refresh_atom_appearance_ui()
@@ -1761,6 +2088,10 @@ class SceneControllerMixin:
         self._refresh_vector_sources_combo()
         self._refresh_color_by_columns()
         self._structure_version += 1
+        if not getattr(self, "_restoring_tab_session", False):
+            sess_rev = self._active_session() if hasattr(self, "_active_session") else None
+            if sess_rev is not None:
+                sess_rev.struct_revision += 1
         self._written_struct_version = -1
         self._struct_edit_seq += 1
         self._queued_struct_token = None
@@ -1876,7 +2207,7 @@ class SceneControllerMixin:
             self._revalidate_agent_edit_proposal()
         if hasattr(self, "_revalidate_staged_agent_compare"):
             self._revalidate_staged_agent_compare()
-        if hasattr(self, "_dismiss_proposal_card"):
+        if not getattr(self, "_restoring_tab_session", False) and hasattr(self, "_dismiss_proposal_card"):
             try:
                 self._dismiss_proposal_card()
             except Exception:
@@ -1920,6 +2251,7 @@ class SceneControllerMixin:
             self.lbl_status.setText(f"Loaded {Path(req_path).name} (GL 3D ready)")
         if getattr(self, "_pending_project_restore", None) is not None:
             self._finish_project_restore()
+        self._ensure_bridge_watcher()
 
     @property
     def backdrop_mode(self) -> str:
@@ -2356,7 +2688,6 @@ class SceneControllerMixin:
             self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
 
         self._refresh_element_chips()
-        self._refresh_atom_list()
         self._sync_selection_and_alphas(trigger_blender=False, sync_list=False)
         self._update_measurement_label()
         self._ensure_viewport_mounted()
@@ -2401,6 +2732,8 @@ class SceneControllerMixin:
             self.spin_key_elevation.blockSignals(False)
         if hasattr(self.combo_texture, "set_light_direction"):
             self.combo_texture.set_light_direction(az, el)
+        if hasattr(self, "finish_gallery") and hasattr(self.finish_gallery, "set_light_direction"):
+            self.finish_gallery.set_light_direction(az, el)
 
     def _apply_key_light_live(self, az: float, el: float) -> None:
         self._key_light_azimuth = float(az) % 360.0
@@ -2476,7 +2809,7 @@ class SceneControllerMixin:
         self.lbl_scale.setText(f"{val / 100.0:.2f}×")
         if self._vp_scene is not None and self._vp_base_radii is not None and len(self._vp_base_radii) == len(self._vp_scene.radii):
             self._vp_scene.radii = self._vp_base_radii * (val / 100.0)
-            self._vp_scene._bond_cache_key = None
+            self._vp_scene._unified_bond_cache_key = None
             self._bump_preview_seq()
             self._raw_preview_pil = None
             self.viewport.clear_blender_preview()
@@ -2710,7 +3043,9 @@ class SceneControllerMixin:
         for w in (self.combo_color_by_scope, self.edit_color_by_min, self.edit_color_by_max):
             w.setEnabled(active)
         frames = getattr(self, "_trajectory_frames", None)
-        self.chk_color_by_global.setEnabled(active and isinstance(frames, list) and len(frames) > 1)
+        self.chk_color_by_global.setEnabled(
+            active and isinstance(frames, (list, tuple, FrameStore, _LazyFrameSequence)) and len(frames) > 1
+        )
 
     def _on_color_by_column_changed(self, *_args: Any) -> None:
         key = self._color_by_column()
@@ -2767,7 +3102,7 @@ class SceneControllerMixin:
         if not (
             hasattr(self, "chk_color_by_global")
             and self.chk_color_by_global.isChecked()
-            and isinstance(frames, list)
+            and isinstance(frames, (list, tuple, FrameStore, _LazyFrameSequence))
             and len(frames) > 1
         ):
             return None
@@ -3588,21 +3923,35 @@ class SceneControllerMixin:
                 w.blockSignals(False)
         self._refresh_iso_ui_controls()
 
-    def _load_volumetric_grid_into_state(self, path_str: str, *, enable_by_default: bool = True) -> bool:
+    def _load_volumetric_grid_into_state(
+        self,
+        path_str: str,
+        *,
+        enable_by_default: bool = True,
+        preloaded_grid: Any = None,
+    ) -> bool:
         p = Path(path_str).expanduser()
-        if not p.is_file():
+        if preloaded_grid is None and not p.is_file():
             self._flash_status(f"Volumetric grid not found: {p.name}", 3200)
             return False
-        ck = (str(p.resolve()), str(p.stat().st_mtime_ns))
-        grid = self._volumetric_grid_cache.get(ck)
-        if grid is None:
-            grid = load_volumetric_grid(p)
-            self._volumetric_grid_cache[ck] = grid
-            while len(self._volumetric_grid_cache) > 6:
-                self._volumetric_grid_cache.pop(next(iter(self._volumetric_grid_cache)))
+        if preloaded_grid is not None:
+            grid = preloaded_grid
+            if p.is_file():
+                ck = (str(p.resolve()), str(p.stat().st_mtime_ns))
+                self._volumetric_grid_cache[ck] = grid
+                while len(self._volumetric_grid_cache) > 6:
+                    self._volumetric_grid_cache.pop(next(iter(self._volumetric_grid_cache)))
         else:
-            self._volumetric_grid_cache.pop(ck, None)
-            self._volumetric_grid_cache[ck] = grid
+            ck = (str(p.resolve()), str(p.stat().st_mtime_ns))
+            grid = self._volumetric_grid_cache.get(ck)
+            if grid is None:
+                grid = load_volumetric_grid(p)
+                self._volumetric_grid_cache[ck] = grid
+                while len(self._volumetric_grid_cache) > 6:
+                    self._volumetric_grid_cache.pop(next(iter(self._volumetric_grid_cache)))
+            else:
+                self._volumetric_grid_cache.pop(ck, None)
+                self._volumetric_grid_cache[ck] = grid
         self._volumetric_grid = grid
         self._iso_file_path = str(p)
         if hasattr(self, "combo_iso_source"):
@@ -4485,38 +4834,6 @@ class SceneControllerMixin:
         self._record_history_snapshot()
         self._flash_status(f"Expanded shell ({cutoff:.1f} Å) -> {len(expanded)} atom(s)")
 
-    def _refresh_atom_list(self, force: bool = False) -> None:
-        if self._structure_cache is None:
-            self.atom_list.clear()
-            self._atom_list_sig = None
-            return
-        syms = self._structure_cache.get("symbols", [])
-        pos = self._structure_cache.get("positions", [])
-        has_cell = bool(self._structure_cache.get("has_cell", False))
-        cell = self._structure_cache.get("cell") if has_cell else None
-        cell_sig = (
-            tuple(round(float(v), 4) for row in cell for v in row)
-            if (has_cell and cell is not None)
-            else None
-        )
-        head = tuple((round(float(xyz[0]), 3), round(float(xyz[1]), 3), round(float(xyz[2]), 3)) for xyz in pos[:32])
-        tail = tuple((round(float(xyz[0]), 3), round(float(xyz[1]), 3), round(float(xyz[2]), 3)) for xyz in pos[-8:]) if len(pos) > 32 else ()
-        vp_id = id(self._vp_scene) if self._vp_scene is not None else 0
-        vp_pos_ver = getattr(self._vp_scene, "_pos_ver", 0) if self._vp_scene is not None else 0
-        sig = (self._structure_version, vp_id, vp_pos_ver, len(syms), tuple(syms), head, tail, cell_sig)
-        if not force and self._atom_list_sig == sig and self.atom_list.count() == len(syms):
-            self.atom_list.set_selected_rows(self._selected_atoms)
-            return
-        self.atom_list.set_atoms(list(syms), pos, cell=cell)
-        self.atom_list.set_selected_rows(self._selected_atoms)
-        self._atom_list_sig = sig
-
-    def _on_atom_list_selection_changed(self, *_args: Any) -> None:
-        sel = self.atom_list.selected_rows()
-        self._selected_atoms = sel
-        self._selection_order = [i for i in self._selection_order if i in sel] + sorted(sel - set(self._selection_order))
-        self._sync_selection_and_alphas(trigger_blender=True, sync_list=False)
-
     def _on_opacity_changed(self, val: int) -> None:
         self.lbl_opacity.setText(f"{val}%")
         self._sync_selection_and_alphas(trigger_blender=False, sync_list=False)
@@ -4896,8 +5213,6 @@ class SceneControllerMixin:
             self.viewport.update()
             self.viewport._overlay.update()
 
-        if sync_list:
-            self._refresh_atom_list()
         self._update_measurement_label()
         self._refresh_atom_appearance_ui()
         if hasattr(self, "_refresh_inline_sel_anchor"):
@@ -4954,8 +5269,16 @@ class SceneControllerMixin:
         syms = self._structure_cache.get("symbols", [])
         sl_list = self._structure_cache.get("site_labels")
         st = style if style is not None else self._resolve_style_dict()
-        power = round(self.slider_light_power.value() / 100.0, 3)
-        halo = round(self.slider_light_halo.value() / 100.0, 3)
+        power = (
+            round(self.slider_light_power.value() / 100.0, 3)
+            if hasattr(self, "slider_light_power")
+            else round(float(getattr(self, "_light_power_fallback", 100)) / 100.0, 3)
+        )
+        halo = (
+            round(self.slider_light_halo.value() / 100.0, 3)
+            if hasattr(self, "slider_light_halo")
+            else round(float(getattr(self, "_light_halo_fallback", 100)) / 100.0, 3)
+        )
         style_map = {int(e["index"]): e for e in self._style_light_entries if "index" in e}
         out: list[dict[str, Any]] = []
         for idx in sorted(self._light_atom_indices):
@@ -4966,15 +5289,17 @@ class SceneControllerMixin:
         return out
 
     def _refresh_light_source_ui(self) -> None:
-        if self._structure_cache is not None and self._light_atom_indices:
-            syms = self._structure_cache.get("symbols", [])
-            labels = [atom_label(i, str(syms[i])) for i in sorted(self._light_atom_indices) if 0 <= i < len(syms)]
-            self.lbl_light_sources.setText(f"Lights: {', '.join(labels)}" if labels else "Lights: None")
-        else:
-            self.lbl_light_sources.setText("Lights: None")
-        self.btn_light_color.setText(
-            f"Color: {self._light_custom_color}" if self._light_custom_color else "Color: Auto"
-        )
+        if hasattr(self, "lbl_light_sources"):
+            if self._structure_cache is not None and self._light_atom_indices:
+                syms = self._structure_cache.get("symbols", [])
+                labels = [atom_label(i, str(syms[i])) for i in sorted(self._light_atom_indices) if 0 <= i < len(syms)]
+                self.lbl_light_sources.setText(f"Lights: {', '.join(labels)}" if labels else "Lights: None")
+            else:
+                self.lbl_light_sources.setText("Lights: None")
+        if hasattr(self, "btn_light_color"):
+            self.btn_light_color.setText(
+                f"Color: {self._light_custom_color}" if self._light_custom_color else "Color: Auto"
+            )
 
     def _sync_light_sources(self, trigger_blender: bool = False, clear_preview: bool = True) -> None:
         lights = self._build_light_sources_list()
@@ -5176,11 +5501,13 @@ class SceneControllerMixin:
             self._flash_status("Cleared per-atom appearance overrides")
 
     def _on_light_power_changed(self, val: int) -> None:
-        self.lbl_light_power.setText(f"{val / 100.0:.1f}×")
+        if hasattr(self, "lbl_light_power"):
+            self.lbl_light_power.setText(f"{val / 100.0:.1f}×")
         self._sync_light_sources(trigger_blender=False, clear_preview=bool(self._light_atom_indices))
 
     def _on_light_halo_changed(self, val: int) -> None:
-        self.lbl_light_halo.setText(f"{val}%")
+        if hasattr(self, "lbl_light_halo"):
+            self.lbl_light_halo.setText(f"{val}%")
         if not self._light_atom_indices:
             return
         if self._raw_preview_pil is not None and self._vp_scene is not None and not self.viewport.is_interacting:
@@ -5339,6 +5666,102 @@ class SceneControllerMixin:
             self.slider_frame.setValue(idx)
             self._request_blender_preview()
 
+    def _is_traj_scrubbing(self) -> bool:
+        slider_down = bool(hasattr(self, "slider_frame") and self.slider_frame.isSliderDown())
+        return bool(getattr(self, "_scrubbing", False) or slider_down)
+
+    def _on_frame_slider_pressed(self) -> None:
+        self._scrubbing = True
+
+    def _schedule_scrub_debounce_restore(self) -> None:
+        timer = getattr(self, "_traj_scrub_debounce_timer", None)
+        if timer is None:
+            timer = QTimer(self)  # type: ignore[arg-type]
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._on_traj_scrub_debounce)
+            self._traj_scrub_debounce_timer = timer
+        timer.start(120)
+
+    def _on_traj_scrub_debounce(self) -> None:
+        if hasattr(self, "slider_frame") and self.slider_frame.isSliderDown():
+            return
+        self._scrubbing = False
+        if getattr(self, "_traj_rebond_pending", False):
+            self._commit_pending_traj_rebond()
+        if getattr(self, "_traj_poly_pending", False) or getattr(self, "_traj_hbonds_pending", False):
+            self._commit_pending_traj_overlays()
+
+    def _commit_pending_traj_overlays(self) -> None:
+        poly_pending = bool(getattr(self, "_traj_poly_pending", False))
+        hb_pending = bool(getattr(self, "_traj_hbonds_pending", False))
+        self._traj_poly_pending = False
+        self._traj_hbonds_pending = False
+        if (not poly_pending and not hb_pending) or self._structure_cache is None or self._vp_scene is None:
+            return
+        vp = self._vp_scene
+        frame = self._structure_cache
+        syms = frame.get("symbols", [])
+        pos = frame.get("positions", [])
+        n = len(syms)
+        if len(pos) != n or n != len(vp.positions):
+            return
+        dirty_lines = False
+        dirty_poly = False
+        if poly_pending:
+            had_poly = bool(vp.polyhedra)
+            if self.chk_polyhedra.isChecked() and n >= 5:
+                style = self._resolve_style_dict()
+                new_polys = find_coordination_polyhedra(
+                    syms,
+                    pos,
+                    style=style,
+                    cell_vecs=vp.cell_vecs if vp.has_cell else None,
+                    pbc=frame.get("pbc"),
+                    bond_rules=self._active_bond_rules(),
+                )
+                frame["polyhedra"] = new_polys
+                vp.update_frame_positions(pos, rebond=False, new_polyhedra=new_polys)
+                self._written_struct_version = -1
+                self._struct_edit_seq += 1
+                dirty_poly = True
+                dirty_lines = True
+            elif had_poly:
+                frame.pop("polyhedra", None)
+                vp.update_frame_positions(pos, rebond=False, new_polyhedra=[])
+                self._written_struct_version = -1
+                self._struct_edit_seq += 1
+                dirty_poly = True
+                dirty_lines = True
+        if hb_pending:
+            had_dashed = bool(vp.dashed_pairs)
+            dashed_list: list[list[int]] = []
+            if self.chk_hbonds.isChecked() and n > 1:
+                dashed_list = [
+                    [ia, ib]
+                    for ia, ib in find_dashed_contacts(
+                        syms,
+                        vp.positions,
+                        bond_i=vp.bond_i,
+                        bond_j=vp.bond_j,
+                        mode="hbond",
+                        d_min=1.55,
+                        d_max=2.55,
+                        ghost_start_index=vp._ghost_start_index,
+                        cell=vp.cell_vecs if vp.has_cell else None,
+                        pbc=vp.pbc if vp.has_cell else None,
+                    )
+                ]
+            if frame.get("dashed_bonds", []) != dashed_list:
+                frame["dashed_bonds"] = dashed_list
+                self._written_struct_version = -1
+                self._struct_edit_seq += 1
+            vp.dashed_pairs = [(p[0], p[1]) for p in dashed_list]
+            if had_dashed or bool(vp.dashed_pairs):
+                dirty_lines = True
+        if dirty_lines or dirty_poly:
+            self.viewport.mark_dirty(lines=dirty_lines, poly=dirty_poly)
+            self.viewport.update()
+
     def _toggle_traj_play(self, playing: bool) -> None:
         if not hasattr(self, "_traj_play_timer"):
             return
@@ -5347,6 +5770,7 @@ class SceneControllerMixin:
             self._traj_play_timer.start()
         else:
             self._traj_play_timer.stop()
+            self._scrubbing = False
             self.btn_play_traj.setText("Play")
             if self.btn_play_traj.isChecked():
                 self.btn_play_traj.blockSignals(True)
@@ -5354,6 +5778,8 @@ class SceneControllerMixin:
                 self.btn_play_traj.blockSignals(False)
             if self._traj_rebond_pending:
                 self._commit_pending_traj_rebond()
+            if getattr(self, "_traj_poly_pending", False) or getattr(self, "_traj_hbonds_pending", False):
+                self._commit_pending_traj_overlays()
             if self._trajectory_frames:
                 self._request_blender_preview()
 
@@ -5392,6 +5818,7 @@ class SceneControllerMixin:
         self._traj_last_rebond_ms = (time.perf_counter() - t0) * 1000.0
         self._traj_rebond_pending = False
         self._traj_bonds_stale = False
+        self._traj_hbonds_pending = False
         had_dashed = bool(self._vp_scene.dashed_pairs)
         dashed_list: list[list[int]] = []
         if self.chk_hbonds.isChecked() and n > 1:
@@ -5424,10 +5851,14 @@ class SceneControllerMixin:
         self.viewport.update()
 
     def _on_frame_slider_released(self) -> None:
+        timer = getattr(self, "_traj_scrub_debounce_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._scrubbing = False
         if self._traj_rebond_pending:
             self._commit_pending_traj_rebond()
-        if self.is_module_visible("coordinates") and self._structure_cache is not None:
-            self._refresh_atom_list()
+        if getattr(self, "_traj_poly_pending", False) or getattr(self, "_traj_hbonds_pending", False):
+            self._commit_pending_traj_overlays()
         if hasattr(self, "_sync_document") and self._structure_cache is not None:
             self._sync_document()  # scrubbing ended: the data drawer may compute CN again
         self._request_blender_preview()
@@ -5435,11 +5866,14 @@ class SceneControllerMixin:
     def _stop_traj_play(self) -> None:
         if hasattr(self, "_traj_play_timer"):
             self._traj_play_timer.stop()
+        self._scrubbing = False
         if hasattr(self, "btn_play_traj"):
             self.btn_play_traj.blockSignals(True)
             self.btn_play_traj.setChecked(False)
             self.btn_play_traj.setText("Play")
             self.btn_play_traj.blockSignals(False)
+        if getattr(self, "_traj_poly_pending", False) or getattr(self, "_traj_hbonds_pending", False):
+            self._commit_pending_traj_overlays()
         if hasattr(self, "_sync_document") and self._structure_cache is not None:
             self._sync_document()  # playback ended: the data drawer may compute CN again
 
@@ -5469,6 +5903,10 @@ class SceneControllerMixin:
             self._light_atom_indices = {i for i in self._light_atom_indices if 0 <= i < n}
             self._dof_focus_atoms = {i for i in self._dof_focus_atoms if 0 <= i < n}
         self._structure_version += 1
+        if not getattr(self, "_restoring_tab_session", False):
+            sess_rev = self._active_session() if hasattr(self, "_active_session") else None
+            if sess_rev is not None:
+                sess_rev.struct_revision += 1
         self._written_struct_version = -1
         self._struct_edit_seq += 1
         self._queued_struct_token = None
@@ -5554,6 +5992,7 @@ class SceneControllerMixin:
             if clean_map:
                 frame[cache_key] = clean_map
 
+        is_scrubbing = self._is_traj_scrubbing()
         mode = str(getattr(self, "_traj_bond_mode", "Auto") or "Auto")
         if mode == "Fixed":
             rebond = False
@@ -5562,7 +6001,7 @@ class SceneControllerMixin:
             rebond = True
         else:
             is_scrub_or_play = bool(
-                self.slider_frame.isSliderDown()
+                is_scrubbing
                 or (hasattr(self, "_traj_play_timer") and self._traj_play_timer.isActive())
             )
             if is_scrub_or_play and n > 3000 and (self._traj_last_rebond_ms > 8.0 or self._traj_last_rebond_ms <= 0.0):
@@ -5591,18 +6030,25 @@ class SceneControllerMixin:
         had_poly = bool(vp.polyhedra)
         new_polyhedra: list[dict[str, Any]] | None = None
         if self.chk_polyhedra.isChecked() and n >= 5:
-            style = self._resolve_style_dict()
-            new_polyhedra = find_coordination_polyhedra(
-                syms,
-                pos,
-                style=style,
-                cell_vecs=new_cell,
-                pbc=frame.get("pbc"),
-                bond_rules=self._active_bond_rules(),
-            )
-            frame["polyhedra"] = new_polyhedra
+            if is_scrubbing:
+                self._traj_poly_pending = True
+            else:
+                style = self._resolve_style_dict()
+                new_polyhedra = find_coordination_polyhedra(
+                    syms,
+                    pos,
+                    style=style,
+                    cell_vecs=new_cell,
+                    pbc=frame.get("pbc"),
+                    bond_rules=self._active_bond_rules(),
+                )
+                frame["polyhedra"] = new_polyhedra
+                self._traj_poly_pending = False
         elif had_poly:
             new_polyhedra = []
+            self._traj_poly_pending = False
+        else:
+            self._traj_poly_pending = False
 
         if cb_res is not None:
             self._store_color_by(frame, cb_res)
@@ -5642,25 +6088,35 @@ class SceneControllerMixin:
 
         had_dashed = bool(vp.dashed_pairs)
         if self.chk_hbonds.isChecked() and n > 1:
-            dashed_list = [
-                [ia, ib]
-                for ia, ib in find_dashed_contacts(
-                    syms,
-                    vp.positions,
-                    bond_i=vp.bond_i,
-                    bond_j=vp.bond_j,
-                    mode="hbond",
-                    d_min=1.55,
-                    d_max=2.55,
-                    ghost_start_index=vp._ghost_start_index,
-                    cell=vp.cell_vecs if vp.has_cell else None,
-                    pbc=vp.pbc if vp.has_cell else None,
-                )
-            ]
-            frame["dashed_bonds"] = dashed_list
-            vp.dashed_pairs = [(p[0], p[1]) for p in dashed_list]
+            if is_scrubbing:
+                self._traj_hbonds_pending = True
+            else:
+                dashed_list = [
+                    [ia, ib]
+                    for ia, ib in find_dashed_contacts(
+                        syms,
+                        vp.positions,
+                        bond_i=vp.bond_i,
+                        bond_j=vp.bond_j,
+                        mode="hbond",
+                        d_min=1.55,
+                        d_max=2.55,
+                        ghost_start_index=vp._ghost_start_index,
+                        cell=vp.cell_vecs if vp.has_cell else None,
+                        pbc=vp.pbc if vp.has_cell else None,
+                    )
+                ]
+                frame["dashed_bonds"] = dashed_list
+                vp.dashed_pairs = [(p[0], p[1]) for p in dashed_list]
+                self._traj_hbonds_pending = False
         elif had_dashed:
             vp.dashed_pairs = []
+            self._traj_hbonds_pending = False
+        else:
+            self._traj_hbonds_pending = False
+
+        if (self._traj_poly_pending or self._traj_hbonds_pending) and getattr(self, "_scrubbing", False) and not self.slider_frame.isSliderDown():
+            self._schedule_scrub_debounce_restore()
 
         if self._dof_focus_atoms or self.chk_dof.isChecked():
             self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
@@ -5686,9 +6142,9 @@ class SceneControllerMixin:
         self.viewport.update()
         self.viewport._overlay.update()
         self._update_document_pill()
+        if hasattr(self, "_sync_analysis_playhead"):
+            self._sync_analysis_playhead(idx)
 
         chips_sig = tuple(Counter(str(s) for s in syms).items())
         if self._elem_chips_sig != chips_sig:
             self._refresh_element_chips()
-        if self.is_module_visible("coordinates") and not self.slider_frame.isSliderDown():
-            self._refresh_atom_list()

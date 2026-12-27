@@ -87,8 +87,6 @@ from atmos_studio.qt_gui.ui_builders import (
     ATMOS_CITATION_TEXT,
     N_WELCOME_FRAMES,
     UiBuildersMixin,
-    _AtomListModel,
-    _AtomListView,
     _CommandPaletteDialog,
     _CyclesEmblemCanvas,
     _DEV_DISPLAY_RESET,
@@ -524,7 +522,6 @@ class AtomicStudioQtWindow(
         self._skip_next_bg_activated: bool = False
         self._skip_next_save_bg_activated: bool = False
         self._blender_probe_failed: bool = False
-        self._atom_list_sig: Any = None
         self._render_snap: dict[str, Any] | None = None
         self._review_active: bool = False
         self._preview_stage_two_pending: bool = False
@@ -648,6 +645,21 @@ class AtomicStudioQtWindow(
         if self.canvas_stack.currentWidget() is self.welcome_widget:
             self._welcome_cycles_worker.start(blender_exe)
 
+    def _is_canvas_tab_target(self, widget: Any) -> bool:
+        """True only when *widget* is the 3D viewport / welcome canvas (never sidebar controls or inputs)."""
+        if widget is None:
+            return False
+        targets = tuple(
+            w
+            for w in (
+                getattr(self, "viewport", None),
+                getattr(self, "welcome_widget", None),
+                getattr(self, "canvas_stack", None),
+            )
+            if w is not None
+        )
+        return any(widget is t for t in targets)
+
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         etype = event.type()
         if etype == QEvent.Type.Wheel and isinstance(obj, (QAbstractSpinBox, QComboBox, QSlider)):
@@ -664,6 +676,7 @@ class AtomicStudioQtWindow(
                 event.accept()
                 return True
         if etype in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+            fw = QApplication.focusWidget()
             if (
                 not getattr(self, "_closing", False)
                 and not getattr(self, "_toggling_inspector", False)
@@ -671,8 +684,9 @@ class AtomicStudioQtWindow(
                 and event.key() == Qt.Key.Key_Tab
                 and event.modifiers() == Qt.KeyboardModifier.NoModifier
                 and isinstance(obj, QWidget)
-                and (obj is self or self.isAncestorOf(obj))
                 and obj.window() is self
+                and self._is_canvas_tab_target(obj)
+                and (fw is None or self._is_canvas_tab_target(fw))
                 and not self._focus_is_text_input()
                 and not self._is_text_input_widget(obj)
                 and QApplication.activePopupWidget() is None
@@ -760,23 +774,30 @@ class AtomicStudioQtWindow(
 
     @staticmethod
     def _is_text_input_widget(w: Any) -> bool:
-        if w is None:
-            return False
-        if isinstance(w, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
-            return True
-        if isinstance(w, QComboBox) and w.isEditable():
-            return True
+        cur = w
+        for _ in range(4):
+            if cur is None:
+                return False
+            if isinstance(cur, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
+                return True
+            if isinstance(cur, QComboBox) and (cur.isEditable() or cur.lineEdit() is not None):
+                return True
+            cur = cur.parentWidget() if isinstance(cur, QWidget) else None
         return False
 
-    @staticmethod
-    def _focus_is_text_input() -> bool:
-        return AtomicStudioQtWindow._is_text_input_widget(QApplication.focusWidget())
+    def _focus_is_text_input(self) -> bool:
+        return self._is_text_input_widget(QApplication.focusWidget())
 
     def _on_escape_shortcut(self) -> None:
         if self.has_agent_edit_proposal:
             self.reject_agent_edit_proposal()
             return
-        if self._focus_is_text_input():
+        fw = QApplication.focusWidget()
+        pill = getattr(self, "tool_options_pill", None)
+        entry_el = getattr(pill, "entry_element", None) if pill is not None else None
+        if fw is not None and fw is entry_el:
+            fw.clearFocus()
+        elif self._focus_is_text_input():
             return
         if hasattr(self, "viewport") and self._cancel_edit_interaction():
             return
@@ -861,6 +882,7 @@ class AtomicStudioQtWindow(
                 key == Qt.Key.Key_Tab
                 and mods == Qt.KeyboardModifier.NoModifier
                 and not getattr(self, "_toggling_inspector", False)
+                and self._is_canvas_tab_target(QApplication.focusWidget())
                 and QApplication.activePopupWidget() is None
                 and QApplication.activeModalWidget() is None
             ):
@@ -978,6 +1000,9 @@ class AtomicStudioQtWindow(
                 struct_paths.append(p)
 
         if struct_paths:
+            if getattr(self, "_exporting_animation", False):
+                self._flash_status("Finish or cancel the active animation export first", 2600)
+                return
             if not self._resolve_unsaved_edits("open another file"):
                 return
             sp_str = str(style_paths[-1]) if style_paths else None
@@ -1048,6 +1073,11 @@ class AtomicStudioQtWindow(
             pass
 
     def closeEvent(self, event: Any) -> None:
+        if getattr(self, "_exporting_animation", False):
+            self._render_cancelled = True
+            self._flash_status("Cancelling animation export; close again once finished.", 3600)
+            event.ignore()
+            return
         if not self._closing and not self._confirm_close_all_documents():
             event.ignore()
             return

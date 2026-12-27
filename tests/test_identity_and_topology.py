@@ -401,17 +401,19 @@ class TestGuiBoundaryKeepsAtomState(unittest.TestCase):
             self.assertEqual(set(win._custom_atom_materials), copies_b)
             self.assertEqual(win._light_atom_indices, {home_b})
             self.assertEqual([e["index"] for e in win._style_light_entries], [home_b])
-            self.assertNotEqual(win.lbl_light_sources.text(), "Lights: None")
+            self.assertEqual([e["index"] for e in win._build_light_sources_list()], [home_b])
+            self.assertEqual([e["index"] for e in win._vp_scene.light_sources], [home_b])
             dist = [a for a in win._annotations if a.get("type") == "distance"]
             self.assertEqual([a["indices"] for a in dist], [[home_a, home_b]])
 
-            # Undo restores pre-expansion boundary, light indices, style light entries, and label
+            # Undo restores pre-expansion boundary, light indices, style light entries, and scene lights
             win._record_history_snapshot()
             win.undo()
             self.assertTrue(_process_until(self.app, lambda: len(win._structure_cache["symbols"]) == n_base))
             self.assertEqual(win._light_atom_indices, {1})
             self.assertEqual([e["index"] for e in win._style_light_entries], [1])
-            self.assertNotEqual(win.lbl_light_sources.text(), "Lights: None")
+            self.assertEqual([e["index"] for e in win._build_light_sources_list()], [1])
+            self.assertEqual([e["index"] for e in win._vp_scene.light_sources], [1])
         finally:
             win.close()
             self.app.processEvents()

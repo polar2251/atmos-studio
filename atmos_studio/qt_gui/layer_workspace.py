@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-MAX_LAYER_TABS = 6
+MAX_LAYER_TABS = 4
 MAX_LAYER_NAME_CHARS = 18
 LAYER_WORKSPACE_SETTINGS_KEY = "inspector/layer_workspace_v2"
 
@@ -48,49 +48,63 @@ class ToolSpec:
 
 
 TOOL_CATEGORIES: tuple[str, ...] = (
-    "Build & Structure",
-    "Pipeline Modifiers",
-    "Crystallography & Analysis",
-    "Visual & Studio",
+    "Build",
+    "Analyze",
+    "Studio",
 )
 
 TOOL_CATALOG: tuple[ToolSpec, ...] = (
-    # ---- Build & Structure ----
-    ToolSpec("slab_builder", "Slab Builder", "Element / custom bulk & oxide surface cleavage", "Build & Structure"),
-    ToolSpec("fragments", "Fragments & Adsorbates", "Graft, place & adsorb molecules onto surface sites", "Build & Structure"),
-    ToolSpec("pack_box", "Pack Solvent / Box", "Fill slab vacuum or build periodic solvent/electrolyte box", "Build & Structure"),
-    ToolSpec("cap_smiles", "Smart Cap H & SMILES → 3D", "Valence hydrogen capping & RDKit SMILES 3D builder", "Build & Structure"),
-    ToolSpec("relax", "Quick Clean & Relax", "Declash, RDKit, ASE EMT & MACE geometry relaxation", "Build & Structure"),
-    ToolSpec("pes_scan", "Lock & 1D PES Scan", "Constrained relax & 1D distance/angle/dihedral scan", "Build & Structure"),
-    ToolSpec("supercell", "Make Supercell", "Unit-cell repeats or 3×3 integer transformation matrix", "Build & Structure"),
-    ToolSpec("cell_transform", "Vacuum & Cell Transform", "Add vacuum, Center, Wrap, Niggli reduce & Scale cell", "Build & Structure"),
-    ToolSpec("constraints", "Constraints (Fixed Atoms)", "Selective dynamics F F F for selected or bottom N layers", "Build & Structure"),
-    ToolSpec("coordinates", "Coordinates & Export", "Cartesian/Fractional table, structure & ASE script export", "Build & Structure"),
-    # ---- Pipeline Modifiers ----
-    ToolSpec("mod_compute", "+ Compute Property", "Add per-atom expression column (e.g. z_rel = z - min(z))", "Pipeline Modifiers", pipeline_kind="compute"),
-    ToolSpec("mod_select", "+ Select Expression", "Add named @scope query (e.g. @top = elem=Pt & z>10)", "Pipeline Modifiers", pipeline_kind="select"),
-    ToolSpec("mod_slice", "+ Slice Slab", "Keep/invert Cartesian, Miller (hkl) or normal slab", "Pipeline Modifiers", pipeline_kind="slice"),
-    ToolSpec("color_by", "Color by Property", "Color atoms by z, CN, force, charge or computed column", "Pipeline Modifiers"),
-    ToolSpec("vectors", "3D Vectors", "Overlay force, magmom, momenta & displacement arrows", "Pipeline Modifiers"),
-    # ---- Crystallography & Analysis ----
-    ToolSpec("symmetry", "Symmetry & Wyckoff", "Space group, point group & Wyckoff site table", "Crystallography & Analysis"),
-    ToolSpec("lattice_planes", "Lattice Planes (hkl)", "Miller lattice planes & d-spacing overlays", "Crystallography & Analysis"),
-    ToolSpec("topology_bonds", "Bond Rules & Polyhedra", "Pair cutoffs, bond rules & polyhedra distortion/BVS", "Crystallography & Analysis"),
-    ToolSpec("volumetric", "Volumetric Grids & Φ", "Isosurfaces, 2D slices & planar average work function", "Crystallography & Analysis"),
-    ToolSpec("analysis_plots", "Analysis & Plots", "RDF, CN, a-CNA, Displacement, MSD, NEB & 2-Doc Compare", "Crystallography & Analysis"),
-    # ---- Visual & Studio ----
-    ToolSpec("cutaway", "Cutaway & Z-Depth Fade", "Cross-section cutaway slice & vertical depth fade", "Visual & Studio"),
-    ToolSpec("visibility_fade", "Visibility & Opacity", "Fade/hide selected atoms or spotlight adsorbates", "Visual & Studio"),
-    ToolSpec("per_atom", "Per-Atom Overrides", "Custom style, surface finish & color on selected atoms", "Visual & Studio"),
-    ToolSpec("atom_lights", "Atom Light Emitters", "Optical colored point lights & radial glow halo", "Visual & Studio"),
-    ToolSpec("annotations_findings", "Annotations & Findings", "Local structure findings & pinned measurement labels", "Visual & Studio"),
-    ToolSpec("lighting_camera", "Lighting, Camera & Bokeh", "Key light hemisphere, depth fog, shots & Bokeh DoF", "Visual & Studio"),
-    ToolSpec("render_export", "Render & Export (Cycles)", "Export BG, style, resolution & Cycles high-res render", "Visual & Studio"),
+    # ---- Build (4) ----
+    ToolSpec("slab_builder", "Slab Builder", "Element / custom bulk & surface cleavage", "Build"),
+    ToolSpec("mol_solvent_builder", "Molecular & Solvent Builder", "Fragments, adsorbates, solvent packing, Cap H & SMILES → 3D", "Build"),
+    ToolSpec("relax_pes", "Relax & 1D PES Scan", "Declash, RDKit, ASE EMT, MACE & 1D relaxed PES scan", "Build"),
+    ToolSpec("cell_constraints", "Cell, Supercell & Constraints", "Supercell, vacuum, cell transforms, selective dynamics & export", "Build"),
+    # ---- Analyze (4) ----
+    ToolSpec("crystallography", "Crystallography & Planes", "Space group, Wyckoff orbits & Miller lattice planes (hkl)", "Analyze"),
+    ToolSpec("topology_bonds", "Bond Rules & Polyhedra", "Pair cutoffs, bond rules & polyhedra distortion/BVS", "Analyze"),
+    ToolSpec("volumetric", "Volumetric Grids & Φ", "Isosurfaces, 2D slices & planar average work function", "Analyze"),
+    ToolSpec("analysis_plots", "Trajectory & Structure Analysis", "RDF, CN, a-CNA, Displacement, MSD, NEB & 2-Doc Compare", "Analyze"),
+    # ---- Studio (4) ----
+    ToolSpec("color_vectors", "Property Coloring & 3D Vectors", "Color by z, CN, force, charge & 3D vector arrows", "Studio"),
+    ToolSpec("focus_cutaway", "Focus, Cutaway & Atom Overrides", "Cutaway slice, depth fade, visibility & per-atom overrides", "Studio"),
+    ToolSpec("annotations_findings", "Annotations & Callouts", "Local structure findings & pinned measurement labels", "Studio"),
+    ToolSpec("studio_render", "Lighting, Camera & Cycles Export", "Key light hemisphere, depth fog, shots, Bokeh & Cycles render", "Studio"),
 )
 
 TOOL_BY_KEY: dict[str, ToolSpec] = {spec.key: spec for spec in TOOL_CATALOG}
 
-# Legacy module keys & feature names -> fine-grained tool key (or "view" for the View core tab)
+# Maps all 27 pre-overhaul micro-card keys onto the 12 self-contained cards
+LEGACY_TOOL_KEY_ALIASES: dict[str, str] = {
+    "slab_builder": "slab_builder",
+    "fragments": "mol_solvent_builder",
+    "pack_box": "mol_solvent_builder",
+    "cap_smiles": "mol_solvent_builder",
+    "relax": "relax_pes",
+    "pes_scan": "relax_pes",
+    "supercell": "cell_constraints",
+    "cell_transform": "cell_constraints",
+    "constraints": "cell_constraints",
+    "coordinates": "cell_constraints",
+    "mod_compute": "color_vectors",
+    "mod_select": "color_vectors",
+    "mod_slice": "focus_cutaway",
+    "color_by": "color_vectors",
+    "vectors": "color_vectors",
+    "symmetry": "crystallography",
+    "lattice_planes": "crystallography",
+    "topology_bonds": "topology_bonds",
+    "volumetric": "volumetric",
+    "analysis_plots": "analysis_plots",
+    "cutaway": "focus_cutaway",
+    "visibility_fade": "focus_cutaway",
+    "per_atom": "focus_cutaway",
+    "atom_lights": "focus_cutaway",
+    "annotations_findings": "annotations_findings",
+    "lighting_camera": "studio_render",
+    "render_export": "studio_render",
+}
+
+# Legacy module keys & feature names -> tool key (or "view" for the View core tab)
 FEATURE_TO_TOOL: dict[str, str] = {
     "view": "view",
     "scene": "view",
@@ -100,49 +114,41 @@ FEATURE_TO_TOOL: dict[str, str] = {
     "pbc": "view",
     "select": "view",
     "selection": "view",
-    # Build & Structure
+    # Build (4)
     "slab": "slab_builder",
     "slab_builder": "slab_builder",
-    "mol_builder": "fragments",
-    "molecular_builder": "fragments",
-    "fragments": "fragments",
-    "adsorb": "fragments",
-    "pack": "pack_box",
-    "pack_box": "pack_box",
-    "smiles": "cap_smiles",
-    "cap_h": "cap_smiles",
-    "cap_smiles": "cap_smiles",
-    "relax": "relax",
-    "mace": "relax",
-    "scan": "pes_scan",
-    "pes_scan": "pes_scan",
-    "supercell": "supercell",
-    "structure": "supercell",
-    "structure_edit": "supercell",
-    "build": "fragments",
-    "build_ops": "supercell",
-    "cell_transform": "cell_transform",
-    "vacuum": "cell_transform",
-    "constraints": "constraints",
-    "fixed": "constraints",
-    "coordinates": "coordinates",
-    "export_structure": "coordinates",
-    # Pipeline & Properties
-    "pipeline": "color_by",
-    "pipeline_properties": "color_by",
-    "layers": "color_by",
-    "modifiers": "color_by",
-    "compute": "mod_compute",
-    "mod_compute": "mod_compute",
-    "mod_select": "mod_select",
-    "mod_slice": "mod_slice",
-    "color_by": "color_by",
-    "vectors": "vectors",
-    # Crystallography & Analysis
-    "crystallography": "symmetry",
-    "symmetry": "symmetry",
-    "planes": "lattice_planes",
-    "lattice_planes": "lattice_planes",
+    "mol_builder": "mol_solvent_builder",
+    "molecular_builder": "mol_solvent_builder",
+    "mol_solvent_builder": "mol_solvent_builder",
+    "fragments": "mol_solvent_builder",
+    "adsorb": "mol_solvent_builder",
+    "pack": "mol_solvent_builder",
+    "pack_box": "mol_solvent_builder",
+    "smiles": "mol_solvent_builder",
+    "cap_h": "mol_solvent_builder",
+    "cap_smiles": "mol_solvent_builder",
+    "build": "mol_solvent_builder",
+    "relax": "relax_pes",
+    "relax_pes": "relax_pes",
+    "mace": "relax_pes",
+    "scan": "relax_pes",
+    "pes_scan": "relax_pes",
+    "supercell": "cell_constraints",
+    "structure": "cell_constraints",
+    "structure_edit": "cell_constraints",
+    "build_ops": "cell_constraints",
+    "cell_constraints": "cell_constraints",
+    "cell_transform": "cell_constraints",
+    "vacuum": "cell_constraints",
+    "constraints": "cell_constraints",
+    "fixed": "cell_constraints",
+    "coordinates": "cell_constraints",
+    "export_structure": "cell_constraints",
+    # Analyze (4)
+    "crystallography": "crystallography",
+    "symmetry": "crystallography",
+    "planes": "crystallography",
+    "lattice_planes": "crystallography",
     "topology": "topology_bonds",
     "topology_polyhedra": "topology_bonds",
     "topology_bonds": "topology_bonds",
@@ -164,29 +170,52 @@ FEATURE_TO_TOOL: dict[str, str] = {
     "msd": "analysis_plots",
     "neb": "analysis_plots",
     "compare": "analysis_plots",
-    # Visual & Studio
-    "appearance_overrides": "cutaway",
-    "cutaway": "cutaway",
-    "slicing": "cutaway",
-    "visibility": "visibility_fade",
-    "visibility_fade": "visibility_fade",
-    "fade": "visibility_fade",
-    "per_atom": "per_atom",
-    "lights": "atom_lights",
-    "atom_lights": "atom_lights",
+    # Studio (4)
+    "pipeline": "color_vectors",
+    "pipeline_properties": "color_vectors",
+    "layers": "color_vectors",
+    "modifiers": "color_vectors",
+    "compute": "color_vectors",
+    "mod_compute": "color_vectors",
+    "mod_select": "color_vectors",
+    "mod_slice": "focus_cutaway",
+    "color_by": "color_vectors",
+    "vectors": "color_vectors",
+    "color_vectors": "color_vectors",
+    "appearance_overrides": "focus_cutaway",
+    "focus_cutaway": "focus_cutaway",
+    "cutaway": "focus_cutaway",
+    "slicing": "focus_cutaway",
+    "visibility": "focus_cutaway",
+    "visibility_fade": "focus_cutaway",
+    "fade": "focus_cutaway",
+    "per_atom": "focus_cutaway",
+    "lights": "focus_cutaway",
+    "atom_lights": "focus_cutaway",
     "annotations_findings": "annotations_findings",
     "findings": "annotations_findings",
     "annotations": "annotations_findings",
-    "lighting": "lighting_camera",
-    "lighting_camera": "lighting_camera",
-    "camera": "lighting_camera",
-    "bokeh": "lighting_camera",
-    "studio": "render_export",
-    "studio_render": "render_export",
-    "render": "render_export",
-    "render_export": "render_export",
-    "export": "render_export",
+    "lighting": "studio_render",
+    "lighting_camera": "studio_render",
+    "camera": "studio_render",
+    "bokeh": "studio_render",
+    "studio": "studio_render",
+    "studio_render": "studio_render",
+    "render": "studio_render",
+    "render_export": "studio_render",
+    "export": "studio_render",
 }
+
+
+def resolve_tool_key(key: Any) -> str:
+    """Resolve any current or legacy tool key/alias to a ``TOOL_BY_KEY`` id (or ``""`` if unknown)."""
+    raw = str(key or "").strip().lower()
+    if raw in TOOL_BY_KEY:
+        return raw
+    if raw in LEGACY_TOOL_KEY_ALIASES:
+        return LEGACY_TOOL_KEY_ALIASES[raw]
+    mapped = FEATURE_TO_TOOL.get(raw, "")
+    return mapped if mapped in TOOL_BY_KEY else ""
 
 
 def resolve_feature_tool(feature: Any) -> str:
@@ -194,6 +223,8 @@ def resolve_feature_tool(feature: Any) -> str:
     key = str(feature or "").strip().lower()
     if key in TOOL_BY_KEY:
         return key
+    if key in LEGACY_TOOL_KEY_ALIASES:
+        return LEGACY_TOOL_KEY_ALIASES[key]
     return FEATURE_TO_TOOL.get(key, "view")
 
 
@@ -230,7 +261,7 @@ def _normalize_layers(raw_layers: Sequence[LayerConfig]) -> tuple[LayerConfig, .
         seen_ids.add(lid)
         tools: list[str] = []
         for t in raw.tools:
-            tk = str(t or "").strip()
+            tk = resolve_tool_key(t)
             spec = TOOL_BY_KEY.get(tk)
             if spec is not None and spec.pipeline_kind is None and tk not in seen_tools:
                 seen_tools.add(tk)
@@ -247,9 +278,11 @@ class LayerWorkspaceState:
 
     layers: tuple[LayerConfig, ...] = (LayerConfig("layer_1", "Layer 1", (), True),)
     next_seq: int = 2
+    overflow_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         self.layers = _normalize_layers(self.layers)
+        self.overflow_ids = tuple(str(x).strip() for x in self.overflow_ids if str(x).strip())
         self.sync_next_seq()
 
     def sync_next_seq(self) -> None:
@@ -257,10 +290,13 @@ class LayerWorkspaceState:
         for lyr in self.layers:
             if lyr.id.startswith("layer_") and lyr.id[6:].isdigit():
                 max_num = max(max_num, int(lyr.id[6:]))
+        for oid in self.overflow_ids:
+            if oid.startswith("layer_") and oid[6:].isdigit():
+                max_num = max(max_num, int(oid[6:]))
         self.next_seq = max(int(self.next_seq or 1), max_num + 1)
 
     def copy(self) -> "LayerWorkspaceState":
-        return LayerWorkspaceState(layers=tuple(self.layers), next_seq=self.next_seq)
+        return LayerWorkspaceState(layers=tuple(self.layers), next_seq=self.next_seq, overflow_ids=tuple(self.overflow_ids))
 
     def can_add_layer(self) -> bool:
         return len(self.layers) < MAX_LAYER_TABS
@@ -272,8 +308,9 @@ class LayerWorkspaceState:
         return None
 
     def layer_index_of_tool(self, tool_key: str) -> int | None:
+        tk = resolve_tool_key(tool_key) or str(tool_key or "").strip()
         for idx, lyr in enumerate(self.layers):
-            if tool_key in lyr.tools:
+            if tk in lyr.tools:
                 return idx
         return None
 
@@ -295,7 +332,8 @@ class LayerWorkspaceState:
         mounted = {t for lyr in self.layers for t in lyr.tools}
         valid: list[str] = []
         for t in tools:
-            spec = TOOL_BY_KEY.get(str(t))
+            tk = resolve_tool_key(t)
+            spec = TOOL_BY_KEY.get(tk)
             if spec is not None and spec.pipeline_kind is None and spec.key not in mounted and spec.key not in valid:
                 valid.append(spec.key)
         self.layers = self.layers + (LayerConfig(lid, label, tuple(valid), True),)
@@ -336,7 +374,8 @@ class LayerWorkspaceState:
 
     def add_tool(self, layer_idx: int, tool_key: str) -> tuple[bool, int | None]:
         """Append ``tool_key`` to ``layer_idx`` (moving it if mounted elsewhere); returns ``(changed, moved_from)``."""
-        spec = TOOL_BY_KEY.get(str(tool_key or "").strip())
+        tk = resolve_tool_key(tool_key)
+        spec = TOOL_BY_KEY.get(tk)
         if spec is None or spec.pipeline_kind is not None or not (0 <= layer_idx < len(self.layers)):
             return (False, None)
         moved_from = self.layer_index_of_tool(spec.key)
@@ -354,11 +393,12 @@ class LayerWorkspaceState:
     def remove_tool(self, layer_idx: int, tool_key: str) -> bool:
         if not (0 <= layer_idx < len(self.layers)):
             return False
+        tk = resolve_tool_key(tool_key) or str(tool_key or "").strip()
         cur = self.layers[layer_idx]
-        if tool_key not in cur.tools:
+        if tk not in cur.tools:
             return False
         self.layers = tuple(
-            LayerConfig(l.id, l.name, tuple(t for t in l.tools if t != tool_key), l.enabled) if i == layer_idx else l
+            LayerConfig(l.id, l.name, tuple(t for t in l.tools if t != tk), l.enabled) if i == layer_idx else l
             for i, l in enumerate(self.layers)
         )
         return True
@@ -366,10 +406,11 @@ class LayerWorkspaceState:
     def move_tool(self, layer_idx: int, tool_key: str, delta: int) -> bool:
         if not (0 <= layer_idx < len(self.layers)):
             return False
+        tk = resolve_tool_key(tool_key) or str(tool_key or "").strip()
         tools = list(self.layers[layer_idx].tools)
-        if tool_key not in tools:
+        if tk not in tools:
             return False
-        pos = tools.index(tool_key)
+        pos = tools.index(tk)
         new_pos = max(0, min(len(tools) - 1, pos + int(delta)))
         if new_pos == pos:
             return False
@@ -419,10 +460,17 @@ class LayerWorkspaceState:
             name = _clean_layer_name(item.get("name"), idx)
             raw_tools = item.get("tools")
             tools = tuple(str(t) for t in raw_tools) if isinstance(raw_tools, (list, tuple)) else ()
-            parsed.append(LayerConfig(lid, name, tools, True))
+            enabled = bool(item.get("enabled", True))
+            parsed.append(LayerConfig(lid, name, tools, enabled))
+        overflow_ids: list[str] = []
+        for idx, item in enumerate(raw_layers[MAX_LAYER_TABS:], start=MAX_LAYER_TABS):
+            if isinstance(item, Mapping):
+                oid = str(item.get("id") or f"layer_{idx + 1}").strip()
+                if oid and oid not in overflow_ids:
+                    overflow_ids.append(oid)
         raw_seq = data.get("next_seq", 2)
         seq = int(raw_seq) if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) and raw_seq >= 1 else 2
-        return cls(layers=tuple(parsed), next_seq=seq)
+        return cls(layers=tuple(parsed), next_seq=seq, overflow_ids=tuple(overflow_ids))
 
 
 def load_layer_workspace(settings: Any) -> LayerWorkspaceState:

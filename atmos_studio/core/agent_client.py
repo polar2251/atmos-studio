@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+import functools
 import glob
 import hashlib
 import json
@@ -72,33 +73,56 @@ class AiProviderInfo:
     quota_hint: str = ""
 
 
+_CTRL_OR_SPACE_EDGE_RE = re.compile(r"^[\x00-\x20\x7f]+|[\x00-\x20\x7f]+$")
+_CTRL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
 def _ai_keys_file() -> Path:
     return Path.home() / ".atmos" / "ai_keys.json"
 
 
+def _sanitize_provider_key_entry(provider_id: Any, api_key: Any) -> tuple[str, str] | None:
+    if not isinstance(provider_id, str) or not isinstance(api_key, str):
+        return None
+    pid = _CTRL_OR_SPACE_EDGE_RE.sub("", provider_id).lower()
+    if not pid or _CTRL_CHAR_RE.search(pid):
+        return None
+    val = _CTRL_OR_SPACE_EDGE_RE.sub("", api_key)
+    if not val or _CTRL_CHAR_RE.search(val):
+        return None
+    return pid, val
+
+
 def load_saved_ai_keys() -> dict[str, str]:
-    """Load user-saved free-tier API keys from ``~/.atmos/ai_keys.json``."""
+    """Load and sanitize user-saved free-tier API keys from ``~/.atmos/ai_keys.json``."""
     kf = _ai_keys_file()
     if not kf.is_file():
         return {}
     try:
         raw = json.loads(kf.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            return {str(k).strip(): str(v).strip() for k, v in raw.items() if str(v or "").strip()}
-    except Exception:
-        pass
-    return {}
+    except (OSError, UnicodeDecodeError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    clean: dict[str, str] = {}
+    for k, v in raw.items():
+        pair = _sanitize_provider_key_entry(k, v)
+        if pair is not None:
+            clean[pair[0]] = pair[1]
+    return clean
 
 
 def save_ai_key(provider_id: str, api_key: str) -> None:
     """Persist (or remove when blank) a provider's free API key locally under ``~/.atmos``."""
-    pid = str(provider_id or "").strip().lower()
-    if not pid:
+    pid = _CTRL_OR_SPACE_EDGE_RE.sub("", str(provider_id or "")).lower()
+    if not pid or _CTRL_CHAR_RE.search(pid):
         return
     keys = load_saved_ai_keys()
-    val = str(api_key or "").strip()
-    if val:
-        keys[pid] = val
+    raw_val = _CTRL_OR_SPACE_EDGE_RE.sub("", str(api_key or ""))
+    if raw_val:
+        if _CTRL_CHAR_RE.search(raw_val):
+            raise ValueError("API key must not contain control characters.")
+        keys[pid] = raw_val
     else:
         keys.pop(pid, None)
     kf = _ai_keys_file()
@@ -716,35 +740,11 @@ def launch_provider_login(provider: AiProviderInfo) -> bool:
     return True
 
 
-_FALLBACK_SKILL_TEXT = """You are the Studio Agent built inside ATMOS (Atomic Modeling Studio).
-Respond ONLY with a single JSON object (no extra text outside the JSON):
-{"reply": "<concise helpful explanation in the user's language>", "cli": [<optional "atmos render ..." or "atmos validate ..." commands>], "style": {<optional strict v1.0 partial style.json with "schema_version": "1.0">}, "view": {<optional strict v1.0 partial view.json>}, "actions": [<0 or more action objects>]}
+_FALLBACK_SKILL_TEXT = """You are the Studio Agent inside ATMOS (Atomic Modeling Studio).
+Respond ONLY with one valid JSON object:
+{"reply": "<concise answer>", "cli": ["atmos validate --strict ..."], "style": {"schema_version": "1.0"}, "view": {}, "actions": []}
 
-Allowed action objects:
-1. {"action": "set_display", "atom_style": "Van der Waals"|"Ball and Stick"|"Licorice"|"Default", "indices": [0], "elements": ["C"], "sites": ["Site"], "use_selected": bool, "texture": "Studio"|"Clay"|"Metallic"|"Glossy"|"ATMOS Frosted"|"ATMOS Haze"|"ATMOS Ink"|"ATMOS Signature"|"ATMOS Brushed"|"Chalk"|"Flat", "scale": 0.3..2.0, "bonds": "none"|"style"|"table"|"auto", "bond_color": "style"|"bicolor"|"single", "palette": "jmol"|"okabe_ito"|"tol_muted", "z_depth_fade": bool, "slice_mode": "none"|"x"|"y"|"z"|"camera", "slice_depth": 0.05..1.0, "z_colormap": "none"|"viridis"|"coolwarm"|"plasma", "poly_alpha": 0.1..0.9, "show_atoms": bool, "show_cell": bool, "show_axes": bool, "show_cell_vectors": bool, "show_polyhedra": bool, "show_scale_bar": bool, "show_hbonds": bool, "show_labels": bool, "show_legend": bool, "depth_fog": bool, "vectors": "none"|"forces"|"momenta"|"magmoms"|"displacement"|"custom", "vector_source": str, "vector_scale": float, "vector_color": "#RRGGBB", "vector_colormap": "none"|"viridis"|"coolwarm"|"plasma"|"cividis"|"teal_burgundy", "vector_anchor": "tail"|"center", "vector_normalization": "none"|"raw"|"unit"|"log"|"sqrt"|"median"|"max"|"percentile", "vector_min_norm": float, "vector_max_len": float, "vector_shaft_radius": float, "vector_head_radius": float, "vector_head_fraction": float, "vector_vmin": float, "vector_vmax": float, "backdrop": "Dark"|"White"|"Transparent", "save_bg": "Transparent"|"Dark"|"White"|"#RRGGBB", "reset_atom_styles": bool}
-2. {"action": "set_element_colors", "colors": {"El": "#RRGGBB"}, "atom_colors": {"0": "#RRGGBB"}, "indices": [0], "color": "#RRGGBB", "use_selected": bool, "site_colors": {"SiteLabel": "#RRGGBB"}, "radii": {"El": float}, "site_radii": {"SiteLabel": float}, "reset": bool}  (IMPORTANT: To recolor currently selected atoms such as "make selected atoms white", ALWAYS set "use_selected": true and "color": "#FFFFFF" — do NOT use "colors": {"El": ...} unless the user asked to recolor an entire element globally.)
-3. {"action": "set_polyhedra", "enabled": bool, "centers": ["Mn"], "ligands": ["O"], "cutoff": float, "min_vertices": int, "max_vertices": int, "color": "#RRGGBB", "alpha": 0.05..0.95, "roughness": float, "coat_weight": float, "coat_roughness": float, "ior": float, "edge_radius": float, "edge_color": "#RRGGBB", "show_center_bonds": bool, "center_bond_radius": float, "bevel_width": float, "inset_scale": float}
-4. {"action": "set_bonds_style", "mode": "table"|"auto"|"none"|"style", "color_mode": "bicolor"|"single"|"style", "color": "#RRGGBB", "radius": float, "bicolor_split": "center"|"surface", "pair_radii": {"A-B": float}, "single_color_pairs": ["C-C"], "cutoffs": {"A-B": float}}
-5. {"action": "select_atoms", "mode": "all"|"clear"|"invert"|"spotlight"|"expand_shell"|"elements"|"sites"|"indices"|"z_range"|"query", "query": "<semantic query e.g. 'elem=Mn & cn<6', 'within(adsorbate, 2.8)', 'top_layers=2', 'force>0.2'>", "elements": ["Co"], "sites": ["Li_4h"], "indices": [0], "cutoff": float, "z_min": float, "z_max": float, "additive": bool}
-6. {"action": "set_opacity", "opacity": 0.0..1.0, "fade_selected": bool, "fade_unselected": bool, "show_selection_outline": bool}
-7. {"action": "set_light_source", "clear": bool, "elements": ["Co"], "sites": ["Co_1"], "indices": [0], "use_selected": bool, "color": "#RRGGBB"|"auto", "power": 0.2..3.0, "halo": 0.0..2.5}
-8. {"action": "set_dof", "enabled": bool, "focus_selected": bool, "focus_elements": ["Co"], "focus_offset": -30.0..30.0, "blur": 0.05..2.0}
-9. {"action": "set_camera", "preset": "iso"|"side-oblique"|"a"|"b"|"c"|"a*"|"b*"|"c*", "orbit_deg": [yaw, pitch], "pan": [dx, dy], "zoom": float_factor, "fit": bool, "wrap": bool, "unwrap": bool, "replicate": [nx, ny, nz], "boundary": [xmin, xmax, ymin, ymax, zmin, zmax], "crop_z": "none"|"auto"|"bot,top", "save_bookmark": 1|2|3, "recall_bookmark": 1|2|3}
-10. {"action": "set_material", "finish": "studio"|"clay"|"metallic"|"glossy"|"atmos_frosted"|"atmos_haze"|"atmos_ink"|"atmos_signature"|"atmos_brushed"|"chalk"|"flat" (atmos_signature = Brushed metal + Haze nonmetal), "by_element": {"El": "glossy"}, "atom_materials": {"0": "chalk"}, "indices": [0], "elements": ["C"], "use_selected": bool, "roughness": float, "metallic": float, "specular": float, "coat_weight": float, "subsurface_weight": float, "ao_factor": float, "reset_atom_materials": bool}
-11. {"action": "set_lighting", "sun_energy": float, "fill_energy": float, "rim_energy": float, "background_strength": float, "background_color": [r,g,b], "extra_lights": list}
-12. {"action": "set_render_settings", "style": "default"|"studio"|"matte"|"ball_and_stick", "resolution": "nature_1col"|"nature_2col"|"acs_1col"|"acs_2col"|"1400x1400"|"1920x1080", "samples": int, "view_transform": "AgX"|"Filmic", "look": str, "exposure": float}
-13. {"action": "step_trajectory", "frame": "first"|"last"|"next"|"prev"|int}
-14. {"action": "set_annotations", "clear": bool, "items": [{"kind": "distance"|"angle"|"tilt"|"dihedral"|"caption", "indices": [0, 1], "axis": "z", "label": "optional", "text": "caption", "pos": "auto|top-right|top-left|bottom-right|bottom-left"}]}
-15. {"action": "load_sample", "sample": "li2mno3_specimen"|"co_pt111_chgdiff"|"co_pt111_mlip_forces"|"con4_sac"|"neb_diffusion"|"cu_bulk"}
-16. {"action": "set_isosurface", "enabled": bool, "file": str, "source": str, "format": "auto"|"cube"|"chgcar"|"vasp"|"locpot"|"elfcar"|"aeccar", "isovalue": float, "dual": bool, "alpha": 0.0..1.0, "pos_color": "#RRGGBB", "neg_color": "#RRGGBB", "style": "translucent"|"glass"|"matte"|"glossy"|"flat"|"studio", "stride": int, "normalize_volume": bool, "two_sided": bool, "transparent_shadow": bool}
-17. {"action": "compose_panels", "source": "current_top_side"|"<folder_or_traj_path>", "n_panels": 4, "grid": "2x2"|"1x4"|"1x2"|"2x1", "out": "<optional_path>", "title": "<optional_title>", "dark": bool}
-18. {"action": "propose_choices", "question": "<short guiding question>", "options": [{"label": "<option title>", "detail": "<why>", "recommended": bool, "prompt": "<follow-up goal>", "actions": [<optional immediate actions>]}]}
-19. {"action": "update_profile", "research_topic": str, "target_journal": str, "preferred_backdrop": "auto"|"White"|"Dark"|"Transparent", "preferred_palette": "auto"|"jmol"|"okabe_ito"|"tol_muted", "preferred_style_notes": str, "language": "auto"|"ko"|"en", "custom_instructions": str}
-20. {"action": "director_done", "summary": "<1-line verification summary when visual goal is satisfied>"}
-21. {"action": "undo"} / {"action": "redo"} / {"action": "copy_image"} / {"action": "render_high_res"} / {"action": "render_top_side"}
-22. {"action": "edit_structure", "ops": [{"kind": "delete_atoms"|"substitute_element"|"add_atom"|"translate_atoms"|"rotate_atoms"|"set_fixed_atoms"|"add_vacuum"|"make_supercell"|"cleave_surface"|"transform_cell", "params": {...}}]}  Destructive unit-cell edits. They are NEVER applied directly: ATMOS shows a ghost preview with a diff (composition, min distance, clashes, fixed count) and the user must Accept. Params: delete_atoms {"uids"|"indices": [int]}; substitute_element {"uids"|"indices", "element": "O"}; add_atom {"element", "position": [x,y,z] Å, "fractional": bool}; translate_atoms {"uids"|"indices", "delta": [dx,dy,dz], "fractional": bool}; rotate_atoms {"uids"|"indices", "axis": [x,y,z], "angle_deg": float, "center": [x,y,z]|null}; set_fixed_atoms {"uids"|"indices", "fixed": bool|[bx,by,bz], "mode": "set"|"clear"}; add_vacuum {"axis": 0|1|2|"a"|"b"|"c", "vacuum": Å>0, "center": bool}; make_supercell {"reps": [na,nb,nc]} or {"matrix": 3x3 int}; cleave_surface {"hkl": [h,k,l], "layers": int>=1, "vacuum": Å}; transform_cell {"mode": "center"|"wrap"|"niggli"|"scale", "scale": float, "scale_atoms": bool}. "indices" are 0-based unit-cell atom indices. Single-frame structures only; put every edit of one request in a single edit_structure action.
-23. {"action": "set_lattice_planes", "planes": [{"hkl": [h,k,l], "offset": float (units of d_hkl, default 1.0), "color": "#RRGGBB", "alpha": 0..1, "visible": bool, "label": str}], "replace": bool (default true; false appends), "clear": bool}  Miller planes clipped to the unit cell (periodic structures only; (000) is invalid).
-24. {"action": "align_view", "uvw": [u,v,w]} or {"action": "align_view", "hkl": [h,k,l]}  Look down the [uvw] lattice direction or the (hkl) plane normal and fit the view (applied after other camera actions in the same batch)."""
+Core actions: set_display, set_element_colors, set_polyhedra, set_bonds_style, select_atoms, set_opacity, set_light_source, set_dof, set_camera, set_material, set_lighting, set_render_settings, step_trajectory, set_annotations (items with "kind": "distance"|"angle"|"tilt"|"dihedral"|"caption"), load_sample ("co_pt111_chgdiff"|"co_pt111_mlip_forces"|"li2mno3_specimen"|"con4_sac"|"neb_diffusion"|"cu_bulk"), set_isosurface, compose_panels, propose_choices, update_profile, director_done, edit_structure, set_lattice_planes, align_view, undo, redo, copy_image, render_high_res, render_top_side."""
 
 
 def load_studio_agent_skill() -> str:
@@ -797,6 +797,38 @@ def _strip_cli_prefix(tokens: list[str]) -> list[str]:
     return tokens
 
 
+@functools.lru_cache(maxsize=1)
+def _cli_render_option_groups() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """Derive ``(single_opts, multi_opts, flag_opts)`` directly from ``cli.build_parser()``."""
+    import argparse
+    from atmos_studio.cli import build_parser
+
+    parser = build_parser()
+    sub_actions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    single: set[str] = set()
+    multi: set[str] = set()
+    flags: set[str] = set()
+    if sub_actions:
+        choices = sub_actions[0].choices
+        for sub_name in ("render", "gui"):
+            sub_p = choices.get(sub_name)
+            if sub_p is None:
+                continue
+            for act in sub_p._actions:
+                opts = [o.lower() for o in getattr(act, "option_strings", ()) if o not in ("-h", "--help")]
+                if not opts:
+                    continue
+                if act.nargs == 0:
+                    flags.update(opts)
+                elif act.nargs == "+":
+                    multi.update(opts)
+                elif act.nargs is None and not isinstance(act, argparse._AppendAction):
+                    single.update(opts)
+    single.difference_update({"--orbit", "--replicate", "--boundary", "--plane"})
+    multi.difference_update({"--resolution"})
+    return frozenset(single), frozenset(multi), frozenset(flags)
+
+
 def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
     """Translate an ``atmos ...`` CLI command into Studio GUI action dicts."""
     if isinstance(cmd, (list, tuple)):
@@ -820,27 +852,7 @@ def translate_cli_to_actions(cmd: str | list[str]) -> list[dict[str, Any]]:
             return [{"action": "run_cli_raw", "argv": argv}]
         return []
 
-    single_opts = {
-        "--style", "--atom-style", "--texture", "--palette", "--radius-scale", "--bonds", "--bond-color",
-        "--polyhedra", "--background", "--view", "--crop-z", "--zoom", "--samples",
-        "--out", "-o", "--save-blend", "--light-color", "--light-power", "--light-halo",
-        "--dof-blur", "--dof-fstop", "--vectors", "--vector-source", "--vector-scale",
-        "--vector-color", "--vector-colormap", "--vector-anchor", "--vector-normalization",
-        "--vector-min-norm", "--vector-max-len", "--vector-shaft-radius", "--vector-head-radius",
-        "--vector-head-fraction", "--vector-vmin", "--vector-vmax", "--slice", "--slice-depth",
-        "--z-colormap", "--format", "--type-map", "--lammps-style", "--index", "--blender", "--backend",
-        "--isosurface", "--isovalue", "--iso-alpha", "--iso-pos-color", "--iso-neg-color",
-        "--iso-style", "--iso-source", "--iso-format", "--iso-stride", "--iso-step",
-    }
-    multi_opts = {
-        "--center-element", "--focus-element", "--light-element",
-        "--atom-color", "--atom-material", "--atom-style-override",
-        "--measure", "--tilt", "--caption",
-    }
-    flag_opts = {
-        "--no-cell", "--fit-view", "--no-wrap", "--unwrap", "--raw-rgba", "--legend", "--depth-fog", "--z-depth-fade",
-        "--iso-dual", "--no-iso-dual", "--iso-normalize-volume", "--no-iso-normalize-volume",
-    }
+    single_opts, multi_opts, flag_opts = _cli_render_option_groups()
 
     pos_args: list[str] = []
     parsed_single: dict[str, str] = {}
@@ -1790,7 +1802,25 @@ def _run_cancellable_subprocess(
 def _redact_err(msg: str) -> str:
     from atmos_studio.core.config import _sanitize_report_text
 
-    return _sanitize_report_text(msg)
+    out = _sanitize_report_text(msg)
+    out = re.sub(r"AIza[0-9A-Za-z_\-]{6,}", "[REDACTED_KEY]", out)
+    out = re.sub(r"sk-[0-9A-Za-z_\-]{6,}", "[REDACTED_KEY]", out)
+    out = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._\-]{8,}", r"\1[REDACTED_KEY]", out)
+    secrets: list[str] = []
+    for env_k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        val = os.environ.get(env_k, "").strip()
+        if len(val) >= 6:
+            secrets.append(val)
+    try:
+        for val in load_saved_ai_keys().values():
+            if len(val) >= 6:
+                secrets.append(val)
+    except Exception:
+        pass
+    for sec in secrets:
+        if sec in out:
+            out = out.replace(sec, "[REDACTED_KEY]")
+    return out
 
 
 def run_agent_turn(
@@ -1850,8 +1880,10 @@ def run_agent_turn(
                         return (
                             "",
                             [],
-                            f"Model '{requested_model}' is not available on the Gemini Free Tier (limit: 0). "
-                            f"Please switch to a free model in the Model dropdown (recommended: {alts_str}).",
+                            (
+                                f"Model '{requested_model}' is not available on the Gemini Free Tier (limit: 0). "
+                                f"Please switch to a free model in the Model dropdown (recommended: {alts_str})."
+                            ),
                         )
                     if exc.code in (400, 401, 403) and "api key" in err_txt.lower():
                         return "", [], "Invalid Google AI Studio key. Click 'Key' to update your free Gemini key."
@@ -1859,24 +1891,30 @@ def run_agent_turn(
                         return (
                             "",
                             [],
-                            f"Model '{requested_model}' is currently unavailable due to high server demand (HTTP 503). "
-                            f"Please switch to another model in the Model dropdown (recommended: {alts_str}, "
-                            "or add more via 'Extra models...').",
+                            (
+                                f"Model '{requested_model}' is currently unavailable due to high server demand (HTTP 503). "
+                                f"Please switch to another model in the Model dropdown (recommended: {alts_str}, "
+                                "or add more via 'Extra models...')."
+                            ),
                         )
                     if exc.code == 429:
                         return (
                             "",
                             [],
-                            f"Model '{requested_model}' hit a rate or quota limit (HTTP 429). "
-                            f"Please wait briefly or switch to another model in the Model dropdown "
-                            f"(recommended: {alts_str}, or add more via 'Extra models...').",
+                            (
+                                f"Model '{requested_model}' hit a rate or quota limit (HTTP 429). "
+                                "Please wait briefly or switch to another model in the Model dropdown "
+                                f"(recommended: {alts_str}, or add more via 'Extra models...')."
+                            ),
                         )
                     if exc.code == 404:
                         return (
                             "",
                             [],
-                            f"Model '{requested_model}' is unavailable (HTTP 404). "
-                            f"Please switch to another model in the Model dropdown (recommended: {alts_str}).",
+                            (
+                                f"Model '{requested_model}' is unavailable (HTTP 404). "
+                                f"Please switch to another model in the Model dropdown (recommended: {alts_str})."
+                            ),
                         )
                     return (
                         "",
@@ -1893,9 +1931,11 @@ def run_agent_turn(
                         return (
                             "",
                             [],
-                            f"Model '{requested_model}' timed out while waiting for a response. "
-                            f"Please switch to another model in the Model dropdown (recommended: {alts_str}, "
-                            "or add more via 'Extra models...').",
+                            (
+                                f"Model '{requested_model}' timed out while waiting for a response. "
+                                f"Please switch to another model in the Model dropdown (recommended: {alts_str}, "
+                                "or add more via 'Extra models...')."
+                            ),
                         )
                     raise
                 assert isinstance(data, dict)
@@ -2000,17 +2040,34 @@ def run_agent_turn(
                     pass
 
         if provider.id == "claude":
-            cmd = [exe, "-p"]
-            if eff_model and eff_model != "auto":
-                cmd.extend(["--model", eff_model])
-            proc, was_cancelled = _run_cancellable_subprocess(
-                cmd,
-                prompt=prompt,
-                cwd=work_dir,
-                timeout_s=timeout_s,
-                env=env,
-                cancel_event=cancel_event,
-            )
+            with tempfile.TemporaryDirectory(prefix="atmos_claude_") as claude_tmp:
+                has_img = bool(image_path and Path(image_path).is_file())
+                claude_prompt = prompt
+                if has_img:
+                    src_img = Path(image_path).resolve()
+                    staged_img = Path(claude_tmp) / src_img.name
+                    shutil.copy2(src_img, staged_img)
+                    if str(image_path) in claude_prompt:
+                        claude_prompt = claude_prompt.replace(str(image_path), staged_img.name)
+                    if str(src_img) in claude_prompt:
+                        claude_prompt = claude_prompt.replace(str(src_img), staged_img.name)
+                    cmd = [exe, "-p", "--no-session-persistence", "--tools", "Read"]
+                else:
+                    cmd = [exe, "-p", "--no-session-persistence", "--tools", ""]
+                if eff_model and eff_model != "auto":
+                    cmd.extend(["--model", eff_model])
+                run_res = _run_cancellable_subprocess(
+                    cmd,
+                    prompt=claude_prompt,
+                    cwd=claude_tmp,
+                    timeout_s=timeout_s,
+                    env=env,
+                    cancel_event=cancel_event,
+                )
+                if isinstance(run_res, tuple):
+                    proc, was_cancelled = run_res
+                else:
+                    proc, was_cancelled = run_res, False
             if was_cancelled or (cancel_event is not None and cancel_event.is_set()):
                 return "", [], "Cancelled by user."
             combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()

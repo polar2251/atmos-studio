@@ -9,20 +9,20 @@ description: >-
 
 # ATMOS — Declarative Visual-Loop & AI-Led Studio Skill
 
-Scriptable atomistic toolkit (`atmos-studio`) for CLI/MCP agents and the PySide6 + OpenGL 3.3 studio (`IoU >= 0.97`). Full tables live in `REFERENCE.md`.
+Atomistic toolkit (`atmos-studio`) for CLI/MCP and PySide6 + OpenGL 3.3 (`IoU >= 0.97`). Full docs: `REFERENCE.md`.
 
 ## 1. Core Agent Workflow
 
 1. **Visual + Physics (<200 ms, no Blender)**:
    `atmos look <in> --auto --check --json --save-style s.style.json --save-view v.view.json`
-   - 768×768 2×2 (`Top|Side|Iso|Focus`) + PBC flags (`CLASH`, `VACUUM_THIN`, `FLOATING_ATOM`, `ADSORBATE_BURIED`, `WRAP_SPLIT`, `FORCE_SPIKE`) + ~120-tok JSON. `--sync-gui` or `atmos watch <in> --check` syncs GUI.
-2. **Inspect + Query + Profile**: `atmos inspect <in> --check --json` (MCP adds `include_selection`, `include_semantics`, `include_profile`, and `query` e.g. `"elem=Mn & cn<6"`, `"within(adsorbate, 2.8)"`, `"top_layers=2"`). `atmos profile` manages Research Profile memory (`<= 650` chars).
-3. **1-Line Patch**: `atmos patch s.style.json "bonds.radius=0.14; atom[Pt].color=#475569; @sel.glow=true"` (v1.0 + fuzzy hints).
-4. **Multi-Panel Compose (no Blender)**: `atmos compose <folder|traj|file> -o fig.png --panels 4 --grid 2x2 [--top-side] [--title ...]` (filters clashes, locks camera & scale, outputs 300 DPI PNG/PDF).
-5. **Validate & Render**: `atmos validate <files...> --strict` (`"schema_version": "1.0"`) → `atmos render <in> [--style s.style.json] [--view v.view.json] [flags] -o out.png`.
+   - 768×768 2×2 + PBC (`CLASH`, `VACUUM_THIN`, `FLOATING_ATOM`, `ADSORBATE_BURIED`, `WRAP_SPLIT`, `FORCE_SPIKE`) + ~120-tok JSON. `--sync-gui`/`atmos watch` syncs GUI (`~/.atmos/bridge/`).
+2. **Inspect + Query + Profile**: `atmos inspect <in> --check --json` (MCP adds `boundary`, `include_selection`, `include_semantics`, `include_profile`, `query` e.g. `"elem=Mn & cn<6"`). `atmos profile` caps `<=650` chars.
+3. **1-Line Patch**: `atmos patch <style|view|.atmos.json> "bonds.radius=0.14; atom[Pt].color=#475569; @sel.glow=true"` (v1.0 + fuzzy hints).
+4. **Multi-Panel Compose**: `atmos compose <src> -o fig.png --panels 4 --grid 2x2 [--top-side]` (filters clashes, locks camera, 300 DPI PNG/PDF).
+5. **Validate & Render**: `atmos validate <files...> --strict` (`"schema_version": "1.0"` or `.atmos.json`) → `atmos render <in> [--style s.style.json] [--view v.view.json] -o out.png`.
 
 ### Zero-Dep MCP (`atmos mcp` / `atmos-mcp`, `atmos install-mcp --target print`)
-6 tools (`906` tok): `atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_compose`, `atmos_render`, `atmos_validate`. Headless: `pip install atmos-studio` (GUI: `[gui]`).
+8 tools (`~1,178` tok): `atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_compose`, `atmos_render` (warm Cycles), `atmos_validate`, `atmos_edit` (L1/builder/pack/relax), `atmos_analyze` (`cn|rdf|acna|msd|displacement|neb|geometry|work_function`). Install: `atmos-studio` (`[gui]`).
 
 ---
 
@@ -36,15 +36,12 @@ Scriptable atomistic toolkit (`atmos-studio`) for CLI/MCP agents and the PySide6
 
 ## 3. In-App Studio Agent Mode (`CURRENT STUDIO STATE (JSON)` provided)
 
-Respond with **ONLY one valid JSON object** (no prose outside JSON):
-```json
-{"reply": "<concise answer>", "cli": ["atmos render --zoom 1.4 --dof-blur 0.6"], "style": {}, "view": {}, "actions": []}
-```
-- Read 0-based indices from `geometry` / `semantics` (`findings`); never guess IDs. Use `select_atoms` with `"mode": "query", "query": "elem=Mn & cn<6"` for semantic selection.
-- **Proposals & Auto-Director**: Emit `propose_choices` (`question`, `options:[{label,detail,recommended,prompt,actions}]`) when ambiguous, or `director_done` (`summary`) when verified.
+Output **ONLY one JSON object**: `{"reply":"...","cli":["atmos render ..."],"style":{},"view":{},"actions":[]}`
+- Read 0-based IDs from `geometry`/`semantics`; never guess. Use `select_atoms` (`"mode":"query"`) for semantic picks.
+- **Proposals & Auto-Director (OFF by default)**: `propose_choices` (`question`, `options:[{label,detail,recommended,prompt}]`) or `director_done` (`summary`). Per-tab `AgentSessionState` isolates turns.
+- **Studio & `.atmos.json`**: `View | Layer 1..4 | +` (`12` `TOOL_CATALOG` cards: Build/Analyze/Studio ×4; `4+4` finishes, `11` valid keys). `.atmos.json` saves `layer_workspace`, `cutaway`, `z_depth_fade`, anchor `alphas`.
 - **Actions**: `select_atoms`, `compose_panels`, `propose_choices`, `update_profile`, `director_done`, `edit_structure` (ghost preview; `REFERENCE.md`), `set_annotations` (`"kind": "distance"|"angle"|"tilt"|"dihedral"|"caption"`), `set_opacity`, `set_polyhedra`, `set_bonds_style`, `set_element_colors`, `set_light_source`, `set_dof`, `set_camera`, `align_view`, `set_material`, `set_lighting`, `set_render_settings`, `set_isosurface`, `set_lattice_planes`, `set_display`, `step_trajectory`, `load_sample` (`"co_pt111_chgdiff"|"co_pt111_mlip_forces"|...`), `undo`, `redo`, `copy_image`, `render_high_res`, `render_top_side`.
-- **v1.0 Schema keys**: `overlays` (`"axes"`, `"scale_bar"`, `"legend"`, `"labels"`), `world`, `dof_enabled`, `annotations[].kind`.
-- **Backdrop**: Honor `USER RESEARCH PROFILE`; else never emit `--background`, `backdrop`, or `save_bg` unless asked.
+- **v1.0 Keys & Backdrop**: `overlays` (`"axes"`, `"scale_bar"`, `"legend"`, `"labels"`), `world`, `dof_enabled`, `annotations[].kind`. Honor `USER RESEARCH PROFILE`; else skip `--background`/`backdrop`/`save_bg`.
 
 ---
 

@@ -22,14 +22,22 @@ EXAMPLES_DIR = REPO_ROOT / "examples"
 
 class TestAtmosMcpServer(unittest.TestCase):
     def test_tool_schema_compact_token_budget(self) -> None:
-        """All 6 MCP tool schemas combined must stay compact (< 950 approx tokens)."""
-        self.assertEqual(
-            [t["name"] for t in MCP_TOOLS],
-            ["atmos_look", "atmos_inspect", "atmos_patch", "atmos_compose", "atmos_render", "atmos_validate"],
-        )
+        """All 8 MCP tool schemas combined must stay compact (< 1,350 approx tokens)."""
+        expected_tools = [
+            "atmos_look",
+            "atmos_inspect",
+            "atmos_patch",
+            "atmos_compose",
+            "atmos_render",
+            "atmos_validate",
+            "atmos_edit",
+            "atmos_analyze",
+        ]
+        self.assertCountEqual([t["name"] for t in MCP_TOOLS], expected_tools)
+        self.assertEqual(len(MCP_TOOLS), 8)
         schema_str = json.dumps(MCP_TOOLS, separators=(",", ":"))
         approx_tokens = len(schema_str) / 4.0
-        self.assertLess(approx_tokens, 950.0, f"MCP tool schema too bloated: ~{approx_tokens:.0f} tokens")
+        self.assertLess(approx_tokens, 1350.0, f"MCP tool schema too bloated: ~{approx_tokens:.0f} tokens")
 
     def test_stdio_subprocess_roundtrip_line_and_content_length(self) -> None:
         """Real subprocess `python -m atmos_studio.cli mcp` handles initialize, tools/list, look, inspect, validate."""
@@ -75,7 +83,7 @@ class TestAtmosMcpServer(unittest.TestCase):
 
         self.assertEqual(resps[1]["result"]["serverInfo"]["name"], "atmos-mcp")
         self.assertEqual(resps[2]["result"], {})
-        self.assertEqual(len(resps[3]["result"]["tools"]), 6)
+        self.assertEqual(len(resps[3]["result"]["tools"]), 8)
 
         # atmos_inspect
         insp_data = json.loads(resps[4]["result"]["content"][0]["text"])
@@ -337,6 +345,285 @@ class TestAtmosMcpServer(unittest.TestCase):
         self.assertEqual(root_skill, pkg_skill)
         self.assertLessEqual(len(root_skill.encode("utf-8")), 5120, f"SKILL.md exceeded 5 KB budget: {len(root_skill)} B")
         self.assertTrue((REPO_ROOT / "atmos_studio" / "skills" / "atmos" / "REFERENCE.md").is_file())
+
+
+class TestAtmosMcpEditAnalyzeAndWarmWorker(unittest.TestCase):
+    @staticmethod
+    def _call(name: str, arguments: dict) -> dict:
+        resp = handle_rpc_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 200,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            }
+        )
+        if resp is None:
+            raise AssertionError("Expected JSON-RPC response")
+        return resp["result"]
+
+    def _call_json(self, name: str, arguments: dict) -> dict:
+        res = self._call(name, arguments)
+        self.assertFalse(res.get("isError"), res["content"][0].get("text"))
+        return json.loads(next(c["text"] for c in res["content"] if c.get("type") == "text"))
+
+    @staticmethod
+    def _write_slab_cube(path: Path) -> Path:
+        # 2 Pt atoms near z=4..6 Å in a 6x6x16 Å cell with vacuum region for work_function
+        bohr_per_a = 1.0 / 0.529177210903
+        ax = (6.0 * bohr_per_a) / 4.0
+        ay = (6.0 * bohr_per_a) / 4.0
+        az = (16.0 * bohr_per_a) / 8.0
+        z_pt1 = 4.0 * bohr_per_a
+        z_pt2 = 6.5 * bohr_per_a
+        lines = [
+            "ATMOS test slab potential",
+            "Electrostatic potential",
+            f"2 0.0 0.0 0.0",
+            f"4 {ax:.6f} 0.0 0.0",
+            f"4 0.0 {ay:.6f} 0.0",
+            f"8 0.0 0.0 {az:.6f}",
+            f"78 78.0 1.500000 1.500000 {z_pt1:.6f}",
+            f"78 78.0 4.500000 4.500000 {z_pt2:.6f}",
+        ]
+        vals = []
+        for _ix in range(4):
+            for _iy in range(4):
+                for iz in range(8):
+                    # Flat vacuum plateau near iz in {0, 6, 7} and dip in slab region iz in {2, 3, 4}
+                    vals.append(f"{(-2.5 if 2 <= iz <= 4 else 4.2):.6f}")
+        for k in range(0, len(vals), 6):
+            lines.append(" ".join(vals[k : k + 6]))
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    def test_atmos_analyze_all_supported_kinds(self) -> None:
+        co_path = str((EXAMPLES_DIR / "co_on_pt111.vasp").resolve())
+        cu_path = str((EXAMPLES_DIR / "fcc_cu_bulk.cif").resolve())
+        neb_path = str((EXAMPLES_DIR / "05_neb_diffusion_5frames.xyz").resolve())
+
+        with tempfile.TemporaryDirectory(prefix="atmos_mcp_analyze_") as td_str:
+            td = Path(td_str)
+            cube_path = self._write_slab_cube(td / "locpot.cube")
+
+            # Simple 4-frame trajectory for MSD
+            msd_traj = td / "md.xyz"
+            traj_lines: list[str] = []
+            for step in range(5):
+                traj_lines.append("2")
+                traj_lines.append(f"Lattice=\"10 0 0 0 10 0 0 0 10\" Properties=species:S:1:pos:R:3 step={step}")
+                traj_lines.append(f"Cu {0.1 * step:.3f} 0.0 0.0")
+                traj_lines.append(f"Cu 5.0 {0.05 * step:.3f} 0.0")
+            msd_traj.write_text("\n".join(traj_lines) + "\n", encoding="utf-8")
+
+            cases = [
+                ("work_function", {"path": str(cube_path), "kind": "work_function"}, ("vacuum_level_ev", "vacuum_gap_a")),
+                ("msd", {"path": str(msd_traj), "kind": "msd", "dt_fs": 10.0}, ("diffusion_cm2_per_s", "dt_fs", "summary")),
+                ("rdf", {"path": co_path, "kind": "rdf"}, ("r", "g_r", "coord_r")),
+                ("acna", {"path": cu_path, "kind": "acna"}, ("counts", "fractions")),
+                ("displacement", {"path": neb_path, "kind": "displacement"}, ("rmsd", "max_disp", "mean_disp")),
+                ("neb", {"path": neb_path, "kind": "neb"}, ("forward_barrier_ev", "reverse_barrier_ev", "reaction_energy_ev")),
+                ("geometry", {"path": co_path, "kind": "geometry"}, ("geometry", "diagnostics")),
+            ]
+            for label, args, req_keys in cases:
+                with self.subTest(kind=label):
+                    out = self._call_json("atmos_analyze", args)
+                    self.assertTrue(out.get("ok"))
+                    self.assertEqual(out.get("kind"), label)
+                    for key in req_keys:
+                        self.assertIn(key, out)
+            # Check MSD dt_fs contract (explicit dt_fs=10 vs dt_fs=20 scaling vs omitted dt_fs)
+            msd_10 = self._call_json("atmos_analyze", {"path": str(msd_traj), "kind": "msd", "dt_fs": 10.0})
+            self.assertEqual(msd_10["dt_fs"], 10.0)
+            self.assertIsInstance(msd_10["diffusion_cm2_per_s"], dict)
+            self.assertIn("Cu", msd_10["diffusion_cm2_per_s"])
+
+            msd_20 = self._call_json("atmos_analyze", {"path": str(msd_traj), "kind": "msd", "dt_fs": 20.0})
+            self.assertEqual(msd_20["dt_fs"], 20.0)
+            d10 = float(msd_10["diffusion_cm2_per_s"]["Cu"])
+            d20 = float(msd_20["diffusion_cm2_per_s"]["Cu"])
+            self.assertGreater(d10, 0.0)
+            self.assertAlmostEqual(d20 * 20.0, d10 * 10.0, places=10)
+
+            msd_no_dt = self._call_json("atmos_analyze", {"path": str(msd_traj), "kind": "msd"})
+            self.assertIsNone(msd_no_dt["dt_fs"])
+            self.assertIsNone(msd_no_dt["diffusion_cm2_per_s"])
+            self.assertTrue(str(msd_no_dt.get("note") or "").strip())
+
+    def test_atmos_edit_sequential_project_ops_relax_and_pack(self) -> None:
+        from atmos_studio.convert import read_structure_frames
+        from atmos_studio.core import relax_worker
+        from atmos_studio.core.project import build_project_dict, load_project, read_unit_frames, save_project, source_path_for
+        from atmos_studio.core.relax_worker import RelaxResult
+
+        co_src = (EXAMPLES_DIR / "co_on_pt111.vasp").resolve()
+
+        with tempfile.TemporaryDirectory(prefix="atmos_mcp_edit_") as td_str:
+            td = Path(td_str)
+            src = td / "co.vasp"
+            src.write_text(co_src.read_text(encoding="utf-8"), encoding="utf-8")
+            unit = read_unit_frames(src)[0]
+            proj_path = td / "study.atmos.json"
+            proj = build_project_dict(
+                project_path=proj_path,
+                source_path=src,
+                unit_structure=unit,
+                disabled_layers=["layer_2"],
+            )
+            save_project(proj_path, proj)
+
+            # Two sequential in-place edits on .atmos.json must keep unique op IDs & disabled_layers
+            r1 = self._call_json(
+                "atmos_edit",
+                {"path": str(proj_path), "ops": [{"kind": "substitute_element", "params": {"indices": [0], "element": "Pd"}}]},
+            )
+            r2 = self._call_json(
+                "atmos_edit",
+                {"path": str(proj_path), "ops": [{"kind": "translate_atoms", "params": {"indices": [36], "delta": [0.0, 0.0, 0.2]}}]},
+            )
+            self.assertTrue(r1["ok"] and r2["ok"])
+            saved = load_project(proj_path)
+            self.assertEqual(saved.get("disabled_layers"), ["layer_2"])
+            journal_ids = [op["id"] for op in saved.get("edit_journal") or []]
+            self.assertEqual(len(journal_ids), 2)
+            self.assertEqual(len(set(journal_ids)), 2)
+
+            # Writing project edits to a new .atmos.json `out` writes a valid manifest preserving journal & source_path
+            out_proj = td / "sub" / "edited_out.atmos.json"
+            r_out = self._call_json(
+                "atmos_edit",
+                {
+                    "path": str(proj_path),
+                    "out": str(out_proj),
+                    "ops": [{"kind": "add_vacuum", "params": {"axis": "c", "vacuum": 2.0}}],
+                },
+            )
+            self.assertTrue(r_out["ok"])
+            self.assertTrue(out_proj.is_file())
+            saved_out = load_project(out_proj)
+            self.assertEqual(saved_out["schema_version"], "atmos.project.v1")
+            self.assertEqual(len(saved_out.get("edit_journal") or []), 3)
+            self.assertEqual(source_path_for(saved_out, out_proj), src.resolve())
+
+            # Non-project file with omitted `out` fails closed (never silent success)
+            missing_out = self._call(
+                "atmos_edit",
+                {"path": str(src), "ops": [{"kind": "substitute_element", "params": {"indices": [0], "element": "Pd"}}]},
+            )
+            self.assertTrue(missing_out["isError"])
+
+            # relax via mocked run_quick_relax
+            pos0 = list(unit["positions"])
+            pos_relaxed = [list(p) for p in pos0]
+            pos_relaxed[-1][2] += 0.12
+            fake_rel = RelaxResult(
+                backend="ase_emt",
+                uids=tuple(unit["uids"]),
+                positions=tuple(tuple(float(v) for v in row) for row in pos_relaxed),
+                uid_positions={int(unit["uids"][-1]): tuple(float(v) for v in pos_relaxed[-1])},
+                moved_indices=(len(pos0) - 1,),
+                steps=3,
+                converged=True,
+                energy_ev=-10.0,
+                max_force_ev_a=0.01,
+                summary="relaxed",
+                op_params={"uid_positions": {int(unit["uids"][-1]): pos_relaxed[-1]}},
+            )
+            relaxed_out = td / "relaxed.vasp"
+            with patch.object(relax_worker, "run_quick_relax", return_value=fake_rel):
+                rel_res = self._call_json(
+                    "atmos_edit",
+                    {
+                        "path": str(src),
+                        "out": str(relaxed_out),
+                        "ops": [{"kind": "relax", "params": {"backend": "ase_emt", "max_steps": 3}}],
+                    },
+                )
+            self.assertEqual(rel_res["ops_applied"], ["relax:ase_emt"])
+            self.assertTrue(relaxed_out.is_file())
+
+            # pack missing components -> isError; valid pack -> increased atom count
+            bad_pack = self._call("atmos_edit", {"path": str(src), "ops": [{"kind": "pack", "params": {}}]})
+            self.assertTrue(bad_pack["isError"])
+
+            packed_out = td / "packed.vasp"
+            pack_res = self._call_json(
+                "atmos_edit",
+                {
+                    "path": str(src),
+                    "out": str(packed_out),
+                    "ops": [{"kind": "pack", "params": {"components": [["H2O", 1]], "use_packmol": False}}],
+                },
+            )
+            self.assertEqual(pack_res["ops_applied"], ["pack"])
+            self.assertEqual(pack_res["atom_count"], len(unit["symbols"]) + 3)
+            self.assertEqual(len(read_structure_frames(packed_out)[0]["symbols"]), len(unit["symbols"]) + 3)
+
+    def test_warm_mcp_cycles_worker_keys_list_json_and_stop(self) -> None:
+        from atmos_studio import mcp_server
+
+        co_path = (EXAMPLES_DIR / "co_on_pt111.vasp").resolve()
+        cu_path = (EXAMPLES_DIR / "fcc_cu_bulk.cif").resolve()
+
+        recorded_cmds: list[dict] = []
+
+        class _StubWorker:
+            def __init__(self, **_kw) -> None:
+                self.stop_calls = 0
+
+            def render_final(self, cmd: dict) -> int:
+                recorded_cmds.append(dict(cmd))
+                out_p = Path(cmd["out"])
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                Image.new("RGBA", (64, 64), (20, 40, 60, 255)).save(out_p)
+                return 0
+
+            def stop(self) -> None:
+                self.stop_calls += 1
+
+        with tempfile.TemporaryDirectory(prefix="atmos_mcp_warm_unit_") as td_str:
+            td = Path(td_str)
+            with (
+                patch("atmos_studio.core.preview_worker.BlenderPreviewWorker", _StubWorker),
+                patch("atmos_studio.cli.find_blender_executable", return_value="fake_blender"),
+            ):
+                warm = mcp_server._WarmMcpCyclesWorker()
+                # 1. CO structure with default style
+                warm.render_blocking(co_path, td / "co_default.png", style="default", resolution=[64, 64], samples=4)
+                # 2. Cu structure with default style -> different geom_key & scene_key
+                warm.render_blocking(cu_path, td / "cu_default.png", style="default", resolution=[64, 64], samples=4)
+                # 3. CO structure with clay style -> different scene_key from #1
+                warm.render_blocking(co_path, td / "co_clay.png", style="clay", resolution=[64, 64], samples=4)
+
+                # 4. List-shaped .json input handling
+                list_json = td / "frames.json"
+                list_json.write_text(
+                    json.dumps(
+                        [
+                            {"symbols": ["H", "H"], "positions": [[0, 0, 0], [0.74, 0, 0]], "has_cell": False},
+                            {"symbols": ["H", "H"], "positions": [[0, 0, 0], [0.80, 0, 0]], "has_cell": False},
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                warm.render_blocking(list_json, td / "list_out.png", resolution=[64, 64], samples=4)
+
+                # 5. Style bonds.radius edit invalidates geom_key (A-M1)
+                style_r1 = td / "bonds_r12.style.json"
+                style_r2 = td / "bonds_r25.style.json"
+                style_r1.write_text(json.dumps({"schema_version": "1.0", "bonds": {"radius": 0.12}}), encoding="utf-8")
+                style_r2.write_text(json.dumps({"schema_version": "1.0", "bonds": {"radius": 0.25}}), encoding="utf-8")
+                warm.render_blocking(co_path, td / "co_r12.png", style=str(style_r1), resolution=[64, 64], samples=4)
+                warm.render_blocking(co_path, td / "co_r25.png", style=str(style_r2), resolution=[64, 64], samples=4)
+
+                self.assertEqual(len(recorded_cmds), 6)
+                self.assertNotEqual(recorded_cmds[0]["geom_key"], recorded_cmds[1]["geom_key"])
+                self.assertNotEqual(recorded_cmds[0]["scene_key"], recorded_cmds[1]["scene_key"])
+                self.assertNotEqual(recorded_cmds[0]["scene_key"], recorded_cmds[2]["scene_key"])
+                self.assertNotEqual(recorded_cmds[4]["geom_key"], recorded_cmds[5]["geom_key"])
+
+                warm.shutdown()
+                self.assertEqual(warm._worker.stop_calls, 1)
 
 
 if __name__ == "__main__":

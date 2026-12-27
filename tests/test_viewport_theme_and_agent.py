@@ -75,7 +75,7 @@ class TestViewportThemeAndAgent(unittest.TestCase):
 
             self.assertIsInstance(win.agent_dock, StudioAgentWindow)
             self.assertTrue(bool(win.agent_dock.windowFlags() & Qt.WindowType.Window))
-            self.assertIsNone(win.agent_dock.parent())
+            self.assertIs(win.agent_dock.parent(), win)
             # Must start at intended 410px compact width (not Qt's default 640px)
             self.assertEqual(win.agent_dock._compact_w, 410)
 

@@ -197,8 +197,8 @@ class TestSlabBuilderGUI(unittest.TestCase):
         thickness = float(pos[:, 2].max() - pos[:, 2].min())
         self.assertAlmostEqual(c_len - thickness, 10.0, delta=0.05)
 
-        # 2. Switch back to bulk tab, Analyze Active, then Apply Supercell -> analysis MUST clear!
-        win.switch_document(0)
+        # 2. Undo back to bulk, Analyze Active, then Apply Supercell -> analysis MUST clear!
+        win.undo()
         self.app.processEvents()
         res = win.analyze_bulk_for_slab()
         self.assertIsNotNone(res)
@@ -226,28 +226,26 @@ class TestSlabBuilderGUI(unittest.TestCase):
         win.reveal_molecular_builder()
         self.app.processEvents()
         self.assertTrue(win.mol_builder_panel.btn_slab_builder.isEnabled())
-        mol_scroll = win.reveal_module("mol_builder", section=win.sec_mol_builder)
+        mol_scroll = win.reveal_module("mol_solvent_builder")
         self.app.processEvents()
-        self.assertLessEqual(
-            win.mol_builder_panel.minimumSizeHint().width(),
-            mol_scroll.viewport().width(),
-        )
+        mol_card = win._tool_cards["mol_solvent_builder"]
+        self.assertLessEqual(mol_card.minimumSizeHint().width(), mol_scroll.viewport().width())
+        self.assertEqual(mol_scroll.horizontalScrollBar().maximum(), 0)
 
         win.mol_builder_panel.btn_slab_builder.click()
         self.app.processEvents()
-        edit_scroll = win.reveal_module("structure_edit", section=win.sec_build_ops)
+        sb = win.build_operations_panel.slab_builder
+        edit_scroll = win.reveal_module("slab_builder", section=sb)
         self.app.processEvents()
         self.assertTrue(win.sec_build_ops.is_expanded())
-        sb = win.build_operations_panel.slab_builder
+        slab_card = win._tool_cards["slab_builder"]
 
         # Check Element Slab (HCP with c spin visible) fits at 1024x768 with readable non-clipped controls
         sb.set_mode("element")
         sb.combo_elem.setCurrentIndex(sb.combo_elem.findData("Ru"))
         self.app.processEvents()
-        self.assertLessEqual(
-            win.build_operations_panel.minimumSizeHint().width(),
-            edit_scroll.viewport().width(),
-        )
+        self.assertLessEqual(slab_card.minimumSizeHint().width(), edit_scroll.viewport().width())
+        self.assertEqual(edit_scroll.horizontalScrollBar().maximum(), 0)
         for btn in (sb.btn_mode_bulk, sb.btn_mode_elem, sb.btn_build_elem_slab):
             self.assertGreaterEqual(btn.width(), btn.fontMetrics().horizontalAdvance(btn.text()))
 
@@ -256,10 +254,8 @@ class TestSlabBuilderGUI(unittest.TestCase):
         export_structure_file(tio2_path, _rutile_tio2_bulk_dict(), scope="unit", fmt="vasp")
         win.analyze_bulk_for_slab(tio2_path)
         self.app.processEvents()
-        self.assertLessEqual(
-            win.build_operations_panel.minimumSizeHint().width(),
-            edit_scroll.viewport().width(),
-        )
+        self.assertLessEqual(slab_card.minimumSizeHint().width(), edit_scroll.viewport().width())
+        self.assertEqual(edit_scroll.horizontalScrollBar().maximum(), 0)
         for btn in (sb.btn_analyze_active, sb.btn_browse_bulk, sb.btn_cleave):
             self.assertGreaterEqual(btn.width(), btn.fontMetrics().horizontalAdvance(btn.text()))
 

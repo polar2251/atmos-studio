@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import logging
 import math
 import sys
 from collections import defaultdict
@@ -18,6 +19,8 @@ from typing import Any
 
 import bpy
 from mathutils import Matrix, Quaternion, Vector
+
+_LOG = logging.getLogger(__name__)
 
 _SCENE_BUILDER_DIR = Path(__file__).resolve().parent
 
@@ -171,15 +174,25 @@ else:
 COLLECTION_NAME = "ATMOS"
 
 
+_SRGB_LINEAR_CACHE: dict[str, tuple[float, float, float, float]] = {}
+
+
 def srgb_hex_to_linear_rgba(hex_color: str) -> tuple[float, float, float, float]:
     """Convert an sRGB hex string (``#RRGGBB``) to Blender linear RGBA."""
+    cached = _SRGB_LINEAR_CACHE.get(hex_color)
+    if cached is not None:
+        return cached
     h = hex_color.lstrip("#")
     vals = []
     for i in (0, 2, 4):
         c = int(h[i : i + 2], 16) / 255.0
         lin = c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
         vals.append(lin)
-    return (vals[0], vals[1], vals[2], 1.0)
+    res = (vals[0], vals[1], vals[2], 1.0)
+    if len(_SRGB_LINEAR_CACHE) > 4096:
+        _SRGB_LINEAR_CACHE.clear()
+    _SRGB_LINEAR_CACHE[hex_color] = res
+    return res
 
 
 def _scale_srgb_hex(hex_color: str, factor: float) -> str:
@@ -341,8 +354,8 @@ def make_material(
     if float(alpha) < 0.995 and hasattr(mat, "blend_method"):
         try:
             mat.blend_method = "BLEND"
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.debug("Failed to set material blend_method='BLEND': %s", exc)
     return mat
 
 
@@ -631,13 +644,13 @@ def _make_isosurface_material(
         if hasattr(mat, "surface_render_method"):
             try:
                 mat.surface_render_method = "BLENDED"
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("Failed to set surface_render_method='BLENDED': %s", exc)
         elif hasattr(mat, "blend_method"):
             try:
                 mat.blend_method = "BLEND"
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("Failed to set blend_method='BLEND': %s", exc)
     return mat
 
 
@@ -661,6 +674,11 @@ def _purge_unused_scene_datablocks(
     prefixes = (
         "proto_",
         "gn_pts_",
+        "gn_atoms_",
+        "gn_bonds_",
+        "gn_dashed_",
+        "gn_vec_",
+        "gn_cell_",
         "bond_",
         "cell_",
         "poly_",
@@ -674,6 +692,9 @@ def _purge_unused_scene_datablocks(
         "AtomicAtomLight",
         "OrthoCam",
         "GN_Atomic_",
+        "GN_Bonds_",
+        "GN_Vec_",
+        "GN_Cell_",
     )
 
     def _batch_or_loop(pairs: list[tuple[Any, Any]]) -> None:
@@ -683,13 +704,13 @@ def _purge_unused_scene_datablocks(
             try:
                 bpy.data.batch_remove(ids=[db for _, db in pairs])
                 return
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("bpy.data.batch_remove failed, falling back to per-item remove: %s", exc)
         for block_pool, db in pairs:
             try:
                 block_pool.remove(db)
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("Failed to remove datablock %r: %s", getattr(db, "name", db), exc)
 
     # Stage 1: Remove zero-user meshes/lights/cameras/node_groups first so material user counts drop to 0
     geom_pairs: list[tuple[Any, Any]] = []
@@ -959,8 +980,8 @@ def _find_bonds_spatial(
             bond_rules=parsed_rules,
         )
         return list(zip(bi.tolist(), bj.tolist()))
-    except Exception:
-        pass
+    except Exception as exc:
+        _LOG.debug("viewport3d._find_bonds unavailable, using pure-Python spatial hash: %s", exc)
     mode = bond_cfg.get("mode", "table")
     if mode == "none" or not bond_cfg.get("enabled", True):
         return []
@@ -1562,14 +1583,11 @@ def apply_camera_view(
     aspect = scene.render.resolution_x / max(1, scene.render.resolution_y)
 
     if isinstance(view, str):
-        if "sensor_fit" in cam_cfg:
-            cam_obj.data.sensor_fit = str(cam_cfg.get("sensor_fit", "AUTO")).upper()
-        if "sensor_width" in cam_cfg:
-            cam_obj.data.sensor_width = float(cam_cfg.get("sensor_width", 36.0))
-        if "sensor_height" in cam_cfg:
-            cam_obj.data.sensor_height = float(cam_cfg.get("sensor_height", 24.0))
-        if "lens" in cam_cfg:
-            cam_obj.data.lens = float(cam_cfg.get("lens", 50.0))
+        cam_obj.data.type = str(cam_cfg.get("type", "ORTHO")).upper()
+        cam_obj.data.sensor_fit = str(cam_cfg.get("sensor_fit", "AUTO")).upper()
+        cam_obj.data.sensor_width = float(cam_cfg.get("sensor_width", 36.0))
+        cam_obj.data.sensor_height = float(cam_cfg.get("sensor_height", 24.0))
+        cam_obj.data.lens = float(cam_cfg.get("lens", 50.0))
         cell_vecs = framing_data.get("cell_vecs") if framing_data else None
         rot_quat = resolve_preset_orientation(view, cell_vecs)
         if framing_data is not None:
@@ -1713,23 +1731,23 @@ def configure_render_and_world(scene: bpy.types.Scene, style: dict[str, Any]) ->
                         if hasattr(prefs, "metalrt"):
                             try:
                                 prefs.metalrt = str(render_cfg.get("metalrt", "AUTO")).upper()
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                _LOG.debug("Failed to set METAL metalrt: %s", exc)
                         if hasattr(prefs, "kernel_optimization_level"):
                             try:
                                 prefs.kernel_optimization_level = str(
                                     render_cfg.get("kernel_optimization_level", "FULL")
                                 ).upper()
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                _LOG.debug("Failed to set METAL kernel_optimization_level: %s", exc)
                     scene.cycles.device = "GPU"
                     gpu_ok = True
                     active_backend = backend
                     dev_names = ", ".join(getattr(d, "name", backend) for d in devs)
                     print(f"Using Cycles backend: {backend} ({dev_names})")
                     break
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("Cycles backend %s unavailable: %s", backend, exc)
         if not gpu_ok:
             scene.cycles.device = "CPU"
             print("Using Cycles backend: CPU")
@@ -1740,8 +1758,8 @@ def configure_render_and_world(scene: bpy.types.Scene, style: dict[str, Any]) ->
         if hasattr(c, "denoising_prefilter"):
             try:
                 c.denoising_prefilter = str(render_cfg.get("denoising_prefilter", "FAST"))
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("Failed to set denoising_prefilter: %s", exc)
         if hasattr(c, "use_adaptive_sampling"):
             c.use_adaptive_sampling = bool(render_cfg.get("use_adaptive_sampling", True))
         if hasattr(c, "adaptive_threshold"):
@@ -1773,8 +1791,8 @@ def configure_render_and_world(scene: bpy.types.Scene, style: dict[str, Any]) ->
                 else:
                     # Apple Silicon AMX/Accelerate CPU OIDN avoids headless Metal MPS init stalls.
                     c.denoising_use_gpu = bool(c.device == "GPU" and active_backend != "METAL")
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("Failed to set denoising_use_gpu: %s", exc)
         if hasattr(scene.render, "use_persistent_data"):
             scene.render.use_persistent_data = bool(render_cfg.get("use_persistent_data", True))
 
@@ -1789,22 +1807,23 @@ def configure_render_and_world(scene: bpy.types.Scene, style: dict[str, Any]) ->
         if vt:
             try:
                 vs.view_transform = str(vt)
-            except Exception:
+            except Exception as exc:
+                _LOG.debug("view_transform %r unavailable, trying Filmic: %s", vt, exc)
                 try:
                     vs.view_transform = "Filmic"
-                except Exception:
-                    pass
+                except Exception as exc2:
+                    _LOG.debug("Filmic view_transform fallback unavailable: %s", exc2)
         look = render_cfg.get("look")
         if look:
             try:
                 vs.look = str(look)
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("Failed to set view_settings.look=%r: %s", look, exc)
         if "exposure" in render_cfg and render_cfg["exposure"] is not None:
             try:
                 vs.exposure = float(render_cfg["exposure"])
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("Failed to set view_settings.exposure: %s", exc)
 
     world_cfg = style.get("world", {})
     world = scene.world or bpy.data.worlds.new("AtomicWorld")
@@ -1993,31 +2012,52 @@ def setup_lighting(
 
 GN_COLOR_ATTRIBUTE = "atom_rgba"
 GN_RADIUS_ATTRIBUTE = "atom_radius"
+GN_BOND_COLOR_ATTRIBUTE = "bond_rgba"
+GN_VEC_COLOR_ATTRIBUTE = "vec_rgba"
+
+
+def _ensure_gn_geometry_sockets(ng: Any) -> None:
+    if hasattr(ng, "interface"):
+        ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+        ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    else:
+        ng.inputs.new("NodeSocketGeometry", "Geometry")
+        ng.outputs.new("NodeSocketGeometry", "Geometry")
+
+
+def _new_align_z_rotation_node(ng: Any) -> Any:
+    try:
+        n_rot = ng.nodes.new("FunctionNodeAlignRotationToVector")
+    except RuntimeError:
+        n_rot = ng.nodes.new("GeometryNodeAlignEulerToVector")
+    n_rot.axis = "Z"
+    if hasattr(n_rot, "pivot_axis"):
+        n_rot.pivot_axis = "AUTO"
+    return n_rot
 
 
 def _create_geonodes_atom_instancer(
     group_name: str,
-    proto_mesh: bpy.types.Mesh,
+    proto_mesh: bpy.types.Mesh | None,
     coords: list[Vector],
     col: bpy.types.Collection,
     *,
     rgba: list[tuple[float, float, float, float]],
     radii: list[float],
+    material: bpy.types.Material | None = None,
+    segments: int = 24,
+    ring_count: int = 12,
+    smooth: bool = True,
 ) -> bpy.types.Object:
-    """Instance a unit-sphere ``proto_mesh`` on points carrying per-point ``atom_rgba``/``atom_radius``.
+    """Instance unit spheres on points carrying per-point ``atom_rgba``/``atom_radius``.
 
-    ``atom_rgba`` (linear ``FLOAT_COLOR``) is read by the proto material through an ``INSTANCER``
-    Attribute node and ``atom_radius`` (``FLOAT``) drives Instance on Points ``Scale``, so one host
-    object and one material serve any number of distinct atom colors and radii.
+    Uses built-in ``GeometryNodeMeshUVSphere`` + ``SetShadeSmooth`` + ``SetMaterial`` when
+    ``material`` is provided (zero auxiliary ``gn_proto_*`` objects), falling back to
+    ``ObjectInfo`` when a ``proto_mesh`` is passed.
     """
     import numpy as np
 
     n_pts = len(coords)
-    proto_obj = bpy.data.objects.new(f"gn_proto_{group_name}", proto_mesh)
-    proto_obj.hide_viewport = True
-    proto_obj.hide_render = True
-    col.objects.link(proto_obj)
-
     pts_mesh = bpy.data.meshes.new(f"gn_pts_{group_name}")
     pts_mesh.vertices.add(n_pts)
     flat_co = np.asarray([(float(v.x), float(v.y), float(v.z)) for v in coords], dtype=np.float32).ravel()
@@ -2033,23 +2073,152 @@ def _create_geonodes_atom_instancer(
 
     mod = host_obj.modifiers.new("AtomInstances", type="NODES")
     ng = bpy.data.node_groups.new(f"GN_Atomic_{group_name}", "GeometryNodeTree")
-    if hasattr(ng, "interface"):
-        ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
-        ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
-    else:
-        ng.inputs.new("NodeSocketGeometry", "Geometry")
-        ng.outputs.new("NodeSocketGeometry", "Geometry")
+    _ensure_gn_geometry_sockets(ng)
     n_in = ng.nodes.new("NodeGroupInput")
     n_out = ng.nodes.new("NodeGroupOutput")
-    n_obj = ng.nodes.new("GeometryNodeObjectInfo")
-    n_obj.inputs["Object"].default_value = proto_obj
+
+    inst_socket = None
+    if material is not None:
+        try:
+            n_sph = ng.nodes.new("GeometryNodeMeshUVSphere")
+            n_sph.inputs["Segments"].default_value = max(6, int(segments))
+            n_sph.inputs["Rings"].default_value = max(4, int(ring_count))
+            n_sph.inputs["Radius"].default_value = 1.0
+            cur_geo = n_sph.outputs["Mesh"]
+            if smooth:
+                n_sm = ng.nodes.new("GeometryNodeSetShadeSmooth")
+                n_sm.inputs["Shade Smooth"].default_value = True
+                sm_in = n_sm.inputs.get("Mesh") or n_sm.inputs.get("Geometry")
+                sm_out = n_sm.outputs.get("Mesh") or n_sm.outputs.get("Geometry")
+                ng.links.new(cur_geo, sm_in)
+                cur_geo = sm_out
+            n_mat = ng.nodes.new("GeometryNodeSetMaterial")
+            n_mat.inputs["Material"].default_value = material
+            ng.links.new(cur_geo, n_mat.inputs["Geometry"])
+            inst_socket = n_mat.outputs["Geometry"]
+        except RuntimeError as exc:
+            _LOG.debug("MeshUVSphere GN fallback to ObjectInfo: %s", exc)
+            inst_socket = None
+
+    if inst_socket is None:
+        if proto_mesh is None:
+            proto_mesh = _create_uv_sphere_mesh(
+                name=f"proto_gn_{group_name}",
+                radius=1.0,
+                segments=segments,
+                ring_count=ring_count,
+                smooth=smooth,
+                mat=material,  # type: ignore[arg-type]
+            )
+        proto_obj = bpy.data.objects.new(f"gn_proto_{group_name}", proto_mesh)
+        proto_obj.hide_viewport = True
+        proto_obj.hide_render = True
+        col.objects.link(proto_obj)
+        n_obj = ng.nodes.new("GeometryNodeObjectInfo")
+        n_obj.inputs["Object"].default_value = proto_obj
+        inst_socket = n_obj.outputs["Geometry"]
+
     n_rad = ng.nodes.new("GeometryNodeInputNamedAttribute")
     n_rad.data_type = "FLOAT"
     n_rad.inputs["Name"].default_value = GN_RADIUS_ATTRIBUTE
     n_inst = ng.nodes.new("GeometryNodeInstanceOnPoints")
     ng.links.new(n_in.outputs["Geometry"], n_inst.inputs["Points"])
-    ng.links.new(n_obj.outputs["Geometry"], n_inst.inputs["Instance"])
+    ng.links.new(inst_socket, n_inst.inputs["Instance"])
     ng.links.new(n_rad.outputs["Attribute"], n_inst.inputs["Scale"])
+    ng.links.new(n_inst.outputs["Instances"], n_out.inputs["Geometry"])
+    mod.node_group = ng
+    return host_obj
+
+
+def _create_geonodes_oriented_instancer(
+    obj_name: str,
+    group_prefix: str,
+    primitive_kind: str,
+    centers: Any,
+    dirs: Any,
+    scales: Any,
+    col: bpy.types.Collection,
+    *,
+    material: bpy.types.Material,
+    segments: int = 14,
+    smooth: bool = True,
+    rgba: Any = None,
+    color_attr_name: str = GN_BOND_COLOR_ATTRIBUTE,
+) -> bpy.types.Object:
+    """Instance oriented unit cylinders or cones on points via Geometry Nodes (1 host object total).
+
+    ``primitive_kind`` is ``"cylinder"`` (Z in ``[-0.5, 0.5]``, so ``centers`` are midpoints) or
+    ``"cone"`` (Z in ``[0.0, 1.0]``, so ``centers`` are cone bases).
+    """
+    import numpy as np
+
+    c_arr = np.asarray(centers, dtype=np.float32).reshape(-1, 3)
+    d_arr = np.asarray(dirs, dtype=np.float32).reshape(-1, 3)
+    s_arr = np.asarray(scales, dtype=np.float32).reshape(-1, 3)
+    n_pts = len(c_arr)
+
+    pts_mesh = bpy.data.meshes.new(f"gn_pts_{obj_name}")
+    pts_mesh.vertices.add(n_pts)
+    pts_mesh.vertices.foreach_set("co", np.ascontiguousarray(c_arr).ravel())
+    dir_attr = pts_mesh.attributes.new(name="inst_dir", type="FLOAT_VECTOR", domain="POINT")
+    dir_attr.data.foreach_set("vector", np.ascontiguousarray(d_arr).ravel())
+    scl_attr = pts_mesh.attributes.new(name="inst_scale", type="FLOAT_VECTOR", domain="POINT")
+    scl_attr.data.foreach_set("vector", np.ascontiguousarray(s_arr).ravel())
+    if rgba is not None:
+        col_attr = pts_mesh.attributes.new(name=color_attr_name, type="FLOAT_COLOR", domain="POINT")
+        col_attr.data.foreach_set("color", np.ascontiguousarray(rgba, dtype=np.float32).reshape(-1))
+    pts_mesh.update()
+
+    host_obj = bpy.data.objects.new(obj_name, pts_mesh)
+    col.objects.link(host_obj)
+
+    mod = host_obj.modifiers.new("Instances", type="NODES")
+    ng = bpy.data.node_groups.new(f"{group_prefix}_{obj_name}", "GeometryNodeTree")
+    _ensure_gn_geometry_sockets(ng)
+    n_in = ng.nodes.new("NodeGroupInput")
+    n_out = ng.nodes.new("NodeGroupOutput")
+
+    if primitive_kind == "cone":
+        n_prim = ng.nodes.new("GeometryNodeMeshCone")
+        n_prim.inputs["Vertices"].default_value = max(6, int(segments))
+        n_prim.inputs["Radius Top"].default_value = 0.0
+        n_prim.inputs["Radius Bottom"].default_value = 1.0
+        n_prim.inputs["Depth"].default_value = 1.0
+    else:
+        n_prim = ng.nodes.new("GeometryNodeMeshCylinder")
+        n_prim.inputs["Vertices"].default_value = max(6, int(segments))
+        n_prim.inputs["Radius"].default_value = 1.0
+        n_prim.inputs["Depth"].default_value = 1.0
+
+    cur_geo = n_prim.outputs["Mesh"]
+    if smooth:
+        n_sm = ng.nodes.new("GeometryNodeSetShadeSmooth")
+        n_sm.inputs["Shade Smooth"].default_value = True
+        sm_in = n_sm.inputs.get("Mesh") or n_sm.inputs.get("Geometry")
+        sm_out = n_sm.outputs.get("Mesh") or n_sm.outputs.get("Geometry")
+        ng.links.new(cur_geo, sm_in)
+        if "Side" in n_prim.outputs:
+            ng.links.new(n_prim.outputs["Side"], n_sm.inputs["Selection"])
+        cur_geo = sm_out
+
+    n_mat = ng.nodes.new("GeometryNodeSetMaterial")
+    n_mat.inputs["Material"].default_value = material
+    ng.links.new(cur_geo, n_mat.inputs["Geometry"])
+
+    n_dir = ng.nodes.new("GeometryNodeInputNamedAttribute")
+    n_dir.data_type = "FLOAT_VECTOR"
+    n_dir.inputs["Name"].default_value = "inst_dir"
+    n_rot = _new_align_z_rotation_node(ng)
+    n_scl = ng.nodes.new("GeometryNodeInputNamedAttribute")
+    n_scl.data_type = "FLOAT_VECTOR"
+    n_scl.inputs["Name"].default_value = "inst_scale"
+
+    n_inst = ng.nodes.new("GeometryNodeInstanceOnPoints")
+    ng.links.new(n_in.outputs["Geometry"], n_inst.inputs["Points"])
+    ng.links.new(n_mat.outputs["Geometry"], n_inst.inputs["Instance"])
+    ng.links.new(n_dir.outputs["Attribute"], n_rot.inputs["Vector"])
+    ng.links.new(n_rot.outputs["Rotation"], n_inst.inputs["Rotation"])
+    ng.links.new(n_scl.outputs["Attribute"], n_inst.inputs["Scale"])
     ng.links.new(n_inst.outputs["Instances"], n_out.inputs["Geometry"])
     mod.node_group = ng
     return host_obj
@@ -2214,7 +2383,7 @@ def build_scene(
             proto_meshes[pkey] = mesh
         return mesh
 
-    use_gn_atoms = bool(show_atoms and use_geonodes and n_atoms > 300 and hasattr(bpy.types, "GeometryNodeTree"))
+    use_gn_atoms = bool(show_atoms and use_geonodes and n_atoms > 100 and hasattr(bpy.types, "GeometryNodeTree"))
     if not use_gn_atoms:
         for i in range(n_atoms):
             _atom_material(i)
@@ -2231,7 +2400,10 @@ def build_scene(
     emitter_map: dict[int, dict[str, Any]] = {int(entry["index"]): entry for entry in resolved_lights}
 
     if use_gn_atoms:
-        # One host + one material per (element, alpha, finish); color & radius ride on point attributes.
+        # One host + one material per (element, alpha, finish) for <= 4 elements, or per (alpha, finish)
+        # when > 4 elements so large multi-element scenes stay <= 12 objects; color & radius ride on attributes.
+        n_unique_elems = len(set(symbols))
+        group_by_elem = n_unique_elems <= 4
         grouped_idx: dict[tuple[Any, ...], list[int]] = defaultdict(list)
         emitter_indices: list[int] = []
         for idx in range(n_atoms):
@@ -2240,35 +2412,39 @@ def build_scene(
             if idx in emitter_map:
                 emitter_indices.append(idx)
                 continue
-            grouped_idx[(symbols[idx], round(alphas[idx], 3), atom_mat_sigs[idx])].append(idx)
-        for g_idx, ((elem, a_val, _), members) in enumerate(grouped_idx.items()):
+            gkey = (
+                (symbols[idx], round(alphas[idx], 3), atom_mat_sigs[idx])
+                if group_by_elem
+                else ("all", round(alphas[idx], 3), atom_mat_sigs[idx])
+            )
+            grouped_idx[gkey].append(idx)
+        for g_idx, ((elem_tag, a_val, _), members) in enumerate(grouped_idx.items()):
             first = members[0]
-            gname = f"{g_idx}_{elem}_{int(round(a_val * 1000))}"
+            gname = f"{g_idx}_{elem_tag}_{int(round(a_val * 1000))}"
             g_mat = make_material(
-                f"mat_{elem}_gn{g_idx}_{int(round(a_val * 1000))}",
+                f"mat_{elem_tag}_gn{g_idx}_{int(round(a_val * 1000))}",
                 atom_colors[first],
                 alpha=a_val,
                 color_attribute=GN_COLOR_ATTRIBUTE,
                 **atom_mat_kwargs_list[first],
             )
-            g_mat["atomic_element"] = elem
+            if group_by_elem:
+                g_mat["atomic_element"] = elem_tag
+            else:
+                g_mat["atomic_multi_element"] = 1
             if has_any_mat_override:
                 g_mat["atomic_has_override"] = 1
-            unit_sphere = _create_uv_sphere_mesh(
-                name=f"proto_gn_{gname}",
-                radius=1.0,
-                segments=segments,
-                ring_count=ring_count,
-                smooth=smooth,
-                mat=g_mat,
-            )
             _create_geonodes_atom_instancer(
                 group_name=gname,
-                proto_mesh=unit_sphere,
+                proto_mesh=None,
                 coords=[positions[i] for i in members],
                 col=col,
                 rgba=[srgb_hex_to_linear_rgba(atom_colors[i])[:3] + (a_val,) for i in members],
                 radii=[float(atom_radii[i]) for i in members],
+                material=g_mat,
+                segments=segments,
+                ring_count=ring_count,
+                smooth=smooth,
             )
         for idx in emitter_indices:
             obj = bpy.data.objects.new(f"atom_{idx}_{symbols[idx]}", _atom_proto(idx))
@@ -2395,7 +2571,131 @@ def build_scene(
                 single_color_pairs.add((parts[0], parts[1]))
                 single_color_pairs.add((parts[1], parts[0]))
 
-    if show_atoms and bond_pairs:
+    use_gn_bonds = bool(
+        show_atoms
+        and bond_pairs
+        and use_geonodes
+        and (n_atoms > 100 or len(bond_pairs) > 100)
+        and hasattr(bpy.types, "GeometryNodeTree")
+    )
+    if show_atoms and bond_pairs and use_gn_bonds:
+        color_mode = (
+            bond_color_override
+            if bond_color_override and bond_color_override != "style"
+            else str(bond_cfg.get("color_mode", "single"))
+        )
+        default_bcol = str(bond_cfg.get("color", "#9CA3AF"))
+        bond_rough = float(bond_cfg.get("roughness", 0.45))
+        bond_spec = float(bond_cfg.get("specular", 0.25))
+        single_mat_kw: dict[str, Any] = {"roughness": bond_rough, "specular": bond_spec}
+        single_mat_sig = (("roughness", round(bond_rough, 4)), ("specular", round(bond_spec, 4)))
+
+        # Group segments by (alpha, material_sig) so all bonds share 1 (or few) GN hosts
+        seg_groups: dict[tuple[Any, ...], tuple[dict[str, Any], set[str], list[tuple[float, float, float]], list[tuple[float, float, float]], list[tuple[float, float, float]], list[tuple[float, float, float, float]]]] = {}
+
+        def _add_gn_bond_seg(
+            mkey: tuple[Any, ...],
+            mkw: dict[str, Any],
+            elem_rep: str,
+            p0: Vector,
+            p1: Vector,
+            rad: float,
+            col_hex: str,
+            b_alpha: float,
+        ) -> None:
+            dv = p1 - p0
+            length = dv.length
+            if length < 1e-6:
+                return
+            grp = seg_groups.get(mkey)
+            if grp is None:
+                grp = (mkw, set(), [], [], [], [])
+                seg_groups[mkey] = grp
+            if elem_rep:
+                grp[1].add(elem_rep)
+            mid = (p0 + p1) * 0.5
+            d_hat = dv * (1.0 / length)
+            grp[2].append((float(mid.x), float(mid.y), float(mid.z)))
+            grp[3].append((float(d_hat.x), float(d_hat.y), float(d_hat.z)))
+            grp[4].append((float(rad), float(rad), float(length)))
+            grp[5].append(srgb_hex_to_linear_rgba(col_hex)[:3] + (b_alpha,))
+
+        if color_mode == "bicolor":
+            for i, j in bond_pairs:
+                if alphas[i] <= 0.005 or alphas[j] <= 0.005:
+                    continue
+                pi, pj = positions[i], positions[j]
+                ei, ej = symbols[i], symbols[j]
+                eff_rad = pair_radii.get((ei, ej), b_rad)
+                if (ei, ej) in single_color_pairs:
+                    explicit_hex = single_pair_colors.get((ei, ej))
+                    b_alpha = round(min(alphas[i], alphas[j]), 3)
+                    if explicit_hex:
+                        _add_gn_bond_seg(("single", b_alpha, single_mat_sig), single_mat_kw, "", pi, pj, eff_rad, explicit_hex, b_alpha)
+                    elif ei == ej and atom_colors[i] == atom_colors[j] and atom_mat_sigs[i] == atom_mat_sigs[j]:
+                        ai_val = round(alphas[i], 3)
+                        _add_gn_bond_seg(("atom", ai_val, atom_mat_sigs[i]), atom_mat_kwargs_list[i], ei, pi, pj, eff_rad, atom_colors[i], ai_val)
+                    else:
+                        _add_gn_bond_seg(("single", b_alpha, single_mat_sig), single_mat_kw, "", pi, pj, eff_rad, default_bcol, b_alpha)
+                    continue
+
+                if bicolor_split == "surface":
+                    d_len = max(1e-6, (pj - pi).length)
+                    t_split = max(0.22, min(0.78, (d_len + atom_radii[i] - atom_radii[j]) / (2.0 * d_len)))
+                    pm = pi * (1.0 - t_split) + pj * t_split
+                else:
+                    pm = (pi + pj) * 0.5
+                ai_val = round(alphas[i], 3)
+                aj_val = round(alphas[j], 3)
+                _add_gn_bond_seg(("atom", ai_val, atom_mat_sigs[i]), atom_mat_kwargs_list[i], ei, pi, pm, eff_rad, atom_colors[i], ai_val)
+                _add_gn_bond_seg(("atom", aj_val, atom_mat_sigs[j]), atom_mat_kwargs_list[j], ej, pm, pj, eff_rad, atom_colors[j], aj_val)
+        else:
+            for i, j in bond_pairs:
+                if alphas[i] <= 0.005 or alphas[j] <= 0.005:
+                    continue
+                b_alpha = round(min(alphas[i], alphas[j]), 3)
+                eff_rad = pair_radii.get((symbols[i], symbols[j]), b_rad)
+                _add_gn_bond_seg(("single", b_alpha, single_mat_sig), single_mat_kw, "", positions[i], positions[j], eff_rad, default_bcol, b_alpha)
+
+        for bg_idx, (mkey, (mkw, elems_seen, b_centers, b_dirs, b_scales, b_rgba)) in enumerate(seg_groups.items()):
+            b_alpha = float(mkey[1])
+            is_atom_bond = mkey[0] == "atom"
+            b_mat_name = (
+                f"mat_gn_bond_{bg_idx}_{int(round(b_alpha * 1000))}"
+                if is_atom_bond
+                else f"mat_gn_single_bond_{bg_idx}_{int(round(b_alpha * 1000))}"
+            )
+            b_mat = make_material(
+                b_mat_name,
+                "#FFFFFF",
+                alpha=b_alpha,
+                color_attribute=GN_BOND_COLOR_ATTRIBUTE,
+                **mkw,
+            )
+            if is_atom_bond and elems_seen:
+                if len(elems_seen) == 1:
+                    # Single-element bicolor bond group can safely update in place
+                    b_mat["atomic_element"] = next(iter(elems_seen))
+                else:
+                    # Multi-element merged bond group must rebuild if material style changes (e.g. metal split)
+                    b_mat["atomic_multi_element"] = 1
+            if has_any_mat_override:
+                b_mat["atomic_has_override"] = 1
+            _create_geonodes_oriented_instancer(
+                obj_name=f"gn_bonds_{bg_idx}",
+                group_prefix="GN_Bonds",
+                primitive_kind="cylinder",
+                centers=b_centers,
+                dirs=b_dirs,
+                scales=b_scales,
+                col=col,
+                material=b_mat,
+                segments=b_seg,
+                smooth=b_smooth,
+                rgba=b_rgba,
+                color_attr_name=GN_BOND_COLOR_ATTRIBUTE,
+            )
+    elif show_atoms and bond_pairs:
         color_mode = (
             bond_color_override
             if bond_color_override and bond_color_override != "style"
@@ -2545,6 +2845,10 @@ def build_scene(
         dashed_mat = make_material("mat_dashed_contact", dashed_hex, roughness=0.35, specular=0.2, alpha=0.9)
         d_rad = max(0.03, b_rad * 0.52)
         n_dashes = 4
+        use_gn_dashed = bool(use_geonodes and (n_atoms > 100 or len(raw_dashed) > 50) and hasattr(bpy.types, "GeometryNodeTree"))
+        d_centers: list[tuple[float, float, float]] = []
+        d_dirs: list[tuple[float, float, float]] = []
+        d_scales: list[tuple[float, float, float]] = []
         for pair in raw_dashed:
             if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
                 continue
@@ -2560,16 +2864,42 @@ def build_scene(
             for seg_i in range(n_dashes):
                 t0 = (seg_i + 0.12) / n_dashes
                 t1 = (seg_i + 0.65) / n_dashes
-                _create_cylinder_mesh(
-                    p0 + dv * t0,
-                    p0 + dv * t1,
-                    d_rad,
-                    dashed_mat,
-                    f"dashed_{i_idx}_{j_idx}_{seg_i}",
-                    col,
-                    segments=10,
-                    smooth=True,
-                )
+                sp0 = p0 + dv * t0
+                sp1 = p0 + dv * t1
+                if use_gn_dashed:
+                    sdv = sp1 - sp0
+                    slen = sdv.length
+                    if slen >= 1e-6:
+                        smid = (sp0 + sp1) * 0.5
+                        sdhat = sdv * (1.0 / slen)
+                        d_centers.append((float(smid.x), float(smid.y), float(smid.z)))
+                        d_dirs.append((float(sdhat.x), float(sdhat.y), float(sdhat.z)))
+                        d_scales.append((d_rad, d_rad, slen))
+                else:
+                    _create_cylinder_mesh(
+                        sp0,
+                        sp1,
+                        d_rad,
+                        dashed_mat,
+                        f"dashed_{i_idx}_{j_idx}_{seg_i}",
+                        col,
+                        segments=10,
+                        smooth=True,
+                    )
+        if use_gn_dashed and d_centers:
+            _create_geonodes_oriented_instancer(
+                obj_name="gn_dashed_0",
+                group_prefix="GN_Bonds",
+                primitive_kind="cylinder",
+                centers=d_centers,
+                dirs=d_dirs,
+                scales=d_scales,
+                col=col,
+                material=dashed_mat,
+                segments=10,
+                smooth=True,
+                rgba=None,
+            )
 
     # Periodic cell wireframe (supports general triclinic vectors)
     cell_cfg = style.get("cell", {})
@@ -2586,17 +2916,46 @@ def build_scene(
         c_smooth = bool(cell_cfg.get("smooth", True))
         corners = compute_cell_corners(origin, cell_vecs)
         edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
-        for idx, (a_idx, b_idx) in enumerate(edges):
-            _create_cylinder_mesh(
-                corners[a_idx],
-                corners[b_idx],
-                c_rad,
-                box_mat,
-                f"cell_{idx}",
-                col,
-                segments=c_seg,
-                smooth=c_smooth,
-            )
+        if use_geonodes and n_atoms > 100 and hasattr(bpy.types, "GeometryNodeTree"):
+            c_centers: list[tuple[float, float, float]] = []
+            c_dirs: list[tuple[float, float, float]] = []
+            c_scales: list[tuple[float, float, float]] = []
+            for a_idx, b_idx in edges:
+                ep0, ep1 = corners[a_idx], corners[b_idx]
+                edv = ep1 - ep0
+                elen = edv.length
+                if elen >= 1e-6:
+                    emid = (ep0 + ep1) * 0.5
+                    edhat = edv * (1.0 / elen)
+                    c_centers.append((float(emid.x), float(emid.y), float(emid.z)))
+                    c_dirs.append((float(edhat.x), float(edhat.y), float(edhat.z)))
+                    c_scales.append((c_rad, c_rad, elen))
+            if c_centers:
+                _create_geonodes_oriented_instancer(
+                    obj_name="gn_cell_box",
+                    group_prefix="GN_Cell",
+                    primitive_kind="cylinder",
+                    centers=c_centers,
+                    dirs=c_dirs,
+                    scales=c_scales,
+                    col=col,
+                    material=box_mat,
+                    segments=c_seg,
+                    smooth=c_smooth,
+                    rgba=None,
+                )
+        else:
+            for idx, (a_idx, b_idx) in enumerate(edges):
+                _create_cylinder_mesh(
+                    corners[a_idx],
+                    corners[b_idx],
+                    c_rad,
+                    box_mat,
+                    f"cell_{idx}",
+                    col,
+                    segments=c_seg,
+                    smooth=c_smooth,
+                )
 
         if bool(structure.get("show_cell_vectors", False)):
             vec_specs = (
@@ -2860,49 +3219,122 @@ def build_scene(
                 bond_radius=b_rad,
             )
             if len(vec_spec.starts) > 0:
-                vec_mats: dict[str, bpy.types.Material] = {}
-                shaft_proto = _create_unit_cylinder_proto_mesh("proto_vec_arrow_shaft", segments=16, smooth=True, mat=None)
-                head_proto = _create_unit_cone_proto_mesh("proto_vec_arrow_head", segments=16, smooth=True, mat=None)
-                for v_idx in range(len(vec_spec.starts)):
-                    hx = vec_spec.hex_colors[v_idx]
-                    vec_mat = vec_mats.get(hx)
-                    if vec_mat is None:
-                        vec_mat = make_material(
-                            f"mat_vec_arrow_{hx.lstrip('#')}",
-                            hx,
+                use_gn_vectors = bool(
+                    use_geonodes
+                    and (n_atoms > 100 or len(vec_spec.starts) > 50)
+                    and hasattr(bpy.types, "GeometryNodeTree")
+                )
+                if use_gn_vectors:
+                    import numpy as np
+
+                    v_rgba = np.asarray(
+                        [srgb_hex_to_linear_rgba(hx) for hx in vec_spec.hex_colors],
+                        dtype=np.float32,
+                    )
+                    v_dirs = np.asarray(vec_spec.dirs, dtype=np.float32)
+                    v_starts = np.asarray(vec_spec.starts, dtype=np.float32)
+                    v_bases = np.asarray(vec_spec.bases, dtype=np.float32)
+                    v_shaft_len = np.asarray(vec_spec.shaft_lens, dtype=np.float32)
+                    v_head_len = np.asarray(vec_spec.head_lens, dtype=np.float32)
+                    v_shaft_rad = np.asarray(vec_spec.shaft_radii, dtype=np.float32)
+                    v_head_rad = np.asarray(vec_spec.head_radii, dtype=np.float32)
+
+                    shaft_mask = v_shaft_len > 1e-6
+                    if np.any(shaft_mask):
+                        vs_mat = make_material(
+                            "mat_gn_vec_shafts",
+                            "#FFFFFF",
                             roughness=0.28,
                             metallic=0.10,
                             specular=0.45,
+                            color_attribute=GN_VEC_COLOR_ATTRIBUTE,
                         )
-                        vec_mats[hx] = vec_mat
+                        vs_centers = 0.5 * (v_starts[shaft_mask] + v_bases[shaft_mask])
+                        vs_scales = np.column_stack((v_shaft_rad[shaft_mask], v_shaft_rad[shaft_mask], v_shaft_len[shaft_mask]))
+                        _create_geonodes_oriented_instancer(
+                            obj_name="gn_vec_shafts",
+                            group_prefix="GN_Vec",
+                            primitive_kind="cylinder",
+                            centers=vs_centers,
+                            dirs=v_dirs[shaft_mask],
+                            scales=vs_scales,
+                            col=col,
+                            material=vs_mat,
+                            segments=16,
+                            smooth=True,
+                            rgba=v_rgba[shaft_mask],
+                            color_attr_name=GN_VEC_COLOR_ATTRIBUTE,
+                        )
 
-                    start_pt = Vector((float(vec_spec.starts[v_idx, 0]), float(vec_spec.starts[v_idx, 1]), float(vec_spec.starts[v_idx, 2])))
-                    base_pt = Vector((float(vec_spec.bases[v_idx, 0]), float(vec_spec.bases[v_idx, 1]), float(vec_spec.bases[v_idx, 2])))
-                    tip_pt = Vector((float(vec_spec.tips[v_idx, 0]), float(vec_spec.tips[v_idx, 1]), float(vec_spec.tips[v_idx, 2])))
-                    v_dir = Vector((float(vec_spec.dirs[v_idx, 0]), float(vec_spec.dirs[v_idx, 1]), float(vec_spec.dirs[v_idx, 2]))).normalized()
-                    q_rot = v_dir.to_track_quat("Z", "Y")
-                    shaft_rad = float(vec_spec.shaft_radii[v_idx])
-                    head_rad = float(vec_spec.head_radii[v_idx])
-                    shaft_len = float(vec_spec.shaft_lens[v_idx])
-                    head_len = float(vec_spec.head_lens[v_idx])
+                    head_mask = v_head_len > 1e-6
+                    if np.any(head_mask):
+                        vh_mat = make_material(
+                            "mat_gn_vec_heads",
+                            "#FFFFFF",
+                            roughness=0.28,
+                            metallic=0.10,
+                            specular=0.45,
+                            color_attribute=GN_VEC_COLOR_ATTRIBUTE,
+                        )
+                        vh_scales = np.column_stack((v_head_rad[head_mask], v_head_rad[head_mask], v_head_len[head_mask]))
+                        _create_geonodes_oriented_instancer(
+                            obj_name="gn_vec_heads",
+                            group_prefix="GN_Vec",
+                            primitive_kind="cone",
+                            centers=v_bases[head_mask],
+                            dirs=v_dirs[head_mask],
+                            scales=vh_scales,
+                            col=col,
+                            material=vh_mat,
+                            segments=16,
+                            smooth=True,
+                            rgba=v_rgba[head_mask],
+                            color_attr_name=GN_VEC_COLOR_ATTRIBUTE,
+                        )
+                else:
+                    vec_mats: dict[str, bpy.types.Material] = {}
+                    shaft_proto = _create_unit_cylinder_proto_mesh("proto_vec_arrow_shaft", segments=16, smooth=True, mat=None)
+                    head_proto = _create_unit_cone_proto_mesh("proto_vec_arrow_head", segments=16, smooth=True, mat=None)
+                    for v_idx in range(len(vec_spec.starts)):
+                        hx = vec_spec.hex_colors[v_idx]
+                        vec_mat = vec_mats.get(hx)
+                        if vec_mat is None:
+                            vec_mat = make_material(
+                                f"mat_vec_arrow_{hx.lstrip('#')}",
+                                hx,
+                                roughness=0.28,
+                                metallic=0.10,
+                                specular=0.45,
+                            )
+                            vec_mats[hx] = vec_mat
 
-                    vs_obj = bpy.data.objects.new(f"vec_arrow_shaft_{v_idx}", shaft_proto)
-                    vs_obj.material_slots[0].link = "OBJECT"
-                    vs_obj.material_slots[0].material = vec_mat
-                    vs_obj.location = (start_pt + base_pt) * 0.5
-                    vs_obj.rotation_mode = "QUATERNION"
-                    vs_obj.rotation_quaternion = q_rot
-                    vs_obj.scale = (shaft_rad, shaft_rad, shaft_len)
-                    col.objects.link(vs_obj)
+                        start_pt = Vector((float(vec_spec.starts[v_idx, 0]), float(vec_spec.starts[v_idx, 1]), float(vec_spec.starts[v_idx, 2])))
+                        base_pt = Vector((float(vec_spec.bases[v_idx, 0]), float(vec_spec.bases[v_idx, 1]), float(vec_spec.bases[v_idx, 2])))
+                        tip_pt = Vector((float(vec_spec.tips[v_idx, 0]), float(vec_spec.tips[v_idx, 1]), float(vec_spec.tips[v_idx, 2])))
+                        v_dir = Vector((float(vec_spec.dirs[v_idx, 0]), float(vec_spec.dirs[v_idx, 1]), float(vec_spec.dirs[v_idx, 2]))).normalized()
+                        q_rot = v_dir.to_track_quat("Z", "Y")
+                        shaft_rad = float(vec_spec.shaft_radii[v_idx])
+                        head_rad = float(vec_spec.head_radii[v_idx])
+                        shaft_len = float(vec_spec.shaft_lens[v_idx])
+                        head_len = float(vec_spec.head_lens[v_idx])
 
-                    vh_obj = bpy.data.objects.new(f"vec_arrow_head_{v_idx}", head_proto)
-                    vh_obj.material_slots[0].link = "OBJECT"
-                    vh_obj.material_slots[0].material = vec_mat
-                    vh_obj.location = (base_pt + tip_pt) * 0.5
-                    vh_obj.rotation_mode = "QUATERNION"
-                    vh_obj.rotation_quaternion = q_rot
-                    vh_obj.scale = (head_rad, head_rad, head_len)
-                    col.objects.link(vh_obj)
+                        vs_obj = bpy.data.objects.new(f"vec_arrow_shaft_{v_idx}", shaft_proto)
+                        vs_obj.material_slots[0].link = "OBJECT"
+                        vs_obj.material_slots[0].material = vec_mat
+                        vs_obj.location = (start_pt + base_pt) * 0.5
+                        vs_obj.rotation_mode = "QUATERNION"
+                        vs_obj.rotation_quaternion = q_rot
+                        vs_obj.scale = (shaft_rad, shaft_rad, shaft_len)
+                        col.objects.link(vs_obj)
+
+                        vh_obj = bpy.data.objects.new(f"vec_arrow_head_{v_idx}", head_proto)
+                        vh_obj.material_slots[0].link = "OBJECT"
+                        vh_obj.material_slots[0].material = vec_mat
+                        vh_obj.location = (base_pt + tip_pt) * 0.5
+                        vh_obj.rotation_mode = "QUATERNION"
+                        vh_obj.rotation_quaternion = q_rot
+                        vh_obj.scale = (head_rad, head_rad, head_len)
+                        col.objects.link(vh_obj)
 
     # Volumetric isosurfaces (pre-extracted neutral meshes and/or on-demand style.isosurfaces extraction)
     iso_items: list[dict[str, Any]] = []
@@ -2989,8 +3421,8 @@ def build_scene(
             if norms is not None and len(norms) == len(verts) and hasattr(imesh, "normals_split_custom_set_from_vertices"):
                 try:
                     imesh.normals_split_custom_set_from_vertices(norms.tolist())
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _LOG.debug("Failed to apply custom vertex normals to isosurface %d: %s", i_idx, exc)
             imesh.materials.append(imat)
             sign_lbl = "pos" if sign_i >= 0 else "neg"
             iobj = bpy.data.objects.new(f"iso_{i_idx}_{sign_lbl}", imesh)
@@ -3094,13 +3526,13 @@ def _apply_final_cycles_settings(scene: bpy.types.Scene, style: dict[str, Any]) 
     if hasattr(c, "denoising_prefilter"):
         try:
             c.denoising_prefilter = "ACCURATE"
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.debug("Failed to set final denoising_prefilter='ACCURATE': %s", exc)
     if sys.platform == "darwin" and hasattr(c, "denoising_use_gpu"):
         try:
             c.denoising_use_gpu = False
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.debug("Failed to disable denoising_use_gpu on macOS: %s", exc)
 
 
 def _apply_fast_preview_cycles_settings(
@@ -3139,16 +3571,17 @@ def _apply_fast_preview_cycles_settings(
     if hasattr(c, "denoising_prefilter"):
         try:
             c.denoising_prefilter = prefilter
-        except Exception:
+        except Exception as exc:
+            _LOG.debug("Preview denoising_prefilter=%r unsupported, falling back to FAST: %s", prefilter, exc)
             try:
                 c.denoising_prefilter = "FAST"
-            except Exception:
-                pass
+            except Exception as exc2:
+                _LOG.debug("Preview denoising_prefilter='FAST' fallback failed: %s", exc2)
     if sys.platform == "darwin" and hasattr(c, "denoising_use_gpu"):
         try:
             c.denoising_use_gpu = False
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.debug("Failed to disable preview denoising_use_gpu on macOS: %s", exc)
 
 
 def _update_scene_materials_in_place(scene: bpy.types.Scene, style: dict[str, Any]) -> bool:
@@ -3166,9 +3599,24 @@ def _update_scene_materials_in_place(scene: bpy.types.Scene, style: dict[str, An
         m.name.startswith(("mat_iso_", "mat_bond_oi_")) for m in bpy.data.materials
     ):
         return False
-    skip_prefixes = ("mat_bond_", "mat_cell", "mat_cellvec_", "mat_poly_", "mat_iso_", "mat_lplane_", "mat_dashed_", "mat_arrow_", "mat_vec_arrow")
+    skip_prefixes = (
+        "mat_bond_",
+        "mat_gn_single_bond_",
+        "mat_gn_vec_",
+        "mat_cell",
+        "mat_cellvec_",
+        "mat_poly_",
+        "mat_iso_",
+        "mat_lplane_",
+        "mat_dashed_",
+        "mat_arrow_",
+        "mat_vec_arrow",
+    )
     atom_mats = [m for m in bpy.data.materials if m.name.startswith("mat_") and not m.name.startswith(skip_prefixes)]
-    if not atom_mats or any(m.get("atomic_has_override") or m.get("atmos_shader_mode") for m in atom_mats):
+    if not atom_mats or any(
+        m.get("atomic_has_override") or m.get("atmos_shader_mode") or m.get("atomic_multi_element")
+        for m in atom_mats
+    ):
         return False
 
     for mat in atom_mats:
@@ -3232,19 +3680,19 @@ def _update_scene_materials_in_place(scene: bpy.types.Scene, style: dict[str, An
         if vt:
             try:
                 vs.view_transform = str(vt)
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("Failed to set view_transform=%r in place: %s", vt, exc)
         look = render_cfg.get("look")
         if look:
             try:
                 vs.look = str(look)
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("Failed to set look=%r in place: %s", look, exc)
         if "exposure" in render_cfg and render_cfg["exposure"] is not None:
             try:
                 vs.exposure = float(render_cfg["exposure"])
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("Failed to set exposure in place: %s", exc)
 
     _sync_view_settings(scene, style)
 

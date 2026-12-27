@@ -30,7 +30,7 @@ import warnings as _warnings
 
 import numpy as np
 
-from atmos_studio.core.topology import BondRules
+from atmos_studio.core.topology import ANIONS, BondRules
 from atmos_studio.elements import ALKALI_ALKALINE_METALS, METAL_ELEMENTS
 
 # ---------------------------------------------------------------------------
@@ -1208,10 +1208,11 @@ def analyze_polyhedra(
         return []
     lig_syms = [unit.symbols[int(j)] for j in lig_idx]
     unified = bond_rules is not None and bond_rules.is_unified
+    has_anions = any(str(el) in ANIONS for el in unit.symbols)
 
     def window(c_sym: str) -> tuple[np.ndarray, np.ndarray]:
         if unified:
-            rng = [bond_rules.pair_range(c_sym, ls) for ls in lig_syms]  # type: ignore[union-attr]
+            rng = [bond_rules.pair_range(c_sym, ls, has_anions=has_anions) for ls in lig_syms]  # type: ignore[union-attr]
             lo = np.maximum(_MIN_BOND, np.asarray([r[0] for r in rng], dtype=np.float64))
             hi = np.asarray([r[1] for r in rng], dtype=np.float64)
             return lo, hi

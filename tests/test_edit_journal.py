@@ -80,11 +80,13 @@ class TestImportsAndOps(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "import sys\n"
-                "import atmos_studio.core.edit_journal, atmos_studio.core.document, atmos_studio.core.project\n"
-                f"for prefix in {GUI_PREFIXES!r}:\n"
-                "    assert not any(m == prefix or m.startswith(prefix + '.') for m in sys.modules), prefix\n"
-                "print('EDIT_LAYER_CLEAN_OK')",
+                (
+                    "import sys\n"
+                    "import atmos_studio.core.edit_journal, atmos_studio.core.document, atmos_studio.core.project\n"
+                    f"for prefix in {GUI_PREFIXES!r}:\n"
+                    "    assert not any(m == prefix or m.startswith(prefix + '.') for m in sys.modules), prefix\n"
+                    "print('EDIT_LAYER_CLEAN_OK')"
+                ),
             ],
             cwd=str(REPO_ROOT),
             capture_output=True,

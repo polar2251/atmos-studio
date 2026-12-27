@@ -194,8 +194,23 @@ class EditingControllerMixin:
         pill.setVisible(show_pill)
 
         display = self._structure_cache
-        fixed = fixed_display_indices(display, unit) if (show_chip and unit is not None) else []
-        vp.set_edit_layer(frame_visible=show_chip, fixed_indices=fixed)
+        fixed = fixed_display_indices(display, unit) if (has_struct and unit is not None) else []
+        fixed_axes_map: dict[int, tuple[bool, bool, bool]] = {}
+        if has_struct and unit is not None and fixed:
+            u_fixed = unit.get("fixed_axes")
+            u_uids = structure_uids(dict(unit))
+            d_uids = structure_uids(dict(display)) if isinstance(display, dict) else []
+            if isinstance(u_fixed, (list, tuple)) and len(u_fixed) == len(u_uids) and d_uids:
+                uid_mask = {
+                    int(u): (bool(r[0]), bool(r[1]), bool(r[2]))
+                    for u, r in zip(u_uids, u_fixed)
+                    if isinstance(r, (list, tuple)) and len(r) == 3 and any(bool(v) for v in r)
+                }
+                for di, du in enumerate(d_uids):
+                    m = uid_mask.get(int(du))
+                    if m is not None:
+                        fixed_axes_map[di] = m
+        vp.set_edit_layer(frame_visible=show_chip, fixed_indices=fixed, fixed_axes_map=fixed_axes_map)
         self._sync_move_gizmo(has_struct and tool == "move", cell)
 
         if hasattr(self, "btn_open") and hasattr(self.btn_open, "set_dirty"):
@@ -742,7 +757,7 @@ class EditingControllerMixin:
         panel.supercell_requested.connect(lambda p: self._commit_edit("make_supercell", dict(p)))
         panel.vacuum_requested.connect(lambda p: self._commit_edit("add_vacuum", dict(p)))
         panel.transform_requested.connect(lambda p: self._commit_edit("transform_cell", dict(p)))
-        panel.cleave_requested.connect(lambda p: self.cleave_to_new_tab(dict(p)))
+        panel.cleave_requested.connect(lambda p: self._commit_edit("cleave_surface", dict(p)))
         panel.element_slab_requested.connect(lambda p: self.build_element_slab_to_new_tab(dict(p)))
         panel.bulk_cleave_requested.connect(lambda p: self.cleave_custom_bulk_to_new_tab(dict(p)))
         panel.bulk_analyze_active_requested.connect(lambda: self.analyze_bulk_for_slab())
@@ -752,6 +767,7 @@ class EditingControllerMixin:
         panel.fix_selected_requested.connect(lambda: self._set_selected_fixed(True))
         panel.unfix_selected_requested.connect(lambda: self._set_selected_fixed(False))
         panel.fix_bottom_requested.connect(self._fix_bottom_layers)
+        panel.fix_z_band_requested.connect(self._fix_z_band)
         panel.clear_fixed_requested.connect(self._clear_all_fixed)
         panel.show_fixed_markers_toggled.connect(lambda on: self.viewport.set_show_fixed_markers(bool(on)))
         panel.export_script_requested.connect(self._on_export_edit_script)
@@ -794,6 +810,10 @@ class EditingControllerMixin:
             has_journal=bool(self._active_exportable_edit_ops()),
             has_cell=structure_cell(unit) is not None,
         )
+        if unit is not None and unit.get("positions"):
+            zs = np.asarray(unit["positions"], dtype=np.float64).reshape(-1, 3)[:, 2]
+            if len(zs):
+                panel.set_z_bounds(float(zs.min()), float(zs.max()))
         self._sync_edit_script_action()
         section = getattr(self, "sec_build_ops", None)
         if section is not None:
@@ -807,7 +827,7 @@ class EditingControllerMixin:
         panel = getattr(self, "build_operations_panel", None)
         sec = getattr(panel, "sec_slab_builder", None) if panel is not None else getattr(self, "sec_build_ops", None)
         if hasattr(self, "reveal_module"):
-            self.reveal_module("structure_edit", section=sec)
+            self.reveal_module("slab_builder", section=sec)
         if panel is not None:
             if hasattr(panel, "sec_slab_builder"):
                 panel.sec_slab_builder.set_expanded(True, animate=False)
@@ -1073,8 +1093,28 @@ class EditingControllerMixin:
             self._flash_status("Select atoms to fix" if fixed else "Select atoms to unfix")
             return None
         if fixed:
-            return self._commit_edit("set_fixed_atoms", {"uids": uids, "fixed": [True, True, True], "mode": "set"})
+            panel = getattr(self, "build_operations_panel", None)
+            mask = panel.fixed_axes_mask() if panel is not None and hasattr(panel, "fixed_axes_mask") else [True, True, True]
+            if any(mask):
+                return self._commit_edit("set_fixed_atoms", {"uids": uids, "fixed": list(mask), "mode": "set"})
+            return self._commit_edit("set_fixed_atoms", {"uids": uids, "mode": "clear"})
         return self._commit_edit("set_fixed_atoms", {"uids": uids, "mode": "clear"})
+
+    def _fix_z_band(self, z_cut: float) -> EditResult | None:
+        reason = self._edit_block_reason()
+        if reason:
+            self._flash_status(reason, 3200)
+            return None
+        unit = self.doc.unit_structure
+        if unit is None:
+            return None
+        pos = np.asarray(unit.get("positions", []), dtype=np.float64).reshape(-1, 3)
+        uids = structure_uids(dict(unit))
+        selected = [int(uids[i]) for i in range(min(len(pos), len(uids))) if float(pos[i, 2]) <= float(z_cut) + 1e-9]
+        if not selected:
+            self._flash_status(f"No atoms with z <= {float(z_cut):.2f} Å")
+            return None
+        return self._commit_edit("set_fixed_atoms", {"uids": selected, "fixed": [True, True, True], "mode": "set"})
 
     def _fix_bottom_layers(self, n_layers: int) -> EditResult | None:
         reason = self._edit_block_reason()

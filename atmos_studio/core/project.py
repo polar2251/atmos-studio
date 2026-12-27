@@ -70,6 +70,8 @@ OVERLAY_KEYS: tuple[str, ...] = ("scale_bar", "axes", "legend", "labels")
 OVERLAY_POSITION_KEYS: tuple[str, ...] = ("colorbar_pos",)
 ATOM_OVERRIDE_MAPS: tuple[str, ...] = ("colors", "materials", "styles")
 
+DEFAULT_CUTAWAY: dict[str, Any] = {"enabled": False, "axis": "z", "depth": 1.0, "invert": False}
+DEFAULT_Z_DEPTH_FADE: dict[str, Any] = {"enabled": False, "min_alpha": 0.25, "max_alpha": 1.0}
 DEFAULT_DISPLAY: dict[str, Any] = {
     "radius_scale": 1.0,
     "bonds": "style",
@@ -78,6 +80,8 @@ DEFAULT_DISPLAY: dict[str, Any] = {
     "cell_vectors": False,
     "hbonds": False,
     "polyhedra": False,
+    "cutaway": dict(DEFAULT_CUTAWAY),
+    "z_depth_fade": dict(DEFAULT_Z_DEPTH_FADE),
 }
 DEFAULT_OVERLAYS: dict[str, bool] = {"scale_bar": True, "axes": True, "legend": False, "labels": False}
 
@@ -102,7 +106,7 @@ _PRESENTATION_KEYS = frozenset(
         "editor",
     }
 )
-_ATOM_OVERRIDE_KEYS = frozenset({*ATOM_OVERRIDE_MAPS, "lights", "dof_focus"})
+_ATOM_OVERRIDE_KEYS = frozenset({*ATOM_OVERRIDE_MAPS, "alphas", "lights", "dof_focus"})
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _ANCHOR_KEY_RE = re.compile(r"^(-?\d+)(?:@(-?\d+),(-?\d+),(-?\d+))?$")
@@ -572,6 +576,18 @@ def _validate_atom_overrides(raw: Any) -> dict[str, Any]:
                 raise _fail(f"{where}[{k!r}]", f"must be a #RRGGBB color, got {v!r}")
             clean[key] = v.strip().upper() if name == "colors" else v.strip().lower()
         out[name] = clean
+    alphas_raw = _require_mapping(data.get("alphas") or {}, "presentation.atom_overrides.alphas")
+    clean_alphas: dict[str, float] = {}
+    for k, v in alphas_raw.items():
+        try:
+            key = anchor_key(parse_anchor_key(k))
+        except ValueError as exc:
+            raise _fail("presentation.atom_overrides.alphas", str(exc)) from exc
+        alpha_val = _finite(v, f"presentation.atom_overrides.alphas[{k!r}]")
+        if not (0.0 <= alpha_val <= 1.0):
+            raise _fail(f"presentation.atom_overrides.alphas[{k!r}]", f"must be in [0.0, 1.0], got {v!r}")
+        clean_alphas[key] = float(alpha_val)
+    out["alphas"] = clean_alphas
     lights_raw = data.get("lights") or []
     if not isinstance(lights_raw, list):
         raise _fail("presentation.atom_overrides.lights", "must be a list")
@@ -624,7 +640,7 @@ def _validate_presentation(raw: Any) -> dict[str, Any]:
 
     disp = _require_mapping(pres.get("display") or {}, "presentation.display")
     _reject_unknown(disp, frozenset(DEFAULT_DISPLAY), "presentation.display")
-    display = dict(DEFAULT_DISPLAY)
+    display = copy.deepcopy(DEFAULT_DISPLAY)
     if "radius_scale" in disp:
         display["radius_scale"] = _finite(disp["radius_scale"], "presentation.display.radius_scale")
         if display["radius_scale"] <= 0.0:
@@ -636,6 +652,34 @@ def _validate_presentation(raw: Any) -> dict[str, Any]:
     for key in ("show_cell", "cell_vectors", "hbonds", "polyhedra"):
         if key in disp:
             display[key] = _bool(disp[key], f"presentation.display.{key}")
+    if "cutaway" in disp and disp["cutaway"] is not None:
+        cut_raw = _require_mapping(disp["cutaway"], "presentation.display.cutaway")
+        _reject_unknown(cut_raw, frozenset({"enabled", "axis", "depth", "invert"}), "presentation.display.cutaway")
+        cut_enabled = _bool(cut_raw["enabled"], "presentation.display.cutaway.enabled") if "enabled" in cut_raw else False
+        cut_axis = _choice(cut_raw.get("axis", "z"), ("x", "y", "z", "camera"), "presentation.display.cutaway.axis")
+        cut_depth = _finite(cut_raw.get("depth", 1.0), "presentation.display.cutaway.depth")
+        if not (0.0 <= cut_depth <= 100.0):
+            raise _fail("presentation.display.cutaway.depth", f"must be in [0.0, 100.0], got {cut_depth!r}")
+        cut_invert = _bool(cut_raw["invert"], "presentation.display.cutaway.invert") if "invert" in cut_raw else False
+        display["cutaway"] = {
+            "enabled": cut_enabled,
+            "axis": cut_axis,
+            "depth": cut_depth,
+            "invert": cut_invert,
+        }
+    if "z_depth_fade" in disp and disp["z_depth_fade"] is not None:
+        zf_raw = _require_mapping(disp["z_depth_fade"], "presentation.display.z_depth_fade")
+        _reject_unknown(zf_raw, frozenset({"enabled", "min_alpha", "max_alpha"}), "presentation.display.z_depth_fade")
+        zf_enabled = _bool(zf_raw["enabled"], "presentation.display.z_depth_fade.enabled") if "enabled" in zf_raw else False
+        zf_min = _finite(zf_raw.get("min_alpha", 0.25), "presentation.display.z_depth_fade.min_alpha")
+        zf_max = _finite(zf_raw.get("max_alpha", 1.0), "presentation.display.z_depth_fade.max_alpha")
+        if not (0.0 <= zf_min <= 1.0):
+            raise _fail("presentation.display.z_depth_fade.min_alpha", f"must be in [0.0, 1.0], got {zf_min!r}")
+        if not (0.0 <= zf_max <= 1.0):
+            raise _fail("presentation.display.z_depth_fade.max_alpha", f"must be in [0.0, 1.0], got {zf_max!r}")
+        if zf_min > zf_max:
+            raise _fail("presentation.display.z_depth_fade", f"min_alpha ({zf_min}) must not exceed max_alpha ({zf_max})")
+        display["z_depth_fade"] = {"enabled": zf_enabled, "min_alpha": zf_min, "max_alpha": zf_max}
     out["display"] = display
 
     rend = _require_mapping(pres.get("render") or {}, "presentation.render")
@@ -659,7 +703,22 @@ def _validate_presentation(raw: Any) -> dict[str, Any]:
     for key in OVERLAY_POSITION_KEYS:
         out["overlays"][key] = _overlay_position(ov.get(key), f"presentation.overlays.{key}")
     if pres.get("editor") is not None:
-        out["editor"] = copy.deepcopy(_require_mapping(pres["editor"], "presentation.editor"))
+        editor = copy.deepcopy(_require_mapping(pres["editor"], "presentation.editor"))
+        if "layer_workspace" in editor and editor["layer_workspace"] is not None:
+            lw = _require_mapping(editor["layer_workspace"], "presentation.editor.layer_workspace")
+            layers = lw.get("layers")
+            if layers is not None:
+                if not isinstance(layers, list):
+                    raise _fail("presentation.editor.layer_workspace.layers", "must be a list")
+                for li, item in enumerate(layers):
+                    lyr = _require_mapping(item, f"presentation.editor.layer_workspace.layers[{li}]")
+                    if "id" in lyr and (not isinstance(lyr["id"], str) or not lyr["id"].strip()):
+                        raise _fail(f"presentation.editor.layer_workspace.layers[{li}].id", "must be a non-empty string")
+                    if "tools" in lyr and not isinstance(lyr["tools"], list):
+                        raise _fail(f"presentation.editor.layer_workspace.layers[{li}].tools", "must be a list")
+                    if "enabled" in lyr:
+                        _bool(lyr["enabled"], f"presentation.editor.layer_workspace.layers[{li}].enabled")
+        out["editor"] = editor
     return out
 
 
@@ -1099,6 +1158,15 @@ def _apply_atom_overrides(structure: dict[str, Any], overrides: Mapping[str, Any
             structure[cache_key] = {str(i): v for i, v in sorted(mapped.items())}
         else:
             structure.pop(cache_key, None)
+    mapped_alphas, missing_alphas = keymap.indexed(overrides.get("alphas") or {})
+    if missing_alphas:
+        warnings.append(
+            f"atom_overrides.alphas: {len(missing_alphas)} atom(s) not in the displayed structure ({', '.join(missing_alphas[:5])})"
+        )
+    if mapped_alphas:
+        structure["atom_alphas"] = {str(i): float(v) for i, v in sorted(mapped_alphas.items())}
+    else:
+        structure.pop("atom_alphas", None)
     lights: list[dict[str, Any]] = []
     for entry in overrides.get("lights") or []:
         j = keymap.index(entry["atom"])
@@ -1188,6 +1256,73 @@ def _apply_display_geometry(
         structure["show_cell_vectors"] = True
 
 
+def _apply_display_alphas(
+    structure: dict[str, Any],
+    view: Mapping[str, Any] | None,
+    display: Mapping[str, Any],
+) -> None:
+    """Compute per-atom ``alphas`` from ``z_depth_fade``, ``cutaway``, and anchor-mapped ``atom_alphas``."""
+    pos = structure.get("positions") or []
+    n = len(structure.get("symbols") or [])
+    if n <= 0 or len(pos) != n:
+        structure.pop("alphas", None)
+        return
+
+    alphas = [1.0] * n
+    z_fade = display.get("z_depth_fade")
+    if isinstance(z_fade, Mapping) and z_fade.get("enabled"):
+        from atmos_studio.core.measurements import compute_depth_fade_alphas
+
+        z_al = compute_depth_fade_alphas(
+            pos,
+            min_alpha=float(z_fade.get("min_alpha", 0.25)),
+            max_alpha=float(z_fade.get("max_alpha", 1.0)),
+        )
+        alphas = [round(a * za, 3) for a, za in zip(alphas, z_al)]
+
+    cut = display.get("cutaway")
+    if isinstance(cut, Mapping) and cut.get("enabled"):
+        from atmos_studio.viewport3d import compute_slice_mask, preset_to_quat, quat_normalize
+
+        has_cell = bool(structure.get("has_cell", False))
+        cell_vecs = structure.get("cell") if has_cell else None
+        if isinstance(view, Mapping) and isinstance(view.get("rotation_quaternion"), (list, tuple)) and len(view["rotation_quaternion"]) == 4:
+            q_raw = view["rotation_quaternion"]
+            quat = quat_normalize((float(q_raw[0]), float(q_raw[1]), float(q_raw[2]), float(q_raw[3])))
+        elif isinstance(view, Mapping) and view.get("preset"):
+            quat = preset_to_quat(str(view["preset"]), cell_vecs)
+        else:
+            quat = preset_to_quat("iso", cell_vecs)
+        raw_d = float(cut.get("depth", 1.0))
+        depth_frac = max(0.05, min(1.0, raw_d / 100.0 if raw_d > 1.0 else raw_d))
+        mask = compute_slice_mask(
+            pos,
+            mode=str(cut.get("axis", "z")),
+            depth_fraction=depth_frac,
+            quat=quat,
+            cell_vecs=cell_vecs,
+            origin=structure.get("origin") if has_cell else None,
+        )
+        if cut.get("invert"):
+            mask = [not m for m in mask]
+        alphas = [a if keep else 0.0 for a, keep in zip(alphas, mask)]
+
+    atom_alphas = structure.get("atom_alphas")
+    if isinstance(atom_alphas, Mapping):
+        for k, v in atom_alphas.items():
+            try:
+                idx = int(k)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= idx < n:
+                alphas[idx] = max(0.0, min(1.0, float(v)))
+
+    if any(abs(a - 1.0) > 1e-6 for a in alphas):
+        structure["alphas"] = [round(max(0.0, min(1.0, float(a))), 4) for a in alphas]
+    else:
+        structure.pop("alphas", None)
+
+
 def evaluate_project(
     project_path: str | Path,
     *,
@@ -1259,6 +1394,7 @@ def evaluate_project(
     keymap = _apply_atom_overrides(structure, pres["atom_overrides"], warnings)
     _apply_dof(structure, view, pres["atom_overrides"]["dof_focus"], keymap)
     _apply_display_geometry(structure, style, pres["display"], bond_rules=bond_rules)
+    _apply_display_alphas(structure, view, pres["display"])
     if bond_rules.is_unified:
         structure["bond_rules"] = bond_rules.to_dict()
     else:
@@ -1388,3 +1524,177 @@ def write_evaluated_inputs(evaluated: EvaluatedProject, out_dir: str | Path) -> 
         paths["view"] = out / "view.json"
         paths["view"].write_text(json.dumps(evaluated.view, indent=2), encoding="utf-8")
     return paths
+
+
+def apply_project_patches(
+    project_path: str | Path,
+    raw_patches: Any,
+    *,
+    evaluated: EvaluatedProject | None = None,
+    selection: Sequence[int] | None = None,
+    symbols: Sequence[str] | None = None,
+    site_labels: Sequence[str] | None = None,
+    sel_skip: str | None = None,
+    out_path: str | Path | None = None,
+    sync_gui: bool = False,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Patch a ``.atmos.json`` project's presentation and anchor-keyed atom overrides atomically."""
+    from atmos_studio.core.look import write_live_sync_trigger
+    from atmos_studio.core.patch import apply_patch_expressions
+    from atmos_studio.core.schema import SCHEMA_VERSION
+
+    ppath = Path(project_path).expanduser().resolve()
+    target_out = Path(out_path).expanduser().resolve() if out_path is not None else ppath
+    ev = evaluated if evaluated is not None else evaluate_project(ppath, verify_hash=strict, strict_style=strict)
+    project = copy.deepcopy(ev.project)
+    pres = project["presentation"]
+    style_dict = project_style(project, ppath, strict=strict)
+    view_dict = dict(pres["view"]) if pres.get("view") is not None else {"schema_version": SCHEMA_VERSION}
+
+    if symbols is None:
+        syms_raw = ev.structure.get("symbols") or []
+        symbols = [str(s) for s in syms_raw] or None
+    if site_labels is None:
+        raw_sl = ev.structure.get("site_labels")
+        if isinstance(raw_sl, list) and len(raw_sl) == len(symbols or []):
+            site_labels = [str(s) for s in raw_sl]
+
+    res = apply_patch_expressions(
+        raw_patches,
+        style=style_dict,
+        view=view_dict,
+        selection=list(selection) if selection is not None else None,
+        symbols=list(symbols) if symbols is not None else None,
+        site_labels=list(site_labels) if site_labels is not None else None,
+        default_target="style",
+    )
+    if res["style_changed"] and res["style"] is not None:
+        st_new = res["style"]
+        set_project_style(project, ppath, st_new)
+        disp = pres.setdefault("display", {})
+        ov_cfg = pres.setdefault("overlays", {})
+        ren_cfg = pres.setdefault("render", {})
+        changed_keys = set(res["changed"])
+        if (
+            ("cell.enabled" in changed_keys or "cell" in changed_keys)
+            and isinstance(st_new.get("cell"), dict)
+            and "enabled" in st_new["cell"]
+        ):
+            disp["show_cell"] = bool(st_new["cell"]["enabled"])
+        if (
+            ("polyhedra.enabled" in changed_keys or "polyhedra" in changed_keys)
+            and isinstance(st_new.get("polyhedra"), dict)
+            and "enabled" in st_new["polyhedra"]
+        ):
+            disp["polyhedra"] = bool(st_new["polyhedra"]["enabled"])
+        if (
+            any(k in changed_keys for k in ("bonds.enabled", "bonds.mode", "bonds", "atom_style"))
+            and isinstance(st_new.get("bonds"), dict)
+            and ("enabled" in st_new["bonds"] or "mode" in st_new["bonds"])
+        ):
+            disp["bonds"] = (
+                "style"
+                if bool(st_new["bonds"].get("enabled", True))
+                and str(st_new["bonds"].get("mode", "auto")).lower() != "none"
+                else "none"
+            )
+        if (
+            ("overlays.legend" in changed_keys or "overlays" in changed_keys)
+            and isinstance(st_new.get("overlays"), dict)
+            and "legend" in st_new["overlays"]
+        ):
+            ov_cfg["legend"] = bool(st_new["overlays"]["legend"])
+        if (
+            ("render.samples" in changed_keys or "render" in changed_keys)
+            and isinstance(st_new.get("render"), dict)
+            and "samples" in st_new["render"]
+        ):
+            ren_cfg["samples"] = int(st_new["render"]["samples"])
+        if any(k in changed_keys for k in ("background.mode", "background", "render.background", "render")):
+            bg_raw = None
+            if (
+                ("render.background" in changed_keys or "render" in changed_keys)
+                and isinstance(st_new.get("render"), dict)
+                and "background" in st_new["render"]
+            ):
+                bg_raw = st_new["render"]["background"]
+            elif (
+                ("background.mode" in changed_keys or "background" in changed_keys)
+                and isinstance(st_new.get("background"), dict)
+                and "mode" in st_new["background"]
+            ):
+                bg_raw = st_new["background"]["mode"]
+            if bg_raw is not None:
+                bg_mode = str(bg_raw).strip().lower()
+                if bg_mode in ("transparent", "dark", "white"):
+                    pres["save_bg"] = bg_mode
+    if res["view_changed"] and res["view"] is not None:
+        pres["view"] = res["view"]
+
+    keymap = AtomKeyMap(ev.structure)
+    atom_ov = pres.setdefault("atom_overrides", {})
+    colors = dict(atom_ov.get("colors") or {})
+    materials = dict(atom_ov.get("materials") or {})
+    styles = dict(atom_ov.get("styles") or {})
+    alphas = dict(atom_ov.get("alphas") or {})
+    warnings: list[str] = []
+    if sel_skip:
+        warnings.append(f"GUI selection ignored: {sel_skip}.")
+    overrides_changed = False
+    for ov in res["atom_overrides"]:
+        if ov.get("persisted_in_style", False):
+            continue
+        prop = str(ov.get("prop") or "")
+        if prop in ("color", "finish", "style", "alpha") and ov["indices"]:
+            if prop == "alpha":
+                a_val = float(ov["value"])
+                for key in keymap.keys_for(ov["indices"]):
+                    if alphas.get(key) != a_val:
+                        alphas[key] = a_val
+                        overrides_changed = True
+            else:
+                target = colors if prop == "color" else (materials if prop == "finish" else styles)
+                for key in keymap.keys_for(ov["indices"]):
+                    if target.get(key) != ov["value"]:
+                        target[key] = ov["value"]
+                        overrides_changed = True
+            ov["persisted_in_project"] = True
+            continue
+        warnings.append(
+            f"Atom override '{ov['prop']}' for indices {ov['indices']} cannot be stored in a project and was not applied."
+        )
+    atom_ov["colors"] = colors
+    atom_ov["materials"] = materials
+    atom_ov["styles"] = styles
+    atom_ov["alphas"] = alphas
+
+    changed = bool(res["style_changed"] or res["view_changed"] or overrides_changed)
+    if target_out != ppath:
+        project = rebase_project(project, ppath, target_out)
+        save_project(target_out, project)
+        project_written = True
+    elif changed:
+        save_project(ppath, project)
+        project_written = True
+    else:
+        project_written = False
+
+    sync_written = False
+    if sync_gui:
+        write_live_sync_trigger(target_out)
+        sync_written = True
+
+    summary: dict[str, Any] = {
+        "ok": True,
+        "kind": "project",
+        "changed": res["changed"],
+        "project_path": str(target_out),
+        "output": str(target_out),
+        "project_written": project_written,
+        "atom_overrides": res["atom_overrides"],
+        "sync_gui": sync_written,
+    }
+    if warnings:
+        summary["warnings"] = warnings
+    return summary

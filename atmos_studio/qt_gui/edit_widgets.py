@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QSizePolicy,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -580,6 +581,7 @@ class BuildOperationsPanel(QWidget):
     fix_selected_requested = Signal()
     unfix_selected_requested = Signal()
     fix_bottom_requested = Signal(int)
+    fix_z_band_requested = Signal(float)
     clear_fixed_requested = Signal()
     show_fixed_markers_toggled = Signal(bool)
     export_script_requested = Signal()
@@ -718,18 +720,36 @@ class BuildOperationsPanel(QWidget):
         con_lay = self.sec_constraints.body_layout
         head = QHBoxLayout()
         head.setSpacing(6)
-        head.addWidget(self._caption("Selective dynamics (F F F)"))
-        head.addStretch(1)
+        self.lbl_sd_caption = self._caption("Selective dynamics (F=fixed, T=free)")
+        _shrinkable(self.lbl_sd_caption)
+        head.addWidget(self.lbl_sd_caption, 1)
         self.lbl_fixed = QLabel("None fixed")
         self.lbl_fixed.setObjectName("BuildOpsBadge")
         self.lbl_fixed.setProperty("empty", "true")
-        self.lbl_fixed.setToolTip("Atoms with a fixed constraint (POSCAR Selective dynamics F F F)")
+        self.lbl_fixed.setToolTip("Atoms with a fixed constraint (POSCAR Selective dynamics F/T)")
         head.addWidget(self.lbl_fixed)
         con_lay.addLayout(head)
+
+        axes_row = QHBoxLayout()
+        axes_row.setSpacing(4)
+        self.chk_fix_a = QCheckBox("a: F")
+        self.chk_fix_b = QCheckBox("b: F")
+        self.chk_fix_c = QCheckBox("c: F")
+        self._axis_tf_checks = (self.chk_fix_a, self.chk_fix_b, self.chk_fix_c)
+        for ax_idx, chk in enumerate(self._axis_tf_checks):
+            chk.setChecked(True)
+            _shrinkable(chk)
+            chk.setToolTip(
+                f"Axis {'abc'[ax_idx]} Selective dynamics polarity: checked = F (fixed), unchecked = T (free)"
+            )
+            chk.toggled.connect(lambda _c=False, i=ax_idx: self._refresh_axis_tf_labels())
+            axes_row.addWidget(chk, 1)
+        con_lay.addLayout(axes_row)
+
         sel_row = QHBoxLayout()
         sel_row.setSpacing(4)
-        self.btn_fix_sel = _action_button("Fix Selected", "Fix the selected atoms on all axes", tonal=False)
-        self.btn_unfix_sel = _action_button("Unfix Selected", "Release the selected atoms", tonal=False)
+        self.btn_fix_sel = _action_button("Fix Selected", "Apply the a/b/c F/T mask to the selected atoms", tonal=False)
+        self.btn_unfix_sel = _action_button("Unfix Selected", "Release the selected atoms (T T T)", tonal=False)
         self.btn_fix_sel.clicked.connect(self.fix_selected_requested.emit)
         self.btn_unfix_sel.clicked.connect(self.unfix_selected_requested.emit)
         sel_row.addWidget(self.btn_fix_sel, 1)
@@ -738,18 +758,39 @@ class BuildOperationsPanel(QWidget):
         bot_row = QHBoxLayout()
         bot_row.setSpacing(4)
         self.spin_bottom_layers = _int_spin(1, 30, 2, "Layers counted from the bottom along c")
-        self.btn_fix_bottom = _action_button("Fix Bottom N Layers", "Fix every atom in the lowest N layers along c")
+        self.btn_fix_bottom = _action_button("Fix Bottom N Layers", "Fix every atom in the lowest N layers along c (F F F)")
         self.btn_fix_bottom.clicked.connect(lambda: self.fix_bottom_requested.emit(int(self.spin_bottom_layers.value())))
         bot_row.addWidget(self._caption("N"))
         bot_row.addWidget(self.spin_bottom_layers, 1)
         bot_row.addWidget(self.btn_fix_bottom, 3)
         con_lay.addLayout(bot_row)
+
+        zband_row = QHBoxLayout()
+        zband_row.setSpacing(4)
+        self._z_band_range = (0.0, 20.0)
+        self.slider_z_band = QSlider(Qt.Orientation.Horizontal)
+        self.slider_z_band.setRange(0, 1000)
+        self.slider_z_band.setValue(250)
+        self.slider_z_band.setToolTip("Slide z_cut threshold to freeze slab atoms with z <= z_cut")
+        _shrinkable(self.slider_z_band)
+        self.spin_z_band_max = _float_spin(-500.0, 500.0, 5.0, 0.2, 2, " Å")
+        self.spin_z_band_max.setToolTip("Maximum z coordinate (Å) frozen by Fix z <= z_cut")
+        self.btn_fix_z_band = _action_button("Fix z ≤ cut", "Fix all atoms with z <= z_cut (F F F)")
+        self.slider_z_band.valueChanged.connect(self._on_z_band_slider_changed)
+        self.spin_z_band_max.valueChanged.connect(self._on_z_band_spin_changed)
+        self.btn_fix_z_band.clicked.connect(lambda: self.fix_z_band_requested.emit(float(self.spin_z_band_max.value())))
+        zband_row.addWidget(self._caption("z≤"))
+        zband_row.addWidget(self.slider_z_band, 2)
+        zband_row.addWidget(self.spin_z_band_max, 2)
+        zband_row.addWidget(self.btn_fix_z_band, 2)
+        con_lay.addLayout(zband_row)
+
         self.btn_clear_fixed = _action_button("Clear All Fixed", "Release every fixed atom", tonal=False)
         self.btn_clear_fixed.clicked.connect(self.clear_fixed_requested.emit)
         con_lay.addWidget(self.btn_clear_fixed)
         self.chk_show_fixed_markers = QCheckBox("Show lock markers")
         self.chk_show_fixed_markers.setChecked(True)
-        self.chk_show_fixed_markers.setToolTip("Show or hide padlock badges on fixed atoms in the 3D viewport")
+        self.chk_show_fixed_markers.setToolTip("Show or hide constraint badges on fixed atoms in the 3D viewport")
         _shrinkable(self.chk_show_fixed_markers)
         self.chk_show_fixed_markers.toggled.connect(self.show_fixed_markers_toggled.emit)
         con_lay.addWidget(self.chk_show_fixed_markers)
@@ -770,9 +811,10 @@ class BuildOperationsPanel(QWidget):
             self.btn_niggli,
             self.btn_scale,
         )
-        self._edit_buttons = (*self._cell_buttons, self.btn_fix_bottom)
+        self._edit_buttons = (*self._cell_buttons, self.btn_fix_bottom, self.btn_fix_z_band)
         self._tips = {b: b.toolTip() for b in (*self._edit_buttons, self.btn_fix_sel, self.btn_unfix_sel, self.btn_clear_fixed)}
         self._n_fixed = 0
+        self._refresh_axis_tf_labels()
         self._sync_enabled()
 
     @staticmethod
@@ -807,6 +849,42 @@ class BuildOperationsPanel(QWidget):
     def scale_params(self) -> dict:
         return {"mode": "scale", "scale": float(self.spin_scale.value()), "scale_atoms": bool(self.chk_scale_atoms.isChecked())}
 
+    def fixed_axes_mask(self) -> list[bool]:
+        """Per-axis ``[fa_fixed, fb_fixed, fc_fixed]`` mask (``True`` = ``F`` fixed, ``False`` = ``T`` free)."""
+        return [bool(chk.isChecked()) for chk in self._axis_tf_checks]
+
+    def _refresh_axis_tf_labels(self) -> None:
+        names = "abc" if getattr(self, "_has_cell", True) else "xyz"
+        for ax, chk in zip(names, self._axis_tf_checks):
+            chk.setText(f"{ax}: {'F' if chk.isChecked() else 'T'}")
+
+    def set_z_bounds(self, z_min: float, z_max: float) -> None:
+        lo = float(z_min)
+        hi = float(z_max)
+        if hi <= lo + 1e-6:
+            hi = lo + 1.0
+        self._z_band_range = (lo, hi)
+        self._sync_z_band_slider_from_spin(float(self.spin_z_band_max.value()))
+
+    def _on_z_band_slider_changed(self, slider_val: int) -> None:
+        lo, hi = self._z_band_range
+        t = max(0.0, min(1.0, float(slider_val) / 1000.0))
+        z_cut = lo + t * (hi - lo)
+        self.spin_z_band_max.blockSignals(True)
+        self.spin_z_band_max.setValue(z_cut)
+        self.spin_z_band_max.blockSignals(False)
+
+    def _on_z_band_spin_changed(self, z_cut: float) -> None:
+        self._sync_z_band_slider_from_spin(float(z_cut))
+
+    def _sync_z_band_slider_from_spin(self, z_cut: float) -> None:
+        lo, hi = self._z_band_range
+        span = max(1e-6, hi - lo)
+        pos = max(0, min(1000, int(round(((z_cut - lo) / span) * 1000.0))))
+        self.slider_z_band.blockSignals(True)
+        self.slider_z_band.setValue(pos)
+        self.slider_z_band.blockSignals(False)
+
     # -- state --
 
     @property
@@ -834,6 +912,7 @@ class BuildOperationsPanel(QWidget):
             self.lbl_fixed.setProperty("empty", want)
             self.lbl_fixed.style().unpolish(self.lbl_fixed)
             self.lbl_fixed.style().polish(self.lbl_fixed)
+        self._refresh_axis_tf_labels()
         self._sync_enabled()
 
     def _sync_enabled(self) -> None:

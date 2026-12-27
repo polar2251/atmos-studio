@@ -2,22 +2,41 @@
 
 from __future__ import annotations
 
+from collections import deque
 import copy
+import hashlib
 import html
 import json
+import math
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
+import uuid
 
-from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit, QMessageBox, QPlainTextEdit
+import numpy as np
+from PySide6.QtGui import QImage, QPainter
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFormLayout,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QSpinBox,
+)
 
 from atmos_studio.cli import find_blender_executable, resolve_style_path
 from atmos_studio.finishes import identify_finish_from_material
+from atmos_studio.core.color_by import hex_colors_to_rgb_u8
 from atmos_studio.core import (
     BlenderPreviewWorker,
     build_render_cli_args,
@@ -34,6 +53,9 @@ from atmos_studio.core import (
 from atmos_studio.viewport3d import (
     compose_dual_view_panel,
     preset_to_quat,
+    quat_from_axis_angle,
+    quat_mul,
+    quat_to_axes,
     render_annotations_overlay,
     render_atom_labels_and_selection_overlay,
     render_colorbar_overlay,
@@ -140,9 +162,112 @@ class RenderControllerMixin:
         except Exception as exc:
             self._append_log(f"Re-composite warning: {exc}")
 
+    def _pack_structure_rgb_u8(self, sc: dict[str, Any]) -> np.ndarray | None:
+        """Return compact ``(N, 3) uint8`` RGB array for the active structure or ``color_by_colors``."""
+        cb_cols = sc.get("color_by_colors")
+        if isinstance(cb_cols, list) and cb_cols:
+            return hex_colors_to_rgb_u8(cb_cols)
+        vp = getattr(self, "_vp_scene", None)
+        n_sym = len(sc.get("symbols", []) or [])
+        if vp is not None and len(getattr(vp, "positions", ())) == n_sym and hasattr(vp, "pack_atom_rgb_u8"):
+            return vp.pack_atom_rgb_u8()
+        cols = sc.get("colors")
+        if isinstance(cols, list) and len(cols) == n_sym and n_sym > 0:
+            return hex_colors_to_rgb_u8(cols)
+        return None
+
+    def _compute_structure_digest(self, sc: dict[str, Any]) -> str:
+        """Compute a fast deterministic revision digest for structure arrays without 1 MB JSON dumps."""
+        struct_ver = int(getattr(self, "_structure_version", 0))
+        edit_seq = int(getattr(self, "_struct_edit_seq", 0))
+        h = hashlib.blake2b(digest_size=16)
+        h.update(f"{struct_ver}:{edit_seq}:{int(bool(sc.get('show_cell_vectors', False)))}:".encode("utf-8"))
+
+        cb_meta = sc.get("color_by")
+        if cb_meta is not None:
+            h.update(b"cbm:")
+            h.update(json.dumps(cb_meta, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+        cb_rgb_u8 = sc.get("color_by_rgb_u8")
+        cb_cols = sc.get("color_by_colors")
+        if isinstance(cb_rgb_u8, np.ndarray):
+            h.update(b"cbr:")
+            h.update(np.ascontiguousarray(cb_rgb_u8, dtype=np.uint8).tobytes())
+        elif isinstance(cb_cols, np.ndarray):
+            h.update(b"cbc:")
+            h.update(np.ascontiguousarray(cb_cols).tobytes())
+        elif isinstance(cb_cols, (list, tuple)) and len(cb_cols) > 0:
+            h.update(b"cbc:")
+            h.update("|".join("" if c is None else str(c) for c in cb_cols).encode("utf-8"))
+
+        alphas = sc.get("alphas")
+        if alphas is not None and len(alphas) > 0:
+            h.update(b"a:")
+            h.update(np.asarray(alphas, dtype=np.float32).tobytes())
+
+        dashed = sc.get("dashed_bonds")
+        if dashed is not None and len(dashed) > 0:
+            h.update(b"d:")
+            try:
+                h.update(np.asarray(dashed, dtype=np.int32).tobytes())
+            except (TypeError, ValueError):
+                h.update(json.dumps(dashed, separators=(",", ":")).encode("utf-8"))
+
+        polys = sc.get("polyhedra")
+        if polys is not None and len(polys) > 0:
+            h.update(f"p:{len(polys)}:".encode("utf-8"))
+            h.update(
+                "".join(
+                    f"{p.get('center', '')}:{p.get('color', '')}:{p.get('alpha', '')};"
+                    for p in polys
+                    if isinstance(p, dict)
+                ).encode("utf-8")
+            )
+
+        lights = sc.get("light_sources")
+        if lights is not None and len(lights) > 0:
+            geom_lights = [
+                (lc.get("index"), lc.get("color"), lc.get("intensity"))
+                for lc in lights
+                if isinstance(lc, dict)
+            ]
+            if geom_lights:
+                h.update(b"l:")
+                h.update(repr(geom_lights).encode("utf-8"))
+
+        planes = sc.get("lattice_planes")
+        if planes is not None and len(planes) > 0:
+            h.update(b"lp:")
+            planes_list = planes.tolist() if isinstance(planes, np.ndarray) else planes
+            h.update(json.dumps(planes_list, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+        slabels = sc.get("site_labels")
+        if slabels is not None and len(slabels) > 0:
+            h.update(b"sl:")
+            h.update("\0".join(str(x) for x in slabels).encode("utf-8"))
+
+        isos = sc.get("isosurfaces")
+        if isos is not None and len(isos) > 0:
+            iso_sig = [
+                (
+                    int(m.get("sign", 1)),
+                    int(m.get("vertex_count", len(m.get("vertices", [])))),
+                    int(m.get("face_count", len(m.get("faces", [])))),
+                    str(m.get("color", "")),
+                    round(float(m.get("alpha", 0.45)), 3),
+                    str(m.get("style", "")),
+                )
+                for m in isos
+                if isinstance(m, dict)
+            ]
+            if iso_sig:
+                h.update(b"iso:")
+                h.update(repr(iso_sig).encode("utf-8"))
+
+        return h.hexdigest()
+
     def _build_preview_cache_keys(
         self,
-        *,
         base_style_path: Path,
         style_mtime: float,
         r_scale: float,
@@ -153,34 +278,16 @@ class RenderControllerMixin:
         crop_z: str | None,
         fin_key: str,
     ) -> tuple[str, str]:
-        """Build matching (geom_key, scene_key) cache identifiers for warm preview/final reuse."""
+        """Build matching (geom_key, scene_key) cache identifiers via fast immutable revision digests."""
         sc = self._structure_cache or {}
-        geom_lights = [
-            {"index": lc.get("index"), "color": lc.get("color"), "intensity": lc.get("intensity")}
-            for lc in sc.get("light_sources", [])
-        ]
+        struct_digest = self._compute_structure_digest(sc)
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
-        # Resolved per-atom property colors (covers column, colormap, scope/selection, and range).
-        cb_cols = sc.get("color_by_colors")
-        cmap_val = [sc.get("color_by"), hash(tuple(cb_cols)) if isinstance(cb_cols, list) else None]
         poly_alpha_val = int(self.slider_poly_alpha.value()) if hasattr(self, "slider_poly_alpha") else 36
         vec_cfg_val = self._current_vectors_cfg() if hasattr(self, "_current_vectors_cfg") else {}
         iso_cfg_val = self._current_isosurfaces_cfg() if hasattr(self, "_current_isosurfaces_cfg") else {}
-        iso_sig = [
-            (
-                int(m.get("sign", 1)),
-                int(m.get("vertex_count", len(m.get("vertices", [])))),
-                int(m.get("face_count", len(m.get("faces", [])))),
-                str(m.get("color", "")),
-                round(float(m.get("alpha", 0.45)), 3),
-                str(m.get("style", "")),
-            )
-            for m in (sc.get("isosurfaces") or [])
-            if isinstance(m, dict)
-        ]
         show_atoms_val = bool(self.chk_show_atoms.isChecked()) if hasattr(self, "chk_show_atoms") else True
         geom_payload = [
-            self._structure_version,
+            struct_digest,
             str(base_style_path),
             style_mtime,
             sorted(self._custom_element_colors.items()),
@@ -189,11 +296,9 @@ class RenderControllerMixin:
             sorted(self._custom_atom_styles.items()),
             self.combo_atom_style.currentText(),
             pal_val,
-            cmap_val,
             poly_alpha_val,
             vec_cfg_val,
             iso_cfg_val,
-            iso_sig,
             b_mode,
             b_col,
             round(r_scale, 4),
@@ -201,12 +306,7 @@ class RenderControllerMixin:
             bool(show_cell),
             dark_cell,
             crop_z,
-            [round(float(a), 3) for a in sc.get("alphas", [])],
-            list(sc.get("dashed_bonds", [])),
-            len(sc.get("polyhedra", [])),
-            bool(sc.get("show_cell_vectors", False)),
-            geom_lights,
-            json.dumps(self._ai_style_overrides, sort_keys=True),
+            self._ai_style_overrides,
             (
                 self._active_bond_rules().to_dict()
                 if hasattr(self, "_active_bond_rules")
@@ -218,11 +318,10 @@ class RenderControllerMixin:
                 round(float(self._key_light_azimuth), 2) if self._key_light_azimuth is not None else None,
                 round(float(self._key_light_elevation), 2) if self._key_light_elevation is not None else None,
             ),
-            sc.get("lattice_planes") or [],
-            sc.get("site_labels") or [],
         ]
-        geom_key = json.dumps(geom_payload)
-        scene_key = json.dumps(geom_payload + [fin_key])
+        geom_bytes = json.dumps(geom_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        geom_key = hashlib.blake2b(geom_bytes, digest_size=16).hexdigest()
+        scene_key = f"{geom_key}:{fin_key}"
         return geom_key, scene_key
 
     def _snapshot_structure_cache(self) -> dict[str, Any] | None:
@@ -236,24 +335,29 @@ class RenderControllerMixin:
             snap["bond_rules"] = rules.to_dict()
         else:
             snap.pop("bond_rules", None)
-        for key in ("alphas", "colors"):
+        for key in ("alphas", "colors", "color_by_colors", "dashed_bonds", "polyhedra", "site_labels"):
             val = snap.get(key)
             if isinstance(val, list):
                 snap[key] = list(val)
+            elif isinstance(val, np.ndarray):
+                snap[key] = val.tolist()
+        isos = snap.get("isosurfaces")
+        if isinstance(isos, list):
+            snap["isosurfaces"] = [dict(m) if isinstance(m, dict) else m for m in isos]
+        vecs = snap.get("vectors")
+        if isinstance(vecs, dict):
+            snap["vectors"] = {
+                k: (v.tolist() if isinstance(v, np.ndarray) else (list(v) if isinstance(v, list) else v))
+                for k, v in vecs.items()
+            }
         for key in (
-            "dashed_bonds",
-            "polyhedra",
             "light_sources",
             "atom_colors",
             "atom_materials",
             "atom_styles",
             "dof",
             "annotations",
-            "vectors",
-            "isosurfaces",
-            "volumetric",
             "lattice_planes",
-            "site_labels",
         ):
             val = snap.get(key)
             if val is not None:
@@ -338,37 +442,23 @@ class RenderControllerMixin:
         )
         vq_preset = VIEWPORT_QUALITY_PRESETS[vq_key]
 
-        n_atoms = len(self._structure_cache.get("symbols", []))
-        use_draft_stage = bool(vq_preset.get("use_two_stage", False)) and (n_atoms > 2000) and (not stage_two)
-        self._preview_stage_two_pending = use_draft_stage
-        max_side = int(vq_preset["stage1_long_edge"]) if use_draft_stage else int(vq_preset["preview_long_edge"])
+        use_draft_stage = False
+        self._preview_stage_two_pending = False
+        max_side = int(vq_preset["preview_long_edge"])
         prev_w, prev_h = _win_attr("compute_preview_resolution", compute_preview_resolution)(self._res_w, self._res_h, max_side=max_side)
-        user_spp = max(1, int(self.spin_samples.value()))
-        if use_draft_stage:
-            prev_samples = min(int(vq_preset["stage1_samples"]), user_spp)
-            preview_profile = {
-                "max_bounces": 1,
-                "diffuse_bounces": 1,
-                "glossy_bounces": 0,
-                "transmission_bounces": 1,
-                "transparent_max_bounces": 4,
-                "translucent_bounces": 8,
-                "adaptive_threshold": 0.12,
-                "denoising_prefilter": "NONE",
-            }
-        else:
-            target_spp = int(vq_preset["preview_dof_samples" if self._vp_scene.dof_enabled else "preview_samples"])
-            prev_samples = min(target_spp, user_spp)
-            preview_profile = {
-                "max_bounces": int(vq_preset.get("preview_max_bounces", 2)),
-                "diffuse_bounces": int(vq_preset.get("preview_diffuse_bounces", 1)),
-                "glossy_bounces": int(vq_preset.get("preview_glossy_bounces", 1)),
-                "transmission_bounces": int(vq_preset.get("preview_transmission_bounces", 2)),
-                "transparent_max_bounces": int(vq_preset.get("preview_transparent_bounces", 6)),
-                "translucent_bounces": int(vq_preset.get("preview_translucent_bounces", 12)),
-                "adaptive_threshold": float(vq_preset.get("preview_adaptive_threshold", 0.06)),
-                "denoising_prefilter": str(vq_preset.get("preview_denoising_prefilter", "FAST")),
-            }
+        user_spp = max(8, int(self.spin_samples.value()))
+        target_spp = int(vq_preset["preview_dof_samples" if self._vp_scene.dof_enabled else "preview_samples"])
+        prev_samples = max(8, min(max(8, target_spp), user_spp))
+        preview_profile = {
+            "max_bounces": int(vq_preset.get("preview_max_bounces", 2)),
+            "diffuse_bounces": int(vq_preset.get("preview_diffuse_bounces", 1)),
+            "glossy_bounces": int(vq_preset.get("preview_glossy_bounces", 1)),
+            "transmission_bounces": int(vq_preset.get("preview_transmission_bounces", 2)),
+            "transparent_max_bounces": int(vq_preset.get("preview_transparent_bounces", 6)),
+            "translucent_bounces": int(vq_preset.get("preview_translucent_bounces", 12)),
+            "adaptive_threshold": float(vq_preset.get("preview_adaptive_threshold", 0.06)),
+            "denoising_prefilter": str(vq_preset.get("preview_denoising_prefilter", "FAST")),
+        }
         view_arg: str | dict[str, Any] = self._vp_scene.to_view_dict(prev_w, prev_h)
         r_scale, b_mode, b_col = self._effective_bonds_and_scale()
         crop_z = "auto" if self._crop_z_mode == "auto" else (self._crop_z_custom if self._crop_z_mode == "custom" else None)
@@ -595,7 +685,7 @@ class RenderControllerMixin:
             self.btn_studio_render_highres.setEnabled(has_doc and not busy)
         if hasattr(self, "btn_render_menu"):
             self.btn_render_menu.setEnabled(not busy)
-        for act_attr in ("_act_render_png", "_act_render_panel", "_act_render_batch", "_act_open_blender"):
+        for act_attr in ("_act_render_png", "_act_render_panel", "_act_render_batch", "_act_export_animation", "_act_open_blender"):
             act_obj = getattr(self, act_attr, None)
             if act_obj is not None:
                 act_obj.setEnabled(not busy)
@@ -795,73 +885,122 @@ class RenderControllerMixin:
         r_w = int(rs.get("res_w", self._res_w))
         r_h = int(rs.get("res_h", self._res_h))
         r_dpi = int(rs.get("dpi", self._target_dpi))
-        save_bg = str(rs.get("save_bg", self.save_bg_mode))
-        overlay_dark = (
-            (save_bg == "dark")
-            if save_bg in ("dark", "white")
-            else bool(rs.get("dark_backdrop", self._is_dark_backdrop()))
-        )
+        save_bg = str(rs.get("save_bg", self.save_bg_mode)).strip()
+        sb_low = save_bg.lower()
+        if sb_low == "dark":
+            overlay_dark = True
+        elif sb_low in ("white", "transparent"):
+            overlay_dark = False
+        elif sb_low == "image":
+            c_img = rs.get("custom_save_bg_image")
+            if c_img is not None:
+                try:
+                    from PIL import Image
+
+                    src_im = Image.open(c_img) if isinstance(c_img, (str, Path)) else c_img
+                    thumb = np.asarray(src_im.convert("RGB").resize((16, 16)), dtype=np.float32)
+                    lum = float(np.mean(0.299 * thumb[:, :, 0] + 0.587 * thumb[:, :, 1] + 0.114 * thumb[:, :, 2]))
+                    overlay_dark = lum < 150.0
+                except Exception:
+                    overlay_dark = bool(getattr(self.viewport, "_custom_bg_is_dark", True))
+            else:
+                overlay_dark = bool(getattr(self.viewport, "_custom_bg_is_dark", True))
+        elif sb_low.startswith("#") and len(sb_low) == 7:
+            try:
+                r_h, g_h, b_h = int(sb_low[1:3], 16), int(sb_low[3:5], 16), int(sb_low[5:7], 16)
+                overlay_dark = (0.299 * r_h + 0.587 * g_h + 0.114 * b_h) < 150.0
+            except ValueError:
+                overlay_dark = False
+        else:
+            overlay_dark = False
 
         preview_base = raw_img.copy()
         if rvp is not None and rvp.light_sources:
             preview_base = render_emitter_glow_underlay(preview_base, rvp, preview_base.width, preview_base.height)
 
         out_img = preview_base.copy()
-        if rs.get("scale_bar", self.chk_scale_bar.isChecked()) and rvp is not None:
-            render_scale_bar_overlay(out_img, rvp.ortho_scale, r_w, r_h, dark_backdrop=overlay_dark)
-        if rs.get("show_axes", self.chk_show_axes.isChecked()):
-            q = rvp.quat if rvp is not None else (1.0, 0.0, 0.0, 0.0)
-            cv = rvp.cell_vecs if (rvp is not None and rvp.has_cell) else None
-            ax_pos = tuple(rvp.axes_pos) if rvp is not None else (0.12, 0.86)
-            render_reference_axes_overlay(
-                out_img,
-                q,
-                axes_pos=ax_pos,
-                show_labels=True,
-                dark_backdrop=overlay_dark,
-                cell_vecs=cv,
-                show_disc=False,
-            )
-        draw_lbls = bool(rs.get("labels", self.chk_labels.isChecked()))
-        draw_sel = bool(rs.get("sel_outline", self._selected_atoms and self.chk_selection_outline.isChecked()))
-        if rvp is not None and (draw_lbls or draw_sel):
-            render_atom_labels_and_selection_overlay(
-                out_img,
-                rvp,
-                r_w,
-                r_h,
-                draw_labels=draw_lbls,
-                draw_selection=draw_sel,
-            )
-        if rvp is not None and getattr(rvp, "annotations", None):
-            render_annotations_overlay(
-                out_img,
-                rvp,
-                r_w,
-                r_h,
-                dark_backdrop=overlay_dark,
-            )
-        if rvp is not None and bool(rs.get("show_legend", False)):
-            render_legend_overlay(
-                out_img,
-                rvp,
-                r_w,
-                r_h,
-                dark_backdrop=overlay_dark,
-                legend_pos=getattr(rvp, "legend_pos", (0.03, 0.03)),
-            )
-        if rvp is not None and getattr(rvp, "colormap_info", None) is not None:
-            cm_i = rvp.colormap_info
-            cm_title = str(cm_i[3]) if len(cm_i) >= 4 and cm_i[3] else "Z (Å)"
-            render_colorbar_overlay(
-                out_img,
-                str(cm_i[0]),
-                float(cm_i[1]),
-                float(cm_i[2]),
-                title=cm_title,
-                dark_backdrop=overlay_dark,
-                colorbar_pos=getattr(rvp, "colorbar_pos", None),
-            )
+        if rvp is not None:
+            overlay = getattr(getattr(self, "viewport", None), "_overlay", None)
+            if overlay is not None and hasattr(overlay, "paint_onto"):
+                from PIL import Image
+
+                export_vp = copy.copy(rvp)
+                export_vp.show_scale_bar = bool(rs.get("scale_bar", self.chk_scale_bar.isChecked()))
+                export_vp.show_axes = bool(rs.get("show_axes", self.chk_show_axes.isChecked()))
+                export_vp.show_labels = bool(rs.get("labels", self.chk_labels.isChecked()))
+                export_vp.show_legend = bool(rs.get("show_legend", False))
+                export_vp.show_selection_highlight = bool(
+                    rs.get("sel_outline", self._selected_atoms and self.chk_selection_outline.isChecked())
+                )
+                export_vp.axes_labels = True
+                export_vp.dark_backdrop = overlay_dark
+                rgba_img = out_img.convert("RGBA")
+                ow, oh = rgba_img.size
+                raw_bytes = rgba_img.tobytes("raw", "RGBA")
+                qimg = QImage(raw_bytes, ow, oh, ow * 4, QImage.Format.Format_RGBA8888).copy()
+                painter = QPainter(qimg)
+                try:
+                    overlay.paint_onto(
+                        painter,
+                        ow,
+                        oh,
+                        include_active_pixmap=False,
+                        for_export=True,
+                        scene_override=export_vp,
+                        dark_bg_override=overlay_dark,
+                        export_full_frame=True,
+                    )
+                finally:
+                    painter.end()
+                out_img = Image.frombytes("RGBA", (qimg.width(), qimg.height()), bytes(qimg.constBits()), "raw", "RGBA")
+            else:
+                if rs.get("scale_bar", self.chk_scale_bar.isChecked()):
+                    render_scale_bar_overlay(out_img, rvp, r_w, r_h, dark_backdrop=overlay_dark, transparent_bg=(sb_low == "transparent"))
+                if rs.get("show_axes", self.chk_show_axes.isChecked()):
+                    cv = rvp.cell_vecs if rvp.has_cell else None
+                    render_reference_axes_overlay(
+                        out_img,
+                        rvp.quat,
+                        axes_pos=tuple(rvp.axes_pos),
+                        show_labels=True,
+                        dark_backdrop=overlay_dark,
+                        cell_vecs=cv,
+                        show_disc=False,
+                    )
+                draw_lbls = bool(rs.get("labels", self.chk_labels.isChecked()))
+                draw_sel = bool(rs.get("sel_outline", self._selected_atoms and self.chk_selection_outline.isChecked()))
+                if draw_lbls or draw_sel:
+                    render_atom_labels_and_selection_overlay(
+                        out_img,
+                        rvp,
+                        r_w,
+                        r_h,
+                        draw_labels=draw_lbls,
+                        draw_selection=draw_sel,
+                    )
+                if getattr(rvp, "annotations", None):
+                    render_annotations_overlay(out_img, rvp, r_w, r_h, dark_backdrop=overlay_dark)
+                if bool(rs.get("show_legend", False)):
+                    render_legend_overlay(
+                        out_img,
+                        rvp,
+                        r_w,
+                        r_h,
+                        dark_backdrop=overlay_dark,
+                        legend_pos=getattr(rvp, "legend_pos", (0.03, 0.03)),
+                    )
+                if getattr(rvp, "colormap_info", None) is not None:
+                    cm_i = rvp.colormap_info
+                    cm_title = str(cm_i[3]) if len(cm_i) >= 4 and cm_i[3] else "Z (Å)"
+                    render_colorbar_overlay(
+                        out_img,
+                        str(cm_i[0]),
+                        float(cm_i[1]),
+                        float(cm_i[2]),
+                        title=cm_title,
+                        dark_backdrop=overlay_dark,
+                        colorbar_pos=getattr(rvp, "colorbar_pos", None),
+                    )
         final_img = _win_attr("composite_export_background", composite_export_background)(
             out_img,
             save_bg,
@@ -1162,7 +1301,15 @@ class RenderControllerMixin:
                         if vp_p.light_sources:
                             img = render_emitter_glow_underlay(img, vp_p, img.width, img.height)
                         if panel_scale_bar:
-                            render_scale_bar_overlay(img, vp_p.ortho_scale, img.width, img.height, dark_backdrop=dark_bg)
+                            render_scale_bar_overlay(
+                                img,
+                                vp_p.ortho_scale,
+                                img.width,
+                                img.height,
+                                dark_backdrop=dark_bg,
+                                vp=vp_p,
+                                transparent_bg=transparent_panel,
+                            )
                         if panel_show_axes:
                             render_reference_axes_overlay(
                                 img,
@@ -1504,3 +1651,619 @@ class RenderControllerMixin:
         folder = Path(target).expanduser().resolve().parent
         if folder.is_dir():
             _win_attr("_open_folder", _open_folder)(folder)
+
+    # -- A2: Streaming Trajectory & 360° Turntable Exporter --
+
+    def export_animation(
+        self,
+        out_path: str | Path,
+        *,
+        mode: str = "trajectory",
+        n_frames: int | None = None,
+        fps: int = 24,
+        crf: int = 18,
+        backend: str = "gl",
+        resolution: tuple[int, int] | None = None,
+        samples: int | None = None,
+        cancel_event: threading.Event | None = None,
+        progress_cb: Callable[[int, int], None] | None = None,
+    ) -> bool:
+        """Stream trajectory or 360-degree turntable frames directly to MP4 (ffmpeg) or Pillow GIF/APNG."""
+        from PIL import Image
+
+        if self._structure_cache is None or self._vp_scene is None:
+            self._flash_status("Load a structure first to export an animation", 3000)
+            return False
+        if getattr(self, "_exporting_animation", False):
+            return False
+
+        mode_key = str(mode or "trajectory").strip().lower()
+        if mode_key not in ("trajectory", "turntable"):
+            raise ValueError(f"Unsupported animation mode {mode!r}; expected 'trajectory' or 'turntable'")
+        backend_key = str(backend or "gl").strip().lower()
+        if backend_key not in ("gl", "cycles"):
+            backend_key = "gl"
+
+        self._render_cancelled = False
+        orig_frame_idx = int(getattr(self, "_trajectory_index", 0))
+        frames = getattr(self, "_trajectory_frames", None) or []
+        if mode_key == "trajectory":
+            if len(frames) > 1:
+                total_frames = len(frames) if n_frames is None else max(1, min(len(frames), int(n_frames)))
+                if total_frames == len(frames):
+                    frame_indices = list(range(len(frames)))
+                elif total_frames == 1:
+                    frame_indices = [max(0, min(len(frames) - 1, orig_frame_idx))]
+                else:
+                    frame_indices = [int(round(v)) for v in np.linspace(0, len(frames) - 1, total_frames)]
+            else:
+                total_frames = 1
+                frame_indices = [0]
+        else:
+            total_frames = max(1, int(n_frames if n_frames is not None else (len(frames) if len(frames) > 1 else 72)))
+            frame_indices = [orig_frame_idx] * total_frames
+
+        fps_i = max(1, int(fps))
+        crf_i = max(0, min(51, int(crf)))
+        out_p = Path(out_path).expanduser()
+        ext = out_p.suffix.lower()
+        is_video = ext in (".mp4", ".mov", ".mkv", ".webm")
+        ffmpeg_exe = shutil.which("ffmpeg") if is_video else None
+        if is_video and not ffmpeg_exe:
+            actual_out = out_p.with_suffix(".gif")
+            is_video = False
+            ext = ".gif"
+            if hasattr(self, "_flash_status"):
+                self._flash_status("ffmpeg not found on PATH — falling back to animated GIF", 3600)
+        else:
+            actual_out = out_p
+        actual_out.parent.mkdir(parents=True, exist_ok=True)
+        out_tmp = actual_out.with_name(f".{actual_out.stem}.{uuid.uuid4().hex[:8]}.tmp{actual_out.suffix}")
+
+        target_scene = self._vp_scene
+        target_doc = getattr(self, "doc", None)
+        orig_quat = tuple(float(v) for v in target_scene.quat)
+        orig_target = target_scene.target.copy()
+        orig_cam_loc = target_scene.camera_location.copy() if target_scene.camera_location is not None else None
+        orig_cam_type = str(target_scene.camera_type)
+        has_global_chk = hasattr(self, "chk_color_by_global")
+        orig_global_checked = bool(self.chk_color_by_global.isChecked()) if has_global_chk else False
+        has_auto_prev = hasattr(self, "chk_auto_preview")
+        orig_auto_prev = bool(self.chk_auto_preview.isChecked()) if has_auto_prev else False
+
+        def _is_cancelled() -> bool:
+            return bool(
+                getattr(self, "_render_cancelled", False)
+                or (cancel_event is not None and cancel_event.is_set())
+            )
+
+        def _cleanup_partial() -> None:
+            try:
+                out_tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+        cycles_worker: Any = None
+        blender_exe_c = ""
+        if backend_key == "cycles":
+            cycles_worker = getattr(self, "_preview_worker", None)
+            if cycles_worker is None or not hasattr(cycles_worker, "render_final"):
+                raise RuntimeError("Cycles preview worker is unavailable for animation export")
+            blender_raw = self.entry_blender.text().strip() if hasattr(self, "entry_blender") else ""
+            if not blender_raw or not Path(blender_raw).expanduser().is_file():
+                from atmos_studio import cli as _atmos_cli
+
+                try:
+                    blender_raw = str(_atmos_cli.find_blender_executable())
+                except FileNotFoundError as exc:
+                    raise RuntimeError("Blender executable not found for Cycles animation export") from exc
+            blender_exe_c = str(Path(blender_raw).expanduser())
+
+        self._exporting_animation = True
+        has_tab_strip = hasattr(self, "doc_tab_strip")
+        prev_tab_strip_enabled = bool(self.doc_tab_strip.isEnabled()) if has_tab_strip else True
+        if has_tab_strip:
+            self.doc_tab_strip.setEnabled(False)
+        if hasattr(self, "_set_busy"):
+            self._set_busy(True, f"Exporting {actual_out.name} (0/{total_frames})...")
+        if hasattr(self, "render_progress"):
+            self.render_progress.setRange(0, total_frames)
+            self.render_progress.setValue(0)
+
+        had_preview = bool(self.viewport.has_blender_preview()) if hasattr(self.viewport, "has_blender_preview") else False
+        if mode_key == "turntable" and backend_key == "gl" and had_preview:
+            self.viewport.clear_blender_preview()
+
+        if has_auto_prev:
+            self.chk_auto_preview.blockSignals(True)
+            self.chk_auto_preview.setChecked(False)
+            self.chk_auto_preview.blockSignals(False)
+
+        # Lock global color_by [min, max] across [0..T-1] before frame 0 so colorbar never drifts
+        cb_col = self._color_by_column() if hasattr(self, "_color_by_column") else "none"
+        if cb_col != "none" and len(frames) > 1 and has_global_chk:
+            self.chk_color_by_global.blockSignals(True)
+            self.chk_color_by_global.setChecked(True)
+            self.chk_color_by_global.blockSignals(False)
+            if hasattr(self, "_color_by_global_range"):
+                self._color_by_global_range(cb_col)
+            if mode_key == "turntable":
+                self._on_frame_slider_changed(orig_frame_idx)
+                if getattr(self, "doc", None) is target_doc and self._vp_scene is not None:
+                    target_scene = self._vp_scene
+
+        cycles_ctx: dict[str, Any] | None = None
+        cycles_tmp_obj: tempfile.TemporaryDirectory[str] | None = None
+        proc: subprocess.Popen[bytes] | None = None
+        stderr_thread: threading.Thread | None = None
+        stderr_tail: deque[str] = deque(maxlen=32)
+        pil_frames: list[Any] = []
+        final_status = ""
+        raise_exc: BaseException | None = None
+        try:
+            if backend_key == "cycles":
+                cycles_tmp_obj = tempfile.TemporaryDirectory(prefix="atmos_anim_cycles_")
+                ctmp = Path(cycles_tmp_obj.name)
+                r_scale_c, b_mode_c, b_col_c = self._effective_bonds_and_scale()
+                c_w, c_h = (int(resolution[0]), int(resolution[1])) if resolution is not None else (int(self._res_w), int(self._res_h))
+                c_spp = max(1, int(samples if samples is not None else (self.spin_samples.value() if hasattr(self, "spin_samples") else 16)))
+                c_style_path = ctmp / "anim_style.json"
+                dark_save = self.save_bg_mode == "dark" or (self.save_bg_mode == "image" and self._is_dark_backdrop())
+                c_style_path.write_text(json.dumps(self._resolve_style_dict(for_dark_bg=dark_save), separators=(",", ":")), encoding="utf-8")
+                base_st = _win_attr("resolve_style_path", resolve_style_path)(
+                    self.combo_style.currentText().strip() or "default"
+                )
+                base_st_mtime = base_st.stat().st_mtime if base_st.is_file() else 0.0
+                crop_z_c = "auto" if self._crop_z_mode == "auto" else (self._crop_z_custom if self._crop_z_mode == "custom" else None)
+                cycles_ctx = {
+                    "worker": cycles_worker,
+                    "blender_exe": blender_exe_c,
+                    "tmp": ctmp,
+                    "style_path": c_style_path,
+                    "base_style_path": base_st,
+                    "base_style_mtime": base_st_mtime,
+                    "r_scale": float(r_scale_c),
+                    "b_mode": b_mode_c,
+                    "b_col": b_col_c,
+                    "crop_z": crop_z_c,
+                    "res": (max(16, c_w), max(16, c_h)),
+                    "samples": c_spp,
+                    "dark_cell": dark_save,
+                    "fin_key": self._current_finish_key(),
+                }
+            if _is_cancelled():
+                _cleanup_partial()
+                final_status = "Animation export cancelled"
+                return False
+
+            def _report_progress(done_k: int) -> None:
+                if hasattr(self, "render_progress"):
+                    self.render_progress.setValue(done_k)
+                if hasattr(self, "lbl_status"):
+                    self.lbl_status.setText(f"Exporting {actual_out.name} ({done_k}/{total_frames})...")
+                if progress_cb is not None:
+                    progress_cb(done_k, total_frames)
+
+            def _capture_rgba(step_idx: int) -> Any:
+                nonlocal target_scene
+                if self._vp_scene is not target_scene or getattr(self, "doc", None) is not target_doc:
+                    raise RuntimeError("Active document changed during animation export")
+                if mode_key == "trajectory" and len(frames) > 1:
+                    f_idx = frame_indices[min(len(frame_indices) - 1, step_idx)]
+                    if hasattr(self, "slider_frame"):
+                        self.slider_frame.blockSignals(True)
+                        self.slider_frame.setValue(f_idx)
+                        self.slider_frame.blockSignals(False)
+                    self._on_frame_slider_changed(f_idx)
+                    if getattr(self, "doc", None) is target_doc and self._vp_scene is not None:
+                        target_scene = self._vp_scene
+                elif mode_key == "turntable":
+                    angle_rad = (2.0 * math.pi * step_idx) / max(1, total_frames)
+                    q_rot = quat_from_axis_angle(np.array([0.0, 0.0, 1.0]), angle_rad)
+                    target_scene.quat = quat_mul(q_rot, orig_quat)
+                    if orig_cam_loc is not None:
+                        _, _, old_back = quat_to_axes(orig_quat)
+                        dist = max(0.5, float(np.dot(orig_cam_loc - orig_target, old_back)))
+                        target_scene._sync_camera_location_after_view_change(dist)
+                    self.viewport.update()
+                QApplication.processEvents()
+                if self._vp_scene is not target_scene or getattr(self, "doc", None) is not target_doc:
+                    raise RuntimeError("Active document changed during animation export")
+                if cycles_ctx is not None:
+                    ctmp_p: Path = cycles_ctx["tmp"]
+                    c_struct_p = ctmp_p / "anim_struct.json"
+                    if step_idx == 0 or mode_key == "trajectory":
+                        snap_c = self._snapshot_structure_cache() or dict(self._structure_cache)
+                        c_struct_p.write_text(json.dumps(snap_c, separators=(",", ":")), encoding="utf-8")
+                    geom_k, scene_k = self._build_preview_cache_keys(
+                        base_style_path=cycles_ctx["base_style_path"],
+                        style_mtime=cycles_ctx["base_style_mtime"],
+                        r_scale=cycles_ctx["r_scale"],
+                        b_mode=cycles_ctx["b_mode"],
+                        b_col=cycles_ctx["b_col"],
+                        show_cell=bool(self.chk_show_cell.isChecked()),
+                        dark_cell=cycles_ctx["dark_cell"],
+                        crop_z=cycles_ctx["crop_z"],
+                        fin_key=cycles_ctx["fin_key"],
+                    )
+                    cw_c, ch_c = cycles_ctx["res"]
+                    c_out_p = ctmp_p / "cycles_frame.png"
+                    c_seq = self._bump_preview_seq()
+                    rc_c = cycles_ctx["worker"].render_final(
+                        {
+                            "action": "render",
+                            "mode": "final",
+                            "seq": c_seq,
+                            "blender_exe": cycles_ctx["blender_exe"],
+                            "geom_key": geom_k,
+                            "scene_key": scene_k,
+                            "structure": str(c_struct_p),
+                            "style": str(cycles_ctx["style_path"]),
+                            "crop_z": cycles_ctx["crop_z"],
+                            "resolution": [cw_c, ch_c],
+                            "samples": cycles_ctx["samples"],
+                            "bonds": None if cycles_ctx["b_mode"] == "style" else cycles_ctx["b_mode"],
+                            "bond_color": None if cycles_ctx["b_col"] == "style" else cycles_ctx["b_col"],
+                            "radius_scale": cycles_ctx["r_scale"],
+                            "no_cell": not bool(self.chk_show_cell.isChecked()),
+                            "fit_view": False,
+                            "view": target_scene.to_view_dict(cw_c, ch_c),
+                            "out": str(c_out_p),
+                        }
+                    )
+                    if rc_c != 0 or not c_out_p.is_file():
+                        raise RuntimeError(f"Cycles render failed at frame {step_idx} (exit {rc_c})")
+                    with Image.open(c_out_p) as cim:
+                        raw_rgba = cim.convert("RGBA")
+                    try:
+                        c_out_p.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    return _win_attr("composite_export_background", composite_export_background)(
+                        raw_rgba, self.save_bg_mode
+                    )
+                img = self.viewport.render_gl_frame_pil(size=resolution, include_overlays=True)
+                if img is None:
+                    raise RuntimeError("Failed to capture viewport frame for animation")
+                return img.convert("RGBA")
+
+            def _stream_ffmpeg(cmd: list[str], first_img: Any, *, even_size: tuple[int, int] | None = None) -> bool:
+                nonlocal proc, stderr_thread
+                popen_kw: dict[str, Any] = {
+                    "stdin": subprocess.PIPE,
+                    "stdout": subprocess.DEVNULL,
+                    "stderr": subprocess.PIPE,
+                }
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                if flags:
+                    popen_kw["creationflags"] = flags
+                proc = subprocess.Popen(cmd, **popen_kw)
+                err_pipe = getattr(proc, "stderr", None)
+                if err_pipe is not None:
+                    def _drain_stderr(pipe=err_pipe, buf=stderr_tail) -> None:
+                        try:
+                            for raw_line in iter(pipe.readline, b""):
+                                txt = raw_line.decode("utf-8", errors="replace").rstrip()
+                                if txt:
+                                    buf.append(txt)
+                        except Exception:
+                            pass
+                        finally:
+                            try:
+                                pipe.close()
+                            except Exception:
+                                pass
+
+                    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+                    stderr_thread.start()
+                assert proc.stdin is not None
+                proc.stdin.write(first_img.tobytes("raw", "RGBA"))
+                _report_progress(1)
+                for k in range(1, total_frames):
+                    if _is_cancelled():
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        try:
+                            proc.wait(timeout=2.0)
+                        except subprocess.TimeoutExpired:
+                            pass
+                        if stderr_thread is not None:
+                            stderr_thread.join(timeout=1.5)
+                        _cleanup_partial()
+                        return False
+                    img_k = _capture_rgba(k)
+                    if even_size is not None and (img_k.width, img_k.height) != even_size:
+                        img_k = img_k.resize(even_size, Image.Resampling.LANCZOS)
+                    elif even_size is None and (img_k.width, img_k.height) != (first_img.width, first_img.height):
+                        img_k = img_k.resize((first_img.width, first_img.height), Image.Resampling.LANCZOS)
+                    proc.stdin.write(img_k.tobytes("raw", "RGBA"))
+                    _report_progress(k + 1)
+                proc.stdin.close()
+                rc = proc.wait()
+                if stderr_thread is not None:
+                    stderr_thread.join(timeout=2.0)
+                if rc != 0 or _is_cancelled():
+                    if stderr_tail and hasattr(self, "_append_log"):
+                        self._append_log("ffmpeg error: " + "\n".join(stderr_tail))
+                    _cleanup_partial()
+                    return False
+                os.replace(out_tmp, actual_out)
+                return True
+
+            if is_video:
+                img0 = _capture_rgba(0)
+                if _is_cancelled():
+                    _cleanup_partial()
+                    final_status = "Animation export cancelled"
+                    return False
+                even_w = max(2, img0.width - (img0.width % 2))
+                even_h = max(2, img0.height - (img0.height % 2))
+                if (img0.width, img0.height) != (even_w, even_h):
+                    img0 = img0.crop((0, 0, even_w, even_h))
+                cmd = [
+                    str(ffmpeg_exe),
+                    "-nostats",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "rawvideo",
+                    "-vcodec",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgba",
+                    "-s",
+                    f"{even_w}x{even_h}",
+                    "-r",
+                    str(fps_i),
+                    "-i",
+                    "-",
+                    "-an",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "medium",
+                    "-crf",
+                    str(crf_i),
+                    "-pix_fmt",
+                    "yuv420p",
+                    str(out_tmp),
+                ]
+                ok_vid = _stream_ffmpeg(cmd, img0, even_size=(even_w, even_h))
+                if not ok_vid:
+                    final_status = "Animation export cancelled" if _is_cancelled() else f"Animation export failed ({actual_out.name})"
+                    return False
+                final_status = f"Exported {actual_out.name} ({total_frames} frames @ {fps_i} fps)"
+                return True
+
+            is_apng = ext in (".apng", ".png")
+            img0 = _capture_rgba(0)
+            if _is_cancelled():
+                _cleanup_partial()
+                final_status = "Animation export cancelled"
+                return False
+            est_bytes = int(img0.width) * int(img0.height) * 4 * int(total_frames)
+            max_mem_bytes = int(1.5 * 1024 * 1024 * 1024)
+            if est_bytes > max_mem_bytes:
+                ffmpeg_gif_exe = None if is_apng else shutil.which("ffmpeg")
+                if ffmpeg_gif_exe:
+                    gif_cmd = [
+                        str(ffmpeg_gif_exe),
+                        "-nostats",
+                        "-loglevel",
+                        "error",
+                        "-y",
+                        "-f",
+                        "rawvideo",
+                        "-vcodec",
+                        "rawvideo",
+                        "-pix_fmt",
+                        "rgba",
+                        "-s",
+                        f"{img0.width}x{img0.height}",
+                        "-r",
+                        str(fps_i),
+                        "-i",
+                        "-",
+                        "-filter_complex",
+                        "split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
+                        str(out_tmp),
+                    ]
+                    ok_gif = _stream_ffmpeg(gif_cmd, img0, even_size=None)
+                    if not ok_gif:
+                        final_status = "Animation export cancelled" if _is_cancelled() else f"Animation export failed ({actual_out.name})"
+                        return False
+                    final_status = f"Exported {actual_out.name} ({total_frames} frames @ {fps_i} fps)"
+                    return True
+                raise MemoryError(
+                    f"Animation export requires ~{est_bytes / (1024**3):.2f} GiB in memory for {total_frames} frames "
+                    f"at {img0.width}x{img0.height}; export MP4, reduce frames/resolution, or install ffmpeg."
+                )
+
+            pil_frames.append(img0 if is_apng else img0.convert("RGB").quantize(colors=256))
+            _report_progress(1)
+            for k in range(1, total_frames):
+                if _is_cancelled():
+                    _cleanup_partial()
+                    final_status = "Animation export cancelled"
+                    return False
+                img_k = _capture_rgba(k)
+                if is_apng:
+                    pil_frames.append(img_k)
+                else:
+                    pil_frames.append(img_k.convert("RGB").quantize(colors=256))
+                _report_progress(k + 1)
+            if _is_cancelled() or not pil_frames:
+                _cleanup_partial()
+                final_status = "Animation export cancelled"
+                return False
+            dur_ms = max(10, int(round(1000.0 / fps_i)))
+            save_kw: dict[str, Any] = {
+                "save_all": True,
+                "append_images": pil_frames[1:],
+                "duration": dur_ms,
+                "loop": 0,
+            }
+            if is_apng:
+                save_kw["format"] = "PNG"
+            else:
+                save_kw["format"] = "GIF"
+                save_kw["disposal"] = 2
+            pil_frames[0].save(out_tmp, **save_kw)
+            if _is_cancelled():
+                _cleanup_partial()
+                final_status = "Animation export cancelled"
+                return False
+            os.replace(out_tmp, actual_out)
+            final_status = f"Exported {actual_out.name} ({total_frames} frames @ {fps_i} fps)"
+            return True
+        except MemoryError as exc:
+            _cleanup_partial()
+            raise_exc = RuntimeError(str(exc))
+            final_status = f"Animation export failed: {exc}"
+            if hasattr(self, "_append_log"):
+                self._append_log(final_status)
+            return False
+        except Exception as exc:
+            if proc is not None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+                if stderr_thread is not None:
+                    stderr_thread.join(timeout=1.5)
+            _cleanup_partial()
+            err_detail = str(exc)
+            if stderr_tail:
+                tail_txt = "\n".join(stderr_tail)
+                if hasattr(self, "_append_log"):
+                    self._append_log(f"ffmpeg error: {tail_txt}")
+                err_detail = f"{err_detail} ({stderr_tail[-1]})"
+            final_status = f"Animation export failed: {err_detail}"
+            if hasattr(self, "_append_log"):
+                self._append_log(final_status)
+            return False
+        finally:
+            pil_frames.clear()
+            _cleanup_partial()
+            if cycles_tmp_obj is not None:
+                try:
+                    cycles_tmp_obj.cleanup()
+                except OSError:
+                    pass
+            target_scene.quat = orig_quat
+            target_scene.target = orig_target
+            target_scene.camera_location = orig_cam_loc
+            target_scene.camera_type = orig_cam_type
+            if has_global_chk:
+                self.chk_color_by_global.blockSignals(True)
+                self.chk_color_by_global.setChecked(orig_global_checked)
+                self.chk_color_by_global.blockSignals(False)
+            if has_auto_prev:
+                self.chk_auto_preview.blockSignals(True)
+                self.chk_auto_preview.setChecked(orig_auto_prev)
+                self.chk_auto_preview.blockSignals(False)
+            self._exporting_animation = False
+            if has_tab_strip:
+                self.doc_tab_strip.setEnabled(prev_tab_strip_enabled)
+            if hasattr(self, "_set_busy"):
+                self._set_busy(False, final_status)
+            elif final_status and hasattr(self, "_flash_status"):
+                self._flash_status(final_status, 3400)
+            need_frame_refresh = (
+                self._vp_scene is target_scene
+                and getattr(self, "doc", None) is target_doc
+                and len(frames) > 1
+                and (
+                    int(getattr(self, "_trajectory_index", 0)) != orig_frame_idx
+                    or (not orig_global_checked and cb_col != "none")
+                )
+            )
+            if need_frame_refresh:
+                if hasattr(self, "slider_frame"):
+                    self.slider_frame.blockSignals(True)
+                    self.slider_frame.setValue(orig_frame_idx)
+                    self.slider_frame.blockSignals(False)
+                self._on_frame_slider_changed(orig_frame_idx)
+            if (
+                had_preview
+                and orig_auto_prev
+                and self._vp_scene is target_scene
+                and getattr(self, "doc", None) is target_doc
+                and hasattr(self, "_request_blender_preview")
+            ):
+                self._request_blender_preview()
+            self.viewport.update()
+            self.viewport._overlay.update()
+            if raise_exc is not None:
+                raise raise_exc
+
+    export_streaming_animation = export_animation
+
+    def _on_export_animation(self) -> None:
+        if self._busy or getattr(self, "_exporting_animation", False) or self._structure_cache is None or self._vp_scene is None:
+            self._flash_status("Load a structure first to export an animation", 2600)
+            return
+        frames = getattr(self, "_trajectory_frames", None) or []
+        has_traj = len(frames) > 1
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Export Animation")
+        form = QFormLayout(dlg)
+        combo_mode = QComboBox(dlg)
+        if has_traj:
+            combo_mode.addItem("Trajectory Playback", "trajectory")
+        combo_mode.addItem("360° Turntable", "turntable")
+        spin_frames = QSpinBox(dlg)
+        spin_frames.setRange(4, max(1200, len(frames) if has_traj else 1200))
+        spin_frames.setValue(len(frames) if has_traj else 72)
+        spin_fps = QSpinBox(dlg)
+        spin_fps.setRange(1, 60)
+        spin_fps.setValue(24)
+        form.addRow("Mode", combo_mode)
+        form.addRow("Frames", spin_frames)
+        form.addRow("FPS", spin_fps)
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, parent=dlg)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        form.addRow(btns)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        mode = str(combo_mode.currentData() or "turntable")
+        n_frames = int(spin_frames.value())
+        fps = int(spin_fps.value())
+        default_name = "trajectory.mp4" if mode == "trajectory" else "turntable.mp4"
+        out_file, _ = _win_attr("QFileDialog", QFileDialog).getSaveFileName(
+            self,
+            "Export Animation",
+            default_name,
+            "MP4 Video (*.mp4);;Animated GIF (*.gif);;Animated PNG (*.apng)",
+        )
+        if not out_file:
+            return
+        out_p = Path(out_file).expanduser()
+        if out_p.suffix.lower() in (".mp4", ".mov", ".mkv", ".webm") and not shutil.which("ffmpeg"):
+            fallback_gif = out_p.with_suffix(".gif")
+            if fallback_gif.exists():
+                ans = _win_attr("QMessageBox", QMessageBox).question(
+                    self,
+                    "Overwrite GIF?",
+                    f"ffmpeg is not available on PATH; export will fall back to GIF.\n\nOverwrite existing {fallback_gif.name}?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if ans != QMessageBox.StandardButton.Yes:
+                    return
+        try:
+            self.export_animation(
+                out_file,
+                mode=mode,
+                n_frames=n_frames,
+                fps=fps,
+                backend="gl",
+                progress_cb=lambda _done, _tot: QApplication.processEvents(),
+            )
+        except Exception as exc:
+            _win_attr("QMessageBox", QMessageBox).critical(self, "Animation Export Failed", str(exc))

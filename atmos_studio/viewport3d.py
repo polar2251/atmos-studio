@@ -10,11 +10,14 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import combinations
+import logging
 import math
 import re
 from typing import Any
 
 import numpy as np
+
+_LOG = logging.getLogger(__name__)
 
 from atmos_studio.core.isosurface import (
     DEFAULT_ISO_ALPHA,
@@ -34,7 +37,7 @@ from atmos_studio.core.schema import (
     validate_view_dict,
 )
 from atmos_studio.core.color_by import format_colorbar_tick
-from atmos_studio.core.topology import BondRules
+from atmos_studio.core.topology import ANIONS, BondRules
 from atmos_studio.core.vectors import (
     _COLORMAP_STOPS,
     DEFAULT_MAGMOM_COLOR,
@@ -44,7 +47,6 @@ from atmos_studio.core.vectors import (
     VECTOR_NORMALIZATIONS,
     VectorArrowSpec,
     coerce_vector_array_f64,
-    compute_vector_arrows,
     compute_vector_arrows_spec,
     normalize_hex_color,
     resolve_vector_field_from_structure,
@@ -274,6 +276,25 @@ def _sphere_finish_row(kw: dict[str, Any]) -> tuple[float, ...]:
     return (*(float(kw[k]) for k in SPHERE_FINISH_KEYS), float(shader_mode_id(kw.get("shader_mode"))))
 
 
+def pack_hex_colors_u8(colors: list[str]) -> np.ndarray:
+    """Pack a list of ``#RRGGBB`` strings into a contiguous ``(N, 3) uint8`` RGB array."""
+    n = len(colors)
+    if n == 0:
+        return np.empty((0, 3), dtype=np.uint8)
+    u_cols = list(dict.fromkeys(colors))
+    if len(u_cols) == 1:
+        rgb01 = _hex_to_rgb01(u_cols[0])
+        rgb_u8 = tuple(max(0, min(255, int(round(c * 255.0)))) for c in rgb01)
+        return np.broadcast_to(np.asarray(rgb_u8, dtype=np.uint8), (n, 3)).copy()
+    col_to_id = {c: idx for idx, c in enumerate(u_cols)}
+    lut = np.asarray(
+        [[max(0, min(255, int(round(ch * 255.0)))) for ch in _hex_to_rgb01(c)] for c in u_cols],
+        dtype=np.uint8,
+    )
+    idx_arr = np.fromiter((col_to_id[c] for c in colors), dtype=np.intp, count=n)
+    return lut[idx_arr]
+
+
 def _pack_hex_colors_f32(colors: list[str]) -> np.ndarray:
     n = len(colors)
     if n == 0:
@@ -495,18 +516,30 @@ def render_reference_axes_overlay(
         )
 
     right, up, back = quat_to_axes(quat)
+    if dark_backdrop:
+        rgb_a, t_a = (239, 68, 68), (252, 165, 165)
+        rgb_b, t_b = (34, 197, 94), (134, 239, 172)
+        rgb_c, t_c = (59, 130, 246), (147, 197, 253)
+        lbl_stroke_col = (15, 18, 24, 235)
+    else:
+        # High-contrast academic ink on light / transparent backdrops (>= 4.5:1)
+        rgb_a, t_a = (185, 28, 28), (17, 24, 39)
+        rgb_b, t_b = (21, 128, 61), (17, 24, 39)
+        rgb_c, t_c = (29, 78, 216), (17, 24, 39)
+        lbl_stroke_col = (248, 250, 252, 235)
+
     if cell_vecs is not None and is_tilted_cell(cell_vecs):
         cv = np.asarray(cell_vecs, dtype=np.float64).reshape(3, 3)
         basis_defs = (
-            ("a", cv[0] / max(1e-8, float(np.linalg.norm(cv[0]))), (239, 68, 68), (252, 165, 165)),
-            ("b", cv[1] / max(1e-8, float(np.linalg.norm(cv[1]))), (34, 197, 94), (134, 239, 172)),
-            ("c", cv[2] / max(1e-8, float(np.linalg.norm(cv[2]))), (59, 130, 246), (147, 197, 253)),
+            ("a", cv[0] / max(1e-8, float(np.linalg.norm(cv[0]))), rgb_a, t_a),
+            ("b", cv[1] / max(1e-8, float(np.linalg.norm(cv[1]))), rgb_b, t_b),
+            ("c", cv[2] / max(1e-8, float(np.linalg.norm(cv[2]))), rgb_c, t_c),
         )
     else:
         basis_defs = (
-            ("x", np.array([1.0, 0.0, 0.0]), (239, 68, 68), (252, 165, 165)),
-            ("y", np.array([0.0, 1.0, 0.0]), (34, 197, 94), (134, 239, 172)),
-            ("z", np.array([0.0, 0.0, 1.0]), (59, 130, 246), (147, 197, 253)),
+            ("x", np.array([1.0, 0.0, 0.0]), rgb_a, t_a),
+            ("y", np.array([0.0, 1.0, 0.0]), rgb_b, t_b),
+            ("z", np.array([0.0, 0.0, 1.0]), rgb_c, t_c),
         )
     projected = []
     for lbl, vec, rgb, text_rgb in basis_defs:
@@ -560,13 +593,25 @@ def render_reference_axes_overlay(
             th_txt = bbox[3] - bbox[1]
             tx = lbl_x - tw_txt * 0.5 - bbox[0]
             ty = lbl_y - th_txt * 0.5 - bbox[1]
+            if not dark_backdrop and not show_disc:
+                pad_l = max(2.0, arm_len * 0.08)
+                draw.rounded_rectangle(
+                    (
+                        lbl_x - tw_txt * 0.5 - pad_l,
+                        lbl_y - th_txt * 0.5 - pad_l * 0.7,
+                        lbl_x + tw_txt * 0.5 + pad_l,
+                        lbl_y + th_txt * 0.5 + pad_l * 0.7,
+                    ),
+                    radius=max(3, int(round(pad_l * 1.1))),
+                    fill=(248, 250, 252, 224),
+                )
             draw.text(
                 (tx, ty),
                 lbl,
                 font=label_font,
                 fill=text_rgb + (255,),
                 stroke_width=1,
-                stroke_fill=stroke_col,
+                stroke_fill=lbl_stroke_col,
             )
 
     hub_r = max(2.5, arm_len * 0.11 * ss)
@@ -835,8 +880,8 @@ def _find_bonds(
             ib = ib[hit]
             lex = np.lexsort((ib, ia))
             return _drop_short(ia[lex], ib[lex])
-        except Exception:
-            pass
+        except ImportError as exc:
+            _LOG.debug("SciPy cKDTree unavailable, using NumPy bond finder: %s", exc)
 
     return _drop_short(*_find_bonds_numpy(elem_ids, pos_f64, cut_sq_mat, max_cut, ghost_start_index=ghost_start_index))
 
@@ -1023,13 +1068,11 @@ class ViewportScene:
     key_light_elevation: float | None = None
     _sprite_keys: list[str] = field(default_factory=list)
     _sprite_specs: dict[str, tuple[str, float, float, float, float, float, float, bool]] = field(default_factory=dict, repr=False)
-    _bond_cache_key: Any = field(default=None, repr=False)
-    _bond_cache_data: Any = field(default=None, repr=False)
-    _bond_seg_radii: np.ndarray | None = field(default=None, repr=False)
     _unified_bond_cache_key: Any = field(default=None, repr=False)
     _unified_bond_cache_data: Any = field(default=None, repr=False)
     _unified_bond_core_cache: Any = field(default=None, repr=False)
     atom_rgb_f32: np.ndarray | None = field(default=None, repr=False)
+    _atom_rgb_u8_cache: tuple[int, np.ndarray] | None = field(default=None, repr=False)
     _colors_ver: int = field(default=0, repr=False)
     _radii_ver: int = field(default=0, repr=False)
     _pos_ver: int = field(default=0, repr=False)
@@ -1061,7 +1104,6 @@ class ViewportScene:
             return
         if name == "radii":
             object.__setattr__(self, "_radii_ver", int(self.__dict__.get("_radii_ver", 0)) + 1)
-            object.__setattr__(self, "_bond_cache_key", None)
             object.__setattr__(self, "_unified_bond_cache_key", None)
         elif name == "colors":
             cols = list(value) if value is not None else []
@@ -1072,18 +1114,15 @@ class ViewportScene:
             object.__setattr__(self, "_unified_bond_cache_key", None)
         elif name == "positions":
             object.__setattr__(self, "_pos_ver", int(self.__dict__.get("_pos_ver", 0)) + 1)
-            object.__setattr__(self, "_bond_cache_key", None)
             object.__setattr__(self, "_unified_bond_cache_key", None)
         elif name in ("bond_i", "bond_j"):
             object.__setattr__(self, "_bonds_ver", int(self.__dict__.get("_bonds_ver", 0)) + 1)
-            object.__setattr__(self, "_bond_cache_key", None)
             object.__setattr__(self, "_unified_bond_cache_key", None)
         elif name == "isosurfaces":
             object.__setattr__(self, "_isos_ver", int(self.__dict__.get("_isos_ver", 0)) + 1)
         elif name == "symbols":
             object.__setattr__(self, "_symbols_ver", int(self.__dict__.get("_symbols_ver", 0)) + 1)
             object.__setattr__(self, "_elem_lut_cache", None)
-            object.__setattr__(self, "_bond_cache_key", None)
             object.__setattr__(self, "_unified_bond_cache_key", None)
             object.__setattr__(self, "_unified_bond_core_cache", None)
         elif name == "_unified_bond_cache_key" and value is None:
@@ -1091,7 +1130,6 @@ class ViewportScene:
 
     def bump_radii_ver(self) -> None:
         self._radii_ver += 1
-        self._bond_cache_key = None
         self._unified_bond_cache_key = None
         self._unified_bond_core_cache = None
 
@@ -1100,6 +1138,25 @@ class ViewportScene:
 
     def set_colors(self, colors: list[str]) -> None:
         self.colors = list(colors)
+
+    def pack_atom_rgb_u8(self) -> np.ndarray:
+        """Return contiguous ``(N, 3) uint8`` RGB colors cached by color version."""
+        ver = int(getattr(self, "_colors_ver", 0))
+        cached = getattr(self, "_atom_rgb_u8_cache", None)
+        n = len(self.positions)
+        if cached is not None and cached[0] == ver and cached[1].shape == (n, 3):
+            return cached[1]
+        rgb_f32 = getattr(self, "atom_rgb_f32", None)
+        if isinstance(rgb_f32, np.ndarray) and rgb_f32.shape == (n, 3):
+            arr = np.ascontiguousarray(np.clip(np.rint(rgb_f32 * 255.0), 0.0, 255.0), dtype=np.uint8)
+        else:
+            arr = pack_hex_colors_u8(self.colors)
+        object.__setattr__(self, "_atom_rgb_u8_cache", (ver, arr))
+        return arr
+
+    @property
+    def atom_rgb_u8(self) -> np.ndarray:
+        return self.pack_atom_rgb_u8()
 
     def vector_cfg(self) -> dict[str, Any]:
         """Build the unified ``vectors`` configuration dict for ``compute_vector_arrows_spec``."""
@@ -1206,7 +1263,6 @@ class ViewportScene:
             self.vectors = coerced_vectors
         if coerced_polyhedra is not None:
             self.polyhedra = coerced_polyhedra
-        self._bond_cache_key = None
         self._unified_bond_cache_key = None
 
     @classmethod
@@ -1938,6 +1994,10 @@ class ViewportScene:
         return aspect < 1.0
 
     def ortho_px_per_a(self, fw: float, fh: float, res_w: int, res_h: int) -> float:
+        if str(self.camera_type or "ORTHO").upper() == "PERSP":
+            proj = self.project_point_px(self.target, float(fw), float(fh), int(res_w), int(res_h))
+            if proj is not None:
+                return float(proj[2])
         is_vert = self._is_vertical_sensor_fit(float(max(1, int(res_w))), float(max(1, int(res_h))))
         span = float(fh) if is_vert else float(fw)
         return span / max(1e-3, self.ortho_scale)
@@ -2267,126 +2327,6 @@ class ViewportScene:
         elem_ids = np.fromiter((e_to_id[s] for s in self.symbols), dtype=np.int32, count=len(self.symbols))
         self._elem_lut_cache = (self._symbols_ver, e_to_id, elem_ids)
         return e_to_id, elem_ids
-
-    def _get_trimmed_bond_segments(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]:
-        """Precompute surface-trimmed 3D bond segments (with split mode, pair radii & single-color pairs)."""
-        pr_sig = tuple(sorted(self.pair_radii.items())) if self.pair_radii else ()
-        scp_sig = tuple(sorted(self.single_color_pairs)) if self.single_color_pairs else ()
-        spc_sig = tuple(sorted(self.single_pair_colors.items())) if self.single_pair_colors else ()
-        cache_key = (
-            len(self.positions),
-            len(self.bond_i),
-            self._pos_ver,
-            self._bonds_ver,
-            self._radii_ver,
-            self._colors_ver,
-            self.bond_color_mode,
-            self.single_bond_color,
-            self.bicolor_split,
-            self.bond_radius,
-            pr_sig,
-            scp_sig,
-            spc_sig,
-        )
-        if self._bond_cache_key == cache_key and self._bond_cache_data is not None:
-            return self._bond_cache_data
-
-        if len(self.bond_i) == 0 or len(self.positions) == 0:
-            empty3 = np.empty((0, 3), dtype=np.float64)
-            empty1 = np.empty(0, dtype=np.int32)
-            data = (empty3, empty3, empty1, empty1, [])
-            self._bond_seg_radii = np.empty(0, dtype=np.float32)
-            self._bond_cache_key = cache_key
-            self._bond_cache_data = data
-            return data
-
-        bi = self.bond_i
-        bj = self.bond_j
-        pi3 = self.positions[bi]
-        pj3 = self.positions[bj]
-        dv = pj3 - pi3
-        dist3 = np.linalg.norm(dv, axis=1)
-        ti = np.minimum(0.55 * self.radii[bi], dist3 * 0.45)
-        tj = np.minimum(0.55 * self.radii[bj], dist3 * 0.45)
-        keep = (dist3 >= 1e-6) & ((dist3 - ti - tj) > 0.02)
-        if not np.any(keep):
-            empty3 = np.empty((0, 3), dtype=np.float64)
-            empty1 = np.empty(0, dtype=np.int32)
-            data = (empty3, empty3, empty1, empty1, [])
-            self._bond_seg_radii = np.empty(0, dtype=np.float32)
-            self._bond_cache_key = cache_key
-            self._bond_cache_data = data
-            return data
-
-        bi_k = bi[keep]
-        bj_k = bj[keep]
-        pi_k = pi3[keep]
-        pj_k = pj3[keep]
-        d_k = dist3[keep]
-        d_hat = dv[keep] / d_k[:, None]
-        p_start = pi_k + d_hat * ti[keep, None]
-        p_end = pj_k - d_hat * tj[keep, None]
-
-        if self.bond_color_mode == "bicolor":
-            seg_p0_l: list[np.ndarray] = []
-            seg_p1_l: list[np.ndarray] = []
-            seg_a_l: list[int] = []
-            seg_b_l: list[int] = []
-            seg_cols: list[str] = []
-            seg_rads: list[float] = []
-            is_surface = self.bicolor_split == "surface"
-            for m in range(len(bi_k)):
-                ia = int(bi_k[m])
-                ib = int(bj_k[m])
-                ea, eb = self.symbols[ia], self.symbols[ib]
-                brad = self.pair_radii.get((ea, eb), self.bond_radius)
-                if (ea, eb) in self.single_color_pairs:
-                    scol = self.single_pair_colors.get((ea, eb))
-                    if not scol:
-                        scol = self.colors[ia] if (ea == eb and self.colors[ia] == self.colors[ib]) else self.single_bond_color
-                    seg_p0_l.append(p_start[m])
-                    seg_p1_l.append(p_end[m])
-                    seg_a_l.append(ia)
-                    seg_b_l.append(ib)
-                    seg_cols.append(scol)
-                    seg_rads.append(brad)
-                else:
-                    if is_surface:
-                        dm = max(1e-6, float(d_k[m]))
-                        t_split = max(0.22, min(0.78, (dm + float(self.radii[ia]) - float(self.radii[ib])) / (2.0 * dm)))
-                    else:
-                        t_split = 0.5
-                    p_mid = pi_k[m] * (1.0 - t_split) + pj_k[m] * t_split
-                    seg_p0_l.extend((p_start[m], p_mid))
-                    seg_p1_l.extend((p_mid, p_end[m]))
-                    seg_a_l.extend((ia, ib))
-                    seg_b_l.extend((ia, ib))
-                    seg_cols.extend((self.colors[ia], self.colors[ib]))
-                    seg_rads.extend((brad, brad))
-            seg_p0 = np.asarray(seg_p0_l, dtype=np.float64)
-            seg_p1 = np.asarray(seg_p1_l, dtype=np.float64)
-            seg_a = np.asarray(seg_a_l, dtype=np.int32)
-            seg_b = np.asarray(seg_b_l, dtype=np.int32)
-            seg_colors = seg_cols
-            self._bond_seg_radii = np.asarray(seg_rads, dtype=np.float32)
-        else:
-            seg_p0 = p_start
-            seg_p1 = p_end
-            seg_a = bi_k
-            seg_b = bj_k
-            seg_colors = [self.single_bond_color] * len(seg_a)
-            if self.pair_radii:
-                self._bond_seg_radii = np.asarray(
-                    [self.pair_radii.get((self.symbols[int(ia)], self.symbols[int(ib)]), self.bond_radius) for ia, ib in zip(seg_a, seg_b)],
-                    dtype=np.float32,
-                )
-            else:
-                self._bond_seg_radii = np.full(len(seg_a), self.bond_radius, dtype=np.float32)
-
-        data = (seg_p0, seg_p1, seg_a, seg_b, seg_colors)
-        self._bond_cache_key = cache_key
-        self._bond_cache_data = data
-        return data
 
     def _get_bond_instances_f32(
         self,
@@ -2873,24 +2813,60 @@ class ViewportScene:
                 z_min, z_span = 0.0, 1.0
 
             if len(self.bond_i) > 0:
-                seg_p0, seg_p1, seg_a, seg_b, seg_colors = self._get_trimmed_bond_segments()
-                if len(seg_p0) > 0:
-                    sx0, sy0, sz0, bps0, bv0 = _proj_pts(seg_p0)
-                    sx1, sy1, sz1, bps1, bv1 = _proj_pts(seg_p1)
-                    sz_mid = 0.5 * (sz0 + sz1)
-                    if len(self.atom_alphas) == len(self.positions):
-                        seg_alphas = np.minimum(self.atom_alphas[seg_a], self.atom_alphas[seg_b])
+                p_start, p_end, bi_k, bj_k, rads, cols_a, cols_b, split_ts = self._get_bond_instances()
+                if len(p_start) > 0:
+                    sx0, sy0, sz0, bps0, bv0 = _proj_pts(p_start)
+                    sx1, sy1, sz1, bps1, bv1 = _proj_pts(p_end)
+                    has_alphas = len(self.atom_alphas) == len(self.positions)
+                    if self.bond_color_mode == "bicolor":
+                        p_mid = p_start + (p_end - p_start) * split_ts[:, None]
+                        sxm, sym, szm, bpsm, bvm = _proj_pts(p_mid)
+                        for k in range(len(p_start)):
+                            ia = int(bi_k[k])
+                            ib = int(bj_k[k])
+                            aa = float(self.atom_alphas[ia]) if has_alphas else 1.0
+                            ab = float(self.atom_alphas[ib]) if has_alphas else 1.0
+                            r_b = float(rads[k])
+                            ca, cb = cols_a[k], cols_b[k]
+                            if ca == cb and abs(aa - ab) < 1e-6:
+                                if bv0[k] and bv1[k]:
+                                    bond_w = max(3, min(26, int(round(2.7 * r_b * 0.5 * (float(bps0[k]) + float(bps1[k]))))))
+                                    draw_items.append((
+                                        0.5 * (float(sz0[k]) + float(sz1[k])),
+                                        1,
+                                        ("bond", float(sx0[k]), float(sy0[k]), float(sx1[k]), float(sy1[k]), bond_w, ca, aa),
+                                    ))
+                            else:
+                                if bv0[k] and bvm[k]:
+                                    bond_w0 = max(3, min(26, int(round(2.7 * r_b * 0.5 * (float(bps0[k]) + float(bpsm[k]))))))
+                                    draw_items.append((
+                                        0.5 * (float(sz0[k]) + float(szm[k])),
+                                        1,
+                                        ("bond", float(sx0[k]), float(sy0[k]), float(sxm[k]), float(sym[k]), bond_w0, ca, aa),
+                                    ))
+                                if bvm[k] and bv1[k]:
+                                    bond_w1 = max(3, min(26, int(round(2.7 * r_b * 0.5 * (float(bpsm[k]) + float(bps1[k]))))))
+                                    draw_items.append((
+                                        0.5 * (float(szm[k]) + float(sz1[k])),
+                                        1,
+                                        ("bond", float(sxm[k]), float(sym[k]), float(sx1[k]), float(sy1[k]), bond_w1, cb, ab),
+                                    ))
                     else:
-                        seg_alphas = np.ones(len(seg_a), dtype=np.float64)
-                    for k in range(len(seg_p0)):
-                        if not (bv0[k] and bv1[k]):
-                            continue
-                        bond_w = max(3, min(26, int(round(2.7 * self.bond_radius * 0.5 * (float(bps0[k]) + float(bps1[k]))))))
-                        draw_items.append((
-                            float(sz_mid[k]),
-                            1,
-                            ("bond", float(sx0[k]), float(sy0[k]), float(sx1[k]), float(sy1[k]), bond_w, seg_colors[k], float(seg_alphas[k])),
-                        ))
+                        sz_mid = 0.5 * (sz0 + sz1)
+                        seg_alphas = (
+                            np.minimum(self.atom_alphas[bi_k], self.atom_alphas[bj_k])
+                            if has_alphas
+                            else np.ones(len(bi_k), dtype=np.float64)
+                        )
+                        for k in range(len(p_start)):
+                            if not (bv0[k] and bv1[k]):
+                                continue
+                            bond_w = max(3, min(26, int(round(2.7 * float(rads[k]) * 0.5 * (float(bps0[k]) + float(bps1[k]))))))
+                            draw_items.append((
+                                float(sz_mid[k]),
+                                1,
+                                ("bond", float(sx0[k]), float(sy0[k]), float(sx1[k]), float(sy1[k]), bond_w, cols_a[k], float(seg_alphas[k])),
+                            ))
 
             if len(self.dashed_pairs) > 0:
                 dr, dg, db, _ = _shade_rgba_tuple(self.dashed_color, 1.0)
@@ -3239,6 +3215,7 @@ class ViewportScene:
                 res_w,
                 res_h,
                 dark_backdrop=self.dark_backdrop,
+                vp=self,
             )
 
         if self.colormap_info is not None:
@@ -3548,27 +3525,25 @@ def render_atom_labels_and_selection_overlay(
     if not _HAS_PIL or len(vp.positions) == 0 or (not draw_labels and not draw_selection):
         return
     fw, fh = target_img.size
-    cx0 = fw * 0.5
-    cy0 = fh * 0.5
-    px_per_a = (fw / max(1e-3, vp.ortho_scale)) if res_w >= res_h else (fh / max(1e-3, vp.ortho_scale))
-    right, up, back = quat_to_axes(vp.quat)
-    rel = vp.positions - vp.target
-    ax = cx0 + (rel @ right) * px_per_a
-    ay = cy0 - (rel @ up) * px_per_a
-    az = rel @ back
+    ax, ay, az, valid_mask, ppa_val = vp._project_atoms_px(float(fw), float(fh), int(res_w), int(res_h))
+    ppa_arr = (
+        np.full(len(vp.positions), float(ppa_val), dtype=np.float64)
+        if np.ndim(ppa_val) == 0
+        else np.asarray(ppa_val, dtype=np.float64)
+    )
 
     draw = ImageDraw.Draw(target_img, "RGBA")
     alphas_vp = getattr(vp, "atom_alphas", None)
     has_alphas = alphas_vp is not None and len(alphas_vp) == len(vp.positions)
     if draw_selection and vp.selected_atoms:
         for idx in sorted(range(len(vp.positions)), key=lambda i: float(az[i])):
-            if idx not in vp.selected_atoms:
+            if idx not in vp.selected_atoms or not bool(valid_mask[idx]):
                 continue
             if has_alphas and float(alphas_vp[idx]) <= 0.01:
                 continue
             sx = float(ax[idx])
             sy = float(ay[idx])
-            diam_px = max(2, int(round(2.0 * float(vp.radii[idx]) * px_per_a)))
+            diam_px = max(2, int(round(2.0 * float(vp.radii[idx]) * float(ppa_arr[idx]))))
             if diam_px >= 6:
                 r_ring = diam_px * 0.5 + max(1.5, min(fw, fh) / 480.0)
                 draw.ellipse(
@@ -3584,7 +3559,7 @@ def render_atom_labels_and_selection_overlay(
         pad_m = 2.0 * s
         # Prioritize selected atoms, non-metals / named sites, then foreground atoms
         priority_order = sorted(
-            (i for i in range(n_pos) if not (has_alphas and float(alphas_vp[i]) <= 0.01)),
+            (i for i in range(n_pos) if bool(valid_mask[i]) and not (has_alphas and float(alphas_vp[i]) <= 0.01)),
             key=lambda i: (
                 1 if i in vp.selected_atoms else 0,
                 1 if ((i < len(sl_list) and bool(sl_list[i])) or str(vp.symbols[i]) not in METAL_ELEMENTS) else 0,
@@ -3596,7 +3571,7 @@ def render_atom_labels_and_selection_overlay(
         for idx in priority_order:
             sx = float(ax[idx])
             sy = float(ay[idx])
-            diam_px = max(2, int(round(2.0 * float(vp.radii[idx]) * px_per_a)))
+            diam_px = max(2, int(round(2.0 * float(vp.radii[idx]) * float(ppa_arr[idx]))))
             if diam_px < 10:
                 continue
             lbl = atom_label(idx, vp.symbols[idx])
@@ -3748,10 +3723,10 @@ def render_legend_overlay(
         fill=(0, 0, 0, 52 if dark_backdrop else 28),
     )
 
-    # Translucent frosted-glass backdrop (~66-69% opacity)
-    bg_col = (15, 23, 42, 168) if dark_backdrop else (248, 250, 252, 176)
-    fg_col = (248, 250, 252, 245) if dark_backdrop else (15, 23, 42, 245)
-    border_col = (148, 163, 184, 84) if dark_backdrop else (100, 116, 139, 92)
+    # Translucent frosted-glass backdrop (>= 4.5:1 dark ink on light pill for light/transparent BG)
+    bg_col = (15, 23, 42, 168) if dark_backdrop else (248, 250, 252, 224)
+    fg_col = (248, 250, 252, 245) if dark_backdrop else (17, 24, 39, 255)
+    border_col = (148, 163, 184, 84) if dark_backdrop else (100, 116, 139, 160)
     draw.rounded_rectangle(
         (bx0, by0, bx1, by1),
         radius=rad,
@@ -3793,19 +3768,47 @@ def choose_scale_bar_angstrom(
 
 def render_scale_bar_overlay(
     target_img: Any,
-    ortho_scale: float,
+    ortho_scale: float | ViewportScene,
     res_w: int,
     res_h: int,
     dark_backdrop: bool = True,
+    *,
+    sensor_fit: str = "AUTO",
+    vp: ViewportScene | None = None,
+    px_per_a: float | None = None,
+    transparent_bg: bool = False,
 ) -> float:
-    """Composite an orthographic physical scale bar onto ``target_img`` in-place and return bar length (Å)."""
+    """Composite a physical scale bar onto ``target_img`` in-place and return bar length (Å)."""
+    if isinstance(ortho_scale, ViewportScene):
+        if vp is None:
+            vp = ortho_scale
+        eff_ortho = float(vp.ortho_scale)
+    else:
+        eff_ortho = float(ortho_scale)
     if not _HAS_PIL or target_img is None:
-        return choose_scale_bar_angstrom(ortho_scale)
+        return choose_scale_bar_angstrom(eff_ortho)
     fw, fh = target_img.size
-    px_per_a = (fw / max(1e-3, ortho_scale)) if res_w >= res_h else (fh / max(1e-3, ortho_scale))
-    max_bar_a = (fw * 0.45) / max(1e-6, px_per_a)
-    bar_a = choose_scale_bar_angstrom(ortho_scale, max_angstrom=max_bar_a)
-    bar_px = max(8.0, bar_a * px_per_a)
+    if px_per_a is not None:
+        eff_ppa = float(px_per_a)
+        eff_span_a = float(fw) / max(1e-6, eff_ppa)
+    elif vp is not None:
+        eff_ppa = vp.ortho_px_per_a(float(fw), float(fh), int(res_w), int(res_h))
+        is_vert = vp._is_vertical_sensor_fit(float(max(1, int(res_w))), float(max(1, int(res_h))))
+        eff_span_a = (float(fh) if is_vert else float(fw)) / max(1e-6, eff_ppa)
+    else:
+        sfit = str(sensor_fit or "AUTO").upper()
+        if sfit == "VERTICAL":
+            is_vert = True
+        elif sfit == "HORIZONTAL":
+            is_vert = False
+        else:
+            is_vert = int(res_w) < int(res_h)
+        span = float(fh) if is_vert else float(fw)
+        eff_ppa = span / max(1e-3, eff_ortho)
+        eff_span_a = eff_ortho
+    max_bar_a = (fw * 0.45) / max(1e-6, eff_ppa)
+    bar_a = choose_scale_bar_angstrom(eff_span_a, max_angstrom=max_bar_a)
+    bar_px = max(8.0, bar_a * eff_ppa)
 
     s = _overlay_scale(fw, fh)
     draw = ImageDraw.Draw(target_img, "RGBA")
@@ -3829,9 +3832,10 @@ def render_scale_bar_overlay(
     bx0 = bx1 - box_w
     by0 = by1 - box_h
 
-    bg_col = (15, 23, 42, 190) if dark_backdrop else (248, 250, 252, 210)
-    fg_col = (248, 250, 252, 245) if dark_backdrop else (15, 23, 42, 245)
-    border_col = (51, 65, 85, 210) if dark_backdrop else (148, 163, 184, 210)
+    use_light_pill = (not dark_backdrop) or bool(transparent_bg)
+    bg_col = (248, 250, 252, 224) if use_light_pill else (15, 23, 42, 190)
+    fg_col = (17, 24, 39, 255) if use_light_pill else (248, 250, 252, 245)
+    border_col = (100, 116, 139, 180) if use_light_pill else (51, 65, 85, 210)
     draw.rounded_rectangle(
         (bx0, by0, bx1, by1),
         radius=max(6, int(round(6.0 * s))),
@@ -3909,10 +3913,7 @@ def render_measurement_callout_overlay(
         return
 
     fw, fh = target_img.size
-    cx0 = fw * 0.5
-    cy0 = fh * 0.5
-    px_per_a = (fw / max(1e-3, vp.ortho_scale)) if res_w >= res_h else (fh / max(1e-3, vp.ortho_scale))
-    right, up, back = quat_to_axes(vp.quat)
+    pts2d: list[tuple[float, float]] = []
 
     pos = vp.positions
     cell_v = vp.cell_vecs if getattr(vp, "has_cell", False) else None
@@ -3950,10 +3951,11 @@ def render_measurement_callout_overlay(
         badge = f"φ {dih:.1f}°"
         pts3d = [p1 + b0, p1, p1 + b1, p1 + b1 + b2]
 
-    pts2d = []
     for pt3 in pts3d:
-        rel = pt3 - vp.target
-        pts2d.append((float(cx0 + np.dot(rel, right) * px_per_a), float(cy0 - np.dot(rel, up) * px_per_a)))
+        proj = vp.project_point_px(pt3, float(fw), float(fh), int(res_w), int(res_h))
+        if proj is None:
+            return
+        pts2d.append((float(proj[0]), float(proj[1])))
 
     if len(order) == 2:
         anchor = ((pts2d[0][0] + pts2d[1][0]) * 0.5, (pts2d[0][1] + pts2d[1][1]) * 0.5)
@@ -3964,7 +3966,7 @@ def render_measurement_callout_overlay(
         anchor = ((pts2d[1][0] + pts2d[2][0]) * 0.5, (pts2d[1][1] + pts2d[2][1]) * 0.5)
 
     draw = ImageDraw.Draw(target_img, "RGBA")
-    line_col = (45, 212, 191, 240) if dark_backdrop else (13, 148, 136, 245)
+    line_col = (45, 212, 191, 240) if dark_backdrop else (15, 118, 110, 245)
     for k in range(len(pts2d) - 1):
         _draw_dashed_segment(draw, pts2d[k], pts2d[k + 1], fill=line_col, width=2)
 
@@ -3978,14 +3980,17 @@ def render_measurement_callout_overlay(
     pad_x, pad_y = 7.0, 4.0
     bx0 = max(6.0, min(fw - tw - 2 * pad_x - 6.0, anchor[0] - (tw * 0.5 + pad_x)))
     by0 = max(6.0, min(fh - th - 2 * pad_y - 6.0, anchor[1] - (th * 0.5 + pad_y)))
+    pill_fill = (15, 23, 42, 225) if dark_backdrop else (248, 250, 252, 232)
+    pill_outline = (45, 212, 191, 245) if dark_backdrop else (15, 118, 110, 235)
+    pill_fg = (248, 250, 252, 255) if dark_backdrop else (17, 24, 39, 255)
     draw.rounded_rectangle(
         (bx0, by0, bx0 + tw + 2 * pad_x, by0 + th + 2 * pad_y),
         radius=6,
-        fill=(15, 23, 42, 225),
-        outline=(45, 212, 191, 245),
+        fill=pill_fill,
+        outline=pill_outline,
         width=1,
     )
-    draw.text((bx0 + pad_x - tb[0], by0 + pad_y - tb[1]), badge, font=font, fill=(248, 250, 252, 255))
+    draw.text((bx0 + pad_x - tb[0], by0 + pad_y - tb[1]), badge, font=font, fill=pill_fg)
 
 
 def _parse_offset_frac(item: dict[str, Any]) -> list[float] | None:
@@ -3996,8 +4001,8 @@ def _parse_offset_frac(item: dict[str, Any]) -> list[float] | None:
             oy = max(-0.48, min(0.48, float(raw[1])))
             if abs(ox) > 1e-5 or abs(oy) > 1e-5:
                 return [round(ox, 5), round(oy, 5)]
-        except Exception:
-            pass
+        except (TypeError, ValueError) as exc:
+            _LOG.debug("Ignoring invalid offset_frac %r: %s", raw, exc)
     return None
 
 
@@ -4110,7 +4115,7 @@ def compute_annotation_visual(
     elif kind == "dihedral" and len(indices) != 4:
         return None
 
-    use_persp = vp.camera_type == "PERSP"
+    has_explicit_frame = fw is not None and fh is not None
     eff_fw = float(fw) if fw is not None else max(1.0, cx0 * 2.0)
     eff_fh = float(fh) if fh is not None else max(1.0, cy0 * 2.0)
     eff_rw = int(res_w) if res_w is not None else max(1, int(round(eff_fw)))
@@ -4119,7 +4124,7 @@ def compute_annotation_visual(
     oy = float(cy0) - eff_fh * 0.5
 
     def _proj(pt3: np.ndarray) -> tuple[float, float]:
-        if use_persp:
+        if has_explicit_frame:
             pr = vp.project_point_px(pt3, eff_fw, eff_fh, eff_rw, eff_rh)
             if pr is not None:
                 return (float(ox + pr[0]), float(oy + pr[1]))
@@ -4339,7 +4344,7 @@ def compute_annotation_arc_points(
     cos_theta = max(-1.0, min(1.0, float(np.dot(u1, u2))))
     if cos_theta > 0.9994:  # < ~2 deg
         return []
-    use_persp = vp.camera_type == "PERSP"
+    has_explicit_frame = fw is not None and fh is not None
     eff_fw = float(fw) if fw is not None else max(1.0, cx0 * 2.0)
     eff_fh = float(fh) if fh is not None else max(1.0, cy0 * 2.0)
     eff_rw = int(res_w) if res_w is not None else max(1, int(round(eff_fw)))
@@ -4360,7 +4365,7 @@ def compute_annotation_arc_points(
             vec = perp
             vn = max(1e-8, float(np.linalg.norm(vec)))
         pt3 = vertex + (vec / vn) * arc_r
-        if use_persp:
+        if has_explicit_frame:
             pr = vp.project_point_px(pt3, eff_fw, eff_fh, eff_rw, eff_rh)
             if pr is not None:
                 pts_out.append((float(ox + pr[0]), float(oy + pr[1])))
@@ -4383,7 +4388,7 @@ def render_annotations_overlay(
     fw, fh = target_img.size
     cx0 = fw * 0.5
     cy0 = fh * 0.5
-    px_per_a = (fw / max(1e-3, vp.ortho_scale)) if res_w >= res_h else (fh / max(1e-3, vp.ortho_scale))
+    px_per_a = vp.ortho_px_per_a(float(fw), float(fh), int(res_w), int(res_h))
     right, up, _back = quat_to_axes(vp.quat)
 
     s = _overlay_scale(fw, fh)
@@ -4391,7 +4396,7 @@ def render_annotations_overlay(
     font_px = max(12, int(round(min(fw, fh) * 0.024)))
     font = _load_overlay_font(font_px)
     bg_pill = (15, 23, 42, 230) if dark_backdrop else (248, 250, 252, 238)
-    fg_text = (248, 250, 252, 255) if dark_backdrop else (15, 23, 42, 255)
+    fg_text = (248, 250, 252, 255) if dark_backdrop else (17, 24, 39, 255)
     dash_w = max(2, int(round(2.0 * s)))
     dash_px = 7.0 * s
     gap_px = 5.0 * s
@@ -4504,7 +4509,8 @@ def compose_multi_panel_strip(
     total_h = margin * 2 + header_h + h
 
     bg = (0, 0, 0, 0) if transparent_bg else ((21, 23, 28, 255) if dark_backdrop else (255, 255, 255, 255))
-    fg = (248, 250, 252, 255) if dark_backdrop else (15, 23, 42, 255)
+    use_light_ink = transparent_bg or (not dark_backdrop)
+    fg = (17, 24, 39, 255) if use_light_ink else (248, 250, 252, 255)
     div_col = (148, 163, 184, 180) if transparent_bg else ((51, 65, 85, 255) if dark_backdrop else (203, 213, 225, 255))
 
     canvas = Image.new("RGBA", (total_w, total_h), bg)
@@ -4522,8 +4528,22 @@ def compose_multi_panel_strip(
         title = titles[idx] if (titles and idx < len(titles)) else f"({chr(97 + idx)})"
         if font is not None:
             tb = draw.textbbox((0, 0), title, font=font)
-            tx = x_cur + im.width * 0.5 - (tb[2] - tb[0]) * 0.5 - tb[0]
-            ty = margin + (header_h - (tb[3] - tb[1])) * 0.5 - tb[1]
+            tw_t = tb[2] - tb[0]
+            th_t = tb[3] - tb[1]
+            tx = x_cur + im.width * 0.5 - tw_t * 0.5 - tb[0]
+            ty = margin + (header_h - th_t) * 0.5 - tb[1]
+            if transparent_bg:
+                pad_px_t = max(8, int(round(font_px * 0.45)))
+                pad_py_t = max(3, int(round(font_px * 0.2)))
+                bx0_t = x_cur + im.width * 0.5 - tw_t * 0.5 - pad_px_t
+                by0_t = margin + (header_h - th_t) * 0.5 - pad_py_t
+                draw.rounded_rectangle(
+                    (bx0_t, by0_t, bx0_t + tw_t + 2 * pad_px_t, by0_t + th_t + 2 * pad_py_t),
+                    radius=max(6, int(round(font_px * 0.35))),
+                    fill=(248, 250, 252, 224),
+                    outline=(148, 163, 184, 180),
+                    width=1,
+                )
             draw.text((tx, ty), title, font=font, fill=fg)
         x_cur += im.width + gap
     return canvas
@@ -4706,9 +4726,9 @@ def render_colorbar_overlay(
         bx1 = bx0 + box_w
     by1 = by0 + box_h
 
-    bg_col = (15, 23, 42, 195) if dark_backdrop else (248, 250, 252, 215)
-    fg_col = (248, 250, 252, 245) if dark_backdrop else (15, 23, 42, 245)
-    border_col = (51, 65, 85, 210) if dark_backdrop else (148, 163, 184, 210)
+    bg_col = (15, 23, 42, 195) if dark_backdrop else (248, 250, 252, 224)
+    fg_col = (248, 250, 252, 245) if dark_backdrop else (17, 24, 39, 255)
+    border_col = (51, 65, 85, 210) if dark_backdrop else (100, 116, 139, 180)
     border_w = max(1, int(round(s)))
     draw.rounded_rectangle(
         (bx0, by0, bx1, by1),
@@ -5252,9 +5272,10 @@ def find_coordination_polyhedra(
         all_lig_syms = [str(symbols[k]) for k in lig_idx] * len(shifts)
         lig_elems = sorted(set(all_lig_syms))
         lig_el_id = np.asarray([lig_elems.index(s) for s in all_lig_syms], dtype=np.int32)
+        has_anions = any(str(el) in ANIONS for el in symbols)
         pair_windows = {}
         for c_sym in sorted({str(symbols[i]) for i in center_indices}):
-            rng = [bond_rules.pair_range(c_sym, le) for le in lig_elems]
+            rng = [bond_rules.pair_range(c_sym, le, has_anions=has_anions) for le in lig_elems]
             lo_e = np.asarray([r[0] for r in rng], dtype=np.float64)
             hi_e = np.asarray([r[1] for r in rng], dtype=np.float64)
             pair_windows[c_sym] = (lo_e[lig_el_id], hi_e[lig_el_id])

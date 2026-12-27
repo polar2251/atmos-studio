@@ -41,7 +41,7 @@ set_annotations{items:[{kind:distance|angle|tilt|caption,indices,text}],clear}
 set_isosurface{enabled,isovalue,dual,alpha}
 set_lighting{sun_energy,fill_energy,rim_energy}
 set_render_settings{resolution:nature_1col|acs_2col|...,samples}
-edit_structure{ops:[{kind,params}]}: delete_atoms{indices} substitute_element{indices,element} add_atom{element,position} translate_atoms{indices,delta} rotate_atoms{indices,axis,angle_deg} set_fixed_atoms{indices,fixed} add_vacuum{axis,vacuum} make_supercell{reps} cleave_surface{hkl,layers,vacuum} transform_cell{mode}
+edit_structure{ops:[{kind,params}]}: delete_atoms{indices} substitute_element{indices,element} add_atom{element,position} translate_atoms{indices,delta} rotate_atoms{indices,axis,angle_deg} set_fixed_atoms{indices,fixed} add_vacuum{axis,vacuum} make_supercell{reps} cleave_surface{hkl,layers,vacuum} transform_cell{mode} place_fragment{fragment,position} graft_fragment|adsorb_fragment{fragment} set_distance|set_angle|set_dihedral{indices,target} declash|cap_hydrogens{indices}
 propose_choices{question,options:[{label,detail,recommended,prompt}]} director_done{summary} update_profile{research_topic,target_journal} compose_panels{source,n_panels,grid} step_trajectory{frame} load_sample{sample:cu_bulk|li2mno3_specimen|co_pt111_chgdiff|co_pt111_mlip_forces|con4_sac|neb_diffusion} undo redo
 
 Domain Publication Recipes (figures only): charge density->dual isosurface; slab+adsorbate->VdW slab, Ball and Stick adsorbate, side-oblique; forces->vectors forces, vector_colormap teal_burgundy."""
@@ -230,6 +230,12 @@ def _compact_geometry(geometry: Mapping[str, Any]) -> dict[str, Any]:
                 bonds.append({"pair": pair, "d": b.get("distance_A"), "tilt_z": b.get("tilt_from_z_deg")})
             if bonds:
                 out["ads_bonds"] = bonds
+        elif key in ("edit_journal", "pipeline", "layers", "disabled_layers"):
+            if _is_seq(value) and len(value) > 0:
+                out[key] = list(value)
+        elif key == "layer_workspace":
+            if isinstance(value, Mapping) and value.get("layers"):
+                out[key] = dict(value)
         elif not _is_empty(value):
             out[key] = value
     return out
@@ -326,6 +332,12 @@ def compact_scene_state(scene_context: Mapping[str, Any] | None) -> dict[str, An
                 sub = _diff_against(live, _DIFFED_SECTIONS[key])
             if sub:
                 out[key] = sub
+        elif key in ("edit_journal", "pipeline", "layers", "disabled_layers"):
+            if _is_seq(value) and len(value) > 0:
+                out[key] = list(value)
+        elif key == "layer_workspace":
+            if isinstance(value, Mapping) and value.get("layers"):
+                out[key] = dict(value)
         elif not _is_empty(value):
             out[key] = value
     return _sanitize_json_value(out)

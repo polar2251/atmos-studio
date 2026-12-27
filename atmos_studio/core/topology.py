@@ -23,7 +23,8 @@ from atmos_studio.elements import COVALENT_RADII, METAL_ELEMENTS
 
 LEGACY_V1 = "legacy_v1"
 UNIFIED = "unified"
-BOND_PRESETS: tuple[str, ...] = (LEGACY_V1, UNIFIED)
+CHEMICAL_V2 = "chemical_v2"
+BOND_PRESETS: tuple[str, ...] = (LEGACY_V1, UNIFIED, CHEMICAL_V2)
 ANIONS: frozenset[str] = frozenset({"O", "S", "Se", "N", "F", "Cl", "Br", "I"})
 DEFAULT_COVALENT_RADIUS = 0.75
 
@@ -83,16 +84,21 @@ class BondRules:
     @property
     def is_unified(self) -> bool:
         """True when bonds, CN and polyhedra must all follow :meth:`pair_range`."""
-        return self.preset == UNIFIED or bool(self.pair_cutoffs)
+        return self.preset in (UNIFIED, CHEMICAL_V2) or bool(self.pair_cutoffs)
 
-    def pair_range(self, a: str, b: str) -> tuple[float, float]:
+    def pair_range(self, a: str, b: str, *, has_anions: bool = False) -> tuple[float, float]:
         """Return the ``(min, max)`` bonded distance window in Angstrom for elements ``a`` and ``b``."""
-        explicit = self.pair_cutoffs.get(_pair_key(str(a), str(b)))
+        sa, sb = str(a), str(b)
+        explicit = self.pair_cutoffs.get(_pair_key(sa, sb))
         if explicit is not None:
             return explicit
-        ra = float(COVALENT_RADII.get(str(a), DEFAULT_COVALENT_RADIUS))
-        rb = float(COVALENT_RADII.get(str(b), DEFAULT_COVALENT_RADIUS))
+        if self.preset == CHEMICAL_V2 and has_anions and sa in METAL_ELEMENTS and sb in METAL_ELEMENTS:
+            return (0.0, 0.0)
+        ra = float(COVALENT_RADII.get(sa, DEFAULT_COVALENT_RADIUS))
+        rb = float(COVALENT_RADII.get(sb, DEFAULT_COVALENT_RADIUS))
         hi = (ra + rb) * self.tolerance
+        if self.preset == CHEMICAL_V2:
+            hi = min(hi, 2.85 if ((sa in ANIONS) != (sb in ANIONS)) else 3.2)
         if self.max_cutoff is not None:
             hi = min(hi, self.max_cutoff)
         return (0.0, float(hi))
@@ -100,11 +106,12 @@ class BondRules:
     def cutoff_matrices(self, elements: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
         """Return symmetric ``(min, max)`` cutoff matrices indexed like ``elements``."""
         m = len(elements)
+        has_anions = any(str(el) in ANIONS for el in elements)
         lo = np.zeros((m, m), dtype=np.float64)
         hi = np.zeros((m, m), dtype=np.float64)
         for i in range(m):
             for j in range(i, m):
-                l_ij, h_ij = self.pair_range(elements[i], elements[j])
+                l_ij, h_ij = self.pair_range(elements[i], elements[j], has_anions=has_anions)
                 lo[i, j] = lo[j, i] = l_ij
                 hi[i, j] = hi[j, i] = h_ij
         return lo, hi

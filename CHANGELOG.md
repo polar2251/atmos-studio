@@ -4,16 +4,29 @@ All notable changes to **ATMOS (`atmos-studio`)** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - v1.0.0 Branch Hygiene & Layer Workspace
+## [Unreleased] - v1.0.0 Overhaul & Layer Workspace
 
 ### Added
-- **User Layer Tabs & 27-Tool Scrollable Catalog (`#146`)**: Replaced fixed tabs with `View | Layer 1..6 | +` user Layer tabs, scrollable `ToolCatalogWidget`, unified L1+L2 non-destructive stack (`parent_uids_hash` / `allocated_uids`), Undo/Redo, and `.atmos.json` `disabled_layers` persistence.
-- **Floating Studio Agent Window (`#144`)**: Detached movable/resizable/minimizable `StudioAgentWindow` excluded from Cycles renders, with refined dark-slate UI contrast.
-- **Material Finishes Expansion**: Expanded to 11 finishes total — 8 gallery spheres (`Studio`, `Clay`, `Metallic`, `Glossy`, `ATMOS Frosted`, `ATMOS Haze`, `ATMOS Ink`, `ATMOS Signature`) plus 3 non-gallery presets (`ATMOS Brushed`, `Chalk`, `Flat`).
-- **Project Hygiene Docs**: Added `docs/OVERVIEW.md` and `docs/GLOSSARY.md` synchronized with live metrics (`17` window mixins, `3,756`-byte `MCP_TOOLS` schema including `boundary` on `atmos_inspect`, `5,098`-byte `SKILL.md`, `~/.atmos/bridge/<doc_id>.json` primary bridge).
+- **User Layer Tabs & 12-Card Self-Contained Catalog (`#146`, S4)**: Refined inspector workspace to `View | Layer 1..4 | +` (`MAX_LAYER_TABS = 4`, recording `overflow_ids` to preserve non-UI execution of legacy 5–6 layer saves), consolidated `TOOL_CATALOG` from 27 micro-cards into **12 self-contained cards** (`Build 4 / Analyze 4 / Studio 4`) with `LEGACY_TOOL_KEY_ALIASES` preserving all 27 legacy keys, and unified L1+L2 non-destructive stack (`parent_uids_hash` / `allocated_uids`, execution-order pipeline transparency).
+- **`4+4` Material Finishes Disclosure & `UX-1` Welcome Gating (S4)**: Refactored Finish Gallery into `4` primary spheres (`Studio`, `Clay`, `Metallic`, `Glossy`) plus an expandable `"ATMOS & Specialty (4)"` row (`ATMOS Frosted`, `ATMOS Haze`, `ATMOS Ink`, `ATMOS Signature`) and `3` non-gallery presets (`ATMOS Brushed`, `Chalk`, `Flat`), keeping all `11` finishes valid in `Schema v1.0`. Added `UX-1` Welcome gating with 1-click scratch entry pills (`Build Slab`, `Build Molecule`, `Solvent Box`) and in-place `EditJournal` wiring for `1->1` builders (`Slab Cleave`, `On Slab Vacuum Pack`, `Standardize`).
+- **Floating Studio Agent Window (`#144`, S4–S5)**: Parented `StudioAgentWindow(self)` to the main window with a native dark titlebar (excluded from Cycles renders), set `Auto-Director` **OFF** by default, added per-tab `AgentSessionState` isolation, and sandboxed `claude -p --no-session-persistence --tools ""` (isolated temp dir `--tools Read` for images).
+- **Lossless `.atmos.json`, `atmos patch`, `S1`/`M2`/`UX-3`/`A2` (S5)**:
+  - Lossless `.atmos.json` (`atmos.project.v1`) persistence for `layer_workspace`, `cutaway`, `z_depth_fade`, and anchor-keyed `inline_atom_alphas` without widening closed `style.v1`/`view.v1` schemas, plus `atmos patch <file>.atmos.json` and `strict` MCP validation.
+  - **`S1`**: Per-axis VASP Selective Dynamics `T/F` (`a/b/c`) toggles + Z-band freeze slider with compact 3D constraint badges.
+  - **`M2`**: Expanded `atmos mcp` from 6 to **8 tools** (`atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_compose`, `atmos_render` with warm Cycles reuse, `atmos_validate`, `atmos_edit`, `atmos_analyze`; `4,713` schema bytes, `~1,178` tokens `< 1,350` budget) and added `QFileSystemWatcher` on `~/.atmos/bridge/<doc_id>.json` across atomic file replacements.
+  - **`UX-3`**: Coupled `1.5 px` 2D plot playhead cursor synchronized with 3D trajectory frames (click-to-jump).
+  - **`A2`**: Streaming trajectory & 360° turntable animation exporter (`ffmpeg` MP4 `24 fps`/`CRF 18` or Pillow GIF/APNG fallback, zero temp PNGs, locked global `color_by` range, even dimensions, camera restore).
+- **Rendering & Scaling Upgrades (S2–S3)**:
+  - OpenGL **WBOIT** translucency (GL 4.1 MRT / GL 3.3 2-subpass with clean offscreen fallback), Blender Cycles **Geometry Nodes** instancing (`<= 12` objects on 48k-atom scenes), `PERSP`/`VERTICAL` scalebar & label projection parity (`< 1 px`), and transparent-BG overlay contrast (`>= 4.5:1`).
+  - Wired `FrameStore` lazy trajectory loading + `np.fromstring` LAMMPS block parsing + scrub throttling, `cKDTree` adsorbate geometry summary (`< 50 ms`), persistent `relax_worker --daemon`, and CLI `--plane` import guard.
+- **Project Hygiene Docs**: Updated `docs/OVERVIEW.md`, `docs/GLOSSARY.md`, `docs/user-guide.md`, `docs/cli-and-schema.md`, `docs/architecture.md`, and `skills/atmos/*` (`5,103`-byte `SKILL.md` mirrored byte-identically to `atmos_studio/skills/atmos/*`).
+
+### Changed & Removed
+- **Dead-Tree & Cold-Start Cleanup (S2–S4)**: Removed redundant root `addon/` and `styles/` duplicates (keeping `atmos_studio/{addon,styles,skills}` as packaging SSOT), deleted `_get_trimmed_bond_segments`, `compute_vector_arrows`, `inspector_modules.py`, `_AtomListModel`, `_build_dev_tab`, and `atom_lights`, and cached stylesheet `ui_scale` to reduce cold startup from `4.18 s` to `~1.09 s`.
 
 ### Fixed
-- **Global Code-Review Hardening**: Fixed `cli.py` `UnboundLocalError` on `--texture`, delegated `viewport3d.minimum_image_vector` to `core/pbc.mic` (hexagonal/triclinic MIC accuracy + singular Gram guard), `convert.py` `data.*` detection & double `type_map` remap, `compute_neb_profile` UID force alignment, `core/agent_client.py` `run_cli_raw` JSON rejection & subcommand/flag allowlist, Windows PowerShell env-var login launcher, API key redaction in `agent_client.py`/`agent_log.py`, `relax_worker.py` `weights_only=True`-first MACE inspect with explicit trust confirmation, `render_controller.py` locked `_preview_seq` & late-cancel/closeEvent safety, `state_history.py` `try...finally` `blockSignals` & `boundary_changed` camera restore, `packer.py` finite density/`None`/`next_uid` handling, `edit_journal.py` `velocities` & 3D `magmoms` invalidation, `pipeline.py` strict boolean `enabled`, `semantic_query.py` `origin: None`, `measurements.py` `Sequence` import & `cKDTree` neighbor scaling, `crystallography.py` `cKDTree`/chunked `analyze_polyhedra`, `topology.py` `n_img` cap 6 + warning, `scene_builder.py` `mat_bond_oi_*` warm rebuild guard, `gl_viewport.py` `_build_click_timer` cleanup & guarded `glBindFramebuffer`, `analysis_controller.py` `bond_rules` cache key & worker snapshots, `core/__init__.py` `_SLAB_BUILDER_EXPORTS` + `PLE0604`, and removal of unused legacy deck/visitor UI code.
+- **Physics, Units, PBC & I/O P0 Fixes (S1)**: Fixed `.cube` (`e/Bohr^3`) <-> `CHGCAR` (`e`) `BOHR_TO_ANGSTROM**3` scaling and `2048`-line chunked VASP grid parsing, periodic RDF supercell invariance & 2D slab normalization, 2D slab packing `_has_clash` z-preservation, triclinic `edit_tools.minimum_image` delegation to `core.pbc.mic`, non-periodic axis vacuum checks, LAMMPS `mol-id` / `initial_charges` / negative origin round-trip, ASE 3.22 `FixScaled`, and `chemical_v2` bond cutoffs.
+- **Rendering, UI Focus, Lint & Global Review Hardening (S2–S5)**: Fixed `gl_viewport.py` `ORTHO` bond normal & headless `grab()` capture, warm Cycles `ORTHO` preset reset & `render_final` `seq` validation, CPU `Auto-Preview` OFF default (`>= 8 spp`), add-on `color_by_colors` replication, `QCheckBox` `✓` contrast, `QWidget` font cascade, `Tab` inspector shortcut scoped to viewport focus, `CollapsibleSection` narrow width (`<= 240 px`), `F821`/`F811`/`B023`/`B008`/`ISC004`/`S110` lint cleanups, plus global code-review hardening across `cli.py`, `viewport3d.py`, `convert.py`, `agent_client.py`, `relax_worker.py`, `render_controller.py`, `state_history.py`, `packer.py`, `edit_journal.py`, `pipeline.py`, `semantic_query.py`, `measurements.py`, `crystallography.py`, `topology.py`, `scene_builder.py`, and `analysis_controller.py`.
 
 ## [1.0.0] - 2026-12-09
 
@@ -35,7 +48,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Updated `skills/atmos/SKILL.md`, `atmos_studio/skills/atmos/SKILL.md`, and Agent slash commands (`/vectors`, `/isosurface`, `/validate`).
   - Curated 6 Built-in Examples in `DocumentPillButton -> Built-in Examples` (`Li2MnO3 · Polyhedra`, `CO/Pt(111) · Δρ`, `CO/Pt(111) · Forces`, `Co-N4 SAC · Emitter`, `NEB Trajectory (5f)`, `Li-P-S MD · Synthesis`).
 - **Reproducible Benchmarks & Documentation**:
-  - Added protocol-locked benchmark suite (`benchmarks/protocol.json`, `benchmarks/benchmark_atmos.py`, `benchmarks/plot_benchmarks.py`) covering `10^2`–`10^5+` atom scaling, `120^3`–`240^3` Marching Cubes, warm Cycles daemon vs. cold CLI, and comparison against OVITO and ASE.
+  - Added protocol-locked benchmark suite (`benchmarks/protocol.json`, `benchmarks/benchmark_atmos.py`, `benchmarks/plot_benchmarks.py`) covering `10^2`–`10^5+` atom scaling, `120^3`–`240^3` Marching Cubes, warm Cycles daemon vs. cold CLI, and comparative external visualization baselines.
   - Added `docs/` (`docs/README.md`, `docs/user-guide.md`, `docs/cli-and-schema.md`, `docs/architecture.md`) and `CHANGELOG.md`.
 
 ### Changed
@@ -50,7 +63,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Platform Support & Package Metadata**:
   - Desktop GUI and CI target **Windows** (`windows-latest`, Python 3.10 & 3.12), **macOS** (`macos-latest`, Python 3.12), and **Linux headless** (`ubuntu-latest`, Python 3.12, zero Qt/OpenGL). (Note: the initial 2026-12-09 entry erroneously stated `ubuntu-latest` was dropped; `.github/workflows/ci.yml` includes `headless-linux` on `ubuntu-latest`.)
   - `AtomicStudioQtWindow` (`qt_gui/window.py`) now composes **17** mixin controllers (grown from the initial 5).
-  - Bumped version to `1.0.0` across `pyproject.toml`, `atmos_studio/__init__.py`, Blender add-on (`addon/atmos_studio/__init__.py` & `atmos_studio/addon/atmos_studio/__init__.py`), `CITATION.cff`, `.zenodo.json`, and `plugin.json`.
+  - Bumped version to `1.0.0` across `pyproject.toml`, `atmos_studio/__init__.py`, Blender add-on (`atmos_studio/addon/atmos_studio/__init__.py`), `CITATION.cff`, `.zenodo.json`, and `plugin.json`.
   - All `v1.0.0` features (including Studio Agent, Batch Render, and Top+Side Dual-View) remain 100% open and free under the MIT license.
 
 ### Fixed

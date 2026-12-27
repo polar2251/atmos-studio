@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import math
 import os
+from pathlib import Path
 import sys
+import tempfile
 from typing import Any
 
 UI_SCALE_PRESETS: dict[str, float] = {
@@ -13,6 +15,61 @@ UI_SCALE_PRESETS: dict[str, float] = {
     "Large": 1.15,
 }
 UI_SCALE_STEPS: tuple[float, ...] = (0.90, 1.00, 1.15)
+
+_applied_ui_scale: float | None = None
+_applied_theme_sig: tuple[Any, ...] | None = None
+_CHECKBOX_SVG_DIR: Path | None = None
+_CHECKBOX_SVG_CONTENT = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'
+    '<path fill="none" stroke="#FFFFFF" stroke-width="2.4" '
+    'stroke-linecap="round" stroke-linejoin="round" d="M3.2 8.4 L6.5 11.6 L12.8 4.4"/>'
+    "</svg>"
+)
+
+
+def _ensure_checkbox_svg_search_path() -> None:
+    """Register ``atmos_ui:check.svg`` once so ``QCheckBox::indicator:checked`` renders a crisp checkmark."""
+    global _CHECKBOX_SVG_DIR
+    try:
+        from PySide6.QtCore import QDir
+    except Exception:
+        return
+    candidates = (
+        Path(tempfile.gettempdir()) / "atmos_studio_ui_assets",
+        Path.home() / ".atmos" / "cache" / "ui_assets",
+    )
+    if _CHECKBOX_SVG_DIR is not None and (_CHECKBOX_SVG_DIR / "check.svg").is_file():
+        return
+    for d in candidates:
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            svg_p = d / "check.svg"
+            if not svg_p.is_file() or svg_p.read_text(encoding="utf-8") != _CHECKBOX_SVG_CONTENT:
+                svg_p.write_text(_CHECKBOX_SVG_CONTENT, encoding="utf-8")
+            QDir.addSearchPath("atmos_ui", str(d))
+            _CHECKBOX_SVG_DIR = d
+            return
+        except OSError:
+            continue
+
+
+def apply_tabular_nums(font_or_widget: Any) -> Any:
+    """Enable OpenType tabular numerals (``tnum``) on a ``QFont`` or ``QWidget`` without changing family."""
+    try:
+        from PySide6.QtGui import QFont
+    except Exception:
+        return font_or_widget
+    is_font = isinstance(font_or_widget, QFont)
+    f = QFont(font_or_widget) if is_font else QFont(font_or_widget.font())
+    if hasattr(f, "setFeature") and hasattr(QFont, "Tag"):
+        try:
+            f.setFeature(QFont.Tag("tnum"), 1)
+        except Exception:
+            pass
+    if is_font:
+        return f
+    font_or_widget.setFont(f)
+    return font_or_widget
 
 
 def normalize_ui_scale(scale: Any) -> float:
@@ -50,6 +107,7 @@ def get_scale_tokens(ui_scale: float = 1.0) -> dict[str, Any]:
         "font_muted": _px(13.0, 10),
         "font_badge": _px(12.0, 10),
         "font_micro": _px(11.0, 10),
+        "font_mono": '"Cascadia Mono", "Consolas", "SF Mono", "DejaVu Sans Mono", monospace',
         "r_xs": _px(4.0, 3),
         "r_sm": _px(7.0, 5),
         "r_md": _px(9.0, 6),
@@ -111,6 +169,7 @@ PALETTE = {
 
 def build_dark_stylesheet(ui_scale: float = 1.0) -> str:
     """Build the obsidian-slate studio QSS stylesheet parameterized by ``ui_scale``."""
+    _ensure_checkbox_svg_search_path()
     t = get_scale_tokens(ui_scale)
     s = t["scale"]
     pad_sm = max(2, int(round(4 * s)))
@@ -135,6 +194,8 @@ QMainWindow, QDialog {{
 
 QWidget {{
     color: {PALETTE["text"]};
+    font-family: "Segoe UI", "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
+    font-size: {t["font_body"]}px;
 }}
 
 QWidget:disabled {{
@@ -1239,17 +1300,24 @@ QCheckBox::indicator {{
     width: {t["chk_ind"]}px;
     height: {t["chk_ind"]}px;
     border-radius: {t["r_xs"]}px;
-    border: 1px solid transparent;
+    border: 1px solid #8FA3B8;
     background-color: {PALETTE["surface"]};
 }}
 
 QCheckBox::indicator:hover {{
     background-color: {PALETTE["surface_hover"]};
-    border: 1px solid {PALETTE["hover_ring"]};
+    border: 1px solid {PALETTE["accent_ring"]};
 }}
 
 QCheckBox::indicator:checked {{
     background-color: {PALETTE["accent"]};
+    border: 1px solid {PALETTE["accent_ring"]};
+    image: url(atmos_ui:check.svg);
+}}
+
+QCheckBox::indicator:disabled {{
+    background-color: #181F27;
+    border: 1px solid #48586B;
 }}
 
 QSlider::groove:horizontal {{
@@ -1719,11 +1787,25 @@ def apply_native_dark_titlebar(window: Any, caption_hex: str = PALETTE["panel"])
         return False
 
 
-def apply_studio_theme(app: Any, ui_scale: float = 1.0) -> float:
+def apply_studio_theme(app: Any, ui_scale: float = 1.0, *, force: bool = False) -> float:
     """Apply the borderless dark Fusion theme and scaled stylesheet to ``QApplication``."""
+    global _applied_ui_scale, _applied_theme_sig
     from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 
     s = normalize_ui_scale(ui_scale)
+    theme_sig = (id(app), "dark", s)
+    if (
+        not force
+        and _applied_ui_scale == s
+        and _applied_theme_sig == theme_sig
+        and app.property("atmos_ui_scale") == s
+        and app.property("_atmos_theme_sig") == ("dark", s)
+        and app.style() is not None
+        and app.style().objectName().lower() == "fusion"
+        and bool(app.styleSheet())
+    ):
+        return s
+
     tokens = get_scale_tokens(s)
 
     if app.style() is None or app.style().objectName().lower() != "fusion":
@@ -1765,5 +1847,8 @@ def apply_studio_theme(app: Any, ui_scale: float = 1.0) -> float:
 
     app.setPalette(pal)
     app.setProperty("atmos_ui_scale", s)
+    app.setProperty("_atmos_theme_sig", ("dark", s))
     app.setStyleSheet(build_dark_stylesheet(s))
+    _applied_ui_scale = s
+    _applied_theme_sig = theme_sig
     return s

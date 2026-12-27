@@ -12,7 +12,7 @@ Qt/OpenGL/Blender-free; Blender only consumes the precomputed colors.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -25,6 +25,7 @@ COLOR_BY_COLORMAPS: tuple[str, ...] = ("cividis", "viridis", "plasma", "coolwarm
 DIVERGING_COLORMAPS: frozenset[str] = frozenset({"coolwarm", "teal_burgundy"})
 COLOR_BY_SCOPES: tuple[str, ...] = ("all", "selected", "unselected")
 NA_COLOR = "#7A8594"
+_NA_RGB_U8 = (122, 133, 148)
 
 # Built-in columns: key -> (colorbar label, unit, signed)
 _BUILTIN_COLUMNS: dict[str, tuple[str, str, bool]] = {
@@ -64,6 +65,26 @@ class ColorByResult:
     hi: float
     column: ColorByColumn
     cmap: str
+    rgb_u8: np.ndarray | None = field(default=None, repr=False, compare=False)
+    in_scope: np.ndarray | None = field(default=None, repr=False, compare=False)
+
+    def to_rgb_u8(
+        self,
+        *,
+        fallback_rgb_u8: np.ndarray | None = None,
+        default_rgb: tuple[int, int, int] = (191, 199, 209),
+    ) -> np.ndarray:
+        """Return contiguous ``(N, 3) uint8`` RGB array, filling out-of-scope atoms from ``fallback_rgb_u8``."""
+        if self.rgb_u8 is not None and self.in_scope is not None:
+            out = (
+                np.array(fallback_rgb_u8, dtype=np.uint8, copy=True)
+                if fallback_rgb_u8 is not None and len(fallback_rgb_u8) == len(self.rgb_u8)
+                else np.broadcast_to(np.asarray(default_rgb, dtype=np.uint8), self.rgb_u8.shape).copy()
+            )
+            mask = np.asarray(self.in_scope, dtype=bool)
+            out[mask] = self.rgb_u8[mask]
+            return np.ascontiguousarray(out, dtype=np.uint8)
+        return hex_colors_to_rgb_u8(self.colors, fallback_rgb_u8=fallback_rgb_u8, default_rgb=default_rgb)
 
     def meta(self) -> dict[str, Any]:
         """JSON-safe description stored next to ``color_by_colors`` (drives headless colorbars)."""
@@ -316,15 +337,61 @@ def color_by_range(
     return lo, hi
 
 
-def colormap_hex_array(cmap: str, t: np.ndarray) -> list[str]:
-    """Vectorized linear interpolation of the 5-stop scientific colormaps at ``t`` in ``[0, 1]``."""
+def colormap_rgb_u8(cmap: str, t: np.ndarray) -> np.ndarray:
+    """Vectorized linear interpolation of scientific colormaps returning contiguous ``(N, 3) uint8``."""
     stops = np.asarray(_COLORMAP_STOPS.get(str(cmap).lower(), _COLORMAP_STOPS["viridis"]), dtype=np.float64)
-    tt = np.clip(np.asarray(t, dtype=np.float64), 0.0, 1.0)
+    tt = np.clip(np.asarray(t, dtype=np.float64).reshape(-1), 0.0, 1.0)
+    if tt.size == 0:
+        return np.empty((0, 3), dtype=np.uint8)
     scaled = tt * (len(stops) - 1)
     idx = np.minimum(len(stops) - 2, np.floor(scaled).astype(np.intp))
     frac = (scaled - idx)[:, None]
-    rgb = np.rint(stops[idx] + (stops[idx + 1] - stops[idx]) * frac).astype(np.int64)
+    rgb = np.clip(np.rint(stops[idx] + (stops[idx + 1] - stops[idx]) * frac), 0, 255).astype(np.uint8)
+    return np.ascontiguousarray(rgb, dtype=np.uint8)
+
+
+def colormap_hex_array(cmap: str, t: np.ndarray) -> list[str]:
+    """Vectorized linear interpolation of the 5-stop scientific colormaps at ``t`` in ``[0, 1]``."""
+    rgb = colormap_rgb_u8(cmap, t)
     return [f"#{r:02X}{g:02X}{b:02X}" for r, g, b in rgb.tolist()]
+
+
+def _parse_hex_rgb_u8(hex_col: Any, default_rgb: tuple[int, int, int] = (191, 199, 209)) -> tuple[int, int, int]:
+    s = str(hex_col or "").strip().lstrip("#")
+    if len(s) != 6:
+        return default_rgb
+    try:
+        return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+    except ValueError:
+        return default_rgb
+
+
+def hex_colors_to_rgb_u8(
+    colors: Sequence[str | None],
+    *,
+    fallback_rgb_u8: np.ndarray | None = None,
+    default_rgb: tuple[int, int, int] = (191, 199, 209),
+) -> np.ndarray:
+    """Fast LUT-based conversion of an N-length hex/None sequence into contiguous ``(N, 3) uint8``."""
+    n = len(colors)
+    if n == 0:
+        return np.empty((0, 3), dtype=np.uint8)
+    if fallback_rgb_u8 is not None and len(fallback_rgb_u8) == n:
+        out = np.array(fallback_rgb_u8, dtype=np.uint8, copy=True)
+    else:
+        out = np.empty((n, 3), dtype=np.uint8)
+        out[:] = default_rgb
+    unique_cols = [c for c in dict.fromkeys(colors) if c is not None]
+    if not unique_cols:
+        return np.ascontiguousarray(out, dtype=np.uint8)
+    if len(unique_cols) == 1 and all(c is not None for c in colors):
+        out[:] = _parse_hex_rgb_u8(unique_cols[0], default_rgb)
+        return np.ascontiguousarray(out, dtype=np.uint8)
+    lut: dict[str, tuple[int, int, int]] = {c: _parse_hex_rgb_u8(c, default_rgb) for c in unique_cols}
+    for i, c in enumerate(colors):
+        if c is not None:
+            out[i] = lut[c]
+    return np.ascontiguousarray(out, dtype=np.uint8)
 
 
 def scope_mask(
@@ -422,11 +489,25 @@ def compute_property_colors(
     t = np.full(n, 0.5, dtype=np.float64)
     if span > 1e-12:
         t[finite] = (vals[finite] - lo) / span
-    mapped = colormap_hex_array(cm, t)
+    rgb_u8 = colormap_rgb_u8(cm, t)
+    if n > 0:
+        if not np.all(finite):
+            rgb_u8[~finite] = _NA_RGB_U8
+        if not np.all(in_scope):
+            rgb_u8[~in_scope] = (0, 0, 0)
+    mapped = [f"#{r:02X}{g:02X}{b:02X}" for r, g, b in rgb_u8.tolist()]
     colors: list[str | None] = [
         (mapped[i] if finite[i] else NA_COLOR) if in_scope[i] else None for i in range(n)
     ]
-    return ColorByResult(colors=colors, lo=lo, hi=hi, column=col, cmap=cm)
+    return ColorByResult(
+        colors=colors,
+        lo=lo,
+        hi=hi,
+        column=col,
+        cmap=cm,
+        rgb_u8=rgb_u8,
+        in_scope=np.ascontiguousarray(in_scope, dtype=bool),
+    )
 
 
 def global_color_by_range(

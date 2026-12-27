@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import itertools
 import json
 import math
 from pathlib import Path
@@ -578,7 +579,12 @@ def fixed_axes_constraints(fixed_axes, cell=None) -> list:
         if cell is None:
             constraints.append(FixCartesian(idx, mask=list(key)))
         else:
-            constraints.append(FixScaled(a=idx, mask=list(key), cell=cell))
+            try:
+                constraints.append(FixScaled(a=idx, mask=list(key), cell=cell))
+            except (TypeError, ValueError):
+                # ASE 3.22 accepts only scalar atom indices in FixScaled
+                for i in idx:
+                    constraints.append(FixScaled(a=int(i), mask=list(key), cell=cell))
     return constraints
 
 
@@ -982,6 +988,34 @@ def slice_neutral_dict(
     return out
 
 
+def _read_lammps_data_origin(input_path: Path) -> list[float] | None:
+    """Read ``(xlo, ylo, zlo)`` box origin directly from a LAMMPS data header."""
+    try:
+        with input_path.open("r", encoding="utf-8", errors="replace") as fh:
+            head_lines = list(itertools.islice(fh, 80))
+    except OSError:
+        return None
+    bounds: dict[str, tuple[float, float]] = {}
+    for ln in head_lines:
+        s = ln.split("#", 1)[0].strip()
+        if not s:
+            continue
+        toks = s.split()
+        if len(toks) >= 4 and toks[2:4] in (["xlo", "xhi"], ["ylo", "yhi"], ["zlo", "zhi"]):
+            try:
+                bounds[toks[2]] = (float(toks[0]), float(toks[1]))
+            except ValueError:
+                return None
+        elif toks[0].lower() in ("atoms", "masses", "bonds", "angles", "velocities"):
+            break
+    if not all(k in bounds for k in ("xlo", "ylo", "zlo")):
+        return None
+    xlo_eff, ylo_eff, zlo_eff = bounds["xlo"][0], bounds["ylo"][0], bounds["zlo"][0]
+    if abs(xlo_eff) <= 1e-12 and abs(ylo_eff) <= 1e-12 and abs(zlo_eff) <= 1e-12:
+        return None
+    return [xlo_eff, ylo_eff, zlo_eff]
+
+
 def read_structure(
     input_path: Path,
     fmt: str | None = None,
@@ -1022,6 +1056,19 @@ def read_structure(
             atoms = ase.io.read(str(input_path), **read_kwargs)
         else:
             raise
+    if inferred_fmt == "lammps-data":
+        lmp_orig = _read_lammps_data_origin(input_path)
+        for item in (atoms if isinstance(atoms, list) else [atoms]):
+            orig = lmp_orig
+            if orig is None:
+                try:
+                    cd = np.asarray(item.get_celldisp(), dtype=np.float64).reshape(3)
+                    if np.all(np.isfinite(cd)) and np.any(np.abs(cd) > 1e-12):
+                        orig = [float(cd[0]), float(cd[1]), float(cd[2])]
+                except Exception:
+                    orig = None
+            if orig is not None:
+                item.info["_atmos_origin"] = list(orig)
     if z_map and inferred_fmt != "lammps-data":
         # Allow remapping symbols even on generic formats if explicitly requested
         for item in (atoms if isinstance(atoms, list) else [atoms]):
@@ -1290,6 +1337,21 @@ def unwrap_trajectory_frames(frames: list[dict[str, Any]]) -> list[dict[str, Any
     return out
 
 
+def _wrap_atoms_around_origin(
+    atoms_obj: Any,
+    pbc_flags: Sequence[bool],
+    box_origin: np.ndarray,
+    *,
+    eps: float = 1e-7,
+) -> None:
+    if np.any(np.abs(box_origin) > 1e-12):
+        atoms_obj.positions = atoms_obj.positions - box_origin
+        atoms_obj.wrap(pbc=pbc_flags, eps=eps)
+        atoms_obj.positions = atoms_obj.positions + box_origin
+    else:
+        atoms_obj.wrap(pbc=pbc_flags, eps=eps)
+
+
 def atoms_to_neutral_dict(
     atoms,
     source: str = "",
@@ -1316,8 +1378,13 @@ def atoms_to_neutral_dict(
     work.set_constraint()  # constraints travel as ``fixed_axes``; replication and wrapping never see them
     has_cell = bool(work.cell.rank == 3)
     pbc_flags = [bool(p) for p in work.pbc]
+    raw_orig = atoms.info.get("_atmos_origin")
+    if isinstance(raw_orig, (list, tuple, np.ndarray)) and len(raw_orig) == 3:
+        box_origin = np.asarray(raw_orig, dtype=np.float64).reshape(3)
+    else:
+        box_origin = np.zeros(3, dtype=np.float64)
     if wrap and (not unwrap) and has_cell and any(pbc_flags):
-        work.wrap(pbc=pbc_flags, eps=1e-7)
+        _wrap_atoms_around_origin(work, pbc_flags, box_origin)
 
     site_labels = list(base_site_labels) if base_site_labels is not None else None
     colors = list(base_colors) if base_colors is not None else None
@@ -1335,7 +1402,7 @@ def atoms_to_neutral_dict(
             work.arrays["_ab_idx"] = np.arange(n_base, dtype=np.int64)
         work = work.repeat((rx, ry, rz))
         if wrap and any(pbc_flags):
-            work.wrap(pbc=pbc_flags, eps=1e-7)
+            _wrap_atoms_around_origin(work, pbc_flags, box_origin)
         idx_map = work.arrays.pop("_ab_idx", None)
         if idx_map is not None:
             if base_site_labels is not None:
@@ -1380,7 +1447,7 @@ def atoms_to_neutral_dict(
         "cell": [[float(x), float(y), float(z)] for x, y, z in work.cell.array],
         "pbc": pbc_flags,
         "has_cell": has_cell,
-        "origin": [0.0, 0.0, 0.0],
+        "origin": [float(box_origin[0]), float(box_origin[1]), float(box_origin[2])],
         "uids": uids,
         "image_shifts": image_shifts,
     }
@@ -2032,6 +2099,15 @@ def neutral_dict_to_atoms(structure: dict[str, Any]):
     else:
         atoms = Atoms(symbols=symbols[:n], positions=pos)
 
+    raw_orig = structure.get("origin")
+    if isinstance(raw_orig, (list, tuple, np.ndarray)) and len(raw_orig) == 3:
+        try:
+            orig_vec = [float(raw_orig[0]), float(raw_orig[1]), float(raw_orig[2])]
+        except (TypeError, ValueError):
+            orig_vec = None
+        if orig_vec is not None and all(math.isfinite(v) for v in orig_vec) and any(abs(v) > 1e-12 for v in orig_vec):
+            atoms.info["_atmos_origin"] = orig_vec
+
     def _rows3(key: str) -> np.ndarray | None:
         raw = structure.get(key)
         if not isinstance(raw, (list, tuple, np.ndarray)) or len(raw) < n or n == 0:
@@ -2228,10 +2304,31 @@ def export_structure_file(
                 )
             if not keep_type:
                 del atoms.arrays["type"]
-        write_kw.update(specorder=spec_out, masses=True, units="metal", atom_style="atomic")
+        has_mol_id = "mol-id" in atoms.arrays and len(atoms.arrays["mol-id"]) == n_atoms
+        raw_q = atoms.arrays.get("initial_charges")
+        has_charge = raw_q is not None and len(raw_q) == n_atoms and bool(np.any(np.abs(np.asarray(raw_q, dtype=np.float64)) > 1e-12))
+        if lammps_style in ("atomic", "charge", "full"):
+            out_style = lammps_style
+        elif has_mol_id:
+            out_style = "full"
+        elif has_charge:
+            out_style = "charge"
+        else:
+            out_style = "atomic"
+        write_kw.update(specorder=spec_out, masses=True, units="metal", atom_style=out_style)
         cell_arr = np.asarray(atoms.cell.array, dtype=np.float64)
         if abs(cell_arr[0, 1]) > 1e-8 or abs(cell_arr[0, 2]) > 1e-8 or abs(cell_arr[1, 2]) > 1e-8:
             notes.append("Cell is not lower-triangular; LAMMPS box and coordinates are rotated (a along x)")
+        raw_lmp_orig = atoms.info.get("_atmos_origin")
+        if isinstance(raw_lmp_orig, (list, tuple, np.ndarray)) and len(raw_lmp_orig) == 3:
+            try:
+                orig_shift = np.asarray(raw_lmp_orig, dtype=np.float64).reshape(3)
+            except (TypeError, ValueError):
+                orig_shift = np.zeros(3, dtype=np.float64)
+            if np.all(np.isfinite(orig_shift)) and np.any(np.abs(orig_shift) > 1e-12):
+                atoms = atoms.copy()
+                atoms.positions = atoms.positions - orig_shift
+                atoms.info.pop("_atmos_origin", None)
 
     out.parent.mkdir(parents=True, exist_ok=True)
     ase.io.write(str(out), atoms, format=ase_fmt, **write_kw)

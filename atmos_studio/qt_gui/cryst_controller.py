@@ -67,7 +67,7 @@ class CrystallographyControllerMixin:
         panel.symprec_changed.connect(self._on_symprec_changed)
         panel.orbit_selected.connect(self._on_wyckoff_orbit_selected)
         panel.apply_labels_requested.connect(self.apply_wyckoff_site_labels)
-        panel.standardize_requested.connect(lambda prim: self.standardize_to_new_tab(bool(prim)))
+        panel.standardize_requested.connect(lambda prim: self.standardize_in_place(bool(prim)))
         sec.body_layout.addWidget(panel)
         sec.toggled.connect(lambda expanded: expanded and self._sync_crystallography_panels())
         self.symmetry_panel = panel
@@ -444,6 +444,46 @@ class CrystallographyControllerMixin:
             path = out_dir / f"{stem}_{kind}_{k}{suffix}"
             k += 1
         return path
+
+    def standardize_in_place(self, to_primitive: bool) -> bool:
+        """Apply spglib primitive / conventional standardization in-place via ``EditJournal`` (one Ctrl+Z step)."""
+        kind = "primitive" if to_primitive else "conventional"
+        unit = self._crystal_unit()
+        note = self._symmetry_unavailable_note(unit)
+        if note:
+            self._flash_status(note, 3200)
+            return False
+        if hasattr(self, "_edit_block_reason"):
+            reason = self._edit_block_reason()
+            if reason:
+                self._flash_status(reason, 3200)
+                return False
+        assert unit is not None
+        symprec = self._current_symprec()
+        layer_id = self.active_layer_id() if hasattr(self, "active_layer_id") else self.doc.active_layer
+        self.doc.active_layer = layer_id
+        try:
+            self.doc.apply_edit(
+                "transform_cell",
+                {"mode": "standardize", "to_primitive": bool(to_primitive), "symprec": float(symprec)},
+                layer=layer_id,
+            )
+        except ImportError:
+            self._flash_status("Standardization needs spglib (pip install spglib)", 4200)
+            return False
+        except ValueError as exc:
+            self._flash_status(f"Could not standardize in-place: {exc}", 4600)
+            return False
+
+        n_new = len((self.doc.unit_structure or {}).get("symbols") or ())
+        self._pending_edit_selection_uids = None
+        if getattr(self, "_site_label_overrides", None):
+            self._site_label_overrides = {}
+        self._last_edit_summary = f"Standardized ({kind}, {n_new} atoms)"
+        self._last_edit_clash = 0
+        self._refresh_after_edit()
+        self._flash_status(f"Standardized to {kind} cell ({n_new} atoms) · Ctrl+Z undoes", 4200)
+        return True
 
     def standardize_to_new_tab(self, to_primitive: bool) -> bool:
         """Open the spglib primitive / conventional cell as a new document tab (POSCAR in ~/.atmos/derived)."""

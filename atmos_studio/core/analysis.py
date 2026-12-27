@@ -307,12 +307,35 @@ def compute_rdf(
 
         coord_accum += np.cumsum(counts_f) / n_a
         if is_per_3d and vol > 1e-12:
-            eff_n_b = (n_b - 1.0) if (same_group and n_b > 1.0) else n_b
-            rho_b = eff_n_b / vol
+            # In a periodic crystal, self (r=0) is already excluded by edges_same[0] > 0;
+            # all periodic images form a lattice of density N_B / V independent of supercell size.
+            rho_b = n_b / vol
             ideal = n_a * rho_b * shell_vol
             g_accum += np.divide(counts_f, ideal, out=np.zeros_like(counts_f), where=ideal > 0.0)
         else:
-            g_accum += counts_f / n_a
+            # Normalize 2D slab / 0D cluster by spherical shell volume over occupied slab/box volume
+            eff_vol = 0.0
+            if cell is not None and any(pbc):
+                per_axes = [ax for ax in range(3) if pbc[ax]]
+                non_per = [ax for ax in range(3) if not pbc[ax]]
+                if len(per_axes) == 2 and len(non_per) == 1:
+                    area = float(np.linalg.norm(np.cross(cell[per_axes[0]], cell[per_axes[1]])))
+                    n_hat = np.cross(cell[per_axes[0]], cell[per_axes[1]])
+                    n_norm = float(np.linalg.norm(n_hat))
+                    if n_norm > 1e-9:
+                        proj = pos @ (n_hat / n_norm)
+                        span = max(float(np.max(proj) - np.min(proj)) + 2.0, 3.0)
+                        eff_vol = area * span
+            if eff_vol <= 1e-12 and len(pos) > 0:
+                spans = np.maximum(np.ptp(pos, axis=0) + 2.0, 3.0)
+                eff_vol = float(spans[0] * spans[1] * spans[2])
+            if eff_vol > 1e-12:
+                eff_n_b = (n_b - 1.0) if (same_group and n_b > 1.0 and not any(pbc)) else n_b
+                rho_b = eff_n_b / eff_vol
+                ideal = n_a * rho_b * shell_vol
+                g_accum += np.divide(counts_f, ideal, out=np.zeros_like(counts_f), where=ideal > 0.0)
+            else:
+                g_accum += counts_f / n_a
         used_frames += 1
 
     if used_frames > 0:

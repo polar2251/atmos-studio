@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from typing import Any, Sequence
 
 import numpy as np
@@ -230,6 +231,205 @@ def compute_selection_measurement(
     return f"{count} atoms selected (select 1–4 atoms to measure geometry)"
 
 
+def _build_pbc_query_context(cell: Any, r_max: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+    """Precompute reduced cell basis, inverse basis, and periodic lattice shifts once."""
+    if cell is None:
+        return None
+    cv = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+    if not np.all(np.isfinite(cv)) or abs(float(np.linalg.det(cv))) <= 1e-6:
+        return None
+    from atmos_studio.core.pbc import reduce_basis
+
+    basis = reduce_basis(cv)
+    try:
+        inv_basis = np.linalg.inv(basis)
+        gram = basis @ basis.T
+        ginv = np.linalg.inv(gram)
+    except np.linalg.LinAlgError:
+        return None
+    spacings = [1.0 / max(math.sqrt(max(float(ginv[k, k]), 1e-18)), 1e-9) for k in range(3)]
+    ranges: list[tuple[int, ...]] = []
+    for sp in spacings:
+        n_max = max(1, min(6, int(math.ceil(float(r_max) / sp)) + (1 if float(r_max) > 0.5 * sp else 0)))
+        ranges.append(tuple(range(-n_max, n_max + 1)))
+    import itertools
+
+    shifts = np.array(list(itertools.product(*ranges)), dtype=np.float64) @ basis
+    return cv, basis, inv_basis, shifts
+
+
+def _nearest_substrate_distances(
+    ads_pos: np.ndarray,
+    sub_pos: np.ndarray,
+    sub_orig_idx: np.ndarray,
+    pbc_ctx: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None,
+    r_cut: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(best_dist, best_sub_orig_idx)`` within ``r_cut`` for each row of ``ads_pos``."""
+    m_ads = len(ads_pos)
+    best_d = np.full(m_ads, np.inf, dtype=np.float64)
+    best_si = np.full(m_ads, -1, dtype=np.int64)
+    if m_ads == 0 or len(sub_pos) == 0:
+        return best_d, best_si
+
+    pad = float(r_cut) + 1e-6
+    if pbc_ctx is not None:
+        _cv, basis, inv_basis, shifts = pbc_ctx
+        ads_w = ((ads_pos @ inv_basis) % 1.0) @ basis
+        sub_w = ((sub_pos @ inv_basis) % 1.0) @ basis
+        lo = np.min(ads_w, axis=0) - pad
+        hi = np.max(ads_w, axis=0) + pad
+        pts_parts: list[np.ndarray] = []
+        idx_parts: list[np.ndarray] = []
+        for s in shifts:
+            cand = sub_w + s
+            mask = np.all((cand >= lo) & (cand <= hi), axis=1)
+            if np.any(mask):
+                pts_parts.append(cand[mask])
+                idx_parts.append(sub_orig_idx[mask])
+        if not pts_parts:
+            return best_d, best_si
+        sub_pts = np.vstack(pts_parts) if len(pts_parts) > 1 else pts_parts[0]
+        sub_map = np.concatenate(idx_parts) if len(idx_parts) > 1 else idx_parts[0]
+    else:
+        ads_w = ads_pos
+        sub_pts = sub_pos
+        sub_map = sub_orig_idx
+
+    use_kdtree = ("scipy.spatial" in sys.modules) or (m_ads * len(sub_pts) > 1_000_000)
+    if use_kdtree:
+        try:
+            from scipy.spatial import cKDTree
+
+            tree = cKDTree(sub_pts)
+            dists, nn = tree.query(ads_w, k=1, distance_upper_bound=pad)
+            valid = np.isfinite(dists) & (dists <= float(r_cut) + 1e-9) & (nn < len(sub_map))
+            best_d[valid] = dists[valid]
+            best_si[valid] = sub_map[nn[valid]]
+            return best_d, best_si
+        except ImportError:
+            pass
+
+    r_cut_sq = pad * pad
+    for start in range(0, m_ads, 64):
+        chunk = ads_w[start : start + 64]
+        diff = chunk[:, None, :] - sub_pts[None, :, :]
+        d2 = np.einsum("ijk,ijk->ij", diff, diff)
+        j_min = np.argmin(d2, axis=1)
+        d2_min = d2[np.arange(len(chunk)), j_min]
+        ok = d2_min <= r_cut_sq
+        if np.any(ok):
+            d_ok = np.sqrt(d2_min[ok])
+            within = d_ok <= float(r_cut) + 1e-9
+            if np.any(within):
+                rows = np.flatnonzero(ok)[within] + start
+                best_d[rows] = d_ok[within]
+                best_si[rows] = sub_map[j_min[ok][within]]
+    return best_d, best_si
+
+
+def _find_intra_bonds(
+    ads_pos: np.ndarray,
+    pbc_ctx: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None,
+    r_min: float = 0.2,
+    r_max: float = 2.1,
+) -> dict[tuple[int, int], float]:
+    """Find shortest periodic bond distances ``{(i, j): d}`` (``i < j``) within ``[r_min, r_max]``."""
+    m = len(ads_pos)
+    pairs: dict[tuple[int, int], float] = {}
+    if m < 2:
+        return pairs
+
+    pad = float(r_max) + 1e-6
+    if pbc_ctx is not None:
+        _cv, basis, inv_basis, shifts = pbc_ctx
+        pts = ((ads_pos @ inv_basis) % 1.0) @ basis
+    else:
+        pts = ads_pos
+        shifts = np.zeros((1, 3), dtype=np.float64)
+
+    lo = np.min(pts, axis=0) - pad
+    hi = np.max(pts, axis=0) + pad
+
+    use_kdtree = ("scipy.spatial" in sys.modules) or (m * m > 1_000_000)
+    if use_kdtree:
+        try:
+            from scipy.spatial import cKDTree
+
+            tree0 = cKDTree(pts)
+            # Zero-shift intra-cell pairs
+            for i, j in tree0.query_pairs(r=pad):
+                d = float(np.linalg.norm(pts[j] - pts[i]))
+                if r_min <= d <= r_max:
+                    key = (i, j) if i < j else (j, i)
+                    prev = pairs.get(key)
+                    if prev is None or d < prev:
+                        pairs[key] = d
+            if pbc_ctx is not None:
+                for s in shifts:
+                    if float(np.dot(s, s)) < 1e-12:
+                        continue
+                    # Keep one half of +/-s symmetry by lexicographic sign of s
+                    nz = next((c for c in s if abs(c) > 1e-9), 0.0)
+                    if nz <= 0.0:
+                        continue
+                    shifted = pts + s
+                    mask = np.all((shifted >= lo) & (shifted <= hi), axis=1)
+                    if not np.any(mask):
+                        continue
+                    loc_map = np.flatnonzero(mask)
+                    tree_s = cKDTree(shifted[mask])
+                    hits = tree0.query_ball_tree(tree_s, r=pad)
+                    for i, js in enumerate(hits):
+                        if not js:
+                            continue
+                        pi = pts[i]
+                        for jl in js:
+                            j = int(loc_map[jl])
+                            if i == j:
+                                continue
+                            d = float(np.linalg.norm((pts[j] + s) - pi))
+                            if r_min <= d <= r_max:
+                                key = (i, j) if i < j else (j, i)
+                                prev = pairs.get(key)
+                                if prev is None or d < prev:
+                                    pairs[key] = d
+            return pairs
+        except ImportError:
+            pass
+
+    r2_min = r_min * r_min
+    r2_max = r_max * r_max
+    for s in shifts:
+        is_zero = float(np.dot(s, s)) < 1e-12
+        if not is_zero:
+            nz = next((c for c in s if abs(c) > 1e-9), 0.0)
+            if nz <= 0.0:
+                continue
+        shifted = pts if is_zero else (pts + s)
+        mask = np.all((shifted >= lo) & (shifted <= hi), axis=1)
+        if not np.any(mask):
+            continue
+        loc_map = np.flatnonzero(mask)
+        s_pts = shifted[mask]
+        for start in range(0, m, 64):
+            chunk = pts[start : start + 64]
+            diff = chunk[:, None, :] - s_pts[None, :, :]
+            d2 = np.einsum("ijk,ijk->ij", diff, diff)
+            ii, jj = np.nonzero((d2 >= r2_min) & (d2 <= r2_max))
+            for r_i, c_j in zip(ii.tolist(), jj.tolist()):
+                i = start + r_i
+                j = int(loc_map[c_j])
+                if i == j:
+                    continue
+                d = float(math.sqrt(float(d2[r_i, c_j])))
+                key = (i, j) if i < j else (j, i)
+                prev = pairs.get(key)
+                if prev is None or d < prev:
+                    pairs[key] = d
+    return pairs
+
+
 def summarize_structure_geometry(
     symbols: list[str],
     positions: Any,
@@ -247,28 +447,62 @@ def summarize_structure_geometry(
 
     metal_idx = [i for i in range(n) if str(symbols[i]) in METAL_ELEMENTS]
     nonmetal_idx = [i for i in range(n) if str(symbols[i]) not in METAL_ELEMENTS]
-    ads_set = auto_detect_adsorbate_indices(symbols[:n], pos) if (metal_idx and nonmetal_idx) else set()
-    if 0 < len(ads_set) < n:
-        from atmos_studio.viewport3d import atom_label, minimum_image_vector
+    ads_cand = auto_detect_adsorbate_indices(symbols[:n], pos) if (metal_idx and nonmetal_idx) else set()
+    if 0 < len(ads_cand) < n:
+        from atmos_studio.viewport3d import atom_label
 
-        ads_sorted = sorted(ads_set)
-        sub_sorted = [i for i in range(n) if i not in ads_set]
-        out["adsorbate_indices"] = ads_sorted[:24]
-        out["adsorbate_elements"] = sorted({str(symbols[i]) for i in ads_sorted})
+        ads_cand_sorted = sorted(ads_cand)
+        sub_sorted = np.array([i for i in range(n) if i not in ads_cand], dtype=np.int64)
         out["substrate_top_z"] = round(float(np.max(pos[sub_sorted, 2])), 3)
 
-        # Nearest adsorbate-substrate contacts (up to 4 within 3.5 A, PBC minimum-image)
-        contact_cands: list[tuple[float, int, int]] = []
-        for ai in ads_sorted:
-            best_d = 1e9
-            best_si = -1
-            for si in sub_sorted:
-                d_val = float(np.linalg.norm(minimum_image_vector(pos[si], pos[ai], cell)))
-                if d_val < best_d:
-                    best_d = d_val
-                    best_si = si
-            if best_si >= 0 and best_d <= 3.5:
-                contact_cands.append((best_d, int(ai), int(best_si)))
+        pbc_ctx = _build_pbc_query_context(cell, r_max=3.5)
+        ads_pos = pos[ads_cand_sorted]
+        sub_pos = pos[sub_sorted]
+
+        best_d, best_si = _nearest_substrate_distances(ads_pos, sub_pos, sub_sorted, pbc_ctx, r_cut=3.5)
+        intra_pairs = _find_intra_bonds(ads_pos, pbc_ctx, r_min=0.2, r_max=2.1)
+
+        m_cand = len(ads_cand_sorted)
+        adj: list[list[int]] = [[] for _ in range(m_cand)]
+        for i_loc, j_loc in intra_pairs:
+            adj[i_loc].append(j_loc)
+            adj[j_loc].append(i_loc)
+
+        # Restrict adsorbate set to surface-connected components so bulk solvent is excluded.
+        proximal_local = [k for k in range(m_cand) if best_d[k] <= 3.5 and best_si[k] >= 0]
+        if proximal_local:
+            keep_set_loc: set[int] = set(proximal_local)
+            stack = list(proximal_local)
+            while stack:
+                cur = stack.pop()
+                for nxt in adj[cur]:
+                    if nxt not in keep_set_loc:
+                        keep_set_loc.add(nxt)
+                        stack.append(nxt)
+        elif m_cand <= 32:
+            keep_set_loc = set(range(m_cand))
+        else:
+            # No contact within 3.5 A on a large system: keep lowest-Z connected component(s) near surface.
+            seed = int(np.argmin(ads_pos[:, 2]))
+            keep_set_loc = {seed}
+            stack = [seed]
+            while stack:
+                cur = stack.pop()
+                for nxt in adj[cur]:
+                    if nxt not in keep_set_loc:
+                        keep_set_loc.add(nxt)
+                        stack.append(nxt)
+
+        keep_loc_sorted = sorted(keep_set_loc)
+        ads_sorted = [ads_cand_sorted[k] for k in keep_loc_sorted]
+        out["adsorbate_indices"] = ads_sorted[:24]
+        out["adsorbate_elements"] = sorted({str(symbols[i]) for i in ads_sorted})
+
+        contact_cands = [
+            (float(best_d[k]), int(ads_cand_sorted[k]), int(best_si[k]))
+            for k in keep_loc_sorted
+            if best_d[k] <= 3.5 and best_si[k] >= 0
+        ]
         contact_cands.sort(key=lambda t: t[0])
         out["nearest_adsorbate_substrate_contacts"] = [
             {
@@ -281,31 +515,36 @@ def summarize_structure_geometry(
             for d_val, ai, si in contact_cands[:4]
         ]
 
-        # Intra-adsorbate bonds and tilt angles relative to +z surface normal (up to 6 within 2.1 A)
-        intra_cands: list[tuple[float, int, int, float]] = []
-        m_ads = len(ads_sorted)
-        for p_i in range(m_ads):
-            ia = ads_sorted[p_i]
-            for p_j in range(p_i + 1, m_ads):
-                ib = ads_sorted[p_j]
-                vec = minimum_image_vector(pos[ia], pos[ib], cell)
-                dist_ab = float(np.linalg.norm(vec))
-                if 0.2 <= dist_ab <= 2.1:
-                    low_i, high_i = (ia, ib) if pos[ib, 2] >= pos[ia, 2] else (ib, ia)
-                    v_up = minimum_image_vector(pos[low_i], pos[high_i], cell)
-                    cos_z = max(-1.0, min(1.0, float(v_up[2] / dist_ab)))
-                    tilt_deg = float(math.degrees(math.acos(cos_z)))
-                    intra_cands.append((dist_ab, low_i, high_i, tilt_deg))
-        intra_cands.sort(key=lambda t: t[0])
-        out["adsorbate_internal_bonds"] = [
-            {
-                "pair": f"{atom_label(i0, symbols[i0])}-{atom_label(i1, symbols[i1])}",
-                "indices": [int(i0), int(i1)],
-                "distance_A": round(d_ab, 3),
-                "tilt_from_z_deg": round(t_deg, 2),
-            }
-            for d_ab, i0, i1, t_deg in intra_cands[:6]
-        ]
+        # Intra-adsorbate bonds sorted by shortest distance; compute MIC tilt only for the top 6
+        raw_intra: list[tuple[float, int, int]] = []
+        for (i_loc, j_loc), dist_ab in intra_pairs.items():
+            if i_loc in keep_set_loc and j_loc in keep_set_loc:
+                ia = ads_cand_sorted[i_loc]
+                ib = ads_cand_sorted[j_loc]
+                low_i, high_i = (ia, ib) if pos[ib, 2] >= pos[ia, 2] else (ib, ia)
+                raw_intra.append((dist_ab, low_i, high_i))
+        raw_intra.sort(key=lambda t: t[0])
+        top_intra = raw_intra[:6]
+        if top_intra:
+            dvs = np.array([pos[hi] - pos[lo] for _d, lo, hi in top_intra], dtype=np.float64)
+            if pbc_ctx is not None:
+                from atmos_studio.core.pbc import mic
+
+                dvs = mic(dvs, pbc_ctx[0], (True, True, True))
+            out["adsorbate_internal_bonds"] = [
+                {
+                    "pair": f"{atom_label(i0, symbols[i0])}-{atom_label(i1, symbols[i1])}",
+                    "indices": [int(i0), int(i1)],
+                    "distance_A": round(d_ab, 3),
+                    "tilt_from_z_deg": round(
+                        float(math.degrees(math.acos(max(-1.0, min(1.0, float(dvs[idx, 2] / d_ab)))))),
+                        2,
+                    ),
+                }
+                for idx, (d_ab, i0, i1) in enumerate(top_intra)
+            ]
+        else:
+            out["adsorbate_internal_bonds"] = []
     return out
 
 

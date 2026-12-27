@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import time
+from typing import Any
 import unittest
 
 from atmos_studio.cli import build_parser
@@ -80,14 +81,16 @@ class TestQtGui(unittest.TestCase):
         preview_calls: list[dict] = []
         win._preview_worker.request = lambda payload: preview_calls.append(dict(payload))  # type: ignore[method-assign]
         win.entry_blender.setText(str(cu_cif))  # existing file satisfies Blender check in mock preview test
+        win.chk_auto_preview.setChecked(True)
 
         try:
             win.show()
             self.app.processEvents()
 
-            # 1. Welcome screen has zero quick-start pills + Built-in Examples menu (6 curated) + live OpenGL 4-atom emblem
+            # 1. Welcome screen has zero quick-start sample pills + 3 scratch pills + Built-in Examples menu (6 curated) + live OpenGL 4-atom emblem
             self.assertIs(win.canvas_stack.currentWidget(), win.welcome_widget)
             self.assertEqual(len(win.welcome_widget.sample_buttons), 0)
+            self.assertEqual(len(win.welcome_widget.scratch_buttons), 3)
             self.assertEqual(len(win._example_actions), 6)
             self.assertEqual(
                 [a.text() for a in list(win._example_actions.values())[:3]],
@@ -112,14 +115,15 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(len(win._structure_cache["symbols"]), 108)
             self.assertGreater(len(preview_calls), 0)
 
-            # 3. Switch the 4 inspector lenses through legacy aliases + graceful examples fallback;
+            # 3. Switch inspector pages (View | Layer 1..4) through legacy aliases + graceful examples fallback;
             #    the agent alias opens the independent Agent panel and keeps the current lens.
-            self.assertEqual(win.tabs.count(), 4)
-            self.assertEqual(win.tabs.tabText(3), "Studio")
+            self.assertEqual(win.tabs.count(), 5)
+            self.assertEqual(win.tabs.tabText(0), "View")
+            self.assertEqual(win.tabs.tabText(1), "Layer 1")
             for tab_name, expected_idx in (
-                ("select", 2),
-                ("scene", 3),
-                ("render", 3),
+                ("select", 0),
+                ("scene", 0),
+                ("render", 1),
                 ("structure", 1),
                 ("examples", 0),
                 ("view", 0),
@@ -201,7 +205,8 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(parsed.backend, "qt")
 
             # 8. Zero widget clipping inside right inspector & top unified bar at 1024x768 and 1440x900 across all 3 ui_scale presets
-            win.switch_tab("studio")
+            win.reveal_module("studio_render", section=win.sec_render_export)
+            win.sec_render_export.set_expanded(True, animate=False)
             self.app.processEvents()
             for ui_scale in (0.90, 1.00, 1.15):
                 win._apply_ui_scale(ui_scale, persist=False)
@@ -307,28 +312,16 @@ class TestQtGui(unittest.TestCase):
         preview_calls: list[dict] = []
         win._preview_worker.request = lambda payload: preview_calls.append(dict(payload))  # type: ignore[method-assign]
         win.entry_blender.setText(str(cu_cif))
+        win.chk_auto_preview.setChecked(True)
 
         try:
             win.open_path(str(cu_cif))
             ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
             self.assertTrue(ok)
-            win.switch_tab("select")
-            win._on_gl_atom_clicked(0, False)
-            self.assertEqual(win._selected_atoms, {0})
-
-            before_cnt = len(preview_calls)
-            win.btn_set_light.click()
+            win.apply_ai_actions([{"action": "set_light_source", "indices": [0], "power": 1.8, "halo": 1.6}])
             self.app.processEvents()
-            self.assertEqual(win._selected_atoms, set())
             self.assertEqual(win._light_atom_indices, {0})
-            self.assertEqual(len(win._structure_cache.get("light_sources", [])), 1)
-            self.assertEqual(win._structure_cache["light_sources"][0]["index"], 0)
             self.assertEqual(len(win._vp_scene.light_sources), 1)
-            self.assertGreater(len(preview_calls), before_cnt)
-
-            win.slider_light_power.setValue(180)
-            win.slider_light_halo.setValue(160)
-            self.app.processEvents()
             ls0 = win._vp_scene.light_sources[0]
             self.assertAlmostEqual(ls0["intensity"], 1.8, places=2)
             self.assertAlmostEqual(ls0["halo"], 1.6, places=2)
@@ -347,10 +340,16 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(out.getpixel((0, 0)), (0, 0, 0, 0))
             self.assertGreater(int(arr[:, :, 3].max()), 20)
 
-            win.btn_clear_lights.click()
+            win.apply_ai_actions([{"action": "set_light_source", "clear": True}])
             self.app.processEvents()
             self.assertEqual(win._light_atom_indices, set())
-            self.assertNotIn("light_sources", win._structure_cache)
+
+            win._on_gl_atom_clicked(0, False)
+            self.app.processEvents()
+            win.atom_popover.btn_glow.click()
+            self.app.processEvents()
+            self.assertIn(0, win._light_atom_indices)
+            self.assertEqual(len(win._vp_scene.light_sources), 1)
         finally:
             win.close()
             self.app.processEvents()
@@ -441,6 +440,7 @@ class TestQtGui(unittest.TestCase):
         preview_calls: list[dict] = []
         win._preview_worker.request = lambda payload: preview_calls.append(dict(payload))  # type: ignore[method-assign]
         win.entry_blender.setText(str(cu_cif))
+        win.chk_auto_preview.setChecked(True)
 
         class _HwndSpy(QObject):
             def __init__(self, parent: QObject) -> None:
@@ -464,10 +464,13 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(ok)
             self.app.processEvents()
 
-            if sys.platform == "win32":
+            from atmos_studio.qt_gui.gl_viewport import is_headless_qpa
+
+            if sys.platform == "win32" and not is_headless_qpa():
                 self.assertEqual(int(win.winId()), hwnd_before)
                 self.assertEqual(spy.bad_events, [])
-            self.assertEqual(len(win._vp_scene._base_sprites), 0)
+            if not win.viewport._use_software_fallback():
+                self.assertEqual(len(win._vp_scene._base_sprites), 0)
 
             # Fast-path scale drag: updates radii live without intermediate Undo pushes
             r0 = float(win._vp_scene.radii[0])
@@ -487,11 +490,7 @@ class TestQtGui(unittest.TestCase):
             # Live slider edits immediately clear settled Blender preview
             win.viewport.set_blender_preview(Image.new("RGBA", (64, 64), (10, 20, 30, 255)))
             self.assertTrue(win.viewport.has_blender_preview())
-            win._on_gl_atom_clicked(0, False)
-            win.btn_set_light.click()
-            self.app.processEvents()
-            win.viewport.set_blender_preview(Image.new("RGBA", (64, 64), (10, 20, 30, 255)))
-            win.slider_light_power.setValue(175)
+            win.slider_scale.setValue(120)
             self.app.processEvents()
             self.assertFalse(win.viewport.has_blender_preview())
         finally:
@@ -1288,13 +1287,18 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(ok)
             assert win._structure_cache is not None and win._vp_scene is not None
 
-            # 1. Virtualized _AtomListView + dynamic Element Chips + Expand Shell
-            self.assertEqual(win.atom_list.count(), len(win._structure_cache["symbols"]))
+            # 1. Virtualized DataDrawer AtomsTableModel + dynamic Element Chips + Expand Shell
+            win.data_drawer.set_expanded(True)
+            self.assertTrue(
+                _process_until(self.app, lambda: win.data_drawer.atoms_model.rowCount() == len(win._structure_cache["symbols"]))
+            )
             self.assertGreaterEqual(len(win._elem_chip_buttons), 2)
             win._on_element_chip_clicked("C", additive=False)
             self.app.processEvents()
             self.assertEqual(win._selected_atoms, {100})
-            self.assertEqual(win.atom_list.selected_rows(), {100})
+            self.assertTrue(_process_until(self.app, lambda: set(win.data_drawer.table_selected_atoms()) == {100}))
+            win.data_drawer.set_expanded(False)
+            self.app.processEvents()
             win.spin_shell_cutoff.setValue(2.5)
             win._on_expand_shell()
             self.app.processEvents()
@@ -1659,8 +1663,9 @@ class TestQtGui(unittest.TestCase):
             enable_welcome_cycles=False,
         )
         try:
-            self.assertEqual(win.tabs.count(), 4)
-            self.assertEqual(win.tabs.tabText(3), "Studio")
+            self.assertEqual(win.tabs.count(), 5)
+            self.assertEqual(win.tabs.tabText(0), "View")
+            self.assertEqual(win.tabs.tabText(1), "Layer 1")
             self.assertEqual(win._examples_tab_idx, -1)
             self.assertEqual(len(win._example_actions), 6)
             self.assertTrue(hasattr(win, "btn_settings"))
@@ -1670,9 +1675,9 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.tabs.currentIndex(), 0)
             win.set_examples_tab_visible(False)
             self.app.processEvents()
-            self.assertEqual(win.tabs.count(), 4)
+            self.assertEqual(win.tabs.count(), 5)
             win.set_examples_tab_visible(True)
-            self.assertEqual(win.tabs.count(), 4)
+            self.assertEqual(win.tabs.count(), 5)
 
             # Settings apply + session round-trip (including ui_scale, show_fps_overlay, and legacy show_examples_tab)
             custom_cfg = {
@@ -1905,15 +1910,15 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Deduplicated surfaces & 4-lens index preservation (Agent is an independent panel)
-            self.assertEqual(win.tabs.count(), 4)
-            self.assertEqual(win.tabs.tabText(0), "Display")
-            self.assertEqual(win.tabs.tabText(1), "Structure")
-            self.assertEqual(win.tabs.tabText(2), "Analyze")
-            self.assertEqual(win.tabs.tabText(3), "Studio")
+            # 1. Deduplicated surfaces & View | Layer 1..4 | + preservation (Agent is an owned floating window)
+            self.assertEqual(win.tabs.count(), 5)
+            self.assertEqual(
+                [win.tabs.tabText(i) for i in range(win.tabs.count())],
+                ["View", "Layer 1", "Layer 2", "Layer 3", "Layer 4"],
+            )
             self.assertEqual(
                 [lbl for _i, lbl, _t in win.top_mode_bar._all_items],
-                ["Display", "Structure", "Analyze", "Studio"],
+                ["View", "Layer 1", "+"],
             )
             for dead_attr in ("btn_recent", "btn_fit", "btn_save_view", "btn_shortcuts", "btn_log", "btn_save_pack", "btn_top_side", "btn_batch", "btn_blender", "btn_folder"):
                 self.assertFalse(hasattr(win, dead_attr), f"Duplicate widget {dead_attr} should be removed")
@@ -1960,15 +1965,15 @@ class TestQtGui(unittest.TestCase):
             win.key_light_hemisphere.reset_requested.emit()
             self.assertIsNone(win._key_light_azimuth)
 
-            # 4. Context-aware selection_strip vs Selection tab & mutual exclusion with review_strip (B2, B3, B4, B5, B16, D10)
+            # 4. Context-aware selection_strip vs inspector visibility & mutual exclusion with review_strip
             win.switch_tab("view")
             win._on_gl_atom_clicked(0, False)
             win._on_gl_atom_clicked(1, True)
             self.app.processEvents()
             self.assertFalse(win.selection_strip.isHidden())
-            win.switch_tab("select")
+            win.switch_tab("layer_1")
             self.app.processEvents()
-            self.assertTrue(win.selection_strip.isHidden())
+            self.assertFalse(win.selection_strip.isHidden())
             win.toggle_inspector(False)
             self.app.processEvents()
             self.assertFalse(win.selection_strip.isHidden())
@@ -2114,15 +2119,16 @@ class TestQtGui(unittest.TestCase):
                 win._res_w = 1400
                 win._res_h = 1200
                 win.spin_samples.setValue(64)
+                win.chk_auto_preview.setChecked(True)
                 preview_calls.clear()
                 win._rebuild_viewport(reset_camera=True, trigger_preview=True)
                 self.app.processEvents()
 
-                # 2. Auto-preview resolution=[800, 686], samples=6 (default Medium viewport quality), _on_preview_done, stale seq discard, drag coalescing, geom_key vs scene_key
+                # 2. Auto-preview resolution=[800, 686], samples=8 (default Medium viewport quality, >=8 spp floor), _on_preview_done, stale seq discard, drag coalescing, geom_key vs scene_key
                 self.assertEqual(len(preview_calls), 1)
                 req1 = preview_calls[0]
                 self.assertEqual(req1["resolution"], [800, 686])
-                self.assertEqual(req1["samples"], 6)
+                self.assertEqual(req1["samples"], 8)
                 seq1 = int(req1["seq"])
 
                 win._on_preview_done(seq1, str(fake_png))
@@ -2267,14 +2273,16 @@ class TestQtGui(unittest.TestCase):
                 win.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier))
                 self.assertGreater(float(np.linalg.norm(win._vp_scene.target - t_before)), 0.1)
 
-                # 6. 1-based atom_list labels, slider_opacity -> "50%", lbl_measurement on chip click,
+                # 6. Data Drawer Atoms table rows, slider_opacity -> "50%", lbl_measurement on chip click,
                 # AI z_range selection, Key_Escape clear, _recent_files session round-trip
-                labels = [str(win.atom_list.model().index(i, 0).data()) for i in range(win.atom_list.count())]
-                self.assertEqual(len(labels), 4)
-                self.assertIn("C1", labels[0])
-                self.assertIn("H2", labels[1])
-                self.assertIn("H3", labels[2])
-                self.assertIn("O4", labels[3])
+                win.data_drawer.set_expanded(True)
+                self.assertTrue(_process_until(self.app, lambda: win.data_drawer.atoms_model.rowCount() == 4))
+                model = win.data_drawer.atoms_model
+                elem_col = model.column_index("elem")
+                elems = [str(model.index(i, elem_col).data()) for i in range(model.rowCount())]
+                self.assertEqual(elems, ["C", "H", "H", "O"])
+                win.data_drawer.set_expanded(False)
+                self.app.processEvents()
 
                 win._on_element_chip_clicked("H", additive=False)
                 self.app.processEvents()
@@ -3371,14 +3379,13 @@ class TestQtGui(unittest.TestCase):
                     self.assertGreaterEqual(ctrl.width(), ctrl.sizeHint().width() - 1)
                     self.assertGreaterEqual(ctrl.height(), ctrl.sizeHint().height() - 1)
 
-            # Frame step fast-path: 0 rebuilds, 1 _sync_selection_and_alphas per frame, 0 chip recreations, 0 atom_list resets while hidden
+            # Frame step fast-path: 0 rebuilds, 1 _sync_selection_and_alphas per frame, 0 chip recreations
             win.tabs.setCurrentIndex(0)
             self.app.processEvents()
             with (
                 patch.object(win, "_rebuild_viewport", wraps=win._rebuild_viewport) as spy_rb,
                 patch.object(win, "_sync_selection_and_alphas", wraps=win._sync_selection_and_alphas) as spy_sync,
                 patch.object(win, "_refresh_element_chips", wraps=win._refresh_element_chips) as spy_chips,
-                patch.object(win.atom_list, "set_atoms", wraps=win.atom_list.set_atoms) as spy_list,
             ):
                 win.slider_frame.setValue(1)
                 win.slider_frame.setValue(2)
@@ -3386,12 +3393,9 @@ class TestQtGui(unittest.TestCase):
                 self.assertEqual(spy_rb.call_count, 0)
                 self.assertEqual(spy_sync.call_count, 2)
                 self.assertEqual(spy_chips.call_count, 0)
-                self.assertEqual(spy_list.call_count, 0)
 
-                # Entering the Analyze lens refreshes atom_list for current frame
                 win.tabs.setCurrentIndex(win.tab_index("analyze"))
                 self.app.processEvents()
-                self.assertEqual(spy_list.call_count, 1)
 
             # Test Auto / Fixed / Dynamic on >3,000-atom trajectory
             n_big = 3050
@@ -3704,40 +3708,6 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(len(win2._vp_scene.bond_i), 1)
             self.assertFalse(win2._traj_bonds_stale)
 
-            # n > 40 middle-atom movement refreshes Select tab atom_list accurately
-            n_mid = 50
-            pos_a = [[float(i * 3.0), 0.0, 0.0] for i in range(n_mid)]
-            pos_b = [list(xyz) for xyz in pos_a]
-            pos_b[35] = [35.0 * 3.0, 4.5, 9.0]
-            mf0 = {"symbols": ["Cu"] * n_mid, "positions": pos_a, "has_cell": False}
-            mf1 = {"symbols": ["Cu"] * n_mid, "positions": pos_b, "has_cell": False}
-            win2.entry_input.setText("mid_atom_traj.xyz")
-            win2._on_inspect_done(win2._inspect_seq, "mid_atom_traj.xyz", "Cu50 traj", [mf0, mf1], "")
-            analyze_idx = win2.tab_index("analyze")
-            win2.tabs.setCurrentIndex(analyze_idx)
-            self.app.processEvents()
-            row0_vals = [str(win2.atom_list.model().index(35, c).data()) for c in range(4)]
-            self.assertEqual(row0_vals[0], "Cu36")
-            self.assertEqual(row0_vals[2], "0.00")
-            self.assertEqual(row0_vals[3], "0.00")
-
-            win2.tabs.setCurrentIndex(0)
-            self.app.processEvents()
-            win2.slider_frame.setValue(1)
-            win2.tabs.setCurrentIndex(analyze_idx)
-            self.app.processEvents()
-            row1_vals = [str(win2.atom_list.model().index(35, c).data()) for c in range(4)]
-            self.assertEqual(row1_vals[0], "Cu36")
-            self.assertEqual(row1_vals[2], "4.50")
-            self.assertEqual(row1_vals[3], "9.00")
-
-            # Switching away and back without frame change does not redundantly reset atom_list
-            with patch.object(win2.atom_list, "set_atoms", wraps=win2.atom_list.set_atoms) as spy_atoms:
-                win2.tabs.setCurrentIndex(0)
-                win2.tabs.setCurrentIndex(analyze_idx)
-                self.app.processEvents()
-                self.assertEqual(spy_atoms.call_count, 0)
-
             # _commit_pending_traj_rebond bumps _struct_edit_seq & resets _written_struct_version on dashed_bonds change
             win2.chk_hbonds.setChecked(True)
             hf0 = {
@@ -3967,7 +3937,6 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
 
         # Verify QSettings directly (IniFormat + temp dir isolation) and across a fresh window instance
-        from PySide6.QtCore import QSettings
         from atmos_studio.qt_gui.state_history import _studio_qsettings
 
         qs = _studio_qsettings()
@@ -4024,14 +3993,14 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            self.assertEqual(win.tabs.count(), 4)
+            self.assertEqual(win.tabs.count(), 5)
             self.assertEqual(
-                [win.tabs.tabText(i) for i in range(4)],
-                ["Display", "Structure", "Analyze", "Studio"],
+                [win.tabs.tabText(i) for i in range(5)],
+                ["View", "Layer 1", "Layer 2", "Layer 3", "Layer 4"],
             )
             self.assertEqual(
                 [lbl for _i, lbl, _t in win.top_mode_bar._all_items],
-                ["Display", "Structure", "Analyze", "Studio"],
+                ["View", "Layer 1", "+"],
             )
             self.assertEqual(len(win._example_actions), 6)
             self.assertEqual(len(win.welcome_widget.sample_buttons), 0)
@@ -4050,22 +4019,21 @@ class TestQtGui(unittest.TestCase):
                 win.sec_isosurfaces,
                 win.sec_bokeh,
                 win.sec_per_atom,
-                win.sec_atom_lights,
             )
             self.assertIs(win.advanced_drawer, win.sec_slicing.body)
             for sec in sections:
                 self.assertFalse(sec.is_expanded())
                 self.assertFalse(sec.body.isVisible())
-            # Boundary starts collapsed in View core; Topology Rules starts open inside its module
+            # Boundary starts collapsed in View core; Topology Rules starts open inside its card
             self.assertFalse(win.sec_supercell.is_expanded())
             self.assertTrue(win.sec_topology.is_expanded())
             self.assertTrue(win.view_scroll.isAncestorOf(win.sec_supercell))
-            self.assertTrue(win._module_widgets["topology_polyhedra"].isAncestorOf(win.sec_topology))
-            self.assertTrue(win._module_widgets["volumetric"].isAncestorOf(win.sec_isosurfaces))
-            self.assertTrue(win._module_widgets["appearance_overrides"].isAncestorOf(win.sec_slicing))
+            self.assertTrue(win._tool_cards["topology_bonds"].isAncestorOf(win.sec_topology))
+            self.assertTrue(win._tool_cards["volumetric"].isAncestorOf(win.sec_isosurfaces))
+            self.assertTrue(win._tool_cards["focus_cutaway"].isAncestorOf(win.sec_slicing))
 
             # Toggle accordion open/closed synchronously inside its revealed module
-            win.reveal_module("appearance_overrides")
+            win.reveal_module("focus_cutaway")
             self.app.processEvents()
             win.sec_slicing.set_expanded(True, animate=False)
             self.app.processEvents()
@@ -4096,7 +4064,7 @@ class TestQtGui(unittest.TestCase):
             self.assertIn(win.btn_iso_load, buttons)
             self.assertIn(win.btn_iso_pos_color, buttons)
             self.assertIn(win.btn_iso_neg_color, buttons)
-            win.switch_tab("structure")
+            win.reveal_module("volumetric")
             self.app.processEvents()
             win.sec_isosurfaces.set_expanded(True, animate=False)
             self.app.processEvents()
@@ -4183,17 +4151,15 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(win._inspector_open)
 
-            # Sidebar controls (chk_show_atoms, combo_bonds, btn_sel_clr) must toggle once without re-entrant reopen
-            for tab_idx_ctrl, ctrl in ((0, win.chk_show_atoms), (0, win.combo_bonds), (win.tab_index("analyze"), win.btn_sel_clr)):
+            # Sidebar controls (chk_show_atoms, combo_bonds, btn_sel_clr) retain normal Tab focus (must NOT collapse inspector)
+            for tab_idx_ctrl, ctrl in ((0, win.chk_show_atoms), (0, win.combo_bonds), (0, win.btn_sel_clr)):
                 win.toggle_inspector(True)
                 win.tabs.setCurrentIndex(tab_idx_ctrl)
                 ctrl.setFocus()
                 self.app.processEvents()
                 QTest.keyClick(ctrl, Qt.Key.Key_Tab)
                 self.app.processEvents()
-                self.assertFalse(win._inspector_open, f"Tab from {ctrl.objectName() or type(ctrl).__name__} failed to keep inspector closed")
-                win.toggle_inspector(True)
-                self.app.processEvents()
+                self.assertTrue(win._inspector_open, f"Tab from {ctrl.objectName() or type(ctrl).__name__} unexpectedly toggled inspector")
 
             # Shift+Tab, entry_ai_prompt, and spin_rep_x must NOT toggle inspector
             win.switch_tab("structure")
@@ -4284,8 +4250,9 @@ class TestQtGui(unittest.TestCase):
             first_swatch = ATOM_POPOVER_SWATCHES[0]
             swatches[first_swatch].click()
             self.assertEqual(win._custom_atom_colors.get(0), first_swatch)
-            win.atom_popover.btn_glow.click()
-            self.assertIn(0, win._light_atom_indices)
+            if hasattr(win.atom_popover, "btn_glow"):
+                win.atom_popover.btn_glow.click()
+                self.assertIn(0, win._light_atom_indices)
 
             # Esc / _clear_selection dismisses popover
             win._clear_selection()
@@ -4328,7 +4295,6 @@ class TestQtGui(unittest.TestCase):
                 win.sec_topology,
                 win.sec_bokeh,
                 win.sec_per_atom,
-                win.sec_atom_lights,
             ):
                 sec.set_expanded(True, animate=False)
             # Offscreen QPA on Windows uses a 2x-wider fallback bitmap font; enforce pixel-exact scroll bounds whenever real system fonts are active.
@@ -4539,7 +4505,7 @@ class TestQtGui(unittest.TestCase):
             finally:
                 win._reposition_canvas_overlays = orig_reposition  # type: ignore[method-assign]
 
-            # 2. Tab toggles inspector on viewport and all target non-text sidebar controls
+            # 2. Tab toggles inspector ONLY on viewport/welcome canvas; sidebar controls retain normal Tab focus
             win.viewport.setFocus()
             self.app.processEvents()
             QTest.keyClick(win.viewport, Qt.Key.Key_Tab)
@@ -4553,8 +4519,7 @@ class TestQtGui(unittest.TestCase):
                 (0, win.chk_show_atoms),
                 (0, win.combo_bonds),
                 (0, win.slider_scale),
-                (win.tab_index("analyze"), win.btn_sel_clr),
-                (win.tab_index("analyze"), win.atom_list),
+                (0, win.btn_sel_clr),
                 (win.tab_index("studio"), win.combo_backdrop),
             ):
                 win.toggle_inspector(True)
@@ -4563,9 +4528,9 @@ class TestQtGui(unittest.TestCase):
                 self.app.processEvents()
                 QTest.keyClick(ctrl, Qt.Key.Key_Tab)
                 self.app.processEvents()
-                self.assertFalse(
+                self.assertTrue(
                     win._inspector_open,
-                    f"Tab from {ctrl.objectName() or type(ctrl).__name__} failed to collapse inspector",
+                    f"Tab from {ctrl.objectName() or type(ctrl).__name__} unexpectedly collapsed inspector",
                 )
             win.toggle_inspector(True)
             self.app.processEvents()
@@ -4589,9 +4554,11 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(win.is_agent_panel_open())
             win.toggle_agent_panel(False)
             self.app.processEvents()
+            win.activateWindow()
+            self.app.processEvents()
             self.assertTrue(win._inspector_open)
 
-            win.switch_tab("structure")
+            win.switch_tab("view")
             win.sec_supercell.set_expanded(True, animate=False)
             win.spin_rep_x.setFocus()
             self.app.processEvents()
@@ -4603,6 +4570,7 @@ class TestQtGui(unittest.TestCase):
             editable_combo.setEditable(True)
             editable_combo.addItems(["a", "b"])
             editable_combo.show()
+            editable_combo.raise_()
             editable_combo.setFocus()
             self.app.processEvents()
             self.assertTrue(win._focus_is_text_input())
@@ -4636,24 +4604,27 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
 
             # 4. Qt hide_helper() focus relocation must NEVER collapse Right Inspector:
-            #    (a) Focusing chk_show_atoms and switching TopModeBar to "Studio"
-            win.switch_tab("display")
+            #    (a) Focusing chk_show_atoms and switching TopModeBar to "Layer 1"
+            win.switch_tab("view")
             self.app.processEvents()
             QTest.mouseClick(win.chk_show_atoms, Qt.MouseButton.LeftButton)
             self.app.processEvents()
             segs = {lbl: rect for _, lbl, _, rect in win.top_mode_bar._segment_rects()}
-            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["Studio"].center().toPoint())
+            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["Layer 1"].center().toPoint())
             self.app.processEvents()
-            self.assertEqual(win.tabs.currentIndex(), win.tab_index("studio"))
+            self.assertEqual(win.tabs.currentIndex(), win.tab_index("layer_1"))
             self.assertTrue(win._inspector_open)
 
-            #    (b) Focusing btn_sel_clr and switching TopModeBar to "Display"
-            win.tabs.setCurrentIndex(win.tab_index("analyze"))
+            #    (b) Focusing btn_sel_clr on View and switching TopModeBar to "Layer 1" then "View"
+            win.switch_tab("view")
             self.app.processEvents()
             QTest.mouseClick(win.btn_sel_clr, Qt.MouseButton.LeftButton)
             self.app.processEvents()
             segs = {lbl: rect for _, lbl, _, rect in win.top_mode_bar._segment_rects()}
-            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["Display"].center().toPoint())
+            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["Layer 1"].center().toPoint())
+            self.app.processEvents()
+            segs = {lbl: rect for _, lbl, _, rect in win.top_mode_bar._segment_rects()}
+            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["View"].center().toPoint())
             self.app.processEvents()
             self.assertEqual(win.tabs.currentIndex(), 0)
             self.assertTrue(win._inspector_open)
@@ -4888,6 +4859,7 @@ class TestQtGui(unittest.TestCase):
                 nonlocal released_count
                 released_count += 1
 
+            win.chk_auto_preview.setChecked(True)
             win.slider_dof_blur.sliderReleased.connect(_inc_rel)
             before_dof = len(preview_calls)
             v_start, v_mid, v_end = _drag_slider(win.slider_dof_blur, 0.25, 0.60, 0.80)
@@ -4904,30 +4876,6 @@ class TestQtGui(unittest.TestCase):
             self.assertLess(f_mid, f_end)
             self.assertFalse(win.slider_dof_focus.isSliderDown())
             self.assertGreater(len(preview_calls), before_focus)
-
-            # 5. Atom Light Power + Halo sliders never drop Cycles preview permanently
-            self.assertIsInstance(win.slider_light_power, HairlineSlider)
-            self.assertIsInstance(win.slider_light_halo, HairlineSlider)
-            win._on_gl_atom_clicked(0, False)
-            win.btn_set_light.click()
-            self.app.processEvents()
-            before_pow = len(preview_calls)
-            p0, p1, p2 = _drag_slider(win.slider_light_power, 0.25, 0.55, 0.75)
-            self.assertLess(p0, p1)
-            self.assertLess(p1, p2)
-            self.assertFalse(win.slider_light_power.isSliderDown())
-            self.assertGreater(len(preview_calls), before_pow)
-
-            # While Cycles preview is in-flight (_raw_preview_pil is None), adjusting Halo must NOT bump _preview_seq
-            win._raw_preview_pil = None
-            win.viewport.clear_blender_preview()
-            seq_before_halo = win._preview_seq
-            before_halo_rel = len(preview_calls)
-            h0, h1, h2 = _drag_slider(win.slider_light_halo, 0.20, 0.50, 0.80)
-            self.assertLess(h0, h1)
-            self.assertLess(h1, h2)
-            self.assertEqual(win._preview_seq, seq_before_halo + 1)  # bumped ONLY by _request_blender_preview on release
-            self.assertGreater(len(preview_calls), before_halo_rel)
 
             # 6. Selection Outline stays ON by default across built-in example presets & smooth transitions
             from atmos_studio.qt_gui.ui_builders import _DEV_SAMPLE_PRESETS
@@ -5295,12 +5243,16 @@ class TestQtGui(unittest.TestCase):
             self.assertIn(PALETTE["hover_band"], qss)
             self.assertIn('font-family: "Segoe UI"', qss)
 
-            # 2b. Appearance tab places Finish below Overlays
+            # 2b. View tab places Finish between Atom Style and Overlays
             win.tabs.setCurrentIndex(0)
             self.app.processEvents()
             self.assertGreater(
-                win.combo_texture.mapTo(win, win.combo_texture.rect().topLeft()).y(),
-                win.chk_show_legend.mapTo(win, win.chk_show_legend.rect().bottomLeft()).y(),
+                win.finish_gallery.mapTo(win, win.finish_gallery.rect().topLeft()).y(),
+                win.combo_atom_style.mapTo(win, win.combo_atom_style.rect().bottomLeft()).y(),
+            )
+            self.assertLess(
+                win.finish_gallery.mapTo(win, win.finish_gallery.rect().bottomLeft()).y(),
+                win.chk_show_legend.mapTo(win, win.chk_show_legend.rect().topLeft()).y(),
             )
 
             # 2c. Opacity defaults to 0% and lbl_measurement hint is hidden from sidebar
@@ -5320,6 +5272,7 @@ class TestQtGui(unittest.TestCase):
 
             # 4. Agent panel ACCOUNT layout: Refresh to right of ACCOUNT header; Agent label left of combo; Attach Viewport above status
             win.toggle_agent_panel(True)
+            win.agent_dock.set_compact(False)
             self.app.processEvents()
             self.assertTrue(win.agent_dock.isVisible())
             self.assertGreater(
@@ -5356,45 +5309,6 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(win.agent_dock.isHidden())
 
-            # 5. Excel-like 4-column Cartesian & Fractional coordinate table in Selection tab
-            win.atom_list.set_atoms(
-                ["Pt", "C", "O"],
-                [[0.0, 1.25, 2.0], [2.5, 5.0, 4.0], [2.5, 5.0, 6.0]],
-                cell=[[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 20.0]],
-            )
-            model = win.atom_list.model()
-            self.assertEqual(model.columnCount(), 4)
-            headers = [str(model.headerData(c, Qt.Orientation.Horizontal)) for c in range(4)]
-            self.assertEqual(headers, ["Atom ▾", "X (Å)", "Y (Å)", "Z (Å)"])
-            self.assertEqual(str(model.index(0, 0).data()), "Pt1")
-            self.assertEqual(str(model.index(0, 1).data()), "0.00")
-            self.assertEqual(str(model.index(0, 2).data()), "1.25")
-            self.assertEqual(str(model.index(0, 3).data()), "2.00")
-
-            win.seg_atom_coords.setCurrentText("fractional")
-            self.app.processEvents()
-            frac_headers = [str(model.headerData(c, Qt.Orientation.Horizontal)) for c in range(4)]
-            self.assertEqual(frac_headers, ["Atom ▾", "a", "b", "c"])
-            self.assertEqual(str(model.index(1, 0).data()), "C2")
-            self.assertEqual(str(model.index(1, 1).data()), "0.2500")
-            self.assertEqual(str(model.index(1, 2).data()), "0.5000")
-            self.assertEqual(str(model.index(1, 3).data()), "0.2000")
-
-            # Element filter on Atom ▾ header filters rows while preserving real atom indices
-            win.atom_list.set_element_filter("C")
-            self.assertEqual(win.atom_list.count(), 1)
-            self.assertEqual(str(model.headerData(0, Qt.Orientation.Horizontal)), "C (1) ▾")
-            self.assertEqual(str(model.index(0, 0).data()), "C2")
-            win.atom_list.set_selected_rows({1})
-            self.assertEqual(win.atom_list.selected_rows(), {1})
-            win.atom_list.set_element_filter(None)
-            self.assertEqual(win.atom_list.count(), 3)
-
-            # Non-periodic structure shows dash placeholder in fractional mode
-            win.atom_list.set_atoms(["H", "O"], [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]], cell=None)
-            self.assertEqual(str(model.index(0, 1).data()), "—")
-            win.seg_atom_coords.setCurrentText("cartesian")
-
             # 5b. Invariant I1: switching inspector lenses never changes the viewport pointer tool
             win.set_active_tool("measure")
             for tab_idx in (0, 2, 1, 3):
@@ -5410,8 +5324,8 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(VIEWPORT_QUALITY_PRESETS["Low"]["preview_long_edge"], 720)
             self.assertEqual(VIEWPORT_QUALITY_PRESETS["Medium"]["preview_long_edge"], 800)
             self.assertEqual(VIEWPORT_QUALITY_PRESETS["High"]["preview_long_edge"], 1024)
-            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Low"]["preview_samples"], 2)
-            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Medium"]["preview_samples"], 6)
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Low"]["preview_samples"], 8)
+            self.assertEqual(VIEWPORT_QUALITY_PRESETS["Medium"]["preview_samples"], 8)
             self.assertEqual(VIEWPORT_QUALITY_PRESETS["High"]["preview_samples"], 12)
             self.assertLess(
                 VIEWPORT_QUALITY_PRESETS["Low"]["preview_max_bounces"],
@@ -5489,18 +5403,10 @@ class TestQtGui(unittest.TestCase):
             self.assertFalse(win.btn_copy.isEnabled())
             self.assertTrue(win.scope_banner.isHidden())
 
-            # 2. Selection fade segmented control syncs bidirectionally with backing checkboxes & opacity slider
+            # 2. UX-1: fade controls stay disabled on Welcome before loading a structure
             self.assertEqual(win.seg_fade_mode.currentText(), "off")
             self.assertFalse(win.slider_opacity.isEnabled())
-            win.seg_fade_mode.setCurrentText("unselected")
-            self.app.processEvents()
-            self.assertTrue(win.chk_fade_unselected.isChecked())
-            self.assertFalse(win.chk_fade_selected.isChecked())
-            self.assertTrue(win.slider_opacity.isEnabled())
-            win.chk_fade_unselected.setChecked(False)
-            self.app.processEvents()
-            self.assertEqual(win.seg_fade_mode.currentText(), "off")
-            self.assertFalse(win.slider_opacity.isEnabled())
+            self.assertFalse(win.seg_fade_mode.isEnabled())
 
             # 3. Render & Export lives inside Studio & Render module & hides duplicate Canvas BG combo
             self.assertFalse(hasattr(win, "btn_render_panel_back"))
@@ -5509,7 +5415,7 @@ class TestQtGui(unittest.TestCase):
             win._on_nav_mode_clicked("render")  # legacy alias -> Studio & Render
             self.assertTrue(win.is_module_visible("studio_render"))
             self.assertTrue(win.combo_backdrop.isHidden())
-            studio_box = win._module_widgets["studio_render"]
+            studio_box = win._tool_cards["studio_render"]
             self.assertTrue(studio_box.isAncestorOf(win.btn_studio_render_highres))
             self.assertTrue(studio_box.isAncestorOf(win.spin_key_azimuth))
 
@@ -5534,6 +5440,19 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.sec_isosurfaces.badge_label.text(), "ON")
             self.assertFalse(win.btn_pin_measure.isEnabled())
             self.assertFalse(win.btn_pin_tilt.isEnabled())
+
+            # 6. Once a structure is loaded, selection fade segmented control syncs bidirectionally with opacity slider
+            self.assertTrue(win.seg_fade_mode.isEnabled())
+            self.assertFalse(win.slider_opacity.isEnabled())
+            win.seg_fade_mode.setCurrentText("unselected")
+            self.app.processEvents()
+            self.assertTrue(win.chk_fade_unselected.isChecked())
+            self.assertFalse(win.chk_fade_selected.isChecked())
+            self.assertTrue(win.slider_opacity.isEnabled())
+            win.chk_fade_unselected.setChecked(False)
+            self.app.processEvents()
+            self.assertEqual(win.seg_fade_mode.currentText(), "off")
+            self.assertFalse(win.slider_opacity.isEnabled())
         finally:
             win.close()
             self.app.processEvents()
@@ -5567,7 +5486,7 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None))
             n_base = len(win._structure_cache["symbols"])
 
-            # Mutate per-structure controls + VESTA fractional boundary
+            # Mutate per-structure controls + fractional boundary
             win.chk_cell_vectors.setChecked(True)
             win.chk_z_depth_fade.setChecked(True)
             win.combo_slice_mode.setCurrentText("z")
@@ -5904,15 +5823,14 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Atom Light Source lives in its fine-grained tool card with unchanged attribute names
-            light_card = win._tool_cards["atom_lights"]
-            pipe_mod = win._module_widgets["pipeline_properties"]
-            for w in (win.sec_atom_lights, win.btn_set_light, win.btn_clear_lights, win.slider_light_power):
-                self.assertTrue(light_card.isAncestorOf(w))
-                self.assertFalse(pipe_mod.isAncestorOf(w))
+            # 1. Self-contained studio_render card owns render/lighting controls
+            win.add_layer_tool(0, "studio_render", expand=False)
+            studio_card = win._tool_cards["studio_render"]
+            for w in (win.btn_studio_render_highres, win.spin_key_azimuth):
+                self.assertTrue(studio_card.isAncestorOf(w))
 
-            # 2. Key-based layer page & legacy alias routing
-            self.assertEqual(LENS_KEYS, ("view", "layer_1", "layer_2", "layer_3", "layer_4", "layer_5", "layer_6"))
+            # 2. Key-based layer page & legacy alias routing (MAX_LAYER_TABS = 4)
+            self.assertEqual(LENS_KEYS, ("view", "layer_1", "layer_2", "layer_3", "layer_4"))
             self.assertEqual(TAB_KEYS, LENS_KEYS)
             win.switch_tab("view")
             self.app.processEvents()

@@ -143,9 +143,27 @@ class AnalysisControllerMixin:
         unit_frames = getattr(self, "_unit_trajectory_frames", None)
         if isinstance(unit_frames, FrameStore) and len(unit_frames) > 0:
             return unit_frames
+        unit_store = getattr(unit_frames, "store", None)
+        if (
+            isinstance(unit_store, FrameStore)
+            and not getattr(unit_frames, "pipeline_steps", None)
+            and len(unit_store) > 0
+        ):
+            return unit_store
         if isinstance(unit_frames, (list, tuple)) and len(unit_frames) > 0:
             return unit_frames
+        if unit_frames is not None and not isinstance(unit_frames, (str, bytes)) and len(unit_frames) > 0:
+            return unit_frames
         frames = getattr(self, "_trajectory_frames", None) or []
+        if isinstance(frames, FrameStore) and len(frames) > 0:
+            return frames
+        traj_store = getattr(frames, "store", None)
+        if (
+            isinstance(traj_store, FrameStore)
+            and not getattr(frames, "pipeline_steps", None)
+            and len(traj_store) > 0
+        ):
+            return traj_store
         if frames:
             return frames
         unit = self._analysis_unit_structure()
@@ -186,6 +204,10 @@ class AnalysisControllerMixin:
             return (0,)
         if isinstance(frames, FrameStore):
             return ("store", id(frames), n)
+        lazy_store = getattr(frames, "store", None)
+        if isinstance(lazy_store, FrameStore):
+            steps = getattr(frames, "pipeline_steps", None) or ()
+            return ("lazy_store", id(lazy_store), id(frames), n, len(steps))
         # Fast O(F) key using dict identities + energy scalar presence (no array math)
         e_sig = tuple(_extract_energy(fr) for fr in frames)
         return ("list", id(frames), n, id(frames[0]), id(frames[-1]), e_sig)
@@ -202,7 +224,7 @@ class AnalysisControllerMixin:
         key = self._frames_cache_key(frames)
         summaries_changed = force_summaries or cache is None or cache[0] != key
         if summaries_changed:
-            if isinstance(frames, FrameStore):
+            if isinstance(frames, FrameStore) or hasattr(frames, "all_frame_summaries"):
                 summaries = frames.all_frame_summaries()
             elif n_frames > 0:
                 summaries = [summarize_frame(fr, i) for i, fr in enumerate(frames)]
@@ -258,6 +280,19 @@ class AnalysisControllerMixin:
                 other_tabs.append((idx, session.display_name()))
         panel.set_compare_targets(other_tabs)
         panel.set_context_state(has_structure=unit is not None, n_frames=n_frames, has_neb_energies=has_neb)
+        self._sync_analysis_playhead(cur_idx)
+
+    def _sync_analysis_playhead(self, frame_idx: int | None = None) -> None:
+        """Keep the 2D plot playhead cursor synced with the active 3D trajectory frame."""
+        idx = int(getattr(self, "_trajectory_index", 0)) if frame_idx is None else int(frame_idx)
+        drawer = getattr(self, "data_drawer", None)
+        if drawer is not None:
+            pw = getattr(drawer, "plot_widget", None)
+            if pw is not None and hasattr(pw, "set_playhead_frame"):
+                pw.set_playhead_frame(idx)
+        for pwin in getattr(self, "_plot_windows", ()) or ():
+            if hasattr(pwin, "set_playhead_frame"):
+                pwin.set_playhead_frame(idx)
 
     def _set_analysis_status(self, text: str, *, warn: bool = False) -> None:
         if self.analysis_panel is not None:
@@ -292,6 +327,7 @@ class AnalysisControllerMixin:
         drawer = getattr(self, "data_drawer", None)
         if drawer is not None and hasattr(drawer, "set_plot"):
             drawer.set_plot(spec, open_drawer=(open_drawer and not pop_out))
+        self._sync_analysis_playhead(int(ctx["frame_index"]))
         if pop_out:
             self.open_plot_in_window(spec, reuse_live=True)
 
@@ -320,6 +356,7 @@ class AnalysisControllerMixin:
             live: PlotWindow | None = getattr(self, "_live_plot_window", None)
             if live is not None and live in windows:
                 live.set_plot(target_spec)
+                live.set_playhead_frame(int(getattr(self, "_trajectory_index", 0)))
                 live.setWindowState(
                     (live.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive
                 )
@@ -329,6 +366,7 @@ class AnalysisControllerMixin:
                 return live
 
         win = PlotWindow(target_spec, parent=None)
+        win.set_playhead_frame(int(getattr(self, "_trajectory_index", 0)))
         win.atoms_brushed.connect(lambda atoms, w=win: self._on_plot_atoms_brushed(atoms, spec=w.plot_widget.spec))
         win.frame_clicked.connect(lambda idx, w=win: self._on_detached_frame_activated(idx, spec=w.plot_widget.spec))
         win.export_requested.connect(lambda fmt, w=win: self._export_plot_widget(w.plot_widget, fmt))
@@ -577,7 +615,7 @@ class AnalysisControllerMixin:
                 title=f"RDF g(r) · {pair_lbl}",
                 subtitle=res.summary,
                 x_label="Distance r (Å)",
-                y_label="g(r)" if res.periodic else "Pairs / atom",
+                y_label="g(r)",
                 series=(PlotSeries(label="g(r)", x=res.r, y=res.g_r, color=SERIES_COLORS[0]),),
                 csv_header=("r_A", "g_r", "coord_r"),
                 csv_rows=tuple((f"{rv:.6f}", f"{gv:.6f}", f"{cv:.6f}") for rv, gv, cv in zip(res.r, res.g_r, res.coord_r)),
@@ -586,6 +624,20 @@ class AnalysisControllerMixin:
             self._set_analysis_status(res.summary)
             return res
 
+        frames_all = self._analysis_frames()
+        n_traj = len(frames_all)
+        if n_traj > 1:
+            max_rdf_frames = 64
+            step = max(1, (n_traj + max_rdf_frames - 1) // max_rdf_frames)
+            sampled_frames = [self._snapshot_struct_for_worker(frames_all[i]) for i in range(0, n_traj, step)]
+            return self._run_analysis_task(
+                "RDF",
+                lambda: compute_rdf(frames=sampled_frames, r_max=r_max, n_bins=n_bins, pair=pair or None),
+                _finish,
+                async_run=async_run,
+                work_atoms=len(unit.get("symbols") or ()),
+                work_frames=len(sampled_frames),
+            )
         unit_snap = self._snapshot_struct_for_worker(unit)
         return self._run_analysis_task(
             "RDF",
@@ -922,9 +974,13 @@ class AnalysisControllerMixin:
             self._set_analysis_status(res.summary)
             return res
 
-        frames_snap: Sequence[Mapping[str, Any]] | FrameStore = (
-            frames if isinstance(frames, FrameStore) else [self._snapshot_struct_for_worker(fr) for fr in frames]
-        )
+        lazy_store = getattr(frames, "store", None)
+        if isinstance(frames, FrameStore):
+            frames_snap: Sequence[Mapping[str, Any]] | FrameStore = frames
+        elif isinstance(lazy_store, FrameStore) and not getattr(frames, "pipeline_steps", None):
+            frames_snap = lazy_store
+        else:
+            frames_snap = [self._snapshot_struct_for_worker(fr) for fr in frames]
         return self._run_analysis_task(
             "MSD",
             lambda: compute_msd(

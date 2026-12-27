@@ -393,7 +393,7 @@ class PipelineStackPanel(QFrame):
         self._steps_by_id: dict[str, PipelineStep] = {}
         self._editor_kind: str | None = None
         self._editing_step_id: str | None = None
-        self._show_all_layers: bool = False
+        self._show_all_layers: bool = True
         self._last_refresh_args: tuple[Any, ...] | None = None
 
         lay = QVBoxLayout(self)
@@ -403,15 +403,15 @@ class PipelineStackPanel(QFrame):
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
         hdr.setSpacing(6)
-        self.header = SectionHeader("Modifications", self)
+        self.header = SectionHeader("Pipeline (L1 → L2)", self)
         self.header.setMinimumWidth(0)
-        self.btn_scope_all = QPushButton("This Layer", self)
+        self.btn_scope_all = QPushButton("All Layers", self)
         self.btn_scope_all.setProperty("ghost", "true")
         self.btn_scope_all.setProperty("compact", "true")
         self.btn_scope_all.setCheckable(True)
-        self.btn_scope_all.setChecked(False)
+        self.btn_scope_all.setChecked(True)
         self.btn_scope_all.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_scope_all.setToolTip("Toggle between this Layer's items only and all Layers combined")
+        self.btn_scope_all.setToolTip("Toggle between Stage 1: L1 Edits → Stage 2: L2 Filters across all Layers or this Layer only")
         self.btn_scope_all.toggled.connect(self._on_scope_all_toggled)
         self.btn_scope_all.hide()
         self.lbl_count = QLabel("", self)
@@ -454,7 +454,11 @@ class PipelineStackPanel(QFrame):
         bc_lay.addWidget(self.btn_flatten_layers)
         lay.addWidget(self.base_card)
 
-        # ---- L1 Non-Destructive Structure Edit Layers ----
+        # ---- Stage 1: L1 Structure Edits ----
+        self.lbl_stage_l1 = QLabel("Stage 1 · L1 Edits", self)
+        self.lbl_stage_l1.setObjectName("MutedLabel")
+        self.lbl_stage_l1.hide()
+        lay.addWidget(self.lbl_stage_l1)
         self.edit_rows_host = QWidget(self)
         self.edit_rows_layout = QVBoxLayout(self.edit_rows_host)
         self.edit_rows_layout.setContentsMargins(0, 0, 0, 0)
@@ -529,6 +533,11 @@ class PipelineStackPanel(QFrame):
         self.lbl_empty.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         lay.addWidget(self.lbl_empty)
 
+        # ---- Stage 2: L2 Filters & Computed Properties ----
+        self.lbl_stage_l2 = QLabel("Stage 2 · L2 Filters", self)
+        self.lbl_stage_l2.setObjectName("MutedLabel")
+        self.lbl_stage_l2.hide()
+        lay.addWidget(self.lbl_stage_l2)
         self.rows_host = QWidget(self)
         self.rows_layout = QVBoxLayout(self.rows_host)
         self.rows_layout.setContentsMargins(0, 0, 0, 0)
@@ -897,6 +906,8 @@ class PipelineStackPanel(QFrame):
                 layer_off=op.layer in off_layers,
             )
         self.edit_rows_host.setVisible(bool(ops))
+        self.lbl_stage_l1.setVisible(bool(ops))
+        self.lbl_stage_l2.setVisible(bool(vis_steps))
 
         self._steps_by_id = {s.id: s for s in all_steps}
         keep = {s.id for s in vis_steps}

@@ -38,7 +38,7 @@ class TestLensKeys(unittest.TestCase):
             normalize_tab_key,
         )
 
-        self.assertEqual(LENS_KEYS, ("view", "layer_1", "layer_2", "layer_3", "layer_4", "layer_5", "layer_6"))
+        self.assertEqual(LENS_KEYS, ("view", "layer_1", "layer_2", "layer_3", "layer_4"))
         self.assertEqual(TAB_KEYS, LENS_KEYS)
         self.assertEqual(AGENT_PANEL_KEY, "agent")
         expected = {
@@ -190,20 +190,25 @@ class TestWorkbenchLenses(unittest.TestCase):
             ):
                 self.assertTrue(win.view_scroll.isAncestorOf(w), f"{w.objectName() or type(w).__name__} not in View core")
 
-            # Fine-grained OVITO tool cards own their domain controls (legacy widget names unchanged)
+            # Self-contained 12-card tool cards own their domain controls (legacy widget names unchanged)
             tool_owners = {
+                "cell_constraints": (win.btn_export_structure,),
                 "topology_bonds": (win.sec_topology, win.combo_bond_rules_preset),
                 "volumetric": (win.sec_isosurfaces,),
-                "coordinates": (win.btn_export_structure,),
-                "color_by": (win.combo_color_by, win.combo_z_colormap, win.combo_color_by_scope),
-                "vectors": (win.sec_vectors,),
+                "color_vectors": (win.combo_color_by, win.combo_z_colormap, win.combo_color_by_scope, win.sec_vectors),
                 "annotations_findings": (win.ai_findings_card, win.btn_pin_measure, win.btn_clear_annotations),
-                "cutaway": (win.sec_slicing,),
-                "atom_lights": (win.sec_atom_lights,),
-                "lighting_camera": (win.spin_key_azimuth, win.chk_depth_fog, win.sec_bokeh),
-                "render_export": (win.combo_resolution, win.btn_studio_render_highres, win.chk_auto_preview),
+                "focus_cutaway": (win.sec_slicing,),
+                "studio_render": (
+                    win.spin_key_azimuth,
+                    win.chk_depth_fog,
+                    win.sec_bokeh,
+                    win.combo_resolution,
+                    win.btn_studio_render_highres,
+                    win.chk_auto_preview,
+                ),
             }
             for tool_key, widgets in tool_owners.items():
+                win.add_layer_tool(0, tool_key, expand=False)
                 card = win._tool_cards[tool_key]
                 for w in widgets:
                     self.assertTrue(card.isAncestorOf(w), f"{w.objectName() or type(w).__name__} not in {tool_key} card")
@@ -248,8 +253,8 @@ class TestWorkbenchLenses(unittest.TestCase):
             self.assertEqual(win.active_tab_key(), page_key)  # I5
             self.assertTrue(win.is_tab_active(target))
             self.assertEqual(win.viewport.active_tool, tool)  # I5
-            # Independent floating OS window: never hides or crowds the inspector at any width
-            self.assertIsNone(win.agent_dock.parent())
+            # Owned floating OS window: never hides or crowds the inspector at any width
+            self.assertIs(win.agent_dock.parent(), win)
             self.assertTrue(win._inspector_open)
             self.assertTrue(win.sidebar.isVisible())
 

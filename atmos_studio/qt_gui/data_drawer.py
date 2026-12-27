@@ -49,7 +49,15 @@ from atmos_studio.core.document import (
 from atmos_studio.core.frame_store import FrameSummary
 from atmos_studio.core.semantic_query import compute_coordination_numbers, query_atoms
 from atmos_studio.qt_gui.plot_widget import PlotSpec, ScientificPlotWidget
-from atmos_studio.qt_gui.theme import PALETTE
+from atmos_studio.qt_gui.theme import PALETTE, apply_tabular_nums
+
+_INVALID_INDEX = QModelIndex()
+_DISPLAY_ROLE = int(Qt.ItemDataRole.DisplayRole)
+_ALIGN_ROLE = int(Qt.ItemDataRole.TextAlignmentRole)
+_USER_ROLE = int(Qt.ItemDataRole.UserRole)
+_TOOLTIP_ROLE = int(Qt.ItemDataRole.ToolTipRole)
+_ALIGN_LEFT = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+_ALIGN_RIGHT = int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
 BAR_HEIGHT = 30
 DEFAULT_EXPANDED_HEIGHT = 220
@@ -142,10 +150,13 @@ class AtomsTableModel(QAbstractTableModel):
         self._cn_ready = False
         self._coord_mode = "cart"
         self._columns: list[AtomColumn] = []
+        self._col_fast: list[tuple[bool, list[Any], str, int]] = []
+        self._col_aligns: list[int] = []
         self._filter: np.ndarray | None = None
         self._sort_key: str | None = None
         self._sort_desc = False
         self._visible = np.zeros(0, dtype=np.int64)
+        self._visible_list: list[int] = []
         self._row_of = np.zeros(0, dtype=np.int64)
         self._rebuild_columns()
 
@@ -223,6 +234,8 @@ class AtomsTableModel(QAbstractTableModel):
         self._num["cn"] = out
         self._cn_ready = cn_values is not None
         col = self.column_index("cn")
+        if col >= 0 and col < len(self._col_fast):
+            self._col_fast[col] = (False, out.tolist(), "int", 4)
         if self._sort_key == "cn":
             self._relayout()
         elif col >= 0 and self.rowCount() > 0:
@@ -252,6 +265,18 @@ class AtomsTableModel(QAbstractTableModel):
             cols.append(AtomColumn("shift", "Shift", "text"))
         cols.extend(self._extra_columns)
         self._columns = cols
+        fast: list[tuple[bool, list[Any], str, int]] = []
+        aligns: list[int] = []
+        for col in cols:
+            if col.key in self._text:
+                fast.append((True, self._text[col.key].tolist(), col.kind, col.decimals))
+            elif col.key in self._num:
+                fast.append((False, self._num[col.key].tolist(), col.kind, col.decimals))
+            else:
+                fast.append((col.kind == "text", [], col.kind, col.decimals))
+            aligns.append(_ALIGN_LEFT if col.kind == "text" else _ALIGN_RIGHT)
+        self._col_fast = fast
+        self._col_aligns = aligns
 
     @property
     def columns(self) -> list[AtomColumn]:
@@ -331,6 +356,7 @@ class AtomsTableModel(QAbstractTableModel):
     def _recompute_visible(self) -> None:
         base = self._filter if self._filter is not None else np.arange(self._n, dtype=np.int64)
         self._visible = self._sorted(base)
+        self._visible_list = self._visible.tolist()
         self._row_of = np.full(self._n, -1, dtype=np.int64)
         if self._visible.size:
             self._row_of[self._visible] = np.arange(self._visible.size, dtype=np.int64)
@@ -372,46 +398,52 @@ class AtomsTableModel(QAbstractTableModel):
 
     def delimited_text(self, atom_indices: Sequence[int] | None = None, delimiter: str = ",") -> str:
         """CSV/TSV of ``atom_indices`` (default: visible rows in table order) with a header row."""
-        atoms = self.visible_atom_indices() if atom_indices is None else [int(a) for a in atom_indices]
+        atoms = self._visible_list if atom_indices is None else [int(a) for a in atom_indices]
         header = [c.title for c in self._columns]
         rows = [[self._cell_text(a, c, decimals=_EXPORT_DECIMALS) for c in self._columns] for a in atoms if 0 <= a < self._n]
         return delimited_text(header, rows, delimiter)
 
     # -- Qt model API --
 
-    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # type: ignore[override]
-        return 0 if parent.isValid() else int(self._visible.size)
+    def rowCount(self, parent: QModelIndex = _INVALID_INDEX) -> int:  # type: ignore[override]
+        return 0 if parent.isValid() else len(self._visible_list)
 
-    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:  # type: ignore[override]
+    def columnCount(self, parent: QModelIndex = _INVALID_INDEX) -> int:  # type: ignore[override]
         return 0 if parent.isValid() else len(self._columns)
 
-    def headerData(self, section: int, orientation: Qt.Orientation, role: int = int(Qt.ItemDataRole.DisplayRole)) -> Any:  # type: ignore[override]
+    def headerData(self, section: int, orientation: Qt.Orientation, role: int = _DISPLAY_ROLE) -> Any:  # type: ignore[override]
         if orientation != Qt.Orientation.Horizontal or not 0 <= section < len(self._columns):
             return None
         col = self._columns[section]
-        if role == int(Qt.ItemDataRole.DisplayRole):
+        if role == _DISPLAY_ROLE:
             return col.title
-        if role == int(Qt.ItemDataRole.TextAlignmentRole):
-            align = Qt.AlignmentFlag.AlignLeft if col.kind == "text" else Qt.AlignmentFlag.AlignRight
-            return int(align | Qt.AlignmentFlag.AlignVCenter)
-        if role == int(Qt.ItemDataRole.ToolTipRole) and col.key == "cn" and not self._cn_ready:
+        if role == _ALIGN_ROLE:
+            return self._col_aligns[section]
+        if role == _TOOLTIP_ROLE and col.key == "cn" and not self._cn_ready:
             return "Coordination numbers are computed while the Atoms tab is open"
         return None
 
-    def data(self, index: QModelIndex, role: int = int(Qt.ItemDataRole.DisplayRole)) -> Any:  # type: ignore[override]
+    def data(self, index: QModelIndex, role: int = _DISPLAY_ROLE) -> Any:  # type: ignore[override]
         if not index.isValid():
             return None
         row, c = index.row(), index.column()
-        if not (0 <= row < self._visible.size and 0 <= c < len(self._columns)):
+        vis = self._visible_list
+        if not (0 <= row < len(vis) and 0 <= c < len(self._col_fast)):
             return None
-        col = self._columns[c]
-        atom = int(self._visible[row])
-        if role == int(Qt.ItemDataRole.DisplayRole):
-            return self._cell_text(atom, col)
-        if role == int(Qt.ItemDataRole.TextAlignmentRole):
-            align = Qt.AlignmentFlag.AlignLeft if col.kind == "text" else Qt.AlignmentFlag.AlignRight
-            return int(align | Qt.AlignmentFlag.AlignVCenter)
-        if role == int(Qt.ItemDataRole.UserRole):
+        atom = vis[row]
+        if role == _DISPLAY_ROLE:
+            is_text, arr, kind, dec = self._col_fast[c]
+            if is_text:
+                return str(arr[atom])
+            v = arr[atom]
+            if not math.isfinite(v):
+                return ""
+            if kind == "int":
+                return str(int(round(v)))
+            return f"{v:.{dec}f}"
+        if role == _ALIGN_ROLE:
+            return self._col_aligns[c]
+        if role == _USER_ROLE:
             return atom
         return None
 
@@ -519,10 +551,10 @@ class ProbesTableModel(QAbstractTableModel):
         ]
         return delimited_text(header, body, delimiter)
 
-    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # type: ignore[override]
+    def rowCount(self, parent: QModelIndex = _INVALID_INDEX) -> int:  # type: ignore[override]
         return 0 if parent.isValid() else len(self._rows)
 
-    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:  # type: ignore[override]
+    def columnCount(self, parent: QModelIndex = _INVALID_INDEX) -> int:  # type: ignore[override]
         return 0 if parent.isValid() else len(_PROBE_HEADERS)
 
     def headerData(self, section: int, orientation: Qt.Orientation, role: int = int(Qt.ItemDataRole.DisplayRole)) -> Any:  # type: ignore[override]
@@ -632,6 +664,7 @@ class DrawerTableView(QTableView):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("DataDrawerTable")
+        apply_tabular_nums(self)
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -703,10 +736,10 @@ class FramesTableModel(QAbstractTableModel):
     def summary_at(self, row: int) -> FrameSummary | None:
         return self._rows[row] if 0 <= row < len(self._rows) else None
 
-    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
+    def rowCount(self, parent: QModelIndex = _INVALID_INDEX) -> int:
         return 0 if parent.isValid() else len(self._rows)
 
-    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
+    def columnCount(self, parent: QModelIndex = _INVALID_INDEX) -> int:
         return 0 if parent.isValid() else len(self._HEADERS)
 
     def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole) -> Any:

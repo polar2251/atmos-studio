@@ -510,9 +510,10 @@ class VolumetricAnalysisControllerMixin:
         grids = [self._volumetric_grid_for_path(p) for p in paths]
         combined = combine_volumetric_grids(grids, [float(w) for w in weights])
         out = self._derived_structure_path(_slug(label), suffix=".cube")
+        combined.source_path = str(out)
         try:
             write_volumetric_grid(out, combined)
-            loaded = self._load_volumetric_grid_into_state(str(out), enable_by_default=True)
+            loaded = self._load_volumetric_grid_into_state(str(out), enable_by_default=True, preloaded_grid=combined)
         except Exception:
             try:
                 out.unlink(missing_ok=True)

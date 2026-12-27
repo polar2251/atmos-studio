@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStyle,
     QStyledItemDelegate,
+    QStyleOptionButton,
     QStyleOptionComboBox,
     QStyleOptionSpinBox,
     QStylePainter,
@@ -60,7 +61,7 @@ from PySide6.QtWidgets import (
 
 from atmos_studio.finishes import FINISHES, normalize_finish_key, render_finish_preview
 
-from .theme import PALETTE, normalize_ui_scale
+from .theme import PALETTE, apply_tabular_nums, normalize_ui_scale
 
 DEFAULT_KEY_LIGHT_AZIMUTH = 126.0
 DEFAULT_KEY_LIGHT_ELEVATION = 38.0
@@ -809,6 +810,7 @@ class ClickToEditValueLabel(QLabel):
         self._ui_scale = normalize_ui_scale(scale)
         f = _px_font(self.font(), max(10, round(13 * self._ui_scale)), QFont.Weight.Medium)
         f.setStyleHint(QFont.StyleHint.Monospace)
+        f = apply_tabular_nums(f)
         self.setFont(f)
         self.updateGeometry()
         self.update()
@@ -1176,8 +1178,15 @@ class TopModeBar(QWidget):
         s = self._ui_scale
         base_px = max(10, round(13 * min(1.06, s)))
         fm = QFontMetrics(_px_font(self.font(), base_px, QFont.Weight.DemiBold))
-        pad_seg = round(13 * min(1.02, s))
-        return [(idx, label, tip, float(fm.horizontalAdvance(label) + pad_seg)) for idx, label, tip in vis]
+        pad_seg = round(16 * min(1.02, s))
+        min_action_w = float(round(26 * min(1.02, s)))
+        out: list[tuple[int, str, str, float]] = []
+        for idx, label, tip in vis:
+            w = float(fm.horizontalAdvance(label) + pad_seg)
+            if idx in self._action_ids:
+                w = max(w, min_action_w)
+            out.append((idx, label, tip, w))
+        return out
 
     def _segment_rects(self) -> list[tuple[int, str, str, QRectF]]:
         nat = self._natural_segment_widths()
@@ -1192,14 +1201,14 @@ class TopModeBar(QWidget):
 
         # On narrow windows, fold non-essential tabs into a compact '▾' overflow menu while
         # always keeping the first tab (View), the active tab, and action buttons ('+') visible.
-        if self.width() > 40 and avail < nat_sum * 0.84 and len(nat) > 3:
+        if self.width() > 40 and avail < nat_sum and len(nat) > 3:
             ov_w = float(round(26 * self._ui_scale))
             mandatory_ids = {nat[0][0], self._active_idx, *self._action_ids}
             # Drop non-mandatory tabs from the right until remaining tabs + '▾' fit comfortably
             kept = list(nat)
             while len(kept) > 2:
                 cur_sum = sum(w for _, _, _, w in kept) + (ov_w if overflow else 0.0)
-                if cur_sum <= avail * 1.12:
+                if cur_sum <= avail:
                     break
                 drop_pos = -1
                 for k in range(len(kept) - 1, 0, -1):
@@ -1403,10 +1412,11 @@ class TopModeBar(QWidget):
             p.setBrush(QColor("#27323D"))
             p.drawRoundedRect(QRectF(ax, active_seg.top(), aw, active_seg.height()), 8.0 * s, 8.0 * s)
 
-        nat_sum = sum(w for _, _, _, w in self._natural_segment_widths())
-        ratio = (self.width() - 7.0 * s) / max(1.0, nat_sum) if self.width() > 20 else 1.0
+        shown_ids = {s_idx for s_idx, _, _, _ in segs}
+        shown_nat_sum = sum(w for idx, _lbl, _tip, w in self._natural_segment_widths() if idx in shown_ids)
+        ratio = (self.width() - 7.0 * s) / max(1.0, shown_nat_sum) if self.width() > 20 else 1.0
         base_px = max(10, round(13 * min(1.06, s)))
-        px_sz = base_px if ratio >= 0.90 else (max(10, base_px - 1) if ratio >= 0.78 else (max(10, base_px - 2) if ratio >= 0.68 else max(10, base_px - 3)))
+        px_sz = base_px if ratio >= 0.94 else (max(10, base_px - 1) if ratio >= 0.82 else max(10, base_px - 2))
         f = _px_font(self.font(), px_sz, QFont.Weight.Medium)
         for i, (idx, label, _tip, rect) in enumerate(segs):
             is_action = idx in self._action_ids or idx == self._overflow_id
@@ -1439,7 +1449,7 @@ class TopModeBar(QWidget):
             draw_label = label
             if not is_action:
                 fm = QFontMetrics(f)
-                max_text_w = max(12, int(rect.width() - round(8 * s)))
+                max_text_w = max(12, int(rect.width() - round(6 * s)))
                 if fm.horizontalAdvance(draw_label) > max_text_w:
                     draw_label = fm.elidedText(draw_label, Qt.TextElideMode.ElideRight, max_text_w)
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, draw_label)
@@ -1756,7 +1766,7 @@ class _AngleValueCell(QWidget):
         p.drawText(QRectF(0, 8 * s, self.width(), 17 * s), Qt.AlignmentFlag.AlignCenter, self._title)
 
         if not self._editor.isVisible():
-            f_val = _px_font(self.font(), max(14, round(18 * s)), QFont.Weight.DemiBold)
+            f_val = apply_tabular_nums(_px_font(self.font(), max(14, round(18 * s)), QFont.Weight.DemiBold))
             p.setFont(f_val)
             p.setPen(QColor("#F1F5F9"))
             txt = f"{round(self._value):.0f}°" if abs(self._value - round(self._value)) < 0.05 else f"{self._value:.1f}°"
@@ -2325,7 +2335,7 @@ class DocumentPillButton(QPushButton):
         s = self._ui_scale
         fm_top = QFontMetrics(_px_font(self.font(), max(12, round(15 * min(1.08, s))), QFont.Weight.Medium))
         fm_sub = QFontMetrics(_px_font(self.font(), max(10, round(12 * min(1.08, s))), QFont.Weight.Normal))
-        w_top = fm_top.horizontalAdvance(self._filename) + round(18 * s + self._dirty_dot_space())
+        w_top_clean = fm_top.horizontalAdvance(self._filename) + round(18 * s)
         w_sub = (fm_sub.horizontalAdvance(self._subtitle) + round(26 * s)) if self._subtitle else round(26 * s)
         max_w = round(264 * min(1.08, s))
         min_w = round(92 * min(1.02, s))
@@ -2346,7 +2356,9 @@ class DocumentPillButton(QPushButton):
             used += sp * (n_vis + 2)
             avail = max(min_w, parent.width() - used - 10)
             max_w = min(max_w, avail)
-        return QSize(max(min_w, min(max_w, max(w_top, w_sub))), max(36, round(44 * s)))
+        clean_w = max(min_w, max(w_top_clean, w_sub))
+        wanted_w = clean_w + round(self._dirty_dot_space())
+        return QSize(min(max_w, wanted_w), max(36, round(44 * s)))
 
     def minimumSizeHint(self) -> QSize:
         s = self._ui_scale
@@ -2789,6 +2801,31 @@ class PaletteSwatchPicker(QWidget):
         p.drawPath(clip_path)
 
 
+class _ElidedCollapsibleHeaderButton(QPushButton):
+    """Collapsible header button that elides long titles cleanly without inflating minimumSizeHint."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._badge_reserve_fn: Callable[[], int] | None = None
+
+    def minimumSizeHint(self) -> QSize:
+        sz = super().minimumSizeHint()
+        return QSize(0, sz.height())
+
+    def paintEvent(self, _event: Any) -> None:
+        sp = QStylePainter(self)
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        badge_reserve = self._badge_reserve_fn() if self._badge_reserve_fn is not None else 0
+        avail_w = max(24, int(self.width()) - badge_reserve - 22)
+        plain = self.text().replace("&&", "&")
+        fm = QFontMetrics(self.font())
+        if fm.horizontalAdvance(plain) > avail_w:
+            elided = fm.elidedText(plain, Qt.TextElideMode.ElideRight, avail_w)
+            opt.text = elided.replace("&", "&&")
+        sp.drawControl(QStyle.ControlElement.CE_PushButton, opt)
+
+
 class CollapsibleSection(QFrame):
     """Reusable accordion section with animated height toggle and ``ui_scale`` support."""
 
@@ -2806,7 +2843,7 @@ class CollapsibleSection(QFrame):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(4)
 
-        self.header_btn = QPushButton(self)
+        self.header_btn = _ElidedCollapsibleHeaderButton(self)
         self.header_btn.setObjectName("CollapsibleHeader")
         self.header_btn.setCheckable(True)
         self.header_btn.setChecked(self._expanded)
@@ -2824,6 +2861,9 @@ class CollapsibleSection(QFrame):
         self.badge_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.badge_label.hide()
         hdr_inner.addWidget(self.badge_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.header_btn._badge_reserve_fn = (
+            lambda: (self.badge_label.sizeHint().width() + 8) if self.badge_label.isVisible() else 0
+        )
         root.addWidget(self.header_btn)
 
         self.body = QFrame(self)

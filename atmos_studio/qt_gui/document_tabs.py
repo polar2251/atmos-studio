@@ -12,10 +12,13 @@ Replacing or closing a document with unsaved structure edits asks Save / Discard
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from pathlib import Path
 import sys
+import threading
 from typing import Any
+import uuid
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFontMetrics
@@ -43,12 +46,50 @@ def _win_attr(name: str, default: Any) -> Any:
     return default
 
 
+def _copy_or_keep_frames(frames: Any) -> Any:
+    """Shallow-copy list frame containers; keep lazy FrameStore/sequence containers by reference."""
+    if not frames:
+        return []
+    if isinstance(frames, list):
+        return list(frames)
+    return frames
+
+
+@dataclass
+class AgentSessionState:
+    """Per-tab Studio Agent transcript, chat history, and proposal/director state."""
+
+    session_token: str = field(default_factory=lambda: uuid.uuid4().hex)
+    chat_history: list[tuple[str, str]] = field(default_factory=list)
+    transcript_html: str = ""
+    pending_chat_lines: list[str] = field(default_factory=list)
+    ref_image_path: str = ""
+    proposal_card: dict[str, Any] | None = None
+    guided_queue: list[dict[str, Any]] = field(default_factory=list)
+    guided_choices: list[str] = field(default_factory=list)
+    guided_actions: list[dict[str, Any]] = field(default_factory=list)
+    guided_needs_ai: bool = False
+    director_active: bool = False
+    director_round: int = 0
+    director_goal: str = ""
+    director_applied_total: int = 0
+    director_notes: list[str] = field(default_factory=list)
+    last_est_tokens: int = 0
+    last_failed_prompt: str = ""
+    alt_model_suggestion: str = ""
+    ai_busy: bool = False
+    active_seq: int = 0
+    cancel_event: threading.Event | None = None
+
+
 @dataclass
 class DocumentSession:
     """Everything one tab needs to come back exactly as it was left."""
 
     doc: Document
     history: Any
+    doc_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    agent_state: AgentSessionState = field(default_factory=AgentSessionState)
     title: str = ""  # custom tab title (e.g. a cleaved slab); empty = source file name
     source_text: str = ""
     type_map: str = ""
@@ -57,8 +98,8 @@ class DocumentSession:
     project_style_ref: Any = None
     edit_base_path: str = ""
     edit_base_type_map: str = ""
-    frames: list[dict[str, Any]] = field(default_factory=list)
-    unit_frames: list[dict[str, Any]] = field(default_factory=list)
+    frames: Any = field(default_factory=list)
+    unit_frames: Any = field(default_factory=list)
     frame_index: int = 0
     summary: str = ""
     snapshot: dict[str, Any] | None = None
@@ -68,6 +109,8 @@ class DocumentSession:
     view_file_value: str = ""
     explicit_style: bool = False
     pending_project_path: Path | None = None
+    struct_revision: int = 0
+    scene_state_rev: int = 0
 
     def display_name(self) -> str:
         if self.title:
@@ -297,6 +340,9 @@ class DocumentTabsMixin:
 
     def open_path_checked(self, path: str | Path) -> bool:
         """``open_path`` from a user action: replaces the active document only after the unsaved-edits check."""
+        if getattr(self, "_exporting_animation", False):
+            self._flash_status("Finish or cancel the active animation export first", 2600)
+            return False
         if not self._resolve_unsaved_edits("open another file"):
             return False
         self.open_path(str(path))
@@ -311,8 +357,8 @@ class DocumentTabsMixin:
             doc = self.doc if k == self._active_doc else sessions[k].doc
             if not doc.dirty:
                 continue
-            if k != self._active_doc:
-                self.switch_document(k)
+            if k != self._active_doc and not self.switch_document(k):
+                return False
             if not self._resolve_unsaved_edits("close ATMOS"):
                 return False
         return True
@@ -338,8 +384,8 @@ class DocumentTabsMixin:
             and bool(self._last_loaded_structure_path)
             and self._last_loaded_structure_path == extract_input_path(session.source_text)
         )
-        session.frames = list(self._trajectory_frames or []) if loaded else []
-        session.unit_frames = list(getattr(self, "_unit_trajectory_frames", None) or []) if loaded else []
+        session.frames = _copy_or_keep_frames(self._trajectory_frames) if loaded else []
+        session.unit_frames = _copy_or_keep_frames(getattr(self, "_unit_trajectory_frames", None)) if loaded else []
         session.frame_index = int(self._trajectory_index) if loaded else 0
         session.summary = str(self._structure_summary or "") if loaded else ""
         session.snapshot = self._capture_undo_state() if loaded else None
@@ -348,8 +394,106 @@ class DocumentTabsMixin:
         session.last_edit_clash = int(getattr(self, "_last_edit_clash", 0))
         session.view_file_value = str(getattr(self, "_view_file_value", "") or "")
         session.explicit_style = bool(getattr(self, "_explicit_style_active", False))
+        session.scene_state_rev = int(getattr(self, "_scene_state_rev", 0))
         pend_proj = getattr(self, "_pending_project_restore", None)
         session.pending_project_path = None if loaded else (pend_proj.path if pend_proj is not None else None)
+        self._stash_agent_state(session)
+
+    def _stash_agent_state(self, session: DocumentSession) -> None:
+        st = session.agent_state
+        st.chat_history = list(getattr(self, "_ai_chat_history", []))
+        box = getattr(self, "ai_chat_box", None)
+        if box is not None:
+            st.transcript_html = box.toHtml()
+        st.ref_image_path = str(getattr(self, "_ai_ref_image_path", "") or "")
+        st.proposal_card = copy.deepcopy(getattr(self, "_active_proposal_card", None))
+        st.guided_queue = copy.deepcopy(getattr(self, "_guided_proposals_queue", []))
+        st.guided_choices = list(getattr(self, "_guided_choices_so_far", []))
+        st.guided_actions = copy.deepcopy(getattr(self, "_guided_actions_so_far", []))
+        st.guided_needs_ai = bool(getattr(self, "_guided_needs_ai", False))
+        st.director_active = bool(getattr(self, "_director_active", False))
+        st.director_round = int(getattr(self, "_director_round", 0))
+        st.director_goal = str(getattr(self, "_director_goal", "") or "")
+        st.director_applied_total = int(getattr(self, "_director_applied_total", 0))
+        st.director_notes = list(getattr(self, "_director_notes", []))
+        st.last_est_tokens = int(getattr(self, "_ai_last_est_tokens", 0))
+        st.last_failed_prompt = str(getattr(self, "_last_failed_ai_prompt", "") or "")
+        st.alt_model_suggestion = str(getattr(self, "_ai_alt_model_suggestion", "") or "")
+        st.ai_busy = bool(getattr(self, "_ai_busy", False))
+        st.active_seq = int(getattr(self, "_ai_active_tab_seq", 0) or 0)
+        st.cancel_event = getattr(self, "_ai_cancel_event", None)
+
+    def _restore_agent_state(self, session: DocumentSession) -> None:
+        st = session.agent_state
+        self._ai_chat_history = list(st.chat_history)
+        box = getattr(self, "ai_chat_box", None)
+        if box is not None:
+            if st.transcript_html:
+                box.setHtml(st.transcript_html)
+            elif getattr(self, "_default_ai_chat_html", ""):
+                box.setHtml(self._default_ai_chat_html)
+            else:
+                box.clear()
+            if st.pending_chat_lines:
+                for ln in st.pending_chat_lines:
+                    box.appendPlainText(ln)
+                st.pending_chat_lines.clear()
+                st.transcript_html = box.toHtml()
+        self._ai_ref_image_path = st.ref_image_path
+        ref_frame = getattr(self, "ai_ref_img_frame", None)
+        lbl_ref = getattr(self, "lbl_ai_ref_img", None)
+        if ref_frame is not None and lbl_ref is not None:
+            if st.ref_image_path and Path(st.ref_image_path).is_file():
+                lbl_ref.setText(f"Ref: {Path(st.ref_image_path).name}")
+                lbl_ref.setToolTip(st.ref_image_path)
+                ref_frame.show()
+            else:
+                ref_frame.hide()
+        self._guided_proposals_queue = copy.deepcopy(st.guided_queue)
+        self._guided_choices_so_far = list(st.guided_choices)
+        self._guided_actions_so_far = copy.deepcopy(st.guided_actions)
+        self._guided_needs_ai = bool(st.guided_needs_ai)
+        self._director_active = bool(st.director_active)
+        self._director_round = int(st.director_round)
+        self._director_goal = st.director_goal
+        self._director_applied_total = int(st.director_applied_total)
+        self._director_notes = list(st.director_notes)
+        self._ai_last_est_tokens = int(st.last_est_tokens)
+        lbl_tok = getattr(self, "lbl_ai_token_budget", None)
+        if lbl_tok is not None:
+            lbl_tok.setVisible(st.last_est_tokens > 0)
+        self._last_failed_ai_prompt = st.last_failed_prompt
+        self._ai_alt_model_suggestion = st.alt_model_suggestion
+        self._ai_busy = bool(st.ai_busy)
+        self._ai_active_tab_seq = int(st.active_seq or 0)
+        self._ai_cancel_event = st.cancel_event
+        if hasattr(self, "btn_ai_send"):
+            self.btn_ai_send.setEnabled(not self._ai_busy)
+            self.btn_ai_send.setText(
+                (f"R{self._director_round}..." if self._director_active else "...") if self._ai_busy else "Send"
+            )
+        if hasattr(self, "btn_ai_stop"):
+            self.btn_ai_stop.setVisible(self._ai_busy)
+        if st.proposal_card is not None and hasattr(self, "_show_proposal_card"):
+            self._show_proposal_card(st.proposal_card, step_label="AI Proposal")
+        else:
+            self._active_proposal_card = None
+            prop_card = getattr(self, "ai_proposal_card", None)
+            if prop_card is not None:
+                prop_card.hide()
+            if box is not None:
+                box.setMinimumHeight(165)
+                box.setMaximumHeight(16777215)
+
+    def _cancel_agent_jobs_for_session(self, session: DocumentSession) -> None:
+        bindings = getattr(self, "_ai_job_bindings", None)
+        if not isinstance(bindings, dict):
+            return
+        for info in bindings.values():
+            if info.get("doc_id") == session.doc_id:
+                ev = info.get("cancel_event")
+                if ev is not None:
+                    ev.set()
 
     def _leave_active_document(self) -> None:
         """Drop transient interaction state that belongs to the document being left."""
@@ -365,6 +509,18 @@ class DocumentTabsMixin:
         self._pending_ai_actions_after_inspect = None
         self._pending_dev_preset_actions = None
         self._pending_scan_plot = None
+        self._ai_cancel_event = None
+        self._ai_busy = False
+        self._ai_active_tab_seq = 0
+        self._ai_user_explored_while_busy = False
+        self._ai_guide_proposal_seq = 0
+        self._director_before_snap = None
+        self._pending_ai_user_msg = ""
+        if hasattr(self, "btn_ai_send"):
+            self.btn_ai_send.setEnabled(True)
+            self.btn_ai_send.setText("Send")
+        if hasattr(self, "btn_ai_stop"):
+            self.btn_ai_stop.hide()
         self._bump_preview_seq()
         self._analysis_seq = int(getattr(self, "_analysis_seq", 0)) + 1
         self._analysis_load_gen = int(getattr(self, "_analysis_load_gen", 0)) + 1
@@ -391,6 +547,8 @@ class DocumentTabsMixin:
         self._last_edit_clash = session.last_edit_clash
         self._view_file_value = session.view_file_value
         self._explicit_style_active = session.explicit_style
+        self._scene_state_rev = int(getattr(session, "scene_state_rev", 0))
+        self._restore_agent_state(session)
 
     def _set_boundary_ui(self, bounds: Any, wrap: bool, unwrap: bool) -> None:
         for name, value in zip(_BOUNDARY_SPINS, bounds):
@@ -433,13 +591,19 @@ class DocumentTabsMixin:
         self._skip_history_clear_on_next_inspect = True
         path = extract_input_path(session.source_text)
         self._edit_refresh_suppress_preview = True
-        self._unit_trajectory_frames = list(session.unit_frames) if session.unit_frames else list(session.frames)
+        self._restoring_tab_session = True
+        self._unit_trajectory_frames = (
+            _copy_or_keep_frames(session.unit_frames)
+            if session.unit_frames
+            else _copy_or_keep_frames(session.frames)
+        )
         try:
             self._on_inspect_done(self._inspect_seq, path, session.summary, session.frames, "")
+            if len(session.frames) > 1 and session.frame_index != self._trajectory_index:
+                self.slider_frame.setValue(session.frame_index)
         finally:
+            self._restoring_tab_session = False
             self._edit_refresh_suppress_preview = False
-        if len(session.frames) > 1 and session.frame_index != self._trajectory_index:
-            self.slider_frame.setValue(session.frame_index)
         self._apply_undo_state(snap)  # style, selection, probes, annotations, camera...
         if saved_orphans:
             session.doc.orphaned_probes = saved_orphans
@@ -459,6 +623,8 @@ class DocumentTabsMixin:
 
     def switch_document(self, index: int) -> bool:
         """Show the document of tab ``index``; the one left keeps its full workspace."""
+        if getattr(self, "_exporting_animation", False):
+            return False
         sessions = getattr(self, "_doc_sessions", [])
         if not 0 <= index < len(sessions) or index == self._active_doc:
             return False
@@ -473,6 +639,9 @@ class DocumentTabsMixin:
 
     def _new_session_slot(self) -> DocumentSession | None:
         """Stash the active document and make a fresh, empty session active (``None`` at the cap)."""
+        if getattr(self, "_exporting_animation", False):
+            self._flash_status("Finish or cancel the active animation export first", 2600)
+            return None
         if len(self._doc_sessions) >= MAX_OPEN_DOCS:
             self._flash_status(f"Up to {MAX_OPEN_DOCS} documents can be open; close one first", 3600)
             return None
@@ -515,12 +684,20 @@ class DocumentTabsMixin:
         if hasattr(self, "_sync_layer_enabled_from_doc"):
             self._sync_layer_enabled_from_doc()
         self._refresh_pipeline_panel()
+        self._restore_agent_state(session)
         return session
+
+    def open_path_in_new_tab(self, path: str | Path) -> bool:
+        """Alias for :meth:`open_in_new_tab`."""
+        return self.open_in_new_tab(path)
 
     def open_in_new_tab(self, path: str | Path) -> bool:
         """Open ``path`` as another document (the current one stays open in its tab)."""
         from atmos_studio.core.project import is_project_path
 
+        if getattr(self, "_exporting_animation", False):
+            self._flash_status("Finish or cancel the active animation export first", 2600)
+            return False
         if self._structure_cache is None:
             if is_project_path(path) and hasattr(self, "open_project_path"):
                 return bool(self.open_project_path(path))
@@ -597,7 +774,8 @@ class DocumentTabsMixin:
         stem = Path(stem_src).stem if stem_src else "structure"
         hkl = "".join(str(v) if v >= 0 else f"-{-v}" for v in result.op.params["hkl"])
         session = self._new_session_slot()
-        assert session is not None  # the cap was checked above
+        if session is None:
+            return False
         session.doc = slab
         session.title = f"{stem} ({hkl}) slab"
         self.doc = slab
@@ -621,6 +799,8 @@ class DocumentTabsMixin:
 
     def close_document(self, index: int | None = None) -> bool:
         """Close tab ``index`` (default: active), asking first when it has unsaved edits."""
+        if getattr(self, "_exporting_animation", False):
+            return False
         sessions = getattr(self, "_doc_sessions", [])
         idx = self._active_doc if index is None else int(index)
         if not 0 <= idx < len(sessions):
@@ -631,6 +811,7 @@ class DocumentTabsMixin:
         if idx == self._active_doc and not self._resolve_unsaved_edits("close it"):
             return False
         if idx != self._active_doc:
+            self._cancel_agent_jobs_for_session(sessions[idx])
             del sessions[idx]
             if idx < self._active_doc:
                 self._active_doc -= 1
@@ -638,6 +819,7 @@ class DocumentTabsMixin:
             if hasattr(self, "_on_compare_document_switched"):
                 self._on_compare_document_switched(active_changed=False)
             return True
+        self._cancel_agent_jobs_for_session(sessions[idx])
         self._leave_active_document()
         if len(sessions) == 1:
             self._show_welcome_after_close()
@@ -665,6 +847,7 @@ class DocumentTabsMixin:
         self._history = type(self._history)(max_depth=_HISTORY_DEPTH)
         self._doc_sessions[:] = [DocumentSession(doc=self.doc, history=self._history)]
         self._active_doc = 0
+        self._restore_agent_state(self._doc_sessions[0])
         self._structure_cache = None
         self._base_structure_cache = None
         self._trajectory_frames = []

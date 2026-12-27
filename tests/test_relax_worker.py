@@ -1072,6 +1072,95 @@ class TestResolvePython(_TempDirCase):
         self.assertEqual(len(shifts_3d), 27)
 
 
+class TestRelaxWorkerDaemonRelease(_TempDirCase):
+    def test_daemon_release_stopped_live_and_clears_calculator_cache(self) -> None:
+        daemon = rw.RelaxWorkerDaemon()
+        self.addCleanup(daemon.shutdown)
+        self.assertFalse(daemon.is_alive())
+        self.assertFalse(daemon.release())
+
+        if HAS_ASE:
+            ckpt = self.tmp / "stub_mace.model"
+            ckpt.write_bytes(b"stub-ckpt")
+            launcher = self.tmp / "daemon_release_launcher.py"
+            launcher.write_text(
+                "import sys\n"
+                "import numpy as np\n"
+                "import atmos_studio.core.relax_worker as rw\n"
+                "load_count = 0\n"
+                "def _fake_mace_calc(opts, _atoms):\n"
+                "    global load_count\n"
+                "    load_count += 1\n"
+                "    class _StubCalc:\n"
+                "        def get_potential_energy(self, atoms=None, **_kw): return -1.0\n"
+                "        def get_forces(self, atoms=None, **_kw):\n"
+                "            n = len(atoms) if atoms is not None else 1\n"
+                "            return np.zeros((n, 3), dtype=float)\n"
+                "    return _StubCalc(), {'load_count': load_count}\n"
+                "rw._CALCULATORS['mace'] = _fake_mace_calc\n"
+                f"sys.argv = [{str(WORKER)!r}, '--daemon']\n"
+                "sys.exit(rw._serve_daemon())\n",
+                encoding="utf-8",
+            )
+            self.use_script(launcher)
+            req = {
+                "command": "relax",
+                "backend": "mace",
+                "model": f"file:{ckpt}",
+                "fmax": 0.05,
+                "max_steps": 5,
+                "structure": {
+                    "symbols": ["Cu"],
+                    "positions": [[0.0, 0.0, 0.0]],
+                    "uids": [1],
+                    "has_cell": False,
+                },
+            }
+            r1 = daemon.request(req, python_exe=sys.executable, timeout_s=15.0)
+            r2 = daemon.request(req, python_exe=sys.executable, timeout_s=15.0)
+            self.assertEqual(r1["metadata"]["load_count"], 1)
+            self.assertEqual(r2["metadata"]["load_count"], 1)
+            self.assertTrue(daemon.is_alive())
+
+            self.assertTrue(daemon.release())
+            self.assertTrue(daemon.is_alive())
+
+            r3 = daemon.request(req, python_exe=sys.executable, timeout_s=15.0)
+            self.assertEqual(r3["metadata"]["load_count"], 2)
+        else:
+            stub = _stub(
+                self.tmp,
+                """
+                import json, sys
+                cached = False
+                for line in sys.stdin:
+                    req = json.loads(line)
+                    cmd = req.get("command")
+                    if cmd == "shutdown":
+                        sys.stdout.write(json.dumps({"ok": True, "id": req.get("id"), "shutdown": True}) + "\\n")
+                        sys.stdout.flush()
+                        break
+                    if cmd == "release":
+                        cached = False
+                        sys.stdout.write(json.dumps({"ok": True, "id": req.get("id"), "released": True}) + "\\n")
+                    else:
+                        loaded_now = not cached
+                        cached = True
+                        sys.stdout.write(json.dumps({"ok": True, "id": req.get("id"), "reloaded": loaded_now}) + "\\n")
+                    sys.stdout.flush()
+                """,
+            )
+            self.use_script(stub)
+            r1 = daemon.request({"command": "probe"}, python_exe=sys.executable, timeout_s=10.0)
+            r2 = daemon.request({"command": "probe"}, python_exe=sys.executable, timeout_s=10.0)
+            self.assertTrue(r1["reloaded"])
+            self.assertFalse(r2["reloaded"])
+            self.assertTrue(daemon.release())
+            self.assertTrue(daemon.is_alive())
+            r3 = daemon.request({"command": "probe"}, python_exe=sys.executable, timeout_s=10.0)
+            self.assertTrue(r3["reloaded"])
+
+
 # ---- Packaging and import isolation ----
 
 
@@ -1107,14 +1196,16 @@ class TestIsolation(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "import sys, atmos_studio.core as core\n"
-                "assert 'atmos_studio.core.relax_worker' not in sys.modules\n"
-                "assert core.run_quick_relax.__module__ == 'atmos_studio.core.relax_worker'\n"
-                "assert set(core.__all__) >= {'RELAX_BACKENDS', 'RelaxWorkerError', 'build_smiles_3d', 'resolve_worker_python',"
-                " 'MACE_FOUNDATION_MODELS', 'MaceModelInfo', 'inspect_mace_model'}\n"
-                "assert core.inspect_mace_model.__module__ == 'atmos_studio.core.relax_worker'\n"
-                "assert core.MACE_FOUNDATION_MODELS[0] == ('mp:medium', 'MACE-MP-0 medium')\n"
-                "print('LAZY_RELAX_OK')",
+                (
+                    "import sys, atmos_studio.core as core\n"
+                    "assert 'atmos_studio.core.relax_worker' not in sys.modules\n"
+                    "assert core.run_quick_relax.__module__ == 'atmos_studio.core.relax_worker'\n"
+                    "assert set(core.__all__) >= {'RELAX_BACKENDS', 'RelaxWorkerError', 'build_smiles_3d', 'resolve_worker_python',"
+                    " 'MACE_FOUNDATION_MODELS', 'MaceModelInfo', 'inspect_mace_model'}\n"
+                    "assert core.inspect_mace_model.__module__ == 'atmos_studio.core.relax_worker'\n"
+                    "assert core.MACE_FOUNDATION_MODELS[0] == ('mp:medium', 'MACE-MP-0 medium')\n"
+                    "print('LAZY_RELAX_OK')"
+                ),
             ],
             cwd=str(REPO_ROOT),
             capture_output=True,
