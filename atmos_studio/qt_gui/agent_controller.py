@@ -774,8 +774,16 @@ class AgentControllerMixin:
             },
             "light_sources": {
                 "indices": sorted(self._light_atom_indices),
-                "power": round(self.slider_light_power.value() / 100.0, 2),
-                "halo": round(self.slider_light_halo.value() / 100.0, 2),
+                "power": (
+                    round(self.slider_light_power.value() / 100.0, 2)
+                    if hasattr(self, "slider_light_power")
+                    else round(float(getattr(self, "_light_power_fallback", 100)) / 100.0, 2)
+                ),
+                "halo": (
+                    round(self.slider_light_halo.value() / 100.0, 2)
+                    if hasattr(self, "slider_light_halo")
+                    else round(float(getattr(self, "_light_halo_fallback", 100)) / 100.0, 2)
+                ),
                 "color": self._light_custom_color or "auto",
             },
             "dof": {
@@ -2319,8 +2327,12 @@ class AgentControllerMixin:
             self.chk_fade_selected,
             self.chk_fade_unselected,
             self.chk_selection_outline,
-            self.slider_light_power,
-            self.slider_light_halo,
+            *(
+                [w for w in (
+                    getattr(self, "slider_light_power", None),
+                    getattr(self, "slider_light_halo", None),
+                ) if w is not None]
+            ),
             self.chk_dof,
             self.slider_dof_focus,
             self.slider_dof_blur,
@@ -2994,14 +3006,22 @@ class AgentControllerMixin:
                     if "power" in act:
                         p_val = max(0.2, min(3.0, float(act["power"])))
                         pv = max(20, min(300, int(round(p_val * 100.0))))
-                        self.slider_light_power.setValue(pv)
-                        self.lbl_light_power.setText(f"{pv / 100.0:.1f}×")
+                        if hasattr(self, "slider_light_power"):
+                            self.slider_light_power.setValue(pv)
+                            if hasattr(self, "lbl_light_power"):
+                                self.lbl_light_power.setText(f"{pv / 100.0:.1f}×")
+                        else:
+                            self._light_power_fallback = pv
                     if "halo" in act:
                         raw_h = float(act["halo"])
                         h_val = max(0.0, min(250.0, raw_h * 100.0 if raw_h <= 3.0 else raw_h))
                         hv = max(0, min(250, int(round(h_val))))
-                        self.slider_light_halo.setValue(hv)
-                        self.lbl_light_halo.setText(f"{hv}%")
+                        if hasattr(self, "slider_light_halo"):
+                            self.slider_light_halo.setValue(hv)
+                            if hasattr(self, "lbl_light_halo"):
+                                self.lbl_light_halo.setText(f"{hv}%")
+                        else:
+                            self._light_halo_fallback = hv
                     need_sync_lights = True
                     need_rebuild = True
                     applied += 1
@@ -3303,7 +3323,7 @@ class AgentControllerMixin:
                     self._sync_camera_left_to_right()
             for bm_slot in post_save_bookmarks:
                 self.save_camera_bookmark(bm_slot)
-            if need_sync_lights:
+            if need_sync_lights and hasattr(self, "_sync_light_sources"):
                 self._sync_light_sources(trigger_blender=False, clear_preview=True)
             if need_sync_alphas:
                 self._sync_selection_and_alphas(trigger_blender=False, alphas_override=spotlight_alphas)

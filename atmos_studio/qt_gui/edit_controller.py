@@ -742,7 +742,7 @@ class EditingControllerMixin:
         panel.supercell_requested.connect(lambda p: self._commit_edit("make_supercell", dict(p)))
         panel.vacuum_requested.connect(lambda p: self._commit_edit("add_vacuum", dict(p)))
         panel.transform_requested.connect(lambda p: self._commit_edit("transform_cell", dict(p)))
-        panel.cleave_requested.connect(lambda p: self.cleave_to_new_tab(dict(p)))
+        panel.cleave_requested.connect(lambda p: self._commit_edit("cleave_surface", dict(p)))
         panel.element_slab_requested.connect(lambda p: self.build_element_slab_to_new_tab(dict(p)))
         panel.bulk_cleave_requested.connect(lambda p: self.cleave_custom_bulk_to_new_tab(dict(p)))
         panel.bulk_analyze_active_requested.connect(lambda: self.analyze_bulk_for_slab())
@@ -807,7 +807,7 @@ class EditingControllerMixin:
         panel = getattr(self, "build_operations_panel", None)
         sec = getattr(panel, "sec_slab_builder", None) if panel is not None else getattr(self, "sec_build_ops", None)
         if hasattr(self, "reveal_module"):
-            self.reveal_module("structure_edit", section=sec)
+            self.reveal_module("slab_builder", section=sec)
         if panel is not None:
             if hasattr(panel, "sec_slab_builder"):
                 panel.sec_slab_builder.set_expanded(True, animate=False)

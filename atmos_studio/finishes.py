@@ -554,6 +554,7 @@ def shade_finish_numpy(
             lit, mode, N, base, nz=nz, ndl_key=ndl_key, diff_key=diff_key, diff_fill=diff_fill,
             h_key=h_key, spec_key=spec_key, spec_fill=spec_fill, coat_spec=coat_spec, haze=haze,
             hemi_ao=hemi_ao, contact=contact, ao_f=ao_f, env=env, base_rim=base_rim,
+            dark_backdrop=bool(dark_backdrop),
         )
     return np.clip(lit, 0.0, 1.0)
 
@@ -578,6 +579,7 @@ def _apply_shader_modes(
     ao_f: Any,
     env: Any,
     base_rim: Any,
+    dark_backdrop: bool = True,
 ) -> Any:
     """Per-mode shading; mirrors the ``shaderMode`` branches of ``gl_viewport._SPHERE_FRAG``."""
     import numpy as np
@@ -615,9 +617,16 @@ def _apply_shader_modes(
     if np.any(m):
         fac = (1.0 - facing ** 0.88) ** 2.2
         core = base * 0.82
-        rim = base * 0.35 + 0.65
-        albedo = (core + (rim - core) * col(fac)) * col(contact)
-        hz = albedo * col((0.30 + 0.60 * diff_key + 0.20 * diff_fill) * hemi_ao) + rim * col(fac * 0.42)
+        if dark_backdrop:
+            rim = base * 0.35 + 0.65
+            albedo = (core + (rim - core) * col(fac)) * col(contact)
+            hz = albedo * col((0.30 + 0.60 * diff_key + 0.20 * diff_fill) * hemi_ao) + rim * col(fac * 0.42)
+        else:
+            # Light/white/transparent backdrop: attenuate bright Fresnel lift so silhouette edge stays crisp
+            rim = base * 0.46 + 0.14
+            edge_shade = 1.0 - 0.32 * fac
+            albedo = (core + (rim - core) * col(fac * 0.72)) * col(contact * edge_shade)
+            hz = albedo * col((0.30 + 0.60 * diff_key + 0.20 * diff_fill) * hemi_ao) + rim * col(fac * 0.08)
         out = np.where(m[..., None], hz, out)
 
     m = mode == SHADER_MODE_IDS["ink"]

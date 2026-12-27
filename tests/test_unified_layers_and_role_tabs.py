@@ -1,4 +1,4 @@
-"""Tests for Layer Tabs (`View | Layer 1..6 | +`), Scrollable Tool Catalog, and Unified Non-Destructive Layer Stack."""
+"""Tests for Layer Tabs (`View | Layer 1..4 | +`), Scrollable Tool Catalog, and Unified Non-Destructive Layer Stack."""
 
 from __future__ import annotations
 
@@ -211,18 +211,18 @@ class TestLayerWorkspaceAndToolCatalogGUI(unittest.TestCase):
         self.assertEqual(ws.layers[0].id, "layer_1")
         self.assertEqual(ws.layers[0].name, "Layer 1")
         self.assertTrue(ws.can_add_layer())
-        self.assertEqual(ws.add_layer("Adsorbate", ("fragments", "relax")), 1)
-        self.assertTrue(ws.move_tool(1, "relax", -1))
-        self.assertEqual(ws.layers[1].tools, ("relax", "fragments"))
-        changed, moved_from = ws.add_tool(0, "relax")
+        self.assertEqual(ws.add_layer("Adsorbate", ("mol_solvent_builder", "relax_pes")), 1)
+        self.assertTrue(ws.move_tool(1, "relax_pes", -1))
+        self.assertEqual(ws.layers[1].tools, ("relax_pes", "mol_solvent_builder"))
+        changed, moved_from = ws.add_tool(0, "relax_pes")
         self.assertTrue(changed)
         self.assertEqual(moved_from, 1)
-        self.assertEqual(ws.layers[0].tools, ("relax",))
-        self.assertEqual(ws.layers[1].tools, ("fragments",))
+        self.assertEqual(ws.layers[0].tools, ("relax_pes",))
+        self.assertEqual(ws.layers[1].tools, ("mol_solvent_builder",))
         # Merge Layer 2 into Layer 1
         self.assertTrue(ws.merge_tools(1, 0))
         self.assertEqual(len(ws.layers), 1)
-        self.assertEqual(ws.layers[0].tools, ("relax", "fragments"))
+        self.assertEqual(ws.layers[0].tools, ("relax_pes", "mol_solvent_builder"))
         # SF3: Monotonic layer ids never reuse removed/merged layer ids
         removed_id = ws.layers[0].id
         self.assertEqual(ws.add_layer("Temp"), 1)
@@ -231,7 +231,8 @@ class TestLayerWorkspaceAndToolCatalogGUI(unittest.TestCase):
         self.assertEqual(ws.add_layer("Fresh"), 1)
         self.assertNotEqual(ws.layers[1].id, temp_id)
         self.assertNotEqual(ws.layers[1].id, removed_id)
-        # Max 6 layers cap
+        # Max 4 layers cap
+        self.assertEqual(MAX_LAYER_TABS, 4)
         while ws.can_add_layer():
             ws.add_layer()
         self.assertEqual(len(ws.layers), MAX_LAYER_TABS)
@@ -261,30 +262,30 @@ class TestLayerWorkspaceAndToolCatalogGUI(unittest.TestCase):
                     self.assertEqual([lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["View", "Layer 1", "+"])
                     self.assertIn(TOP_BAR_ADD_LAYER_ID, win.top_mode_bar._action_ids)
 
-                    # 2. Switch to Layer 1 -> OVITO scrollable catalog lists ALL 27 fine-grained tool titles
+                    # 2. Switch to Layer 1 -> shared scrollable catalog lists ALL 12 self-contained tool cards
                     win.switch_tab("layer_1")
                     self.app.processEvents()
                     self.assertEqual(win.active_tab_key(), "layer_1")
                     cat1 = win._layer_catalogs[0]
                     self.assertEqual(len(cat1._item_buttons), len(TOOL_CATALOG))
-                    self.assertGreaterEqual(len(TOOL_CATALOG), 25)
+                    self.assertEqual(len(TOOL_CATALOG), 12)
                     # Live search filters catalog titles cleanly
                     cat1.edit_search.setText("Slab Builder")
                     self.app.processEvents()
                     self.assertFalse(cat1._item_buttons["slab_builder"][1].isHidden())
-                    self.assertTrue(cat1._item_buttons["vectors"][1].isHidden())
+                    self.assertTrue(cat1._item_buttons["color_vectors"][1].isHidden())
                     cat1.edit_search.clear()
                     self.app.processEvents()
 
-                    # Pick fine-grained tools in chosen order -> cards appear in exact order & reorder with ▲/▼
-                    cat1._item_buttons["supercell"][1].click()
+                    # Pick self-contained tools in chosen order -> cards appear in exact order & reorder with ▲/▼
+                    cat1._item_buttons["cell_constraints"][1].click()
                     cat1._item_buttons["slab_builder"][1].click()
                     self.app.processEvents()
-                    self.assertEqual(win._layer_workspace.layers[0].tools, ("supercell", "slab_builder"))
+                    self.assertEqual(win._layer_workspace.layers[0].tools, ("cell_constraints", "slab_builder"))
                     self.assertEqual(win._tool_cards["slab_builder"].btn_up.isEnabled(), True)
                     win._tool_cards["slab_builder"].btn_up.click()
                     self.app.processEvents()
-                    self.assertEqual(win._layer_workspace.layers[0].tools, ("slab_builder", "supercell"))
+                    self.assertEqual(win._layer_workspace.layers[0].tools, ("slab_builder", "cell_constraints"))
 
                     # Verify single '&' in CollapsibleSection / clean escaping in LayerToolCard buttons
                     for tk, card in win._tool_cards.items():
@@ -312,9 +313,8 @@ class TestLayerWorkspaceAndToolCatalogGUI(unittest.TestCase):
                     self.assertEqual([lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["View", "Layer 1", "Layer 2", "+"])
                     self.assertEqual(win.active_tab_key(), "layer_2")
 
-                    # In Layer 2, pick "+ Compute Property" from OVITO catalog -> opens inline compute editor
-                    cat2 = win._layer_catalogs[1]
-                    cat2._item_buttons["mod_compute"][1].click()
+                    # In Layer 2, click "+ Compute" in PipelineStackPanel -> opens inline compute editor
+                    win.pipeline_panel.btn_add_compute.click()
                     self.app.processEvents()
                     self.assertFalse(win.pipeline_panel.editor.isHidden())
                     self.assertEqual(win.pipeline_panel.editor_kind, "compute")
@@ -331,22 +331,27 @@ class TestLayerWorkspaceAndToolCatalogGUI(unittest.TestCase):
                     self.assertEqual(op2.layer, "layer_2")
                     self.assertEqual(op2.to_dict().get("layer"), "layer_2")
 
-                    # Scope toggle: "This Layer" shows only Layer 2's edit + modifier; "All Layers" shows both in order
+                    # Scope toggle: default shows "All Layers" (Stage 1 + Stage 2); clicking toggles to "This Layer" only
                     panel = win.pipeline_panel
                     self.assertFalse(panel.btn_scope_all.isHidden())
+                    self.assertTrue(panel._show_all_layers)
                     vis_edit_ids = lambda: [
                         panel.edit_rows_layout.itemAt(i).widget().op_id
                         for i in range(panel.edit_rows_layout.count())
                         if panel.edit_rows_layout.itemAt(i).widget() is not None
                     ]
+                    self.assertEqual(vis_edit_ids(), [op1.id, op2.id])
+                    panel.btn_scope_all.click()
+                    self.app.processEvents()
                     self.assertEqual(vis_edit_ids(), [op2.id])
                     panel.btn_scope_all.click()
                     self.app.processEvents()
                     self.assertEqual(vis_edit_ids(), [op1.id, op2.id])
-                    panel.btn_scope_all.click()
-                    self.app.processEvents()
 
                     # Filtered multi-layer ▲/▼ reorder moves relative to adjacent visible step (not unfiltered index!)
+                    panel.btn_scope_all.click()
+                    self.app.processEvents()
+                    self.assertFalse(panel._show_all_layers)
                     win.apply_pipeline_action("add_pipeline_step", kind="compute", params={"name": "z_l1", "expr": "z"}, layer="layer_1")
                     win.apply_pipeline_action("add_pipeline_step", kind="compute", params={"name": "z_l2b", "expr": "z * 2"}, layer="layer_2")
                     self.app.processEvents()
@@ -355,6 +360,8 @@ class TestLayerWorkspaceAndToolCatalogGUI(unittest.TestCase):
                     panel.rows[s_l2_first].btn_down.click()
                     self.app.processEvents()
                     self.assertEqual([s.id for s in win.doc.pipeline if s.layer == "layer_2"], [s_l2_second, s_l2_first])
+                    panel.btn_scope_all.click()
+                    self.app.processEvents()
 
                     # Rename Layer 2 with '&' -> checkbox text escapes as '&&' cleanly
                     win.rename_layer_tab(1, "Ads & Gas")
@@ -440,12 +447,12 @@ class TestLayerWorkspaceAndToolCatalogGUI(unittest.TestCase):
                     self.assertTrue(_process_until(self.app, lambda: len(win.doc.unit_structure["symbols"]) == 2 * n0 + 1))
 
                     # 5. Merge Layer 2 into Layer 1 -> combines edits, pipeline steps & tools cleanly
-                    win._layer_catalogs[1]._item_buttons["fragments"][1].click()
+                    win._layer_catalogs[1]._item_buttons["mol_solvent_builder"][1].click()
                     self.app.processEvents()
                     self.assertTrue(win.merge_layer_tabs(1, 0))
                     self.app.processEvents()
                     self.assertEqual(len(win._layer_workspace.layers), 1)
-                    self.assertIn("fragments", win._layer_workspace.layers[0].tools)
+                    self.assertIn("mol_solvent_builder", win._layer_workspace.layers[0].tools)
                     self.assertTrue(all(op.layer == "layer_1" for op in win.doc.edit_journal))
                     self.assertTrue(all(st.layer == "layer_1" for st in win.doc.pipeline))
 
@@ -466,11 +473,11 @@ class TestLayerWorkspaceAndToolCatalogGUI(unittest.TestCase):
                     self.assertEqual(len(win.doc.edit_journal), 2)
                     self.assertEqual(len(win.doc.base_unit_structure["symbols"]), n0)
 
-                    # 7. Zero horizontal overflow at 1024x768 across View and 6 long-named Layers with all tool cards
+                    # 7. Zero horizontal overflow at 1024x768 across View and 4 long-named Layers with all tool cards
                     while win._layer_workspace.can_add_layer():
                         n_i = len(win._layer_workspace.layers) + 1
                         win.add_layer_tab(f"Long Layer Name {n_i}", switch=False)
-                    non_pipe_tools = [s.key for s in TOOL_CATALOG if s.pipeline_kind is None]
+                    non_pipe_tools = [s.key for s in TOOL_CATALOG if getattr(s, "pipeline_kind", None) is None]
                     for idx_t, tk in enumerate(non_pipe_tools):
                         win.add_layer_tool(idx_t % MAX_LAYER_TABS, tk, expand=False)
                     win._layer_add_btns[0].setChecked(True)

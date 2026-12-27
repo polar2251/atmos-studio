@@ -498,6 +498,15 @@ class TestSlice2ACrystallographyGui(unittest.TestCase):
             self.assertTrue(win.switch_document(0))
             self.assertEqual(len(win.doc.unit_structure["symbols"]), 108)  # the source tab stays as it was
             win.symmetry_panel.btn_conventional.click()
+            self.app.processEvents()
+            self.assertEqual(len(win.open_documents), 2)  # S4: UI button runs in-place EditJournal
+            self.assertEqual(len(win.doc.unit_structure["symbols"]), 4)
+            self.assertEqual(win.sec_symmetry._badge_text, "Fm-3m (#225)")
+            win.undo()
+            self.app.processEvents()
+            self.assertEqual(len(win.doc.unit_structure["symbols"]), 108)
+
+            self.assertTrue(win.standardize_to_new_tab(False))
             conv = self.tmp / "derived" / "fcc_cu_bulk_conventional.vasp"
             self._wait_loaded(win, conv)
             self.assertEqual(len(win.open_documents), 3)

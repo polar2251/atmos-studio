@@ -441,6 +441,8 @@ class StateHistoryMixin:
                 self._sync_fade_segment_ui()
             if hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
                 self.combo_bond_color.setEnabled(self.combo_bonds.currentText().strip().lower() != "none")
+            if hasattr(self, "finish_gallery") and hasattr(self.finish_gallery, "sync_from_picker"):
+                self.finish_gallery.sync_from_picker()
             if hasattr(self, "_sync_collapsible_badges"):
                 self._sync_collapsible_badges()
         if hasattr(self, "_sync_favorite_toolbar_states"):
@@ -547,6 +549,21 @@ class StateHistoryMixin:
             self._restore_mol_builder_settings(qs)
         if hasattr(self, "_restore_inspector_layout_settings"):
             self._restore_inspector_layout_settings(qs)
+            ws = getattr(self, "_layer_workspace", None)
+            if ws is not None:
+                from atmos_studio.qt_gui.layer_workspace import MAX_LAYER_TABS
+
+                max_tabs = min(4, int(MAX_LAYER_TABS))
+                if len(getattr(ws, "layers", ())) > max_tabs:
+                    ws.layers = tuple(ws.layers[:max_tabs])
+                    if hasattr(ws, "sync_next_seq"):
+                        ws.sync_next_seq()
+                    if hasattr(self, "doc"):
+                        self.doc.disabled_layers = {l.id for l in ws.layers if not l.enabled}
+                        if ws.layers:
+                            self.doc.active_layer = ws.layers[0].id
+                    if hasattr(self, "_apply_inspector_layout"):
+                        self._apply_inspector_layout(persist=False)
         if qs.contains("inspector_width") and hasattr(self, "sidebar") and hasattr(self, "splitter"):
             try:
                 raw_val = qs.value("inspector_width")
@@ -601,6 +618,13 @@ class StateHistoryMixin:
         if hasattr(self, "_save_mol_builder_settings"):
             self._save_mol_builder_settings(qs)
         if hasattr(self, "_save_inspector_layout_settings"):
+            ws = getattr(self, "_layer_workspace", None)
+            if ws is not None:
+                from atmos_studio.qt_gui.layer_workspace import MAX_LAYER_TABS
+
+                max_tabs = min(4, int(MAX_LAYER_TABS))
+                if len(getattr(ws, "layers", ())) > max_tabs:
+                    ws.layers = tuple(ws.layers[:max_tabs])
             self._save_inspector_layout_settings(qs)
         qs.setValue("inspector_width", iw)
         qs.sync()
@@ -662,8 +686,16 @@ class StateHistoryMixin:
             "light_atoms": sorted(self._light_atom_indices),
             "style_light_entries": copy.deepcopy(getattr(self, "_style_light_entries", [])),
             "light_color": self._light_custom_color,
-            "light_power": int(self.slider_light_power.value()),
-            "light_halo": int(self.slider_light_halo.value()),
+            "light_power": (
+                int(self.slider_light_power.value())
+                if hasattr(self, "slider_light_power")
+                else int(getattr(self, "_light_power_fallback", 100))
+            ),
+            "light_halo": (
+                int(self.slider_light_halo.value())
+                if hasattr(self, "slider_light_halo")
+                else int(getattr(self, "_light_halo_fallback", 100))
+            ),
             "dof_enabled": bool(self.chk_dof.isChecked()),
             "dof_focus_slider": int(self.slider_dof_focus.value()),
             "dof_blur_slider": int(self.slider_dof_blur.value()),
@@ -819,8 +851,12 @@ class StateHistoryMixin:
                 self.chk_fade_selected,
                 self.chk_fade_unselected,
                 self.chk_selection_outline,
-                self.slider_light_power,
-                self.slider_light_halo,
+                *(
+                    [w for w in (
+                        getattr(self, "slider_light_power", None),
+                        getattr(self, "slider_light_halo", None),
+                    ) if w is not None]
+                ),
                 self.chk_dof,
                 self.slider_dof_focus,
                 self.slider_dof_blur,
@@ -970,10 +1006,20 @@ class StateHistoryMixin:
                 self.chk_fade_selected.setChecked(bool(snap.get("fade_selected", False)))
                 self.chk_fade_unselected.setChecked(bool(snap.get("fade_unselected", False)))
                 self.chk_selection_outline.setChecked(bool(snap.get("show_selection_outline", True)))
-                self.slider_light_power.setValue(int(snap.get("light_power", 100)))
-                self.lbl_light_power.setText(f"{self.slider_light_power.value() / 100.0:.1f}×")
-                self.slider_light_halo.setValue(int(snap.get("light_halo", 100)))
-                self.lbl_light_halo.setText(f"{self.slider_light_halo.value()}%")
+                lp_val = int(snap.get("light_power", 100))
+                lh_val = int(snap.get("light_halo", 100))
+                if hasattr(self, "slider_light_power"):
+                    self.slider_light_power.setValue(lp_val)
+                    if hasattr(self, "lbl_light_power"):
+                        self.lbl_light_power.setText(f"{self.slider_light_power.value() / 100.0:.1f}×")
+                else:
+                    self._light_power_fallback = lp_val
+                if hasattr(self, "slider_light_halo"):
+                    self.slider_light_halo.setValue(lh_val)
+                    if hasattr(self, "lbl_light_halo"):
+                        self.lbl_light_halo.setText(f"{self.slider_light_halo.value()}%")
+                else:
+                    self._light_halo_fallback = lh_val
                 self.chk_dof.setChecked(bool(snap.get("dof_enabled", False)))
                 self.slider_dof_focus.setValue(int(snap.get("dof_focus_slider", 0)))
                 self.slider_dof_blur.setValue(int(snap.get("dof_blur_slider", 60)))
@@ -985,6 +1031,8 @@ class StateHistoryMixin:
                 self._sync_fade_segment_ui()
             if hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
                 self.combo_bond_color.setEnabled(self.combo_bonds.currentText().strip().lower() != "none")
+            if hasattr(self, "finish_gallery") and hasattr(self.finish_gallery, "sync_from_picker"):
+                self.finish_gallery.sync_from_picker()
 
             self._selected_atoms = {int(i) for i in snap.get("selected_atoms", [])}
             self._selection_order = [int(i) for i in snap.get("selection_order", [])]
@@ -1138,7 +1186,8 @@ class StateHistoryMixin:
                         if hasattr(self, "_sync_bond_rules_ui"):
                             self._sync_bond_rules_ui()
             self._refresh_atom_appearance_ui()
-            self._refresh_light_source_ui()
+            if hasattr(self, "_refresh_light_source_ui"):
+                self._refresh_light_source_ui()
             layers_changed = False
             if hasattr(self, "doc") and "disabled_layers" in snap:
                 want_off = {str(x).strip() for x in (snap.get("disabled_layers") or []) if str(x or "").strip()}
@@ -1285,6 +1334,8 @@ class StateHistoryMixin:
                 self._sync_fade_segment_ui()
             if hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
                 self.combo_bond_color.setEnabled(self.combo_bonds.currentText().strip().lower() != "none")
+            if hasattr(self, "finish_gallery") and hasattr(self.finish_gallery, "sync_from_picker"):
+                self.finish_gallery.sync_from_picker()
             if hasattr(self, "_sync_collapsible_badges"):
                 self._sync_collapsible_badges()
         if hasattr(self, "_sync_favorite_toolbar_states"):

@@ -372,15 +372,18 @@ class TestPackerAndScanGUI(unittest.TestCase):
                     msg="Cu2H failed to load",
                 )
 
-                mol_scroll = win.reveal_module("mol_builder", section=win.sec_mol_builder)
+                mol_scroll = win.reveal_module("mol_solvent_builder")
+                win.reveal_module("relax_pes")
                 panel = win.mol_builder_panel
                 panel.ensure_library()
                 panel.btn_pack_toggle.setChecked(True)
                 panel.btn_scan_toggle.setChecked(True)
                 self.app.processEvents()
 
-                # Narrow 1024x768 fit with both new collapsible subsections expanded
-                self.assertLessEqual(panel.minimumSizeHint().width(), mol_scroll.viewport().width())
+                # Narrow 1024x768 fit with both new collapsible subsections expanded inside real mounted cards
+                self.assertLessEqual(win._tool_cards["mol_solvent_builder"].minimumSizeHint().width(), mol_scroll.viewport().width())
+                self.assertLessEqual(win._tool_cards["relax_pes"].minimumSizeHint().width(), mol_scroll.viewport().width())
+                self.assertEqual(mol_scroll.horizontalScrollBar().maximum(), 0)
 
                 # 1. Pack a periodic water box into a new tab (and test M4: tab switch does not cancel pack)
                 panel.set_fragment("H2O")

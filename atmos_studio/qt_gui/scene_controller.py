@@ -222,6 +222,8 @@ class SceneControllerMixin:
         finally:
             if not emit:
                 self.combo_texture.blockSignals(False)
+        if hasattr(self, "finish_gallery"):
+            self.finish_gallery.sync_from_picker()
         return True
 
     def _select_style_value(self, style_val: str) -> None:
@@ -391,19 +393,27 @@ class SceneControllerMixin:
                 self._light_custom_color = first_col if all(str(e.get("color", "")) == first_col for e in resolved_lights) else ""
                 p_val = max(20, min(300, int(round(float(resolved_lights[0].get("intensity", 1.0)) * 100))))
                 h_val = max(0, min(250, int(round(float(resolved_lights[0].get("halo", 1.0)) * 100))))
-                self.slider_light_power.blockSignals(True)
-                self.slider_light_power.setValue(p_val)
-                self.lbl_light_power.setText(f"{p_val / 100.0:.1f}×")
-                self.slider_light_power.blockSignals(False)
-                self.slider_light_halo.blockSignals(True)
-                self.slider_light_halo.setValue(h_val)
-                self.lbl_light_halo.setText(f"{h_val}%")
-                self.slider_light_halo.blockSignals(False)
+                self._light_power_fallback = p_val
+                self._light_halo_fallback = h_val
+                if hasattr(self, "slider_light_power"):
+                    self.slider_light_power.blockSignals(True)
+                    self.slider_light_power.setValue(p_val)
+                    if hasattr(self, "lbl_light_power"):
+                        self.lbl_light_power.setText(f"{p_val / 100.0:.1f}×")
+                    self.slider_light_power.blockSignals(False)
+                if hasattr(self, "slider_light_halo"):
+                    self.slider_light_halo.blockSignals(True)
+                    self.slider_light_halo.setValue(h_val)
+                    if hasattr(self, "lbl_light_halo"):
+                        self.lbl_light_halo.setText(f"{h_val}%")
+                    self.slider_light_halo.blockSignals(False)
                 self._refresh_light_source_ui()
             elif is_explicit_style:
                 self._style_light_entries = []
                 self._light_atom_indices.clear()
                 self._light_custom_color = ""
+                self._light_power_fallback = 100
+                self._light_halo_fallback = 100
                 self._refresh_light_source_ui()
 
         vec_cfg = style_dict.get("vectors")
@@ -1033,10 +1043,52 @@ class SceneControllerMixin:
             self.btn_reset_scene.setEnabled(has_doc)
         if hasattr(self, "_act_reset_scene"):
             self._act_reset_scene.setEnabled(has_doc)
+        # UX-1 Welcome gating: disable/collapse scene-dependent right controls when _structure_cache is None
+        for w in getattr(self, "_view_scene_controls", ()):
+            w.setEnabled(has_doc)
+        if has_doc and hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
+            self.combo_bond_color.setEnabled(self.combo_bonds.currentText().strip().lower() != "none")
+        for attr in (
+            "pipeline_panel",
+            "sec_vectors",
+            "sec_slicing",
+            "sec_visibility_fade",
+            "sec_per_atom",
+            "sec_key_light",
+            "sec_camera_shots",
+            "sec_bokeh",
+        ):
+            w = getattr(self, attr, None)
+            if w is not None:
+                w.setEnabled(has_doc)
+        if not has_doc and hasattr(self, "sec_supercell"):
+            self.sec_supercell.set_expanded(False, animate=False)
         if hasattr(self, "_sync_selection_action_states"):
             self._sync_selection_action_states()
         if hasattr(self, "_sync_collapsible_badges"):
             self._sync_collapsible_badges()
+        ws = getattr(self, "_layer_workspace", None)
+        overflow = list(getattr(ws, "overflow_ids", ()) or ()) if ws is not None else []
+        if has_doc and overflow:
+            if not getattr(self, "_overflow_warned", False):
+                self._overflow_warned = True
+                msg = f"Document references >4 layers; hidden: {', '.join(overflow)}"
+                if hasattr(self, "_append_log"):
+                    self._append_log(f"Warning: {msg}")
+                if hasattr(self, "_flash_status"):
+                    self._flash_status(msg, 4200)
+            if not getattr(self, "_doc_overflow_active", False) and ws is not None:
+                ws.overflow_ids = ()
+                ws.sync_next_seq()
+                if hasattr(self, "_save_inspector_layout_settings"):
+                    try:
+                        from atmos_studio.qt_gui.state_history import _studio_qsettings
+
+                        self._save_inspector_layout_settings(_studio_qsettings())
+                    except Exception:
+                        pass
+        elif not has_doc:
+            self._overflow_warned = False
         if hasattr(self, "_sync_tool_rail_visibility"):
             self._sync_tool_rail_visibility()
         if hasattr(self, "_sync_data_drawer_visibility"):
@@ -2555,6 +2607,8 @@ class SceneControllerMixin:
             self.spin_key_elevation.blockSignals(False)
         if hasattr(self.combo_texture, "set_light_direction"):
             self.combo_texture.set_light_direction(az, el)
+        if hasattr(self, "finish_gallery") and hasattr(self.finish_gallery, "set_light_direction"):
+            self.finish_gallery.set_light_direction(az, el)
 
     def _apply_key_light_live(self, az: float, el: float) -> None:
         self._key_light_azimuth = float(az) % 360.0
@@ -4656,6 +4710,8 @@ class SceneControllerMixin:
         self._flash_status(f"Expanded shell ({cutoff:.1f} Å) -> {len(expanded)} atom(s)")
 
     def _refresh_atom_list(self, force: bool = False) -> None:
+        if not hasattr(self, "atom_list"):
+            return
         if self._structure_cache is None:
             self.atom_list.clear()
             self._atom_list_sig = None
@@ -4682,6 +4738,8 @@ class SceneControllerMixin:
         self._atom_list_sig = sig
 
     def _on_atom_list_selection_changed(self, *_args: Any) -> None:
+        if not hasattr(self, "atom_list"):
+            return
         sel = self.atom_list.selected_rows()
         self._selected_atoms = sel
         self._selection_order = [i for i in self._selection_order if i in sel] + sorted(sel - set(self._selection_order))
@@ -5124,8 +5182,16 @@ class SceneControllerMixin:
         syms = self._structure_cache.get("symbols", [])
         sl_list = self._structure_cache.get("site_labels")
         st = style if style is not None else self._resolve_style_dict()
-        power = round(self.slider_light_power.value() / 100.0, 3)
-        halo = round(self.slider_light_halo.value() / 100.0, 3)
+        power = (
+            round(self.slider_light_power.value() / 100.0, 3)
+            if hasattr(self, "slider_light_power")
+            else round(float(getattr(self, "_light_power_fallback", 100)) / 100.0, 3)
+        )
+        halo = (
+            round(self.slider_light_halo.value() / 100.0, 3)
+            if hasattr(self, "slider_light_halo")
+            else round(float(getattr(self, "_light_halo_fallback", 100)) / 100.0, 3)
+        )
         style_map = {int(e["index"]): e for e in self._style_light_entries if "index" in e}
         out: list[dict[str, Any]] = []
         for idx in sorted(self._light_atom_indices):
@@ -5136,15 +5202,17 @@ class SceneControllerMixin:
         return out
 
     def _refresh_light_source_ui(self) -> None:
-        if self._structure_cache is not None and self._light_atom_indices:
-            syms = self._structure_cache.get("symbols", [])
-            labels = [atom_label(i, str(syms[i])) for i in sorted(self._light_atom_indices) if 0 <= i < len(syms)]
-            self.lbl_light_sources.setText(f"Lights: {', '.join(labels)}" if labels else "Lights: None")
-        else:
-            self.lbl_light_sources.setText("Lights: None")
-        self.btn_light_color.setText(
-            f"Color: {self._light_custom_color}" if self._light_custom_color else "Color: Auto"
-        )
+        if hasattr(self, "lbl_light_sources"):
+            if self._structure_cache is not None and self._light_atom_indices:
+                syms = self._structure_cache.get("symbols", [])
+                labels = [atom_label(i, str(syms[i])) for i in sorted(self._light_atom_indices) if 0 <= i < len(syms)]
+                self.lbl_light_sources.setText(f"Lights: {', '.join(labels)}" if labels else "Lights: None")
+            else:
+                self.lbl_light_sources.setText("Lights: None")
+        if hasattr(self, "btn_light_color"):
+            self.btn_light_color.setText(
+                f"Color: {self._light_custom_color}" if self._light_custom_color else "Color: Auto"
+            )
 
     def _sync_light_sources(self, trigger_blender: bool = False, clear_preview: bool = True) -> None:
         lights = self._build_light_sources_list()
@@ -5346,11 +5414,13 @@ class SceneControllerMixin:
             self._flash_status("Cleared per-atom appearance overrides")
 
     def _on_light_power_changed(self, val: int) -> None:
-        self.lbl_light_power.setText(f"{val / 100.0:.1f}×")
+        if hasattr(self, "lbl_light_power"):
+            self.lbl_light_power.setText(f"{val / 100.0:.1f}×")
         self._sync_light_sources(trigger_blender=False, clear_preview=bool(self._light_atom_indices))
 
     def _on_light_halo_changed(self, val: int) -> None:
-        self.lbl_light_halo.setText(f"{val}%")
+        if hasattr(self, "lbl_light_halo"):
+            self.lbl_light_halo.setText(f"{val}%")
         if not self._light_atom_indices:
             return
         if self._raw_preview_pil is not None and self._vp_scene is not None and not self.viewport.is_interacting:
@@ -5702,7 +5772,11 @@ class SceneControllerMixin:
             self._commit_pending_traj_rebond()
         if getattr(self, "_traj_poly_pending", False) or getattr(self, "_traj_hbonds_pending", False):
             self._commit_pending_traj_overlays()
-        if self.is_module_visible("coordinates") and self._structure_cache is not None:
+        if (
+            hasattr(self, "atom_list")
+            and self.is_module_visible("coordinates")
+            and self._structure_cache is not None
+        ):
             self._refresh_atom_list()
         if hasattr(self, "_sync_document") and self._structure_cache is not None:
             self._sync_document()  # scrubbing ended: the data drawer may compute CN again
@@ -5987,5 +6061,9 @@ class SceneControllerMixin:
         chips_sig = tuple(Counter(str(s) for s in syms).items())
         if self._elem_chips_sig != chips_sig:
             self._refresh_element_chips()
-        if self.is_module_visible("coordinates") and not self.slider_frame.isSliderDown():
+        if (
+            hasattr(self, "atom_list")
+            and self.is_module_visible("coordinates")
+            and not self.slider_frame.isSliderDown()
+        ):
             self._refresh_atom_list()

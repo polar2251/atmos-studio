@@ -172,6 +172,7 @@ class MolecularBuilderPanel(QWidget):
 
         # ---- 1. Fragments & Adsorbates ----
         self.sec_mol_fragments = CollapsibleSection("Fragments & Adsorbates", expanded=True, parent=self)
+        self.sec_mol_frag = self.sec_mol_fragments
         frag_lay = self.sec_mol_fragments.body_layout
         self.combo_category = _combo(6, "Fragment category")
         for text, cat in FRAGMENT_CATEGORIES:
@@ -251,7 +252,7 @@ class MolecularBuilderPanel(QWidget):
         root.addWidget(self.sec_mol_cap_smiles)
 
         # ---- 4. Quick Clean & Relax ----
-        self.sec_mol_relax = CollapsibleSection("Quick Clean & Relax", expanded=False, parent=self)
+        self.sec_mol_relax = CollapsibleSection("Quick Clean & Relax", expanded=True, parent=self)
         rel_lay = self.sec_mol_relax.body_layout
         self.combo_backend = _combo(8, "Relaxation backend (all but Declash run in a one-shot worker Python process)")
         for text, key in RELAX_BACKEND_CHOICES:
@@ -323,6 +324,14 @@ class MolecularBuilderPanel(QWidget):
         scan_w.show()
         self.sec_mol_scan.body_layout.addWidget(scan_w)
         root.addWidget(self.sec_mol_scan)
+        for _sec in (
+            self.sec_mol_fragments,
+            self.sec_mol_pack,
+            self.sec_mol_cap_smiles,
+            self.sec_mol_relax,
+            self.sec_mol_scan,
+        ):
+            _sec.body.setStyleSheet(_PANEL_QSS)
 
         # ---- wiring ----
         self.combo_category.currentIndexChanged.connect(lambda _i: self._refill_fragments())

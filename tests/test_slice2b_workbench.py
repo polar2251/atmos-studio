@@ -462,6 +462,16 @@ class TestSlice2BWorkbench(unittest.TestCase):
         bulk = win.doc
         bulk_unit = copy.deepcopy(bulk.unit_structure)
         win.build_operations_panel.btn_cleave.click()
+        self.app.processEvents()
+        self.assertEqual((len(win.open_documents), win.active_document_index), (1, 0))
+        self.assertEqual(bulk.edit_journal[-1].kind, "cleave_surface")
+        self.assertTrue(bulk.dirty)
+        win.undo()
+        self.app.processEvents()
+        self.assertTrue(_same_structure(bulk.unit_structure, bulk_unit))
+        self.assertEqual(bulk.edit_journal, [])
+
+        self.assertTrue(win.cleave_to_new_tab({"hkl": [1, 1, 1], "layers": 4, "vacuum": 10.0}))
         self.assertEqual((len(win.open_documents), win.active_document_index), (2, 1))
         slab = win.doc
         self.assertIsNot(slab, bulk)
@@ -534,6 +544,9 @@ class TestSlice2BWorkbench(unittest.TestCase):
         self.assertFalse(win.doc.dirty)
 
         win.stage_agent_edit_proposal(ops)
+        from PySide6.QtWidgets import QApplication as _QApp
+        if _QApp.focusWidget() is not None:
+            _QApp.focusWidget().clearFocus()
         self._key(win, Qt.Key.Key_Return)  # Accept
         self.assertFalse(win.has_agent_edit_proposal)
         self.assertEqual(len(win.doc.edit_journal), 1)

@@ -16,12 +16,8 @@ import webbrowser
 
 import numpy as np
 from PySide6.QtCore import (
-    QAbstractTableModel,
     QEasingCurve,
     QEvent,
-    QItemSelection,
-    QItemSelectionModel,
-    QModelIndex,
     QObject,
     QPoint,
     QPointF,
@@ -38,6 +34,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QIcon,
+    QImage,
     QKeySequence,
     QPainter,
     QPainterPath,
@@ -58,7 +55,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -72,7 +68,6 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QStackedWidget,
-    QTableView,
     QTabWidget,
     QTextEdit,
     QVBoxLayout,
@@ -86,7 +81,7 @@ from atmos_studio.core.color_by import COLOR_BY_COLORMAPS
 from atmos_studio.core.pipeline import PipelineStep
 from atmos_studio.core.semantic_query import query_atoms
 from atmos_studio.core.topology import BondRules
-from atmos_studio.finishes import FINISHES
+from atmos_studio.finishes import DEFAULT_FINISH, FINISHES, normalize_finish_key, render_finish_preview
 from atmos_studio.core import (
     build_bug_report_payload,
     DEFAULT_ISO_ALPHA,
@@ -109,6 +104,7 @@ from atmos_studio.qt_gui.pipeline_panel import PipelineStackPanel
 from atmos_studio.qt_gui.agent_split_controller import VISION_MODE_ITEMS
 from atmos_studio.qt_gui.document_tabs import MAX_OPEN_DOCS
 from atmos_studio.qt_gui.layer_workspace import (
+    LEGACY_TOOL_KEY_ALIASES,
     LayerHeaderBar,
     LayerToolCard,
     LayerWorkspaceState,
@@ -121,12 +117,8 @@ from atmos_studio.qt_gui.layer_workspace import (
     TOP_BAR_VIEW_ID as LAYER_VIEW_ID,
     load_layer_workspace,
     resolve_feature_tool,
+    resolve_tool_key,
     save_layer_workspace,
-)
-from atmos_studio.qt_gui.inspector_modules import (
-    MODULE_BY_KEY,
-    TOP_BAR_DECK_IDS,
-    TOP_BAR_VIEW_ID,
 )
 from atmos_studio.qt_gui.gl_viewport import (
     AtomicGLViewport,
@@ -136,6 +128,7 @@ from atmos_studio.qt_gui.gl_viewport import (
     pil_to_qpixmap,
 )
 from atmos_studio.qt_gui.theme import (
+    apply_native_dark_titlebar,
     apply_studio_theme,
     normalize_ui_scale,
     PALETTE,
@@ -1776,270 +1769,215 @@ class _PromptHistoryLineEdit(QPlainTextEdit):
         super().keyPressEvent(event)
 
 
-class _AtomListModel(QAbstractTableModel):
-    """Lightweight virtualized 4-column table model (Atom, Cartesian X/Y/Z or Fractional a/b/c) with element filter."""
+class _FinishStrip4(QWidget):
+    """Compact 4-sphere finish row synced with :class:`FinishSpherePicker`."""
 
-    _CART_HEADERS = ("Atom ▾", "X (Å)", "Y (Å)", "Z (Å)")
-    _FRAC_HEADERS = ("Atom ▾", "a", "b", "c")
+    finish_clicked = Signal(str)
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(self, finish_keys: tuple[str, ...], parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._symbols: list[str] = []
-        self._positions: np.ndarray = np.empty((0, 3), dtype=np.float64)
-        self._frac_positions: np.ndarray | None = None
-        self._coord_mode: str = "cartesian"
-        self._element_filter: str | None = None
-        self._visible_indices: list[int] = []
-
-    def _rebuild_visible_indices(self) -> None:
-        n = min(len(self._symbols), len(self._positions))
-        if self._element_filter:
-            self._visible_indices = [i for i in range(n) if self._symbols[i] == self._element_filter]
-        else:
-            self._visible_indices = list(range(n))
-
-    def set_atoms(self, symbols: list[str], positions: Any, cell: Any = None) -> None:
-        self.beginResetModel()
-        self._symbols = list(symbols)
-        pos_arr = np.asarray(positions, dtype=np.float64)
-        self._positions = pos_arr.reshape(-1, 3) if pos_arr.size else np.empty((0, 3), dtype=np.float64)
-        self._frac_positions = None
-        if cell is not None and self._positions.size:
-            try:
-                cell_arr = np.asarray(cell, dtype=np.float64).reshape(3, 3)
-                det = float(np.linalg.det(cell_arr))
-                if math.isfinite(det) and abs(det) > 1e-8:
-                    self._frac_positions = self._positions @ np.linalg.inv(cell_arr)
-            except Exception:
-                self._frac_positions = None
-        if self._element_filter and self._element_filter not in self._symbols:
-            self._element_filter = None
-        self._rebuild_visible_indices()
-        self.endResetModel()
-
-    def set_element_filter(self, symbol: str | None) -> str | None:
-        clean = str(symbol).strip() if symbol else None
-        if clean == self._element_filter:
-            return clean
-        self.beginResetModel()
-        self._element_filter = clean
-        self._rebuild_visible_indices()
-        self.endResetModel()
-        self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, 0)
-        return clean
-
-    def element_filter(self) -> str | None:
-        return self._element_filter
-
-    def element_counts(self) -> list[tuple[str, int]]:
-        counts: dict[str, int] = {}
-        order: list[str] = []
-        n = min(len(self._symbols), len(self._positions))
-        for sym in self._symbols[:n]:
-            if sym not in counts:
-                counts[sym] = 0
-                order.append(sym)
-            counts[sym] += 1
-        return [(el, counts[el]) for el in order]
-
-    def atom_index_for_row(self, row: int) -> int:
-        if 0 <= row < len(self._visible_indices):
-            return self._visible_indices[row]
-        return -1
-
-    def set_coord_mode(self, mode: str) -> str:
-        norm = "fractional" if str(mode or "").strip().lower().startswith("frac") else "cartesian"
-        if norm == self._coord_mode:
-            return norm
-        self._coord_mode = norm
-        self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, 3)
-        n = self.rowCount()
-        if n > 0:
-            self.dataChanged.emit(self.index(0, 1), self.index(n - 1, 3))
-        return norm
-
-    def coord_mode(self) -> str:
-        return self._coord_mode
-
-    def has_fractional(self) -> bool:
-        return self._frac_positions is not None
-
-    def clear(self) -> None:
-        self.beginResetModel()
-        self._symbols = []
-        self._positions = np.empty((0, 3), dtype=np.float64)
-        self._frac_positions = None
-        self._element_filter = None
-        self._visible_indices = []
-        self.endResetModel()
-
-    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # type: ignore[override]
-        if parent.isValid():
-            return 0
-        return len(self._visible_indices)
-
-    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:  # type: ignore[override]
-        if parent.isValid():
-            return 0
-        return 4
-
-    def headerData(  # type: ignore[override]
-        self,
-        section: int,
-        orientation: Qt.Orientation,
-        role: int = int(Qt.ItemDataRole.DisplayRole),
-    ) -> Any:
-        if orientation == Qt.Orientation.Horizontal:
-            hdrs = self._FRAC_HEADERS if self._coord_mode == "fractional" else self._CART_HEADERS
-            if role == int(Qt.ItemDataRole.DisplayRole) and 0 <= section < 4:
-                if section == 0 and self._element_filter:
-                    return f"{self._element_filter} ({len(self._visible_indices)}) ▾"
-                return hdrs[section]
-            if role == int(Qt.ItemDataRole.TextAlignmentRole):
-                if section == 0:
-                    return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-                return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        return None
-
-    def data(self, index: QModelIndex, role: int = int(Qt.ItemDataRole.DisplayRole)) -> Any:  # type: ignore[override]
-        if not index.isValid():
-            return None
-        row = index.row()
-        col = index.column()
-        if row < 0 or row >= len(self._visible_indices) or col < 0 or col >= 4:
-            return None
-        atom_idx = self._visible_indices[row]
-        if role == int(Qt.ItemDataRole.DisplayRole):
-            if col == 0:
-                return atom_label(atom_idx, self._symbols[atom_idx])
-            if self._coord_mode == "fractional":
-                if self._frac_positions is None:
-                    return "—"
-                return f"{float(self._frac_positions[atom_idx, col - 1]):.4f}"
-            return f"{float(self._positions[atom_idx, col - 1]):.2f}"
-        if role == int(Qt.ItemDataRole.TextAlignmentRole):
-            if col == 0:
-                return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        return None
-
-
-class _AtomListView(QTableView):
-    """Virtualized Excel-like ``QTableView`` (Atom ▾ | X/Y/Z or a/b/c) with element filter header menu."""
-
-    element_select_requested = Signal(str)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("AtomCoordTable")
-        self._model = _AtomListModel(self)
-        self.setModel(self._model)
-        self.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
-        self.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
-        self.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
-        self.setShowGrid(True)
-        self.setAlternatingRowColors(True)
-        self.setWordWrap(False)
+        self._keys = tuple(finish_keys)
+        self._selected_key = ""
+        self._hover_idx = -1
+        self._ui_scale = 1.0
+        self._lx, self._ly, self._lz = (-0.46, 0.64, 0.61)
+        self._cache: dict[tuple[str, int], QImage] = {}
         self.setMouseTracking(True)
-        self.verticalHeader().setVisible(False)
-        self.verticalHeader().setDefaultSectionSize(26)
-        self.verticalHeader().setMinimumSectionSize(22)
-        hdr = self.horizontalHeader()
-        hdr.setHighlightSections(False)
-        hdr.setSectionsClickable(True)
-        hdr.setStretchLastSection(False)
-        hdr.setMinimumSectionSize(44)
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        for col in (1, 2, 3):
-            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
-        hdr.sectionClicked.connect(self._on_header_section_clicked)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(self._row_height())
 
-    def _on_header_section_clicked(self, section: int) -> None:
-        if section != 0:
-            return
-        elem_counts = self._model.element_counts()
-        if not elem_counts:
-            return
-        total_n = sum(c for _, c in elem_counts)
-        cur_f = self._model.element_filter()
-        menu = QMenu(self)
-        act_all = menu.addAction(f"All ({total_n})")
-        act_all.setCheckable(True)
-        act_all.setChecked(cur_f is None)
-        act_all.triggered.connect(lambda _c=False: self.set_element_filter(None))
-        menu.addSeparator()
-        for el, cnt in elem_counts:
-            act_el = menu.addAction(f"{el} ({cnt})")
-            act_el.setCheckable(True)
-            act_el.setChecked(cur_f == el)
-            act_el.triggered.connect(lambda _c=False, sym=el: self.set_element_filter(sym))
-        menu.addSeparator()
-        for el, cnt in elem_counts:
-            act_sel = menu.addAction(f"Select {el} ({cnt})")
-            act_sel.triggered.connect(lambda _c=False, sym=el: self.element_select_requested.emit(sym))
-        hdr = self.horizontalHeader()
-        pos = hdr.mapToGlobal(QPoint(hdr.sectionViewportPosition(0), hdr.height()))
-        menu.exec(pos)
+    def _row_height(self) -> int:
+        return round(50.0 * self._ui_scale)
 
-    def set_atoms(self, symbols: list[str], positions: Any, cell: Any = None) -> None:
-        self._model.set_atoms(symbols, positions, cell=cell)
+    def set_ui_scale(self, scale: float) -> None:
+        self._ui_scale = normalize_ui_scale(scale)
+        self._cache.clear()
+        self.setFixedHeight(self._row_height())
+        self.updateGeometry()
+        self.update()
 
-    def set_element_filter(self, symbol: str | None) -> str | None:
-        selected = self.selected_rows()
-        res = self._model.set_element_filter(symbol)
-        self.set_selected_rows(selected)
-        return res
+    def set_light_direction(self, lx: float, ly: float, lz: float) -> None:
+        self._lx, self._ly, self._lz = float(lx), float(ly), float(lz)
+        self._cache.clear()
+        self.update()
 
-    def element_filter(self) -> str | None:
-        return self._model.element_filter()
+    def set_selected_key(self, key: str) -> None:
+        norm = normalize_finish_key(key)
+        if norm != self._selected_key:
+            self._selected_key = norm
+            self.update()
 
-    def set_coord_mode(self, mode: str) -> str:
-        return self._model.set_coord_mode(mode)
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, self._row_height())
 
-    def coord_mode(self) -> str:
-        return self._model.coord_mode()
+    def sizeHint(self) -> QSize:
+        return QSize(round(260 * self._ui_scale), self._row_height())
 
-    def has_fractional(self) -> bool:
-        return self._model.has_fractional()
-
-    def clear(self) -> None:
-        self._model.clear()
-
-    def count(self) -> int:
-        return self._model.rowCount()
-
-    def selected_rows(self) -> set[int]:
-        sm = self.selectionModel()
-        if sm is None:
-            return set()
-        out: set[int] = set()
-        for idx in sm.selectedRows():
-            ai = self._model.atom_index_for_row(idx.row())
-            if ai >= 0:
-                out.add(ai)
+    def _cells(self) -> list[tuple[int, str, QRectF, QPointF, float]]:
+        s = self._ui_scale
+        n = max(1, len(self._keys))
+        w = max(1.0, float(self.width()))
+        cell_w = w / n
+        radius = min(14.0 * s, cell_w * 0.28)
+        out: list[tuple[int, str, QRectF, QPointF, float]] = []
+        for idx, key in enumerate(self._keys):
+            rect = QRectF(idx * cell_w, 0.0, cell_w, float(self._row_height()))
+            out.append((idx, key, rect, QPointF(rect.center().x(), 4.0 * s + radius), radius))
         return out
 
-    def set_selected_rows(self, rows: set[int]) -> None:
-        sm = self.selectionModel()
-        if sm is None:
-            return
-        vis = self._model._visible_indices
-        row_positions = [r_i for r_i, atom_i in enumerate(vis) if atom_i in rows]
-        sel = QItemSelection()
-        if row_positions:
-            start = prev = row_positions[0]
-            for r in row_positions[1:]:
-                if r == prev + 1:
-                    prev = r
-                else:
-                    sel.select(self._model.index(start, 0), self._model.index(prev, 3))
-                    start = prev = r
-            sel.select(self._model.index(start, 0), self._model.index(prev, 3))
-        sm.blockSignals(True)
-        try:
-            sm.select(sel, QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows)
-        finally:
-            sm.blockSignals(False)
+    def _sphere_image(self, key: str, diameter_px: int) -> QImage:
+        ck = (key, diameter_px)
+        img = self._cache.get(ck)
+        if img is None:
+            raw = render_finish_preview(key, diameter_px, light_dir=(self._lx, self._ly, self._lz)).tobytes()
+            img = QImage(raw, diameter_px, diameter_px, 4 * diameter_px, QImage.Format.Format_RGBA8888).copy()
+            self._cache[ck] = img
+        return img
+
+    def mouseMoveEvent(self, event: Any) -> None:
+        pos = event.position()
+        hit = next((i for i, _k, rect, _c, _r in self._cells() if rect.contains(pos)), -1)
+        if hit != self._hover_idx:
+            self._hover_idx = hit
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:
+        self._hover_idx = -1
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: Any) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position()
+            for _i, key, rect, _c, _r in self._cells():
+                if rect.contains(pos):
+                    self.finish_clicked.emit(key)
+                    event.accept()
+                    return
+        super().mousePressEvent(event)
+
+    def event(self, event: Any) -> bool:
+        if event.type() == QEvent.Type.ToolTip:
+            from PySide6.QtWidgets import QToolTip
+
+            pos = QPointF(event.pos())
+            for _i, key, rect, _c, _r in self._cells():
+                if rect.contains(pos) and key in FINISHES:
+                    QToolTip.showText(event.globalPos(), FINISHES[key].tooltip, self, rect.toRect())
+                    return True
+            QToolTip.hideText()
+            return True
+        return super().event(event)
+
+    def paintEvent(self, _event: Any) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        s = self._ui_scale
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        f = QFont(self.font())
+        f.setPixelSize(max(9, round(10.5 * s)))
+        for idx, key, rect, center, radius in self._cells():
+            spec = FINISHES.get(key)
+            if spec is None:
+                continue
+            selected = key == self._selected_key
+            hovered = idx == self._hover_idx
+            if hovered and not selected:
+                p.setPen(QPen(QColor(104, 198, 193, 145), 1.1))
+                p.setBrush(QColor(82, 155, 151, 45))
+                p.drawRoundedRect(rect.adjusted(2.0, 0.5, -2.0, -0.5), 8.0 * s, 8.0 * s)
+            diam = max(8, round(2.0 * radius * dpr))
+            p.drawImage(
+                QRectF(center.x() - radius, center.y() - radius, 2.0 * radius, 2.0 * radius),
+                self._sphere_image(spec.key, diam),
+            )
+            if selected:
+                p.setPen(QPen(QColor(PALETTE["accent"]), 1.8))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(center, radius + 2.4 * s, radius + 2.4 * s)
+            f.setWeight(QFont.Weight.DemiBold if selected else QFont.Weight.Normal)
+            p.setFont(f)
+            p.setPen(QColor("#FFFFFF" if (selected or hovered) else PALETTE["text_muted"]))
+            lbl_top = center.y() + radius + 3.0 * s
+            p.drawText(
+                QRectF(rect.left(), lbl_top, rect.width(), max(12.0, rect.bottom() - lbl_top)),
+                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+                spec.label,
+            )
+
+
+class _FinishGallery4Plus4(QWidget):
+    """4+4 Finish disclosure: 4 primary spheres + expandable 'ATMOS & Specialty (4) ▾' row."""
+
+    _PRIMARY_KEYS: tuple[str, ...] = ("studio", "clay", "metallic", "atmos_ink")
+    _SPECIALTY_KEYS: tuple[str, ...] = ("atmos_signature", "atmos_haze", "atmos_frosted", "glossy")
+
+    def __init__(self, picker: FinishSpherePicker, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.picker = picker
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+
+        self.primary_strip = _FinishStrip4(self._PRIMARY_KEYS, self)
+        self.primary_strip.finish_clicked.connect(self.picker.setCurrentText)
+        lay.addWidget(self.primary_strip)
+
+        self.btn_finish_more = QPushButton("ATMOS & Specialty (4) ▾", self)
+        self.btn_finish_more.setProperty("ghost", "true")
+        self.btn_finish_more.setProperty("compact", "true")
+        self.btn_finish_more.setCheckable(True)
+        self.btn_finish_more.setChecked(False)
+        self.btn_finish_more.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_finish_more.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_finish_more.setMinimumWidth(0)
+        self.btn_finish_more.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.btn_finish_more.setToolTip("Show or hide Signature, Haze, Frosted & Glossy finishes")
+        self.btn_finish_more.toggled.connect(self._on_more_toggled)
+        lay.addWidget(self.btn_finish_more)
+
+        self.specialty_strip = _FinishStrip4(self._SPECIALTY_KEYS, self)
+        self.specialty_strip.finish_clicked.connect(self.picker.setCurrentText)
+        self.specialty_strip.hide()
+        lay.addWidget(self.specialty_strip)
+
+        self.picker.hide()
+        lay.addWidget(self.picker)
+        self.picker.currentTextChanged.connect(lambda _t="": self.sync_from_picker())
+        self.sync_from_picker()
+
+    def _on_more_toggled(self, expanded: bool) -> None:
+        self.specialty_strip.setVisible(bool(expanded))
+        self.sync_from_picker()
+        self.updateGeometry()
+
+    def sync_from_picker(self) -> None:
+        key = self.picker.currentKey()
+        self.primary_strip.set_selected_key(key)
+        self.specialty_strip.set_selected_key(key)
+        arrow = "▴" if self.btn_finish_more.isChecked() else "▾"
+        if key in self._SPECIALTY_KEYS or (key in FINISHES and not FINISHES[key].in_gallery):
+            self.btn_finish_more.setText(f"ATMOS & Specialty (4) · {FINISHES[key].label} {arrow}")
+        else:
+            self.btn_finish_more.setText(f"ATMOS & Specialty (4) {arrow}")
+
+    def set_ui_scale(self, scale: float) -> None:
+        self.primary_strip.set_ui_scale(scale)
+        self.specialty_strip.set_ui_scale(scale)
+        self.updateGeometry()
+
+    def set_light_direction(self, azimuth_deg: float, elevation_deg: float) -> None:
+        from atmos_studio.qt_gui.widgets import key_light_direction_cam
+
+        lx, ly, lz = key_light_direction_cam(azimuth_deg, elevation_deg)
+        self.primary_strip.set_light_direction(lx, ly, lz)
+        self.specialty_strip.set_light_direction(lx, ly, lz)
 
 
 class _WelcomeEmblemWidget(QStackedWidget):
@@ -2249,6 +2187,9 @@ class _WelcomeScreen(QWidget):
     open_requested = Signal()
     recent_requested = Signal(str)
     examples_requested = Signal(QWidget)
+    scratch_slab_requested = Signal()
+    scratch_molecule_requested = Signal()
+    scratch_solvent_box_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -2308,6 +2249,40 @@ class _WelcomeScreen(QWidget):
         act_row.addWidget(self.btn_welcome_examples)
         act_row.addStretch(1)
         layout.addLayout(act_row)
+
+        self.scratch_host = QWidget(self)
+        self.scratch_host.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        scr_row = QHBoxLayout(self.scratch_host)
+        scr_row.setContentsMargins(0, 2, 0, 4)
+        scr_row.setSpacing(6)
+        scr_row.addStretch(1)
+        self.btn_welcome_build_slab = QPushButton("Build Slab", self.scratch_host)
+        self.btn_welcome_build_slab.setProperty("tonal", "true")
+        self.btn_welcome_build_slab.setProperty("compact", "true")
+        self.btn_welcome_build_slab.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_welcome_build_slab.setToolTip("Build an element or oxide surface slab from scratch")
+        self.btn_welcome_build_slab.clicked.connect(self.scratch_slab_requested.emit)
+        self.btn_welcome_build_mol = QPushButton("Build Molecule", self.scratch_host)
+        self.btn_welcome_build_mol.setProperty("tonal", "true")
+        self.btn_welcome_build_mol.setProperty("compact", "true")
+        self.btn_welcome_build_mol.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_welcome_build_mol.setToolTip("Build a molecule from fragments or SMILES → 3D")
+        self.btn_welcome_build_mol.clicked.connect(self.scratch_molecule_requested.emit)
+        self.btn_welcome_solvent_box = QPushButton("Solvent Box", self.scratch_host)
+        self.btn_welcome_solvent_box.setProperty("tonal", "true")
+        self.btn_welcome_solvent_box.setProperty("compact", "true")
+        self.btn_welcome_solvent_box.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_welcome_solvent_box.setToolTip("Pack a periodic solvent or electrolyte simulation box")
+        self.btn_welcome_solvent_box.clicked.connect(self.scratch_solvent_box_requested.emit)
+        self.scratch_buttons: dict[str, QPushButton] = {
+            "build_slab": self.btn_welcome_build_slab,
+            "build_molecule": self.btn_welcome_build_mol,
+            "solvent_box": self.btn_welcome_solvent_box,
+        }
+        for sb_btn in self.scratch_buttons.values():
+            scr_row.addWidget(sb_btn)
+        scr_row.addStretch(1)
+        layout.addWidget(self.scratch_host)
 
         self.recent_host = QWidget(self)
         self.recent_host.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -3114,6 +3089,9 @@ class UiBuildersMixin:
         self.welcome_widget.examples_requested.connect(
             lambda btn: self._examples_menu.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
         )
+        self.welcome_widget.scratch_slab_requested.connect(lambda: self.reveal_slab_builder(mode="element"))
+        self.welcome_widget.scratch_molecule_requested.connect(lambda: self.reveal_molecular_builder("search"))
+        self.welcome_widget.scratch_solvent_box_requested.connect(lambda: self._reveal_pack_section(mode="box"))
         self.viewport = AtomicGLViewport()
         self.viewport.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.viewport.customContextMenuRequested.connect(self._on_viewport_context_menu)
@@ -3179,13 +3157,12 @@ class UiBuildersMixin:
         self.btn_strip_clear.clicked.connect(self._clear_selection)
         self.btn_strip_more = VectorIconButton(
             "more",
-            "More selection actions (Expand Shell, Set as Light, Pin Tilt, Add Caption)",
+            "More selection actions (Expand Shell, Pin Tilt, Add Caption)",
             size=28,
             parent=self.selection_strip,
         )
         self._strip_more_menu = QMenu(self.btn_strip_more)
         self._strip_more_menu.addAction("Expand Shell", self._on_expand_shell)
-        self._strip_more_menu.addAction("Set as Light Source", self._on_set_selected_as_light)
         self._strip_more_menu.addSeparator()
         self._strip_more_menu.addAction("Pin Tilt (+z)", self._on_pin_tilt)
         self._strip_more_menu.addAction("Add Caption...", lambda: self._on_pin_caption())
@@ -3412,29 +3389,35 @@ class UiBuildersMixin:
 
         self.tabs = QTabWidget()
         self.view_scroll = self._build_view_page()
-        self._module_widgets = self._build_all_inspector_modules()
-        for mod_widget in self._module_widgets.values():
-            mod_widget.hide()
-            self._module_parking_layout.addWidget(mod_widget)
+        self._module_widgets = {}
         self._tool_cards: dict[str, LayerToolCard] = self._build_layer_tool_cards()
         for card in self._tool_cards.values():
             card.hide()
             self._module_parking_layout.addWidget(card)
 
+        # Single shared auto-collapsing ToolCatalogWidget across Layer 1..MAX_LAYER_TABS
+        self._tool_catalog = ToolCatalogWidget(self.sidebar)
+        self._tool_catalog.hide()
+        self._tool_catalog.tool_selected.connect(
+            lambda tk: self._on_catalog_tool_picked(self.active_layer_index(), tk)
+        )
+        self._module_parking_layout.addWidget(self._tool_catalog)
+
         self.layer_scrolls: list[QScrollArea] = []
         self._layer_headers: list[LayerHeaderBar] = []
         self._layer_add_btns: list[QPushButton] = []
-        self._layer_catalogs: list[ToolCatalogWidget] = []
+        self._layer_catalog_slots: list[QVBoxLayout] = []
+        self._layer_catalogs: list[ToolCatalogWidget] = [self._tool_catalog] * MAX_LAYER_TABS
         self._layer_pipeline_slots: list[QVBoxLayout] = []
         self._layer_tool_layouts: list[QVBoxLayout] = []
         self._layer_inners: list[QWidget] = []
         for l_idx in range(MAX_LAYER_TABS):
-            scroll, inner, hdr_bar, btn_add, catalog, pipe_slot, tool_lay = self._build_layer_page(l_idx)
+            scroll, inner, hdr_bar, btn_add, cat_slot, pipe_slot, tool_lay = self._build_layer_page(l_idx)
             self.layer_scrolls.append(scroll)
             self._layer_inners.append(inner)
             self._layer_headers.append(hdr_bar)
             self._layer_add_btns.append(btn_add)
-            self._layer_catalogs.append(catalog)
+            self._layer_catalog_slots.append(cat_slot)
             self._layer_pipeline_slots.append(pipe_slot)
             self._layer_tool_layouts.append(tool_lay)
 
@@ -3453,12 +3436,10 @@ class UiBuildersMixin:
         sb_layout.addWidget(self.tabs, 1)
         self._apply_inspector_layout(persist=False)
 
-        # ---- Independent Floating Studio Agent Window (Ctrl+L): movable, resizable, minimizable, never rendered ----
-        self.agent_dock = StudioAgentWindow(None, host_window=self)
-        self.destroyed.connect(self.agent_dock.deleteLater)
+        # ---- Independent Floating Studio Agent Window (Ctrl+L): owned by main window, never rendered ----
+        self.agent_dock = StudioAgentWindow(self, host_window=self)
+        apply_native_dark_titlebar(self.agent_dock, PALETTE["panel"])
         self.agent_dock.closed_by_user.connect(self._on_agent_window_closed)
-        from PySide6.QtGui import QShortcut as _QShortcut
-        _QShortcut(QKeySequence("Ctrl+L"), self.agent_dock, lambda: self.toggle_agent_panel(False))
         ad_layout = QVBoxLayout(self.agent_dock)
         ad_layout.setContentsMargins(10, 8, 10, 10)
         ad_layout.setSpacing(6)
@@ -3486,6 +3467,7 @@ class UiBuildersMixin:
         self.agent_dock.hide()
         self._agent_swapped_inspector = False
 
+        self._sync_loaded_document_state()
         self._connect_favorite_state_signals()
         self._sync_favorite_toolbar_states()
         self._sync_top_nav_pills()
@@ -3970,8 +3952,7 @@ class UiBuildersMixin:
             return
         self._review_active = False
         self.review_strip.hide()
-        sel_tab_open = bool(self._inspector_open and self.tabs.currentIndex() == TOP_BAR_VIEW_ID)
-        if len(self._selected_atoms) > 0 and on_vp and not sel_tab_open:
+        if len(self._selected_atoms) > 0 and on_vp:
             self.selection_strip.show()
             if cam_qb is not None:
                 cam_qb.hide()
@@ -4438,7 +4419,7 @@ class UiBuildersMixin:
 
     def _build_layer_page(
         self, layer_slot_idx: int
-    ) -> tuple[QScrollArea, QWidget, LayerHeaderBar, QPushButton, ToolCatalogWidget, QVBoxLayout, QVBoxLayout]:
+    ) -> tuple[QScrollArea, QWidget, LayerHeaderBar, QPushButton, QVBoxLayout, QVBoxLayout, QVBoxLayout]:
         inner = QWidget()
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(0, 2, 4, 10)
@@ -4461,18 +4442,15 @@ class UiBuildersMixin:
         btn_add.setMinimumWidth(0)
         btn_add.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         btn_add.setToolTip("Browse all tools & modifiers and insert them in order into this Layer")
+        btn_add.toggled.connect(lambda shown, idx=layer_slot_idx: self._on_layer_add_toggled(idx, shown))
         lay.addWidget(btn_add)
 
-        catalog = ToolCatalogWidget(inner)
-        catalog.hide()
-        btn_add.toggled.connect(
-            lambda shown, c=catalog, b=btn_add: (
-                c.setVisible(shown),
-                b.setText("+ Add Modification / Tool ▴" if shown else "+ Add Modification / Tool ▾"),
-            )
-        )
-        catalog.tool_selected.connect(lambda tk, idx=layer_slot_idx: self._on_catalog_tool_picked(idx, tk))
-        lay.addWidget(catalog)
+        cat_host = QWidget(inner)
+        cat_host.setMinimumWidth(0)
+        cat_slot = QVBoxLayout(cat_host)
+        cat_slot.setContentsMargins(0, 0, 0, 0)
+        cat_slot.setSpacing(0)
+        lay.addWidget(cat_host)
 
         pipe_host = QWidget(inner)
         pipe_host.setMinimumWidth(0)
@@ -4488,10 +4466,37 @@ class UiBuildersMixin:
         tool_lay.setSpacing(8)
         lay.addWidget(tools_host)
         lay.addStretch(1)
-        return self._wrap_scroll(inner), inner, hdr, btn_add, catalog, pipe_slot, tool_lay
+        return self._wrap_scroll(inner), inner, hdr, btn_add, cat_slot, pipe_slot, tool_lay
+
+    def _on_layer_add_toggled(self, layer_idx: int, shown: bool) -> None:
+        if not (0 <= layer_idx < len(self._layer_add_btns)):
+            return
+        btn = self._layer_add_btns[layer_idx]
+        btn.setText("+ Add Modification / Tool ▴" if shown else "+ Add Modification / Tool ▾")
+        cat = getattr(self, "_tool_catalog", None)
+        if cat is None or not hasattr(self, "_layer_catalog_slots"):
+            return
+        if shown:
+            for j, other in enumerate(self._layer_add_btns):
+                if j != layer_idx and other.isChecked():
+                    other.blockSignals(True)
+                    other.setChecked(False)
+                    other.setText("+ Add Modification / Tool ▾")
+                    other.blockSignals(False)
+            for slot in self._layer_catalog_slots:
+                if slot.indexOf(cat) >= 0:
+                    slot.removeWidget(cat)
+            self._module_parking_layout.removeWidget(cat)
+            self._layer_catalog_slots[layer_idx].addWidget(cat)
+            cat.refresh_badges(self._layer_workspace, layer_idx)
+            cat.show()
+        elif self._layer_catalog_slots[layer_idx].indexOf(cat) >= 0:
+            cat.hide()
+            self._layer_catalog_slots[layer_idx].removeWidget(cat)
+            self._module_parking_layout.addWidget(cat)
 
     def _build_layer_tool_cards(self) -> dict[str, LayerToolCard]:
-        """Wrap every fine-grained tool in ``TOOL_CATALOG`` into a reorderable ``LayerToolCard``."""
+        """Build the 12 self-contained ``TOOL_CATALOG`` cards (Build 4 / Analyze 4 / Studio 4)."""
         cards: dict[str, LayerToolCard] = {}
 
         def _prep_sec(sec: CollapsibleSection) -> CollapsibleSection:
@@ -4501,55 +4506,131 @@ class UiBuildersMixin:
             sec.body_layout.setContentsMargins(0, 0, 0, 0)
             return sec
 
-        # Composite focused boxes for multi-part fine-grained tools
-        coords_box = QWidget()
-        cl = QVBoxLayout(coords_box)
-        cl.setContentsMargins(0, 0, 0, 0)
-        cl.setSpacing(6)
-        cl.addWidget(_prep_sec(self.sec_coordinates))
-        cl.addWidget(self.btn_export_structure)
-        cl.addWidget(self.build_operations_panel.btn_export_script)
+        # Shared L1/L2 Pipeline stack (mounted on active Layer tab)
+        self.pipeline_panel = PipelineStackPanel(self.apply_pipeline_action, self.sidebar)
+        self.pipeline_panel.hide()
+        self._module_parking_layout.addWidget(self.pipeline_panel)
 
-        cutaway_box = QWidget()
-        cut_l = QVBoxLayout(cutaway_box)
-        cut_l.setContentsMargins(0, 0, 0, 0)
-        cut_l.setSpacing(6)
-        cut_l.addWidget(self.chk_z_depth_fade)
-        cut_l.addWidget(_prep_sec(self.sec_slicing))
+        # ---- Build (4) ----
+        self.sec_build_ops = self._reg_scale(CollapsibleSection("Build Operations", expanded=True))
+        self.sec_build_ops.header_btn.hide()
+        self.sec_build_ops.body.setObjectName("CardGroup")
+        self.sec_build_ops.body_layout.setContentsMargins(0, 0, 0, 0)
+        self.sec_build_ops.setToolTip("Structure edits (journaled as non-destructive L1 layers, undoable, saved and exported)")
+        self.sec_build_ops.body_layout.addWidget(self._build_operations_panel())
+        self._module_parking_layout.addWidget(self.sec_build_ops)
 
-        lighting_box = QWidget()
-        ll = QVBoxLayout(lighting_box)
-        ll.setContentsMargins(0, 0, 0, 0)
-        ll.setSpacing(6)
-        ll.addWidget(self.sec_key_light)
-        ll.addWidget(self.sec_camera_shots)
-        ll.addWidget(self.sec_bokeh)
+        self.btn_export_structure = QPushButton("Export Structure...")
+        self.btn_export_structure.setMinimumWidth(0)
+        self.btn_export_structure.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.btn_export_structure.setToolTip("Save the current frame as POSCAR, CIF, EXTXYZ, XYZ or LAMMPS data (Ctrl+Shift+E)")
+        self.btn_export_structure.clicked.connect(self._on_export_structure)
+
+        self._reg_scale(self._build_mol_builder_section())
+        self._module_parking_layout.addWidget(self.sec_mol_builder)
+
+        mol_solvent_box, mol_l = self._make_module_container("mol_solvent_builder")
+        mol_l.setSpacing(6)
+        mol_l.addWidget(_prep_sec(self.mol_builder_panel.sec_mol_fragments))
+        mol_l.addWidget(self.mol_builder_panel.sec_mol_pack)
+        mol_l.addWidget(self.mol_builder_panel.sec_mol_cap_smiles)
+
+        relax_pes_box, rel_l = self._make_module_container("relax_pes")
+        rel_l.setSpacing(6)
+        self.mol_builder_panel.sec_mol_relax.set_expanded(True, animate=False)
+        rel_l.addWidget(self.mol_builder_panel.sec_mol_relax)
+        rel_l.addWidget(self.mol_builder_panel.sec_mol_scan)
+
+        cell_constraints_box, cc_l = self._make_module_container("cell_constraints")
+        cc_l.setSpacing(6)
+        cc_l.addWidget(self.build_operations_panel.sec_supercell_ops)
+        cc_l.addWidget(self.build_operations_panel.sec_cell_transform)
+        cc_l.addWidget(self.build_operations_panel.sec_constraints)
+        cc_l.addWidget(self.btn_export_structure)
+        cc_l.addWidget(self.build_operations_panel.btn_export_script)
+
+        # ---- Analyze (4) ----
+        cryst_box, l_cryst = self._make_module_container("crystallography")
+        l_cryst.addWidget(self._reg_scale(self._build_symmetry_section()))
+        l_cryst.addWidget(self._reg_scale(self._build_lattice_planes_section()))
+
+        topo_box, l_topo = self._make_module_container("topology_bonds")
+        l_topo.addWidget(self._build_topology_rules_section())
+        poly_row = QHBoxLayout()
+        poly_row.setContentsMargins(2, 0, 2, 0)
+        poly_row.setSpacing(6)
+        lbl_pa = QLabel("Poly Alpha")
+        lbl_pa.setObjectName("MutedLabel")
+        self.slider_poly_alpha = HairlineSlider(Qt.Orientation.Horizontal, default_value=36)
+        self.slider_poly_alpha.setRange(10, 90)
+        self.slider_poly_alpha.setValue(36)
+        self.slider_poly_alpha.valueChanged.connect(self._on_poly_alpha_changed)
+        self.slider_poly_alpha.sliderReleased.connect(self._on_poly_alpha_released)
+        self.lbl_poly_alpha = self._reg_scale(ClickToEditValueLabel("36%"))
+        self.lbl_poly_alpha.setMinimumWidth(40)
+        self.lbl_poly_alpha.value_entered.connect(
+            lambda v: (self.slider_poly_alpha.setValue(max(10, min(90, int(round(v))))), self._on_poly_alpha_released())
+        )
+        self.lbl_poly_alpha.reset_requested.connect(
+            lambda: (self.slider_poly_alpha.setValue(36), self._on_poly_alpha_released())
+        )
+        poly_row.addWidget(lbl_pa)
+        poly_row.addWidget(self.slider_poly_alpha, 1)
+        poly_row.addWidget(self.lbl_poly_alpha)
+        l_topo.addLayout(poly_row)
+        l_topo.addWidget(self._reg_scale(self._build_polyhedra_inspector_section()))
+
+        vol_box, l_vol = self._make_module_container("volumetric")
+        l_vol.addWidget(self._build_isosurface_section())
+        l_vol.addWidget(self._reg_scale(self._build_volumetric_analysis_section()))
+
+        ana_box, l_ana = self._make_module_container("analysis_plots")
+        l_ana.addWidget(self._reg_scale(self._build_analysis_plots_section()))
+
+        # ---- Studio (4) ----
+        color_vec_box, l_cv = self._make_module_container("color_vectors")
+        self._color_by_widget = self._build_color_by_section()
+        l_cv.addWidget(self._color_by_widget)
+        l_cv.addWidget(_prep_sec(self._build_vectors_section()))
+
+        focus_box, l_foc = self._make_module_container("focus_cutaway")
+        l_foc.setSpacing(6)
+        self.chk_z_depth_fade = self._reg_scale(ToggleSwitch("Z-Depth Fade"))
+        self.chk_z_depth_fade.setChecked(False)
+        self.chk_z_depth_fade.setToolTip("Apply smooth vertical depth-fade opacity attenuation across slab/cell height")
+        self.chk_z_depth_fade.toggled.connect(lambda _c: self._sync_selection_and_alphas(trigger_blender=True))
+        l_foc.addWidget(self.chk_z_depth_fade)
+        l_foc.addWidget(self._build_cutaway_section())
+        l_foc.addWidget(self._build_visibility_fade_section(focus_box))
+        l_foc.addWidget(self._build_per_atom_section())
+
+        ann_box, l_ann = self._make_module_container("annotations_findings")
+        l_ann.addWidget(self._build_findings_card())
+        l_ann.addWidget(self._build_annotations_section())
+
+        studio_box = self._build_studio_module()
 
         raw_map: dict[str, QWidget] = {
             "slab_builder": _prep_sec(self.build_operations_panel.sec_slab_builder),
-            "fragments": _prep_sec(self.mol_builder_panel.sec_mol_fragments),
-            "pack_box": _prep_sec(self.mol_builder_panel.sec_mol_pack),
-            "cap_smiles": _prep_sec(self.mol_builder_panel.sec_mol_cap_smiles),
-            "relax": _prep_sec(self.mol_builder_panel.sec_mol_relax),
-            "pes_scan": _prep_sec(self.mol_builder_panel.sec_mol_scan),
-            "supercell": _prep_sec(self.build_operations_panel.sec_supercell_ops),
-            "cell_transform": _prep_sec(self.build_operations_panel.sec_cell_transform),
-            "constraints": _prep_sec(self.build_operations_panel.sec_constraints),
-            "coordinates": coords_box,
-            "color_by": self._color_by_widget,
-            "vectors": _prep_sec(self.sec_vectors),
-            "symmetry": _prep_sec(self.sec_symmetry),
-            "lattice_planes": _prep_sec(self.sec_lattice_planes),
-            "topology_bonds": self._module_widgets["topology_polyhedra"],
-            "volumetric": self._module_widgets["volumetric"],
-            "analysis_plots": self._module_widgets["analysis_plots"],
-            "cutaway": cutaway_box,
-            "visibility_fade": _prep_sec(self.sec_visibility_fade),
-            "per_atom": _prep_sec(self.sec_per_atom),
-            "atom_lights": _prep_sec(self.sec_atom_lights),
-            "annotations_findings": self._module_widgets["annotations_findings"],
-            "lighting_camera": lighting_box,
-            "render_export": _prep_sec(self.sec_render_export),
+            "mol_solvent_builder": mol_solvent_box,
+            "relax_pes": relax_pes_box,
+            "cell_constraints": cell_constraints_box,
+            "crystallography": cryst_box,
+            "topology_bonds": topo_box,
+            "volumetric": vol_box,
+            "analysis_plots": ana_box,
+            "color_vectors": color_vec_box,
+            "focus_cutaway": focus_box,
+            "annotations_findings": ann_box,
+            "studio_render": studio_box,
+        }
+        self._module_widgets = {
+            **raw_map,
+            "topology_polyhedra": topo_box,
+            "structure_edit": cell_constraints_box,
+            "mol_builder": mol_solvent_box,
+            "pipeline_properties": self.pipeline_panel,
+            "appearance_overrides": focus_box,
         }
 
         for spec in TOOL_CATALOG:
@@ -4587,15 +4668,16 @@ class UiBuildersMixin:
                 if hasattr(self, "doc"):
                     self.doc.active_layer = lyr.id
                 self._mount_pipeline_panel_on_active_layer()
-                self._layer_catalogs[l_idx].refresh_badges(ws, l_idx)
+                if hasattr(self, "_tool_catalog"):
+                    self._tool_catalog.refresh_badges(ws, l_idx)
+                    if 0 <= l_idx < len(self._layer_add_btns) and self._layer_add_btns[l_idx].isChecked():
+                        self._on_layer_add_toggled(l_idx, True)
                 if hasattr(self, "_refresh_pipeline_panel"):
                     self._refresh_pipeline_panel()
-                if "fragments" in lyr.tools or "pack_box" in lyr.tools:
+                if "mol_solvent_builder" in lyr.tools or "relax_pes" in lyr.tools:
                     if hasattr(self, "mol_builder_panel") and self.mol_builder_panel is not None:
                         self.mol_builder_panel.ensure_library()
                         self._sync_mol_builder_panel()
-                if "coordinates" in lyr.tools and getattr(self, "_structure_cache", None) is not None and hasattr(self, "_refresh_atom_list"):
-                    self._refresh_atom_list()
 
     def _sync_layer_enabled_from_doc(self) -> None:
         """Sync ``_layer_workspace`` tabs & enabled flags from ``self.doc`` (creating missing layer tabs if referenced)."""
@@ -4625,14 +4707,31 @@ class UiBuildersMixin:
                     ws.layers = ws.layers + (LayerConfig(lid, label, (), lid not in off),)
                     ws.sync_next_seq()
                     changed = True
-                else:
+                elif lid not in overflow_ids:
                     overflow_ids.append(lid)
         if overflow_ids:
+            ws.overflow_ids = tuple(overflow_ids)
+            ws.sync_next_seq()
+            self._doc_overflow_active = True
+            self._overflow_warned = False
             msg = f"Document references more than {MAX_LAYER_TABS} layers; hidden: {', '.join(overflow_ids)}"
             if hasattr(self, "_append_log"):
                 self._append_log(f"Warning: {msg}")
             if hasattr(self, "_flash_status"):
                 self._flash_status(msg, 4200)
+        else:
+            self._doc_overflow_active = False
+            if getattr(ws, "overflow_ids", ()):
+                ws.overflow_ids = ()
+                ws.sync_next_seq()
+                self._overflow_warned = False
+                if hasattr(self, "_save_inspector_layout_settings"):
+                    try:
+                        from atmos_studio.qt_gui.state_history import _studio_qsettings
+
+                        self._save_inspector_layout_settings(_studio_qsettings())
+                    except Exception:
+                        pass
         for i, lyr in enumerate(ws.layers):
             if ws.set_layer_enabled(i, lyr.id not in off):
                 changed = True
@@ -4654,28 +4753,52 @@ class UiBuildersMixin:
                 self._layer_headers[idx].configure(lyr.name, enabled=lyr.enabled, has_any_edits=has_edits)
 
     def _on_catalog_tool_picked(self, layer_idx: int, tool_key: str) -> None:
-        spec = TOOL_BY_KEY.get(tool_key)
+        tk = resolve_tool_key(tool_key)
+        spec = TOOL_BY_KEY.get(tk)
         if spec is None:
             return
         if spec.pipeline_kind is not None:
             self._mount_pipeline_panel_on_active_layer()
             self.pipeline_panel.open_editor(spec.pipeline_kind)
-            self._layer_add_btns[layer_idx].setChecked(False)
+            if 0 <= layer_idx < len(self._layer_add_btns):
+                self._layer_add_btns[layer_idx].setChecked(False)
             return
-        self.add_layer_tool(layer_idx, tool_key, expand=True)
+        self.add_layer_tool(layer_idx, tk, expand=True)
+        if 0 <= layer_idx < len(self._layer_add_btns):
+            self._layer_add_btns[layer_idx].setChecked(False)
 
     # ---- Layer Workspace Actions & Persistence ----
 
     def _restore_inspector_layout_settings(self, qs: Any) -> None:
         self._layer_workspace = load_layer_workspace(qs)
+        if getattr(self._layer_workspace, "overflow_ids", ()):
+            ov = list(self._layer_workspace.overflow_ids)
+            msg = f"Saved layout references >{MAX_LAYER_TABS} layers; clamped: {', '.join(ov)}"
+            if hasattr(self, "_append_log"):
+                self._append_log(f"Warning: {msg}")
+            if hasattr(self, "_flash_status"):
+                self._flash_status(msg, 4200)
+            self._layer_workspace.overflow_ids = ()
+            self._layer_workspace.sync_next_seq()
+            save_layer_workspace(qs, self._layer_workspace)
+        self._doc_overflow_active = False
         if hasattr(self, "doc"):
             self.doc.disabled_layers = {l.id for l in self._layer_workspace.layers if not l.enabled}
             self.doc.active_layer = self._layer_workspace.layers[0].id
         self._apply_inspector_layout(persist=False)
-        # Auto-open the scrollable tool catalog on startup for empty layers
-        for l_idx, lyr in enumerate(self._layer_workspace.layers):
-            if not lyr.tools and l_idx < len(self._layer_add_btns):
-                self._layer_add_btns[l_idx].setChecked(True)
+        # Auto-open the shared scrollable tool catalog only for the active (first) empty layer
+        active_idx = self.active_layer_index() if hasattr(self, "active_layer_index") else 0
+        if (
+            0 <= active_idx < len(self._layer_workspace.layers)
+            and not self._layer_workspace.layers[active_idx].tools
+            and active_idx < len(self._layer_add_btns)
+        ):
+            self._layer_add_btns[active_idx].setChecked(True)
+        else:
+            for l_idx, lyr in enumerate(self._layer_workspace.layers):
+                if not lyr.tools and l_idx < len(self._layer_add_btns):
+                    self._layer_add_btns[l_idx].setChecked(True)
+                    break
 
     def _save_inspector_layout_settings(self, qs: Any) -> None:
         if hasattr(self, "_layer_workspace"):
@@ -4708,13 +4831,14 @@ class UiBuildersMixin:
                         tl.addWidget(card)
                         card.set_order_bounds(is_first=pos == 0, is_last=pos == len(lyr.tools) - 1)
                         card.show()
-                if "fragments" in lyr.tools or "pack_box" in lyr.tools:
+                if "mol_solvent_builder" in lyr.tools or "relax_pes" in lyr.tools:
                     if hasattr(self, "mol_builder_panel") and self.mol_builder_panel is not None:
                         self.mol_builder_panel.ensure_library()
-                self._layer_catalogs[l_idx].refresh_badges(ws, l_idx)
             else:
                 self.tabs.setTabText(TOP_BAR_LAYER_IDS[l_idx], f"Layer {l_idx + 1}")
             self._layer_inners[l_idx].adjustSize()
+        if hasattr(self, "_tool_catalog"):
+            self._tool_catalog.refresh_badges(ws, self.active_layer_index())
 
         # 3. Sync TopModeBar: [ View | Layer 1 | Layer 2 | ... | + ]
         nav_items: list[tuple[int, str, str]] = [
@@ -4826,14 +4950,15 @@ class UiBuildersMixin:
         ws = self._layer_workspace
         if not (0 <= layer_idx < len(ws.layers)):
             return False
-        owner = ws.layer_index_of_tool(tool_key)
-        changed, moved_from = ws.add_tool(layer_idx, tool_key)
+        tk = resolve_tool_key(tool_key) or tool_key
+        owner = ws.layer_index_of_tool(tk)
+        changed, moved_from = ws.add_tool(layer_idx, tk)
         if changed:
             self._apply_inspector_layout(persist=True)
-            spec = TOOL_BY_KEY.get(tool_key)
+            spec = TOOL_BY_KEY.get(tk)
             if moved_from is not None and spec is not None and hasattr(self, "_flash_status"):
                 self._flash_status(f"Moved '{spec.title}' to {ws.layers[layer_idx].name}", 2000)
-        card = self._tool_cards.get(tool_key)
+        card = self._tool_cards.get(tk)
         if card is not None and expand:
             card.set_expanded(True)
             scroll = self.layer_scrolls[layer_idx]
@@ -4841,9 +4966,7 @@ class UiBuildersMixin:
                 scroll.widget().layout().activate()
             scroll.ensureWidgetVisible(card)
             QTimer.singleShot(0, scroll, lambda s=scroll, c=card: s.ensureWidgetVisible(c))
-        if tool_key == "coordinates" and getattr(self, "_structure_cache", None) is not None and hasattr(self, "_refresh_atom_list"):
-            self._refresh_atom_list()
-        elif tool_key in ("fragments", "pack_box", "cap_smiles", "relax", "pes_scan") and hasattr(self, "_sync_mol_builder_panel"):
+        if tk in ("mol_solvent_builder", "relax_pes") and hasattr(self, "_sync_mol_builder_panel"):
             if hasattr(self, "mol_builder_panel") and self.mol_builder_panel is not None:
                 self.mol_builder_panel.ensure_library()
             self._sync_mol_builder_panel()
@@ -4881,6 +5004,14 @@ class UiBuildersMixin:
             l_idx = self.active_layer_index()
             self.tabs.setCurrentIndex(TOP_BAR_LAYER_IDS[l_idx])
             self._mount_pipeline_panel_on_active_layer()
+            target_scroll = self.layer_scrolls[l_idx]
+            target_widget = section or self.pipeline_panel
+        elif raw in ("compute", "mod_compute", "mod_select", "mod_slice"):
+            kind_map = {"compute": "compute", "mod_compute": "compute", "mod_select": "select", "mod_slice": "slice"}
+            l_idx = self.active_layer_index()
+            self.tabs.setCurrentIndex(TOP_BAR_LAYER_IDS[l_idx])
+            self._mount_pipeline_panel_on_active_layer()
+            self.pipeline_panel.open_editor(kind_map[raw])
             target_scroll = self.layer_scrolls[l_idx]
             target_widget = section or self.pipeline_panel
         else:
@@ -4938,6 +5069,21 @@ class UiBuildersMixin:
 
     def reveal(self, feature_id: str, *, section: QWidget | None = None) -> QScrollArea | None:
         """Unified feature opener (maps feature/legacy alias -> View or fine-grained tool in Layer tab)."""
+        raw = str(feature_id or "").strip().lower()
+        if raw in (
+            "compute",
+            "mod_compute",
+            "mod_select",
+            "mod_slice",
+            "pipeline",
+            "pipeline_properties",
+            "layers",
+            "modifiers",
+            "view",
+            "scene",
+            "display",
+        ):
+            return self.reveal_module(raw, section=section)
         return self.reveal_module(resolve_feature_tool(feature_id), section=section)
 
     # ---- Independent Studio Agent panel ----
@@ -5080,7 +5226,13 @@ class UiBuildersMixin:
         self._ui_scale = s
         app = _win_attr("QApplication", QApplication).instance()
         if app is not None:
-            apply_studio_theme(app, ui_scale=s)
+            applied = getattr(app, "_atmos_ui_scale", None)
+            if applied is None or abs(float(applied) - s) > 1e-4 or not app.styleSheet():
+                apply_studio_theme(app, ui_scale=s)
+                try:
+                    setattr(app, "_atmos_ui_scale", s)
+                except Exception:
+                    pass
 
         if hasattr(self, "_tb") and self._tb is not None:
             self._tb.setFixedHeight(max(46, round(58 * s)))
@@ -5155,6 +5307,7 @@ class UiBuildersMixin:
             getattr(self, "tool_options_pill", None),
             getattr(self, "lbl_scope", None),
             getattr(self, "combo_texture", None),
+            getattr(self, "finish_gallery", None),
             getattr(self, "combo_palette", None),
             getattr(self, "combo_atom_style", None),
             getattr(self, "key_light_hemisphere", None),
@@ -5267,12 +5420,14 @@ class UiBuildersMixin:
 
         lay.addWidget(HairlineDivider())
 
-        # ---- Material Finish ----
+        # ---- Material Finish (4+4 Disclosure) ----
         lay.addWidget(self._reg_scale(SectionHeader("Finish")))
         self.combo_texture = FinishSpherePicker()
         self.combo_texture.setToolTip("Surface material finish for Cycles render & GL preview")
         self.combo_texture.currentTextChanged.connect(self._on_display_control_changed)
-        lay.addWidget(self.combo_texture)
+        self.finish_gallery = _FinishGallery4Plus4(self.combo_texture, inner)
+        self.btn_finish_more = self.finish_gallery.btn_finish_more
+        lay.addWidget(self.finish_gallery)
 
         lay.addWidget(HairlineDivider())
 
@@ -5343,112 +5498,37 @@ class UiBuildersMixin:
         # ---- Quick Select ----
         self._build_quick_select_controls(inner, lay)
 
+        # Scene-dependent View controls gated when _structure_cache is None (UX-1)
+        self._view_scene_controls: tuple[QWidget, ...] = (
+            self.combo_atom_style,
+            self.slider_scale,
+            self.lbl_scale,
+            self.combo_bonds,
+            self.combo_bond_color,
+            self.finish_gallery,
+            self.chk_show_atoms,
+            self.chk_show_cell,
+            self.chk_cell_vectors,
+            self.chk_polyhedra,
+            self.chk_hbonds,
+            self.chk_show_axes,
+            self.chk_scale_bar,
+            self.chk_show_legend,
+            self.chk_labels,
+            self.sec_supercell,
+            self.btn_sel_all,
+            self.btn_sel_inv,
+            self.btn_sel_clr,
+            self.btn_sel_spot,
+            self.entry_sel_query,
+            self.btn_sel_query,
+            self.btn_sel_query_step,
+            self.btn_expand_shell,
+            self.spin_shell_cutoff,
+        )
+
         lay.addStretch(1)
         return self._wrap_scroll(inner)
-
-    def _build_all_inspector_modules(self) -> dict[str, QWidget]:
-        """Build all mountable inspector modules once at startup (parked until mounted)."""
-        modules: dict[str, QWidget] = {}
-
-        # 1. Crystallography
-        m_cryst, l_cryst = self._make_module_container("crystallography")
-        l_cryst.addWidget(self._reg_scale(self._build_symmetry_section()))
-        l_cryst.addWidget(self._reg_scale(self._build_lattice_planes_section()))
-        modules["crystallography"] = m_cryst
-
-        # 2. Topology & Polyhedra
-        m_topo, l_topo = self._make_module_container("topology_polyhedra")
-        l_topo.addWidget(self._build_topology_rules_section())
-        poly_row = QHBoxLayout()
-        poly_row.setContentsMargins(2, 0, 2, 0)
-        poly_row.setSpacing(6)
-        lbl_pa = QLabel("Poly Alpha")
-        lbl_pa.setObjectName("MutedLabel")
-        self.slider_poly_alpha = HairlineSlider(Qt.Orientation.Horizontal, default_value=36)
-        self.slider_poly_alpha.setRange(10, 90)
-        self.slider_poly_alpha.setValue(36)
-        self.slider_poly_alpha.valueChanged.connect(self._on_poly_alpha_changed)
-        self.slider_poly_alpha.sliderReleased.connect(self._on_poly_alpha_released)
-        self.lbl_poly_alpha = self._reg_scale(ClickToEditValueLabel("36%"))
-        self.lbl_poly_alpha.setMinimumWidth(40)
-        self.lbl_poly_alpha.value_entered.connect(
-            lambda v: (self.slider_poly_alpha.setValue(max(10, min(90, int(round(v))))), self._on_poly_alpha_released())
-        )
-        self.lbl_poly_alpha.reset_requested.connect(
-            lambda: (self.slider_poly_alpha.setValue(36), self._on_poly_alpha_released())
-        )
-        poly_row.addWidget(lbl_pa)
-        poly_row.addWidget(self.slider_poly_alpha, 1)
-        poly_row.addWidget(self.lbl_poly_alpha)
-        l_topo.addLayout(poly_row)
-        l_topo.addWidget(self._reg_scale(self._build_polyhedra_inspector_section()))
-        modules["topology_polyhedra"] = m_topo
-
-        # 3. Structure Edit (expanded wrapper exposing collapsible sub-sections for tool cards)
-        m_edit, l_edit = self._make_module_container("structure_edit")
-        self.sec_build_ops = self._reg_scale(CollapsibleSection("Build Operations", expanded=True))
-        self.sec_build_ops.header_btn.hide()
-        self.sec_build_ops.body.setObjectName("CardGroup")
-        self.sec_build_ops.body_layout.setContentsMargins(0, 0, 0, 0)
-        self.sec_build_ops.setToolTip("Structure edits (journaled as non-destructive L1 layers, undoable, saved and exported)")
-        self.sec_build_ops.body_layout.addWidget(self._build_operations_panel())
-        l_edit.addWidget(self.sec_build_ops)
-        l_edit.addWidget(self._build_coordinates_section())
-        self.btn_export_structure = QPushButton("Export Structure...")
-        self.btn_export_structure.setMinimumWidth(0)
-        self.btn_export_structure.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.btn_export_structure.setToolTip("Save the current frame as POSCAR, CIF, EXTXYZ, XYZ or LAMMPS data (Ctrl+Shift+E)")
-        self.btn_export_structure.clicked.connect(self._on_export_structure)
-        l_edit.addWidget(self.btn_export_structure)
-        modules["structure_edit"] = m_edit
-
-        # 4. Molecular Builder
-        m_mol, l_mol = self._make_module_container("mol_builder")
-        l_mol.addWidget(self._reg_scale(self._build_mol_builder_section()))
-        modules["mol_builder"] = m_mol
-
-        # 5. Volumetric
-        m_vol, l_vol = self._make_module_container("volumetric")
-        l_vol.addWidget(self._build_isosurface_section())
-        l_vol.addWidget(self._reg_scale(self._build_volumetric_analysis_section()))
-        modules["volumetric"] = m_vol
-
-        # 6. Pipeline & Properties
-        m_pipe, l_pipe = self._make_module_container("pipeline_properties")
-        self.pipeline_panel = PipelineStackPanel(self.apply_pipeline_action, m_pipe)
-        l_pipe.addWidget(self.pipeline_panel)
-        self._color_by_widget = self._build_color_by_section()
-        l_pipe.addWidget(self._color_by_widget)
-        l_pipe.addWidget(self._build_vectors_section())
-        modules["pipeline_properties"] = m_pipe
-
-        # 7. Annotations & Findings
-        m_ann, l_ann = self._make_module_container("annotations_findings")
-        l_ann.addWidget(self._build_findings_card())
-        l_ann.addWidget(self._build_annotations_section())
-        modules["annotations_findings"] = m_ann
-
-        # 8. Appearance & Overrides
-        m_app, l_app = self._make_module_container("appearance_overrides")
-        self.chk_z_depth_fade = self._reg_scale(ToggleSwitch("Z-Depth Fade"))
-        self.chk_z_depth_fade.setChecked(False)
-        self.chk_z_depth_fade.setToolTip("Apply smooth vertical depth-fade opacity attenuation across slab/cell height")
-        self.chk_z_depth_fade.toggled.connect(lambda _c: self._sync_selection_and_alphas(trigger_blender=True))
-        l_app.addWidget(self.chk_z_depth_fade)
-        l_app.addWidget(self._build_cutaway_section())
-        l_app.addWidget(self._build_visibility_fade_section(m_app))
-        l_app.addWidget(self._build_per_atom_section())
-        l_app.addWidget(self._build_atom_lights_section())
-        modules["appearance_overrides"] = m_app
-
-        # 9. Studio & Render
-        modules["studio_render"] = self._build_studio_module()
-
-        # 10. Analysis & Plots (RDF, CN, a-CNA, Displacement, MSD, NEB & 2-Doc Compare)
-        m_ana, l_ana = self._make_module_container("analysis_plots")
-        l_ana.addWidget(self._reg_scale(self._build_analysis_plots_section()))
-        modules["analysis_plots"] = m_ana
-        return modules
 
     def _build_cutaway_section(self) -> CollapsibleSection:
         self.sec_slicing = self._reg_scale(CollapsibleSection("Cutaway Slice", expanded=False))
@@ -6269,28 +6349,6 @@ class UiBuildersMixin:
         # Selection Context Card: Focus / Substitute / Fix-Unfix / Delete (shown with a selection)
         lay.addWidget(self._build_selection_context_card())
 
-    def _build_coordinates_section(self) -> CollapsibleSection:
-        """Coordinates table hosted in the Structure Edit module."""
-        self.sec_coordinates = self._reg_scale(CollapsibleSection("Coordinates", expanded=True))
-        self.seg_atom_coords = self._reg_scale(
-            SegmentedControl(
-                [("cartesian", "Cartesian (Å)"), ("fractional", "Fractional (a,b,c)")],
-                parent=self.sec_coordinates,
-            )
-        )
-        self.seg_atom_coords.setToolTip("Switch atom coordinate table between Cartesian (Å) and Fractional (a, b, c) coordinates")
-        self.seg_atom_coords.currentTextChanged.connect(self._on_atom_coord_mode_changed)
-        self.sec_coordinates.body_layout.addWidget(self.seg_atom_coords)
-
-        self.atom_list = _AtomListView()
-        self.atom_list.setMinimumHeight(148)
-        self.atom_list.element_select_requested.connect(self._on_element_chip_clicked)
-        sel_model = self.atom_list.selectionModel()
-        if sel_model is not None:
-            sel_model.selectionChanged.connect(self._on_atom_list_selection_changed)
-        self.sec_coordinates.body_layout.addWidget(self.atom_list, 1)
-        return self.sec_coordinates
-
     def _build_visibility_fade_section(self, panel: QWidget) -> CollapsibleSection:
         """Visibility & Fade controls hosted in the Appearance & Overrides module."""
         self.sec_visibility_fade = self._reg_scale(CollapsibleSection("Visibility & Fade", expanded=True))
@@ -6445,82 +6503,6 @@ class UiBuildersMixin:
         aal.addWidget(self.lbl_atom_appearance)
         self.sec_per_atom.body_layout.addWidget(app_atom_card)
         return self.sec_per_atom
-
-    def _build_atom_lights_section(self) -> CollapsibleSection:
-        """Atom Light Source section (placed in the Studio lens, below Bokeh)."""
-        self.sec_atom_lights = self._reg_scale(CollapsibleSection("Atom Light Emitters", expanded=False))
-        light_card = QFrame()
-        light_card.setObjectName("CardGroup")
-        ll = QVBoxLayout(light_card)
-        ll.setContentsMargins(2, 2, 2, 2)
-        ll.setSpacing(6)
-
-        lbtn_row = QHBoxLayout()
-        lbtn_row.setSpacing(4)
-        self.btn_set_light = QPushButton("Set Selected as Light")
-        self.btn_set_light.setProperty("compact", "true")
-        self.btn_set_light.setToolTip("Turn selected atom(s) into colored point lights with an optical radial halo")
-        self.btn_set_light.clicked.connect(self._on_set_selected_as_light)
-        self.btn_clear_lights = QPushButton("Clear")
-        self.btn_clear_lights.setProperty("compact", "true")
-        self.btn_clear_lights.setMaximumWidth(70)
-        self.btn_clear_lights.setToolTip("Remove all atom light sources")
-        self.btn_clear_lights.clicked.connect(self._on_clear_light_sources)
-        lbtn_row.addWidget(self.btn_set_light, 1)
-        lbtn_row.addWidget(self.btn_clear_lights)
-        ll.addLayout(lbtn_row)
-
-        self.lbl_light_sources = QLabel("Lights: None")
-        self.lbl_light_sources.setObjectName("MutedLabel")
-        self.lbl_light_sources.setWordWrap(True)
-        ll.addWidget(self.lbl_light_sources)
-
-        lcol_row = QHBoxLayout()
-        lcol_row.setSpacing(4)
-        lcol_row.addWidget(QLabel("Color"))
-        self.btn_light_color = QPushButton("Color: Auto")
-        self.btn_light_color.setProperty("compact", "true")
-        self.btn_light_color.setToolTip("Pick a custom emission/light color (defaults to the emitter atom color)")
-        self.btn_light_color.clicked.connect(self._on_pick_light_color)
-        self.btn_reset_light_color = QPushButton("")
-        self.btn_reset_light_color.setIcon(_make_circular_arrow_icon(16, clockwise=False))
-        self.btn_reset_light_color.setIconSize(QSize(15, 15))
-        self.btn_reset_light_color.setProperty("iconbtn", "true")
-        self.btn_reset_light_color.setFixedSize(32, 32)
-        self.btn_reset_light_color.setToolTip("Reset light color to Auto (atom element color)")
-        self.btn_reset_light_color.clicked.connect(self._on_reset_light_color)
-        lcol_row.addWidget(self.btn_light_color, 1)
-        lcol_row.addWidget(self.btn_reset_light_color)
-        ll.addLayout(lcol_row)
-
-        lpow_row = QHBoxLayout()
-        lpow_row.addWidget(QLabel("Power"))
-        self.slider_light_power = HairlineSlider(Qt.Orientation.Horizontal, default_value=100)
-        self.slider_light_power.setRange(20, 300)
-        self.slider_light_power.setValue(100)
-        self.slider_light_power.valueChanged.connect(self._on_light_power_changed)
-        self.slider_light_power.sliderReleased.connect(self._on_light_slider_released)
-        self.lbl_light_power = QLabel("1.0×")
-        self.lbl_light_power.setMinimumWidth(38)
-        lpow_row.addWidget(self.slider_light_power, 1)
-        lpow_row.addWidget(self.lbl_light_power)
-        ll.addLayout(lpow_row)
-
-        lhalo_row = QHBoxLayout()
-        lhalo_row.addWidget(QLabel("Halo"))
-        self.slider_light_halo = HairlineSlider(Qt.Orientation.Horizontal, default_value=100)
-        self.slider_light_halo.setRange(0, 250)
-        self.slider_light_halo.setValue(100)
-        self.slider_light_halo.valueChanged.connect(self._on_light_halo_changed)
-        self.slider_light_halo.sliderReleased.connect(self._on_light_halo_released)
-        self.lbl_light_halo = QLabel("100%")
-        self.lbl_light_halo.setMinimumWidth(38)
-        lhalo_row.addWidget(self.slider_light_halo, 1)
-        lhalo_row.addWidget(self.lbl_light_halo)
-        ll.addLayout(lhalo_row)
-
-        self.sec_atom_lights.body_layout.addWidget(light_card)
-        return self.sec_atom_lights
 
     def _build_studio_module(self) -> QWidget:
         """Studio & Render module: key light, depth fog, camera shots, bokeh, backdrop & Cycles export."""
@@ -7214,94 +7196,13 @@ class UiBuildersMixin:
         self.ai_scroll = self._wrap_scroll(inner)
         return self.ai_scroll
 
-    def _on_atom_coord_mode_changed(self, mode: str) -> None:
-        if not hasattr(self, "atom_list"):
-            return
-        norm = self.atom_list.set_coord_mode(mode)
-        if norm == "fractional" and not self.atom_list.has_fractional() and self._structure_cache is not None:
-            self._flash_status("No periodic unit cell — fractional coordinates unavailable", 2600)
-
     def _on_main_tab_changed(self, idx: int) -> None:
         self._sync_top_nav_pills()
         self._sync_bottom_pills()
         self._animate_tab_fade_in(idx)
-        if self.is_module_visible("coordinates") and self._structure_cache is not None:
-            self._refresh_atom_list()
 
-    def _build_dev_tab(self) -> QWidget:
-        """Built-in Examples tab (toggleable via Settings)."""
-        inner = QWidget()
-        lay = QVBoxLayout(inner)
-        lay.setContentsMargins(8, 8, 8, 8)
-        lay.setSpacing(8)
-
-        card = QFrame()
-        card.setObjectName("CardGroup")
-        cl = QVBoxLayout(card)
-        cl.setContentsMargins(8, 8, 8, 8)
-        cl.setSpacing(6)
-        hdr = QLabel("EXAMPLES")
-        hdr.setObjectName("SectionHeader")
-        cl.addWidget(hdr)
-
-        note = QLabel("Built-in showcase structures & presets (toggle visibility in Settings).")
-        note.setObjectName("MutedLabel")
-        note.setWordWrap(True)
-        cl.addWidget(note)
-
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(5)
-        grid.setVerticalSpacing(5)
-        self.dev_sample_buttons = {}
-        for idx_s, (key, label, _rel, tip) in enumerate(_DEV_SAMPLE_SPECS):
-            btn = QPushButton(label)
-            btn.setProperty("preset", "true")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            p_sum = (_DEV_SAMPLE_PRESETS.get(key) or {}).get("summary", "")
-            btn.setToolTip(f"{tip}\nPreset: {p_sum}" if p_sum else tip)
-            btn.clicked.connect(lambda _checked=False, k=key: self.load_builtin_sample(k, apply_preset=True))
-            grid.addWidget(btn, idx_s // 2, idx_s % 2)
-            self.dev_sample_buttons[key] = btn
-        cl.addLayout(grid)
-
-        lay.addWidget(card)
-
-        preset_card = QFrame()
-        preset_card.setObjectName("CardGroup")
-        pl = QVBoxLayout(preset_card)
-        pl.setContentsMargins(8, 8, 8, 8)
-        pl.setSpacing(5)
-        phdr = QLabel("PRESET SETTINGS")
-        phdr.setObjectName("SectionHeader")
-        pl.addWidget(phdr)
-
-        self.lbl_dev_presets = QLabel()
-        self.lbl_dev_presets.setWordWrap(True)
-        self.lbl_dev_presets.setTextFormat(Qt.TextFormat.RichText)
-        self.lbl_dev_presets.setObjectName("MutedLabel")
-        self._refresh_dev_presets_card("")
-        pl.addWidget(self.lbl_dev_presets)
-        lay.addWidget(preset_card)
-        lay.addStretch(1)
-        return self._wrap_scroll(inner)
-
-    def _refresh_dev_presets_card(self, active_key: str = "") -> None:
-        if not hasattr(self, "lbl_dev_presets"):
-            return
-        rows: list[str] = []
-        for key, label, _rel, _tip in _DEV_SAMPLE_SPECS:
-            summary = (_DEV_SAMPLE_PRESETS.get(key) or {}).get("summary", "Default")
-            if key == active_key:
-                rows.append(
-                    f"<div><b style='color:#2DD4BF;'>&#9654; {label}:</b> "
-                    f"<span style='color:#E2E8F0;'>{summary}</span></div>"
-                )
-            else:
-                rows.append(
-                    f"<div><b style='color:#CBD5E1;'>{label}:</b> "
-                    f"<span style='color:#94A3B8;'>{summary}</span></div>"
-                )
-        self.lbl_dev_presets.setText("".join(rows))
+    def _refresh_dev_presets_card(self, _active_key: str = "") -> None:
+        return
 
     def set_examples_tab_visible(self, visible: bool) -> None:
         """Retained no-op compatibility hook (Examples now live in DocumentPillButton & Welcome)."""
@@ -7469,7 +7370,7 @@ class UiBuildersMixin:
             "  • Ctrl+K / Ctrl+Shift+P: Command Palette\n"
             "  • Ctrl+J: Toggle data drawer (Atoms table / live Probes)\n"
             "  • Ctrl+L: Show / hide the Studio Agent panel (keeps the current lens and tool)\n"
-            "  • Ctrl+\\ or Tab: Show / hide the inspector\n"
+            "  • Ctrl+\\ (or Tab on viewport): Show / hide the inspector\n"
             "  • Ctrl+R: Render High-Res PNG\n"
             "  • Ctrl+Z / Ctrl+Y: Undo / Redo\n"
             "  • Ctrl+C: Copy current image to clipboard (TSV rows when a data drawer table has focus)\n"

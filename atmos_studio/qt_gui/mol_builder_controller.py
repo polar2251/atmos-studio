@@ -226,8 +226,8 @@ class MolBuilderControllerMixin:
         self._mol_worker_bridge.destroyed.connect(lambda _obj=None, d=self._relax_daemon: d.shutdown())
 
     def _build_mol_builder_section(self) -> CollapsibleSection:
-        # Expanded container exposing the 5 OVITO-style sub-sections directly inside the Build role tab
-        sec = CollapsibleSection("Molecular Builder", expanded=True)
+        # Container hosting the molecular/solvent & relax/scan sections inside the Build cards
+        sec = CollapsibleSection("Molecular Builder", expanded=False)
         sec.header_btn.hide()
         sec.body.setObjectName("CardGroup")
         sec.body_layout.setContentsMargins(0, 0, 0, 0)
@@ -281,6 +281,7 @@ class MolBuilderControllerMixin:
             else getattr(panel, "sec_mol_fragments", sec)
         )
         self.reveal_module("mol_builder", section=target_sec)
+        sec.set_expanded(True, animate=False)
         panel.ensure_library()
         self._sync_mol_builder_panel()
         if focus == "smiles":
@@ -763,12 +764,9 @@ class MolBuilderControllerMixin:
     # -- Solvent / Electrolyte Box Packer --
 
     def run_pack_solvent(self, options: dict[str, Any] | None = None) -> bool:
-        """Pack multi-component solvent / electrolyte into slab vacuum or a new periodic box."""
+        """Pack multi-component solvent / electrolyte into slab vacuum (in-place) or a new periodic box."""
         if self._mol_task is not None:
             return self._mol_refuse("A worker task is already running; wait for it or click Cancel", 3200)
-        cap = self._tab_capacity_note()
-        if cap:
-            return self._mol_refuse(cap, 4200)
         panel = self.mol_builder_panel
         opts = dict(panel.pack_options() if panel is not None else {})
         opts.update(options or {})
@@ -788,7 +786,11 @@ class MolBuilderControllerMixin:
             if unit is None or structure_cell(unit) is None:
                 return self._mol_refuse("Slab vacuum packing needs a 3D periodic cell; switch to New Periodic Box", 4200)
             base_struct = copy.deepcopy(unit)
-        elif mode != "box":
+        elif mode == "box":
+            cap = self._tab_capacity_note()
+            if cap:
+                return self._mol_refuse(cap, 4200)
+        else:
             return self._mol_refuse(f"Unknown pack mode {mode!r}")
 
         def job(cancel: threading.Event, _progress: Callable[[dict[str, Any]], None]) -> Any:
@@ -816,10 +818,45 @@ class MolBuilderControllerMixin:
                 cancel_event=cancel,
             )
 
-        self._launch_mol_task("pack", job, "Packing solvent / electrolyte…", {"mode": "tab", "pack_mode": mode})
+        spec_desc = ", ".join(f"{int(c)}×{k}" for k, c in components)
+        payload: dict[str, Any] = {
+            "mode": "edit" if mode == "slab" else "tab",
+            "pack_mode": mode,
+            "n_base": len(base_struct.get("symbols") or ()) if base_struct is not None else 0,
+            "spec_desc": spec_desc,
+        }
+        self._launch_mol_task("pack", job, "Packing solvent / electrolyte…", payload)
         return True
 
-    def _finish_pack(self, res: Any) -> None:
+    def _finish_pack(self, state: dict[str, Any], res: Any) -> None:
+        if state["payload"].get("pack_mode") == "slab":
+            if not self._mol_state_current(state):
+                text = "Slab packing result dropped: the structure changed while it ran"
+                self._mol_status(text, warn=True)
+                self._flash_status(text, 4200)
+                return
+            n_base = int(state["payload"].get("n_base", 0))
+            new_syms = [str(s) for s in (res.structure.get("symbols") or ())[n_base:]]
+            new_pos = [list(map(float, p)) for p in (res.structure.get("positions") or ())[n_base:]]
+            spec_desc = str(state["payload"].get("spec_desc") or "Solvent")
+            if not new_syms:
+                self._mol_status(res.summary, warn=bool(res.warning))
+                self._flash_status(res.summary, 4200)
+                return
+            ok = self._commit_builder_op(
+                "add_fragment",
+                {
+                    "symbols": new_syms,
+                    "positions": new_pos,
+                    "label": f"Pack {spec_desc}",
+                },
+                notes=[res.warning or ""],
+            )
+            if ok:
+                self._mol_status(res.summary if not res.warning else f"{res.summary} · {res.warning}", warn=bool(res.warning))
+                self._flash_status(res.summary, 5200)
+            return
+
         from atmos_studio.convert import export_structure_file
 
         out_dir = Path(getattr(self, "_derived_structure_dir", None) or (Path.home() / ".atmos" / "derived")).expanduser()
@@ -1451,7 +1488,7 @@ class MolBuilderControllerMixin:
         elif task == "smiles":
             self._finish_smiles(state, result)
         elif task == "pack":
-            self._finish_pack(result)
+            self._finish_pack(state, result)
         elif task == "scan":
             self._finish_scan(state, result)
         elif task == "probe":
@@ -1497,15 +1534,20 @@ class MolBuilderControllerMixin:
             {"id": "mol_release_worker", "label": "Molecular Builder: Release Worker Memory", "category": "Edit", "shortcut": "", "keywords": "release unload mace gpu vram worker daemon memory cache", "callback": lambda: self.release_relax_worker()},
         ]
 
-    def _reveal_pack_section(self) -> None:
+    def _reveal_pack_section(self, *, mode: str | None = None) -> None:
         self.reveal_molecular_builder("search")
         if self.mol_builder_panel is not None:
+            if mode is not None:
+                idx = self.mol_builder_panel.combo_pack_mode.findData(mode)
+                if idx >= 0:
+                    self.mol_builder_panel.combo_pack_mode.setCurrentIndex(idx)
             self.mol_builder_panel.btn_pack_toggle.setChecked(True)
 
     def _reveal_scan_section(self) -> None:
-        self.reveal_molecular_builder("search")
-        if self.mol_builder_panel is not None:
-            self.mol_builder_panel.btn_scan_toggle.setChecked(True)
+        panel = self.mol_builder_panel
+        if panel is not None and hasattr(self, "reveal_module"):
+            self.reveal_module("relax_pes", section=panel.sec_mol_scan)
+            panel.btn_scan_toggle.setChecked(True)
 
 
 __all__ = ["MolBuilderControllerMixin", "open_space_point"]

@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from atmos_studio.qt_gui.theme import PALETTE
+from atmos_studio.qt_gui.theme import PALETTE, apply_tabular_nums
 
 # Calm academic series palette (no orange+navy clashing)
 SERIES_COLORS: tuple[str, ...] = (
@@ -168,6 +168,13 @@ class ScientificPlotWidget(QWidget):
         self._pan_start_y: tuple[float, float] | None = None
         self._pan_moved: bool = False
         self._press_frame_candidate: int | None = None
+        self._spec_rev: int = 0
+        self._backing_pixmap: QPixmap | None = None
+        self._backing_cache_key: tuple[Any, ...] | None = None
+
+    def _invalidate_cache(self) -> None:
+        self._backing_pixmap = None
+        self._backing_cache_key = None
 
     @property
     def spec(self) -> PlotSpec | None:
@@ -179,6 +186,7 @@ class ScientificPlotWidget(QWidget):
 
     def set_plot(self, spec: PlotSpec | None) -> None:
         self._spec = spec
+        self._spec_rev += 1
         self._brushed_bars.clear()
         self._drag_start_bar = None
         self._brush_pending = False
@@ -188,6 +196,7 @@ class ScientificPlotWidget(QWidget):
         self._pan_anchor_px = None
         self._pan_moved = False
         self._press_frame_candidate = None
+        self._invalidate_cache()
         self.update()
 
     def reset_view(self) -> None:
@@ -202,6 +211,7 @@ class ScientificPlotWidget(QWidget):
             self._emit_brushed_atoms()
             changed = True
         if changed:
+            self._invalidate_cache()
             self.update()
 
     def clear_plot(self) -> None:
@@ -452,9 +462,15 @@ class ScientificPlotWidget(QWidget):
             return
         super().mouseReleaseEvent(event)
 
+    def resizeEvent(self, event: Any) -> None:
+        if event is None or event.size() != event.oldSize():
+            self._invalidate_cache()
+        super().resizeEvent(event)
+
     def leaveEvent(self, event: Any) -> None:
         if self._hover_pos is not None:
             self._hover_pos = None
+            self._invalidate_cache()
             if self._spec is not None and self._spec.kind == "line":
                 self.update()
         super().leaveEvent(event)
@@ -462,9 +478,38 @@ class ScientificPlotWidget(QWidget):
     # -- painting --
 
     def paintEvent(self, _event: Any) -> None:
+        w = max(1, int(self.width()))
+        h = max(1, int(self.height()))
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        hover_key = (
+            (round(float(self._hover_pos.x()), 1), round(float(self._hover_pos.y()), 1))
+            if self._hover_pos is not None
+            else None
+        )
+        cache_key = (
+            self._spec_rev,
+            id(self._spec),
+            w,
+            h,
+            round(dpr, 3),
+            self._view_x,
+            self._view_y,
+            frozenset(self._brushed_bars),
+            hover_key,
+        )
+        if self._backing_pixmap is None or self._backing_cache_key != cache_key:
+            pm = QPixmap(max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
+            pm.setDevicePixelRatio(dpr)
+            pm_p = QPainter(pm)
+            pm_p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            pm_p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+            self._paint_into(pm_p, w, h, update_geometry=True, light_theme=False)
+            pm_p.end()
+            self._backing_pixmap = pm
+            self._backing_cache_key = cache_key
+
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        self._paint_into(p, self.width(), self.height(), update_geometry=True, light_theme=False)
+        p.drawPixmap(0, 0, self._backing_pixmap)
 
     def _paint_into(
         self,
@@ -516,6 +561,7 @@ class ScientificPlotWidget(QWidget):
         grid_pen = QPen(QColor(pal["border"]), 1.0)
         axis_font = QFont(self.font())
         axis_font.setPointSizeF(8.0)
+        axis_font = apply_tabular_nums(axis_font)
         p.setFont(axis_font)
         fm = QFontMetrics(axis_font)
 

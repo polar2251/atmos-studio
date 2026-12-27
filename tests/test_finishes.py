@@ -1075,11 +1075,18 @@ class TestCyclesFinishRender(unittest.TestCase):
                 gn_mats = out["gn"][key]["mats"]
                 expected = {"brushed", "haze"} if key == "atmos_signature" else {EXPECTED_MODES[key]}
                 self.assertEqual({m["mode"] for m in gn_mats}, expected)
-                atom_mats = [m for m in gn_mats if not m["name"].startswith("mat_bond_")]
-                bond_mats = [m for m in gn_mats if m["name"].startswith("mat_bond_")]
+                atom_mats = [m for m in gn_mats if not m["name"].startswith(("mat_bond_", "mat_gn_bond_", "mat_gn_single_bond_"))]
+                bond_mats = [m for m in gn_mats if m["name"].startswith(("mat_bond_", "mat_gn_bond_", "mat_gn_single_bond_"))]
                 self.assertTrue(atom_mats and all("atom_rgba" in m["attrs"] for m in atom_mats), gn_mats)
                 if key == "atmos_signature":
-                    self.assertTrue(bond_mats and all("ShaderNodeObjectInfo" in m["nodes"] for m in bond_mats), gn_mats)
+                    self.assertTrue(
+                        bond_mats
+                        and all(
+                            ("ShaderNodeObjectInfo" in m["nodes"] or "ShaderNodeAttribute" in m["nodes"])
+                            for m in bond_mats
+                        ),
+                        gn_mats,
+                    )
                 img = gn_imgs[key]
                 self.assertEqual(img.shape[:2], (64, 64))
                 self.assertGreater(float(img[..., :3].std()), 2.0)  # color_by gradient + shading, not a blank frame

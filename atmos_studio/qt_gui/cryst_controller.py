@@ -67,7 +67,7 @@ class CrystallographyControllerMixin:
         panel.symprec_changed.connect(self._on_symprec_changed)
         panel.orbit_selected.connect(self._on_wyckoff_orbit_selected)
         panel.apply_labels_requested.connect(self.apply_wyckoff_site_labels)
-        panel.standardize_requested.connect(lambda prim: self.standardize_to_new_tab(bool(prim)))
+        panel.standardize_requested.connect(lambda prim: self.standardize_in_place(bool(prim)))
         sec.body_layout.addWidget(panel)
         sec.toggled.connect(lambda expanded: expanded and self._sync_crystallography_panels())
         self.symmetry_panel = panel
@@ -444,6 +444,96 @@ class CrystallographyControllerMixin:
             path = out_dir / f"{stem}_{kind}_{k}{suffix}"
             k += 1
         return path
+
+    def standardize_in_place(self, to_primitive: bool) -> bool:
+        """Apply spglib primitive / conventional standardization in-place via ``EditJournal`` (one Ctrl+Z step)."""
+        from atmos_studio.core.edit_journal import fixed_uids
+
+        kind = "primitive" if to_primitive else "conventional"
+        unit = self._crystal_unit()
+        note = self._symmetry_unavailable_note(unit)
+        if note:
+            self._flash_status(note, 3200)
+            return False
+        if hasattr(self, "_edit_block_reason"):
+            reason = self._edit_block_reason()
+            if reason:
+                self._flash_status(reason, 3200)
+                return False
+        assert unit is not None
+        symprec = self._current_symprec()
+        try:
+            std = standardize_structure(unit, to_primitive=bool(to_primitive), symprec=symprec)
+        except ImportError:
+            self._flash_status("Standardization needs spglib (pip install spglib)", 4200)
+            return False
+        except ValueError as exc:
+            self._flash_status(f"Could not build the {kind} cell: {exc}", 4600)
+            return False
+
+        layer_id = self.active_layer_id() if hasattr(self, "active_layer_id") else self.doc.active_layer
+        self.doc.active_layer = layer_id
+        old_uids = structure_uids(dict(unit))
+        old_syms = [str(s) for s in (unit.get("symbols") or [])]
+        new_syms = [str(s) for s in (std.get("symbols") or [])]
+        new_pos = [list(map(float, p)) for p in (std.get("positions") or [])]
+        new_cell = [list(map(float, row)) for row in (std.get("cell") or [])]
+        n_old, n_new = len(old_uids), len(new_syms)
+        n_keep = min(n_old, n_new)
+
+        before_len = len(self.doc.edit_journal)
+        try:
+            self.doc.apply_edit(
+                "transform_cell",
+                {"mode": "set_cell", "cell": new_cell, "scale_atoms": False},
+                layer=layer_id,
+            )
+            if n_new < n_old:
+                self.doc.apply_edit("delete_atoms", {"uids": old_uids[n_new:]}, layer=layer_id)
+            kept_uids = old_uids[:n_keep]
+            sub_groups: dict[str, list[int]] = {}
+            for i in range(n_keep):
+                if old_syms[i] != new_syms[i]:
+                    sub_groups.setdefault(new_syms[i], []).append(kept_uids[i])
+            for target_sym, sub_uids in sub_groups.items():
+                self.doc.apply_edit(
+                    "substitute_element",
+                    {"uids": sub_uids, "element": target_sym},
+                    layer=layer_id,
+                )
+            if kept_uids:
+                self.doc.apply_edit(
+                    "set_positions",
+                    {"uids": kept_uids, "positions": new_pos[:n_keep], "source": f"standardize_{kind}"},
+                    layer=layer_id,
+                )
+                if fixed_uids(unit):
+                    self.doc.apply_edit("set_fixed_atoms", {"uids": kept_uids, "mode": "clear"}, layer=layer_id)
+            if n_new > n_old:
+                self.doc.apply_edit(
+                    "add_fragment",
+                    {
+                        "symbols": new_syms[n_old:],
+                        "positions": new_pos[n_old:],
+                        "label": f"standardize_{kind}",
+                    },
+                    layer=layer_id,
+                )
+        except ValueError as exc:
+            while len(self.doc.edit_journal) > before_len:
+                if self.doc.undo_edit() is None:
+                    break
+            self._flash_status(f"Could not standardize in-place: {exc}", 4600)
+            return False
+
+        self._pending_edit_selection_uids = None
+        if getattr(self, "_site_label_overrides", None):
+            self._site_label_overrides = {}
+        self._last_edit_summary = f"Standardized ({kind}, {n_new} atoms)"
+        self._last_edit_clash = 0
+        self._refresh_after_edit()
+        self._flash_status(f"Standardized to {kind} cell ({n_new} atoms) · Ctrl+Z undoes", 4200)
+        return True
 
     def standardize_to_new_tab(self, to_primitive: bool) -> bool:
         """Open the spglib primitive / conventional cell as a new document tab (POSCAR in ~/.atmos/derived)."""
