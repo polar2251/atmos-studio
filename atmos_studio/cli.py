@@ -3187,7 +3187,10 @@ def gui_main(argv: list[str] | None = None) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from atmos_studio import __version__
+
     parser = argparse.ArgumentParser(prog="atmos", description="ATMOS — Publication atomic & crystal structure studio CLI")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_ren = sub.add_parser("render", allow_abbrev=False, help="Convert structure and render headlessly in Blender")

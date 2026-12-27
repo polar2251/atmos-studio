@@ -340,6 +340,9 @@ class DocumentTabsMixin:
 
     def open_path_checked(self, path: str | Path) -> bool:
         """``open_path`` from a user action: replaces the active document only after the unsaved-edits check."""
+        if getattr(self, "_exporting_animation", False):
+            self._flash_status("Finish or cancel the active animation export first", 2600)
+            return False
         if not self._resolve_unsaved_edits("open another file"):
             return False
         self.open_path(str(path))
@@ -354,8 +357,8 @@ class DocumentTabsMixin:
             doc = self.doc if k == self._active_doc else sessions[k].doc
             if not doc.dirty:
                 continue
-            if k != self._active_doc:
-                self.switch_document(k)
+            if k != self._active_doc and not self.switch_document(k):
+                return False
             if not self._resolve_unsaved_edits("close ATMOS"):
                 return False
         return True
@@ -620,6 +623,8 @@ class DocumentTabsMixin:
 
     def switch_document(self, index: int) -> bool:
         """Show the document of tab ``index``; the one left keeps its full workspace."""
+        if getattr(self, "_exporting_animation", False):
+            return False
         sessions = getattr(self, "_doc_sessions", [])
         if not 0 <= index < len(sessions) or index == self._active_doc:
             return False
@@ -634,6 +639,9 @@ class DocumentTabsMixin:
 
     def _new_session_slot(self) -> DocumentSession | None:
         """Stash the active document and make a fresh, empty session active (``None`` at the cap)."""
+        if getattr(self, "_exporting_animation", False):
+            self._flash_status("Finish or cancel the active animation export first", 2600)
+            return None
         if len(self._doc_sessions) >= MAX_OPEN_DOCS:
             self._flash_status(f"Up to {MAX_OPEN_DOCS} documents can be open; close one first", 3600)
             return None
@@ -687,6 +695,9 @@ class DocumentTabsMixin:
         """Open ``path`` as another document (the current one stays open in its tab)."""
         from atmos_studio.core.project import is_project_path
 
+        if getattr(self, "_exporting_animation", False):
+            self._flash_status("Finish or cancel the active animation export first", 2600)
+            return False
         if self._structure_cache is None:
             if is_project_path(path) and hasattr(self, "open_project_path"):
                 return bool(self.open_project_path(path))
@@ -763,7 +774,8 @@ class DocumentTabsMixin:
         stem = Path(stem_src).stem if stem_src else "structure"
         hkl = "".join(str(v) if v >= 0 else f"-{-v}" for v in result.op.params["hkl"])
         session = self._new_session_slot()
-        assert session is not None  # the cap was checked above
+        if session is None:
+            return False
         session.doc = slab
         session.title = f"{stem} ({hkl}) slab"
         self.doc = slab
@@ -787,6 +799,8 @@ class DocumentTabsMixin:
 
     def close_document(self, index: int | None = None) -> bool:
         """Close tab ``index`` (default: active), asking first when it has unsaved edits."""
+        if getattr(self, "_exporting_animation", False):
+            return False
         sessions = getattr(self, "_doc_sessions", [])
         idx = self._active_doc if index is None else int(index)
         if not 0 <= idx < len(sessions):

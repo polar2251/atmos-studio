@@ -208,6 +208,9 @@ class ProjectControllerMixin:
 
     def open_project_path(self, path: str | Path) -> bool:
         """Open a ``.atmos.json`` project; on a source/fingerprint problem show why and change nothing."""
+        if getattr(self, "_exporting_animation", False):
+            self._flash_status("Finish or cancel the active animation export first", 2600)
+            return False
         ppath = Path(path).expanduser().resolve()
         try:
             project, source_path, unit_frames, warnings = project_core.check_project(ppath)
@@ -730,7 +733,14 @@ class ProjectControllerMixin:
         seq = int(self.__dict__.get("_bridge_publish_seq", 0)) + 1
         self.__dict__["_bridge_publish_seq"] = seq
         if cached is not None:
-            self._write_bridge(payload, cached)
+            self.__dict__["_bridge_writing"] = True
+            try:
+                own_sig = self._write_bridge(payload, cached)
+            finally:
+                self.__dict__["_bridge_writing"] = False
+            if own_sig is not None:
+                self.__dict__["_last_bridge_own_sig"] = own_sig
+                self.__dict__["_last_bridge_applied_sig"] = own_sig
             return
 
         def worker() -> None:
@@ -738,18 +748,25 @@ class ProjectControllerMixin:
                 ident = self._source_identity(source, payload["type_map"])
                 if getattr(self, "_closing", False) or int(self.__dict__.get("_bridge_publish_seq", 0)) != seq:
                     return
-                self._write_bridge(payload, ident)
+                self.__dict__["_bridge_writing"] = True
+                try:
+                    own_sig = self._write_bridge(payload, ident)
+                finally:
+                    self.__dict__["_bridge_writing"] = False
+                if own_sig is not None and int(self.__dict__.get("_bridge_publish_seq", 0)) == seq:
+                    self.__dict__["_last_bridge_own_sig"] = own_sig
+                    self.__dict__["_last_bridge_applied_sig"] = own_sig
             except (OSError, ValueError):
                 pass  # best effort: agents fall back to explicit selections
 
         threading.Thread(target=worker, daemon=True).start()
 
     @staticmethod
-    def _write_bridge(payload: dict[str, Any], ident: SourceIdentity) -> None:
-        from atmos_studio.core.spatial import write_bridge_v2_state
+    def _write_bridge(payload: dict[str, Any], ident: SourceIdentity) -> tuple[float, tuple[int, ...], int] | None:
+        from atmos_studio.core.spatial import _read_bridge_file, write_bridge_v2_state
 
         try:
-            write_bridge_v2_state(
+            target = write_bridge_v2_state(
                 source_path=payload["source_path"],
                 manifest_path=payload["manifest_path"],
                 sha256=ident.sha256,
@@ -760,5 +777,12 @@ class ProjectControllerMixin:
                 probes=payload["probes"],
                 pipeline_len=payload["pipeline_len"],
             )
+            written = _read_bridge_file(target)
+            updated_at = float(written.get("updated_at") or 0.0) if isinstance(written, dict) else 0.0
+            return (
+                round(updated_at, 6),
+                tuple(int(i) for i in payload["selected_indices"]),
+                int(payload["frame_index"]),
+            )
         except (OSError, ValueError):
-            pass  # best effort: never interrupt the GUI for the agent bridge
+            return None  # best effort: never interrupt the GUI for the agent bridge

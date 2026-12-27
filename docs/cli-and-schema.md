@@ -19,10 +19,10 @@ Converts an atomic structure or volumetric file via ASE/NumPy and renders a publ
 | **Volumetric Isosurfaces** | `--isosurface FILE`, `--isovalue VAL`, `--iso-dual` / `--no-iso-dual`, `--iso-alpha A`, `--iso-pos-color #RRGGBB`, `--iso-neg-color #RRGGBB`, `--iso-style <translucent\|glass\|matte\|glossy\|flat\|studio>`, `--iso-source CH`, `--iso-format <auto\|cube\|chgcar\|vasp\|locpot\|elfcar\|aeccar>`, `--iso-stride N`, `--iso-normalize-volume` / `--no-iso-normalize-volume` |
 | **Camera, DOF & Lights** | `--zoom F`, `--orbit YAW PITCH`, `--center-element EL...`, `--focus-element EL...`, `--dof-blur F`, `--dof-fstop F`, `--light-element EL...`, `--light-color COL`, `--light-power F`, `--light-halo F` |
 | **Annotations & Slicing** | `--measure SPEC...`, `--tilt SPEC...`, `--caption SPEC...`, `--legend`, `--depth-fog`, `--slice <none\|x\|y\|z\|camera>`, `--slice-depth F`, `--z-depth-fade`, `--z-colormap <none\|viridis\|coolwarm\|plasma>` |
-| **Structure / ASE** | `--replicate NX NY NZ`, `--boundary XMIN XMAX YMIN YMAX ZMIN ZMAX`, `--crop-z auto\|BOT,TOP`, `--no-wrap`, `--unwrap`, `--index IDX`, `--format FMT`, `--type-map MAP`, `--lammps-style ST` |
+| **Structure / ASE** | `--replicate NX NY NZ`, `--boundary XMIN XMAX YMIN YMAX ZMIN ZMAX`, `--plane h,k,l[:off[:#HEX[:alpha]]]`, `--crop-z auto\|BOT,TOP`, `--no-wrap`, `--unwrap`, `--index IDX`, `--format FMT`, `--type-map MAP`, `--lammps-style ST` |
 
-### `atmos validate <files...> [--kind auto|style|view] [--upgrade] [--strict]`
-Validates `.style.json` and `.view.json` files (or glob patterns) against `style.v1.schema.json` and `view.v1.schema.json`.
+### `atmos validate <files...> [--kind auto|style|view|project] [--upgrade] [--strict]`
+Validates `.style.json`, `.view.json`, and `.atmos.json` project files (or glob patterns) against `style.v1.schema.json`, `view.v1.schema.json`, and `atmos.project.v1`.
 
 - `--strict` (default): Requires `"schema_version": "1.0"`, rejects unknown/typo keys (`additionalProperties: false`), enforces exact types, enum values, hex color syntax (`^#[0-9A-Fa-f]{6}$`), and physical bounds (`radii > 0`, `alpha in [0, 1]`, `ior >= 1.0`, non-zero `isovalue`).
 - `--upgrade`: Runs `upgrade_legacy_dict(...)` in memory (mapping `0.1` / `1` / unversioned dicts to `"1.0"`) before validating. Mutually exclusive with `--strict`.
@@ -47,8 +47,8 @@ Headlessly renders a physics-annotated `768×768` 2×2 contact sheet (`Top`, `Si
 | `--json` | Print compact structured diagnostics JSON to stdout |
 
 ### `atmos patch <target.json> <expr...> [options]`
-Applies one or more declarative 1-line style, view, or atom/element/`@sel` patches (e.g. `bonds.radius=0.14; atom[Pt].color=#475569; @sel.glow=true`) with strict v1.0 schema validation and single-line `difflib` fuzzy correction hints on unknown keys or enum values.
-- Flags: `-o/--out PATH`, `--kind auto|style|view`, `--selection IDX,IDX`, `--input STRUCT`, `--sync-gui`, `--json`.
+Applies one or more declarative 1-line style, view, atom/element/`@sel`, or lossless `.atmos.json` project patches (e.g. `bonds.radius=0.14; atom[Pt].color=#475569; @sel.glow=true`) with strict v1.0 schema validation and single-line `difflib` fuzzy correction hints on unknown keys or enum values.
+- Flags: `-o/--out PATH`, `--kind auto|style|view|project`, `--selection IDX,IDX`, `--input STRUCT`, `--strict`, `--sync-gui`, `--json`.
 
 ### `atmos compose <source> [options]`
 Scans a folder of structures, multi-frame trajectory, or single structure, filters clashing/broken frames via PBC diagnostics, selects key frames, locks one shared camera quaternion and orthographic scale across all panels, and stitches a publication-ready `(a)–(d)` 300 DPI PNG or PDF figure headlessly (no Blender required).
@@ -59,11 +59,12 @@ Inspects or updates the persistent Research Profile (`~/.atmos/research_profile.
 - Flags: `--topic TEXT`, `--journal TEXT`, `--backdrop auto|White|Dark|Transparent`, `--palette auto|jmol|okabe_ito|tol_muted`, `--notes TEXT`, `--lang auto|ko|en`, `--instructions TEXT`, `--reset-learned`, `--project-dir DIR`, `--local`, `--json`.
 
 ### `atmos watch <input> [options]`
-Polls a structure (and optional `--style` / `--view` files) using stdlib only and atomically streams live updates via `~/.atmos/live_sync.json` to an open ATMOS Studio GUI (silent background sync, toggleable via `...` → `Live Sync`).
+Polls a structure (and optional `--style` / `--view` files) using stdlib only and atomically streams live updates via `~/.atmos/live_sync.json` (and `~/.atmos/bridge/<doc_id>.json` watched via `QFileSystemWatcher` across atomic replacements) to an open ATMOS Studio GUI (silent background sync, toggleable via `...` → `Live Sync`).
 - Flags: `--style PATH`, `--view PATH`, `--check` (run PBC diagnostics on each change), `--interval SEC`, `--sync-file PATH`, `--once`, `--json`.
 
 ### `atmos mcp` / `atmos-mcp` & `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command BIN]`
-- `atmos mcp` (also installed as `atmos-mcp`): Starts the zero-dependency JSON-RPC 2.0 Model Context Protocol (`MCP`) stdio server exposing six declarative tools (`atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_compose`, `atmos_render`, `atmos_validate`; `3,756` schema bytes, `~939` tokens) with fuzzy typo correction, fractional `boundary` support on `atmos_inspect`, semantic CN/defect queries (`query`, `include_semantics`), Research Profile retrieval (`include_profile`), and `include_selection=true` reverse spatial feedback.
+- `atmos mcp` (also installed as `atmos-mcp`): Starts the zero-dependency JSON-RPC 2.0 Model Context Protocol (`MCP`) stdio server exposing **8 declarative tools** (`4,713` schema bytes, `~1,178` tokens `< 1,350` budget):
+  - `atmos_look`, `atmos_inspect` (with `boundary`, `query`, `include_semantics`, `include_profile`, `include_selection`), `atmos_patch` (`.style.json`, `.view.json`, `.atmos.json`, `strict`), `atmos_compose`, `atmos_render` (reuses a warm Blender Cycles worker across repeated calls), `atmos_validate` (`strict`), `atmos_edit` (L1 `edit_journal` ops, `BUILDER_ACTIONS`, `pack`, `relax` on structures or `.atmos.json`), and `atmos_analyze` (`cn`, `rdf`, `acna`, `msd`, `displacement`, `neb`, `geometry`, `work_function`).
 - `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command atmos-mcp]`: Prints the JSON config snippet (default `print`) or registers the MCP server for the selected coding agent.
 
 ### `atmos inspect <input> [--check] [--json] [--replicate NX NY NZ] [--type-map MAP]`
@@ -120,6 +121,10 @@ Top-level keys (strictly closed):
 - `camera_type` (`ORTHO|PERSP`), `location` (`[x, y, z]`), `rotation_quaternion` (`[w, x, y, z]`), `preset`
 - `ortho_scale`, `lens`, `sensor_fit` (`AUTO|HORIZONTAL|VERTICAL`), `sensor_width`, `sensor_height`, `clip_start`, `clip_end`, `resolution` (`[W, H]`), `fit_to_scene`
 - `dof_enabled`, `dof_focus_distance`, `dof_focus_offset`, `dof_aperture`, `dof_fstop`, `dof_blades`
+
+### Lossless `.atmos.json` (`atmos.project.v1`)
+Project manifests store per-project GUI/workflow state without widening `style.v1.schema.json` or `view.v1.schema.json`:
+- `schema_version` (`"atmos.project.v1"`), `source` (`path`, `sha256`, `fingerprint`, `frame_index`, `type_map`), `edit_journal`, `disabled_layers`, `expansion` (`replicate`, `boundary`, `pbc_mode`, `bond_rules`), `pipeline`, `color_by`, `probes`, and `presentation` (`style`/`style_ref`, `view`, `display` including `cutaway` and `z_depth_fade`, `render`, `atom_overrides` including anchor-keyed `alphas`, `backdrop`, `save_bg`, `overlays`, and `editor.layer_workspace` with `MAX_LAYER_TABS = 4` + `overflow_ids` preservation).
 
 ### Programmatic Validation in Python
 

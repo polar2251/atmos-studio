@@ -303,6 +303,65 @@ class TestS5LosslessProjectAndPatch(unittest.TestCase):
             ev_b = evaluate_project(proj_b)
             self.assertAlmostEqual(float(ev_b.style["bonds"]["radius"]), 0.18, places=4)
 
+    def test_apply_project_patches_world_strength_preserves_display_and_samples(self) -> None:
+        from atmos_studio.core.project import apply_project_patches
+
+        with tempfile.TemporaryDirectory(prefix="atmos_s5_as7_") as td_str:
+            td = Path(td_str)
+            src = _write_triclinic_slab(td / "data")
+            unit = read_unit_frames(src)[0]
+            proj_path = td / "as7.atmos.json"
+            save_project(
+                proj_path,
+                build_project_dict(
+                    project_path=proj_path,
+                    source_path=src,
+                    unit_structure=unit,
+                    presentation={
+                        "display": {"show_cell": False, "bonds": "none"},
+                        "render": {"samples": 256},
+                    },
+                ),
+            )
+
+            res = apply_project_patches(proj_path, "world.strength=0.8")
+            self.assertTrue(res["ok"])
+            loaded = load_project(proj_path)
+            self.assertFalse(loaded["presentation"]["display"]["show_cell"])
+            self.assertEqual(loaded["presentation"]["display"]["bonds"], "none")
+            self.assertEqual(loaded["presentation"]["render"]["samples"], 256)
+            ev = evaluate_project(proj_path)
+            self.assertAlmostEqual(float(ev.style["world"]["strength"]), 0.8, places=4)
+
+    def test_apply_project_patches_effective_radius_scale_non_doubling(self) -> None:
+        from atmos_studio.core.project import apply_project_patches
+
+        with tempfile.TemporaryDirectory(prefix="atmos_s5_r2_rscale_") as td_str:
+            td = Path(td_str)
+            src = _write_triclinic_slab(td / "data")
+            unit = read_unit_frames(src)[0]
+            proj_path = td / "rscale.atmos.json"
+            save_project(
+                proj_path,
+                build_project_dict(project_path=proj_path, source_path=src, unit_structure=unit),
+            )
+
+            res1 = apply_project_patches(proj_path, "elements.radius_scale=0.55")
+            self.assertTrue(res1["ok"])
+            p1 = load_project(proj_path)
+            self.assertAlmostEqual(float(p1["presentation"]["display"]["radius_scale"]), 1.0, places=6)
+            ev1 = evaluate_project(proj_path)
+            eff1 = float(p1["presentation"]["display"]["radius_scale"]) * float(ev1.style["elements"]["radius_scale"])
+            self.assertAlmostEqual(eff1, 0.55, places=4)
+
+            res2 = apply_project_patches(proj_path, "atom_style=licorice")
+            self.assertTrue(res2["ok"])
+            p2 = load_project(proj_path)
+            self.assertAlmostEqual(float(p2["presentation"]["display"]["radius_scale"]), 1.0, places=6)
+            ev2 = evaluate_project(proj_path)
+            eff2 = float(p2["presentation"]["display"]["radius_scale"]) * float(ev2.style["elements"]["radius_scale"])
+            self.assertAlmostEqual(eff2, 0.30, places=4)
+
     @unittest.skipUnless(HAS_PYSIDE6, "PySide6 is not installed")
     def test_gui_project_roundtrip_preserves_workspace_cutaway_fade_and_alphas(self) -> None:
         from PySide6.QtCore import QSettings
@@ -1030,6 +1089,174 @@ class TestS5McpAndBridgeParity(unittest.TestCase):
                 win.close()
                 app.processEvents()
 
+    def test_propose_edits_documented_builder_actions_a_m4(self) -> None:
+        from atmos_studio.core.edit_proposal import propose_edits
+
+        for syntax in (
+            "place_fragment{fragment,position}",
+            "set_distance|set_angle|set_dihedral{indices,target}",
+        ):
+            self.assertIn(syntax, ac.STUDIO_AGENT_STATIC_PREFIX)
+
+        # Acyclic 4-atom chain H-O-O-H so distance, angle, and dihedral are all well-defined
+        h2o2 = {
+            "symbols": ["H", "O", "O", "H"],
+            "positions": [
+                [0.0, 0.9, 0.0],
+                [0.0, 0.0, 0.0],
+                [1.45, 0.0, 0.0],
+                [1.45, 0.0, 0.9],
+            ],
+            "has_cell": False,
+            "uids": [0, 1, 2, 3],
+        }
+
+        p_place = propose_edits(
+            h2o2,
+            [{"kind": "place_fragment", "params": {"fragment": "CO", "position": [0.0, 0.0, 5.0]}}],
+        )
+        self.assertEqual(len(p_place.after["symbols"]), 6)
+
+        p_dist = propose_edits(h2o2, [{"kind": "set_distance", "params": {"indices": [0, 1], "target": 1.15}}])
+        pos_d = np.asarray(p_dist.after["positions"], dtype=np.float64)
+        self.assertAlmostEqual(float(np.linalg.norm(pos_d[1] - pos_d[0])), 1.15, places=4)
+
+        p_ang = propose_edits(h2o2, [{"kind": "set_angle", "params": {"indices": [0, 1, 2], "target": 105.0}}])
+        pos_a = np.asarray(p_ang.after["positions"], dtype=np.float64)
+        v1 = pos_a[0] - pos_a[1]
+        v2 = pos_a[2] - pos_a[1]
+        ang_deg = float(np.degrees(np.arccos(np.clip(np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2)), -1.0, 1.0))))
+        self.assertAlmostEqual(ang_deg, 105.0, places=3)
+
+        p_dih = propose_edits(h2o2, [{"kind": "set_dihedral", "params": {"indices": [0, 1, 2, 3], "target": 120.0}}])
+        pos_t = np.asarray(p_dih.after["positions"], dtype=np.float64)
+        b0 = -(pos_t[1] - pos_t[0])
+        b1 = pos_t[2] - pos_t[1]
+        b2 = pos_t[3] - pos_t[2]
+        b1 /= np.linalg.norm(b1)
+        v = b0 - np.dot(b0, b1) * b1
+        w = b2 - np.dot(b2, b1) * b1
+        dih_deg = float(np.degrees(np.arctan2(np.dot(np.cross(b1, v), w), np.dot(v, w))))
+        self.assertAlmostEqual(abs(dih_deg), 120.0, places=2)
+
+    @unittest.skipUnless(HAS_PYSIDE6, "PySide6 is not installed")
+    def test_bridge_watcher_ignores_own_write_b_m2(self) -> None:
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QApplication
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+        from atmos_studio.qt_gui.state_history import _studio_qsettings
+        from atmos_studio.qt_gui.theme import apply_studio_theme
+
+        qs_dir = tempfile.TemporaryDirectory(prefix="atmos_s5_bm2_qs_")
+        orig_fmt = QSettings.defaultFormat()
+        QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+        QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, qs_dir.name)
+        app = QApplication.instance() or QApplication([])
+        apply_studio_theme(app)
+
+        def _cleanup_qs() -> None:
+            qs = _studio_qsettings()
+            qs.clear()
+            qs.sync()
+            QSettings.setDefaultFormat(orig_fmt)
+            qs_dir.cleanup()
+
+        self.addCleanup(_cleanup_qs)
+
+        with tempfile.TemporaryDirectory(prefix="atmos_s5_bm2_") as td_str, mock.patch.object(
+            Path, "home", return_value=Path(td_str)
+        ):
+            bridge_dir = Path(td_str) / ".atmos" / "bridge"
+            win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+            win._preview_worker.request = lambda _p: None  # type: ignore[method-assign]
+            try:
+                win._emit_spatial_feedback_to_disk = True
+                win.open_path(str(CO_PT111))
+                self.assertTrue(_process_until(app, lambda: win._structure_cache is not None and win._vp_scene is not None))
+
+                win._selected_atoms = {36}
+                win._selection_order = [36]
+                win._publish_bridge_state()
+                bpath = bridge_file_path(doc_id_for_path(CO_PT111), root=bridge_dir)
+                self.assertTrue(
+                    _process_until(
+                        app,
+                        lambda: bpath.is_file() and getattr(win, "_last_bridge_own_sig", None) is not None,
+                        timeout_s=4.0,
+                    )
+                )
+
+                # User updates selection in GUI right before delayed own-write FS notification triggers reload
+                win._selected_atoms = {0, 1}
+                win._selection_order = [0, 1]
+                win._reload_bridge_state()
+                app.processEvents()
+                self.assertEqual(set(win._selected_atoms), {0, 1})
+            finally:
+                win.confirm_unsaved_edits = False
+                win.close()
+                app.processEvents()
+
+    @unittest.skipUnless(HAS_PYSIDE6, "PySide6 is not installed")
+    def test_standardize_in_place_clears_stale_scalars_vectors_and_origin_b_m1(self) -> None:
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QApplication
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+        from atmos_studio.qt_gui.state_history import _studio_qsettings
+        from atmos_studio.qt_gui.theme import apply_studio_theme
+
+        qs_dir = tempfile.TemporaryDirectory(prefix="atmos_s5_bm1_qs_")
+        orig_fmt = QSettings.defaultFormat()
+        QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+        QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, qs_dir.name)
+        app = QApplication.instance() or QApplication([])
+        apply_studio_theme(app)
+
+        def _cleanup_qs() -> None:
+            qs = _studio_qsettings()
+            qs.clear()
+            qs.sync()
+            QSettings.setDefaultFormat(orig_fmt)
+            qs_dir.cleanup()
+
+        self.addCleanup(_cleanup_qs)
+
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        win._preview_worker.request = lambda _p: None  # type: ignore[method-assign]
+        try:
+            win.open_path(str(CU_BULK))
+            self.assertTrue(_process_until(app, lambda: win._structure_cache is not None and win._vp_scene is not None))
+            n_cu = len(win.doc.unit_structure["symbols"])
+            base = dict(win.doc.base_unit_structure)
+            base["scalars"] = {"charge": [0.25 * (i + 1) for i in range(n_cu)]}
+            base["vectors"] = {"forces": [[0.1, -0.2, 0.3] for _ in range(n_cu)]}
+            base["origin"] = [1.5, -2.0, 0.5]
+            win.doc.set_base_unit_structure(base)
+            win.doc.set_structure(base)
+            win._structure_cache = dict(base)
+            app.processEvents()
+
+            ok = win.standardize_in_place(True)
+            self.assertTrue(ok)
+            self.assertTrue(_process_until(app, lambda: win._structure_cache is not None and len(win.doc.unit_structure["symbols"]) == 1))
+
+            unit_after = win.doc.unit_structure
+            self.assertNotIn("charge", unit_after.get("scalars") or {})
+            self.assertNotIn("forces", unit_after.get("vectors") or {})
+            self.assertNotIn("forces", unit_after)
+            origin_after = unit_after.get("origin")
+            if origin_after is not None:
+                np.testing.assert_allclose(origin_after, [0.0, 0.0, 0.0], atol=1e-9)
+
+            cache_after = win._structure_cache
+            self.assertNotIn("charge", (cache_after or {}).get("scalars") or {})
+            self.assertNotIn("forces", (cache_after or {}).get("vectors") or {})
+            self.assertNotIn("forces", cache_after or {})
+        finally:
+            win.confirm_unsaved_edits = False
+            win.close()
+            app.processEvents()
+
 
 # ---------------------------------------------------------------------------
 # 5. UX-3: Coupled 2D Plot <-> 3D Trajectory Playhead (< 0.5 ms, click-to-jump)
@@ -1392,6 +1619,312 @@ class TestS5StreamingAnimationExporter(unittest.TestCase):
                 self.assertFalse(res_cancel)
                 self.assertFalse(out_cancel.exists(), "Partial file was not unlinked on cancel")
                 np.testing.assert_allclose(np.asarray(win._vp_scene.quat), np.asarray(orig_quat), atol=1e-6)
+            finally:
+                win.confirm_unsaved_edits = False
+                win.close()
+                self.app.processEvents()
+
+    def test_cancel_onto_existing_file_export_after_render_cancelled_and_turntable_clears_preview(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="atmos_s5_bm345_") as td_str:
+            td = Path(td_str)
+            win = self._window_with_100_frames(td)
+            try:
+                export_fn = getattr(win, "export_animation", None) or getattr(win, "export_streaming_animation", None)
+                self.assertIsNotNone(export_fn)
+
+                # B-M3: Cancelled export onto an existing file must leave its sentinel bytes untouched
+                existing_gif = td / "existing_keep.gif"
+                sentinel = b"SENTINEL_EXISTING_GIF_BYTES"
+                existing_gif.write_bytes(sentinel)
+                cancel_ev = threading.Event()
+                cancel_ev.set()
+                ok_cancel = export_fn(
+                    existing_gif,
+                    mode="turntable",
+                    n_frames=10,
+                    fps=24,
+                    backend="gl",
+                    cancel_event=cancel_ev,
+                )
+                self.assertFalse(ok_cancel)
+                self.assertEqual(existing_gif.read_bytes(), sentinel)
+
+                # B-M4: Export succeeds even if a prior render left win._render_cancelled = True
+                win._render_cancelled = True
+                out_ok = td / "after_cancel.gif"
+                ok_after = export_fn(out_ok, mode="turntable", n_frames=4, fps=24, backend="gl")
+                self.assertTrue(ok_after)
+                self.assertTrue(out_ok.is_file() and out_ok.stat().st_size > 100)
+
+                # B-M5: Turntable GL export clears a settled Cycles preview before capturing frames
+                win.viewport.set_blender_preview(Image.new("RGBA", (64, 64), (10, 20, 30, 255)))
+                self.assertTrue(win.viewport.has_blender_preview())
+                out_tt = td / "clear_prev.gif"
+                with mock.patch.object(
+                    win.viewport,
+                    "clear_blender_preview",
+                    wraps=win.viewport.clear_blender_preview,
+                ) as spy_clear:
+                    ok_tt = export_fn(out_tt, mode="turntable", n_frames=3, fps=24, backend="gl")
+                self.assertTrue(ok_tt)
+                self.assertGreaterEqual(spy_clear.call_count, 1)
+                self.assertFalse(win.viewport.has_blender_preview())
+            finally:
+                win.confirm_unsaved_edits = False
+                win.close()
+                self.app.processEvents()
+
+    def test_export_refuses_open_path_new_tab_and_close_with_dirty_tab(self) -> None:
+        from PySide6.QtGui import QCloseEvent
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+
+        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        win._preview_worker.request = lambda _p: None  # type: ignore[method-assign]
+        try:
+            win.open_path(str(CU_BULK))
+            self.assertTrue(
+                _process_until(
+                    self.app,
+                    lambda: win._structure_cache is not None
+                    and win._vp_scene is not None
+                    and win._last_loaded_structure_path == str(CU_BULK),
+                )
+            )
+            doc0 = win.doc
+
+            win.open_path_in_new_tab(str(CO_PT111))
+            self.assertTrue(
+                _process_until(
+                    self.app,
+                    lambda: len(win.open_documents) == 2
+                    and win.doc is not doc0
+                    and win._structure_cache is not None
+                    and win._last_loaded_structure_path == str(CO_PT111),
+                )
+            )
+            # Make Tab 1 dirty while Tab 0 stays clean
+            win.doc.apply_edit("substitute_element", {"uids": [36], "element": "N"})
+            self.assertTrue(win.doc.dirty)
+
+            win.switch_document(0)
+            self.assertTrue(_process_until(self.app, lambda: win.doc is doc0))
+            self.assertFalse(win.doc.dirty)
+
+            vp_scene_before = win._vp_scene
+            win.confirm_unsaved_edits = True
+            win._exporting_animation = True
+            try:
+                # Claude R2 #2: open_path, open_path_checked, _new_session_slot refused during export
+                res_open = win.open_path(str(CO_PT111))
+                self.assertFalse(res_open)
+                res_checked = win.open_path_checked(str(CO_PT111))
+                self.assertFalse(res_checked)
+                res_slot = win._new_session_slot()
+                self.assertIsNone(res_slot)
+                self.assertIs(win.doc, doc0)
+                self.assertIs(win._vp_scene, vp_scene_before)
+                self.assertEqual(len(win.open_documents), 2)
+
+                # Claude R2 #3: closeEvent refused with dirty background tab during export, sets _render_cancelled
+                win._render_cancelled = False
+                ev = QCloseEvent()
+                ev.accept()
+                win.closeEvent(ev)
+                self.assertFalse(ev.isAccepted())
+                self.assertTrue(win._render_cancelled)
+                self.assertEqual(len(win.open_documents), 2)
+                self.assertTrue(win.open_documents[1].doc.dirty)
+            finally:
+                win._exporting_animation = False
+                win.confirm_unsaved_edits = False
+        finally:
+            win.confirm_unsaved_edits = False
+            win.close()
+            self.app.processEvents()
+
+    def test_preview_worker_cancel_active_cleans_up_starting_proc(self) -> None:
+        from atmos_studio.core.preview_worker import BlenderPreviewWorker
+
+        worker = BlenderPreviewWorker(on_done=lambda *_: None, on_error=lambda *_: None)
+        try:
+            starting_proc = mock.MagicMock()
+            starting_proc.poll.return_value = None
+            starting_proc.stdin = mock.MagicMock()
+            starting_proc.stdout = mock.MagicMock()
+            worker._proc = None
+            worker._starting_proc = starting_proc
+
+            worker.cancel_active()
+            self.assertIsNone(worker._starting_proc)
+            self.assertTrue(starting_proc.terminate.called or starting_proc.kill.called)
+        finally:
+            worker.stop()
+
+    def test_preview_worker_recovers_request_after_cancel_active(self) -> None:
+        import queue
+        from atmos_studio.core.preview_worker import BlenderPreviewWorker
+
+        done_events: list[tuple[int, Path]] = []
+        errors: list[tuple[int, str]] = []
+        done_flag = threading.Event()
+
+        class _FakeStdout:
+            def __init__(self, lines_q: "queue.Queue[str | None]") -> None:
+                self._q = lines_q
+
+            def __iter__(self):
+                return self
+
+            def __next__(self) -> str:
+                item = self._q.get(timeout=5.0)
+                if item is None:
+                    raise StopIteration
+                return item
+
+            def close(self) -> None:
+                self._q.put(None)
+
+        class _FakeStdin:
+            def __init__(self, out_q: "queue.Queue[str | None]", proc_ref: "_FakeProc") -> None:
+                self._q = out_q
+                self._proc = proc_ref
+
+            def write(self, data: str) -> int:
+                for raw in data.splitlines():
+                    s = raw.strip()
+                    if not s:
+                        continue
+                    msg = json.loads(s)
+                    if msg.get("action") == "quit":
+                        self._proc._rc = 0
+                        self._q.put(None)
+                    elif "seq" in msg and "out" in msg:
+                        out_p = Path(str(msg["out"]))
+                        out_p.parent.mkdir(parents=True, exist_ok=True)
+                        Image.new("RGBA", (32, 32), (10, 20, 30, 255)).save(out_p)
+                        self._q.put(f"PREVIEW_DONE {int(msg['seq'])} {out_p}\n")
+                return len(data)
+
+            def flush(self) -> None:
+                return None
+
+            def close(self) -> None:
+                self._q.put(None)
+
+        class _FakeProc:
+            def __init__(self, *_a, **_kw) -> None:
+                self._rc: int | None = None
+                self._q: "queue.Queue[str | None]" = queue.Queue()
+                self._q.put("PREVIEW_READY\n")
+                self.stdin = _FakeStdin(self._q, self)
+                self.stdout = _FakeStdout(self._q)
+                self.stderr = None
+
+            def poll(self) -> int | None:
+                return self._rc
+
+            def wait(self, *_a, **_kw) -> int:
+                if self._rc is None:
+                    self._rc = 0
+                return self._rc
+
+            def terminate(self) -> None:
+                self._rc = 0
+                self._q.put(None)
+
+            def kill(self) -> None:
+                self._rc = -9
+                self._q.put(None)
+
+        worker = BlenderPreviewWorker(
+            on_done=lambda seq, out: (done_events.append((seq, out)), done_flag.set()),
+            on_error=lambda seq, msg: (errors.append((seq, msg)), done_flag.set()),
+        )
+        try:
+            worker.cancel_active()
+            with tempfile.TemporaryDirectory(prefix="atmos_s5_r3_pw_") as td_str:
+                td = Path(td_str)
+                struct_json = td / "struct.json"
+                style_json = td / "style.json"
+                out_png = td / "preview.png"
+                struct_json.write_text(json.dumps({"symbols": ["H"], "positions": [[0, 0, 0]]}), encoding="utf-8")
+                style_json.write_text(json.dumps({"schema_version": "1.0"}), encoding="utf-8")
+
+                with mock.patch("atmos_studio.core.preview_worker.subprocess.Popen", side_effect=_FakeProc):
+                    worker.request(
+                        {
+                            "seq": 7,
+                            "blender_exe": "fake_blender",
+                            "structure": str(struct_json),
+                            "style": str(style_json),
+                            "out": str(out_png),
+                        }
+                    )
+                    self.assertTrue(done_flag.wait(timeout=5.0), f"Preview worker timed out; errors={errors}")
+                self.assertEqual(errors, [])
+                self.assertEqual(done_events, [(7, out_png)])
+                self.assertTrue(out_png.is_file())
+        finally:
+            worker.stop()
+
+    def test_varying_atom_count_trajectory_export_succeeds_and_restores_frame(self) -> None:
+        from atmos_studio.qt_gui import AtomicStudioQtWindow
+
+        with tempfile.TemporaryDirectory(prefix="atmos_s5_r3_var_") as td_str:
+            td = Path(td_str)
+            traj = td / "varying.extxyz"
+            traj.write_text(
+                "\n".join(
+                    [
+                        "4",
+                        'Lattice="10 0 0 0 10 0 0 0 10" Properties=species:S:1:pos:R:3',
+                        "Cu 0.0 0.0 0.0",
+                        "Cu 2.5 0.0 0.0",
+                        "Cu 0.0 2.5 0.0",
+                        "Cu 2.5 2.5 0.0",
+                        "2",
+                        'Lattice="10 0 0 0 10 0 0 0 10" Properties=species:S:1:pos:R:3',
+                        "Cu 0.0 0.0 0.0",
+                        "Cu 2.5 2.5 0.0",
+                        "4",
+                        'Lattice="10 0 0 0 10 0 0 0 10" Properties=species:S:1:pos:R:3',
+                        "Cu 0.1 0.0 0.0",
+                        "Cu 2.6 0.0 0.0",
+                        "Cu 0.1 2.5 0.0",
+                        "Cu 2.6 2.5 0.0",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+            win._preview_worker.request = lambda _p: None  # type: ignore[method-assign]
+            try:
+                win.resize(360, 280)
+                win.show()
+                self.app.processEvents()
+                win.open_path(str(traj))
+                self.assertTrue(
+                    _process_until(
+                        self.app,
+                        lambda: win._structure_cache is not None
+                        and win._vp_scene is not None
+                        and len(win._frames) == 3,
+                    )
+                )
+                win.slider_frame.setValue(2)
+                self.app.processEvents()
+                self.assertEqual(len(win._vp_scene.positions), 4)
+
+                out_gif = td / "varying.gif"
+                ok = win.export_animation(out_gif, mode="trajectory", fps=12, backend="gl")
+                self.assertTrue(ok)
+                self.assertTrue(out_gif.is_file() and out_gif.stat().st_size > 100)
+                with Image.open(out_gif) as im:
+                    self.assertEqual(getattr(im, "n_frames", 1), 3)
+                self.assertEqual(win.slider_frame.value(), 2)
+                self.assertEqual(len(win._vp_scene.positions), 4)
             finally:
                 win.confirm_unsaved_edits = False
                 win.close()

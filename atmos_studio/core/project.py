@@ -1575,25 +1575,60 @@ def apply_project_patches(
         disp = pres.setdefault("display", {})
         ov_cfg = pres.setdefault("overlays", {})
         ren_cfg = pres.setdefault("render", {})
-        if isinstance(st_new.get("cell"), dict) and "enabled" in st_new["cell"]:
+        changed_keys = set(res["changed"])
+        if (
+            ("cell.enabled" in changed_keys or "cell" in changed_keys)
+            and isinstance(st_new.get("cell"), dict)
+            and "enabled" in st_new["cell"]
+        ):
             disp["show_cell"] = bool(st_new["cell"]["enabled"])
-        if isinstance(st_new.get("polyhedra"), dict) and "enabled" in st_new["polyhedra"]:
+        if (
+            ("polyhedra.enabled" in changed_keys or "polyhedra" in changed_keys)
+            and isinstance(st_new.get("polyhedra"), dict)
+            and "enabled" in st_new["polyhedra"]
+        ):
             disp["polyhedra"] = bool(st_new["polyhedra"]["enabled"])
-        if isinstance(st_new.get("bonds"), dict) and ("enabled" in st_new["bonds"] or "mode" in st_new["bonds"]):
+        if (
+            any(k in changed_keys for k in ("bonds.enabled", "bonds.mode", "bonds", "atom_style"))
+            and isinstance(st_new.get("bonds"), dict)
+            and ("enabled" in st_new["bonds"] or "mode" in st_new["bonds"])
+        ):
             disp["bonds"] = (
                 "style"
                 if bool(st_new["bonds"].get("enabled", True))
                 and str(st_new["bonds"].get("mode", "auto")).lower() != "none"
                 else "none"
             )
-        if isinstance(st_new.get("overlays"), dict) and "legend" in st_new["overlays"]:
+        if (
+            ("overlays.legend" in changed_keys or "overlays" in changed_keys)
+            and isinstance(st_new.get("overlays"), dict)
+            and "legend" in st_new["overlays"]
+        ):
             ov_cfg["legend"] = bool(st_new["overlays"]["legend"])
-        if isinstance(st_new.get("render"), dict) and "samples" in st_new["render"]:
+        if (
+            ("render.samples" in changed_keys or "render" in changed_keys)
+            and isinstance(st_new.get("render"), dict)
+            and "samples" in st_new["render"]
+        ):
             ren_cfg["samples"] = int(st_new["render"]["samples"])
-        if isinstance(st_new.get("background"), dict) and "mode" in st_new["background"]:
-            bg_mode = str(st_new["background"]["mode"]).strip().lower()
-            if bg_mode in ("transparent", "dark", "white"):
-                pres["save_bg"] = bg_mode
+        if any(k in changed_keys for k in ("background.mode", "background", "render.background", "render")):
+            bg_raw = None
+            if (
+                ("render.background" in changed_keys or "render" in changed_keys)
+                and isinstance(st_new.get("render"), dict)
+                and "background" in st_new["render"]
+            ):
+                bg_raw = st_new["render"]["background"]
+            elif (
+                ("background.mode" in changed_keys or "background" in changed_keys)
+                and isinstance(st_new.get("background"), dict)
+                and "mode" in st_new["background"]
+            ):
+                bg_raw = st_new["background"]["mode"]
+            if bg_raw is not None:
+                bg_mode = str(bg_raw).strip().lower()
+                if bg_mode in ("transparent", "dark", "white"):
+                    pres["save_bg"] = bg_mode
     if res["view_changed"] and res["view"] is not None:
         pres["view"] = res["view"]
 

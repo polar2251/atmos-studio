@@ -41,7 +41,7 @@ set_annotations{items:[{kind:distance|angle|tilt|caption,indices,text}],clear}
 set_isosurface{enabled,isovalue,dual,alpha}
 set_lighting{sun_energy,fill_energy,rim_energy}
 set_render_settings{resolution:nature_1col|acs_2col|...,samples}
-edit_structure{ops:[{kind,params}]}: delete_atoms{indices} substitute_element{indices,element} add_atom{element,position} translate_atoms{indices,delta} rotate_atoms{indices,axis,angle_deg} set_fixed_atoms{indices,fixed} add_vacuum{axis,vacuum} make_supercell{reps} cleave_surface{hkl,layers,vacuum} transform_cell{mode} place_fragment|graft_fragment|adsorb_fragment{fragment} set_distance|set_angle|set_dihedral{indices,value} declash|cap_hydrogens{indices}
+edit_structure{ops:[{kind,params}]}: delete_atoms{indices} substitute_element{indices,element} add_atom{element,position} translate_atoms{indices,delta} rotate_atoms{indices,axis,angle_deg} set_fixed_atoms{indices,fixed} add_vacuum{axis,vacuum} make_supercell{reps} cleave_surface{hkl,layers,vacuum} transform_cell{mode} place_fragment{fragment,position} graft_fragment|adsorb_fragment{fragment} set_distance|set_angle|set_dihedral{indices,target} declash|cap_hydrogens{indices}
 propose_choices{question,options:[{label,detail,recommended,prompt}]} director_done{summary} update_profile{research_topic,target_journal} compose_panels{source,n_panels,grid} step_trajectory{frame} load_sample{sample:cu_bulk|li2mno3_specimen|co_pt111_chgdiff|co_pt111_mlip_forces|con4_sac|neb_diffusion} undo redo
 
 Domain Publication Recipes (figures only): charge density->dual isosurface; slab+adsorbate->VdW slab, Ball and Stick adsorbate, side-oblique; forces->vectors forces, vector_colormap teal_burgundy."""

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import itertools
 import json
 import math
 from pathlib import Path
@@ -990,7 +991,8 @@ def slice_neutral_dict(
 def _read_lammps_data_origin(input_path: Path) -> list[float] | None:
     """Read ``(xlo, ylo, zlo)`` box origin directly from a LAMMPS data header."""
     try:
-        head_lines = input_path.read_text(encoding="utf-8", errors="ignore").splitlines()[:80]
+        with input_path.open("r", encoding="utf-8", errors="replace") as fh:
+            head_lines = list(itertools.islice(fh, 80))
     except OSError:
         return None
     bounds: dict[str, tuple[float, float]] = {}

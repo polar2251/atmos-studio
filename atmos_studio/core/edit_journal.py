@@ -71,7 +71,7 @@ EDIT_LINEAGE: dict[str, str] = {
     "set_positions": "1:1",
 }
 EDIT_KINDS: tuple[str, ...] = tuple(EDIT_LINEAGE)
-TRANSFORM_CELL_MODES: tuple[str, ...] = ("center", "wrap", "niggli", "scale", "set_cell")
+TRANSFORM_CELL_MODES: tuple[str, ...] = ("center", "wrap", "niggli", "scale", "set_cell", "standardize")
 FIXED_MODES: tuple[str, ...] = ("set", "clear")
 
 CLASH_FACTOR = 0.55  # a pair clashes when d < CLASH_FACTOR * (r_cov_i + r_cov_j)
@@ -576,10 +576,44 @@ def normalize_edit_params(kind: str, params: Mapping[str, Any] | None) -> dict[s
             out_cl["allocated_uids"] = au
         return out_cl
     if kind == "transform_cell":
-        _known(p, {"mode", "scale", "cell", "scale_atoms"}, w)
         mode = str(p.get("mode", "")).strip().lower()
         if mode not in TRANSFORM_CELL_MODES:
             raise _fail(f"{w}.mode", f"must be one of {', '.join(TRANSFORM_CELL_MODES)}, got {p.get('mode')!r}")
+        if mode == "standardize":
+            _known(
+                p,
+                {
+                    "mode",
+                    "to_primitive",
+                    "symprec",
+                    "angle_tolerance",
+                    "no_idealize",
+                    "first_uid",
+                    "parent_uids_hash",
+                    "allocated_uids",
+                },
+                w,
+            )
+            symprec = _float(p.get("symprec", 1e-2), f"{w}.symprec")
+            if symprec <= 0.0:
+                raise _fail(f"{w}.symprec", f"must be > 0, got {symprec}")
+            angle_tol = _float(p.get("angle_tolerance", -1.0), f"{w}.angle_tolerance")
+            out_std: dict[str, Any] = {
+                "mode": "standardize",
+                "to_primitive": bool(p.get("to_primitive", False)),
+                "symprec": symprec,
+                "angle_tolerance": angle_tol,
+                "no_idealize": bool(p.get("no_idealize", False)),
+                "first_uid": _optional_uid(p.get("first_uid"), f"{w}.first_uid"),
+            }
+            ph = _optional_str(p.get("parent_uids_hash"), f"{w}.parent_uids_hash")
+            if ph is not None:
+                out_std["parent_uids_hash"] = ph
+            au = _optional_nonneg_int(p.get("allocated_uids"), f"{w}.allocated_uids")
+            if au is not None:
+                out_std["allocated_uids"] = au
+            return out_std
+        _known(p, {"mode", "scale", "cell", "scale_atoms"}, w)
         out: dict[str, Any] = {"mode": mode, "scale": None, "cell": None, "scale_atoms": bool(p.get("scale_atoms", True))}
         if mode == "scale":
             raw_scale = p.get("scale")
@@ -1335,8 +1369,50 @@ def _edit_cleave(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
     return _Outcome(out, lineage, params, head, "checkpoint", None, [], None)
 
 
+def _edit_standardize_structure(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
+    from atmos_studio.core.crystallography import standardize_structure
+
+    _require_cell(s, "standardize_structure")
+    std = standardize_structure(
+        s,
+        to_primitive=bool(p["to_primitive"]),
+        symprec=float(p["symprec"]),
+        angle_tolerance=float(p["angle_tolerance"]),
+        no_idealize=bool(p["no_idealize"]),
+    )
+    n_out = len(std.get("symbols") or [])
+    first = p["first_uid"]
+    if first is None:
+        first = next_uid(s)
+    elif first < next_uid(s):
+        raise ValueError(f"standardize_structure: first_uid {first} would reuse uids (next free uid is {next_uid(s)})")
+    new_uids = list(range(int(first), int(first) + n_out))
+    params = {
+        **p,
+        "first_uid": int(first),
+        "parent_uids_hash": p.get("parent_uids_hash") or _uids_hash(s["uids"]),
+        "allocated_uids": max(int(p.get("allocated_uids") or 0), n_out),
+    }
+    # Build a clean standardized unit structure: drop stale per-atom scalars/vectors/labels/origin
+    out = dict(std)
+    for meta_k in ("source", "name", "metadata"):
+        if meta_k in s and s[meta_k] is not None and not out.get(meta_k):
+            out[meta_k] = _json_copy(s[meta_k])
+    out["uids"] = new_uids
+    out["next_uid"] = max(next_uid(s), int(first) + n_out)
+    out["origin"] = [0.0, 0.0, 0.0]
+    out = _finish(out, cell_changed=True)
+    parents = list(s["uids"])
+    kind_label = "primitive" if p["to_primitive"] else "conventional"
+    head = f"standardized to {kind_label} cell ({len(parents)}→{n_out} atoms)"
+    lineage = _lineage("1:k", mapping=[], deleted=parents, added=new_uids)
+    return _Outcome(out, lineage, params, head, "checkpoint", None, [], None)
+
+
 def _edit_transform_cell(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
     mode = p["mode"]
+    if mode == "standardize":
+        return _edit_standardize_structure(s, p)
     cell = _cell(s)
     if mode != "set_cell" or p["scale_atoms"]:
         cell = _require_cell(s, f"transform_cell ({mode})")
@@ -1619,7 +1695,8 @@ def _reserved_uid_high_water(op: EditOp, current: Mapping[str, Any] | None = Non
         return int(p["first_uid"]) + len(p.get("symbols") or [])
     if op.kind == "cap_hydrogens" and p.get("first_uid") is not None:
         return int(p["first_uid"]) + len(p.get("positions") or [])
-    if op.kind in ("make_supercell", "cleave_surface") and p.get("first_uid") is not None:
+    is_std = op.kind == "transform_cell" and p.get("mode") == "standardize"
+    if (op.kind in ("make_supercell", "cleave_surface") or is_std) and p.get("first_uid") is not None:
         if p.get("allocated_uids") is not None:
             return int(p["first_uid"]) + max(1, int(p["allocated_uids"]))
         n_cur = max(1, len((current or {}).get("symbols") or []))
@@ -1631,6 +1708,8 @@ def _reserved_uid_high_water(op: EditOp, current: Mapping[str, Any] | None = Non
                 except (TypeError, ValueError):
                     det = 1
             return int(p["first_uid"]) + max(1, (det - 1) * n_cur)
+        if is_std:
+            return int(p["first_uid"]) + n_cur
         layers = max(1, int(p.get("layers", 1) or 1))
         return int(p["first_uid"]) + max(1, n_cur * layers)
     return None
@@ -1696,7 +1775,12 @@ def replay_edit_journal_with_diagnostics(
             current = _reserve_uid(current, op)
             continue
 
-        pre_parent_hash = _uids_hash(current["uids"]) if op.kind in ("make_supercell", "cleave_surface") else None
+        is_std_op = op.kind == "transform_cell" and op.params.get("mode") == "standardize"
+        pre_parent_hash = (
+            _uids_hash(current["uids"])
+            if (op.kind in ("make_supercell", "cleave_surface") or is_std_op)
+            else None
+        )
         try:
             res = apply_edit_op(current, op, diagnose=False)
         except ValueError as exc:
@@ -1704,12 +1788,12 @@ def replay_edit_journal_with_diagnostics(
                 raise ValueError(f"edit {op.id} ({op.kind}): {exc}") from exc
             recorded.append(op)
             diagnostics[op.id] = f"error: {exc}"
-            if op.lineage != "1:1":
+            if op.lineage != "1:1" or is_std_op:
                 upstream_count_changed = True
             current = _reserve_uid(current, op)
             continue
 
-        if op.kind in ("make_supercell", "cleave_surface") and op.params.get("first_uid") is not None:
+        if (op.kind in ("make_supercell", "cleave_surface") or is_std_op) and op.params.get("first_uid") is not None:
             expected_hash = op.params.get("parent_uids_hash")
             parent_drifted = (
                 (expected_hash != pre_parent_hash)
@@ -2042,6 +2126,17 @@ def _script_lines(op: EditOp) -> list[str]:
             "atoms.arrays[\"atmos_fixed\"][:] = False",
             f"next_uid = max(next_uid, {first} + len(atoms))",
         ]
+    elif op.kind == "transform_cell" and p["mode"] == "standardize":
+        first = "next_uid" if p["first_uid"] is None else str(p["first_uid"])
+        lines += [
+            "uniq_syms = list(dict.fromkeys(atoms.get_chemical_symbols()))",
+            "spg_cell = (atoms.cell.array, atoms.get_scaled_positions(wrap=True), [uniq_syms.index(s) + 1 for s in atoms.get_chemical_symbols()])",
+            f"lat, frac, nums = spglib.standardize_cell(spg_cell, to_primitive={p['to_primitive']!r}, no_idealize={p['no_idealize']!r}, symprec={p['symprec']!r}, angle_tolerance={p['angle_tolerance']!r})",
+            "atoms = Atoms(symbols=[uniq_syms[int(t) - 1] for t in nums], scaled_positions=np.mod(frac, 1.0), cell=lat, pbc=True)",
+            f"atoms.arrays[\"atmos_uid\"] = np.arange({first}, {first} + len(atoms), dtype=np.int64)",
+            "atoms.arrays[\"atmos_fixed\"] = np.zeros((len(atoms), 3), dtype=bool)",
+            f"next_uid = max(next_uid, {first} + len(atoms))",
+        ]
     elif op.kind == "transform_cell":
         mode = p["mode"]
         if mode == "center":
@@ -2114,6 +2209,8 @@ def export_journal_as_ase_script(
     builders = [name for name, used in (("niggli_reduce", any(op.kind == "transform_cell" and op.params["mode"] == "niggli" for op in journal)), ("surface", "cleave_surface" in kinds)) if used]
     if builders:
         imports.append(f"from ase.build import {', '.join(sorted(builders))}")
+    if any(op.kind == "transform_cell" and op.params.get("mode") == "standardize" for op in journal):
+        imports.append("import spglib")
     imports.append("from ase.io import read, write")
 
     kernels: list[Callable[..., Any]] = [ase_atom_uids, fixed_axes_from_atoms, fixed_axes_constraints]

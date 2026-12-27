@@ -522,7 +522,6 @@ class AtomicStudioQtWindow(
         self._skip_next_bg_activated: bool = False
         self._skip_next_save_bg_activated: bool = False
         self._blender_probe_failed: bool = False
-        self._atom_list_sig: Any = None
         self._render_snap: dict[str, Any] | None = None
         self._review_active: bool = False
         self._preview_stage_two_pending: bool = False
@@ -1001,6 +1000,9 @@ class AtomicStudioQtWindow(
                 struct_paths.append(p)
 
         if struct_paths:
+            if getattr(self, "_exporting_animation", False):
+                self._flash_status("Finish or cancel the active animation export first", 2600)
+                return
             if not self._resolve_unsaved_edits("open another file"):
                 return
             sp_str = str(style_paths[-1]) if style_paths else None
@@ -1071,6 +1073,11 @@ class AtomicStudioQtWindow(
             pass
 
     def closeEvent(self, event: Any) -> None:
+        if getattr(self, "_exporting_animation", False):
+            self._render_cancelled = True
+            self._flash_status("Cancelling animation export; close again once finished.", 3600)
+            event.ignore()
+            return
         if not self._closing and not self._confirm_close_all_documents():
             event.ignore()
             return

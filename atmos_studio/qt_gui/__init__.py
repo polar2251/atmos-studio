@@ -2,12 +2,26 @@
 
 from __future__ import annotations
 
+import ctypes
+import logging
 import os
 import sys
 import threading
 
+def _raise_win32_stdio_limit(target: int = 2048) -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        ucrt = ctypes.CDLL("ucrtbase")
+        if int(ucrt._getmaxstdio()) < target:
+            ucrt._setmaxstdio(target)
+    except OSError as exc:
+        logging.getLogger(__name__).debug("Could not raise ucrtbase _setmaxstdio to %d: %s", target, exc)
+
+
 if sys.platform == "win32":
     os.environ.setdefault("QT_OPENGL", "desktop")
+    _raise_win32_stdio_limit(2048)
 
 _GL_WARMUP_LOCK = threading.Lock()
 _GL_WARMED = False
@@ -53,6 +67,8 @@ def launch_qt_gui(
     """Launch the PySide6 + OpenGL ATMOS desktop application."""
     if not HAS_PYSIDE6:
         raise RuntimeError("PySide6 is not installed. Install with: pip install 'atmos-studio[qt]'")
+    if sys.platform == "win32":
+        _raise_win32_stdio_limit(2048)
 
     from PySide6.QtCore import QCoreApplication, Qt
     from PySide6.QtGui import QIcon, QSurfaceFormat

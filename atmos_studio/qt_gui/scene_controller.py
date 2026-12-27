@@ -265,6 +265,11 @@ class SceneControllerMixin:
     def _reload_bridge_state(self) -> None:
         if getattr(self, "_closing", False) or self._structure_cache is None:
             return
+        if self.__dict__.get("_bridge_writing", False):
+            return
+        pub_timer = getattr(self, "_bridge_timer", None)
+        if pub_timer is not None and pub_timer.isActive():
+            return
         from atmos_studio.core.spatial import bridge_dir, load_bridge_v2_state
 
         self._ensure_bridge_watcher()
@@ -288,7 +293,7 @@ class SceneControllerMixin:
         raw_sel = [int(i) for i in (state.get("selected_indices") or ()) if 0 <= int(i) < n_disp]
         f_idx = int(state.get("frame_index") or 0)
         sig = (round(float(state.get("updated_at") or 0.0), 6), tuple(raw_sel), f_idx)
-        if sig == self.__dict__.get("_last_bridge_applied_sig"):
+        if sig in (self.__dict__.get("_last_bridge_applied_sig"), self.__dict__.get("_last_bridge_own_sig")):
             return
         self.__dict__["_last_bridge_applied_sig"] = sig
 
@@ -594,6 +599,9 @@ class SceneControllerMixin:
         style_override: str | None = None,
         view_override: str | None = None,
     ) -> None:
+        if getattr(self, "_exporting_animation", False):
+            self._flash_status("Finish or cancel the active animation export first", 2600)
+            return
         p = Path(extract_input_path(path_str)).expanduser()
         if hasattr(self, "open_project_path") and is_project_path(p):
             self.open_project_path(p)
@@ -1382,10 +1390,6 @@ class SceneControllerMixin:
             n_ov += len(getattr(self, "_custom_atom_colors", {}) or {})
             self.sec_per_atom.set_active_badge("Active" if n_ov > 0 else None)
 
-        if hasattr(self, "sec_atom_lights"):
-            n_ls = len(getattr(self, "_light_atom_indices", set()) or set())
-            self.sec_atom_lights.set_active_badge(f"{n_ls}" if n_ls > 0 else None)
-
         if hasattr(self, "_sync_crystallography_panels"):
             self._sync_crystallography_panels()
         if hasattr(self, "_sync_analysis_panels"):
@@ -1967,7 +1971,6 @@ class SceneControllerMixin:
                 self.set_active_tool("select")
         self._structure_summary = summary
         self._raw_preview_pil = None
-        self._atom_list_sig = None
         self._elem_chips_sig = None
         self._scrubbing = False
         self._traj_rebond_pending = False
@@ -2204,7 +2207,7 @@ class SceneControllerMixin:
             self._revalidate_agent_edit_proposal()
         if hasattr(self, "_revalidate_staged_agent_compare"):
             self._revalidate_staged_agent_compare()
-        if hasattr(self, "_dismiss_proposal_card"):
+        if not getattr(self, "_restoring_tab_session", False) and hasattr(self, "_dismiss_proposal_card"):
             try:
                 self._dismiss_proposal_card()
             except Exception:
@@ -2685,7 +2688,6 @@ class SceneControllerMixin:
             self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
 
         self._refresh_element_chips()
-        self._refresh_atom_list()
         self._sync_selection_and_alphas(trigger_blender=False, sync_list=False)
         self._update_measurement_label()
         self._ensure_viewport_mounted()
@@ -4832,42 +4834,6 @@ class SceneControllerMixin:
         self._record_history_snapshot()
         self._flash_status(f"Expanded shell ({cutoff:.1f} Å) -> {len(expanded)} atom(s)")
 
-    def _refresh_atom_list(self, force: bool = False) -> None:
-        if not hasattr(self, "atom_list"):
-            return
-        if self._structure_cache is None:
-            self.atom_list.clear()
-            self._atom_list_sig = None
-            return
-        syms = self._structure_cache.get("symbols", [])
-        pos = self._structure_cache.get("positions", [])
-        has_cell = bool(self._structure_cache.get("has_cell", False))
-        cell = self._structure_cache.get("cell") if has_cell else None
-        cell_sig = (
-            tuple(round(float(v), 4) for row in cell for v in row)
-            if (has_cell and cell is not None)
-            else None
-        )
-        head = tuple((round(float(xyz[0]), 3), round(float(xyz[1]), 3), round(float(xyz[2]), 3)) for xyz in pos[:32])
-        tail = tuple((round(float(xyz[0]), 3), round(float(xyz[1]), 3), round(float(xyz[2]), 3)) for xyz in pos[-8:]) if len(pos) > 32 else ()
-        vp_id = id(self._vp_scene) if self._vp_scene is not None else 0
-        vp_pos_ver = getattr(self._vp_scene, "_pos_ver", 0) if self._vp_scene is not None else 0
-        sig = (self._structure_version, vp_id, vp_pos_ver, len(syms), tuple(syms), head, tail, cell_sig)
-        if not force and self._atom_list_sig == sig and self.atom_list.count() == len(syms):
-            self.atom_list.set_selected_rows(self._selected_atoms)
-            return
-        self.atom_list.set_atoms(list(syms), pos, cell=cell)
-        self.atom_list.set_selected_rows(self._selected_atoms)
-        self._atom_list_sig = sig
-
-    def _on_atom_list_selection_changed(self, *_args: Any) -> None:
-        if not hasattr(self, "atom_list"):
-            return
-        sel = self.atom_list.selected_rows()
-        self._selected_atoms = sel
-        self._selection_order = [i for i in self._selection_order if i in sel] + sorted(sel - set(self._selection_order))
-        self._sync_selection_and_alphas(trigger_blender=True, sync_list=False)
-
     def _on_opacity_changed(self, val: int) -> None:
         self.lbl_opacity.setText(f"{val}%")
         self._sync_selection_and_alphas(trigger_blender=False, sync_list=False)
@@ -5247,8 +5213,6 @@ class SceneControllerMixin:
             self.viewport.update()
             self.viewport._overlay.update()
 
-        if sync_list:
-            self._refresh_atom_list()
         self._update_measurement_label()
         self._refresh_atom_appearance_ui()
         if hasattr(self, "_refresh_inline_sel_anchor"):
@@ -5895,12 +5859,6 @@ class SceneControllerMixin:
             self._commit_pending_traj_rebond()
         if getattr(self, "_traj_poly_pending", False) or getattr(self, "_traj_hbonds_pending", False):
             self._commit_pending_traj_overlays()
-        if (
-            hasattr(self, "atom_list")
-            and self.is_module_visible("coordinates")
-            and self._structure_cache is not None
-        ):
-            self._refresh_atom_list()
         if hasattr(self, "_sync_document") and self._structure_cache is not None:
             self._sync_document()  # scrubbing ended: the data drawer may compute CN again
         self._request_blender_preview()
@@ -6190,9 +6148,3 @@ class SceneControllerMixin:
         chips_sig = tuple(Counter(str(s) for s in syms).items())
         if self._elem_chips_sig != chips_sig:
             self._refresh_element_chips()
-        if (
-            hasattr(self, "atom_list")
-            and self.is_module_visible("coordinates")
-            and not self.slider_frame.isSliderDown()
-        ):
-            self._refresh_atom_list()

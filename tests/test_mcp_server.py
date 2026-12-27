@@ -418,7 +418,7 @@ class TestAtmosMcpEditAnalyzeAndWarmWorker(unittest.TestCase):
 
             cases = [
                 ("work_function", {"path": str(cube_path), "kind": "work_function"}, ("vacuum_level_ev", "vacuum_gap_a")),
-                ("msd", {"path": str(msd_traj), "kind": "msd"}, ("diffusion_cm2_per_s", "summary")),
+                ("msd", {"path": str(msd_traj), "kind": "msd", "dt_fs": 10.0}, ("diffusion_cm2_per_s", "dt_fs", "summary")),
                 ("rdf", {"path": co_path, "kind": "rdf"}, ("r", "g_r", "coord_r")),
                 ("acna", {"path": cu_path, "kind": "acna"}, ("counts", "fractions")),
                 ("displacement", {"path": neb_path, "kind": "displacement"}, ("rmsd", "max_disp", "mean_disp")),
@@ -432,15 +432,28 @@ class TestAtmosMcpEditAnalyzeAndWarmWorker(unittest.TestCase):
                     self.assertEqual(out.get("kind"), label)
                     for key in req_keys:
                         self.assertIn(key, out)
-            # Check MSD field explicitly
-            msd_out = self._call_json("atmos_analyze", {"path": str(msd_traj), "kind": "msd"})
-            self.assertIsInstance(msd_out["diffusion_cm2_per_s"], dict)
-            self.assertIn("Cu", msd_out["diffusion_cm2_per_s"])
+            # Check MSD dt_fs contract (explicit dt_fs=10 vs dt_fs=20 scaling vs omitted dt_fs)
+            msd_10 = self._call_json("atmos_analyze", {"path": str(msd_traj), "kind": "msd", "dt_fs": 10.0})
+            self.assertEqual(msd_10["dt_fs"], 10.0)
+            self.assertIsInstance(msd_10["diffusion_cm2_per_s"], dict)
+            self.assertIn("Cu", msd_10["diffusion_cm2_per_s"])
+
+            msd_20 = self._call_json("atmos_analyze", {"path": str(msd_traj), "kind": "msd", "dt_fs": 20.0})
+            self.assertEqual(msd_20["dt_fs"], 20.0)
+            d10 = float(msd_10["diffusion_cm2_per_s"]["Cu"])
+            d20 = float(msd_20["diffusion_cm2_per_s"]["Cu"])
+            self.assertGreater(d10, 0.0)
+            self.assertAlmostEqual(d20 * 20.0, d10 * 10.0, places=10)
+
+            msd_no_dt = self._call_json("atmos_analyze", {"path": str(msd_traj), "kind": "msd"})
+            self.assertIsNone(msd_no_dt["dt_fs"])
+            self.assertIsNone(msd_no_dt["diffusion_cm2_per_s"])
+            self.assertTrue(str(msd_no_dt.get("note") or "").strip())
 
     def test_atmos_edit_sequential_project_ops_relax_and_pack(self) -> None:
         from atmos_studio.convert import read_structure_frames
         from atmos_studio.core import relax_worker
-        from atmos_studio.core.project import build_project_dict, load_project, read_unit_frames, save_project
+        from atmos_studio.core.project import build_project_dict, load_project, read_unit_frames, save_project, source_path_for
         from atmos_studio.core.relax_worker import RelaxResult
 
         co_src = (EXAMPLES_DIR / "co_on_pt111.vasp").resolve()
@@ -474,6 +487,30 @@ class TestAtmosMcpEditAnalyzeAndWarmWorker(unittest.TestCase):
             journal_ids = [op["id"] for op in saved.get("edit_journal") or []]
             self.assertEqual(len(journal_ids), 2)
             self.assertEqual(len(set(journal_ids)), 2)
+
+            # Writing project edits to a new .atmos.json `out` writes a valid manifest preserving journal & source_path
+            out_proj = td / "sub" / "edited_out.atmos.json"
+            r_out = self._call_json(
+                "atmos_edit",
+                {
+                    "path": str(proj_path),
+                    "out": str(out_proj),
+                    "ops": [{"kind": "add_vacuum", "params": {"axis": "c", "vacuum": 2.0}}],
+                },
+            )
+            self.assertTrue(r_out["ok"])
+            self.assertTrue(out_proj.is_file())
+            saved_out = load_project(out_proj)
+            self.assertEqual(saved_out["schema_version"], "atmos.project.v1")
+            self.assertEqual(len(saved_out.get("edit_journal") or []), 3)
+            self.assertEqual(source_path_for(saved_out, out_proj), src.resolve())
+
+            # Non-project file with omitted `out` fails closed (never silent success)
+            missing_out = self._call(
+                "atmos_edit",
+                {"path": str(src), "ops": [{"kind": "substitute_element", "params": {"indices": [0], "element": "Pd"}}]},
+            )
+            self.assertTrue(missing_out["isError"])
 
             # relax via mocked run_quick_relax
             pos0 = list(unit["positions"])
@@ -571,10 +608,19 @@ class TestAtmosMcpEditAnalyzeAndWarmWorker(unittest.TestCase):
                 )
                 warm.render_blocking(list_json, td / "list_out.png", resolution=[64, 64], samples=4)
 
-                self.assertEqual(len(recorded_cmds), 4)
+                # 5. Style bonds.radius edit invalidates geom_key (A-M1)
+                style_r1 = td / "bonds_r12.style.json"
+                style_r2 = td / "bonds_r25.style.json"
+                style_r1.write_text(json.dumps({"schema_version": "1.0", "bonds": {"radius": 0.12}}), encoding="utf-8")
+                style_r2.write_text(json.dumps({"schema_version": "1.0", "bonds": {"radius": 0.25}}), encoding="utf-8")
+                warm.render_blocking(co_path, td / "co_r12.png", style=str(style_r1), resolution=[64, 64], samples=4)
+                warm.render_blocking(co_path, td / "co_r25.png", style=str(style_r2), resolution=[64, 64], samples=4)
+
+                self.assertEqual(len(recorded_cmds), 6)
                 self.assertNotEqual(recorded_cmds[0]["geom_key"], recorded_cmds[1]["geom_key"])
                 self.assertNotEqual(recorded_cmds[0]["scene_key"], recorded_cmds[1]["scene_key"])
                 self.assertNotEqual(recorded_cmds[0]["scene_key"], recorded_cmds[2]["scene_key"])
+                self.assertNotEqual(recorded_cmds[4]["geom_key"], recorded_cmds[5]["geom_key"])
 
                 warm.shutdown()
                 self.assertEqual(warm._worker.stop_calls, 1)

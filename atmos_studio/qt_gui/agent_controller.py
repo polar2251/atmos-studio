@@ -1699,7 +1699,11 @@ class AgentControllerMixin:
         if binding is not None:
             if binding["cancel_event"].is_set():
                 for s in getattr(self, "_doc_sessions", ()) or ():
-                    if s.doc_id == binding["doc_id"] and s.agent_state.session_token == binding["session_token"]:
+                    if (
+                        s.doc_id == binding["doc_id"]
+                        and s.agent_state.session_token == binding["session_token"]
+                        and int(getattr(s.agent_state, "active_seq", 0)) == int(seq)
+                    ):
                         s.agent_state.ai_busy = False
                         s.agent_state.active_seq = 0
                         s.agent_state.cancel_event = None

@@ -27,8 +27,10 @@ import base64
 from collections import Counter
 import contextlib
 import hashlib
+import inspect
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -215,6 +217,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "index": {"type": "integer", "default": -1},
                 "axis": {"type": "string", "default": "c"},
                 "ref_path": {"type": "string"},
+                "dt_fs": {"type": "number"},
             },
             "required": ["path"],
         },
@@ -814,9 +817,10 @@ class _WarmMcpCyclesWorker:
         resolution: list[int] | tuple[int, int] | None = None,
         samples: int | None = None,
     ) -> dict[str, Any]:
-        from atmos_studio.cli import find_blender_executable, resolve_style_path
-        from atmos_studio.convert import convert_file
-        from atmos_studio.core.config import composite_rgba_background
+        import argparse
+        from atmos_studio.cli import _postprocess_rendered_png, find_blender_executable, resolve_style_path
+        from atmos_studio.convert import attach_volumetric_isosurface_to_payload, convert_file
+        from atmos_studio.core.isosurface import is_volumetric_file
         from atmos_studio.core.schema import upgrade_legacy_dict, validate_style_dict
         from atmos_studio.finishes import DEFAULT_FINISH, apply_finish_to_material_dict, normalize_finish_key
 
@@ -861,6 +865,7 @@ class _WarmMcpCyclesWorker:
             td = Path(td_str)
             self._seq += 1
             seq = self._seq
+            payload_dirty = False
             if in_path.suffix.lower() == ".json":
                 loaded = json.loads(in_path.read_text(encoding="utf-8"))
                 if isinstance(loaded, list):
@@ -868,7 +873,7 @@ class _WarmMcpCyclesWorker:
                         raise ValueError(f"Empty JSON trajectory list: {in_path}")
                     payload_dict = dict(loaded[-1])
                     struct_json = td / "structure.json"
-                    struct_json.write_text(json.dumps(payload_dict), encoding="utf-8")
+                    payload_dirty = True
                 elif isinstance(loaded, dict):
                     payload_dict = loaded
                     struct_json = in_path
@@ -877,6 +882,39 @@ class _WarmMcpCyclesWorker:
             else:
                 struct_json = td / "structure.json"
                 payload_dict = convert_file(in_path, struct_json)
+
+            iso_style_block = style_dict.get("isosurfaces")
+            if iso_style_block is not None:
+                if isinstance(iso_style_block, list):
+                    iso_specs_list = [s for s in iso_style_block if isinstance(s, dict)]
+                    first_iso_sp = next(
+                        (s for s in iso_specs_list if bool(s.get("enabled", True))),
+                        iso_specs_list[0] if iso_specs_list else {},
+                    )
+                    has_any_iso_file = any(str(s.get("file") or "").strip() for s in iso_specs_list)
+                elif isinstance(iso_style_block, dict):
+                    first_iso_sp = iso_style_block
+                    has_any_iso_file = bool(str(iso_style_block.get("file") or "").strip())
+                else:
+                    first_iso_sp = {}
+                    has_any_iso_file = False
+
+                eff_iso_file: Path | None = None
+                if not str(first_iso_sp.get("file") or "").strip() and is_volumetric_file(in_path):
+                    eff_iso_file = in_path
+
+                has_prebaked_iso = (
+                    in_path.suffix.lower() == ".json"
+                    and isinstance(payload_dict.get("isosurfaces"), list)
+                    and len(payload_dict["isosurfaces"]) > 0
+                )
+                if not has_prebaked_iso and (eff_iso_file is not None or has_any_iso_file or payload_dict.get("volumetric")):
+                    payload_dict = attach_volumetric_isosurface_to_payload(
+                        payload_dict,
+                        iso_path=eff_iso_file,
+                        iso_spec=iso_style_block,
+                    )
+                    payload_dirty = True
 
             if polyhedra == "auto" or (polyhedra in (None, "style") and bool((style_dict.get("polyhedra") or {}).get("enabled"))):
                 from atmos_studio.viewport3d import find_coordination_polyhedra
@@ -888,10 +926,17 @@ class _WarmMcpCyclesWorker:
                     cell_vecs=payload_dict.get("cell") if payload_dict.get("has_cell") else None,
                     pbc=payload_dict.get("pbc"),
                 )
+                payload_dirty = True
+
+            if payload_dirty:
                 struct_json = td / "structure.json"
                 struct_json.write_text(json.dumps(payload_dict), encoding="utf-8")
 
             st_stat = in_path.stat()
+            mat_cfg = style_dict.get("material") if isinstance(style_dict.get("material"), dict) else {}
+            style_geom = {
+                k: v for k, v in style_dict.items() if k not in ("material", "world", "render", "overlays")
+            }
             geom_meta = {
                 "src": str(in_path.resolve()),
                 "mtime_ns": int(st_stat.st_mtime_ns),
@@ -900,6 +945,13 @@ class _WarmMcpCyclesWorker:
                 "radius_scale": eff_radius_scale,
                 "polyhedra": polyhedra,
                 "atom_style": atom_style,
+                "style_geom": style_geom,
+                "material_structural": {
+                    "finish": mat_cfg.get("finish"),
+                    "preset": mat_cfg.get("preset"),
+                    "by_element": mat_cfg.get("by_element"),
+                    "by_site": mat_cfg.get("by_site"),
+                },
             }
             geom_key = hashlib.sha256(json.dumps(geom_meta, sort_keys=True).encode("utf-8")).hexdigest()[:24]
             scene_meta = {
@@ -914,33 +966,57 @@ class _WarmMcpCyclesWorker:
 
             style_json = td / "style.json"
             style_json.write_text(json.dumps(style_dict, indent=2), encoding="utf-8")
-            rc = self._worker.render_final(
-                {
-                    "blender_exe": str(blender_exe),
-                    "seq": seq,
-                    "scene_key": scene_key,
-                    "geom_key": geom_key,
-                    "structure": str(struct_json),
-                    "style": str(style_json),
-                    "view": str(view or "iso"),
-                    "out": str(out_path),
-                    "resolution": [rw, rh],
-                    "samples": eff_samples,
-                    "bonds": eff_bonds,
-                    "radius_scale": eff_radius_scale,
-                    "no_cell": False,
-                }
-            )
+            log_lines: list[str] = []
+            cancel_cb = getattr(self._worker, "cancel_active", None) or getattr(self._worker, "stop", None)
+            timer = threading.Timer(600.0, cancel_cb) if callable(cancel_cb) else None
+            if timer is not None:
+                timer.daemon = True
+                timer.start()
+            render_payload = {
+                "blender_exe": str(blender_exe),
+                "seq": seq,
+                "scene_key": scene_key,
+                "geom_key": geom_key,
+                "structure": str(struct_json),
+                "style": str(style_json),
+                "view": str(view or "iso"),
+                "out": str(out_path),
+                "resolution": [rw, rh],
+                "samples": eff_samples,
+                "bonds": eff_bonds,
+                "radius_scale": eff_radius_scale,
+                "no_cell": False,
+            }
+            try:
+                rf_sig = inspect.signature(self._worker.render_final)
+                accepts_on_log = "on_log" in rf_sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in rf_sig.parameters.values()
+                )
+                if accepts_on_log:
+                    rc = self._worker.render_final(render_payload, on_log=log_lines.append)
+                else:
+                    rc = self._worker.render_final(render_payload)
+            finally:
+                if timer is not None:
+                    timer.cancel()
             if rc != 0 or not out_path.is_file():
-                raise RuntimeError(f"Warm Cycles worker failed (exit code {rc}).")
+                tail = "\n".join(log_lines[-20:])
+                detail = f":\n{tail}" if tail else ""
+                raise RuntimeError(f"Warm Cycles worker failed (exit code {rc}){detail}")
 
-            eff_bg = str(background or (style_dict.get("render", {}) or {}).get("background", "transparent") or "transparent").strip()
-            if eff_bg.lower() != "transparent":
-                from PIL import Image
-
-                with Image.open(out_path) as im_in:
-                    comp = composite_rgba_background(im_in.convert("RGBA"), eff_bg)
-                comp.save(out_path, format="PNG")
+            post_args = argparse.Namespace(
+                background=background,
+                dpi=(style_dict.get("render", {}) or {}).get("dpi"),
+                legend=bool((style_dict.get("overlays", {}) or {}).get("legend", False)),
+                project_overlays=None,
+                radius_scale=eff_radius_scale,
+                bond_color=None,
+                no_cell=False,
+                crop_z=None,
+                view=str(view or "iso"),
+                fit_view=False,
+            )
+            _postprocess_rendered_png(out_path, payload_dict, style_dict, post_args)
         return {"status": "ok", "image": str(out_path)}
 
     def shutdown(self) -> None:
@@ -1129,6 +1205,7 @@ def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
         hill_formula,
         is_project_path,
         read_unit_frames,
+        rebase_project,
         resolve_frame_index,
         save_project,
     )
@@ -1142,6 +1219,14 @@ def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
     index = int(args.get("index", -1))
     out_raw = args.get("out")
     out_path = Path(str(out_raw)).expanduser().resolve() if out_raw else None
+
+    if not is_project_path(in_path) and out_path is None:
+        raise ValueError("Non-project 'atmos_edit' requires an explicit 'out' path.")
+    if out_path is not None and is_project_path(out_path) and not is_project_path(in_path):
+        raise ValueError(
+            f"Cannot write non-project edit output to project file {out_path}; "
+            "pass a .atmos.json input or use a structure output path."
+        )
 
     proj_obj: dict[str, Any] | None = None
     if is_project_path(in_path):
@@ -1197,10 +1282,10 @@ def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
         kind = str(raw_op["kind"]).strip().lower()
         params = dict(raw_op.get("params") or {})
         if kind == "pack":
-            if proj_obj is not None and out_path is None:
+            if proj_obj is not None and (out_path is None or is_project_path(out_path)):
                 raise ValueError(
-                    "'pack' on a .atmos.json project requires 'out' because packing creates new molecules "
-                    "that cannot be stored as an L1 edit_journal op."
+                    "'pack' on a .atmos.json project cannot target a .atmos.json output because packing creates "
+                    "new molecules that cannot be stored as an L1 edit_journal op; pass a structure 'out' path."
                 )
             comps = params.pop("components", None)
             if not comps:
@@ -1237,7 +1322,15 @@ def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
     if strict and diag.get("status") == "error":
         raise ValueError(f"Strict edit validation failed: {diag.get('issues')}")
 
-    if out_path is not None:
+    if out_path is not None and is_project_path(out_path):
+        assert proj_obj is not None
+        journal = list(proj_obj.get("edit_journal") or [])
+        journal.extend(new_journal_ops)
+        proj_obj["edit_journal"] = journal
+        if out_path != in_path:
+            proj_obj = rebase_project(proj_obj, in_path, out_path)
+        save_project(out_path, proj_obj)
+    elif out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         if out_path.suffix.lower() == ".json":
             atomic_write_json(out_path, cur)
@@ -1360,14 +1453,32 @@ def _tool_atmos_analyze(args: dict[str, Any]) -> list[dict[str, Any]]:
             "summary": res.summary,
         }
     elif kind == "msd":
-        res = compute_msd(frames)
-        out = {
-            "ok": True,
-            "kind": "msd",
-            "diffusion_cm2_s": {str(k): float(v) for k, v in res.diffusion_cm2_per_s.items()},
-            "diffusion_cm2_per_s": {str(k): float(v) for k, v in res.diffusion_cm2_per_s.items()},
-            "summary": res.summary,
-        }
+        raw_dt = args.get("dt_fs")
+        dt_val = float(raw_dt) if raw_dt is not None else None
+        if dt_val is not None:
+            if not math.isfinite(dt_val) or dt_val <= 0.0:
+                raise ValueError(f"'dt_fs' must be positive and finite, got {raw_dt!r}.")
+            res = compute_msd(frames, dt_fs=dt_val)
+            diff_map = {str(k): float(v) for k, v in res.diffusion_cm2_per_s.items()}
+            out = {
+                "ok": True,
+                "kind": "msd",
+                "dt_fs": dt_val,
+                "diffusion_cm2_s": dict(diff_map),
+                "diffusion_cm2_per_s": diff_map,
+                "summary": res.summary,
+            }
+        else:
+            res = compute_msd(frames)
+            out = {
+                "ok": True,
+                "kind": "msd",
+                "dt_fs": None,
+                "diffusion_cm2_s": None,
+                "diffusion_cm2_per_s": None,
+                "note": "Pass dt_fs (fs/frame) to convert MSD slope into physical diffusion_cm2_per_s.",
+                "summary": res.summary,
+            }
     elif kind == "displacement":
         ref_raw = args.get("ref_path")
         ref = read_structure_frames(_resolve_existing_file(ref_raw, "ref_path"))[0] if ref_raw else frames[0]

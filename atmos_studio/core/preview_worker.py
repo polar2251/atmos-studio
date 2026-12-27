@@ -138,7 +138,9 @@ class BlenderPreviewWorker:
         self._in_flight_struct: tuple[str, Any] | None = None
         self._stopped = False
         self._cancel_flag = False
+        self._cancel_gen = 0
         self._proc: subprocess.Popen[str] | None = None
+        self._starting_proc: subprocess.Popen[str] | None = None
         self._active_blender: str | None = None
         self._thread: threading.Thread | None = None
 
@@ -211,9 +213,14 @@ class BlenderPreviewWorker:
                     _LOG.debug("Failed to close preview stdio pipe: %s", exc)
 
     def _close_proc(self) -> None:
-        proc = self._proc
-        self._proc = None
-        self._active_blender = None
+        with self._cond:
+            proc = self._proc
+            self._proc = None
+            starting = self._starting_proc
+            self._starting_proc = None
+            self._active_blender = None
+        if starting is not None and starting is not proc:
+            self._cleanup_popen(starting)
         if proc is None:
             return
         try:
@@ -231,6 +238,8 @@ class BlenderPreviewWorker:
         if self._proc is not None and self._proc.poll() is None and self._active_blender == blender_exe:
             return self._proc
         self._close_proc()
+        with self._cond:
+            start_gen = self._cancel_gen
         from atmos_studio.cli import package_dir
 
         pkg_dir = package_dir()
@@ -263,17 +272,35 @@ class BlenderPreviewWorker:
             env=env,
             **kwargs,
         )
+        with self._cond:
+            if self._stopped or self._cancel_gen != start_gen:
+                self._cleanup_popen(proc)
+                raise RuntimeError("Blender preview server cancelled before startup.")
+            self._starting_proc = proc
         assert proc.stdout is not None
         ready = False
-        for line in proc.stdout:
-            if line.strip() == "PREVIEW_READY":
-                ready = True
-                break
-        if not ready:
-            self._cleanup_popen(proc)
-            raise RuntimeError("Blender preview server exited before becoming ready.")
-        self._proc = proc
-        self._active_blender = blender_exe
+        try:
+            for line in proc.stdout:
+                if self._stopped or self._cancel_gen != start_gen:
+                    break
+                if line.strip() == "PREVIEW_READY":
+                    ready = True
+                    break
+            if ready:
+                with self._cond:
+                    if self._stopped or self._cancel_gen != start_gen:
+                        ready = False
+                    else:
+                        self._proc = proc
+                        self._active_blender = blender_exe
+                        self._starting_proc = None
+            if not ready:
+                self._cleanup_popen(proc)
+                raise RuntimeError("Blender preview server exited before becoming ready.")
+        finally:
+            with self._cond:
+                if self._starting_proc is proc:
+                    self._starting_proc = None
         return proc
 
     def _prepare_structure_file(self, cmd: dict[str, Any]) -> None:
@@ -467,6 +494,7 @@ class BlenderPreviewWorker:
         """Abort any active warm render immediately and drop queued preview requests."""
         with self._cond:
             self._cancel_flag = True
+            self._cancel_gen += 1
             self._pending = None
             self._cond.notify_all()
         self._close_proc()

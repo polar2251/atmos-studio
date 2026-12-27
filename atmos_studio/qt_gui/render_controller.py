@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 from typing import Any, Callable
+import uuid
 
 import numpy as np
 from PySide6.QtGui import QImage, QPainter
@@ -1673,6 +1674,8 @@ class RenderControllerMixin:
         if self._structure_cache is None or self._vp_scene is None:
             self._flash_status("Load a structure first to export an animation", 3000)
             return False
+        if getattr(self, "_exporting_animation", False):
+            return False
 
         mode_key = str(mode or "trajectory").strip().lower()
         if mode_key not in ("trajectory", "turntable"):
@@ -1681,11 +1684,24 @@ class RenderControllerMixin:
         if backend_key not in ("gl", "cycles"):
             backend_key = "gl"
 
+        self._render_cancelled = False
+        orig_frame_idx = int(getattr(self, "_trajectory_index", 0))
         frames = getattr(self, "_trajectory_frames", None) or []
         if mode_key == "trajectory":
-            total_frames = len(frames) if n_frames is None else max(1, min(len(frames), int(n_frames))) if len(frames) > 0 else 1
+            if len(frames) > 1:
+                total_frames = len(frames) if n_frames is None else max(1, min(len(frames), int(n_frames)))
+                if total_frames == len(frames):
+                    frame_indices = list(range(len(frames)))
+                elif total_frames == 1:
+                    frame_indices = [max(0, min(len(frames) - 1, orig_frame_idx))]
+                else:
+                    frame_indices = [int(round(v)) for v in np.linspace(0, len(frames) - 1, total_frames)]
+            else:
+                total_frames = 1
+                frame_indices = [0]
         else:
             total_frames = max(1, int(n_frames if n_frames is not None else (len(frames) if len(frames) > 1 else 72)))
+            frame_indices = [orig_frame_idx] * total_frames
 
         fps_i = max(1, int(fps))
         crf_i = max(0, min(51, int(crf)))
@@ -1702,12 +1718,14 @@ class RenderControllerMixin:
         else:
             actual_out = out_p
         actual_out.parent.mkdir(parents=True, exist_ok=True)
+        out_tmp = actual_out.with_name(f".{actual_out.stem}.{uuid.uuid4().hex[:8]}.tmp{actual_out.suffix}")
 
-        orig_quat = tuple(float(v) for v in self._vp_scene.quat)
-        orig_target = self._vp_scene.target.copy()
-        orig_cam_loc = self._vp_scene.camera_location.copy() if self._vp_scene.camera_location is not None else None
-        orig_cam_type = str(self._vp_scene.camera_type)
-        orig_frame_idx = int(getattr(self, "_trajectory_index", 0))
+        target_scene = self._vp_scene
+        target_doc = getattr(self, "doc", None)
+        orig_quat = tuple(float(v) for v in target_scene.quat)
+        orig_target = target_scene.target.copy()
+        orig_cam_loc = target_scene.camera_location.copy() if target_scene.camera_location is not None else None
+        orig_cam_type = str(target_scene.camera_type)
         has_global_chk = hasattr(self, "chk_color_by_global")
         orig_global_checked = bool(self.chk_color_by_global.isChecked()) if has_global_chk else False
         has_auto_prev = hasattr(self, "chk_auto_preview")
@@ -1721,7 +1739,7 @@ class RenderControllerMixin:
 
         def _cleanup_partial() -> None:
             try:
-                actual_out.unlink(missing_ok=True)
+                out_tmp.unlink(missing_ok=True)
             except OSError:
                 pass
 
@@ -1741,6 +1759,21 @@ class RenderControllerMixin:
                     raise RuntimeError("Blender executable not found for Cycles animation export") from exc
             blender_exe_c = str(Path(blender_raw).expanduser())
 
+        self._exporting_animation = True
+        has_tab_strip = hasattr(self, "doc_tab_strip")
+        prev_tab_strip_enabled = bool(self.doc_tab_strip.isEnabled()) if has_tab_strip else True
+        if has_tab_strip:
+            self.doc_tab_strip.setEnabled(False)
+        if hasattr(self, "_set_busy"):
+            self._set_busy(True, f"Exporting {actual_out.name} (0/{total_frames})...")
+        if hasattr(self, "render_progress"):
+            self.render_progress.setRange(0, total_frames)
+            self.render_progress.setValue(0)
+
+        had_preview = bool(self.viewport.has_blender_preview()) if hasattr(self.viewport, "has_blender_preview") else False
+        if mode_key == "turntable" and backend_key == "gl" and had_preview:
+            self.viewport.clear_blender_preview()
+
         if has_auto_prev:
             self.chk_auto_preview.blockSignals(True)
             self.chk_auto_preview.setChecked(False)
@@ -1756,6 +1789,8 @@ class RenderControllerMixin:
                 self._color_by_global_range(cb_col)
             if mode_key == "turntable":
                 self._on_frame_slider_changed(orig_frame_idx)
+                if getattr(self, "doc", None) is target_doc and self._vp_scene is not None:
+                    target_scene = self._vp_scene
 
         cycles_ctx: dict[str, Any] | None = None
         cycles_tmp_obj: tempfile.TemporaryDirectory[str] | None = None
@@ -1763,6 +1798,8 @@ class RenderControllerMixin:
         stderr_thread: threading.Thread | None = None
         stderr_tail: deque[str] = deque(maxlen=32)
         pil_frames: list[Any] = []
+        final_status = ""
+        raise_exc: BaseException | None = None
         try:
             if backend_key == "cycles":
                 cycles_tmp_obj = tempfile.TemporaryDirectory(prefix="atmos_anim_cycles_")
@@ -1796,26 +1833,42 @@ class RenderControllerMixin:
                 }
             if _is_cancelled():
                 _cleanup_partial()
+                final_status = "Animation export cancelled"
                 return False
 
+            def _report_progress(done_k: int) -> None:
+                if hasattr(self, "render_progress"):
+                    self.render_progress.setValue(done_k)
+                if hasattr(self, "lbl_status"):
+                    self.lbl_status.setText(f"Exporting {actual_out.name} ({done_k}/{total_frames})...")
+                if progress_cb is not None:
+                    progress_cb(done_k, total_frames)
+
             def _capture_rgba(step_idx: int) -> Any:
+                nonlocal target_scene
+                if self._vp_scene is not target_scene or getattr(self, "doc", None) is not target_doc:
+                    raise RuntimeError("Active document changed during animation export")
                 if mode_key == "trajectory" and len(frames) > 1:
-                    f_idx = min(len(frames) - 1, step_idx)
+                    f_idx = frame_indices[min(len(frame_indices) - 1, step_idx)]
                     if hasattr(self, "slider_frame"):
                         self.slider_frame.blockSignals(True)
                         self.slider_frame.setValue(f_idx)
                         self.slider_frame.blockSignals(False)
                     self._on_frame_slider_changed(f_idx)
+                    if getattr(self, "doc", None) is target_doc and self._vp_scene is not None:
+                        target_scene = self._vp_scene
                 elif mode_key == "turntable":
                     angle_rad = (2.0 * math.pi * step_idx) / max(1, total_frames)
                     q_rot = quat_from_axis_angle(np.array([0.0, 0.0, 1.0]), angle_rad)
-                    self._vp_scene.quat = quat_mul(q_rot, orig_quat)
+                    target_scene.quat = quat_mul(q_rot, orig_quat)
                     if orig_cam_loc is not None:
                         _, _, old_back = quat_to_axes(orig_quat)
                         dist = max(0.5, float(np.dot(orig_cam_loc - orig_target, old_back)))
-                        self._vp_scene._sync_camera_location_after_view_change(dist)
+                        target_scene._sync_camera_location_after_view_change(dist)
                     self.viewport.update()
                 QApplication.processEvents()
+                if self._vp_scene is not target_scene or getattr(self, "doc", None) is not target_doc:
+                    raise RuntimeError("Active document changed during animation export")
                 if cycles_ctx is not None:
                     ctmp_p: Path = cycles_ctx["tmp"]
                     c_struct_p = ctmp_p / "anim_struct.json"
@@ -1854,7 +1907,7 @@ class RenderControllerMixin:
                             "radius_scale": cycles_ctx["r_scale"],
                             "no_cell": not bool(self.chk_show_cell.isChecked()),
                             "fit_view": False,
-                            "view": self._vp_scene.to_view_dict(cw_c, ch_c),
+                            "view": target_scene.to_view_dict(cw_c, ch_c),
                             "out": str(c_out_p),
                         }
                     )
@@ -1874,45 +1927,8 @@ class RenderControllerMixin:
                     raise RuntimeError("Failed to capture viewport frame for animation")
                 return img.convert("RGBA")
 
-            if is_video:
-                img0 = _capture_rgba(0)
-                if _is_cancelled():
-                    _cleanup_partial()
-                    return False
-                even_w = max(2, img0.width - (img0.width % 2))
-                even_h = max(2, img0.height - (img0.height % 2))
-                if (img0.width, img0.height) != (even_w, even_h):
-                    img0 = img0.crop((0, 0, even_w, even_h))
-
-                cmd = [
-                    str(ffmpeg_exe),
-                    "-nostats",
-                    "-loglevel",
-                    "error",
-                    "-y",
-                    "-f",
-                    "rawvideo",
-                    "-vcodec",
-                    "rawvideo",
-                    "-pix_fmt",
-                    "rgba",
-                    "-s",
-                    f"{even_w}x{even_h}",
-                    "-r",
-                    str(fps_i),
-                    "-i",
-                    "-",
-                    "-an",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "medium",
-                    "-crf",
-                    str(crf_i),
-                    "-pix_fmt",
-                    "yuv420p",
-                    str(actual_out),
-                ]
+            def _stream_ffmpeg(cmd: list[str], first_img: Any, *, even_size: tuple[int, int] | None = None) -> bool:
+                nonlocal proc, stderr_thread
                 popen_kw: dict[str, Any] = {
                     "stdin": subprocess.PIPE,
                     "stdout": subprocess.DEVNULL,
@@ -1941,23 +1957,29 @@ class RenderControllerMixin:
                     stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
                     stderr_thread.start()
                 assert proc.stdin is not None
-                proc.stdin.write(img0.tobytes("raw", "RGBA"))
-                if progress_cb is not None:
-                    progress_cb(1, total_frames)
+                proc.stdin.write(first_img.tobytes("raw", "RGBA"))
+                _report_progress(1)
                 for k in range(1, total_frames):
                     if _is_cancelled():
                         try:
                             proc.kill()
                         except Exception:
                             pass
+                        try:
+                            proc.wait(timeout=2.0)
+                        except subprocess.TimeoutExpired:
+                            pass
+                        if stderr_thread is not None:
+                            stderr_thread.join(timeout=1.5)
                         _cleanup_partial()
                         return False
                     img_k = _capture_rgba(k)
-                    if (img_k.width, img_k.height) != (even_w, even_h):
-                        img_k = img_k.resize((even_w, even_h), Image.Resampling.LANCZOS)
+                    if even_size is not None and (img_k.width, img_k.height) != even_size:
+                        img_k = img_k.resize(even_size, Image.Resampling.LANCZOS)
+                    elif even_size is None and (img_k.width, img_k.height) != (first_img.width, first_img.height):
+                        img_k = img_k.resize((first_img.width, first_img.height), Image.Resampling.LANCZOS)
                     proc.stdin.write(img_k.tobytes("raw", "RGBA"))
-                    if progress_cb is not None:
-                        progress_cb(k + 1, total_frames)
+                    _report_progress(k + 1)
                 proc.stdin.close()
                 rc = proc.wait()
                 if stderr_thread is not None:
@@ -1967,24 +1989,115 @@ class RenderControllerMixin:
                         self._append_log("ffmpeg error: " + "\n".join(stderr_tail))
                     _cleanup_partial()
                     return False
-                if hasattr(self, "_flash_status"):
-                    self._flash_status(f"Exported {actual_out.name} ({total_frames} frames @ {fps_i} fps)", 3200)
+                os.replace(out_tmp, actual_out)
+                return True
+
+            if is_video:
+                img0 = _capture_rgba(0)
+                if _is_cancelled():
+                    _cleanup_partial()
+                    final_status = "Animation export cancelled"
+                    return False
+                even_w = max(2, img0.width - (img0.width % 2))
+                even_h = max(2, img0.height - (img0.height % 2))
+                if (img0.width, img0.height) != (even_w, even_h):
+                    img0 = img0.crop((0, 0, even_w, even_h))
+                cmd = [
+                    str(ffmpeg_exe),
+                    "-nostats",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "rawvideo",
+                    "-vcodec",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgba",
+                    "-s",
+                    f"{even_w}x{even_h}",
+                    "-r",
+                    str(fps_i),
+                    "-i",
+                    "-",
+                    "-an",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "medium",
+                    "-crf",
+                    str(crf_i),
+                    "-pix_fmt",
+                    "yuv420p",
+                    str(out_tmp),
+                ]
+                ok_vid = _stream_ffmpeg(cmd, img0, even_size=(even_w, even_h))
+                if not ok_vid:
+                    final_status = "Animation export cancelled" if _is_cancelled() else f"Animation export failed ({actual_out.name})"
+                    return False
+                final_status = f"Exported {actual_out.name} ({total_frames} frames @ {fps_i} fps)"
                 return True
 
             is_apng = ext in (".apng", ".png")
-            for k in range(total_frames):
+            img0 = _capture_rgba(0)
+            if _is_cancelled():
+                _cleanup_partial()
+                final_status = "Animation export cancelled"
+                return False
+            est_bytes = int(img0.width) * int(img0.height) * 4 * int(total_frames)
+            max_mem_bytes = int(1.5 * 1024 * 1024 * 1024)
+            if est_bytes > max_mem_bytes:
+                ffmpeg_gif_exe = None if is_apng else shutil.which("ffmpeg")
+                if ffmpeg_gif_exe:
+                    gif_cmd = [
+                        str(ffmpeg_gif_exe),
+                        "-nostats",
+                        "-loglevel",
+                        "error",
+                        "-y",
+                        "-f",
+                        "rawvideo",
+                        "-vcodec",
+                        "rawvideo",
+                        "-pix_fmt",
+                        "rgba",
+                        "-s",
+                        f"{img0.width}x{img0.height}",
+                        "-r",
+                        str(fps_i),
+                        "-i",
+                        "-",
+                        "-filter_complex",
+                        "split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
+                        str(out_tmp),
+                    ]
+                    ok_gif = _stream_ffmpeg(gif_cmd, img0, even_size=None)
+                    if not ok_gif:
+                        final_status = "Animation export cancelled" if _is_cancelled() else f"Animation export failed ({actual_out.name})"
+                        return False
+                    final_status = f"Exported {actual_out.name} ({total_frames} frames @ {fps_i} fps)"
+                    return True
+                raise MemoryError(
+                    f"Animation export requires ~{est_bytes / (1024**3):.2f} GiB in memory for {total_frames} frames "
+                    f"at {img0.width}x{img0.height}; export MP4, reduce frames/resolution, or install ffmpeg."
+                )
+
+            pil_frames.append(img0 if is_apng else img0.convert("RGB").quantize(colors=256))
+            _report_progress(1)
+            for k in range(1, total_frames):
                 if _is_cancelled():
                     _cleanup_partial()
+                    final_status = "Animation export cancelled"
                     return False
                 img_k = _capture_rgba(k)
                 if is_apng:
                     pil_frames.append(img_k)
                 else:
                     pil_frames.append(img_k.convert("RGB").quantize(colors=256))
-                if progress_cb is not None:
-                    progress_cb(k + 1, total_frames)
+                _report_progress(k + 1)
             if _is_cancelled() or not pil_frames:
                 _cleanup_partial()
+                final_status = "Animation export cancelled"
                 return False
             dur_ms = max(10, int(round(1000.0 / fps_i)))
             save_kw: dict[str, Any] = {
@@ -1998,36 +2111,53 @@ class RenderControllerMixin:
             else:
                 save_kw["format"] = "GIF"
                 save_kw["disposal"] = 2
-            pil_frames[0].save(actual_out, **save_kw)
+            pil_frames[0].save(out_tmp, **save_kw)
             if _is_cancelled():
                 _cleanup_partial()
+                final_status = "Animation export cancelled"
                 return False
-            if hasattr(self, "_flash_status"):
-                self._flash_status(f"Exported {actual_out.name} ({total_frames} frames @ {fps_i} fps)", 3200)
+            os.replace(out_tmp, actual_out)
+            final_status = f"Exported {actual_out.name} ({total_frames} frames @ {fps_i} fps)"
             return True
+        except MemoryError as exc:
+            _cleanup_partial()
+            raise_exc = RuntimeError(str(exc))
+            final_status = f"Animation export failed: {exc}"
+            if hasattr(self, "_append_log"):
+                self._append_log(final_status)
+            return False
         except Exception as exc:
             if proc is not None:
                 try:
                     proc.kill()
+                    proc.wait(timeout=1.0)
                 except Exception:
                     pass
+                if stderr_thread is not None:
+                    stderr_thread.join(timeout=1.5)
             _cleanup_partial()
+            err_detail = str(exc)
+            if stderr_tail:
+                tail_txt = "\n".join(stderr_tail)
+                if hasattr(self, "_append_log"):
+                    self._append_log(f"ffmpeg error: {tail_txt}")
+                err_detail = f"{err_detail} ({stderr_tail[-1]})"
+            final_status = f"Animation export failed: {err_detail}"
             if hasattr(self, "_append_log"):
-                self._append_log(f"Animation export failed: {exc}")
-            if hasattr(self, "_flash_status"):
-                self._flash_status(f"Animation export failed: {exc}", 3600)
+                self._append_log(final_status)
             return False
         finally:
             pil_frames.clear()
+            _cleanup_partial()
             if cycles_tmp_obj is not None:
                 try:
                     cycles_tmp_obj.cleanup()
                 except OSError:
                     pass
-            self._vp_scene.quat = orig_quat
-            self._vp_scene.target = orig_target
-            self._vp_scene.camera_location = orig_cam_loc
-            self._vp_scene.camera_type = orig_cam_type
+            target_scene.quat = orig_quat
+            target_scene.target = orig_target
+            target_scene.camera_location = orig_cam_loc
+            target_scene.camera_type = orig_cam_type
             if has_global_chk:
                 self.chk_color_by_global.blockSignals(True)
                 self.chk_color_by_global.setChecked(orig_global_checked)
@@ -2036,9 +2166,21 @@ class RenderControllerMixin:
                 self.chk_auto_preview.blockSignals(True)
                 self.chk_auto_preview.setChecked(orig_auto_prev)
                 self.chk_auto_preview.blockSignals(False)
-            need_frame_refresh = len(frames) > 1 and (
-                int(getattr(self, "_trajectory_index", 0)) != orig_frame_idx
-                or (not orig_global_checked and cb_col != "none")
+            self._exporting_animation = False
+            if has_tab_strip:
+                self.doc_tab_strip.setEnabled(prev_tab_strip_enabled)
+            if hasattr(self, "_set_busy"):
+                self._set_busy(False, final_status)
+            elif final_status and hasattr(self, "_flash_status"):
+                self._flash_status(final_status, 3400)
+            need_frame_refresh = (
+                self._vp_scene is target_scene
+                and getattr(self, "doc", None) is target_doc
+                and len(frames) > 1
+                and (
+                    int(getattr(self, "_trajectory_index", 0)) != orig_frame_idx
+                    or (not orig_global_checked and cb_col != "none")
+                )
             )
             if need_frame_refresh:
                 if hasattr(self, "slider_frame"):
@@ -2046,13 +2188,23 @@ class RenderControllerMixin:
                     self.slider_frame.setValue(orig_frame_idx)
                     self.slider_frame.blockSignals(False)
                 self._on_frame_slider_changed(orig_frame_idx)
+            if (
+                had_preview
+                and orig_auto_prev
+                and self._vp_scene is target_scene
+                and getattr(self, "doc", None) is target_doc
+                and hasattr(self, "_request_blender_preview")
+            ):
+                self._request_blender_preview()
             self.viewport.update()
             self.viewport._overlay.update()
+            if raise_exc is not None:
+                raise raise_exc
 
     export_streaming_animation = export_animation
 
     def _on_export_animation(self) -> None:
-        if self._busy or self._structure_cache is None or self._vp_scene is None:
+        if self._busy or getattr(self, "_exporting_animation", False) or self._structure_cache is None or self._vp_scene is None:
             self._flash_status("Load a structure first to export an animation", 2600)
             return
         frames = getattr(self, "_trajectory_frames", None) or []
@@ -2065,7 +2217,7 @@ class RenderControllerMixin:
             combo_mode.addItem("Trajectory Playback", "trajectory")
         combo_mode.addItem("360° Turntable", "turntable")
         spin_frames = QSpinBox(dlg)
-        spin_frames.setRange(4, 1200)
+        spin_frames.setRange(4, max(1200, len(frames) if has_traj else 1200))
         spin_frames.setValue(len(frames) if has_traj else 72)
         spin_fps = QSpinBox(dlg)
         spin_fps.setRange(1, 60)
@@ -2091,4 +2243,27 @@ class RenderControllerMixin:
         )
         if not out_file:
             return
-        self.export_animation(out_file, mode=mode, n_frames=n_frames, fps=fps, backend="gl")
+        out_p = Path(out_file).expanduser()
+        if out_p.suffix.lower() in (".mp4", ".mov", ".mkv", ".webm") and not shutil.which("ffmpeg"):
+            fallback_gif = out_p.with_suffix(".gif")
+            if fallback_gif.exists():
+                ans = _win_attr("QMessageBox", QMessageBox).question(
+                    self,
+                    "Overwrite GIF?",
+                    f"ffmpeg is not available on PATH; export will fall back to GIF.\n\nOverwrite existing {fallback_gif.name}?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if ans != QMessageBox.StandardButton.Yes:
+                    return
+        try:
+            self.export_animation(
+                out_file,
+                mode=mode,
+                n_frames=n_frames,
+                fps=fps,
+                backend="gl",
+                progress_cb=lambda _done, _tot: QApplication.processEvents(),
+            )
+        except Exception as exc:
+            _win_attr("QMessageBox", QMessageBox).critical(self, "Animation Export Failed", str(exc))

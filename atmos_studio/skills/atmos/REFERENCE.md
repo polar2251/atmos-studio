@@ -72,16 +72,23 @@ Validates `.style.json` and `.view.json` files (or glob patterns) against strict
 | `--type-map` / `--lammps-style` / `--format` / `--index` | LAMMPS type map (`"1:Al,2:C,3:H"`), LAMMPS atom style, ASE format, trajectory frame index. |
 | `--out FILE.png` (`-o`) / `--save-blend FILE.blend` | Write Cycles PNG / `.blend` file. (Inside the Studio GUI, omitting `-o` updates the live 60fps OpenGL + Cycles preview without exporting a file.) |
 
-### Other Subcommands
+### Other Subcommands & MCP Server (`atmos mcp`)
+- `atmos look <input> [--auto] [--check] [--layout 2x2|single] [--size N] [--save-style s.json] [--save-view v.json] [--sync-gui] [--json]` — Headless `768×768` 2×2 contact sheet + deterministic PBC diagnostics (`CLASH`, `VACUUM_THIN`, `WRAP_SPLIT`, `FLOATING_ATOM`, `ADSORBATE_BURIED`, `FORCE_SPIKE`).
+- `atmos patch <target.json> <expr...> [-o out.json] [--kind auto|style|view|project] [--selection IDX,IDX] [--input STRUCT] [--strict] [--sync-gui] [--json]` — 1-line declarative edits on `.style.json`, `.view.json`, or `.atmos.json` projects with fuzzy typo hints.
+- `atmos compose <source> -o fig.(png|pdf) [--panels N] [--grid auto|2x2|1x4|1x2] [--top-side] [--title TEXT]` — Locked-camera journal multi-panel figure composer (no Blender required).
+- `atmos profile [--topic ...] [--journal ...] [--instructions ...] [--reset-learned]` — Research Profile & learned preference memory (`<= 650` prompt chars).
+- `atmos watch <input> [--style PATH] [--view PATH] [--check] [--interval SEC]` — Atomic live sync to open `atmos gui` (`~/.atmos/bridge/` & `~/.atmos/live_sync.json`).
+- `atmos mcp` / `atmos-mcp` (`atmos install-mcp --target print|antigravity|claude|codex|cursor`) — Zero-dependency JSON-RPC 2.0 stdio server exposing **8 tools** (`4,713` schema bytes, `~1,178` tokens `< 1,350` budget):
+  - `atmos_look`, `atmos_inspect` (supports `boundary`, `include_selection`, `include_semantics`, `include_profile`, `query`), `atmos_patch` (`.style.json`, `.view.json`, `.atmos.json`, `strict`), `atmos_compose`, `atmos_render` (reuses warm Cycles worker across calls), `atmos_validate` (`strict`), `atmos_edit` (`ops`: L1 edits + `BUILDER_ACTIONS` + `pack` + `relax` on structures or `.atmos.json`), and `atmos_analyze` (`kind`: `cn`, `rdf`, `acna`, `msd`, `displacement`, `neb`, `geometry`, `work_function`).
 - `atmos convert <input> -o structure.json [--replicate NX NY NZ]`
 - `atmos styles`
-- `atmos gui [structure] [--style ...] [--view ...]` (auto-loads sibling `<stem>.style.json` & `<stem>.view.json`)
+- `atmos gui [structure] [--style ...] [--view ...]` (auto-loads sibling `<stem>.style.json` & `<stem>.view.json` or `.atmos.json`)
 - `atmos install-skill [--target all|antigravity|claude|codex]`
 - `atmos install-addon` | `atmos install-desktop --build-exe`
 
 ---
 
-## 2. Companion `.style.json` & `.view.json` Strict v1.0 Schemas
+## 2. Companion `.style.json`, `.view.json` & Lossless `.atmos.json` Contracts
 
 All strict `.style.json` and `.view.json` files MUST include `"schema_version": "1.0"` and adhere to `additionalProperties: false`:
 
@@ -97,16 +104,18 @@ All strict `.style.json` and `.view.json` files MUST include `"schema_version": 
 - **`lattice_planes`**: `[{"hkl": [h, k, l], "offset": float, "color": "#RRGGBB", "alpha": 0..1, "visible": bool, "label": str}]` (only `hkl` required; `offset` in units of `d_hkl`, default `1.0`; `(000)` is invalid).
 - **`camera`, `cell`, `atom_mesh`, `lighting`, `world` & `render`**: top-level `world` (`color` RGB/RGBA float array `[r,g,b(,a)]` in `[0,1]`, `strength`), `lighting` (`sun`, `fill`, `rim`, `extra_lights` `AREA`/`SPOT`/`POINT`), `camera` (`type`, `lens`, `sensor_fit`, `dof`), `cell` (`enabled`, `radius`, `color`), `atom_mesh`, `render` (`samples`, `view_transform: "AgX"`, `look`, `exposure`, `background`).
 - **`.view.json` (`view.v1`)**: `schema_version: "1.0"`, `camera_type` (`"ORTHO"|"PERSP"`), `sensor_fit` (`"AUTO"|"HORIZONTAL"|"VERTICAL"`), `sensor_width`, `sensor_height`, `ortho_scale`, `lens`, `location`, `rotation_quaternion`, `clip_start`, `clip_end`, `fit_to_scene`, `dof_enabled`, `dof_focus_distance`, `dof_focus_offset`, `dof_aperture`, `dof_fstop`, `dof_blades`, `resolution`, `preset`. Use `ViewportScene.from_neutral_dict(neutral, style=style)` + `fit_camera(...)` / `orbit` / `zoom` / `set_dof_focus(...)` -> `vp.to_view_dict(W, H)`.
+- **Lossless `.atmos.json` (`atmos.project.v1`)**: Records `source` (path, SHA-256, fingerprint), `edit_journal`, `disabled_layers`, `expansion` (`replicate`, `boundary`, `pbc_mode`, `bond_rules`), `pipeline`, `color_by`, `probes`, and `presentation` (`style`/`style_ref`, `view`, `display` including `cutaway` and `z_depth_fade`, `render`, `atom_overrides` including anchor-keyed `alphas`, `backdrop`, `save_bg`, `overlays`, and `editor.layer_workspace`). Note: `style.v1.schema.json` and `view.v1.schema.json` remain closed Draft 2020-12 contracts.
 
 ---
 
 ## 3. Execution Modes (External CLI vs In-App Studio Agent)
 
 ### A. External Agents (Antigravity, Claude Code, Codex)
-Run `atmos inspect`, `atmos validate --strict`, and `atmos render ...` directly in shell, writing `.style.json` / `.view.json` when fine-grained styling (`site_colors`, `polyhedra`, `vectors`, `isosurfaces`, `bicolor_split: "surface"`, `extra_lights`, `annotations`) is needed.
+Run `atmos inspect`, `atmos look`, `atmos patch`, `atmos validate --strict`, and `atmos render` directly in shell (or via `atmos mcp` 8-tool JSON-RPC 2.0 stdio), writing `.style.json` / `.view.json` / `.atmos.json` when fine-grained styling (`site_colors`, `polyhedra`, `vectors`, `isosurfaces`, `bicolor_split: "surface"`, `extra_lights`, `annotations`) is needed.
 
-### B. In-App Studio Agent (when `CURRENT STUDIO STATE (JSON)` is provided)
-Respond with **ONLY one valid JSON object** (no markdown prose outside JSON):
+### B. In-App Studio Agent & Desktop Workspace (`CURRENT STUDIO STATE (JSON)`)
+- **Workspace**: Top bar presents `View | Layer 1..4 | +` (`MAX_LAYER_TABS = 4`; legacy 5–6 layer saves record `overflow_ids` and keep non-UI execution). Layer tabs mount `12` self-contained `TOOL_CATALOG` cards (`Build 4 / Analyze 4 / Studio 4`) with `LEGACY_TOOL_KEY_ALIASES` preserving all 27 legacy keys; Finish Gallery uses `4+4` disclosure while all `11` finishes remain valid. `Auto-Director` is **OFF** by default, `StudioAgentWindow(self)` is parented to the main window, and per-tab `AgentSessionState` isolates async turns. Constraints expose per-axis Selective Dynamics `T/F` + Z-band freeze with 3D badges; 2D plots couple a `1.5 px` playhead to 3D trajectory frames; and the streaming animation exporter writes trajectory/360° turntable MP4 (`ffmpeg`) or Pillow GIF/APNG with locked global `color_by` bounds.
+- Respond with **ONLY one valid JSON object** (no markdown prose outside JSON):
 ```json
 {
   "reply": "<concise answer in user language>",
@@ -129,7 +138,7 @@ Respond with **ONLY one valid JSON object** (no markdown prose outside JSON):
   - `align_view` (`uvw: [u, v, w]` lattice direction or `hkl: [h, k, l]` plane normal; fits the view and runs after other camera actions in the batch), e.g. `{"action": "align_view", "hkl": [1, 1, 1]}`
   - `set_display` (supports `atom_style`, `scale`, `texture`, `bonds`, `bond_color`, `palette`, `z_depth_fade`, `slice_mode: "none"|"x"|"y"|"z"|"camera"`, `slice_depth: 0.05..1.0`, `z_colormap`, `poly_alpha: 0.1..0.9`, `show_atoms`, `show_cell`, `show_axes`, `show_cell_vectors`, `show_polyhedra`, `show_scale_bar`, `show_hbonds`, `show_labels`, `show_legend`, `depth_fog`, `vectors`, `vector_source`, `vector_scale`, `vector_color`, `vector_colormap`, `vector_anchor`, `vector_normalization`, `vector_min_norm`, `vector_max_len`, `vector_shaft_radius`, `vector_head_radius`, `vector_head_fraction`, `vector_vmin`, `vector_vmax`, optional per-atom `indices`/`elements`/`sites`/`use_selected`, `reset_atom_styles`)
   - `step_trajectory` (`frame: "first"|"last"|"next"|"prev"|int`), `load_sample` (curated showcase keys: `"li2mno3_specimen"|"co_pt111_chgdiff"|"co_pt111_mlip_forces"|"con4_sac"|"neb_diffusion"|"cu_bulk"`, plus legacy aliases), `undo`, `redo`, `copy_image`, `render_high_res`, `render_top_side`.
-  - `edit_structure` (`ops: [{"kind", "params"}]`): destructive unit-cell edits, staged as a ghost preview with a one-line diff (`+O +H · min dist 1.85 Å · CLASH 0 · fixed 18→18 · COPt36 → CO2Pt36`) and applied only when the user accepts (one journaled `Ctrl+Z` step). Kinds and params: `delete_atoms` (`uids`|`indices`), `substitute_element` (`uids`|`indices`, `element`), `add_atom` (`element`, `position` Å, `fractional`), `translate_atoms` (`uids`|`indices`, `delta`, `fractional`), `rotate_atoms` (`uids`|`indices`, `axis`, `angle_deg`, `center`), `set_fixed_atoms` (`uids`|`indices`, `fixed`, `mode: "set"|"clear"`), `add_vacuum` (`axis: 0|1|2|"a"|"b"|"c"`, `vacuum` > 0 Å, `center`), `make_supercell` (`reps: [na,nb,nc]` or `matrix`), `cleave_surface` (`hkl`, `layers`, `vacuum`), `transform_cell` (`mode: "center"|"wrap"|"niggli"|"scale"`, `scale`, `scale_atoms`). `indices` are 0-based unit-cell indices; multi-frame trajectories are refused.
+  - `edit_structure` (`ops: [{"kind", "params"}]`): destructive unit-cell edits, staged as a ghost preview with a one-line diff (`+O +H · min dist 1.85 Å · CLASH 0 · fixed 18→18 · COPt36 → CO2Pt36`) and applied only when the user accepts (one journaled `Ctrl+Z` step). Kinds and params: `delete_atoms` (`uids`|`indices`), `substitute_element` (`uids`|`indices`, `element`), `add_atom` (`element`, `position` Å, `fractional`), `translate_atoms` (`uids`|`indices`, `delta`, `fractional`), `rotate_atoms` (`uids`|`indices`, `axis`, `angle_deg`, `center`), `set_fixed_atoms` (`uids`|`indices`, `fixed: true|false|[fa,fb,fc]`, `mode: "set"|"clear"`), `add_vacuum` (`axis: 0|1|2|"a"|"b"|"c"`, `vacuum` > 0 Å, `center`), `make_supercell` (`reps: [na,nb,nc]` or `matrix`), `cleave_surface` (`hkl`, `layers`, `vacuum`), `transform_cell` (`mode: "center"|"wrap"|"niggli"|"scale"`, `scale`, `scale_atoms`), plus molecular builders (`place_fragment`, `graft_fragment`, `adsorb_fragment`, `set_distance`, `set_angle`, `set_dihedral`, `declash`, `cap_hydrogens`). `indices` are 0-based unit-cell indices; multi-frame trajectories are refused.
 - **Backdrop & Save BG Rules**: The default viewport backdrop is `Dark` and the default export `Save BG` is `Transparent`. NEVER emit `--background`, `backdrop`, or `save_bg` unless the user explicitly asks to change the background/theme.
 - **Shortcuts**: `Ctrl+O` Open, `Ctrl+K` / `Ctrl+Shift+P` Command Palette, `Ctrl+R` Render PNG, `Ctrl+Z`/`Ctrl+Y` Undo/Redo, `1/2/3` (`Shift+1/2/3`) Camera Bookmarks, `Ctrl+C` Copy image/text, `R` Fit, `Esc` Clear selection.
 

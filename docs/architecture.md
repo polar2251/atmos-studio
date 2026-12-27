@@ -14,31 +14,35 @@ ATMOS separates dependency-light scene math and validation from ASE I/O, desktop
            ▼                                               ▼
 atmos_studio/core/schema.py                     atmos_studio/core/
   style.v1 / view.v1 strict validation            vectors.py, isosurface.py (Pure NumPy)
-           │                                      measurements.py, preview_worker.py
+  project.py (lossless .atmos.json)               measurements.py, frame_store.py
+                                                  preview_worker.py, relax_worker.py (--daemon)
            └───────────────────────┬───────────────────────┘
                                    │
            ┌───────────────────────┴───────────────────────┐
            ▼                                               ▼
-Interactive Viewport (PySide6 + OpenGL 3.3)     Photorealistic Engine (Blender Cycles)
-  viewport3d.py (LUTs, cKDTree bonds, vectors)    scene_builder.py (--preview-server IPC)
-  qt_gui/gl_viewport.py (MSAA, Adaptive LOD)      Principled BSDF + AgX + Transparent Shadow
-  qt_gui/window.py + 17 Mixin Controllers         addon/atmos_studio/ (Blender N-panel)
+Interactive Viewport (PySide6 + OpenGL 3.3/4.1) Blender Cycles Engine
+  viewport3d.py (LUTs, cKDTree bonds, vectors)    scene_builder.py (Geometry Nodes + --preview-server)
+  qt_gui/gl_viewport.py (MSAA, WBOIT, Drag LOD)   Principled BSDF + AgX + Transparent Shadow
+  qt_gui/window.py + 17 Mixin Controllers         atmos_studio/addon/atmos_studio/ (Blender N-panel)
 ```
 
 ### Key Design Properties
-- **Blender Python Independence**: `scene_builder.py`, `core/schema.py`, `core/vectors.py`, and `core/isosurface.py` depend strictly on Python stdlib and NumPy, allowing Blender 4.x/5.x embedded Python (which lacks `ase`, `PySide6`, and `scikit-image`) to load neutral JSON scenes, build vector arrows, and extract Marching Cubes meshes natively.
-- **17-Mixin Desktop Controller (`atmos_studio/qt_gui/`)**: `AtomicStudioQtWindow` (`window.py`) composes 17 mixins (`UiBuildersMixin`, `SceneControllerMixin`, `RenderControllerMixin`, `AgentControllerMixin`, `StateHistoryMixin`, `SpatialUxMixin`, `DataDrawerControllerMixin`, `ProjectControllerMixin`, `EditingControllerMixin`, `DocumentTabsMixin`, `AgentEditGateMixin`, `CrystallographyControllerMixin`, `VolumetricAnalysisControllerMixin`, `CompareControllerMixin`, `AgentSplitControllerMixin`, `MolBuilderControllerMixin`, `AnalysisControllerMixin`) over `QMainWindow`. Inspector tabs follow `View | Layer 1..6 | +` (`layer_workspace.py`), and Studio Agent runs in a floating `StudioAgentWindow`. Per-document selection bridge writes `~/.atmos/bridge/<doc_id>.json` primary (fallback `~/.atmos/spatial_selection.json`).
-- **60 Hz Interactive OpenGL 3.3 Pipeline**:
-  - `ViewportScene.from_neutral_dict` caches element/site LUTs (`atom_rgb_f32`) and vectorizes `_get_bond_instances()` across `23,328` atoms / `132,300` bonds in `13.79 ms`.
-  - `AtomicGLViewport` enforces `4x MSAA` (`QSurfaceFormat`), uses granular `mark_dirty(atoms, bonds, lines, poly, glows)` VBO sub-data uploads (`1.25x` capacity growth), relaxes translucent depth-sorting during active drag (`dot >= 0.990`), and enables **Adaptive Drag LOD** above `20,000` atoms & `50,000` bonds (restoring full cylinders immediately on mouse release).
+- **Blender Python Independence**: `scene_builder.py`, `core/schema.py`, `core/vectors.py`, and `core/isosurface.py` depend strictly on Python stdlib and NumPy, allowing Blender 4.x/5.x embedded Python (which lacks `ase`, `PySide6`, and `scikit-image`) to load neutral JSON scenes, build vector arrows, and extract Marching Cubes meshes natively. `scene_builder.py` instances bonds and vector arrows via **Blender Geometry Nodes** (reducing 48k-atom scenes to `<= 12` Blender objects).
+- **17-Mixin Desktop Controller (`atmos_studio/qt_gui/`)**: `AtomicStudioQtWindow` (`window.py`) composes 17 mixins (`UiBuildersMixin`, `SceneControllerMixin`, `RenderControllerMixin`, `AgentControllerMixin`, `StateHistoryMixin`, `SpatialUxMixin`, `DataDrawerControllerMixin`, `ProjectControllerMixin`, `EditingControllerMixin`, `DocumentTabsMixin`, `AgentEditGateMixin`, `CrystallographyControllerMixin`, `VolumetricAnalysisControllerMixin`, `CompareControllerMixin`, `AgentSplitControllerMixin`, `MolBuilderControllerMixin`, `AnalysisControllerMixin`) over `QMainWindow`. Inspector tabs follow `View | Layer 1..4 | +` (`MAX_LAYER_TABS = 4`, `12`-card self-contained `TOOL_CATALOG` with `LEGACY_TOOL_KEY_ALIASES` for 27 legacy keys and `overflow_ids` preservation), cold-start QSS caching avoids redundant re-polish (`~1.09 s` startup), and Studio Agent runs in an owned `StudioAgentWindow(self)` (dark titlebar, `Auto-Director` OFF by default, per-tab `AgentSessionState` isolation, sandboxed `claude -p`). Per-document selection bridge writes `~/.atmos/bridge/<doc_id>.json` primary (watched via `QFileSystemWatcher`, fallback `~/.atmos/spatial_selection.json`).
+- **60 Hz Interactive OpenGL 3.3 / 4.1 Pipeline**:
+  - `ViewportScene.from_neutral_dict` caches element/site LUTs (`atom_rgb_f32`), `measurements.py` uses surface-connected adsorbate filtering + `scipy.spatial.cKDTree` (`< 50 ms`), and `FrameStore` streams multi-frame trajectories (`np.fromstring` fast LAMMPS block parsing + scrub throttling).
+  - `AtomicGLViewport` enforces `4x MSAA` (`QSurfaceFormat`), uses granular `mark_dirty(atoms, bonds, lines, poly, glows)` VBO sub-data uploads (`1.25x` capacity growth), replaces CPU translucent depth sorting with **WBOIT** (GL 4.1 MRT / GL 3.3 2-subpass with clean offscreen fallback), couples `UX-3` 2D plot playheads (`< 0.5 ms`), streams `A2` trajectory/360° turntable animations without temp PNGs, and enables **Adaptive Drag LOD** above `20,000` atoms & `50,000` bonds.
+- **Persistent Workers & Fast IPC**:
+  - Warm Cycles `--preview-server` (`core/preview_worker.py`) validates `seq` completion tokens, resets `ORTHO` camera type cleanly on preset requests, and receives compact RGB/revision digest keys (`< 0.5 ms`, replacing per-drag `deepcopy` + JSON serialization); CPU-only hosts default `Auto-Preview` to **OFF** (`>= 8 spp` when enabled).
+  - Warm `relax_worker --daemon` keeps MACE/EMT calculators resident across requests keyed by model/checkpoint metadata, with serialized pipe locking, cancel/timeout respawn, and shutdown cleanup.
 - **Pure-NumPy Vectorized Marching Cubes (`core/isosurface.py`)**:
-  - Implements the 256-entry Lorensen–Cline triangulation table, linear edge interpolation, vertex normal averaging, and triclinic fractional-to-Cartesian coordinate/normal transforms with `rho(r) = data / V_cell` volume normalization for VASP `CHGCAR`.
+  - Implements the 256-entry Lorensen–Cline triangulation table, linear edge interpolation, vertex normal averaging, `2048`-line chunked VASP grid parsing, and explicit `unit_scaling` (`BOHR_TO_ANGSTROM**3` `.cube` vs `rho(r) = data / V_cell` for VASP `CHGCAR`).
 
 ---
 
 ## 2. Quantitative OpenGL–Cycles Geometric Parity
 
-`tests/test_viewport_cycles_parity.py` compares live `AtomicGLViewport.grabFramebuffer()` outputs against headless Blender Cycles renders across **17 geometry, camera, and specimen cases** (atoms, bonds, unit cells, `ORTHO`/`PERSP` portrait & landscape aspect ratios, coordination polyhedra with and without atoms, 3D force vectors, dual volumetric isosurfaces, near-clipping, `04_co_pt111_chgdiff` DoF, and `05_co_pt111_mlip_forces`).
+`tests/test_viewport_cycles_parity.py` compares live `AtomicGLViewport.grabFramebuffer()` outputs against headless Blender Cycles renders across **17 geometry, camera, and specimen cases** (atoms, bonds, unit cells, `ORTHO`/`PERSP` portrait & landscape `VERTICAL` sensor-fit aspect ratios, coordination polyhedra with and without atoms, 3D force vectors, dual volumetric isosurfaces, near-clipping, `04_co_pt111_chgdiff` DoF, and `05_co_pt111_mlip_forces`).
 
 All **17/17** cases pass on native Windows OpenGL + Blender 5.2.3 LTS:
 - **Silhouette IoU**: `0.9732 – 1.0000` (gate `>= 0.97`).
@@ -48,7 +52,7 @@ All **17/17** cases pass on native Windows OpenGL + Blender 5.2.3 LTS:
 
 ## 3. Verified PR-6 Benchmark Summary (`benchmarks/results/benchmark_summary.json`)
 
-Measured under a pre-locked protocol (`protocol_sha256: 9432b8a1...`, `git_commit: 6284a49`) on Windows 11 (`AMD Ryzen 7 7800X3D`, `31.06 GiB` RAM, `NVIDIA GeForce RTX 5070 Ti`, Python `3.10.0`, NumPy `2.2.6`, SciPy `1.15.3`, PySide6 `6.12.0`, ASE `3.29.0`, Blender `5.2.3 LTS` `OPTIX`, OVITO `3.16.0` in an isolated `uv` environment). All **6/6 Kill Criteria** passed:
+Measured under a pre-locked protocol (`protocol_sha256: 9432b8a1...`, `git_commit: 6284a49`) on Windows 11 (`AMD Ryzen 7 7800X3D`, `31.06 GiB` RAM, `NVIDIA GeForce RTX 5070 Ti`, Python `3.10.0`, NumPy `2.2.6`, SciPy `1.15.3`, PySide6 `6.12.0`, ASE `3.29.0`, Blender `5.2.3 LTS` `OPTIX`, and comparative baseline tools in an isolated `uv` environment). All **6/6 Kill Criteria** passed:
 
 - **Atomistic CPU Scaling (`FCC Cu`, medians)**:
   - `108` atoms (`450` bonds): `convert = 0.20 ms`, `from_neutral = 5.14 ms`, `bond_pack = 0.08 ms`
@@ -64,4 +68,4 @@ Measured under a pre-locked protocol (`protocol_sha256: 9432b8a1...`, `git_commi
   - Cold CLI median: **`3,973.6 ms`**.
   - Warm daemon Orbits 1–9 median (`n = 27`): **`256.0 ms`** (**`15.52×` per-orbit speedup**; `5.49×` outer subprocess 10-view total speedup including daemon startup).
 - **Cross-Package Comparison (`960×720`, outer subprocess wall-clock)**:
-  - ATMOS OpenGL per-orbit medians (`49.23 – 92.07 ms`) outperformed OVITO OpenGL (`53.97 – 115.47 ms`) in 4 of 5 benchmark scenes, while ATMOS Cycles (`132.59 – 448.36 ms`, GPU `OPTIX`) outperformed OVITO CPU Tachyon (`444.39 – 1,184.78 ms`) on 10-orbit totals for `Cu 13.5k` (`1.43×`), `Cu 108k` (`1.21×`), and `CO/Pt(111)` (`1.13×`). Note: `batoms 2.4.0.1` is incompatible with Blender `5.2.3 LTS` (`ModuleNotFoundError: No module named 'batoms.base'`) and `povray`/`pvengine` was absent from `PATH`, so both are documented as unavailable without fabricated numbers.
+  - ATMOS OpenGL per-orbit medians (`49.23 – 92.07 ms`) outperformed the comparative OpenGL baseline (`53.97 – 115.47 ms`) in 4 of 5 benchmark scenes, while ATMOS Cycles (`132.59 – 448.36 ms`, GPU `OPTIX`) outperformed the comparative CPU raytracer baseline (`444.39 – 1,184.78 ms`) on 10-orbit totals for `Cu 13.5k` (`1.43×`), `Cu 108k` (`1.21×`), and `CO/Pt(111)` (`1.13×`). Full baseline details and environment versions are recorded in `benchmarks/results/benchmark_summary.json` (packages incompatible with Blender `5.2.3 LTS` or absent from `PATH` are recorded as unavailable without extrapolation).
