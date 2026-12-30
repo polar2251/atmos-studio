@@ -407,6 +407,8 @@ class TestFinishResolve(unittest.TestCase):
         def _fake_blender_run(cmd, **_kwargs):
             if "--style" in cmd:
                 captured_style.update(json.loads(Path(cmd[cmd.index("--style") + 1]).read_text(encoding="utf-8")))
+            if "--out" in cmd:
+                Path(cmd[cmd.index("--out") + 1]).write_bytes(b"PNG")
             return mock.Mock(returncode=0, stdout="", stderr="")
 
         with tempfile.TemporaryDirectory(prefix="atmos_cli_am_") as td:

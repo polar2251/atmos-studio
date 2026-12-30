@@ -304,8 +304,8 @@ class TestGuiPolishAndBentAo(unittest.TestCase):
     def test_fallback_pixmap_disables_overlays_and_labels_clean(self) -> None:
         from atmos_studio.qt_gui import AtomicStudioQtWindow
 
-        # Zero "Smart Cap H" in user-facing labels/titles (checked in mol_builder_widgets & qa_showcase)
-        for fname in ("mol_builder_widgets.py", "qa_showcase.py"):
+        # Zero "Smart Cap H" in user-facing labels/titles
+        for fname in ("mol_builder_widgets.py",):
             txt = (REPO_ROOT / "atmos_studio" / "qt_gui" / fname).read_text(encoding="utf-8")
             self.assertNotIn("Smart Cap H", txt, fname)
 

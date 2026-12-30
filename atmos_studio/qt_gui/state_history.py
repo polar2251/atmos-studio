@@ -54,10 +54,6 @@ def _win_attr(name: str, default: Any) -> Any:
     return default
 
 
-# Retained for module export compatibility (Examples moved to DocumentPillButton & Welcome screen)
-ENABLE_DEV_TAB: bool = False
-
-
 FACTORY_DEFAULTS: dict[str, Any] = {
     "ui_scale": 1.0,
     "viewport_quality": "Medium",

@@ -3812,7 +3812,6 @@ class TestQtGui(unittest.TestCase):
         for sym in (
             "AtomicStudioQtWindow",
             "N_WELCOME_FRAMES",
-            "ENABLE_DEV_TAB",
             "FACTORY_DEFAULTS",
             "composite_export_background",
             "find_blender_executable",

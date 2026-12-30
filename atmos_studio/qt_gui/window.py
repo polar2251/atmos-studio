@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import threading
 from typing import Any
@@ -72,7 +72,6 @@ from atmos_studio.elements import classify_dropped_file
 from atmos_studio.qt_gui.theme import apply_native_dark_titlebar, PALETTE
 from atmos_studio.viewport3d import quat_to_axes, ViewportScene
 from atmos_studio.qt_gui.state_history import (
-    ENABLE_DEV_TAB,
     FACTORY_DEFAULTS,
     StateHistoryMixin,
     _deep_merge_dict,
@@ -96,11 +95,6 @@ from atmos_studio.qt_gui.ui_builders import (
     _PromptHistoryLineEdit,
     _WelcomeEmblemWidget,
     _WelcomeScreen,
-    _make_chevron_down_icon,
-    _make_circular_arrow_icon,
-    _make_inspector_toggle_icon,
-    _make_settings_gear_icon,
-    _welcome_logo_spec,
 )
 from atmos_studio.core.document import Document
 from atmos_studio.qt_gui.agent_controller import AgentControllerMixin
@@ -118,12 +112,13 @@ from atmos_studio.qt_gui.project_controller import ProjectControllerMixin
 from atmos_studio.qt_gui.scene_controller import SceneControllerMixin
 from atmos_studio.qt_gui.spatial_ux import SpatialUxMixin
 
+_LOG = logging.getLogger(__name__)
+
 __all__ = [
     "AGENT_SLASH_COMMANDS",
     "ATMOS_BIBTEX",
     "ATMOS_CITATION_TEXT",
     "AtomicStudioQtWindow",
-    "ENABLE_DEV_TAB",
     "FACTORY_DEFAULTS",
     "N_WELCOME_FRAMES",
     "composite_export_background",
@@ -144,197 +139,6 @@ class _WorkerBridge(QObject):
     welcome_cycles_ready = Signal(object)
     ai_done = Signal(int, str, object, str)
     ai_auth_done = Signal(int, object)
-
-
-class _WelcomeCyclesWorker:
-    """Renders 48 transparent RGBA 4-atom showcase frames in Blender Cycles without blocking UI."""
-
-    def __init__(self, on_ready: Any) -> None:
-        self._on_ready = on_ready
-        self._lock = threading.Lock()
-        self._stopped = False
-        self._proc: subprocess.Popen[str] | None = None
-        self._thread: threading.Thread | None = None
-        self._tmp_dir: tempfile.TemporaryDirectory[str] | None = None
-        self._started = False
-
-    def start(self, blender_exe: str) -> None:
-        with self._lock:
-            if self._started or self._stopped:
-                return
-            self._started = True
-            t = threading.Thread(target=self._run, args=(blender_exe,), daemon=True)
-            self._thread = t
-        t.start()
-
-    def stop(self) -> None:
-        with self._lock:
-            self._stopped = True
-            proc = self._proc
-            self._proc = None
-            t = self._thread
-        if proc is not None:
-            try:
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait(timeout=1.5)
-            except Exception:
-                pass
-        if t is not None and t is not threading.current_thread():
-            t.join(timeout=1.5)
-
-    def _run(self, blender_exe: str) -> None:
-        tmp_obj: tempfile.TemporaryDirectory[str] | None = None
-        try:
-            from PIL import Image
-
-            cache_dir = Path.home() / ".atmos" / "cache" / "welcome_v3"
-            cached_frames = [cache_dir / f"final_{k:02d}.png" for k in range(N_WELCOME_FRAMES)]
-            if all(p.is_file() and p.stat().st_size > 100 for p in cached_frames):
-                with self._lock:
-                    if not self._stopped:
-                        self._on_ready([str(p) for p in cached_frames])
-                return
-
-            tmp_obj = tempfile.TemporaryDirectory(prefix="atmos_welcome_live_")
-            with self._lock:
-                if self._stopped:
-                    return
-                self._tmp_dir = tmp_obj
-            tmp_path = Path(tmp_obj.name)
-            frames_dir = tmp_path / "frames"
-            frames_dir.mkdir(parents=True, exist_ok=True)
-            structure, styles_list = _welcome_logo_spec()
-            cfg_json = tmp_path / "welcome_cfg.json"
-            driver_py = tmp_path / "welcome_driver.py"
-            cfg_json.write_text(
-                json.dumps(
-                    {
-                        "structure": structure,
-                        "styles": styles_list,
-                        "out_dir": str(frames_dir),
-                        "n_frames": N_WELCOME_FRAMES,
-                    }
-                ),
-                encoding="utf-8",
-            )
-            driver_py.write_text(
-                "import json, math, sys\n"
-                "from pathlib import Path\n"
-                "import bpy\n"
-                "from mathutils import Vector\n\n"
-                "script_dir = str(Path(sys.argv[sys.argv.index('--') + 1]))\n"
-                "if script_dir not in sys.path:\n"
-                "    sys.path.insert(0, script_dir)\n"
-                "import scene_builder\n\n"
-                "cfg = json.loads(Path(sys.argv[sys.argv.index('--') + 2]).read_text(encoding='utf-8'))\n"
-                "structure = cfg['structure']\n"
-                "styles = cfg['styles']\n"
-                "out_dir = Path(cfg['out_dir'])\n"
-                "n_frames = int(cfg['n_frames'])\n"
-                "seg_len = n_frames // 4\n"
-                "target = Vector((-0.15, -0.005, -0.015))\n"
-                "el = math.radians(20.0)\n\n"
-                "def render_angle(scene, cam_obj, frame_idx, out_path):\n"
-                "    az = math.radians(35.0 + frame_idx * (360.0 / n_frames))\n"
-                "    view_dir = Vector((math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)))\n"
-                "    rot_quat = (-view_dir).to_track_quat('-Z', 'Y')\n"
-                "    cam_obj.location = target + view_dir * 200.0\n"
-                "    cam_obj.rotation_mode = 'QUATERNION'\n"
-                "    cam_obj.rotation_quaternion = rot_quat\n"
-                "    cam_obj.data.ortho_scale = 7.8\n"
-                "    scene.render.filepath = str(out_path.resolve())\n"
-                "    bpy.ops.render.render(write_still=True)\n\n"
-                "for s_idx, style in enumerate(styles):\n"
-                "    scene_builder.build_scene(\n"
-                "        structure=structure,\n"
-                "        style=style,\n"
-                "        view='iso',\n"
-                "        resolution=(260, 260),\n"
-                "        reset_factory=True,\n"
-                "    )\n"
-                "    scene = bpy.context.scene\n"
-                "    scene_builder._apply_fast_preview_cycles_settings(scene)\n"
-                "    scene.render.film_transparent = True\n"
-                "    cam_obj = scene.camera\n"
-                "    start_k = s_idx * seg_len\n"
-                "    for k in range(start_k, start_k + seg_len):\n"
-                "        render_angle(scene, cam_obj, k, out_dir / f'main_{k:02d}.png')\n"
-                "    for offset, tag in ((2, 'blend2'), (1, 'blend1')):\n"
-                "        pk = (start_k - offset) % n_frames\n"
-                "        render_angle(scene, cam_obj, pk, out_dir / f'{tag}_{pk:02d}.png')\n",
-                encoding="utf-8",
-            )
-
-            env = os.environ.copy()
-            pkg_parent = str(package_dir().parent)
-            existing_pp = env.get("PYTHONPATH", "")
-            env["PYTHONPATH"] = f"{pkg_parent}{os.pathsep}{existing_pp}" if existing_pp else pkg_parent
-            kwargs: dict[str, Any] = {}
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            if flags:
-                kwargs["creationflags"] = flags
-
-            proc = subprocess.Popen(
-                [
-                    blender_exe,
-                    "--background",
-                    "--factory-startup",
-                    "--python-exit-code",
-                    "1",
-                    "--python",
-                    str(driver_py),
-                    "--",
-                    str(package_dir()),
-                    str(cfg_json),
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=env,
-                **kwargs,
-            )
-            with self._lock:
-                if self._stopped:
-                    proc.kill()
-                    return
-                self._proc = proc
-            rc = proc.wait()
-            with self._lock:
-                self._proc = None
-                if self._stopped or rc != 0:
-                    return
-
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            final_paths: list[str] = []
-            for k in range(N_WELCOME_FRAMES):
-                main_p = frames_dir / f"main_{k:02d}.png"
-                if not main_p.is_file():
-                    return
-                fg = Image.open(main_p).convert("RGBA")
-                for tag, weight in (("blend2", 0.35), ("blend1", 0.70)):
-                    bp = frames_dir / f"{tag}_{k:02d}.png"
-                    if bp.is_file():
-                        fg = Image.blend(fg, Image.open(bp).convert("RGBA"), weight)
-                        break
-                out_p = cache_dir / f"final_{k:02d}.png"
-                tmp_cache = cache_dir / f".tmp_final_{k:02d}.png"
-                fg.save(tmp_cache, format="PNG")
-                os.replace(tmp_cache, out_p)
-                final_paths.append(str(out_p))
-
-            with self._lock:
-                if not self._stopped and len(final_paths) == N_WELCOME_FRAMES:
-                    self._on_ready(final_paths)
-        except Exception:
-            return
-        finally:
-            if tmp_obj is not None:
-                try:
-                    tmp_obj.cleanup()
-                except Exception:
-                    pass
-            with self._lock:
-                self._tmp_dir = None
 
 
 class AtomicStudioQtWindow(
@@ -513,7 +317,7 @@ class AtomicStudioQtWindow(
         self._show_atoms: bool = True
         self._style_file_cache: dict[tuple[str, int], dict[str, Any]] = {}
         self._raw_preview_pil: Any = None
-        self._show_examples_tab: bool = bool(ENABLE_DEV_TAB)
+        self._show_examples_tab: bool = False
         self._examples_tab_idx: int = -1
         self._user_backdrop_choice: str = "Dark"
         self._custom_bg_image_path: str = ""
@@ -591,13 +395,7 @@ class AtomicStudioQtWindow(
         self._bridge.welcome_cycles_ready.connect(self._on_welcome_cycles_ready)
         self._bridge.ai_done.connect(self._on_ai_response_done)
         self._bridge.ai_auth_done.connect(self._on_ai_auth_probed)
-
-        self._welcome_cycles_worker = _WelcomeCyclesWorker(
-            on_ready=lambda paths: self._bridge.welcome_cycles_ready.emit(paths),
-        )
-        self._enable_welcome_cycles: bool = (
-            bool(prompt_missing_blender) if enable_welcome_cycles is None else bool(enable_welcome_cycles)
-        )
+        _ = enable_welcome_cycles  # retained kwarg compatibility for callers/tests
 
         self._preview_worker = BlenderPreviewWorker(
             on_done=lambda seq, out_p: self._bridge.preview_done.emit(int(seq), str(out_p)),
@@ -629,22 +427,8 @@ class AtomicStudioQtWindow(
             if initial_view and Path(initial_view).expanduser().is_file():
                 self._view_file_value = str(Path(initial_view).expanduser())
                 self._apply_loaded_view_state(self._view_file_value)
-            if self._enable_welcome_cycles:
-                blender_exe = self.entry_blender.text().strip()
-                welcome_cache_ok = True
-                if sys.platform == "darwin":
-                    cache_dir = Path.home() / ".atmos" / "cache" / "welcome_v3"
-                    welcome_cache_ok = all((cache_dir / f"final_{k:02d}.png").is_file() for k in range(N_WELCOME_FRAMES))
-                if welcome_cache_ok and blender_exe and Path(blender_exe).is_file():
-                    QTimer.singleShot(250, lambda b=blender_exe: self._start_welcome_cycles_if_open(b))
         if self._prompt_missing_blender:
             QTimer.singleShot(150, self._probe_ai_auth_async)
-
-    def _start_welcome_cycles_if_open(self, blender_exe: str) -> None:
-        if self._welcome_cycles_worker._stopped:
-            return
-        if self.canvas_stack.currentWidget() is self.welcome_widget:
-            self._welcome_cycles_worker.start(blender_exe)
 
     def _is_canvas_tab_target(self, widget: Any) -> bool:
         """True only when *widget* is the 3D viewport / welcome canvas (never sidebar controls or inputs)."""
@@ -1062,16 +846,25 @@ class AtomicStudioQtWindow(
                 return
             in_p = str(payload.get("input") or "").strip()
             if in_p and Path(in_p).is_file():
+                doc = getattr(self, "doc", None)
+                if doc is not None and bool(getattr(doc, "dirty", False)) and self._structure_cache is not None:
+                    self._flash_status(
+                        f"Live Sync skipped ({Path(in_p).name}): save or discard unsaved edits first",
+                        4500,
+                    )
+                    _LOG.info("Live Sync skipped for %s: active document has unsaved edits", in_p)
+                    return
                 st_p = payload.get("style")
                 vw_p = payload.get("view")
-                self.open_path(
+                opened = self.open_path(
                     in_p,
                     style_override=str(st_p) if st_p and Path(str(st_p)).is_file() else None,
                     view_override=str(vw_p) if vw_p and Path(str(vw_p)).is_file() else None,
                 )
-                self._on_live_sync_external_applied(Path(in_p).name)
-        except Exception:
-            pass
+                if opened is not False:
+                    self._on_live_sync_external_applied(Path(in_p).name)
+        except Exception as exc:
+            _LOG.warning("Live Sync poll failed: %s", exc)
 
     def closeEvent(self, event: Any) -> None:
         if getattr(self, "_exporting_animation", False):
@@ -1100,13 +893,6 @@ class AtomicStudioQtWindow(
             self.data_drawer.stop_timers()
         if hasattr(self, "_close_all_plot_windows"):
             self._close_all_plot_windows()
-        qa_win = getattr(self, "_qa_showcase_window", None)
-        if qa_win is not None:
-            self._qa_showcase_window = None
-            try:
-                qa_win.close()
-            except RuntimeError:
-                pass
         agent_win = getattr(self, "agent_dock", None)
         if agent_win is not None:
             try:
@@ -1130,11 +916,6 @@ class AtomicStudioQtWindow(
         self._director_active = False
         if hasattr(self, "welcome_widget") and hasattr(self.welcome_widget, "_timer"):
             self.welcome_widget._timer.stop()
-        if hasattr(self, "_welcome_cycles_worker"):
-            try:
-                self._welcome_cycles_worker.stop()
-            except Exception:
-                pass
         if self._active_render_proc is not None and self._active_render_proc.poll() is None:
             try:
                 self._active_render_proc.kill()

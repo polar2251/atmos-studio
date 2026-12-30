@@ -8,6 +8,7 @@ import glob
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -163,6 +164,54 @@ def _find_addon_init() -> Path:
         if path.is_file():
             return path
     raise FileNotFoundError("Could not locate bundled atmos_studio/__init__.py.")
+
+
+def _prepare_output_freshness(out_path: Path) -> tuple[int, int] | None:
+    """Record pre-render mtime and shift an existing file's mtime back 2s to beat NTFS timer granularity."""
+    try:
+        st = out_path.stat()
+    except OSError:
+        return None
+    orig_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+    shifted_ns = max(0, orig_ns - 2_000_000_000)
+    try:
+        os.utime(out_path, ns=(int(getattr(st, "st_atime_ns", orig_ns)), shifted_ns))
+        after_ns = int(getattr(out_path.stat(), "st_mtime_ns", shifted_ns))
+        return (orig_ns, after_ns)
+    except OSError:
+        return (orig_ns, orig_ns)
+
+
+def _restore_output_mtime(out_path: Path, pre_fresh: tuple[int, int] | None) -> None:
+    """Restore pre-render mtime if *out_path* was shifted by us and untouched since."""
+    if pre_fresh is None or not out_path.is_file():
+        return
+    try:
+        st_cur = out_path.stat()
+        cur_ns = int(getattr(st_cur, "st_mtime_ns", int(st_cur.st_mtime * 1e9)))
+        if cur_ns == pre_fresh[1]:
+            os.utime(out_path, ns=(int(getattr(st_cur, "st_atime_ns", pre_fresh[0])), pre_fresh[0]))
+    except OSError:
+        pass
+
+
+def _verify_rendered_output(
+    out_path: Path,
+    pre_fresh: tuple[int, int] | None,
+    context: str = "Blender render",
+) -> None:
+    """Verify ``out_path`` exists, is non-empty, and was freshly updated after ``pre_fresh``."""
+    if not out_path.is_file():
+        raise RuntimeError(f"{context} exited 0 without creating output file: {out_path}")
+    st = out_path.stat()
+    if st.st_size <= 0:
+        _restore_output_mtime(out_path, pre_fresh)
+        raise RuntimeError(f"{context} produced an empty output file (0 bytes): {out_path}")
+    if pre_fresh is not None:
+        cur_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+        if cur_ns <= pre_fresh[1]:
+            _restore_output_mtime(out_path, pre_fresh)
+            raise RuntimeError(f"{context} exited 0 without updating pre-existing output file: {out_path}")
 
 
 def _parse_crop_z_opt(val: str | tuple[float, float] | list[float] | None) -> tuple[float, float] | None:
@@ -610,9 +659,18 @@ def cmd_render(args: argparse.Namespace) -> int:
         resolved_res, inferred_dpi = _parse_cli_resolution(raw_res)
     explicit_dpi = getattr(args, "dpi", None)
     eff_dpi = int(explicit_dpi) if explicit_dpi is not None else inferred_dpi
-    style_path = resolve_style_path(args.style)
     from atmos_studio.core.schema import SchemaValidationError, upgrade_legacy_dict, validate_style_dict, validate_view_dict
     from atmos_studio.elements import VIEW_PRESETS
+
+    style_finish_fallback: str | None = None
+    try:
+        style_path = resolve_style_path(args.style)
+    except FileNotFoundError:
+        fin_key = normalize_finish_key(str(args.style))
+        if not fin_key:
+            raise
+        style_path = resolve_style_path("default")
+        style_finish_fallback = fin_key
 
     try:
         raw_style_json = json.loads(style_path.read_text(encoding="utf-8"))
@@ -621,6 +679,10 @@ def cmd_render(args: argparse.Namespace) -> int:
     style_dict = validate_style_dict(
         upgrade_legacy_dict(raw_style_json, kind="style")
     )
+    style_dirty_init = False
+    if style_finish_fallback and style_finish_fallback != DEFAULT_FINISH:
+        style_dict["material"] = apply_finish_to_material_dict(style_dict.get("material"), style_finish_fallback)
+        style_dirty_init = True
 
     raw_view_arg = str(getattr(args, "view", "iso") or "iso")
     pre_view_dict: dict[str, Any] | None = None
@@ -649,9 +711,34 @@ def cmd_render(args: argparse.Namespace) -> int:
             and not want_unwrap
             and not args.format
         )
+        payload_dirty = False
         if is_plain_json:
-            neutral_json = args.input.resolve()
-            payload = dict(json.loads(neutral_json.read_text(encoding="utf-8")))
+            loaded_json = json.loads(args.input.resolve().read_text(encoding="utf-8"))
+            if isinstance(loaded_json, list):
+                if not loaded_json:
+                    raise ValueError(f"Empty JSON trajectory list: {args.input}")
+                idx_raw = str(getattr(args, "index", "-1")).strip()
+                if not re.fullmatch(r"-?\d+", idx_raw):
+                    raise ValueError(f"Invalid --index {idx_raw!r} for JSON trajectory (expected integer).")
+                idx_i = int(idx_raw)
+                if idx_i < -len(loaded_json) or idx_i >= len(loaded_json):
+                    raise ValueError(
+                        f"Frame index {idx_i} out of range for JSON trajectory with {len(loaded_json)} frame(s)."
+                    )
+                frame_obj = loaded_json[idx_i]
+                if not isinstance(frame_obj, dict):
+                    raise ValueError(
+                        f"Unsupported JSON trajectory frame at index {idx_i} in {args.input}: "
+                        f"expected object, got {type(frame_obj).__name__}"
+                    )
+                payload = dict(frame_obj)
+                neutral_json = tmp_path / "structure.json"
+                payload_dirty = True
+            elif isinstance(loaded_json, dict):
+                neutral_json = args.input.resolve()
+                payload = dict(loaded_json)
+            else:
+                raise ValueError(f"Unsupported JSON root in {args.input}: {type(loaded_json).__name__}")
         else:
             from atmos_studio.convert import convert_file
 
@@ -672,7 +759,7 @@ def cmd_render(args: argparse.Namespace) -> int:
             )
 
         eff_style_path = style_path
-        style_dirty = False
+        style_dirty = style_dirty_init
         eff_radius_scale = float(args.radius_scale)
         eff_bonds = args.bonds
 
@@ -892,7 +979,6 @@ def cmd_render(args: argparse.Namespace) -> int:
             style_dict = validate_style_dict(style_dict)
             style_dirty = True
 
-        payload_dirty = False
         iso_style_block = style_dict.get("isosurfaces")
         if iso_style_block is not None:
             from atmos_studio.convert import attach_volumetric_isosurface_to_payload
@@ -1130,6 +1216,19 @@ def cmd_render(args: argparse.Namespace) -> int:
             )
             payload_dirty = True
 
+        eff_crop_z_pair: tuple[float, float] | None = None
+        eff_crop_z_str: str | None = None
+        raw_crop_z_arg = str(getattr(args, "crop_z", None) or "").strip()
+        if raw_crop_z_arg and raw_crop_z_arg.lower() != "none":
+            if raw_crop_z_arg.lower() == "auto":
+                from atmos_studio.core.composer import _auto_slab_crop_z
+
+                eff_crop_z_pair = _auto_slab_crop_z(payload) or (2.0, 4.0)
+            else:
+                eff_crop_z_pair = _parse_crop_z_opt(raw_crop_z_arg)
+            if eff_crop_z_pair is not None:
+                eff_crop_z_str = f"{eff_crop_z_pair[0]},{eff_crop_z_pair[1]}"
+
         eff_view_arg = str(args.view)
         eff_fit_view = bool(args.fit_view)
         need_cam_override = any(
@@ -1150,7 +1249,7 @@ def cmd_render(args: argparse.Namespace) -> int:
             def_res = (style_dict.get("camera", {}) or {}).get("default_resolution", [1400, 1400])
             res_w, res_h = resolved_res if resolved_res is not None else (int(def_res[0]), int(def_res[1]))
             aspect = res_w / max(1, res_h)
-            crop_z = _parse_crop_z_opt(args.crop_z)
+            crop_z = eff_crop_z_pair
             vp = ViewportScene.from_neutral_dict(
                 payload,
                 style=style_dict,
@@ -1252,8 +1351,8 @@ def cmd_render(args: argparse.Namespace) -> int:
             blender_args.extend(["--out", str(args.out.resolve())])
         if args.save_blend is not None:
             blender_args.extend(["--save-blend", str(args.save_blend.resolve())])
-        if args.crop_z is not None:
-            blender_args.extend(["--crop-z", args.crop_z])
+        if eff_crop_z_str is not None:
+            blender_args.extend(["--crop-z", eff_crop_z_str])
         if resolved_res is not None:
             blender_args.extend(["--resolution", str(resolved_res[0]), str(resolved_res[1])])
         if args.samples is not None:
@@ -1275,16 +1374,47 @@ def cmd_render(args: argparse.Namespace) -> int:
         existing_pp = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = f"{root_str}{os.pathsep}{existing_pp}" if existing_pp else root_str
 
-        proc = subprocess.run(blender_args, env=env, **_subprocess_no_window_kwargs())
-        if proc.returncode == 0 and args.out is not None and not getattr(args, "raw_rgba", False):
-            post_args = argparse.Namespace(**vars(args))
-            post_args.resolution = list(resolved_res) if resolved_res is not None else None
-            post_args.dpi = eff_dpi
-            post_args.view = eff_view_arg
-            post_args.fit_view = eff_fit_view
-            post_args.radius_scale = eff_radius_scale
-            post_args.bonds = eff_bonds
-            _postprocess_rendered_png(args.out.resolve(), payload, style_dict, post_args)
+        out_resolved = args.out.resolve() if args.out is not None else None
+        caller_checked = os.environ.get("ATMOS_CALLER_CHECKED_FRESHNESS") == "1"
+        pre_fresh = (
+            _prepare_output_freshness(out_resolved)
+            if (out_resolved is not None and not caller_checked)
+            else None
+        )
+        try:
+            proc = subprocess.run(blender_args, env=env, **_subprocess_no_window_kwargs())
+        except Exception:
+            if out_resolved is not None:
+                _restore_output_mtime(out_resolved, pre_fresh)
+            raise
+        if proc.returncode != 0:
+            if out_resolved is not None:
+                _restore_output_mtime(out_resolved, pre_fresh)
+            return proc.returncode
+        if out_resolved is not None:
+            if not caller_checked:
+                _verify_rendered_output(out_resolved, pre_fresh, "Blender render")
+            else:
+                if not out_resolved.is_file() or out_resolved.stat().st_size <= 0:
+                    raise RuntimeError(f"Blender render exited 0 without creating output file: {out_resolved}")
+                caller_shifted_raw = os.environ.get("ATMOS_CALLER_SHIFTED_MTIME_NS")
+                if caller_shifted_raw is not None:
+                    st_out = out_resolved.stat()
+                    cur_ns = int(getattr(st_out, "st_mtime_ns", int(st_out.st_mtime * 1e9)))
+                    if cur_ns <= int(caller_shifted_raw):
+                        raise RuntimeError(
+                            f"Blender render exited 0 without updating pre-existing output file: {out_resolved}"
+                        )
+            if not getattr(args, "raw_rgba", False):
+                post_args = argparse.Namespace(**vars(args))
+                post_args.resolution = list(resolved_res) if resolved_res is not None else None
+                post_args.dpi = eff_dpi
+                post_args.view = eff_view_arg
+                post_args.fit_view = eff_fit_view
+                post_args.radius_scale = eff_radius_scale
+                post_args.bonds = eff_bonds
+                post_args.crop_z = eff_crop_z_str
+                _postprocess_rendered_png(out_resolved, payload, style_dict, post_args)
         return proc.returncode
 
 
@@ -1678,6 +1808,8 @@ def cmd_install_addon(args: argparse.Namespace) -> int:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             **_subprocess_no_window_kwargs(),
         )
@@ -1707,431 +1839,6 @@ def cmd_install_addon(args: argparse.Namespace) -> int:
         )
     print(f"Installed addon 'atmos_studio' -> {target_dir}")
     return 0
-
-
-def render_app_logo_with_blender(
-    png_out: Path | None = None,
-    ico_out: Path | None = None,
-    blender_exe: Path | None = None,
-) -> tuple[Path, Path]:
-    """Render a modern low-glare 3D molecule app icon (dark-glass squircle) in Blender Cycles."""
-    import numpy as np
-    from PIL import Image, ImageDraw, ImageFilter
-
-    assets_dir = Path(__file__).resolve().parent / "assets"
-    assets_dir.mkdir(parents=True, exist_ok=True)
-    png_target = (png_out or (assets_dir / "logo.png")).resolve()
-    ico_target = (ico_out or (assets_dir / "logo.ico")).resolve()
-    blender = find_blender_executable(str(blender_exe) if blender_exe else None)
-    scene_script = Path(__file__).resolve().parent / "scene_builder.py"
-
-    # Place atoms in the iso camera frame (az=35 deg, el=20 deg) so all 3 bonds & 4 spheres read cleanly at 16-256 px
-    logo_structure = {
-        "schema_version": 1,
-        "source": "logo",
-        "symbols": ["Si", "O", "C", "N"],
-        "positions": [
-            [0.0, 0.0, 0.0],
-            [-0.59, -0.42, 2.02],
-            [1.35, -1.35, -0.92],
-            [-1.36, 1.75, -1.16],
-        ],
-        "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
-        "pbc": [False, False, False],
-        "has_cell": False,
-        "origin": [0.0, 0.0, 0.0],
-    }
-    logo_style = {
-        "name": "logo_modern_studio",
-        "elements": {
-            "colors": {
-                "Si": "#14B8A6",
-                "O": "#FB923C",
-                "C": "#38BDF8",
-                "N": "#F8FAFC",
-            },
-            "radii": {
-                "Si": 0.88,
-                "O": 0.72,
-                "C": 0.72,
-                "N": 0.74,
-            },
-            "radius_scale": 1.0,
-        },
-        "material": {
-            "roughness": 0.48,
-            "specular": 0.35,
-            "metallic": 0.04,
-            "coat_weight": 0.06,
-            "subsurface_weight": 0.05,
-            "ao_factor": 0.16,
-            "metal": {"roughness": 0.44, "specular": 0.40, "metallic": 0.08, "coat_weight": 0.06},
-            "nonmetal": {"roughness": 0.50, "specular": 0.32, "metallic": 0.02, "coat_weight": 0.05},
-        },
-        "atom_mesh": {"segments": 48, "ring_count": 24, "smooth": True},
-        "bonds": {
-            "enabled": True,
-            "mode": "table",
-            "color_mode": "bicolor",
-            "radius": 0.22,
-            "segments": 28,
-            "smooth": True,
-            "cutoffs": {"Si-O": 2.7, "Si-C": 2.7, "Si-N": 2.7},
-        },
-        "cell": {"enabled": False},
-        "lighting": {
-            "sun": {"energy": 1.75, "rotation_deg": [28.0, -18.0, 24.0]},
-            "fill": {"energy": 210.0, "size": 22.0, "distance": 11.0, "elevation_deg": 24.0, "azimuth_deg": -48.0},
-            "rim": {"energy": 95.0, "size": 14.0, "distance": 12.0, "elevation_deg": -15.0, "azimuth_deg": 195.0},
-            "background_strength": 0.70,
-            "background_color": [0.92, 0.94, 0.97],
-        },
-        "camera": {"margin": 1.05},
-        "render": {"resolution": [640, 640], "samples": 48, "transparent": True},
-    }
-
-    with tempfile.TemporaryDirectory(prefix="atomic_logo_") as tmpdir:
-        tmp_path = Path(tmpdir)
-        s_json = tmp_path / "logo_struct.json"
-        st_json = tmp_path / "logo_style.json"
-        raw_png = tmp_path / "raw_mol.png"
-        s_json.write_text(json.dumps(logo_structure, indent=2), encoding="utf-8")
-        st_json.write_text(json.dumps(logo_style, indent=2), encoding="utf-8")
-
-        env = os.environ.copy()
-        root_str = str(Path(__file__).resolve().parent.parent)
-        existing_pp = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = f"{root_str}{os.pathsep}{existing_pp}" if existing_pp else root_str
-
-        subprocess.run(
-            [
-                str(blender),
-                "--background",
-                "--factory-startup",
-                "--python-exit-code",
-                "1",
-                "--python",
-                str(scene_script),
-                "--",
-                "--structure",
-                str(s_json),
-                "--style",
-                str(st_json),
-                "--view",
-                "iso",
-                "--out",
-                str(raw_png),
-            ],
-            check=True,
-            env=env,
-            **_subprocess_no_window_kwargs(),
-        )
-
-        fg = Image.open(raw_png).convert("RGBA")
-        ss_size = 1024
-        size = 512
-
-        # Sleek dark-slate vertical gradient squircle with soft teal core glow and glass rim
-        t = np.linspace(0.0, 1.0, ss_size, dtype=np.float32)[:, None]
-        grad_rgb = np.empty((ss_size, ss_size, 4), dtype=np.uint8)
-        grad_rgb[:, :, 0] = np.round((1.0 - t) * 24 + t * 10).astype(np.uint8)
-        grad_rgb[:, :, 1] = np.round((1.0 - t) * 32 + t * 14).astype(np.uint8)
-        grad_rgb[:, :, 2] = np.round((1.0 - t) * 48 + t * 22).astype(np.uint8)
-        grad_rgb[:, :, 3] = 255
-        grad_img = Image.fromarray(grad_rgb, mode="RGBA")
-
-        glow = Image.new("RGBA", (ss_size, ss_size), (0, 0, 0, 0))
-        glow_draw = ImageDraw.Draw(glow, "RGBA")
-        glow_draw.ellipse((212, 200, 812, 800), fill=(20, 184, 166, 56))
-        glow_draw.ellipse((320, 140, 704, 460), fill=(56, 189, 248, 28))
-        glow = glow.filter(ImageFilter.GaussianBlur(radius=120))
-        grad_img.alpha_composite(glow)
-
-        mask = Image.new("L", (ss_size, ss_size), 0)
-        mask_draw = ImageDraw.Draw(mask)
-        mask_draw.rounded_rectangle((24, 24, ss_size - 24, ss_size - 24), radius=232, fill=255)
-
-        badge_ss = Image.new("RGBA", (ss_size, ss_size), (0, 0, 0, 0))
-        badge_ss.paste(grad_img, (0, 0), mask)
-
-        rim_draw = ImageDraw.Draw(badge_ss, "RGBA")
-        rim_draw.rounded_rectangle(
-            (28, 28, ss_size - 28, ss_size - 28),
-            radius=228,
-            fill=None,
-            outline=(255, 255, 255, 34),
-            width=4,
-        )
-        rim_draw.rounded_rectangle(
-            (24, 24, ss_size - 24, ss_size - 24),
-            radius=232,
-            fill=None,
-            outline=(45, 212, 191, 140),
-            width=6,
-        )
-
-        bbox = fg.getbbox()
-        if bbox is not None:
-            fg = fg.crop(bbox)
-        target_box = int(ss_size * 0.74)
-        scale = target_box / max(1, max(fg.width, fg.height))
-        nw = max(1, int(round(fg.width * scale)))
-        nh = max(1, int(round(fg.height * scale)))
-        fg_resized = fg.resize((nw, nh), Image.Resampling.LANCZOS)
-        dx = (ss_size - nw) // 2
-        dy = (ss_size - nh) // 2
-
-        # Soft drop shadow under the 3D molecule inside the squircle
-        alpha_ch = fg_resized.getchannel("A")
-        shadow_layer = Image.new("RGBA", (ss_size, ss_size), (0, 0, 0, 0))
-        shadow_tint = Image.new("RGBA", (nw, nh), (0, 0, 0, 115))
-        shadow_layer.paste(shadow_tint, (dx, dy + 18), alpha_ch)
-        shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=24))
-        badge_ss.alpha_composite(shadow_layer)
-        badge_ss.alpha_composite(fg_resized, dest=(dx, dy))
-
-        badge = badge_ss.resize((size, size), Image.Resampling.LANCZOS)
-
-        png_target.parent.mkdir(parents=True, exist_ok=True)
-        badge.save(png_target, format="PNG")
-        ico_target.parent.mkdir(parents=True, exist_ok=True)
-        badge.save(
-            ico_target,
-            format="ICO",
-            sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
-        )
-    return png_target, ico_target
-
-
-def render_welcome_loop_with_blender(
-    gif_out: Path | None = None,
-    blender_exe: Path | None = None,
-    n_frames: int = 72,
-) -> Path:
-    """Pre-render a seamlessly looping 360° style-switching 3D welcome animation via Blender Cycles."""
-    import copy
-    from PIL import Image
-
-    if n_frames < 8 or n_frames % 4 != 0:
-        raise ValueError("n_frames must be a positive multiple of 4 (at least 8).")
-
-    assets_dir = Path(__file__).resolve().parent / "assets"
-    assets_dir.mkdir(parents=True, exist_ok=True)
-    gif_target = (gif_out or (assets_dir / "welcome_loop.gif")).resolve()
-    blender = find_blender_executable(str(blender_exe) if blender_exe else None)
-    scene_script = Path(__file__).resolve().parent / "scene_builder.py"
-
-    logo_structure = {
-        "schema_version": 1,
-        "source": "welcome_loop",
-        "symbols": ["Si", "O", "C", "N"],
-        "positions": [
-            [0.0, 0.0, 0.0],
-            [-0.59, -0.42, 2.02],
-            [1.35, -1.35, -0.92],
-            [-1.36, 1.75, -1.16],
-        ],
-        "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
-        "pbc": [False, False, False],
-        "has_cell": False,
-        "origin": [0.0, 0.0, 0.0],
-    }
-
-    base_style: dict[str, Any] = {
-        "elements": {
-            "colors": {"Si": "#14B8A6", "O": "#FB923C", "C": "#38BDF8", "N": "#F1F5F9"},
-            "radii": {"Si": 0.86, "O": 0.70, "C": 0.70, "N": 0.74},
-            "radius_scale": 1.0,
-        },
-        "material": {
-            "roughness": 0.28,
-            "specular": 0.55,
-            "metallic": 0.05,
-            "coat_weight": 0.05,
-            "subsurface_weight": 0.02,
-            "ao_factor": 0.14,
-            "metal": {"roughness": 0.26, "specular": 0.65, "metallic": 0.15, "coat_weight": 0.05},
-            "nonmetal": {"roughness": 0.30, "specular": 0.50, "metallic": 0.0, "coat_weight": 0.05},
-        },
-        "atom_mesh": {"segments": 32, "ring_count": 16, "smooth": True},
-        "bonds": {
-            "enabled": True,
-            "mode": "table",
-            "color_mode": "bicolor",
-            "radius": 0.19,
-            "segments": 20,
-            "smooth": True,
-            "cutoffs": {"Si-O": 2.7, "Si-C": 2.7, "Si-N": 2.7},
-        },
-        "cell": {"enabled": False},
-        "lighting": {
-            "sun": {"energy": 2.4, "rotation_deg": [38.0, -22.0, 32.0]},
-            "fill": {"energy": 160.0, "size": 16.0, "distance": 11.0, "elevation_deg": 24.0, "azimuth_deg": -52.0},
-            "rim": {"energy": 85.0, "size": 12.0, "distance": 12.0, "elevation_deg": -12.0, "azimuth_deg": 195.0},
-            "background_strength": 0.55,
-            "background_color": [0.9, 0.92, 0.95],
-        },
-        "camera": {"margin": 1.06},
-        "render": {"resolution": [360, 360], "samples": 16, "transparent": True},
-    }
-
-    style_studio = copy.deepcopy(base_style)
-    style_studio["name"] = "welcome_studio"
-
-    style_matte = copy.deepcopy(base_style)
-    style_matte["name"] = "welcome_matte"
-    style_matte["material"] = {
-        "roughness": 0.92,
-        "specular": 0.05,
-        "metallic": 0.0,
-        "coat_weight": 0.0,
-        "subsurface_weight": 0.04,
-        "ao_factor": 0.16,
-        "metal": {"roughness": 0.92, "specular": 0.05, "metallic": 0.0, "coat_weight": 0.0},
-        "nonmetal": {"roughness": 0.92, "specular": 0.05, "metallic": 0.0, "coat_weight": 0.0},
-    }
-
-    style_licorice = copy.deepcopy(base_style)
-    style_licorice["name"] = "welcome_licorice"
-    style_licorice["elements"]["radius_scale"] = 0.44
-    style_licorice["bonds"]["radius"] = 0.27
-    style_licorice["material"]["roughness"] = 0.34
-
-    style_vdw = copy.deepcopy(base_style)
-    style_vdw["name"] = "welcome_vdw"
-    style_vdw["elements"]["radius_scale"] = 1.78
-    style_vdw["bonds"]["enabled"] = False
-    style_vdw["bonds"]["mode"] = "none"
-    style_vdw["material"] = {
-        "roughness": 0.24,
-        "specular": 0.72,
-        "metallic": 0.28,
-        "coat_weight": 0.12,
-        "subsurface_weight": 0.0,
-        "ao_factor": 0.16,
-        "metal": {"roughness": 0.22, "specular": 0.75, "metallic": 0.35, "coat_weight": 0.15},
-        "nonmetal": {"roughness": 0.28, "specular": 0.65, "metallic": 0.20, "coat_weight": 0.10},
-    }
-
-    styles_list = [style_studio, style_matte, style_licorice, style_vdw]
-
-    driver_code = """
-import json, math, sys
-from pathlib import Path
-import bpy
-from mathutils import Vector
-
-script_dir = str(Path(sys.argv[sys.argv.index('--') + 1]))
-if script_dir not in sys.path:
-    sys.path.insert(0, script_dir)
-import scene_builder
-
-cfg = json.loads(Path(sys.argv[sys.argv.index('--') + 2]).read_text(encoding='utf-8'))
-structure = cfg['structure']
-styles = cfg['styles']
-out_dir = Path(cfg['out_dir'])
-n_frames = int(cfg['n_frames'])
-seg_len = n_frames // 4
-target = Vector((-0.15, -0.005, -0.015))
-el = math.radians(20.0)
-
-def render_angle(scene, cam_obj, frame_idx, out_path):
-    az = math.radians(35.0 + frame_idx * (360.0 / n_frames))
-    view_dir = Vector((math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)))
-    rot_quat = (-view_dir).to_track_quat('-Z', 'Y')
-    cam_obj.location = target + view_dir * 200.0
-    cam_obj.rotation_mode = 'QUATERNION'
-    cam_obj.rotation_quaternion = rot_quat
-    cam_obj.data.ortho_scale = 7.8
-    scene.render.filepath = str(out_path.resolve())
-    bpy.ops.render.render(write_still=True)
-
-for s_idx, style in enumerate(styles):
-    scene_builder.build_scene(
-        structure=structure,
-        style=style,
-        view='iso',
-        resolution=(360, 360),
-        reset_factory=True,
-    )
-    scene = bpy.context.scene
-    scene_builder._apply_fast_preview_cycles_settings(scene)
-    cam_obj = scene.camera
-    start_k = s_idx * seg_len
-    for k in range(start_k, start_k + seg_len):
-        render_angle(scene, cam_obj, k, out_dir / f'main_{k:02d}.png')
-    for offset, tag in ((3, 'blend3'), (2, 'blend2'), (1, 'blend1')):
-        pk = (start_k - offset) % n_frames
-        render_angle(scene, cam_obj, pk, out_dir / f'{tag}_{pk:02d}.png')
-"""
-
-    with tempfile.TemporaryDirectory(prefix="atomic_welcome_") as tmpdir:
-        tmp_path = Path(tmpdir)
-        frames_dir = tmp_path / "frames"
-        frames_dir.mkdir(parents=True, exist_ok=True)
-        cfg_json = tmp_path / "welcome_cfg.json"
-        driver_py = tmp_path / "render_welcome_driver.py"
-        cfg_json.write_text(
-            json.dumps(
-                {
-                    "structure": logo_structure,
-                    "styles": styles_list,
-                    "out_dir": str(frames_dir),
-                    "n_frames": n_frames,
-                }
-            ),
-            encoding="utf-8",
-        )
-        driver_py.write_text(driver_code, encoding="utf-8")
-
-        env = os.environ.copy()
-        root_str = str(Path(__file__).resolve().parent.parent)
-        existing_pp = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = f"{root_str}{os.pathsep}{existing_pp}" if existing_pp else root_str
-
-        subprocess.run(
-            [
-                str(blender),
-                "--background",
-                "--factory-startup",
-                "--python-exit-code",
-                "1",
-                "--python",
-                str(driver_py),
-                "--",
-                str(scene_script.parent),
-                str(cfg_json),
-            ],
-            check=True,
-            env=env,
-            **_subprocess_no_window_kwargs(),
-        )
-
-        # Solid backdrop matching the GUI canvas (#0F1115) prevents 8-bit GIF glow banding
-        backdrop = Image.new("RGBA", (360, 360), (15, 17, 21, 255))
-
-        composited: list[Image.Image] = []
-        for k in range(n_frames):
-            fg = Image.open(frames_dir / f"main_{k:02d}.png").convert("RGBA")
-            for tag, weight in (("blend3", 0.25), ("blend2", 0.50), ("blend1", 0.75)):
-                bp = frames_dir / f"{tag}_{k:02d}.png"
-                if bp.is_file():
-                    fg = Image.blend(fg, Image.open(bp).convert("RGBA"), weight)
-                    break
-            frame = backdrop.copy()
-            frame.alpha_composite(fg)
-            composited.append(frame.convert("P", palette=Image.Palette.ADAPTIVE, colors=255))
-
-        gif_target.parent.mkdir(parents=True, exist_ok=True)
-        composited[0].save(
-            gif_target,
-            save_all=True,
-            append_images=composited[1:],
-            duration=95,
-            loop=0,
-            optimize=True,
-        )
-    return gif_target
 
 
 def ensure_app_icon(target_path: Path | None = None) -> Path:
@@ -2765,8 +2472,10 @@ def cmd_install_mcp(args: argparse.Namespace) -> int:
     if not isinstance(servers, dict):
         servers = {}
         existing["mcpServers"] = servers
+    from atmos_studio.core.patch import atomic_write_json
+
     servers["atmos"] = snippet["mcpServers"]["atmos"]
-    cfg_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+    atomic_write_json(cfg_path, existing)
     print(f"Registered ATMOS MCP server -> {cfg_path}")
     return 0
 
