@@ -177,7 +177,8 @@ class TestWorkbenchLenses(unittest.TestCase):
         try:
             self._load(win)
             self.assertEqual([lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["View", "Layer 1", "+"])
-            self.assertIs(win.tabs.widget(0), win.view_scroll)
+            self.assertIs(win.tabs.widget(0), win._view_tab_stack)
+            self.assertIs(win._view_tab_stack.widget(0), win.view_scroll)
 
             # Core View tab owns representation, overlays, boundary & quick select
             for w in (

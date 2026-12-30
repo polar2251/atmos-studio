@@ -1169,7 +1169,9 @@ class SceneControllerMixin:
             self.btn_reset_scene.setEnabled(has_doc)
         if hasattr(self, "_act_reset_scene"):
             self._act_reset_scene.setEnabled(has_doc)
-        # UX-1 Welcome gating: disable/collapse scene-dependent right controls when _structure_cache is None
+        # UX-1 Welcome gating: switch View tab to calm Start/MCP panel when no structure is loaded
+        if hasattr(self, "_view_tab_stack"):
+            self._view_tab_stack.setCurrentIndex(0 if has_doc else 1)
         for w in getattr(self, "_view_scene_controls", ()):
             w.setEnabled(has_doc)
         if has_doc and hasattr(self, "combo_bond_color") and hasattr(self, "combo_bonds"):
@@ -1786,6 +1788,10 @@ class SceneControllerMixin:
             structure_changed = True
         self._set_pbc_mode_ui("wrap")
         self._crop_z_mode = "none"
+        if hasattr(self, "chk_trim_vacuum"):
+            self.chk_trim_vacuum.blockSignals(True)
+            self.chk_trim_vacuum.setChecked(False)
+            self.chk_trim_vacuum.blockSignals(False)
         if hasattr(self, "combo_crop_z"):
             self.combo_crop_z.blockSignals(True)
             self.combo_crop_z.setCurrentText("none")
@@ -4410,8 +4416,23 @@ class SceneControllerMixin:
         if self.combo_save_bg.currentText().strip().lower() == "custom image...":
             self._browse_custom_bg_image("export")
 
+    def _on_trim_vacuum_toggled(self, checked: bool) -> None:
+        mode = "auto" if checked else "none"
+        self._crop_z_mode = mode
+        if hasattr(self, "combo_crop_z"):
+            self.combo_crop_z.blockSignals(True)
+            self.combo_crop_z.setCurrentText(mode)
+            self.combo_crop_z.blockSignals(False)
+            if hasattr(self, "entry_crop_z"):
+                self.entry_crop_z.setEnabled(False)
+        self._rebuild_viewport(reset_camera=True, trigger_preview=True)
+
     def _on_crop_z_changed(self, mode: str) -> None:
         self._crop_z_mode = mode
+        if hasattr(self, "chk_trim_vacuum"):
+            self.chk_trim_vacuum.blockSignals(True)
+            self.chk_trim_vacuum.setChecked(mode == "auto")
+            self.chk_trim_vacuum.blockSignals(False)
         self.entry_crop_z.setEnabled(mode == "custom")
         self._crop_z_custom = self.entry_crop_z.text().strip() or "2.0,4.0"
         self._rebuild_viewport(reset_camera=not self._use_interactive_cam, trigger_preview=True)

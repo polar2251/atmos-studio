@@ -131,7 +131,7 @@ def fragment_item_text(key: str, formula: str, name: str) -> str:
 
 
 class MolecularBuilderPanel(QWidget):
-    """Fragment library, Smart Cap H, SMILES → 3D and Quick Clean & Relax for the Structure lens."""
+    """Fragment library, Cap H, SMILES → 3D and Quick Clean & Relax for the Structure lens."""
 
     graft_requested = Signal(str)  # fragment key
     place_requested = Signal(str)
@@ -235,8 +235,8 @@ class MolecularBuilderPanel(QWidget):
         self.sec_mol_pack.body_layout.addWidget(pack_w)
         root.addWidget(self.sec_mol_pack)
 
-        # ---- 3. Smart Cap H & SMILES → 3D ----
-        self.sec_mol_cap_smiles = CollapsibleSection("Smart Cap H & SMILES → 3D", expanded=False, parent=self)
+        # ---- 3. Cap H & SMILES → 3D ----
+        self.sec_mol_cap_smiles = CollapsibleSection("Cap H & SMILES → 3D", expanded=False, parent=self)
         cs_lay = self.sec_mol_cap_smiles.body_layout
         self.btn_cap_h = self._button(
             "Cap H (Preview)",

@@ -188,7 +188,7 @@ class _WelcomeCyclesWorker:
         try:
             from PIL import Image
 
-            cache_dir = Path.home() / ".atmos" / "cache" / "welcome_v2"
+            cache_dir = Path.home() / ".atmos" / "cache" / "welcome_v3"
             cached_frames = [cache_dir / f"final_{k:02d}.png" for k in range(N_WELCOME_FRAMES)]
             if all(p.is_file() and p.stat().st_size > 100 for p in cached_frames):
                 with self._lock:
@@ -632,7 +632,7 @@ class AtomicStudioQtWindow(
                 blender_exe = self.entry_blender.text().strip()
                 welcome_cache_ok = True
                 if sys.platform == "darwin":
-                    cache_dir = Path.home() / ".atmos" / "cache" / "welcome_v2"
+                    cache_dir = Path.home() / ".atmos" / "cache" / "welcome_v3"
                     welcome_cache_ok = all((cache_dir / f"final_{k:02d}.png").is_file() for k in range(N_WELCOME_FRAMES))
                 if welcome_cache_ok and blender_exe and Path(blender_exe).is_file():
                     QTimer.singleShot(250, lambda b=blender_exe: self._start_welcome_cycles_if_open(b))

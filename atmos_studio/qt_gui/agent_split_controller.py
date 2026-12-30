@@ -789,6 +789,13 @@ class AgentSplitControllerMixin:
             try:
                 if name == "combo_crop_z":
                     w.setCurrentText(str(value))
+                    chk_tv = getattr(self, "chk_trim_vacuum", None)
+                    if chk_tv is not None:
+                        chk_tv.blockSignals(True)
+                        try:
+                            chk_tv.setChecked(str(value).strip().lower() == "auto")
+                        finally:
+                            chk_tv.blockSignals(False)
                 elif name == "lbl_status":
                     w.setText(str(value))
                 elif name == "spin_shell_cutoff":

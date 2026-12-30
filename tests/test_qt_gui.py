@@ -977,7 +977,7 @@ class TestQtGui(unittest.TestCase):
             self.assertGreater(float(win._vp_scene.radii[0]), 1.3)
             self.assertGreaterEqual(len(win._vp_scene.bond_i), 1)
             self.assertLess(float(win._vp_scene.atom_roughnesses[100]), 0.15)
-            self.assertGreater(float(win._vp_scene.atom_roughnesses[0]), 0.25)
+            self.assertGreater(float(win._vp_scene.atom_roughnesses[0]), 0.20)
 
             # Verify per-atom style override changes radii even when style JSON defines explicit radii/vdw_radii
             from atmos_studio.elements import resolve_atom_radius_for_style
@@ -4307,6 +4307,8 @@ class TestQtGui(unittest.TestCase):
                         win.tabs.setCurrentIndex(t_idx)
                         self.app.processEvents()
                         page = win.tabs.widget(t_idx)
+                        if hasattr(page, "currentWidget"):
+                            page = page.currentWidget()
                         self.assertIsInstance(page, QScrollArea)
                         if has_real_fonts:
                             self.assertFalse(
@@ -5055,8 +5057,8 @@ class TestQtGui(unittest.TestCase):
             win.viewport._overlay.paint_onto(p2, win.viewport.width(), win.viewport.height(), include_active_pixmap=False, for_export=True)
             p2.end()
             self.assertIsNone(win.viewport._render_frame_pill_rect)
-            # Outer passepartout pixel (2, 2) must be painted on screen but transparent on export
-            self.assertGreater(img_screen.pixelColor(2, 2).alpha(), 100)
+            # Outer passepartout pixel (2, 2) must be painted subtly on screen but transparent on export
+            self.assertGreater(img_screen.pixelColor(2, 2).alpha(), 20)
             self.assertEqual(img_exp.pixelColor(2, 2).alpha(), 0)
 
             # Right-click viewport context menu toggles Hide/Show Render Frame & persists in QSettings

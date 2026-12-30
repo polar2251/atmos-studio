@@ -1,13 +1,20 @@
 {
   "schema_version": "1.0",
   "name": "default",
-  "description": "Default publication style (Principled BSDF, orthographic, Cycles 64 samples, transparent RGBA PNG).",
+  "description": "Default publication studio style (AgX, AO contact shadows, metallic/nonmetal split, rim light, bicolor bonds).",
   "elements": {
     "colors": {
       "Al": "#A9C8E6",
-      "C": "#3F3F46",
-      "H": "#F5F5F5",
-      "O": "#D7382E",
+      "C": "#3A3E47",
+      "H": "#F5F7FA",
+      "O": "#D2443B",
+      "N": "#3B6EA8",
+      "S": "#D6B846",
+      "Pt": "#CFD6E0",
+      "Cu": "#C97D4E",
+      "Au": "#DBB24C",
+      "Ag": "#D6DCE4",
+      "Pd": "#4A7D9B",
       "Cr": "#6E7FA8",
       "Mn": "#9B5FB5",
       "Fe": "#D9A441",
@@ -33,22 +40,42 @@
     }
   },
   "material": {
-    "roughness": 0.35,
-    "specular": 0.4
+    "roughness": 0.28,
+    "specular": 0.5,
+    "ao_factor": 0.42,
+    "ao_distance": 2.5,
+    "nonmetal": {
+      "metallic": 0.0,
+      "roughness": 0.28,
+      "specular": 0.5,
+      "subsurface_weight": 0.12,
+      "subsurface_scale": 0.12,
+      "coat_weight": 0.16,
+      "coat_roughness": 0.12
+    },
+    "metal": {
+      "metallic": 0.48,
+      "roughness": 0.24,
+      "specular": 0.56,
+      "subsurface_weight": 0.0,
+      "coat_weight": 0.10,
+      "coat_roughness": 0.14
+    }
   },
   "atom_mesh": {
-    "segments": 24,
-    "ring_count": 12,
+    "segments": 32,
+    "ring_count": 16,
     "smooth": true
   },
   "bonds": {
     "enabled": true,
     "mode": "table",
+    "color_mode": "bicolor",
     "color": "#9CA3AF",
-    "radius": 0.12,
-    "roughness": 0.45,
-    "specular": 0.25,
-    "segments": 14,
+    "radius": 0.13,
+    "roughness": 0.30,
+    "specular": 0.42,
+    "segments": 16,
     "smooth": true,
     "skip_pbc": true,
     "covalent_tolerance": 1.2,
@@ -63,10 +90,10 @@
   },
   "cell": {
     "enabled": true,
-    "color": "#111111",
-    "radius": 0.06,
-    "roughness": 0.5,
-    "specular": 0.1,
+    "color": "#525D6B",
+    "radius": 0.032,
+    "roughness": 0.55,
+    "specular": 0.10,
     "segments": 14,
     "smooth": true
   },
@@ -81,21 +108,32 @@
   },
   "lighting": {
     "sun": {
-      "energy": 3.0,
+      "energy": 3.1,
+      "angle_deg": 10.0,
       "rotation_deg": [35.0, -20.0, 30.0]
     },
     "fill": {
       "type": "AREA",
-      "energy": 4000.0,
-      "size": 40.0,
-      "azimuth_deg": -40.0,
-      "elevation_deg": 25.0,
+      "energy": 2800.0,
+      "size": 46.0,
+      "color": "#EEF4FF",
+      "azimuth_deg": -48.0,
+      "elevation_deg": 24.0,
       "distance": 45.0
+    },
+    "rim": {
+      "type": "AREA",
+      "energy": 3200.0,
+      "size": 28.0,
+      "color": "#F8FAFC",
+      "azimuth_deg": 148.0,
+      "elevation_deg": 36.0,
+      "distance": 42.0
     }
   },
   "world": {
-    "color": [0.85, 0.85, 0.85, 1.0],
-    "strength": 0.6
+    "color": [0.90, 0.92, 0.95, 1.0],
+    "strength": 0.38
   },
   "render": {
     "engine": "CYCLES",
@@ -105,6 +143,8 @@
     "film_transparent": true,
     "file_format": "PNG",
     "color_mode": "RGBA",
-    "color_depth": "8"
+    "color_depth": "8",
+    "view_transform": "AgX",
+    "look": "AgX - Medium High Contrast"
   }
 }

@@ -165,17 +165,31 @@ def _find_addon_init() -> Path:
     raise FileNotFoundError("Could not locate bundled atmos_studio/__init__.py.")
 
 
-def _parse_crop_z_opt(val: str | None) -> tuple[float, float] | None:
-    if not val or val.lower() == "none":
+def _parse_crop_z_opt(val: str | tuple[float, float] | list[float] | None) -> tuple[float, float] | None:
+    if val is None:
         return None
-    if val.lower() == "auto":
+    if isinstance(val, (tuple, list)):
+        if len(val) != 2:
+            raise ValueError(f"Invalid --crop-z value: {val!r}")
+        pair = (float(val[0]), float(val[1]))
+        if not (math.isfinite(pair[0]) and math.isfinite(pair[1])):
+            raise ValueError(f"Non-finite --crop-z value: {val!r}")
+        return pair
+    s = str(val).strip().lower()
+    if not s or s == "none":
+        return None
+    if s == "auto":
         return (2.0, 4.0)
-    parts = [float(x.strip()) for x in val.split(",")]
+    parts = [float(x.strip()) for x in s.split(",")]
     if len(parts) == 1:
-        return (parts[0], parts[0])
-    if len(parts) == 2:
-        return (parts[0], parts[1])
-    raise ValueError(f"Invalid --crop-z value: {val!r}")
+        pair = (parts[0], parts[0])
+    elif len(parts) == 2:
+        pair = (parts[0], parts[1])
+    else:
+        raise ValueError(f"Invalid --crop-z value: {val!r}")
+    if not (math.isfinite(pair[0]) and math.isfinite(pair[1])):
+        raise ValueError(f"Non-finite --crop-z value: {val!r}")
+    return pair
 
 
 CLI_RESOLUTION_PRESETS: dict[str, tuple[int, int, int]] = {
@@ -662,7 +676,10 @@ def cmd_render(args: argparse.Namespace) -> int:
 
         palette_name = getattr(args, "palette", None)
         if palette_name:
-            style_dict.setdefault("elements", {})["color_palette"] = str(palette_name).strip().lower()
+            elems_cfg = style_dict.setdefault("elements", {})
+            elems_cfg["color_palette"] = str(palette_name).strip().lower()
+            elems_cfg.pop("colors", None)
+            elems_cfg.pop("site_colors", None)
             style_dirty = True
 
         if getattr(args, "legend", False):

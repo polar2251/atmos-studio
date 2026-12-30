@@ -231,7 +231,7 @@ class MolBuilderControllerMixin:
         sec.header_btn.hide()
         sec.body.setObjectName("CardGroup")
         sec.body_layout.setContentsMargins(0, 0, 0, 0)
-        sec.setToolTip("Fragments and adsorbates, Smart Cap H, SMILES → 3D and quick relaxation (journaled, undoable)")
+        sec.setToolTip("Fragments and adsorbates, Cap H, SMILES → 3D and quick relaxation (journaled, undoable)")
         panel = MolecularBuilderPanel()
         panel.graft_requested.connect(lambda key: self.graft_library_fragment(key))
         panel.place_requested.connect(lambda key: self.place_library_fragment(key))

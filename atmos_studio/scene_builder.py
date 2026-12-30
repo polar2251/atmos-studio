@@ -270,20 +270,19 @@ def make_material(
     # Finish graphs (``mode``) wire the base color themselves in _build_finish_graph below.
     if not mode and ao_factor > 0.0:
         ao_node = nt.nodes.new("ShaderNodeAmbientOcclusion")
-        ao_node.samples = 2
+        ao_node.samples = 8
         ao_node.inputs["Distance"].default_value = float(ao_distance)
-        ao_node.inputs["Color"].default_value = rgba
-        if attr_color is not None:
-            nt.links.new(attr_color, ao_node.inputs["Color"])
         try:
             mix = nt.nodes.new("ShaderNodeMix")
             mix.data_type = "RGBA"
             mix.blend_type = "MULTIPLY"
+            if hasattr(mix, "clamp_result"):
+                mix.clamp_result = True
             mix.inputs[0].default_value = float(ao_factor)
             mix.inputs[6].default_value = rgba
             if attr_color is not None:
                 nt.links.new(attr_color, mix.inputs[6])
-            nt.links.new(ao_node.outputs["Color"], mix.inputs[7])
+            nt.links.new(ao_node.outputs["AO"], mix.inputs[7])
             nt.links.new(mix.outputs[2], bsdf.inputs["Base Color"])
         except Exception:
             mix_rgb = nt.nodes.new("ShaderNodeMixRGB")
@@ -292,7 +291,7 @@ def make_material(
             mix_rgb.inputs["Color1"].default_value = rgba
             if attr_color is not None:
                 nt.links.new(attr_color, mix_rgb.inputs["Color1"])
-            nt.links.new(ao_node.outputs["Color"], mix_rgb.inputs["Color2"])
+            nt.links.new(ao_node.outputs["AO"], mix_rgb.inputs["Color2"])
             nt.links.new(mix_rgb.outputs["Color"], bsdf.inputs["Base Color"])
     elif not mode:
         bsdf.inputs["Base Color"].default_value = rgba
@@ -1699,6 +1698,51 @@ def export_camera_view(scene: bpy.types.Scene, cam_obj: bpy.types.Object) -> dic
     return out
 
 
+def _configure_world_dome(world_nt: Any, bg: Any, wcol: tuple[float, float, float, float], *, use_dome: bool) -> None:
+    """Wire a procedural softbox studio hemisphere dome into ``bg.inputs['Color']`` for Cycles."""
+    bg.inputs["Color"].default_value = wcol
+    nodes = getattr(world_nt, "nodes", None)
+    links = getattr(world_nt, "links", None)
+    if nodes is None or links is None or not hasattr(nodes, "new") or not hasattr(nodes, "remove"):
+        return
+    try:
+        for node in list(nodes):
+            if str(getattr(node, "name", "")).startswith("atmos_dome_"):
+                nodes.remove(node)
+        for link in list(links):
+            if getattr(link, "to_socket", None) == bg.inputs["Color"]:
+                links.remove(link)
+        if not use_dome:
+            return
+        tc = nodes.new("ShaderNodeTexCoord")
+        tc.name = "atmos_dome_tc"
+        sep = nodes.new("ShaderNodeSeparateXYZ")
+        sep.name = "atmos_dome_sep"
+        mr = nodes.new("ShaderNodeMapRange")
+        mr.name = "atmos_dome_map"
+        mr.clamp = True
+        mr.inputs["From Min"].default_value = -1.0
+        mr.inputs["From Max"].default_value = 1.0
+        mr.inputs["To Min"].default_value = 0.0
+        mr.inputs["To Max"].default_value = 1.0
+        ramp = nodes.new("ShaderNodeValToRGB")
+        ramp.name = "atmos_dome_ramp"
+        ramp.color_ramp.interpolation = "B_SPLINE"
+        elems = ramp.color_ramp.elements
+        elems[0].position = 0.0
+        elems[0].color = (wcol[0] * 0.34, wcol[1] * 0.36, wcol[2] * 0.40, 1.0)
+        elems[1].position = 0.88
+        elems[1].color = (min(1.0, wcol[0] * 1.15), min(1.0, wcol[1] * 1.15), min(1.0, wcol[2] * 1.16), 1.0)
+        mid = elems.new(0.50)
+        mid.color = (wcol[0] * 0.90, wcol[1] * 0.91, wcol[2] * 0.93, 1.0)
+        links.new(tc.outputs["Generated"], sep.inputs["Vector"])
+        links.new(sep.outputs["Z"], mr.inputs["Value"])
+        links.new(mr.outputs["Result"], ramp.inputs["Fac"])
+        links.new(ramp.outputs["Color"], bg.inputs["Color"])
+    except Exception as exc:
+        _LOG.debug("Procedural studio world dome unavailable, using flat world color: %s", exc)
+
+
 def configure_render_and_world(scene: bpy.types.Scene, style: dict[str, Any]) -> None:
     """Apply Cycles device, adaptive sampling, bounce caps, denoising, and world settings."""
     render_cfg = style.get("render", {})
@@ -1836,9 +1880,13 @@ def configure_render_and_world(scene: bpy.types.Scene, style: dict[str, Any]) ->
         wout = world.node_tree.nodes.get("World Output") or world.node_tree.nodes.new("ShaderNodeOutputWorld")
         world.node_tree.links.new(bg.outputs["Background"], wout.inputs["Surface"])
     if bg is not None:
-        wcol = world_cfg.get("color", [0.85, 0.85, 0.85, 1.0])
-        bg.inputs["Color"].default_value = tuple(float(c) for c in wcol)
-        bg.inputs["Strength"].default_value = float(world_cfg.get("strength", 0.6))
+        raw_wcol = world_cfg.get("color", [0.90, 0.92, 0.95, 1.0])
+        if len(raw_wcol) == 3:
+            wcol = (float(raw_wcol[0]), float(raw_wcol[1]), float(raw_wcol[2]), 1.0)
+        else:
+            wcol = (float(raw_wcol[0]), float(raw_wcol[1]), float(raw_wcol[2]), float(raw_wcol[3]))
+        _configure_world_dome(world.node_tree, bg, wcol, use_dome=(scene.render.engine == "CYCLES"))
+        bg.inputs["Strength"].default_value = float(world_cfg.get("strength", 0.38))
 
 
 def _create_configured_light(
@@ -3700,9 +3748,13 @@ def _update_scene_materials_in_place(scene: bpy.types.Scene, style: dict[str, An
     if scene.world is not None and scene.world.node_tree is not None:
         bg = scene.world.node_tree.nodes.get("Background")
         if bg is not None:
-            wcol = world_cfg.get("color", [0.85, 0.85, 0.85, 1.0])
-            bg.inputs["Color"].default_value = tuple(float(c) for c in wcol)
-            bg.inputs["Strength"].default_value = float(world_cfg.get("strength", 0.6))
+            raw_wcol = world_cfg.get("color", [0.90, 0.92, 0.95, 1.0])
+            if len(raw_wcol) == 3:
+                wcol = (float(raw_wcol[0]), float(raw_wcol[1]), float(raw_wcol[2]), 1.0)
+            else:
+                wcol = (float(raw_wcol[0]), float(raw_wcol[1]), float(raw_wcol[2]), float(raw_wcol[3]))
+            _configure_world_dome(scene.world.node_tree, bg, wcol, use_dome=(scene.render.engine == "CYCLES"))
+            bg.inputs["Strength"].default_value = float(world_cfg.get("strength", 0.38))
     return True
 
 
@@ -3748,11 +3800,17 @@ def run_preview_server() -> None:
             )
             if not reused_geom:
                 structure = json.loads(Path(cmd["structure"]).read_text(encoding="utf-8"))
+                raw_crop_z = cmd.get("crop_z")
+                parsed_crop_z = (
+                    (float(raw_crop_z[0]), float(raw_crop_z[1]))
+                    if isinstance(raw_crop_z, (list, tuple)) and len(raw_crop_z) == 2
+                    else _parse_crop_z(raw_crop_z)
+                )
                 cached_framing = build_scene(
                     structure=structure,
                     style=style,
                     view=view_arg,
-                    crop_z=_parse_crop_z(cmd.get("crop_z")),
+                    crop_z=parsed_crop_z,
                     resolution=res,
                     bonds_mode_override=cmd.get("bonds"),
                     reset_factory=first_build,

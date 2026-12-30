@@ -14,7 +14,6 @@ import weakref
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import (
-    QBrush,
     QColor,
     QContextMenuEvent,
     QFont,
@@ -369,6 +368,11 @@ def pil_to_qpixmap(pil_img: Any) -> QPixmap:
     return QPixmap.fromImage(qimg)
 
 
+def _depth_sort_indices(centers: np.ndarray, target: np.ndarray, back: np.ndarray) -> np.ndarray:
+    z_order = (np.asarray(centers, dtype=np.float64) - np.asarray(target, dtype=np.float64)) @ np.asarray(back, dtype=np.float64)
+    return np.argsort(z_order)
+
+
 def sort_translucent_by_depth(
     arr: np.ndarray,
     centers: np.ndarray,
@@ -378,8 +382,110 @@ def sort_translucent_by_depth(
     """Sort translucent instance/primitive rows back-to-front along view vector ``back``."""
     if len(arr) <= 1:
         return np.ascontiguousarray(arr, dtype=np.float32)
-    z_order = (np.asarray(centers, dtype=np.float64) - np.asarray(target, dtype=np.float64)) @ np.asarray(back, dtype=np.float64)
-    return np.ascontiguousarray(arr[np.argsort(z_order)], dtype=np.float32)
+    return np.ascontiguousarray(arr[_depth_sort_indices(centers, target, back)], dtype=np.float32)
+
+
+def _compute_sphere_bent_ao(
+    positions: np.ndarray,
+    radii: np.ndarray,
+    max_atoms: int = 4000,
+) -> np.ndarray:
+    """Fast analytical neighbor bent-normal & sky-visibility AO, shape ``(N, 4)`` float32.
+
+    Columns 0-2 hold the unit open-sky direction in world space (zero when isotropic); column 3
+    holds sky visibility in ``[0.36, 1.0]``. Single/isolated atoms and clouds above ``max_atoms``
+    return ``(0, 0, 0, 1)``.
+    """
+    pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
+    n = len(pos)
+    out = np.zeros((n, 4), dtype=np.float32)
+    out[:, 3] = 1.0
+    if n <= 1 or n > max_atoms:
+        return out
+    rad = np.asarray(radii, dtype=np.float64).reshape(-1)
+    if len(rad) != n:
+        rad = np.full(n, 1.0, dtype=np.float64)
+    if not (np.all(np.isfinite(pos)) and np.all(np.isfinite(rad))):
+        return out
+    med_r = float(np.median(rad)) if n > 0 else 1.0
+    cutoff = float(np.clip(3.2 * med_r, 2.8, 5.5))
+    inv_cut = 1.0 / cutoff
+
+    i_idx: np.ndarray
+    j_idx: np.ndarray
+    try:
+        from scipy.spatial import cKDTree
+    except ImportError:
+        cKDTree = None
+    if cKDTree is not None:
+        pairs = cKDTree(pos).query_pairs(r=cutoff, output_type="ndarray")
+        if len(pairs) == 0:
+            return out
+        i_idx = np.concatenate((pairs[:, 0], pairs[:, 1]))
+        j_idx = np.concatenate((pairs[:, 1], pairs[:, 0]))
+    else:
+        # Spatial cell-hash fallback (no scipy dependency required)
+        p_min = np.min(pos, axis=0)
+        cell_coords = np.floor((pos - p_min) * inv_cut).astype(np.int64)
+        buckets: dict[tuple[int, int, int], list[int]] = {}
+        for k in range(n):
+            key = (int(cell_coords[k, 0]), int(cell_coords[k, 1]), int(cell_coords[k, 2]))
+            buckets.setdefault(key, []).append(k)
+        ii_list: list[int] = []
+        jj_list: list[int] = []
+        cut2 = cutoff * cutoff
+        for (gx, gy, gz), bucket in buckets.items():
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for dz in (-1, 0, 1):
+                        nbr = buckets.get((gx + dx, gy + dy, gz + dz))
+                        if not nbr:
+                            continue
+                        for a in bucket:
+                            pa = pos[a]
+                            for b in nbr:
+                                if b == a:
+                                    continue
+                                dvec = pos[b] - pa
+                                if float(dvec[0] * dvec[0] + dvec[1] * dvec[1] + dvec[2] * dvec[2]) <= cut2:
+                                    ii_list.append(a)
+                                    jj_list.append(b)
+        if not ii_list:
+            return out
+        i_idx = np.asarray(ii_list, dtype=np.int64)
+        j_idx = np.asarray(jj_list, dtype=np.int64)
+
+    diff = pos[j_idx] - pos[i_idx]
+    dist = np.linalg.norm(diff, axis=1)
+    valid = dist > 1e-4
+    if not np.any(valid):
+        return out
+    i_idx = i_idx[valid]
+    j_idx = j_idx[valid]
+    diff = diff[valid]
+    dist = dist[valid]
+
+    t = np.clip(dist * inv_cut, 0.0, 1.0)
+    falloff = (1.0 - t) * (1.0 - t)
+    rj = rad[j_idx]
+    w_ij = np.clip((rj / dist) ** 2 * 0.45, 0.0, 0.55) * falloff
+    dir_ij = diff / dist[:, None]
+
+    occ = np.zeros(n, dtype=np.float64)
+    block = np.zeros((n, 3), dtype=np.float64)
+    np.add.at(occ, i_idx, w_ij)
+    np.add.at(block, i_idx, dir_ij * w_ij[:, None])
+
+    sky_vis = np.clip(np.exp(-0.55 * occ), 0.36, 1.0)
+    open_dir = -block
+    open_len = np.linalg.norm(open_dir, axis=1)
+    nz_mask = open_len > 1e-4
+    bent = np.zeros((n, 3), dtype=np.float64)
+    bent[nz_mask] = open_dir[nz_mask] / open_len[nz_mask, None]
+
+    out[:, 0:3] = bent.astype(np.float32)
+    out[:, 3] = sky_vis.astype(np.float32)
+    return out
 
 
 _SPHERE_VERT = """
@@ -390,6 +496,7 @@ layout(location = 2) in vec4 iColorAlpha;
 layout(location = 3) in vec4 iMatParams; // x=metallic, y=roughness, z=selected, w=outlineHint
 layout(location = 4) in vec4 iFinish;    // x=coat_weight, y=coat_roughness, z=subsurface_weight, w=ao_factor
 layout(location = 5) in float iShaderMode; // finishes.SHADER_MODES id (0 = standard)
+layout(location = 6) in vec4 iBentAo;    // xyz=unit open-sky dir (world), w=sky_vis [0.36..1.0]
 
 uniform vec3 uTarget;
 uniform vec3 uCamRight;
@@ -409,6 +516,7 @@ out vec4 vColorAlpha;
 out vec4 vMatParams;
 out vec4 vFinish;
 flat out int vShaderMode;
+out vec4 vBentAo;
 out float vNdcZCenter;
 out float vNdcZRadius;
 out float vDiamPx;
@@ -453,6 +561,7 @@ void main() {
             vColorAlpha = iColorAlpha;
             vMatParams = iMatParams;
             vFinish = iFinish;
+            vBentAo = iBentAo;
             vNdcZCenter = 1.0;
             vNdcZRadius = 0.0;
             vDiamPx = 0.0;
@@ -487,6 +596,7 @@ void main() {
         vColorAlpha = iColorAlpha;
         vMatParams = iMatParams;
         vFinish = iFinish;
+        vBentAo = iBentAo;
         vNdcZCenter = ndcZ;
         vNdcZRadius = ndcZRad;
         vWorldCenter = iCenter;
@@ -509,6 +619,7 @@ void main() {
     vColorAlpha = iColorAlpha;
     vMatParams = iMatParams;
     vFinish = iFinish;
+    vBentAo = iBentAo;
     vNdcZCenter = ndcZ;
     vNdcZRadius = ndcZRad;
     vDiamPx = 2.0 * rPx;
@@ -527,6 +638,7 @@ in vec4 vColorAlpha;
 in vec4 vMatParams;
 in vec4 vFinish;
 flat in int vShaderMode;
+in vec4 vBentAo;
 in float vNdcZCenter;
 in float vNdcZRadius;
 in float vDiamPx;
@@ -735,10 +847,19 @@ void main() {
     float coatHaze = coatW * (fCoat - 0.04) * 0.9;
     lit += envCol * baseRim + vec3(0.70, 0.74, 0.80) * coatHaze;
 
+    vec3 Nw = normalize(uCamRight * N.x + uCamUp * N.y + uCamBack * N.z);
+    float bentLen = length(vBentAo.xyz);
+    float dirOpen = (bentLen > 0.01) ? (0.76 + 0.24 * clamp(dot(Nw, vBentAo.xyz / bentLen), -0.6, 1.0)) : 1.0;
+    float neighAo = mix(1.0, clamp(vBentAo.w * dirOpen, 0.34, 1.0), 0.78);
+    // Soft camera-space studio rim light for crisp metallic/dielectric edge separation
+    vec3 L_rim = normalize(vec3(0.45, 0.55, -0.65));
+    float rimDot = max(dot(N, L_rim), 0.0);
+    float fresnelRim = edge * edge * edge * (0.28 + 0.42 * metallic) * (1.0 - flatMask);
+    lit += mix(vec3(0.92, 0.95, 1.0), baseCol, metallic * 0.55) * (fresnelRim * (0.35 + 0.65 * rimDot));
+
     // Procedural finish modes (finishes.SHADER_MODES); Nw keeps grain fixed to the sphere.
     int shaderMode = vShaderMode;
     float facing = clamp(nz, 1e-4, 1.0);
-    vec3 Nw = normalize(uCamRight * N.x + uCamUp * N.y + uCamBack * N.z);
     if (shaderMode == 1) {
         // Clay: value-noise speckle on albedo and diffuse, deep crevice occlusion.
         float g = _vnoise(Nw * 9.0) * 0.65 + _vnoise(Nw * 23.0) * 0.35;
@@ -780,6 +901,9 @@ void main() {
         lit = tint * ((0.18 * contactAo + 0.30 * diffKey + 0.10 * diffFill) * hemiAo)
             + mix(vec3(1.0), tint, 0.78) * (aniso * 0.95 + specFill) + vec3(coatSpec) + envCol * baseRim;
     }
+    // Apply analytical neighbor AO across standard and procedural finishes (isolated atoms -> neighAo = 1.0)
+    float aoStrength = (shaderMode == 4) ? 0.55 : (1.0 - flatMask * 0.85);
+    lit *= mix(1.0, neighAo, aoStrength);
 
     if (uNumLights > 0) {
         vec3 worldN = Nw;
@@ -820,7 +944,7 @@ void main() {
         : clamp(vNdcZCenter - nz * vNdcZRadius, -0.999, 0.999);
     float fragD = 0.5 * zNdc + 0.5;
     gl_FragDepth = fragD;
-    vec3 finalCol = clamp(lit, 0.0, 1.0);
+    vec3 finalCol = clamp(lit / (1.0 + max(vec3(0.0), lit - 0.85) * 0.45), 0.0, 1.0);
     if (uFogStrength > 0.001) {
         float zCamFog = (uIsPersp > 0.5) ? zcHit : dot(vWorldCenter - uTarget, uCamBack);
         float fogT = clamp((-zCamFog + uFogRadius) / max(1.0, 2.0 * uFogRadius), 0.0, 1.0) * uFogStrength;
@@ -1138,7 +1262,8 @@ void main() {
         vec3 H_key = normalize(L_key + V);
         float spec = pow(max(0.0, dot(N, H_key)), 24.0) * 0.38;
         vec3 baseCol = (sAlong < vSplitT) ? vColorA.rgb : vColorB;
-        vec3 col = baseCol * shade + vec3(spec);
+        float bEdge = 1.0 - nv;
+        vec3 col = baseCol * shade + vec3(spec) + vec3(0.88, 0.93, 1.0) * (bEdge * bEdge * bEdge * 0.14);
 
         vec3 Pcam = tHit * D;
         if (uNumLights > 0) {
@@ -1150,7 +1275,7 @@ void main() {
                 col += uLightCol[li] * (baseCol * att * 0.85 * (0.45 + 0.55 * nv));
             }
         }
-        col = clamp(col, 0.0, 1.0);
+        col = clamp(col / (1.0 + max(vec3(0.0), col - 0.85) * 0.45), 0.0, 1.0);
 
         float zcHit = dot(uCamPos - uTarget, uCamBack) - Pcam.z;
         float zNdc = clamp(-zcHit / max(1.0, uZHalfRange), -0.999, 0.999);
@@ -1173,7 +1298,8 @@ void main() {
     float a_aa = max(0.002, fwidth(across));
     float aa = 1.0 - smoothstep(1.0 - a_aa, 1.0, abs(across));
     vec3 baseCol = (vAlongAcross.x < vSplitT) ? vColorA.rgb : vColorB;
-    vec3 col = baseCol * shade + vec3(spec);
+    float bEdgeO = 1.0 - nz;
+    vec3 col = baseCol * shade + vec3(spec) + vec3(0.88, 0.93, 1.0) * (bEdgeO * bEdgeO * bEdgeO * 0.14);
 
     if (uNumLights > 0) {
         vec3 worldP = mix(vWorldStart, vWorldEnd, vAlongAcross.x);
@@ -1184,7 +1310,7 @@ void main() {
             col += uLightCol[li] * (baseCol * att * 0.85 * (0.45 + 0.55 * nz));
         }
     }
-    col = clamp(col, 0.0, 1.0);
+    col = clamp(col / (1.0 + max(vec3(0.0), col - 0.85) * 0.45), 0.0, 1.0);
 
     float zA = mix(vZStart, vZEnd, vAlongAcross.x);
     float zNdc = clamp(-zA / max(1.0, uZHalfRange) - nz * vRadiusNdcZ, -0.999, 0.999);
@@ -2729,13 +2855,9 @@ class _ViewportOverlay(QWidget):
         ch_f = float(ch)
         painter.save()
         try:
-            # 1. Dimmed outer passepartout matte + subtle diagonal drafting hatch strictly outside frame_rect
+            # 1. Subtle outer passepartout matte strictly outside frame_rect (zero distracting hatch)
             is_dark = bool(dark_bg and vp.backdrop_mode == "dark")
-            mask_col = QColor(4, 6, 9, 215) if is_dark else QColor(15, 20, 28, 140)
-            hatch_brush = QBrush(
-                QColor(175, 200, 220, 18) if is_dark else QColor(255, 255, 255, 18),
-                Qt.BrushStyle.BDiagPattern,
-            )
+            mask_col = QColor(4, 6, 9, 68) if is_dark else QColor(15, 20, 28, 34)
             strips = (
                 QRectF(0.0, 0.0, cw_f, max(0.0, fy0)),
                 QRectF(0.0, fy0 + fh, cw_f, max(0.0, ch_f - (fy0 + fh))),
@@ -2745,18 +2867,16 @@ class _ViewportOverlay(QWidget):
             for strip in strips:
                 if strip.width() > 0.5 and strip.height() > 0.5:
                     painter.fillRect(strip, mask_col)
-                    if not vp._interacting:
-                        painter.fillRect(strip, hatch_brush)
 
             # 2. Calm neutral viewfinder hairline + subtle L-corner crop marks strictly outside frame_rect
             outer_rect = QRectF(fx0 - 0.5, fy0 - 0.5, fw + 1.0, fh + 1.0)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            border_col = QColor(186, 202, 214, 96) if is_dark else QColor(51, 65, 85, 108)
+            border_col = QColor(186, 202, 214, 64) if is_dark else QColor(51, 65, 85, 64)
             painter.setPen(QPen(border_col, 1.0))
             painter.drawRect(outer_rect)
 
-            tick = max(8.0, min(14.0, min(fw, fh) * 0.035)) * max(0.85, min(1.25, sc))
-            tick_col = QColor(124, 198, 192, 165) if is_dark else QColor(45, 114, 111, 185)
+            tick = max(8.0, min(10.0, min(fw, fh) * 0.032)) * max(0.85, min(1.25, sc))
+            tick_col = QColor(124, 198, 192, 135) if is_dark else QColor(45, 114, 111, 135)
             painter.setPen(QPen(tick_col, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap))
             x0, y0 = outer_rect.left(), outer_rect.top()
             x1, y1 = outer_rect.right(), outer_rect.bottom()
@@ -3542,9 +3662,16 @@ class AtomicGLViewport(QOpenGLWidget):
         self._vao_sphere: int = 0
         self._vbo_sphere: int = 0
         self._vbo_sphere_cap: int = 0
+        self._vbo_sphere_ao: int = 0
+        self._vbo_sphere_ao_cap: int = 0
         self._vao_sphere_trans: int = 0
         self._vbo_sphere_trans: int = 0
         self._vbo_sphere_trans_cap: int = 0
+        self._vbo_sphere_trans_ao: int = 0
+        self._vbo_sphere_trans_ao_cap: int = 0
+        self._sphere_ao_cache_key: bytes | None = None
+        self._sphere_ao_cache_arr: np.ndarray | None = None
+        self._trans_sphere_ao_arr: np.ndarray | None = None
         self._vao_bond: int = 0
         self._vbo_bond: int = 0
         self._vbo_bond_cap: int = 0
@@ -4357,17 +4484,33 @@ class AtomicGLViewport(QOpenGLWidget):
         if self.scene is None:
             self._fallback_pixmap = None
             return
+        prev_mask = bool(getattr(self.scene, "show_output_mask", False))
         try:
+            self.scene.show_output_mask = False
+            cw = max(64, int(self.width()))
+            ch = max(64, int(self.height()))
             img = self.scene.render_image(
-                max(64, self.width()),
-                max(64, self.height()),
+                cw,
+                ch,
                 self.res_w,
                 self.res_h,
                 interactive=self._interacting,
+                include_overlays=False,
             )
+            iw, ih = max(1, img.width), max(1, img.height)
+            pad = min(14.0, min(iw, ih) * 0.12)
+            scale = max(1e-4, min((iw - pad) / max(1, self.res_w), (ih - pad) / max(1, self.res_h)))
+            fw_i = max(4, int(round(self.res_w * scale)))
+            fh_i = max(4, int(round(self.res_h * scale)))
+            fx0 = max(0, int(round((iw - fw_i) * 0.5)))
+            fy0 = max(0, int(round((ih - fh_i) * 0.5)))
+            if iw >= fx0 + fw_i and ih >= fy0 + fh_i:
+                img = img.crop((fx0, fy0, fx0 + fw_i, fy0 + fh_i))
             self._fallback_pixmap = pil_to_qpixmap(img)
         except Exception:
             self._fallback_pixmap = None
+        finally:
+            self.scene.show_output_mask = prev_mask
 
     def _uloc(self, prog: int, name: str) -> int:
         key = (int(prog), name)
@@ -4436,21 +4579,31 @@ class AtomicGLViewport(QOpenGLWidget):
             sphere_attribs = ((0, 3, 0), (1, 1, 3 * 4), (2, 4, 4 * 4), (3, 4, 8 * 4), (4, 4, 12 * 4), (5, 1, 16 * 4))
             self._vao_sphere = int(gl.glGenVertexArrays(1))
             self._vbo_sphere = int(gl.glGenBuffers(1))
+            self._vbo_sphere_ao = int(gl.glGenBuffers(1))
             gl.glBindVertexArray(self._vao_sphere)
             gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere)
             for loc, cnt, off in sphere_attribs:
                 gl.glEnableVertexAttribArray(loc)
                 gl.glVertexAttribPointer(loc, cnt, gl.GL_FLOAT, gl.GL_FALSE, stride_s, ctypes.c_void_p(off))
                 gl.glVertexAttribDivisor(loc, 1)
+            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_ao)
+            gl.glEnableVertexAttribArray(6)
+            gl.glVertexAttribPointer(6, 4, gl.GL_FLOAT, gl.GL_FALSE, 4 * 4, ctypes.c_void_p(0))
+            gl.glVertexAttribDivisor(6, 1)
 
             self._vao_sphere_trans = int(gl.glGenVertexArrays(1))
             self._vbo_sphere_trans = int(gl.glGenBuffers(1))
+            self._vbo_sphere_trans_ao = int(gl.glGenBuffers(1))
             gl.glBindVertexArray(self._vao_sphere_trans)
             gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans)
             for loc, cnt, off in sphere_attribs:
                 gl.glEnableVertexAttribArray(loc)
                 gl.glVertexAttribPointer(loc, cnt, gl.GL_FLOAT, gl.GL_FALSE, stride_s, ctypes.c_void_p(off))
                 gl.glVertexAttribDivisor(loc, 1)
+            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans_ao)
+            gl.glEnableVertexAttribArray(6)
+            gl.glVertexAttribPointer(6, 4, gl.GL_FLOAT, gl.GL_FALSE, 4 * 4, ctypes.c_void_p(0))
+            gl.glVertexAttribDivisor(6, 1)
 
             stride_b = 15 * 4
             self._vao_bond = int(gl.glGenVertexArrays(1))
@@ -4645,7 +4798,9 @@ class AtomicGLViewport(QOpenGLWidget):
             self._n_glows = 0
             self._n_lights = 0
             self._vbo_sphere_cap = 0
+            self._vbo_sphere_ao_cap = 0
             self._vbo_sphere_trans_cap = 0
+            self._vbo_sphere_trans_ao_cap = 0
             self._vbo_bond_cap = 0
             self._vbo_bond_trans_cap = 0
             self._vbo_vec_shaft_cap = 0
@@ -4716,29 +4871,53 @@ class AtomicGLViewport(QOpenGLWidget):
         # 1. Atom instances (partitioned into opaque + depth-sorted translucent)
         if dirty_atoms:
             self._trans_sphere_arr = None
+            self._trans_sphere_ao_arr = None
             if scene.show_atoms and len(scene.positions) > 0:
                 arr = pack_sphere_instances(scene, self.material_finish)
-                arr = arr[arr[:, 7] > 0.005]
+                import hashlib
+
+                pos_arr = np.ascontiguousarray(scene.positions, dtype=np.float64)
+                rad_arr = np.ascontiguousarray(scene.radii, dtype=np.float64)
+                ao_h = hashlib.blake2b(digest_size=12)
+                ao_h.update(pos_arr.tobytes())
+                ao_h.update(rad_arr.tobytes())
+                ao_key = ao_h.digest()
+                if self._sphere_ao_cache_key != ao_key or self._sphere_ao_cache_arr is None:
+                    self._sphere_ao_cache_arr = _compute_sphere_bent_ao(pos_arr, rad_arr)
+                    self._sphere_ao_cache_key = ao_key
+                ao_all = self._sphere_ao_cache_arr
+                vis_mask = arr[:, 7] > 0.005
+                arr = arr[vis_mask]
+                ao_vis = ao_all[vis_mask]
                 trans_mask = arr[:, 7] < 0.99
                 opaque_arr = arr[~trans_mask]
+                opaque_ao = np.ascontiguousarray(ao_vis[~trans_mask], dtype=np.float32)
                 self._n_atoms = self._upload_vbo(self._vbo_sphere, "_vbo_sphere_cap", opaque_arr, gl.GL_DYNAMIC_DRAW)
+                if len(opaque_ao) > 0:
+                    self._upload_vbo(self._vbo_sphere_ao, "_vbo_sphere_ao_cap", opaque_ao, gl.GL_DYNAMIC_DRAW)
 
                 trans_arr = arr[trans_mask]
+                trans_ao = np.ascontiguousarray(ao_vis[trans_mask], dtype=np.float32)
                 if len(trans_arr) > 0:
                     self._trans_sphere_arr = np.ascontiguousarray(trans_arr, dtype=np.float32)
+                    self._trans_sphere_ao_arr = trans_ao
                     if self._wboit_supported:
                         trans_upload = self._trans_sphere_arr
+                        trans_ao_upload = self._trans_sphere_ao_arr
                     else:
-                        trans_upload = sort_translucent_by_depth(
-                            self._trans_sphere_arr,
-                            self._trans_sphere_arr[:, 0:3],
-                            scene.target,
-                            back,
-                        )
+                        z_ord = _depth_sort_indices(self._trans_sphere_arr[:, 0:3], scene.target, back)
+                        trans_upload = np.ascontiguousarray(self._trans_sphere_arr[z_ord], dtype=np.float32)
+                        trans_ao_upload = np.ascontiguousarray(self._trans_sphere_ao_arr[z_ord], dtype=np.float32)
                     self._n_atoms_trans = self._upload_vbo(
                         self._vbo_sphere_trans,
                         "_vbo_sphere_trans_cap",
                         trans_upload,
+                        gl.GL_DYNAMIC_DRAW,
+                    )
+                    self._upload_vbo(
+                        self._vbo_sphere_trans_ao,
+                        "_vbo_sphere_trans_ao_cap",
+                        trans_ao_upload,
                         gl.GL_DYNAMIC_DRAW,
                     )
                 else:
@@ -5350,9 +5529,14 @@ class AtomicGLViewport(QOpenGLWidget):
             )
             if not cam_unchanged:
                 if has_atoms_t:
-                    s_sorted = sort_translucent_by_depth(self._trans_sphere_arr, self._trans_sphere_arr[:, 0:3], target, back)
+                    z_ord = _depth_sort_indices(self._trans_sphere_arr[:, 0:3], target, back)
+                    s_sorted = np.ascontiguousarray(self._trans_sphere_arr[z_ord], dtype=np.float32)
                     gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans)
                     gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, s_sorted.nbytes, s_sorted)
+                    if self._trans_sphere_ao_arr is not None and len(self._trans_sphere_ao_arr) == len(self._trans_sphere_arr):
+                        ao_sorted = np.ascontiguousarray(self._trans_sphere_ao_arr[z_ord], dtype=np.float32)
+                        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans_ao)
+                        gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, ao_sorted.nbytes, ao_sorted)
                     bound_vbo = True
                 if has_poly_t:
                     p_sorted = np.ascontiguousarray(
@@ -5671,9 +5855,14 @@ class AtomicGLViewport(QOpenGLWidget):
             return
         target = self.scene.target
         if self._n_atoms_trans > 1 and self._trans_sphere_arr is not None:
-            s_sorted = sort_translucent_by_depth(self._trans_sphere_arr, self._trans_sphere_arr[:, 0:3], target, back)
+            z_ord = _depth_sort_indices(self._trans_sphere_arr[:, 0:3], target, back)
+            s_sorted = np.ascontiguousarray(self._trans_sphere_arr[z_ord], dtype=np.float32)
             gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans)
             gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, s_sorted.nbytes, s_sorted)
+            if self._trans_sphere_ao_arr is not None and len(self._trans_sphere_ao_arr) == len(self._trans_sphere_arr):
+                ao_sorted = np.ascontiguousarray(self._trans_sphere_ao_arr[z_ord], dtype=np.float32)
+                gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_sphere_trans_ao)
+                gl.glBufferSubData(gl.GL_ARRAY_BUFFER, 0, ao_sorted.nbytes, ao_sorted)
         if self._n_bonds_trans > 1 and self._trans_bond_arr is not None and self._trans_bond_mids is not None:
             b_sorted = sort_translucent_by_depth(self._trans_bond_arr, self._trans_bond_mids, target, back)
             gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._vbo_bond_trans)
@@ -6470,7 +6659,16 @@ class AtomicGLViewport(QOpenGLWidget):
                 if include_overlays:
                     self._overlay.paint_onto(painter, cw, ch, include_active_pixmap=True, for_export=True)
                 elif self._fallback_pixmap is not None and not self._fallback_pixmap.isNull():
-                    painter.drawPixmap(0, 0, self._fallback_pixmap)
+                    rect = self.frame_rect()
+                    if rect is not None:
+                        fx0, fy0, fw, fh = rect
+                        painter.drawPixmap(
+                            QRectF(fx0, fy0, fw, fh),
+                            self._fallback_pixmap,
+                            QRectF(0, 0, self._fallback_pixmap.width(), self._fallback_pixmap.height()),
+                        )
+                    else:
+                        painter.drawPixmap(0, 0, self._fallback_pixmap)
             finally:
                 painter.end()
             out = Image.frombytes("RGBA", (qimg.width(), qimg.height()), bytes(qimg.constBits()), "raw", "RGBA")
@@ -6935,10 +7133,10 @@ class AtomicGLViewport(QOpenGLWidget):
                 self._vao_sphere, self._vao_sphere_trans, self._vao_bond, self._vao_bond_trans,
                 self._vao_vec_shaft, self._vao_vec_cone, self._vao_poly_cyl, self._vao_cell_cyl,
                 self._vao_lines, self._vao_poly, self._vao_iso, self._vao_bg, self._vao_glow,
-                self._vbo_sphere, self._vbo_sphere_trans, self._vbo_bond, self._vbo_bond_trans,
+                self._vbo_sphere, self._vbo_sphere_ao, self._vbo_sphere_trans, self._vbo_sphere_trans_ao, self._vbo_bond, self._vbo_bond_trans,
                 self._vbo_unit_cyl, self._vbo_unit_cone, self._vbo_vec_shaft, self._vbo_vec_cone, self._vbo_poly_cyl, self._vbo_cell_cyl,
                 self._vbo_lines, self._vbo_poly, self._vbo_iso, self._ebo_iso, self._vbo_glow,
-                self._vbo_sphere_cap, self._vbo_sphere_trans_cap,
+                self._vbo_sphere_cap, self._vbo_sphere_ao_cap, self._vbo_sphere_trans_cap, self._vbo_sphere_trans_ao_cap,
                 self._vbo_bond_cap, self._vbo_bond_trans_cap,
                 self._vbo_vec_shaft_cap, self._vbo_vec_cone_cap, self._vbo_poly_cyl_cap, self._vbo_cell_cyl_cap,
                 self._vbo_lines_cap, self._vbo_poly_cap, self._vbo_iso_cap, self._ebo_iso_cap, self._vbo_glow_cap,
@@ -6962,7 +7160,7 @@ class AtomicGLViewport(QOpenGLWidget):
             ]
             vbos = [
                 v for v in (
-                    self._vbo_sphere, self._vbo_sphere_trans, self._vbo_bond, self._vbo_bond_trans,
+                    self._vbo_sphere, self._vbo_sphere_ao, self._vbo_sphere_trans, self._vbo_sphere_trans_ao, self._vbo_bond, self._vbo_bond_trans,
                     self._vbo_unit_cyl, self._vbo_unit_cone, self._vbo_vec_shaft, self._vbo_vec_cone, self._vbo_poly_cyl, self._vbo_cell_cyl,
                     self._vbo_lines, self._vbo_poly, self._vbo_iso, self._ebo_iso, self._vbo_glow,
                 ) if v
@@ -7026,11 +7224,14 @@ class AtomicGLViewport(QOpenGLWidget):
             self._vao_sphere = self._vao_sphere_trans = self._vao_bond = self._vao_bond_trans = 0
             self._vao_vec_shaft = self._vao_vec_cone = self._vao_poly_cyl = self._vao_cell_cyl = 0
             self._vao_lines = self._vao_poly = self._vao_iso = self._vao_bg = self._vao_glow = 0
-            self._vbo_sphere = self._vbo_sphere_trans = self._vbo_bond = self._vbo_bond_trans = 0
+            self._vbo_sphere = self._vbo_sphere_ao = self._vbo_sphere_trans = self._vbo_sphere_trans_ao = self._vbo_bond = self._vbo_bond_trans = 0
             self._vbo_unit_cyl = self._vbo_unit_cone = self._vbo_vec_shaft = self._vbo_vec_cone = self._vbo_poly_cyl = self._vbo_cell_cyl = 0
             self._n_unit_cyl_verts = self._n_unit_cone_verts = 0
             self._n_vec_shafts = self._n_vec_cones = self._n_poly_cyls = self._n_cell_cyls = 0
-            self._vbo_sphere_cap = self._vbo_sphere_trans_cap = 0
+            self._vbo_sphere_cap = self._vbo_sphere_ao_cap = self._vbo_sphere_trans_cap = self._vbo_sphere_trans_ao_cap = 0
+            self._sphere_ao_cache_key = None
+            self._sphere_ao_cache_arr = None
+            self._trans_sphere_ao_arr = None
             self._vbo_bond_cap = self._vbo_bond_trans_cap = 0
             self._vbo_vec_shaft_cap = self._vbo_vec_cone_cap = self._vbo_poly_cyl_cap = self._vbo_cell_cyl_cap = 0
             self._vbo_lines = self._vbo_poly = self._vbo_iso = self._ebo_iso = self._vbo_glow = 0

@@ -249,10 +249,10 @@ QA_SHOWCASE_ENTRIES: tuple[QaShowcaseEntry, ...] = (
     ),
     QaShowcaseEntry(
         key="14_mol_builder_mace",
-        title="14 · CH3OH / Cu(111) 분자 빌더 · Smart Cap H · MACE 완화",
+        title="14 · CH3OH / Cu(111) 분자 빌더 · Cap H · MACE 완화",
         category="Slice 2C · Molecular Builder",
         rel_path="01_adsorbate_spotlight_CH3OH_Cu111.vasp",
-        summary="Cu(111) 위 메탄올 흡착 구조. 조각/전해질 흡착, Smart Cap H(금속 결합 원자 자동 제외), SMILES→3D, Declash/MACE 완화 테스트.",
+        summary="Cu(111) 위 메탄올 흡착 구조. 조각/전해질 흡착, Cap H(금속 결합 원자 자동 제외), SMILES→3D, Declash/MACE 완화 테스트.",
         steps=(
             "Molecular Builder 모듈에서 카테고리(Electrolytes/Catalysis)로 CO, EC, PF6 등을 검색해 Adsorb(top/bridge/hollow) 또는 New Tab을 테스트하세요.",
             "CH3OH의 O 원자를 선택해 Cap H (Preview) 시 금속-결합 O가 안전하게 제외되는지 확인하고, SMILES(예: CCO) → 3D 삽입도 테스트하세요.",

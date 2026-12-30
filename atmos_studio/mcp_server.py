@@ -62,7 +62,7 @@ _LOG = logging.getLogger(__name__)
 MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "atmos_look",
-        "description": "2x2 physics-annotated contact sheet PNG + PBC diagnostics JSON.",
+        "description": "2x2 sheet + PBC JSON.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -83,7 +83,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "atmos_inspect",
-        "description": "Structure formula, cell, PBC diagnostics, semantic CN/defect query & Research Profile JSON.",
+        "description": "Formula/cell/PBC/query/profile JSON.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -102,7 +102,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "atmos_patch",
-        "description": "1-line style/view/atom/project patch with v1.0 validation & fuzzy hints.",
+        "description": "Patch style/view/project.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -126,7 +126,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "atmos_compose",
-        "description": "Locked-camera multi-panel or top+side journal figure PNG/PDF composer.",
+        "description": "Multi-panel/top+side figure.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -135,6 +135,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "n_panels": {"type": "integer", "default": 4, "minimum": 1, "maximum": 12},
                 "grid": {"type": "string", "default": "auto"},
                 "view": {"type": "string", "default": "iso"},
+                "style": {"type": "string"},
+                "engine": {"type": "string", "enum": ["fast", "cycles"], "default": "fast"},
+                "samples": {"type": "integer", "minimum": 1, "maximum": 512},
                 "dark": {"type": "boolean", "default": False},
                 "filter_ok": {"type": "boolean", "default": True},
                 "top_side": {"type": "boolean", "default": False},
@@ -146,7 +149,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "atmos_render",
-        "description": "Headless Blender Cycles PNG with OpenGL<->Cycles parity.",
+        "description": "Blender Cycles PNG.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -155,8 +158,20 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "style": {"type": "string"},
                 "view": {"type": "string"},
                 "atom_style": {"type": "string", "enum": ["vdw", "ball-and-stick", "licorice"]},
+                "finish": {"type": "string"},
+                "palette": {"type": "string"},
                 "bonds": {"type": "string", "enum": ["table", "auto", "none"]},
                 "polyhedra": {"type": "string", "enum": ["style", "auto", "none"]},
+                "crop_z": {"type": "string"},
+                "no_cell": {"type": "boolean"},
+                "legend": {"type": "boolean"},
+                "zoom": {"type": "number"},
+                "orbit": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "vectors": {"type": "string"},
+                "isosurface": {"type": "string"},
+                "isovalue": {"type": "number"},
+                "atom_color": {"type": "array", "items": {"type": "string"}},
+                "atom_material": {"type": "array", "items": {"type": "string"}},
                 "measure": {"type": "array", "items": {"type": "string"}},
                 "tilt": {"type": "array", "items": {"type": "string"}},
                 "dof_blur": {"type": "number"},
@@ -173,7 +188,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "atmos_validate",
-        "description": "Validate .style.json, .view.json or .atmos.json files.",
+        "description": "Validate style/view/project.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -186,7 +201,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "atmos_edit",
-        "description": "Apply L1/builder/pack/relax ops to structure or .atmos.json.",
+        "description": "Apply edit/pack/relax ops.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -201,7 +216,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "atmos_analyze",
-        "description": "Run CN, RDF, a-CNA, MSD, displacement, NEB, geometry or work-function analysis.",
+        "description": "Run structure analysis.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -811,8 +826,13 @@ class _WarmMcpCyclesWorker:
         style: str | None = None,
         view: str | None = None,
         atom_style: str | None = None,
+        finish: str | None = None,
+        palette: str | None = None,
         bonds: str | None = None,
         polyhedra: str | None = None,
+        crop_z: str | None = None,
+        no_cell: bool = False,
+        legend: bool = False,
         background: str | None = None,
         resolution: list[int] | tuple[int, int] | None = None,
         samples: int | None = None,
@@ -820,9 +840,10 @@ class _WarmMcpCyclesWorker:
         import argparse
         from atmos_studio.cli import _postprocess_rendered_png, find_blender_executable, resolve_style_path
         from atmos_studio.convert import attach_volumetric_isosurface_to_payload, convert_file
+        from atmos_studio.core.composer import _auto_slab_crop_z
         from atmos_studio.core.isosurface import is_volumetric_file
         from atmos_studio.core.schema import upgrade_legacy_dict, validate_style_dict
-        from atmos_studio.finishes import DEFAULT_FINISH, apply_finish_to_material_dict, normalize_finish_key
+        from atmos_studio.finishes import DEFAULT_FINISH, FINISH_KEYS, apply_finish_to_material_dict, normalize_finish_key
 
         blender_exe = find_blender_executable()
         raw_style = style or "default"
@@ -841,6 +862,26 @@ class _WarmMcpCyclesWorker:
             )
             if fin_key != DEFAULT_FINISH:
                 style_dict["material"] = apply_finish_to_material_dict(style_dict.get("material"), fin_key)
+
+        if finish:
+            fin_key = normalize_finish_key(finish)
+            if not fin_key:
+                hint = format_fuzzy_hint(str(finish), list(FINISH_KEYS))
+                raise ValueError(f"Unknown finish {finish!r} (allowed: {list(FINISH_KEYS)}){hint}")
+            if fin_key != DEFAULT_FINISH:
+                style_dict["material"] = apply_finish_to_material_dict(style_dict.get("material"), fin_key)
+        if palette:
+            pal_norm = str(palette).strip().lower()
+            allowed_pal = ("jmol", "okabe_ito", "tol_muted")
+            if pal_norm not in allowed_pal:
+                hint = format_fuzzy_hint(pal_norm, list(allowed_pal))
+                raise ValueError(f"Invalid 'palette': {palette!r} (allowed: {list(allowed_pal)}){hint}")
+            elems_cfg = style_dict.setdefault("elements", {})
+            elems_cfg["color_palette"] = pal_norm
+            elems_cfg.pop("colors", None)
+            elems_cfg.pop("site_colors", None)
+        if legend:
+            style_dict.setdefault("overlays", {})["legend"] = True
         eff_bonds = bonds
         eff_radius_scale = 1.0
         if atom_style == "vdw":
@@ -882,6 +923,16 @@ class _WarmMcpCyclesWorker:
             else:
                 struct_json = td / "structure.json"
                 payload_dict = convert_file(in_path, struct_json)
+
+            from atmos_studio.cli import _parse_crop_z_opt
+
+            eff_crop_z: tuple[float, float] | None = None
+            raw_cz = str(crop_z or "").strip().lower()
+            if raw_cz and raw_cz != "none":
+                if raw_cz == "auto":
+                    eff_crop_z = _auto_slab_crop_z(payload_dict) or (2.0, 4.0)
+                else:
+                    eff_crop_z = _parse_crop_z_opt(raw_cz)
 
             iso_style_block = style_dict.get("isosurfaces")
             if iso_style_block is not None:
@@ -945,6 +996,10 @@ class _WarmMcpCyclesWorker:
                 "radius_scale": eff_radius_scale,
                 "polyhedra": polyhedra,
                 "atom_style": atom_style,
+                "finish": finish,
+                "palette": palette,
+                "crop_z": list(eff_crop_z) if eff_crop_z is not None else None,
+                "no_cell": bool(no_cell),
                 "style_geom": style_geom,
                 "material_structural": {
                     "finish": mat_cfg.get("finish"),
@@ -959,6 +1014,7 @@ class _WarmMcpCyclesWorker:
                 "style": style_dict,
                 "samples": eff_samples,
                 "background": background,
+                "legend": bool(legend),
                 "view": str(view or "iso"),
                 "resolution": [rw, rh],
             }
@@ -985,7 +1041,8 @@ class _WarmMcpCyclesWorker:
                 "samples": eff_samples,
                 "bonds": eff_bonds,
                 "radius_scale": eff_radius_scale,
-                "no_cell": False,
+                "no_cell": bool(no_cell),
+                "crop_z": list(eff_crop_z) if eff_crop_z is not None else None,
             }
             try:
                 rf_sig = inspect.signature(self._worker.render_final)
@@ -1007,12 +1064,12 @@ class _WarmMcpCyclesWorker:
             post_args = argparse.Namespace(
                 background=background,
                 dpi=(style_dict.get("render", {}) or {}).get("dpi"),
-                legend=bool((style_dict.get("overlays", {}) or {}).get("legend", False)),
+                legend=bool(legend or (style_dict.get("overlays", {}) or {}).get("legend", False)),
                 project_overlays=None,
                 radius_scale=eff_radius_scale,
                 bond_color=None,
-                no_cell=False,
-                crop_z=None,
+                no_cell=bool(no_cell),
+                crop_z=f"{eff_crop_z[0]},{eff_crop_z[1]}" if eff_crop_z is not None else None,
                 view=str(view or "iso"),
                 fit_view=False,
             )
@@ -1071,10 +1128,73 @@ def _tool_atmos_render(args: dict[str, Any]) -> list[dict[str, Any]]:
                 raise ValueError(f"Invalid '{key}': {s!r} (allowed: {sorted(allowed)}){hint}")
             cmd += [flag, s]
 
-    for key, flag in (("style", "--style"), ("view", "--view"), ("background", "--background")):
+    for key, flag in (
+        ("style", "--style"),
+        ("view", "--view"),
+        ("background", "--background"),
+        ("crop_z", "--crop-z"),
+        ("vectors", "--vectors"),
+        ("isosurface", "--isosurface"),
+    ):
         val = args.get(key)
         if val is not None and str(val).strip():
             cmd += [flag, _reject_flag_token(str(val), key)]
+
+    pal_val = args.get("palette")
+    if pal_val is not None and str(pal_val).strip():
+        allowed_pal = ("jmol", "okabe_ito", "tol_muted")
+        pal_s = _reject_flag_token(str(pal_val), "palette").lower()
+        if pal_s not in allowed_pal:
+            hint = format_fuzzy_hint(pal_s, list(allowed_pal))
+            raise ValueError(f"Invalid 'palette': {pal_s!r} (allowed: {list(allowed_pal)}){hint}")
+        cmd += ["--palette", pal_s]
+
+    fin_val = args.get("finish")
+    if fin_val is not None and str(fin_val).strip():
+        from atmos_studio.finishes import FINISH_KEYS, normalize_finish_key
+
+        fin_s = _reject_flag_token(str(fin_val), "finish")
+        fin_norm = normalize_finish_key(fin_s)
+        if not fin_norm:
+            hint = format_fuzzy_hint(fin_s, list(FINISH_KEYS))
+            raise ValueError(f"Invalid 'finish': {fin_s!r} (allowed: {list(FINISH_KEYS)}){hint}")
+        cmd += ["--texture", fin_norm]
+
+    if bool(args.get("no_cell", False)):
+        cmd.append("--no-cell")
+    if bool(args.get("legend", False)):
+        cmd.append("--legend")
+    if args.get("zoom") is not None:
+        zf = float(args["zoom"])
+        if not math.isfinite(zf) or zf <= 0.0:
+            raise ValueError("zoom must be a finite positive number.")
+        cmd += ["--zoom", str(zf)]
+    if args.get("orbit") is not None:
+        orb = args["orbit"]
+        if not isinstance(orb, list) or len(orb) != 2:
+            raise ValueError("'orbit' must be a 2-element [yaw, pitch] array.")
+        yw, pt = float(orb[0]), float(orb[1])
+        if not (math.isfinite(yw) and math.isfinite(pt)):
+            raise ValueError("'orbit' values must be finite numbers.")
+        cmd += ["--orbit", str(yw), str(pt)]
+    if args.get("isovalue") is not None:
+        iv = float(args["isovalue"])
+        if not math.isfinite(iv):
+            raise ValueError("'isovalue' must be a finite number.")
+        cmd += ["--isovalue", str(iv)]
+    for spec_key, flag in (("atom_color", "--atom-color"), ("atom_material", "--atom-material")):
+        svals = args.get(spec_key)
+        if svals is not None:
+            if not isinstance(svals, list):
+                raise ValueError(f"'{spec_key}' must be a list of 'TARGET=VALUE' spec strings.")
+            clean_sp: list[str] = []
+            for v in svals:
+                sp = _reject_flag_token(str(v), spec_key)
+                if "=" not in sp or sp.startswith("="):
+                    raise ValueError(f"Invalid '{spec_key}' spec {sp!r}: expected 'TARGET=VALUE'.")
+                clean_sp.append(sp)
+            if clean_sp:
+                cmd += [flag] + clean_sp
 
     if args.get("slice_depth") is not None:
         cmd += ["--slice-depth", str(float(args["slice_depth"]))]
@@ -1120,7 +1240,21 @@ def _tool_atmos_render(args: dict[str, Any]) -> list[dict[str, Any]]:
 
     has_cli_only = any(
         args.get(k) is not None
-        for k in ("measure", "tilt", "focus_element", "dof_blur", "slice_mode", "slice_depth")
+        for k in (
+            "measure",
+            "tilt",
+            "focus_element",
+            "dof_blur",
+            "slice_mode",
+            "slice_depth",
+            "zoom",
+            "orbit",
+            "vectors",
+            "isosurface",
+            "isovalue",
+            "atom_color",
+            "atom_material",
+        )
     )
     t0 = time.perf_counter()
     if not is_project_path(in_path) and not has_cli_only:
@@ -1131,8 +1265,13 @@ def _tool_atmos_render(args: dict[str, Any]) -> list[dict[str, Any]]:
             style=args.get("style"),
             view=args.get("view"),
             atom_style=args.get("atom_style"),
+            finish=args.get("finish"),
+            palette=args.get("palette"),
             bonds=args.get("bonds"),
             polyhedra=args.get("polyhedra"),
+            crop_z=args.get("crop_z"),
+            no_cell=bool(args.get("no_cell", False)),
+            legend=bool(args.get("legend", False)),
             background=args.get("background"),
             resolution=args.get("resolution"),
             samples=args.get("samples"),
@@ -1517,6 +1656,28 @@ def _tool_atmos_analyze(args: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"type": "text", "text": json.dumps(out, separators=(",", ":"))}]
 
 
+def _resolve_mcp_style_dict(raw_style: Any) -> dict[str, Any] | None:
+    if raw_style is None or not str(raw_style).strip():
+        return None
+    from atmos_studio.cli import resolve_style_path
+    from atmos_studio.core.schema import upgrade_legacy_dict, validate_style_dict
+    from atmos_studio.finishes import DEFAULT_FINISH, apply_finish_to_material_dict, normalize_finish_key
+
+    s = str(raw_style).strip()
+    try:
+        sp = resolve_style_path(s)
+        return validate_style_dict(upgrade_legacy_dict(json.loads(sp.read_text(encoding="utf-8")), kind="style"))
+    except FileNotFoundError:
+        fin_key = normalize_finish_key(s)
+        if not fin_key:
+            raise
+        sp = resolve_style_path("default")
+        sd = validate_style_dict(upgrade_legacy_dict(json.loads(sp.read_text(encoding="utf-8")), kind="style"))
+        if fin_key != DEFAULT_FINISH:
+            sd["material"] = apply_finish_to_material_dict(sd.get("material"), fin_key)
+        return sd
+
+
 def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
     src_raw = str(args.get("source") or "").strip()
     if not src_raw:
@@ -1528,6 +1689,16 @@ def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
     if not out_raw:
         raise ValueError("Missing required argument 'out'.")
     out_path = Path(out_raw).expanduser().resolve()
+
+    engine = str(args.get("engine") or "fast").strip().lower()
+    if engine not in ("fast", "cycles"):
+        raise ValueError(f"Invalid 'engine': {engine!r} (expected 'fast' or 'cycles').")
+    style_dict = _resolve_mcp_style_dict(args.get("style"))
+    default_samples = int((style_dict.get("render") or {}).get("samples", 32)) if isinstance(style_dict, dict) else 32
+    samples = int(args["samples"]) if args.get("samples") is not None else default_samples
+    if samples < 1 or samples > 512:
+        raise ValueError("samples must be in [1, 512].")
+
     if bool(args.get("top_side", False)):
         from atmos_studio.core.composer import collect_panel_candidates
 
@@ -1537,8 +1708,11 @@ def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
         res = compose_top_side_figure(
             scanned["accepted"][0]["neutral"],
             out_path=out_path,
+            style=style_dict,
             dark_backdrop=bool(args.get("dark", False)),
             title=str(args.get("title") or "") or None,
+            engine=engine,
+            samples=samples,
         )
     else:
         n_panels = int(args.get("n_panels", 4))
@@ -1550,10 +1724,13 @@ def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
             out_path=out_path,
             n_panels=n_panels,
             grid=None if grid_arg == "auto" else grid_arg,
+            style=style_dict,
             view_preset=str(args.get("view") or "iso"),
             dark_backdrop=bool(args.get("dark", False)),
             filter_ok=bool(args.get("filter_ok", True)),
             title=str(args.get("title") or "") or None,
+            engine=engine,
+            samples=samples,
         )
     content: list[dict[str, Any]] = []
     if bool(args.get("return_image", False)) and out_path.is_file() and out_path.suffix.lower() == ".png":
