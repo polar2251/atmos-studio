@@ -957,15 +957,21 @@ class TestProjectGui(unittest.TestCase):
             finally:
                 self._close(win2)
 
-            # 4. MCP atmos_render forwards .atmos.json to CLI without raising
+            # 4. MCP atmos_render routes .atmos.json through the unified warm render service without raising
             fake_out = td / "out.png"
-            fake_out.write_bytes(b"\x89PNG\r\n\x1a\n")
-            with mock.patch("atmos_studio.mcp_server.subprocess.run") as sp_run:
-                sp_run.return_value = mock.MagicMock(returncode=0, stdout="", stderr="")
+            seen_reqs: list[object] = []
+
+            class _FakeWarmSvc:
+                def render_request(self, req):
+                    seen_reqs.append(req)
+                    fake_out.write_bytes(b"\x89PNG\r\n\x1a\n")
+                    return {"status": "ok", "image": str(fake_out)}
+
+            with mock.patch("atmos_studio.mcp_server._get_warm_render_worker", return_value=_FakeWarmSvc()):
                 r = _rpc_json("atmos_render", {"path": str(proj2), "out": str(fake_out)})
                 self.assertEqual(r.get("status"), "ok")
-                cmd_args = sp_run.call_args.args[0]
-                self.assertIn(str(proj2.resolve()), [str(Path(a).resolve()) if a.endswith(".atmos.json") else a for a in cmd_args])
+                self.assertEqual(len(seen_reqs), 1)
+                self.assertEqual(seen_reqs[0].input_path.resolve(), proj2.resolve())
 
     def test_style_overlays_depth_fog_and_legend_sync_on_load(self) -> None:
         win = self._window()

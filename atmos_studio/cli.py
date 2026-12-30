@@ -8,7 +8,6 @@ import glob
 import json
 import math
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +16,7 @@ from typing import Any
 import zipfile
 from pathlib import Path
 
-from atmos_studio.finishes import DEFAULT_FINISH, FINISH_KEYS, apply_finish_to_material_dict, normalize_finish_key
+from atmos_studio.finishes import FINISH_KEYS, normalize_finish_key
 
 BLENDER_DOWNLOAD_URL = "https://www.blender.org/download/"
 _PYSIDE6_INSTALL_GUIDANCE = (
@@ -168,31 +167,16 @@ def _find_addon_init() -> Path:
 
 def _prepare_output_freshness(out_path: Path) -> tuple[int, int] | None:
     """Record pre-render mtime and shift an existing file's mtime back 2s to beat NTFS timer granularity."""
-    try:
-        st = out_path.stat()
-    except OSError:
-        return None
-    orig_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
-    shifted_ns = max(0, orig_ns - 2_000_000_000)
-    try:
-        os.utime(out_path, ns=(int(getattr(st, "st_atime_ns", orig_ns)), shifted_ns))
-        after_ns = int(getattr(out_path.stat(), "st_mtime_ns", shifted_ns))
-        return (orig_ns, after_ns)
-    except OSError:
-        return (orig_ns, orig_ns)
+    from atmos_studio.render.service import prepare_output_freshness
+
+    return prepare_output_freshness(out_path)
 
 
 def _restore_output_mtime(out_path: Path, pre_fresh: tuple[int, int] | None) -> None:
     """Restore pre-render mtime if *out_path* was shifted by us and untouched since."""
-    if pre_fresh is None or not out_path.is_file():
-        return
-    try:
-        st_cur = out_path.stat()
-        cur_ns = int(getattr(st_cur, "st_mtime_ns", int(st_cur.st_mtime * 1e9)))
-        if cur_ns == pre_fresh[1]:
-            os.utime(out_path, ns=(int(getattr(st_cur, "st_atime_ns", pre_fresh[0])), pre_fresh[0]))
-    except OSError:
-        pass
+    from atmos_studio.render.service import restore_output_mtime
+
+    restore_output_mtime(out_path, pre_fresh)
 
 
 def _verify_rendered_output(
@@ -201,17 +185,9 @@ def _verify_rendered_output(
     context: str = "Blender render",
 ) -> None:
     """Verify ``out_path`` exists, is non-empty, and was freshly updated after ``pre_fresh``."""
-    if not out_path.is_file():
-        raise RuntimeError(f"{context} exited 0 without creating output file: {out_path}")
-    st = out_path.stat()
-    if st.st_size <= 0:
-        _restore_output_mtime(out_path, pre_fresh)
-        raise RuntimeError(f"{context} produced an empty output file (0 bytes): {out_path}")
-    if pre_fresh is not None:
-        cur_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
-        if cur_ns <= pre_fresh[1]:
-            _restore_output_mtime(out_path, pre_fresh)
-            raise RuntimeError(f"{context} exited 0 without updating pre-existing output file: {out_path}")
+    from atmos_studio.render.service import verify_rendered_output
+
+    verify_rendered_output(out_path, pre_fresh, context)
 
 
 def _parse_crop_z_opt(val: str | tuple[float, float] | list[float] | None) -> tuple[float, float] | None:
@@ -368,155 +344,48 @@ def _postprocess_rendered_png(
     style_dict: dict[str, Any],
     args: argparse.Namespace,
 ) -> None:
-    """Apply emitter optical halos, annotations, background compositing, and DPI metadata."""
-    if not out_png.is_file():
-        return
-    eff_bg = str(getattr(args, "background", None) or (style_dict.get("render", {}) or {}).get("background", "transparent") or "transparent").strip()
-    target_dpi_raw = getattr(args, "dpi", None)
-    target_dpi = max(72, int(target_dpi_raw)) if target_dpi_raw is not None else None
+    """Compat wrapper delegating postprocessing to ``atmos_studio.render.postprocess``."""
+    from atmos_studio.render.postprocess import postprocess_rendered_png
+    from atmos_studio.render.resolve import ResolvedScene
 
-    raw_lights: list[Any] = []
-    if isinstance(payload.get("light_sources"), list):
-        raw_lights.extend(payload["light_sources"])
-    if isinstance(style_dict, dict) and isinstance(style_dict.get("light_sources"), list):
-        raw_lights.extend(style_dict["light_sources"])
-    has_halos = any(isinstance(lc, dict) and float(lc.get("halo", 0.0)) > 0.01 for lc in raw_lights)
-    dimers_ov = style_dict.get("dimers") if isinstance(style_dict, dict) else None
-    has_annotations = (
-        bool(payload.get("annotations"))
-        or (isinstance(style_dict, dict) and bool(style_dict.get("annotations")))
-        or (isinstance(dimers_ov, dict) and bool(dimers_ov.get("enabled")) and bool(dimers_ov.get("show_distance")))
+    view_raw = str(getattr(args, "view", "iso") or "iso")
+    view_val: str | dict[str, Any] = view_raw
+    vp_path = Path(view_raw)
+    if vp_path.is_file():
+        from atmos_studio.core.schema import upgrade_legacy_dict, validate_view_dict
+
+        view_val = validate_view_dict(upgrade_legacy_dict(json.loads(vp_path.read_text(encoding="utf-8")), kind="view"))
+    crop_z = _parse_crop_z_opt(getattr(args, "crop_z", None))
+    raw_res = getattr(args, "resolution", None)
+    res_t = (
+        (int(raw_res[0]), int(raw_res[1]))
+        if isinstance(raw_res, (list, tuple)) and len(raw_res) == 2
+        else (1400, 1400)
     )
-    ov_cfg = style_dict.get("overlays", {}) if isinstance(style_dict, dict) else {}
-    has_legend = bool(getattr(args, "legend", False)) or (
-        isinstance(ov_cfg, dict) and bool(ov_cfg.get("legend", False))
+    resolved = ResolvedScene(
+        payload=payload,
+        style=style_dict,
+        view=view_val,
+        crop_z=crop_z,
+        resolution=res_t,
+        dpi=getattr(args, "dpi", None),
+        samples=int((style_dict.get("render", {}) or {}).get("samples", 64)),
+        bonds=getattr(args, "bonds", None),
+        bond_color=getattr(args, "bond_color", None),
+        radius_scale=float(getattr(args, "radius_scale", 1.0)),
+        no_cell=bool(getattr(args, "no_cell", False)),
+        fit_view=bool(getattr(args, "fit_view", False)),
+        background=getattr(args, "background", None),
+        legend=bool(getattr(args, "legend", False)),
+        raw_rgba=bool(getattr(args, "raw_rgba", False)),
+        project_overlays=getattr(args, "project_overlays", None),
+        payload_bytes=b"",
+        payload_sha256="",
+        geom_key="",
+        scene_key="",
     )
-    cb_colors = payload.get("color_by_colors")
-    colorbar: tuple[str, float, float, str] | None = None
-    if isinstance(cb_colors, list) and any(c for c in cb_colors):
-        from atmos_studio.viewport3d import colormap_info_from_meta
+    postprocess_rendered_png(out_png, resolved)
 
-        colorbar = colormap_info_from_meta(payload.get("color_by"))
-    # Scale bar / reference axes / atom labels are drawn for project renders, mirroring the GUI export.
-    project_overlays = getattr(args, "project_overlays", None) or {}
-    want_scale_bar = bool(project_overlays.get("scale_bar"))
-    want_axes = bool(project_overlays.get("axes"))
-    want_labels = bool(project_overlays.get("labels"))
-    has_scene_overlays = has_halos or has_annotations or has_legend or colorbar is not None or want_scale_bar or want_axes or want_labels
-
-    if not has_scene_overlays and eff_bg.lower() == "transparent":
-        if target_dpi is not None:
-            from atmos_studio.core.config import embed_png_dpi
-
-            embed_png_dpi(out_png, target_dpi)
-        return
-
-    from PIL import Image
-    from atmos_studio.core.config import composite_rgba_background
-
-    with Image.open(out_png) as im_in:
-        dpi_meta = im_in.info.get("dpi")
-        img = im_in.convert("RGBA")
-
-    if has_scene_overlays:
-        from atmos_studio.viewport3d import (
-            ViewportScene,
-            preset_to_quat,
-            render_annotations_overlay,
-            render_atom_labels_and_selection_overlay,
-            render_colorbar_overlay,
-            render_emitter_glow_underlay,
-            render_legend_overlay,
-            render_reference_axes_overlay,
-            render_scale_bar_overlay,
-        )
-
-        vp = ViewportScene.from_neutral_dict(
-            payload,
-            style=style_dict,
-            radius_scale=float(getattr(args, "radius_scale", 1.0)),
-            bonds_mode="none",
-            bond_color=getattr(args, "bond_color", None),
-            show_cell=not bool(getattr(args, "no_cell", False)),
-        )
-        res_x, res_y = img.size
-        aspect = res_x / max(1, res_y)
-        crop_z = _parse_crop_z_opt(getattr(args, "crop_z", None))
-        view_raw = str(getattr(args, "view", "iso"))
-        vp_path = Path(view_raw)
-        if vp_path.is_file():
-            from atmos_studio.core.schema import upgrade_legacy_dict, validate_view_dict
-
-            vd = validate_view_dict(upgrade_legacy_dict(json.loads(vp_path.read_text(encoding="utf-8")), kind="view"))
-            vp.apply_view_dict(vd, aspect=aspect, crop_z=crop_z, fit_override=bool(getattr(args, "fit_view", False)))
-        else:
-            q = preset_to_quat(view_raw, vp.cell_vecs if vp.has_cell else None)
-            vp.fit_camera(quat=q, aspect=aspect, crop_z=crop_z)
-        overlay_dark = (
-            eff_bg.lower() == "dark"
-            if eff_bg.lower() in ("dark", "white") or "dark_backdrop" not in project_overlays
-            else bool(project_overlays["dark_backdrop"])
-        )
-        if has_halos:
-            img = render_emitter_glow_underlay(img, vp, res_x, res_y)
-        if want_scale_bar:
-            render_scale_bar_overlay(
-                img,
-                vp.ortho_scale,
-                res_x,
-                res_y,
-                dark_backdrop=overlay_dark,
-                vp=vp,
-                transparent_bg=(eff_bg.lower() == "transparent"),
-            )
-        if want_axes:
-            render_reference_axes_overlay(
-                img,
-                vp.quat,
-                axes_pos=tuple(vp.axes_pos),
-                show_labels=True,
-                dark_backdrop=overlay_dark,
-                cell_vecs=vp.cell_vecs if vp.has_cell else None,
-                show_disc=False,
-            )
-        if want_labels:
-            render_atom_labels_and_selection_overlay(img, vp, res_x, res_y, draw_labels=True, draw_selection=False)
-        if has_annotations:
-            render_annotations_overlay(
-                img,
-                vp,
-                res_x,
-                res_y,
-                dark_backdrop=overlay_dark,
-            )
-        if has_legend:
-            render_legend_overlay(
-                img,
-                vp,
-                res_x,
-                res_y,
-                dark_backdrop=overlay_dark,
-            )
-        if colorbar is not None:
-            render_colorbar_overlay(
-                img,
-                str(colorbar[0]),
-                float(colorbar[1]),
-                float(colorbar[2]),
-                title=str(colorbar[3]) if len(colorbar) >= 4 and colorbar[3] else "Z (Å)",
-                dark_backdrop=overlay_dark,
-                colorbar_pos=project_overlays.get("colorbar_pos"),
-            )
-
-    if eff_bg.lower() != "transparent":
-        img = composite_rgba_background(img, eff_bg)
-
-    save_kwargs: dict[str, Any] = {"format": "PNG"}
-    if target_dpi is not None:
-        save_kwargs["dpi"] = (target_dpi, target_dpi)
-    elif dpi_meta is not None:
-        save_kwargs["dpi"] = dpi_meta
-    img.save(out_png, **save_kwargs)
 
 
 _PROJECT_FIXED_OPTIONS: tuple[tuple[str, Any], ...] = (
@@ -547,875 +416,54 @@ def _reject_project_expansion_flags(args: argparse.Namespace) -> bool:
 
 
 def _render_project(args: argparse.Namespace) -> int:
-    """Render an ``.atmos.json`` project: evaluate it, then run the regular Cycles path on the result.
-
-    Explicit CLI options (``--style``, ``--view``, ``--resolution``, ``--samples``, ``--bonds`` ...)
-    override the project's presentation; expansion options are fixed by the project.
-    """
-    from atmos_studio.core.project import ProjectError, evaluate_project, project_stem, write_evaluated_inputs
+    """Render an ``.atmos.json`` project through the unified render resolver."""
+    from atmos_studio.core.project import ProjectError, project_stem
+    from atmos_studio.render.request import RenderRequest
+    from atmos_studio.render.resolve import resolve_scene
+    from atmos_studio.render.service import render_resolved_cold_cli
 
     if _reject_project_expansion_flags(args):
         return 2
-    strict = bool(getattr(args, "strict", False))
+    req = RenderRequest.from_cli_namespace(args)
+    if req.out_path is None and req.save_blend is None:
+        proj_p = req.input_path.expanduser().resolve()
+        req.out_path = proj_p.with_name(f"{project_stem(proj_p)}.png")
     try:
-        evaluated = evaluate_project(args.input, verify_hash=strict, strict_style=strict)
+        resolved = resolve_scene(req)
     except (ProjectError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    for msg in evaluated.warnings:
+    for msg in resolved.project_warnings:
         print(f"WARNING: {msg}", file=sys.stderr)
-    pres = evaluated.presentation
-    display = pres["display"]
-    if getattr(args, "style", None) is not None:
-        # An explicit --style overrides (or clears) the project's saved lattice_planes
-        evaluated.structure.pop("lattice_planes", None)
-    with tempfile.TemporaryDirectory(prefix="atmos_project_") as tmpdir:
-        paths = write_evaluated_inputs(evaluated, tmpdir)
-        ns = argparse.Namespace(**vars(args))
-        ns.input = paths["structure"]
-        if ns.out is None and getattr(ns, "save_blend", None) is None:
-            ns.out = evaluated.project_path.with_name(f"{project_stem(evaluated.project_path)}.png")
-        if ns.style is None:
-            ns.style = str(paths["style"])
-        if ns.view is None:
-            ns.view = str(paths["view"]) if "view" in paths else "iso"
-        if ns.samples is None:
-            ns.samples = pres["render"].get("samples")
-        if ns.dpi is None and getattr(ns, "_inferred_dpi", None) is None:
-            ns.dpi = pres["render"].get("dpi")
-        if ns.radius_scale is None:
-            ns.radius_scale = float(display["radius_scale"])
-        if ns.bonds is None and display["bonds"] != "style":
-            ns.bonds = display["bonds"]
-        if ns.bond_color is None and display["bond_color"] != "style":
-            ns.bond_color = display["bond_color"]
-        if getattr(ns, "polyhedra", None) is None and not display["polyhedra"]:
-            ns.polyhedra = "none"
-        ns.no_cell = bool(ns.no_cell) or not display["show_cell"]
-        save_bg = str(pres["save_bg"])
-        if ns.background is None and save_bg != "image":
-            ns.background = save_bg
-        overlays = pres["overlays"]
-        ns.project_overlays = {
-            "scale_bar": overlays["scale_bar"],
-            "axes": overlays["axes"],
-            "labels": overlays["labels"],
-            "dark_backdrop": pres["backdrop"] != "white",
-            "colorbar_pos": overlays.get("colorbar_pos"),
-        }
-        exp = evaluated.project["expansion"]
-        ns._project_plane_basis = _plane_box_for_payload(
-            evaluated.structure,
-            exp["replicate"],
-            tuple(exp["boundary"]) if exp["boundary"] is not None else None,
-        )
-        return cmd_render(ns)
-
-
-def _apply_cli_dimers_to_style(style_dict: dict[str, Any], args: argparse.Namespace) -> bool:
-    """Merge ``--dimers`` / ``--dimer-*`` CLI flags into ``style_dict['dimers']``."""
-    raw_spec = getattr(args, "dimers", None)
-    ord_opt = getattr(args, "dimer_order", None)
-    no_env = bool(getattr(args, "no_dimer_envelope", False))
-    show_dist = bool(getattr(args, "dimer_distance", False))
-    if raw_spec is None and ord_opt is None and not no_env and not show_dist:
-        return False
-
-    from atmos_studio.core.dimers import merge_dimers_spec, normalize_dimers_config
-
-    cur = dict(style_dict.get("dimers")) if isinstance(style_dict.get("dimers"), dict) else {}
-    if raw_spec is not None:
-        merged = merge_dimers_spec(cur, raw_spec)
-        if merged is not None:
-            cur = merged
-    elif ord_opt is not None or no_env or show_dist:
-        cur.setdefault("enabled", True)
-    if ord_opt is not None:
-        cur["bond_order"] = "auto" if str(ord_opt).lower() == "auto" else int(ord_opt)
-    if no_env:
-        cur["envelope"] = False
-    if show_dist:
-        cur["show_distance"] = True
-    style_dict["dimers"] = normalize_dimers_config(cur)
-    return True
+    blender_exe = find_blender_executable(req.blender)
+    return render_resolved_cold_cli(
+        resolved,
+        out_path=req.out_path,
+        save_blend=req.save_blend,
+        blender_exe=blender_exe,
+        run_subprocess=subprocess.run,
+    )
 
 
 def cmd_render(args: argparse.Namespace) -> int:
     from atmos_studio.core.project import is_project_path
+    from atmos_studio.render.request import RenderRequest
+    from atmos_studio.render.resolve import resolve_scene
+    from atmos_studio.render.service import render_resolved_cold_cli
 
     if is_project_path(args.input):
         return _render_project(args)
-    if getattr(args, "style", None) is None:
-        args.style = "default"
-    if getattr(args, "view", None) is None:
-        args.view = "iso"
-    if getattr(args, "radius_scale", None) is None:
-        args.radius_scale = 1.0
-    raw_res = getattr(args, "resolution", None)
-    if isinstance(raw_res, (list, tuple)) and len(raw_res) == 2 and all(isinstance(v, int) for v in raw_res):
-        resolved_res: tuple[int, int] | None = (int(raw_res[0]), int(raw_res[1]))
-        inferred_dpi = getattr(args, "_inferred_dpi", None)
-    else:
-        resolved_res, inferred_dpi = _parse_cli_resolution(raw_res)
-    explicit_dpi = getattr(args, "dpi", None)
-    eff_dpi = int(explicit_dpi) if explicit_dpi is not None else inferred_dpi
-    from atmos_studio.core.schema import SchemaValidationError, upgrade_legacy_dict, validate_style_dict, validate_view_dict
-    from atmos_studio.elements import VIEW_PRESETS
-
-    style_finish_fallback: str | None = None
-    try:
-        style_path = resolve_style_path(args.style)
-    except FileNotFoundError:
-        fin_key = normalize_finish_key(str(args.style))
-        if not fin_key:
-            raise
-        style_path = resolve_style_path("default")
-        style_finish_fallback = fin_key
-
-    try:
-        raw_style_json = json.loads(style_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise SchemaValidationError(str(style_path), f"Invalid JSON syntax: {exc}") from exc
-    style_dict = validate_style_dict(
-        upgrade_legacy_dict(raw_style_json, kind="style")
+    req = RenderRequest.from_cli_namespace(args)
+    resolved = resolve_scene(req)
+    blender_exe = find_blender_executable(req.blender)
+    return render_resolved_cold_cli(
+        resolved,
+        out_path=req.out_path,
+        save_blend=req.save_blend,
+        blender_exe=blender_exe,
+        run_subprocess=subprocess.run,
     )
-    style_dirty_init = False
-    if style_finish_fallback and style_finish_fallback != DEFAULT_FINISH:
-        style_dict["material"] = apply_finish_to_material_dict(style_dict.get("material"), style_finish_fallback)
-        style_dirty_init = True
 
-    raw_view_arg = str(getattr(args, "view", "iso") or "iso")
-    pre_view_dict: dict[str, Any] | None = None
-    if raw_view_arg.lower() not in VIEW_PRESETS:
-        view_p_check = Path(raw_view_arg)
-        if not view_p_check.is_file():
-            raise FileNotFoundError(f"Unknown preset or missing view file: {raw_view_arg}")
-        try:
-            raw_view_json = json.loads(view_p_check.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-            raise SchemaValidationError(str(view_p_check), f"Invalid JSON syntax: {exc}") from exc
-        pre_view_dict = validate_view_dict(upgrade_legacy_dict(raw_view_json, kind="view"))
-
-    blender_exe = find_blender_executable(args.blender)
-    scene_script = package_dir() / "scene_builder.py"
-
-    with tempfile.TemporaryDirectory(prefix="atmos_studio_") as tmpdir:
-        tmp_path = Path(tmpdir)
-        raw_bnd = getattr(args, "boundary", None)
-        eff_bnd = tuple(float(x) for x in raw_bnd) if raw_bnd is not None else None
-        want_unwrap = bool(getattr(args, "unwrap", False))
-        is_plain_json = (
-            args.input.suffix.lower() == ".json"
-            and all(abs(float(x) - 1.0) <= 1e-9 for x in args.replicate)
-            and eff_bnd is None
-            and not want_unwrap
-            and not args.format
-        )
-        payload_dirty = False
-        if is_plain_json:
-            loaded_json = json.loads(args.input.resolve().read_text(encoding="utf-8"))
-            if isinstance(loaded_json, list):
-                if not loaded_json:
-                    raise ValueError(f"Empty JSON trajectory list: {args.input}")
-                idx_raw = str(getattr(args, "index", "-1")).strip()
-                if not re.fullmatch(r"-?\d+", idx_raw):
-                    raise ValueError(f"Invalid --index {idx_raw!r} for JSON trajectory (expected integer).")
-                idx_i = int(idx_raw)
-                if idx_i < -len(loaded_json) or idx_i >= len(loaded_json):
-                    raise ValueError(
-                        f"Frame index {idx_i} out of range for JSON trajectory with {len(loaded_json)} frame(s)."
-                    )
-                frame_obj = loaded_json[idx_i]
-                if not isinstance(frame_obj, dict):
-                    raise ValueError(
-                        f"Unsupported JSON trajectory frame at index {idx_i} in {args.input}: "
-                        f"expected object, got {type(frame_obj).__name__}"
-                    )
-                payload = dict(frame_obj)
-                neutral_json = tmp_path / "structure.json"
-                payload_dirty = True
-            elif isinstance(loaded_json, dict):
-                neutral_json = args.input.resolve()
-                payload = dict(loaded_json)
-            else:
-                raise ValueError(f"Unsupported JSON root in {args.input}: {type(loaded_json).__name__}")
-        else:
-            from atmos_studio.convert import convert_file
-
-            neutral_json = tmp_path / "structure.json"
-            payload = dict(
-                convert_file(
-                    input_path=args.input,
-                    output_json=neutral_json,
-                    fmt=args.format,
-                    type_map=args.type_map,
-                    lammps_style=args.lammps_style,
-                    replicate=tuple(args.replicate),
-                    wrap=(not args.no_wrap) and (not want_unwrap),
-                    index=int(args.index) if args.index.lstrip("-").isdigit() else args.index,
-                    boundary=eff_bnd,
-                    unwrap=want_unwrap,
-                )
-            )
-
-        eff_style_path = style_path
-        style_dirty = style_dirty_init
-        eff_radius_scale = float(args.radius_scale)
-        eff_bonds = args.bonds
-
-        atom_style = getattr(args, "atom_style", None)
-        if atom_style == "vdw":
-            style_dict.setdefault("elements", {})["radius_mode"] = "vdw"
-            style_dirty = True
-            if eff_bonds is None:
-                eff_bonds = "none"
-        elif atom_style == "ball-and-stick":
-            elems_cfg = style_dict.get("elements")
-            if isinstance(elems_cfg, dict) and "radius_mode" in elems_cfg:
-                elems_cfg.pop("radius_mode", None)
-                style_dirty = True
-            if eff_bonds is None:
-                eff_bonds = "table"
-        elif atom_style == "licorice":
-            elems_cfg = style_dict.get("elements")
-            if isinstance(elems_cfg, dict) and "radius_mode" in elems_cfg:
-                elems_cfg.pop("radius_mode", None)
-                style_dirty = True
-            eff_radius_scale *= 0.45
-            if eff_bonds is None:
-                eff_bonds = "table"
-
-        tex_name = getattr(args, "texture", None)
-        if tex_name:
-            fin_key = normalize_finish_key(tex_name)
-            if fin_key and fin_key != DEFAULT_FINISH:
-                style_dict["material"] = apply_finish_to_material_dict(style_dict.get("material"), fin_key)
-                style_dirty = True
-
-        palette_name = getattr(args, "palette", None)
-        if palette_name:
-            elems_cfg = style_dict.setdefault("elements", {})
-            elems_cfg["color_palette"] = str(palette_name).strip().lower()
-            elems_cfg.pop("colors", None)
-            elems_cfg.pop("site_colors", None)
-            style_dirty = True
-
-        if getattr(args, "legend", False):
-            ov_cfg = style_dict.setdefault("overlays", {})
-            if isinstance(ov_cfg, dict):
-                ov_cfg["legend"] = True
-                style_dirty = True
-
-        if getattr(args, "depth_fog", False):
-            ov_cfg = style_dict.setdefault("overlays", {})
-            if isinstance(ov_cfg, dict):
-                ov_cfg["depth_fog"] = True
-                style_dirty = True
-
-        if _apply_cli_dimers_to_style(style_dict, args):
-            style_dirty = True
-
-        vec_mode_arg = getattr(args, "vectors", None)
-        vec_source_arg = getattr(args, "vector_source", None)
-        vec_scale_arg = getattr(args, "vector_scale", None)
-        vec_color_arg = getattr(args, "vector_color", None)
-        vec_cmap_arg = getattr(args, "vector_colormap", None)
-        vec_anchor_arg = getattr(args, "vector_anchor", None)
-        vec_norm_arg = getattr(args, "vector_normalization", None)
-        vec_min_norm_arg = getattr(args, "vector_min_norm", None)
-        vec_max_len_arg = getattr(args, "vector_max_len", None)
-        vec_shaft_r_arg = getattr(args, "vector_shaft_radius", None)
-        vec_head_r_arg = getattr(args, "vector_head_radius", None)
-        vec_head_frac_arg = getattr(args, "vector_head_fraction", None)
-        vec_vmin_arg = getattr(args, "vector_vmin", None)
-        vec_vmax_arg = getattr(args, "vector_vmax", None)
-        if any(
-            v is not None
-            for v in (
-                vec_mode_arg,
-                vec_source_arg,
-                vec_scale_arg,
-                vec_color_arg,
-                vec_cmap_arg,
-                vec_anchor_arg,
-                vec_norm_arg,
-                vec_min_norm_arg,
-                vec_max_len_arg,
-                vec_shaft_r_arg,
-                vec_head_r_arg,
-                vec_head_frac_arg,
-                vec_vmin_arg,
-                vec_vmax_arg,
-            )
-        ):
-            vec_cfg = style_dict.setdefault("vectors", {})
-            if not isinstance(vec_cfg, dict):
-                vec_cfg = {}
-                style_dict["vectors"] = vec_cfg
-            if vec_mode_arg is not None:
-                m_low = str(vec_mode_arg).strip().lower()
-                vec_cfg["mode"] = m_low
-                vec_cfg["enabled"] = m_low != "none"
-                if m_low != "custom" and vec_source_arg is None:
-                    vec_cfg.pop("source", None)
-            if vec_source_arg is not None:
-                vec_cfg["source"] = str(vec_source_arg).strip()
-                if str(vec_cfg.get("mode", "none")).strip().lower() == "none":
-                    vec_cfg["mode"] = "custom"
-                if vec_mode_arg is None:
-                    vec_cfg["enabled"] = True
-            if vec_scale_arg is not None:
-                vec_cfg["scale"] = float(vec_scale_arg)
-            if vec_color_arg is not None:
-                vec_cfg["color"] = str(vec_color_arg).strip()
-            if vec_cmap_arg is not None:
-                vec_cfg["colormap"] = str(vec_cmap_arg).strip().lower()
-            if vec_anchor_arg is not None:
-                vec_cfg["anchor"] = str(vec_anchor_arg).strip().lower()
-            if vec_norm_arg is not None:
-                vec_cfg["normalization"] = str(vec_norm_arg).strip().lower()
-            if vec_min_norm_arg is not None:
-                vec_cfg["min_norm"] = float(vec_min_norm_arg)
-            if vec_max_len_arg is not None:
-                vec_cfg["max_len"] = float(vec_max_len_arg)
-            if vec_shaft_r_arg is not None:
-                vec_cfg["shaft_radius"] = float(vec_shaft_r_arg)
-            if vec_head_r_arg is not None:
-                vec_cfg["head_radius"] = float(vec_head_r_arg)
-            if vec_head_frac_arg is not None:
-                vec_cfg["head_fraction"] = float(vec_head_frac_arg)
-            if vec_vmin_arg is not None:
-                vec_cfg["vmin"] = float(vec_vmin_arg)
-            if vec_vmax_arg is not None:
-                vec_cfg["vmax"] = float(vec_vmax_arg)
-            style_dict = validate_style_dict(style_dict)
-            style_dirty = True
-
-        iso_path_arg = getattr(args, "isosurface", None)
-        iso_val_arg = getattr(args, "isovalue", None)
-        iso_dual_arg = getattr(args, "iso_dual", None)
-        iso_alpha_arg = getattr(args, "iso_alpha", None)
-        iso_pos_col_arg = getattr(args, "iso_pos_color", None)
-        iso_neg_col_arg = getattr(args, "iso_neg_color", None)
-        iso_style_arg = getattr(args, "iso_style", None)
-        iso_source_arg = getattr(args, "iso_source", None)
-        iso_format_arg = getattr(args, "iso_format", None)
-        iso_stride_arg = getattr(args, "iso_stride", None)
-        iso_norm_vol_arg = getattr(args, "iso_normalize_volume", None)
-        has_iso_cli_override = any(
-            v is not None
-            for v in (
-                iso_path_arg,
-                iso_val_arg,
-                iso_dual_arg,
-                iso_alpha_arg,
-                iso_pos_col_arg,
-                iso_neg_col_arg,
-                iso_style_arg,
-                iso_source_arg,
-                iso_format_arg,
-                iso_stride_arg,
-                iso_norm_vol_arg,
-            )
-        )
-        if has_iso_cli_override:
-            raw_iso_cfg = style_dict.get("isosurfaces")
-            target_idx = 0
-            if isinstance(raw_iso_cfg, list):
-                enabled_idx = next(
-                    (i for i, item in enumerate(raw_iso_cfg) if isinstance(item, dict) and bool(item.get("enabled", True))),
-                    0,
-                )
-                target_idx = enabled_idx
-                iso_cfg = (
-                    dict(raw_iso_cfg[target_idx])
-                    if (raw_iso_cfg and isinstance(raw_iso_cfg[target_idx], dict))
-                    else {}
-                )
-            elif isinstance(raw_iso_cfg, dict):
-                iso_cfg = dict(raw_iso_cfg)
-            else:
-                iso_cfg = {}
-
-            if iso_path_arg is not None:
-                raw_ip = str(iso_path_arg).strip()
-                if raw_ip.lower() == "none":
-                    iso_cfg["enabled"] = False
-                else:
-                    iso_cfg["enabled"] = True
-                    iso_cfg["file"] = raw_ip
-            elif "enabled" not in iso_cfg:
-                iso_cfg["enabled"] = True
-
-            if iso_val_arg is not None:
-                iso_cfg["isovalue"] = float(iso_val_arg)
-            if iso_dual_arg is not None:
-                iso_cfg["dual"] = bool(iso_dual_arg)
-            if iso_alpha_arg is not None:
-                iso_cfg["alpha"] = float(iso_alpha_arg)
-            if iso_pos_col_arg is not None:
-                iso_cfg["pos_color"] = str(iso_pos_col_arg).strip()
-            if iso_neg_col_arg is not None:
-                iso_cfg["neg_color"] = str(iso_neg_col_arg).strip()
-            if iso_style_arg is not None:
-                iso_cfg["style"] = str(iso_style_arg).strip().lower()
-            if iso_source_arg is not None:
-                iso_cfg["source"] = str(iso_source_arg).strip()
-            if iso_format_arg is not None:
-                iso_cfg["format"] = str(iso_format_arg).strip().lower()
-            if iso_stride_arg is not None:
-                iso_cfg["stride"] = int(iso_stride_arg)
-                iso_cfg.pop("step", None)
-                iso_cfg.pop("downsample", None)
-            if iso_norm_vol_arg is not None:
-                iso_cfg["normalize_volume"] = bool(iso_norm_vol_arg)
-
-            if isinstance(raw_iso_cfg, list) and raw_iso_cfg:
-                new_list = list(raw_iso_cfg)
-                new_list[target_idx] = iso_cfg
-                style_dict["isosurfaces"] = new_list
-            else:
-                style_dict["isosurfaces"] = iso_cfg
-            style_dict = validate_style_dict(style_dict)
-            style_dirty = True
-
-        iso_style_block = style_dict.get("isosurfaces")
-        if iso_style_block is not None:
-            from atmos_studio.convert import attach_volumetric_isosurface_to_payload
-            from atmos_studio.core.isosurface import is_volumetric_file
-
-            if isinstance(iso_style_block, list):
-                iso_specs_list = [s for s in iso_style_block if isinstance(s, dict)]
-                first_iso_sp = next(
-                    (s for s in iso_specs_list if bool(s.get("enabled", True))),
-                    iso_specs_list[0] if iso_specs_list else {},
-                )
-                has_any_iso_file = any(str(s.get("file") or "").strip() for s in iso_specs_list)
-            elif isinstance(iso_style_block, dict):
-                first_iso_sp = iso_style_block
-                has_any_iso_file = bool(str(iso_style_block.get("file") or "").strip())
-            else:
-                first_iso_sp = {}
-                has_any_iso_file = False
-
-            eff_iso_file: Path | None = None
-            if iso_path_arg is not None and str(iso_path_arg).strip().lower() != "none":
-                eff_iso_file = Path(str(iso_path_arg).strip()).expanduser()
-            elif not str(first_iso_sp.get("file") or "").strip() and (
-                is_volumetric_file(args.input)
-                or (args.format and str(args.format).strip().lower() in ("cube", "cub", "chgcar", "chg", "aeccar", "locpot", "elfcar", "parchg"))
-            ):
-                eff_iso_file = args.input
-
-            has_prebaked_iso = (
-                is_plain_json
-                and iso_path_arg is None
-                and isinstance(payload.get("isosurfaces"), list)
-                and len(payload["isosurfaces"]) > 0
-            )
-            if not has_prebaked_iso and (eff_iso_file is not None or has_any_iso_file or payload.get("volumetric")):
-                payload = attach_volumetric_isosurface_to_payload(
-                    payload,
-                    iso_path=eff_iso_file,
-                    iso_spec=iso_style_block,
-                    replicate=tuple(args.replicate),
-                    boundary=eff_bnd,
-                )
-                payload_dirty = True
-        atom_color_specs = getattr(args, "atom_color", None)
-        atom_mat_specs = getattr(args, "atom_material", None)
-        atom_style_specs = getattr(args, "atom_style_override", None)
-        if atom_color_specs or atom_mat_specs or atom_style_specs:
-            from atmos_studio.elements import (
-                normalize_atom_style_name,
-                parse_atom_spec_assignments,
-            )
-
-            syms = list(payload.get("symbols", []))
-            n_at = len(syms)
-            from atmos_studio.elements import resolve_per_atom_override
-
-            def _expand_per_atom_list(raw_ov: Any) -> list[str]:
-                return [str(resolve_per_atom_override(raw_ov, i, n_at) or "") for i in range(n_at)]
-
-            if atom_color_specs:
-                by_el, by_idx = parse_atom_spec_assignments(atom_color_specs, num_atoms=n_at)
-                if by_el:
-                    elem_cols = style_dict.setdefault("elements", {}).setdefault("colors", {})
-                    elem_cols.update(by_el)
-                    style_dirty = True
-                if by_idx:
-                    cur_ac = _expand_per_atom_list(payload.get("atom_colors"))
-                    for idx_k, val_c in by_idx.items():
-                        cur_ac[idx_k] = val_c
-                    payload["atom_colors"] = cur_ac
-                    payload_dirty = True
-            if atom_mat_specs:
-                from atmos_studio.elements import bake_material_finish_names
-
-                by_el, by_idx = parse_atom_spec_assignments(atom_mat_specs, num_atoms=n_at)
-                if by_el:
-                    by_el_mat = style_dict.setdefault("material", {}).setdefault("by_element", {})
-                    for el_k, val_m in by_el.items():
-                        norm_m = normalize_finish_key(val_m)
-                        if not norm_m:
-                            raise ValueError(
-                                f"Unknown --atom-material finish {val_m!r} for {el_k}; "
-                                f"expected one of {', '.join(FINISH_KEYS)}"
-                            )
-                        by_el_mat[el_k] = norm_m
-                    bake_material_finish_names(style_dict["material"])
-                    style_dirty = True
-                if by_idx:
-                    cur_am = _expand_per_atom_list(payload.get("atom_materials"))
-                    for idx_k, val_m in by_idx.items():
-                        norm_m = normalize_finish_key(val_m)
-                        if not norm_m:
-                            raise ValueError(
-                                f"Unknown --atom-material finish {val_m!r} for atom {idx_k}; "
-                                f"expected one of {', '.join(FINISH_KEYS)}"
-                            )
-                        cur_am[idx_k] = norm_m
-                    payload["atom_materials"] = cur_am
-                    payload_dirty = True
-            if atom_style_specs:
-                by_el, by_idx = parse_atom_spec_assignments(atom_style_specs, num_atoms=n_at)
-                cur_as = _expand_per_atom_list(payload.get("atom_styles"))
-                for i_at, sym_at in enumerate(syms):
-                    if sym_at in by_el:
-                        cur_as[i_at] = normalize_atom_style_name(by_el[sym_at])
-                for idx_k, val_s in by_idx.items():
-                    cur_as[idx_k] = normalize_atom_style_name(val_s)
-                payload["atom_styles"] = cur_as
-                payload_dirty = True
-
-        light_els = getattr(args, "light_element", None)
-        if light_els:
-            from atmos_studio.elements import resolve_style_light_sources
-
-            style_dict.setdefault("light_sources", []).append(
-                {
-                    "element": list(light_els),
-                    "color": getattr(args, "light_color", None) or "auto",
-                    "intensity": float(args.light_power if getattr(args, "light_power", None) is not None else 1.0),
-                    "halo": float(args.light_halo if getattr(args, "light_halo", None) is not None else 1.0),
-                }
-            )
-            style_dict_lights = resolve_style_light_sources(
-                payload.get("symbols", []),
-                style_dict,
-                payload.get("light_sources"),
-                payload.get("site_labels"),
-                payload.get("colors"),
-            )
-            payload["light_sources"] = style_dict_lights
-            style_dirty = True
-            payload_dirty = True
-
-        measure_specs = getattr(args, "measure", None)
-        tilt_specs = getattr(args, "tilt", None)
-        caption_specs = getattr(args, "caption", None)
-        if measure_specs or tilt_specs or caption_specs:
-            from atmos_studio.core.measurements import parse_cli_annotation_specs
-
-            parsed_ann = parse_cli_annotation_specs(measure_specs, tilt_specs, caption_specs)
-            if parsed_ann:
-                cur_anns = style_dict.get("annotations")
-                if not isinstance(cur_anns, list):
-                    cur_anns = []
-                cur_anns.extend(parsed_ann)
-                style_dict["annotations"] = cur_anns
-                style_dirty = True
-
-        cli_planes = getattr(args, "plane", None) or []
-        style_planes = style_dict.get("lattice_planes") or []
-        if cli_planes or (style_planes and not isinstance(payload.get("lattice_planes"), list)):
-            from atmos_studio.core.crystallography import normalize_lattice_planes
-            from atmos_studio.viewport3d import build_lattice_plane_meshes
-
-            all_planes = normalize_lattice_planes([*style_planes, *cli_planes])
-            if cli_planes:
-                style_dict["lattice_planes"] = all_planes
-                style_dirty = True
-            plane_basis = getattr(args, "_project_plane_basis", None) or _plane_box_for_payload(
-                payload, args.replicate, eff_bnd
-            )
-            if plane_basis is None and cli_planes:
-                raise ValueError("--plane needs a structure with a periodic 3D cell")
-            if plane_basis is not None:
-                # Index against the unit cell and clip to the replicated box (GUI / OpenGL parity)
-                payload["lattice_planes"] = build_lattice_plane_meshes(
-                    all_planes,
-                    plane_basis[0],
-                    origin=payload.get("origin") or (0.0, 0.0, 0.0),
-                    boundary=plane_basis[1],
-                )
-                payload_dirty = True
-
-        z_cmap_name = str(getattr(args, "z_colormap", None) or "none").strip().lower()
-        if z_cmap_name != "none" and payload.get("positions"):
-            from atmos_studio.viewport3d import compute_z_colormap_colors
-
-            payload["colors"] = compute_z_colormap_colors(payload["positions"], z_cmap_name)[0]
-            payload["z_colormap"] = z_cmap_name
-            payload_dirty = True
-
-        slice_mode_arg = str(getattr(args, "slice", None) or "none").strip().lower()
-        slice_depth_arg = getattr(args, "slice_depth", None)
-        z_fade_flag = bool(getattr(args, "z_depth_fade", False))
-        if z_fade_flag or slice_mode_arg != "none":
-            from atmos_studio.core.measurements import compute_depth_fade_alphas
-            from atmos_studio.viewport3d import compute_slice_mask
-
-            pos_l = payload.get("positions", [])
-            n_at_s = len(payload.get("symbols", []))
-            if len(pos_l) == n_at_s and n_at_s > 0:
-                raw_al = payload.get("alphas")
-                cur_alphas = [float(a) for a in raw_al] if isinstance(raw_al, list) and len(raw_al) == n_at_s else [1.0] * n_at_s
-                if z_fade_flag:
-                    z_al = compute_depth_fade_alphas(pos_l, min_alpha=0.25, max_alpha=1.0)
-                    cur_alphas = [round(a * za, 3) for a, za in zip(cur_alphas, z_al)]
-                if slice_mode_arg != "none":
-                    raw_d = 0.5 if slice_depth_arg is None else float(slice_depth_arg)
-                    depth_frac = max(0.05, min(1.0, raw_d / 100.0 if raw_d > 1.0 else raw_d))
-                    has_c = bool(payload.get("has_cell", False))
-                    s_mask = compute_slice_mask(
-                        pos_l,
-                        mode=slice_mode_arg,
-                        depth_fraction=depth_frac,
-                        cell_vecs=payload.get("cell") if has_c else None,
-                        origin=payload.get("origin") if has_c else None,
-                    )
-                    cur_alphas = [a if keep else 0.0 for a, keep in zip(cur_alphas, s_mask)]
-                payload["alphas"] = cur_alphas
-                payload_dirty = True
-
-        poly_mode = str(getattr(args, "polyhedra", "style") or "style").lower()
-        poly_cfg = style_dict.get("polyhedra", {})
-        style_poly_enabled = isinstance(poly_cfg, dict) and bool(poly_cfg.get("enabled", False))
-        need_poly_compute = (
-            poly_mode == "auto"
-            or (poly_mode == "style" and style_poly_enabled and "polyhedra" not in payload)
-        )
-        if poly_mode == "none" and "polyhedra" in payload:
-            payload.pop("polyhedra", None)
-            payload_dirty = True
-        elif need_poly_compute:
-            from atmos_studio.core.topology import BondRules
-            from atmos_studio.viewport3d import find_coordination_polyhedra
-
-            raw_br = payload.get("bond_rules")
-            eff_br = BondRules.from_dict(raw_br) if isinstance(raw_br, dict) else None
-            payload["polyhedra"] = find_coordination_polyhedra(
-                payload.get("symbols", []),
-                payload.get("positions", []),
-                style=style_dict,
-                cell_vecs=payload.get("cell") if payload.get("has_cell") else None,
-                pbc=payload.get("pbc"),
-                bond_rules=eff_br,
-            )
-            payload_dirty = True
-
-        eff_crop_z_pair: tuple[float, float] | None = None
-        eff_crop_z_str: str | None = None
-        raw_crop_z_arg = str(getattr(args, "crop_z", None) or "").strip()
-        if raw_crop_z_arg and raw_crop_z_arg.lower() != "none":
-            if raw_crop_z_arg.lower() == "auto":
-                from atmos_studio.core.composer import _auto_slab_crop_z
-
-                eff_crop_z_pair = _auto_slab_crop_z(payload) or (2.0, 4.0)
-            else:
-                eff_crop_z_pair = _parse_crop_z_opt(raw_crop_z_arg)
-            if eff_crop_z_pair is not None:
-                eff_crop_z_str = f"{eff_crop_z_pair[0]},{eff_crop_z_pair[1]}"
-
-        eff_view_arg = str(args.view)
-        eff_fit_view = bool(args.fit_view)
-        need_cam_override = any(
-            v is not None
-            for v in (
-                getattr(args, "zoom", None),
-                getattr(args, "orbit", None),
-                getattr(args, "center_element", None),
-                getattr(args, "focus_element", None),
-                getattr(args, "dof_blur", None),
-                getattr(args, "dof_fstop", None),
-            )
-        )
-        if need_cam_override:
-            import numpy as np
-            from atmos_studio.viewport3d import ViewportScene, preset_to_quat, quat_to_axes
-
-            def_res = (style_dict.get("camera", {}) or {}).get("default_resolution", [1400, 1400])
-            res_w, res_h = resolved_res if resolved_res is not None else (int(def_res[0]), int(def_res[1]))
-            aspect = res_w / max(1, res_h)
-            crop_z = eff_crop_z_pair
-            vp = ViewportScene.from_neutral_dict(
-                payload,
-                style=style_dict,
-                radius_scale=eff_radius_scale,
-                bonds_mode=eff_bonds,
-                bond_color=args.bond_color,
-                show_cell=not args.no_cell,
-            )
-            if pre_view_dict is not None:
-                vp.apply_view_dict(pre_view_dict, aspect=aspect, crop_z=crop_z, fit_override=eff_fit_view)
-            else:
-                q = preset_to_quat(eff_view_arg, vp.cell_vecs if vp.has_cell else None)
-                vp.fit_camera(quat=q, aspect=aspect, crop_z=crop_z)
-
-            center_els = getattr(args, "center_element", None)
-            if center_els:
-                el_set = {str(e).strip() for e in center_els}
-                syms = payload.get("symbols", [])
-                pos = payload.get("positions", [])
-                pts = [pos[i] for i, sym in enumerate(syms) if str(sym) in el_set and i < len(pos)]
-                if pts:
-                    vp.target = np.mean(np.asarray(pts, dtype=np.float64), axis=0)
-
-            orbit_deg = getattr(args, "orbit", None)
-            if orbit_deg is not None and len(orbit_deg) == 2:
-                vp.orbit(math.radians(float(orbit_deg[0])), math.radians(float(orbit_deg[1])))
-
-            zoom_val = getattr(args, "zoom", None)
-            if zoom_val is not None and float(zoom_val) > 0.0:
-                vp.zoom(1.0 / float(zoom_val))
-
-            focus_els = getattr(args, "focus_element", None)
-            dof_blur = getattr(args, "dof_blur", None)
-            dof_fstop = getattr(args, "dof_fstop", None)
-            if focus_els or dof_blur is not None or dof_fstop is not None:
-                fp: np.ndarray | None = None
-                if focus_els:
-                    f_set = {str(e).strip() for e in focus_els}
-                    syms = payload.get("symbols", [])
-                    pos = payload.get("positions", [])
-                    pts_f = [pos[i] for i, sym in enumerate(syms) if str(sym) in f_set and i < len(pos)]
-                    if pts_f:
-                        fp = np.mean(np.asarray(pts_f, dtype=np.float64), axis=0)
-                _, _, back = quat_to_axes(vp.quat)
-                offset = float(np.dot(fp - vp.target, back)) if fp is not None else 0.0
-                if dof_blur is not None:
-                    blur_v = max(0.05, min(2.0, float(dof_blur)))
-                elif dof_fstop is not None:
-                    blur_v = max(0.15, min(2.0, 2.4 / max(0.5, float(dof_fstop))))
-                else:
-                    blur_v = 0.6
-                aperture = round(0.12 * blur_v, 5)
-                dof_dict: dict[str, Any] = {
-                    "enabled": True,
-                    "focus_offset": round(offset, 3),
-                    "aperture": aperture,
-                }
-                if fp is not None:
-                    dof_dict["focus_point"] = [round(float(v), 5) for v in fp]
-                payload["dof"] = dof_dict
-                payload_dirty = True
-                vp.dof_enabled = True
-                vp.dof_focus_offset = offset
-                vp.dof_aperture = aperture
-                if dof_fstop is not None:
-                    vp.dof_fstop = float(dof_fstop)
-
-            eff_view_path = tmp_path / "cli_view.json"
-            eff_view_path.write_text(json.dumps(vp.to_view_dict(res_w, res_h), indent=2), encoding="utf-8")
-            eff_view_arg = str(eff_view_path)
-            eff_fit_view = False
-
-        if style_dirty:
-            style_dict = validate_style_dict(style_dict)
-            eff_style_path = tmp_path / "cli_style.json"
-            eff_style_path.write_text(json.dumps(style_dict, indent=2), encoding="utf-8")
-
-        if payload_dirty:
-            neutral_json = tmp_path / "structure.json"
-            neutral_json.write_text(json.dumps(payload), encoding="utf-8")
-
-        blender_args = [
-            str(blender_exe),
-            "--background",
-            "--factory-startup",
-            "--python-exit-code",
-            "1",
-            "--python",
-            str(scene_script),
-            "--",
-            "--structure",
-            str(neutral_json),
-            "--style",
-            str(eff_style_path),
-            "--view",
-            eff_view_arg,
-        ]
-        if args.out is not None:
-            blender_args.extend(["--out", str(args.out.resolve())])
-        if args.save_blend is not None:
-            blender_args.extend(["--save-blend", str(args.save_blend.resolve())])
-        if eff_crop_z_str is not None:
-            blender_args.extend(["--crop-z", eff_crop_z_str])
-        if resolved_res is not None:
-            blender_args.extend(["--resolution", str(resolved_res[0]), str(resolved_res[1])])
-        if args.samples is not None:
-            blender_args.extend(["--samples", str(args.samples)])
-        if eff_bonds is not None:
-            blender_args.extend(["--bonds", eff_bonds])
-        if args.bond_color is not None:
-            blender_args.extend(["--bond-color", args.bond_color])
-        if eff_radius_scale != 1.0:
-            blender_args.extend(["--radius-scale", str(eff_radius_scale)])
-        if args.no_cell:
-            blender_args.append("--no-cell")
-        if eff_fit_view:
-            blender_args.append("--fit-view")
-
-        # Ensure Blender Python can import atmos_studio.*
-        env = os.environ.copy()
-        root_str = str(package_root())
-        existing_pp = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = f"{root_str}{os.pathsep}{existing_pp}" if existing_pp else root_str
-
-        out_resolved = args.out.resolve() if args.out is not None else None
-        caller_checked = os.environ.get("ATMOS_CALLER_CHECKED_FRESHNESS") == "1"
-        pre_fresh = (
-            _prepare_output_freshness(out_resolved)
-            if (out_resolved is not None and not caller_checked)
-            else None
-        )
-        try:
-            proc = subprocess.run(blender_args, env=env, **_subprocess_no_window_kwargs())
-        except Exception:
-            if out_resolved is not None:
-                _restore_output_mtime(out_resolved, pre_fresh)
-            raise
-        if proc.returncode != 0:
-            if out_resolved is not None:
-                _restore_output_mtime(out_resolved, pre_fresh)
-            return proc.returncode
-        if out_resolved is not None:
-            if not caller_checked:
-                _verify_rendered_output(out_resolved, pre_fresh, "Blender render")
-            else:
-                if not out_resolved.is_file() or out_resolved.stat().st_size <= 0:
-                    raise RuntimeError(f"Blender render exited 0 without creating output file: {out_resolved}")
-                caller_shifted_raw = os.environ.get("ATMOS_CALLER_SHIFTED_MTIME_NS")
-                if caller_shifted_raw is not None:
-                    st_out = out_resolved.stat()
-                    cur_ns = int(getattr(st_out, "st_mtime_ns", int(st_out.st_mtime * 1e9)))
-                    if cur_ns <= int(caller_shifted_raw):
-                        raise RuntimeError(
-                            f"Blender render exited 0 without updating pre-existing output file: {out_resolved}"
-                        )
-            if not getattr(args, "raw_rgba", False):
-                post_args = argparse.Namespace(**vars(args))
-                post_args.resolution = list(resolved_res) if resolved_res is not None else None
-                post_args.dpi = eff_dpi
-                post_args.view = eff_view_arg
-                post_args.fit_view = eff_fit_view
-                post_args.radius_scale = eff_radius_scale
-                post_args.bonds = eff_bonds
-                post_args.crop_z = eff_crop_z_str
-                _postprocess_rendered_png(out_resolved, payload, style_dict, post_args)
-        return proc.returncode
 
 
 def cmd_inspect(args: argparse.Namespace) -> int:
@@ -1474,10 +522,12 @@ def cmd_inspect(args: argparse.Namespace) -> int:
                 unwrap=want_unwrap,
             )
 
+    from atmos_studio.core.project import hill_formula
+
     syms = [str(s) for s in payload.get("symbols", [])]
     pos = payload.get("positions", [])
     counts = dict(Counter(syms))
-    formula = "".join(f"{el}{cnt if cnt > 1 else ''}" for el, cnt in counts.items())
+    formula = hill_formula(syms)
     site_labels = payload.get("site_labels") or []
     unique_sites = sorted({str(s) for s in site_labels if str(s or "").strip()})
     zs = [float(p[2]) for p in pos if len(p) >= 3]
@@ -1639,6 +689,8 @@ def _print_look_result(res: dict[str, Any], *, as_json: bool) -> int:
         print(f"[{st}] {res['image']} ({res['size'][0]}x{res['size'][1]}, {res['elapsed_ms']} ms, class={res['system_class']})")
         for it in diag.get("issues", []):
             print(f"  [{it['severity'].upper()}] {it['code']}: {it['fix_hint']}")
+        for warn in res.get("warnings", []):
+            print(f"  [WARNING] {warn}")
         print(f"  next: {res['recommended_render_cmd']}")
     return 0
 
@@ -2131,6 +1183,10 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "--hidden-import",
             "atmos_studio.mcp_server",
             "--hidden-import",
+            "atmos_studio.render",
+            "--collect-submodules",
+            "atmos_studio.render",
+            "--hidden-import",
             "atmos_studio.qt_gui",
             "--collect-submodules",
             "atmos_studio.qt_gui",
@@ -2561,9 +1617,9 @@ def cmd_patch(args: argparse.Namespace) -> int:
     if getattr(args, "input_path", None):
         in_p_opt = Path(args.input_path).expanduser().resolve()
         if in_p_opt.is_file():
-            from atmos_studio.mcp_server import _load_structure_labels
+            from atmos_studio.core.project import load_structure_labels
 
-            symbols, site_labels = _load_structure_labels(in_p_opt)
+            symbols, site_labels = load_structure_labels(in_p_opt)
 
     try:
         res = apply_patch_expressions(
@@ -2649,14 +1705,22 @@ def cmd_compose(args: argparse.Namespace) -> int:
     style_dict: dict[str, Any] | None = None
     style_arg = getattr(args, "style", None)
     if style_arg:
-        sp = Path(style_arg).expanduser().resolve()
-        if sp.is_file():
-            style_dict = json.loads(sp.read_text(encoding="utf-8"))
-        else:
-            print(f"ERROR: Style JSON not found: {sp}", file=sys.stderr)
+        from atmos_studio.render.resolve import resolve_style_spec
+
+        try:
+            style_dict, _sp, _mod = resolve_style_spec(str(style_arg))
+        except Exception as exc:
+            print(f"ERROR: Could not resolve style {style_arg!r}: {exc}", file=sys.stderr)
             return 2
 
+    engine = str(getattr(args, "engine", "fast") or "fast").strip().lower()
+    raw_samples = getattr(args, "samples", None)
+    default_samples = int((style_dict.get("render") or {}).get("samples", 32)) if isinstance(style_dict, dict) else 32
+    samples = int(raw_samples) if raw_samples is not None else default_samples
+
     try:
+        if samples < 1 or samples > 512:
+            raise ValueError(f"--samples must be in [1, 512], got {samples}.")
         if getattr(args, "top_side", False):
             from atmos_studio.core.composer import collect_panel_candidates
 
@@ -2669,6 +1733,8 @@ def cmd_compose(args: argparse.Namespace) -> int:
                 style=style_dict,
                 dark_backdrop=bool(getattr(args, "dark", False)),
                 title=str(getattr(args, "title", "") or "") or None,
+                engine=engine,
+                samples=samples,
             )
         else:
             raw_panels = getattr(args, "panels", 4)
@@ -2686,6 +1752,8 @@ def cmd_compose(args: argparse.Namespace) -> int:
                 dark_backdrop=bool(getattr(args, "dark", False)),
                 filter_ok=not bool(getattr(args, "no_filter", False)),
                 title=str(getattr(args, "title", "") or "") or None,
+                engine=engine,
+                samples=samples,
             )
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -3454,7 +2522,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_compose.add_argument("-o", "--out", type=Path, default=None, help="Output .png or .pdf path")
     p_compose.add_argument("--panels", type=int, default=4, help="Number of key panels to select (default: 4)")
     p_compose.add_argument("--grid", default="auto", help="Panel layout grid e.g. 'auto', '2x2', '1x4', '1x2' (default: auto)")
-    p_compose.add_argument("--style", type=Path, default=None, help="Optional .style.json to apply to all panels")
+    p_compose.add_argument("--style", type=str, default=None, help="Optional style preset, finish name, or .style.json path")
+    p_compose.add_argument("--engine", choices=["fast", "cycles"], default="fast", help="Panel render engine: fast (Pillow) or cycles (Blender)")
+    p_compose.add_argument("--samples", type=int, default=None, help="Cycles samples per panel when --engine cycles is used")
     p_compose.add_argument("--view", default="iso", help="Locked camera preset e.g. iso, a, b, c, side-oblique (default: iso)")
     p_compose.add_argument("--dark", action="store_true", help="Use dark studio backdrop instead of publication white")
     p_compose.add_argument("--no-filter", action="store_true", help="Include structures even if PBC diagnostics detect clashes")

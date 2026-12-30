@@ -150,7 +150,7 @@ class TestOutputFreshnessVerification(unittest.TestCase):
                 ),
                 mock.patch("atmos_studio.cli.find_blender_executable", return_value=fake_blender),
                 mock.patch("atmos_studio.cli.subprocess.run", side_effect=_make_stub(rc=0)),
-                mock.patch("atmos_studio.cli._postprocess_rendered_png") as spy_post,
+                mock.patch("atmos_studio.render.service.postprocess_rendered_png") as spy_post,
                 self.assertRaisesRegex(RuntimeError, "without updating pre-existing"),
             ):
                 cmd_render(bg_args)
@@ -160,6 +160,7 @@ class TestOutputFreshnessVerification(unittest.TestCase):
 
     def test_mcp_render_warm_and_cold_restore_mtime_on_failure(self) -> None:
         from atmos_studio.mcp_server import _tool_atmos_render, _WarmMcpCyclesWorker
+        from atmos_studio.render.service import WarmCyclesService
 
         with tempfile.TemporaryDirectory(prefix="atmos_mcp_fail_") as td:
             td_p = Path(td)
@@ -168,28 +169,7 @@ class TestOutputFreshnessVerification(unittest.TestCase):
             out_p.write_bytes(b"PREV")
             orig_ns = out_p.stat().st_mtime_ns
 
-            # Cold MCP subprocess path (zoom triggers cold CLI path)
-            with (
-                mock.patch(
-                    "atmos_studio.mcp_server.subprocess.run",
-                    return_value=SimpleNamespace(returncode=1, stdout="", stderr="boom"),
-                ),
-                self.assertRaisesRegex(RuntimeError, "atmos render failed"),
-            ):
-                _tool_atmos_render({"path": str(s_json), "out": str(out_p), "zoom": 1.5})
-            self.assertEqual(out_p.stat().st_mtime_ns, orig_ns)
-
-            with (
-                mock.patch(
-                    "atmos_studio.mcp_server.subprocess.run",
-                    side_effect=subprocess.TimeoutExpired(cmd="atmos", timeout=1),
-                ),
-                self.assertRaises(subprocess.TimeoutExpired),
-            ):
-                _tool_atmos_render({"path": str(s_json), "out": str(out_p), "zoom": 1.5})
-            self.assertEqual(out_p.stat().st_mtime_ns, orig_ns)
-
-            # Warm MCP worker failure restores original mtime & passes caller_checked_freshness
+            # Unified MCP render path (even with zoom) runs through WarmCyclesService and restores mtime on failure
             seen_reqs: list[dict] = []
 
             class _FailWorker:
@@ -200,6 +180,33 @@ class TestOutputFreshnessVerification(unittest.TestCase):
                 def stop(self):
                     pass
 
+            class _RaiseWorker:
+                def render_final(self, req, on_log=None):
+                    raise RuntimeError("worker crashed")
+
+                def stop(self):
+                    pass
+
+            svc_fail = WarmCyclesService(worker=_FailWorker())
+            with (
+                mock.patch("atmos_studio.cli.find_blender_executable", return_value=td_p / "blender.exe"),
+                mock.patch("atmos_studio.mcp_server._get_warm_render_worker", return_value=svc_fail),
+                self.assertRaisesRegex(RuntimeError, "Warm Cycles worker failed"),
+            ):
+                _tool_atmos_render({"path": str(s_json), "out": str(out_p), "zoom": 1.5})
+            self.assertEqual(out_p.stat().st_mtime_ns, orig_ns)
+            self.assertTrue(seen_reqs and seen_reqs[0].get("caller_checked_freshness"))
+
+            svc_raise = WarmCyclesService(worker=_RaiseWorker())
+            with (
+                mock.patch("atmos_studio.cli.find_blender_executable", return_value=td_p / "blender.exe"),
+                mock.patch("atmos_studio.mcp_server._get_warm_render_worker", return_value=svc_raise),
+                self.assertRaisesRegex(RuntimeError, "worker crashed"),
+            ):
+                _tool_atmos_render({"path": str(s_json), "out": str(out_p), "zoom": 1.5})
+            self.assertEqual(out_p.stat().st_mtime_ns, orig_ns)
+
+            # Backward-compat _WarmMcpCyclesWorker wrapper also restores mtime on failure
             w = _WarmMcpCyclesWorker()
             w._worker = _FailWorker()
             with (
@@ -208,7 +215,6 @@ class TestOutputFreshnessVerification(unittest.TestCase):
             ):
                 w.render_blocking(s_json, out_p)
             self.assertEqual(out_p.stat().st_mtime_ns, orig_ns)
-            self.assertTrue(seen_reqs and seen_reqs[0].get("caller_checked_freshness"))
 
 
 class TestWarmColdParity(unittest.TestCase):
