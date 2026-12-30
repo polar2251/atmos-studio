@@ -526,6 +526,7 @@ def run_look(
     size: int = 768,
     view: str = "iso",
     focus_atoms: list[int] | None = None,
+    dimers: str | bool | dict[str, Any] | None = None,
     style_path: Path | None = None,
     save_style: Path | None = None,
     save_view: Path | None = None,
@@ -598,6 +599,14 @@ def run_look(
         style_dict = build_auto_style(neutral, sys_class, source_path=in_path)
     else:
         style_dict = validate_style_dict(copy.deepcopy(_load_builtin_style("default")))
+
+    if dimers is not None:
+        from atmos_studio.core.dimers import merge_dimers_spec
+
+        merged_d = merge_dimers_spec(style_dict.get("dimers"), dimers)
+        if merged_d is not None:
+            style_dict["dimers"] = merged_d
+            style_dict = validate_style_dict(style_dict)
 
     # Build reusable ViewportScene once, then clone camera state per panel
     show_cell = bool(style_dict.get("cell", {}).get("enabled", True)) and bool(neutral.get("has_cell", False))

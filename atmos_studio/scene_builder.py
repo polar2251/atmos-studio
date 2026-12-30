@@ -171,6 +171,29 @@ else:
     load_volumetric_grid = _iso_mod.load_volumetric_grid
     select_style_iso_specs = _iso_mod.select_style_iso_specs
 
+if __package__:
+    if (_SCENE_BUILDER_DIR / "core" / "dimers.py").is_file():
+        from .core.dimers import (  # type: ignore[import-not-found,no-redef]
+            build_dimer_render_data,
+            expand_multi_order_bond_segments,
+        )
+    else:
+        from .dimers import (  # type: ignore[import-not-found,no-redef]
+            build_dimer_render_data,
+            expand_multi_order_bond_segments,
+        )
+else:
+    _core_dim_path = _SCENE_BUILDER_DIR / "core" / "dimers.py"
+    _flat_dim_path = _SCENE_BUILDER_DIR / "dimers.py"
+    if _core_dim_path.is_file():
+        _dim_mod = _load_local_sibling_module("_atmos_scene_dimers", _core_dim_path)
+    elif _flat_dim_path.is_file():
+        _dim_mod = _load_local_sibling_module("_atmos_scene_dimers", _flat_dim_path)
+    else:
+        import atmos_studio.core.dimers as _dim_mod  # type: ignore[no-redef]
+    build_dimer_render_data = _dim_mod.build_dimer_render_data
+    expand_multi_order_bond_segments = _dim_mod.expand_multi_order_bond_segments
+
 COLLECTION_NAME = "ATMOS"
 
 
@@ -2370,6 +2393,33 @@ def build_scene(
         for sym, sl, st_ov, r_val in zip(symbols, site_labels, atom_style_overrides, r_scales)
     ]
 
+    raw_pbc_sb = structure.get("pbc", [True, True, True])
+    pbc_sb = (
+        bool(raw_pbc_sb[0]) if len(raw_pbc_sb) > 0 else True,
+        bool(raw_pbc_sb[1]) if len(raw_pbc_sb) > 1 else True,
+        bool(raw_pbc_sb[2]) if len(raw_pbc_sb) > 2 else True,
+    )
+    ghost_start_sb = structure.get("ghost_start_index")
+    ghost_start_sb_idx = int(ghost_start_sb) if ghost_start_sb is not None else None
+    dimer_data = build_dimer_render_data(
+        symbols,
+        [[float(p.x), float(p.y), float(p.z)] for p in positions],
+        atom_radii,
+        style.get("dimers"),
+        cell=[[float(v.x), float(v.y), float(v.z)] for v in cell_vecs] if has_cell else None,
+        pbc=pbc_sb,
+        ghost_start_index=ghost_start_sb_idx,
+    )
+    dimer_pair_set: set[tuple[int, int]] = dimer_data["pair_set"] if dimer_data["enabled"] else set()
+    dimer_bond_specs: list[tuple[int, int, int, float, str]] = (
+        list(dimer_data["bond_specs"]) if dimer_data["enabled"] else []
+    )
+    if dimer_data["enabled"] and dimer_data["atom_color"] and dimer_data["atom_indices"]:
+        d_hex_ov = str(dimer_data["atom_color"])
+        for d_idx in dimer_data["atom_indices"]:
+            if 0 <= d_idx < n_atoms:
+                atom_colors[d_idx] = d_hex_ov
+
     atom_mat_kwargs_list: list[dict[str, Any]] = [
         _element_material_kwargs(sym, style, site_label=sl or None, atom_override=mat_ov or None)
         for sym, sl, mat_ov in zip(symbols, site_labels, atom_mat_overrides)
@@ -2565,14 +2615,15 @@ def build_scene(
     if (not bond_cfg.get("enabled", True) or str(bond_cfg.get("mode", "")).strip().lower() == "none") and has_non_vdw_override:
         bond_cfg["enabled"] = True
         bond_cfg["mode"] = "auto"
-    ghost_start = structure.get("ghost_start_index")
     bond_pairs = _find_bonds_spatial(
         symbols,
         positions,
         bond_cfg,
-        ghost_start_index=int(ghost_start) if ghost_start is not None else None,
+        ghost_start_index=ghost_start_sb_idx,
         bond_rules=structure.get("bond_rules"),
     )
+    if dimer_pair_set and bond_pairs:
+        bond_pairs = [(i, j) for (i, j) in bond_pairs if (min(i, j), max(i, j)) not in dimer_pair_set]
     has_any_style_override = any(atom_style_overrides)
     if has_any_style_override and any(st == "vdw" for st in eff_atom_styles):
         bond_pairs = [
@@ -2600,6 +2651,17 @@ def build_scene(
             if len(parts) == 2:
                 pair_radii[(parts[0], parts[1])] = float(v)
                 pair_radii[(parts[1], parts[0])] = float(v)
+    pair_orders: dict[tuple[str, str], int] = {}
+    if isinstance(bond_cfg.get("pair_orders"), dict):
+        for k, v in bond_cfg["pair_orders"].items():
+            parts = [p.strip() for p in str(k).replace("_", "-").split("-") if p.strip()]
+            if len(parts) == 2:
+                try:
+                    ov = max(1, min(3, int(v)))
+                except (TypeError, ValueError):
+                    continue
+                pair_orders[(parts[0], parts[1])] = ov
+                pair_orders[(parts[1], parts[0])] = ov
     single_color_pairs: set[tuple[str, str]] = set()
     single_pair_colors: dict[tuple[str, str], str] = {}
     raw_scp = bond_cfg.get("single_color_pairs", [])
@@ -2668,6 +2730,25 @@ def build_scene(
             grp[4].append((float(rad), float(rad), float(length)))
             grp[5].append(srgb_hex_to_linear_rgba(col_hex)[:3] + (b_alpha,))
 
+        def _add_gn_bond_ordered(
+            mkey: tuple[Any, ...],
+            mkw: dict[str, Any],
+            elem_rep: str,
+            p0: Vector,
+            p1: Vector,
+            rad: float,
+            col_hex: str,
+            b_alpha: float,
+            order: int,
+        ) -> None:
+            if order <= 1:
+                _add_gn_bond_seg(mkey, mkw, elem_rep, p0, p1, rad, col_hex, b_alpha)
+                return
+            for sp0, sp1, srad in expand_multi_order_bond_segments(
+                (p0.x, p0.y, p0.z), (p1.x, p1.y, p1.z), rad, order
+            ):
+                _add_gn_bond_seg(mkey, mkw, elem_rep, Vector(sp0.tolist()), Vector(sp1.tolist()), float(srad), col_hex, b_alpha)
+
         if color_mode == "bicolor":
             for i, j in bond_pairs:
                 if alphas[i] <= 0.005 or alphas[j] <= 0.005:
@@ -2675,16 +2756,17 @@ def build_scene(
                 pi, pj = positions[i], positions[j]
                 ei, ej = symbols[i], symbols[j]
                 eff_rad = pair_radii.get((ei, ej), b_rad)
+                eff_ord = pair_orders.get((ei, ej), 1)
                 if (ei, ej) in single_color_pairs:
                     explicit_hex = single_pair_colors.get((ei, ej))
                     b_alpha = round(min(alphas[i], alphas[j]), 3)
                     if explicit_hex:
-                        _add_gn_bond_seg(("single", b_alpha, single_mat_sig), single_mat_kw, "", pi, pj, eff_rad, explicit_hex, b_alpha)
+                        _add_gn_bond_ordered(("single", b_alpha, single_mat_sig), single_mat_kw, "", pi, pj, eff_rad, explicit_hex, b_alpha, eff_ord)
                     elif ei == ej and atom_colors[i] == atom_colors[j] and atom_mat_sigs[i] == atom_mat_sigs[j]:
                         ai_val = round(alphas[i], 3)
-                        _add_gn_bond_seg(("atom", ai_val, atom_mat_sigs[i]), atom_mat_kwargs_list[i], ei, pi, pj, eff_rad, atom_colors[i], ai_val)
+                        _add_gn_bond_ordered(("atom", ai_val, atom_mat_sigs[i]), atom_mat_kwargs_list[i], ei, pi, pj, eff_rad, atom_colors[i], ai_val, eff_ord)
                     else:
-                        _add_gn_bond_seg(("single", b_alpha, single_mat_sig), single_mat_kw, "", pi, pj, eff_rad, default_bcol, b_alpha)
+                        _add_gn_bond_ordered(("single", b_alpha, single_mat_sig), single_mat_kw, "", pi, pj, eff_rad, default_bcol, b_alpha, eff_ord)
                     continue
 
                 if bicolor_split == "surface":
@@ -2695,15 +2777,26 @@ def build_scene(
                     pm = (pi + pj) * 0.5
                 ai_val = round(alphas[i], 3)
                 aj_val = round(alphas[j], 3)
-                _add_gn_bond_seg(("atom", ai_val, atom_mat_sigs[i]), atom_mat_kwargs_list[i], ei, pi, pm, eff_rad, atom_colors[i], ai_val)
-                _add_gn_bond_seg(("atom", aj_val, atom_mat_sigs[j]), atom_mat_kwargs_list[j], ej, pm, pj, eff_rad, atom_colors[j], aj_val)
+                if eff_ord <= 1:
+                    _add_gn_bond_seg(("atom", ai_val, atom_mat_sigs[i]), atom_mat_kwargs_list[i], ei, pi, pm, eff_rad, atom_colors[i], ai_val)
+                    _add_gn_bond_seg(("atom", aj_val, atom_mat_sigs[j]), atom_mat_kwargs_list[j], ej, pm, pj, eff_rad, atom_colors[j], aj_val)
+                else:
+                    for sp0, sp1, srad in expand_multi_order_bond_segments(
+                        (pi.x, pi.y, pi.z), (pj.x, pj.y, pj.z), eff_rad, eff_ord
+                    ):
+                        va, vb = Vector(sp0.tolist()), Vector(sp1.tolist())
+                        t_mid = (pm - pi).length / max(1e-6, (pj - pi).length)
+                        vm = va * (1.0 - t_mid) + vb * t_mid
+                        _add_gn_bond_seg(("atom", ai_val, atom_mat_sigs[i]), atom_mat_kwargs_list[i], ei, va, vm, float(srad), atom_colors[i], ai_val)
+                        _add_gn_bond_seg(("atom", aj_val, atom_mat_sigs[j]), atom_mat_kwargs_list[j], ej, vm, vb, float(srad), atom_colors[j], aj_val)
         else:
             for i, j in bond_pairs:
                 if alphas[i] <= 0.005 or alphas[j] <= 0.005:
                     continue
                 b_alpha = round(min(alphas[i], alphas[j]), 3)
                 eff_rad = pair_radii.get((symbols[i], symbols[j]), b_rad)
-                _add_gn_bond_seg(("single", b_alpha, single_mat_sig), single_mat_kw, "", positions[i], positions[j], eff_rad, default_bcol, b_alpha)
+                eff_ord = pair_orders.get((symbols[i], symbols[j]), 1)
+                _add_gn_bond_ordered(("single", b_alpha, single_mat_sig), single_mat_kw, "", positions[i], positions[j], eff_rad, default_bcol, b_alpha, eff_ord)
 
         for bg_idx, (mkey, (mkw, elems_seen, b_centers, b_dirs, b_scales, b_rgba)) in enumerate(seg_groups.items()):
             b_alpha = float(mkey[1])
@@ -2809,6 +2902,7 @@ def build_scene(
                 pi, pj = positions[i], positions[j]
                 ei, ej = symbols[i], symbols[j]
                 eff_rad = pair_radii.get((ei, ej), b_rad)
+                eff_ord = pair_orders.get((ei, ej), 1)
                 if (ei, ej) in single_color_pairs:
                     explicit_hex = single_pair_colors.get((ei, ej))
                     obj_col: tuple[float, float, float, float] | None = None
@@ -2818,19 +2912,24 @@ def build_scene(
                         bmat, obj_col = _get_bicolor_bond_mat(i)
                     else:
                         bmat = _get_single_mat(str(bond_cfg.get("color", "#9CA3AF")), round(min(alphas[i], alphas[j]), 3))
-                    b_obj = _create_cylinder_mesh(
-                        pi,
-                        pj,
-                        eff_rad,
-                        bmat,
-                        f"bond_{i}_{j}",
-                        col,
-                        segments=b_seg,
-                        smooth=b_smooth,
-                        proto_mesh=_get_bond_proto(bmat),
+                    segs_scp = expand_multi_order_bond_segments(
+                        (pi.x, pi.y, pi.z), (pj.x, pj.y, pj.z), eff_rad, eff_ord
                     )
-                    if b_obj is not None and obj_col is not None:
-                        b_obj.color = obj_col
+                    for s_i, (sp0, sp1, srad) in enumerate(segs_scp):
+                        suf = "" if len(segs_scp) == 1 else f"_m{s_i}"
+                        b_obj = _create_cylinder_mesh(
+                            Vector(sp0.tolist()),
+                            Vector(sp1.tolist()),
+                            float(srad),
+                            bmat,
+                            f"bond_{i}_{j}{suf}",
+                            col,
+                            segments=b_seg,
+                            smooth=b_smooth,
+                            proto_mesh=_get_bond_proto(bmat),
+                        )
+                        if b_obj is not None and obj_col is not None:
+                            b_obj.color = obj_col
                     continue
 
                 if bicolor_split == "surface":
@@ -2838,35 +2937,43 @@ def build_scene(
                     t_split = max(0.22, min(0.78, (d_len + atom_radii[i] - atom_radii[j]) / (2.0 * d_len)))
                     pm = pi * (1.0 - t_split) + pj * t_split
                 else:
+                    t_split = 0.5
                     pm = (pi + pj) * 0.5
                 mat_i, col_i = _get_bicolor_bond_mat(i)
                 mat_j, col_j = _get_bicolor_bond_mat(j)
-                obj_a = _create_cylinder_mesh(
-                    pi,
-                    pm,
-                    eff_rad,
-                    mat_i,
-                    f"bond_{i}_{j}_a",
-                    col,
-                    segments=b_seg,
-                    smooth=b_smooth,
-                    proto_mesh=_get_bond_proto(mat_i),
+                segs_bc = expand_multi_order_bond_segments(
+                    (pi.x, pi.y, pi.z), (pj.x, pj.y, pj.z), eff_rad, eff_ord
                 )
-                if obj_a is not None and col_i is not None:
-                    obj_a.color = col_i
-                obj_b = _create_cylinder_mesh(
-                    pm,
-                    pj,
-                    eff_rad,
-                    mat_j,
-                    f"bond_{i}_{j}_b",
-                    col,
-                    segments=b_seg,
-                    smooth=b_smooth,
-                    proto_mesh=_get_bond_proto(mat_j),
-                )
-                if obj_b is not None and col_j is not None:
-                    obj_b.color = col_j
+                for s_i, (sp0, sp1, srad) in enumerate(segs_bc):
+                    va, vb = Vector(sp0.tolist()), Vector(sp1.tolist())
+                    vm = pm if len(segs_bc) == 1 else (va * (1.0 - t_split) + vb * t_split)
+                    suf = "" if len(segs_bc) == 1 else f"_m{s_i}"
+                    obj_a = _create_cylinder_mesh(
+                        va,
+                        vm,
+                        float(srad),
+                        mat_i,
+                        f"bond_{i}_{j}{suf}_a",
+                        col,
+                        segments=b_seg,
+                        smooth=b_smooth,
+                        proto_mesh=_get_bond_proto(mat_i),
+                    )
+                    if obj_a is not None and col_i is not None:
+                        obj_a.color = col_i
+                    obj_b = _create_cylinder_mesh(
+                        vm,
+                        vb,
+                        float(srad),
+                        mat_j,
+                        f"bond_{i}_{j}{suf}_b",
+                        col,
+                        segments=b_seg,
+                        smooth=b_smooth,
+                        proto_mesh=_get_bond_proto(mat_j),
+                    )
+                    if obj_b is not None and col_j is not None:
+                        obj_b.color = col_j
         else:
             default_bcol = str(bond_cfg.get("color", "#9CA3AF"))
             for i, j in bond_pairs:
@@ -2874,17 +2981,72 @@ def build_scene(
                     continue
                 b_alpha = round(min(alphas[i], alphas[j]), 3)
                 eff_rad = pair_radii.get((symbols[i], symbols[j]), b_rad)
+                eff_ord = pair_orders.get((symbols[i], symbols[j]), 1)
                 bond_mat = _get_single_mat(default_bcol, b_alpha)
+                pi, pj = positions[i], positions[j]
+                segs_s = expand_multi_order_bond_segments(
+                    (pi.x, pi.y, pi.z), (pj.x, pj.y, pj.z), eff_rad, eff_ord
+                )
+                for s_i, (sp0, sp1, srad) in enumerate(segs_s):
+                    suf = "" if len(segs_s) == 1 else f"_m{s_i}"
+                    _create_cylinder_mesh(
+                        Vector(sp0.tolist()),
+                        Vector(sp1.tolist()),
+                        float(srad),
+                        bond_mat,
+                        f"bond_{i}_{j}{suf}",
+                        col,
+                        segments=b_seg,
+                        smooth=b_smooth,
+                        proto_mesh=_get_bond_proto(bond_mat),
+                    )
+
+    # Independent homonuclear dimer bonds (drawn even when general bonds.enabled=False)
+    if show_atoms and dimer_bond_specs:
+        dimer_bond_mats: dict[tuple[str, float], bpy.types.Material] = {}
+        dimer_bond_protos: dict[str, bpy.types.Mesh] = {}
+        for d_i, d_j, d_ord, d_rad, d_hex in dimer_bond_specs:
+            if not (0 <= d_i < n_atoms and 0 <= d_j < n_atoms):
+                continue
+            if alphas[d_i] <= 0.005 or alphas[d_j] <= 0.005:
+                continue
+            d_alpha = round(min(alphas[d_i], alphas[d_j]), 3)
+            eff_hex = d_hex or atom_colors[d_i]
+            dm_key = (eff_hex, d_alpha)
+            dm_mat = dimer_bond_mats.get(dm_key)
+            if dm_mat is None:
+                dm_mat = make_material(
+                    f"mat_dimer_bond_{eff_hex.lstrip('#')}_{int(round(d_alpha * 1000))}",
+                    eff_hex,
+                    roughness=0.32,
+                    specular=0.45,
+                    alpha=d_alpha,
+                )
+                dimer_bond_mats[dm_key] = dm_mat
+            dm_proto = dimer_bond_protos.get(dm_mat.name)
+            if dm_proto is None:
+                dm_proto = _create_unit_cylinder_proto_mesh(
+                    name=f"proto_{dm_mat.name}",
+                    segments=max(16, b_seg),
+                    smooth=True,
+                    mat=dm_mat,
+                )
+                dimer_bond_protos[dm_mat.name] = dm_proto
+            pi_d, pj_d = positions[d_i], positions[d_j]
+            d_segs = expand_multi_order_bond_segments(
+                (pi_d.x, pi_d.y, pi_d.z), (pj_d.x, pj_d.y, pj_d.z), float(d_rad), int(d_ord)
+            )
+            for s_i, (sp0, sp1, srad) in enumerate(d_segs):
                 _create_cylinder_mesh(
-                    positions[i],
-                    positions[j],
-                    eff_rad,
-                    bond_mat,
-                    f"bond_{i}_{j}",
+                    Vector(sp0.tolist()),
+                    Vector(sp1.tolist()),
+                    float(srad),
+                    dm_mat,
+                    f"dimer_bond_{d_i}_{d_j}_{s_i}",
                     col,
-                    segments=b_seg,
-                    smooth=b_smooth,
-                    proto_mesh=_get_bond_proto(bond_mat),
+                    segments=max(16, b_seg),
+                    smooth=True,
+                    proto_mesh=dm_proto,
                 )
 
     raw_dashed = structure.get("dashed_bonds", [])
@@ -3414,6 +3576,10 @@ def build_scene(
                 grid_cache[ck] = grid
             iso_items.extend(extract_isosurfaces_from_grid(grid, sp))
 
+    # Append dimer translucent capsule envelopes outside volumetric style_iso_enabled.
+    if dimer_data["enabled"] and dimer_data["capsules"]:
+        iso_items.extend(dimer_data["capsules"])
+
     if iso_items:
         iso_mats: dict[tuple[Any, ...], bpy.types.Material] = {}
         for i_idx, iso_m in enumerate(iso_items):
@@ -3643,6 +3809,11 @@ def _update_scene_materials_in_place(scene: bpy.types.Scene, style: dict[str, An
         if isinstance(raw_iso_st, list)
         else ([raw_iso_st] if isinstance(raw_iso_st, dict) else [])
     )
+    dimers_cfg_st = style.get("dimers")
+    if (isinstance(dimers_cfg_st, dict) and bool(dimers_cfg_st.get("enabled", False))) or any(
+        m.name.startswith("mat_dimer_") for m in bpy.data.materials
+    ):
+        return False
     if any(isinstance(x, dict) and bool(x.get("enabled", True)) for x in iso_specs_st) or any(
         m.name.startswith(("mat_iso_", "mat_bond_oi_")) for m in bpy.data.materials
     ):

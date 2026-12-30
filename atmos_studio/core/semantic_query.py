@@ -11,6 +11,7 @@ Provides:
 from __future__ import annotations
 
 from collections import Counter
+import logging
 import math
 import re
 from typing import Any, Mapping, Sequence
@@ -18,11 +19,14 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from atmos_studio.core.diagnostics import classify_system
+from atmos_studio.core.dimers import detect_dimers
 from atmos_studio.core.measurements import auto_detect_adsorbate_indices
 from atmos_studio.core.profile import summarize_learned_preferences
 from atmos_studio.core.topology import ANIONS as _ANIONS
 from atmos_studio.core.topology import BondRules, compute_neighbor_lists
 from atmos_studio.elements import ALKALI_ALKALINE_METALS, METAL_ELEMENTS
+
+_LOG = logging.getLogger(__name__)
 
 
 def _pbc_within_radius(
@@ -531,6 +535,62 @@ def query_atoms(
                 return _pbc_within_radius(pos, seeds, rad, cell=cell, pbc=pbc)
             raise ValueError(f"within() expects 2 arguments (subquery, radius_A), got: {s!r}")
 
+        # dimer / dimer(EL) / dimer(EL, CUTOFF) / dimer(EL, MIN, CUTOFF)
+        ghost_start_q = neutral.get("ghost_start_index")
+        ghost_idx_q = int(ghost_start_q) if ghost_start_q is not None else None
+        if low in ("dimer", "dimers"):
+            d_hits = detect_dimers(
+                syms,
+                pos,
+                element="O",
+                min_dist=0.85,
+                cutoff=1.65,
+                cell=cell,
+                pbc=pbc,
+                ghost_start_index=ghost_idx_q,
+                include_pbc=True,
+            )
+            out_d: set[int] = set()
+            for item in d_hits:
+                out_d.add(int(item["i"]))
+                out_d.add(int(item["j"]))
+            return out_d
+        if low.startswith("dimer(") and s.endswith(")"):
+            inner_d = s[6:-1].strip()
+            d_parts = [p.strip() for p in inner_d.split(",") if p.strip()]
+            if not (1 <= len(d_parts) <= 3):
+                raise ValueError(f"dimer() expects 1 to 3 arguments (element[, min_dist], cutoff), got: {s!r}")
+            d_el = d_parts[0]
+            try:
+                if len(d_parts) == 1:
+                    d_min, d_cut = 0.85, 1.65
+                elif len(d_parts) == 2:
+                    d_cut = float(d_parts[1].rstrip("aAÅ"))
+                    d_min = min(0.85, max(0.05, d_cut * 0.5))
+                else:
+                    d_min = float(d_parts[1].rstrip("aAÅ"))
+                    d_cut = float(d_parts[2].rstrip("aAÅ"))
+            except ValueError as exc:
+                raise ValueError(f"Invalid numeric argument in dimer(): {s!r}") from exc
+            if not (math.isfinite(d_min) and math.isfinite(d_cut)) or d_min <= 0.0 or d_min >= d_cut or d_cut > 4.0:
+                raise ValueError(f"Invalid dimer() distance range [{d_min}, {d_cut}] in {s!r}")
+            d_hits = detect_dimers(
+                syms,
+                pos,
+                element=d_el,
+                min_dist=d_min,
+                cutoff=d_cut,
+                cell=cell,
+                pbc=pbc,
+                ghost_start_index=ghost_idx_q,
+                include_pbc=True,
+            )
+            out_d2: set[int] = set()
+            for item in d_hits:
+                out_d2.add(int(item["i"]))
+                out_d2.add(int(item["j"]))
+            return out_d2
+
         # Keyword atoms
         if low in ("all", "*"):
             return set(all_idx)
@@ -977,11 +1037,84 @@ def analyze_structure_semantics(
                 }
             )
 
+    # Finding 5: Homonuclear O-O dimers (peroxide / superoxide / trapped O2)
+    o_dimers: list[dict[str, Any]] = []
+    if sum(1 for sym in syms if sym == "O") >= 2:
+        raw_cell_d = neutral.get("cell") if bool(neutral.get("has_cell", False)) else None
+        cell_d = None
+        if raw_cell_d is not None:
+            try:
+                c_tmp = np.asarray(raw_cell_d, dtype=np.float64).reshape(3, 3)
+                if abs(float(np.linalg.det(c_tmp))) > 1e-9:
+                    cell_d = c_tmp
+            except Exception:
+                cell_d = None
+        pbc_d = _infer_effective_pbc(pos, cell_d, neutral.get("pbc"))
+        try:
+            raw_ghost_d = neutral.get("ghost_start_index")
+            o_dimers = detect_dimers(
+                syms,
+                pos,
+                element="O",
+                min_dist=0.85,
+                cutoff=1.65,
+                cell=cell_d,
+                pbc=pbc_d,
+                ghost_start_index=int(raw_ghost_d) if raw_ghost_d is not None else None,
+                include_pbc=True,
+            )
+        except (TypeError, ValueError, np.linalg.LinAlgError) as exc:
+            _LOG.debug("Semantic O-O dimer detection skipped: %s", exc)
+            o_dimers = []
+        if o_dimers:
+            d_counts = Counter(str(d["species"]) for d in o_dimers)
+            d_parts_txt = ", ".join(f"{cnt} {sp}" for sp, cnt in sorted(d_counts.items()))
+            d_lo = float(o_dimers[0]["distance_A"])
+            d_hi = float(o_dimers[-1]["distance_A"])
+            d_span = f"{d_lo:.2f}" if abs(d_hi - d_lo) < 0.01 else f"{d_lo:.2f}–{d_hi:.2f}"
+            d_core = sorted({int(d["i"]) for d in o_dimers} | {int(d["j"]) for d in o_dimers})
+            d_shell_q = "within(dimer(O, 1.65), 2.6)"
+            d_shell = query_atoms(neutral, d_shell_q, cn_data=cn_data)
+            for prev_f in findings:
+                prev_f["recommended"] = False
+            findings.insert(
+                0,
+                {
+                    "id": "o_o_dimers",
+                    "title": (
+                        f"산소 다이머 {len(o_dimers)}쌍 감지 ({d_parts_txt}; {d_span} Å)"
+                        if is_ko
+                        else f"{len(o_dimers)} O-O dimer(s) detected ({d_parts_txt}; {d_span} A)"
+                    ),
+                    "detail": (
+                        "다중결합 실린더와 반투명 캡슐 외피, 거리 라벨로 O–O 다이머를 강조합니다."
+                        if is_ko
+                        else "Highlight O-O dimers with multi-order bond cylinders, translucent capsules, and distance labels."
+                    ),
+                    "query": "dimer(O, 1.65)",
+                    "indices": d_shell,
+                    "core_indices": d_core,
+                    "recommended": True,
+                    "actions": [
+                        {
+                            "action": "set_dimers",
+                            "enabled": True,
+                            "element": "O",
+                            "cutoff": 1.65,
+                            "bond_order": "auto",
+                            "envelope": True,
+                            "show_distance": True,
+                        }
+                    ],
+                },
+            )
+
     summary_tokens = {
         "sys_class": sys_class,
         "mode_cn": cn_data["mode_cn"],
         "undercoordinated_count": len(defects),
         "adsorbate_count": len(ads),
+        "o_o_dimer_count": len(o_dimers),
         "z_layers": len(layers),
         "top_finding": findings[0]["title"] if findings else "",
     }
@@ -992,6 +1125,18 @@ def analyze_structure_semantics(
         "by_element_cn": cn_data["by_element_cn"],
         "mode_cn": cn_data["mode_cn"],
         "n_layers": len(layers),
+        "dimers": [
+            {
+                "i": int(d["i"]),
+                "j": int(d["j"]),
+                "element": str(d["element"]),
+                "distance_A": float(d["distance_A"]),
+                "species": str(d["species"]),
+                "order_auto": int(d["order_auto"]),
+                "is_pbc": bool(d["is_pbc"]),
+            }
+            for d in o_dimers[:32]
+        ],
         "findings": findings[:4],
         "summary_tokens": summary_tokens,
     }

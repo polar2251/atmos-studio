@@ -395,6 +395,22 @@ class SceneControllerMixin:
             self.chk_polyhedra.setChecked(False)
             self.chk_polyhedra.blockSignals(False)
 
+        dimers_cfg = style_dict.get("dimers")
+        self._loaded_style_had_dimers = isinstance(dimers_cfg, dict)
+        if isinstance(dimers_cfg, dict):
+            self._apply_dimers_ui_dict(dimers_cfg)
+        elif is_explicit_style:
+            self._apply_dimers_ui_dict(
+                {
+                    "enabled": False,
+                    "element": "O",
+                    "cutoff": 1.65,
+                    "bond_order": "auto",
+                    "envelope": True,
+                    "show_distance": False,
+                }
+            )
+
         if isinstance(style_dict.get("cell"), dict):
             self.chk_show_cell.blockSignals(True)
             self.chk_show_cell.setChecked(bool(style_dict["cell"].get("enabled", True)))
@@ -1623,6 +1639,9 @@ class SceneControllerMixin:
             ("chk_show_cell", True),
             ("chk_cell_vectors", False),
             ("chk_polyhedra", False),
+            ("chk_dimers", False),
+            ("chk_dimer_envelope", True),
+            ("chk_dimer_distance", False),
             ("chk_hbonds", False),
             ("chk_labels", False),
             ("chk_depth_fog", False),
@@ -1686,6 +1705,10 @@ class SceneControllerMixin:
             self.slider_poly_alpha.blockSignals(False)
             if hasattr(self, "lbl_poly_alpha"):
                 self.lbl_poly_alpha.setText("36%")
+        self._loaded_style_had_dimers = False
+        self._apply_dimers_ui_dict(
+            {"enabled": False, "element": "O", "cutoff": 1.65, "bond_order": "auto", "envelope": True, "show_distance": False}
+        )
         if reset_named_style and hasattr(self, "combo_style"):
             self._select_style_value("default")
         if reset_named_style:
@@ -2058,6 +2081,17 @@ class SceneControllerMixin:
             self._site_label_overrides = {}
             self._loaded_style_had_vectors = False
             self._apply_vectors_style_dict(None, partial=False)
+            self._loaded_style_had_dimers = False
+            self._apply_dimers_ui_dict(
+                {
+                    "enabled": False,
+                    "element": "O",
+                    "cutoff": 1.65,
+                    "bond_order": "auto",
+                    "envelope": True,
+                    "show_distance": False,
+                }
+            )
             self._loaded_style_had_isosurfaces = False
             self._volumetric_grid = None
             self._iso_file_path = ""
@@ -2402,6 +2436,16 @@ class SceneControllerMixin:
                     if not cur_iso.get("file"):
                         iso_cfg.pop("file", None)
                     data["isosurfaces"] = iso_cfg
+        if hasattr(self, "chk_dimers"):
+            had_base_dimers = isinstance(data.get("dimers"), dict)
+            cur_d = self._current_dimers_ui_dict()
+            if cur_d["enabled"] or had_base_dimers or bool(getattr(self, "_loaded_style_had_dimers", False)):
+                merged_d = dict(data.get("dimers")) if isinstance(data.get("dimers"), dict) else {}
+                merged_d.update(cur_d)
+                eff_md = float(merged_d.get("min_dist", 0.85))
+                if cur_d["cutoff"] <= eff_md:
+                    merged_d["min_dist"] = round(max(0.05, min(eff_md, cur_d["cutoff"] - 0.05)), 3)
+                data["dimers"] = merged_d
         if hasattr(self, "chk_show_cell"):
             data.setdefault("cell", {})["enabled"] = bool(self.chk_show_cell.isChecked())
         if self._key_light_azimuth is not None and self._key_light_elevation is not None:
@@ -2428,6 +2472,81 @@ class SceneControllerMixin:
             # an empty list means no planes
             data.pop("lattice_planes", None)
         return data
+
+    def _current_dimers_ui_dict(self) -> dict[str, Any]:
+        import re as _re
+
+        raw_el = self.entry_dimer_element.text().strip() if hasattr(self, "entry_dimer_element") else "O"
+        el = (raw_el[0].upper() + raw_el[1:].lower()) if raw_el and len(raw_el) <= 2 else "O"
+        if not _re.match(r"^[A-Z][a-z]?$", el):
+            el = "O"
+        cutoff = float(self.spin_dimer_cutoff.value()) if hasattr(self, "spin_dimer_cutoff") else 1.65
+        order_val: int | str = "auto"
+        if hasattr(self, "combo_dimer_order"):
+            raw_ord = self.combo_dimer_order.currentData()
+            order_val = raw_ord if raw_ord in (1, 2, 3, "auto") else "auto"
+        return {
+            "enabled": bool(self.chk_dimers.isChecked()) if hasattr(self, "chk_dimers") else False,
+            "element": el,
+            "cutoff": round(max(0.2, min(4.0, cutoff)), 3),
+            "bond_order": order_val,
+            "envelope": bool(self.chk_dimer_envelope.isChecked()) if hasattr(self, "chk_dimer_envelope") else True,
+            "show_distance": bool(self.chk_dimer_distance.isChecked()) if hasattr(self, "chk_dimer_distance") else False,
+        }
+
+    def _apply_dimers_ui_dict(self, cfg: dict[str, Any]) -> None:
+        import re as _re
+
+        if hasattr(self, "chk_dimers") and "enabled" in cfg:
+            prev = self.chk_dimers.blockSignals(True)
+            try:
+                self.chk_dimers.setChecked(bool(cfg["enabled"]))
+            finally:
+                self.chk_dimers.blockSignals(prev)
+        if hasattr(self, "entry_dimer_element") and cfg.get("element"):
+            raw_el = str(cfg["element"]).strip()
+            norm_el = (raw_el[0].upper() + raw_el[1:].lower()) if raw_el and len(raw_el) <= 2 else "O"
+            if not _re.match(r"^[A-Z][a-z]?$", norm_el):
+                norm_el = "O"
+            prev = self.entry_dimer_element.blockSignals(True)
+            try:
+                self.entry_dimer_element.setText(norm_el)
+            finally:
+                self.entry_dimer_element.blockSignals(prev)
+        if hasattr(self, "spin_dimer_cutoff") and cfg.get("cutoff") is not None:
+            prev = self.spin_dimer_cutoff.blockSignals(True)
+            try:
+                self.spin_dimer_cutoff.setValue(max(0.2, min(4.0, float(cfg["cutoff"]))))
+            except (TypeError, ValueError):
+                pass
+            finally:
+                self.spin_dimer_cutoff.blockSignals(prev)
+        if hasattr(self, "combo_dimer_order") and "bond_order" in cfg:
+            target_ord = cfg["bond_order"]
+            if not isinstance(target_ord, bool):
+                if isinstance(target_ord, str) and target_ord.strip().isdigit():
+                    target_ord = int(target_ord.strip())
+                prev = self.combo_dimer_order.blockSignals(True)
+                try:
+                    for idx in range(self.combo_dimer_order.count()):
+                        item_d = self.combo_dimer_order.itemData(idx)
+                        if type(item_d) is type(target_ord) and item_d == target_ord:
+                            self.combo_dimer_order.setCurrentIndex(idx)
+                            break
+                finally:
+                    self.combo_dimer_order.blockSignals(prev)
+        if hasattr(self, "chk_dimer_envelope") and "envelope" in cfg:
+            prev = self.chk_dimer_envelope.blockSignals(True)
+            try:
+                self.chk_dimer_envelope.setChecked(bool(cfg["envelope"]))
+            finally:
+                self.chk_dimer_envelope.blockSignals(prev)
+        if hasattr(self, "chk_dimer_distance") and "show_distance" in cfg:
+            prev = self.chk_dimer_distance.blockSignals(True)
+            try:
+                self.chk_dimer_distance.setChecked(bool(cfg["show_distance"]))
+            finally:
+                self.chk_dimer_distance.blockSignals(prev)
 
     def _effective_bonds_and_scale(self) -> tuple[float, str, str]:
         return (

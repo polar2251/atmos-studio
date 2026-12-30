@@ -16,19 +16,19 @@ Atomistic toolkit (`atmos-studio`) for CLI/MCP and PySide6 + OpenGL 3.3 (`IoU >=
 1. **Visual + Physics (<200 ms, no Blender)**:
    `atmos look <in> --auto --check --json --save-style s.style.json --save-view v.view.json`
    - 768×768 2×2 + PBC (`CLASH`, `VACUUM_THIN`, `FLOATING_ATOM`, `ADSORBATE_BURIED`, `WRAP_SPLIT`, `FORCE_SPIKE`) + ~120-tok JSON. `--sync-gui`/`atmos watch` syncs GUI (`~/.atmos/bridge/`).
-2. **Inspect + Query + Profile**: `atmos inspect <in> --check --json` (MCP adds `boundary`, `include_selection`, `include_semantics`, `include_profile`, `query` e.g. `"elem=Mn & cn<6"`). `atmos profile` caps `<=650` chars.
+2. **Inspect + Query + Profile**: `atmos inspect <in> --check --json` (MCP adds `boundary`, `include_selection`, `include_semantics`, `include_profile`, `query` e.g. `"elem=Mn & cn<6"`, `"dimer(O,1.65)"`). `atmos profile` caps `<=650` chars.
 3. **1-Line Patch**: `atmos patch <style|view|.atmos.json> "bonds.radius=0.14; atom[Pt].color=#475569; @sel.glow=true"` (v1.0 + fuzzy hints).
 4. **Multi-Panel Compose**: `atmos compose <src> -o fig.png --panels 4 --grid 2x2 [--top-side]` (locked camera, 300 DPI PNG/PDF).
 5. **Validate & Render**: `atmos validate <files...> --strict` (`"schema_version":"1.0"` or `.atmos.json`) → `atmos render <in> [--style s.style.json] [--view v.view.json] -o out.png`.
 
 ### Zero-Dep MCP (`atmos mcp` / `atmos-mcp`, `atmos install-mcp --target print`)
-8 tools (`~1,250` tok): `atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_compose` (`style`, `engine="fast"|"cycles"`, `samples`), `atmos_render` (warm Cycles: `finish`, `palette`, `crop_z`, `no_cell`, `legend`, `zoom`, `orbit`, `vectors`, `isosurface`, `isovalue`, `atom_color`, `atom_material`), `atmos_validate`, `atmos_edit`, `atmos_analyze`. Install: `atmos-studio` (`[gui]`).
+8 tools (`~1,262` tok): `atmos_look` (`dimers`), `atmos_inspect`, `atmos_patch`, `atmos_compose` (`style`, `engine="fast"|"cycles"`, `samples`), `atmos_render` (warm Cycles: `finish`, `palette`, `dimers`, `crop_z`, `no_cell`, `legend`, `zoom`, `orbit`, `vectors`, `isosurface`, `isovalue`, `atom_color`, `atom_material`), `atmos_validate`, `atmos_edit`, `atmos_analyze`. Install: `atmos-studio` (`[gui]`).
 
 ---
 
 ## 2. Core `atmos render` Flags (`REFERENCE.md`)
 
-- **Display**: `--atom-style vdw|ball-and-stick|licorice`, `--atom-style-override IDX=STYLE`, `--atom-color/--atom-material SPEC`, `--radius-scale F`, `--bonds table|auto|none`, `--polyhedra style|auto|none`, `--palette jmol|okabe_ito|tol_muted`.
+- **Display**: `--atom-style vdw|ball-and-stick|licorice`, `--atom-style-override IDX=STYLE`, `--atom-color/--atom-material SPEC`, `--radius-scale F`, `--bonds table|auto|none`, `--polyhedra style|auto|none`, `--dimers O[:1.65[:auto|1|2|3]]`, `--no-dimer-envelope`, `--dimer-distance`, `--palette jmol|okabe_ito|tol_muted`.
 - **Camera & DOF**: `--view iso|side-oblique|a|b|c|view.json`, `--fit-view`, `--orbit YAW PITCH`, `--zoom F`, `--center-element/--focus-element EL`, `--dof-blur F`, `--slice none|x|y|z|camera --slice-depth D`, `--crop-z auto|BOT,TOP`, `--no-cell`.
 - **Fields & Output**: `--vectors forces|magmoms --vector-colormap CMAP`, `--isosurface FILE --isovalue V --iso-dual`, `--measure i,j[=lbl]`, `--tilt i,j[:z][=lbl]`, `--caption i=text`, `--light-element EL --light-power P --light-halo H`, `--legend`, `--background transparent|white|dark|#HEX`, `--resolution W H`, `--samples N`.
 
@@ -40,13 +40,12 @@ Output **ONLY one JSON object**: `{"reply":"...","cli":["atmos render ..."],"sty
 - Read 0-based IDs from `geometry`/`semantics`; never guess. Use `select_atoms` (`"mode":"query"`).
 - **Proposals & Auto-Director (OFF by default)**: `propose_choices` or `director_done`. Per-tab `AgentSessionState`.
 - **Studio & `.atmos.json`**: `View | Layer 1..4 | +` (`12` cards; `4+4` finishes, `11` valid keys). Saves `layer_workspace`, `cutaway`, `z_depth_fade`, anchor `alphas`.
-- **Actions**: `select_atoms`, `compose_panels`, `propose_choices`, `update_profile`, `director_done`, `edit_structure` (`REFERENCE.md`), `set_annotations`, `set_opacity`, `set_polyhedra`, `set_bonds_style`, `set_element_colors`, `set_light_source`, `set_dof`, `set_camera`, `align_view`, `set_material`, `set_lighting`, `set_render_settings`, `set_isosurface`, `set_lattice_planes`, `set_display`, `step_trajectory`, `load_sample`, `undo`, `redo`, `copy_image`, `render_high_res`, `render_top_side`.
+- **Actions**: `select_atoms`, `compose_panels`, `propose_choices`, `update_profile`, `director_done`, `edit_structure` (`REFERENCE.md`), `set_annotations`, `set_opacity`, `set_polyhedra`, `set_dimers`, `set_bonds_style`, `set_element_colors`, `set_light_source`, `set_dof`, `set_camera`, `align_view`, `set_material`, `set_lighting`, `set_render_settings`, `set_isosurface`, `set_lattice_planes`, `set_display`, `step_trajectory`, `load_sample`, `undo`, `redo`, `copy_image`, `render_high_res`, `render_top_side`.
 - **v1.0 Keys & Backdrop**: `overlays` (`"axes"`,`"scale_bar"`,`"legend"`,`"labels"`), `world`, `dof_enabled`, `annotations[].kind`. Honor `USER RESEARCH PROFILE`; else skip `--background`/`backdrop`/`save_bg`.
 
 ---
 
 ## 4. One-Shot Publication Recipes
 
-- **MCP Slab / Top+Side**: `atmos_render(path="slab.vasp", out="fig.png", finish="atmos_signature", crop_z="auto", palette="tol_muted", legend=true)` | `atmos_compose(source="slab.vasp", out="ts.png", top_side=true, style="studio", engine="cycles", samples=48)`
-- **Δρ Isosurface**: `atmos render 04_co_pt111_chgdiff.cube --isosurface 04_co_pt111_chgdiff.cube --isovalue 0.015 --iso-dual --iso-alpha 0.48 --focus-element C --dof-blur 0.45`
-- **Hybrid / Vectors**: `atmos render s.extxyz --atom-style vdw --atom-style-override 100,101=ball-and-stick --atom-material Pt=metallic C=glossy --bonds auto --no-cell --view side-oblique --zoom 1.35` | `atmos render s.extxyz --vectors forces --vector-colormap teal_burgundy`
+- **Slab / O–O Dimer**: `atmos_render(path="s.vasp", out="fig.png", finish="atmos_signature", crop_z="auto", palette="tol_muted", legend=true)` | `atmos_render(path="cathode.cif", out="oo.png", polyhedra="auto", dimers="O:1.65:auto")`
+- **Top+Side / Δρ / Hybrid**: `atmos_compose(source="s.vasp", out="ts.png", top_side=true, style="studio", engine="cycles", samples=48)` | `atmos render c.cube --isosurface c.cube --isovalue 0.015 --iso-dual --focus-element C --dof-blur 0.45` | `atmos render s.extxyz --atom-style vdw --atom-style-override 100,101=ball-and-stick --bonds auto --no-cell`

@@ -19,6 +19,10 @@ import numpy as np
 
 _LOG = logging.getLogger(__name__)
 
+from atmos_studio.core.dimers import (
+    build_dimer_render_data,
+    expand_multi_order_bond_segments,
+)
 from atmos_studio.core.isosurface import (
     DEFAULT_ISO_ALPHA,
     DEFAULT_ISO_NEG_COLOR,
@@ -1049,6 +1053,8 @@ class ViewportScene:
     site_labels: list[str] = field(default_factory=list)
     bicolor_split: str = "center"
     pair_radii: dict[tuple[str, str], float] = field(default_factory=dict)
+    pair_orders: dict[tuple[str, str], int] = field(default_factory=dict)
+    dimer_bonds: tuple[tuple[int, int, int, float, str], ...] = ()
     single_color_pairs: set[tuple[str, str]] = field(default_factory=set)
     single_pair_colors: dict[tuple[str, str], str] = field(default_factory=dict)
     atom_metallics: np.ndarray = None  # type: ignore[assignment]
@@ -1071,6 +1077,7 @@ class ViewportScene:
     _unified_bond_cache_key: Any = field(default=None, repr=False)
     _unified_bond_cache_data: Any = field(default=None, repr=False)
     _unified_bond_core_cache: Any = field(default=None, repr=False)
+    _unified_bond_dimer_hex_cache: tuple[Any, list[str], list[str]] | None = field(default=None, repr=False)
     atom_rgb_f32: np.ndarray | None = field(default=None, repr=False)
     _atom_rgb_u8_cache: tuple[int, np.ndarray] | None = field(default=None, repr=False)
     _colors_ver: int = field(default=0, repr=False)
@@ -1577,8 +1584,59 @@ class ViewportScene:
         if (not bond_cfg.get("enabled", True) or str(bond_cfg.get("mode", "")).strip().lower() == "none") and has_non_vdw_override:
             bond_cfg["enabled"] = True
             bond_cfg["mode"] = "auto"
+        raw_pbc = structure.get("pbc", [True, True, True])
+        pbc_tuple = (
+            bool(raw_pbc[0]) if len(raw_pbc) > 0 else True,
+            bool(raw_pbc[1]) if len(raw_pbc) > 1 else True,
+            bool(raw_pbc[2]) if len(raw_pbc) > 2 else True,
+        )
         ghost_start = structure.get("ghost_start_index")
         ghost_start_idx = int(ghost_start) if ghost_start is not None else None
+        dimer_data = build_dimer_render_data(
+            symbols,
+            positions,
+            radii,
+            style.get("dimers"),
+            cell=cell_vecs if has_cell else None,
+            pbc=pbc_tuple,
+            ghost_start_index=ghost_start_idx,
+        )
+        dimer_pair_set: set[tuple[int, int]] = dimer_data["pair_set"] if dimer_data["enabled"] else set()
+        dimer_bonds_tuple: tuple[tuple[int, int, int, float, str], ...] = (
+            tuple(dimer_data["bond_specs"]) if dimer_data["enabled"] else ()
+        )
+        if dimer_data["enabled"] and dimer_data["atom_color"] and dimer_data["atom_indices"]:
+            d_atom_hex = str(dimer_data["atom_color"])
+            d_out_hex = _shade_hex(d_atom_hex, 0.62)
+            d_hi_hex = _shade_hex(d_atom_hex, 1.0, mix_white=0.42)
+            d_rgb = np.asarray(_hex_to_rgb01(d_atom_hex), dtype=np.float32)
+            # Copy per-atom arrays/lists safely so cached/source dicts are never mutated.
+            colors = list(colors)
+            outline_colors = list(outline_colors)
+            highlight_colors = list(highlight_colors)
+            sprite_keys = list(sprite_keys)
+            atom_rgb_f32 = atom_rgb_f32.copy()
+            for d_idx in dimer_data["atom_indices"]:
+                if 0 <= d_idx < n_atoms:
+                    d_sym = symbols[d_idx]
+                    d_mat_ov = resolve_per_atom_override(raw_atom_mats, d_idx, n_atoms) if has_raw_atom_mats else None
+                    d_kw = resolve_atom_material_kwargs(
+                        d_sym,
+                        style,
+                        site_label=site_labels[d_idx] or None,
+                        atom_override=d_mat_ov or None,
+                    )
+                    d_mtag = (
+                        f"@{int(round(d_kw['roughness'] * 100))}_{int(round(d_kw['metallic'] * 100))}{d_kw['shader_mode']}"
+                    )
+                    d_skey = f"{d_sym}:dimer:{d_atom_hex}{d_mtag}"
+                    _register_sprite_key(d_skey, d_sym, d_atom_hex, d_kw)
+                    colors[d_idx] = d_atom_hex
+                    outline_colors[d_idx] = d_out_hex
+                    highlight_colors[d_idx] = d_hi_hex
+                    sprite_keys[d_idx] = d_skey
+                    atom_rgb_f32[d_idx] = d_rgb
+
         if precomputed_bonds is not None and not has_any_style_override:
             bond_i, bond_j = precomputed_bonds
         else:
@@ -1599,6 +1657,15 @@ class ViewportScene:
                 else:
                     bond_i = np.empty(0, dtype=np.int64)
                     bond_j = np.empty(0, dtype=np.int64)
+        if dimer_pair_set and len(bond_i) > 0:
+            keep_d = np.fromiter(
+                ((min(int(ia), int(ib)), max(int(ia), int(ib))) not in dimer_pair_set for ia, ib in zip(bond_i.tolist(), bond_j.tolist())),
+                dtype=bool,
+                count=len(bond_i),
+            )
+            if not np.all(keep_d):
+                bond_i = bond_i[keep_d]
+                bond_j = bond_j[keep_d]
         raw_dashed = structure.get("dashed_bonds", [])
         dashed_pairs = [
             (int(pair[0]), int(pair[1]))
@@ -1623,6 +1690,18 @@ class ViewportScene:
                 if len(parts) == 2:
                     pair_radii[(parts[0], parts[1])] = float(v)
                     pair_radii[(parts[1], parts[0])] = float(v)
+        pair_orders: dict[tuple[str, str], int] = {}
+        raw_po = bond_cfg.get("pair_orders", {})
+        if isinstance(raw_po, dict):
+            for k, v in raw_po.items():
+                parts = [p.strip() for p in str(k).replace("_", "-").split("-") if p.strip()]
+                if len(parts) == 2:
+                    try:
+                        ov = max(1, min(3, int(v)))
+                    except (TypeError, ValueError):
+                        continue
+                    pair_orders[(parts[0], parts[1])] = ov
+                    pair_orders[(parts[1], parts[0])] = ov
         single_color_pairs: set[tuple[str, str]] = set()
         single_pair_colors: dict[tuple[str, str], str] = {}
         raw_scp = bond_cfg.get("single_color_pairs", [])
@@ -1691,6 +1770,17 @@ class ViewportScene:
             raw_anns.extend(style["annotations"])
         if isinstance(structure.get("annotations"), list):
             raw_anns.extend(structure["annotations"])
+        if dimer_data["enabled"] and dimer_data["annotations"]:
+            seen_dist = {
+                (min(int(a["indices"][0]), int(a["indices"][1])), max(int(a["indices"][0]), int(a["indices"][1])))
+                for a in raw_anns
+                if isinstance(a, dict) and a.get("kind") == "distance" and isinstance(a.get("indices"), (list, tuple)) and len(a["indices"]) == 2
+            }
+            for d_ann in dimer_data["annotations"]:
+                dk = (min(int(d_ann["indices"][0]), int(d_ann["indices"][1])), max(int(d_ann["indices"][0]), int(d_ann["indices"][1])))
+                if dk not in seen_dist:
+                    raw_anns.append(d_ann)
+                    seen_dist.add(dk)
         annotations_norm = normalize_annotations_list(raw_anns, n_atoms)
 
         cam_cfg = style.get("camera", {})
@@ -1752,12 +1842,6 @@ class ViewportScene:
             eff_vec_cfg["source"] = eff_vec_source
         eff_vectors, _resolved_vec_key = resolve_vector_field_from_structure(structure, eff_vec_cfg, n_atoms)
 
-        raw_pbc = structure.get("pbc", [True, True, True])
-        pbc_tuple = (
-            bool(raw_pbc[0]) if len(raw_pbc) > 0 else True,
-            bool(raw_pbc[1]) if len(raw_pbc) > 1 else True,
-            bool(raw_pbc[2]) if len(raw_pbc) > 2 else True,
-        )
         decoded_isos: list[dict[str, Any]] = []
         raw_iso_list = structure.get("isosurfaces")
         style_iso_enabled, style_iso_specs, enabled_iso_specs = select_style_iso_specs(style.get("isosurfaces"))
@@ -1800,6 +1884,11 @@ class ViewportScene:
                         continue
                     apply_iso_spec_overrides(dec_im, [sp], [sp], include_rim=True)
                     decoded_isos.append(dec_im)
+
+        # Dimer capsule envelopes sit outside volumetric style_iso_enabled so disabling
+        # volumetric isosurfaces never hides requested O-O dimer capsules.
+        if dimer_data["enabled"] and dimer_data["capsules"]:
+            decoded_isos.extend(dimer_data["capsules"])
 
         poly_cfg = style.get("polyhedra", {}) if isinstance(style.get("polyhedra"), dict) else {}
         norm_polys: list[dict[str, Any]] = []
@@ -1903,6 +1992,8 @@ class ViewportScene:
             site_labels=site_labels,
             bicolor_split=bicolor_split,
             pair_radii=pair_radii,
+            pair_orders=pair_orders,
+            dimer_bonds=dimer_bonds_tuple,
             single_color_pairs=single_color_pairs,
             single_pair_colors=single_pair_colors,
             atom_metallics=atom_metallics,
@@ -2341,6 +2432,7 @@ class ViewportScene:
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, Any, Any, np.ndarray]:
         """Return one GL instance per bond with bicolor split fraction ``split_t``."""
         pr_sig = tuple(sorted(self.pair_radii.items())) if self.pair_radii else ()
+        po_sig = tuple(sorted(self.pair_orders.items())) if self.pair_orders else ()
         scp_sig = tuple(sorted(self.single_color_pairs)) if self.single_color_pairs else ()
         spc_sig = tuple(sorted(self.single_pair_colors.items())) if self.single_pair_colors else ()
         base_key = (
@@ -2355,6 +2447,8 @@ class ViewportScene:
             self.bicolor_split,
             self.bond_radius,
             pr_sig,
+            po_sig,
+            self.dimer_bonds,
             scp_sig,
             spc_sig,
         )
@@ -2500,6 +2594,110 @@ class ViewportScene:
                         split_ts = np.full(n_k, 0.5, dtype=np.float32)
 
                     core = (p_start, p_end, bi_k, bj_k, rads, rgb_a, rgb_b, split_ts)
+
+            # Expand multi-order regular bonds (bonds.pair_orders) and append independent dimer bonds.
+            has_multi_po = any(v > 1 for v in self.pair_orders.values()) if self.pair_orders else False
+            dimer_hex_a: list[str] = []
+            dimer_hex_b: list[str] = []
+            if (has_multi_po and len(core[0]) > 0) or self.dimer_bonds:
+                p0_base, p1_base, bi_base, bj_base, r_base, ra_base, rb_base, st_base = core
+                exp_p0: list[np.ndarray] = []
+                exp_p1: list[np.ndarray] = []
+                exp_bi: list[int] = []
+                exp_bj: list[int] = []
+                exp_r: list[float] = []
+                exp_ra: list[np.ndarray] = []
+                exp_rb: list[np.ndarray] = []
+                exp_st: list[float] = []
+                if len(p0_base) > 0:
+                    syms_cur = self.symbols
+                    for k_b in range(len(p0_base)):
+                        ia_b = int(bi_base[k_b])
+                        ib_b = int(bj_base[k_b])
+                        ord_b = self.pair_orders.get((syms_cur[ia_b], syms_cur[ib_b]), 1) if has_multi_po else 1
+                        if ord_b <= 1:
+                            exp_p0.append(p0_base[k_b])
+                            exp_p1.append(p1_base[k_b])
+                            exp_bi.append(ia_b)
+                            exp_bj.append(ib_b)
+                            exp_r.append(float(r_base[k_b]))
+                            exp_ra.append(ra_base[k_b])
+                            exp_rb.append(rb_base[k_b])
+                            exp_st.append(float(st_base[k_b]))
+                        else:
+                            for sp0, sp1, srad in expand_multi_order_bond_segments(
+                                p0_base[k_b], p1_base[k_b], float(r_base[k_b]), ord_b
+                            ):
+                                exp_p0.append(sp0)
+                                exp_p1.append(sp1)
+                                exp_bi.append(ia_b)
+                                exp_bj.append(ib_b)
+                                exp_r.append(float(srad))
+                                exp_ra.append(ra_base[k_b])
+                                exp_rb.append(rb_base[k_b])
+                                exp_st.append(float(st_base[k_b]))
+                n_regular_exp = len(exp_p0)
+                if self.dimer_bonds and len(self.positions) > 0:
+                    atom_rgb_d = self.atom_rgb_f32
+                    if atom_rgb_d is None or len(atom_rgb_d) != len(self.colors):
+                        atom_rgb_d = _pack_hex_colors_f32(self.colors)
+                        object.__setattr__(self, "atom_rgb_f32", atom_rgb_d)
+                    n_pos_d = len(self.positions)
+                    for ia_d, ib_d, ord_d, rad_d, hex_d in self.dimer_bonds:
+                        if not (0 <= ia_d < n_pos_d and 0 <= ib_d < n_pos_d):
+                            continue
+                        pi_d = self.positions[ia_d]
+                        pj_d = self.positions[ib_d]
+                        dv_d = pj_d - pi_d
+                        dist_d = float(np.linalg.norm(dv_d))
+                        if dist_d < 1e-6:
+                            continue
+                        ti_d = min(0.55 * float(self.radii[ia_d]), dist_d * 0.45)
+                        tj_d = min(0.55 * float(self.radii[ib_d]), dist_d * 0.45)
+                        if dist_d - ti_d - tj_d <= 0.02:
+                            continue
+                        d_hat_d = dv_d / dist_d
+                        ps_d = pi_d + d_hat_d * ti_d
+                        pe_d = pj_d - d_hat_d * tj_d
+                        if hex_d:
+                            rgb_d = np.asarray(_hex_to_rgb01(hex_d), dtype=np.float32)
+                            rgb_da, rgb_db = rgb_d, rgb_d
+                            hx_a, hx_b = hex_d, hex_d
+                        else:
+                            rgb_da, rgb_db = atom_rgb_d[ia_d], atom_rgb_d[ib_d]
+                            hx_a, hx_b = self.colors[ia_d], self.colors[ib_d]
+                        for sp0, sp1, srad in expand_multi_order_bond_segments(ps_d, pe_d, float(rad_d), int(ord_d)):
+                            exp_p0.append(sp0)
+                            exp_p1.append(sp1)
+                            exp_bi.append(int(ia_d))
+                            exp_bj.append(int(ib_d))
+                            exp_r.append(float(srad))
+                            exp_ra.append(rgb_da)
+                            exp_rb.append(rgb_db)
+                            exp_st.append(0.5)
+                            dimer_hex_a.append(hx_a)
+                            dimer_hex_b.append(hx_b)
+                if exp_p0:
+                    core = (
+                        np.asarray(exp_p0, dtype=np.float64),
+                        np.asarray(exp_p1, dtype=np.float64),
+                        np.asarray(exp_bi, dtype=np.int32),
+                        np.asarray(exp_bj, dtype=np.int32),
+                        np.asarray(exp_r, dtype=np.float32),
+                        np.asarray(exp_ra, dtype=np.float32),
+                        np.asarray(exp_rb, dtype=np.float32),
+                        np.asarray(exp_st, dtype=np.float32),
+                    )
+                else:
+                    empty3 = np.empty((0, 3), dtype=np.float64)
+                    empty1i = np.empty(0, dtype=np.int32)
+                    empty1f = np.empty(0, dtype=np.float32)
+                    empty3f = np.empty((0, 3), dtype=np.float32)
+                    core = (empty3, empty3, empty1i, empty1i, empty1f, empty3f, empty3f, empty1f)
+                self._unified_bond_dimer_hex_cache = (base_key, [str(n_regular_exp)] + dimer_hex_a, dimer_hex_b)
+            else:
+                self._unified_bond_dimer_hex_cache = None
+
             self._unified_bond_core_cache = (base_key, core)
 
         if as_rgb:
@@ -2509,45 +2707,55 @@ class ViewportScene:
         n_k = len(bi_k)
         if n_k == 0:
             data_str: tuple[Any, ...] = (p_start, p_end, bi_k, bj_k, rads, [], [], split_ts)
-        elif self.bond_color_mode != "bicolor":
-            sc = self.single_bond_color
-            cols_a = [sc] * n_k
-            cols_b = [sc] * n_k
-            data_str = (p_start, p_end, bi_k, bj_k, rads, cols_a, cols_b, split_ts)
         else:
-            colors_list = self.colors
-            cols_a = [colors_list[i] for i in bi_k.tolist()]
-            cols_b = [colors_list[j] for j in bj_k.tolist()]
-            if self.single_color_pairs:
-                e_to_id, elem_ids = self._get_elem_ids()
-                n_el = len(e_to_id)
-                if n_el > 0:
-                    scp_lut = np.zeros((n_el, n_el), dtype=bool)
-                    for ea_s, eb_s in self.single_color_pairs:
-                        ia_e = e_to_id.get(ea_s)
-                        ib_e = e_to_id.get(eb_s)
-                        if ia_e is not None and ib_e is not None:
-                            scp_lut[ia_e, ib_e] = True
-                    is_scp = scp_lut[elem_ids[bi_k], elem_ids[bj_k]]
-                    if np.any(is_scp):
-                        bi_list = bi_k.tolist()
-                        bj_list = bj_k.tolist()
-                        syms = self.symbols
-                        spc = self.single_pair_colors
-                        s_def = self.single_bond_color
-                        for m in np.flatnonzero(is_scp).tolist():
-                            ia = bi_list[m]
-                            ib = bj_list[m]
-                            ea, eb = syms[ia], syms[ib]
-                            scol = spc.get((ea, eb))
-                            if not scol:
-                                scol = (
-                                    colors_list[ia]
-                                    if (ea == eb and colors_list[ia].strip().upper() == colors_list[ib].strip().upper())
-                                    else s_def
-                                )
-                            cols_a[m] = scol
-                            cols_b[m] = scol
+            if self.bond_color_mode != "bicolor":
+                sc = self.single_bond_color
+                cols_a = [sc] * n_k
+                cols_b = [sc] * n_k
+            else:
+                colors_list = self.colors
+                cols_a = [colors_list[i] for i in bi_k.tolist()]
+                cols_b = [colors_list[j] for j in bj_k.tolist()]
+                if self.single_color_pairs:
+                    e_to_id, elem_ids = self._get_elem_ids()
+                    n_el = len(e_to_id)
+                    if n_el > 0:
+                        scp_lut = np.zeros((n_el, n_el), dtype=bool)
+                        for ea_s, eb_s in self.single_color_pairs:
+                            ia_e = e_to_id.get(ea_s)
+                            ib_e = e_to_id.get(eb_s)
+                            if ia_e is not None and ib_e is not None:
+                                scp_lut[ia_e, ib_e] = True
+                        is_scp = scp_lut[elem_ids[bi_k], elem_ids[bj_k]]
+                        if np.any(is_scp):
+                            bi_list = bi_k.tolist()
+                            bj_list = bj_k.tolist()
+                            syms = self.symbols
+                            spc = self.single_pair_colors
+                            s_def = self.single_bond_color
+                            for m in np.flatnonzero(is_scp).tolist():
+                                ia = bi_list[m]
+                                ib = bj_list[m]
+                                ea, eb = syms[ia], syms[ib]
+                                scol = spc.get((ea, eb))
+                                if not scol:
+                                    scol = (
+                                        colors_list[ia]
+                                        if (ea == eb and colors_list[ia].strip().upper() == colors_list[ib].strip().upper())
+                                        else s_def
+                                    )
+                                cols_a[m] = scol
+                                cols_b[m] = scol
+            d_hex_cache = self._unified_bond_dimer_hex_cache
+            if d_hex_cache is not None and d_hex_cache[0] == base_key and d_hex_cache[2]:
+                n_reg = int(d_hex_cache[1][0])
+                dh_a = d_hex_cache[1][1:]
+                dh_b = d_hex_cache[2]
+                for off_i in range(len(dh_b)):
+                    idx_t = n_reg + off_i
+                    if idx_t < n_k:
+                        cols_a[idx_t] = dh_a[off_i]
+                        cols_b[idx_t] = dh_b[off_i]
             data_str = (p_start, p_end, bi_k, bj_k, rads, cols_a, cols_b, split_ts)
 
         self._unified_bond_cache_key = base_key
@@ -2813,7 +3021,7 @@ class ViewportScene:
             else:
                 z_min, z_span = 0.0, 1.0
 
-            if len(self.bond_i) > 0:
+            if len(self.bond_i) > 0 or len(self.dimer_bonds) > 0:
                 p_start, p_end, bi_k, bj_k, rads, cols_a, cols_b, split_ts = self._get_bond_instances()
                 if len(p_start) > 0:
                     sx0, sy0, sz0, bps0, bv0 = _proj_pts(p_start)
@@ -3084,7 +3292,22 @@ class ViewportScene:
                     _draw_dashed_segment(draw, (px0, py0), (px1, py1), fill=d_rgba, width=bw, dash_px=7.0, gap_px=5.0)
             elif tag == "poly_face" or tag == "iso_face":
                 _, poly2d, f_rgba = payload
-                draw.polygon(poly2d, fill=f_rgba)
+                if len(f_rgba) == 4 and f_rgba[3] < 255:
+                    if f_rgba[3] <= 0 or not poly2d:
+                        continue
+                    xs = [pt[0] for pt in poly2d]
+                    ys = [pt[1] for pt in poly2d]
+                    x0 = max(0, int(math.floor(min(xs))) - 1)
+                    y0 = max(0, int(math.floor(min(ys))) - 1)
+                    x1 = min(frame.width, int(math.ceil(max(xs))) + 2)
+                    y1 = min(frame.height, int(math.ceil(max(ys))) + 2)
+                    if x1 > x0 and y1 > y0:
+                        ov = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0))
+                        ov_d = ImageDraw.Draw(ov, "RGBA")
+                        ov_d.polygon([(px - x0, py - y0) for px, py in poly2d], fill=f_rgba)
+                        frame.alpha_composite(ov, (x0, y0))
+                else:
+                    draw.polygon(poly2d, fill=f_rgba)
             elif tag == "poly_edge":
                 _, px0, py0, px1, py1, e_rgba = payload
                 draw.line((px0, py0, px1, py1), fill=e_rgba, width=1)

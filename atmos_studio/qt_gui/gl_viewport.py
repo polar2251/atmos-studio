@@ -4977,7 +4977,7 @@ class AtomicGLViewport(QOpenGLWidget):
             self._trans_bond_mids = None
             self._trans_bonds_need_resort = False
             barr_parts: list[np.ndarray] = []
-            if scene.show_atoms and len(scene.bond_i) > 0:
+            if scene.show_atoms and (len(scene.bond_i) > 0 or len(getattr(scene, "dimer_bonds", ())) > 0):
                 if hasattr(scene, "_get_bond_instances_f32"):
                     seg_p0, seg_p1, seg_a, seg_b, seg_rads, seg_ca_f32, seg_cb_f32, seg_split = (
                         scene._get_bond_instances_f32()

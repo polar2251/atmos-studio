@@ -332,8 +332,11 @@ def _postprocess_rendered_png(
     if isinstance(style_dict, dict) and isinstance(style_dict.get("light_sources"), list):
         raw_lights.extend(style_dict["light_sources"])
     has_halos = any(isinstance(lc, dict) and float(lc.get("halo", 0.0)) > 0.01 for lc in raw_lights)
-    has_annotations = bool(payload.get("annotations")) or (
-        isinstance(style_dict, dict) and bool(style_dict.get("annotations"))
+    dimers_ov = style_dict.get("dimers") if isinstance(style_dict, dict) else None
+    has_annotations = (
+        bool(payload.get("annotations"))
+        or (isinstance(style_dict, dict) and bool(style_dict.get("annotations")))
+        or (isinstance(dimers_ov, dict) and bool(dimers_ov.get("enabled")) and bool(dimers_ov.get("show_distance")))
     )
     ov_cfg = style_dict.get("overlays", {}) if isinstance(style_dict, dict) else {}
     has_legend = bool(getattr(args, "legend", False)) or (
@@ -560,6 +563,34 @@ def _render_project(args: argparse.Namespace) -> int:
         return cmd_render(ns)
 
 
+def _apply_cli_dimers_to_style(style_dict: dict[str, Any], args: argparse.Namespace) -> bool:
+    """Merge ``--dimers`` / ``--dimer-*`` CLI flags into ``style_dict['dimers']``."""
+    raw_spec = getattr(args, "dimers", None)
+    ord_opt = getattr(args, "dimer_order", None)
+    no_env = bool(getattr(args, "no_dimer_envelope", False))
+    show_dist = bool(getattr(args, "dimer_distance", False))
+    if raw_spec is None and ord_opt is None and not no_env and not show_dist:
+        return False
+
+    from atmos_studio.core.dimers import merge_dimers_spec, normalize_dimers_config
+
+    cur = dict(style_dict.get("dimers")) if isinstance(style_dict.get("dimers"), dict) else {}
+    if raw_spec is not None:
+        merged = merge_dimers_spec(cur, raw_spec)
+        if merged is not None:
+            cur = merged
+    elif ord_opt is not None or no_env or show_dist:
+        cur.setdefault("enabled", True)
+    if ord_opt is not None:
+        cur["bond_order"] = "auto" if str(ord_opt).lower() == "auto" else int(ord_opt)
+    if no_env:
+        cur["envelope"] = False
+    if show_dist:
+        cur["show_distance"] = True
+    style_dict["dimers"] = normalize_dimers_config(cur)
+    return True
+
+
 def cmd_render(args: argparse.Namespace) -> int:
     from atmos_studio.core.project import is_project_path
 
@@ -693,6 +724,9 @@ def cmd_render(args: argparse.Namespace) -> int:
             if isinstance(ov_cfg, dict):
                 ov_cfg["depth_fog"] = True
                 style_dirty = True
+
+        if _apply_cli_dimers_to_style(style_dict, args):
+            style_dirty = True
 
         vec_mode_arg = getattr(args, "vectors", None)
         vec_source_arg = getattr(args, "vector_source", None)
@@ -1427,6 +1461,7 @@ def cmd_look(args: argparse.Namespace) -> int:
         "size": int(getattr(args, "size", 768)),
         "view": str(getattr(args, "view", "iso")),
         "focus_atoms": focus_list,
+        "dimers": getattr(args, "dimers", None),
         "style_path": getattr(args, "style", None),
         "save_style": getattr(args, "save_style", None),
         "save_view": getattr(args, "save_view", None),
@@ -1583,6 +1618,9 @@ def _stage_addon_bundle(target_dir: Path) -> None:
     isosurface_py = pkg / "core" / "isosurface.py"
     if isosurface_py.is_file():
         shutil.copy2(isosurface_py, target_dir / "isosurface.py")
+    dimers_py = pkg / "core" / "dimers.py"
+    if dimers_py.is_file():
+        shutil.copy2(dimers_py, target_dir / "dimers.py")
     schemas_src = pkg / "schemas"
     if schemas_src.is_dir():
         schemas_dst = target_dir / "schemas"
@@ -2218,6 +2256,8 @@ def _standalone_add_data_entries(pkg: Path, root: Path, sep: str = os.pathsep) -
         add_data_entries.append(f"{pkg / 'core' / 'vectors.py'}{sep}atmos_studio/core")
     if (pkg / "core" / "isosurface.py").is_file():
         add_data_entries.append(f"{pkg / 'core' / 'isosurface.py'}{sep}atmos_studio/core")
+    if (pkg / "core" / "dimers.py").is_file():
+        add_data_entries.append(f"{pkg / 'core' / 'dimers.py'}{sep}atmos_studio/core")
     if (pkg / "core" / "relax_worker.py").is_file():  # run as a script by an external Python
         add_data_entries.append(f"{pkg / 'core' / 'relax_worker.py'}{sep}atmos_studio/core")
     for legal_name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
@@ -3559,6 +3599,29 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_false",
         help="Disable cell-volume division on volumetric grid values",
     )
+    p_ren.add_argument(
+        "--dimers",
+        type=str,
+        default=None,
+        metavar="SPEC",
+        help="Highlight homonuclear dimers (e.g. O, O:1.65, O:1.65:2, auto, none)",
+    )
+    p_ren.add_argument(
+        "--dimer-order",
+        choices=["auto", "1", "2", "3"],
+        default=None,
+        help="Override dimer bond order (auto, 1, 2, or 3 parallel cylinders)",
+    )
+    p_ren.add_argument(
+        "--no-dimer-envelope",
+        action="store_true",
+        help="Disable translucent capsule envelope around dimers",
+    )
+    p_ren.add_argument(
+        "--dimer-distance",
+        action="store_true",
+        help="Annotate detected dimer pairs with distance labels",
+    )
     p_ren.set_defaults(func=cmd_render)
 
     p_insp = sub.add_parser("inspect", help="Inspect formula, elements, site labels, cell, and companion files")
@@ -3589,6 +3652,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_look.add_argument("--size", type=int, default=768, help="Output image width/height in pixels (256..2048, default: 768)")
     p_look.add_argument("--view", default="iso", help="View preset when --layout single (default: iso)")
     p_look.add_argument("--focus", default=None, help="Comma-separated atom indices or ranges for Focus Zoom (e.g. 14,64 or 64-65)")
+    p_look.add_argument(
+        "--dimers",
+        type=str,
+        default=None,
+        metavar="SPEC",
+        help="Highlight homonuclear dimers (e.g. O, O:1.65, O:1.65:2, auto, none)",
+    )
     p_look.add_argument("--style", type=Path, default=None, help="Explicit .style.json override")
     p_look.add_argument("--save-style", type=Path, default=None, help="Write schema-v1.0 .style.json used for rendering")
     p_look.add_argument("--save-view", type=Path, default=None, help="Write schema-v1.0 .view.json matching the Iso/Single camera")

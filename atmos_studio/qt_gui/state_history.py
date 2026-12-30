@@ -644,6 +644,12 @@ class StateHistoryMixin:
             "show_cell_vectors": bool(self.chk_cell_vectors.isChecked()),
             "show_polyhedra": bool(self.chk_polyhedra.isChecked()),
             "poly_alpha": int(self.slider_poly_alpha.value()) if hasattr(self, "slider_poly_alpha") else 36,
+            "show_dimers": bool(self.chk_dimers.isChecked()) if hasattr(self, "chk_dimers") else False,
+            "dimer_element": self.entry_dimer_element.text().strip() if hasattr(self, "entry_dimer_element") else "O",
+            "dimer_cutoff": float(self.spin_dimer_cutoff.value()) if hasattr(self, "spin_dimer_cutoff") else 1.65,
+            "dimer_order": self.combo_dimer_order.currentData() if hasattr(self, "combo_dimer_order") else "auto",
+            "dimer_envelope": bool(self.chk_dimer_envelope.isChecked()) if hasattr(self, "chk_dimer_envelope") else True,
+            "dimer_distance": bool(self.chk_dimer_distance.isChecked()) if hasattr(self, "chk_dimer_distance") else False,
             "show_scale_bar": bool(self.chk_scale_bar.isChecked()),
             "show_hbonds": bool(self.chk_hbonds.isChecked()),
             "show_labels": bool(self.chk_labels.isChecked()),
@@ -708,6 +714,7 @@ class StateHistoryMixin:
             "inline_hidden_atoms": sorted(int(i) for i in getattr(self, "_inline_hidden_atoms", set())),
             "ai_style_overrides": copy.deepcopy(self._ai_style_overrides),
             "loaded_style_had_vectors": bool(getattr(self, "_loaded_style_had_vectors", False)),
+            "loaded_style_had_dimers": bool(getattr(self, "_loaded_style_had_dimers", False)),
             "loaded_style_had_isosurfaces": bool(getattr(self, "_loaded_style_had_isosurfaces", False)),
             "iso_enabled": bool(self.chk_iso_enabled.isChecked()) if hasattr(self, "chk_iso_enabled") else False,
             "iso_file": str(getattr(self, "_iso_file_path", "") or ""),
@@ -817,6 +824,16 @@ class StateHistoryMixin:
                 self.chk_cell_vectors,
                 self.chk_polyhedra,
                 self.slider_poly_alpha,
+                *(
+                    [w for w in (
+                        getattr(self, "chk_dimers", None),
+                        getattr(self, "entry_dimer_element", None),
+                        getattr(self, "spin_dimer_cutoff", None),
+                        getattr(self, "combo_dimer_order", None),
+                        getattr(self, "chk_dimer_envelope", None),
+                        getattr(self, "chk_dimer_distance", None),
+                    ) if w is not None]
+                ),
                 self.chk_scale_bar,
                 self.chk_hbonds,
                 self.chk_labels,
@@ -891,6 +908,17 @@ class StateHistoryMixin:
                 self.chk_polyhedra.setChecked(bool(snap.get("show_polyhedra", False)))
                 self.slider_poly_alpha.setValue(int(snap.get("poly_alpha", 36)))
                 self.lbl_poly_alpha.setText(f"{self.slider_poly_alpha.value()}%")
+                if hasattr(self, "_apply_dimers_ui_dict"):
+                    self._apply_dimers_ui_dict(
+                        {
+                            "enabled": bool(snap.get("show_dimers", False)),
+                            "element": str(snap.get("dimer_element", "O") or "O"),
+                            "cutoff": snap.get("dimer_cutoff", 1.65),
+                            "bond_order": snap.get("dimer_order", "auto"),
+                            "envelope": bool(snap.get("dimer_envelope", True)),
+                            "show_distance": bool(snap.get("dimer_distance", False)),
+                        }
+                    )
                 self.chk_scale_bar.setChecked(bool(snap.get("show_scale_bar", True)))
                 self.chk_hbonds.setChecked(bool(snap.get("show_hbonds", False)))
                 self.chk_labels.setChecked(bool(snap.get("show_labels", False)))
@@ -1050,6 +1078,7 @@ class StateHistoryMixin:
             raw_ai_ov = snap.get("ai_style_overrides")
             self._ai_style_overrides = copy.deepcopy(raw_ai_ov) if isinstance(raw_ai_ov, dict) else {}
             self._loaded_style_had_vectors = bool(snap.get("loaded_style_had_vectors", False))
+            self._loaded_style_had_dimers = bool(snap.get("loaded_style_had_dimers", False))
             self._loaded_style_had_isosurfaces = bool(snap.get("loaded_style_had_isosurfaces", False))
             if hasattr(self, "chk_iso_enabled"):
                 prev_iso_file = str(getattr(self, "_iso_file_path", "") or "")

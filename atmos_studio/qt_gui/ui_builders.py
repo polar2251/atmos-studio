@@ -5530,6 +5530,9 @@ class UiBuildersMixin:
         self.chk_trim_vacuum = self._reg_scale(TonalToggleChip("Trim Vacuum"))
         self.chk_trim_vacuum.setToolTip("Auto-crop empty slab vacuum along c for framing & Cycles export")
         self.chk_trim_vacuum.toggled.connect(self._on_trim_vacuum_toggled)
+        self.chk_dimers = self._reg_scale(TonalToggleChip("O–O Dimers"))
+        self.chk_dimers.setToolTip("Detect & highlight homonuclear dimers (peroxide / superoxide / trapped O2) with multi-order bonds & translucent capsules")
+        self.chk_dimers.toggled.connect(self._on_display_control_changed)
 
         for chk in (
             self.chk_show_atoms,
@@ -5538,6 +5541,7 @@ class UiBuildersMixin:
             self.chk_polyhedra,
             self.chk_hbonds,
             self.chk_trim_vacuum,
+            self.chk_dimers,
         ):
             chk.setMinimumWidth(0)
             chk.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -5549,6 +5553,7 @@ class UiBuildersMixin:
         struct_grid.addWidget(self.chk_polyhedra, 1, 1)
         struct_grid.addWidget(self.chk_hbonds, 2, 0)
         struct_grid.addWidget(self.chk_trim_vacuum, 2, 1)
+        struct_grid.addWidget(self.chk_dimers, 3, 0, 1, 2)
         lay.addLayout(struct_grid)
 
         lbl_hud_grp = QLabel("Viewport HUD")
@@ -5604,6 +5609,7 @@ class UiBuildersMixin:
             self.chk_polyhedra,
             self.chk_hbonds,
             self.chk_trim_vacuum,
+            self.chk_dimers,
             self.chk_show_axes,
             self.chk_scale_bar,
             self.chk_show_legend,
@@ -5875,6 +5881,66 @@ class UiBuildersMixin:
         grid.addWidget(self.lbl_bond_rules_status, 3, 0, 1, 3)
 
         self.sec_topology.body_layout.addLayout(grid)
+        self.sec_topology.body_layout.addWidget(HairlineDivider())
+
+        dimer_hdr = QLabel("Dimer Highlight (O–O / Homonuclear)")
+        dimer_hdr.setObjectName("MutedLabel")
+        self.sec_topology.body_layout.addWidget(dimer_hdr)
+
+        d_grid = QGridLayout()
+        d_grid.setContentsMargins(0, 0, 0, 0)
+        d_grid.setSpacing(6)
+        d_grid.setColumnStretch(1, 1)
+
+        d_grid.addWidget(QLabel("Element"), 0, 0)
+        self.entry_dimer_element = QLineEdit("O")
+        self.entry_dimer_element.setMaxLength(2)
+        self.entry_dimer_element.setMinimumWidth(0)
+        self.entry_dimer_element.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.entry_dimer_element.setToolTip("Homonuclear dimer element symbol (e.g. O, S, N)")
+        self.entry_dimer_element.editingFinished.connect(self._on_display_control_changed)
+        d_grid.addWidget(self.entry_dimer_element, 0, 1)
+
+        d_grid.addWidget(QLabel("Cutoff (Å)"), 1, 0)
+        self.spin_dimer_cutoff = StyledDoubleSpinBox()
+        self.spin_dimer_cutoff.setRange(0.20, 4.00)
+        self.spin_dimer_cutoff.setDecimals(2)
+        self.spin_dimer_cutoff.setSingleStep(0.05)
+        self.spin_dimer_cutoff.setValue(1.65)
+        self.spin_dimer_cutoff.setKeyboardTracking(False)
+        self.spin_dimer_cutoff.setProperty("compact", "true")
+        self.spin_dimer_cutoff.setToolTip("Maximum bond distance in Å to detect homonuclear dimers")
+        self.spin_dimer_cutoff.valueChanged.connect(self._on_display_control_changed)
+        d_grid.addWidget(self.spin_dimer_cutoff, 1, 1)
+
+        d_grid.addWidget(QLabel("Order"), 2, 0)
+        self.combo_dimer_order = StyledComboBox()
+        self.combo_dimer_order.setMinimumWidth(0)
+        self.combo_dimer_order.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.combo_dimer_order.addItem("Auto", "auto")
+        self.combo_dimer_order.addItem("Single (1)", 1)
+        self.combo_dimer_order.addItem("Double (2)", 2)
+        self.combo_dimer_order.addItem("Triple (3)", 3)
+        self.combo_dimer_order.setToolTip("Bond cylinder order: Auto classifies trapped O2/superoxide/peroxide")
+        self.combo_dimer_order.currentIndexChanged.connect(self._on_display_control_changed)
+        d_grid.addWidget(self.combo_dimer_order, 2, 1)
+
+        d_flags = QHBoxLayout()
+        d_flags.setSpacing(6)
+        self.chk_dimer_envelope = self._reg_scale(TonalToggleChip("Capsule"))
+        self.chk_dimer_envelope.setChecked(True)
+        self.chk_dimer_envelope.setToolTip("Wrap each detected dimer in a translucent spherocylinder capsule")
+        self.chk_dimer_envelope.toggled.connect(self._on_display_control_changed)
+        self.chk_dimer_distance = self._reg_scale(TonalToggleChip("Distance"))
+        self.chk_dimer_distance.setToolTip("Pin distance annotations on detected dimer pairs")
+        self.chk_dimer_distance.toggled.connect(self._on_display_control_changed)
+        for dchk in (self.chk_dimer_envelope, self.chk_dimer_distance):
+            dchk.setMinimumWidth(0)
+            dchk.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            d_flags.addWidget(dchk, 1)
+        d_grid.addLayout(d_flags, 3, 0, 1, 2)
+
+        self.sec_topology.body_layout.addLayout(d_grid)
         self._sync_bond_rules_ui()
         return self.sec_topology
 

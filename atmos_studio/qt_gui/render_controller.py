@@ -414,6 +414,9 @@ class RenderControllerMixin:
         is_vdw = self._is_vdw_atom_style()
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
+        dimer_mod = hasattr(self, "chk_dimers") and (
+            bool(self.chk_dimers.isChecked()) or bool(getattr(self, "_loaded_style_had_dimers", False))
+        )
         vec_mod = (
             (self._has_nondefault_vectors_ui() or bool(getattr(self, "_loaded_style_had_vectors", False)))
             if hasattr(self, "_has_nondefault_vectors_ui")
@@ -426,7 +429,7 @@ class RenderControllerMixin:
             identify_finish_from_material(raw_st.get("material")) not in (None, "studio")
         )
         planes_mod = bool(getattr(self, "_lattice_planes", None)) or bool(raw_st.get("lattice_planes"))
-        if self._custom_element_colors or self._ai_style_overrides or fin_mod or dark_cell or is_vdw or pal_val != "jmol" or poly_a_mod or vec_mod or cell_override or key_light_mod or planes_mod:
+        if self._custom_element_colors or self._ai_style_overrides or fin_mod or dark_cell or is_vdw or pal_val != "jmol" or poly_a_mod or dimer_mod or vec_mod or cell_override or key_light_mod or planes_mod:
             eff_style_path = tmp_root / f"preview_style_{slot}.json"
             st_tmp = tmp_root / f".tmp_style_{slot}.json"
             st_tmp.write_text(
@@ -592,6 +595,9 @@ class RenderControllerMixin:
         save_dark_cell = self.save_bg_mode == "dark" or (self.save_bg_mode == "image" and self._is_dark_backdrop())
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
+        dimer_mod = hasattr(self, "chk_dimers") and (
+            bool(self.chk_dimers.isChecked()) or bool(getattr(self, "_loaded_style_had_dimers", False))
+        )
         vec_mod = (
             (self._has_nondefault_vectors_ui() or bool(getattr(self, "_loaded_style_had_vectors", False)))
             if hasattr(self, "_has_nondefault_vectors_ui")
@@ -609,7 +615,7 @@ class RenderControllerMixin:
             identify_finish_from_material(raw_st.get("material")) not in (None, "studio")
         )
         planes_mod = bool(getattr(self, "_lattice_planes", None)) or bool(raw_st.get("lattice_planes"))
-        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_mod or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or iso_mod or cell_override or key_light_mod or planes_mod:
+        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_mod or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or dimer_mod or vec_mod or iso_mod or cell_override or key_light_mod or planes_mod:
             tmp_fd, tmp_name = tempfile.mkstemp(prefix="atomic_qt_style_", suffix=".json")
             os.close(tmp_fd)
             sp = Path(tmp_name)
@@ -1439,6 +1445,9 @@ class RenderControllerMixin:
         save_dark_cell = save_bg == "dark" or (save_bg == "image" and self._is_dark_backdrop())
         pal_val = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         poly_a_mod = hasattr(self, "slider_poly_alpha") and (self.slider_poly_alpha.value() != 36 or self.chk_polyhedra.isChecked())
+        dimer_mod = hasattr(self, "chk_dimers") and (
+            bool(self.chk_dimers.isChecked()) or bool(getattr(self, "_loaded_style_had_dimers", False))
+        )
         vec_mod = (
             (self._has_nondefault_vectors_ui() or bool(getattr(self, "_loaded_style_had_vectors", False)))
             if hasattr(self, "_has_nondefault_vectors_ui")
@@ -1456,7 +1465,7 @@ class RenderControllerMixin:
             identify_finish_from_material(raw_st.get("material")) not in (None, "studio")
         )
         planes_mod = bool(getattr(self, "_lattice_planes", None)) or bool(raw_st.get("lattice_planes"))
-        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_mod or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or vec_mod or iso_mod or cell_override or key_light_mod or planes_mod:
+        if self._custom_element_colors or self._ai_style_overrides or self._annotations or fin_mod or save_dark_cell or self._is_vdw_atom_style() or pal_val != "jmol" or poly_a_mod or dimer_mod or vec_mod or iso_mod or cell_override or key_light_mod or planes_mod:
             st_p = Path(self._preview_tmp_dir.name) / "batch_style.json"
             st_p.write_text(json.dumps(self._resolve_style_dict(for_dark_bg=save_dark_cell), indent=2), encoding="utf-8")
             eff_style = str(st_p)
