@@ -61,6 +61,7 @@ _STYLE_KEYS: frozenset[str] = frozenset({
     "vectors",
     "isosurfaces",
     "lattice_planes",
+    "dimers",
 })
 
 
@@ -551,6 +552,16 @@ def _validate_style_semantics(data: dict[str, Any]) -> None:
             hkl = plane.get("hkl") if isinstance(plane, dict) else None
             if isinstance(hkl, list) and len(hkl) == 3 and all(int(v) == 0 for v in hkl):
                 raise SchemaValidationError(f"lattice_planes[{idx}].hkl", "(0 0 0) does not define a lattice plane.")
+
+    dimers = data.get("dimers")
+    if isinstance(dimers, dict):
+        d_min = float(dimers.get("min_dist", 0.85))
+        d_cut = float(dimers.get("cutoff", 1.65))
+        if d_min >= d_cut:
+            raise SchemaValidationError(
+                "dimers.min_dist",
+                f"min_dist ({d_min!r}) must be < cutoff ({d_cut!r}).",
+            )
 
 
 def _validate_view_semantics(data: dict[str, Any]) -> None:

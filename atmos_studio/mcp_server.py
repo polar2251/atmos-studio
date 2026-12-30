@@ -74,6 +74,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "size": {"type": "integer", "default": 768, "minimum": 256, "maximum": 2048},
                 "view": {"type": "string", "default": "iso"},
                 "focus": {"type": "array", "items": {"type": "integer"}},
+                "dimers": {"type": "string"},
                 "save_style": {"type": "string"},
                 "save_view": {"type": "string"},
                 "sync_gui": {"type": "boolean", "default": False},
@@ -162,6 +163,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "palette": {"type": "string"},
                 "bonds": {"type": "string", "enum": ["table", "auto", "none"]},
                 "polyhedra": {"type": "string", "enum": ["style", "auto", "none"]},
+                "dimers": {"type": "string"},
                 "crop_z": {"type": "string"},
                 "no_cell": {"type": "boolean"},
                 "legend": {"type": "boolean"},
@@ -269,6 +271,12 @@ def _tool_atmos_look(args: dict[str, Any]) -> list[dict[str, Any]]:
 
         raw_focus = args.get("focus")
         focus_list = [int(x) for x in raw_focus] if isinstance(raw_focus, list) and raw_focus else None
+        dimers_arg: str | None = None
+        if args.get("dimers") is not None and str(args.get("dimers")).strip():
+            from atmos_studio.core.dimers import parse_dimers_spec
+
+            dimers_arg = _reject_flag_token(str(args["dimers"]), "dimers")
+            parse_dimers_spec(dimers_arg)
         look_kwargs: dict[str, Any] = {
             "auto_style": bool(args.get("auto", True)),
             "check": bool(args.get("check", True)),
@@ -276,6 +284,7 @@ def _tool_atmos_look(args: dict[str, Any]) -> list[dict[str, Any]]:
             "size": int(args.get("size", 768)),
             "view": str(args.get("view", "iso")),
             "focus_atoms": focus_list,
+            "dimers": dimers_arg,
             "save_style": Path(str(args["save_style"])) if args.get("save_style") else None,
             "save_view": Path(str(args["save_view"])) if args.get("save_view") else None,
         }
@@ -830,6 +839,7 @@ class _WarmMcpCyclesWorker:
         palette: str | None = None,
         bonds: str | None = None,
         polyhedra: str | None = None,
+        dimers: str | None = None,
         crop_z: str | None = None,
         no_cell: bool = False,
         legend: bool = False,
@@ -882,6 +892,12 @@ class _WarmMcpCyclesWorker:
             elems_cfg.pop("site_colors", None)
         if legend:
             style_dict.setdefault("overlays", {})["legend"] = True
+        if dimers is not None and str(dimers).strip():
+            from atmos_studio.core.dimers import merge_dimers_spec
+
+            merged_d = merge_dimers_spec(style_dict.get("dimers"), str(dimers).strip())
+            if merged_d is not None:
+                style_dict["dimers"] = merged_d
         eff_bonds = bonds
         eff_radius_scale = 1.0
         if atom_style == "vdw":
@@ -1160,6 +1176,14 @@ def _tool_atmos_render(args: dict[str, Any]) -> list[dict[str, Any]]:
             raise ValueError(f"Invalid 'finish': {fin_s!r} (allowed: {list(FINISH_KEYS)}){hint}")
         cmd += ["--texture", fin_norm]
 
+    dimers_val: str | None = None
+    if args.get("dimers") is not None and str(args.get("dimers")).strip():
+        from atmos_studio.core.dimers import parse_dimers_spec
+
+        dimers_val = _reject_flag_token(str(args["dimers"]), "dimers")
+        parse_dimers_spec(dimers_val)
+        cmd += ["--dimers", dimers_val]
+
     if bool(args.get("no_cell", False)):
         cmd.append("--no-cell")
     if bool(args.get("legend", False)):
@@ -1269,6 +1293,7 @@ def _tool_atmos_render(args: dict[str, Any]) -> list[dict[str, Any]]:
             palette=args.get("palette"),
             bonds=args.get("bonds"),
             polyhedra=args.get("polyhedra"),
+            dimers=dimers_val,
             crop_z=args.get("crop_z"),
             no_cell=bool(args.get("no_cell", False)),
             legend=bool(args.get("legend", False)),

@@ -2418,6 +2418,16 @@ class AgentControllerMixin:
             self.chk_cell_vectors,
             self.chk_polyhedra,
             self.slider_poly_alpha,
+            *(
+                [w for w in (
+                    getattr(self, "chk_dimers", None),
+                    getattr(self, "entry_dimer_element", None),
+                    getattr(self, "spin_dimer_cutoff", None),
+                    getattr(self, "combo_dimer_order", None),
+                    getattr(self, "chk_dimer_envelope", None),
+                    getattr(self, "chk_dimer_distance", None),
+                ) if w is not None]
+            ),
             self.chk_scale_bar,
             self.chk_hbonds,
             self.chk_labels,
@@ -2982,6 +2992,27 @@ class AgentControllerMixin:
                         pa_pct = max(10, min(90, int(round(pa_val))))
                         self.slider_poly_alpha.setValue(pa_pct)
                         self.lbl_poly_alpha.setText(f"{pa_pct}%")
+                    need_rebuild = True
+                    applied += 1
+
+                elif kind == "set_dimers":
+                    from atmos_studio.core.dimers import normalize_dimers_config
+
+                    enabled = bool(act.get("enabled", True))
+                    dimer_keys = (
+                        "enabled", "element", "min_dist", "cutoff", "bond_order", "bond_radius",
+                        "bond_color", "atom_color", "envelope", "envelope_radius", "envelope_color",
+                        "envelope_alpha", "show_distance",
+                    )
+                    cand_d = dict(self._ai_style_overrides.get("dimers")) if isinstance(self._ai_style_overrides.get("dimers"), dict) else {}
+                    cand_d["enabled"] = enabled
+                    for k in dimer_keys:
+                        if k in act:
+                            cand_d[k] = copy.deepcopy(act[k])
+                    validated_d = normalize_dimers_config(cand_d)
+                    self._ai_style_overrides["dimers"] = validated_d
+                    if hasattr(self, "_apply_dimers_ui_dict"):
+                        self._apply_dimers_ui_dict(validated_d)
                     need_rebuild = True
                     applied += 1
 

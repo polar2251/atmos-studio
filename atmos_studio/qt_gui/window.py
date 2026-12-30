@@ -421,6 +421,7 @@ class AtomicStudioQtWindow(
         self._style_light_entries: list[dict[str, Any]] = []
         self._explicit_style_active: bool = bool(initial_style)
         self._loaded_style_had_vectors: bool = False
+        self._loaded_style_had_dimers: bool = False
         self._vector_exact_scale: float | None = None
         self._vector_exact_min_norm: float | None = None
         self._vector_exact_max_len: float | None = None

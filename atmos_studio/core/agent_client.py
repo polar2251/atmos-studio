@@ -744,7 +744,7 @@ _FALLBACK_SKILL_TEXT = """You are the Studio Agent inside ATMOS (Atomic Modeling
 Respond ONLY with one valid JSON object:
 {"reply": "<concise answer>", "cli": ["atmos validate --strict ..."], "style": {"schema_version": "1.0"}, "view": {}, "actions": []}
 
-Core actions: set_display, set_element_colors, set_polyhedra, set_bonds_style, select_atoms, set_opacity, set_light_source, set_dof, set_camera, set_material, set_lighting, set_render_settings, step_trajectory, set_annotations (items with "kind": "distance"|"angle"|"tilt"|"dihedral"|"caption"), load_sample ("co_pt111_chgdiff"|"co_pt111_mlip_forces"|"li2mno3_specimen"|"con4_sac"|"neb_diffusion"|"cu_bulk"), set_isosurface, compose_panels, propose_choices, update_profile, director_done, edit_structure, set_lattice_planes, align_view, undo, redo, copy_image, render_high_res, render_top_side."""
+Core actions: set_display, set_element_colors, set_polyhedra, set_dimers, set_bonds_style, select_atoms, set_opacity, set_light_source, set_dof, set_camera, set_material, set_lighting, set_render_settings, step_trajectory, set_annotations (items with "kind": "distance"|"angle"|"tilt"|"dihedral"|"caption"), load_sample ("co_pt111_chgdiff"|"co_pt111_mlip_forces"|"li2mno3_specimen"|"con4_sac"|"neb_diffusion"|"cu_bulk"), set_isosurface, compose_panels, propose_choices, update_profile, director_done, edit_structure, set_lattice_planes, align_view, undo, redo, copy_image, render_high_res, render_top_side."""
 
 
 def load_studio_agent_skill() -> str:
@@ -1413,6 +1413,16 @@ def validate_ai_actions_payload(actions: list[dict[str, Any]]) -> list[dict[str,
         elif kind == "set_polyhedra":
             if "alpha" in act:
                 _parse_finite_action_float(act["alpha"], "set_polyhedra.alpha")
+        elif kind == "set_dimers":
+            from atmos_studio.core.dimers import normalize_dimers_config
+
+            d_keys = (
+                "enabled", "element", "min_dist", "cutoff", "bond_order", "bond_radius",
+                "bond_color", "atom_color", "envelope", "envelope_radius", "envelope_color",
+                "envelope_alpha", "show_distance",
+            )
+            d_cand = {k: act[k] for k in d_keys if k in act}
+            normalize_dimers_config(d_cand)
         elif kind == "select_atoms":
             for nk in ("cutoff", "z_min", "z_max"):
                 if nk in act:

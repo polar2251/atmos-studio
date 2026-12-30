@@ -292,6 +292,10 @@
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/positive_number" }
         },
+        "pair_orders": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 1, "maximum": 3 }
+        },
         "single_color_pairs": {
           "oneOf": [
             {
@@ -569,6 +573,30 @@
     "lattice_planes": {
       "type": "array",
       "items": { "$ref": "#/$defs/lattice_plane" }
+    },
+    "dimers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "element": { "type": "string", "pattern": "^[A-Z][a-z]?$" },
+        "min_dist": { "type": "number", "exclusiveMinimum": 0.0, "exclusiveMaximum": 4.0 },
+        "cutoff": { "type": "number", "minimum": 0.2, "maximum": 4.0 },
+        "bond_order": {
+          "oneOf": [
+            { "type": "integer", "minimum": 1, "maximum": 3 },
+            { "type": "string", "enum": ["auto"] }
+          ]
+        },
+        "bond_radius": { "type": "number", "minimum": 0.02, "maximum": 0.6 },
+        "bond_color": { "$ref": "#/$defs/hex_color_or_empty" },
+        "atom_color": { "$ref": "#/$defs/hex_color_or_empty" },
+        "envelope": { "type": "boolean" },
+        "envelope_radius": { "type": "number", "minimum": 0.2, "maximum": 2.5 },
+        "envelope_color": { "$ref": "#/$defs/hex_color" },
+        "envelope_alpha": { "$ref": "#/$defs/unit_interval" },
+        "show_distance": { "type": "boolean" }
+      }
     }
   }
 }
