@@ -1220,7 +1220,7 @@ def _welcome_logo_spec() -> tuple[dict[str, Any], list[dict[str, Any]]]:
     }
     base_style: dict[str, Any] = {
         "elements": {
-            "colors": {"Si": "#14B8A6", "O": "#FB923C", "C": "#38BDF8", "N": "#F1F5F9"},
+            "colors": {"Si": "#2A9D8F", "O": "#C4535B", "C": "#5B87B0", "N": "#EEF2F6"},
             "radii": {"Si": 0.86, "O": 0.70, "C": 0.70, "N": 0.74},
             "radius_scale": 1.0,
         },
@@ -1929,7 +1929,7 @@ class _FinishGallery4Plus4(QWidget):
         self.primary_strip.finish_clicked.connect(self.picker.setCurrentText)
         lay.addWidget(self.primary_strip)
 
-        self.btn_finish_more = QPushButton("ATMOS & Specialty (4) ▾", self)
+        self.btn_finish_more = QPushButton("ATMOS && Specialty (4) ▾", self)
         self.btn_finish_more.setProperty("ghost", "true")
         self.btn_finish_more.setProperty("compact", "true")
         self.btn_finish_more.setCheckable(True)
@@ -1963,9 +1963,9 @@ class _FinishGallery4Plus4(QWidget):
         self.specialty_strip.set_selected_key(key)
         arrow = "▴" if self.btn_finish_more.isChecked() else "▾"
         if key in self._SPECIALTY_KEYS or (key in FINISHES and not FINISHES[key].in_gallery):
-            self.btn_finish_more.setText(f"ATMOS & Specialty (4) · {FINISHES[key].label} {arrow}")
+            self.btn_finish_more.setText(f"ATMOS && Specialty (4) · {FINISHES[key].label} {arrow}")
         else:
-            self.btn_finish_more.setText(f"ATMOS & Specialty (4) {arrow}")
+            self.btn_finish_more.setText(f"ATMOS && Specialty (4) {arrow}")
 
     def set_ui_scale(self, scale: float) -> None:
         self.primary_strip.set_ui_scale(scale)
@@ -3390,6 +3390,11 @@ class UiBuildersMixin:
 
         self.tabs = QTabWidget()
         self.view_scroll = self._build_view_page()
+        self.welcome_sidebar = self._build_welcome_sidebar_card()
+        self._view_tab_stack = QStackedWidget(self.sidebar)
+        self._view_tab_stack.addWidget(self.view_scroll)
+        self._view_tab_stack.addWidget(self.welcome_sidebar)
+        self._view_tab_stack.setCurrentIndex(1)
         self._module_widgets = {}
         self._tool_cards: dict[str, LayerToolCard] = self._build_layer_tool_cards()
         for card in self._tool_cards.values():
@@ -3422,11 +3427,11 @@ class UiBuildersMixin:
             self._layer_pipeline_slots.append(pipe_slot)
             self._layer_tool_layouts.append(tool_lay)
 
-        self.tabs.addTab(self.view_scroll, "View")
+        self.tabs.addTab(self._view_tab_stack, "View")
         for l_idx, l_scroll in enumerate(self.layer_scrolls):
             self.tabs.addTab(l_scroll, f"Layer {l_idx + 1}")
         # Compatibility aliases
-        self.role_scrolls: list[QScrollArea] = [self.view_scroll, *self.layer_scrolls]
+        self.role_scrolls: list[QWidget] = [self._view_tab_stack, *self.layer_scrolls]
         self.deck_scrolls: list[QScrollArea] = list(self.layer_scrolls)
         self.visitor_scroll = self.layer_scrolls[0]
 
@@ -3605,7 +3610,7 @@ class UiBuildersMixin:
                 btn.blockSignals(False)
             elif tid == "toggle_atom_style" and hasattr(self, "combo_atom_style"):
                 is_vdw = "van der waals" in self.combo_atom_style.currentText().strip().lower()
-                btn.setText("Space" if is_vdw else "B&S")
+                btn.setText("Space" if is_vdw else "B&&S")
 
     def _on_favorites_bar_moved(self, u: float, v: float) -> None:
         self._favorites_bar_pos = (max(0.0, min(1.0, float(u))), max(0.0, min(1.0, float(v))))
@@ -5352,6 +5357,77 @@ class UiBuildersMixin:
         lay.setSpacing(10)
         return box, lay
 
+    def _build_welcome_sidebar_card(self) -> QScrollArea:
+        """Calm Quick Start & Headless MCP panel shown inside View tab before a structure loads."""
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(4, 8, 6, 12)
+        lay.setSpacing(12)
+
+        lay.addWidget(self._reg_scale(SectionHeader("Quick Start")))
+        lbl_intro = QLabel(
+            "Open a structure file, drop one onto the canvas, or use the scratch builders to start."
+        )
+        lbl_intro.setObjectName("MutedLabel")
+        lbl_intro.setWordWrap(True)
+        lay.addWidget(lbl_intro)
+
+        lay.addWidget(HairlineDivider())
+
+        mcp_card = QFrame()
+        mcp_card.setObjectName("StatusCard")
+        mcp_lay = QVBoxLayout(mcp_card)
+        mcp_lay.setContentsMargins(10, 10, 10, 10)
+        mcp_lay.setSpacing(6)
+        lbl_mcp_t = QLabel("Headless / MCP")
+        lbl_mcp_t.setStyleSheet(f"font-weight: 600; color: {PALETTE['text']};")
+        lbl_mcp_d = QLabel(
+            "Render publication figures straight from Codex or Claude Code without opening the GUI."
+        )
+        lbl_mcp_d.setObjectName("MutedLabel")
+        lbl_mcp_d.setWordWrap(True)
+        self.btn_copy_mcp_config = QPushButton("Copy MCP Config", mcp_card)
+        self.btn_copy_mcp_config.setToolTip("Copy ATMOS stdio MCP JSON snippet to clipboard")
+        self.btn_copy_mcp_config.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_copy_mcp_config.clicked.connect(self._copy_mcp_config_to_clipboard)
+        mcp_lay.addWidget(lbl_mcp_t)
+        mcp_lay.addWidget(lbl_mcp_d)
+        mcp_lay.addWidget(self.btn_copy_mcp_config)
+        lay.addWidget(mcp_card)
+
+        lay.addWidget(HairlineDivider())
+
+        lay.addWidget(self._reg_scale(SectionHeader("Shortcuts")))
+        sc_grid = QGridLayout()
+        sc_grid.setHorizontalSpacing(10)
+        sc_grid.setVerticalSpacing(5)
+        for row_i, (k_txt, v_txt) in enumerate((
+            ("Drag", "Orbit camera"),
+            ("Scroll", "Zoom view"),
+            ("Tab", "Full canvas"),
+            ("Ctrl+K", "Command palette"),
+        )):
+            lk = QLabel(k_txt)
+            lk.setStyleSheet(f"font-family: Consolas, monospace; color: {PALETTE['accent']};")
+            lv = QLabel(v_txt)
+            lv.setObjectName("MutedLabel")
+            sc_grid.addWidget(lk, row_i, 0)
+            sc_grid.addWidget(lv, row_i, 1)
+        sc_grid.setColumnStretch(1, 1)
+        lay.addLayout(sc_grid)
+
+        lay.addStretch(1)
+        return self._wrap_scroll(inner)
+
+    def _copy_mcp_config_to_clipboard(self) -> None:
+        from atmos_studio.mcp_server import build_mcp_config_snippet
+
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(json.dumps(build_mcp_config_snippet(), indent=2))
+            if hasattr(self, "_flash_status"):
+                self._flash_status("Copied MCP JSON config to clipboard", 2500)
+
     def _build_view_page(self) -> QScrollArea:
         """Core View tab: everyday representation, finish, components/overlays, boundary & quick select."""
         inner = QWidget()
@@ -5432,11 +5508,14 @@ class UiBuildersMixin:
 
         lay.addWidget(HairlineDivider())
 
-        # ---- Components & Overlays (single unified grid, no duplicate toggles) ----
+        # ---- Components & Overlays (grouped symmetrically: Structure 3x2, Viewport HUD 2x2) ----
         lay.addWidget(self._reg_scale(SectionHeader("Components & Overlays")))
-        comp_grid = QGridLayout()
-        comp_grid.setHorizontalSpacing(6)
-        comp_grid.setVerticalSpacing(5)
+        lbl_struct_grp = QLabel("Structure")
+        lbl_struct_grp.setObjectName("MutedLabel")
+        lay.addWidget(lbl_struct_grp)
+        struct_grid = QGridLayout()
+        struct_grid.setHorizontalSpacing(6)
+        struct_grid.setVerticalSpacing(5)
         self.chk_show_atoms = self._reg_scale(TonalToggleChip("Atoms"))
         self.chk_show_atoms.setChecked(True)
         self.chk_show_atoms.toggled.connect(self._on_display_control_changed)
@@ -5448,7 +5527,36 @@ class UiBuildersMixin:
         self.chk_hbonds = self._reg_scale(TonalToggleChip("H-Bonds"))
         for chk in (self.chk_cell_vectors, self.chk_polyhedra, self.chk_hbonds):
             chk.toggled.connect(self._on_display_control_changed)
+        self.chk_trim_vacuum = self._reg_scale(TonalToggleChip("Trim Vacuum"))
+        self.chk_trim_vacuum.setToolTip("Auto-crop empty slab vacuum along c for framing & Cycles export")
+        self.chk_trim_vacuum.toggled.connect(self._on_trim_vacuum_toggled)
 
+        for chk in (
+            self.chk_show_atoms,
+            self.chk_show_cell,
+            self.chk_cell_vectors,
+            self.chk_polyhedra,
+            self.chk_hbonds,
+            self.chk_trim_vacuum,
+        ):
+            chk.setMinimumWidth(0)
+            chk.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        struct_grid.setColumnStretch(0, 1)
+        struct_grid.setColumnStretch(1, 1)
+        struct_grid.addWidget(self.chk_show_atoms, 0, 0)
+        struct_grid.addWidget(self.chk_show_cell, 0, 1)
+        struct_grid.addWidget(self.chk_cell_vectors, 1, 0)
+        struct_grid.addWidget(self.chk_polyhedra, 1, 1)
+        struct_grid.addWidget(self.chk_hbonds, 2, 0)
+        struct_grid.addWidget(self.chk_trim_vacuum, 2, 1)
+        lay.addLayout(struct_grid)
+
+        lbl_hud_grp = QLabel("Viewport HUD")
+        lbl_hud_grp.setObjectName("MutedLabel")
+        lay.addWidget(lbl_hud_grp)
+        hud_grid = QGridLayout()
+        hud_grid.setHorizontalSpacing(6)
+        hud_grid.setVerticalSpacing(5)
         self.chk_show_axes = self._reg_scale(TonalToggleChip("Ref Axes"))
         self.chk_show_axes.setChecked(True)
         self.chk_scale_bar = self._reg_scale(TonalToggleChip("Scale Bar (Å)"))
@@ -5462,32 +5570,15 @@ class UiBuildersMixin:
             self.chk_show_legend,
         ):
             chk.toggled.connect(self._on_overlay_toggle_changed)
-
-        for chk in (
-            self.chk_show_atoms,
-            self.chk_show_cell,
-            self.chk_cell_vectors,
-            self.chk_polyhedra,
-            self.chk_hbonds,
-            self.chk_show_axes,
-            self.chk_scale_bar,
-            self.chk_show_legend,
-            self.chk_labels,
-        ):
             chk.setMinimumWidth(0)
             chk.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        comp_grid.setColumnStretch(0, 1)
-        comp_grid.setColumnStretch(1, 1)
-        comp_grid.addWidget(self.chk_show_atoms, 0, 0)
-        comp_grid.addWidget(self.chk_show_cell, 0, 1)
-        comp_grid.addWidget(self.chk_cell_vectors, 1, 0)
-        comp_grid.addWidget(self.chk_polyhedra, 1, 1)
-        comp_grid.addWidget(self.chk_hbonds, 2, 0)
-        comp_grid.addWidget(self.chk_show_axes, 2, 1)
-        comp_grid.addWidget(self.chk_scale_bar, 3, 0)
-        comp_grid.addWidget(self.chk_show_legend, 3, 1)
-        comp_grid.addWidget(self.chk_labels, 4, 0, 1, 2)
-        lay.addLayout(comp_grid)
+        hud_grid.setColumnStretch(0, 1)
+        hud_grid.setColumnStretch(1, 1)
+        hud_grid.addWidget(self.chk_show_axes, 0, 0)
+        hud_grid.addWidget(self.chk_scale_bar, 0, 1)
+        hud_grid.addWidget(self.chk_show_legend, 1, 0)
+        hud_grid.addWidget(self.chk_labels, 1, 1)
+        lay.addLayout(hud_grid)
 
         lay.addWidget(HairlineDivider())
 
@@ -5512,6 +5603,7 @@ class UiBuildersMixin:
             self.chk_cell_vectors,
             self.chk_polyhedra,
             self.chk_hbonds,
+            self.chk_trim_vacuum,
             self.chk_show_axes,
             self.chk_scale_bar,
             self.chk_show_legend,
@@ -8045,7 +8137,7 @@ class UiBuildersMixin:
         )
         v.addWidget(edit_details, 1)
 
-        chk_diag = QCheckBox("Include system diagnostics & recent log (API keys are automatically redacted)")
+        chk_diag = QCheckBox("Include system diagnostics && recent log (API keys are automatically redacted)")
         chk_diag.setChecked(True)
         v.addWidget(chk_diag)
 

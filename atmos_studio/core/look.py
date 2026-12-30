@@ -647,37 +647,42 @@ def run_look(
             ("focus", focus_title, False, True),
         ]
         rendered: list[Image.Image] = []
-        for preset_key, title, is_side, is_focus in panels:
-            scene.show_axes = not is_focus
-            if not is_focus:
-                q_p = preset_to_quat(preset_key, cell_vecs)
-                scene.fit_camera(q_p, aspect=aspect)
-                if preset_key == "iso":
-                    iso_view_dict = validate_view_dict(scene.to_view_dict(1200, 1200))
-            else:
-                base_preset = "side-oblique" if sys_class == "slab_adsorbate" else "iso"
-                q_f = preset_to_quat(base_preset, cell_vecs)
-                scene.fit_camera(q_f, aspect=aspect)
-                if focus_idx and len(scene.positions) > 0:
-                    f_pts = scene.positions[focus_idx]
-                    center = np.mean(f_pts, axis=0)
-                    span = float(np.max(np.linalg.norm(f_pts - center, axis=1))) if len(f_pts) > 1 else 1.5
-                    scene.target = center
-                    scene.ortho_scale = max(5.5, min(scene.ortho_scale * 0.72, (span + 2.2) * 2.4))
+        orig_cell_edges = scene.cell_edges
+        try:
+            for preset_key, title, is_side, is_focus in panels:
+                scene.show_axes = not is_focus
+                scene.cell_edges = np.empty((0, 2, 3), dtype=np.float64) if is_focus else orig_cell_edges
+                if not is_focus:
+                    q_p = preset_to_quat(preset_key, cell_vecs)
+                    scene.fit_camera(q_p, aspect=aspect)
+                    if preset_key == "iso":
+                        iso_view_dict = validate_view_dict(scene.to_view_dict(1200, 1200))
                 else:
-                    scene.zoom(1.65)
-            t_img, fw_i, fh_i = _render_borderless_tile(scene, tile_w, tile_h)
-            t_img = _overlay_physics_markers(
-                t_img,
-                scene,
-                fw_i,
-                fh_i,
-                diag,
-                panel_title=title,
-                is_side_panel=is_side,
-                show_labels=is_focus,
-            )
-            rendered.append(t_img)
+                    base_preset = "side-oblique" if sys_class == "slab_adsorbate" else "iso"
+                    q_f = preset_to_quat(base_preset, cell_vecs)
+                    scene.fit_camera(q_f, aspect=aspect)
+                    if focus_idx and len(scene.positions) > 0:
+                        f_pts = scene.positions[focus_idx]
+                        center = np.mean(f_pts, axis=0)
+                        span = float(np.max(np.linalg.norm(f_pts - center, axis=1))) if len(f_pts) > 1 else 1.5
+                        scene.target = center
+                        scene.ortho_scale = max(5.5, min(scene.ortho_scale * 0.72, (span + 2.2) * 2.4))
+                    else:
+                        scene.zoom(1.65)
+                t_img, fw_i, fh_i = _render_borderless_tile(scene, tile_w, tile_h)
+                t_img = _overlay_physics_markers(
+                    t_img,
+                    scene,
+                    fw_i,
+                    fh_i,
+                    diag,
+                    panel_title=title,
+                    is_side_panel=is_side,
+                    show_labels=is_focus,
+                )
+                rendered.append(t_img)
+        finally:
+            scene.cell_edges = orig_cell_edges
 
         canvas = Image.new("RGBA", (size_clamped, size_clamped), _COLOR_BG)
         canvas.paste(rendered[0], (0, 0))

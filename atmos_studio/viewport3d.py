@@ -475,7 +475,7 @@ def render_reference_axes_overlay(
     dark_backdrop: bool = True,
     arm_px: float | None = None,
     cell_vecs: Any = None,
-    show_disc: bool = True,
+    show_disc: bool = False,
 ) -> tuple[float, float, float]:
     """Draw a 3D depth-sorted Reference Axes (x,y,z or tilted a,b,c) gizmo onto ``target_img``."""
     tw, th = target_img.size
@@ -2561,6 +2561,7 @@ class ViewportScene:
         res_w: int,
         res_h: int,
         interactive: bool = False,
+        include_overlays: bool = True,
     ) -> Any:
         """Render an anti-aliased shaded 3D view into an RGBA ``PIL.Image``."""
         if not _HAS_PIL:
@@ -3189,7 +3190,7 @@ class ViewportScene:
         else:
             sub_frame = frame
 
-        if self.show_measure_overlay and len(self.selection_order) in (2, 3, 4):
+        if include_overlays and self.show_measure_overlay and len(self.selection_order) in (2, 3, 4):
             render_measurement_callout_overlay(
                 sub_frame,
                 self,
@@ -3199,7 +3200,7 @@ class ViewportScene:
                 dark_backdrop=self.dark_backdrop,
             )
 
-        if self.annotations:
+        if include_overlays and self.annotations:
             render_annotations_overlay(
                 sub_frame,
                 self,
@@ -3208,7 +3209,7 @@ class ViewportScene:
                 dark_backdrop=self.dark_backdrop,
             )
 
-        if self.show_scale_bar:
+        if include_overlays and self.show_scale_bar:
             render_scale_bar_overlay(
                 sub_frame,
                 self.ortho_scale,
@@ -3218,7 +3219,7 @@ class ViewportScene:
                 vp=self,
             )
 
-        if self.colormap_info is not None:
+        if include_overlays and self.colormap_info is not None:
             cmap_name, z_lo, z_hi = self.colormap_info[:3]
             cb_title = str(self.colormap_info[3]) if len(self.colormap_info) > 3 else "Z (Å)"
             render_colorbar_overlay(
@@ -3231,7 +3232,7 @@ class ViewportScene:
                 colorbar_pos=self.colorbar_pos,
             )
 
-        if self.show_legend:
+        if include_overlays and self.show_legend:
             render_legend_overlay(
                 sub_frame,
                 self,
@@ -3240,7 +3241,7 @@ class ViewportScene:
                 dark_backdrop=self.dark_backdrop,
             )
 
-        if self.show_axes:
+        if include_overlays and self.show_axes:
             render_reference_axes_overlay(
                 sub_frame,
                 self.quat,
@@ -3823,33 +3824,24 @@ def render_scale_bar_overlay(
         tw = tb[2] - tb[0]
         th = tb[3] - tb[1]
 
-    box_pad_x = 11.0 * s
-    box_pad_y = 9.0 * s
-    box_w = max(bar_px + 20.0 * s, tw + 2.0 * box_pad_x)
-    box_h = th + 2.0 * box_pad_y + 4.0 * s
+    box_w = max(bar_px + 8.0 * s, tw + 8.0 * s)
+    box_h = th + 12.0 * s
     bx1 = fw - pad_x
     by1 = fh - pad_y
     bx0 = bx1 - box_w
     by0 = by1 - box_h
 
-    use_light_pill = (not dark_backdrop) or bool(transparent_bg)
-    bg_col = (248, 250, 252, 224) if use_light_pill else (15, 23, 42, 190)
-    fg_col = (17, 24, 39, 255) if use_light_pill else (248, 250, 252, 245)
-    border_col = (100, 116, 139, 180) if use_light_pill else (51, 65, 85, 210)
-    draw.rounded_rectangle(
-        (bx0, by0, bx1, by1),
-        radius=max(6, int(round(6.0 * s))),
-        fill=bg_col,
-        outline=border_col,
-        width=max(1, int(round(s))),
-    )
+    use_light_ink = (not dark_backdrop) or bool(transparent_bg)
+    fg_col = (17, 24, 39, 255) if use_light_ink else (241, 245, 249, 245)
+    halo_col = (248, 250, 252, 225) if use_light_ink else (15, 23, 42, 210)
 
     lx0 = 0.5 * (bx0 + bx1) - bar_px * 0.5
     lx1 = 0.5 * (bx0 + bx1) + bar_px * 0.5
-    ly = by1 - 7.0 * s
-    lw = max(2, int(round(2.5 * s)))
+    ly = by1 - 4.0 * s
+    lw = max(1, int(round(1.6 * s)))
     tick_up = 4.0 * s
     tick_dn = 2.5 * s
+    draw.line((lx0, ly, lx1, ly), fill=halo_col, width=lw + 2)
     draw.line((lx0, ly, lx1, ly), fill=fg_col, width=lw)
     draw.line((lx0, ly - tick_up, lx0, ly + tick_dn), fill=fg_col, width=lw)
     draw.line((lx1, ly - tick_up, lx1, ly + tick_dn), fill=fg_col, width=lw)
@@ -3857,8 +3849,8 @@ def render_scale_bar_overlay(
     if font is not None:
         tb = draw.textbbox((0, 0), label, font=font)
         tx = 0.5 * (bx0 + bx1) - (tb[2] - tb[0]) * 0.5 - tb[0]
-        ty = by0 + 4.0 * s - tb[1]
-        draw.text((tx, ty), label, font=font, fill=fg_col)
+        ty = by0 + 1.0 * s - tb[1]
+        draw.text((tx, ty), label, font=font, fill=fg_col, stroke_width=1, stroke_fill=halo_col)
     return bar_a
 
 

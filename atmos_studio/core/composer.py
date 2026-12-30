@@ -272,6 +272,164 @@ def _auto_slab_crop_z(neutral: dict[str, Any], diag: dict[str, Any] | None = Non
     return None
 
 
+def _load_compose_default_style(style: dict[str, Any] | None, fallback_name: str) -> dict[str, Any]:
+    if isinstance(style, dict) and style:
+        return validate_style_dict(upgrade_legacy_dict(copy.deepcopy(style), kind="style"))
+    try:
+        from atmos_studio.core.look import _load_builtin_style
+
+        return validate_style_dict(upgrade_legacy_dict(copy.deepcopy(_load_builtin_style("default")), kind="style"))
+    except (OSError, ValueError) as exc:
+        import logging
+
+        logging.getLogger(__name__).warning("Falling back to minimal compose style (%s): %s", fallback_name, exc)
+        return validate_style_dict({"schema_version": SCHEMA_VERSION, "name": fallback_name})
+
+
+def _render_locked_panel_cycles(
+    neutral: dict[str, Any],
+    style: dict[str, Any],
+    *,
+    worker: Any,
+    blender_exe: str,
+    seq: int,
+    panel_idx: int,
+    quat: tuple[float, float, float, float],
+    ortho_scale: float,
+    panel_size: tuple[int, int],
+    dark_backdrop: bool,
+    show_scale_bar: bool,
+    show_axes: bool,
+    crop_z: tuple[float, float] | None = None,
+    radius_scale: float = 1.0,
+    show_legend: bool = False,
+    samples: int = 32,
+) -> Image.Image:
+    import hashlib
+    import json
+    import tempfile
+    from atmos_studio.viewport3d import (
+        ViewportScene,
+        find_coordination_polyhedra,
+        quat_to_axes,
+        render_legend_overlay,
+        render_reference_axes_overlay,
+        render_scale_bar_overlay,
+    )
+
+    v_neutral = copy.deepcopy(neutral)
+    poly_cfg = style.get("polyhedra") if isinstance(style.get("polyhedra"), dict) else {}
+    if bool(poly_cfg.get("enabled", False)):
+        syms = [str(s) for s in v_neutral.get("symbols", [])]
+        pos = v_neutral.get("positions", [])
+        cell_v = v_neutral.get("cell") if bool(v_neutral.get("has_cell", False)) else None
+        pbc_v = v_neutral.get("pbc") if cell_v is not None else None
+        v_neutral["polyhedra"] = find_coordination_polyhedra(syms, pos, style=style, cell_vecs=cell_v, pbc=pbc_v)
+    else:
+        v_neutral.pop("polyhedra", None)
+
+    bnds = style.get("bonds") if isinstance(style.get("bonds"), dict) else {}
+    b_mode = "none" if bnds.get("enabled") is False else str(bnds.get("mode") or "auto")
+    show_cell_flag = bool((style.get("cell") or {}).get("enabled", True))
+    sc = ViewportScene.from_neutral_dict(
+        v_neutral,
+        style=style,
+        radius_scale=float(radius_scale),
+        bonds_mode=b_mode,
+        dark_backdrop=dark_backdrop,
+        show_cell=show_cell_flag,
+        show_axes=show_axes,
+        show_scale_bar=show_scale_bar,
+        show_legend=bool(show_legend),
+        show_measure_overlay=False,
+    )
+    pw, ph = max(160, int(panel_size[0])), max(160, int(panel_size[1]))
+    sc.fit_camera(quat=quat, aspect=pw / float(ph), crop_z=crop_z)
+    sc.quat = quat
+    sc.ortho_scale = float(ortho_scale)
+    _right, _up, back = quat_to_axes(quat)
+    cam_loc = np.asarray(sc.target, dtype=np.float64) + np.asarray(back, dtype=np.float64) * 200.0
+    view_dict = {
+        "schema_version": SCHEMA_VERSION,
+        "camera_type": "ORTHO",
+        "rotation_quaternion": [float(v) for v in quat],
+        "location": [float(v) for v in cam_loc],
+        "ortho_scale": float(ortho_scale),
+        "fit_to_scene": False,
+        "resolution": [pw, ph],
+        "clip_start": 1.0,
+        "clip_end": 1000.0,
+    }
+    st_panel = copy.deepcopy(style)
+    st_panel.setdefault("render", {})["film_transparent"] = True
+    st_panel.setdefault("render", {})["samples"] = max(1, int(samples))
+
+    with tempfile.TemporaryDirectory(prefix="atmos_compose_cyc_") as td_str:
+        td = Path(td_str)
+        struct_p = td / "s.json"
+        style_p = td / "style.json"
+        view_p = td / "view.json"
+        out_p = td / "panel.png"
+        struct_p.write_text(json.dumps(v_neutral), encoding="utf-8")
+        style_p.write_text(json.dumps(st_panel), encoding="utf-8")
+        view_p.write_text(json.dumps(view_dict), encoding="utf-8")
+
+        struct_sig = hashlib.sha256(struct_p.read_bytes()).hexdigest()[:16]
+        geom_key = f"compose_{panel_idx}_{struct_sig}_{b_mode}_{radius_scale:.4f}"
+        scene_key = f"{geom_key}_{samples}_{pw}x{ph}_{','.join(f'{v:.4f}' for v in quat)}_{ortho_scale:.4f}"
+        logs: list[str] = []
+        rc = worker.render_final(
+            {
+                "blender_exe": blender_exe,
+                "seq": seq,
+                "scene_key": scene_key,
+                "geom_key": geom_key,
+                "structure": str(struct_p),
+                "style": str(style_p),
+                "view": str(view_p),
+                "out": str(out_p),
+                "resolution": [pw, ph],
+                "samples": max(1, int(samples)),
+                "bonds": b_mode,
+                "radius_scale": float(radius_scale),
+                "no_cell": not show_cell_flag,
+                "crop_z": list(crop_z) if crop_z is not None else None,
+            },
+            on_log=logs.append,
+        )
+        if rc != 0 or not out_p.is_file():
+            tail = "\n".join(logs[-15:])
+            raise RuntimeError(f"Cycles compose panel {panel_idx} failed (exit {rc})" + (f":\n{tail}" if tail else ""))
+        fg = Image.open(out_p).convert("RGBA")
+
+    bg_rgb = (18, 22, 28) if dark_backdrop else (255, 255, 255)
+    canvas = Image.new("RGBA", fg.size, bg_rgb + (255,))
+    canvas.alpha_composite(fg)
+    if show_scale_bar:
+        render_scale_bar_overlay(canvas, ortho_scale, pw, ph, dark_backdrop=dark_backdrop, vp=sc)
+    if show_legend:
+        render_legend_overlay(canvas, sc, pw, ph, dark_backdrop=dark_backdrop)
+    if show_axes:
+        render_reference_axes_overlay(
+            canvas,
+            quat,
+            dark_backdrop=dark_backdrop,
+            cell_vecs=sc.cell_vecs if sc.has_cell else None,
+        )
+    return canvas.convert("RGB")
+
+
+def _open_compose_cycles_worker(engine: str) -> tuple[Any | None, str | None]:
+    if str(engine or "fast").strip().lower() != "cycles":
+        return None, None
+    from atmos_studio.cli import find_blender_executable
+    from atmos_studio.core.preview_worker import BlenderPreviewWorker
+
+    blender_exe = str(find_blender_executable())
+    worker = BlenderPreviewWorker(on_done=lambda *_a: None, on_error=lambda *_a: None, on_status=None)
+    return worker, blender_exe
+
+
 def _render_locked_panel(
     neutral: dict[str, Any],
     style: dict[str, Any],
@@ -353,8 +511,13 @@ def compose_multipanel_figure(
     show_scale_bar: bool = True,
     show_axes: bool = True,
     show_legend: bool = False,
+    engine: str = "fast",
+    samples: int = 32,
 ) -> dict[str, Any]:
     """Compose a locked-camera, locked-style multi-panel ``(a)-(d)`` journal figure."""
+    eng = str(engine or "fast").strip().lower()
+    if eng not in ("fast", "cycles"):
+        raise ValueError(f"Unsupported compose engine {engine!r}; expected 'fast' or 'cycles'.")
     scanned = collect_panel_candidates(source, filter_ok=filter_ok)
     accepted = scanned["accepted"]
     if not accepted:
@@ -364,11 +527,7 @@ def compose_multipanel_figure(
         )
 
     selected = select_key_panels(accepted, n_panels=n_panels, frame_indices=frame_indices)
-    st_clean = validate_style_dict(
-        upgrade_legacy_dict(copy.deepcopy(style), kind="style")
-        if isinstance(style, dict) and style
-        else {"schema_version": SCHEMA_VERSION, "name": "compose_default"}
-    )
+    st_clean = _load_compose_default_style(style, "compose_default")
 
     # Lock ONE shared camera quaternion & ONE shared ortho_scale across all panels
     from atmos_studio.viewport3d import ViewportScene, preset_to_quat
@@ -421,36 +580,61 @@ def compose_multipanel_figure(
         draw.text((gutter, 14), str(title).strip(), fill=fg_rgb, font=font_title)
 
     panel_meta: list[dict[str, Any]] = []
-    for idx, item in enumerate(selected):
-        r = idx // cols
-        c = idx % cols
-        px = gutter + c * (pw + gutter)
-        py = title_h + gutter + r * (ph + cap_h + gutter)
+    cyc_worker, blender_exe = _open_compose_cycles_worker(eng)
+    try:
+        for idx, item in enumerate(selected):
+            r = idx // cols
+            c = idx % cols
+            px = gutter + c * (pw + gutter)
+            py = title_h + gutter + r * (ph + cap_h + gutter)
 
-        panel_img = _render_locked_panel(
-            item["neutral"],
-            st_clean,
-            quat=locked_quat,
-            ortho_scale=locked_ortho,
-            panel_size=(pw, ph),
-            dark_backdrop=dark_backdrop,
-            show_scale_bar=bool(show_scale_bar and idx == 0),
-            show_axes=bool(show_axes and idx == 0),
-            crop_z=auto_crop_z,
-            radius_scale=float(radius_scale),
-            show_legend=bool(show_legend and idx == 0),
-        )
-        sheet.paste(panel_img, (px, py))
-        draw.rectangle((px, py, px + pw - 1, py + ph - 1), outline=border_rgb, width=1)
+            if cyc_worker is not None and blender_exe is not None:
+                panel_img = _render_locked_panel_cycles(
+                    item["neutral"],
+                    st_clean,
+                    worker=cyc_worker,
+                    blender_exe=blender_exe,
+                    seq=idx + 1,
+                    panel_idx=idx,
+                    quat=locked_quat,
+                    ortho_scale=locked_ortho,
+                    panel_size=(pw, ph),
+                    dark_backdrop=dark_backdrop,
+                    show_scale_bar=bool(show_scale_bar and idx == 0),
+                    show_axes=bool(show_axes and idx == 0),
+                    crop_z=auto_crop_z,
+                    radius_scale=float(radius_scale),
+                    show_legend=bool(show_legend and idx == 0),
+                    samples=samples,
+                )
+            else:
+                panel_img = _render_locked_panel(
+                    item["neutral"],
+                    st_clean,
+                    quat=locked_quat,
+                    ortho_scale=locked_ortho,
+                    panel_size=(pw, ph),
+                    dark_backdrop=dark_backdrop,
+                    show_scale_bar=bool(show_scale_bar and idx == 0),
+                    show_axes=bool(show_axes and idx == 0),
+                    crop_z=auto_crop_z,
+                    radius_scale=float(radius_scale),
+                    show_legend=bool(show_legend and idx == 0),
+                )
+            sheet.paste(panel_img, (px, py))
+            draw.rectangle((px, py, px + pw - 1, py + ph - 1), outline=border_rgb, width=1)
 
-        letter = chr(ord("a") + idx) if idx < 26 else str(idx + 1)
-        badge_txt = f"({letter})"
-        draw.rounded_rectangle((px + 10, py + 10, px + 52, py + 40), radius=6, fill=badge_bg, outline=border_rgb, width=1)
-        draw.text((px + 18, py + 14), badge_txt, fill=fg_rgb, font=font_badge)
+            letter = chr(ord("a") + idx) if idx < 26 else str(idx + 1)
+            badge_txt = f"({letter})"
+            draw.rounded_rectangle((px + 10, py + 10, px + 52, py + 40), radius=6, fill=badge_bg, outline=border_rgb, width=1)
+            draw.text((px + 18, py + 14), badge_txt, fill=fg_rgb, font=font_badge)
 
-        cap_txt = str(labels[idx]) if (labels and idx < len(labels)) else str(item.get("label") or f"Panel {idx + 1}")
-        draw.text((px + 4, py + ph + 7), cap_txt[:48], fill=sub_rgb, font=font_cap)
-        panel_meta.append({"panel": badge_txt, "label": cap_txt, "source": item.get("source"), "frame": item.get("frame", 0)})
+            cap_txt = str(labels[idx]) if (labels and idx < len(labels)) else str(item.get("label") or f"Panel {idx + 1}")
+            draw.text((px + 4, py + ph + 7), cap_txt[:48], fill=sub_rgb, font=font_cap)
+            panel_meta.append({"panel": badge_txt, "label": cap_txt, "source": item.get("source"), "frame": item.get("frame", 0)})
+    finally:
+        if cyc_worker is not None:
+            cyc_worker.stop()
 
     dest = Path(out_path).expanduser().resolve()
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -462,6 +646,7 @@ def compose_multipanel_figure(
     return {
         "out_path": str(dest),
         "grid": f"{rows}x{cols}",
+        "engine": eng,
         "panel_count": len(selected),
         "panels": panel_meta,
         "skipped": scanned["skipped"],
@@ -483,15 +668,16 @@ def compose_top_side_figure(
     show_scale_bar: bool = True,
     show_axes: bool = True,
     show_legend: bool = False,
+    engine: str = "fast",
+    samples: int = 32,
 ) -> dict[str, Any]:
     """Compose a synchronized 2-panel ``(a) Top View`` + ``(b) Side View`` publication figure."""
     from atmos_studio.viewport3d import ViewportScene, preset_to_quat
 
-    st_clean = validate_style_dict(
-        upgrade_legacy_dict(copy.deepcopy(style), kind="style")
-        if isinstance(style, dict) and style
-        else {"schema_version": SCHEMA_VERSION, "name": "top_side_default"}
-    )
+    eng = str(engine or "fast").strip().lower()
+    if eng not in ("fast", "cycles"):
+        raise ValueError(f"Unsupported compose engine {engine!r}; expected 'fast' or 'cycles'.")
+    st_clean = _load_compose_default_style(style, "top_side_default")
     cell_ref = neutral.get("cell") if bool(neutral.get("has_cell", False)) else None
     diag0 = diagnose_structure(neutral)
     auto_crop_z = _auto_slab_crop_z(neutral, diag0)
@@ -535,27 +721,52 @@ def compose_top_side_figure(
     if title:
         draw.text((gutter, 14), str(title).strip(), fill=fg_rgb, font=font_title)
 
-    for idx, (badge, cap, q) in enumerate((("(a)", "Top View (c-axis)", q_top), ("(b)", "Side View", q_side))):
-        px = gutter + idx * (pw + gutter)
-        py = title_h + gutter
-        im = _render_locked_panel(
-            neutral,
-            st_clean,
-            quat=q,
-            ortho_scale=max_ortho,
-            panel_size=(pw, ph),
-            dark_backdrop=dark_backdrop,
-            show_scale_bar=bool(show_scale_bar and idx == 0),
-            show_axes=bool(show_axes),
-            crop_z=auto_crop_z,
-            radius_scale=float(radius_scale),
-            show_legend=bool(show_legend and idx == 0),
-        )
-        sheet.paste(im, (px, py))
-        draw.rectangle((px, py, px + pw - 1, py + ph - 1), outline=border_rgb, width=1)
-        draw.rounded_rectangle((px + 10, py + 10, px + 52, py + 40), radius=6, fill=badge_bg, outline=border_rgb, width=1)
-        draw.text((px + 18, py + 14), badge, fill=fg_rgb, font=font_badge)
-        draw.text((px + 4, py + ph + 7), cap, fill=sub_rgb, font=font_cap)
+    cyc_worker, blender_exe = _open_compose_cycles_worker(eng)
+    try:
+        for idx, (badge, cap, q) in enumerate((("(a)", "Top View (c-axis)", q_top), ("(b)", "Side View", q_side))):
+            px = gutter + idx * (pw + gutter)
+            py = title_h + gutter
+            if cyc_worker is not None and blender_exe is not None:
+                im = _render_locked_panel_cycles(
+                    neutral,
+                    st_clean,
+                    worker=cyc_worker,
+                    blender_exe=blender_exe,
+                    seq=idx + 1,
+                    panel_idx=0,
+                    quat=q,
+                    ortho_scale=max_ortho,
+                    panel_size=(pw, ph),
+                    dark_backdrop=dark_backdrop,
+                    show_scale_bar=bool(show_scale_bar and idx == 0),
+                    show_axes=bool(show_axes),
+                    crop_z=auto_crop_z,
+                    radius_scale=float(radius_scale),
+                    show_legend=bool(show_legend and idx == 0),
+                    samples=samples,
+                )
+            else:
+                im = _render_locked_panel(
+                    neutral,
+                    st_clean,
+                    quat=q,
+                    ortho_scale=max_ortho,
+                    panel_size=(pw, ph),
+                    dark_backdrop=dark_backdrop,
+                    show_scale_bar=bool(show_scale_bar and idx == 0),
+                    show_axes=bool(show_axes),
+                    crop_z=auto_crop_z,
+                    radius_scale=float(radius_scale),
+                    show_legend=bool(show_legend and idx == 0),
+                )
+            sheet.paste(im, (px, py))
+            draw.rectangle((px, py, px + pw - 1, py + ph - 1), outline=border_rgb, width=1)
+            draw.rounded_rectangle((px + 10, py + 10, px + 52, py + 40), radius=6, fill=badge_bg, outline=border_rgb, width=1)
+            draw.text((px + 18, py + 14), badge, fill=fg_rgb, font=font_badge)
+            draw.text((px + 4, py + ph + 7), cap, fill=sub_rgb, font=font_cap)
+    finally:
+        if cyc_worker is not None:
+            cyc_worker.stop()
 
     dest = Path(out_path).expanduser().resolve()
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -563,4 +774,4 @@ def compose_top_side_figure(
         sheet.save(dest, format="PDF", resolution=300.0)
     else:
         sheet.save(dest, format="PNG", dpi=(300, 300))
-    return {"out_path": str(dest), "grid": "1x2", "panel_count": 2, "locked_ortho_scale": round(max_ortho, 3)}
+    return {"out_path": str(dest), "grid": "1x2", "engine": eng, "panel_count": 2, "locked_ortho_scale": round(max_ortho, 3)}

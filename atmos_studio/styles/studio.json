@@ -5,9 +5,16 @@
   "elements": {
     "colors": {
       "Al": "#A9C8E6",
-      "C": "#3F3F46",
-      "H": "#F5F5F5",
-      "O": "#D7382E",
+      "C": "#3A3E47",
+      "H": "#F5F7FA",
+      "O": "#D2443B",
+      "N": "#3B6EA8",
+      "S": "#D6B846",
+      "Pt": "#CFD6E0",
+      "Cu": "#C97D4E",
+      "Au": "#DBB24C",
+      "Ag": "#D6DCE4",
+      "Pd": "#4A7D9B",
       "Cr": "#6E7FA8",
       "Mn": "#9B5FB5",
       "Fe": "#D9A441",
@@ -84,10 +91,10 @@
   },
   "cell": {
     "enabled": true,
-    "color": "#1A1A1A",
-    "radius": 0.055,
-    "roughness": 0.45,
-    "specular": 0.15,
+    "color": "#525D6B",
+    "radius": 0.032,
+    "roughness": 0.55,
+    "specular": 0.10,
     "segments": 14,
     "smooth": true
   },
@@ -103,6 +110,7 @@
   "lighting": {
     "sun": {
       "energy": 2.8,
+      "angle_deg": 10.0,
       "rotation_deg": [35.0, -20.0, 30.0]
     },
     "fill": {
@@ -123,8 +131,8 @@
     }
   },
   "world": {
-    "color": [0.88, 0.89, 0.91, 1.0],
-    "strength": 0.65
+    "color": [0.90, 0.92, 0.95, 1.0],
+    "strength": 0.38
   },
   "render": {
     "engine": "CYCLES",

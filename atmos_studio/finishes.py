@@ -366,7 +366,7 @@ def identify_finish_from_material(mat: Any, tol: float = MATCH_TOLERANCE) -> str
 # -- Finish Gallery preview -----------------------------------------------------------------------
 # Same lighting model as the OpenGL sphere fragment shader (``gl_viewport._SPHERE_FRAG``).
 
-PREVIEW_BASE_RGB: tuple[float, float, float] = (0.60, 0.66, 0.72)
+PREVIEW_BASE_RGB: tuple[float, float, float] = (0.64, 0.71, 0.78)
 PREVIEW_METAL_RGB: tuple[float, float, float] = (0.74, 0.62, 0.48)
 PREVIEW_NONMETAL_RGB: tuple[float, float, float] = (0.66, 0.30, 0.34)
 INK_RGB: tuple[float, float, float] = (0.051, 0.071, 0.110)  # #0D121C
