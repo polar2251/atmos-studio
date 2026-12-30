@@ -12,8 +12,7 @@ Exposes eight ultra-compact, declarative tools over JSON-RPC 2.0 stdio transport
 
 ``atmos_look``, ``atmos_inspect``, ``atmos_patch``, ``atmos_render``, ``atmos_validate``, ``atmos_edit``
 and ``atmos_analyze`` also accept ``.atmos.json`` projects. The GUI selection is read from the
-per-document bridge (``~/.atmos/bridge/<doc_id>.json``) when the GUI published one for the target,
-otherwise from the legacy ``~/.atmos/spatial_selection.json``.
+per-document bridge (``~/.atmos/bridge/<doc_id>.json``) when the GUI published one for the target.
 
 Designed with zero external dependencies (Python stdlib + atmos_studio core) so
 ``pip install atmos-studio`` works immediately with Antigravity, Claude Code,
@@ -33,8 +32,10 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import threading
 import time
 from typing import Any, BinaryIO
+import uuid
 
 from atmos_studio import __version__ as ATMOS_VERSION
 from atmos_studio.core.composer import compose_multipanel_figure, compose_top_side_figure
@@ -198,7 +199,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "atmos_edit",
-        "description": "Apply edit/pack/relax ops.",
+        "description": "Build/edit/pack/relax ops.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -207,8 +208,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "ops": {"type": "array", "items": {"type": "object"}, "minItems": 1},
                 "index": {"type": "integer", "default": -1},
                 "strict": {"type": "boolean", "default": False},
+                "sync_gui": {"type": "boolean", "default": False},
+                "wait_approval": {"type": "boolean", "default": False},
             },
-            "required": ["path", "ops"],
+            "required": ["ops"],
         },
     },
     {
@@ -305,80 +308,26 @@ def _norm_path_key(p: Any) -> str:
     return os.path.normcase(str(Path(str(p)).expanduser().resolve()))
 
 
-def _load_matching_spatial_selection(
-    target_path: Path | None,
-) -> tuple[dict[str, Any] | None, list[int] | None, str | None]:
-    """Load ``~/.atmos/spatial_selection.json`` only if it was recorded for ``target_path``.
-
-    Returns ``(sel_data, indices, skip_reason)``. The GUI records the full source path in ``path``
-    and its basename in ``file``; ``path`` is compared exactly (case-normalized on Windows), a bare
-    ``file`` basename falls back to a basename comparison. When ``target_path`` is given, a selection
-    for another file -- or one with no recorded source -- is never returned, so its indices cannot be
-    applied to the wrong structure.
-    """
-    from atmos_studio.core.spatial import spatial_selection_path
-
-    sel_file = spatial_selection_path()
-    if not sel_file.is_file():
-        return None, None, None
-    try:
-        sel_data = json.loads(sel_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None, None, "spatial_selection.json is unreadable"
-    if not isinstance(sel_data, dict):
-        return None, None, "spatial_selection.json is not a JSON object"
-
-    if target_path is not None:
-        rec_path = str(sel_data.get("path") or "").strip()
-        rec_file = str(sel_data.get("file") or "").strip()
-        try:
-            if rec_path or (rec_file and Path(rec_file).name != rec_file):
-                recorded = rec_path or rec_file
-                matches = _norm_path_key(recorded) == _norm_path_key(target_path)
-            elif rec_file:
-                recorded = rec_file
-                matches = os.path.normcase(rec_file) == os.path.normcase(Path(target_path).name)
-            else:
-                return None, None, f"selection has no recorded source file; not applied to {Path(target_path).name}"
-        except (OSError, ValueError, RuntimeError):
-            return None, None, "spatial_selection.json has an invalid source path"
-        if not matches:
-            rec_name = Path(recorded).name
-            tgt_name = Path(target_path).name
-            if os.path.normcase(rec_name) == os.path.normcase(tgt_name):
-                return None, None, f"selection belongs to {recorded}, not {target_path}"
-            return None, None, f"selection belongs to {rec_name}, not {tgt_name}"
-
-    indices: list[int] | None = None
-    if isinstance(sel_data.get("indices"), list):
-        try:
-            indices = [int(x) for x in sel_data["indices"]]
-        except (TypeError, ValueError):
-            return None, None, "spatial_selection.json has non-integer indices"
-    return sel_data, indices, None
-
-
 def _load_bridge_selection(
     targets: list[Path],
     structure: dict[str, Any],
     *,
     expected_fingerprint: dict[str, Any] | None,
-    expected_sha256: str | None,
+    expected_sha256: str | None = None,
+    expected_sha256_fn: Any = None,
 ) -> tuple[bool, dict[str, Any] | None, list[int] | None, str | None]:
-    """GUI selection from the per-document bridge (``~/.atmos/bridge``) mapped onto ``structure``.
-
-    ``targets`` are tried in order (project manifest, then its source file). Returns
-    ``(found, sel_data, indices, skip_reason)``; ``found`` is False only when no bridge file exists for
-    any target, so the caller may fall back to the legacy ``spatial_selection.json``. A bridge written
-    for another structure, or whose selected atoms are absent from ``structure``, is reported in
-    ``skip_reason`` and never used.
-    """
+    """GUI selection from the per-document bridge (``~/.atmos/bridge``) mapped onto ``structure``."""
     from atmos_studio.core.project import AtomKeyMap, anchor_key
     from atmos_studio.core.spatial import load_bridge_v2_state
 
     state: dict[str, Any] | None = None
     for target in targets:
-        state, err = load_bridge_v2_state(target, expected_fingerprint=expected_fingerprint, expected_sha256=expected_sha256)
+        state, err = load_bridge_v2_state(
+            target,
+            expected_fingerprint=expected_fingerprint,
+            expected_sha256=expected_sha256,
+            expected_sha256_fn=expected_sha256_fn,
+        )
         if err:
             return True, None, None, err
         if state is not None:
@@ -410,6 +359,8 @@ def _load_bridge_selection(
         "frame_index": state.get("frame_index"),
         "probes": state.get("probes") or [],
         "pipeline_len": state.get("pipeline_len"),
+        "measurement": str(state.get("measurement") or ""),
+        "directive": str(state.get("directive") or ""),
         "updated_at": state.get("updated_at"),
     }
     return True, sel_data, indices, None
@@ -417,20 +368,23 @@ def _load_bridge_selection(
 
 def _load_gui_selection(
     targets: list[Path],
-    legacy_target: Path,
     structure: dict[str, Any] | None,
     *,
     expected_fingerprint: dict[str, Any] | None,
-    expected_sha256: str | None,
+    expected_sha256: str | None = None,
+    expected_sha256_fn: Any = None,
 ) -> tuple[dict[str, Any] | None, list[int] | None, str | None]:
-    """Per-document bridge state when the GUI published one, else the legacy ``spatial_selection.json``."""
-    if structure is not None:
-        found, sel_data, indices, skip = _load_bridge_selection(
-            targets, structure, expected_fingerprint=expected_fingerprint, expected_sha256=expected_sha256
-        )
-        if found:
-            return sel_data, indices, skip
-    return _load_matching_spatial_selection(legacy_target)
+    """Per-document ``bridge.v2`` selection state published by the GUI."""
+    if structure is None:
+        return None, None, None
+    _found, sel_data, indices, skip = _load_bridge_selection(
+        targets,
+        structure,
+        expected_fingerprint=expected_fingerprint,
+        expected_sha256=expected_sha256,
+        expected_sha256_fn=expected_sha256_fn,
+    )
+    return sel_data, indices, skip
 
 
 def _project_info(evaluated: Any) -> dict[str, Any]:
@@ -529,10 +483,9 @@ def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
     if bool(args.get("include_selection", False)) or q_expr_raw:
         sel_data, sel_indices, sel_skip = _load_gui_selection(
             bridge_targets,
-            source_path,
             payload,
             expected_fingerprint=expected_fp,
-            expected_sha256=file_sha256(source_path),
+            expected_sha256_fn=lambda: file_sha256(source_path),
         )
         q_uses_sel = bool(re.search(r"(?:^|[^A-Za-z0-9_])(?:@?sel|selected)(?:$|[^A-Za-z0-9_])", q_expr_raw, re.IGNORECASE))
         if bool(args.get("include_selection", False)):
@@ -660,17 +613,13 @@ def _tool_atmos_patch(args: dict[str, Any]) -> list[dict[str, Any]]:
     raw_sel = args.get("selection")
     selection = [int(x) for x in raw_sel] if isinstance(raw_sel, list) else None
     sel_skip: str | None = None
-    if selection is None:
-        if sel_source is None:
-            _sel_data, selection, sel_skip = _load_matching_spatial_selection(None)
-        else:
-            _sel_data, selection, sel_skip = _load_gui_selection(
-                bridge_targets,
-                sel_source,
-                payload,
-                expected_fingerprint=expected_fp,
-                expected_sha256=file_sha256(sel_source),
-            )
+    if selection is None and sel_source is not None:
+        _sel_data, selection, sel_skip = _load_gui_selection(
+            bridge_targets,
+            payload,
+            expected_fingerprint=expected_fp,
+            expected_sha256_fn=lambda: file_sha256(sel_source),
+        )
         if sel_skip and "@sel" in str(raw_patches):
             raise PatchError(f"'@sel' cannot use the GUI selection: {sel_skip}. Pass 'selection' explicitly.")
 
@@ -929,6 +878,144 @@ def _tool_atmos_validate(args: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"type": "text", "text": json.dumps({"ok": all_ok, "results": results}, separators=(",", ":"))}]
 
 
+def _build_molecule_neutral(params: dict[str, Any]) -> dict[str, Any]:
+    """Create a fresh neutral structure dict from a fragment key, SMILES string, or raw coords."""
+    import numpy as np
+
+    box_raw = params.get("box")
+    frag_key = params.get("fragment") or params.get("key")
+    smiles_raw = params.get("smiles")
+    formal_charge = int(params.get("formal_charge", 0))
+    spin_mult = int(params.get("spin_multiplicity", 1))
+    source_tag = "molecule"
+
+    if frag_key is not None and str(frag_key).strip():
+        from atmos_studio.core.fragments import get_fragment
+
+        frag = get_fragment(str(frag_key).strip())
+        symbols = list(frag.symbols)
+        pos_arr = np.asarray(frag.positions, dtype=np.float64).reshape(-1, 3)
+        formal_charge = int(frag.formal_charge)
+        spin_mult = int(frag.spin_multiplicity)
+        source_tag = f"fragment:{frag.key}"
+    elif smiles_raw is not None and str(smiles_raw).strip():
+        from atmos_studio.core.relax_worker import build_smiles_3d
+
+        opt = str(params.get("optimize") or params.get("optimizer") or "mmff94").strip().lower()
+        res = build_smiles_3d(str(smiles_raw).strip(), optimize=opt)
+        symbols = list(res.symbols)
+        pos_arr = np.asarray(res.positions, dtype=np.float64).reshape(-1, 3)
+        formal_charge = int(res.formal_charge)
+        spin_mult = int(res.spin_multiplicity)
+        source_tag = f"smiles:{res.canonical_smiles}"
+    elif params.get("symbols") and params.get("positions"):
+        symbols = [str(s) for s in params["symbols"]]
+        pos_arr = np.asarray(params["positions"], dtype=np.float64).reshape(-1, 3)
+        if len(symbols) != len(pos_arr):
+            raise ValueError("build_molecule: 'symbols' and 'positions' must have the same length.")
+    else:
+        raise ValueError("build_molecule requires 'fragment' (or 'key'), 'smiles', or 'symbols'+'positions'.")
+
+    if len(symbols) == 0:
+        raise ValueError("build_molecule produced 0 atoms.")
+    if not np.isfinite(pos_arr).all():
+        raise ValueError("build_molecule: 'positions' must contain finite numbers.")
+
+    # Center coordinates around origin (or center of requested orthorhombic box)
+    centroid = np.mean(pos_arr, axis=0)
+    pos_arr = pos_arr - centroid
+    has_cell = False
+    cell = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    pbc = [False, False, False]
+    if box_raw is not None:
+        if isinstance(box_raw, (int, float)) and not isinstance(box_raw, bool):
+            bx = by = bz = float(box_raw)
+        elif isinstance(box_raw, (list, tuple)) and len(box_raw) == 3:
+            bx, by, bz = (float(box_raw[0]), float(box_raw[1]), float(box_raw[2]))
+        else:
+            raise ValueError(f"build_molecule 'box' must be a number or [a, b, c], got {box_raw!r}")
+        if not (math.isfinite(bx) and math.isfinite(by) and math.isfinite(bz)) or min(bx, by, bz) <= 0.0:
+            raise ValueError(f"build_molecule 'box' lengths must be positive finite numbers, got {box_raw!r}")
+        has_cell = True
+        cell = [[bx, 0.0, 0.0], [0.0, by, 0.0], [0.0, 0.0, bz]]
+        pbc = [True, True, True]
+        pos_arr = pos_arr + np.array([0.5 * bx, 0.5 * by, 0.5 * bz], dtype=np.float64)
+
+    n_at = len(symbols)
+    return {
+        "schema_version": 1,
+        "source": source_tag,
+        "symbols": symbols,
+        "positions": [[round(float(c), 6) for c in row] for row in pos_arr.tolist()],
+        "uids": list(range(n_at)),
+        "next_uid": n_at,
+        "cell": cell,
+        "pbc": pbc,
+        "has_cell": has_cell,
+        "origin": [0.0, 0.0, 0.0],
+        "formal_charge": formal_charge,
+        "spin_multiplicity": spin_mult,
+    }
+
+
+def _build_slab_neutral(params: dict[str, Any], cur: dict[str, Any] | None) -> tuple[dict[str, Any], str]:
+    """Build an element slab or cleave a custom bulk crystal via ``core.slab_builder``."""
+    from atmos_studio.core.slab_builder import build_element_slab, cleave_custom_bulk_slab
+
+    element = params.get("element")
+    bulk_path_raw = params.get("bulk_path")
+    hkl = params.get("hkl", (1, 1, 1) if element else (1, 1, 0))
+    layers = int(params.get("layers", 4))
+    nx = int(params["nx"]) if params.get("nx") is not None else None
+    ny = int(params["ny"]) if params.get("ny") is not None else None
+    min_size = float(params["min_size"]) if params.get("min_size") is not None else None
+    vacuum = float(params.get("vacuum", 12.0))
+    fix_bottom = int(params.get("fix_bottom_layers", 0))
+    center = bool(params.get("center", True))
+
+    if element is not None and str(element).strip():
+        neutral, preview = build_element_slab(
+            str(element).strip(),
+            hkl=hkl,
+            layers=layers,
+            nx=nx,
+            ny=ny,
+            min_size=min_size,
+            vacuum=vacuum,
+            a=float(params["a"]) if params.get("a") is not None else None,
+            c=float(params["c"]) if params.get("c") is not None else None,
+            orthogonal=bool(params.get("orthogonal", False)),
+            fix_bottom_layers=fix_bottom,
+            center=center,
+        )
+        return neutral, preview.summary
+
+    if bulk_path_raw is not None and str(bulk_path_raw).strip():
+        bulk_struct = _load_structure_payload(_resolve_existing_file(bulk_path_raw, "bulk_path"))
+    elif cur is not None:
+        bulk_struct = cur
+    else:
+        raise ValueError("build_slab requires 'element', 'bulk_path', or an input 'path' bulk crystal.")
+
+    neutral, preview = cleave_custom_bulk_slab(
+        bulk_struct,
+        hkl=hkl,
+        layers=layers,
+        nx=nx,
+        ny=ny,
+        min_size=min_size,
+        vacuum=vacuum,
+        termination_index=int(params.get("termination_index", 0)),
+        z_shift=float(params["z_shift"]) if params.get("z_shift") is not None else None,
+        fix_bottom_layers=fix_bottom,
+        center=center,
+    )
+    return neutral, preview.summary
+
+
+_GENESIS_EDIT_KINDS = frozenset({"build_slab", "build_molecule", "pack"})
+
+
 def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
     from atmos_studio.convert import export_structure_file, read_structure_frames
     from atmos_studio.core.edit_journal import (
@@ -948,56 +1035,84 @@ def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
         resolve_frame_index,
         save_project,
     )
-    from atmos_studio.core.relax_worker import run_quick_relax
+    from atmos_studio.core.relax_worker import RelaxWorkerError, run_quick_relax
+    from atmos_studio.core.spatial import (
+        acknowledge_bridge_stop,
+        bridge_dir,
+        clear_approval_state,
+        is_gui_alive,
+        read_bridge_control,
+        wait_for_approval,
+        write_approval_request,
+    )
 
-    in_path = _resolve_existing_file(args.get("path"), "path")
     ops_raw = args.get("ops")
     if not isinstance(ops_raw, list) or not ops_raw:
         raise ValueError("Missing required non-empty array argument 'ops'.")
+
+    raw_in = str(args.get("path") or "").strip()
+    in_path: Path | None = _resolve_existing_file(raw_in, "path") if raw_in else None
     strict = bool(args.get("strict", False))
     index = int(args.get("index", -1))
+    sync_gui = bool(args.get("sync_gui", False))
+    wait_approval = bool(args.get("wait_approval", False))
     out_raw = args.get("out")
     out_path = Path(str(out_raw)).expanduser().resolve() if out_raw else None
 
-    if not is_project_path(in_path) and out_path is None:
-        raise ValueError("Non-project 'atmos_edit' requires an explicit 'out' path.")
-    if out_path is not None and is_project_path(out_path) and not is_project_path(in_path):
-        raise ValueError(
-            f"Cannot write non-project edit output to project file {out_path}; "
-            "pass a .atmos.json input or use a structure output path."
-        )
+    if in_path is None:
+        first_op = ops_raw[0]
+        first_kind = str(first_op.get("kind") or "").strip().lower() if isinstance(first_op, dict) else ""
+        if first_kind not in _GENESIS_EDIT_KINDS:
+            raise ValueError(
+                f"'path' may be omitted only when ops[0].kind is a genesis op ({sorted(_GENESIS_EDIT_KINDS)}), "
+                f"got {first_kind!r}."
+            )
+        if out_path is None:
+            raise ValueError("Genesis 'atmos_edit' without 'path' requires an explicit 'out' path.")
+        if is_project_path(out_path):
+            raise ValueError("Genesis 'atmos_edit' without 'path' requires a structure 'out' path (not .atmos.json).")
+    else:
+        if not is_project_path(in_path) and out_path is None:
+            raise ValueError("Non-project 'atmos_edit' requires an explicit 'out' path.")
+        if out_path is not None and is_project_path(out_path) and not is_project_path(in_path):
+            raise ValueError(
+                f"Cannot write non-project edit output to project file {out_path}; "
+                "pass a .atmos.json input or use a structure output path."
+            )
 
     proj_obj: dict[str, Any] | None = None
-    if is_project_path(in_path):
-        ev = evaluate_project(in_path, verify_hash=strict, strict_style=strict)
-        proj_obj = dict(ev.project)
-        unit_frames = read_unit_frames(ev.source_path, proj_obj["source"].get("type_map"))
-        f_idx = resolve_frame_index(int(proj_obj["source"].get("frame_index", 0)), len(unit_frames))
-        cur = dict(unit_frames[f_idx])
-        if proj_obj.get("edit_journal"):
-            off_layers = frozenset(proj_obj.get("disabled_layers") or ())
-            has_disabled = bool(off_layers) or any(
-                isinstance(o, dict) and o.get("enabled") is False for o in proj_obj["edit_journal"]
-            )
-            cur, _, _ = replay_edit_journal_with_diagnostics(
-                cur,
-                proj_obj["edit_journal"],
-                strict=(not has_disabled),
-                disabled_layers=off_layers,
-            )
-    elif in_path.suffix.lower() == ".json":
-        loaded = json.loads(in_path.read_text(encoding="utf-8"))
-        if isinstance(loaded, list):
-            if not loaded:
-                raise ValueError(f"Empty JSON trajectory list: {in_path}")
-            cur = dict(loaded[index])
+    cur: dict[str, Any] | None = None
+    if in_path is not None:
+        if is_project_path(in_path):
+            ev = evaluate_project(in_path, verify_hash=strict, strict_style=strict)
+            proj_obj = dict(ev.project)
+            unit_frames = read_unit_frames(ev.source_path, proj_obj["source"].get("type_map"))
+            f_idx = resolve_frame_index(int(proj_obj["source"].get("frame_index", 0)), len(unit_frames))
+            cur = dict(unit_frames[f_idx])
+            if proj_obj.get("edit_journal"):
+                off_layers = frozenset(proj_obj.get("disabled_layers") or ())
+                has_disabled = bool(off_layers) or any(
+                    isinstance(o, dict) and o.get("enabled") is False for o in proj_obj["edit_journal"]
+                )
+                cur, _, _ = replay_edit_journal_with_diagnostics(
+                    cur,
+                    proj_obj["edit_journal"],
+                    strict=(not has_disabled),
+                    disabled_layers=off_layers,
+                )
+        elif in_path.suffix.lower() == ".json":
+            loaded = json.loads(in_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                if not loaded:
+                    raise ValueError(f"Empty JSON trajectory list: {in_path}")
+                cur = dict(loaded[index])
+            else:
+                cur = dict(loaded)
         else:
-            cur = dict(loaded)
-    else:
-        frames = read_structure_frames(in_path)
-        if not frames:
-            raise ValueError(f"No structure frames in {in_path}")
-        cur = dict(frames[index])
+            frames = read_structure_frames(in_path)
+            if not frames:
+                raise ValueError(f"No structure frames in {in_path}")
+            cur = dict(frames[index])
 
     existing_ids: set[str] = {
         str(op.get("id") or "")
@@ -1013,14 +1128,56 @@ def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
         existing_ids.add(eid)
         return eid
 
+    def _paused_reply(step_idx: int, ctrl: dict[str, Any], applied: list[str]) -> list[dict[str, Any]]:
+        if ctrl.get("stop_requested"):
+            acknowledge_bridge_stop()
+        return [
+            {
+                "type": "text",
+                "text": json.dumps(
+                    {
+                        "ok": False,
+                        "paused_by_user": True,
+                        "stopped_at_op": step_idx,
+                        "ops_applied": applied,
+                        "user_note": str(ctrl.get("note") or ""),
+                        "selected_atoms": list(ctrl.get("selected_atoms") or []),
+                    },
+                    separators=(",", ":"),
+                ),
+            }
+        ]
+
     applied_kinds: list[str] = []
     new_journal_ops: list[dict[str, Any]] = []
+    notes_out: list[str] = []
+
     for k, raw_op in enumerate(ops_raw):
+        ctrl = read_bridge_control()
+        if ctrl["stop_requested"] or ctrl["paused"]:
+            return _paused_reply(k, ctrl, applied_kinds)
+
         if not isinstance(raw_op, dict) or not str(raw_op.get("kind") or "").strip():
             raise ValueError(f"ops[{k}] must be an object with 'kind'.")
         kind = str(raw_op["kind"]).strip().lower()
         params = dict(raw_op.get("params") or {})
-        if kind == "pack":
+
+        if kind == "build_slab":
+            if proj_obj is not None and (out_path is None or is_project_path(out_path)):
+                raise ValueError(
+                    "'build_slab' cannot target a .atmos.json project output; pass a structure 'out' path."
+                )
+            cur, slab_summary = _build_slab_neutral(params, cur)
+            notes_out.append(slab_summary)
+            applied_kinds.append("build_slab")
+        elif kind == "build_molecule":
+            if proj_obj is not None and (out_path is None or is_project_path(out_path)):
+                raise ValueError(
+                    "'build_molecule' cannot target a .atmos.json project output; pass a structure 'out' path."
+                )
+            cur = _build_molecule_neutral(params)
+            applied_kinds.append("build_molecule")
+        elif kind == "pack":
             if proj_obj is not None and (out_path is None or is_project_path(out_path)):
                 raise ValueError(
                     "'pack' on a .atmos.json project cannot target a .atmos.json output because packing creates "
@@ -1029,25 +1186,61 @@ def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
             comps = params.pop("components", None)
             if not comps:
                 raise ValueError("pack requires params.components")
-            if cur.get("has_cell") and "box_size" not in params and "density_g_cm3" not in params:
+            if cur is not None and cur.get("has_cell") and "box_size" not in params and "density_g_cm3" not in params:
                 cur = pack_into_structure(cur, comps, **params).structure
             else:
                 cur = pack_new_box(comps, **params).structure
             applied_kinds.append("pack")
         elif kind == "relax":
+            if cur is None:
+                raise ValueError("'relax' requires an existing structure or a prior genesis op.")
             backend = str(params.pop("backend", "ase_emt"))
-            rel = run_quick_relax(cur, backend=backend, **params)
+            cancel_ev = threading.Event()
+            done_ev = threading.Event()
+            stopped_by_ctrl: list[dict[str, Any]] = []
+
+            def _watch_stop(
+                done_flag: threading.Event,
+                cancel_flag: threading.Event,
+                out_list: list[dict[str, Any]],
+            ) -> None:
+                while not done_flag.wait(0.15):
+                    c = read_bridge_control()
+                    if c["stop_requested"] or c["paused"]:
+                        out_list.append(c)
+                        cancel_flag.set()
+                        return
+
+            watcher = threading.Thread(
+                target=_watch_stop,
+                args=(done_ev, cancel_ev, stopped_by_ctrl),
+                daemon=True,
+            )
+            watcher.start()
+            try:
+                rel = run_quick_relax(cur, backend=backend, cancel_event=cancel_ev, **params)
+            except RelaxWorkerError as exc:
+                if exc.error_kind == "cancelled" and stopped_by_ctrl:
+                    return _paused_reply(k, stopped_by_ctrl[-1], applied_kinds)
+                raise
+            finally:
+                done_ev.set()
+                watcher.join(timeout=1.0)
+            if stopped_by_ctrl:
+                return _paused_reply(k, stopped_by_ctrl[-1], applied_kinds)
             if rel.op_params is not None:
                 op_params = dict(rel.op_params)
                 if "uid_positions" in op_params and "uids" not in op_params and isinstance(op_params["uid_positions"], dict):
                     up = op_params.pop("uid_positions")
-                    op_params["uids"] = [int(u) for u in up.keys()]
+                    op_params["uids"] = [int(u) for u in up]
                     op_params["positions"] = [list(v) for v in up.values()]
                 op_res = apply_edit_op(cur, EditOp(id=_alloc_edit_id(), kind="set_positions", params=op_params))
                 cur = op_res.structure
                 new_journal_ops.extend(edit_ops_to_dicts([op_res.op]))
             applied_kinds.append(f"relax:{backend}")
         else:
+            if cur is None:
+                raise ValueError(f"Edit op {kind!r} requires an existing structure or a prior genesis op.")
             prop = propose_edits(cur, [{"kind": kind, "params": params}])
             cur = prop.after
             rekeyed = [
@@ -1057,40 +1250,112 @@ def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
             new_journal_ops.extend(edit_ops_to_dicts(rekeyed))
             applied_kinds.extend(op.kind for op in rekeyed)
 
+    assert cur is not None
     diag = diagnose_structure(cur)
     if strict and diag.get("status") == "error":
         raise ValueError(f"Strict edit validation failed: {diag.get('issues')}")
 
+    syms = [str(s) for s in cur.get("symbols") or []]
+    formula = hill_formula(syms)
+    approval_status: str | None = None
+    user_note = ""
+    user_selected: list[int] = []
+
+    if wait_approval:
+        if not is_gui_alive():
+            approval_status = "skipped_no_gui"
+        else:
+            req_id = uuid.uuid4().hex[:12]
+            stage_path = bridge_dir() / f"pending_{req_id}.json"
+            proposal_summary = f"{', '.join(applied_kinds)} -> {formula} ({len(syms)} atoms)"
+            if notes_out:
+                proposal_summary = f"{notes_out[-1]} ({', '.join(applied_kinds)})"
+            try:
+                stage_path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_json(stage_path, cur)
+                write_approval_request(
+                    req_id,
+                    summary=proposal_summary,
+                    ops=applied_kinds,
+                    before_path=in_path,
+                    after_path=stage_path,
+                    diagnostics=diag,
+                )
+                decision = wait_for_approval(req_id, timeout_s=120.0)
+            finally:
+                clear_approval_state(req_id=req_id)
+                try:
+                    stage_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            approval_status = str(decision.get("status") or "rejected")
+            user_note = str(decision.get("note") or "")
+            user_selected = list(decision.get("selected_atoms") or [])
+            if approval_status != "approved":
+                return [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "ok": False,
+                                "approval": approval_status,
+                                "ops_applied": applied_kinds,
+                                "atom_count": len(syms),
+                                "formula": formula,
+                                "user_note": user_note,
+                                "selected_atoms": user_selected,
+                            },
+                            separators=(",", ":"),
+                        ),
+                    }
+                ]
+
+    written_path: Path | None = None
     if out_path is not None and is_project_path(out_path):
-        assert proj_obj is not None
+        assert proj_obj is not None and in_path is not None
         journal = list(proj_obj.get("edit_journal") or [])
         journal.extend(new_journal_ops)
         proj_obj["edit_journal"] = journal
         if out_path != in_path:
             proj_obj = rebase_project(proj_obj, in_path, out_path)
         save_project(out_path, proj_obj)
+        written_path = out_path
     elif out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         if out_path.suffix.lower() == ".json":
             atomic_write_json(out_path, cur)
         else:
             export_structure_file(out_path, cur, scope="displayed")
-    elif proj_obj is not None:
+        written_path = out_path
+    elif proj_obj is not None and in_path is not None:
         journal = list(proj_obj.get("edit_journal") or [])
         journal.extend(new_journal_ops)
         proj_obj["edit_journal"] = journal
         save_project(in_path, proj_obj)
+        written_path = in_path
 
-    syms = [str(s) for s in cur.get("symbols") or []]
-    summary = {
+    sync_written = False
+    if sync_gui and written_path is not None:
+        write_live_sync_trigger(written_path)
+        sync_written = True
+
+    summary: dict[str, Any] = {
         "ok": True,
-        "input": str(in_path),
-        "output": str(out_path) if out_path else None,
+        "input": str(in_path) if in_path is not None else None,
+        "output": str(written_path) if written_path is not None else None,
         "ops_applied": applied_kinds,
         "atom_count": len(syms),
-        "formula": hill_formula(syms),
+        "formula": formula,
         "diagnostics": diag,
     }
+    if notes_out:
+        summary["notes"] = notes_out
+    if approval_status is not None:
+        summary["approval"] = approval_status
+        if user_note:
+            summary["user_note"] = user_note
+    if sync_written:
+        summary["sync_gui"] = True
     return [{"type": "text", "text": json.dumps(summary, separators=(",", ":"))}]
 
 

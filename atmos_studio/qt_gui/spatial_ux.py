@@ -2,7 +2,7 @@
 
 Provides:
 1. Live Watch Sync   - Background ``atmos watch`` / MCP ``live_sync.json`` auto-reload toggle
-2. Spatial Selection - Atomic ``~/.atmos/spatial_selection.json`` persistence + concise ``Copy @sel``
+2. Spatial Selection - Per-document ``~/.atmos/bridge/<doc_id>.json`` publishing + concise ``Copy @sel``
 3. Agent Tab Focus   - One-click focus to the right-side ``Agent`` tab with ``@sel`` chip attached
 """
 
@@ -14,10 +14,10 @@ from typing import Any
 from PySide6.QtWidgets import QApplication
 
 from atmos_studio.core import (
+    atomic_write_json,
     build_selection_anchor,
     build_spatial_feedback,
     extract_input_path,
-    write_spatial_selection,
 )
 
 
@@ -111,11 +111,13 @@ class SpatialUxMixin:
             else None
         )
         self._last_spatial_feedback = payload
-        if (self._emit_spatial_feedback_to_disk and sig != prev_sig) or target_path is not None:
+        if target_path is not None:
             try:
-                write_spatial_selection(payload, target_path=target_path)
-            except Exception:
+                atomic_write_json(target_path, payload)
+            except OSError:
                 pass
+        elif self._emit_spatial_feedback_to_disk and sig != prev_sig and hasattr(self, "_schedule_bridge_publish"):
+            self._schedule_bridge_publish()
         if copy_to_clipboard and payload.get("directive"):
             cb = QApplication.clipboard()
             if cb is not None:

@@ -109,6 +109,7 @@ from atmos_studio.qt_gui.edit_controller import EditingControllerMixin
 from atmos_studio.qt_gui.mol_builder_controller import MolBuilderControllerMixin
 from atmos_studio.qt_gui.analysis_controller import AnalysisControllerMixin
 from atmos_studio.qt_gui.project_controller import ProjectControllerMixin
+from atmos_studio.qt_gui.mcp_live import McpLiveControllerMixin
 from atmos_studio.qt_gui.scene_controller import SceneControllerMixin
 from atmos_studio.qt_gui.spatial_ux import SpatialUxMixin
 
@@ -150,6 +151,7 @@ class AtomicStudioQtWindow(
     SpatialUxMixin,
     DataDrawerControllerMixin,
     ProjectControllerMixin,
+    McpLiveControllerMixin,
     EditingControllerMixin,
     DocumentTabsMixin,
     AgentEditGateMixin,
@@ -380,8 +382,11 @@ class AtomicStudioQtWindow(
         # Interactive launches ask Save/Discard/Cancel before unsaved structure edits are dropped
         self.confirm_unsaved_edits = bool(prompt_missing_blender)
         self._init_spatial_ux_state()
+        self._init_mcp_live_state()
         self._init_mol_builder()
         self._emit_spatial_feedback_to_disk = bool(prompt_missing_blender)
+        if prompt_missing_blender:
+            self._start_mcp_live_timers()
 
         self._bridge = _WorkerBridge(self)
         self._bridge.inspect_done.connect(self._on_inspect_done)
@@ -882,6 +887,7 @@ class AtomicStudioQtWindow(
                 app.removeEventFilter(self)
             except Exception:
                 pass
+        self._stop_mcp_live_timers()
         for tmr_attr in ("_key_preview_timer", "_inspect_debounce", "_iso_reextract_timer", "_traj_play_timer", "_inspector_anim", "_tab_fade_anim", "_live_sync_timer", "_bridge_timer"):
             tmr = getattr(self, tmr_attr, None)
             if tmr is not None:

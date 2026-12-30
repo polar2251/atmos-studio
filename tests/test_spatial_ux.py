@@ -16,8 +16,8 @@ import numpy as np
 from atmos_studio.core.spatial import (
     build_selection_anchor,
     build_spatial_feedback,
-    read_spatial_selection,
-    write_spatial_selection,
+    load_bridge_v2_state,
+    write_bridge_v2_state,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -61,11 +61,20 @@ class TestSpatialBridgeCore(unittest.TestCase):
         self.assertLessEqual(len(fb["directive"]) / 4.0, 25.0)
 
         with tempfile.TemporaryDirectory(prefix="atmos_spatial_fb_") as td:
-            dest = Path(td) / "spatial_selection.json"
-            write_spatial_selection(fb, target_path=dest)
-            loaded = read_spatial_selection(target_path=dest)
+            src = Path(td) / "co_on_pt111.vasp"
+            src.write_text("dummy", encoding="utf-8")
+            write_bridge_v2_state(
+                source_path=src,
+                selected_indices=fb["indices"],
+                measurement=fb["measurement"],
+                directive=fb["directive"],
+                root=Path(td) / "bridge",
+            )
+            loaded, err = load_bridge_v2_state(src, root=Path(td) / "bridge")
+            self.assertIsNone(err)
             assert loaded is not None
-            self.assertEqual(loaded["indices"], [4, 5])
+            self.assertEqual(loaded["selected_indices"], [4, 5])
+            self.assertEqual(loaded["measurement"], fb["measurement"])
             self.assertEqual(loaded["directive"], fb["directive"])
 
     def test_cli_atmos_watch_once_with_check(self) -> None:

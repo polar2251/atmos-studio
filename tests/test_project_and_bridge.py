@@ -598,13 +598,10 @@ class TestBridgeAndMcp(unittest.TestCase):
             self.assertEqual(insp["atom_count"], 4)
             self.assertEqual(insp["project"]["pipeline_steps"], 3)
 
-            # No bridge: falls back to the legacy spatial_selection.json recorded for the source file
-            legacy = td / ".atmos" / "spatial_selection.json"
-            legacy.parent.mkdir(parents=True, exist_ok=True)
-            legacy.write_text(json.dumps({"indices": [0, 1], "file": source.name, "path": str(source.resolve())}), encoding="utf-8")
+            # Without a bridge file, include_selection cleanly omits selection (no legacy fallback)
             insp = _rpc_json("atmos_inspect", {"path": str(proj), "check": False, "include_selection": True})
-            self.assertEqual(insp["selection"]["indices"], [0, 1])
-            self.assertNotEqual(insp["selection"].get("source"), "bridge")
+            self.assertNotIn("selection", insp)
+            self.assertNotIn("selection_skipped", insp)
 
             # Bridge v2 for the project wins and is mapped by atom anchor
             fp = ev.project["source"]["fingerprint"]

@@ -3055,7 +3055,7 @@ class AtomContextPopover(QFrame):
         self.btn_agent = QPushButton("Ask AI", self)
         self.btn_agent.setToolTip("Ask AI about selected atoms (opens Quick Edit with @sel)")
         self.btn_copy_sel = QPushButton("Copy @sel", self)
-        self.btn_copy_sel.setToolTip("Copy concise @sel tag for external agents & save ~/.atmos/spatial_selection.json")
+        self.btn_copy_sel.setToolTip("Copy concise @sel tag for external agents & sync ~/.atmos/bridge/")
         for btn in (self.btn_shell, self.btn_glow, self.btn_poly, self.btn_pin, self.btn_agent, self.btn_copy_sel):
             btn.setProperty("popover_act", "true")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
