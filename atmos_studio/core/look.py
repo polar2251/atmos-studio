@@ -764,6 +764,12 @@ def run_look(
         result["saved_style"] = saved_style_str
     if saved_view_str:
         result["saved_view"] = saved_view_str
+    scene_warnings = list(getattr(scene, "warnings", []) or [])
+    if scene_warnings:
+        result["warnings"] = scene_warnings
     if diag is not None:
+        if scene_warnings:
+            diag = dict(diag)
+            diag["warnings"] = list(diag.get("warnings") or []) + scene_warnings
         result["diagnostics"] = diag
     return result

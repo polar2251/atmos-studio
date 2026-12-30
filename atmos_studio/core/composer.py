@@ -375,31 +375,50 @@ def _render_locked_panel_cycles(
         view_p.write_text(json.dumps(view_dict), encoding="utf-8")
 
         struct_sig = hashlib.sha256(struct_p.read_bytes()).hexdigest()[:16]
-        geom_key = f"compose_{panel_idx}_{struct_sig}_{b_mode}_{radius_scale:.4f}"
-        scene_key = f"{geom_key}_{samples}_{pw}x{ph}_{','.join(f'{v:.4f}' for v in quat)}_{ortho_scale:.4f}"
-        logs: list[str] = []
-        rc = worker.render_final(
-            {
-                "blender_exe": blender_exe,
-                "seq": seq,
-                "scene_key": scene_key,
-                "geom_key": geom_key,
-                "structure": str(struct_p),
-                "style": str(style_p),
-                "view": str(view_p),
-                "out": str(out_p),
-                "resolution": [pw, ph],
-                "samples": max(1, int(samples)),
-                "bonds": b_mode,
-                "radius_scale": float(radius_scale),
-                "no_cell": not show_cell_flag,
-                "crop_z": list(crop_z) if crop_z is not None else None,
-            },
-            on_log=logs.append,
+        style_sig = hashlib.sha256(style_p.read_bytes()).hexdigest()[:16]
+        crop_sig = f"{crop_z[0]:.3f},{crop_z[1]:.3f}" if crop_z is not None else "none"
+        geom_key = (
+            f"compose_{panel_idx}_{struct_sig}_{style_sig}_{b_mode}_"
+            f"{radius_scale:.4f}_{int(show_cell_flag)}_{crop_sig}"
         )
-        if rc != 0 or not out_p.is_file():
-            tail = "\n".join(logs[-15:])
-            raise RuntimeError(f"Cycles compose panel {panel_idx} failed (exit {rc})" + (f":\n{tail}" if tail else ""))
+        scene_key = f"{geom_key}_{samples}_{pw}x{ph}_{','.join(f'{v:.4f}' for v in quat)}_{ortho_scale:.4f}"
+        panel_cmd = {
+            "blender_exe": blender_exe,
+            "seq": seq,
+            "scene_key": scene_key,
+            "geom_key": geom_key,
+            "structure": str(struct_p),
+            "style": str(style_p),
+            "view": str(view_p),
+            "out": str(out_p),
+            "resolution": [pw, ph],
+            "samples": max(1, int(samples)),
+            "bonds": b_mode,
+            "radius_scale": float(radius_scale),
+            "no_cell": not show_cell_flag,
+            "crop_z": list(crop_z) if crop_z is not None else None,
+        }
+        if hasattr(worker, "render_panel_command"):
+            worker.render_panel_command(panel_cmd, out_p, context=f"Cycles compose panel {panel_idx}")
+        else:
+            from atmos_studio.render.service import (
+                prepare_output_freshness,
+                restore_output_mtime,
+                verify_rendered_output,
+            )
+
+            logs: list[str] = []
+            pre_fresh = prepare_output_freshness(out_p)
+            try:
+                rc = worker.render_final(panel_cmd, on_log=logs.append)
+            except Exception:
+                restore_output_mtime(out_p, pre_fresh)
+                raise
+            if rc != 0:
+                restore_output_mtime(out_p, pre_fresh)
+                tail = "\n".join(logs[-15:])
+                raise RuntimeError(f"Cycles compose panel {panel_idx} failed (exit {rc})" + (f":\n{tail}" if tail else ""))
+            verify_rendered_output(out_p, pre_fresh, f"Cycles compose panel {panel_idx}")
         fg = Image.open(out_p).convert("RGBA")
 
     bg_rgb = (18, 22, 28) if dark_backdrop else (255, 255, 255)
@@ -423,11 +442,10 @@ def _open_compose_cycles_worker(engine: str) -> tuple[Any | None, str | None]:
     if str(engine or "fast").strip().lower() != "cycles":
         return None, None
     from atmos_studio.cli import find_blender_executable
-    from atmos_studio.core.preview_worker import BlenderPreviewWorker
+    from atmos_studio.render.service import get_shared_cycles_service
 
     blender_exe = str(find_blender_executable())
-    worker = BlenderPreviewWorker(on_done=lambda *_a: None, on_error=lambda *_a: None, on_status=None)
-    return worker, blender_exe
+    return get_shared_cycles_service(), blender_exe
 
 
 def _render_locked_panel(
@@ -633,7 +651,7 @@ def compose_multipanel_figure(
             draw.text((px + 4, py + ph + 7), cap_txt[:48], fill=sub_rgb, font=font_cap)
             panel_meta.append({"panel": badge_txt, "label": cap_txt, "source": item.get("source"), "frame": item.get("frame", 0)})
     finally:
-        if cyc_worker is not None:
+        if cyc_worker is not None and not hasattr(cyc_worker, "render_panel_command"):
             cyc_worker.stop()
 
     dest = Path(out_path).expanduser().resolve()
@@ -765,7 +783,7 @@ def compose_top_side_figure(
             draw.text((px + 18, py + 14), badge, fill=fg_rgb, font=font_badge)
             draw.text((px + 4, py + ph + 7), cap, fill=sub_rgb, font=font_cap)
     finally:
-        if cyc_worker is not None:
+        if cyc_worker is not None and not hasattr(cyc_worker, "render_panel_command"):
             cyc_worker.stop()
 
     dest = Path(out_path).expanduser().resolve()

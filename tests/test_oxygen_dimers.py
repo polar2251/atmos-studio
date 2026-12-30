@@ -308,9 +308,9 @@ class TestRenderersMcpAndBudgets(unittest.TestCase):
             self.assertEqual(look_out[0]["type"], "image")
 
             with mock.patch("atmos_studio.mcp_server._get_warm_render_worker") as m_worker:
-                m_worker.return_value.render_blocking.return_value = {"status": "ok"}
+                m_worker.return_value.render_request.return_value = {"status": "ok"}
                 _tool_atmos_render({"path": str(src), "out": str(out_png), "dimers": "O:1.65:auto"})
-                self.assertEqual(m_worker.return_value.render_blocking.call_args.kwargs["dimers"], "O:1.65:auto")
+                self.assertEqual(m_worker.return_value.render_request.call_args.args[0].dimers, "O:1.65:auto")
 
             with self.assertRaises(ValueError):
                 _tool_atmos_render({"path": str(src), "out": str(out_png), "dimers": "O:1.65:9"})

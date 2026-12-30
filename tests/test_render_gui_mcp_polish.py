@@ -89,16 +89,22 @@ class TestMcpRenderAndComposeUpgrades(unittest.TestCase):
             self.assertIn(key, cmp_props)
 
     def test_mcp_render_forwards_cli_flags_and_rejects_injection(self) -> None:
+        from atmos_studio.render.resolve import resolve_scene
+
         with tempfile.TemporaryDirectory(prefix="atmos_mcp_r_") as td_str:
             out_p = Path(td_str) / "out.png"
-            captured: list[str] = []
+            captured_reqs: list[object] = []
+            captured_resolved: list[object] = []
 
-            def _fake_run(cmd, **_kw):
-                captured.extend(cmd)
-                out_p.write_bytes(b"png")
-                return mock.Mock(returncode=0, stdout="", stderr="")
+            class _SpyService:
+                def render_request(self, req):
+                    captured_reqs.append(req)
+                    res = resolve_scene(req)
+                    captured_resolved.append(res)
+                    out_p.write_bytes(b"png")
+                    return {"status": "ok", "image": str(out_p)}
 
-            with mock.patch("atmos_studio.mcp_server.subprocess.run", side_effect=_fake_run):
+            with mock.patch("atmos_studio.mcp_server._get_warm_render_worker", return_value=_SpyService()):
                 _tool_atmos_render(
                     {
                         "path": str(CO_PT111),
@@ -117,30 +123,23 @@ class TestMcpRenderAndComposeUpgrades(unittest.TestCase):
                         "atom_material": ["C=clay"],
                     }
                 )
-            for flag in (
-                "--texture",
-                "atmos_signature",
-                "--palette",
-                "tol_muted",
-                "--crop-z",
-                "auto",
-                "--no-cell",
-                "--legend",
-                "--zoom",
-                "1.35",
-                "--orbit",
-                "--vectors",
-                "forces",
-                "--isosurface",
-                "none",
-                "--isovalue",
-                "0.015",
-                "--atom-color",
-                "Pt=#CFD6E0",
-                "--atom-material",
-                "C=clay",
-            ):
-                self.assertIn(flag, captured)
+            self.assertEqual(len(captured_reqs), 1)
+            req = captured_reqs[0]
+            res = captured_resolved[0]
+            self.assertEqual(req.finish, "atmos_signature")
+            self.assertEqual(req.palette, "tol_muted")
+            self.assertTrue(req.no_cell)
+            self.assertTrue(req.legend)
+            self.assertAlmostEqual(req.zoom, 1.35)
+            self.assertEqual(req.orbit, (15.0, -10.0))
+            self.assertEqual(res.style["material"].get("finish"), "atmos_signature")
+            self.assertEqual(res.style["elements"]["color_palette"], "tol_muted")
+            self.assertEqual(res.style["elements"]["colors"]["Pt"], "#CFD6E0")
+            self.assertEqual(res.style["material"]["by_element"]["C"], "clay")
+            self.assertEqual(res.style["vectors"]["mode"], "forces")
+            self.assertFalse(res.style["isosurfaces"]["enabled"])
+            self.assertEqual(res.crop_z, (2.0, 4.0))
+            self.assertIsInstance(res.view, dict)
 
             with self.assertRaises(ValueError):
                 _tool_atmos_render({"path": str(CO_PT111), "out": str(out_p), "palette": "--bogus"})
@@ -231,6 +230,36 @@ class TestMcpRenderAndComposeUpgrades(unittest.TestCase):
                 m_ts.return_value = {"out_path": str(out_p), "engine": "cycles", "panel_count": 2}
                 _tool_atmos_compose({"source": str(CO_PT111), "out": str(out_p), "top_side": True, "style": "studio", "engine": "cycles"})
                 self.assertEqual(m_ts.call_args.kwargs["samples"], 64)
+
+            # Reusing shared WarmCyclesService across differing styles invalidates geom_key & scene_key
+            from atmos_studio.render.resolve import resolve_style_spec
+            from atmos_studio.render.service import WarmCyclesService
+
+            shared_cmds: list[dict[str, object]] = []
+            stop_calls = [0]
+
+            class _SharedFakeWorker:
+                def render_final(self, payload, on_log=None):
+                    shared_cmds.append(dict(payload))
+                    Image.new("RGBA", tuple(payload["resolution"]), (70, 80, 90, 255)).save(payload["out"])
+                    return 0
+
+                def stop(self):
+                    stop_calls[0] += 1
+
+            shared_svc = WarmCyclesService(worker=_SharedFakeWorker())
+            st_default, _, _ = resolve_style_spec("default")
+            st_clay, _, _ = resolve_style_spec("clay")
+            with (
+                mock.patch("atmos_studio.cli.find_blender_executable", return_value=Path("blender")),
+                mock.patch("atmos_studio.render.service.get_shared_cycles_service", return_value=shared_svc),
+            ):
+                compose_top_side_figure(neutral, Path(td_str) / "s1.png", style=st_default, panel_size=(160, 160), engine="cycles", samples=16)
+                compose_top_side_figure(neutral, Path(td_str) / "s2.png", style=st_clay, panel_size=(160, 160), engine="cycles", samples=16)
+            self.assertEqual(len(shared_cmds), 4)
+            self.assertEqual(stop_calls[0], 0)
+            self.assertNotEqual(shared_cmds[0]["geom_key"], shared_cmds[2]["geom_key"])
+            self.assertNotEqual(shared_cmds[0]["scene_key"], shared_cmds[2]["scene_key"])
 
     def test_mcp_compose_fast_and_cycles_forwarding(self) -> None:
         with tempfile.TemporaryDirectory(prefix="atmos_mcp_c_") as td_str:

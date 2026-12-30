@@ -1009,6 +1009,9 @@ class TestS5McpAndBridgeParity(unittest.TestCase):
                 def render(self, *args, **kwargs):
                     return self.render_blocking(*args, **kwargs)
 
+                def render_request(self, req):
+                    return self.render_blocking(req.input_path, req.out_path)
+
             if hasattr(mcp_server, "_get_warm_render_worker"):
                 worker = _FakeWarmWorker()
                 with mock.patch.object(mcp_server, "_get_warm_render_worker", return_value=worker):

@@ -176,6 +176,50 @@ def structure_fingerprint(structure: Mapping[str, Any]) -> dict[str, Any]:
     return {"n_atoms": len(symbols), "formula": hill_formula(symbols)}
 
 
+def load_structure_payload(path: Path) -> dict[str, Any]:
+    """Load the last frame of *path* as a neutral dict; raise ``OSError`` or ``ValueError`` on failure."""
+    if path.suffix.lower() == ".json":
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid JSON in structure file {path}: {exc}") from exc
+        if isinstance(loaded, list):
+            if not loaded:
+                raise ValueError(f"Empty JSON trajectory list: {path}")
+            payload = loaded[-1]
+        else:
+            payload = loaded
+    else:
+        import tempfile
+        from atmos_studio.convert import convert_file
+
+        with tempfile.TemporaryDirectory(prefix="atmos_struct_lbl_") as td:
+            try:
+                payload = convert_file(path, Path(td) / "s.json")
+            except (OSError, ValueError):
+                raise
+            except Exception as exc:
+                raise ValueError(f"Failed to parse structure file {path}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"Unsupported structure root in {path}: expected object, got {type(payload).__name__}")
+    return payload
+
+
+def structure_labels(payload: dict[str, Any] | None) -> tuple[list[str] | None, list[str] | None]:
+    """Return ``(symbols, site_labels)`` from a neutral structure dict for site-label persistence."""
+    if not isinstance(payload, dict):
+        return None, None
+    syms = [str(s) for s in payload.get("symbols", [])] or None
+    raw_sl = payload.get("site_labels")
+    slabels = [str(s) for s in raw_sl] if isinstance(raw_sl, list) and len(raw_sl) == len(syms or []) else None
+    return syms, slabels
+
+
+def load_structure_labels(path: Path) -> tuple[list[str] | None, list[str] | None]:
+    """Load ``(symbols, site_labels)`` from *path*."""
+    return structure_labels(load_structure_payload(path))
+
+
 # ---- RFC 7396 JSON merge patch ----
 
 

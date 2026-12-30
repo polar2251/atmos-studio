@@ -1092,6 +1092,7 @@ class ViewportScene:
     _ghost_start_index: int | None = field(default=None, repr=False)
     _show_cell_box: bool = field(default=False, repr=False)
     _vdw_mask: np.ndarray | None = field(default=None, repr=False)
+    warnings: list[str] = field(default_factory=list, repr=False)
     _initialized: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -1843,6 +1844,7 @@ class ViewportScene:
         eff_vectors, _resolved_vec_key = resolve_vector_field_from_structure(structure, eff_vec_cfg, n_atoms)
 
         decoded_isos: list[dict[str, Any]] = []
+        scene_warnings: list[str] = []
         raw_iso_list = structure.get("isosurfaces")
         style_iso_enabled, style_iso_specs, enabled_iso_specs = select_style_iso_specs(style.get("isosurfaces"))
         if isinstance(raw_iso_list, list) and raw_iso_list:
@@ -1852,7 +1854,10 @@ class ViewportScene:
                         continue
                     try:
                         dec_im = decode_isosurface_mesh_payload(raw_im)
-                    except Exception:
+                    except Exception as exc:
+                        msg = f"Failed to decode embedded isosurface mesh: {exc}"
+                        _LOG.warning("%s", msg)
+                        scene_warnings.append(msg)
                         continue
                     if dec_im["vertices"].shape[0] == 0 or dec_im["faces"].shape[0] == 0:
                         continue
@@ -1871,15 +1876,25 @@ class ViewportScene:
                 sp_norm = sp.get("normalize_volume")
                 ck = (sp_file, sp_fmt, sp_norm if sp_norm is None else bool(sp_norm))
                 grid = grid_cache.get(ck)
-                if grid is None:
+                if grid is None and ck not in grid_cache:
                     try:
                         grid = load_volumetric_grid(sp_file, fmt=sp_fmt, normalize_volume=sp_norm)
-                    except Exception:
+                    except Exception as exc:
+                        msg = f"Isosurface load failed for '{sp_file}': {exc}"
+                        _LOG.warning("%s", msg)
+                        scene_warnings.append(msg)
                         grid = None
                     grid_cache[ck] = grid
                 if grid is None:
                     continue
-                for dec_im in extract_isosurfaces_from_grid(grid, sp):
+                try:
+                    extracted = extract_isosurfaces_from_grid(grid, sp)
+                except Exception as exc:
+                    msg = f"Isosurface extraction failed for '{sp_file}': {exc}"
+                    _LOG.warning("%s", msg)
+                    scene_warnings.append(msg)
+                    continue
+                for dec_im in extracted:
                     if dec_im["vertices"].shape[0] == 0 or dec_im["faces"].shape[0] == 0:
                         continue
                     apply_iso_spec_overrides(dec_im, [sp], [sp], include_rim=True)
@@ -2028,6 +2043,7 @@ class ViewportScene:
             _ghost_start_index=ghost_start_idx,
             _show_cell_box=bool(has_cell and cell_enabled),
             _vdw_mask=vdw_mask,
+            warnings=scene_warnings,
         )
 
     def _get_sprite(
