@@ -41,30 +41,18 @@ from atmos_studio.cli import (
     resolve_style_path,
 )
 from atmos_studio.core import (
-    AiProviderInfo,
     BlenderPreviewWorker,
-    build_ai_prompt,
     build_bug_report_payload,
     build_render_cli_args,
-    check_provider_auth,
-    clear_gemini_tier_cache,
     composite_rgba_background,
     compute_preview_resolution,
     copy_pil_image_to_clipboard,
-    discover_ai_providers,
     embed_png_dpi,
     inspect_structure_summary,
-    launch_provider_login,
     load_gui_session,
-    load_saved_ai_keys,
-    load_studio_agent_skill,
     open_folder as _open_folder,
-    probe_providers_auth,
     resolve_batch_output_paths,
-    run_agent_turn,
-    save_ai_key,
     save_gui_session,
-    translate_cli_to_actions,
     UndoHistory,
     validate_gui_config,
 )
@@ -81,7 +69,6 @@ from atmos_studio.qt_gui.render_controller import (
     composite_export_background,
 )
 from atmos_studio.qt_gui.ui_builders import (
-    AGENT_SLASH_COMMANDS,
     ATMOS_BIBTEX,
     ATMOS_CITATION_TEXT,
     N_WELCOME_FRAMES,
@@ -92,22 +79,15 @@ from atmos_studio.qt_gui.ui_builders import (
     _DEV_SAMPLE_PRESETS,
     _DEV_SAMPLE_SPECS,
     _InstantEmblemCanvas,
-    _PromptHistoryLineEdit,
     _WelcomeEmblemWidget,
     _WelcomeScreen,
 )
 from atmos_studio.core.document import Document
-from atmos_studio.qt_gui.agent_controller import AgentControllerMixin
 from atmos_studio.qt_gui.agent_edit_gate import AgentEditGateMixin
-from atmos_studio.qt_gui.agent_split_controller import AgentSplitControllerMixin
 from atmos_studio.qt_gui.compare_controller import CompareControllerMixin
-from atmos_studio.qt_gui.cryst_controller import CrystallographyControllerMixin
-from atmos_studio.qt_gui.volumetric_controller import VolumetricAnalysisControllerMixin
 from atmos_studio.qt_gui.document_tabs import DocumentTabsMixin
 from atmos_studio.qt_gui.drawer_controller import DataDrawerControllerMixin
 from atmos_studio.qt_gui.edit_controller import EditingControllerMixin
-from atmos_studio.qt_gui.mol_builder_controller import MolBuilderControllerMixin
-from atmos_studio.qt_gui.analysis_controller import AnalysisControllerMixin
 from atmos_studio.qt_gui.project_controller import ProjectControllerMixin
 from atmos_studio.qt_gui.mcp_live import McpLiveControllerMixin
 from atmos_studio.qt_gui.scene_controller import SceneControllerMixin
@@ -116,7 +96,6 @@ from atmos_studio.qt_gui.spatial_ux import SpatialUxMixin
 _LOG = logging.getLogger(__name__)
 
 __all__ = [
-    "AGENT_SLASH_COMMANDS",
     "ATMOS_BIBTEX",
     "ATMOS_CITATION_TEXT",
     "AtomicStudioQtWindow",
@@ -138,15 +117,12 @@ class _WorkerBridge(QObject):
     panel_done = Signal(int, str, str)
     batch_done = Signal(int, int, int, str)
     welcome_cycles_ready = Signal(object)
-    ai_done = Signal(int, str, object, str)
-    ai_auth_done = Signal(int, object)
 
 
 class AtomicStudioQtWindow(
     UiBuildersMixin,
     SceneControllerMixin,
     RenderControllerMixin,
-    AgentControllerMixin,
     StateHistoryMixin,
     SpatialUxMixin,
     DataDrawerControllerMixin,
@@ -155,12 +131,7 @@ class AtomicStudioQtWindow(
     EditingControllerMixin,
     DocumentTabsMixin,
     AgentEditGateMixin,
-    CrystallographyControllerMixin,
-    VolumetricAnalysisControllerMixin,
     CompareControllerMixin,
-    AgentSplitControllerMixin,
-    MolBuilderControllerMixin,
-    AnalysisControllerMixin,
     QMainWindow,
 ):
     """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""
@@ -217,8 +188,6 @@ class AtomicStudioQtWindow(
         self._custom_atom_colors: dict[int, str] = {}
         self._custom_atom_materials: dict[int, str] = {}
         self._custom_atom_styles: dict[int, str] = {}
-        self._custom_ai_models: dict[str, str] = {}
-        self._added_ai_models: dict[str, list[str]] = {}
         self._light_atom_indices: set[int] = set()
         self._light_custom_color: str = ""
         self._vector_custom_color: str = ""
@@ -268,36 +237,7 @@ class AtomicStudioQtWindow(
         self._camera_bookmarks: dict[str, dict[str, Any]] = {}
         self.dev_sample_buttons: dict[str, QPushButton] = {}
         self._pending_dev_preset_actions: list[dict[str, Any]] | None = None
-        self._pending_ai_actions_after_inspect: list[dict[str, Any]] | None = None
         self._active_dev_sample_key: str = ""
-        self._ai_providers: list[AiProviderInfo] = []
-        self._ai_chat_history: list[tuple[str, str]] = []
-        self._ai_req_seq: int = 0
-        self._ai_busy: bool = False
-        self._ai_cancel_event: threading.Event | None = None
-        self._ai_req_struct_ver: int = 0
-        self._ai_req_input: str = ""
-        self._last_failed_ai_prompt: str = ""
-        self._ai_alt_model_suggestion: str = ""
-        self._ai_auth_seq: int = 0
-        self._ai_auth_probed_once: bool = False
-        self._ai_login_watch_id: int = 0
-        self._ai_watching_provider_id: str = ""
-        self._ai_ref_image_path: str = ""
-        # S3 Split staging: user orbited / clicked the left viewport while the Agent was running
-        self._ai_user_explored_while_busy: bool = False
-        self._staged_agent_compare: dict[str, Any] | None = None
-        self._director_active: bool = False
-        self._director_round: int = 0
-        self._director_goal: str = ""
-        self._director_before_snap: dict[str, Any] | None = None
-        self._director_applied_total: int = 0
-        self._director_notes: list[str] = []
-        self._guided_proposals_queue: list[dict[str, Any]] = []
-        self._guided_choices_so_far: list[str] = []
-        self._guided_actions_so_far: list[dict[str, Any]] = []
-        self._guided_needs_ai: bool = False
-        self._active_proposal_card: dict[str, Any] | None = None
         self._last_structure_semantics: dict[str, Any] | None = None
         if not prompt_missing_blender:
             from atmos_studio.core.profile import _normalize_profile
@@ -311,7 +251,6 @@ class AtomicStudioQtWindow(
         self._key_light_elevation: float | None = None
         self._dwm_applied: bool = False
         self._inspector_open: bool = True
-        self._agent_panel_open: bool = False
         self._toggling_inspector: bool = False
         self._last_inspector_width: int = 336
         self._ui_scale: float = 1.0
@@ -383,7 +322,6 @@ class AtomicStudioQtWindow(
         self.confirm_unsaved_edits = bool(prompt_missing_blender)
         self._init_spatial_ux_state()
         self._init_mcp_live_state()
-        self._init_mol_builder()
         self._emit_spatial_feedback_to_disk = bool(prompt_missing_blender)
         if prompt_missing_blender:
             self._start_mcp_live_timers()
@@ -398,8 +336,6 @@ class AtomicStudioQtWindow(
         self._bridge.panel_done.connect(self._on_panel_done)
         self._bridge.batch_done.connect(self._on_batch_done)
         self._bridge.welcome_cycles_ready.connect(self._on_welcome_cycles_ready)
-        self._bridge.ai_done.connect(self._on_ai_response_done)
-        self._bridge.ai_auth_done.connect(self._on_ai_auth_probed)
         _ = enable_welcome_cycles  # retained kwarg compatibility for callers/tests
 
         self._preview_worker = BlenderPreviewWorker(
@@ -432,8 +368,6 @@ class AtomicStudioQtWindow(
             if initial_view and Path(initial_view).expanduser().is_file():
                 self._view_file_value = str(Path(initial_view).expanduser())
                 self._apply_loaded_view_state(self._view_file_value)
-        if self._prompt_missing_blender:
-            QTimer.singleShot(150, self._probe_ai_auth_async)
 
     def _is_canvas_tab_target(self, widget: Any) -> bool:
         """True only when *widget* is the 3D viewport / welcome canvas (never sidebar controls or inputs)."""
@@ -509,8 +443,6 @@ class AtomicStudioQtWindow(
         super().resizeEvent(event)
         if hasattr(self, "btn_open"):
             self.btn_open.updateGeometry()
-        if self.is_agent_panel_open():
-            self._sync_agent_panel_layout()
         self._clamp_inspector_splitter()
         self._reposition_canvas_overlays()
 
@@ -546,7 +478,6 @@ class AtomicStudioQtWindow(
         _add_shortcut("Ctrl+\\", lambda: self.toggle_inspector(animate=True))
         _add_shortcut("Ctrl+J", self.toggle_data_drawer)
         _add_shortcut("Ctrl+E", self.focus_build_element_picker)
-        _add_shortcut("Ctrl+L", self.toggle_agent_panel)
         _add_shortcut("Ctrl+,", self._show_settings_dialog)
         _add_shortcut(Qt.Key.Key_F1, self._show_shortcuts_dialog)
         _add_shortcut(Qt.Key.Key_Escape, self._on_escape_shortcut)
@@ -752,13 +683,6 @@ class AtomicStudioQtWindow(
 
     def changeEvent(self, event: Any) -> None:
         super().changeEvent(event)
-        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
-            prov = self._current_ai_provider()
-            need_recheck = bool(self._ai_watching_provider_id) or (
-                self.is_tab_active("agent") and prov is not None and prov.installed and not prov.authenticated
-            )
-            if need_recheck:
-                self._probe_ai_auth_async()
 
     def _on_welcome_cycles_ready(self, frame_paths: Any) -> None:
         if isinstance(frame_paths, list) and frame_paths:
@@ -897,14 +821,6 @@ class AtomicStudioQtWindow(
                     pass
         if hasattr(self, "data_drawer"):
             self.data_drawer.stop_timers()
-        if hasattr(self, "_close_all_plot_windows"):
-            self._close_all_plot_windows()
-        agent_win = getattr(self, "agent_dock", None)
-        if agent_win is not None:
-            try:
-                agent_win.hide()
-            except RuntimeError:
-                pass
         if self._prompt_missing_blender:
             self.save_session_to()
         if self._prompt_missing_blender or QSettings.defaultFormat() == QSettings.Format.IniFormat:
@@ -912,14 +828,7 @@ class AtomicStudioQtWindow(
                 self._save_qsettings()
             except Exception:
                 pass
-        self._ai_login_watch_id += 1
-        self._ai_req_seq += 1
         self._render_cancelled = True
-        if self._ai_cancel_event is not None:
-            self._ai_cancel_event.set()
-            self._ai_cancel_event = None
-        self._cancel_mol_worker(silent=True)
-        self._director_active = False
         if hasattr(self, "welcome_widget") and hasattr(self.welcome_widget, "_timer"):
             self.welcome_widget._timer.stop()
         if self._active_render_proc is not None and self._active_render_proc.poll() is None:

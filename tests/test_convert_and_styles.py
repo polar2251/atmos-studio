@@ -1800,7 +1800,7 @@ class TestAtmosStudio(unittest.TestCase):
             "atmos_studio.qt_gui.ui_builders",
             "atmos_studio.qt_gui.scene_controller",
             "atmos_studio.qt_gui.render_controller",
-            "atmos_studio.qt_gui.agent_controller",
+            "atmos_studio.qt_gui.mcp_live",
             "atmos_studio.qt_gui.state_history",
         ):
             self.assertIn(mixin_mod, hidden_imports)
@@ -2144,7 +2144,6 @@ class TestAtmosStudio(unittest.TestCase):
 
         from atmos_studio.cli import build_parser
         from atmos_studio.convert import atoms_to_neutral_dict, transform_neutral_dict
-        from atmos_studio.core.agent_client import translate_cli_to_actions
         from atmos_studio.viewport3d import (
             ViewportScene,
             compute_annotation_arc_points,
@@ -2277,17 +2276,13 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertEqual(int(np.count_nonzero(a_br[:200, :200] > 0)), 0)
         self.assertGreater(int(np.count_nonzero(a_br[350:, 350:] > 0)), 400)
 
-        # 3. CLI & AI Copilot flags
+        # 3. CLI flags
         parser = build_parser()
         parsed = parser.parse_args(["render", "in.cif", "--legend", "--depth-fog", "--vectors", "forces", "--vector-scale", "1.4"])
         self.assertTrue(parsed.legend)
         self.assertTrue(parsed.depth_fog)
         self.assertEqual(parsed.vectors, "forces")
         self.assertAlmostEqual(parsed.vector_scale, 1.4)
-        acts = translate_cli_to_actions("atmos render --legend --depth-fog --vectors magmoms --vector-scale 1.5")
-        self.assertTrue(any(a.get("action") == "set_display" and a.get("show_legend") is True for a in acts))
-        self.assertTrue(any(a.get("action") == "set_display" and a.get("depth_fog") is True for a in acts))
-        self.assertTrue(any(a.get("action") == "set_display" and a.get("vectors") == "magmoms" for a in acts))
 
         from atmos_studio.cli import _collect_bundled_example_entries
 
@@ -2478,7 +2473,6 @@ class TestAtmosStudio(unittest.TestCase):
             tile_isosurface_meshes,
             validate_gui_config,
         )
-        from atmos_studio.core.agent_client import translate_cli_to_actions, validate_ai_actions_payload
 
         cu = bulk("Cu", "fcc", a=3.6, cubic=True)  # 4 atoms: (0,0,0), (0,0.5,0.5), (0.5,0,0.5), (0.5,0.5,0)
         base = atoms_to_neutral_dict(cu, replicate=(1, 1, 1))
@@ -2541,12 +2535,6 @@ class TestAtmosStudio(unittest.TestCase):
             cli_args = build_render_cli_args(cfg)
             self.assertIn("--boundary", cli_args)
             self.assertIn("1.5", cli_args)
-
-        acts = translate_cli_to_actions("atmos render x.cif --replicate 1.5 1.5 1 --boundary -0.1 1.1 -0.1 1.1 0 1")
-        validate_ai_actions_payload(acts)
-        cam = [a for a in acts if a.get("action") == "set_camera"][0]
-        self.assertEqual(cam["replicate"], [1.5, 1.5, 1.0])
-        self.assertEqual(cam["boundary"], [-0.1, 1.1, -0.1, 1.1, 0.0, 1.0])
 
         # 6. Invalid bounds fail fast
         with self.assertRaises(ValueError):

@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import inspect
 import unittest
-from unittest.mock import patch
-
-from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt
-from PySide6.QtGui import QCloseEvent, QMouseEvent
-from PySide6.QtWidgets import QApplication, QListWidgetItem
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtWidgets import QApplication
 
 from atmos_studio.qt_gui.gl_viewport import AtomicGLViewport
 from atmos_studio.qt_gui.theme import PALETTE, build_dark_stylesheet
-from atmos_studio.qt_gui.ui_builders import StudioAgentWindow
 
 
 class TestViewportThemeAndAgent(unittest.TestCase):
@@ -60,68 +57,6 @@ class TestViewportThemeAndAgent(unittest.TestCase):
             vp.mousePressEvent(ev)
             self.assertEqual(copied, ["Dist Pt1–Pt2: 2.775 Å"])
             self.assertEqual(QApplication.clipboard().text(), "Dist Pt1–Pt2: 2.775 Å")
-        finally:
-            win.close()
-            self.app.processEvents()
-
-    def test_floating_studio_agent_window_compact_expand_slash_multimonitor_and_close(self) -> None:
-        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
-
-        win = AtomicStudioQtWindow()
-        try:
-            win.resize(1024, 768)
-            win.show()
-            self.app.processEvents()
-
-            self.assertIsInstance(win.agent_dock, StudioAgentWindow)
-            self.assertTrue(bool(win.agent_dock.windowFlags() & Qt.WindowType.Window))
-            self.assertIs(win.agent_dock.parent(), win)
-            # Must start at intended 410px compact width (not Qt's default 640px)
-            self.assertEqual(win.agent_dock._compact_w, 410)
-
-            # Opening floating agent on a narrow 1024px window must NOT hide the inspector
-            self.assertTrue(win._inspector_open)
-            win.toggle_agent_panel(True)
-            self.app.processEvents()
-            self.assertTrue(win.agent_dock.isVisible())
-            self.assertTrue(win._inspector_open)
-            self.assertTrue(win.agent_dock.is_compact)
-            self.assertLessEqual(win.agent_dock.height(), 170)
-
-            # Slash command /guide inside floating Agent window resolves main host window
-            called_guide = []
-            win._start_guided_grill_me = lambda: called_guide.append(True)  # type: ignore[method-assign]
-            item = QListWidgetItem("/guide — Guide Me")
-            item.setData(Qt.ItemDataRole.UserRole, "__ATMOS_CMD_GUIDE__")
-            win.entry_ai_prompt._accept_slash_item(item)
-            self.assertEqual(called_guide, [True])
-
-            # Showing a proposal card auto-expands the compact floating window
-            win.agent_dock.set_compact(True)
-            win._show_proposal_card({"title": "Test", "question": "Pick one", "options": [{"label": "A"}]})
-            self.assertFalse(win.agent_dock.is_compact)
-            self.assertGreaterEqual(win.agent_dock.height(), 360)
-
-            # Multi-monitor placement preserves negative coordinates on a left secondary monitor
-            win.agent_dock._positioned_once = False
-            with patch.object(win.agent_dock, "_available_screen_rect", return_value=QRect(-1920, 0, 1920, 1040)):
-                with patch.object(win, "frameGeometry", return_value=QRect(-1400, 100, 1200, 800)):
-                    win.agent_dock.position_near(win)
-                    self.assertLess(win.agent_dock.x(), 0)
-                    self.assertGreaterEqual(win.agent_dock.x(), -1912)
-
-            # Minimized floating window restores cleanly on toggle_agent_panel(True)
-            win.agent_dock.setWindowState(win.agent_dock.windowState() | Qt.WindowState.WindowMinimized)
-            win.toggle_agent_panel(True)
-            self.app.processEvents()
-            self.assertFalse(bool(win.agent_dock.windowState() & Qt.WindowState.WindowMinimized))
-            self.assertTrue(win.agent_dock.isVisible())
-
-            # Closing via closeEvent accepts (doesn't veto app shutdown) and updates state
-            ce = QCloseEvent()
-            win.agent_dock.closeEvent(ce)
-            self.assertTrue(ce.isAccepted())
-            self.assertFalse(win.is_agent_panel_open())
         finally:
             win.close()
             self.app.processEvents()

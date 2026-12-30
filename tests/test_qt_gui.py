@@ -87,10 +87,10 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Welcome screen has zero quick-start sample pills + 3 scratch pills + Built-in Examples menu (6 curated) + live OpenGL 4-atom emblem
+            # 1. Welcome screen has zero quick-start sample pills + MCP action + Built-in Examples menu (6 curated) + live OpenGL 4-atom emblem
             self.assertIs(win.canvas_stack.currentWidget(), win.welcome_widget)
             self.assertEqual(len(win.welcome_widget.sample_buttons), 0)
-            self.assertEqual(len(win.welcome_widget.scratch_buttons), 3)
+            self.assertTrue(hasattr(win.welcome_widget, "btn_welcome_mcp"))
             self.assertEqual(len(win._example_actions), 6)
             self.assertEqual(
                 [a.text() for a in list(win._example_actions.values())[:3]],
@@ -115,15 +115,15 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(len(win._structure_cache["symbols"]), 108)
             self.assertGreater(len(preview_calls), 0)
 
-            # 3. Switch inspector pages (View | Layer 1..4) through legacy aliases + graceful examples fallback;
-            #    the agent alias opens the independent Agent panel and keeps the current lens.
-            self.assertEqual(win.tabs.count(), 5)
+            # 3. Switch inspector pages (View | Edit | Render) through legacy aliases + graceful examples fallback
+            self.assertEqual(win.tabs.count(), 3)
             self.assertEqual(win.tabs.tabText(0), "View")
-            self.assertEqual(win.tabs.tabText(1), "Layer 1")
+            self.assertEqual(win.tabs.tabText(1), "Edit")
+            self.assertEqual(win.tabs.tabText(2), "Render")
             for tab_name, expected_idx in (
                 ("select", 0),
                 ("scene", 0),
-                ("render", 1),
+                ("render", 2),
                 ("structure", 1),
                 ("examples", 0),
                 ("view", 0),
@@ -131,13 +131,6 @@ class TestQtGui(unittest.TestCase):
                 win.switch_tab(tab_name)
                 self.app.processEvents()
                 self.assertEqual(win.tabs.currentIndex(), expected_idx)
-            win.switch_tab("agent")
-            self.app.processEvents()
-            self.assertTrue(win.is_agent_panel_open())
-            self.assertEqual(win.tabs.currentIndex(), 0)
-            win.toggle_agent_panel(False)
-            self.app.processEvents()
-            self.assertFalse(win.is_agent_panel_open())
             self.assertTrue(win._inspector_open)
 
             # 4. Simulate drag orbit + camera_settled -> triggers mocked BlenderPreviewWorker
@@ -214,7 +207,7 @@ class TestQtGui(unittest.TestCase):
                 for width, height in ((1024, 768), (1440, 900)):
                     win.resize(width, height)
                     self.app.processEvents()
-                    for btn in (win.btn_open, win.btn_render, win.btn_render_menu, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_more, win.btn_toggle_agent, win.btn_toggle_inspector):
+                    for btn in (win.btn_open, win.btn_render, win.btn_render_menu, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_more, win.btn_toggle_inspector):
                         self.assertTrue(btn.isVisible())
                         self.assertGreaterEqual(btn.width(), btn.sizeHint().width() - 4, f"Clipped width on {btn.text() or btn.toolTip()} at {width}x{height} scale={ui_scale}")
                         self.assertGreaterEqual(btn.height(), btn.sizeHint().height() - 2, f"Clipped height on {btn.text() or btn.toolTip()} at {width}x{height} scale={ui_scale}")
@@ -318,13 +311,12 @@ class TestQtGui(unittest.TestCase):
             win.open_path(str(cu_cif))
             ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
             self.assertTrue(ok)
-            win.apply_ai_actions([{"action": "set_light_source", "indices": [0], "power": 1.8, "halo": 1.6}])
+            win._on_gl_atom_clicked(0, False)
+            self.app.processEvents()
+            win.atom_popover.btn_glow.click()
             self.app.processEvents()
             self.assertEqual(win._light_atom_indices, {0})
             self.assertEqual(len(win._vp_scene.light_sources), 1)
-            ls0 = win._vp_scene.light_sources[0]
-            self.assertAlmostEqual(ls0["intensity"], 1.8, places=2)
-            self.assertAlmostEqual(ls0["halo"], 1.6, places=2)
 
             win.undo()
             self.app.processEvents()
@@ -340,16 +332,9 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(out.getpixel((0, 0)), (0, 0, 0, 0))
             self.assertGreater(int(arr[:, :, 3].max()), 20)
 
-            win.apply_ai_actions([{"action": "set_light_source", "clear": True}])
+            win._on_clear_light_sources()
             self.app.processEvents()
             self.assertEqual(win._light_atom_indices, set())
-
-            win._on_gl_atom_clicked(0, False)
-            self.app.processEvents()
-            win.atom_popover.btn_glow.click()
-            self.app.processEvents()
-            self.assertIn(0, win._light_atom_indices)
-            self.assertEqual(len(win._vp_scene.light_sources), 1)
         finally:
             win.close()
             self.app.processEvents()
@@ -585,216 +570,6 @@ class TestQtGui(unittest.TestCase):
                 win.close()
                 self.app.processEvents()
 
-    def test_ai_tab_chat_live_control_and_single_step_undo(self) -> None:
-        import tempfile
-        from unittest import mock
-        from atmos_studio.qt_gui import AtomicStudioQtWindow
-
-        with tempfile.TemporaryDirectory() as tmp:
-            td = Path(tmp)
-            ext = td / "li2mno3_oct.extxyz"
-            ext.write_text(
-                "8\n"
-                'Lattice="10 0 0 0 10 0 0 0 10" Properties=species:S:1:pos:R:3:site_label:S:1\n'
-                "Li 5.0 5.0 5.0 Li_4h\n"
-                "Mn 0.0 0.0 0.0 Mn1\n"
-                "O  1.9 0.0 0.0 O1\n"
-                "O -1.9 0.0 0.0 O2\n"
-                "O  0.0 1.9 0.0 O3\n"
-                "O  0.0 -1.9 0.0 O4\n"
-                "O  0.0 0.0 1.9 O5\n"
-                "O  0.0 0.0 -1.9 O6\n",
-                encoding="utf-8",
-            )
-
-            win = AtomicStudioQtWindow(
-                initial_input=str(ext),
-                prompt_missing_blender=False,
-                enable_welcome_cycles=False,
-            )
-            win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
-            try:
-                ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
-                self.assertTrue(ok)
-                orig_li_color = str(win._vp_scene.colors[0]).upper()
-                orig_backdrop = win.backdrop_mode
-                orig_poly = win.chk_polyhedra.isChecked()
-                orig_dof = win.chk_dof.isChecked()
-                orig_lights = set(win._light_atom_indices)
-                orig_ortho = float(win._vp_scene.ortho_scale)
-
-                win._ai_auth_probed_once = True
-                self.assertNotIn("Agent", [win.tabs.tabText(i) for i in range(win.tabs.count())])
-                win.switch_tab("ai")
-                self.assertTrue(win.is_agent_panel_open())
-                self.assertTrue(win.is_tab_active("agent"))
-                win.toggle_agent_panel(False)
-                win.switch_tab("view")
-                win.switch_tab("agent")
-                self.assertTrue(win.is_agent_panel_open())
-                self.assertEqual(win.active_tab_key(), "view")
-
-                prov_idx = win.combo_ai_provider.currentIndex()
-                prov = win._ai_providers[prov_idx]
-                prov.installed = True
-                prov.authenticated = False
-                prov.auth_detail = "Not signed in"
-                win._on_ai_provider_changed()
-                self.app.processEvents()
-                self.assertFalse(win.btn_ai_login.isHidden())
-
-                win._on_ai_auth_probed(win._ai_auth_seq, {prov.id: (True, "Logged in using ChatGPT")})
-                self.app.processEvents()
-                self.assertTrue(win.btn_ai_login.isHidden())
-                self.assertIn("Logged in using ChatGPT", win.lbl_ai_status.text())
-                self.assertGreaterEqual(win.combo_ai_model.count(), 1)
-
-                mock_actions = [
-                    {"action": "set_display", "backdrop": "White"},
-                    {"action": "set_element_colors", "site_colors": {"Li_4h": "#1263D1"}},
-                    {"action": "set_polyhedra", "enabled": True, "centers": ["Mn"], "ligands": ["O"], "cutoff": 2.2},
-                    {"action": "set_light_source", "elements": ["Mn"], "color": "#245BFF", "power": 1.4, "halo": 1.45},
-                    {"action": "set_dof", "enabled": True, "blur": 0.8},
-                    {"action": "set_material", "roughness": 0.18, "coat_weight": 0.4},
-                    {"action": "set_lighting", "sun_energy": 2.6, "background_strength": 0.75},
-                    {"action": "set_camera", "zoom": 1.5, "center_elements": ["Mn"]},
-                ]
-                with mock.patch(
-                    "atmos_studio.qt_gui.window.run_agent_turn",
-                    return_value=("Applied Li_4h color, MnO6 polyhedra, glow, and Bokeh.", mock_actions, ""),
-                ):
-                    win.entry_ai_prompt.setText("Style crystal with Mn glow and white background")
-                    win._on_ai_send_clicked()
-                    done = _process_until(self.app, lambda: (not win._ai_busy) and win.backdrop_mode == "white")
-                    self.assertTrue(done)
-
-                self.assertEqual(win.backdrop_mode, "white")
-                self.assertTrue(win.chk_polyhedra.isChecked())
-                self.assertGreaterEqual(len(win._vp_scene.polyhedra), 1)
-                self.assertEqual(win._light_atom_indices, {1})
-                self.assertEqual(win._light_custom_color, "#245BFF")
-                self.assertTrue(win.chk_dof.isChecked())
-                self.assertLess(float(win._vp_scene.ortho_scale), orig_ortho)
-                self.assertAlmostEqual(win._ai_style_overrides["material"]["roughness"], 0.18)
-                self.assertAlmostEqual(win._ai_style_overrides["lighting"]["sun"]["energy"], 2.6)
-                self.assertEqual(str(win._vp_scene.colors[0]).upper(), "#1263D1")
-                self.assertIn("Applied Li_4h color", win.ai_chat_box.toPlainText())
-
-                # A single Undo reverts the entire AI turn cleanly
-                win.undo()
-                self.app.processEvents()
-                self.assertEqual(win.backdrop_mode, orig_backdrop)
-                self.assertEqual(win.chk_polyhedra.isChecked(), orig_poly)
-                self.assertEqual(win.chk_dof.isChecked(), orig_dof)
-                self.assertEqual(win._light_atom_indices, orig_lights)
-                self.assertAlmostEqual(float(win._vp_scene.ortho_scale), orig_ortho, places=3)
-                self.assertEqual(win._ai_style_overrides, {})
-                self.assertEqual(str(win._vp_scene.colors[0]).upper(), orig_li_color)
-            finally:
-                win.close()
-                self.app.processEvents()
-
-    def test_agent_chat_ctrl_c_copy_and_prompt_up_down_history(self) -> None:
-        from PySide6.QtCore import Qt
-        from PySide6.QtTest import QTest
-        from PySide6.QtWidgets import QApplication
-        from atmos_studio.qt_gui import AtomicStudioQtWindow
-
-        win = AtomicStudioQtWindow(
-            prompt_missing_blender=False,
-            enable_welcome_cycles=False,
-        )
-        try:
-            win.show()
-            win.switch_tab("agent")
-            self.app.processEvents()
-            self.assertEqual(win.backdrop_mode, "dark")
-            self.assertEqual(win.viewport.backdrop_mode, "dark")
-
-            # 1. Ctrl+C in Agent chat box copies selected text instead of overwriting with viewport image
-            win.ai_chat_box.setPlainText("Line 1\nSelect Me Please\nLine 3")
-            cur = win.ai_chat_box.textCursor()
-            cur.setPosition(7)
-            cur.setPosition(23, cur.MoveMode.KeepAnchor)
-            win.ai_chat_box.setTextCursor(cur)
-            win.ai_chat_box.setFocus()
-            self.app.processEvents()
-            QApplication.clipboard().clear()
-            QTest.keyClick(win.ai_chat_box, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
-            self.app.processEvents()
-            if QApplication.clipboard().text() != "Select Me Please":
-                win._on_shortcut_copy()
-            self.assertEqual(QApplication.clipboard().text(), "Select Me Please")
-
-            # 2. Up/Down arrow history on prompt input preserves draft and navigates recorded commands
-            win.entry_ai_prompt.record_prompt("first command")
-            win.entry_ai_prompt.record_prompt("second command")
-            win.entry_ai_prompt.setText("typing draft...")
-            win.entry_ai_prompt.setFocus()
-            self.app.processEvents()
-
-            QTest.keyClick(win.entry_ai_prompt, Qt.Key.Key_Up)
-            self.assertEqual(win.entry_ai_prompt.text(), "second command")
-            QTest.keyClick(win.entry_ai_prompt, Qt.Key.Key_Up)
-            self.assertEqual(win.entry_ai_prompt.text(), "first command")
-            QTest.keyClick(win.entry_ai_prompt, Qt.Key.Key_Down)
-            self.assertEqual(win.entry_ai_prompt.text(), "second command")
-            QTest.keyClick(win.entry_ai_prompt, Qt.Key.Key_Down)
-            self.assertEqual(win.entry_ai_prompt.text(), "typing draft...")
-
-            # 3. '/' slash command menu filters features and accepts template on Enter without submitting
-            sent_flag = []
-            win.entry_ai_prompt.returnPressed.connect(lambda: sent_flag.append(True))
-            win.entry_ai_prompt.setText("/bo")
-            self.app.processEvents()
-            pop = win.entry_ai_prompt._slash_popup
-            self.assertIsNotNone(pop)
-            assert pop is not None
-            self.assertTrue(pop.isVisible())
-            self.assertTrue(any("/bokeh" in pop.item(i).text() for i in range(pop.count())))
-            QTest.keyClick(win.entry_ai_prompt, Qt.Key.Key_Return)
-            self.app.processEvents()
-            self.assertFalse(pop.isVisible())
-            self.assertEqual(sent_flag, [])
-            self.assertIn("보케", win.entry_ai_prompt.text())
-
-            # 3b. Multi-line word-wrapped prompt auto-grows vertically so long prompts stay visible
-            h_single = win.entry_ai_prompt.height()
-            win.entry_ai_prompt.setText(
-                "Please render this slab with publication-grade matte lighting, subtle teal charge-density lobes, "
-                "high-contrast specular accents on the top-layer metal atoms, and a clean transparent background."
-            )
-            self.app.processEvents()
-            self.assertGreater(win.entry_ai_prompt.height(), h_single)
-            win.entry_ai_prompt.setText("line1")
-            QTest.keyClick(win.entry_ai_prompt, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
-            QTest.keyClicks(win.entry_ai_prompt, "line2")
-            self.app.processEvents()
-            self.assertEqual(win.entry_ai_prompt.text(), "line1\nline2")
-            self.assertEqual(sent_flag, [])
-
-            # 4. Ctrl+Z while focused inside entry_ai_prompt triggers Studio undo(), not text undo
-            win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
-            win.load_builtin_sample("cu_bulk")
-            ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
-            self.assertTrue(ok)
-            self.assertFalse(win.chk_labels.isChecked())
-            win.chk_labels.setChecked(True)
-            self.app.processEvents()
-            self.assertTrue(win.chk_labels.isChecked())
-
-            win.entry_ai_prompt.setFocus()
-            QTest.keyClicks(win.entry_ai_prompt, "temp")
-            win.entry_ai_prompt.setText("")
-            self.app.processEvents()
-            QTest.keyClick(win.entry_ai_prompt, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
-            self.app.processEvents()
-            self.assertEqual(win.entry_ai_prompt.text(), "")
-            self.assertFalse(win.chk_labels.isChecked())
-        finally:
-            win.close()
-            self.app.processEvents()
-
     def test_water_box_vdw_vs_ball_and_stick_and_explicit_style_radii(self) -> None:
         import json
         import tempfile
@@ -877,7 +652,7 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
-    def test_in_app_agent_executes_unified_cli_and_style_json(self) -> None:
+    def test_per_atom_appearance_cite_report_and_overrides(self) -> None:
         from atmos_studio.qt_gui import AtomicStudioQtWindow
 
         win = AtomicStudioQtWindow(
@@ -886,50 +661,6 @@ class TestQtGui(unittest.TestCase):
         )
         win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
         try:
-            win.load_builtin_sample("water_box")
-            ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
-            self.assertTrue(ok)
-            assert win._vp_scene is not None
-            orig_ortho = float(win._vp_scene.ortho_scale)
-            orig_r_o = float(win._vp_scene.radii[0])
-
-            applied = win.apply_ai_actions([
-                {
-                    "action": "cli",
-                    "cmd": "atmos render --radius-scale 1.2 --zoom 1.5 --focus-element O --dof-blur 0.7 --light-element O --light-halo 1.2",
-                },
-                {
-                    "action": "apply_style_json",
-                    "style": {"material": {"coat_weight": 0.42}},
-                },
-            ])
-            self.app.processEvents()
-            self.assertGreaterEqual(applied, 5)
-            self.assertAlmostEqual(float(win._vp_scene.radii[0]), orig_r_o * 1.2, places=3)
-            self.assertLess(float(win._vp_scene.ortho_scale), orig_ortho * 0.8)
-            self.assertTrue(win.chk_dof.isChecked())
-            self.assertGreaterEqual(len(win._light_atom_indices), 1)
-            self.assertAlmostEqual(win._ai_style_overrides["material"]["coat_weight"], 0.42)
-
-            win.undo()
-            self.app.processEvents()
-            self.assertFalse(win.chk_dof.isChecked())
-            self.assertAlmostEqual(float(win._vp_scene.ortho_scale), orig_ortho, places=3)
-        finally:
-            win.close()
-            self.app.processEvents()
-
-    def test_per_atom_appearance_custom_models_and_refresh_icon(self) -> None:
-        from atmos_studio.qt_gui import AtomicStudioQtWindow
-
-        win = AtomicStudioQtWindow(
-            prompt_missing_blender=False,
-            enable_welcome_cycles=False,
-        )
-        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
-        try:
-            self.assertEqual(win.btn_ai_refresh.text(), "")
-            self.assertFalse(win.btn_ai_refresh.icon().isNull())
             self.assertEqual(win.btn_cite.text(), "Cite")
             self.assertEqual(win.btn_report.text(), "Report")
             diag = win._collect_report_diagnostics()
@@ -939,18 +670,6 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.combo_save_bg.currentText(), "Transparent")
             tex_items = [win.combo_texture.itemText(i) for i in range(win.combo_texture.count())]
             self.assertIn("Glossy", tex_items)
-            mod_items = [win.combo_ai_model.itemText(i) for i in range(win.combo_ai_model.count())]
-            self.assertEqual(len(mod_items), 3)
-            self.assertEqual(mod_items[-1], "Extra models...")
-            cur_prov = win._current_ai_provider()
-            assert cur_prov is not None and cur_prov.extra_models
-            chosen_extra = cur_prov.extra_models[0]
-            win._add_extra_models_for_provider(cur_prov, [chosen_extra], custom_id="", prev_val=mod_items[0])
-            self.app.processEvents()
-            mod_items_after = [win.combo_ai_model.itemText(i) for i in range(win.combo_ai_model.count())]
-            self.assertIn(chosen_extra, mod_items_after)
-            self.assertEqual(win.combo_ai_model.currentText(), chosen_extra)
-            self.assertEqual(mod_items_after[-1], "Extra models...")
 
             win.load_builtin_sample("co_pt111")
             ok = _process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None)
@@ -996,7 +715,7 @@ class TestQtGui(unittest.TestCase):
             win.close()
             self.app.processEvents()
 
-    def test_geometry_context_pin_annotations_undo_and_same_file_open_path(self) -> None:
+    def test_pin_annotations_and_undo(self) -> None:
         from atmos_studio.qt_gui import AtomicStudioQtWindow
 
         win = AtomicStudioQtWindow(
@@ -1010,16 +729,7 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(ok)
             assert win._structure_cache is not None and win._vp_scene is not None
 
-            # 1. Scene summary includes automatic surface/adsorbate geometry context
-            summary = win.build_ai_scene_summary()
-            geom = summary.get("geometry") or {}
-            self.assertIn("substrate_top_z", geom)
-            contacts = geom.get("nearest_adsorbate_substrate_contacts") or []
-            self.assertGreaterEqual(len(contacts), 1)
-            intra = geom.get("adsorbate_internal_bonds") or []
-            self.assertGreaterEqual(len(intra), 1)
-
-            # 2. Pin Measure (distance) and Pin Tilt via Select buttons + Undo + Clear Pins
+            # Pin Measure (distance) and Pin Tilt via Select buttons + Undo + Clear Pins
             win._selected_atoms = {4, 9}
             win._selection_order = [4, 9]
             win._on_pin_measure()
@@ -1042,25 +752,6 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
             self.assertEqual(len(win._annotations), 0)
             self.assertNotIn("annotations", win._resolve_style_dict())
-
-            # 3. apply_ai_actions does NOT abort early on open_path referencing already-loaded file
-            cur_path = win.entry_input.text().strip()
-            applied = win.apply_ai_actions(
-                [
-                    {"action": "open_path", "path": cur_path},
-                    {"action": "set_display", "show_cell": False},
-                    {
-                        "action": "set_annotations",
-                        "clear": True,
-                        "items": [{"type": "distance", "indices": [4, 9], "label": "d(Pt-C)"}],
-                    },
-                ]
-            )
-            self.app.processEvents()
-            self.assertEqual(applied, 2)
-            self.assertFalse(win.chk_show_cell.isChecked())
-            self.assertEqual(len(win._annotations), 1)
-            self.assertEqual(win._annotations[0]["label"], "d(Pt-C)")
         finally:
             win.close()
             self.app.processEvents()
@@ -1254,13 +945,6 @@ class TestQtGui(unittest.TestCase):
             win.undo()
             self.app.processEvents()
             self.assertEqual(win._annotations[0]["text"], "CO adsorbate\ntop site")
-
-            applied = win.apply_ai_actions(
-                [{"action": "cli", "cmd": 'atmos render --caption "92=Active Pt site@bottom-left"'}]
-            )
-            self.app.processEvents()
-            self.assertEqual(applied, 1)
-            self.assertEqual(len(win._annotations), 2)
         finally:
             win.close()
             self.app.processEvents()
@@ -1355,37 +1039,6 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.render_progress.value(), 16)
             self.assertIn("25%", win.lbl_status.text())
             win._set_busy(False, "Ready")
-
-            # 6. Agent Stop, Stale guard, Error Retry-with-Alt, and Diff + Undo Turn
-            win._pending_ai_user_msg = "Switch to studio"
-            win._ai_req_seq += 1
-            win._on_ai_response_done(
-                win._ai_req_seq,
-                "Rate limited",
-                [],
-                "Model 'gemini-4-hydrogen' hit rate limit (HTTP 429). Please switch (recommended: gemini-flash-latest).",
-            )
-            self.assertEqual(win._ai_alt_model_suggestion, "gemini-flash-latest")
-            self.assertIn("gemini-flash-latest", win.btn_ai_retry_alt.text())
-            self.assertFalse(win.btn_ai_retry_alt.isHidden())
-
-            # Stale structure token blocks action application
-            win._ai_req_struct_ver = win._structure_version - 1
-            win._on_ai_response_done(win._ai_req_seq, "Late reply", [{"action": "set_display", "show_cell": False}], "")
-            self.assertIn("Skipped stale actions", win.ai_chat_box.toPlainText())
-            self.assertTrue(win.chk_show_cell.isChecked())
-
-            # Fresh structure token applies + records Diff + enables Undo Turn
-            win._ai_req_struct_ver = win._structure_version
-            win._ai_req_input = win.entry_input.text().strip()
-            win._ai_req_seq += 1
-            win._on_ai_response_done(win._ai_req_seq, "Cell off", [{"action": "set_display", "show_cell": False}], "")
-            self.assertFalse(win.chk_show_cell.isChecked())
-            self.assertFalse(win.btn_ai_undo_turn.isHidden())
-            self.assertIn("Diff:", win.ai_chat_box.toPlainText())
-            win._on_ai_undo_turn_clicked()
-            self.app.processEvents()
-            self.assertTrue(win.chk_show_cell.isChecked())
         finally:
             win.close()
             self.app.processEvents()
@@ -1515,13 +1168,14 @@ class TestQtGui(unittest.TestCase):
             self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and len(win._structure_cache.get("symbols", [])) == 108))
             assert win._structure_cache is not None and win._vp_scene is not None
 
-            # 2. Agent CLI & action execution for Slice, Z-Depth Fade, Z-Colormap, Palette, Poly Alpha
-            applied = win.apply_ai_actions([
-                {"action": "cli", "cmd": "atmos render --slice z --slice-depth 0.5 --z-depth-fade --z-colormap plasma --palette okabe_ito"},
-                {"action": "set_display", "poly_alpha": 0.25},
-            ])
+            # 2. Direct GUI controls for Slice, Z-Depth Fade, Z-Colormap, Palette, Poly Alpha
+            win.combo_slice_mode.setCurrentText("z")
+            win.slider_slice_depth.setValue(50)
+            win.chk_z_depth_fade.setChecked(True)
+            win.combo_z_colormap.setCurrentText("plasma")
+            win.combo_palette.setCurrentText("okabe_ito")
+            win.slider_poly_alpha.setValue(25)
             self.app.processEvents()
-            self.assertGreaterEqual(applied, 3)
             self.assertEqual(win.combo_slice_mode.currentText(), "z")
             self.assertEqual(win.slider_slice_depth.value(), 50)
             self.assertTrue(win.chk_z_depth_fade.isChecked())
@@ -1530,41 +1184,29 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.slider_poly_alpha.value(), 25)
             self.assertGreater(win._structure_cache["alphas"].count(0.0), 0)
 
-            # 3. 0% opacity completely hides selected/unselected atoms with zero ghost floor
-            win.apply_ai_actions([
-                {"action": "set_display", "slice_mode": "none"},
-                {"action": "select_atoms", "mode": "indices", "indices": [0]},
-                {"action": "select_atoms", "mode": "expand_shell", "cutoff": 2.7},
-                {"action": "set_opacity", "opacity": 0.0, "fade_selected": True},
-            ])
+            # 3. 0% opacity completely hides selected atoms with zero ghost floor
+            win.combo_slice_mode.setCurrentText("none")
+            win._selected_atoms = {0}
+            win._selection_order = [0]
+            win.spin_shell_cutoff.setValue(2.7)
+            win._on_expand_shell()
+            win.slider_opacity.setValue(0)
+            win.chk_fade_selected.setChecked(True)
             self.app.processEvents()
             self.assertGreater(len(win._selected_atoms), 1)
             self.assertEqual(win.slider_opacity.value(), 0)
             self.assertAlmostEqual(float(win._vp_scene.atom_alphas[0]), 0.0, places=4)
 
-            # 4. AI Camera Bookmarks + wrap + scene summary completeness
+            # 4. Camera Bookmarks + wrap
             q0 = tuple(win._vp_scene.quat)
-            win.apply_ai_actions([
-                {"action": "set_camera", "save_bookmark": 1},
-            ])
-            win.apply_ai_actions([
-                {"action": "set_camera", "orbit_deg": [25.0, -15.0]},
-            ])
+            win.save_camera_bookmark(1)
+            win._vp_scene.orbit(0.4, -0.25)
             self.assertNotEqual(tuple(win._vp_scene.quat), q0)
-            win.apply_ai_actions([{"action": "set_camera", "recall_bookmark": 1}])
+            self.assertTrue(win.recall_camera_bookmark(1))
             for a, b in zip(win._vp_scene.quat, q0):
                 self.assertAlmostEqual(float(a), float(b), places=3)
-            win.apply_ai_actions([{"action": "set_camera", "wrap": False}])
+            win.chk_wrap.setChecked(False)
             self.assertFalse(win.chk_wrap.isChecked())
-
-            ctx = win.build_ai_scene_summary()
-            disp = ctx["display"]
-            for k in ("palette", "show_legend", "z_depth_fade", "slice_mode", "slice_depth_pct", "z_colormap", "poly_alpha_pct", "depth_fog", "vectors", "vector_scale"):
-                self.assertIn(k, disp)
-            self.assertIn("bookmarks", ctx["camera"])
-            self.assertIn("wrap", ctx["camera"])
-            self.assertIn("has_forces", ctx)
-            self.assertIn("has_magmoms", ctx)
         finally:
             win.close()
             self.app.processEvents()
@@ -1584,10 +1226,6 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.combo_backdrop.currentText(), "Dark")
             self.assertEqual(win.combo_backdrop.findText("Custom Image..."), 3)
             self.assertEqual(win.combo_save_bg.findText("Custom Image..."), 3)
-            self.assertTrue(win.combo_ai_provider.itemText(0).startswith("Google Gemini · Free / Pro / Ultra"))
-            self.assertNotIn("recommended", win.combo_ai_provider.itemText(0).lower())
-            self.assertIn("high server demand", win.ai_chat_box.toPlainText())
-            self.assertIn("Armed with the built-in Studio Skills.", win.ai_chat_box.toPlainText())
             self.assertGreaterEqual(win.combo_backdrop.maxVisibleItems(), 4)
             self.assertGreaterEqual(win.combo_backdrop.view().minimumHeight(), 112)
             self.assertGreaterEqual(win.combo_save_bg.view().minimumHeight(), 112)
@@ -1663,9 +1301,10 @@ class TestQtGui(unittest.TestCase):
             enable_welcome_cycles=False,
         )
         try:
-            self.assertEqual(win.tabs.count(), 5)
+            self.assertEqual(win.tabs.count(), 3)
             self.assertEqual(win.tabs.tabText(0), "View")
-            self.assertEqual(win.tabs.tabText(1), "Layer 1")
+            self.assertEqual(win.tabs.tabText(1), "Edit")
+            self.assertEqual(win.tabs.tabText(2), "Render")
             self.assertEqual(win._examples_tab_idx, -1)
             self.assertEqual(len(win._example_actions), 6)
             self.assertTrue(hasattr(win, "btn_settings"))
@@ -1675,9 +1314,9 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.tabs.currentIndex(), 0)
             win.set_examples_tab_visible(False)
             self.app.processEvents()
-            self.assertEqual(win.tabs.count(), 5)
+            self.assertEqual(win.tabs.count(), 3)
             win.set_examples_tab_visible(True)
-            self.assertEqual(win.tabs.count(), 5)
+            self.assertEqual(win.tabs.count(), 3)
 
             # Settings apply + session round-trip (including ui_scale, show_fps_overlay, and legacy show_examples_tab)
             custom_cfg = {
@@ -1910,15 +1549,15 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Deduplicated surfaces & View | Layer 1..4 | + preservation (Agent is an owned floating window)
-            self.assertEqual(win.tabs.count(), 5)
+            # 1. Deduplicated surfaces & View | Edit | Render slim 3-tab companion
+            self.assertEqual(win.tabs.count(), 3)
             self.assertEqual(
                 [win.tabs.tabText(i) for i in range(win.tabs.count())],
-                ["View", "Layer 1", "Layer 2", "Layer 3", "Layer 4"],
+                ["View", "Edit", "Render"],
             )
             self.assertEqual(
                 [lbl for _i, lbl, _t in win.top_mode_bar._all_items],
-                ["View", "Layer 1", "+"],
+                ["View", "Edit", "Render"],
             )
             for dead_attr in ("btn_recent", "btn_fit", "btn_save_view", "btn_shortcuts", "btn_log", "btn_save_pack", "btn_top_side", "btn_batch", "btn_blender", "btn_folder"):
                 self.assertFalse(hasattr(win, dead_attr), f"Duplicate widget {dead_attr} should be removed")
@@ -2297,7 +1936,8 @@ class TestQtGui(unittest.TestCase):
                 op_payload = json.loads(Path(eff_op.input_path).read_text(encoding="utf-8"))
                 self.assertEqual(op_payload["alphas"], [0.5, 1.0, 1.0, 0.5])
 
-                win.apply_ai_actions([{"action": "select_atoms", "mode": "z_range", "z_min": 2.0, "z_max": 4.0}])
+                win.entry_sel_query.setText("z >= 2.0 & z <= 4.0")
+                win._on_selection_query_submitted()
                 self.app.processEvents()
                 self.assertEqual(win._selected_atoms, {3})
                 self.assertIn("O4:", win.lbl_measurement.text())
@@ -3746,7 +3386,7 @@ class TestQtGui(unittest.TestCase):
         from unittest.mock import patch
         from PySide6.QtWidgets import QMainWindow
         import atmos_studio.qt_gui.window as win_mod
-        from atmos_studio.qt_gui.agent_controller import AgentControllerMixin
+        from atmos_studio.qt_gui.mcp_live import McpLiveControllerMixin
         from atmos_studio.qt_gui.render_controller import RenderControllerMixin
         from atmos_studio.qt_gui.scene_controller import SceneControllerMixin
         from atmos_studio.qt_gui.state_history import StateHistoryMixin
@@ -3759,7 +3399,7 @@ class TestQtGui(unittest.TestCase):
             "ui_builders",
             "scene_controller",
             "render_controller",
-            "agent_controller",
+            "mcp_live",
             "state_history",
         )
         for mod_name in mixin_names:
@@ -3772,7 +3412,7 @@ class TestQtGui(unittest.TestCase):
             UiBuildersMixin,
             SceneControllerMixin,
             RenderControllerMixin,
-            AgentControllerMixin,
+            McpLiveControllerMixin,
             StateHistoryMixin,
         )
         mro = AtomicStudioQtWindow.__mro__
@@ -3816,7 +3456,6 @@ class TestQtGui(unittest.TestCase):
             "composite_export_background",
             "find_blender_executable",
             "inspect_structure_summary",
-            "run_agent_turn",
             "copy_pil_image_to_clipboard",
             "BlenderPreviewWorker",
             "QFileDialog",
@@ -3992,14 +3631,14 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            self.assertEqual(win.tabs.count(), 5)
+            self.assertEqual(win.tabs.count(), 3)
             self.assertEqual(
-                [win.tabs.tabText(i) for i in range(5)],
-                ["View", "Layer 1", "Layer 2", "Layer 3", "Layer 4"],
+                [win.tabs.tabText(i) for i in range(3)],
+                ["View", "Edit", "Render"],
             )
             self.assertEqual(
                 [lbl for _i, lbl, _t in win.top_mode_bar._all_items],
-                ["View", "Layer 1", "+"],
+                ["View", "Edit", "Render"],
             )
             self.assertEqual(len(win._example_actions), 6)
             self.assertEqual(len(win.welcome_widget.sample_buttons), 0)
@@ -4023,13 +3662,13 @@ class TestQtGui(unittest.TestCase):
             for sec in sections:
                 self.assertFalse(sec.is_expanded())
                 self.assertFalse(sec.body.isVisible())
-            # Boundary starts collapsed in View core; Topology Rules starts open inside its card
+            # Boundary starts collapsed in View core; Topology Rules starts open in Edit tab
             self.assertFalse(win.sec_supercell.is_expanded())
             self.assertTrue(win.sec_topology.is_expanded())
             self.assertTrue(win.view_scroll.isAncestorOf(win.sec_supercell))
-            self.assertTrue(win._tool_cards["topology_bonds"].isAncestorOf(win.sec_topology))
-            self.assertTrue(win._tool_cards["volumetric"].isAncestorOf(win.sec_isosurfaces))
-            self.assertTrue(win._tool_cards["focus_cutaway"].isAncestorOf(win.sec_slicing))
+            self.assertTrue(win.edit_scroll.isAncestorOf(win.sec_topology))
+            self.assertTrue(win.edit_scroll.isAncestorOf(win.sec_isosurfaces))
+            self.assertTrue(win.edit_scroll.isAncestorOf(win.sec_slicing))
 
             # Toggle accordion open/closed synchronously inside its revealed module
             win.reveal_module("focus_cutaway")
@@ -4177,21 +3816,6 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(win._inspector_open)
 
-            # Open the Studio Agent panel & focus prompt input -> Tab must NOT toggle inspector or Agent
-            win.switch_tab("agent")
-            win.entry_ai_prompt.setFocus()
-            self.app.processEvents()
-            self.assertTrue(win.is_agent_panel_open())
-            inspector_before = win._inspector_open
-            self.assertTrue(win._focus_is_text_input())
-            win.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier))
-            self.app.processEvents()
-            self.assertEqual(win._inspector_open, inspector_before)
-            self.assertTrue(win.is_agent_panel_open())
-            win.toggle_agent_panel(False)
-            self.app.processEvents()
-            self.assertTrue(win._inspector_open)
-
             # 3. Atom Hover Tooltip (35 ms debounce, z = ... A, suppressed during interaction)
             rect = win.viewport.frame_rect()
             assert rect is not None
@@ -4328,7 +3952,7 @@ class TestQtGui(unittest.TestCase):
                             f"TopModeBar cramped (ratio={tmb_ratio:.3f}) at {w_px}x{h_px} scale={ui_scale}",
                         )
                         self.assertGreaterEqual(win.top_mode_bar.width(), win.top_mode_bar.minimumSizeHint().width() - 2)
-                    for btn in (win.btn_open, win.btn_render, win.btn_render_menu, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_more, win.btn_toggle_agent, win.btn_toggle_inspector):
+                    for btn in (win.btn_open, win.btn_render, win.btn_render_menu, win.btn_copy, win.btn_undo, win.btn_redo, win.btn_more, win.btn_toggle_inspector):
                         self.assertGreaterEqual(btn.width(), btn.sizeHint().width() - 4)
             win._apply_ui_scale(1.00, persist=False)
 
@@ -4536,7 +4160,7 @@ class TestQtGui(unittest.TestCase):
             win.toggle_inspector(True)
             self.app.processEvents()
 
-            # 3. Negative guards: Shift+Tab, entry_ai_prompt, spin_rep_x, editable QComboBox, active QMenu, modal QDialog
+            # 3. Negative guards: Shift+Tab, entry_sel_query, spin_rep_x, editable QComboBox, active QMenu, modal QDialog
             win.tabs.setCurrentIndex(0)
             win.chk_show_atoms.setFocus()
             self.app.processEvents()
@@ -4544,22 +4168,13 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(win._inspector_open)
 
-            win.switch_tab("agent")
-            win.entry_ai_prompt.setFocus()
+            win.switch_tab("view")
+            win.entry_sel_query.setFocus()
             self.app.processEvents()
-            self.assertTrue(win.is_agent_panel_open())
-            inspector_before = win._inspector_open
-            QTest.keyClick(win.entry_ai_prompt, Qt.Key.Key_Tab)
-            self.app.processEvents()
-            self.assertEqual(win._inspector_open, inspector_before)
-            self.assertTrue(win.is_agent_panel_open())
-            win.toggle_agent_panel(False)
-            self.app.processEvents()
-            win.activateWindow()
+            QTest.keyClick(win.entry_sel_query, Qt.Key.Key_Tab)
             self.app.processEvents()
             self.assertTrue(win._inspector_open)
 
-            win.switch_tab("view")
             win.sec_supercell.set_expanded(True, animate=False)
             win.spin_rep_x.setFocus()
             self.app.processEvents()
@@ -4605,24 +4220,24 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
 
             # 4. Qt hide_helper() focus relocation must NEVER collapse Right Inspector:
-            #    (a) Focusing chk_show_atoms and switching TopModeBar to "Layer 1"
+            #    (a) Focusing chk_show_atoms and switching TopModeBar to "Edit"
             win.switch_tab("view")
             self.app.processEvents()
             QTest.mouseClick(win.chk_show_atoms, Qt.MouseButton.LeftButton)
             self.app.processEvents()
             segs = {lbl: rect for _, lbl, _, rect in win.top_mode_bar._segment_rects()}
-            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["Layer 1"].center().toPoint())
+            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["Edit"].center().toPoint())
             self.app.processEvents()
-            self.assertEqual(win.tabs.currentIndex(), win.tab_index("layer_1"))
+            self.assertEqual(win.tabs.currentIndex(), win.tab_index("edit"))
             self.assertTrue(win._inspector_open)
 
-            #    (b) Focusing btn_sel_clr on View and switching TopModeBar to "Layer 1" then "View"
+            #    (b) Focusing btn_sel_clr on View and switching TopModeBar to "Edit" then "View"
             win.switch_tab("view")
             self.app.processEvents()
             QTest.mouseClick(win.btn_sel_clr, Qt.MouseButton.LeftButton)
             self.app.processEvents()
             segs = {lbl: rect for _, lbl, _, rect in win.top_mode_bar._segment_rects()}
-            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["Layer 1"].center().toPoint())
+            QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["Edit"].center().toPoint())
             self.app.processEvents()
             segs = {lbl: rect for _, lbl, _, rect in win.top_mode_bar._segment_rects()}
             QTest.mouseClick(win.top_mode_bar, Qt.MouseButton.LeftButton, pos=segs["View"].center().toPoint())
@@ -4746,12 +4361,6 @@ class TestQtGui(unittest.TestCase):
                                 250,
                                 f"ComboBox {cb.objectName() or type(cb).__name__} minSizeHint >= 250 on tab {t_idx}",
                             )
-                    for cb in win.agent_dock.findChildren(QComboBox):
-                        self.assertLess(
-                            cb.minimumSizeHint().width(),
-                            250,
-                            f"ComboBox {cb.objectName() or type(cb).__name__} minSizeHint >= 250 in Agent panel",
-                        )
         finally:
             win.close()
             self.app.processEvents()
@@ -5271,48 +4880,9 @@ class TestQtGui(unittest.TestCase):
             win.btn_open.set_document_info("04_co_pt111_chgdiff.cube", "66 atoms")
             self.assertGreaterEqual(win.btn_open.sizeHint().width(), 170)
 
-            # 4. Agent panel ACCOUNT layout: Refresh to right of ACCOUNT header; Agent label left of combo; Attach Viewport above status
-            win.toggle_agent_panel(True)
-            win.agent_dock.set_compact(False)
-            self.app.processEvents()
-            self.assertTrue(win.agent_dock.isVisible())
-            self.assertGreater(
-                win.btn_ai_refresh.geometry().left(),
-                win.lbl_ai_account_hdr.geometry().left(),
-            )
-            self.assertEqual(win.lbl_ai_agent.text(), "Agent")
-            self.assertLess(
-                win.lbl_ai_agent.geometry().left(),
-                win.combo_ai_provider.geometry().left(),
-            )
-            self.assertGreater(
-                win.chk_ai_attach_view.geometry().top(),
-                win.combo_ai_model.geometry().top(),
-            )
-            self.assertLess(
-                win.chk_ai_attach_view.geometry().top(),
-                win.lbl_ai_status.geometry().top(),
-            )
-            # Collapsing ACCOUNT hides body, shows compact summary, and re-expanding restores it
-            self.assertTrue(win.ai_account_body.isVisible())
-            self.assertTrue(win.lbl_ai_account_summary.isHidden())
-            win.lbl_ai_account_hdr.click()
-            self.app.processEvents()
-            self.assertTrue(win.ai_account_body.isHidden())
-            self.assertFalse(win.lbl_ai_account_summary.isHidden())
-            self.assertIn("▸", win.lbl_ai_account_hdr.text())
-            win.lbl_ai_account_hdr.click()
-            self.app.processEvents()
-            self.assertFalse(win.ai_account_body.isHidden())
-            self.assertTrue(win.lbl_ai_account_summary.isHidden())
-            self.assertIn("▾", win.lbl_ai_account_hdr.text())
-            win.toggle_agent_panel(False)
-            self.app.processEvents()
-            self.assertTrue(win.agent_dock.isHidden())
-
-            # 5b. Invariant I1: switching inspector lenses never changes the viewport pointer tool
+            # 4. Invariant I1: switching inspector lenses never changes the viewport pointer tool
             win.set_active_tool("measure")
-            for tab_idx in (0, 2, 1, 3):
+            for tab_idx in (0, 2, 1):
                 win.tabs.setCurrentIndex(tab_idx)
                 self.app.processEvents()
                 self.assertEqual(win.viewport.active_tool, "measure")
@@ -5409,29 +4979,17 @@ class TestQtGui(unittest.TestCase):
             self.assertFalse(win.slider_opacity.isEnabled())
             self.assertFalse(win.seg_fade_mode.isEnabled())
 
-            # 3. Render & Export lives inside Studio & Render module & hides duplicate Canvas BG combo
+            # 3. Render & Export lives inside Render tab & hides duplicate Canvas BG combo
             self.assertFalse(hasattr(win, "btn_render_panel_back"))
-            win._on_nav_mode_clicked("analyze")
-            self.assertTrue(win.is_tab_active("analyze"))
-            win._on_nav_mode_clicked("render")  # legacy alias -> Studio & Render
-            self.assertTrue(win.is_module_visible("studio_render"))
+            win._on_nav_mode_clicked("edit")
+            self.assertTrue(win.is_tab_active("edit"))
+            win._on_nav_mode_clicked("render")
+            self.assertTrue(win.is_tab_active("render"))
             self.assertTrue(win.combo_backdrop.isHidden())
-            studio_box = win._tool_cards["studio_render"]
-            self.assertTrue(studio_box.isAncestorOf(win.btn_studio_render_highres))
-            self.assertTrue(studio_box.isAncestorOf(win.spin_key_azimuth))
+            self.assertTrue(win.render_scroll.isAncestorOf(win.btn_studio_render_highres))
+            self.assertTrue(win.render_scroll.isAncestorOf(win.spin_key_azimuth))
 
-            # 4. Agent panel Title Case headers + concise placeholder + rich transcript API parity
-            win._on_nav_mode_clicked("agent")
-            self.assertTrue(win.is_agent_panel_open())
-            self.assertTrue(win.is_module_visible("studio_render"))
-            self.assertEqual(win.lbl_ai_account_hdr.text(), "▾  Account")
-            self.assertLessEqual(len(win.entry_ai_prompt.placeholderText()), 24)
-            win.ai_chat_box.appendPlainText("You: Test prompt\nAgent: Done.")
-            plain = win.ai_chat_box.toPlainText()
-            self.assertIn("You: Test prompt", plain)
-            self.assertIn("Agent: Done.", plain)
-
-            # 5. Loading volumetric cube auto-expands Isosurfaces & displays ON badge + enables Render/Copy
+            # 4. Loading volumetric cube auto-expands Isosurfaces & displays ON badge + enables Render/Copy
             cube_p = Path(__file__).resolve().parents[1] / "examples" / "dilab_specimens" / "04_co_pt111_chgdiff" / "04_co_pt111_chgdiff.cube"
             win.open_path(str(cube_p))
             self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and win._vp_scene is not None))
@@ -5689,8 +5247,8 @@ class TestQtGui(unittest.TestCase):
             key(Qt.Key.Key_V)
             self.assertEqual(vp_w.active_tool, "select")
             ctrl = Qt.KeyboardModifier.ControlModifier
-            win.switch_tab("agent")
-            win.entry_ai_prompt.setFocus()
+            win.switch_tab("view")
+            win.entry_sel_query.setFocus()
             self.app.processEvents()
             self.assertTrue(win._focus_is_text_input())
             sel_before_txt = set(win._selected_atoms)
@@ -5703,7 +5261,6 @@ class TestQtGui(unittest.TestCase):
             win._on_escape_shortcut()
             self.assertEqual(vp_w.active_tool, "select")
             self.assertEqual(win._selected_atoms, sel_before_txt)
-            win.toggle_agent_panel(False)
             self.assertTrue(win._inspector_open)
             win.viewport.setFocus()
             self.app.processEvents()
@@ -5824,25 +5381,21 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Self-contained studio_render card owns render/lighting controls
-            win.add_layer_tool(0, "studio_render", expand=False)
-            studio_card = win._tool_cards["studio_render"]
+            # 1. Render tab owns render/lighting controls
             for w in (win.btn_studio_render_highres, win.spin_key_azimuth):
-                self.assertTrue(studio_card.isAncestorOf(w))
+                self.assertTrue(win.render_scroll.isAncestorOf(w))
 
-            # 2. Key-based layer page & legacy alias routing (MAX_LAYER_TABS = 4)
-            self.assertEqual(LENS_KEYS, ("view", "layer_1", "layer_2", "layer_3", "layer_4"))
+            # 2. Key-based page & legacy alias routing (View | Edit | Render)
+            self.assertEqual(LENS_KEYS, ("view", "edit", "render"))
             self.assertEqual(TAB_KEYS, LENS_KEYS)
             win.switch_tab("view")
             self.app.processEvents()
             self.assertEqual(win.active_tab_key(), "view")
             self.assertEqual(win.tabs.currentIndex(), 0)
             win._on_nav_mode_clicked("analyze")
-            self.assertTrue(win.is_tab_active("analyze"))
+            self.assertTrue(win.is_tab_active("edit"))
             win._on_nav_mode_clicked("render")
             self.assertTrue(win.is_tab_active("render"))
-            self.assertTrue(win.is_module_visible("studio_render"))
-            self.assertEqual(win.tab_index("agent"), -1)
 
             # 3. Ctrl+Shift+E registered exactly once, no duplicate QShortcut keys
             sc_keys = [

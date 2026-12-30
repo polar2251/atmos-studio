@@ -206,7 +206,7 @@ class TestSplitCompare(unittest.TestCase):
         win.viewport.camera_changed.emit()
         win.cam_quick_buttons["Fit"].click()
         self._assert_cameras_match(win)
-        self.assertTrue(win.align_camera_to_axis([1, 1, 1], kind="uvw"))
+        win._pick_view_preset("a*")
         self._assert_cameras_match(win)
         before = _quat(win.compare_viewport.scene).copy()
         win._focus_is_text_input = lambda: False  # offscreen focus may sit in a line edit

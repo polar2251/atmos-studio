@@ -406,17 +406,10 @@ class TestQtGuiDimers(unittest.TestCase):
                 win.spin_dimer_cutoff.setValue(1.70)
                 self._app.processEvents()
 
-                # Agent set_dimers rejects invalid specs before mutating _ai_style_overrides.
-                from atmos_studio.core.agent_client import validate_ai_actions_payload
-
-                with self.assertRaises(ValueError):
-                    validate_ai_actions_payload([{"action": "set_dimers", "enabled": True, "bond_order": 4}])
-                with self.assertRaises(ValueError):
-                    win.apply_ai_actions([{"action": "set_dimers", "enabled": False, "bond_order": 4}])
-                self.assertNotIn("bond_order", win._ai_style_overrides.get("dimers", {}))
-
-                # Valid set_dimers updates UI & overrides cleanly, and undo reverts it.
-                win.apply_ai_actions([{"action": "set_dimers", "enabled": True, "bond_order": 3}])
+                # Valid dimer order UI switch & undo/redo roundtrip.
+                idx3 = win.combo_dimer_order.findData(3)
+                self.assertGreaterEqual(idx3, 0)
+                win.combo_dimer_order.setCurrentIndex(idx3)
                 self._app.processEvents()
                 self.assertEqual(win.combo_dimer_order.currentData(), 3)
 

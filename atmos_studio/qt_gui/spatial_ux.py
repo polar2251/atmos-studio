@@ -1,9 +1,8 @@
-"""Lightweight, zero-overlay GUI <-> external/embedded Agent bridge for ATMOS Studio.
+"""Lightweight, zero-overlay GUI <-> external MCP Agent bridge for ATMOS Studio.
 
 Provides:
 1. Live Watch Sync   - Background ``atmos watch`` / MCP ``live_sync.json`` auto-reload toggle
 2. Spatial Selection - Per-document ``~/.atmos/bridge/<doc_id>.json`` publishing + concise ``Copy @sel``
-3. Agent Tab Focus   - One-click focus to the right-side ``Agent`` tab with ``@sel`` chip attached
 """
 
 from __future__ import annotations
@@ -31,11 +30,6 @@ class SpatialUxMixin:
         self._inline_atom_alphas: dict[int, float] = {}
         self._inline_hidden_atoms: set[int] = set()
         self._scene_state_rev: int = 0
-        self._ai_req_state_rev: int = 0
-        self._ai_req_selected_atoms: set[int] = set()
-        self._ai_active_selected_atoms: set[int] | None = None
-        self._agent_sel_detached: bool = False
-        self._agent_sel_detached_sig: tuple[int, ...] | None = None
 
     def _bump_scene_state_rev(self) -> None:
         self._scene_state_rev = int(getattr(self, "_scene_state_rev", 0)) + 1
@@ -54,26 +48,16 @@ class SpatialUxMixin:
     def _on_live_sync_external_applied(self, filename: str) -> None:
         self._flash_status(f"Live-synced: {filename}")
 
-    # ---- Selection Anchor & Agent Tab Focus ----
+    # ---- Selection Anchor ----
 
     def _refresh_inline_sel_anchor(self, *, reset_detach: bool = False) -> dict[str, Any]:
+        _ = reset_detach
         raw_in = extract_input_path(self.entry_input.text()).strip() if hasattr(self, "entry_input") else ""
         ordered = [i for i in self._selection_order if i in self._selected_atoms]
         for i in sorted(self._selected_atoms):
             if i not in ordered:
                 ordered.append(i)
-        anchor = build_selection_anchor(self._structure_cache, ordered, source_path=raw_in or None)
-        if hasattr(self, "_sync_agent_sel_chip"):
-            self._sync_agent_sel_chip(anchor, reset_detach=reset_detach)
-        return anchor
-
-    def _focus_agent_tab_with_selection(self) -> None:
-        """Open the Studio Agent panel with the current @sel chip attached and focus the prompt."""
-        if hasattr(self, "toggle_agent_panel"):
-            self.toggle_agent_panel(True)
-        self._refresh_inline_sel_anchor(reset_detach=True)
-        if hasattr(self, "entry_ai_prompt"):
-            self.entry_ai_prompt.setFocus()
+        return build_selection_anchor(self._structure_cache, ordered, source_path=raw_in or None)
 
     # ---- Reverse Spatial Feedback (GUI -> External MCP Agent) ----
 

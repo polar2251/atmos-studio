@@ -13,15 +13,12 @@ import numpy as np
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
-from PySide6.QtGui import QMouseEvent, QWheelEvent
-from PySide6.QtWidgets import QApplication, QLabel, QMenu, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtGui import QWheelEvent
+from PySide6.QtWidgets import QApplication, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget
 
 from atmos_studio.core.analysis import compute_msd, identify_molecules
 from atmos_studio.core.frame_store import FrameStore
-from atmos_studio.core.slab_builder import build_element_slab
 from atmos_studio.qt_gui import state_history
-from atmos_studio.qt_gui.analysis_controller import AnalysisControllerMixin
-from atmos_studio.qt_gui.volumetric_widgets import VolumetricAnalysisPanel
 from atmos_studio.qt_gui.window import AtomicStudioQtWindow
 
 
@@ -135,24 +132,6 @@ class TestLammpsMolAndMsdTargets(unittest.TestCase):
             # Each Li moves ±0.4 Å/frame -> single-ion MSD[1] == 0.16 (NOT 0.08 or 0.0 from merging!)
             self.assertAlmostEqual(float(res_pf6.by_element["Li"][1]), 0.16, delta=1e-4)
 
-            # Filter parser handles multi-element, combined Li + PF6, and mol ID ranges
-            self.assertEqual(
-                AnalysisControllerMixin._parse_msd_filter("", "O, H", {"O", "H"}),
-                ("element", ["O", "H"], None, None, False),
-            )
-            self.assertEqual(
-                AnalysisControllerMixin._parse_msd_filter("", "Li, PF6", {"Li", "P", "F"}),
-                ("molecule", None, ["Li", "PF6"], None, False),
-            )
-            self.assertEqual(
-                AnalysisControllerMixin._parse_msd_filter("", "mol:1-3, 5", {"O", "H"}),
-                ("molecule", None, None, [1, 2, 3, 5], False),
-            )
-            self.assertEqual(
-                AnalysisControllerMixin._parse_msd_filter("__mol_all__", "H2O, F6P", {"O", "H", "F", "P"}),
-                ("molecule", None, ["H2O", "F6P"], None, False),
-            )
-
 
 class TestQaPolishGUI(unittest.TestCase):
     @classmethod
@@ -180,18 +159,10 @@ class TestQaPolishGUI(unittest.TestCase):
         self._qs_patch.stop()
         self._tmp.cleanup()
 
-    def test_fermi_subscript_and_unset_special_text(self) -> None:
-        panel = VolumetricAnalysisPanel()
-        self.assertEqual(panel.spin_fermi.specialValueText(), "unset")
-        self.assertNotIn("—", panel.spin_fermi.specialValueText())
-        labels = [lbl.text() for lbl in panel.findChildren(QLabel)]
-        self.assertIn("E<sub>F</sub>", labels)
-
     def test_wheel_events_never_change_spinbox_combo_or_slider(self) -> None:
         win = self.win
-        sb = win.build_operations_panel.slab_builder
-        before_layers = sb.spin_layers.value()
-        before_elem = sb.combo_elem.currentIndex()
+        before_rep = win.spin_rep_x.value()
+        before_bonds = win.combo_bonds.currentIndex()
 
         def _wheel(target) -> None:
             ev = QWheelEvent(
@@ -206,10 +177,10 @@ class TestQaPolishGUI(unittest.TestCase):
             )
             QApplication.sendEvent(target, ev)
 
-        _wheel(sb.spin_layers)
-        _wheel(sb.combo_elem)
-        self.assertEqual(sb.spin_layers.value(), before_layers)
-        self.assertEqual(sb.combo_elem.currentIndex(), before_elem)
+        _wheel(win.spin_rep_x)
+        _wheel(win.combo_bonds)
+        self.assertEqual(win.spin_rep_x.value(), before_rep)
+        self.assertEqual(win.combo_bonds.currentIndex(), before_bonds)
 
         sliders = win.findChildren(QSlider)
         if sliders:
@@ -252,75 +223,13 @@ class TestQaPolishGUI(unittest.TestCase):
         self.assertGreater(bar.value(), 0)
         area.deleteLater()
 
-        # TopModeBar overflow '▾' click builds & invokes QMenu cleanly without NameError
-        for _ in range(4):
-            win._on_nav_mode_clicked(-2)
-        win.top_mode_bar.setMaximumWidth(190)
-        win.top_mode_bar.resize(190, 40)
-        self.app.processEvents()
-        segs = win.top_mode_bar._segment_rects()
-        ov_rect = next(r for idx, _, _, r in segs if idx == win.top_mode_bar._overflow_id)
-        opened_menus: list[list[str]] = []
-
-        class _FakeMenu(QMenu):
-            def exec(self, *_a, **_kw):  # type: ignore[override]
-                opened_menus.append([a.text() for a in self.actions()])
-                return None
-
-        with mock.patch("atmos_studio.qt_gui.widgets.QMenu", _FakeMenu):
-            click_pt = QPointF(ov_rect.center())
-            ev_click = QMouseEvent(
-                QMouseEvent.Type.MouseButtonPress,
-                click_pt,
-                click_pt,
-                Qt.MouseButton.LeftButton,
-                Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier,
-            )
-            win.top_mode_bar.mousePressEvent(ev_click)
-        self.assertEqual(len(opened_menus), 1)
-        self.assertGreater(len(opened_menus[0]), 0)
-
-    def test_lock_marker_toggle_and_selected_atom_adsorb(self) -> None:
+    def test_lock_marker_toggle(self) -> None:
         win = self.win
         self.assertTrue(win.viewport.show_fixed_markers)
         win.build_operations_panel.chk_show_fixed_markers.setChecked(False)
         self.assertFalse(win.viewport.show_fixed_markers)
         win.build_operations_panel.chk_show_fixed_markers.setChecked(True)
         self.assertTrue(win.viewport.show_fixed_markers)
-
-        # Build Pt(111) 3x3x3 slab and select a specific top-layer Pt atom -> Adsorb CO directly above it!
-        slab, _ = build_element_slab("Pt", hkl=(1, 1, 1), nx=3, ny=3, layers=3, vacuum=12.0)
-        from atmos_studio.convert import export_structure_file
-        import time
-
-        p = Path(self._tmp.name) / "pt111.vasp"
-        export_structure_file(p, slab, scope="unit", fmt="vasp")
-        win.open_path(str(p))
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < 8.0:
-            self.app.processEvents()
-            if win._structure_cache is not None and not win._edit_block_reason():
-                break
-            time.sleep(0.02)
-
-        unit = win.doc.unit_structure
-        pos = np.asarray(unit["positions"], dtype=np.float64)
-        top_z = float(pos[:, 2].max())
-        top_indices = [i for i in range(len(pos)) if pos[i, 2] >= top_z - 0.5]
-        # Pick a non-zero top-layer atom explicitly
-        chosen = top_indices[-1]
-        win._selected_atoms = {chosen}
-        win._selection_order = [chosen]
-
-        ok = win.adsorb_library_fragment("CO", site_kind="top", height=2.0)
-        self.assertTrue(ok)
-        new_pos = np.asarray(win.doc.unit_structure["positions"], dtype=np.float64)
-        new_syms = win.doc.unit_structure["symbols"]
-        c_idx = new_syms.index("C")
-        # Carbon must sit directly above the chosen Pt atom in xy!
-        xy_dist = float(np.linalg.norm(new_pos[c_idx, :2] - pos[chosen, :2]))
-        self.assertLess(xy_dist, 0.25)
 
 
 if __name__ == "__main__":

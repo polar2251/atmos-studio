@@ -289,12 +289,26 @@ class ProjectControllerMixin:
         self._set_pbc_mode_ui(exp["pbc_mode"], trigger_inspect=False)
         if hasattr(self, "doc"):
             self.doc.disabled_layers = set(restore.project.get("disabled_layers") or ())
+            if self.doc.disabled_layers:
+                if self.doc.active_layer in self.doc.disabled_layers:
+                    used_layers = set(self.doc.disabled_layers)
+                    for op in restore.project.get("edit_journal") or ():
+                        if isinstance(op, dict) and op.get("layer"):
+                            used_layers.add(str(op["layer"]))
+                    for st in restore.project.get("pipeline") or ():
+                        if isinstance(st, dict) and st.get("layer"):
+                            used_layers.add(str(st["layer"]))
+                    idx_l = 1
+                    while f"layer_{idx_l}" in used_layers:
+                        idx_l += 1
+                    self.doc.active_layer = f"layer_{idx_l}"
+                muted_str = ", ".join(sorted(self.doc.disabled_layers))
+                restore.warnings.append(
+                    f"Muted layer(s) preserved read-only: {muted_str}; new edits go to {self.doc.active_layer}"
+                )
             self.doc.set_bond_rules(BondRules.from_dict(exp["bond_rules"]))
             self.doc.set_pipeline(restore.project["pipeline"], strict=True)
-            if hasattr(self, "_sync_layer_enabled_from_doc"):
-                self._sync_layer_enabled_from_doc()
             self._sync_bond_rules_ui()
-            self._refresh_pipeline_panel()
         self._reset_display_on_next_inspect = True
 
     def _project_frame_index(self, n_frames: int) -> int | None:
@@ -326,23 +340,6 @@ class ProjectControllerMixin:
             return
         snap = self._project_restore_snapshot(restore, warnings)
         self._apply_undo_state(snap)
-        lw_data = (restore.project.get("presentation") or {}).get("editor", {}).get("layer_workspace")
-        if isinstance(lw_data, dict) and hasattr(self, "_layer_workspace"):
-            from atmos_studio.qt_gui.layer_workspace import LayerWorkspaceState
-
-            ws = LayerWorkspaceState.from_dict(lw_data)
-            off = set(self.doc.disabled_layers) if hasattr(self, "doc") else set()
-            for i in range(len(ws.layers)):
-                ws.set_layer_enabled(i, ws.layers[i].id not in off)
-            self._layer_workspace = ws
-            if hasattr(self, "_sync_layer_enabled_from_doc"):
-                self._sync_layer_enabled_from_doc()
-            if hasattr(self, "_apply_inspector_layout"):
-                self._apply_inspector_layout(persist=False)
-            tab_idx = lw_data.get("active_tab")
-            if isinstance(tab_idx, int) and not isinstance(tab_idx, bool) and hasattr(self, "tabs"):
-                if 0 <= tab_idx < self.tabs.count() and self.tabs.isTabVisible(tab_idx):
-                    self.tabs.setCurrentIndex(tab_idx)
         self._history.clear()
         self._record_history_snapshot()
         self._project_path = restore.path
@@ -569,12 +566,6 @@ class ProjectControllerMixin:
         }
         snap = self._capture_undo_state()
         editor_blob = json.loads(json.dumps({k: v for k, v in snap.items() if k not in _CANONICAL_SNAPSHOT_KEYS}))
-        ws = getattr(self, "_layer_workspace", None)
-        if ws is not None and hasattr(ws, "to_dict"):
-            lw_dict = ws.to_dict()
-            if hasattr(self, "tabs"):
-                lw_dict["active_tab"] = int(self.tabs.currentIndex())
-            editor_blob["layer_workspace"] = lw_dict
         pres["editor"] = editor_blob
         return pres
 

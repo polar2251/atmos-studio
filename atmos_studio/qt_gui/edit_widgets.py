@@ -29,7 +29,6 @@ from atmos_studio.core.edit_tools import BUILD_ACTIONS, QUICK_ELEMENTS, ROTATE_A
 from .theme import PALETTE, normalize_ui_scale
 from .widgets import CollapsibleSection, StyledComboBox, StyledDoubleSpinBox, StyledSpinBox
 
-CAP_H_TIP = "Preview H on the open valences of the selected atoms; metal-bound atoms are skipped (Enter accepts)"
 AMBER_TEXT = "#D9A85E"
 AMBER_BORDER = "#7A5F35"
 CHIP_BG = "#16252A"
@@ -181,8 +180,6 @@ class ToolOptionsPill(QFrame):
     element_rejected = Signal(str)
     action_changed = Signal(str)
     element_focus_released = Signal()
-    cap_h_requested = Signal()
-    fragment_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -298,16 +295,6 @@ class ToolOptionsPill(QFrame):
             brow2.addWidget(b)
         brow2.addStretch(1)
         bv.addLayout(brow2)
-        brow3 = QHBoxLayout()
-        brow3.setSpacing(3)
-        self.btn_cap_h = _ghost("Cap H", "Preview H on the open valences of the selected atoms (Enter accepts)")
-        self.btn_cap_h.clicked.connect(self.cap_h_requested.emit)
-        brow3.addWidget(self.btn_cap_h)
-        self.btn_fragment = _ghost("Fragment…", "Molecular Builder: graft, place or adsorb a library fragment")
-        self.btn_fragment.clicked.connect(self.fragment_requested.emit)
-        brow3.addWidget(self.btn_fragment)
-        brow3.addStretch(1)
-        bv.addLayout(brow3)
         outer.addWidget(self.build_page)
 
         self._sync_element_ui()
@@ -434,7 +421,6 @@ class SelectionContextCard(QFrame):
     substitute_requested = Signal()
     fix_requested = Signal()
     delete_requested = Signal()
-    cap_h_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -468,14 +454,11 @@ class SelectionContextCard(QFrame):
         self.btn_fix = QPushButton("Fix")
         self.btn_delete = QPushButton("Delete")
         self.btn_delete.setToolTip("Delete the selected atoms (Del)")
-        self.btn_cap_h = QPushButton("Cap H")
-        self.btn_cap_h.setToolTip(CAP_H_TIP)
         specs = (
             (self.btn_focus, self.focus_requested, 0, 0),
             (self.btn_substitute, self.substitute_requested, 0, 1),
             (self.btn_fix, self.fix_requested, 0, 2),
-            (self.btn_cap_h, self.cap_h_requested, 1, 0),
-            (self.btn_delete, self.delete_requested, 1, 1),
+            (self.btn_delete, self.delete_requested, 1, 0),
         )
         for b, sig, r, c in specs:
             b.setProperty("compact", "true")
@@ -513,9 +496,8 @@ class SelectionContextCard(QFrame):
             "Release the fixed constraint" if all_fixed else "Fix the selected atoms on all axes (Selective dynamics F F F)"
         )
         self.btn_delete.setToolTip("Delete the selected atoms (Del)")
-        self.btn_cap_h.setToolTip(CAP_H_TIP)
         editable = not edit_block
-        for b in (self.btn_substitute, self.btn_fix, self.btn_cap_h, self.btn_delete):
+        for b in (self.btn_substitute, self.btn_fix, self.btn_delete):
             b.setEnabled(editable)
             if not editable:
                 b.setToolTip(edit_block)
@@ -569,13 +551,6 @@ class BuildOperationsPanel(QWidget):
     """
 
     supercell_requested = Signal(object)  # {"reps": [na, nb, nc]} or {"matrix": 3x3}
-    cleave_requested = Signal(object)  # {"hkl", "layers", "vacuum"}
-    element_slab_requested = Signal(object)  # params dict for build_element_slab
-    bulk_cleave_requested = Signal(object)  # params dict for cleave_custom_bulk_slab
-    bulk_analyze_active_requested = Signal()
-    bulk_browse_requested = Signal()
-    bulk_custom_hkl_requested = Signal(object)  # (h, k, l)
-    slab_preview_requested = Signal(str, object)  # ("element" | "bulk", params)
     vacuum_requested = Signal(object)  # {"axis", "vacuum", "center"}
     transform_requested = Signal(object)  # {"mode", ...}
     fix_selected_requested = Signal()
@@ -608,27 +583,7 @@ class BuildOperationsPanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(6)
 
-        # ---- 1. Slab Builder (Element Slab + Bulk / Oxide Cleave) ----
-        self.sec_slab_builder = CollapsibleSection("Slab Builder", expanded=False, parent=self)
-        from .slab_widgets import SlabBuilderWidget
-
-        sb = SlabBuilderWidget(self)
-        self.slab_builder = sb
-        self.spin_hkl = sb.spin_hkl
-        self.spin_layers = sb.spin_layers
-        self.spin_cleave_vacuum = sb.spin_cleave_vacuum
-        self.btn_cleave = sb.btn_cleave
-        sb.cleave_requested.connect(self.cleave_requested.emit)
-        sb.element_slab_requested.connect(self.element_slab_requested.emit)
-        sb.bulk_cleave_requested.connect(self.bulk_cleave_requested.emit)
-        sb.bulk_analyze_active_requested.connect(self.bulk_analyze_active_requested.emit)
-        sb.bulk_browse_requested.connect(self.bulk_browse_requested.emit)
-        sb.bulk_custom_hkl_requested.connect(self.bulk_custom_hkl_requested.emit)
-        sb.preview_requested.connect(self.slab_preview_requested.emit)
-        self.sec_slab_builder.body_layout.addWidget(sb)
-        root.addWidget(self.sec_slab_builder)
-
-        # ---- 2. Make Supercell ----
+        # ---- 1. Make Supercell ----
         self.sec_supercell_ops = CollapsibleSection("Make Supercell", expanded=False, parent=self)
         sc_lay = self.sec_supercell_ops.body_layout
         sc_head = QHBoxLayout()
@@ -836,9 +791,6 @@ class BuildOperationsPanel(QWidget):
             return {"matrix": [[int(sp.value()) for sp in row] for row in self.matrix_spins]}
         return {"reps": [int(sp.value()) for sp in self.spin_reps]}
 
-    def cleave_params(self) -> dict:
-        return self.slab_builder.cleave_params()
-
     def vacuum_params(self) -> dict:
         return {
             "axis": "abc".index(self.combo_vacuum_axis.currentText()),
@@ -936,10 +888,6 @@ class BuildOperationsPanel(QWidget):
         ):
             b.setEnabled(not blocked and ok)
             b.setToolTip(self._block_reason or (self._tips[b] if ok else why))
-        self.slab_builder.set_bulk_enabled(
-            enabled=(not blocked and self._has_cell),
-            tooltip=self._block_reason or cell_tip,
-        )
         self.btn_export_script.setEnabled(self._has_journal)
         self.btn_export_script.setToolTip(
             "Write the edit journal as a runnable ASE script" if self._has_journal else NO_EDITS_TIP

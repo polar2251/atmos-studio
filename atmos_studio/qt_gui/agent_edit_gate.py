@@ -152,9 +152,8 @@ class AgentEditGateMixin:
         return (id(doc), len(journal), journal[-1].id if journal else "", id(doc.unit_structure))
 
     def _agent_chat_note(self, text: str) -> None:
-        box = getattr(self, "ai_chat_box", None)
-        if box is not None:
-            box.appendPlainText(text)
+        if hasattr(self, "_append_log"):
+            self._append_log(text)
 
     def _gate_chat_note(self, text: str) -> None:
         """Chat note about the staged proposal; only Agent proposals are reported in the Agent chat."""

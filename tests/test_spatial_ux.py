@@ -146,23 +146,14 @@ class TestSpatialBridgeQtOffscreen(unittest.TestCase):
             self.assertTrue(win.toggle_live_sync_watch(True))
             win._on_live_sync_external_applied("co_on_pt111.vasp")
 
-            # 3. Clicking atoms updates Agent tab @sel chip, Ask AI focuses Agent tab, Copy @sel writes JSON + clipboard
+            # 3. Clicking atoms updates selection anchor, Copy @sel writes explicit JSON + clipboard
             win._on_gl_atom_clicked(4, False)
             win._on_gl_atom_clicked(5, True)
             self.app.processEvents()
-            self.assertFalse(win.ai_sel_chip_frame.isHidden())
-            self.assertIn("C5,O6", win.btn_ai_sel_chip.text())
-
-            win._detach_agent_sel_chip()
-            self.assertTrue(win.ai_sel_chip_frame.isHidden())
-            win._on_gl_atom_clicked(5, "toggle")  # Ctrl+click toggles O6 off -> selection changed, chip re-attaches
+            self.assertEqual(win._selected_atoms, {4, 5})
+            win._on_gl_atom_clicked(5, "toggle")
             self.app.processEvents()
-            self.assertFalse(win.ai_sel_chip_frame.isHidden())
-
-            lens_before = win.active_tab_key()
-            win._focus_agent_tab_with_selection()
-            self.assertTrue(win.is_agent_panel_open())
-            self.assertEqual(win.active_tab_key(), lens_before)
+            self.assertEqual(win._selected_atoms, {4})
 
             with tempfile.TemporaryDirectory(prefix="atmos_qt_fb_") as td:
                 dest = Path(td) / "spatial_selection.json"
@@ -189,40 +180,6 @@ class TestSpatialBridgeQtOffscreen(unittest.TestCase):
             win.combo_palette.setCurrentText("tol_muted")
             win._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
             self.assertEqual(str(win._vp_scene.colors[5]).upper(), "#CC6677")
-
-            # 6. Core fix: Selected-atom color routing ("선택 원자들 전부 화이트로") vs global element protection
-            win.chk_ai_split_compare.setChecked(False)
-            win._clear_selection()
-            win._on_gl_atom_clicked(5, False)
-            win._pending_ai_user_msg = "선택 원자들 전부 화이트로"
-            win._ai_req_seq = 77
-            win._ai_req_struct_ver = win._structure_version
-            win._ai_req_input = win.entry_input.text().strip()
-            win._ai_req_state_rev = win._scene_state_rev
-            win._ai_req_selected_atoms = {5}
-            win._on_ai_response_done(
-                77,
-                "선택한 원자를 화이트로 변경했습니다.",
-                [{"action": "set_element_colors", "colors": {"O": "#FFFFFF"}}],
-                "",
-            )
-            self.app.processEvents()
-            self.assertEqual(win._custom_atom_colors.get(5), "#FFFFFF")
-            self.assertNotIn("O", win._custom_element_colors)
-
-            # Global element recolor with another atom selected must NOT hijack selected atom
-            win._pending_ai_user_msg = "make all Pt gold"
-            win._ai_req_seq = 78
-            win._ai_req_state_rev = win._scene_state_rev
-            win._ai_req_selected_atoms = {5}
-            win._on_ai_response_done(
-                78,
-                "Colored Pt gold",
-                [{"action": "set_element_colors", "colors": {"Pt": "#FFD700"}}],
-                "",
-            )
-            self.assertEqual(win._custom_element_colors.get("Pt"), "#FFD700")
-            self.assertEqual(win._custom_atom_colors.get(5), "#FFFFFF")
         finally:
             win.close()
 

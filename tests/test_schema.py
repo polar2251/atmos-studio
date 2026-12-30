@@ -460,10 +460,6 @@ class TestSchemaV1Freeze(unittest.TestCase):
                     win._resolve_style_dict()
                 with self.assertRaises(SchemaValidationError):
                     win._apply_loaded_view_state(str(bad_view))
-                with self.assertRaises(SchemaValidationError):
-                    win.apply_ai_actions([{"action": "apply_style_json", "style": {"bonds": {"radius": -1.0}}}])
-                with self.assertRaises(SchemaValidationError):
-                    win.apply_ai_actions([{"action": "apply_view_json", "view": {"camera_type": "INVALID"}}])
             finally:
                 win.close()
 

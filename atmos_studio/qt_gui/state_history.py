@@ -534,32 +534,6 @@ class StateHistoryMixin:
                     pass
             elif raw_pos == "":
                 self._favorites_bar_pos = None
-        if qs.contains("ai_account_expanded") and hasattr(self, "_set_ai_account_expanded"):
-            self._set_ai_account_expanded(
-                self._parse_qsettings_bool(qs.value("ai_account_expanded"), True),
-                persist=False,
-            )
-        if hasattr(self, "_restore_agent_split_settings"):
-            self._restore_agent_split_settings(qs)
-        if hasattr(self, "_restore_mol_builder_settings"):
-            self._restore_mol_builder_settings(qs)
-        if hasattr(self, "_restore_inspector_layout_settings"):
-            self._restore_inspector_layout_settings(qs)
-            ws = getattr(self, "_layer_workspace", None)
-            if ws is not None:
-                from atmos_studio.qt_gui.layer_workspace import MAX_LAYER_TABS
-
-                max_tabs = min(4, int(MAX_LAYER_TABS))
-                if len(getattr(ws, "layers", ())) > max_tabs:
-                    ws.layers = tuple(ws.layers[:max_tabs])
-                    if hasattr(ws, "sync_next_seq"):
-                        ws.sync_next_seq()
-                    if hasattr(self, "doc"):
-                        self.doc.disabled_layers = {l.id for l in ws.layers if not l.enabled}
-                        if ws.layers:
-                            self.doc.active_layer = ws.layers[0].id
-                    if hasattr(self, "_apply_inspector_layout"):
-                        self._apply_inspector_layout(persist=False)
         if qs.contains("inspector_width") and hasattr(self, "sidebar") and hasattr(self, "splitter"):
             try:
                 raw_val = qs.value("inspector_width")
@@ -608,20 +582,6 @@ class StateHistoryMixin:
             qs.setValue("favorite_toolbar_pos", f"{float(fav_pos[0]):.4f},{float(fav_pos[1]):.4f}")
         else:
             qs.setValue("favorite_toolbar_pos", "")
-        qs.setValue("ai_account_expanded", bool(getattr(self, "_ai_account_expanded", True)))
-        if hasattr(self, "_save_agent_split_settings"):
-            self._save_agent_split_settings(qs)
-        if hasattr(self, "_save_mol_builder_settings"):
-            self._save_mol_builder_settings(qs)
-        if hasattr(self, "_save_inspector_layout_settings"):
-            ws = getattr(self, "_layer_workspace", None)
-            if ws is not None:
-                from atmos_studio.qt_gui.layer_workspace import MAX_LAYER_TABS
-
-                max_tabs = min(4, int(MAX_LAYER_TABS))
-                if len(getattr(ws, "layers", ())) > max_tabs:
-                    ws.layers = tuple(ws.layers[:max_tabs])
-            self._save_inspector_layout_settings(qs)
         qs.setValue("inspector_width", iw)
         qs.sync()
 
@@ -1081,8 +1041,6 @@ class StateHistoryMixin:
                 iso_file = str(snap.get("iso_file", "") or "")
                 if iso_file != prev_iso_file:
                     self._grid_arithmetic_result = None
-                    if hasattr(self, "volumetric_panel") and self.volumetric_panel is not None:
-                        self.volumetric_panel.set_arithmetic_result("")
                 if iso_file:
                     if (
                         iso_file != str(getattr(self, "_iso_file_path", "") or "")
@@ -1142,10 +1100,18 @@ class StateHistoryMixin:
                     self._extract_isosurfaces_into_cache(refresh_vp=False)
             raw_ann = snap.get("annotations")
             self._annotations = copy.deepcopy(raw_ann) if isinstance(raw_ann, list) else []
-            if hasattr(self, "_restore_crystallography_state"):
-                # Lattice planes + Wyckoff site-label overlay; the rebuild below re-applies them
-                self._restore_crystallography_state(snap)
-            if hasattr(self, "doc") and not getattr(self, "_agent_sandbox_active", False):
+            raw_planes = snap.get("lattice_planes")
+            self._lattice_planes = copy.deepcopy(raw_planes) if isinstance(raw_planes, list) else []
+            raw_slo = snap.get("site_label_overrides")
+            restored_slo: dict[int, str] = {}
+            if isinstance(raw_slo, dict):
+                for k, v in raw_slo.items():
+                    try:
+                        restored_slo[int(k)] = str(v)
+                    except (TypeError, ValueError):
+                        continue
+            self._site_label_overrides = restored_slo
+            if hasattr(self, "doc"):
                 self.doc.load_probes(snap.get("probes", []))
             kl_az = snap.get("key_light_azimuth")
             kl_el = snap.get("key_light_elevation")
@@ -1197,8 +1163,6 @@ class StateHistoryMixin:
                     # Pipeline edits change the evaluated structure: re-inspect like a boundary change.
                     self.doc.set_pipeline(want_pipeline, strict=False)
                     boundary_changed = True
-                    if hasattr(self, "_refresh_pipeline_panel"):
-                        self._refresh_pipeline_panel()
                 want_rules = snap.get("bond_rules")
                 if isinstance(want_rules, dict) and want_rules != self.doc.bond_rules.to_dict():
                     # Bond rules change CN-based selections/columns as well as bonds and polyhedra.
@@ -1229,8 +1193,6 @@ class StateHistoryMixin:
                     edits_changed = True
                 else:
                     boundary_changed = True
-            if hasattr(self, "_sync_layer_enabled_from_doc"):
-                self._sync_layer_enabled_from_doc()
             def _restore_camera_and_overlays() -> None:
                 cam = snap.get("camera")
                 if isinstance(cam, dict):

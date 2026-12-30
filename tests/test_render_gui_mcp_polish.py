@@ -334,9 +334,8 @@ class TestGuiPolishAndBentAo(unittest.TestCase):
         from atmos_studio.qt_gui import AtomicStudioQtWindow
 
         # Zero "Smart Cap H" in user-facing labels/titles
-        for fname in ("mol_builder_widgets.py",):
-            txt = (REPO_ROOT / "atmos_studio" / "qt_gui" / fname).read_text(encoding="utf-8")
-            self.assertNotIn("Smart Cap H", txt, fname)
+        for p_ui in (REPO_ROOT / "atmos_studio" / "qt_gui").glob("*.py"):
+            self.assertNotIn("Smart Cap H", p_ui.read_text(encoding="utf-8"), p_ui.name)
 
         win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
         try:
@@ -366,15 +365,14 @@ class TestGuiPolishAndBentAo(unittest.TestCase):
             self.assertEqual(win._view_tab_stack.currentIndex(), 0)
             self.assertTrue(win.chk_trim_vacuum.isEnabled())
 
-            # Trim Vacuum toggle works on loaded structure without crashing & syncs sandbox restore
+            # Trim Vacuum toggle works on loaded structure without crashing & supports Undo restore
             win.chk_trim_vacuum.setChecked(True)
             self.app.processEvents()
             self.assertEqual(win._crop_z_mode, "auto")
-            sb_state = win._sandbox_widget_state()
             win.chk_trim_vacuum.setChecked(False)
             self.app.processEvents()
             self.assertEqual(win._crop_z_mode, "none")
-            win._restore_sandbox_widget_state(sb_state)
+            win.undo()
             self.app.processEvents()
             self.assertTrue(win.chk_trim_vacuum.isChecked())
 

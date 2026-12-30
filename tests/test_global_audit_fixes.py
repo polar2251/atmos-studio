@@ -216,61 +216,6 @@ class TestGlobalAuditCoreFixes(unittest.TestCase):
         )
         self.assertIn("Δr 0.400 Å", txt)
 
-    def test_06_agent_client_rejects_untrusted_run_cli_raw_and_dangerous_flags(self) -> None:
-        from atmos_studio.core.agent_client import parse_ai_response, validate_ai_actions_payload
-
-        bad_json = json.dumps(
-            {"reply": "hi", "actions": [{"action": "run_cli_raw", "argv": ["install-desktop"]}]}
-        )
-        _reply, acts = parse_ai_response(bad_json)
-        self.assertEqual(acts, [])
-
-        for bad_argv in (
-            ["convert", "a.xyz", "-o", "b.json"],
-            ["gui", "a.xyz"],
-            ["install-mcp"],
-            ["render", "a.xyz", "--blender", "evil.exe"],
-            ["render", "a.xyz", "--blender=evil.exe"],
-            ["render", "a.xyz", "--blend=evil.exe"],
-            ["render", "a.xyz", "--bl", "evil.exe"],
-            ["render", "a.xyz", "--python=evil.py"],
-            ["render", "a.xyz", "--py=evil.py"],
-        ):
-            with self.assertRaises(ValueError):
-                validate_ai_actions_payload([{"action": "run_cli_raw", "argv": bad_argv}])
-
-        # atmos convert must translate to [] instead of discarding sibling valid actions
-        mixed = json.dumps(
-            {
-                "reply": "ok",
-                "cli": ["atmos convert a.vasp -o b.json"],
-                "actions": [{"action": "set_display", "show_cell": False}],
-            }
-        )
-        _r, mixed_acts = parse_ai_response(mixed)
-        self.assertEqual(mixed_acts, [{"action": "set_display", "show_cell": False}])
-
-        ok = validate_ai_actions_payload([{"action": "run_cli_raw", "argv": ["validate", "--strict", "s.json"]}])
-        self.assertEqual(ok[0]["argv"], ["validate", "--strict", "s.json"])
-
-    def test_07_agent_log_and_client_redact_api_keys(self) -> None:
-        from atmos_studio.core.agent_client import _redact_err
-        from atmos_studio.core.agent_log import append_agent_log, read_recent_agent_logs
-
-        fake_sk = "sk" + "-" + "1234567890" + "abcdefghijklmnop"
-        fake_ai = "AIza" + "SyDummyToken" + "1234567890abcdef"
-        self.assertNotIn(fake_sk, _redact_err(f"err {fake_sk}"))
-        self.assertNotIn(fake_ai, _redact_err(f"err {fake_ai}"))
-
-        with tempfile.TemporaryDirectory() as td:
-            append_agent_log("turn", {"error": f"bad {fake_sk}", "nested": [f"k={fake_ai}"]}, log_dir=Path(td))
-            recs = read_recent_agent_logs(5, log_dir=Path(td))
-            self.assertEqual(len(recs), 1)
-            dump = json.dumps(recs[0])
-            self.assertNotIn(fake_sk, dump)
-            self.assertNotIn(fake_ai, dump)
-            self.assertIn("[REDACTED_KEY]", dump)
-
     def test_08_packer_strict_density_none_scalars_and_next_uid(self) -> None:
         from atmos_studio.core.packer import pack_into_structure, pack_new_box
 
@@ -321,14 +266,11 @@ class TestGlobalAuditCoreFixes(unittest.TestCase):
 
     def test_10_mcp_schema_has_boundary_and_core_exports_slab_builder(self) -> None:
         from atmos_studio import core
-        from atmos_studio.core.agent_client import translate_cli_to_actions
         from atmos_studio.mcp_server import MCP_TOOLS
 
         inspect_tool = next(t for t in MCP_TOOLS if t["name"] == "atmos_inspect")
         self.assertIn("boundary", inspect_tool["inputSchema"]["properties"])
         self.assertIn("build_element_slab", core.__all__)
-        acts = translate_cli_to_actions("atmos render x.vasp --unwrap")
-        self.assertTrue(any(a.get("unwrap") is True for a in acts))
 
     def test_11_document_remove_layer_items_refreshes_dirty_flag(self) -> None:
         from atmos_studio.core.document import Document
@@ -368,21 +310,6 @@ class TestGlobalAuditNeighborAndLaunchFixes(unittest.TestCase):
             if any(float(np.linalg.norm(pos[i] - pos[s])) <= 2.0 + 1e-6 for s in seeds)
         }
         self.assertEqual(got, ref)
-
-    def test_windows_launch_provider_login_avoids_cmd_exe(self) -> None:
-        from atmos_studio.core import agent_client
-
-        prov = SimpleNamespace(installed=True, login_cmd=["mycli", "auth", "login & echo pwned"])
-        with mock.patch.object(agent_client.sys, "platform", "win32"), mock.patch.object(
-            agent_client.subprocess, "Popen"
-        ) as m_popen:
-            self.assertTrue(agent_client.launch_provider_login(prov))  # type: ignore[arg-type]
-            args = m_popen.call_args.args[0]
-            env = m_popen.call_args.kwargs["env"]
-            self.assertEqual(args[0], "powershell.exe")
-            self.assertNotIn("cmd.exe", " ".join(args).lower())
-            self.assertEqual(env["ATMOS_LOGIN_EXE"], "mycli")
-            self.assertEqual(json.loads(env["ATMOS_LOGIN_ARGS"]), ["auth", "login & echo pwned"])
 
     def test_polyhedra_kdtree_matches_chunked_fallback_triclinic_unwrapped(self) -> None:
         import builtins

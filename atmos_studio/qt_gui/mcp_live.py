@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QWidget,
 )
 
@@ -60,6 +61,8 @@ class McpLiveBar(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("McpLiveBar")
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._ui_scale = 1.0
         self._state = "live"
         self._review_summary = ""
@@ -120,7 +123,7 @@ class McpLiveBar(QFrame):
         self.entry_mcp_note.setObjectName("McpLiveNote")
         self.entry_mcp_note.setPlaceholderText("Steer AI (+ @sel)...")
         self.entry_mcp_note.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.entry_mcp_note.setMinimumWidth(150)
+        self.entry_mcp_note.setMinimumWidth(64)
         self.entry_mcp_note.setMaximumWidth(260)
         self.entry_mcp_note.returnPressed.connect(self._emit_note)
 
