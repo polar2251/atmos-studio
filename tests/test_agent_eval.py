@@ -76,6 +76,28 @@ class TestAgentEvalOffline(unittest.TestCase):
         self.assertFalse(gb_omit["passed"])
         self.assertFalse(gb_omit["checks"]["atom_style_ball_stick_explicit"])
 
+        # Percentage --slice-depth 50 must pass slice_z_half (same CLI semantics as 0.5)
+        gb_pct = grade_track_b(
+            {"cli": "atmos render x.cif --slice z --slice-depth 50 -o o.png"},
+            ["slice_z_half"],
+        )
+        self.assertTrue(gb_pct["passed"], f"Expected --slice-depth 50 to pass: {gb_pct}")
+
+        # 3-atom angle --measure 12,100,101 must NOT satisfy 2-atom Pt-C distance check
+        gb_angle = grade_track_b(
+            {"cli": "atmos render x.vasp --measure 12,100,101 -o o.png"},
+            ["has_measure_pt_c"],
+            meta={"c_idx": 100, "o_idx": 101, "pt_indices": list(range(100))},
+        )
+        self.assertFalse(gb_angle["passed"], f"3-atom angle must not pass distance check: {gb_angle}")
+
+        # --isosurface none must NOT satisfy has_isosurface
+        gb_iso_none = grade_track_b(
+            {"cli": "atmos render x.cube --isosurface none -o o.png"},
+            ["has_isosurface"],
+        )
+        self.assertFalse(gb_iso_none["passed"], f"--isosurface none must fail: {gb_iso_none}")
+
         self.assertEqual(_extract_json_object('Sure!\n```json\n{"status":"ok","defects":[]}\n```')["status"], "ok")
         self.assertIsNone(_extract_json_object("not json at all"))
 

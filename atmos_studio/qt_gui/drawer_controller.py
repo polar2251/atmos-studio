@@ -21,7 +21,7 @@ from atmos_studio.core.document import (
     delimited_text,
     probe_annotation_spec,
 )
-from atmos_studio.qt_gui.data_drawer import ATOMS_TAB, FRAMES_TAB, PLOT_TAB, PROBES_TAB, DataDrawer, DrawerTableView
+from atmos_studio.qt_gui.data_drawer import ATOMS_TAB, FRAMES_TAB, PROBES_TAB, DataDrawer, DrawerTableView
 
 PROBE_ID_KEY = "probe_id"
 
@@ -49,15 +49,37 @@ class DataDrawerControllerMixin:
         drawer.probe_delete_requested.connect(self._on_drawer_probe_delete)
         drawer.probes_clear_requested.connect(self._on_drawer_probes_clear)
         drawer.probe_activated.connect(self._on_drawer_probe_activated)
-        drawer.probe_value_edited.connect(self.edit_probe_value)
-        drawer.plot_atoms_brushed.connect(self._on_plot_atoms_brushed)
-        drawer.plot_export_requested.connect(self._export_drawer_plot)
-        drawer.plot_popout_requested.connect(lambda: self.open_plot_in_window())
         drawer.frame_activated.connect(self._on_drawer_frame_activated)
-        drawer.neb_plot_requested.connect(lambda: self.run_neb_analysis())
         drawer.expanded_changed.connect(self._on_data_drawer_expanded_changed)
         drawer.hide()
         return drawer
+
+    def _on_drawer_frame_activated(self, frame_idx: int) -> None:
+        frames = getattr(self, "_trajectory_frames", None) or []
+        idx = int(frame_idx)
+        if 0 <= idx < len(frames):
+            if hasattr(self, "slider_frame"):
+                self.slider_frame.setValue(idx)
+            elif hasattr(self, "_set_trajectory_frame"):
+                self._set_trajectory_frame(idx)
+
+    def _refresh_drawer_frames(self) -> None:
+        """Populate the DataDrawer Frames table from ``self._trajectory_frames``."""
+        drawer = getattr(self, "data_drawer", None)
+        if drawer is None or not hasattr(drawer, "set_frame_summaries"):
+            return
+        frames = getattr(self, "_trajectory_frames", None)
+        if not frames:
+            drawer.set_frame_summaries([], current_index=0)
+            return
+        if hasattr(frames, "all_frame_summaries"):
+            summaries = frames.all_frame_summaries()
+        else:
+            from atmos_studio.core.frame_store import summarize_frame
+
+            summaries = [summarize_frame(fr, idx) for idx, fr in enumerate(frames)]
+        cur_idx = int(getattr(self, "_trajectory_index", 0))
+        drawer.set_frame_summaries(summaries, current_index=cur_idx)
 
     def _data_drawer_available(self) -> bool:
         return (
@@ -144,8 +166,6 @@ class DataDrawerControllerMixin:
         if hasattr(self, "_sync_editing_state"):
             # Selection/structure changed: move gizmo, fixed markers, context card, dirty dot
             self._sync_editing_state()
-        if hasattr(self, "_sync_analysis_module_state"):
-            self._sync_analysis_module_state()
 
     def _apply_drawer_selection(self, atoms: list[int]) -> None:
         n = len(self._structure_cache.get("symbols", [])) if self._structure_cache is not None else 0

@@ -31,9 +31,7 @@ import numpy as np
 from PIL import Image
 
 from atmos_studio.convert import export_structure_file, read_structure_frames
-from atmos_studio.core import agent_context as ac
 from atmos_studio.core.edit_journal import EditOp, apply_edit_op
-from atmos_studio.core.molecular_builder import BUILDER_ACTIONS
 from atmos_studio.core.patch import atomic_write_json
 from atmos_studio.core.project import (
     AtomKeyMap,
@@ -410,8 +408,6 @@ class TestS5LosslessProjectAndPatch(unittest.TestCase):
                 if hasattr(win, "chk_z_depth_fade"):
                     win.chk_z_depth_fade.setChecked(True)
                 win._inline_atom_alphas[0] = 0.35
-                if hasattr(win, "_layer_workspace") and win._layer_workspace.layers:
-                    win._layer_workspace.rename_layer(0, "Custom Layer One")
                 app.processEvents()
 
                 saved = win.save_project_file(proj_path)
@@ -427,7 +423,6 @@ class TestS5LosslessProjectAndPatch(unittest.TestCase):
             self.assertTrue(data["presentation"]["display"]["z_depth_fade"]["enabled"])
             self.assertTrue(data["presentation"]["display"]["cutaway"]["enabled"])
             self.assertEqual(data["presentation"]["display"]["cutaway"]["axis"], "z")
-            self.assertIn("layer_workspace", data["presentation"]["editor"])
 
             # Clear global QSettings to prove restoration comes from .atmos.json, not QSettings
             qs = _studio_qsettings()
@@ -442,7 +437,6 @@ class TestS5LosslessProjectAndPatch(unittest.TestCase):
                 self.assertTrue(win2.chk_z_depth_fade.isChecked())
                 self.assertEqual(win2.combo_slice_mode.currentText().strip().lower(), "z")
                 self.assertAlmostEqual(float(win2._inline_atom_alphas.get(0, -1.0)), 0.35, places=3)
-                self.assertEqual(win2._layer_workspace.layers[0].name, "Custom Layer One")
             finally:
                 win2.confirm_unsaved_edits = False
                 win2.close()
@@ -450,317 +444,7 @@ class TestS5LosslessProjectAndPatch(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# 2. Sandboxed claude -p + load_saved_ai_keys + Auto-Director OFF + Per-Tab Isolation
-# ---------------------------------------------------------------------------
-
-
-class TestS5AgentSecurityAndIsolation(unittest.TestCase):
-    def test_claude_cli_sandboxed_text_and_image_turns(self) -> None:
-        from atmos_studio.core import agent_client
-
-        prov = agent_client.AiProviderInfo(
-            id="claude",
-            label="Claude Code CLI",
-            executable="claude",
-            installed=True,
-            authenticated=True,
-            supports_image=True,
-            default_model="sonnet",
-        )
-        captured: list[dict] = []
-
-        def _fake_run(cmd, *, prompt, cwd=None, timeout_s=None, env=None, cancel_event=None):
-            staged_files = [p.name for p in Path(cwd).iterdir()] if cwd and Path(cwd).is_dir() else []
-            captured.append({"cmd": list(cmd), "cwd": str(cwd), "staged_files": staged_files})
-            stdout = json.dumps({"reply": "ok", "actions": [{"action": "set_display", "show_cell": False}]})
-            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
-
-        with tempfile.TemporaryDirectory(prefix="atmos_s5_claude_") as td_str:
-            td = Path(td_str)
-            repo_cwd = td / "fake_repo"
-            repo_cwd.mkdir()
-            img = td / "viewport.png"
-            Image.new("RGB", (64, 64), (100, 120, 140)).save(img)
-
-            with mock.patch.object(agent_client, "_run_cancellable_subprocess", side_effect=_fake_run):
-                # 1. Text-only turn: --no-session-persistence --tools "" and isolated temp cwd
-                reply1, acts1, err1 = agent_client.run_agent_turn(prov, "Hide cell", cwd=str(repo_cwd))
-                self.assertEqual(err1, "")
-                self.assertEqual(reply1, "ok")
-                self.assertEqual(len(acts1), 1)
-                c1 = captured[-1]
-                self.assertIn("--no-session-persistence", c1["cmd"])
-                self.assertIn("--tools", c1["cmd"])
-                tools_idx = c1["cmd"].index("--tools")
-                self.assertEqual(c1["cmd"][tools_idx + 1], "")
-                self.assertNotEqual(Path(c1["cwd"]).resolve(), repo_cwd.resolve())
-                self.assertNotEqual(Path(c1["cwd"]).resolve(), REPO_ROOT.resolve())
-
-                # 2. Image-attached turn: --no-session-persistence --tools Read and staged image in isolated cwd
-                reply2, _acts2, err2 = agent_client.run_agent_turn(
-                    prov, "Critique framing", image_path=str(img), cwd=str(repo_cwd)
-                )
-                self.assertEqual(err2, "")
-                self.assertEqual(reply2, "ok")
-                c2 = captured[-1]
-                self.assertIn("--no-session-persistence", c2["cmd"])
-                self.assertIn("--tools", c2["cmd"])
-                tools_idx2 = c2["cmd"].index("--tools")
-                self.assertEqual(c2["cmd"][tools_idx2 + 1], "Read")
-                self.assertNotEqual(Path(c2["cwd"]).resolve(), repo_cwd.resolve())
-                self.assertNotEqual(Path(c2["cwd"]).resolve(), REPO_ROOT.resolve())
-                self.assertTrue(any(fn.endswith(".png") for fn in c2["staged_files"]), c2["staged_files"])
-
-    def test_load_saved_ai_keys_sanitization_and_redaction(self) -> None:
-        from atmos_studio.core import agent_client
-
-        secret_sk = "sk-ant-" + "api03-secret1234567890abcdef"
-        secret_google = "AIza" + "SySecretKeyToken1234567890abcdef"
-        with tempfile.TemporaryDirectory(prefix="atmos_s5_keys_") as td_str, mock.patch.object(
-            Path, "home", return_value=Path(td_str)
-        ):
-            kf = Path(td_str) / ".atmos" / "ai_keys.json"
-            kf.parent.mkdir(parents=True, exist_ok=True)
-            kf.write_text(
-                json.dumps(
-                    {
-                        "  GEMINI ": f"  {secret_google}\n\x00 ",
-                        "bad_ctrl": "abc\r\ndef",
-                        "empty": "   ",
-                        "null_val": None,
-                        "non_str": 12345,
-                    }
-                ),
-                encoding="utf-8",
-            )
-            loaded = agent_client.load_saved_ai_keys()
-            # Valid keys are normalized/stripped and control chars removed or rejected
-            self.assertEqual(loaded.get("gemini"), secret_google)
-            self.assertNotIn("empty", loaded)
-            self.assertNotIn("null_val", loaded)
-            for k, v in loaded.items():
-                self.assertIsInstance(k, str)
-                self.assertIsInstance(v, str)
-                self.assertNotRegex(v, r"[\x00-\x1f\x7f]")
-
-            # Redaction scrubs keys from error strings
-            redacted = agent_client._redact_err(f"auth failed with {secret_sk} and {secret_google}")
-            self.assertNotIn(secret_sk, redacted)
-            self.assertNotIn(secret_google, redacted)
-
-    @unittest.skipUnless(HAS_PYSIDE6, "PySide6 is not installed")
-    def test_auto_director_defaults_off_and_per_tab_agent_session_isolation(self) -> None:
-        from PySide6.QtCore import QSettings
-        from PySide6.QtWidgets import QApplication
-        from atmos_studio.core.agent_client import AiProviderInfo
-        from atmos_studio.qt_gui import AtomicStudioQtWindow
-        from atmos_studio.qt_gui.state_history import _studio_qsettings
-        from atmos_studio.qt_gui.theme import apply_studio_theme
-
-        qs_dir = tempfile.TemporaryDirectory(prefix="atmos_s5_agent_qs_")
-        orig_fmt = QSettings.defaultFormat()
-        QSettings.setDefaultFormat(QSettings.Format.IniFormat)
-        QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, qs_dir.name)
-        app = QApplication.instance() or QApplication([])
-        apply_studio_theme(app)
-
-        def _cleanup_qs() -> None:
-            qs = _studio_qsettings()
-            qs.clear()
-            qs.sync()
-            QSettings.setDefaultFormat(orig_fmt)
-            qs_dir.cleanup()
-
-        self.addCleanup(_cleanup_qs)
-
-        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
-        win._preview_worker.request = lambda _p: None  # type: ignore[method-assign]
-        try:
-            # Auto-Director defaults OFF
-            self.assertFalse(win.chk_ai_auto_director.isChecked())
-
-            # Load Doc 0 (Cu) and open Doc 1 (CO/Pt111) in a second tab
-            win.open_path(str(CU_BULK))
-            self.assertTrue(
-                _process_until(
-                    app,
-                    lambda: win._structure_cache is not None
-                    and win._vp_scene is not None
-                    and win._last_loaded_structure_path == str(CU_BULK)
-                    and win._edit_base_path == str(CU_BULK),
-                )
-            )
-            doc0 = win.doc
-
-            win.open_path_in_new_tab(str(CO_PT111)) if hasattr(win, "open_path_in_new_tab") else win.new_document_tab(str(CO_PT111))
-            self.assertTrue(
-                _process_until(
-                    app,
-                    lambda: len(win.open_documents) == 2
-                    and win.doc is not doc0
-                    and win._structure_cache is not None
-                    and win._last_loaded_structure_path == str(CO_PT111)
-                    and win._edit_base_path == str(CO_PT111),
-                )
-            )
-            doc1 = win.doc
-
-            # Switch back to Tab 0 (index 0) and launch an async agent turn held on a gate
-            win.switch_document(0)
-            self.assertTrue(_process_until(app, lambda: win.doc is doc0))
-
-            fake_prov = AiProviderInfo(
-                id="gemini",
-                label="Google Gemini",
-                executable=None,
-                installed=True,
-                authenticated=True,
-                auth_detail="Mock Ready",
-                supports_image=True,
-                available_models=["gemini-2.5-flash"],
-                default_model="gemini-2.5-flash",
-            )
-            win._ai_providers = [fake_prov]
-            win.combo_ai_provider.blockSignals(True)
-            win.combo_ai_provider.clear()
-            win.combo_ai_provider.addItem("Google Gemini · Ready", "gemini")
-            win.combo_ai_provider.setCurrentIndex(0)
-            win.combo_ai_provider.blockSignals(False)
-            win._on_ai_provider_changed()
-
-            gate = threading.Event()
-
-            def _held_turn(_prov, _prompt, **_kw):
-                gate.wait(timeout=8.0)
-                return (
-                    "Tab 0 reply only.",
-                    [{"action": "set_display", "backdrop": "White", "show_cell": False}],
-                    "",
-                )
-
-            with (
-                mock.patch("atmos_studio.qt_gui.window.run_agent_turn", side_effect=_held_turn, create=True),
-                mock.patch("atmos_studio.qt_gui.agent_controller.run_agent_turn", side_effect=_held_turn),
-            ):
-                win.chk_ai_split_compare.setChecked(False)
-                win.send_ai_message("Switch backdrop to White")
-                self.assertTrue(win._ai_busy)
-
-                # Mid-flight switch to Tab 1
-                win.switch_document(1)
-                self.assertTrue(_process_until(app, lambda: win.doc is doc1))
-                tab1_backdrop_before = win.combo_backdrop.currentText()
-                tab1_chat_before = win.ai_chat_box.toPlainText()
-
-                gate.set()
-                self.assertTrue(
-                    _process_until(
-                        app,
-                        lambda: not win._ai_busy and not win.open_documents[0].agent_state.ai_busy,
-                        timeout_s=6.0,
-                    )
-                )
-                app.processEvents()
-
-                # Tab 1 must NOT be mutated by Tab 0's async completion
-                self.assertIs(win.doc, doc1)
-                self.assertEqual(win.combo_backdrop.currentText(), tab1_backdrop_before)
-                self.assertTrue(win.chk_show_cell.isChecked())
-                self.assertEqual(win.ai_chat_box.toPlainText(), tab1_chat_before)
-                self.assertNotIn("Tab 0 reply only.", win.ai_chat_box.toPlainText())
-
-                # Switching back to Tab 0 shows Tab 0's preserved session chat/state
-                win.switch_document(0)
-                self.assertTrue(_process_until(app, lambda: win.doc is doc0))
-                self.assertIn("Tab 0 reply only.", win.ai_chat_box.toPlainText())
-
-            # Concurrent 2-tab switch-back: Tab 0 seq=1 -> Tab 1 seq=2 -> switch back to Tab 0 -> both resolve cleanly
-            gate0 = threading.Event()
-            gate1 = threading.Event()
-
-            def _concurrent_turn(_prov, prompt, **_kw):
-                if "JOB_TAB0" in prompt:
-                    gate0.wait(timeout=8.0)
-                    return ("Reply JOB_TAB0", [{"action": "set_display", "show_axes": False}], "")
-                gate1.wait(timeout=8.0)
-                return ("Reply JOB_TAB1", [{"action": "set_display", "show_cell": False}], "")
-
-            with (
-                mock.patch("atmos_studio.qt_gui.window.run_agent_turn", side_effect=_concurrent_turn, create=True),
-                mock.patch("atmos_studio.qt_gui.agent_controller.run_agent_turn", side_effect=_concurrent_turn),
-            ):
-                win.switch_document(0)
-                self.assertTrue(_process_until(app, lambda: win.doc is doc0))
-                win.send_ai_message("JOB_TAB0 hide axes")
-                self.assertTrue(win._ai_busy)
-
-                win.switch_document(1)
-                self.assertTrue(_process_until(app, lambda: win.doc is doc1))
-                win.send_ai_message("JOB_TAB1 hide cell")
-                self.assertTrue(win._ai_busy)
-
-                win.switch_document(0)
-                self.assertTrue(_process_until(app, lambda: win.doc is doc0))
-                gate0.set()
-                self.assertTrue(_process_until(app, lambda: (not win._ai_busy) and win.btn_ai_send.isEnabled(), timeout_s=6.0))
-                self.assertIn("Reply JOB_TAB0", win.ai_chat_box.toPlainText())
-                self.assertFalse(win.chk_show_axes.isChecked())
-
-                gate1.set()
-                self.assertTrue(
-                    _process_until(app, lambda: not win.open_documents[1].agent_state.ai_busy, timeout_s=6.0)
-                )
-                app.processEvents()
-                # Tab 0 must not receive Tab 1's completion
-                self.assertNotIn("Reply JOB_TAB1", win.ai_chat_box.toPlainText())
-                self.assertTrue(win.chk_show_cell.isChecked())
-
-                win.switch_document(1)
-                self.assertTrue(_process_until(app, lambda: win.doc is doc1))
-                self.assertTrue(_process_until(app, lambda: "Reply JOB_TAB1" in win.ai_chat_box.toPlainText(), timeout_s=4.0))
-
-            # Opening a new path mid-flight rotates session token and resets _ai_busy
-            gate_rot = threading.Event()
-
-            def _rot_turn(_prov, _prompt, **_kw):
-                gate_rot.wait(timeout=8.0)
-                return ("Stale open_path reply", [{"action": "set_display", "backdrop": "White"}], "")
-
-            with (
-                mock.patch("atmos_studio.qt_gui.window.run_agent_turn", side_effect=_rot_turn, create=True),
-                mock.patch("atmos_studio.qt_gui.agent_controller.run_agent_turn", side_effect=_rot_turn),
-            ):
-                win.switch_document(0)
-                self.assertTrue(_process_until(app, lambda: win.doc is doc0))
-                win.send_ai_message("Rotate token test")
-                self.assertTrue(win._ai_busy)
-                win.open_path(str(CO_PT111))
-                self.assertTrue(
-                    _process_until(
-                        app,
-                        lambda: win._structure_cache is not None
-                        and win._last_loaded_structure_path == str(CO_PT111)
-                        and not win._ai_busy,
-                        timeout_s=6.0,
-                    )
-                )
-                self.assertTrue(win.btn_ai_send.isEnabled())
-                backdrop_after_open = win.combo_backdrop.currentText()
-                gate_rot.set()
-                self.assertTrue(
-                    _process_until(app, lambda: not getattr(win, "_ai_job_bindings", None), timeout_s=4.0)
-                )
-                app.processEvents()
-                self.assertEqual(win.combo_backdrop.currentText(), backdrop_after_open)
-                self.assertNotIn("Stale open_path reply", win.ai_chat_box.toPlainText())
-        finally:
-            win.confirm_unsaved_edits = False
-            win.close()
-            app.processEvents()
-
-
-# ---------------------------------------------------------------------------
-# 3. S1: Per-Axis Selective Dynamics T/F + Z-band + Triclinic Relax + 3D Badges
+# 2. S1: Per-Axis Selective Dynamics T/F + Z-band + Triclinic Relax + 3D Badges
 # ---------------------------------------------------------------------------
 
 
@@ -971,24 +655,6 @@ class TestS5McpAndBridgeParity(unittest.TestCase):
             self.assertTrue(an_res.get("ok", True))
             self.assertTrue(any(k in an_res for k in ("cn", "summary", "histogram", "diagnostics")))
 
-    def test_agent_context_exposes_all_builder_actions_and_l1_l2_state(self) -> None:
-        for action in BUILDER_ACTIONS:
-            self.assertIn(action, ac.STUDIO_AGENT_STATIC_PREFIX)
-        self.assertIn("cap_hydrogens", ac.STUDIO_AGENT_STATIC_PREFIX)
-
-        scene = {
-            "loaded": True,
-            "atom_count": 6,
-            "element_counts": {"Pt": 4, "C": 1, "O": 1},
-            "edit_journal": [{"id": "op_1", "kind": "set_fixed_atoms", "params": {"uids": [0], "fixed": True}}],
-            "pipeline": [{"id": "s1", "kind": "compute", "params": {"name": "h", "expr": "z"}}],
-            "layers": [{"id": "layer_1", "name": "Layer 1", "enabled": True}],
-        }
-        compact = ac.compact_scene_state(scene)
-        self.assertIn("edit_journal", compact)
-        self.assertIn("pipeline", compact)
-        self.assertIn("layers", compact)
-
     def test_warm_cycles_reuse_in_mcp_atmos_render(self) -> None:
         from atmos_studio import mcp_server
 
@@ -1095,12 +761,6 @@ class TestS5McpAndBridgeParity(unittest.TestCase):
     def test_propose_edits_documented_builder_actions_a_m4(self) -> None:
         from atmos_studio.core.edit_proposal import propose_edits
 
-        for syntax in (
-            "place_fragment{fragment,position}",
-            "set_distance|set_angle|set_dihedral{indices,target}",
-        ):
-            self.assertIn(syntax, ac.STUDIO_AGENT_STATIC_PREFIX)
-
         # Acyclic 4-atom chain H-O-O-H so distance, angle, and dihedral are all well-defined
         h2o2 = {
             "symbols": ["H", "O", "O", "H"],
@@ -1200,178 +860,9 @@ class TestS5McpAndBridgeParity(unittest.TestCase):
                 win.close()
                 app.processEvents()
 
-    @unittest.skipUnless(HAS_PYSIDE6, "PySide6 is not installed")
-    def test_standardize_in_place_clears_stale_scalars_vectors_and_origin_b_m1(self) -> None:
-        from PySide6.QtCore import QSettings
-        from PySide6.QtWidgets import QApplication
-        from atmos_studio.qt_gui import AtomicStudioQtWindow
-        from atmos_studio.qt_gui.state_history import _studio_qsettings
-        from atmos_studio.qt_gui.theme import apply_studio_theme
-
-        qs_dir = tempfile.TemporaryDirectory(prefix="atmos_s5_bm1_qs_")
-        orig_fmt = QSettings.defaultFormat()
-        QSettings.setDefaultFormat(QSettings.Format.IniFormat)
-        QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, qs_dir.name)
-        app = QApplication.instance() or QApplication([])
-        apply_studio_theme(app)
-
-        def _cleanup_qs() -> None:
-            qs = _studio_qsettings()
-            qs.clear()
-            qs.sync()
-            QSettings.setDefaultFormat(orig_fmt)
-            qs_dir.cleanup()
-
-        self.addCleanup(_cleanup_qs)
-
-        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
-        win._preview_worker.request = lambda _p: None  # type: ignore[method-assign]
-        try:
-            win.open_path(str(CU_BULK))
-            self.assertTrue(_process_until(app, lambda: win._structure_cache is not None and win._vp_scene is not None))
-            n_cu = len(win.doc.unit_structure["symbols"])
-            base = dict(win.doc.base_unit_structure)
-            base["scalars"] = {"charge": [0.25 * (i + 1) for i in range(n_cu)]}
-            base["vectors"] = {"forces": [[0.1, -0.2, 0.3] for _ in range(n_cu)]}
-            base["origin"] = [1.5, -2.0, 0.5]
-            win.doc.set_base_unit_structure(base)
-            win.doc.set_structure(base)
-            win._structure_cache = dict(base)
-            app.processEvents()
-
-            ok = win.standardize_in_place(True)
-            self.assertTrue(ok)
-            self.assertTrue(_process_until(app, lambda: win._structure_cache is not None and len(win.doc.unit_structure["symbols"]) == 1))
-
-            unit_after = win.doc.unit_structure
-            self.assertNotIn("charge", unit_after.get("scalars") or {})
-            self.assertNotIn("forces", unit_after.get("vectors") or {})
-            self.assertNotIn("forces", unit_after)
-            origin_after = unit_after.get("origin")
-            if origin_after is not None:
-                np.testing.assert_allclose(origin_after, [0.0, 0.0, 0.0], atol=1e-9)
-
-            cache_after = win._structure_cache
-            self.assertNotIn("charge", (cache_after or {}).get("scalars") or {})
-            self.assertNotIn("forces", (cache_after or {}).get("vectors") or {})
-            self.assertNotIn("forces", cache_after or {})
-        finally:
-            win.confirm_unsaved_edits = False
-            win.close()
-            app.processEvents()
-
 
 # ---------------------------------------------------------------------------
-# 5. UX-3: Coupled 2D Plot <-> 3D Trajectory Playhead (< 0.5 ms, click-to-jump)
-# ---------------------------------------------------------------------------
-
-
-@unittest.skipUnless(HAS_PYSIDE6, "PySide6 is not installed")
-class TestS5PlayheadSync(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        from PySide6.QtCore import QSettings
-        from PySide6.QtWidgets import QApplication
-        from atmos_studio.qt_gui.theme import apply_studio_theme
-
-        cls._qs_tmp = tempfile.TemporaryDirectory(prefix="atmos_s5_ux3_qs_")
-        cls._orig_fmt = QSettings.defaultFormat()
-        QSettings.setDefaultFormat(QSettings.Format.IniFormat)
-        QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, cls._qs_tmp.name)
-        cls.app = QApplication.instance() or QApplication([])
-        apply_studio_theme(cls.app)
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        from PySide6.QtCore import QSettings
-        from atmos_studio.qt_gui.state_history import _studio_qsettings
-
-        qs = _studio_qsettings()
-        qs.clear()
-        qs.sync()
-        QSettings.setDefaultFormat(cls._orig_fmt)
-        cls._qs_tmp.cleanup()
-
-    def test_playhead_cursor_sync_latency_and_click_to_jump(self) -> None:
-        from PySide6.QtCore import QPointF, Qt
-        from PySide6.QtTest import QTest
-        from PySide6.QtWidgets import QApplication
-        from atmos_studio.qt_gui import AtomicStudioQtWindow
-        from atmos_studio.qt_gui.plot_widget import PlotSeries, PlotSpec, ScientificPlotWidget
-
-        plot = ScientificPlotWidget()
-        plot.resize(520, 260)
-        spec = PlotSpec(
-            kind="line",
-            title="NEB Energy Profile",
-            x_label="Frame",
-            y_label="ΔE (eV)",
-            series=(
-                PlotSeries(
-                    label="MEP",
-                    x=np.arange(5, dtype=np.float64),
-                    y=np.array([0.0, 0.35, 0.82, 0.41, 0.05], dtype=np.float64),
-                    markers=True,
-                    frame_indices=(0, 1, 2, 3, 4),
-                ),
-            ),
-        )
-        plot.set_plot(spec)
-        plot.show()
-        self.app.processEvents()
-
-        # Verify playhead API updates < 0.5 ms per step across cached paint
-        setter = getattr(plot, "set_playhead_frame", None) or getattr(plot, "set_active_frame", None)
-        self.assertIsNotNone(setter, "ScientificPlotWidget must expose set_playhead_frame / set_active_frame")
-        t0 = time.perf_counter()
-        for f_idx in list(range(5)) * 4:
-            setter(f_idx)
-        per_call_ms = ((time.perf_counter() - t0) * 1000.0) / 20.0
-        self.assertLess(per_call_ms, 0.5, f"Playhead sync took {per_call_ms:.3f} ms (>= 0.5 ms)")
-        plot.repaint()
-        self.app.processEvents()
-
-        # Verify 1.5 px cursor paints visibly into backing pixmap / widget
-        setter(2)
-        plot.repaint()
-        self.app.processEvents()
-        img_frame2 = plot.grab().toImage()
-        setter(4)
-        plot.repaint()
-        self.app.processEvents()
-        img_frame4 = plot.grab().toImage()
-        self.assertNotEqual(img_frame2.constBits().tobytes(), img_frame4.constBits().tobytes())
-
-        # Click-to-jump emits frame_clicked and updates active trajectory frame in AtomicStudioQtWindow
-        clicked_frames: list[int] = []
-        plot.frame_clicked.connect(clicked_frames.append)
-        px3 = int(round(plot._map_x(3.0)))
-        py3 = int(round(plot._map_y(0.41)))
-        QTest.mouseClick(plot, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPointF(px3, py3).toPoint())
-        self.app.processEvents()
-        self.assertIn(3, clicked_frames)
-        plot.close()
-
-        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
-        win._preview_worker.request = lambda _p: None  # type: ignore[method-assign]
-        try:
-            win.open_path(str(NEB_5))
-            self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and len(win._frames) == 5))
-            win.slider_frame.setValue(3)
-            self.app.processEvents()
-            drawer_plot = win.data_drawer.plot_widget
-            drawer_plot.set_plot(spec)
-            drawer_plot.frame_clicked.emit(1)
-            self.app.processEvents()
-            self.assertEqual(win.slider_frame.value(), 1)
-        finally:
-            win.confirm_unsaved_edits = False
-            win.close()
-            QApplication.processEvents()
-
-
-# ---------------------------------------------------------------------------
-# 6. A2: Streaming Trajectory & 360-deg Turntable Exporter
+# 5. A2: Streaming Trajectory & 360-deg Turntable Exporter
 # ---------------------------------------------------------------------------
 
 

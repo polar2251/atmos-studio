@@ -206,10 +206,8 @@ class TestGuiFrameStoreAndScrubThrottling(unittest.TestCase):
                 self.assertLess(worker_load_ms, 150.0, f"GUI FrameStore worker load took {worker_load_ms:.2f} ms (limit 150 ms)")
                 self.assertLess(gui_total_ms, 1500.0, f"GUI full trajectory open took {gui_total_ms:.2f} ms")
 
-                # Analysis summary sync + tab stash/restore must keep FrameStore lazy (no full-trajectory parse)
-                win._sync_analysis_module_state(force_summaries=True)
+                # Tab stash/restore must keep FrameStore lazy (no full-trajectory parse)
                 self.assertLessEqual(store.cache_len, 2)
-                self.assertEqual(len(win._analysis_summaries_cache[1]), 150)
 
                 other_xyz = Path(td) / "tab2.xyz"
                 other_xyz.write_text("1\n\nCu 0.0 0.0 0.0\n", encoding="utf-8")
@@ -284,52 +282,6 @@ class TestGuiFrameStoreAndScrubThrottling(unittest.TestCase):
             finally:
                 win.close()
                 self.app.processEvents()
-
-    def test_release_relax_worker_busy_refusal_and_idle_success(self) -> None:
-        from atmos_studio.qt_gui.window import AtomicStudioQtWindow
-
-        win = AtomicStudioQtWindow(
-            prompt_missing_blender=False,
-            enable_welcome_cycles=False,
-        )
-        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
-        try:
-            self.assertFalse(win.release_relax_worker())
-            if win.btn_release_worker is not None:
-                self.assertTrue(win.btn_release_worker.isHidden())
-
-            release_calls = 0
-
-            class _FakeDaemon:
-                def is_alive(self) -> bool:
-                    return True
-
-                def release(self) -> bool:
-                    nonlocal release_calls
-                    release_calls += 1
-                    return True
-
-                def shutdown(self) -> None:
-                    return None
-
-            win._relax_daemon = _FakeDaemon()  # type: ignore[assignment]
-            win._mol_task = {"seq": 1, "task": "relax"}
-            win._sync_release_worker_btn()
-            if win.btn_release_worker is not None:
-                self.assertTrue(win.btn_release_worker.isHidden())
-            self.assertFalse(win.release_relax_worker())
-            self.assertEqual(release_calls, 0)
-
-            win._mol_task = None
-            win._sync_release_worker_btn()
-            if win.btn_release_worker is not None:
-                self.assertFalse(win.btn_release_worker.isHidden())
-            self.assertTrue(win.release_relax_worker())
-            self.assertEqual(release_calls, 1)
-        finally:
-            win._relax_daemon = None
-            win.close()
-            self.app.processEvents()
 
 
 class TestWarmRelaxDaemonAndScanStreaming(unittest.TestCase):

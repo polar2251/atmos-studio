@@ -80,89 +80,6 @@ class TestCarbonCouncilS4CoreContracts(unittest.TestCase):
             if key != "studio":
                 self.assertEqual(validated["material"]["finish"], key)
 
-    @unittest.skipUnless(HAS_PYSIDE6, "PySide6 is not installed")
-    def test_tool_catalog_12_cards_aliases_and_overflow_preservation(self) -> None:
-        from atmos_studio.qt_gui.layer_workspace import (
-            LEGACY_TOOL_KEY_ALIASES,
-            MAX_LAYER_TABS,
-            TOOL_BY_KEY,
-            TOOL_CATALOG,
-            LayerWorkspaceState,
-            resolve_feature_tool,
-            resolve_tool_key,
-        )
-
-        self.assertEqual(MAX_LAYER_TABS, 4)
-        self.assertEqual(len(TOOL_CATALOG), 12)
-        expected_12 = {
-            "slab_builder",
-            "mol_solvent_builder",
-            "relax_pes",
-            "cell_constraints",
-            "crystallography",
-            "topology_bonds",
-            "volumetric",
-            "analysis_plots",
-            "color_vectors",
-            "focus_cutaway",
-            "annotations_findings",
-            "studio_render",
-        }
-        self.assertEqual(set(TOOL_BY_KEY), expected_12)
-
-        # Zero third-party brand names in TOOL_CATALOG
-        for spec in TOOL_CATALOG:
-            blob = f"{spec.key} {spec.title} {spec.summary} {spec.category}".lower()
-            for forbidden in ("vesta", "ovito", "avogadro"):
-                self.assertNotIn(forbidden, blob, f"Forbidden brand {forbidden!r} in {spec.key}")
-
-        # All 27 legacy keys resolve cleanly to one of the 12 cards
-        legacy_27 = (
-            "slab_builder",
-            "fragments",
-            "pack_box",
-            "cap_smiles",
-            "relax",
-            "pes_scan",
-            "supercell",
-            "cell_transform",
-            "constraints",
-            "coordinates",
-            "mod_compute",
-            "mod_select",
-            "mod_slice",
-            "color_by",
-            "vectors",
-            "symmetry",
-            "lattice_planes",
-            "topology_bonds",
-            "volumetric",
-            "analysis_plots",
-            "cutaway",
-            "visibility_fade",
-            "per_atom",
-            "atom_lights",
-            "annotations_findings",
-            "lighting_camera",
-            "render_export",
-        )
-        for old_key in legacy_27:
-            self.assertIn(old_key, LEGACY_TOOL_KEY_ALIASES)
-            mapped = resolve_tool_key(old_key)
-            self.assertIn(mapped, TOOL_BY_KEY, f"Legacy key {old_key!r} resolved to {mapped!r}")
-            feat_mapped = resolve_feature_tool(old_key)
-            self.assertIn(feat_mapped, TOOL_BY_KEY, f"Feature {old_key!r} resolved to {feat_mapped!r}")
-
-        # Legacy 6-layer save clamps UI tabs to 4 while recording overflow_ids
-        raw_6 = {
-            "next_seq": 7,
-            "layers": [{"id": f"layer_{i}", "name": f"Layer {i}", "tools": []} for i in range(1, 7)],
-        }
-        ws = LayerWorkspaceState.from_dict(raw_6)
-        self.assertEqual(len(ws.layers), 4)
-        self.assertEqual([l.id for l in ws.layers], ["layer_1", "layer_2", "layer_3", "layer_4"])
-        self.assertEqual(tuple(ws.overflow_ids), ("layer_5", "layer_6"))
-
 
 @unittest.skipUnless(HAS_PYSIDE6, "PySide6 is not installed")
 class TestCarbonCouncilS4UX(unittest.TestCase):
@@ -268,7 +185,7 @@ class TestCarbonCouncilS4UX(unittest.TestCase):
         finally:
             sec.deleteLater()
 
-    def test_top_mode_bar_1024_tab_focus_isolation_and_owned_agent(self) -> None:
+    def test_top_mode_bar_1024_and_tab_focus_isolation(self) -> None:
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
 
@@ -278,13 +195,9 @@ class TestCarbonCouncilS4UX(unittest.TestCase):
         self.app.processEvents()
         self._load(win)
 
-        # StudioAgentWindow owned by win
-        self.assertIs(win.agent_dock.parent(), win)
-        self.assertTrue(bool(win.agent_dock.windowFlags() & Qt.WindowType.Window))
-
-        # TopModeBar no clipping at 1024x768
+        # TopModeBar no clipping at 1024x768; slim 3-tab companion View | Edit | Render
         self.assertGreaterEqual(win.top_mode_bar.width(), win.top_mode_bar.minimumSizeHint().width() - 2)
-        self.assertEqual([lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["View", "Layer 1", "+"])
+        self.assertEqual([lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["View", "Edit", "Render"])
 
         # Tab focus isolation: viewport toggles inspector; sidebar controls/inputs keep Tab focus
         self.assertTrue(win._inspector_open)
@@ -303,55 +216,6 @@ class TestCarbonCouncilS4UX(unittest.TestCase):
             QTest.keyClick(ctrl, Qt.Key.Key_Tab)
             self.app.processEvents()
             self.assertTrue(win._inspector_open, f"Tab on {ctrl.objectName() or type(ctrl).__name__} collapsed inspector")
-
-    def test_self_contained_cards_and_legacy_6layer_execution(self) -> None:
-        win = self._window()
-        self._load(win)
-
-        # mol_solvent_builder card contains fragments + pack + cap_smiles (combo_fragment never disappears)
-        win.add_layer_tool(0, "mol_solvent_builder", expand=True)
-        win.add_layer_tool(0, "relax_pes", expand=True)
-        self.app.processEvents()
-        mol_card = win._tool_cards["mol_solvent_builder"]
-        relax_card = win._tool_cards["relax_pes"]
-        self.assertTrue(mol_card.isAncestorOf(win.mol_builder_panel.combo_fragment))
-        self.assertTrue(mol_card.isAncestorOf(win.mol_builder_panel.btn_pack_run))
-        self.assertTrue(mol_card.isAncestorOf(win.mol_builder_panel.btn_cap_h))
-        self.assertTrue(relax_card.isAncestorOf(win.mol_builder_panel.combo_backend))
-        self.assertTrue(relax_card.isAncestorOf(win.mol_builder_panel.mace_box))
-        self.assertTrue(relax_card.isAncestorOf(win.mol_builder_panel.btn_cancel))
-        self.assertTrue(relax_card.isAncestorOf(win.mol_builder_panel.btn_scan_run))
-
-        # PipelineStackPanel defaults to Stage 1 + Stage 2 all-layers display
-        self.assertTrue(win.pipeline_panel._show_all_layers)
-
-        # Legacy 6-layer project execution: layer_5 / layer_6 edits still apply even though UI caps at 4 tabs
-        while win._layer_workspace.can_add_layer():
-            win.add_layer_tab(switch=False)
-        self.assertEqual(len(win._layer_workspace.layers), 4)
-        n0 = len(win.doc.base_unit_structure["symbols"])
-        win.doc.set_edit_journal(
-            [
-                {"id": "op_l5", "kind": "add_atom", "params": {"element": "O", "position": [0.5, 0.5, 2.5]}, "layer": "layer_5"},
-                {"id": "op_l6", "kind": "add_atom", "params": {"element": "N", "position": [1.5, 1.5, 2.5]}, "layer": "layer_6"},
-            ]
-        )
-        win._sync_layer_enabled_from_doc()
-        self.app.processEvents()
-        self.assertEqual(len(win._layer_workspace.layers), 4)
-        self.assertEqual(len(win.doc.unit_structure["symbols"]), n0 + 2)
-        self.assertEqual(len(win.doc.edit_journal), 2)
-        self.assertIn("layer_5", win.lbl_status.text())
-
-        # Clean 1-layer file reload must NOT emit a stale overflow warning from QSettings
-        from atmos_studio.qt_gui.layer_workspace import LayerWorkspaceState
-        win._layer_workspace = LayerWorkspaceState()
-        win._apply_inspector_layout(persist=True)
-        win._overflow_warned = False
-        win.lbl_status.setText("")
-        self._load(win, CU_BULK)
-        self.assertEqual(tuple(getattr(win._layer_workspace, "overflow_ids", ())), ())
-        self.assertNotIn("layer_5", win.lbl_status.text())
 
     def test_four_plus_four_finishes_disclosure(self) -> None:
         from atmos_studio.finishes import GALLERY_FINISH_KEYS
@@ -389,7 +253,7 @@ class TestCarbonCouncilS4UX(unittest.TestCase):
         self.assertEqual(win.finish_gallery.primary_strip._selected_key, "studio")
         self.assertEqual(win.finish_gallery.specialty_strip._selected_key, "studio")
 
-    def test_ux1_welcome_gating_and_scratch_pills(self) -> None:
+    def test_ux1_welcome_gating_and_mcp_action(self) -> None:
         win = self._window()
         win.show()
         self.app.processEvents()
@@ -407,21 +271,10 @@ class TestCarbonCouncilS4UX(unittest.TestCase):
         ):
             self.assertFalse(ctrl.isEnabled(), f"{ctrl.objectName() or type(ctrl).__name__} should be disabled on Welcome")
 
-        # 1-click scratch pills exist on Welcome screen
+        # MCP-first Welcome action button is present and enabled
         ww = win.welcome_widget
-        self.assertEqual(set(ww.scratch_buttons), {"build_slab", "build_molecule", "solvent_box"})
-        for btn in ww.scratch_buttons.values():
-            self.assertTrue(btn.isEnabled())
-
-        # Clicking Build Slab opens Layer 1 with slab_builder ready
-        ww.btn_welcome_build_slab.click()
-        self.app.processEvents()
-        self.assertIn("slab_builder", win._layer_workspace.layers[0].tools)
-
-        # Clicking Build Molecule opens Layer 1 with mol_solvent_builder ready
-        ww.btn_welcome_build_mol.click()
-        self.app.processEvents()
-        self.assertIn("mol_solvent_builder", win._layer_workspace.layers[0].tools)
+        self.assertTrue(hasattr(ww, "btn_welcome_mcp"))
+        self.assertTrue(ww.btn_welcome_mcp.isEnabled())
 
         # Loading a structure re-enables scene-dependent controls
         self._load(win)
@@ -436,56 +289,16 @@ class TestCarbonCouncilS4UX(unittest.TestCase):
         ):
             self.assertTrue(ctrl.isEnabled(), f"{ctrl.objectName() or type(ctrl).__name__} should be enabled after load")
 
-    def test_in_place_edit_journal_builders_and_pes_scan_derived_tab(self) -> None:
+    def test_in_place_edit_journal_supercell(self) -> None:
         win = self._window()
         self._load(win, CU_BULK)
-        tabs0 = len(win.open_documents)
-        self.assertEqual(tabs0, 1)
+        self.assertEqual(len(win.open_documents), 1)
 
-        # 1. Standardize -> in-place EditJournal op on active tab (no new tab)
-        win.symmetry_panel.btn_conventional.click()
+        # Make Supercell -> in-place EditJournal make_supercell on active tab (no new tab)
+        win.build_operations_panel.btn_supercell.click()
         self.app.processEvents()
         self.assertEqual(len(win.open_documents), 1)
-        self.assertGreaterEqual(len(win.doc.edit_journal), 1)
-
-        # 2. Slab Cleave -> in-place EditJournal cleave_surface on active tab (no new tab)
-        win.build_operations_panel.btn_cleave.click()
-        self.app.processEvents()
-        self.assertEqual(len(win.open_documents), 1)
-        self.assertEqual(win.doc.edit_journal[-1].kind, "cleave_surface")
-
-        # 3. On Slab Vacuum Pack -> in-place EditJournal add_fragment on active tab (no new tab)
-        panel = win.mol_builder_panel
-        panel.ensure_library()
-        panel.set_fragment("H2O")
-        panel.combo_pack_mode.setCurrentIndex(panel.combo_pack_mode.findData("slab"))
-        panel.spin_pack_count.setValue(2)
-        with mock.patch("atmos_studio.core.packer.find_packmol_executable", return_value=None):
-            self.assertTrue(win.run_pack_solvent())
-            self.assertTrue(_process_until(self.app, lambda: not panel.busy, timeout_s=8.0))
-        self.assertEqual(len(win.open_documents), 1)
-        self.assertEqual(win.doc.edit_journal[-1].kind, "add_fragment")
-
-        # 4. 1D PES Scan -> derived multi-frame trajectory tab
-        win._selected_atoms = {0, 1}
-        win._selection_order = [0, 1]
-        win._sync_mol_builder_panel()
-        panel.set_backend("declash")
-        panel.combo_scan_mode.setCurrentIndex(panel.combo_scan_mode.findData("scan"))
-        panel.spin_scan_start.setValue(2.0)
-        panel.spin_scan_end.setValue(2.4)
-        panel.spin_scan_steps.setValue(3)
-        self.assertTrue(win.run_constrained_scan_task())
-        self.assertTrue(
-            _process_until(
-                self.app,
-                lambda: not panel.busy
-                and len(win.open_documents) == 2
-                and len(win._trajectory_frames) >= 3,
-                timeout_s=10.0,
-            )
-        )
-        self.assertGreaterEqual(len(win._trajectory_frames), 3)
+        self.assertEqual(win.doc.edit_journal[-1].kind, "make_supercell")
 
     def test_zero_third_party_brand_names_in_ui_widgets(self) -> None:
         from PySide6.QtGui import QAction

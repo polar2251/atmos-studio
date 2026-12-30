@@ -708,73 +708,6 @@ class TestConvertSchemaCliAndAddonParity(unittest.TestCase):
         with self.assertRaises(SchemaValidationError):
             validate_style_dict(bad)
 
-    def test_agent_client_translate_cli_and_validation(self) -> None:
-        from atmos_studio.core.agent_client import translate_cli_to_actions, validate_ai_actions_payload
-
-        acts = translate_cli_to_actions(
-            "atmos render --isosurface CHGCAR --isovalue 0.05 --iso-dual --iso-source spin "
-            "--iso-alpha 0.6 --iso-pos-color #2B8C9E --iso-neg-color #A63A50 --iso-style glass --iso-stride 2"
-        )
-        iso_acts = [a for a in acts if a.get("action") == "set_isosurface"]
-        self.assertEqual(len(iso_acts), 1)
-        validated = validate_ai_actions_payload(iso_acts)
-        self.assertAlmostEqual(validated[0]["isovalue"], 0.05)
-        self.assertTrue(validated[0]["dual"])
-        self.assertEqual(validated[0]["source"], "spin")
-        self.assertEqual(validated[0]["style"], "glass")
-
-        with self.assertRaises(ValueError):
-            validate_ai_actions_payload([{"action": "set_isosurface", "isovalue": 0.0}])
-        with self.assertRaises(ValueError):
-            validate_ai_actions_payload([{"action": "set_isosurface", "alpha": 1.4}])
-
-    @unittest.skipUnless(HAS_PYSIDE6, "PySide6 is not installed")
-    def test_batch_apply_ai_actions_tracks_prior_load_sample_and_examples_iso_fallback(self) -> None:
-        from PySide6.QtWidgets import QApplication
-        from atmos_studio.qt_gui import AtomicStudioQtWindow
-
-        app = QApplication.instance() or QApplication([])
-        win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
-        win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
-        try:
-            # Batch pre-validation tracks effective structure path across load_sample + resolves examples/ relative file
-            cube_rel = "dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube"
-            n_applied = win.apply_ai_actions([
-                {"action": "load_sample", "sample": "co_pt111_mlip_forces"},
-                {"action": "set_isosurface", "enabled": True, "file": cube_rel, "isovalue": 0.015, "dual": True},
-            ])
-            self.assertGreaterEqual(n_applied, 1)
-            deadline = time.monotonic() + 6.0
-            while time.monotonic() < deadline:
-                app.processEvents()
-                if (
-                    win._structure_cache is not None
-                    and not getattr(win, "_pending_ai_actions_after_inspect", None)
-                    and len(win._structure_cache.get("isosurfaces", [])) > 0
-                ):
-                    break
-                time.sleep(0.02)
-            self.assertIsNotNone(win._structure_cache)
-            self.assertTrue(win.chk_iso_enabled.isChecked())
-            self.assertGreater(len(win._structure_cache.get("isosurfaces", [])), 0)
-
-            # Also verify batch pre-validation resolves relative sibling file against prior open_path
-            extxyz_abs = str(
-                Path(__file__).resolve().parents[1]
-                / "examples"
-                / "dilab_specimens"
-                / "04_co_pt111_chgdiff"
-                / "04_co_pt111_chgdiff.cube"
-            )
-            n2 = win.apply_ai_actions([
-                {"action": "open_path", "path": extxyz_abs},
-                {"action": "set_isosurface", "enabled": True, "file": "04_co_pt111_chgdiff.cube", "isovalue": 0.015},
-            ])
-            self.assertGreaterEqual(n2, 1)
-        finally:
-            win.close()
-            app.processEvents()
-
 
 class TestDualEngineAndQtGuiIsosurfaces(unittest.TestCase):
     def test_viewport3d_render_image_ortho_and_persp_translucent(self) -> None:
@@ -881,19 +814,6 @@ class TestDualEngineAndQtGuiIsosurfaces(unittest.TestCase):
                 win.redo()
                 app.processEvents()
                 self.assertAlmostEqual(win.spin_iso_value.value(), 0.37, places=3)
-
-                # Atomic AI copilot action execution + invalid batch rollback
-                win.apply_ai_actions([{"action": "set_isosurface", "alpha": 0.33, "style": "glass"}])
-                app.processEvents()
-                self.assertEqual(win.slider_iso_alpha.value(), 33)
-                self.assertEqual(win.combo_iso_style.currentText().strip().lower(), "glass")
-
-                with self.assertRaises(ValueError):
-                    win.apply_ai_actions([
-                        {"action": "set_isosurface", "alpha": 0.90},
-                        {"action": "set_isosurface", "isovalue": 0.0},
-                    ])
-                self.assertEqual(win.slider_iso_alpha.value(), 33, "Atomic AI rollback must preserve prior alpha")
             finally:
                 win.close()
                 app.processEvents()

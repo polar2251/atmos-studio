@@ -48,7 +48,6 @@ from atmos_studio.core.document import (
 )
 from atmos_studio.core.frame_store import FrameSummary
 from atmos_studio.core.semantic_query import compute_coordination_numbers, query_atoms
-from atmos_studio.qt_gui.plot_widget import PlotSpec, ScientificPlotWidget
 from atmos_studio.qt_gui.theme import PALETTE, apply_tabular_nums
 
 _INVALID_INDEX = QModelIndex()
@@ -70,9 +69,8 @@ _QT_MAX_HEIGHT = 16777215
 
 ATOMS_TAB = "atoms"
 PROBES_TAB = "probes"
-PLOT_TAB = "plot"
 FRAMES_TAB = "frames"
-_DRAWER_TABS: tuple[str, ...] = (ATOMS_TAB, PROBES_TAB, PLOT_TAB, FRAMES_TAB)
+_DRAWER_TABS: tuple[str, ...] = (ATOMS_TAB, PROBES_TAB, FRAMES_TAB)
 
 
 def real_atom_count(structure: dict[str, Any] | None) -> int:
@@ -568,15 +566,12 @@ class ProbesTableModel(QAbstractTableModel):
         return None
 
     def value_editable(self, row: int) -> bool:
-        r = self.row_at(row)
-        return r is not None and r.kind in EDITABLE_PROBE_KINDS and r.value is not None
+        return False
 
     def flags(self, index: QModelIndex) -> Qt.ItemFlag:  # type: ignore[override]
         base = super().flags(index)
         if index.isValid() and index.column() == PROBE_COL_PIN:
             return base | Qt.ItemFlag.ItemIsUserCheckable
-        if index.isValid() and index.column() == PROBE_COL_VALUE and self.value_editable(index.row()):
-            return base | Qt.ItemFlag.ItemIsEditable
         return base
 
     def data(self, index: QModelIndex, role: int = int(Qt.ItemDataRole.DisplayRole)) -> Any:  # type: ignore[override]
@@ -620,8 +615,6 @@ class ProbesTableModel(QAbstractTableModel):
                 return "Delete probe"
             if c == PROBE_COL_PIN:
                 return "Pin as a viewport annotation"
-            if c == PROBE_COL_VALUE and self.value_editable(index.row()):
-                return f"{r.summary}\nDouble-click or Enter to set this {r.kind} (one undo step)"
             return r.summary
         return None
 
@@ -696,11 +689,15 @@ class DrawerTableView(QTableView):
             return model.delimited_text(atoms, "\t")
         if isinstance(model, ProbesTableModel):
             return model.delimited_text(rows or None, "\t")
+        if isinstance(model, FramesTableModel):
+            return model.delimited_text(rows or None, "\t")
         return ""
 
     def copy_tsv_to_clipboard(self) -> int:
         """Copy :meth:`tsv_text` to the clipboard; returns the number of data rows copied."""
         text = self.tsv_text()
+        if not text:
+            return 0
         QApplication.clipboard().setText(text)
         return max(0, text.count("\n") - 1)
 
@@ -735,6 +732,16 @@ class FramesTableModel(QAbstractTableModel):
 
     def summary_at(self, row: int) -> FrameSummary | None:
         return self._rows[row] if 0 <= row < len(self._rows) else None
+
+    def delimited_text(self, rows: Sequence[int] | None = None, sep: str = "\t") -> str:
+        """Return selected (or all) frame rows as delimited text with a header."""
+        if not self._rows:
+            return ""
+        indices = list(range(len(self._rows))) if rows is None else [int(r) for r in rows if 0 <= int(r) < len(self._rows)]
+        out_rows: list[list[str]] = []
+        for r in indices:
+            out_rows.append([str(self.data(self.index(r, c), Qt.ItemDataRole.DisplayRole) or "") for c in range(len(self._HEADERS))])
+        return delimited_text(self._HEADERS, out_rows, sep)
 
     def rowCount(self, parent: QModelIndex = _INVALID_INDEX) -> int:
         return 0 if parent.isValid() else len(self._rows)
@@ -794,12 +801,7 @@ class DataDrawer(QFrame):
     probe_delete_requested = Signal(str)
     probes_clear_requested = Signal()
     probe_activated = Signal(str)
-    probe_value_edited = Signal(str, float)  # probe id, target value (Å or degrees)
-    plot_atoms_brushed = Signal(list)  # list[int] unit indices from bar histogram brush
-    plot_export_requested = Signal(str)  # "csv" | "png" | "svg"
-    plot_popout_requested = Signal()  # open active plot in a detached resizable window
-    frame_activated = Signal(int)  # frame index from Plot click or Frames table double-click
-    neb_plot_requested = Signal()
+    frame_activated = Signal(int)  # frame index from Frames table double-click
 
     def __init__(self, document: Document, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -841,7 +843,6 @@ class DataDrawer(QFrame):
         self.body.setObjectName("DataDrawerBody")
         self.body.addWidget(self._build_atoms_page())
         self.body.addWidget(self._build_probes_page())
-        self.body.addWidget(self._build_plot_page())
         self.body.addWidget(self._build_frames_page())
         root.addWidget(self.body, 1)
         self._apply_expanded_geometry()
@@ -870,7 +871,6 @@ class DataDrawer(QFrame):
         if self.atoms_model.filter_active:
             self.atoms_model.set_filter(None)
         self._show_filter_error("")
-        self.set_plot(None, open_drawer=False)
         self._update_badge()
         self._update_bar()
         if self._expanded:
@@ -894,14 +894,12 @@ class DataDrawer(QFrame):
         lay.addWidget(self.btn_chevron)
         self.pill_atoms = _small_button("Atoms (0)", "Per-atom table", object_name="DrawerTabPill")
         self.pill_probes = _small_button("Probes (0)", "Live distance / angle / dihedral / tilt probes", object_name="DrawerTabPill")
-        self.pill_plot = _small_button("Plot", "Interactive scientific plot (RDF, CN, a-CNA, MSD, NEB, Δr)", object_name="DrawerTabPill")
-        self.pill_frames = _small_button("Frames (1)", "Trajectory frame energies, fmax, volume & NEB jump table", object_name="DrawerTabPill")
+        self.pill_frames = _small_button("Frames (1)", "Trajectory frame energies, fmax & volume jump table", object_name="DrawerTabPill")
         self._pill_group = QButtonGroup(self)
         self._pill_group.setExclusive(True)
         self._tab_pills = {
             ATOMS_TAB: self.pill_atoms,
             PROBES_TAB: self.pill_probes,
-            PLOT_TAB: self.pill_plot,
             FRAMES_TAB: self.pill_frames,
         }
         for tab, pill in self._tab_pills.items():
@@ -997,14 +995,9 @@ class DataDrawer(QFrame):
         v.addLayout(tools)
         self.probes_model = ProbesTableModel(self)
         self.probes_model.pin_toggled.connect(self.probe_pin_toggled.emit)
-        self.probes_model.value_edited.connect(self.probe_value_edited.emit)
         self.probes_view = DrawerTableView()
         self.probes_view.setModel(self.probes_model)
         self.probes_view.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        # Only the Value cell of distance / angle / dihedral rows is editable (see ProbesTableModel.flags)
-        self.probes_view.setEditTriggers(
-            QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed
-        )
         hh = self.probes_view.horizontalHeader()
         hh.setStretchLastSection(False)
         hh.setSectionResizeMode(PROBE_COL_ATOMS, QHeaderView.ResizeMode.Stretch)
@@ -1019,35 +1012,6 @@ class DataDrawer(QFrame):
         v.addWidget(self.lbl_probes_empty, 1)
         return page
 
-    def _build_plot_page(self) -> QWidget:
-        page = QWidget()
-        v = QVBoxLayout(page)
-        v.setContentsMargins(8, 4, 8, 6)
-        v.setSpacing(4)
-        tools = QHBoxLayout()
-        tools.setSpacing(6)
-        self.lbl_plot_summary = QLabel("No active plot")
-        self.lbl_plot_summary.setObjectName("DrawerHint")
-        self.lbl_plot_summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        tools.addWidget(self.lbl_plot_summary, 1)
-        self.btn_popout_plot = _small_button("↗ Window", "Open this graph in a separate resizable window")
-        self.btn_popout_plot.setEnabled(False)
-        self.btn_popout_plot.clicked.connect(lambda _c=False: self.plot_popout_requested.emit())
-        tools.addWidget(self.btn_popout_plot)
-        self.btn_export_plot_csv = _small_button("CSV", "Export plot data as CSV")
-        self.btn_export_plot_png = _small_button("PNG", "Export plot image as PNG")
-        self.btn_export_plot_svg = _small_button("SVG", "Export vector plot as SVG")
-        for btn, fmt in ((self.btn_export_plot_csv, "csv"), (self.btn_export_plot_png, "png"), (self.btn_export_plot_svg, "svg")):
-            btn.setEnabled(False)
-            btn.clicked.connect(lambda _c=False, f=fmt: self.plot_export_requested.emit(f))
-            tools.addWidget(btn)
-        v.addLayout(tools)
-        self.plot_widget = ScientificPlotWidget(page)
-        self.plot_widget.atoms_brushed.connect(self.plot_atoms_brushed.emit)
-        self.plot_widget.frame_clicked.connect(self.frame_activated.emit)
-        v.addWidget(self.plot_widget, 1)
-        return page
-
     def _build_frames_page(self) -> QWidget:
         page = QWidget()
         v = QVBoxLayout(page)
@@ -1058,10 +1022,6 @@ class DataDrawer(QFrame):
         self.lbl_frames_hint = QLabel("Double-click a frame row to jump")
         self.lbl_frames_hint.setObjectName("DrawerHint")
         tools.addWidget(self.lbl_frames_hint, 1)
-        self.btn_frames_neb = _small_button("NEB Curve", "Plot reaction coordinate & barrier from frame energies")
-        self.btn_frames_neb.setEnabled(False)
-        self.btn_frames_neb.clicked.connect(lambda _c=False: self.neb_plot_requested.emit())
-        tools.addWidget(self.btn_frames_neb)
         self.btn_export_frames = _small_button("Export CSV", "Export frame summary table as CSV")
         self.btn_export_frames.clicked.connect(lambda _c=False: self.export_requested.emit(FRAMES_TAB))
         tools.addWidget(self.btn_export_frames)
@@ -1074,22 +1034,9 @@ class DataDrawer(QFrame):
         v.addWidget(self.frames_view, 1)
         return page
 
-    def set_plot(self, spec: PlotSpec | None, *, open_drawer: bool = True) -> None:
-        """Display *spec* in the Plot tab (optionally expanding the drawer onto Plot)."""
-        self.plot_widget.set_plot(spec)
-        has_plot = spec is not None
-        self.lbl_plot_summary.setText(spec.subtitle or spec.title if spec is not None else "No active plot")
-        for btn in (self.btn_popout_plot, self.btn_export_plot_csv, self.btn_export_plot_png, self.btn_export_plot_svg):
-            btn.setEnabled(has_plot)
-        if has_plot and open_drawer:
-            self.set_tab(PLOT_TAB)
-            self.set_expanded(True)
-
     def set_frame_summaries(self, summaries: Sequence[FrameSummary], *, current_index: int = 0) -> None:
         self._frame_count = max(1, len(summaries))
         self.frames_model.set_summaries(summaries)
-        has_neb = len(summaries) >= 2 and all(s.energy is not None for s in summaries)
-        self.btn_frames_neb.setEnabled(has_neb)
         self.btn_export_frames.setEnabled(bool(summaries))
         self.set_current_frame(current_index)
         self._update_bar()

@@ -253,36 +253,8 @@ class TestVectorPipelineAndMath(unittest.TestCase):
         from atmos_studio.core import (
             DEFAULT_MAGMOM_COLOR,
             compute_vector_arrows_spec,
-            parse_ai_response,
-            translate_cli_to_actions,
-            validate_ai_actions_payload,
         )
         from atmos_studio.viewport3d import ViewportScene
-
-        # Reviewer Minor 1: fenced bash fallback catches ValueError and returns (cleaned, [])
-        cleaned_nan, acts_nan = parse_ai_response("```bash\natmos render x.cif --vectors forces --vector-scale nan\n```")
-        self.assertEqual(acts_nan, [])
-        self.assertIn("atmos render", cleaned_nan)
-        _, acts_bad_col = parse_ai_response("atmos render x.cif --vectors forces --vector-color #GGGGGG")
-        self.assertEqual(acts_bad_col, [])
-
-        # Iter4 Bug 3: validate_ai_actions_payload rejects invalid hex vector_color & extreme scale up front
-        with self.assertRaises(ValueError):
-            validate_ai_actions_payload([{"action": "set_display", "vectors": "forces", "vector_color": "#GGGGGG"}])
-        with self.assertRaises(ValueError):
-            validate_ai_actions_payload([{"action": "set_display", "vectors": "forces", "vector_scale": 1e308}])
-
-        # Iter4 Bug 5a: --crop-z non-finite values rejected in CLI translation and action validation
-        for bad_crop in (
-            "atmos gui --crop-z nan,0",
-            "atmos render x.cif --crop-z inf",
-            "atmos render x.cif --crop-z 1.0,-inf",
-            "atmos render x.cif --crop-z 1.0,2.0,3.0",
-        ):
-            with self.assertRaises(ValueError, msg=f"Expected ValueError for {bad_crop}"):
-                translate_cli_to_actions(bad_crop)
-        with self.assertRaises(ValueError):
-            validate_ai_actions_payload([{"action": "set_camera", "crop_z": "nan,0"}])
 
         # Iter4 Bug 6: explicit vector_sources bypasses substring exclusion; slice & repeat handle ndarray/lights/per-atom maps
         a_sd = Atoms("H2", positions=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], cell=[6.0, 6.0, 6.0], pbc=True)
@@ -651,24 +623,9 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
 
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_vectors_ui_roundtrip_custom_source_and_agent_cli(self) -> None:
-        from atmos_studio.core.agent_client import translate_cli_to_actions
+    def test_vectors_ui_roundtrip_custom_source_and_style_state(self) -> None:
         from atmos_studio.core.schema import validate_style_dict
         from atmos_studio.qt_gui import AtomicStudioQtWindow
-
-        acts = translate_cli_to_actions(
-            "atmos render --vectors custom --vector-source spin_z --vector-scale 1.6 "
-            "--vector-colormap cividis --vector-anchor center --vector-normalization raw "
-            "--vector-min-norm 0.05 --vector-max-len 4.2 --vector-shaft-radius 0.08 "
-            "--vector-head-radius 0.19 --vector-head-fraction 0.32 --vector-vmin 0.1 --vector-vmax 3.0"
-        )
-        self.assertTrue(any(
-            a.get("action") == "set_display"
-            and a.get("vector_source") == "spin_z"
-            and a.get("vector_colormap") == "cividis"
-            and a.get("vector_anchor") == "center"
-            for a in acts
-        ))
 
         with tempfile.TemporaryDirectory() as tmp:
             td = Path(tmp)
@@ -700,8 +657,30 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                 self.assertIn("spin_z", items)
                 self.assertIn("momenta", items)
 
-                # Apply AI actions & verify full style round-trip + schema validity
-                win.apply_ai_actions(acts)
+                # Apply style dict & verify full style round-trip + schema validity
+                win._apply_loaded_style_state(
+                    {
+                        "schema_version": "1.0",
+                        "vectors": {
+                            "enabled": True,
+                            "mode": "custom",
+                            "source": "spin_z",
+                            "scale": 1.6,
+                            "colormap": "cividis",
+                            "anchor": "center",
+                            "normalization": "raw",
+                            "min_norm": 0.05,
+                            "max_len": 4.2,
+                            "shaft_radius": 0.08,
+                            "head_radius": 0.19,
+                            "head_fraction": 0.32,
+                            "vmin": 0.1,
+                            "vmax": 3.0,
+                        },
+                    },
+                    is_explicit_style=True,
+                )
+                win._rebuild_viewport(reset_camera=False, trigger_preview=False)
                 self.app.processEvents()
                 resolved = win._resolve_style_dict()
                 validated = validate_style_dict(resolved)
@@ -1018,7 +997,6 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
             slice_neutral_dict,
             transform_neutral_dict,
         )
-        from atmos_studio.core.agent_client import translate_cli_to_actions
         from atmos_studio.core.vectors import (
             coerce_vector_array_f64,
             compute_vector_arrows_spec,
@@ -1205,14 +1183,6 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
         )
         self.assertEqual(spec_rng.hex_colors, ["#21918C"])
 
-        for bad_cli in (
-            "atmos render f.xyz --vectors forces --vector-scale nan",
-            "atmos render f.xyz --vectors forces --vector-vmin inf",
-            "atmos render f.xyz --vectors forces --vector-vmax -inf",
-        ):
-            with self.assertRaises(ValueError):
-                translate_cli_to_actions(bad_cli)
-
     def test_regression_gl_behind_camera_zero_pixels_and_large_coord_1e8(self) -> None:
         from atmos_studio.qt_gui.gl_viewport import AtomicGLViewport
         from atmos_studio.viewport3d import ViewportScene
@@ -1315,7 +1285,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
         import importlib.util
         import warnings
         from atmos_studio.convert import atoms_to_neutral_dict, slice_neutral_dict, transform_neutral_dict
-        from atmos_studio.core import compute_vector_arrows_spec, parse_ai_response
+        from atmos_studio.core import compute_vector_arrows_spec
         from atmos_studio.viewport3d import ViewportScene
 
         # New Bug C: calc_results checked before atoms.info; non-per-atom info metadata skipped cleanly
@@ -1396,10 +1366,6 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
         px_per_a = (240 - 14) / 5.0
         expected_base_diam = 2.0 * 0.80 * px_per_a
         self.assertGreater(head_h_px, expected_base_diam * 0.85, msg=f"Occluded arrowhead shrunk: {head_h_px} vs {expected_base_diam}")
-
-        # New Bug E (core): parse_ai_response rejects JSON NaN
-        _, acts_nan = parse_ai_response('{"reply": "ok", "actions": [{"action": "set_display", "vector_shaft_radius": NaN}]}')
-        self.assertEqual(acts_nan, [])
 
         # New Bug F: 1D top-level custom field across convert.py & add-on _transform_neutral_json_dict
         rep_1d = transform_neutral_dict(
@@ -1648,13 +1614,6 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                 win.combo_vectors.setCurrentText("forces")
                 self.app.processEvents()
                 self.assertNotIn("source", win._resolve_style_dict()["vectors"])
-
-                # New Bug E: apply_ai_actions rejects JSON NaN atomically without mutating UI widgets
-                win.combo_vectors.setCurrentText("none")
-                self.app.processEvents()
-                with self.assertRaises(ValueError):
-                    win.apply_ai_actions(json.loads('[{"action":"set_display","vectors":"forces","vector_shaft_radius":NaN}]'))
-                self.assertEqual(win.combo_vectors.currentText(), "none")
             finally:
                 win.close()
                 self.app.processEvents()
@@ -1667,32 +1626,9 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
         from atmos_studio.convert import atoms_to_neutral_dict
         from atmos_studio.core import (
             DEFAULT_MAGMOM_COLOR,
-            SchemaValidationError,
             compute_vector_arrows_spec,
-            parse_ai_response,
-            translate_cli_to_actions,
         )
         from atmos_studio.qt_gui import AtomicStudioQtWindow
-        from atmos_studio.qt_gui.ui_builders import _DEV_SAMPLE_PRESETS
-
-        # Iter3 Bug 5a: translate_cli_to_actions rejects non-finite numeric CLI flags consistently
-        for bad_cmd in (
-            "atmos render x.cif --vectors forces --vector-scale nan",
-            "atmos render x.cif --vectors forces --vector-scale inf",
-            "atmos render x.cif --slice z --slice-depth nan",
-            "atmos render x.cif --slice z --slice-depth -inf",
-            "atmos render x.cif --vectors forces --vector-min-norm nan",
-            "atmos render x.cif --vectors forces --vector-max-len inf",
-            "atmos render x.cif --vectors forces --vector-shaft-radius nan",
-            "atmos render x.cif --vectors forces --vector-head-radius inf",
-            "atmos render x.cif --vectors forces --vector-head-fraction nan",
-            "atmos render x.cif --vectors forces --vector-vmin nan",
-            "atmos render x.cif --vectors forces --vector-vmax inf",
-        ):
-            with self.assertRaises(ValueError, msg=f"Expected ValueError for: {bad_cmd}"):
-                translate_cli_to_actions(bad_cmd)
-            _, bad_acts = parse_ai_response(json.dumps({"reply": "bad", "cli": [bad_cmd]}))
-            self.assertEqual(bad_acts, [])
 
         # Iter3 Bug 5b: dipole / quadrupole / polarizability info tensors excluded on N=3
         h2o = Atoms("H2O", positions=[[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]])
@@ -1728,7 +1664,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                 assert win._vp_scene is not None and win._structure_cache is not None
 
                 # Iter3 Bug 1: custom validator allows "" (Auto) and rejects nan/inf;
-                # _resolve_style_dict pops cleared vmin/vmax; sequential AI patches validate cumulatively
+                # _resolve_style_dict pops cleared vmin/vmax
                 val_vmin = win.edit_vector_vmin.validator()
                 val_vmax = win.edit_vector_vmax.validator()
                 assert val_vmin is not None and val_vmax is not None
@@ -1771,105 +1707,6 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                 win._rebuild_viewport(reset_camera=False, trigger_preview=False)
                 self.assertEqual(win._resolve_style_dict()["vectors"]["vmax"], 2.0)
 
-                # Sequential AI patches pre-validation atomicity
-                win.combo_vectors.setCurrentText("none")
-                win._ai_style_overrides.clear()
-                win.edit_vector_vmin.setText("")
-                win.edit_vector_vmax.setText("")
-                self.app.processEvents()
-                hist_len_before = len(win._history)
-                with self.assertRaises(SchemaValidationError):
-                    win.apply_ai_actions([
-                        {"action": "apply_style_json", "style": {"vectors": {"enabled": True, "mode": "forces", "colormap": "viridis", "vmin": 0.0, "vmax": 1.0}}},
-                        {"action": "apply_style_json", "style": {"vectors": {"vmin": 5.0}}},
-                    ])
-                self.assertEqual(win.combo_vectors.currentText(), "none")
-                self.assertEqual(win._ai_style_overrides, {})
-                self.assertEqual(len(win._history), hist_len_before)
-
-                # Iter3 Bug 2: partial apply_style_json preserves active vectors & exact params
-                win.apply_ai_actions([
-                    {
-                        "action": "set_display",
-                        "vectors": "forces",
-                        "vector_scale": 1.75,
-                        "vector_min_norm": 0.05,
-                        "vector_max_len": 2.0,
-                    }
-                ])
-                win.apply_ai_actions([
-                    {"action": "apply_style_json", "style": {"vectors": {"color": "#7A1F3D"}}}
-                ])
-                self.assertEqual(win.combo_vectors.currentText(), "forces")
-                self.assertTrue(win._vp_scene.vector_enabled)
-                self.assertAlmostEqual(win._vp_scene.vector_scale, 1.75, places=9)
-                self.assertAlmostEqual(win._vp_scene.vector_min_norm, 0.05, places=9)
-                self.assertAlmostEqual(win._vp_scene.vector_max_len, 2.0, places=9)
-                self.assertEqual(win._vp_scene.vector_color, "#7A1F3D")
-
-                # Iter3 Bug 3: _DEV_SAMPLE_PRESETS keep Auto radii & AI can reset to "auto"/None
-                win._loaded_style_had_vectors = False
-                win._ai_style_overrides.clear()
-                win.apply_ai_actions(_DEV_SAMPLE_PRESETS["co_pt111"]["actions"])
-                self.assertEqual(win.lbl_vector_shaft_radius.text(), "Auto")
-                self.assertEqual(win.lbl_vector_head_radius.text(), "Auto")
-                self.assertIsNone(win._vector_exact_shaft_radius)
-                self.assertIsNone(win._vector_exact_head_radius)
-                self.assertNotIn("vectors", win._resolve_style_dict())
-
-                win.apply_ai_actions([
-                    {
-                        "action": "set_display",
-                        "vectors": "forces",
-                        "vector_shaft_radius": 0.14,
-                        "vector_head_radius": 0.30,
-                        "vector_vmin": 0.1,
-                        "vector_vmax": 2.0,
-                        "vector_color": "#7A1F3D",
-                    }
-                ])
-                self.assertAlmostEqual(win._vector_exact_shaft_radius or 0.0, 0.14, places=9)
-                win.apply_ai_actions([
-                    {
-                        "action": "set_display",
-                        "vector_shaft_radius": "auto",
-                        "vector_head_radius": None,
-                        "vector_vmin": "Auto",
-                        "vector_vmax": None,
-                        "vector_color": "auto",
-                    }
-                ])
-                self.assertEqual(win.lbl_vector_shaft_radius.text(), "Auto")
-                self.assertEqual(win.lbl_vector_head_radius.text(), "Auto")
-                self.assertIsNone(win._vector_exact_shaft_radius)
-                self.assertIsNone(win._vector_exact_head_radius)
-                self.assertEqual(win.edit_vector_vmin.text(), "")
-                self.assertEqual(win.edit_vector_vmax.text(), "")
-                self.assertEqual(win.btn_vector_color.text(), "Auto")
-
-                # Iter3 Bug 4: vectors="custom" from CLI/AI resolves first available vector field
-                win.combo_vectors.setCurrentText("none")
-                self.app.processEvents()
-                win.apply_ai_actions(translate_cli_to_actions(f"atmos render {xyz} --vectors custom"))
-                self.assertNotEqual(win.combo_vectors.currentText().lower(), "custom")
-                self.assertEqual(win.combo_vectors.currentText(), "forces")
-                self.assertIsNotNone(win._vp_scene.vectors)
-
-                orig_vecs = win._structure_cache.get("vectors")
-                try:
-                    win._structure_cache["vectors"] = {"spin_z": [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]]}
-                    win.combo_vectors.setCurrentText("none")
-                    win.apply_ai_actions([{"action": "set_display", "vectors": "custom"}])
-                    self.assertEqual(win.combo_vectors.currentText(), "spin_z")
-                    self.assertIsNotNone(win._vp_scene.vectors)
-
-                    win._structure_cache["vectors"] = {}
-                    win.combo_vectors.setCurrentText("forces")
-                    win.apply_ai_actions([{"action": "set_display", "vectors": "custom"}])
-                    self.assertEqual(win.combo_vectors.currentText(), "none")
-                finally:
-                    win._structure_cache["vectors"] = orig_vecs
-
                 # Iter3 Bug 5c: mode="magmoms", source="initial_magmoms" preserves DEFAULT_MAGMOM_COLOR (#356996)
                 st_mag = {
                     "schema_version": "1.0",
@@ -1900,16 +1737,12 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                 self.app.processEvents()
 
     def test_vectors_multi_file_switching_and_qt_gui_state(self) -> None:
-        from PySide6.QtCore import Qt
-
-        from atmos_studio.core import DEFAULT_MAGMOM_COLOR, SchemaValidationError, translate_cli_to_actions
         from atmos_studio.qt_gui import AtomicStudioQtWindow
 
         with tempfile.TemporaryDirectory() as tmp:
             td = Path(tmp)
             fa = td / "fileA.extxyz"
             fb = td / "fileB.extxyz"
-            out_png = td / "rendered_b.png"
             fa.write_text(
                 '2\nLattice="10 0 0 0 10 0 0 0 10" Properties=species:S:1:pos:R:3:forces:R:3:magmoms:R:1\n'
                 "Fe 2 2 2 1.0 0.0 0.0 2.0\n"
@@ -1947,69 +1780,6 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
 
                 _pump_until_loaded("fileA.extxyz")
 
-                # Iter4 Bug 1 (C1, C2, C3, BUG1_ADV_SET_THEN_STYLE_NOERR) & Reviewer Minor 2
-                # Bug1-adv: starting from default, set_display(vmin=5) + apply_style_json(vmax=1) rejects up front
-                with self.assertRaises(SchemaValidationError):
-                    win.apply_ai_actions([
-                        {"action": "set_display", "vectors": "forces", "vector_vmin": 5.0},
-                        {"action": "apply_style_json", "style": {"vectors": {"vmax": 1.0}}},
-                    ])
-                self.assertEqual(win.combo_vectors.currentText(), "none")
-
-                # C1: apply_style_json(0..1) -> set_display(vmax=10) -> apply_style_json(vmin=5) succeeds
-                win.apply_ai_actions([
-                    {"action": "apply_style_json", "style": {"vectors": {"enabled": True, "mode": "forces", "colormap": "viridis", "vmin": 0.0, "vmax": 1.0}}},
-                ])
-                win.apply_ai_actions([{"action": "set_display", "vector_vmax": 10.0}])
-                win.apply_ai_actions([{"action": "apply_style_json", "style": {"vectors": {"vmin": 5.0}}}])
-                self.assertEqual(win.edit_vector_vmin.text(), "5.0")
-                self.assertEqual(win.edit_vector_vmax.text(), "10.0")
-
-                # Reviewer Minor 2: UI edits raise vmin=2, vmax=5 -> apply_style_json(vmin=3) succeeds
-                win.edit_vector_vmin.setText("2.0")
-                win.edit_vector_vmax.setText("5.0")
-                win.apply_ai_actions([{"action": "apply_style_json", "style": {"vectors": {"vmin": 3.0}}}])
-                self.assertEqual(win.edit_vector_vmin.text(), "3.0")
-                self.assertEqual(win.edit_vector_vmax.text(), "5.0")
-
-                # C2: set_display(vmin=6) clamps vmax=6 consistently even when followed by apply_style_json(color)
-                win.apply_ai_actions([
-                    {"action": "set_display", "vector_vmin": "auto", "vector_vmax": "auto"},
-                    {"action": "apply_style_json", "style": {"vectors": {"enabled": True, "mode": "forces", "vmax": 1.0}}},
-                    {"action": "set_display", "vector_vmin": 6.0},
-                    {"action": "apply_style_json", "style": {"vectors": {"color": "#123456"}}},
-                ])
-                self.assertEqual(win.edit_vector_vmin.text(), "6.0")
-                self.assertEqual(win.edit_vector_vmax.text(), "6.0")
-                self.assertEqual(win._vector_custom_color, "#123456")
-
-                # C3: no-op same-file open_path does NOT wipe sim_overrides
-                win.apply_ai_actions([
-                    {"action": "apply_style_json", "style": {"vectors": {"enabled": True, "mode": "forces", "vmin": 0.0, "vmax": 1.0}}},
-                ])
-                with self.assertRaises(SchemaValidationError):
-                    win.apply_ai_actions([
-                        {"action": "open_path", "path": str(fa)},
-                        {"action": "apply_style_json", "style": {"vectors": {"vmin": 5.0}}},
-                    ])
-
-                # Iter4 Bug 3: invalid hex vector_color & 1e308 vector_scale rejected atomically before mutating UI
-                win.chk_show_axes.setChecked(True)
-                prev_col = win._vector_custom_color
-                with self.assertRaises(ValueError):
-                    win.apply_ai_actions([
-                        {"action": "set_display", "show_axes": False},
-                        {"action": "set_display", "vectors": "forces", "vector_color": "#GGGGGG"},
-                    ])
-                self.assertTrue(win.chk_show_axes.isChecked())
-                self.assertEqual(win._vector_custom_color, prev_col)
-                with self.assertRaises(ValueError):
-                    win.apply_ai_actions([
-                        {"action": "set_display", "show_axes": False},
-                        {"action": "set_display", "vectors": "forces", "vector_scale": 1e308},
-                    ])
-                self.assertTrue(win.chk_show_axes.isChecked())
-
                 # Direct style load clamps extreme slider values safely and preserves head_fraction=0.0005 (Bug 7)
                 win._apply_vectors_style_dict(
                     {"enabled": True, "mode": "forces", "scale": 1e308, "shaft_radius": 1e308, "head_radius": 1e308, "head_fraction": 0.0005},
@@ -2019,9 +1789,10 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                 self.assertAlmostEqual(win._vector_exact_head_fraction or 0.0, 0.0005, places=9)
 
                 # Iter4 Bug 4: opening fileB resets vector controls; undo restores _loaded_style_had_vectors
-                win.apply_ai_actions([
-                    {"action": "set_display", "vectors": "forces", "vector_shaft_radius": 0.15, "vector_vmax": 1.0},
-                ])
+                win._apply_vectors_style_dict(
+                    {"enabled": True, "mode": "forces", "shaft_radius": 0.15, "vmax": 1.0},
+                    partial=False,
+                )
                 win.open_path(str(fb))
                 _pump_until_loaded("fileB.extxyz")
                 self.assertEqual(win.combo_vectors.currentText(), "none")
@@ -2029,37 +1800,15 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                 self.assertEqual(win.edit_vector_vmax.text(), "")
                 self.assertFalse(win._loaded_style_had_vectors)
 
-                win.apply_ai_actions([{"action": "apply_style_json", "style": {"vectors": {"enabled": True, "mode": "forces"}}}])
+                win._apply_loaded_style_state(
+                    {"schema_version": "1.0", "vectors": {"enabled": True, "mode": "forces"}},
+                    is_explicit_style=True,
+                )
+                win._record_history_snapshot()
                 self.assertTrue(win._loaded_style_had_vectors)
                 win.undo()
                 self.assertFalse(win._loaded_style_had_vectors)
                 self.assertNotIn("vectors", win._resolve_style_dict())
-
-                # Iter4 Bug 5b: --vectors none --vector-source forces keeps vector_enabled=False
-                win.apply_ai_actions(translate_cli_to_actions(f"atmos render {fb.as_posix()} --vectors none --vector-source forces"))
-                self.assertEqual(win.combo_vectors.currentText(), "none")
-                assert win._vp_scene is not None
-                self.assertFalse(win._vp_scene.vector_enabled)
-
-                # Iter4 Bug 2: open_path in apply_ai_actions queues and applies trailing CLI actions after inspect completes
-                render_calls: list[str] = []
-                orig_on_render = win._on_render
-                win._on_render = lambda: render_calls.append(win.entry_output.text())  # type: ignore[method-assign]
-                try:
-                    win.open_path(str(fa))
-                    _pump_until_loaded("fileA.extxyz")
-                    acts_open = translate_cli_to_actions(f"atmos render {fb.as_posix()} --vectors forces -o {out_png.as_posix()}")
-                    win.apply_ai_actions(acts_open)
-                    _pump_until_loaded("fileB.extxyz")
-                    ok_render = _process_until(self.app, lambda: bool(render_calls), timeout_s=15.0)
-                    self.assertTrue(ok_render, "Queued render callback did not fire in time")
-                    self.assertEqual(win.combo_vectors.currentText(), "forces")
-                    assert win._vp_scene is not None
-                    self.assertTrue(win._vp_scene.vector_enabled)
-                    self.assertEqual(Path(win.entry_output.text()), out_png)
-                    self.assertEqual(len(render_calls), 1)
-                finally:
-                    win._on_render = orig_on_render  # type: ignore[method-assign]
             finally:
                 win.close()
                 self.app.processEvents()

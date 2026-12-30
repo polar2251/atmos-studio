@@ -19,7 +19,6 @@ if str(REPO_ROOT) not in sys.path:
 
 from atmos_studio.cli import find_blender_executable
 from atmos_studio.convert import atoms_to_neutral_dict, read_structure, volumetric_grid_to_neutral_dict
-from atmos_studio.core.agent_client import translate_cli_to_actions
 from atmos_studio.core.isosurface import encode_isosurface_mesh_payload, extract_isosurface_mesh, load_volumetric_grid
 from atmos_studio.viewport3d import ViewportScene, preset_to_quat, quat_to_axes
 
@@ -819,52 +818,42 @@ class TestViewportCyclesParity(unittest.TestCase):
         self.assertGreater(abs(sc.dof_focus_offset), 0.5)
 
     def test_skill_md_specimen_recipe_sync_and_paths(self) -> None:
+        from atmos_studio.cli import build_parser
+
         root_skill = (REPO_ROOT / "skills" / "atmos" / "SKILL.md").read_text(encoding="utf-8")
         pkg_skill = (REPO_ROOT / "atmos_studio" / "skills" / "atmos" / "SKILL.md").read_text(encoding="utf-8")
         self.assertEqual(root_skill, pkg_skill)
         self.assertNotIn(" co_pt111_chgdiff.cube", root_skill)
         self.assertIn("04_co_pt111_chgdiff.cube", root_skill)
-        recipe = (
-            'atmos render 04_co_pt111_chgdiff.cube --isosurface 04_co_pt111_chgdiff.cube '
-            '--isovalue 0.015 --iso-dual --iso-pos-color "#2B8C9E" --iso-neg-color "#A63A50" '
-            '--iso-alpha 0.48 --iso-style translucent --focus-element C --dof-blur 0.45'
+        parsed = build_parser().parse_args(
+            [
+                "render",
+                "04_co_pt111_chgdiff.cube",
+                "--isosurface",
+                "04_co_pt111_chgdiff.cube",
+                "--isovalue",
+                "0.015",
+                "--iso-dual",
+                "--iso-pos-color",
+                "#2B8C9E",
+                "--iso-neg-color",
+                "#A63A50",
+                "--iso-alpha",
+                "0.48",
+                "--iso-style",
+                "translucent",
+                "--focus-element",
+                "C",
+                "--dof-blur",
+                "0.45",
+            ]
         )
-        actions = translate_cli_to_actions(recipe)
-        self.assertTrue(any(a.get("action") == "set_isosurface" for a in actions))
+        self.assertEqual(parsed.isosurface, "04_co_pt111_chgdiff.cube")
+        self.assertAlmostEqual(parsed.isovalue, 0.015)
+        self.assertTrue(parsed.iso_dual)
         self.assertTrue(
             (REPO_ROOT / "examples" / "dilab_specimens" / "04_co_pt111_chgdiff" / "04_co_pt111_chgdiff.cube").is_file()
         )
-        if HAS_PYSIDE6:
-            import time
-            from PySide6.QtCore import QSettings
-            from atmos_studio.qt_gui.window import AtomicStudioQtWindow
-
-            app = _get_qapp()
-            with tempfile.TemporaryDirectory(prefix="atmos_skill_qs_") as qs_dir:
-                orig_fmt = QSettings.defaultFormat()
-                QSettings.setDefaultFormat(QSettings.Format.IniFormat)
-                QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, qs_dir)
-                win = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
-                win._preview_worker.request = lambda _payload: None  # type: ignore[method-assign]
-                try:
-                    win.apply_ai_actions([
-                        {"action": "load_sample", "sample": "co_pt111_chgdiff"},
-                        {"action": "cli", "cmd": recipe},
-                    ])
-                    deadline = time.monotonic() + 5.0
-                    while time.monotonic() < deadline:
-                        app.processEvents()
-                        if win._structure_cache is not None and win._volumetric_grid is not None:
-                            break
-                        time.sleep(0.02)
-                    self.assertIsNotNone(win._structure_cache)
-                    self.assertIsNotNone(win._volumetric_grid)
-                    self.assertTrue(win.chk_iso_enabled.isChecked())
-                finally:
-                    win.close()
-                    win.deleteLater()
-                    app.processEvents()
-                    QSettings.setDefaultFormat(orig_fmt)
 
     @unittest.skipUnless(HAS_PYSIDE6, "PySide6 required for OpenGL buffer parity tests")
     def test_show_atoms_false_dirty_vectors_and_poly_shader(self) -> None:

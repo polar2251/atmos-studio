@@ -1,18 +1,18 @@
 ---
 name: atmos
 description: >-
-  Use this skill for both external headless `atmos` CLI workflows
-  (Antigravity, Claude Code, Codex) and the embedded Studio Agent inside
-  ATMOS (Atomic Modeling Studio): inspecting structures, writing `.style.json` / `.view.json`,
+  Use this skill for headless `atmos` CLI and MCP workflows
+  (Antigravity, Claude Code, Codex, Cursor) and the live GUI companion (`MCP Live`):
+  inspecting structures, building/editing models, writing `.style.json` / `.view.json`,
   adjusting viewport representation, polyhedra, lighting, Bokeh DOF, and rendering
   publication figures.
 ---
 
-# ATMOS — Unified CLI & Studio Agent Skill
+# ATMOS — Unified CLI & MCP Reference
 
-`atmos` (`atmos-studio`) combines **ASE** (universal structure parsing, volumetric `.cube`/VASP grid loading, supercell replication, periodic wrapping) with **Blender Cycles** (`AgX` tone mapping, GPU/OptiX acceleration, coordination polyhedra, 3D vector arrows, dual-sign volumetric isosurfaces, atom emitters with radial glow halos, Bokeh DOF) and a **60 Hz-targeted PySide6 + OpenGL 3.3** interactive desktop studio.
+`atmos` (`atmos-studio`) combines **ASE** (universal structure parsing, volumetric `.cube`/VASP grid loading, supercell replication, periodic wrapping) with **Blender Cycles** (`AgX` tone mapping, GPU/OptiX acceleration, coordination polyhedra, 3D vector arrows, dual-sign volumetric isosurfaces, atom emitters with radial glow halos, Bokeh DOF) and a **60 Hz-targeted PySide6 + OpenGL 3.3** desktop companion (`View | Edit | Render` + `MCP Live`).
 
-**One CLI powers both worlds**: external terminal agents and the embedded Studio `Agent` tab both express scene operations with `atmos` commands and strict v1.0 `.style.json` / `.view.json` schemas.
+**One CLI/MCP core powers both headless and interactive workflows**: external terminal agents operate through `atmos` CLI commands, the 8-tool `atmos mcp` stdio server, and strict v1.0 `.style.json` / `.view.json` / `.atmos.json` contracts, with optional live sync to the open GUI.
 
 ---
 
@@ -104,42 +104,20 @@ All strict `.style.json` and `.view.json` files MUST include `"schema_version": 
 - **`lattice_planes`**: `[{"hkl": [h, k, l], "offset": float, "color": "#RRGGBB", "alpha": 0..1, "visible": bool, "label": str}]` (only `hkl` required; `offset` in units of `d_hkl`, default `1.0`; `(000)` is invalid).
 - **`camera`, `cell`, `atom_mesh`, `lighting`, `world` & `render`**: top-level `world` (`color` RGB/RGBA float array `[r,g,b(,a)]` in `[0,1]`, `strength`), `lighting` (`sun`, `fill`, `rim`, `extra_lights` `AREA`/`SPOT`/`POINT`), `camera` (`type`, `lens`, `sensor_fit`, `dof`), `cell` (`enabled`, `radius`, `color`), `atom_mesh`, `render` (`samples`, `view_transform: "AgX"`, `look`, `exposure`, `background`).
 - **`.view.json` (`view.v1`)**: `schema_version: "1.0"`, `camera_type` (`"ORTHO"|"PERSP"`), `sensor_fit` (`"AUTO"|"HORIZONTAL"|"VERTICAL"`), `sensor_width`, `sensor_height`, `ortho_scale`, `lens`, `location`, `rotation_quaternion`, `clip_start`, `clip_end`, `fit_to_scene`, `dof_enabled`, `dof_focus_distance`, `dof_focus_offset`, `dof_aperture`, `dof_fstop`, `dof_blades`, `resolution`, `preset`. Use `ViewportScene.from_neutral_dict(neutral, style=style)` + `fit_camera(...)` / `orbit` / `zoom` / `set_dof_focus(...)` -> `vp.to_view_dict(W, H)`.
-- **Lossless `.atmos.json` (`atmos.project.v1`)**: Records `source` (path, SHA-256, fingerprint), `edit_journal`, `disabled_layers`, `expansion` (`replicate`, `boundary`, `pbc_mode`, `bond_rules`), `pipeline`, `color_by`, `probes`, and `presentation` (`style`/`style_ref`, `view`, `display` including `cutaway` and `z_depth_fade`, `render`, `atom_overrides` including anchor-keyed `alphas`, `backdrop`, `save_bg`, `overlays`, and `editor.layer_workspace`). Note: `style.v1.schema.json` and `view.v1.schema.json` remain closed Draft 2020-12 contracts.
+- **Lossless `.atmos.json` (`atmos.project.v1`)**: Records `source` (path, SHA-256, fingerprint), `edit_journal`, `disabled_layers`, `expansion` (`replicate`, `boundary`, `pbc_mode`, `bond_rules`), `pipeline`, `color_by`, `probes`, and `presentation` (`style`/`style_ref`, `view`, `display` including `cutaway` and `z_depth_fade`, `render`, `atom_overrides` including anchor-keyed `alphas`, `backdrop`, `save_bg`, `overlays`, and `editor`). Note: `style.v1.schema.json` and `view.v1.schema.json` remain closed Draft 2020-12 contracts.
 
 ---
 
-## 3. Execution Modes (External CLI vs In-App Studio Agent)
+## 3. Execution Modes (External CLI, MCP Server & `MCP Live` Companion)
 
-### A. External Agents (Antigravity, Claude Code, Codex)
-Run `atmos inspect`, `atmos look`, `atmos patch`, `atmos validate --strict`, and `atmos render` directly in shell (or via `atmos mcp` 8-tool JSON-RPC 2.0 stdio), writing `.style.json` / `.view.json` / `.atmos.json` when fine-grained styling (`site_colors`, `polyhedra`, `vectors`, `isosurfaces`, `bicolor_split: "surface"`, `extra_lights`, `annotations`) is needed.
+### A. External Agents (Antigravity, Claude Code, Codex, Cursor)
+Run `atmos inspect`, `atmos look`, `atmos patch`, `atmos validate --strict`, and `atmos render` directly in shell, or connect to `atmos mcp` (8-tool JSON-RPC 2.0 stdio server). Write `.style.json` / `.view.json` / `.atmos.json` when fine-grained styling (`site_colors`, `polyhedra`, `vectors`, `isosurfaces`, `bicolor_split: "surface"`, `extra_lights`, `annotations`, `lattice_planes`) is needed.
 
-### B. In-App Studio Agent & Desktop Workspace (`CURRENT STUDIO STATE (JSON)`)
-- **Workspace**: Top bar presents `View | Layer 1..4 | +` (`MAX_LAYER_TABS = 4`; legacy 5–6 layer saves record `overflow_ids` and keep non-UI execution). Layer tabs mount `12` self-contained `TOOL_CATALOG` cards (`Build 4 / Analyze 4 / Studio 4`) with `LEGACY_TOOL_KEY_ALIASES` preserving all 27 legacy keys; Finish Gallery uses `4+4` disclosure while all `11` finishes remain valid. `Auto-Director` is **OFF** by default, `StudioAgentWindow(self)` is parented to the main window, and per-tab `AgentSessionState` isolates async turns. Constraints expose per-axis Selective Dynamics `T/F` + Z-band freeze with 3D badges; 2D plots couple a `1.5 px` playhead to 3D trajectory frames; and the streaming animation exporter writes trajectory/360° turntable MP4 (`ffmpeg`) or Pillow GIF/APNG with locked global `color_by` bounds.
-- Respond with **ONLY one valid JSON object** (no markdown prose outside JSON):
-```json
-{
-  "reply": "<concise answer in user language>",
-  "cli": ["atmos render --radius-scale 1.3 --zoom 1.5 --focus-element O --dof-blur 0.7"],
-  "style": {},
-  "view": {},
-  "actions": []
-}
-```
-- **Use `"geometry"` in `CURRENT STUDIO STATE (JSON)`**: Read exact 0-based `adsorbate_indices`, `substrate_top_z`, `nearest_adsorbate_substrate_contacts` (`indices`, `distance_A`), and `adsorbate_internal_bonds` (`indices`, `distance_A`, `tilt_from_z_deg`) instead of guessing atom IDs, bond lengths, or tilt angles.
-- **`"cli"`** (preferred for rendering/camera/DOF/lights/vectors/isosurfaces/annotations/display/validation): List of `atmos render ...` or `atmos validate ...` commands executed live against the active Studio scene as **1 undoable (`Ctrl+Z`) step**. Omit the input structure path and `-o` to update the active open scene directly without reloading; include `-o out.png` to also save a High-Res PNG.
-- **`"style"`** / **`"view"`** (optional): Partial v1.0 `.style.json` / `.view.json` dicts merged live into the active Studio style/camera (same schema as Section 2 — e.g. `polyhedra`, `vectors`, `isosurfaces`, `bonds.bicolor_split`, `elements.site_colors`, `world`, `lighting`, `render.view_transform`, `annotations`).
-- **`"actions"`** (optional UI-only helpers):
-  - `select_atoms` (`mode: "all"|"clear"|"invert"|"spotlight"|"expand_shell"|"elements"|"sites"|"indices"|"z_range"`, `elements`, `sites`, `indices`, `cutoff`, `z_min`, `z_max`, `additive`)
-  - `set_annotations` (`clear: bool`, `items: [{"kind": "distance"|"angle"|"tilt"|"dihedral"|"caption", "indices": [i, ...], "axis": "z", "label": "optional", "text": "...", "pos": "auto"}]`)
-  - `set_opacity` (`opacity: 0.0..1.0` where `0.0` completely hides atoms with zero ghosting, `fade_selected`, `fade_unselected`, `show_selection_outline`)
-  - `set_polyhedra`, `set_bonds_style`, `set_element_colors` (supports `colors`, `atom_colors`, `indices`, `elements`, `use_selected`, `color`, `reset`), `set_light_source`, `set_dof`, `set_camera` (supports `preset`, `orbit_deg`, `pan`, `zoom`, `fit`, `wrap`, `replicate`, `crop_z`, `save_bookmark: 1|2|3`, `recall_bookmark: 1|2|3`), `set_material` (supports `finish`, `by_element`, `atom_materials`, `indices`, `elements`, `use_selected`, `reset_atom_materials`), `set_lighting`, `set_render_settings`
-  - `set_isosurface` (`enabled: bool`, `file`, `source`, `format`, `isovalue`, `dual`, `alpha`, `pos_color`, `neg_color`, `style`, `stride`, `normalize_volume`, `two_sided`, `transparent_shadow`)
-  - `set_lattice_planes` (`planes: [{"hkl": [h, k, l], "offset", "color", "alpha", "visible", "label"}]` as in style `lattice_planes`, `replace: bool` default `true` (`false` appends), or `clear: true`), e.g. `{"action": "set_lattice_planes", "planes": [{"hkl": [1, 1, 1]}, {"hkl": [-1, 1, 0], "offset": 0.5}]}`
-  - `align_view` (`uvw: [u, v, w]` lattice direction or `hkl: [h, k, l]` plane normal; fits the view and runs after other camera actions in the batch), e.g. `{"action": "align_view", "hkl": [1, 1, 1]}`
-  - `set_display` (supports `atom_style`, `scale`, `texture`, `bonds`, `bond_color`, `palette`, `z_depth_fade`, `slice_mode: "none"|"x"|"y"|"z"|"camera"`, `slice_depth: 0.05..1.0`, `z_colormap`, `poly_alpha: 0.1..0.9`, `show_atoms`, `show_cell`, `show_axes`, `show_cell_vectors`, `show_polyhedra`, `show_scale_bar`, `show_hbonds`, `show_labels`, `show_legend`, `depth_fog`, `vectors`, `vector_source`, `vector_scale`, `vector_color`, `vector_colormap`, `vector_anchor`, `vector_normalization`, `vector_min_norm`, `vector_max_len`, `vector_shaft_radius`, `vector_head_radius`, `vector_head_fraction`, `vector_vmin`, `vector_vmax`, optional per-atom `indices`/`elements`/`sites`/`use_selected`, `reset_atom_styles`)
-  - `step_trajectory` (`frame: "first"|"last"|"next"|"prev"|int`), `load_sample` (curated showcase keys: `"li2mno3_specimen"|"co_pt111_chgdiff"|"co_pt111_mlip_forces"|"con4_sac"|"neb_diffusion"|"cu_bulk"`, plus legacy aliases), `undo`, `redo`, `copy_image`, `render_high_res`, `render_top_side`.
-  - `edit_structure` (`ops: [{"kind", "params"}]`): destructive unit-cell edits, staged as a ghost preview with a one-line diff (`+O +H · min dist 1.85 Å · CLASH 0 · fixed 18→18 · COPt36 → CO2Pt36`) and applied only when the user accepts (one journaled `Ctrl+Z` step). Kinds and params: `delete_atoms` (`uids`|`indices`), `substitute_element` (`uids`|`indices`, `element`), `add_atom` (`element`, `position` Å, `fractional`), `translate_atoms` (`uids`|`indices`, `delta`, `fractional`), `rotate_atoms` (`uids`|`indices`, `axis`, `angle_deg`, `center`), `set_fixed_atoms` (`uids`|`indices`, `fixed: true|false|[fa,fb,fc]`, `mode: "set"|"clear"`), `add_vacuum` (`axis: 0|1|2|"a"|"b"|"c"`, `vacuum` > 0 Å, `center`), `make_supercell` (`reps: [na,nb,nc]` or `matrix`), `cleave_surface` (`hkl`, `layers`, `vacuum`), `transform_cell` (`mode: "center"|"wrap"|"niggli"|"scale"`, `scale`, `scale_atoms`), plus molecular builders (`place_fragment`, `graft_fragment`, `adsorb_fragment`, `set_distance`, `set_angle`, `set_dihedral`, `declash`, `cap_hydrogens`). `indices` are 0-based unit-cell indices; multi-frame trajectories are refused.
-- **Backdrop & Save BG Rules**: The default viewport backdrop is `Dark` and the default export `Save BG` is `Transparent`. NEVER emit `--background`, `backdrop`, or `save_bg` unless the user explicitly asks to change the background/theme.
+### B. Desktop GUI Companion (`View | Edit | Render` + `MCP Live`)
+- **Slim 3-Tab Inspector**: Top bar presents `View | Edit | Render` plus Split Compare, keeping 3D inspection, direct atom manipulation/export, and Blender Cycles rendering fast while delegating complex structure building, crystallography/volumetric/analysis pipelines, and batch workflows to `atmos` CLI / `atmos mcp`.
+- **`MCP Live` Bridge (`sync_gui`, `wait_approval`)**: Passing `sync_gui: true` to `atmos_edit`, `atmos_patch`, or `atmos_look` pushes live updates to an open `atmos gui` window via `~/.atmos/live_sync.json`, while the GUI writes pause, stop, and steering notes to `~/.atmos/bridge/control.json` (`bridge.v2`). When `wait_approval: true` is passed to `atmos_edit`, the GUI opens an interactive Split Compare approval gate (Accept / Reject) before committing destructive edits.
+- **Zero-to-Structure Building (`atmos_edit`)**: `atmos_edit` supports optional `path` creation with `build_slab`, `build_molecule`, `pack`, `relax`, plus all L1 edits (`delete_atoms`, `substitute_element`, `add_atom`, `translate_atoms`, `rotate_atoms`, `set_fixed_atoms`, `add_vacuum`, `make_supercell`, `cleave_surface`, `transform_cell`) and molecular builders (`place_fragment`, `graft_fragment`, `adsorb_fragment`, `set_distance`, `set_angle`, `set_dihedral`, `declash`, `cap_hydrogens`).
+- **Backdrop & Save BG Rules**: The default viewport backdrop is `Dark` and the default export `Save BG` is `Transparent`. Do not emit `--background`, `backdrop`, or `save_bg` unless explicitly requested.
 - **Shortcuts**: `Ctrl+O` Open, `Ctrl+K` / `Ctrl+Shift+P` Command Palette, `Ctrl+R` Render PNG, `Ctrl+Z`/`Ctrl+Y` Undo/Redo, `1/2/3` (`Shift+1/2/3`) Camera Bookmarks, `Ctrl+C` Copy image/text, `R` Fit, `Esc` Clear selection.
 
 ---
@@ -152,13 +130,13 @@ Run `atmos inspect`, `atmos look`, `atmos patch`, `atmos validate --strict`, and
   - `atmos render struct.extxyz --vectors forces --vector-source forces --vector-scale 1.35 --vector-normalization max --vector-anchor tail --vector-colormap teal_burgundy --vector-min-norm 0.05`
   - Use `--vector-anchor tail` so force arrows emerge cleanly outside atom spheres without z-fighting; use `--vector-anchor center` for collinear/spin magnetic moments (`--vectors magmoms`).
 - **Cutaway Cross-Section Slice (e.g. cut half along Z/X/Y/camera)**:
-  - Use `atmos render --slice z --slice-depth 0.5` (or `{"action": "set_display", "slice_mode": "z", "slice_depth": 0.5}`). Sliced atoms get exact `alpha=0.0` and are omitted from both OpenGL and Blender Cycles with zero ghost reflections.
+  - Use `atmos render struct.cif --slice z --slice-depth 0.5`. Sliced atoms get exact `alpha=0.0` and are omitted from both OpenGL and Blender Cycles with zero ghost reflections.
 - **Surface Adsorption Distance & Orientation (Hybrid Slab + Adsorbate)**:
   - Use `geometry.adsorbate_indices`, `geometry.nearest_adsorbate_substrate_contacts`, and `geometry.adsorbate_internal_bonds` to build a hybrid scene: matte/metallic `vdw` slab (suppresses bulk `M-M` bond clutter while retaining adsorbate–surface bonds), `ball-and-stick` adsorbate, `auto` bonds, hidden unit-cell cage when framed tightly, and pinned distance + tilt annotations.
   - Concrete example (when `Pt92–C100` and `C100–O101` come from `geometry`):
-    `atmos render --atom-style vdw --atom-style-override 100,101=ball-and-stick --atom-material Pt=metallic C=glossy O=glossy --bonds auto --no-cell --view side-oblique --orbit 8 -6 --zoom 1.35 --measure 92,100=d(Pt-C) --tilt 100,101:z=CO tilt`
+    `atmos render slab.vasp --atom-style vdw --atom-style-override "100,101=ball-and-stick" --atom-material Pt=metallic C=glossy O=glossy --bonds auto --no-cell --view side-oblique --orbit 8 -6 --zoom 1.35 --measure "92,100=d(Pt-C)" --tilt "100,101:z=CO tilt"`
   - **Anti-patterns to avoid**: Do **not** draw unit-cell edges (`--no-cell`) across zoomed-in adsorption figures where cage bars bisect the molecule. Do **not** fade an entire multi-layer slab uniformly below `0.6` opacity (overlapping semitransparent spheres turn muddy); fade only deep subsurface layers if needed.
 - **Oxide / Cathode Crystal (e.g. Li2MnO3)**: `atmos render struct.extxyz --atom-style ball-and-stick --polyhedra auto` + `"style": {"schema_version": "1.0", "polyhedra": {"centers": ["Mn"], "ligands": ["O"], "coat_weight": 0.35, "edge_radius": 0.025, "inset_scale": 0.997}}` (+ `site_colors` if `unique_site_labels` exist).
 - **Single-Atom Catalyst (e.g. Co-N4 / Graphene)**: `atmos render sac.extxyz --light-element Co --light-power 1.4 --light-halo 1.45 --focus-element Co --dof-blur 0.6` + `"style": {"schema_version": "1.0", "bonds": {"bicolor_split": "surface", "single_color_pairs": ["C-C"]}}`.
 - **Molecular Packing / Water (`H2O`)**: `atmos render water.xyz --atom-style vdw` for true space-filling van der Waals overlap (`O=1.52 Å, H=1.20 Å`), or `--atom-style ball-and-stick` for stick bonds.
-- **Zoom & Bokeh on Target Element (e.g. Oxygen)**: `atmos render --radius-scale 1.35 --zoom 1.6 --center-element O --focus-element O --dof-blur 0.7`.
+- **Zoom & Bokeh on Target Element (e.g. Oxygen)**: `atmos render struct.extxyz --radius-scale 1.35 --zoom 1.6 --center-element O --focus-element O --dof-blur 0.7`.

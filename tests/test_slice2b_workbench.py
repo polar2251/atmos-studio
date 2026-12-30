@@ -19,7 +19,6 @@ import numpy as np
 
 from atmos_studio.convert import structure_uids
 from atmos_studio.core import extract_input_path
-from atmos_studio.core.director import parse_director_actions
 from atmos_studio.core.edit_journal import export_journal_as_ase_script, fixed_uids
 from atmos_studio.core.edit_proposal import (
     composition_delta,
@@ -67,7 +66,7 @@ def _process_until(app, predicate, timeout_s: float = 8.0) -> bool:
 
 
 class TestEditProposalCore(unittest.TestCase):
-    def test_split_forms_and_director_parse(self) -> None:
+    def test_split_structure_edit_actions(self) -> None:
         others, ops = split_structure_edit_actions(
             [
                 {"action": "set_display", "bonds": "none"},
@@ -81,16 +80,6 @@ class TestEditProposalCore(unittest.TestCase):
         self.assertEqual(ops[1]["params"], {"element": "O", "position": [1.0, 1.0, 1.0]})
         with self.assertRaises(ValueError):
             split_structure_edit_actions([{"action": "edit_structure", "ops": [{"kind": "melt"}]}])
-
-        parsed = parse_director_actions(
-            [{"action": "set_display", "bonds": "none"}, {"action": "edit_structure", "kind": "delete_atoms", "params": {"uids": [0]}}]
-        )
-        self.assertEqual(len(parsed["exec_actions"]), 1)  # edits never reach the executable list
-        self.assertEqual(parsed["edit_ops"], [{"kind": "delete_atoms", "params": {"uids": [0]}}])
-        self.assertEqual(parsed["edit_error"], "")
-        bad = parse_director_actions([{"action": "edit_structure", "ops": []}, {"action": "director_done"}])
-        self.assertTrue(bad["edit_error"])
-        self.assertEqual((bad["edit_ops"], bad["exec_actions"], bad["done"]), ([], [], True))
 
     def test_propose_diff_without_mutation(self) -> None:
         unit = _pt2()
@@ -255,7 +244,6 @@ class TestSlice2BWorkbench(unittest.TestCase):
         panel = win.build_operations_panel
         self.assertTrue(win.sec_build_ops.isAncestorOf(panel))
         self.assertEqual(panel.supercell_params(), {"reps": [2, 1, 1]})
-        self.assertEqual(panel.cleave_params(), {"hkl": [1, 1, 1], "layers": 4, "vacuum": 10.0})
         self.assertEqual(panel.vacuum_params(), {"axis": 2, "vacuum": 10.0, "center": True})
         self.assertIn("distinct from Display Boundary", panel.btn_supercell.toolTip())
         self.assertEqual(panel.fixed_text, "None fixed")
@@ -302,7 +290,7 @@ class TestSlice2BWorkbench(unittest.TestCase):
         self.assertTrue(_process_until(self.app, lambda: win._structure_cache is not None and len(win._trajectory_frames) > 1))
         win._sync_editing_state()
         panel = win.build_operations_panel
-        for btn in (panel.btn_supercell, panel.btn_cleave, panel.btn_vacuum, panel.btn_niggli, panel.btn_fix_bottom):
+        for btn in (panel.btn_supercell, panel.btn_vacuum, panel.btn_niggli, panel.btn_fix_bottom):
             self.assertFalse(btn.isEnabled())
             self.assertIn("single structure", btn.toolTip())
         # The agent gate refuses gracefully as well
@@ -461,15 +449,6 @@ class TestSlice2BWorkbench(unittest.TestCase):
         win = self._open()
         bulk = win.doc
         bulk_unit = copy.deepcopy(bulk.unit_structure)
-        win.build_operations_panel.btn_cleave.click()
-        self.app.processEvents()
-        self.assertEqual((len(win.open_documents), win.active_document_index), (1, 0))
-        self.assertEqual(bulk.edit_journal[-1].kind, "cleave_surface")
-        self.assertTrue(bulk.dirty)
-        win.undo()
-        self.app.processEvents()
-        self.assertTrue(_same_structure(bulk.unit_structure, bulk_unit))
-        self.assertEqual(bulk.edit_journal, [])
 
         self.assertTrue(win.cleave_to_new_tab({"hkl": [1, 1, 1], "layers": 4, "vacuum": 10.0}))
         self.assertEqual((len(win.open_documents), win.active_document_index), (2, 1))
@@ -560,18 +539,12 @@ class TestSlice2BWorkbench(unittest.TestCase):
     def test_agent_gate_batch_is_one_undo_step_and_goes_stale(self) -> None:
         win = self._open()
         pristine = copy.deepcopy(win.doc.unit_structure)
-        applied = win.apply_ai_actions(
+        win.stage_agent_edit_proposal(
             [
-                {
-                    "action": "edit_structure",
-                    "ops": [
-                        {"kind": "delete_atoms", "params": {"indices": [0]}},
-                        {"kind": "substitute_element", "params": {"indices": [0], "element": "Ag"}},
-                    ],
-                }
+                {"kind": "delete_atoms", "params": {"indices": [0]}},
+                {"kind": "substitute_element", "params": {"indices": [0], "element": "Ag"}},
             ]
         )
-        self.assertEqual(applied, 0)  # staged, nothing applied
         self.assertTrue(win.has_agent_edit_proposal)
         self.assertEqual(win.doc.edit_journal, [])
         self.assertTrue(win.agent_edit_bar.btn_accept.isEnabled())
@@ -632,21 +605,7 @@ class TestSlice2BWorkbench(unittest.TestCase):
         self._wait_loaded(win, mol_xyz)
         self.assertEqual(win._document_display_name(), "h2.xyz")
         self.assertFalse(win.build_operations_panel.btn_supercell.isEnabled())
-        self.assertFalse(win.build_operations_panel.btn_cleave.isEnabled())
         self.assertTrue(win.build_operations_panel.btn_fix_bottom.isEnabled())
-
-        # 5. Mixed visual + edit_structure in apply_ai_actions validates visual first, then stages edit
-        win.switch_document(0)
-        applied = win.apply_ai_actions(
-            [
-                {"action": "set_display", "backdrop": "White"},
-                {"action": "edit_structure", "ops": [{"kind": "substitute_element", "params": {"indices": [0], "element": "Ag"}}]},
-            ]
-        )
-        self.assertGreaterEqual(applied, 1)
-        self.assertTrue(win.has_agent_edit_proposal)
-        self.assertEqual(win.doc.edit_journal, [])
-        win.reject_agent_edit_proposal()
         self._close(win)
 
 

@@ -34,7 +34,6 @@ REPO_ROOT = EVAL_DIR.parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from atmos_studio.core.agent_client import translate_cli_to_actions
 from atmos_studio.core.look import run_look
 
 PROTOCOL_PATH = EVAL_DIR / "protocol.json"
@@ -215,7 +214,10 @@ def grade_track_b(
     required_checks: list[str],
     meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Strictly grade a Track B publication-figure CLI command via ``translate_cli_to_actions``."""
+    """Strictly grade a Track B publication-figure CLI command via ``atmos_studio.cli.build_parser``."""
+    import shlex
+    from atmos_studio.cli import build_parser
+
     meta = meta or {}
     if not isinstance(parsed, dict):
         return {"parse_ok": False, "passed": False, "score": 0.0, "checks": {c: False for c in required_checks}, "error": "parse failure"}
@@ -225,9 +227,26 @@ def grade_track_b(
         return {"parse_ok": True, "passed": False, "score": 0.0, "checks": {c: False for c in required_checks}, "error": "empty cli"}
 
     try:
-        actions = translate_cli_to_actions(cli_cmd)
-    except Exception as exc:
+        tokens = shlex.split(cli_cmd)
+        if tokens and Path(tokens[0]).stem.lower() in ("atmos", "atmos-studio"):
+            tokens = tokens[1:]
+        if not tokens or tokens[0] != "render":
+            raise ValueError(f"Expected 'atmos render ...' command, got {cli_cmd!r}")
+        parser = build_parser()
+        ns = parser.parse_args(tokens)
+    except (ValueError, SystemExit) as exc:
         return {"parse_ok": True, "passed": False, "score": 0.0, "checks": {c: False for c in required_checks}, "error": str(exc)}
+
+    def _pair_indices(spec: str) -> set[int]:
+        head = str(spec or "").split("=", 1)[0].split(":", 1)[0]
+        parts = [p.strip() for p in head.split(",") if p.strip()]
+        out: set[int] = set()
+        for p in parts:
+            try:
+                out.add(int(p))
+            except ValueError:
+                return set()
+        return out
 
     checks: dict[str, bool] = {}
     c_idx = meta.get("c_idx")
@@ -236,85 +255,59 @@ def grade_track_b(
 
     for chk in required_checks:
         if chk == "atom_style_vdw":
-            checks[chk] = any(
-                a.get("action") == "set_display"
-                and str(a.get("atom_style", "")).lower() in ("vdw", "van der waals", "space-filling")
-                for a in actions
-            )
+            checks[chk] = str(getattr(ns, "atom_style", "") or "").lower() == "vdw"
         elif chk == "atom_style_ball_stick_explicit":
-            checks[chk] = any(
-                a.get("action") == "set_display"
-                and str(a.get("atom_style", "")).lower() in ("ball-and-stick", "ball_stick", "ball and stick", "ball & stick")
-                for a in actions
-            )
+            checks[chk] = str(getattr(ns, "atom_style", "") or "").lower() == "ball-and-stick"
         elif chk == "bonds_auto":
-            checks[chk] = any(a.get("action") == "set_display" and a.get("bonds") == "auto" for a in actions)
+            checks[chk] = str(getattr(ns, "bonds", "") or "").lower() == "auto"
         elif chk == "no_cell":
-            checks[chk] = any(a.get("action") == "set_display" and a.get("show_cell") is False for a in actions)
+            checks[chk] = bool(getattr(ns, "no_cell", False))
         elif chk == "has_measure_pt_c":
             ok_m = False
-            for a in actions:
-                if a.get("action") == "set_annotations":
-                    for it in a.get("items", []):
-                        kind_v = str(it.get("kind") or it.get("type") or "").lower()
-                        if kind_v == "distance":
-                            idxs = set(int(x) for x in (it.get("indices") or []))
-                            if c_idx is not None and pt_set:
-                                if c_idx in idxs and bool(idxs & pt_set):
-                                    ok_m = True
-                            elif len(idxs) == 2:
-                                ok_m = True
+            for spec in (getattr(ns, "measure", None) or []):
+                idxs = _pair_indices(spec)
+                if len(idxs) != 2:
+                    continue
+                if c_idx is not None and pt_set:
+                    if int(c_idx) in idxs and bool(idxs & pt_set):
+                        ok_m = True
+                else:
+                    ok_m = True
             checks[chk] = ok_m
         elif chk == "has_tilt_c_o":
             ok_t = False
-            for a in actions:
-                if a.get("action") == "set_annotations":
-                    for it in a.get("items", []):
-                        kind_v = str(it.get("kind") or it.get("type") or "").lower()
-                        if kind_v == "tilt":
-                            idxs = set(int(x) for x in (it.get("indices") or []))
-                            if c_idx is not None and o_idx is not None:
-                                if idxs == {int(c_idx), int(o_idx)}:
-                                    ok_t = True
-                            elif len(idxs) == 2:
-                                ok_t = True
+            for spec in (getattr(ns, "tilt", None) or []):
+                idxs = _pair_indices(spec)
+                if c_idx is not None and o_idx is not None:
+                    if idxs == {int(c_idx), int(o_idx)}:
+                        ok_t = True
+                elif len(idxs) == 2:
+                    ok_t = True
             checks[chk] = ok_t
         elif chk == "polyhedra_auto":
-            checks[chk] = any(
-                (a.get("action") == "set_polyhedra" and a.get("enabled") is True)
-                or (a.get("action") == "set_display" and a.get("show_polyhedra") is True)
-                for a in actions
-            )
+            checks[chk] = str(getattr(ns, "polyhedra", "") or "").lower() == "auto"
         elif chk == "slice_z_half":
-            ok_s = False
-            for a in actions:
-                if a.get("action") == "set_display" and str(a.get("slice_mode", "")).lower() == "z":
-                    sd = a.get("slice_depth")
-                    if sd is None or (0.45 <= float(sd) <= 0.55):
-                        ok_s = True
-            checks[chk] = ok_s
+            sm = str(getattr(ns, "slice", "") or "").lower()
+            sd = getattr(ns, "slice_depth", None)
+            if sd is None:
+                checks[chk] = sm == "z"
+            else:
+                sd_f = float(sd)
+                sd_norm = sd_f / 100.0 if sd_f > 1.0 else sd_f
+                checks[chk] = sm == "z" and (0.45 <= sd_norm <= 0.55)
         elif chk == "has_isosurface":
-            checks[chk] = any(
-                a.get("action") == "set_isosurface"
-                and a.get("enabled") is not False
-                and bool(a.get("file") or a.get("isovalue") is not None)
-                for a in actions
-            )
+            iso_s = str(getattr(ns, "isosurface", "") or "").strip().lower()
+            if iso_s == "none":
+                checks[chk] = False
+            else:
+                checks[chk] = bool(iso_s) or (getattr(ns, "isovalue", None) is not None)
         elif chk == "iso_dual_0015":
-            ok_i = False
-            for a in actions:
-                if a.get("action") == "set_isosurface" and a.get("dual") is True:
-                    iv = a.get("isovalue")
-                    if iv is not None and abs(float(iv) - 0.015) <= 0.002:
-                        ok_i = True
-            checks[chk] = ok_i
+            iv = getattr(ns, "isovalue", None)
+            checks[chk] = bool(getattr(ns, "iso_dual", False)) and iv is not None and abs(float(iv) - 0.015) <= 0.002
         elif chk == "dof_focus_c":
-            has_dof = any(a.get("action") == "set_dof" and a.get("enabled") is True for a in actions)
-            has_fc = ("--focus-element" in cli_cmd and "C" in cli_cmd.split("--focus-element", 1)[1].split("--", 1)[0]) or any(
-                a.get("action") == "set_dof" and ("C" in str(a.get("focus_elements") or a.get("focus_element") or ""))
-                for a in actions
-            )
-            checks[chk] = bool(has_dof and has_fc)
+            has_dof = (getattr(ns, "dof_blur", None) is not None and float(ns.dof_blur) > 0.0) or bool(getattr(ns, "focus_element", None))
+            focus_els = [str(e) for e in (getattr(ns, "focus_element", None) or [])]
+            checks[chk] = bool(has_dof and ("C" in focus_els))
         else:
             checks[chk] = False
 

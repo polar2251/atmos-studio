@@ -185,61 +185,6 @@ class TestCarbonCouncilS1Physics(unittest.TestCase):
             diff_chg_ref = combine_volumetric_grids([g_chg_norm, g_cube_raw], [2.0, -1.0])
             np.testing.assert_allclose(diff_chg_ref.get_data(normalize_volume=True), rho_ang, rtol=1e-9)
 
-            # Exercise VolumetricAnalysisControllerMixin.compute_grid_arithmetic when PySide6 is installed
-            from atmos_studio.qt_gui import HAS_PYSIDE6
-
-            if HAS_PYSIDE6:
-                from atmos_studio.qt_gui.volumetric_controller import (
-                    VolumetricAnalysisControllerMixin,
-                )
-
-                p_a = tdp / "A.cube"
-                p_b = tdp / "CHGCAR_B"
-                p_a.write_text(
-                    _make_cube_text(cube_raw_vals * 2.0, cell, symbols=("Pt",), positions_ang=np.array([[2.5, 2.5, 2.5]])),
-                    encoding="utf-8",
-                )
-                p_b.write_text(chg_text, encoding="utf-8")
-                out_derived = tdp / "derived_delta.cube"
-
-                class _FakeController:
-                    def __init__(self) -> None:
-                        self._structure_cache = {"symbols": ["Pt"], "positions": [[2.5, 2.5, 2.5]]}
-                        self._volumetric_grid_cache: dict = {}
-                        self._grid_arithmetic_result = None
-                        self.volumetric_panel = mock.MagicMock()
-
-                    def _derived_structure_path(self, _slug_txt: str, suffix: str = ".cube") -> Path:
-                        return out_derived.with_suffix(suffix)
-
-                    def _load_volumetric_grid_into_state(self, *_args, **_kwargs) -> bool:
-                        return True
-
-                    def _extract_isosurfaces_into_cache(self, **_kwargs) -> None:
-                        return None
-
-                    def _record_history_snapshot(self) -> None:
-                        return None
-
-                    def _request_blender_preview(self) -> None:
-                        return None
-
-                    def _sync_volumetric_panel(self) -> None:
-                        return None
-
-                    def _flash_status(self, *_args, **_kwargs) -> None:
-                        return None
-
-                host = _FakeController()
-                host._volumetric_grid_for_path = VolumetricAnalysisControllerMixin._volumetric_grid_for_path.__get__(host)
-                res_path = VolumetricAnalysisControllerMixin.compute_grid_arithmetic(
-                    host, [p_a, p_b], [1.0, -1.0], label="delta"
-                )
-                self.assertTrue(res_path.is_file())
-                res_grid = host._grid_arithmetic_result
-                self.assertIsNotNone(res_grid)
-                np.testing.assert_allclose(res_grid.get_data(normalize_volume=True), rho_ang, rtol=1e-9)
-
             # S1 regression: cube grid with units="eV" & empty metadata stays potential_or_scalar across combine/write
             pot_vals = np.full((4, 4, 4), -2.5, dtype=np.float64)
             step_vecs = np.vstack([cell[0] / 4.0, cell[1] / 4.0, cell[2] / 4.0])

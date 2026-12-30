@@ -32,29 +32,29 @@ class TestLensKeys(unittest.TestCase):
     @unittest.skipUnless(HAS_PYSIDE6, "PySide6 is not installed")
     def test_lens_keys_and_legacy_alias_normalization(self) -> None:
         from atmos_studio.qt_gui.ui_builders import (
-            AGENT_PANEL_KEY,
             LENS_KEYS,
             TAB_KEYS,
             normalize_tab_key,
         )
 
-        self.assertEqual(LENS_KEYS, ("view", "layer_1", "layer_2", "layer_3", "layer_4"))
+        self.assertEqual(LENS_KEYS, ("view", "edit", "render"))
         self.assertEqual(TAB_KEYS, LENS_KEYS)
-        self.assertEqual(AGENT_PANEL_KEY, "agent")
         expected = {
             "view": "view",
             "View": "view",
             "scene": "view",
             "display": "view",
             "examples": "view",
-            "layer_1": "layer_1",
-            "layer_2": "layer_2",
-            "pipeline": "layer_1",
-            "build": "layer_1",
-            "structure": "layer_1",
-            "analyze": "layer_1",
-            "agent": "agent",
-            "ai": "agent",
+            "edit": "edit",
+            "layer_1": "edit",
+            "layer_2": "edit",
+            "pipeline": "edit",
+            "build": "edit",
+            "structure": "edit",
+            "analyze": "edit",
+            "render": "render",
+            "studio": "render",
+            "export": "render",
             "": "view",
             None: "view",
             "no-such-tab": "view",
@@ -172,13 +172,15 @@ class TestWorkbenchLenses(unittest.TestCase):
 
     # -- 1. lenses & invariants --
 
-    def test_four_lenses_titles_pages_and_tool_invariants(self) -> None:
+    def test_three_lenses_titles_pages_and_tool_invariants(self) -> None:
         win = self._window()
         try:
             self._load(win)
-            self.assertEqual([lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["View", "Layer 1", "+"])
+            self.assertEqual([lbl for _i, lbl, _t in win.top_mode_bar._all_items], ["View", "Edit", "Render"])
             self.assertIs(win.tabs.widget(0), win._view_tab_stack)
             self.assertIs(win._view_tab_stack.widget(0), win.view_scroll)
+            self.assertIs(win.tabs.widget(1), win.edit_scroll)
+            self.assertIs(win.tabs.widget(2), win.render_scroll)
 
             # Core View tab owns representation, overlays, boundary & quick select
             for w in (
@@ -189,45 +191,47 @@ class TestWorkbenchLenses(unittest.TestCase):
                 win.spin_rep_x,
                 win.entry_sel_query,
             ):
-                self.assertTrue(win.view_scroll.isAncestorOf(w), f"{w.objectName() or type(w).__name__} not in View core")
+                self.assertTrue(win.view_scroll.isAncestorOf(w), f"{w.objectName() or type(w).__name__} not in View")
 
-            # Self-contained 12-card tool cards own their domain controls (legacy widget names unchanged)
-            tool_owners = {
-                "cell_constraints": (win.btn_export_structure,),
-                "topology_bonds": (win.sec_topology, win.combo_bond_rules_preset),
-                "volumetric": (win.sec_isosurfaces,),
-                "color_vectors": (win.combo_color_by, win.combo_z_colormap, win.combo_color_by_scope, win.sec_vectors),
-                "annotations_findings": (win.ai_findings_card, win.btn_pin_measure, win.btn_clear_annotations),
-                "focus_cutaway": (win.sec_slicing,),
-                "studio_render": (
-                    win.spin_key_azimuth,
-                    win.chk_depth_fog,
-                    win.sec_bokeh,
-                    win.combo_resolution,
-                    win.btn_studio_render_highres,
-                    win.chk_auto_preview,
-                ),
-            }
-            for tool_key, widgets in tool_owners.items():
-                win.add_layer_tool(0, tool_key, expand=False)
-                card = win._tool_cards[tool_key]
-                for w in widgets:
-                    self.assertTrue(card.isAncestorOf(w), f"{w.objectName() or type(w).__name__} not in {tool_key} card")
-            self.assertFalse(win.view_scroll.isAncestorOf(win.entry_ai_prompt))
-            self.assertTrue(win.agent_dock.isAncestorOf(win.entry_ai_prompt))
+            # Edit tab owns edit journal, topology, isosurface, vectors, color_by, slicing & annotations
+            for w in (
+                win.btn_export_structure,
+                win.sec_topology,
+                win.combo_bond_rules_preset,
+                win.sec_isosurfaces,
+                win.combo_color_by,
+                win.combo_z_colormap,
+                win.combo_color_by_scope,
+                win.sec_vectors,
+                win.btn_pin_measure,
+                win.btn_clear_annotations,
+                win.sec_slicing,
+            ):
+                self.assertTrue(win.edit_scroll.isAncestorOf(w), f"{w.objectName() or type(w).__name__} not in Edit")
+
+            # Render tab owns lighting, depth fog, DoF, resolution & export
+            for w in (
+                win.spin_key_azimuth,
+                win.chk_depth_fog,
+                win.sec_bokeh,
+                win.combo_resolution,
+                win.btn_studio_render_highres,
+                win.chk_auto_preview,
+            ):
+                self.assertTrue(win.render_scroll.isAncestorOf(w), f"{w.objectName() or type(w).__name__} not in Render")
             self.assertTrue(win.btn_studio_render_highres.isEnabled())
 
-            # I1: switching views/modules never changes the Select/Measure tool
+            # I1: switching views/tabs never changes the Select/Measure tool
             for tool in ("measure", "select"):
                 win.set_active_tool(tool)
-                for key in ("analyze", "studio", "structure", "view", "render", "selection", 0):
+                for key in ("edit", "render", "view", "structure", "studio", 0, 1, 2):
                     win._on_nav_mode_clicked(key)
                     self.app.processEvents()
                     self.assertEqual(win.viewport.active_tool, tool)
                     self.assertEqual(win.tool_rail.active_tool, tool)
 
             # I2: switching tools never changes the active inspector page
-            for target in ("view", "structure", "analyze", "studio"):
+            for target in ("view", "edit", "render"):
                 win.switch_tab(target)
                 page_before = win.active_tab_key()
                 for tool in ("measure", "select"):
@@ -236,258 +240,11 @@ class TestWorkbenchLenses(unittest.TestCase):
         finally:
             self._close(win)
 
-    def _assert_agent_toggle_keeps_lens_and_tool(self, win, *, wide: bool) -> None:
-        sc = self._shortcut(win, "Ctrl+L")
-        for target, tool in (("structure", "measure"), ("analyze", "select"), ("studio", "measure")):
-            win.switch_tab(target)
-            page_key = win.active_tab_key()
-            win.set_active_tool(tool)
-            self.app.processEvents()
-            self.assertTrue(win._inspector_open)
-
-            sc.activated.emit()  # Ctrl+L
-            self.app.processEvents()
-            self.assertTrue(win.is_agent_panel_open())
-            self.assertTrue(win.agent_dock.isVisible())
-            self.assertTrue(win.btn_toggle_agent.isChecked())
-            self.assertTrue(win.is_tab_active("agent"))
-            self.assertEqual(win.active_tab_key(), page_key)  # I5
-            self.assertTrue(win.is_tab_active(target))
-            self.assertEqual(win.viewport.active_tool, tool)  # I5
-            # Owned floating OS window: never hides or crowds the inspector at any width
-            self.assertIs(win.agent_dock.parent(), win)
-            self.assertTrue(win._inspector_open)
-            self.assertTrue(win.sidebar.isVisible())
-
-            sc.activated.emit()  # Ctrl+L again
-            self.app.processEvents()
-            self.assertFalse(win.is_agent_panel_open())
-            self.assertTrue(win.agent_dock.isHidden())
-            self.assertFalse(win.btn_toggle_agent.isChecked())
-            self.assertTrue(win._inspector_open)
-            self.assertEqual(win.active_tab_key(), page_key)
-            self.assertTrue(win.is_tab_active(target))
-            self.assertEqual(win.viewport.active_tool, tool)
-
-        # The top-bar Agent button toggles the same panel
-        win.btn_toggle_agent.click()
-        self.app.processEvents()
-        self.assertTrue(win.is_agent_panel_open())
-        win.btn_toggle_agent.click()
-        self.app.processEvents()
-        self.assertFalse(win.is_agent_panel_open())
-
-    def test_agent_panel_ctrl_l_narrow_swaps_with_inspector(self) -> None:
-        from atmos_studio.qt_gui.ui_builders import AGENT_DOCK_WIDE_MIN_WIDTH
-
-        win = self._window(1280, 820)
-        try:
-            self._load(win)
-            self.assertLess(win.width(), AGENT_DOCK_WIDE_MIN_WIDTH)
-            self._assert_agent_toggle_keeps_lens_and_tool(win, wide=False)
-
-            # Floating Agent stays open independently even when toggling the inspector
-            win.switch_tab("analyze")
-            win.set_active_tool("measure")
-            win.toggle_agent_panel(True)
-            self.assertTrue(win._inspector_open)
-            win.toggle_inspector(False)
-            self.app.processEvents()
-            self.assertTrue(win.is_agent_panel_open())
-            win.toggle_inspector(True)
-            self.app.processEvents()
-            self.assertTrue(win.is_agent_panel_open())
-            self.assertTrue(win._inspector_open)
-            self.assertTrue(win.is_tab_active("analyze"))
-            self.assertEqual(win.viewport.active_tool, "measure")
-            win.toggle_agent_panel(False)
-
-            # Legacy routes to the Agent open the floating window instead of an inspector page
-            for route in (lambda: win.switch_tab("agent"), lambda: win.set_active_tab("ai"), lambda: win.open_inspector_tab("agent")):
-                route()
-                self.app.processEvents()
-                self.assertTrue(win.is_agent_panel_open())
-                self.assertTrue(win.is_tab_active("analyze"))
-                win.toggle_agent_panel(False)
-                self.app.processEvents()
-                self.assertTrue(win._inspector_open)
-        finally:
-            self._close(win)
-
-    def test_agent_panel_ctrl_l_wide_docks_beside_inspector_and_follows_resize(self) -> None:
-        from atmos_studio.qt_gui.ui_builders import AGENT_DOCK_WIDE_MIN_WIDTH
-
-        win = self._window(1600, 900)
-        try:
-            self._load(win)
-            self.assertGreaterEqual(win.width(), AGENT_DOCK_WIDE_MIN_WIDTH)
-            self._assert_agent_toggle_keeps_lens_and_tool(win, wide=True)
-
-            # Floating Agent stays visible and independent across main window resizes
-            win.switch_tab("structure")
-            win.set_active_tool("measure")
-            win.toggle_agent_panel(True)
-            self.app.processEvents()
-            self.assertTrue(win._inspector_open and win.agent_dock.isVisible())
-            win.resize(1200, 820)
-            self.app.processEvents()
-            self.assertTrue(win._inspector_open and win.is_agent_panel_open())
-            win.resize(1600, 900)
-            self.app.processEvents()
-            self.assertTrue(win._inspector_open and win.is_agent_panel_open())
-            self.assertEqual(win.viewport.active_tool, "measure")
-            win.toggle_agent_panel(False)
-        finally:
-            self._close(win)
-
-    def test_command_palette_routes_lenses_and_agent_panel(self) -> None:
-        win = self._window()
-        try:
-            entries = {e["id"]: e for e in win.build_command_palette_entries()}
-            for key in ("display", "structure", "analyze", "studio"):
-                entries[f"lens_{key}"]["callback"]()
-                self.app.processEvents()
-                self.assertTrue(win.is_tab_active(key))
-            agent = entries["toggle_agent_panel"]
-            self.assertEqual(agent["shortcut"], "Ctrl+L")
-            agent["callback"]()
-            self.app.processEvents()
-            self.assertTrue(win.is_agent_panel_open())
-            self.assertTrue(win.is_tab_active("studio"))
-            agent["callback"]()
-            self.app.processEvents()
-            self.assertFalse(win.is_agent_panel_open())
-        finally:
-            self._close(win)
-
-    # -- 2. Pipeline Stack UI --
-
-    def test_pipeline_stack_add_toggle_move_delete_diagnostics_and_combos(self) -> None:
+    def test_selection_query_field_selects_and_validates(self) -> None:
         win = self._window()
         try:
             self._load(win)
             n0 = len(win._structure_cache["symbols"])
-            win.switch_tab("analyze")
-            panel = win.pipeline_panel
-            self.assertFalse(panel.lbl_empty.isHidden())
-            self.assertTrue(panel.editor.isHidden())
-
-            # + Compute → column offered to Color by, live "finite" diagnostic
-            panel.btn_add_compute.click()
-            self.assertEqual(panel.editor_kind, "compute")
-            self.assertFalse(panel.editor.isHidden())
-            panel.edit_compute_name.setText("height")
-            panel.edit_compute_expr.setText("z - min(z)")
-            panel.btn_editor_apply.click()
-            self.assertTrue(panel.editor.isHidden())
-            self.assertEqual([s.kind for s in win.doc.pipeline], ["compute"])
-            compute_id = win.doc.pipeline[0].id
-            self.assertIn(compute_id, panel.rows)
-            self.assertTrue(panel.lbl_empty.isHidden())
-            diag = self._wait_diag(win, compute_id)
-            self.assertTrue(diag.startswith(f"height: {n0}/{n0} finite"), diag)
-            self.assertGreaterEqual(win.combo_color_by.findData("height"), 0)
-            self.assertTrue(_process_until(self.app, lambda: panel.rows[compute_id].severity == "ok"))
-            self.assertEqual(panel.rows[compute_id].lbl_stage.text(), "Physics")
-
-            # Invalid expression → inline error, nothing added, no undo step
-            hist = len(win._history)
-            panel.btn_add_compute.click()
-            panel.edit_compute_name.setText("broken")
-            panel.edit_compute_expr.setText("z +")
-            self.assertIsNone(panel.submit_editor())
-            self.assertFalse(panel.editor.isHidden())
-            self.assertFalse(panel.lbl_editor_error.isHidden())
-            self.assertTrue(panel.lbl_editor_error.text())
-            self.assertEqual(len(win.doc.pipeline), 1)
-            self.assertEqual(len(win._history), hist)
-            panel.btn_editor_cancel.click()
-            self.assertTrue(panel.editor.isHidden())
-            self.assertTrue(panel.lbl_editor_error.isHidden())
-
-            # + Select → @scope offered to Color by scope
-            panel.btn_add_select.click()
-            panel.edit_select_name.setText("copper")
-            panel.edit_select_expr.setText("elem=Cu")
-            panel.btn_editor_apply.click()
-            select_id = win.doc.pipeline[-1].id
-            self.assertEqual(self._wait_diag(win, select_id), f"@copper: {n0} atoms")
-            self.assertGreaterEqual(win.combo_color_by_scope.findText("@copper"), 0)
-
-            # A select step that fails at evaluation shows an error badge and counts in the header
-            panel.btn_add_select.click()
-            panel.edit_select_name.setText("ghost")
-            panel.edit_select_expr.setText("@nosuch")
-            panel.btn_editor_apply.click()
-            ghost_id = win.doc.pipeline[-1].id
-            self.assertTrue(self._wait_diag(win, ghost_id).startswith("error:"))
-            self.assertTrue(_process_until(self.app, lambda: panel.rows[ghost_id].severity == "error"))
-            self.assertEqual(panel.rows[ghost_id].lbl_diag.property("severity"), "error")
-            self.assertIn("1 error", panel.lbl_count.text())
-
-            # Disable → "Disabled" (off), re-enable via the row checkbox
-            panel.rows[ghost_id].chk_enabled.click()
-            self.assertFalse(win.doc.find_pipeline_step(ghost_id).enabled)
-            self.assertTrue(_process_until(self.app, lambda: panel.rows[ghost_id].severity == "off"))
-            self.assertEqual(panel.rows[ghost_id].lbl_diag.text(), "Disabled")
-            self.assertNotIn("error", panel.lbl_count.text())
-
-            # Delete the failing step
-            panel.rows[ghost_id].btn_delete.click()
-            self.app.processEvents()
-            self.assertIsNone(win.doc.find_pipeline_step(ghost_id))
-            self.assertNotIn(ghost_id, panel.rows)
-
-            # + Slice (View stage) keeps a slab of atoms
-            panel.btn_add_slice.click()
-            self.assertEqual(panel.editor_kind, "slice")
-            panel.combo_slice_axis.setCurrentText("z")
-            panel.spin_slice_thickness.setValue(3.0)
-            panel.btn_editor_apply.click()
-            slice_step = win.doc.pipeline[-1]
-            self.assertEqual((slice_step.kind, slice_step.stage), ("slice", "l2b"))
-            self.assertEqual(panel.rows[slice_step.id].lbl_stage.text(), "View")
-            self.assertTrue(self._wait_diag(win, slice_step.id).startswith("kept "))
-            self.assertTrue(_process_until(self.app, lambda: 0 < len(win._structure_cache["symbols"]) < n0))
-
-            # Move the slice step up one place
-            ids_before = [s.id for s in win.doc.pipeline]
-            hist = len(win._history)
-            self.assertFalse(panel.rows[slice_step.id].btn_down.isEnabled())
-            panel.rows[slice_step.id].btn_up.click()
-            ids_after = [s.id for s in win.doc.pipeline]
-            self.assertEqual(ids_after.index(slice_step.id), ids_before.index(slice_step.id) - 1)
-            row_order = [panel.rows_layout.itemAt(i).widget().step_id for i in range(panel.rows_layout.count())]
-            self.assertEqual(row_order, ids_after)
-
-            # Each edit is one undo step: Undo the move restores the previous order
-            self.assertTrue(_process_until(self.app, lambda: len(win._history) == hist + 1))
-            win.undo()
-            self.assertTrue(_process_until(self.app, lambda: [s.id for s in win.doc.pipeline] == ids_before))
-            self.assertTrue(
-                _process_until(
-                    self.app,
-                    lambda: [panel.rows_layout.itemAt(i).widget().step_id for i in range(panel.rows_layout.count())] == ids_before,
-                )
-            )
-        finally:
-            self._close(win)
-
-    def test_findings_and_query_field_create_select_steps(self) -> None:
-        win = self._window()
-        try:
-            self._load(win)
-            n0 = len(win._structure_cache["symbols"])
-            win.switch_tab("analyze")
-
-            step = win._add_finding_select_step({"id": "Undercoordinated Cu", "query": "elem=Cu"})
-            self.assertIsNotNone(step)
-            self.assertEqual(step.params["name"], "undercoordinated_cu")
-            self.assertEqual(self._wait_diag(win, step.id), f"@undercoordinated_cu: {n0} atoms")
-            step2 = win._add_finding_select_step({"id": "Undercoordinated Cu", "query": "elem=Cu"})
-            self.assertEqual(step2.params["name"], "undercoordinated_cu_2")
-            self.assertIsNone(win._add_finding_select_step({"id": "no-query"}))
-            self.assertGreaterEqual(win.combo_color_by_scope.findText("@undercoordinated_cu"), 0)
 
             # Query field selects atoms directly; malformed queries show an inline error
             win.entry_sel_query.setText("elem=Cu")
@@ -500,12 +257,6 @@ class TestWorkbenchLenses(unittest.TestCase):
             self.assertFalse(win.lbl_sel_query_error.isHidden())
             self.assertIn("&", win.lbl_sel_query_error.text())
             self.assertEqual(win._selected_atoms, set(range(n0)))
-
-            # "+ Step" keeps the query as a named pipeline selection
-            win.entry_sel_query.setText("elem=Cu")
-            q_step = win._on_selection_query_to_step()
-            self.assertEqual((q_step.kind, q_step.params["name"], q_step.params["expr"]), ("select", "query", "elem=Cu"))
-            self.assertIn(q_step.id, win.pipeline_panel.rows)
         finally:
             self._close(win)
 
@@ -740,27 +491,21 @@ class TestWorkbenchLenses(unittest.TestCase):
         self.assertLessEqual(clamped[3], 400)
         self.assertGreater(clamped[0], 300)
 
-    def test_full_canvas_tab_hides_and_restores_agent_and_tool_rail(self) -> None:
+    def test_full_canvas_tab_hides_and_restores_inspector_and_keeps_tool_rail(self) -> None:
         win = self._window()
         try:
             win.resize(1280, 800)
             self._load(win)
-            win.toggle_agent_panel(True)
-            self.app.processEvents()
-            self.assertTrue(win.is_agent_panel_open())
-            # Narrow swap keeps the ToolRail visible while the Agent panel is open
             self.assertFalse(win.tool_rail.isHidden())
 
-            # Tab (toggle_full_canvas) collapses & restores the right Inspector while floating Agent stays independent
+            # Tab (toggle_full_canvas) collapses & restores the right Inspector
             win.toggle_full_canvas(animate=False)
             self.app.processEvents()
             self.assertFalse(win._inspector_open)
-            self.assertTrue(win.is_agent_panel_open())
 
             win.toggle_full_canvas(animate=False)
             self.app.processEvents()
             self.assertTrue(win._inspector_open)
-            self.assertTrue(win.is_agent_panel_open())
             self.assertFalse(win.tool_rail.isHidden())
         finally:
             self._close(win)
@@ -827,31 +572,6 @@ class TestWorkbenchLenses(unittest.TestCase):
             from PySide6.QtCore import QEvent
             vp.leaveEvent(QEvent(QEvent.Type.Leave))
             self.assertFalse(vp._colorbar_hover)
-        finally:
-            self._close(win)
-
-    def test_pipeline_inline_edit_and_move_down(self) -> None:
-        win = self._window()
-        try:
-            self._load(win)
-            panel = win.pipeline_panel
-            s1 = win.apply_pipeline_action("add_pipeline_step", kind="compute", params={"name": "z1", "expr": "z"})
-            s2 = win.apply_pipeline_action("add_pipeline_step", kind="compute", params={"name": "z2", "expr": "z * 2"})
-            self.assertTrue(_process_until(self.app, lambda: len(panel.rows) == 2))
-
-            # Move first step down
-            panel.rows[s1.id].btn_down.click()
-            self.assertTrue(_process_until(self.app, lambda: [s.id for s in win.doc.pipeline] == [s2.id, s1.id]))
-
-            # Inline edit updates the step in place
-            panel.rows[s1.id].btn_edit.click()
-            self.assertEqual(panel._editing_step_id, s1.id)
-            panel.edit_compute_expr.setText("z + 1")
-            panel.submit_editor()
-            self.assertTrue(
-                _process_until(self.app, lambda: win.doc.find_pipeline_step(s1.id).params["expr"] == "z + 1")
-            )
-            self.assertEqual(len(win.doc.pipeline), 2)
         finally:
             self._close(win)
 

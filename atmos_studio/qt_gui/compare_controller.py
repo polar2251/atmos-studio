@@ -58,8 +58,6 @@ class CompareControllerMixin:
         pane.sync_toggled.connect(self.set_compare_sync)
         pane.close_requested.connect(self.close_compare)
         pane.apply_requested.connect(self._on_compare_apply_requested)
-        if hasattr(self, "open_staged_agent_in_new_tab"):
-            pane.open_tab_requested.connect(self.open_staged_agent_in_new_tab)
         splitter.addWidget(pane)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 1)
@@ -71,8 +69,6 @@ class CompareControllerMixin:
     def _on_compare_apply_requested(self) -> bool:
         if self._compare_mode == "mcp" and hasattr(self, "approve_pending_mcp_edit"):
             return bool(self.approve_pending_mcp_edit())
-        if hasattr(self, "apply_staged_agent_compare"):
-            return bool(self.apply_staged_agent_compare())
         return False
 
     # -- queries --
@@ -125,8 +121,6 @@ class CompareControllerMixin:
         norm_mode = str(mode or "scene").strip().lower()
         if norm_mode not in COMPARE_MODES:
             norm_mode = "scene"
-        if self._compare_active and self._compare_mode == "agent" and norm_mode != "agent":
-            self._notify_agent_compare_closed()
         pane = self.compare_pane
         vp = pane.ensure_viewport()
         if not self._compare_vp_connected:
@@ -176,8 +170,6 @@ class CompareControllerMixin:
         """Hide the right pane, drop its scene and give the canvas its full width back."""
         pane = getattr(self, "compare_pane", None)
         was_active = self._compare_active
-        if was_active and self._compare_mode == "agent":
-            self._notify_agent_compare_closed()
         self._compare_active = False
         self._compare_mode = ""
         self._compare_sync_enabled = self._compare_user_sync_pref
@@ -199,11 +191,6 @@ class CompareControllerMixin:
         self._sync_compare_button()
         if was_active:
             self._reposition_canvas_overlays()
-
-    def _notify_agent_compare_closed(self) -> None:
-        hook = getattr(self, "_on_agent_compare_closed", None)
-        if hook is not None:
-            hook()
 
     def compare_with_tab(self, tab_index: int) -> bool:
         """Compare another open (already loaded) document tab against the active one."""

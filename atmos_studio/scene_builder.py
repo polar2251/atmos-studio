@@ -3740,6 +3740,17 @@ def _apply_production_cycles_settings(
     c.glossy_bounces = int(render_cfg.get("glossy_bounces", 4 if has_translucent_shells else 2))
     c.transmission_bounces = int(render_cfg.get("transmission_bounces", 8 if has_translucent_shells else 3))
     c.transparent_max_bounces = int(render_cfg.get("transparent_max_bounces", 16 if has_translucent_shells else 6))
+    raw_mat = style.get("material") if isinstance(style, dict) else None
+    mat_cfg = raw_mat if isinstance(raw_mat, dict) else {}
+    bpy_materials = getattr(getattr(bpy, "data", None), "materials", ()) or ()
+    has_frosted = (
+        include_scene_objects
+        and any(isinstance(m, dict) and m.get("atmos_shader_mode") == "frosted" or (hasattr(m, "get") and m.get("atmos_shader_mode") == "frosted") for m in bpy_materials)
+    ) or str(mat_cfg.get("shader_mode") or mat_cfg.get("finish") or "").strip().lower() in ("frosted", "atmos_frosted")
+    if has_frosted:
+        c.max_bounces = max(int(c.max_bounces), 8)
+        c.transmission_bounces = max(int(c.transmission_bounces), 8)
+        c.transparent_max_bounces = max(int(c.transparent_max_bounces), 8)
     if hasattr(c, "light_sampling_threshold"):
         c.light_sampling_threshold = float(render_cfg.get("light_sampling_threshold", 0.02))
     if hasattr(c, "caustics_reflective"):

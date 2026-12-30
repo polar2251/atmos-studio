@@ -7,48 +7,6 @@ from typing import Any
 
 # Maps public attribute name -> (submodule_name, attr_name_in_submodule)
 _LAZY_GROUPS: tuple[tuple[str, tuple[str | tuple[str, str], ...]], ...] = (
-    (
-        "agent_log",
-        (
-            "agent_log_dir",
-            "append_agent_log",
-            "current_agent_log_path",
-            "format_agent_log_text",
-            "read_recent_agent_logs",
-        ),
-    ),
-    (
-        "agent_context",
-        (
-            "STUDIO_AGENT_STATIC_PREFIX",
-            "VISION_MODES",
-            "build_compact_studio_prompt",
-            "compact_scene_state",
-            "estimate_prompt_tokens",
-            "needs_visual_snapshot",
-            "summarize_action_diff",
-        ),
-    ),
-    (
-        "agent_client",
-        (
-            "AiProviderInfo",
-            "build_ai_prompt",
-            "check_provider_auth",
-            "clear_gemini_tier_cache",
-            "discover_ai_providers",
-            "extract_recommended_alt_model",
-            "launch_provider_login",
-            "load_saved_ai_keys",
-            "load_studio_agent_skill",
-            "parse_ai_response",
-            "probe_providers_auth",
-            "run_agent_turn",
-            "save_ai_key",
-            "translate_cli_to_actions",
-            "validate_ai_actions_payload",
-        ),
-    ),
     ("clipboard", ("copy_pil_image_to_clipboard", "open_folder")),
     (
         "config",
@@ -94,17 +52,6 @@ _LAZY_GROUPS: tuple[tuple[str, tuple[str | tuple[str, str], ...]], ...] = (
             "fragment_charge_warning",
             "get_fragment",
             "list_fragments",
-        ),
-    ),
-    (
-        "director",
-        (
-            "MAX_DIRECTOR_ROUNDS",
-            "build_director_critique_prompt",
-            "build_director_initial_prompt",
-            "build_guide_proposal_prompt",
-            "compose_side_by_side_comparison",
-            "parse_director_actions",
         ),
     ),
     ("history", ("UndoHistory",)),

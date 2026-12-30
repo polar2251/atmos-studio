@@ -2998,7 +2998,6 @@ class AtomContextPopover(QFrame):
     toggle_glow_requested = Signal()
     toggle_poly_requested = Signal()
     pin_requested = Signal()
-    send_to_agent_requested = Signal()
     copy_sel_requested = Signal()
     dismissed = Signal()
 
@@ -3052,11 +3051,9 @@ class AtomContextPopover(QFrame):
         self.btn_poly = QPushButton("Poly", self)
         self.btn_poly.setCheckable(True)
         self.btn_pin = QPushButton("Pin", self)
-        self.btn_agent = QPushButton("Ask AI", self)
-        self.btn_agent.setToolTip("Ask AI about selected atoms (opens Quick Edit with @sel)")
         self.btn_copy_sel = QPushButton("Copy @sel", self)
         self.btn_copy_sel.setToolTip("Copy concise @sel tag for external agents & sync ~/.atmos/bridge/")
-        for btn in (self.btn_shell, self.btn_glow, self.btn_poly, self.btn_pin, self.btn_agent, self.btn_copy_sel):
+        for btn in (self.btn_shell, self.btn_glow, self.btn_poly, self.btn_pin, self.btn_copy_sel):
             btn.setProperty("popover_act", "true")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -3065,7 +3062,6 @@ class AtomContextPopover(QFrame):
         self.btn_glow.clicked.connect(self.toggle_glow_requested.emit)
         self.btn_poly.clicked.connect(self.toggle_poly_requested.emit)
         self.btn_pin.clicked.connect(self.pin_requested.emit)
-        self.btn_agent.clicked.connect(self.send_to_agent_requested.emit)
         self.btn_copy_sel.clicked.connect(self.copy_sel_requested.emit)
         lay.addLayout(act_row)
 
@@ -3118,7 +3114,7 @@ class AtomContextPopover(QFrame):
         self.btn_close.setFixedSize(cb_sz, cb_sz)
         self.btn_close.setFont(_px_font(self.btn_close.font(), max(11, round(14 * s)), QFont.Weight.Medium))
         act_font = _px_font(self.font(), max(10, round(12 * s)), QFont.Weight.Medium)
-        for btn in (self.btn_shell, self.btn_glow, self.btn_poly, self.btn_pin, self.btn_agent, self.btn_copy_sel):
+        for btn in (self.btn_shell, self.btn_glow, self.btn_poly, self.btn_pin, self.btn_copy_sel):
             btn.setFont(act_font)
         self._apply_swatch_styles()
         self.adjustSize()
