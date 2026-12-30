@@ -242,6 +242,9 @@ class TestAtmosMcpServer(unittest.TestCase):
         self.assertIn("size", bad_arg["result"]["content"][0]["text"])
 
     def test_spatial_selection_must_match_target_file(self) -> None:
+        from atmos_studio.core.project import file_sha256
+        from atmos_studio.core.spatial import bridge_dir, write_bridge_v2_state
+
         co_path = (EXAMPLES_DIR / "co_on_pt111.vasp").resolve()
         other_path = (EXAMPLES_DIR / "fcc_cu_bulk.cif").resolve()
 
@@ -253,40 +256,52 @@ class TestAtmosMcpServer(unittest.TestCase):
             return resp["result"]
 
         with tempfile.TemporaryDirectory(prefix="atmos_mcp_sel_") as td, patch.object(Path, "home", return_value=Path(td)):
-            sel_file = Path(td) / ".atmos" / "spatial_selection.json"
-            sel_file.parent.mkdir(parents=True)
             style_p = str(Path(td) / "s.style.json")
 
-            def _write_sel(**fields: object) -> None:
-                sel_file.write_text(json.dumps({"indices": [1, 2], **fields}), encoding="utf-8")
+            # Matching bridge v2 for co_path supplies selection + directive/measurement
+            write_bridge_v2_state(
+                source_path=co_path,
+                sha256=file_sha256(co_path),
+                selected_indices=[1, 2],
+                measurement="d=2.77 A",
+                directive="@sel(Pt2,Pt3)",
+            )
+            insp = _call("atmos_inspect", {"path": str(co_path), "check": False, "include_selection": True})
+            self.assertFalse(insp["isError"])
+            insp_data = json.loads(insp["content"][0]["text"])
+            self.assertEqual(insp_data["selection"]["indices"], [1, 2])
+            self.assertEqual(insp_data["selection"]["source"], "bridge")
+            self.assertEqual(insp_data["selection"]["measurement"], "d=2.77 A")
+            self.assertEqual(insp_data["selection"]["directive"], "@sel(Pt2,Pt3)")
+            self.assertNotIn("selection_skipped", insp_data)
 
-            for label, fields, matches in (
-                ("full path, same file", {"file": co_path.name, "path": str(co_path)}, True),
-                ("basename only, same file", {"file": co_path.name}, True),
-                ("full path, other file", {"file": other_path.name, "path": str(other_path)}, False),
-                ("legacy, no source file", {}, False),
-            ):
-                _write_sel(**fields)
-                insp = _call("atmos_inspect", {"path": str(co_path), "check": False, "include_selection": True})
-                self.assertFalse(insp["isError"], label)
-                insp_data = json.loads(insp["content"][0]["text"])
-                patch_res = _call(
-                    "atmos_patch",
-                    {"patches": "@sel.color=#1E7A56", "style_path": style_p, "input_path": str(co_path)},
-                )
-                if matches:
-                    self.assertEqual(insp_data["selection"]["indices"], [1, 2], label)
-                    self.assertNotIn("selection_skipped", insp_data, label)
-                    self.assertFalse(patch_res["isError"], label)
-                    patch_data = json.loads(patch_res["content"][0]["text"])
-                    self.assertEqual(patch_data["atom_overrides"][0]["indices"], [1, 2], label)
-                else:
-                    self.assertNotIn("selection", insp_data, label)
-                    self.assertIn("selection_skipped", insp_data, label)
-                    self.assertTrue(patch_res["isError"], label)
+            patch_res = _call(
+                "atmos_patch",
+                {"patches": "@sel.color=#1E7A56", "style_path": style_p, "input_path": str(co_path)},
+            )
+            self.assertFalse(patch_res["isError"])
+            patch_data = json.loads(patch_res["content"][0]["text"])
+            self.assertEqual(patch_data["atom_overrides"][0]["indices"], [1, 2])
 
-            # Explicit 'selection' always wins over a mismatched GUI file
-            _write_sel(file=other_path.name, path=str(other_path))
+            # Bridge for co_path is NOT reused when targeting other_path
+            insp_other = _call("atmos_inspect", {"path": str(other_path), "check": False, "include_selection": True})
+            self.assertFalse(insp_other["isError"])
+            self.assertNotIn("selection", json.loads(insp_other["content"][0]["text"]))
+            patch_other = _call(
+                "atmos_patch",
+                {"patches": "@sel.color=#1E7A56", "style_path": style_p, "input_path": str(other_path)},
+            )
+            self.assertTrue(patch_other["isError"])
+
+            # Stale SHA-256 mismatch is rejected explicitly with selection_skipped
+            write_bridge_v2_state(source_path=co_path, sha256="0" * 64, selected_indices=[1, 2])
+            insp_stale = _call("atmos_inspect", {"path": str(co_path), "check": False, "include_selection": True})
+            self.assertFalse(insp_stale["isError"])
+            stale_data = json.loads(insp_stale["content"][0]["text"])
+            self.assertNotIn("selection", stale_data)
+            self.assertIn("SHA-256", stale_data["selection_skipped"])
+
+            # Explicit 'selection' always wins over a stale bridge file
             explicit = _call(
                 "atmos_patch",
                 {"patches": "@sel.color=#1E7A56", "style_path": style_p, "input_path": str(co_path), "selection": [0]},
@@ -301,7 +316,7 @@ class TestAtmosMcpServer(unittest.TestCase):
             self.assertIn("selection_skipped", q_skip_data)
             self.assertEqual(q_skip_data["query"]["count"], 0)
 
-            # Same-basename cross-directory mismatch shows full paths rather than "POSCAR, not POSCAR"
+            # Same-basename cross-directory files have distinct doc_ids so pos_a bridge never leaks to pos_b
             dir_a = Path(td) / "dirA"
             dir_b = Path(td) / "dirB"
             dir_a.mkdir()
@@ -310,15 +325,13 @@ class TestAtmosMcpServer(unittest.TestCase):
             pos_b = dir_b / "POSCAR"
             pos_a.write_text(co_path.read_text(encoding="utf-8"), encoding="utf-8")
             pos_b.write_text(co_path.read_text(encoding="utf-8"), encoding="utf-8")
-            _write_sel(file="POSCAR", path=str(pos_a))
+            write_bridge_v2_state(source_path=pos_a, sha256=file_sha256(pos_a), selected_indices=[0, 1])
             same_name = _call("atmos_inspect", {"path": str(pos_b), "check": False, "include_selection": True})
             self.assertFalse(same_name["isError"])
-            same_name_data = json.loads(same_name["content"][0]["text"])
-            self.assertIn("dirA", same_name_data["selection_skipped"])
-            self.assertIn("dirB", same_name_data["selection_skipped"])
+            self.assertNotIn("selection", json.loads(same_name["content"][0]["text"]))
 
-            # Malformed path in spatial_selection.json must NOT crash unrelated inspect/patch calls
-            _write_sel(file="bad", path="bad\x00path")
+            # Corrupt JSON inside ~/.atmos/bridge/ must NOT crash unrelated inspect/patch calls
+            (bridge_dir() / "corrupt_entry.json").write_text("{not valid json", encoding="utf-8")
             ok_insp = _call("atmos_inspect", {"path": str(co_path), "check": False, "query": "elem=C"})
             self.assertFalse(ok_insp["isError"])
             ok_patch = _call("atmos_patch", {"patches": "bonds.radius=0.14", "style_path": style_p, "input_path": str(co_path)})

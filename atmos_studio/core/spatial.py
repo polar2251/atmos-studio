@@ -2,7 +2,8 @@
 
 Provides:
 - Compact ~30-token ``@sel`` selection anchors for inline ``Ctrl+K`` commands
-- Compact ~40-token reverse spatial feedback (``~/.atmos/spatial_selection.json``)
+- Compact ~40-token reverse spatial feedback unified into ``~/.atmos/bridge/<doc_id>.json``
+- Real-time ``MCP Live`` steering control, GUI heartbeat, and Split Compare approval handshake
 - Per-document bridge state (``~/.atmos/bridge/<doc_id>.json``, ``atmos.bridge.v2``)
 - Three schema-v1.0-valid visual variant presets (A: Studio, B: Publication, C: Spotlight)
 - Scene diff atom-index detector for 3D Ghost Diff overlays
@@ -11,12 +12,15 @@ Provides:
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
 import copy
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import sys
 import time
 from typing import Any, Sequence
 
@@ -27,11 +31,6 @@ from atmos_studio.core.measurements import auto_detect_adsorbate_indices, comput
 from atmos_studio.core.patch import atomic_write_json
 from atmos_studio.core.schema import SCHEMA_VERSION, upgrade_legacy_dict, validate_style_dict
 from atmos_studio.elements import ALKALI_ALKALINE_METALS, COVALENT_RADII, METAL_ELEMENTS
-
-
-def spatial_selection_path() -> Path:
-    """Return path to the atomic GUI -> external agent spatial selection file."""
-    return Path.home() / ".atmos" / "spatial_selection.json"
 
 
 def _atom_label_simple(idx: int, sym: str, site_labels: Sequence[str] | None = None) -> str:
@@ -196,29 +195,6 @@ def build_spatial_feedback(
     }
 
 
-def write_spatial_selection(
-    payload: dict[str, Any],
-    *,
-    target_path: Path | None = None,
-) -> Path:
-    """Atomically write reverse spatial feedback to ``~/.atmos/spatial_selection.json``."""
-    target = Path(target_path).expanduser().resolve() if target_path is not None else spatial_selection_path()
-    atomic_write_json(target, payload)
-    return target
-
-
-def read_spatial_selection(*, target_path: Path | None = None) -> dict[str, Any] | None:
-    """Read the latest GUI spatial selection payload if present and valid."""
-    target = Path(target_path).expanduser().resolve() if target_path is not None else spatial_selection_path()
-    if not target.is_file():
-        return None
-    try:
-        loaded = json.loads(target.read_text(encoding="utf-8"))
-        return loaded if isinstance(loaded, dict) else None
-    except Exception:
-        return None
-
-
 # ---- Per-document bridge (v2): ~/.atmos/bridge/<doc_id>.json ----
 
 BRIDGE_SCHEMA_VERSION = "atmos.bridge.v2"
@@ -265,6 +241,8 @@ def write_bridge_v2_state(
     selected_uids: Sequence[Any] = (),
     probes: Sequence[dict[str, Any]] = (),
     pipeline_len: int = 0,
+    measurement: str = "",
+    directive: str = "",
     root: Path | None = None,
 ) -> Path:
     """Atomically publish the GUI state of one document for agents (CLI / MCP) to read.
@@ -286,6 +264,8 @@ def write_bridge_v2_state(
         "selected_uids": [[int(u), [int(s) for s in shift]] for u, shift in selected_uids],
         "probes": [dict(p) for p in probes],
         "pipeline_len": int(pipeline_len),
+        "measurement": str(measurement or ""),
+        "directive": str(directive or ""),
         "updated_at": time.time(),
     }
     target = bridge_file_path(doc_id, root=root)
@@ -308,6 +288,7 @@ def load_bridge_v2_state(
     *,
     expected_fingerprint: dict[str, Any] | None = None,
     expected_sha256: str | None = None,
+    expected_sha256_fn: Callable[[], str | None] | None = None,
     root: Path | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Bridge state for ``target_path`` (a project manifest or a source file) as ``(state, error)``.
@@ -316,6 +297,8 @@ def load_bridge_v2_state(
     ``source_path`` is that path (newest first). Returns ``(None, None)`` when no bridge file exists;
     ``(None, message)`` when one exists but was written for a different structure (fingerprint or
     SHA-256 mismatch), so callers never silently use another structure's selection.
+    ``expected_sha256_fn`` is evaluated lazily only when a matching bridge file exists and carries
+    a non-empty ``sha256`` field, avoiding unnecessary hashing of large files when no bridge exists.
     """
     want = _normalized_path_text(target_path)
     base = Path(root) if root is not None else bridge_dir()
@@ -325,6 +308,8 @@ def load_bridge_v2_state(
         candidates.append(direct)
     elif base.is_dir():
         for fp in base.glob("*.json"):
+            if fp.name in ("control.json", "approval.json", "gui_alive.json") or fp.name.startswith("pending_"):
+                continue
             data = _read_bridge_file(fp)
             if data is None:
                 continue
@@ -343,12 +328,344 @@ def load_bridge_v2_state(
                 f"{expected_fingerprint.get('n_atoms')} atoms {expected_fingerprint.get('formula')}, bridge has "
                 f"{have.get('n_atoms')} atoms {have.get('formula')}"
             )
-    if expected_sha256 and state.get("sha256") and str(state["sha256"]).lower() != str(expected_sha256).lower():
-        return None, (
-            f"Bridge state {state.get('doc_id')} was written for another version of the source file "
-            f"(SHA-256 {str(state['sha256'])[:12]}... != {str(expected_sha256)[:12]}...)"
-        )
+    if state.get("sha256"):
+        eff_sha = expected_sha256
+        if eff_sha is None and expected_sha256_fn is not None:
+            eff_sha = expected_sha256_fn()
+        if eff_sha and str(state["sha256"]).lower() != str(eff_sha).lower():
+            return None, (
+                f"Bridge state {state.get('doc_id')} was written for another version of the source file "
+                f"(SHA-256 {str(state['sha256'])[:12]}... != {str(eff_sha)[:12]}...)"
+            )
     return state, None
+
+
+# ---- MCP Live real-time control, heartbeat & approval handshake ----
+
+
+def gui_heartbeat_path(*, root: Path | None = None) -> Path:
+    return (Path(root) if root is not None else bridge_dir()) / "gui_alive.json"
+
+
+def bridge_control_path(*, root: Path | None = None) -> Path:
+    return (Path(root) if root is not None else bridge_dir()) / "control.json"
+
+
+def bridge_approval_path(*, root: Path | None = None) -> Path:
+    return (Path(root) if root is not None else bridge_dir()) / "approval.json"
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if sys.platform.startswith("win"):
+        try:
+            from ctypes import wintypes
+
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            open_proc = kernel32.OpenProcess
+            open_proc.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            open_proc.restype = wintypes.HANDLE
+            get_exit = kernel32.GetExitCodeProcess
+            get_exit.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            get_exit.restype = wintypes.BOOL
+            close_handle = kernel32.CloseHandle
+            close_handle.argtypes = [wintypes.HANDLE]
+            close_handle.restype = wintypes.BOOL
+
+            handle = open_proc(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not handle:
+                return False
+            try:
+                exit_code = wintypes.DWORD(0)
+                if get_exit(handle, ctypes.byref(exit_code)):
+                    return int(exit_code.value) == STILL_ACTIVE
+                return True
+            finally:
+                close_handle(handle)
+        except (AttributeError, OSError):
+            return True
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def write_gui_heartbeat(
+    *,
+    pid: int | None = None,
+    active_path: str | Path | None = None,
+    root: Path | None = None,
+) -> Path:
+    """Atomically refresh the GUI liveness heartbeat for MCP ``wait_approval`` detection."""
+    target = gui_heartbeat_path(root=root)
+    payload = {
+        "schema_version": BRIDGE_SCHEMA_VERSION,
+        "pid": int(os.getpid() if pid is None else pid),
+        "active_path": str(Path(active_path).expanduser().resolve()) if active_path else None,
+        "ts": float(time.time()),
+    }
+    atomic_write_json(target, payload)
+    return target
+
+
+def clear_gui_heartbeat(*, pid: int | None = None, root: Path | None = None) -> None:
+    """Remove ``gui_alive.json`` on clean GUI shutdown (only if owned by *pid* when given)."""
+    target = gui_heartbeat_path(root=root)
+    if not target.is_file():
+        return
+    if pid is not None:
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or int(data.get("pid", -1)) != int(pid):
+                return
+        except (OSError, ValueError, TypeError):
+            return
+    try:
+        target.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def is_gui_alive(*, max_age_s: float = 15.0, root: Path | None = None) -> bool:
+    """True only when a live ATMOS Desktop GUI heartbeat is recent and its PID is running."""
+    target = gui_heartbeat_path(root=root)
+    if not target.is_file():
+        return False
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return False
+        ts = float(data.get("ts") or 0.0)
+        pid = int(data.get("pid") or -1)
+    except (OSError, ValueError, TypeError):
+        return False
+    if (time.time() - ts) > float(max_age_s):
+        return False
+    return _pid_is_alive(pid)
+
+
+def write_bridge_control(
+    *,
+    paused: bool = False,
+    stop_requested: bool = False,
+    note: str = "",
+    selected_atoms: Sequence[int] = (),
+    source_path: str | Path | None = None,
+    root: Path | None = None,
+) -> Path:
+    """Atomically write user Pause/Stop/Note/@sel steering state to ``~/.atmos/bridge/control.json``."""
+    target = bridge_control_path(root=root)
+    payload = {
+        "schema_version": BRIDGE_SCHEMA_VERSION,
+        "paused": bool(paused),
+        "stop_requested": bool(stop_requested),
+        "note": str(note or "").strip()[:400],
+        "selected_atoms": [int(i) for i in selected_atoms],
+        "source_path": str(Path(source_path).expanduser().resolve()) if source_path else None,
+        "ts": float(time.time()),
+    }
+    atomic_write_json(target, payload)
+    return target
+
+
+def read_bridge_control(*, root: Path | None = None) -> dict[str, Any]:
+    """Read current GUI steering control state (safe non-blocking defaults when absent)."""
+    default = {
+        "paused": False,
+        "stop_requested": False,
+        "note": "",
+        "selected_atoms": [],
+        "source_path": None,
+        "ts": 0.0,
+    }
+    target = bridge_control_path(root=root)
+    if not target.is_file():
+        return default
+    try:
+        loaded = json.loads(target.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            return default
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return default
+    raw_sel = loaded.get("selected_atoms")
+    sel_clean: list[int] = []
+    if isinstance(raw_sel, list):
+        for item in raw_sel:
+            try:
+                if not isinstance(item, bool):
+                    sel_clean.append(int(item))
+            except (ValueError, TypeError):
+                continue
+    try:
+        ts_val = float(loaded.get("ts") or 0.0)
+    except (ValueError, TypeError):
+        ts_val = 0.0
+    return {
+        "paused": bool(loaded.get("paused", False)),
+        "stop_requested": bool(loaded.get("stop_requested", False)),
+        "note": str(loaded.get("note") or ""),
+        "selected_atoms": sel_clean,
+        "source_path": loaded.get("source_path"),
+        "ts": ts_val,
+    }
+
+
+def acknowledge_bridge_stop(*, root: Path | None = None) -> None:
+    """Clear one-shot ``stop_requested`` after MCP handles it, preserving explicit ``paused`` state."""
+    target = bridge_control_path(root=root)
+    if not target.is_file():
+        return
+    cur = read_bridge_control(root=root)
+    if not cur["stop_requested"]:
+        return
+    write_bridge_control(
+        paused=cur["paused"],
+        stop_requested=False,
+        note=cur["note"],
+        selected_atoms=cur["selected_atoms"],
+        source_path=cur["source_path"],
+        root=root,
+    )
+
+
+def write_approval_request(
+    req_id: str,
+    *,
+    summary: str,
+    ops: Sequence[str],
+    after_path: str | Path,
+    before_path: str | Path | None = None,
+    diagnostics: dict[str, Any] | None = None,
+    root: Path | None = None,
+) -> Path:
+    """Publish a pending MCP edit proposal for GUI Split Compare approval."""
+    target = bridge_approval_path(root=root)
+    payload = {
+        "schema_version": BRIDGE_SCHEMA_VERSION,
+        "req_id": str(req_id),
+        "status": "pending",
+        "summary": str(summary or ""),
+        "ops": [str(op) for op in ops],
+        "before_path": str(Path(before_path).expanduser().resolve()) if before_path else None,
+        "after_path": str(Path(after_path).expanduser().resolve()),
+        "diagnostics": dict(diagnostics) if isinstance(diagnostics, dict) else None,
+        "note": "",
+        "ts": float(time.time()),
+    }
+    atomic_write_json(target, payload)
+    return target
+
+
+def read_approval_state(*, root: Path | None = None) -> dict[str, Any] | None:
+    """Read current ``~/.atmos/bridge/approval.json`` state if valid."""
+    target = bridge_approval_path(root=root)
+    if not target.is_file():
+        return None
+    try:
+        loaded = json.loads(target.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def resolve_approval_request(
+    req_id: str,
+    *,
+    approved: bool,
+    note: str = "",
+    selected_atoms: Sequence[int] = (),
+    root: Path | None = None,
+) -> Path | None:
+    """Write GUI Approve/Reject decision back into ``approval.json`` if *req_id* is still pending.
+
+    Returns the written path, or ``None`` (without writing) if the request already expired,
+    was resolved, or was superseded by another ``req_id``.
+    """
+    cur = read_approval_state(root=root)
+    if (
+        not isinstance(cur, dict)
+        or str(cur.get("req_id") or "") != str(req_id)
+        or str(cur.get("status") or "").lower() != "pending"
+    ):
+        return None
+    payload = dict(cur)
+    payload["schema_version"] = BRIDGE_SCHEMA_VERSION
+    payload["req_id"] = str(req_id)
+    payload["status"] = "approved" if approved else "rejected"
+    payload["note"] = str(note or "").strip()[:400]
+    payload["selected_atoms"] = [int(i) for i in selected_atoms]
+    payload["resolved_at"] = float(time.time())
+    target = bridge_approval_path(root=root)
+    atomic_write_json(target, payload)
+    return target
+
+
+def clear_approval_state(*, req_id: str | None = None, root: Path | None = None) -> None:
+    """Remove ``approval.json`` once consumed (optionally scoped to *req_id*)."""
+    target = bridge_approval_path(root=root)
+    if not target.is_file():
+        return
+    if req_id is not None:
+        cur = read_approval_state(root=root)
+        if isinstance(cur, dict) and str(cur.get("req_id") or "") != str(req_id):
+            return
+    try:
+        target.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def wait_for_approval(
+    req_id: str,
+    *,
+    timeout_s: float = 120.0,
+    poll_s: float = 0.15,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Block until the GUI approves/rejects *req_id*, requests Stop, closes, or times out."""
+    deadline = time.monotonic() + max(0.05, float(timeout_s))
+    step = max(0.02, float(poll_s))
+    while True:
+        ctrl = read_bridge_control(root=root)
+        if ctrl["stop_requested"]:
+            acknowledge_bridge_stop(root=root)
+            return {
+                "status": "stopped",
+                "note": ctrl["note"],
+                "selected_atoms": ctrl["selected_atoms"],
+            }
+        st = read_approval_state(root=root)
+        if isinstance(st, dict) and str(st.get("req_id") or "") == str(req_id):
+            status = str(st.get("status") or "pending").lower()
+            if status in ("approved", "rejected"):
+                return {
+                    "status": status,
+                    "note": str(st.get("note") or ctrl["note"]),
+                    "selected_atoms": list(st.get("selected_atoms") or ctrl["selected_atoms"]),
+                }
+        if not is_gui_alive(root=root):
+            return {
+                "status": "gui_closed",
+                "note": ctrl["note"],
+                "selected_atoms": ctrl["selected_atoms"],
+            }
+        if time.monotonic() >= deadline:
+            return {
+                "status": "timeout",
+                "note": ctrl["note"],
+                "selected_atoms": ctrl["selected_atoms"],
+            }
+        time.sleep(step)
 
 
 _OXIDE_ANIONS: frozenset[str] = frozenset({"O", "S", "Se", "N", "F", "Cl"})

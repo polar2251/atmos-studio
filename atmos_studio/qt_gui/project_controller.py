@@ -702,6 +702,9 @@ class ProjectControllerMixin:
         n = len(index)
         selected = [i for i in selected if 0 <= i < n]
         manifest = self._project_path
+        from atmos_studio.core.spatial import build_spatial_feedback
+
+        fb = build_spatial_feedback(self._structure_cache, selected, source_path=str(source))
         return {
             "source_path": source,
             "manifest_path": manifest,
@@ -711,6 +714,8 @@ class ProjectControllerMixin:
             "selected_uids": [index.anchor(i) for i in selected],
             "probes": probes_to_dicts(self.doc.probes) if hasattr(self, "doc") else [],
             "pipeline_len": len(self.doc.pipeline) if hasattr(self, "doc") else 0,
+            "measurement": str(fb.get("measurement") or ""),
+            "directive": str(fb.get("directive") or ""),
         }
 
     def _publish_bridge_state(self) -> None:
@@ -776,6 +781,8 @@ class ProjectControllerMixin:
                 selected_uids=payload["selected_uids"],
                 probes=payload["probes"],
                 pipeline_len=payload["pipeline_len"],
+                measurement=payload.get("measurement", ""),
+                directive=payload.get("directive", ""),
             )
             written = _read_bridge_file(target)
             updated_at = float(written.get("updated_at") or 0.0) if isinstance(written, dict) else 0.0

@@ -102,6 +102,7 @@ from atmos_studio.core import (
 )
 from atmos_studio.qt_gui.pipeline_panel import PipelineStackPanel
 from atmos_studio.qt_gui.agent_split_controller import VISION_MODE_ITEMS
+from atmos_studio.qt_gui.mcp_live import McpLiveBar
 from atmos_studio.qt_gui.document_tabs import MAX_OPEN_DOCS
 from atmos_studio.qt_gui.layer_workspace import (
     LEGACY_TOOL_KEY_ALIASES,
@@ -3069,6 +3070,16 @@ class UiBuildersMixin:
         center_v = QVBoxLayout(center_holder)
         center_v.setContentsMargins(0, 0, 0, 0)
         center_v.setSpacing(0)
+
+        self.mcp_live_bar = McpLiveBar(center_holder)
+        self.mcp_live_bar.pause_toggled.connect(self.toggle_mcp_pause)
+        self.mcp_live_bar.stop_clicked.connect(self.request_mcp_stop)
+        self.mcp_live_bar.note_submitted.connect(lambda _txt: self.send_mcp_note())
+        self.mcp_live_bar.approve_clicked.connect(self.approve_pending_mcp_edit)
+        self.mcp_live_bar.reject_clicked.connect(self.reject_pending_mcp_edit)
+        self.mcp_live_bar.copy_mcp_clicked.connect(self._copy_mcp_config_to_clipboard)
+        self._scalable_widgets.append(self.mcp_live_bar)
+        center_v.addWidget(self.mcp_live_bar)
 
         self.canvas_stack = QStackedWidget()
         self.welcome_widget = _WelcomeScreen()

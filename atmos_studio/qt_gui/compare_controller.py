@@ -26,7 +26,7 @@ from atmos_studio.viewport3d import ViewportScene
 
 from .compare_widgets import CompareViewportPane
 
-COMPARE_MODES = ("file", "tab", "agent", "scene")
+COMPARE_MODES = ("file", "tab", "agent", "scene", "mcp")
 _FOLLOW_MAIN_BACKDROP_MODES = ("file", "tab", "scene")
 _NEEDS_STRUCTURE_NOTE = "Open a structure first to use Split Compare"
 
@@ -57,8 +57,8 @@ class CompareControllerMixin:
         pane = CompareViewportPane()
         pane.sync_toggled.connect(self.set_compare_sync)
         pane.close_requested.connect(self.close_compare)
-        if hasattr(self, "apply_staged_agent_compare"):
-            pane.apply_requested.connect(self.apply_staged_agent_compare)
+        pane.apply_requested.connect(self._on_compare_apply_requested)
+        if hasattr(self, "open_staged_agent_in_new_tab"):
             pane.open_tab_requested.connect(self.open_staged_agent_in_new_tab)
         splitter.addWidget(pane)
         splitter.setStretchFactor(0, 1)
@@ -67,6 +67,13 @@ class CompareControllerMixin:
         self.compare_pane = pane
         self.viewport.camera_changed.connect(self._sync_camera_left_to_right)
         return splitter
+
+    def _on_compare_apply_requested(self) -> bool:
+        if self._compare_mode == "mcp" and hasattr(self, "approve_pending_mcp_edit"):
+            return bool(self.approve_pending_mcp_edit())
+        if hasattr(self, "apply_staged_agent_compare"):
+            return bool(self.apply_staged_agent_compare())
+        return False
 
     # -- queries --
 
