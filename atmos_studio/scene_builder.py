@@ -12,6 +12,7 @@ import importlib.util
 import json
 import logging
 import math
+import os
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -1002,7 +1003,7 @@ def _find_bonds_spatial(
             bond_rules=parsed_rules,
         )
         return list(zip(bi.tolist(), bj.tolist()))
-    except Exception as exc:
+    except ImportError as exc:
         _LOG.debug("viewport3d._find_bonds unavailable, using pure-Python spatial hash: %s", exc)
     mode = bond_cfg.get("mode", "table")
     if mode == "none" or not bond_cfg.get("enabled", True):
@@ -1819,49 +1820,7 @@ def configure_render_and_world(scene: bpy.types.Scene, style: dict[str, Any]) ->
             scene.cycles.device = "CPU"
             print("Using Cycles backend: CPU")
 
-        c = scene.cycles
-        c.samples = int(render_cfg.get("samples", 64))
-        c.use_denoising = bool(render_cfg.get("use_denoising", True))
-        if hasattr(c, "denoising_prefilter"):
-            try:
-                c.denoising_prefilter = str(render_cfg.get("denoising_prefilter", "FAST"))
-            except Exception as exc:
-                _LOG.debug("Failed to set denoising_prefilter: %s", exc)
-        if hasattr(c, "use_adaptive_sampling"):
-            c.use_adaptive_sampling = bool(render_cfg.get("use_adaptive_sampling", True))
-        if hasattr(c, "adaptive_threshold"):
-            c.adaptive_threshold = float(render_cfg.get("adaptive_threshold", 0.015))
-        poly_enabled = bool((style.get("polyhedra") or {}).get("enabled", False)) if isinstance(style.get("polyhedra"), dict) else False
-        raw_iso_st = style.get("isosurfaces")
-        if isinstance(raw_iso_st, list):
-            iso_enabled = any(isinstance(x, dict) and bool(x.get("enabled", True)) for x in raw_iso_st)
-        elif isinstance(raw_iso_st, dict):
-            iso_enabled = bool(raw_iso_st.get("enabled", True))
-        else:
-            iso_enabled = False
-        has_translucent_shells = poly_enabled or iso_enabled
-        c.max_bounces = int(render_cfg.get("max_bounces", 10 if has_translucent_shells else 4))
-        c.diffuse_bounces = int(render_cfg.get("diffuse_bounces", 4 if has_translucent_shells else 2))
-        c.glossy_bounces = int(render_cfg.get("glossy_bounces", 4 if has_translucent_shells else 2))
-        c.transmission_bounces = int(render_cfg.get("transmission_bounces", 8 if has_translucent_shells else 3))
-        c.transparent_max_bounces = int(render_cfg.get("transparent_max_bounces", 16 if has_translucent_shells else 6))
-        if hasattr(c, "light_sampling_threshold"):
-            c.light_sampling_threshold = float(render_cfg.get("light_sampling_threshold", 0.02))
-        if hasattr(c, "caustics_reflective"):
-            c.caustics_reflective = False
-        if hasattr(c, "caustics_refractive"):
-            c.caustics_refractive = False
-        if hasattr(c, "denoising_use_gpu"):
-            try:
-                if "denoising_use_gpu" in render_cfg:
-                    c.denoising_use_gpu = bool(render_cfg["denoising_use_gpu"])
-                else:
-                    # Apple Silicon AMX/Accelerate CPU OIDN avoids headless Metal MPS init stalls.
-                    c.denoising_use_gpu = bool(c.device == "GPU" and active_backend != "METAL")
-            except Exception as exc:
-                _LOG.debug("Failed to set denoising_use_gpu: %s", exc)
-        if hasattr(scene.render, "use_persistent_data"):
-            scene.render.use_persistent_data = bool(render_cfg.get("use_persistent_data", True))
+        _apply_production_cycles_settings(scene, style, active_backend=active_backend, include_scene_objects=False)
 
     scene.render.film_transparent = bool(render_cfg.get("film_transparent", True))
     scene.render.image_settings.file_format = render_cfg.get("file_format", "PNG")
@@ -3690,6 +3649,8 @@ def build_scene(
         fit_override=fit_override,
     )
     setup_lighting(col, target=target, style=style, cam_obj=cam_obj)
+    # Reconcile production Cycles bounce caps once polyhedra/isosurface/dimer meshes exist in bpy.data.objects.
+    _apply_final_cycles_settings(scene, style)
     return framing_data
 
 
@@ -3718,35 +3679,89 @@ def _resolve_view_arg(view_val: str | dict[str, Any]) -> str | dict[str, Any]:
     raise FileNotFoundError(f"Unknown preset or missing view file: {view_str}")
 
 
-def _apply_final_cycles_settings(scene: bpy.types.Scene, style: dict[str, Any]) -> None:
-    """Restore full production Cycles quality settings on a warm scene before final render."""
+def _style_has_translucent_shells(style: dict[str, Any], *, include_scene_objects: bool = False) -> bool:
+    """True when polyhedra, isosurfaces, dimer envelopes, or translucent scene meshes are active."""
+    poly_enabled = (
+        bool((style.get("polyhedra") or {}).get("enabled", False))
+        if isinstance(style, dict) and isinstance(style.get("polyhedra"), dict)
+        else False
+    )
+    raw_iso_st = style.get("isosurfaces") if isinstance(style, dict) else None
+    if isinstance(raw_iso_st, list):
+        iso_enabled = any(isinstance(x, dict) and bool(x.get("enabled", True)) for x in raw_iso_st)
+    elif isinstance(raw_iso_st, dict):
+        iso_enabled = bool(raw_iso_st.get("enabled", True))
+    else:
+        iso_enabled = False
+    dim_cfg_st = style.get("dimers") if isinstance(style, dict) else None
+    dimer_env = (
+        isinstance(dim_cfg_st, dict)
+        and bool(dim_cfg_st.get("enabled", False))
+        and bool(dim_cfg_st.get("envelope", True))
+    )
+    has_objs = (
+        any(o.name.startswith(("iso_", "poly_", "lattice_plane_")) for o in bpy.data.objects)
+        if include_scene_objects
+        else False
+    )
+    return poly_enabled or iso_enabled or dimer_env or has_objs
+
+
+def _apply_production_cycles_settings(
+    scene: bpy.types.Scene,
+    style: dict[str, Any],
+    *,
+    active_backend: str | None = None,
+    include_scene_objects: bool = False,
+) -> None:
+    """Single source of truth for production Cycles quality settings (cold & warm parity)."""
+    render_cfg = style.get("render", {}) if isinstance(style, dict) else {}
     if hasattr(scene.render, "use_persistent_data"):
-        scene.render.use_persistent_data = True
+        scene.render.use_persistent_data = bool(render_cfg.get("use_persistent_data", True))
     if scene.render.engine != "CYCLES":
         return
-    render_cfg = style.get("render", {}) if isinstance(style, dict) else {}
     c = scene.cycles
     c.samples = int(render_cfg.get("samples", 64))
     c.use_denoising = bool(render_cfg.get("use_denoising", True))
-    c.max_bounces = 12
-    c.diffuse_bounces = 4
-    c.glossy_bounces = 4
-    c.transmission_bounces = 12
-    has_iso_objs = any(o.name.startswith(("iso_", "poly_", "lattice_plane_")) for o in bpy.data.objects)
-    c.transparent_max_bounces = max(16 if has_iso_objs else 8, int(render_cfg.get("transparent_max_bounces", 8)))
-    c.use_adaptive_sampling = True
-    c.adaptive_threshold = 0.01
-    c.filter_width = 1.5
     if hasattr(c, "denoising_prefilter"):
         try:
-            c.denoising_prefilter = "ACCURATE"
+            c.denoising_prefilter = str(render_cfg.get("denoising_prefilter", "FAST"))
         except Exception as exc:
-            _LOG.debug("Failed to set final denoising_prefilter='ACCURATE': %s", exc)
-    if sys.platform == "darwin" and hasattr(c, "denoising_use_gpu"):
+            _LOG.debug("Failed to set denoising_prefilter: %s", exc)
+    if hasattr(c, "use_adaptive_sampling"):
+        c.use_adaptive_sampling = bool(render_cfg.get("use_adaptive_sampling", True))
+    if hasattr(c, "adaptive_threshold"):
+        c.adaptive_threshold = float(render_cfg.get("adaptive_threshold", 0.015))
+    if hasattr(c, "filter_width"):
+        c.filter_width = float(render_cfg.get("filter_width", 1.5))
+    has_translucent_shells = _style_has_translucent_shells(style, include_scene_objects=include_scene_objects)
+    c.max_bounces = int(render_cfg.get("max_bounces", 10 if has_translucent_shells else 4))
+    c.diffuse_bounces = int(render_cfg.get("diffuse_bounces", 4 if has_translucent_shells else 2))
+    c.glossy_bounces = int(render_cfg.get("glossy_bounces", 4 if has_translucent_shells else 2))
+    c.transmission_bounces = int(render_cfg.get("transmission_bounces", 8 if has_translucent_shells else 3))
+    c.transparent_max_bounces = int(render_cfg.get("transparent_max_bounces", 16 if has_translucent_shells else 6))
+    if hasattr(c, "light_sampling_threshold"):
+        c.light_sampling_threshold = float(render_cfg.get("light_sampling_threshold", 0.02))
+    if hasattr(c, "caustics_reflective"):
+        c.caustics_reflective = False
+    if hasattr(c, "caustics_refractive"):
+        c.caustics_refractive = False
+    if hasattr(c, "denoising_use_gpu"):
         try:
-            c.denoising_use_gpu = False
+            if "denoising_use_gpu" in render_cfg:
+                c.denoising_use_gpu = bool(render_cfg["denoising_use_gpu"])
+            elif active_backend is not None:
+                # Apple Silicon AMX/Accelerate CPU OIDN avoids headless Metal MPS init stalls.
+                c.denoising_use_gpu = bool(c.device == "GPU" and active_backend != "METAL")
+            elif sys.platform == "darwin":
+                c.denoising_use_gpu = False
         except Exception as exc:
-            _LOG.debug("Failed to disable denoising_use_gpu on macOS: %s", exc)
+            _LOG.debug("Failed to set denoising_use_gpu: %s", exc)
+
+
+def _apply_final_cycles_settings(scene: bpy.types.Scene, style: dict[str, Any]) -> None:
+    """Restore full production Cycles quality settings on a warm or freshly built scene."""
+    _apply_production_cycles_settings(scene, style, active_backend=None, include_scene_objects=True)
 
 
 def _apply_fast_preview_cycles_settings(
@@ -3934,7 +3949,6 @@ def run_preview_server() -> None:
     current_scene_key: str | None = None
     current_geom_key: str | None = None
     cached_framing: dict[str, Any] | None = None
-    cached_style: dict[str, Any] | None = None
     first_build = True
     print("PREVIEW_READY", flush=True)
 
@@ -3943,6 +3957,20 @@ def run_preview_server() -> None:
         if not line:
             continue
         seq: Any = "?"
+        out_path: Path | None = None
+        pre_fresh: tuple[int, int] | None = None
+
+        def _restore_local_mtime() -> None:
+            if out_path is None or pre_fresh is None or not out_path.is_file():
+                return
+            try:
+                st_cur = out_path.stat()
+                cur_ns = int(getattr(st_cur, "st_mtime_ns", int(st_cur.st_mtime * 1e9)))
+                if cur_ns == pre_fresh[1]:
+                    os.utime(out_path, ns=(int(getattr(st_cur, "st_atime_ns", pre_fresh[0])), pre_fresh[0]))
+            except OSError:
+                pass
+
         try:
             cmd = json.loads(line)
             action = cmd.get("action")
@@ -4033,14 +4061,33 @@ def run_preview_server() -> None:
                 scene.cycles.samples = int(cmd["samples"])
             current_scene_key = scene_key
             current_geom_key = geom_key
-            cached_style = style
 
             out_path = Path(cmd["out"])
             out_path.parent.mkdir(parents=True, exist_ok=True)
+            caller_checked = bool(cmd.get("caller_checked_freshness", False))
+            if not caller_checked and out_path.is_file():
+                try:
+                    st_pre = out_path.stat()
+                    orig_ns = int(getattr(st_pre, "st_mtime_ns", int(st_pre.st_mtime * 1e9)))
+                    shifted = max(0, orig_ns - 2_000_000_000)
+                    os.utime(out_path, ns=(int(getattr(st_pre, "st_atime_ns", orig_ns)), shifted))
+                    after_ns = int(getattr(out_path.stat(), "st_mtime_ns", shifted))
+                    pre_fresh = (orig_ns, after_ns)
+                except OSError:
+                    pre_fresh = None
             bpy.context.scene.render.filepath = str(out_path.resolve())
             bpy.ops.render.render(write_still=True)
+            if not out_path.is_file() or out_path.stat().st_size <= 0:
+                _restore_local_mtime()
+                raise RuntimeError(f"Blender render did not produce a non-empty file: {out_path}")
+            if pre_fresh is not None:
+                cur_ns = int(getattr(out_path.stat(), "st_mtime_ns", int(out_path.stat().st_mtime * 1e9)))
+                if cur_ns <= pre_fresh[1]:
+                    _restore_local_mtime()
+                    raise RuntimeError(f"Blender render left pre-existing output stale: {out_path}")
             print(f"PREVIEW_DONE {seq} {out_path}", flush=True)
         except Exception as exc:
+            _restore_local_mtime()
             current_scene_key = None
             current_geom_key = None
             cached_framing = None

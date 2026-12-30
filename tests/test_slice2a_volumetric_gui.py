@@ -254,6 +254,8 @@ class TestRenderPlaneInjection(unittest.TestCase):
             for flag in ("--style", "--structure"):
                 if flag in cmd:
                     captured[flag] = json.loads(Path(cmd[cmd.index(flag) + 1]).read_text(encoding="utf-8"))
+            if "--out" in cmd:
+                Path(cmd[cmd.index("--out") + 1]).write_bytes(b"PNG")
             return mock.Mock(returncode=0, stdout="", stderr="")
 
         argv = ["render", str(self.cu), "-o", str(self.out_png), "--blender", str(self.out_png), *extra]

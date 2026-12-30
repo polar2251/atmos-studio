@@ -643,6 +643,8 @@ class TestSchemaV1Freeze(unittest.TestCase):
                 cmd0 = str(cmd[0]) if isinstance(cmd, (list, tuple)) and cmd else str(cmd)
                 if Path(cmd0) == fake_blender or "blender" in cmd0.lower():
                     captured_blender_cmd.extend(cmd if isinstance(cmd, (list, tuple)) else [cmd0])
+                    if isinstance(cmd, (list, tuple)) and "--out" in cmd:
+                        Path(cmd[cmd.index("--out") + 1]).write_bytes(b"PNG")
                     return mock.Mock(returncode=0)
                 return orig_subprocess_run(cmd, *args, **kwargs)
 

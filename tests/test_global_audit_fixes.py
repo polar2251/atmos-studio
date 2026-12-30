@@ -114,6 +114,8 @@ class TestGlobalAuditCoreFixes(unittest.TestCase):
                     for i, tok in enumerate(tail):
                         if tok == "--style" and i + 1 < len(tail):
                             captured_style.update(json.loads(Path(tail[i + 1]).read_text(encoding="utf-8")))
+                        elif tok == "--out" and i + 1 < len(tail):
+                            Path(tail[i + 1]).write_bytes(b"PNG")
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
 
             with mock.patch.object(cli, "find_blender_executable", return_value="fake_blender"), mock.patch.object(

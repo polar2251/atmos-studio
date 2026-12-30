@@ -614,14 +614,13 @@ class SceneControllerMixin:
         path_str: str,
         style_override: str | None = None,
         view_override: str | None = None,
-    ) -> None:
+    ) -> bool:
         if getattr(self, "_exporting_animation", False):
             self._flash_status("Finish or cancel the active animation export first", 2600)
-            return
+            return False
         p = Path(extract_input_path(path_str)).expanduser()
         if hasattr(self, "open_project_path") and is_project_path(p):
-            self.open_project_path(p)
-            return
+            return bool(self.open_project_path(p))
         session = self._active_session() if hasattr(self, "_active_session") else None
         if session is not None:
             session.title = ""
@@ -706,6 +705,7 @@ class SceneControllerMixin:
         # An explicit open re-reads the source: the next inspect resets the L0 unit frame and the edit journal
         self._edit_source_fresh = True
         self._schedule_inspect()
+        return True
 
     _PIPELINE_ACTIONS = frozenset(
         {
@@ -1437,7 +1437,6 @@ class SceneControllerMixin:
         path = extract_input_path(self.entry_input.text())
         if not path:
             return
-        self._welcome_cycles_worker.stop()
         self._inspect_seq += 1
         req_seq = self._inspect_seq
         if hasattr(self, "_toast_timer"):

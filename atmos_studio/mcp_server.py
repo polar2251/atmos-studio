@@ -585,20 +585,32 @@ def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"type": "text", "text": json.dumps(out, separators=(",", ":"))}]
 
 
-def _load_structure_payload(path: Path) -> dict[str, Any] | None:
-    """Last frame of *path* as a neutral dict, or ``None`` when it cannot be read."""
-    try:
-        if path.suffix.lower() == ".json":
+def _load_structure_payload(path: Path) -> dict[str, Any]:
+    """Load last frame of *path* as a neutral dict; raise ``OSError`` or ``ValueError`` on failure."""
+    if path.suffix.lower() == ".json":
+        try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
-            payload = loaded[-1] if isinstance(loaded, list) and loaded else loaded
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid JSON in structure file {path}: {exc}") from exc
+        if isinstance(loaded, list):
+            if not loaded:
+                raise ValueError(f"Empty JSON trajectory list: {path}")
+            payload = loaded[-1]
         else:
-            from atmos_studio.convert import convert_file
+            payload = loaded
+    else:
+        from atmos_studio.convert import convert_file
 
-            with tempfile.TemporaryDirectory(prefix="atmos_patch_lbl_") as td:
+        with tempfile.TemporaryDirectory(prefix="atmos_patch_lbl_") as td:
+            try:
                 payload = convert_file(path, Path(td) / "s.json")
-    except Exception:
-        return None
-    return payload if isinstance(payload, dict) else None
+            except (OSError, ValueError):
+                raise
+            except Exception as exc:
+                raise ValueError(f"Failed to parse structure file {path}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"Unsupported structure root in {path}: expected object, got {type(payload).__name__}")
+    return payload
 
 
 def _load_structure_labels(path: Path) -> tuple[list[str] | None, list[str] | None]:
@@ -983,15 +995,26 @@ class _WarmMcpCyclesWorker:
                     )
                     payload_dirty = True
 
-            if polyhedra == "auto" or (polyhedra in (None, "style") and bool((style_dict.get("polyhedra") or {}).get("enabled"))):
+            if polyhedra == "none" and "polyhedra" in payload_dict:
+                payload_dict.pop("polyhedra", None)
+                payload_dirty = True
+            elif polyhedra == "auto" or (
+                polyhedra in (None, "style")
+                and bool((style_dict.get("polyhedra") or {}).get("enabled"))
+                and "polyhedra" not in payload_dict
+            ):
+                from atmos_studio.core.topology import BondRules
                 from atmos_studio.viewport3d import find_coordination_polyhedra
 
+                raw_br = payload_dict.get("bond_rules")
+                eff_br = BondRules.from_dict(raw_br) if isinstance(raw_br, dict) else None
                 payload_dict["polyhedra"] = find_coordination_polyhedra(
                     payload_dict.get("symbols", []),
                     payload_dict.get("positions", []),
                     style=style_dict,
                     cell_vecs=payload_dict.get("cell") if payload_dict.get("has_cell") else None,
                     pbc=payload_dict.get("pbc"),
+                    bond_rules=eff_br,
                 )
                 payload_dirty = True
 
@@ -1059,7 +1082,15 @@ class _WarmMcpCyclesWorker:
                 "radius_scale": eff_radius_scale,
                 "no_cell": bool(no_cell),
                 "crop_z": list(eff_crop_z) if eff_crop_z is not None else None,
+                "caller_checked_freshness": True,
             }
+            from atmos_studio.cli import (
+                _prepare_output_freshness,
+                _restore_output_mtime,
+                _verify_rendered_output,
+            )
+
+            pre_fresh = _prepare_output_freshness(out_path)
             try:
                 rf_sig = inspect.signature(self._worker.render_final)
                 accepts_on_log = "on_log" in rf_sig.parameters or any(
@@ -1069,13 +1100,18 @@ class _WarmMcpCyclesWorker:
                     rc = self._worker.render_final(render_payload, on_log=log_lines.append)
                 else:
                     rc = self._worker.render_final(render_payload)
+            except Exception:
+                _restore_output_mtime(out_path, pre_fresh)
+                raise
             finally:
                 if timer is not None:
                     timer.cancel()
-            if rc != 0 or not out_path.is_file():
+            if rc != 0:
+                _restore_output_mtime(out_path, pre_fresh)
                 tail = "\n".join(log_lines[-20:])
                 detail = f":\n{tail}" if tail else ""
                 raise RuntimeError(f"Warm Cycles worker failed (exit code {rc}){detail}")
+            _verify_rendered_output(out_path, pre_fresh, "Warm Cycles worker")
 
             post_args = argparse.Namespace(
                 background=background,
@@ -1302,10 +1338,37 @@ def _tool_atmos_render(args: dict[str, Any]) -> list[dict[str, Any]]:
             samples=args.get("samples"),
         )
     else:
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+        from atmos_studio.cli import (
+            _prepare_output_freshness,
+            _restore_output_mtime,
+            _verify_rendered_output,
+        )
+
+        pre_fresh = _prepare_output_freshness(out_path)
+        sub_env = os.environ.copy()
+        sub_env["ATMOS_CALLER_CHECKED_FRESHNESS"] = "1"
+        if pre_fresh is not None:
+            sub_env["ATMOS_CALLER_SHIFTED_MTIME_NS"] = str(pre_fresh[1])
+        else:
+            sub_env.pop("ATMOS_CALLER_SHIFTED_MTIME_NS", None)
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=600,
+                env=sub_env,
+            )
+        except Exception:
+            _restore_output_mtime(out_path, pre_fresh)
+            raise
         if proc.returncode != 0:
+            _restore_output_mtime(out_path, pre_fresh)
             err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()[-800:]
             raise RuntimeError(f"atmos render failed: {err}")
+        _verify_rendered_output(out_path, pre_fresh, "atmos render")
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     summary = {"status": "ok", "output": str(out_path), "elapsed_ms": elapsed_ms}
