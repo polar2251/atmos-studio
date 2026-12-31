@@ -274,7 +274,7 @@ def _run_packmol_orthorhombic(
     timeout_s: float = 120.0,
 ) -> tuple[list[str], np.ndarray, list[int]]:
     """Run external ``packmol`` for an orthorhombic box or slab vacuum."""
-    lx, ly, lz = float(cell[0, 0]), float(cell[1, 1]), float(cell[2, 2])
+    lx, ly = float(cell[0, 0]), float(cell[1, 1])
     ox, oy, oz = float(origin[0]), float(origin[1]), float(origin[2])
     pad_xy = 0.5 * tolerance
     if lx <= 2.0 * pad_xy or ly <= 2.0 * pad_xy or z_hi <= z_lo:

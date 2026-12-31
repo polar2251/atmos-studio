@@ -1760,7 +1760,7 @@ def _serve() -> int:
             reply = {"ok": False, "error": str(exc), "error_kind": exc.error_kind}
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             reply = {"ok": False, "error": f"request is not valid JSON: {exc}", "error_kind": "invalid_input"}
-        except Exception as exc:  # the process boundary: the host shows this message instead of a bare exit code
+        except Exception as exc:  # noqa: BLE001  # process boundary: host displays error instead of bare exit code
             reply = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "error_kind": "worker_failed", "traceback": traceback.format_exc(limit=12)}
         with os.fdopen(reply_fd, "wb") as out:
             wrote = True
@@ -1808,7 +1808,7 @@ def _serve_daemon() -> int:
             if cuda is not None and getattr(cuda, "is_available", lambda: False)():
                 try:
                     cuda.empty_cache()
-                except Exception:
+                except (RuntimeError, AttributeError):
                     pass
 
     def _daemon_get_calc(opts: _RelaxOptions, atoms: Any) -> tuple[Any, dict[str, Any]]:
@@ -1826,7 +1826,7 @@ def _serve_daemon() -> int:
             if hasattr(calc, "reset"):
                 try:
                     calc.reset()
-                except Exception:
+                except (RuntimeError, AttributeError, ValueError):
                     pass
             return calc, details
         _release_cache()
@@ -1870,7 +1870,7 @@ def _serve_daemon() -> int:
                 reply = {"ok": False, "id": req_id, "error": str(exc), "error_kind": exc.error_kind}
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 reply = {"ok": False, "id": req_id, "error": f"request is not valid JSON: {exc}", "error_kind": "invalid_input"}
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001  # daemon IPC boundary reports worker failures to host
                 reply = {
                     "ok": False,
                     "id": req_id,
@@ -2206,7 +2206,7 @@ def _shutdown_all_daemons() -> None:
     for daemon in daemons:
         try:
             daemon.shutdown()
-        except Exception:
+        except (OSError, RuntimeError, subprocess.SubprocessError):
             pass
 
 
@@ -2446,7 +2446,7 @@ class RelaxWorkerDaemon:
                     on_progress=None,
                 )
                 return True
-            except Exception:
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
                 self._stop_proc_locked()
                 return False
         finally:
@@ -2465,7 +2465,7 @@ class RelaxWorkerDaemon:
                         proc.stdin.write(msg)
                         proc.stdin.flush()
                         proc.wait(timeout=timeout_s)
-                    except Exception:
+                    except (OSError, subprocess.SubprocessError, ValueError):
                         pass
                 self._stop_proc_locked()
             finally:

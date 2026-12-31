@@ -79,7 +79,7 @@ def _pbc_within_radius(
             ]
     seed_pos = work_pos[seeds]
 
-    if n >= 200:
+    if n >= 200 and np.all(np.isfinite(work_pos)):
         try:
             from scipy.spatial import cKDTree
 
@@ -93,7 +93,7 @@ def _pbc_within_radius(
                 for idx_img in h_list:
                     out.add(int(img_orig[idx_img]))
             return out
-        except Exception:
+        except ImportError:
             pass
 
     out_np: set[int] = set()
@@ -130,8 +130,8 @@ def _infer_effective_pbc(
         spans = np.ptp(frac, axis=0)
         if float(spans[0]) >= 0.55 and float(spans[1]) >= 0.55:
             return (True, True, bool(float(spans[2]) >= 0.65))
-    except Exception:
-        pass
+    except (ValueError, TypeError, np.linalg.LinAlgError):
+        return (False, False, False)
     return (False, False, False)
 
 
@@ -206,7 +206,7 @@ def compute_coordination_numbers(
                             }
                             for idx in surf_layer:
                                 surface_expected_cn[idx] = surf_mode.get(syms[idx], mode_cn.get(syms[idx], 0))
-        except Exception:
+        except (ValueError, TypeError, np.linalg.LinAlgError):
             surface_expected_cn = {}
 
     # Undercoordinated defect sites: cations/metals with CN strictly below their expected (bulk or surface) modal CN.
@@ -373,7 +373,7 @@ def query_atoms(
             f_arr = np.asarray(raw_forces, dtype=np.float64).reshape(-1, 3)
             if len(f_arr) >= n:
                 force_norms = np.linalg.norm(f_arr[:n], axis=1)
-        except Exception:
+        except (ValueError, TypeError):
             force_norms = None
 
     raw_mags = neutral.get("magmoms")
@@ -392,7 +392,7 @@ def query_atoms(
             elif m_arr.ndim == 2 and m_arr.shape[1] == 3 and len(m_arr) >= n:
                 mag_arr = np.linalg.norm(m_arr[:n], axis=1)
                 mz_arr = m_arr[:n, 2]
-        except Exception:
+        except (ValueError, TypeError):
             mag_arr = None
             mz_arr = None
 
@@ -607,7 +607,7 @@ def query_atoms(
         if low in ("adsorbate", "adsorbates", "ads"):
             try:
                 return {int(i) for i in auto_detect_adsorbate_indices(syms, pos.tolist()) if 0 <= int(i) < n}
-            except Exception:
+            except (ValueError, TypeError):
                 return set()
         if low in ("defect", "defects", "undercoordinated"):
             return set(_get_cn().get("defect_indices", []))
@@ -790,7 +790,7 @@ def analyze_structure_semantics(
     if sys_class in ("slab_adsorbate", "slab", "oxide_crystal", "volumetric"):
         try:
             ads = sorted(int(i) for i in auto_detect_adsorbate_indices(syms, pos.tolist()) if 0 <= int(i) < n)
-        except Exception:
+        except (ValueError, TypeError):
             ads = []
     ads_finding: dict[str, Any] | None = None
     if ads and len(ads) <= max(12, n // 4):
@@ -959,7 +959,7 @@ def analyze_structure_semantics(
                         ],
                     }
                 )
-        except Exception:
+        except (ValueError, TypeError, ZeroDivisionError):
             pass
 
     # Finding 4: Multi-site Wyckoff labels (e.g. Li_2b / Li_2c / Li_4h in Li2MnO3) or Top Surface Layers
@@ -999,7 +999,7 @@ def analyze_structure_semantics(
                 z_span = float(np.ptp(pos[:, 2])) if n else 0.0
                 if c_len > 1e-6 and z_span < 0.78 * c_len:
                     is_layered_slab = True
-            except Exception:
+            except (ValueError, TypeError):
                 is_layered_slab = False
         elif sys_class in ("slab", "slab_adsorbate"):
             is_layered_slab = True
@@ -1047,7 +1047,7 @@ def analyze_structure_semantics(
                 c_tmp = np.asarray(raw_cell_d, dtype=np.float64).reshape(3, 3)
                 if abs(float(np.linalg.det(c_tmp))) > 1e-9:
                     cell_d = c_tmp
-            except Exception:
+            except (ValueError, TypeError, np.linalg.LinAlgError):
                 cell_d = None
         pbc_d = _infer_effective_pbc(pos, cell_d, neutral.get("pbc"))
         try:

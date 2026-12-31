@@ -3389,43 +3389,44 @@ class TestQtGui(unittest.TestCase):
         from unittest.mock import patch
         from PySide6.QtWidgets import QMainWindow
         import atmos_studio.qt_gui.window as win_mod
-        from atmos_studio.qt_gui.mcp_live import McpLiveControllerMixin
-        from atmos_studio.qt_gui.render_controller import RenderControllerMixin
-        from atmos_studio.qt_gui.scene_controller import SceneControllerMixin
-        from atmos_studio.qt_gui.state_history import StateHistoryMixin
-        from atmos_studio.qt_gui.ui_builders import UiBuildersMixin
+        from atmos_studio.qt_gui.controllers import (
+            BridgeController,
+            CONTROLLER_CLASSES,
+            DocumentController,
+            InspectorController,
+            RenderController,
+            ViewportController,
+        )
+        from atmos_studio.qt_gui.scene_state import SceneState, WIDGET_BINDINGS
         from atmos_studio.qt_gui.window import AtomicStudioQtWindow
 
         repo_root = Path(__file__).resolve().parents[1]
         qt_dir = repo_root / "atmos_studio" / "qt_gui"
-        mixin_names = (
+        module_names = (
+            "scene_state",
+            "controllers",
             "ui_builders",
             "scene_controller",
             "render_controller",
             "mcp_live",
             "state_history",
         )
-        for mod_name in mixin_names:
+        for mod_name in module_names:
             self.assertTrue((qt_dir / f"{mod_name}.py").is_file(), f"Missing {mod_name}.py")
 
         win_lines = len((qt_dir / "window.py").read_text(encoding="utf-8").splitlines())
         self.assertLessEqual(win_lines, 1500, f"window.py has {win_lines} lines (>1500)")
 
-        mixins = (
-            UiBuildersMixin,
-            SceneControllerMixin,
-            RenderControllerMixin,
-            McpLiveControllerMixin,
-            StateHistoryMixin,
+        # Phase 4: AtomicStudioQtWindow inherits strictly QMainWindow (0 mixins) and composes <= 5 controllers
+        self.assertEqual(AtomicStudioQtWindow.__bases__, (QMainWindow,))
+        self.assertEqual(len(CONTROLLER_CLASSES), 5)
+        self.assertEqual(
+            CONTROLLER_CLASSES,
+            (InspectorController, ViewportController, RenderController, DocumentController, BridgeController),
         )
-        mro = AtomicStudioQtWindow.__mro__
-        qmw_idx = mro.index(QMainWindow)
-        for mx in mixins:
-            self.assertEqual(mx.__bases__, (object,), f"{mx.__name__} must inherit only object")
-            self.assertIn(mx, mro)
-            self.assertLess(mro.index(mx), qmw_idx)
+        self.assertGreaterEqual(len(WIDGET_BINDINGS), 30)
 
-        for mod_path in ("atmos_studio.qt_gui.window", *(f"atmos_studio.qt_gui.{m}" for m in mixin_names)):
+        for mod_path in ("atmos_studio.qt_gui.window", *(f"atmos_studio.qt_gui.{m}" for m in module_names)):
             proc = subprocess.run(
                 [sys.executable, "-c", f"import {mod_path}"],
                 cwd=str(repo_root),
@@ -3438,6 +3439,28 @@ class TestQtGui(unittest.TestCase):
                 0,
                 f"Subprocess import of {mod_path} failed: {proc.stderr}",
             )
+
+        # Verify SceneState + 5 composed controllers on an instantiated window
+        w_chk = AtomicStudioQtWindow(prompt_missing_blender=False, enable_welcome_cycles=False)
+        try:
+            self.assertIsInstance(w_chk.scene_state, SceneState)
+            self.assertEqual(len(w_chk.controllers), 5)
+            w_chk._crop_z_mode = "auto"
+            self.assertEqual(w_chk.scene_state.crop_z_mode, "auto")
+            w_chk.scene_state.crop_z_custom = "1.5,2.5"
+            self.assertEqual(w_chk._crop_z_custom, "1.5,2.5")
+            self.assertIs(w_chk.viewport_ctrl.win, w_chk)
+            self.assertIs(w_chk.document_ctrl.win, w_chk)
+            self.assertIs(w_chk.render_ctrl.win, w_chk)
+            self.assertIs(w_chk.bridge_ctrl.win, w_chk)
+            self.assertIs(w_chk.inspector_ctrl.win, w_chk)
+            with patch.object(w_chk, "_rebuild_viewport", return_value="patched") as spy:
+                self.assertEqual(w_chk.viewport_ctrl._rebuild_viewport(), "patched")
+                self.assertEqual(spy.call_count, 1)
+        finally:
+            w_chk.close()
+            w_chk.deleteLater()
+            self.app.processEvents()
 
         lazy_proc = subprocess.run(
             [

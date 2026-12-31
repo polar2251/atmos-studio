@@ -1280,7 +1280,7 @@ def extract_isosurface_mesh(
         np.left_shift(s_slice, bit_i, out=tmp_u8)
         cube_idx |= tmp_u8
 
-    cx, cy, cz = nx - 1, ny - 1, nz - 1
+    _cx, cy, cz = nx - 1, ny - 1, nz - 1
     act_flat = np.flatnonzero((cube_idx != 0) & (cube_idx != 255))
     n_act = int(act_flat.size)
     if n_act == 0:

@@ -23,7 +23,7 @@ def _get_ckdtree() -> Any:
         from scipy.spatial import cKDTree
 
         return cKDTree
-    except Exception:  # pragma: no cover - optional acceleration
+    except ImportError:  # pragma: no cover - optional acceleration
         return None
 
 
@@ -47,7 +47,7 @@ def _cell_info(
     raw_pbc = neutral.get("pbc", [False, False, False])
     try:
         pbc_flat = np.asarray(raw_pbc, dtype=bool).ravel()
-    except Exception:
+    except (ValueError, TypeError):
         pbc_flat = np.zeros(0, dtype=bool)
     pbc = np.array([bool(pbc_flat[k]) if k < len(pbc_flat) else False for k in range(3)], dtype=bool)
     raw_cell = neutral.get("cell")
@@ -56,7 +56,7 @@ def _cell_info(
 
     try:
         cell = np.asarray(raw_cell, dtype=np.float64)
-    except Exception:
+    except (ValueError, TypeError):
         return None, pbc, False, 0.0, np.zeros(3, dtype=np.float64)
     if cell.shape != (3, 3) or not np.all(np.isfinite(cell)):
         return cell if cell.shape == (3, 3) else None, pbc, False, 0.0, np.zeros(3, dtype=np.float64)
@@ -150,7 +150,7 @@ def classify_system(
     symbols = [str(s) for s in neutral.get("symbols", [])]
     try:
         raw_pos = np.asarray(neutral.get("positions", []), dtype=np.float64)
-    except Exception:
+    except (ValueError, TypeError):
         return "molecule"
     if raw_pos.size == 0 or raw_pos.ndim != 2 or raw_pos.shape[1] != 3:
         return "molecule"
@@ -368,7 +368,7 @@ def diagnose_structure(
     symbols = [str(s) for s in neutral.get("symbols", [])]
     try:
         raw_pos = np.asarray(neutral.get("positions", []), dtype=np.float64)
-    except Exception:
+    except (ValueError, TypeError):
         raw_pos = np.empty((0, 3), dtype=np.float64)
     if raw_pos.size == 0:
         pos = np.zeros((0, 3), dtype=np.float64)

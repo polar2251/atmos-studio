@@ -1698,7 +1698,7 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
                 "id": req_id,
                 "result": {"content": content, "isError": False},
             }
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # JSON-RPC tool dispatch boundary returns structured isError reply
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,

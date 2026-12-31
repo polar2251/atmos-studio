@@ -30,6 +30,11 @@ from atmos_studio.core.edit_journal import edit_ops_to_dicts
 from atmos_studio.core.pipeline import pipeline_to_dicts
 from atmos_studio.core.topology import BondRules
 from atmos_studio.qt_gui.gl_viewport import is_headless_qpa, normalize_viewport_quality
+from atmos_studio.qt_gui.scene_state import (
+    apply_widget_bindings,
+    capture_widget_bindings,
+    collect_bound_widgets,
+)
 from atmos_studio.viewport3d import normalize_overlay_pos
 from atmos_studio.qt_gui.theme import normalize_ui_scale
 from atmos_studio.qt_gui.widgets import DEFAULT_KEY_LIGHT_AZIMUTH, DEFAULT_KEY_LIGHT_ELEVATION
@@ -108,10 +113,10 @@ def detect_blender_devices(blender_exe: str | Path | None = None) -> list[str]:
                 flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 if flags:
                     kwargs["creationflags"] = flags
-                res = subprocess.run([nvsmi, "-L"], **kwargs)
+                res = subprocess.run([nvsmi, "-L"], check=False, **kwargs)
                 if res.returncode == 0 and "GPU " in (res.stdout or ""):
                     devices = ["OPTIX", "CUDA", "CPU"]
-            except Exception:
+            except (OSError, subprocess.SubprocessError):
                 pass
     _BLENDER_DEVICES_CACHE[cache_key] = tuple(devices)
     return list(devices)
@@ -367,7 +372,7 @@ class StateHistoryMixin:
 
                     self._custom_save_bg_image_path = csbg
                     self._custom_save_bg_pil = Image.open(csbg).convert("RGBA")
-                except Exception:
+                except (OSError, ValueError):
                     pass
             bd = str(data.get("backdrop", "")).strip()
             if bd and self.combo_backdrop.findText(bd) >= 0:
@@ -585,39 +590,17 @@ class StateHistoryMixin:
         qs.sync()
 
     def _capture_undo_state(self) -> dict[str, Any]:
-        snap: dict[str, Any] = {
-            "style": self.combo_style.currentText(),
-            "texture": self.combo_texture.currentText(),
-            "atom_style": self.combo_atom_style.currentText(),
-            "palette": self.combo_palette.currentText() if hasattr(self, "combo_palette") else "jmol",
-            "bonds": self.combo_bonds.currentText(),
-            "bond_color": self.combo_bond_color.currentText(),
-            "scale": int(self.slider_scale.value()),
-            "show_atoms": bool(self.chk_show_atoms.isChecked()),
-            "show_cell": bool(self.chk_show_cell.isChecked()),
+        snap: dict[str, Any] = capture_widget_bindings(self)
+        snap.update({
             "crop_z_mode": str(getattr(self, "_crop_z_mode", "none") or "none"),
             "crop_z_custom": str(getattr(self, "_crop_z_custom", "2.0,4.0") or "2.0,4.0"),
-            "show_axes": bool(self.chk_show_axes.isChecked()),
-            "show_cell_vectors": bool(self.chk_cell_vectors.isChecked()),
-            "show_polyhedra": bool(self.chk_polyhedra.isChecked()),
-            "poly_alpha": int(self.slider_poly_alpha.value()) if hasattr(self, "slider_poly_alpha") else 36,
             "show_dimers": bool(self.chk_dimers.isChecked()) if hasattr(self, "chk_dimers") else False,
             "dimer_element": self.entry_dimer_element.text().strip() if hasattr(self, "entry_dimer_element") else "O",
             "dimer_cutoff": float(self.spin_dimer_cutoff.value()) if hasattr(self, "spin_dimer_cutoff") else 1.65,
             "dimer_order": self.combo_dimer_order.currentData() if hasattr(self, "combo_dimer_order") else "auto",
             "dimer_envelope": bool(self.chk_dimer_envelope.isChecked()) if hasattr(self, "chk_dimer_envelope") else True,
             "dimer_distance": bool(self.chk_dimer_distance.isChecked()) if hasattr(self, "chk_dimer_distance") else False,
-            "show_scale_bar": bool(self.chk_scale_bar.isChecked()),
-            "show_hbonds": bool(self.chk_hbonds.isChecked()),
-            "show_labels": bool(self.chk_labels.isChecked()),
-            "show_legend": bool(self.chk_show_legend.isChecked()) if hasattr(self, "chk_show_legend") else False,
-            "depth_fog": bool(self.chk_depth_fog.isChecked()) if hasattr(self, "chk_depth_fog") else False,
-            "vectors": self.combo_vectors.currentText() if hasattr(self, "combo_vectors") else "none",
             "vector_scale": int(self.slider_vector_scale.value()) if hasattr(self, "slider_vector_scale") else 100,
-            "vector_norm": self.combo_vector_norm.currentText() if hasattr(self, "combo_vector_norm") else "median",
-            "vector_anchor": self.combo_vector_anchor.currentText() if hasattr(self, "combo_vector_anchor") else "tail",
-            "vector_min_norm": float(self.spin_vector_min_norm.value()) if hasattr(self, "spin_vector_min_norm") else 0.001,
-            "vector_max_len": float(self.spin_vector_max_len.value()) if hasattr(self, "spin_vector_max_len") else 3.5,
             "vector_shaft_radius": int(self.slider_vector_shaft_radius.value()) if hasattr(self, "slider_vector_shaft_radius") else 10,
             "vector_head_radius": int(self.slider_vector_head_radius.value()) if hasattr(self, "slider_vector_head_radius") else 20,
             "vector_head_fraction": int(self.slider_vector_head_fraction.value()) if hasattr(self, "slider_vector_head_fraction") else 28,
@@ -628,24 +611,13 @@ class StateHistoryMixin:
             "vector_exact_shaft_radius": getattr(self, "_vector_exact_shaft_radius", None),
             "vector_exact_head_radius": getattr(self, "_vector_exact_head_radius", None),
             "vector_exact_head_fraction": getattr(self, "_vector_exact_head_fraction", None),
-            "vector_colormap": self.combo_vector_colormap.currentText() if hasattr(self, "combo_vector_colormap") else "none",
-            "vector_vmin": self.edit_vector_vmin.text().strip() if hasattr(self, "edit_vector_vmin") else "",
-            "vector_vmax": self.edit_vector_vmax.text().strip() if hasattr(self, "edit_vector_vmax") else "",
-            "z_depth_fade": bool(self.chk_z_depth_fade.isChecked()) if hasattr(self, "chk_z_depth_fade") else False,
-            "slice_mode": self.combo_slice_mode.currentText() if hasattr(self, "combo_slice_mode") else "none",
-            "slice_depth": int(self.slider_slice_depth.value()) if hasattr(self, "slider_slice_depth") else 100,
             "color_by": self._color_by_state(),
             "backdrop": self.combo_backdrop.currentText(),
             "save_bg": self.combo_save_bg.currentText(),
             "resolution": [int(self._res_w), int(self._res_h), int(self._target_dpi)],
             "resolution_preset": self.combo_resolution.currentText(),
-            "samples": int(self.spin_samples.value()),
             "selected_atoms": sorted(self._selected_atoms),
             "selection_order": list(self._selection_order),
-            "opacity": int(self.slider_opacity.value()),
-            "fade_selected": bool(self.chk_fade_selected.isChecked()),
-            "fade_unselected": bool(self.chk_fade_unselected.isChecked()),
-            "show_selection_outline": bool(self.chk_selection_outline.isChecked()),
             "light_atoms": sorted(self._light_atom_indices),
             "style_light_entries": copy.deepcopy(getattr(self, "_style_light_entries", [])),
             "light_color": self._light_custom_color,
@@ -659,9 +631,6 @@ class StateHistoryMixin:
                 if hasattr(self, "slider_light_halo")
                 else int(getattr(self, "_light_halo_fallback", 100))
             ),
-            "dof_enabled": bool(self.chk_dof.isChecked()),
-            "dof_focus_slider": int(self.slider_dof_focus.value()),
-            "dof_blur_slider": int(self.slider_dof_blur.value()),
             "dof_focus_atoms": sorted(self._dof_focus_atoms),
             "custom_element_colors": dict(self._custom_element_colors),
             "custom_atom_colors": {int(k): str(v) for k, v in self._custom_atom_colors.items()},
@@ -706,7 +675,7 @@ class StateHistoryMixin:
             "site_label_overrides": {
                 str(int(k)): str(v) for k, v in getattr(self, "_site_label_overrides", {}).items()
             },
-        }
+        })
         if hasattr(self, "doc"):
             # Position in the L1 edit journal: undo/redo walks the Document's own edit stack to it
             journal = self.doc.edit_journal
@@ -767,106 +736,47 @@ class StateHistoryMixin:
     def _apply_undo_state(self, snap: dict[str, Any]) -> None:
         self._restoring_history = True
         try:
-            widgets = (
-                self.combo_style,
-                self.combo_texture,
-                self.combo_atom_style,
-                self.combo_palette,
-                self.combo_bonds,
-                self.combo_bond_color,
-                self.slider_scale,
-                self.chk_show_atoms,
-                self.chk_show_cell,
-                *(
-                    [w for w in (
-                        getattr(self, "chk_trim_vacuum", None),
-                        getattr(self, "combo_crop_z", None),
-                        getattr(self, "entry_crop_z", None),
-                    ) if w is not None]
-                ),
-                self.chk_show_axes,
-                self.chk_cell_vectors,
-                self.chk_polyhedra,
-                self.slider_poly_alpha,
-                *(
-                    [w for w in (
-                        getattr(self, "chk_dimers", None),
-                        getattr(self, "entry_dimer_element", None),
-                        getattr(self, "spin_dimer_cutoff", None),
-                        getattr(self, "combo_dimer_order", None),
-                        getattr(self, "chk_dimer_envelope", None),
-                        getattr(self, "chk_dimer_distance", None),
-                    ) if w is not None]
-                ),
-                self.chk_scale_bar,
-                self.chk_hbonds,
-                self.chk_labels,
-                self.chk_show_legend,
-                self.chk_depth_fog,
-                self.combo_vectors,
-                self.slider_vector_scale,
-                self.combo_vector_norm,
-                self.combo_vector_anchor,
-                self.spin_vector_min_norm,
-                self.spin_vector_max_len,
-                self.slider_vector_shaft_radius,
-                self.slider_vector_head_radius,
-                self.slider_vector_head_fraction,
-                self.combo_vector_colormap,
-                self.edit_vector_vmin,
-                self.edit_vector_vmax,
-                self.chk_z_depth_fade,
-                self.combo_slice_mode,
-                self.slider_slice_depth,
-                self.combo_z_colormap,
-                self.combo_color_by,
-                self.combo_color_by_scope,
-                self.chk_color_by_global,
-                self.edit_color_by_min,
-                self.edit_color_by_max,
-                self.combo_resolution,
-                self.spin_samples,
-                self.combo_backdrop,
-                self.combo_save_bg,
-                self.slider_opacity,
-                self.chk_fade_selected,
-                self.chk_fade_unselected,
-                self.chk_selection_outline,
-                *(
-                    [w for w in (
-                        getattr(self, "slider_light_power", None),
-                        getattr(self, "slider_light_halo", None),
-                    ) if w is not None]
-                ),
-                self.chk_dof,
-                self.slider_dof_focus,
-                self.slider_dof_blur,
-                *(
-                    [w for w in (
-                        getattr(self, "chk_iso_enabled", None),
-                        getattr(self, "combo_iso_source", None),
-                        getattr(self, "combo_iso_lobes", None),
-                        getattr(self, "spin_iso_value", None),
-                        getattr(self, "slider_iso_alpha", None),
-                        getattr(self, "combo_iso_style", None),
-                        getattr(self, "spin_iso_stride", None),
-                        getattr(self, "chk_iso_norm_vol", None),
-                    ) if w is not None]
-                ),
+            extra_attrs = (
+                "chk_trim_vacuum",
+                "combo_crop_z",
+                "entry_crop_z",
+                "chk_dimers",
+                "entry_dimer_element",
+                "spin_dimer_cutoff",
+                "combo_dimer_order",
+                "chk_dimer_envelope",
+                "chk_dimer_distance",
+                "slider_vector_scale",
+                "slider_vector_shaft_radius",
+                "slider_vector_head_radius",
+                "slider_vector_head_fraction",
+                "combo_z_colormap",
+                "combo_color_by",
+                "combo_color_by_scope",
+                "chk_color_by_global",
+                "edit_color_by_min",
+                "edit_color_by_max",
+                "combo_resolution",
+                "combo_backdrop",
+                "combo_save_bg",
+                "slider_light_power",
+                "slider_light_halo",
+                "chk_iso_enabled",
+                "combo_iso_source",
+                "combo_iso_lobes",
+                "spin_iso_value",
+                "slider_iso_alpha",
+                "combo_iso_style",
+                "spin_iso_stride",
+                "chk_iso_norm_vol",
             )
+            widgets = collect_bound_widgets(self) + [
+                w for name in extra_attrs if (w := getattr(self, name, None)) is not None
+            ]
             for w in widgets:
                 w.blockSignals(True)
             try:
-                self.combo_style.setCurrentText(str(snap.get("style", "default")))
-                self.combo_texture.setCurrentText(str(snap.get("texture", "Studio")))
-                self.combo_atom_style.setCurrentText(str(snap.get("atom_style", "Van der Waals")))
-                self.combo_palette.setCurrentText(str(snap.get("palette", "jmol")))
-                self.combo_bonds.setCurrentText(str(snap.get("bonds", "none")))
-                self.combo_bond_color.setCurrentText(str(snap.get("bond_color", "style")))
-                self.slider_scale.setValue(int(snap.get("scale", 100)))
-                self.lbl_scale.setText(f"{self.slider_scale.value() / 100.0:.2f}×")
-                self.chk_show_atoms.setChecked(bool(snap.get("show_atoms", True)))
-                self.chk_show_cell.setChecked(bool(snap.get("show_cell", True)))
+                apply_widget_bindings(self, snap)
                 self._crop_z_mode = str(snap.get("crop_z_mode", "none") or "none")
                 self._crop_z_custom = str(snap.get("crop_z_custom", "2.0,4.0") or "2.0,4.0")
                 if hasattr(self, "chk_trim_vacuum"):
@@ -876,11 +786,6 @@ class StateHistoryMixin:
                 if hasattr(self, "entry_crop_z"):
                     self.entry_crop_z.setText(self._crop_z_custom)
                     self.entry_crop_z.setEnabled(self._crop_z_mode == "custom")
-                self.chk_show_axes.setChecked(bool(snap.get("show_axes", True)))
-                self.chk_cell_vectors.setChecked(bool(snap.get("show_cell_vectors", False)))
-                self.chk_polyhedra.setChecked(bool(snap.get("show_polyhedra", False)))
-                self.slider_poly_alpha.setValue(int(snap.get("poly_alpha", 36)))
-                self.lbl_poly_alpha.setText(f"{self.slider_poly_alpha.value()}%")
                 if hasattr(self, "_apply_dimers_ui_dict"):
                     self._apply_dimers_ui_dict(
                         {
@@ -892,15 +797,6 @@ class StateHistoryMixin:
                             "show_distance": bool(snap.get("dimer_distance", False)),
                         }
                     )
-                self.chk_scale_bar.setChecked(bool(snap.get("show_scale_bar", True)))
-                self.chk_hbonds.setChecked(bool(snap.get("show_hbonds", False)))
-                self.chk_labels.setChecked(bool(snap.get("show_labels", False)))
-                self.chk_show_legend.setChecked(bool(snap.get("show_legend", False)))
-                self.chk_depth_fog.setChecked(bool(snap.get("depth_fog", False)))
-                vec_txt = str(snap.get("vectors", "none"))
-                if self.combo_vectors.findText(vec_txt) < 0 and vec_txt:
-                    self.combo_vectors.addItem(vec_txt)
-                self.combo_vectors.setCurrentText(vec_txt)
                 self._vector_exact_scale = snap.get("vector_exact_scale")
                 self._vector_exact_min_norm = snap.get("vector_exact_min_norm")
                 self._vector_exact_max_len = snap.get("vector_exact_max_len")
@@ -914,14 +810,6 @@ class StateHistoryMixin:
                     else (self.slider_vector_scale.value() / 100.0)
                 )
                 self.lbl_vector_scale.setText(self._format_vector_scale_label(sc_disp) if hasattr(self, "_format_vector_scale_label") else f"{sc_disp:.2f}×")
-                if hasattr(self, "combo_vector_norm"):
-                    self.combo_vector_norm.setCurrentText(str(snap.get("vector_norm", "median")))
-                if hasattr(self, "combo_vector_anchor"):
-                    self.combo_vector_anchor.setCurrentText(str(snap.get("vector_anchor", "tail")))
-                if hasattr(self, "spin_vector_min_norm"):
-                    self.spin_vector_min_norm.setValue(float(snap.get("vector_min_norm", 0.001)))
-                if hasattr(self, "spin_vector_max_len"):
-                    self.spin_vector_max_len.setValue(float(snap.get("vector_max_len", 3.5)))
                 if hasattr(self, "slider_vector_shaft_radius"):
                     sr = int(snap.get("vector_shaft_radius", 10))
                     self.slider_vector_shaft_radius.setValue(sr)
@@ -957,16 +845,6 @@ class StateHistoryMixin:
                 self._vector_custom_color = str(snap.get("vector_color", "") or "")
                 if hasattr(self, "_refresh_vector_color_btn"):
                     self._refresh_vector_color_btn()
-                if hasattr(self, "combo_vector_colormap"):
-                    self.combo_vector_colormap.setCurrentText(str(snap.get("vector_colormap", "none")))
-                if hasattr(self, "edit_vector_vmin"):
-                    self.edit_vector_vmin.setText(str(snap.get("vector_vmin", "") or ""))
-                if hasattr(self, "edit_vector_vmax"):
-                    self.edit_vector_vmax.setText(str(snap.get("vector_vmax", "") or ""))
-                self.chk_z_depth_fade.setChecked(bool(snap.get("z_depth_fade", False)))
-                self.combo_slice_mode.setCurrentText(str(snap.get("slice_mode", "none")))
-                self.slider_slice_depth.setValue(int(snap.get("slice_depth", 100)))
-                self.lbl_slice_depth.setText(f"{self.slider_slice_depth.value()}%")
                 if isinstance(snap.get("color_by"), dict):
                     self._set_color_by_state(snap["color_by"])
                 else:
@@ -979,8 +857,6 @@ class StateHistoryMixin:
                     self._res_w = max(16, int(res_vals[0]))
                     self._res_h = max(16, int(res_vals[1]))
                     self._target_dpi = max(72, int(res_vals[2]))
-                if "samples" in snap:
-                    self.spin_samples.setValue(max(1, min(512, int(snap["samples"]))))
                 bd_val = snap.get("backdrop")
                 if isinstance(bd_val, str) and self.combo_backdrop.findText(bd_val) >= 0:
                     if bd_val != "Custom Image..." or self._custom_bg_pil is not None:
@@ -1002,11 +878,6 @@ class StateHistoryMixin:
                     self._sync_compare_backdrop(self.backdrop_mode)
                 self._sync_backdrop_dots()
                 self._sync_save_bg_menu_checks()
-                self.slider_opacity.setValue(int(snap.get("opacity", 30)))
-                self.lbl_opacity.setText(f"{self.slider_opacity.value()}%")
-                self.chk_fade_selected.setChecked(bool(snap.get("fade_selected", False)))
-                self.chk_fade_unselected.setChecked(bool(snap.get("fade_unselected", False)))
-                self.chk_selection_outline.setChecked(bool(snap.get("show_selection_outline", True)))
                 lp_val = int(snap.get("light_power", 100))
                 lh_val = int(snap.get("light_halo", 100))
                 if hasattr(self, "slider_light_power"):
@@ -1021,10 +892,6 @@ class StateHistoryMixin:
                         self.lbl_light_halo.setText(f"{self.slider_light_halo.value()}%")
                 else:
                     self._light_halo_fallback = lh_val
-                self.chk_dof.setChecked(bool(snap.get("dof_enabled", False)))
-                self.slider_dof_focus.setValue(int(snap.get("dof_focus_slider", 0)))
-                self.slider_dof_blur.setValue(int(snap.get("dof_blur_slider", 60)))
-                self.lbl_dof_blur.setText(f"{self.slider_dof_blur.value()}%")
             finally:
                 for w in widgets:
                     w.blockSignals(False)

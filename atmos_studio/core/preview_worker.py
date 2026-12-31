@@ -43,7 +43,7 @@ def detect_blender_devices(
             from atmos_studio.cli import find_blender_executable
 
             exe_str = str(find_blender_executable())
-        except Exception as exc:
+        except (FileNotFoundError, OSError, ImportError) as exc:
             _LOG.debug("Blender executable not found during device probe: %s", exc)
             return []
     exe_path = Path(exe_str).expanduser()
@@ -87,6 +87,7 @@ def detect_blender_devices(
             capture_output=True,
             text=True,
             timeout=float(timeout),
+            check=False,
             **kwargs,
         )
         for line in (proc.stdout or "").splitlines():
@@ -99,7 +100,7 @@ def detect_blender_devices(
                         if isinstance(d, dict) and str(d.get("type", "")).upper() not in ("", "CPU")
                     ]
                 break
-    except Exception as exc:
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
         _LOG.debug("Blender Cycles device probe failed for %s: %s", exe_path, exc)
         found = []
 
@@ -203,7 +204,7 @@ class BlenderPreviewWorker:
             if proc.poll() is None:
                 proc.kill()
             proc.wait(timeout=1.5)
-        except Exception as exc:
+        except (OSError, subprocess.SubprocessError) as exc:
             _LOG.debug("Failed to reap preview process: %s", exc)
         for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
             if pipe is not None:
@@ -229,7 +230,7 @@ class BlenderPreviewWorker:
                 proc.stdin.flush()
                 proc.stdin.close()
                 proc.wait(timeout=1.5)
-        except Exception as exc:
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
             _LOG.debug("Graceful quit of preview process failed: %s", exc)
         finally:
             self._cleanup_popen(proc)
@@ -424,7 +425,7 @@ class BlenderPreviewWorker:
                     if not finished:
                         self._close_proc()
                         self._on_error(seq, "Blender preview server terminated unexpectedly.")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001  # background worker thread boundary
                 self._close_proc()
                 self._on_error(seq, str(exc))
         self._close_proc()
@@ -484,7 +485,7 @@ class BlenderPreviewWorker:
                         on_log(raw_line.rstrip())
                 self._close_proc()
                 return 1
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # warm render worker boundary
             self._close_proc()
             if on_log is not None:
                 on_log(f"Warm render error: {exc}")

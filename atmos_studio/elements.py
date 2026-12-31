@@ -261,8 +261,8 @@ def resolve_style_light_sources(
                         idx = int(v)
                         if 0 <= idx < n:
                             targets.append(idx)
-                    except Exception:
-                        pass
+                    except (ValueError, TypeError):
+                        continue
             if not targets and entry.get("site_label") and site_labels and len(site_labels) == n:
                 raw_sl = entry["site_label"]
                 want_sl = {str(x) for x in raw_sl} if isinstance(raw_sl, (list, tuple, set)) else {str(raw_sl)}
@@ -297,7 +297,7 @@ def classify_dropped_file(path: Path) -> str:
     if path.suffix.lower() == ".json":
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, ValueError):
             return "structure"
         if isinstance(data, dict):
             if "recipe_version" in data:

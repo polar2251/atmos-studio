@@ -221,7 +221,7 @@ def shutdown_shared_cycles_service() -> None:
     if svc is not None:
         try:
             svc.shutdown()
-        except Exception as exc:
+        except (OSError, RuntimeError) as exc:
             _LOG.debug("Shared Cycles service shutdown failed: %s", exc)
 
 

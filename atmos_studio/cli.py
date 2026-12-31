@@ -882,6 +882,7 @@ def _standalone_add_data_entries(pkg: Path, root: Path, sep: str = os.pathsep) -
     ]
     for core_mod in (
         "__init__.py",
+        "camera.py",
         "schema.py",
         "vectors.py",
         "isosurface.py",
@@ -895,6 +896,10 @@ def _standalone_add_data_entries(pkg: Path, root: Path, sep: str = os.pathsep) -
         core_path = pkg / "core" / core_mod
         if core_path.is_file():
             add_data_entries.append(f"{core_path}{sep}atmos_studio/core")
+    for render_mod in ("__init__.py", "fast_pillow.py"):
+        render_path = pkg / "render" / render_mod
+        if render_path.is_file():
+            add_data_entries.append(f"{render_path}{sep}atmos_studio/render")
     for legal_name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         for base in (root, pkg, Path.cwd()):
             lp = base / legal_name
@@ -1064,6 +1069,10 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "atmos_studio.qt_gui",
             "--hidden-import",
             "atmos_studio.qt_gui.window",
+            "--hidden-import",
+            "atmos_studio.qt_gui.scene_state",
+            "--hidden-import",
+            "atmos_studio.qt_gui.controllers",
             "--hidden-import",
             "atmos_studio.qt_gui.ui_builders",
             "--hidden-import",
@@ -1290,8 +1299,8 @@ def install_agent_skills(
                         if isinstance(loaded, dict):
                             root_manifest = loaded
                             break
-                    except Exception:
-                        pass
+                    except (OSError, ValueError):
+                        continue
             manifest = {
                 "name": str(root_manifest.get("name") or "atmos-studio"),
                 "displayName": str(root_manifest.get("displayName") or "ATMOS"),
@@ -1393,7 +1402,7 @@ def cmd_install_mcp(args: argparse.Namespace) -> int:
             loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 existing = loaded
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             print(f"ERROR: Could not parse existing {cfg_path}: {exc}", file=sys.stderr)
             return 1
     servers = existing.setdefault("mcpServers", {})
@@ -1581,7 +1590,7 @@ def cmd_compose(args: argparse.Namespace) -> int:
 
         try:
             style_dict, _sp, _mod = resolve_style_spec(str(style_arg))
-        except Exception as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             print(f"ERROR: Could not resolve style {style_arg!r}: {exc}", file=sys.stderr)
             return 2
 
@@ -1627,7 +1636,7 @@ def cmd_compose(args: argparse.Namespace) -> int:
                 engine=engine,
                 samples=samples,
             )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # CLI top-level error boundary
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
@@ -1766,7 +1775,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
                         neutral = convert_file(in_path, Path(td) / "s.json")
                 if isinstance(neutral, dict):
                     diag_summary = diagnose_structure(neutral)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001  # watch loop reports per-event parse errors
                 diag_summary = {"status": "error", "error": str(exc)}
         ev = {
             "ts": datetime.now().strftime("%H:%M:%S"),

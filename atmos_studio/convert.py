@@ -329,7 +329,7 @@ def _is_auto_discoverable_numeric_array(raw: Any, n_atoms: int, *, from_info: bo
     """Return ``(should_extract, allow_scalar)`` for auto-discovered custom array keys."""
     try:
         arr = np.asarray(raw)
-    except Exception:
+    except (ValueError, TypeError):
         return False, False
     if arr.dtype == np.bool_ or np.issubdtype(arr.dtype, np.complexfloating):
         return False, False
@@ -499,7 +499,7 @@ def _numeric_column(raw: Any, n_atoms: int) -> list[int | float | None] | None:
         return None
     try:
         arr = np.asarray(raw)
-    except Exception:
+    except (ValueError, TypeError):
         return None
     if arr.shape != (n_atoms,) or arr.dtype == np.bool_ or arr.dtype.kind not in ("i", "u", "f"):
         return None
@@ -1065,7 +1065,7 @@ def read_structure(
                     cd = np.asarray(item.get_celldisp(), dtype=np.float64).reshape(3)
                     if np.all(np.isfinite(cd)) and np.any(np.abs(cd) > 1e-12):
                         orig = [float(cd[0]), float(cd[1]), float(cd[2])]
-                except Exception:
+                except (AttributeError, ValueError, TypeError):
                     orig = None
             if orig is not None:
                 item.info["_atmos_origin"] = list(orig)
@@ -1185,44 +1185,45 @@ def _unwrap_fractional_positions(
                     half_shifts.append((sx, sy, sz))
 
     used_kdtree = False
-    try:
-        from scipy.spatial import cKDTree
+    if np.all(np.isfinite(pos0)):
+        try:
+            from scipy.spatial import cKDTree
 
-        tree0 = cKDTree(pos0)
-        # Intra-cell pairs (shift = (0, 0, 0))
-        pairs0 = tree0.query_pairs(r=max_cut + 1e-6, output_type="ndarray")
-        if len(pairs0) > 0:
-            ia = pairs0[:, 0]
-            ib = pairs0[:, 1]
-            d_sq = np.sum((pos0[ib] - pos0[ia]) ** 2, axis=1)
-            cut = bond_scale * (r_cov[ia] + r_cov[ib])
-            ok = (d_sq > 0.0625) & (d_sq <= cut * cut)
-            for u_i, v_i in zip(ia[ok].tolist(), ib[ok].tolist()):
-                adj[u_i].append((v_i, (0, 0, 0)))
-                adj[v_i].append((u_i, (0, 0, 0)))
+            tree0 = cKDTree(pos0)
+            # Intra-cell pairs (shift = (0, 0, 0))
+            pairs0 = tree0.query_pairs(r=max_cut + 1e-6, output_type="ndarray")
+            if len(pairs0) > 0:
+                ia = pairs0[:, 0]
+                ib = pairs0[:, 1]
+                d_sq = np.sum((pos0[ib] - pos0[ia]) ** 2, axis=1)
+                cut = bond_scale * (r_cov[ia] + r_cov[ib])
+                ok = (d_sq > 0.0625) & (d_sq <= cut * cut)
+                for u_i, v_i in zip(ia[ok].tolist(), ib[ok].tolist()):
+                    adj[u_i].append((v_i, (0, 0, 0)))
+                    adj[v_i].append((u_i, (0, 0, 0)))
 
-        # Periodic image pairs across half-space shifts (exact for arbitrary triclinic cells)
-        for sx, sy, sz in half_shifts:
-            sh_vec = sx * cell_mat[0] + sy * cell_mat[1] + sz * cell_mat[2]
-            tree_sh = cKDTree(pos0 + sh_vec)
-            hits = tree0.query_ball_tree(tree_sh, r=max_cut + 1e-6)
-            for u_i, nbrs in enumerate(hits):
-                if not nbrs:
-                    continue
-                pu = pos0[u_i]
-                ru = r_cov[u_i]
-                for v_i in nbrs:
-                    if v_i == u_i:
+            # Periodic image pairs across half-space shifts (exact for arbitrary triclinic cells)
+            for sx, sy, sz in half_shifts:
+                sh_vec = sx * cell_mat[0] + sy * cell_mat[1] + sz * cell_mat[2]
+                tree_sh = cKDTree(pos0 + sh_vec)
+                hits = tree0.query_ball_tree(tree_sh, r=max_cut + 1e-6)
+                for u_i, nbrs in enumerate(hits):
+                    if not nbrs:
                         continue
-                    dv = (pos0[v_i] + sh_vec) - pu
-                    d2 = float(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2])
-                    c_uv = bond_scale * (ru + r_cov[v_i])
-                    if 0.0625 < d2 <= c_uv * c_uv:
-                        adj[u_i].append((v_i, (sx, sy, sz)))
-                        adj[v_i].append((u_i, (-sx, -sy, -sz)))
-        used_kdtree = True
-    except Exception:
-        used_kdtree = False
+                    pu = pos0[u_i]
+                    ru = r_cov[u_i]
+                    for v_i in nbrs:
+                        if v_i == u_i:
+                            continue
+                        dv = (pos0[v_i] + sh_vec) - pu
+                        d2 = float(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2])
+                        c_uv = bond_scale * (ru + r_cov[v_i])
+                        if 0.0625 < d2 <= c_uv * c_uv:
+                            adj[u_i].append((v_i, (sx, sy, sz)))
+                            adj[v_i].append((u_i, (-sx, -sy, -sz)))
+            used_kdtree = True
+        except ImportError:
+            used_kdtree = False
 
     if not used_kdtree and n <= 2000:
         for i in range(n):
@@ -1428,15 +1429,15 @@ def atoms_to_neutral_dict(
             try:
                 energy_ev = float(atoms.info[e_key])
                 break
-            except Exception:
-                pass
+            except (ValueError, TypeError):
+                continue
     if energy_ev is None and getattr(atoms, "_calc", None) is not None:
         try:
             res = getattr(atoms._calc, "results", {})
             if isinstance(res, dict) and "energy" in res:
                 energy_ev = float(res["energy"])
-        except Exception:
-            pass
+        except (AttributeError, ValueError, TypeError):
+            energy_ev = None
 
     n_out = len(work)
     payload: dict[str, Any] = {

@@ -1275,7 +1275,7 @@ class _InstantEmblemCanvas(QWidget):
                     self._cache.clear()
                 self._cache[ck] = pm
             self._pixmap = pm
-        except Exception:
+        except (OSError, RuntimeError, ValueError, TypeError):
             self._pixmap = QPixmap()
         self.update()
 
@@ -3082,7 +3082,7 @@ class UiBuildersMixin:
             try:
                 prev.close()
                 prev.deleteLater()
-            except Exception:
+            except (RuntimeError, AttributeError):
                 pass
         pop = self._build_favorites_popover(focus_tool_id=focus_tool_id)
         pop.adjustSize()
@@ -3721,7 +3721,7 @@ class UiBuildersMixin:
                 apply_studio_theme(app, ui_scale=s)
                 try:
                     setattr(app, "_atmos_ui_scale", s)
-                except Exception:
+                except (AttributeError, TypeError):
                     pass
 
         if hasattr(self, "_tb") and self._tb is not None:

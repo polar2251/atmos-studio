@@ -235,7 +235,7 @@ class CompareControllerMixin:
 
         try:
             frames = read_structure_frames(p)
-        except Exception as exc:  # any reader failure (ASE, JSON, LAMMPS) is reported, not raised
+        except Exception as exc:  # noqa: BLE001  # any reader failure (ASE, JSON, LAMMPS) is reported, not raised
             self._flash_status(f"Split Compare: could not read {p.name} ({exc})", 4200)
             return False
         if not frames or not frames[0].get("symbols"):
