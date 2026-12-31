@@ -5022,9 +5022,17 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Empty state: Welcome Open/Examples buttons visible, Render/Copy disabled, scope banner hidden
-            self.assertTrue(win.welcome_widget.btn_welcome_open.isVisible())
-            self.assertTrue(win.welcome_widget.btn_welcome_examples.isVisible())
+            # 1. Empty state: minimal Welcome center (no Welcome title / Open / Examples buttons; TopBar file menu stays accessible),
+            # Render/Copy disabled, scope banner hidden
+            self.assertFalse(hasattr(win.welcome_widget, "lbl_title"))
+            self.assertFalse(hasattr(win.welcome_widget, "btn_welcome_open"))
+            self.assertFalse(hasattr(win.welcome_widget, "btn_welcome_examples"))
+            self.assertTrue(win.btn_open.isVisible())
+            doc_actions = win._doc_menu.actions()
+            self.assertIn(win._act_open_file, doc_actions)
+            self.assertIn(win._recent_menu.menuAction(), doc_actions)
+            self.assertIn(win._examples_menu.menuAction(), doc_actions)
+            self.assertEqual(len(win._example_actions), 6)
             self.assertFalse(win.btn_render.isEnabled())
             self.assertFalse(win.btn_copy.isEnabled())
             self.assertTrue(win.scope_banner.isHidden())

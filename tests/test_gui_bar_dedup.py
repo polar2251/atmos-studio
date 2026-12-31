@@ -11,7 +11,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint, QRectF
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from atmos_studio.core.document import Document
 from atmos_studio.qt_gui.data_drawer import ATOMS_TAB, FRAMES_TAB
@@ -48,11 +48,43 @@ class TestGuiBarDedup(unittest.TestCase):
     def test_topbar_mcp_toggle_multitab_compact_and_render_menu(self) -> None:
         win = self._make_window()
         try:
-            # 1. Welcome: McpLiveBar collapsed behind TopBar '● MCP' badge; no duplicate center Copy MCP button
+            # 1. Welcome: McpLiveBar collapsed behind TopBar '● MCP' badge; minimal center (no Welcome/Open/Examples/MCP clutter)
             self.assertTrue(win.mcp_live_bar.isHidden())
             self.assertFalse(win.btn_mcp_live.isChecked())
             self.assertFalse(hasattr(win.welcome_widget, "btn_welcome_mcp"))
+            self.assertFalse(hasattr(win.welcome_widget, "lbl_title"))
+            self.assertFalse(hasattr(win.welcome_widget, "btn_welcome_open"))
+            self.assertFalse(hasattr(win.welcome_widget, "btn_welcome_examples"))
+            self.assertFalse(hasattr(win.welcome_widget, "open_requested"))
+            self.assertFalse(hasattr(win.welcome_widget, "examples_requested"))
+            self.assertNotIn("below", win.welcome_widget.lbl_prompt.text().lower())
+            self.assertFalse(
+                any(lbl.text().strip().lower() == "welcome" for lbl in win.welcome_widget.findChildren(QLabel))
+            )
+            self.assertFalse(
+                any(
+                    ("open structure" in b.text().lower()) or ("examples" in b.text().lower())
+                    for b in win.welcome_widget.findChildren(QPushButton)
+                )
+            )
+            self.assertTrue(win.btn_open.isVisible())
+            doc_actions = win._doc_menu.actions()
+            self.assertIn(win._act_open_file, doc_actions)
+            self.assertIn(win._recent_menu.menuAction(), doc_actions)
+            self.assertIn(win._examples_menu.menuAction(), doc_actions)
+            self.assertEqual(len(win._example_actions), 6)
             self.assertTrue(win.btn_copy_mcp_config.isEnabled())
+
+            # Welcome recent_host hides on empty list and shows clickable recent chip when populated
+            co = EXAMPLES_DIR / "co_on_pt111.vasp"
+            neb = EXAMPLES_DIR / "05_neb_diffusion_5frames.xyz"
+            win.welcome_widget.set_recent_files([])
+            self.app.processEvents()
+            self.assertTrue(win.welcome_widget.recent_host.isHidden())
+            win.welcome_widget.set_recent_files([str(co)])
+            self.app.processEvents()
+            self.assertFalse(win.welcome_widget.recent_host.isHidden())
+            self.assertEqual(len(win.welcome_widget._recent_buttons), 1)
 
             # Clicking TopBar MCP badge toggles & pins McpLiveBar
             win.btn_mcp_live.click()
@@ -73,12 +105,15 @@ class TestGuiBarDedup(unittest.TestCase):
                 self.assertEqual(len(opened), 1)
                 self.assertEqual(win.tabs.currentIndex(), 0)
 
-            # 3. Single doc -> full filename pill; 2 docs -> compact 'File ▾' mode (zero duplicated active filename)
-            co = EXAMPLES_DIR / "co_on_pt111.vasp"
-            neb = EXAMPLES_DIR / "05_neb_diffusion_5frames.xyz"
-            win.open_path(str(co))
+            # 3. Single doc via Welcome recent chip -> full filename pill; 2 docs -> compact 'File ▾' mode (zero duplicated active filename)
+            recent_hits: list[str] = []
+            win.welcome_widget.recent_requested.connect(recent_hits.append)
+            win.welcome_widget._recent_buttons[0].click()
+            self.assertEqual(recent_hits, [str(co)])
             self.assertTrue(_wait_until(self.app, lambda: win._structure_cache is not None))
             self.assertFalse(win.btn_open.compact_menu_mode)
+            win.welcome_widget.set_recent_files([])
+            self.assertTrue(win.welcome_widget.recent_host.isHidden())
 
             win.open_path_in_new_tab(str(neb))
             self.assertTrue(_wait_until(self.app, lambda: len(win.open_documents) == 2 and len(win._trajectory_frames) == 5))
