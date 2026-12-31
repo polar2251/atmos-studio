@@ -254,7 +254,7 @@ def build_figure1(out_dir: Path) -> tuple[Path, Path]:
             "style.v1 & view.v1 JSON contracts",
             "Zero-dependency fail-fast validator",
             "CLI gate: atmos validate --strict",
-            "Explicit v0.1 -> v1.0 upgrade_legacy",
+            "Closed schema_version 1.0 contract",
         ],
     )
     _draw_card(
@@ -341,8 +341,8 @@ def build_figure1(out_dir: Path) -> tuple[Path, Path]:
         accent=BURGUNDY,
         fill="#FFFFFF",
         body_lines=[
-            "View | Lighting | Selection | Agent",
-            "Render | v split, Examples, Favorites",
+            "View | Edit | Render companion",
+            "MCP Live bar, Split Compare, Examples",
         ],
     )
     _draw_card(
@@ -351,12 +351,12 @@ def build_figure1(out_dir: Path) -> tuple[Path, Path]:
         1.68,
         2.25,
         1.06,
-        title="Headless CLI & Add-on",
+        title="Headless CLI & .blend export",
         accent=SLATE_BLUE,
         fill="#FFFFFF",
         body_lines=[
-            "inspect, convert, validate, render",
-            "Batch folder & Dual-View export",
+            "look, inspect, patch, compose, render",
+            "Batch folder, Dual-View & .blend export",
         ],
     )
     _draw_card(
@@ -365,12 +365,12 @@ def build_figure1(out_dir: Path) -> tuple[Path, Path]:
         0.48,
         2.25,
         1.06,
-        title="Studio Agent & SKILL.md",
+        title="MCP Agents & SKILL.md",
         accent=COOL_GRAY,
         fill="#FFFFFF",
         body_lines=[
-            "Gemini / Codex / Claude integration",
-            "Slash commands & Ctrl+Z undo",
+            "8-tool atmos mcp & SKILL.md (4.3 KB)",
+            "Zero-to-structure edit & Ctrl+Z undo",
         ],
     )
 

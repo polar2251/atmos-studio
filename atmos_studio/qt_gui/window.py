@@ -768,7 +768,8 @@ class AtomicStudioQtWindow(QMainWindow):
         if self._active_render_proc is not None and self._active_render_proc.poll() is None:
             try:
                 self._active_render_proc.kill()
-                self._active_render_proc.wait(timeout=2.0)
+                if hasattr(self._active_render_proc, "wait"):
+                    self._active_render_proc.wait(timeout=2.0)
             except (OSError, subprocess.SubprocessError):
                 pass
         try:

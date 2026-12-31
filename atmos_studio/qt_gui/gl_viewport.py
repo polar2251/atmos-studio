@@ -6092,13 +6092,15 @@ class AtomicGLViewport(QOpenGLWidget):
         self._resort_translucent_if_needed(back_cam)
 
         qp = self._quality_preset()
-        try:
-            if bool(qp["enable_multisample"]):
-                gl.glEnable(gl.GL_MULTISAMPLE)
-            else:
-                gl.glDisable(gl.GL_MULTISAMPLE)
-        except _GL_TEARDOWN_ERRORS:
-            pass
+        ms_flag = getattr(gl, "GL_MULTISAMPLE", None)
+        if ms_flag is not None:
+            try:
+                if bool(qp["enable_multisample"]):
+                    gl.glEnable(ms_flag)
+                else:
+                    gl.glDisable(ms_flag)
+            except _GL_TEARDOWN_ERRORS:
+                pass
 
         px_per_a = self._px_per_angstrom()
         if self.scene.camera_type == "PERSP":

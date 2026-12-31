@@ -14,7 +14,7 @@ Converts an atomic structure or volumetric file via ASE/NumPy and renders a publ
 | **Style & View** | `--style <default\|studio\|matte\|ball_and_stick\|path.json>`, `--view <iso\|side-oblique\|a\|b\|c\|a*\|b*\|c*\|view.json>`, `--fit-view` |
 | **Output** | `-o, --out FILE.png`, `--save-blend FILE.blend`, `--resolution W H \| nature_1col \| nature_2col \| acs_1col \| acs_2col`, `--dpi N`, `--samples N`, `--background <transparent\|white\|dark\|#RRGGBB>`, `--blender PATH` |
 | **Atoms & Materials** | `--atom-style <vdw\|ball-and-stick\|licorice>`, `--texture <studio\|clay\|metallic\|glossy\|atmos_frosted\|atmos_haze\|atmos_ink\|atmos_signature\|atmos_brushed\|chalk\|flat>`, `--radius-scale F`, `--palette <jmol\|okabe_ito\|tol_muted>`, `--atom-color SPEC...`, `--atom-material SPEC...`, `--atom-style-override SPEC...` |
-| **Bonds & Polyhedra** | `--bonds <table\|auto\|none>`, `--bond-color <style\|single\|bicolor>`, `--polyhedra <style\|auto\|none>`, `--no-cell` |
+| **Bonds & Polyhedra** | `--bonds <table\|auto\|none>`, `--bond-color <style\|single\|bicolor>`, `--polyhedra <style\|auto\|none>`, `--dimers SPEC` (e.g. `O`, `O:1.65`, `O:1.65:2`, `auto`, `none`), `--dimer-order <auto\|1\|2\|3>`, `--no-dimer-envelope`, `--dimer-distance`, `--no-cell` |
 | **3D Vectors** | `--vectors <none\|forces\|momenta\|magmoms\|displacement\|custom>`, `--vector-source KEY`, `--vector-scale F`, `--vector-color #RRGGBB`, `--vector-colormap <none\|viridis\|coolwarm\|plasma\|cividis\|teal_burgundy>`, `--vector-anchor <tail\|center>`, `--vector-normalization <none\|raw\|unit\|log\|sqrt\|median\|max\|percentile>`, `--vector-min-norm F`, `--vector-max-len F`, `--vector-shaft-radius R`, `--vector-head-radius R`, `--vector-head-fraction F`, `--vector-vmin F`, `--vector-vmax F` |
 | **Volumetric Isosurfaces** | `--isosurface FILE`, `--isovalue VAL`, `--iso-dual` / `--no-iso-dual`, `--iso-alpha A`, `--iso-pos-color #RRGGBB`, `--iso-neg-color #RRGGBB`, `--iso-style <translucent\|glass\|matte\|glossy\|flat\|studio>`, `--iso-source CH`, `--iso-format <auto\|cube\|chgcar\|vasp\|locpot\|elfcar\|aeccar>`, `--iso-stride N`, `--iso-normalize-volume` / `--no-iso-normalize-volume` |
 | **Camera, DOF & Lights** | `--zoom F`, `--orbit YAW PITCH`, `--center-element EL...`, `--focus-element EL...`, `--dof-blur F`, `--dof-fstop F`, `--light-element EL...`, `--light-color COL`, `--light-power F`, `--light-halo F` |
@@ -50,20 +50,20 @@ Applies one or more declarative 1-line style, view, atom/element/`@sel`, or loss
 - Flags: `-o/--out PATH`, `--kind auto|style|view|project`, `--selection IDX,IDX`, `--input STRUCT`, `--strict`, `--sync-gui`, `--json`.
 
 ### `atmos compose <source> [options]`
-Scans a folder of structures, multi-frame trajectory, or single structure, filters clashing/broken frames via PBC diagnostics, selects key frames, locks one shared camera quaternion and orthographic scale across all panels, and stitches a publication-ready `(a)–(d)` 300 DPI PNG or PDF figure headlessly (no Blender required).
-- Flags: `-o/--out FILE.(png|pdf)`, `--panels N`, `--grid auto|2x2|1x4|1x2`, `--style FILE.json`, `--view PRESET`, `--dark`, `--no-filter`, `--top-side`, `--title TEXT`, `--json`.
+Scans a folder of structures, multi-frame trajectory, or single structure, filters clashing/broken frames via PBC diagnostics, selects key frames, locks one shared camera quaternion and orthographic scale across all panels, and stitches a publication-ready `(a)–(d)` 300 DPI PNG or PDF figure headlessly via CPU Pillow (`--engine fast`) or the shared warm Cycles service (`--engine cycles`).
+- Flags: `-o/--out FILE.(png|pdf)`, `--panels N`, `--grid auto|2x2|1x4|1x2`, `--style NAME|FILE.json`, `--engine fast|cycles`, `--samples N`, `--view PRESET`, `--dark`, `--no-filter`, `--top-side`, `--title TEXT`, `--json`.
 
 ### `atmos profile [options]`
 Inspects or updates the persistent Research Profile (`~/.atmos/research_profile.json` or project-local `.atmos-profile.json`) and local learned visual preferences (strictly length-capped to `<= 650` prompt characters).
 - Flags: `--topic TEXT`, `--journal TEXT`, `--backdrop auto|White|Dark|Transparent`, `--palette auto|jmol|okabe_ito|tol_muted`, `--notes TEXT`, `--lang auto|ko|en`, `--instructions TEXT`, `--reset-learned`, `--project-dir DIR`, `--local`, `--json`.
 
 ### `atmos watch <input> [options]`
-Polls a structure (and optional `--style` / `--view` files) using stdlib only and atomically streams live updates via `~/.atmos/live_sync.json` (and `~/.atmos/bridge/<doc_id>.json` watched via `QFileSystemWatcher` across atomic replacements) to an open ATMOS Studio GUI (silent background sync, toggleable via `...` → `Live Sync`).
+Polls a structure (and optional `--style` / `--view` files) using stdlib only and atomically streams live updates via `~/.atmos/live_sync.json` (and `~/.atmos/bridge/<doc_id>.json` (`atmos.bridge.v2`) watched via `QFileSystemWatcher` across atomic replacements) to an open ATMOS Studio GUI (silent background sync, toggleable via `...` → `Live Sync`).
 - Flags: `--style PATH`, `--view PATH`, `--check` (run PBC diagnostics on each change), `--interval SEC`, `--sync-file PATH`, `--once`, `--json`.
 
 ### `atmos mcp` / `atmos-mcp` & `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command BIN]`
-- `atmos mcp` (also installed as `atmos-mcp`): Starts the zero-dependency JSON-RPC 2.0 Model Context Protocol (`MCP`) stdio server exposing **8 declarative tools** (`4,713` schema bytes, `~1,178` tokens `< 1,350` budget):
-  - `atmos_look`, `atmos_inspect` (with `boundary`, `query`, `include_semantics`, `include_profile`, `include_selection`), `atmos_patch` (`.style.json`, `.view.json`, `.atmos.json`, `strict`), `atmos_compose`, `atmos_render` (reuses a warm Blender Cycles worker across repeated calls), `atmos_validate` (`strict`), `atmos_edit` (L1 `edit_journal` ops, `BUILDER_ACTIONS`, `pack`, `relax` on structures or `.atmos.json`), and `atmos_analyze` (`cn`, `rdf`, `acna`, `msd`, `displacement`, `neb`, `geometry`, `work_function`).
+- `atmos mcp` (also installed as `atmos-mcp`): Starts the zero-dependency JSON-RPC 2.0 Model Context Protocol (`MCP`) stdio server exposing **8 declarative tools** (`5,138` schema bytes, `~1,284` compact tokens `< 1,350` budget):
+  - `atmos_look`, `atmos_inspect` (with `boundary`, `query`, `include_semantics`, `include_profile`, `include_selection`), `atmos_patch` (`.style.json`, `.view.json`, `.atmos.json`, `strict`), `atmos_compose` (`style`, `engine`, `samples`), `atmos_render` (reuses the shared warm Blender Cycles service across repeated calls), `atmos_validate` (`strict`), `atmos_edit` (optional `path` zero-to-structure `build_slab`, `build_molecule`, `pack`, `relax`, L1 `edit_journal` ops, `sync_gui`, and `wait_approval` Split Compare gating), and `atmos_analyze` (`cn`, `rdf`, `acna`, `msd`, `displacement`, `neb`, `geometry`, `work_function`).
 - `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command atmos-mcp]`: Prints the JSON config snippet (default `print`) or registers the MCP server for the selected coding agent.
 
 ### `atmos inspect <input> [--check] [--json] [--replicate NX NY NZ] [--type-map MAP]`
@@ -103,6 +103,7 @@ Top-level keys (strictly closed; unknown keys raise `SchemaValidationError`):
 - `bonds`: `enabled`, `mode` (`table|auto|none`), `color_mode` (`single|bicolor`), `bicolor_split` (`center|surface`), `color`, `radius`, `roughness`, `specular`, `segments`, `smooth`, `skip_pbc`, `covalent_tolerance`, `cutoffs`, `pair_radii`, `single_color_pairs`
 - `cell`: `enabled`, `color`, `radius`, `roughness`, `specular`, `segments`, `smooth`
 - `polyhedra`: `enabled`, `centers`, `ligands`, `cutoff`, `min_vertices`, `max_vertices`, `color`, `colors`, `alpha`, `roughness`, `specular`, `metallic`, `coat_weight`, `coat_roughness`, `ior`, `bevel_width`, `bevel_segments`, `inset_scale`, `edge_radius`, `edge_color`, `edge_metallic`, `edge_roughness`, `show_center_bonds`, `center_bond_radius`
+- `dimers`: `enabled`, `element`, `min_dist`, `cutoff`, `bond_order` (`1|2|3|"auto"`), `bond_radius`, `bond_color`, `atom_color`, `envelope`, `envelope_radius`, `envelope_color`, `envelope_alpha`, `show_distance` (for O–O peroxo/superoxo dimers and homonuclear pairs)
 - `light_sources`: list of `{element, site_label, index, color, intensity, halo}`
 - `camera`: `type` (`ORTHO|PERSP`), `distance`, `clip_start`, `clip_end`, `margin`, `default_preset`, `default_resolution`, `lens`, `sensor_fit`, `sensor_width`, `sensor_height`, `dof` (`enabled`, `focus_offset`, `focus_point`, `aperture`, `fstop`, `blades`)
 - `lighting`: `sun`, `fill`, `rim`, `extra_lights`
@@ -122,7 +123,7 @@ Top-level keys (strictly closed):
 
 ### Lossless `.atmos.json` (`atmos.project.v1`)
 Project manifests store per-project GUI/workflow state without widening `style.v1.schema.json` or `view.v1.schema.json`:
-- `schema_version` (`"atmos.project.v1"`), `source` (`path`, `sha256`, `fingerprint`, `frame_index`, `type_map`), `edit_journal`, `disabled_layers`, `expansion` (`replicate`, `boundary`, `pbc_mode`, `bond_rules`), `pipeline`, `color_by`, `probes`, and `presentation` (`style`/`style_ref`, `view`, `display` including `cutaway` and `z_depth_fade`, `render`, `atom_overrides` including anchor-keyed `alphas`, `backdrop`, `save_bg`, `overlays`, and `editor.layer_workspace` with `MAX_LAYER_TABS = 4` + `overflow_ids` preservation).
+- `schema_version` (`"atmos.project.v1"`), `source` (`path`, `sha256`, `fingerprint`, `frame_index`, `type_map`), `edit_journal`, `disabled_layers`, `expansion` (`replicate`, `boundary`, `pbc_mode`, `bond_rules` defaulting to `unified`), `pipeline`, `color_by`, `probes`, and `presentation` (`style`/`style_ref`, `view`, `display` including `cutaway` and `z_depth_fade`, `render`, `atom_overrides` including anchor-keyed `alphas`, `backdrop`, `save_bg`, `overlays`, and legacy `editor.layer_workspace` round-trip fields).
 
 ### Programmatic Validation in Python
 

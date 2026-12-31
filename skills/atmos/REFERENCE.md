@@ -78,7 +78,7 @@ Validates `.style.json`, `.view.json`, and `.atmos.json` files (or glob patterns
 - `atmos compose <source> -o fig.(png|pdf) [--panels N] [--grid auto|2x2|1x4|1x2] [--top-side] [--title TEXT]` — Locked-camera journal multi-panel figure composer (no Blender required).
 - `atmos profile [--topic ...] [--journal ...] [--instructions ...] [--reset-learned]` — Research Profile & learned preference memory (`<= 650` prompt chars).
 - `atmos watch <input> [--style PATH] [--view PATH] [--check] [--interval SEC]` — Atomic live sync to open `atmos gui` (`~/.atmos/bridge/` & `~/.atmos/live_sync.json`).
-- `atmos mcp` / `atmos-mcp` (`atmos install-mcp --target print|antigravity|claude|codex|cursor`) — Zero-dependency JSON-RPC 2.0 stdio server exposing **8 tools** (`4,713` schema bytes, `~1,178` tokens `< 1,350` budget):
+- `atmos mcp` / `atmos-mcp` (`atmos install-mcp --target print|antigravity|claude|codex|cursor`) — Zero-dependency JSON-RPC 2.0 stdio server exposing **8 tools** (`5,138` schema bytes, `~1,284` tokens `< 1,350` budget):
   - `atmos_look`, `atmos_inspect` (supports `boundary`, `include_selection`, `include_semantics`, `include_profile`, `query`), `atmos_patch` (`.style.json`, `.view.json`, `.atmos.json`, `strict`), `atmos_compose`, `atmos_render` (reuses warm Cycles worker across calls), `atmos_validate` (`strict`), `atmos_edit` (`ops`: L1 edits + `BUILDER_ACTIONS` + `pack` + `relax` on structures or `.atmos.json`), and `atmos_analyze` (`kind`: `cn`, `rdf`, `acna`, `msd`, `displacement`, `neb`, `geometry`, `work_function`).
 - `atmos convert <input> -o structure.json [--replicate NX NY NZ]`
 - `atmos styles`
