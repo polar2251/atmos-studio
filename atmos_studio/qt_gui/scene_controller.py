@@ -890,6 +890,8 @@ class SceneControllerMixin:
                     self.chk_dof.setChecked(enabled)
                     self.chk_dof.blockSignals(False)
                 if enabled and act.get("blur") is not None and hasattr(self, "slider_dof_blur"):
+                    if self._vp_scene is not None and act.get("fstop") is None:
+                        self._vp_scene.dof_fstop = None
                     self.slider_dof_blur.blockSignals(True)
                     self.slider_dof_blur.setValue(int(round(float(act["blur"]) * 100.0)))
                     self.slider_dof_blur.blockSignals(False)
@@ -2820,6 +2822,8 @@ class SceneControllerMixin:
                     float(self._vp_scene.camera_sensor_width),
                     float(self._vp_scene.camera_sensor_height),
                     float(self._vp_scene.camera_clip_start),
+                    self._vp_scene.dof_fstop,
+                    self._vp_scene.dof_focus_point,
                 )
 
         style = self._resolve_style_dict()
@@ -2875,6 +2879,8 @@ class SceneControllerMixin:
                 vp.camera_sensor_width,
                 vp.camera_sensor_height,
                 vp.camera_clip_start,
+                vp.dof_fstop,
+                vp.dof_focus_point,
             ) = prev_cam
         else:
             self._apply_view_to_viewport(vp)
@@ -2885,11 +2891,7 @@ class SceneControllerMixin:
             vp.key_light_elevation = float(self._key_light_elevation)
         if hasattr(self.combo_palette, "set_structure_symbols") and vp.symbols:
             self.combo_palette.set_structure_symbols(list(vp.symbols))
-        if vp.camera_type == "PERSP" and vp.dof_fstop is not None:
-            self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
-            vp.dof_fstop = vp.dof_fstop
-        else:
-            self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
+        self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
 
         self._refresh_element_chips()
         self._sync_selection_and_alphas(trigger_blender=False, sync_list=False)
@@ -4779,7 +4781,7 @@ class SceneControllerMixin:
         self._last_highres_render = None
         if was_review:
             self._sync_bottom_pills()
-        if self._dof_focus_atoms and self._vp_scene is not None:
+        if self._vp_scene is not None and (self._dof_focus_atoms or self._vp_scene.dof_focus_point is not None):
             self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
 
     def _on_legend_moved(self) -> None:
@@ -5363,6 +5365,8 @@ class SceneControllerMixin:
     def _set_render_frame_visible(self, visible: bool) -> None:
         if hasattr(self, "viewport") and hasattr(self.viewport, "set_show_render_frame"):
             self.viewport.set_show_render_frame(bool(visible))
+        if hasattr(self, "_sync_compare_viewport_prefs"):
+            self._sync_compare_viewport_prefs()
         if hasattr(self, "_save_qsettings"):
             self._save_qsettings()
         self._flash_status("Render frame guide shown" if visible else "Render frame guide hidden")
@@ -5829,6 +5833,12 @@ class SceneControllerMixin:
 
         enabled = bool(self.chk_dof.isChecked())
         aperture = self._current_dof_aperture()
+        raw_fstop = getattr(self._vp_scene, "dof_fstop", None) if self._vp_scene is not None else None
+        try:
+            fstop_val = float(raw_fstop) if raw_fstop is not None else None
+        except (TypeError, ValueError):
+            fstop_val = None
+        fstop = fstop_val if (fstop_val is not None and math.isfinite(fstop_val) and fstop_val > 0.0) else None
         if self._structure_cache is not None:
             if enabled:
                 dof_dict: dict[str, Any] = {
@@ -5836,6 +5846,8 @@ class SceneControllerMixin:
                     "focus_offset": round(offset, 3),
                     "aperture": aperture,
                 }
+                if fstop is not None:
+                    dof_dict["fstop"] = round(fstop, 6)
                 if fp is not None:
                     dof_dict["focus_point"] = [round(v, 5) for v in fp]
                 if self._structure_cache.get("dof") != dof_dict:

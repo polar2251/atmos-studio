@@ -381,6 +381,8 @@ class StateHistoryMixin:
                     self.combo_backdrop.setCurrentText(bd)
                     self.welcome_widget.set_backdrop_mode(self.backdrop_mode)
                     self.viewport.set_backdrop_mode(self.backdrop_mode)
+                    if hasattr(self, "_sync_compare_backdrop"):
+                        self._sync_compare_backdrop(self.backdrop_mode)
             self._sync_backdrop_dots()
             sb = str(data.get("save_bg", "")).strip()
             if sb and self.combo_save_bg.findText(sb) >= 0:
@@ -445,6 +447,8 @@ class StateHistoryMixin:
                 self.finish_gallery.sync_from_picker()
             if hasattr(self, "_sync_collapsible_badges"):
                 self._sync_collapsible_badges()
+        if hasattr(self, "_sync_compare_viewport_prefs"):
+            self._sync_compare_viewport_prefs()
         if hasattr(self, "_sync_favorite_toolbar_states"):
             self._sync_favorite_toolbar_states()
 
@@ -505,6 +509,8 @@ class StateHistoryMixin:
             self.viewport.set_show_fps_overlay(self._parse_qsettings_bool(qs.value("show_fps_overlay"), False))
         if qs.contains("show_render_frame") and hasattr(self, "viewport") and hasattr(self.viewport, "set_show_render_frame"):
             self.viewport.set_show_render_frame(self._parse_qsettings_bool(qs.value("show_render_frame"), True))
+        if hasattr(self, "_sync_compare_viewport_prefs"):
+            self._sync_compare_viewport_prefs()
         if qs.contains("traj_bond_mode"):
             tbm = str(qs.value("traj_bond_mode", "Auto") or "Auto").strip()
             if tbm in ("Auto", "Dynamic", "Fixed"):
@@ -691,6 +697,11 @@ class StateHistoryMixin:
                 "camera_type": str(self._vp_scene.camera_type or "ORTHO"),
                 "camera_lens": round(float(self._vp_scene.camera_lens), 4),
                 "dof_fstop": self._vp_scene.dof_fstop,
+                "dof_focus_point": (
+                    [round(float(v), 5) for v in self._vp_scene.dof_focus_point]
+                    if self._vp_scene.dof_focus_point is not None
+                    else None
+                ),
                 "axes_pos": [round(float(v), 4) for v in self._vp_scene.axes_pos],
                 "legend_pos": [round(float(v), 4) for v in self._vp_scene.legend_pos],
             }
@@ -716,6 +727,12 @@ class StateHistoryMixin:
             self._vp_scene.camera_lens = float(cam["camera_lens"])
         if "dof_fstop" in cam:
             self._vp_scene.dof_fstop = cam["dof_fstop"]
+        if "dof_focus_point" in cam:
+            raw_fp = cam["dof_focus_point"]
+            if isinstance(raw_fp, (list, tuple)) and len(raw_fp) == 3:
+                self._vp_scene.dof_focus_point = (float(raw_fp[0]), float(raw_fp[1]), float(raw_fp[2]))
+            else:
+                self._vp_scene.dof_focus_point = None
         if isinstance(cam.get("axes_pos"), (list, tuple)) and len(cam["axes_pos"]) == 2:
             self._vp_scene.axes_pos = (float(cam["axes_pos"][0]), float(cam["axes_pos"][1]))
         if isinstance(cam.get("legend_pos"), (list, tuple)) and len(cam["legend_pos"]) == 2:
@@ -727,7 +744,9 @@ class StateHistoryMixin:
         elif cam.get("camera_type") != "PERSP":
             self._vp_scene.camera_location = None
         self._use_interactive_cam = True
-        if self._dof_focus_atoms:
+        if self._dof_focus_atoms or (
+            ("dof_fstop" in cam or "dof_focus_point" in cam) and self.chk_dof.isChecked()
+        ):
             self._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
         if hasattr(self, "_sync_camera_left_to_right"):
             self._sync_camera_left_to_right()
@@ -1209,6 +1228,8 @@ class StateHistoryMixin:
                 self.finish_gallery.sync_from_picker()
             if hasattr(self, "_sync_collapsible_badges"):
                 self._sync_collapsible_badges()
+        if hasattr(self, "_sync_compare_viewport_prefs"):
+            self._sync_compare_viewport_prefs()
         if hasattr(self, "_sync_favorite_toolbar_states"):
             self._sync_favorite_toolbar_states()
 

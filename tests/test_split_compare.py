@@ -432,6 +432,98 @@ class TestSplitCompare(unittest.TestCase):
         self.assertTrue(win.switch_document(1))
         self.assertFalse(win.is_compare_active())
 
+    def test_snapshot_preserves_dof_fstop_target_and_effective_aperture(self) -> None:
+        li2mno3 = EXAMPLES / "dilab_specimens" / "01_li2mno3_c2m" / "01_li2mno3_c2m.extxyz"
+        self.assertTrue(li2mno3.is_file())
+        win = self._window()
+        self._open(win, li2mno3)
+
+        # view.json specifies dof_enabled=true, dof_fstop=3.2, fit_to_scene=false
+        self.assertTrue(win._vp_scene.dof_enabled)
+        self.assertAlmostEqual(float(win._vp_scene.dof_fstop), 3.2, places=5)
+        self.assertIsInstance(win._structure_cache.get("dof"), dict)
+        self.assertAlmostEqual(float(win._structure_cache["dof"].get("fstop", 0.0)), 3.2, places=5)
+
+        self.assertTrue(win.compare_current_snapshot())
+        right_scene = win.compare_viewport.scene
+        self.assertTrue(right_scene.dof_enabled)
+        self.assertAlmostEqual(float(right_scene.dof_fstop), 3.2, places=5)
+
+        # Effective optical aperture must match on both panes (no 269x fallback to 0.072)
+        eff_left = win.viewport._effective_dof_aperture()
+        eff_right = win.compare_viewport._effective_dof_aperture()
+        self.assertLess(eff_left, 0.002)
+        self.assertAlmostEqual(eff_left, eff_right, places=6)
+
+        # Snapshot preserves exact target and camera_location (no fit_camera drift)
+        self._assert_cameras_match(win, same_target=True)
+        self.assertIsNotNone(win._vp_scene.camera_location)
+        self.assertIsNotNone(right_scene.camera_location)
+        np.testing.assert_allclose(win._vp_scene.camera_location, right_scene.camera_location, atol=1e-6)
+
+        # Rebuilding the left viewport after interactive orbiting preserves dof_fstop
+        win._vp_scene.orbit(0.25, -0.1)
+        win._use_interactive_cam = True
+        win._rebuild_viewport(reset_camera=False, trigger_preview=False, record_undo=False)
+        self.assertAlmostEqual(float(win._vp_scene.dof_fstop), 3.2, places=5)
+        self.assertAlmostEqual(float(win._structure_cache["dof"].get("fstop", 0.0)), 3.2, places=5)
+
+        # Dragging the blur slider on the left switches left to aperture while frozen right keeps f/3.2;
+        # Undo restores dof_fstop in both _vp_scene and _structure_cache["dof"], Redo clears both again.
+        win.slider_dof_blur.setValue(80)
+        win._on_dof_slider_released()
+        self.assertIsNone(win._vp_scene.dof_fstop)
+        self.assertNotIn("fstop", win._structure_cache["dof"])
+        self.assertAlmostEqual(float(win.compare_viewport.scene.dof_fstop), 3.2, places=5)
+        win.undo()
+        self.assertAlmostEqual(float(win._vp_scene.dof_fstop), 3.2, places=5)
+        self.assertAlmostEqual(float(win._structure_cache["dof"].get("fstop", 0.0)), 3.2, places=5)
+        win.redo()
+        self.assertIsNone(win._vp_scene.dof_fstop)
+        self.assertNotIn("fstop", win._structure_cache["dof"])
+        self.assertAlmostEqual(float(win.compare_viewport.scene.dof_fstop), 3.2, places=5)
+
+        # World-space dof_focus_point (without _dof_focus_atoms) updates on orbit and survives focus-reset + Undo
+        from atmos_studio.viewport3d import quat_to_axes
+
+        fp = (1.5, 8.2, 4.1)
+        win._dof_focus_atoms.clear()
+        win._vp_scene.dof_focus_point = fp
+        win._sync_dof_state(trigger_blender=False, clear_preview=False, redraw=False)
+        win._record_history_snapshot()
+        win._vp_scene.orbit(0.4, 0.2)
+        win._on_gl_camera_changed()
+        _, _, back = quat_to_axes(win._vp_scene.quat)
+        expected_off = float(np.dot(np.asarray(fp, dtype=np.float64) - win._vp_scene.target, back))
+        self.assertAlmostEqual(float(win._vp_scene.dof_focus_offset), expected_off, places=4)
+        win._on_dof_focus_reset()
+        self.assertIsNone(win._vp_scene.dof_focus_point)
+        win.undo()
+        self.assertIsNotNone(win._vp_scene.dof_focus_point)
+        np.testing.assert_allclose(win._vp_scene.dof_focus_point, fp, atol=1e-4)
+
+    def test_compare_viewport_syncs_quality_and_display_prefs(self) -> None:
+        win = self._window()
+        self._open(win, CU)
+        win.viewport.set_viewport_quality("Low")
+        win.viewport.set_adaptive_drag_lod(False)
+        win.viewport.set_show_render_frame(False)
+
+        self.assertTrue(win.compare_current_snapshot())
+        self.assertEqual(win.compare_viewport.viewport_quality, "Low")
+        self.assertFalse(win.compare_viewport.adaptive_drag_lod)
+        self.assertFalse(win.compare_viewport.show_render_frame)
+
+        # Updating session prefs / recipe backdrop / render frame guide while Split Compare is open propagates live
+        win.apply_session_dict({"viewport_quality": "High", "adaptive_drag_lod": True, "backdrop": "White"})
+        self.assertEqual(win.compare_viewport.viewport_quality, "High")
+        self.assertTrue(win.compare_viewport.adaptive_drag_lod)
+        self.assertEqual(win.compare_viewport.backdrop_mode, "white")
+        win.apply_figure_recipe({"dark_backdrop": True}, trigger_preview=False)
+        self.assertEqual(win.compare_viewport.backdrop_mode, "dark")
+        win._set_render_frame_visible(True)
+        self.assertTrue(win.compare_viewport.show_render_frame)
+
 
 class TestSplitCompareImports(unittest.TestCase):
     def test_qt_gui_import_stays_lazy(self) -> None:

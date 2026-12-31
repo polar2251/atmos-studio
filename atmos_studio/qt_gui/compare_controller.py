@@ -23,7 +23,7 @@ import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QFileDialog, QMenu, QSplitter, QVBoxLayout, QWidget
 
-from atmos_studio.viewport3d import ViewportScene
+from atmos_studio.viewport3d import ViewportScene, quat_to_axes
 
 from .compare_widgets import CompareHeaderRow, CompareLeftHeader, CompareViewportPane
 
@@ -164,6 +164,7 @@ class CompareControllerMixin:
             norm_mode = "scene"
         pane = self.compare_pane
         vp = pane.ensure_viewport()
+        self._sync_compare_viewport_prefs(vp)
         if not self._compare_vp_connected:
             vp.camera_changed.connect(self._sync_camera_right_to_left)
             vp.interaction_started.connect(self._on_compare_interaction_started)
@@ -313,6 +314,7 @@ class CompareControllerMixin:
             self._flash_status(_NEEDS_STRUCTURE_NOTE, 3000)
             return False
         scene = self._build_compare_scene(dict(self._structure_cache), bond_rules=self._active_bond_rules())
+        self._copy_snapshot_view_state(self._vp_scene, scene)
         name = self._document_display_name() if hasattr(self, "_document_display_name") else "Current view"
         return self.open_compare_scene(
             scene,
@@ -359,7 +361,57 @@ class CompareControllerMixin:
         aspect = float(self._res_w) / max(1.0, float(self._res_h))
         quat = self._vp_scene.quat if self._vp_scene is not None else None
         scene.fit_camera(quat=quat, aspect=aspect, crop_z=self._parse_crop_z_tuple())
+        kl_az = getattr(self, "_key_light_azimuth", None)
+        kl_el = getattr(self, "_key_light_elevation", None)
+        if kl_az is not None and kl_el is not None:
+            scene.key_light_azimuth = float(kl_az)
+            scene.key_light_elevation = float(kl_el)
         return scene
+
+    @staticmethod
+    def _copy_snapshot_view_state(src: ViewportScene, dst: ViewportScene) -> None:
+        """Copy live framing, DoF optics, key light, and overlay positions onto a Snapshot scene."""
+        dst.quat = tuple(float(v) for v in src.quat)  # type: ignore[assignment]
+        dst.target = np.array(src.target, dtype=np.float64)
+        dst.ortho_scale = float(src.ortho_scale)
+        dst.camera_type = str(src.camera_type)
+        dst.camera_lens = float(src.camera_lens)
+        dst.camera_sensor_fit = str(src.camera_sensor_fit)
+        dst.camera_sensor_width = float(src.camera_sensor_width)
+        dst.camera_sensor_height = float(src.camera_sensor_height)
+        dst.camera_clip_start = float(src.camera_clip_start)
+        dst.camera_location = None if src.camera_location is None else np.array(src.camera_location, dtype=np.float64)
+        dst.dof_enabled = bool(src.dof_enabled)
+        dst.dof_focus_offset = float(src.dof_focus_offset)
+        dst.dof_aperture = float(src.dof_aperture)
+        dst.dof_fstop = float(src.dof_fstop) if src.dof_fstop is not None else None
+        dst.dof_focus_point = (
+            (float(src.dof_focus_point[0]), float(src.dof_focus_point[1]), float(src.dof_focus_point[2]))
+            if src.dof_focus_point is not None
+            else None
+        )
+        dst.key_light_azimuth = float(src.key_light_azimuth) if src.key_light_azimuth is not None else None
+        dst.key_light_elevation = float(src.key_light_elevation) if src.key_light_elevation is not None else None
+        dst.axes_pos = (float(src.axes_pos[0]), float(src.axes_pos[1]))
+        dst.legend_pos = (float(src.legend_pos[0]), float(src.legend_pos[1]))
+        dst.colorbar_pos = (
+            (float(src.colorbar_pos[0]), float(src.colorbar_pos[1]))
+            if src.colorbar_pos is not None
+            else None
+        )
+
+    def _sync_compare_viewport_prefs(self, vp: Any = None) -> None:
+        """Mirror main viewport quality and display flags onto the compare viewport when present."""
+        target = vp if vp is not None else self.compare_viewport
+        main_vp = getattr(self, "viewport", None)
+        if target is None or main_vp is None:
+            return
+        if hasattr(target, "set_viewport_quality"):
+            target.set_viewport_quality(str(getattr(main_vp, "viewport_quality", "Medium")))
+        if hasattr(target, "set_adaptive_drag_lod"):
+            target.set_adaptive_drag_lod(bool(getattr(main_vp, "adaptive_drag_lod", True)))
+        if hasattr(target, "set_show_render_frame"):
+            target.set_show_render_frame(bool(getattr(main_vp, "show_render_frame", True)))
 
     @staticmethod
     def _compare_detail_for(structure: Any, summary: str, *, title_name: str = "") -> str:
@@ -429,6 +481,11 @@ class CompareControllerMixin:
             dst.camera_location = None
         else:
             dst.camera_location = np.asarray(src.camera_location, dtype=np.float64) - src_target + new_target
+        if dst.dof_focus_point is not None:
+            _, _, dst_back = quat_to_axes(dst.quat)
+            dst.dof_focus_offset = float(
+                np.dot(np.asarray(dst.dof_focus_point, dtype=np.float64) - dst.target, dst_back)
+            )
         return type_changed
 
     @staticmethod
