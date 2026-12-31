@@ -554,11 +554,23 @@ class DocumentTabsMixin:
         self._sync_bond_rules_ui()
         return session
 
-    def open_path_in_new_tab(self, path: str | Path) -> bool:
+    def open_path_in_new_tab(
+        self,
+        path: str | Path,
+        *,
+        style_override: str | None = None,
+        view_override: str | None = None,
+    ) -> bool:
         """Alias for :meth:`open_in_new_tab`."""
-        return self.open_in_new_tab(path)
+        return self.open_in_new_tab(path, style_override=style_override, view_override=view_override)
 
-    def open_in_new_tab(self, path: str | Path) -> bool:
+    def open_in_new_tab(
+        self,
+        path: str | Path,
+        *,
+        style_override: str | None = None,
+        view_override: str | None = None,
+    ) -> bool:
         """Open ``path`` as another document (the current one stays open in its tab)."""
         from atmos_studio.core.project import is_project_path
 
@@ -568,7 +580,7 @@ class DocumentTabsMixin:
         if self._structure_cache is None:
             if is_project_path(path) and hasattr(self, "open_project_path"):
                 return bool(self.open_project_path(path))
-            self.open_path(str(path))
+            self.open_path(str(path), style_override=style_override, view_override=view_override)
             return True
         if self._new_session_slot() is None:
             return False
@@ -581,7 +593,7 @@ class DocumentTabsMixin:
                 return False
             self._sync_document_tabs()
             return True
-        self.open_path(str(path))
+        self.open_path(str(path), style_override=style_override, view_override=view_override)
         self._reset_display_on_next_inspect = True
         self._sync_document_tabs()
         return True

@@ -20,6 +20,7 @@ from typing import Any, Callable
 import uuid
 
 import numpy as np
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import (
     QApplication,
@@ -2164,31 +2165,36 @@ class RenderControllerMixin:
                 self._set_busy(False, final_status)
             elif final_status and hasattr(self, "_flash_status"):
                 self._flash_status(final_status, 3400)
-            need_frame_refresh = (
-                self._vp_scene is target_scene
-                and getattr(self, "doc", None) is target_doc
-                and len(frames) > 1
-                and (
-                    int(getattr(self, "_trajectory_index", 0)) != orig_frame_idx
-                    or (not orig_global_checked and cb_col != "none")
+            deferred_close = bool(getattr(self, "_mcp_force_close", False) or getattr(self, "_closing", False))
+            if deferred_close:
+                if not getattr(self, "_closing", False):
+                    QTimer.singleShot(0, self, self.close)
+            else:
+                need_frame_refresh = (
+                    self._vp_scene is target_scene
+                    and getattr(self, "doc", None) is target_doc
+                    and len(frames) > 1
+                    and (
+                        int(getattr(self, "_trajectory_index", 0)) != orig_frame_idx
+                        or (not orig_global_checked and cb_col != "none")
+                    )
                 )
-            )
-            if need_frame_refresh:
-                if hasattr(self, "slider_frame"):
-                    self.slider_frame.blockSignals(True)
-                    self.slider_frame.setValue(orig_frame_idx)
-                    self.slider_frame.blockSignals(False)
-                self._on_frame_slider_changed(orig_frame_idx)
-            if (
-                had_preview
-                and orig_auto_prev
-                and self._vp_scene is target_scene
-                and getattr(self, "doc", None) is target_doc
-                and hasattr(self, "_request_blender_preview")
-            ):
-                self._request_blender_preview()
-            self.viewport.update()
-            self.viewport._overlay.update()
+                if need_frame_refresh:
+                    if hasattr(self, "slider_frame"):
+                        self.slider_frame.blockSignals(True)
+                        self.slider_frame.setValue(orig_frame_idx)
+                        self.slider_frame.blockSignals(False)
+                    self._on_frame_slider_changed(orig_frame_idx)
+                if (
+                    had_preview
+                    and orig_auto_prev
+                    and self._vp_scene is target_scene
+                    and getattr(self, "doc", None) is target_doc
+                    and hasattr(self, "_request_blender_preview")
+                ):
+                    self._request_blender_preview()
+                self.viewport.update()
+                self.viewport._overlay.update()
             if raise_exc is not None:
                 raise raise_exc
 

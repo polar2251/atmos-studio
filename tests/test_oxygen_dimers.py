@@ -283,8 +283,8 @@ class TestRenderersMcpAndBudgets(unittest.TestCase):
 
     def test_mcp_and_skill_budgets_and_dimers_wiring(self) -> None:
         raw_tools = json.dumps(MCP_TOOLS, separators=(",", ":"))
-        self.assertEqual(len(MCP_TOOLS), 8)
-        self.assertLess(len(raw_tools) / 4.0, 1350.0, f"MCP_TOOLS too large: {len(raw_tools) / 4.0:.1f} tok")
+        self.assertEqual(len(MCP_TOOLS), 9)
+        self.assertLess(len(raw_tools) / 4.0, 1450.0, f"MCP_TOOLS too large: {len(raw_tools) / 4.0:.1f} tok")
 
         s1 = (_REPO_ROOT / "atmos_studio" / "skills" / "atmos" / "SKILL.md").read_bytes()
         s2 = (_REPO_ROOT / "skills" / "atmos" / "SKILL.md").read_bytes()
