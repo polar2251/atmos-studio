@@ -4621,7 +4621,8 @@ class SceneControllerMixin:
             self.combo_crop_z.blockSignals(False)
             if hasattr(self, "entry_crop_z"):
                 self.entry_crop_z.setEnabled(False)
-        self._rebuild_viewport(reset_camera=True, trigger_preview=True)
+        self._use_interactive_cam = False
+        self._rebuild_viewport(reset_camera=False, trigger_preview=True)
 
     def _on_crop_z_changed(self, mode: str) -> None:
         self._crop_z_mode = mode

@@ -2,12 +2,12 @@
 
 ## Now
 
-- **Version track:** `v1.0.0` (MIT License; Blender-runtime module `atmos_studio/scene_builder.py` dual-licensed `MIT OR GPL-3.0-or-later`). Release merge `develop -> main` and `v1.0.0` tag are held until pre-release validation completes.
-- **Desktop GUI (`atmos gui`):** PySide6 + OpenGL 3.3/4.1 viewport (WBOIT translucency, `1.09 s` cold start, `UX-1` Welcome gating, coupled `UX-3` 2D plot playhead, `A2` streaming trajectory/turntable animation exporter, `S1` per-axis Selective Dynamics `T/F` + Z-band freeze + 3D badges) coupled to a warm Blender Cycles `--preview-server` daemon (Geometry Nodes instancing, CPU `Auto-Preview` OFF by default) and warm `relax_worker --daemon`. Inspector uses `View | Layer 1..4 | +` user Layer tabs (`MAX_LAYER_TABS = 4` + `overflow_ids` preservation) with a `12`-card self-contained `TOOL_CATALOG` (`Build 4 / Analyze 4 / Studio 4` + `LEGACY_TOOL_KEY_ALIASES` for 27 legacy keys), unified non-destructive L1+L2 stack, and an owned `StudioAgentWindow(self)` (dark titlebar, `Auto-Director` **OFF** by default, per-tab `AgentSessionState` isolation, sandboxed `claude -p`).
-- **Materials:** `4+4` Finish Gallery disclosure (`4` primary spheres: `Studio`, `Clay`, `Metallic`, `Glossy`; expandable `"ATMOS & Specialty (4)"` row: `ATMOS Frosted`, `ATMOS Haze`, `ATMOS Ink`, `ATMOS Signature`) plus `3` non-gallery presets (`ATMOS Brushed`, `Chalk`, `Flat`) — all `11` keys valid in `Schema v1.0`.
-- **Controller architecture:** `AtomicStudioQtWindow` (`atmos_studio/qt_gui/window.py`) composes 17 mixins plus `QMainWindow`.
-- **Headless CLI & MCP:** `atmos look`, `atmos inspect`, `atmos patch` (`.style.json`, `.view.json`, and `.atmos.json`), `atmos compose`, `atmos watch`, `atmos profile`, `atmos validate`, `atmos render`, `atmos convert`, `atmos styles`, and `atmos mcp` (`atmos-mcp`, `8` JSON-RPC 2.0 tools including `atmos_edit` and `atmos_analyze`, `4,713` schema bytes, `~1,178` tokens `< 1,350` budget, warm Cycles reuse). Core headless install pulls zero Qt/OpenGL dependencies.
-- **Agent skill & bridge:** `skills/atmos/SKILL.md` (`5,103` bytes `<= 5,120`, mirrored byte-identically at `atmos_studio/skills/atmos/SKILL.md`) and `skills/atmos/REFERENCE.md` (`25,944` bytes). Selection bridge writes `~/.atmos/bridge/<doc_id>.json` primary (watched via `QFileSystemWatcher` across atomic replacements), falling back to `~/.atmos/spatial_selection.json`.
+- **Version track:** `v1.0.0` (MIT License; Blender-runtime module `atmos_studio/scene_builder.py` dual-licensed `MIT OR GPL-3.0-or-later`). Release merge `develop -> main` and `v1.0.0` tag are held until user approval.
+- **Desktop GUI (`atmos gui`):** Slim 3-tab (`View | Edit | Render`) PySide6 + OpenGL 3.3/4.1 companion viewport (WBOIT translucency, `SPHERE_INSTANCE_FLOATS = 17`, `A2` streaming trajectory/turntable animation exporter, `S1` per-axis Selective Dynamics `T/F` + Z-band freeze + 3D badges) coupled to a warm Blender Cycles `--preview-server` daemon (Geometry Nodes instancing, CPU `Auto-Preview` OFF by default) and `MCP Live` real-time bridge (`Pause`/`Stop`, `Note`, `@sel`, and `Split Compare` approval gate with single-step `Ctrl+Z` Undo).
+- **Materials & Topology:** `4+4` Finish Gallery disclosure (`4` primary spheres: `Studio`, `Clay`, `Metallic`, `ATMOS Ink`; expandable `"ATMOS & Specialty (4)"` row: `ATMOS Signature`, `ATMOS Haze`, `ATMOS Frosted`, `Glossy`) plus `3` non-gallery presets (`ATMOS Brushed`, `Chalk`, `Flat`) — all `11` keys valid in strict `Schema v1.0`. Default `BondRules` topology preset is **`unified`** (`chemical_v2` and opt-in `legacy_v1` preserved).
+- **Controller & Package architecture:** `AtomicStudioQtWindow(QMainWindow)` (`atmos_studio/qt_gui/window.py`) uses zero mixins, a typed `SceneState` dataclass + declarative `WIDGET_BINDINGS` (`qt_gui/scene_state.py`), and **5 composed controllers** (`qt_gui/controllers.py`). Unified rendering lives in `atmos_studio/render/` (lazy `__init__.py`, shared `WarmCyclesService`, `fast_pillow.py`), pure-NumPy camera/cell math lives in `atmos_studio/core/camera.py`, and `ruff check atmos_studio` passes with **0 errors**.
+- **Headless CLI & MCP:** `atmos look`, `atmos inspect`, `atmos patch` (`.style.json`, `.view.json`, and `.atmos.json`), `atmos compose` (CPU Pillow + shared warm Cycles), `atmos watch`, `atmos profile`, `atmos validate`, `atmos render` (incl. `--save-blend`), `atmos convert`, `atmos styles`, and `atmos mcp` (`atmos-mcp`, **`8` JSON-RPC 2.0 tools** including zero-to-structure `atmos_edit` and `atmos_analyze`, `5,138` schema bytes, `~1,284` compact tokens `< 1,350` budget). Core headless install pulls zero Qt/OpenGL dependencies.
+- **Agent skill & bridge:** `skills/atmos/SKILL.md` (`4,359` bytes `<= 5,120`, mirrored byte-identically at `atmos_studio/skills/atmos/SKILL.md`) and `skills/atmos/REFERENCE.md` (`20,966` bytes, byte-identical mirror). Unified `bridge.v2` writes `~/.atmos/bridge/<doc_id>.json` (`atmos.bridge.v2`) (`@sel`, watched via `QFileSystemWatcher`) and `~/.atmos/bridge/control.json` (`Pause` / `Stop` / `Note`).
 - **CI matrix:** `.github/workflows/ci.yml` runs `ubuntu-latest` (headless Python 3.12), `windows-latest` (Python 3.10 & 3.12), and `macos-latest` (Python 3.12).
 - **Known honest limits:**
   - `benchmarks/agent_eval/results.json`: `overall_status = "FAIL"`, `complete_runs = false` (`claude-sonnet` truncated by Claude Pro 5-hour cap; `kc1_lightweight_atmos_f1.pass = false` because `claude-sonnet Blind` tied `1.000` on Track A while lightweight ATMOS reached `1.000` / `0.947`). `kc2` (`3.064×`), `kc3` (`0.0%` FPR), and `kc4` (`104.42 ms`) passed.
@@ -18,14 +18,14 @@
 
 | Area | Path |
 |---|---|
-| Desktop window & 17 mixins | `atmos_studio/qt_gui/window.py` |
-| Layer tabs & 12-card catalog | `atmos_studio/qt_gui/layer_workspace.py`, `atmos_studio/qt_gui/ui_builders.py` |
-| Floating Studio Agent | `atmos_studio/qt_gui/agent_controller.py`, `atmos_studio/core/agent_client.py` |
+| Desktop window, `SceneState` & 5 controllers | `atmos_studio/qt_gui/window.py`, `atmos_studio/qt_gui/scene_state.py`, `atmos_studio/qt_gui/controllers.py` |
+| `MCP Live` bar & `Split Compare` gate | `atmos_studio/qt_gui/mcp_live.py`, `atmos_studio/qt_gui/agent_edit_gate.py`, `atmos_studio/qt_gui/compare_controller.py`, `atmos_studio/qt_gui/edit_controller.py` |
+| Unified render service & Pillow renderer | `atmos_studio/render/{request,resolve,service,postprocess,fast_pillow}.py` |
 | Lossless `.atmos.json` project engine | `atmos_studio/core/project.py` |
 | Headless CLI | `atmos_studio/cli.py` |
 | MCP stdio server (8 tools) | `atmos_studio/mcp_server.py` |
 | Schema v1.0 & validator | `atmos_studio/schemas/style.v1.schema.json`, `atmos_studio/schemas/view.v1.schema.json`, `atmos_studio/core/schema.py` |
-| Pure-NumPy PBC / vectors / Marching Cubes | `atmos_studio/core/pbc.py`, `atmos_studio/core/vectors.py`, `atmos_studio/core/isosurface.py` |
+| Pure-NumPy camera / PBC / vectors / Marching Cubes | `atmos_studio/core/{camera,pbc,vectors,isosurface}.py` |
 | Blender Cycles renderer | `atmos_studio/scene_builder.py` |
 | Agent skill | `skills/atmos/SKILL.md`, `skills/atmos/REFERENCE.md` |
 | Manuscript & audits | `paper/manuscript.md`, `paper/citation_audit.json` |

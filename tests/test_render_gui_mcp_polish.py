@@ -365,20 +365,23 @@ class TestGuiPolishAndBentAo(unittest.TestCase):
             self.assertEqual(win._view_tab_stack.currentIndex(), 0)
             self.assertTrue(win.chk_trim_vacuum.isEnabled())
 
-            # Trim Vacuum toggle works on loaded structure without crashing & supports Undo restore
+            # Trim Vacuum toggle preserves dragged overlays & supports Undo restore
+            win._vp_scene.axes_pos = (0.31, 0.72)
+            win._vp_scene.legend_pos = (0.64, 0.12)
             win.chk_trim_vacuum.setChecked(True)
             self.app.processEvents()
             self.assertEqual(win._crop_z_mode, "auto")
+            self.assertAlmostEqual(win._vp_scene.axes_pos[0], 0.31, places=3)
+            self.assertAlmostEqual(win._vp_scene.legend_pos[0], 0.64, places=3)
             win.chk_trim_vacuum.setChecked(False)
             self.app.processEvents()
             self.assertEqual(win._crop_z_mode, "none")
+            self.assertAlmostEqual(win._vp_scene.axes_pos[0], 0.31, places=3)
             win.undo()
             self.app.processEvents()
             self.assertTrue(win.chk_trim_vacuum.isChecked())
 
             # Custom Crop Z range persists across editingFinished, keeps dragged overlays, and survives unrelated Undo
-            win._vp_scene.axes_pos = (0.31, 0.72)
-            win._vp_scene.legend_pos = (0.64, 0.12)
             win._use_interactive_cam = False
             win.combo_crop_z.setCurrentText("custom")
             self.app.processEvents()

@@ -12,23 +12,25 @@ ATMOS separates dependency-light scene math and validation from ASE I/O, desktop
                                    │
            ┌───────────────────────┴───────────────────────┐
            ▼                                               ▼
-atmos_studio/core/schema.py                     atmos_studio/core/
-  style.v1 / view.v1 strict validation            vectors.py, isosurface.py (Pure NumPy)
-  project.py (lossless .atmos.json)               measurements.py, frame_store.py
-                                                  preview_worker.py, relax_worker.py (--daemon)
+atmos_studio/core/ (lazy __init__)              atmos_studio/render/ (lazy __init__)
+  schema.py, pbc.py, camera.py, topology.py       request.py, resolve.py, postprocess.py
+  vectors.py, isosurface.py (Pure NumPy)          service.py (shared WarmCyclesService)
+  measurements.py, frame_store.py                 fast_pillow.py (CPU Pillow sprites/overlays)
+  preview_worker.py, relax_worker.py (--daemon)
            └───────────────────────┬───────────────────────┘
                                    │
            ┌───────────────────────┴───────────────────────┐
            ▼                                               ▼
 Interactive Viewport (PySide6 + OpenGL 3.3/4.1) Blender Cycles Engine
-  viewport3d.py (LUTs, cKDTree bonds, vectors)    scene_builder.py (Geometry Nodes + --preview-server)
+  viewport3d.py (ViewportScene, cKDTree bonds)    scene_builder.py (Geometry Nodes + --preview-server)
   qt_gui/gl_viewport.py (MSAA, WBOIT, Drag LOD)   Principled BSDF + AgX + Transparent Shadow
-  qt_gui/window.py (Slim Companion GUI)           atmos render --save-blend (Blender handoff)
+  qt_gui/{window,scene_state,controllers}.py      atmos render --save-blend (Blender handoff)
 ```
 
 ### Key Design Properties
-- **Blender Python Independence**: `scene_builder.py`, `core/schema.py`, `core/vectors.py`, and `core/isosurface.py` depend strictly on Python stdlib and NumPy, allowing Blender 4.x/5.x embedded Python (which lacks `ase`, `PySide6`, and `scikit-image`) to load neutral JSON scenes, build vector arrows, and extract Marching Cubes meshes natively. `scene_builder.py` instances bonds and vector arrows via **Blender Geometry Nodes** (reducing 48k-atom scenes to `<= 12` Blender objects).
-- **17-Mixin Desktop Controller (`atmos_studio/qt_gui/`)**: `AtomicStudioQtWindow` (`window.py`) composes 17 mixins (`UiBuildersMixin`, `SceneControllerMixin`, `RenderControllerMixin`, `AgentControllerMixin`, `StateHistoryMixin`, `SpatialUxMixin`, `DataDrawerControllerMixin`, `ProjectControllerMixin`, `EditingControllerMixin`, `DocumentTabsMixin`, `AgentEditGateMixin`, `CrystallographyControllerMixin`, `VolumetricAnalysisControllerMixin`, `CompareControllerMixin`, `AgentSplitControllerMixin`, `MolBuilderControllerMixin`, `AnalysisControllerMixin`) over `QMainWindow`. Inspector tabs follow `View | Layer 1..4 | +` (`MAX_LAYER_TABS = 4`, `12`-card self-contained `TOOL_CATALOG` with `LEGACY_TOOL_KEY_ALIASES` for 27 legacy keys and `overflow_ids` preservation), cold-start QSS caching avoids redundant re-polish (`~1.09 s` startup), and Studio Agent runs in an owned `StudioAgentWindow(self)` (dark titlebar, `Auto-Director` OFF by default, per-tab `AgentSessionState` isolation, sandboxed `claude -p`). Per-document selection bridge writes `~/.atmos/bridge/<doc_id>.json` primary (watched via `QFileSystemWatcher`, fallback `~/.atmos/spatial_selection.json`).
+- **Blender Python Independence**: `scene_builder.py`, `core/schema.py`, `core/pbc.py`, `core/camera.py`, `core/vectors.py`, and `core/isosurface.py` depend strictly on Python stdlib and NumPy, and `render/__init__.py` uses lazy `__getattr__` so Blender 4.x/5.x embedded Python (which lacks `ase`, `PySide6`, and `scikit-image`) loads neutral JSON scenes, vector arrows, and Marching Cubes meshes natively without pulling host packages. `scene_builder.py` instances bonds and vector arrows via **Blender Geometry Nodes** (reducing 48k-atom scenes to `<= 12` Blender objects).
+- **Slim Companion Desktop Architecture (`atmos_studio/qt_gui/`)**: `AtomicStudioQtWindow` (`window.py`) inherits directly from `QMainWindow` (zero mixins), backed by a typed 67-field `SceneState` dataclass + 37-entry declarative `WIDGET_BINDINGS` registry (`qt_gui/scene_state.py`) and **5 composed controllers** (`InspectorController`, `ViewportController`, `RenderController`, `DocumentController`, `BridgeController` in `qt_gui/controllers.py`). The workspace provides 3 focused tabs (`View | Edit | Render`), a 1-line **`MCP Live`** control bar (`qt_gui/mcp_live.py`, `~/.atmos/bridge/control.json` Pause/Stop/Note), unified `bridge.v2` selection feedback (`~/.atmos/bridge/<doc_id>.json` (`atmos.bridge.v2`) via `QFileSystemWatcher`), and a side-by-side **`Split Compare`** `Approve`/`Reject` review gate for external MCP edits (`wait_approval=True`).
+- **Unified Render Service & Modular `viewport3d.py`**: `atmos_studio/render/` (`RenderRequest`, `resolve_scene()`, `WarmCyclesService`, `postprocess.py`, `fast_pillow.py`) unifies CLI `render`, CLI `compose`, and MCP `atmos_render`/`atmos_compose` behind payload SHA-256 `geom_key` caching (keeping `--save-blend` isolated on cold runs). `viewport3d.py` delegates pure-NumPy camera/cell math to `core/camera.py` and Pillow rendering to `render/fast_pillow.py` while preserving monotonic `_radii_ver`/`_colors_ver` caches and backward-compatible re-exports. Static hygiene is enforced via `[tool.ruff]` in `pyproject.toml` (`ruff check atmos_studio` = 0 errors).
 - **60 Hz Interactive OpenGL 3.3 / 4.1 Pipeline**:
   - `ViewportScene.from_neutral_dict` caches element/site LUTs (`atom_rgb_f32`), `measurements.py` uses surface-connected adsorbate filtering + `scipy.spatial.cKDTree` (`< 50 ms`), and `FrameStore` streams multi-frame trajectories (`np.fromstring` fast LAMMPS block parsing + scrub throttling).
   - `AtomicGLViewport` enforces `4x MSAA` (`QSurfaceFormat`), uses granular `mark_dirty(atoms, bonds, lines, poly, glows)` VBO sub-data uploads (`1.25x` capacity growth), replaces CPU translucent depth sorting with **WBOIT** (GL 4.1 MRT / GL 3.3 2-subpass with clean offscreen fallback), couples `UX-3` 2D plot playheads (`< 0.5 ms`), streams `A2` trajectory/360° turntable animations without temp PNGs, and enables **Adaptive Drag LOD** above `20,000` atoms & `50,000` bonds.
