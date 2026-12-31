@@ -64,10 +64,10 @@ class TestPhase2StartupAndSchema(unittest.TestCase):
         self.assertLess(float(data["dt_ms"]), 500.0, f"core import unexpectedly slow: {data['dt_ms']} ms")
 
     def test_mcp_schema_budget_and_atmos_edit_signature(self) -> None:
-        self.assertEqual(len(MCP_TOOLS), 8)
+        self.assertEqual(len(MCP_TOOLS), 9)
         payload_bytes = json.dumps(MCP_TOOLS, separators=(",", ":")).encode("utf-8")
         approx_tokens = len(payload_bytes) / 4.0
-        self.assertLess(approx_tokens, 1350.0, f"MCP_TOOLS schema exceeded 1350 tok: {approx_tokens:.1f}")
+        self.assertLess(approx_tokens, 1450.0, f"MCP_TOOLS schema exceeded 1450 tok: {approx_tokens:.1f}")
         edit_tool = next(t for t in MCP_TOOLS if t["name"] == "atmos_edit")
         self.assertEqual(edit_tool["inputSchema"]["required"], ["ops"])
         props = edit_tool["inputSchema"]["properties"]

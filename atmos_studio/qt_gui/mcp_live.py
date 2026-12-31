@@ -14,8 +14,10 @@ agents (Antigravity, Claude Code, Codex, Cursor) while watching edits live:
 from __future__ import annotations
 
 import logging
+import math
 import os
 from pathlib import Path
+import time
 from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
@@ -34,7 +36,8 @@ from .theme import PALETTE, normalize_ui_scale
 
 _LOG = logging.getLogger(__name__)
 _HEARTBEAT_INTERVAL_MS = 5000
-_APPROVAL_POLL_MS = 500
+_APPROVAL_POLL_MS = 250
+_GUI_CMD_MAX_AGE_S = 60.0
 
 _STATE_DOT_COLORS = {
     "live": "#3FA384",
@@ -351,15 +354,19 @@ class McpLiveControllerMixin:
     _mcp_paused: bool = False
     _mcp_pending_approval: dict[str, Any] | None = None
     _mcp_last_approval_req_id: str = ""
+    _mcp_last_gui_cmd_id: str = ""
     _mcp_heartbeat_written: bool = False
     _mcp_bar_user_pinned: bool = False
+    _mcp_force_close: bool = False
 
     def _init_mcp_live_state(self) -> None:
         self._mcp_paused = False
         self._mcp_pending_approval = None
         self._mcp_last_approval_req_id = ""
+        self._mcp_last_gui_cmd_id = ""
         self._mcp_heartbeat_written = False
         self._mcp_bar_user_pinned = False
+        self._mcp_force_close = False
 
         self._mcp_heartbeat_timer = QTimer(self)
         self._mcp_heartbeat_timer.setInterval(_HEARTBEAT_INTERVAL_MS)
@@ -426,6 +433,39 @@ class McpLiveControllerMixin:
                 order.append(i)
         return [int(i) for i in order]
 
+    def _mcp_document_status(self) -> tuple[list[str], list[str]]:
+        """Return ``(open_documents, dirty_documents)`` across all tabs without side effects."""
+        open_docs: list[str] = []
+        dirty_docs: list[str] = []
+        sessions = getattr(self, "_doc_sessions", None) or []
+        active_idx = int(getattr(self, "_active_doc", 0))
+        if sessions:
+            for k, sess in enumerate(sessions):
+                if k == active_idx:
+                    doc = getattr(self, "doc", None)
+                    loaded = getattr(self, "_structure_cache", None) is not None
+                    name = (
+                        self._document_display_name()
+                        if hasattr(self, "_document_display_name")
+                        else (sess.display_name() if hasattr(sess, "display_name") else "Untitled")
+                    )
+                else:
+                    doc = getattr(sess, "doc", None)
+                    loaded = bool(getattr(sess, "frames", None))
+                    name = sess.display_name() if hasattr(sess, "display_name") else "Untitled"
+                if not loaded:
+                    continue
+                open_docs.append(str(name))
+                if doc is not None and bool(getattr(doc, "dirty", False)):
+                    dirty_docs.append(str(name))
+        elif getattr(self, "_structure_cache", None) is not None:
+            name = self._document_display_name() if hasattr(self, "_document_display_name") else "Untitled"
+            open_docs.append(str(name))
+            doc = getattr(self, "doc", None)
+            if doc is not None and bool(getattr(doc, "dirty", False)):
+                dirty_docs.append(str(name))
+        return open_docs, dirty_docs
+
     def _refresh_mcp_heartbeat(self) -> None:
         if getattr(self, "_closing", False):
             return
@@ -433,7 +473,13 @@ class McpLiveControllerMixin:
             from atmos_studio.core.spatial import write_gui_heartbeat
 
             src = self._current_source_path() if hasattr(self, "_current_source_path") else None
-            write_gui_heartbeat(pid=os.getpid(), active_path=src)
+            open_docs, dirty_docs = self._mcp_document_status()
+            write_gui_heartbeat(
+                pid=os.getpid(),
+                active_path=src,
+                open_documents=open_docs,
+                dirty_documents=dirty_docs,
+            )
             self._mcp_heartbeat_written = True
         except OSError as exc:
             _LOG.warning("MCP Live heartbeat failed: %s", exc)
@@ -517,6 +563,9 @@ class McpLiveControllerMixin:
     def _poll_mcp_bridge(self) -> None:
         if getattr(self, "_closing", False):
             return
+        self._poll_mcp_gui_command()
+        if getattr(self, "_closing", False) or getattr(self, "_mcp_force_close", False):
+            return
         try:
             from atmos_studio.core.spatial import read_approval_state
 
@@ -536,6 +585,303 @@ class McpLiveControllerMixin:
                 self._clear_pending_mcp_approval_ui()
             if st is None:
                 self._mcp_last_approval_req_id = ""
+
+    def _poll_mcp_gui_command(self) -> None:
+        """Consume one-shot lifecycle commands (``open``, ``focus``, ``close``) written by ``atmos_gui``."""
+        if getattr(self, "_closing", False):
+            return
+        try:
+            from atmos_studio.core.spatial import clear_gui_command, read_gui_command
+
+            cmd = read_gui_command()
+        except OSError as exc:
+            _LOG.warning("MCP GUI command poll failed: %s", exc)
+            return
+        if not isinstance(cmd, dict):
+            return
+        req_id = str(cmd.get("req_id") or "").strip()
+        if not req_id or req_id == self._mcp_last_gui_cmd_id:
+            return
+        target_pid = cmd.get("target_pid")
+        if target_pid is not None:
+            try:
+                if int(target_pid) != os.getpid():
+                    return
+            except (TypeError, ValueError):
+                return
+        try:
+            ts = float(cmd.get("ts") or 0.0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        if not math.isfinite(ts) or ts <= 0.0 or (time.time() - ts) > _GUI_CMD_MAX_AGE_S:
+            clear_gui_command(req_id=req_id)
+            return
+        self._mcp_last_gui_cmd_id = req_id
+        clear_gui_command(req_id=req_id)
+        self._handle_mcp_gui_command(cmd)
+
+    def _safe_write_gui_ack(
+        self,
+        req_id: str,
+        *,
+        status: str,
+        message: str = "",
+        active_path: str | Path | None = None,
+        dirty_documents: Any = (),
+    ) -> None:
+        try:
+            from atmos_studio.core.spatial import write_gui_command_ack
+
+            write_gui_command_ack(
+                req_id,
+                status=status,
+                pid=os.getpid(),
+                message=message,
+                active_path=active_path,
+                dirty_documents=dirty_documents,
+            )
+        except (OSError, ValueError) as exc:
+            _LOG.warning("MCP GUI command ack write failed: %s", exc)
+
+    def _raise_gui_window(self) -> None:
+        try:
+            if hasattr(self, "isMinimized") and self.isMinimized():
+                self.showNormal()
+            else:
+                self.show()
+            self.raise_()
+            self.activateWindow()
+        except (RuntimeError, AttributeError):
+            pass
+
+    def _handle_mcp_gui_command(self, cmd: dict[str, Any]) -> None:
+        from atmos_studio.core.config import extract_input_path
+        from atmos_studio.core.project import is_project_path
+
+        req_id = str(cmd.get("req_id") or "")
+        action = str(cmd.get("action") or "").strip().lower()
+        force = bool(cmd.get("force", False))
+        _open_docs, dirty_docs = self._mcp_document_status()
+        cur_src = self._current_source_path() if hasattr(self, "_current_source_path") else None
+
+        if action == "close":
+            if getattr(self, "_exporting_animation", False) and not force:
+                self._safe_write_gui_ack(
+                    req_id,
+                    status="refused_busy",
+                    message="Animation export is in progress; pass force=true to cancel and close.",
+                    active_path=cur_src,
+                    dirty_documents=dirty_docs,
+                )
+                return
+            if dirty_docs and not force:
+                self._safe_write_gui_ack(
+                    req_id,
+                    status="refused_unsaved",
+                    message=f"Unsaved edits in {', '.join(dirty_docs)}; save first or pass force=true.",
+                    active_path=cur_src,
+                    dirty_documents=dirty_docs,
+                )
+                self._flash_status("MCP close declined: unsaved edits present", 3200)
+                return
+            self._safe_write_gui_ack(
+                req_id,
+                status="closing",
+                message="Closing ATMOS Studio.",
+                active_path=cur_src,
+                dirty_documents=dirty_docs,
+            )
+            self._mcp_force_close = True
+            QTimer.singleShot(0, self, self.close)
+            return
+
+        if action not in ("open", "focus"):
+            self._safe_write_gui_ack(
+                req_id,
+                status="error",
+                message=f"Unknown GUI command action: {action!r}",
+                active_path=cur_src,
+                dirty_documents=dirty_docs,
+            )
+            return
+
+        self._raise_gui_window()
+        raw_path = str(cmd.get("path") or "").strip()
+        style_ov = str(cmd.get("style") or "").strip() or None
+        view_ov = str(cmd.get("view") or "").strip() or None
+
+        if not raw_path:
+            if (style_ov or view_ov) and getattr(self, "_exporting_animation", False):
+                self._safe_write_gui_ack(
+                    req_id,
+                    status="refused_busy",
+                    message="Animation export is in progress.",
+                    active_path=cur_src,
+                    dirty_documents=dirty_docs,
+                )
+                return
+            if (style_ov or view_ov) and getattr(self, "_structure_cache", None) is None:
+                self._safe_write_gui_ack(
+                    req_id,
+                    status="error",
+                    message="Open a structure first before applying style or view overrides.",
+                    active_path=cur_src,
+                    dirty_documents=dirty_docs,
+                )
+                return
+            if style_ov or view_ov:
+                try:
+                    if style_ov and hasattr(self, "_select_style_value"):
+                        self._select_style_value(style_ov)
+                        self._explicit_style_active = True
+                        raw_st = self._resolve_raw_style_dict()
+                        syms = self._structure_cache.get("symbols", []) if self._structure_cache else []
+                        sl = self._structure_cache.get("site_labels") if self._structure_cache else None
+                        self._apply_loaded_style_state(raw_st, syms=syms, site_labels=sl, is_explicit_style=True)
+                    if view_ov and hasattr(self, "_apply_loaded_view_state"):
+                        self._view_file_value = view_ov
+                        self._use_interactive_cam = False
+                        self._apply_loaded_view_state(view_ov)
+                    if hasattr(self, "_rebuild_viewport"):
+                        self._rebuild_viewport(reset_camera=not getattr(self, "_use_interactive_cam", False), trigger_preview=True)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    self._safe_write_gui_ack(
+                        req_id,
+                        status="error",
+                        message=f"Failed to apply style/view override: {exc}",
+                        active_path=cur_src,
+                        dirty_documents=dirty_docs,
+                    )
+                    return
+            self._refresh_mcp_heartbeat()
+            self._safe_write_gui_ack(
+                req_id,
+                status="ok",
+                active_path=cur_src,
+                dirty_documents=dirty_docs,
+            )
+            return
+
+        try:
+            target_p = Path(raw_path).expanduser().resolve()
+            exists = target_p.is_file()
+        except (OSError, ValueError) as exc:
+            self._safe_write_gui_ack(
+                req_id,
+                status="error",
+                message=f"Invalid path {raw_path!r}: {exc}",
+                active_path=cur_src,
+                dirty_documents=dirty_docs,
+            )
+            return
+        if not exists:
+            self._safe_write_gui_ack(
+                req_id,
+                status="error",
+                message=f"File not found: {target_p}",
+                active_path=cur_src,
+                dirty_documents=dirty_docs,
+            )
+            return
+
+        if getattr(self, "_exporting_animation", False):
+            self._safe_write_gui_ack(
+                req_id,
+                status="refused_busy",
+                message="Animation export is in progress.",
+                active_path=cur_src,
+                dirty_documents=dirty_docs,
+            )
+            return
+
+        norm_target = os.path.normcase(str(target_p))
+        is_proj = is_project_path(target_p)
+
+        def _open_in_current() -> bool:
+            if is_proj and hasattr(self, "open_project_path"):
+                return bool(self.open_project_path(target_p))
+            res = self.open_path(str(target_p), style_override=style_ov, view_override=view_ov)
+            return res is not False
+
+        opened_ok = True
+        if getattr(self, "_structure_cache", None) is None:
+            opened_ok = _open_in_current()
+        else:
+            matched_idx: int | None = None
+            sessions = getattr(self, "_doc_sessions", None) or []
+            active_idx = int(getattr(self, "_active_doc", 0))
+            for k, sess in enumerate(sessions):
+                raw_s = (
+                    extract_input_path(self.entry_input.text())
+                    if k == active_idx and hasattr(self, "entry_input")
+                    else extract_input_path(getattr(sess, "source_text", ""))
+                )
+                cand_paths = [raw_s, getattr(sess, "project_path", None)]
+                if k == active_idx:
+                    cand_paths.append(getattr(self, "_project_path", None))
+                for cp in cand_paths:
+                    if not cp:
+                        continue
+                    try:
+                        resolved_cp = os.path.normcase(str(Path(str(cp)).expanduser().resolve()))
+                    except (OSError, ValueError):
+                        continue
+                    if resolved_cp == norm_target:
+                        matched_idx = k
+                        break
+                if matched_idx is not None:
+                    break
+            if matched_idx is not None:
+                if matched_idx != active_idx and hasattr(self, "switch_document"):
+                    if not self.switch_document(matched_idx):
+                        self._safe_write_gui_ack(
+                            req_id,
+                            status="refused_busy",
+                            message="Could not switch to the requested document tab.",
+                            active_path=cur_src,
+                            dirty_documents=dirty_docs,
+                        )
+                        return
+                wants_reload = (action == "open") or bool(style_ov) or bool(view_ov)
+                if wants_reload:
+                    active_doc = getattr(self, "doc", None)
+                    if active_doc is not None and bool(getattr(active_doc, "dirty", False)) and not force:
+                        self._safe_write_gui_ack(
+                            req_id,
+                            status="refused_unsaved",
+                            message="Tab has unsaved edits; pass force=true to reload or apply overrides.",
+                            active_path=cur_src,
+                            dirty_documents=dirty_docs,
+                        )
+                        return
+                    opened_ok = _open_in_current()
+            elif hasattr(self, "open_in_new_tab") and self.open_in_new_tab(
+                target_p, style_override=style_ov, view_override=view_ov
+            ):
+                opened_ok = True
+            else:
+                active_doc = getattr(self, "doc", None)
+                if active_doc is not None and bool(getattr(active_doc, "dirty", False)) and not force:
+                    self._safe_write_gui_ack(
+                        req_id,
+                        status="refused_unsaved",
+                        message="All tabs are full and the active tab has unsaved edits; pass force=true to replace.",
+                        active_path=cur_src,
+                        dirty_documents=dirty_docs,
+                    )
+                    return
+                opened_ok = _open_in_current()
+
+        self._refresh_mcp_heartbeat()
+        _, dirty_after = self._mcp_document_status()
+        new_src = self._current_source_path() if hasattr(self, "_current_source_path") else str(target_p)
+        self._safe_write_gui_ack(
+            req_id,
+            status="ok" if opened_ok else "error",
+            message="" if opened_ok else f"Failed to open {target_p.name}",
+            active_path=new_src or str(target_p),
+            dirty_documents=dirty_after,
+        )
 
     def _present_pending_mcp_approval(self, req: dict[str, Any]) -> None:
         summary = str(req.get("summary") or "Proposed MCP structure edit")

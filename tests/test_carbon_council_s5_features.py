@@ -4,7 +4,7 @@
 - Sandboxed `claude -p`, `load_saved_ai_keys` sanitization, `Auto-Director` OFF default, and
   per-tab `AgentSessionState` isolation.
 - `S1` Per-axis Selective Dynamics `T/F` + Z-band freeze + triclinic relax + 3D badges.
-- `M2` Workbench MCP (`8` tools `< 1,350` tokens, `atmos_edit`, `atmos_analyze`, warm Cycles reuse),
+- `M2` Workbench MCP (`9` tools `< 1,450` tokens, `atmos_edit`, `atmos_analyze`, `atmos_gui`, warm Cycles reuse),
   `agent_context` `BUILDER_ACTIONS` + L1/L2 parity, and `QFileSystemWatcher` bridge atomic-replace reload.
 - `UX-3` Coupled 2D plot <-> 3D trajectory playhead (`1.5 px` cursor `< 0.5 ms`, click-to-jump).
 - `A2` Streaming trajectory & 360-deg turntable exporter (Pillow GIF/APNG + `ffmpeg` MP4, `0` temp PNGs,
@@ -601,13 +601,13 @@ class TestS5SelectiveDynamicsAndBadges(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# 4. M2: Workbench MCP (8 tools, <1,350 tok), Agent Context, Warm Cycles, Bridge Watcher
+# 4. M2: Workbench MCP (9 tools, <1,450 tok), Agent Context, Warm Cycles, Bridge Watcher
 # ---------------------------------------------------------------------------
 
 
 class TestS5McpAndBridgeParity(unittest.TestCase):
-    def test_mcp_8_tools_token_budget_and_zero_sockets(self) -> None:
-        self.assertEqual(len(MCP_TOOLS), 8)
+    def test_mcp_9_tools_token_budget_and_zero_sockets(self) -> None:
+        self.assertEqual(len(MCP_TOOLS), 9)
         self.assertEqual(
             {t["name"] for t in MCP_TOOLS},
             {
@@ -619,11 +619,12 @@ class TestS5McpAndBridgeParity(unittest.TestCase):
                 "atmos_validate",
                 "atmos_edit",
                 "atmos_analyze",
+                "atmos_gui",
             },
         )
         schema_str = json.dumps(MCP_TOOLS, separators=(",", ":"))
         approx_tokens = len(schema_str) / 4.0
-        self.assertLess(approx_tokens, 1350.0, f"MCP_TOOLS schema too large: ~{approx_tokens:.0f} tokens")
+        self.assertLess(approx_tokens, 1450.0, f"MCP_TOOLS schema too large: ~{approx_tokens:.0f} tokens")
 
         # Verify no HTTP/socket server is bound in mcp_server
         mcp_src = (REPO_ROOT / "atmos_studio" / "mcp_server.py").read_text(encoding="utf-8")

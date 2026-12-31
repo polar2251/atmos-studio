@@ -1,6 +1,6 @@
 """Zero-dependency Model Context Protocol (MCP) stdio server for ATMOS Studio.
 
-Exposes eight ultra-compact, declarative tools over JSON-RPC 2.0 stdio transport:
+Exposes nine ultra-compact, declarative tools over JSON-RPC 2.0 stdio transport:
   1. ``atmos_look``     - 2x2 physics-annotated contact sheet PNG + ~120-token diagnostics JSON
   2. ``atmos_inspect``  - Fast structure metadata + PBC diagnostics, semantic CN/defect query & profile
   3. ``atmos_patch``    - 1-line declarative style/view/atom patch with v1.0 schema & fuzzy fix
@@ -9,6 +9,7 @@ Exposes eight ultra-compact, declarative tools over JSON-RPC 2.0 stdio transport
   6. ``atmos_validate`` - Strict v1.0 schema validator for .style.json / .view.json / .atmos.json files
   7. ``atmos_edit``     - Declarative L1/builder/pack/relax edits on structure files or .atmos.json
   8. ``atmos_analyze``  - Quantitative CN, RDF, a-CNA, MSD, displacement, NEB, geometry & Φ analysis
+  9. ``atmos_gui``      - Open, focus, close, or inspect the ATMOS Desktop GUI window via bridge.v2
 
 ``atmos_look``, ``atmos_inspect``, ``atmos_patch``, ``atmos_render``, ``atmos_validate``, ``atmos_edit``
 and ``atmos_analyze`` also accept ``.atmos.json`` projects. The GUI selection is read from the
@@ -24,12 +25,14 @@ from __future__ import annotations
 import base64
 from collections import Counter
 import contextlib
+import importlib.util
 import json
 import logging
 import math
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -235,6 +238,26 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "dt_fs": {"type": "number"},
             },
             "required": ["path"],
+        },
+    },
+    {
+        "name": "atmos_gui",
+        "description": "Open, focus, close, or inspect GUI.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["open", "close", "focus", "status"],
+                    "default": "status",
+                },
+                "path": {"type": "string"},
+                "style": {"type": "string"},
+                "view": {"type": "string"},
+                "force": {"type": "boolean", "default": False},
+                "wait_s": {"type": "number", "default": 8.0, "minimum": 0.0, "maximum": 30.0},
+            },
+            "required": ["action"],
         },
     },
 ]
@@ -1592,6 +1615,447 @@ def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
     return content
 
 
+def _has_gui_display() -> bool:
+    """True when the current environment can host a Qt GUI window (or explicit Qt platform is configured)."""
+    if sys.platform.startswith("win") or sys.platform == "darwin":
+        return True
+    qpa = os.environ.get("QT_QPA_PLATFORM", "").strip().lower()
+    if qpa in ("offscreen", "minimal", "vnc", "xcb", "wayland"):
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def _resolve_gui_launch_command(
+    *,
+    path: Path | None = None,
+    style: str | None = None,
+    view: str | None = None,
+) -> list[str]:
+    """Build the argv list to launch the ATMOS Studio desktop GUI cleanly."""
+    extra: list[str] = []
+    if path is not None:
+        extra.append(str(path))
+    if style:
+        extra.extend(["--style", style])
+    if view:
+        extra.extend(["--view", view])
+
+    try:
+        from atmos_studio.cli import _resolve_gui_exe
+
+        exe = _resolve_gui_exe()
+        if exe.stem.lower() in ("atmos-studio", "atmos"):
+            return [str(exe), "gui", *extra]
+        return [str(exe), *extra]
+    except FileNotFoundError:
+        pass
+
+    if importlib.util.find_spec("PySide6") is None:
+        raise RuntimeError(
+            "PySide6 is not installed and no AtmosStudio executable was found. "
+            "Install with 'pip install PySide6' or run 'atmos install-desktop --build-exe'."
+        )
+    py_exe = Path(sys.executable)
+    if sys.platform.startswith("win"):
+        pyw = py_exe.with_name("pythonw.exe")
+        if pyw.is_file():
+            py_exe = pyw
+    return [str(py_exe), "-m", "atmos_studio.cli", "gui", *extra]
+
+
+def _spawn_detached_gui(cmd: list[str]) -> subprocess.Popen[Any]:
+    """Spawn the GUI detached from the MCP stdio pipes so JSON-RPC stdin/stdout stay isolated."""
+    env = os.environ.copy()
+    env["ATMOS_LAUNCHED_BY"] = "mcp"
+    kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+        "env": env,
+    }
+    if sys.platform.startswith("win"):
+        kwargs["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        )
+    else:
+        kwargs["start_new_session"] = True
+    return subprocess.Popen(cmd, **kwargs)
+
+
+def _tool_atmos_gui(args: dict[str, Any]) -> list[dict[str, Any]]:
+    from atmos_studio.core.spatial import (
+        _pid_is_alive,
+        _pid_looks_like_atmos_gui,
+        _terminate_pid,
+        acquire_gui_launch_lock,
+        clear_gui_heartbeat,
+        is_gui_alive,
+        read_gui_heartbeat,
+        release_gui_launch_lock,
+        wait_for_gui_command_ack,
+        write_gui_command,
+    )
+
+    raw_action = args.get("action")
+    action = str(raw_action or "").strip().lower()
+    if action not in ("open", "close", "focus", "status"):
+        raise ValueError(f"Invalid 'action' {raw_action!r}; expected one of: open, close, focus, status.")
+
+    raw_wait = args.get("wait_s", 8.0)
+    if isinstance(raw_wait, bool):
+        raise ValueError("'wait_s' must be a number in [0, 30].")
+    try:
+        wait_s = float(raw_wait)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("'wait_s' must be a number in [0, 30].") from exc
+    if not math.isfinite(wait_s) or wait_s < 0.0 or wait_s > 30.0:
+        raise ValueError(f"'wait_s' must be finite and in [0, 30], got {raw_wait!r}.")
+
+    force = bool(args.get("force", False))
+
+    path_obj: Path | None = None
+    if args.get("path") is not None and str(args.get("path")).strip():
+        path_obj = _resolve_existing_file(args.get("path"), "path")
+
+    style_val: str | None = None
+    if args.get("style") is not None and str(args.get("style")).strip():
+        s_raw = str(args.get("style")).strip()
+        if s_raw.lower().endswith(".json"):
+            style_val = str(_resolve_existing_file(s_raw, "style"))
+        else:
+            style_val = s_raw
+
+    view_val: str | None = None
+    if args.get("view") is not None and str(args.get("view")).strip():
+        v_raw = str(args.get("view")).strip()
+        if v_raw.lower().endswith(".json"):
+            view_val = str(_resolve_existing_file(v_raw, "view"))
+        else:
+            view_val = v_raw
+
+    def _reply(payload: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"type": "text", "text": json.dumps(payload, separators=(",", ":"))}]
+
+    hb = read_gui_heartbeat()
+
+    if action == "status":
+        if hb is None:
+            return _reply(
+                {
+                    "action": "status",
+                    "gui_alive": False,
+                    "pid": None,
+                    "launched_by": None,
+                    "active_path": None,
+                    "open_documents": [],
+                    "dirty_documents": [],
+                    "has_unsaved_changes": False,
+                }
+            )
+        return _reply(
+            {
+                "action": "status",
+                "gui_alive": True,
+                "pid": hb["pid"],
+                "launched_by": hb.get("launched_by", "user"),
+                "active_path": hb.get("active_path"),
+                "open_documents": hb.get("open_documents", []),
+                "dirty_documents": hb.get("dirty_documents", []),
+                "has_unsaved_changes": bool(hb.get("has_unsaved_changes", False)),
+            }
+        )
+
+    if action == "focus":
+        if hb is None:
+            return _reply({"action": "focus", "status": "not_running", "gui_alive": False, "pid": None})
+        target_pid = int(hb["pid"])
+        req_id = uuid.uuid4().hex
+        write_gui_command(
+            req_id,
+            "focus",
+            path=path_obj,
+            style=style_val,
+            view=view_val,
+            force=force,
+            target_pid=target_pid,
+        )
+        ack = (
+            wait_for_gui_command_ack(req_id, timeout_s=wait_s, target_pid=target_pid)
+            if wait_s > 0.0
+            else {"status": "sent", "pid": target_pid}
+        )
+        return _reply(
+            {
+                "action": "focus",
+                "status": str(ack.get("status") or "ok"),
+                "gui_alive": is_gui_alive(),
+                "pid": target_pid,
+                "active_path": ack.get("active_path") or hb.get("active_path"),
+                "dirty_documents": ack.get("dirty_documents", hb.get("dirty_documents", [])),
+                "message": ack.get("message", ""),
+            }
+        )
+
+    if action == "open":
+        def _send_open_to_running(running_hb: dict[str, Any]) -> list[dict[str, Any]]:
+            target_pid = int(running_hb["pid"])
+            req_id = uuid.uuid4().hex
+            write_gui_command(
+                req_id,
+                "open",
+                path=path_obj,
+                style=style_val,
+                view=view_val,
+                force=force,
+                target_pid=target_pid,
+            )
+            if wait_s == 0.0:
+                return _reply(
+                    {
+                        "action": "open",
+                        "status": "sent",
+                        "gui_alive": is_gui_alive(),
+                        "pid": target_pid,
+                        "launched": False,
+                        "launched_by": running_hb.get("launched_by", "user"),
+                        "active_path": str(path_obj) if path_obj else running_hb.get("active_path"),
+                        "dirty_documents": running_hb.get("dirty_documents", []),
+                        "message": "",
+                    }
+                )
+            ack = wait_for_gui_command_ack(req_id, timeout_s=wait_s, target_pid=target_pid)
+            ack_st = str(ack.get("status") or "ok")
+            return _reply(
+                {
+                    "action": "open",
+                    "status": "already_running" if ack_st == "ok" else ack_st,
+                    "gui_alive": is_gui_alive(),
+                    "pid": target_pid,
+                    "launched": False,
+                    "launched_by": running_hb.get("launched_by", "user"),
+                    "active_path": ack.get("active_path") or (str(path_obj) if path_obj else running_hb.get("active_path")),
+                    "dirty_documents": ack.get("dirty_documents", running_hb.get("dirty_documents", [])),
+                    "message": ack.get("message", ""),
+                }
+            )
+
+        if hb is not None:
+            return _send_open_to_running(hb)
+
+        if not _has_gui_display():
+            raise RuntimeError(
+                "No graphical display (DISPLAY/WAYLAND_DISPLAY) detected; cannot open desktop GUI in a headless session."
+            )
+
+        lock_p = acquire_gui_launch_lock()
+        if lock_p is None:
+            # Another concurrent open call is mid-launch; wait for its heartbeat instead of spawning a duplicate window
+            if wait_s > 0.0:
+                deadline = time.monotonic() + wait_s
+                while time.monotonic() < deadline:
+                    hb_now = read_gui_heartbeat()
+                    if hb_now is not None:
+                        if path_obj is not None or style_val or view_val:
+                            return _send_open_to_running(hb_now)
+                        return _reply(
+                            {
+                                "action": "open",
+                                "status": "already_running",
+                                "gui_alive": True,
+                                "pid": hb_now["pid"],
+                                "launched": False,
+                                "launched_by": hb_now.get("launched_by", "mcp"),
+                                "active_path": hb_now.get("active_path"),
+                                "open_documents": hb_now.get("open_documents", []),
+                            }
+                        )
+                    time.sleep(0.08)
+            return _reply(
+                {
+                    "action": "open",
+                    "status": "launching",
+                    "gui_alive": False,
+                    "pid": None,
+                    "launched": False,
+                    "launched_by": "mcp",
+                    "active_path": str(path_obj) if path_obj else None,
+                }
+            )
+
+        try:
+            hb_recheck = read_gui_heartbeat()
+            if hb_recheck is not None:
+                return _send_open_to_running(hb_recheck)
+            cmd = _resolve_gui_launch_command(path=path_obj, style=style_val, view=view_val)
+            proc = _spawn_detached_gui(cmd)
+            if wait_s > 0.0:
+                deadline = time.monotonic() + wait_s
+                while time.monotonic() < deadline:
+                    hb_now = read_gui_heartbeat()
+                    if hb_now is not None:
+                        return _reply(
+                            {
+                                "action": "open",
+                                "status": "opened",
+                                "gui_alive": True,
+                                "pid": hb_now["pid"],
+                                "launched": True,
+                                "launched_by": hb_now.get("launched_by", "mcp"),
+                                "active_path": hb_now.get("active_path") or (str(path_obj) if path_obj else None),
+                                "open_documents": hb_now.get("open_documents", []),
+                            }
+                        )
+                    rc = proc.poll()
+                    if rc is not None and rc != 0:
+                        raise RuntimeError(f"ATMOS GUI exited immediately with code {rc}.")
+                    time.sleep(0.08)
+                hb_final = read_gui_heartbeat()
+                if hb_final is not None:
+                    return _reply(
+                        {
+                            "action": "open",
+                            "status": "opened",
+                            "gui_alive": True,
+                            "pid": hb_final["pid"],
+                            "launched": True,
+                            "launched_by": hb_final.get("launched_by", "mcp"),
+                            "active_path": hb_final.get("active_path") or (str(path_obj) if path_obj else None),
+                            "open_documents": hb_final.get("open_documents", []),
+                        }
+                    )
+            return _reply(
+                {
+                    "action": "open",
+                    "status": "launching",
+                    "gui_alive": False,
+                    "pid": int(proc.pid),
+                    "launched": True,
+                    "launched_by": "mcp",
+                    "active_path": str(path_obj) if path_obj else None,
+                }
+            )
+        finally:
+            release_gui_launch_lock(lock_p)
+
+    # action == "close"
+    if hb is None:
+        return _reply(
+            {
+                "action": "close",
+                "status": "not_running",
+                "gui_alive": False,
+                "closed": False,
+                "pid": None,
+                "forced": False,
+            }
+        )
+    target_pid = int(hb["pid"])
+    req_id = uuid.uuid4().hex
+    write_gui_command(req_id, "close", force=force, target_pid=target_pid)
+    if wait_s == 0.0:
+        return _reply(
+            {
+                "action": "close",
+                "status": "closing_requested",
+                "gui_alive": _pid_is_alive(target_pid),
+                "closed": False,
+                "pid": target_pid,
+                "forced": False,
+            }
+        )
+
+    deadline = time.monotonic() + wait_s
+    ack = wait_for_gui_command_ack(req_id, timeout_s=wait_s, target_pid=target_pid)
+    ack_st = str(ack.get("status") or "")
+    if ack_st in ("refused_unsaved", "refused_busy"):
+        return _reply(
+            {
+                "action": "close",
+                "status": ack_st,
+                "gui_alive": _pid_is_alive(target_pid),
+                "closed": False,
+                "pid": target_pid,
+                "forced": False,
+                "dirty_documents": ack.get("dirty_documents", []),
+                "message": ack.get("message", ""),
+            }
+        )
+    if ack_st not in ("", "timeout", "closing", "gui_exited"):
+        return _reply(
+            {
+                "action": "close",
+                "status": ack_st,
+                "gui_alive": _pid_is_alive(target_pid),
+                "closed": False,
+                "pid": target_pid,
+                "forced": False,
+                "dirty_documents": ack.get("dirty_documents", []),
+                "message": ack.get("message", ""),
+            }
+        )
+    if ack_st in ("closing", "gui_exited"):
+        exit_deadline = max(deadline, time.monotonic() + 1.0)
+        while time.monotonic() < exit_deadline and _pid_is_alive(target_pid):
+            time.sleep(0.06)
+        if not _pid_is_alive(target_pid):
+            clear_gui_heartbeat(pid=target_pid)
+            return _reply(
+                {
+                    "action": "close",
+                    "status": "closed",
+                    "gui_alive": False,
+                    "closed": True,
+                    "pid": target_pid,
+                    "forced": False,
+                }
+            )
+
+    if force:
+        if _pid_looks_like_atmos_gui(target_pid, expected_start_token=hb.get("pid_start_token")) and _terminate_pid(
+            target_pid
+        ):
+            kill_deadline = time.monotonic() + 2.0
+            while time.monotonic() < kill_deadline and _pid_is_alive(target_pid):
+                time.sleep(0.05)
+            if not _pid_is_alive(target_pid):
+                clear_gui_heartbeat(pid=target_pid)
+                return _reply(
+                    {
+                        "action": "close",
+                        "status": "force_closed",
+                        "gui_alive": False,
+                        "closed": True,
+                        "pid": target_pid,
+                        "forced": True,
+                    }
+                )
+        return _reply(
+            {
+                "action": "close",
+                "status": "force_failed",
+                "gui_alive": _pid_is_alive(target_pid),
+                "closed": False,
+                "pid": target_pid,
+                "forced": True,
+                "message": "Could not verify or terminate the target GUI process.",
+            }
+        )
+
+    return _reply(
+        {
+            "action": "close",
+            "status": "timeout",
+            "gui_alive": _pid_is_alive(target_pid),
+            "closed": False,
+            "pid": target_pid,
+            "forced": False,
+            "message": "GUI did not exit before timeout; pass force=true to force close.",
+        }
+    )
+
+
 _TOOL_DISPATCH = {
     "atmos_look": _tool_atmos_look,
     "atmos_inspect": _tool_atmos_inspect,
@@ -1601,6 +2065,7 @@ _TOOL_DISPATCH = {
     "atmos_validate": _tool_atmos_validate,
     "atmos_edit": _tool_atmos_edit,
     "atmos_analyze": _tool_atmos_analyze,
+    "atmos_gui": _tool_atmos_gui,
 }
 _TOOL_SCHEMAS = {str(t["name"]): t.get("inputSchema", {}) for t in MCP_TOOLS}
 

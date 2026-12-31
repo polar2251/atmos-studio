@@ -17,9 +17,12 @@ import copy
 import ctypes
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
+import signal
+import subprocess
 import sys
 import time
 from typing import Any, Sequence
@@ -31,6 +34,14 @@ from atmos_studio.core.measurements import auto_detect_adsorbate_indices, comput
 from atmos_studio.core.patch import atomic_write_json
 from atmos_studio.core.schema import SCHEMA_VERSION, validate_style_dict
 from atmos_studio.elements import ALKALI_ALKALINE_METALS, COVALENT_RADII, METAL_ELEMENTS
+
+
+_BRIDGE_SYSTEM_FILES: frozenset[str] = frozenset(
+    {"control.json", "approval.json", "gui_alive.json", "gui_cmd.json", "gui_cmd_ack.json", "gui_launch.lock"}
+)
+_GUI_CMD_ACTIONS: frozenset[str] = frozenset({"open", "focus", "close"})
+_ATMOS_DIRECT_IMAGE_NAMES: frozenset[str] = frozenset({"atmosstudio.exe", "atmos-gui.exe", "atmos.exe"})
+_ATMOS_PYTHON_IMAGE_NAMES: frozenset[str] = frozenset({"python.exe", "pythonw.exe"})
 
 
 def _atom_label_simple(idx: int, sym: str, site_labels: Sequence[str] | None = None) -> str:
@@ -308,7 +319,7 @@ def load_bridge_v2_state(
         candidates.append(direct)
     elif base.is_dir():
         for fp in base.glob("*.json"):
-            if fp.name in ("control.json", "approval.json", "gui_alive.json") or fp.name.startswith("pending_"):
+            if fp.name in _BRIDGE_SYSTEM_FILES or fp.name.startswith("pending_"):
                 continue
             data = _read_bridge_file(fp)
             if data is None:
@@ -353,6 +364,72 @@ def bridge_control_path(*, root: Path | None = None) -> Path:
 
 def bridge_approval_path(*, root: Path | None = None) -> Path:
     return (Path(root) if root is not None else bridge_dir()) / "approval.json"
+
+
+def bridge_gui_cmd_path(*, root: Path | None = None) -> Path:
+    return (Path(root) if root is not None else bridge_dir()) / "gui_cmd.json"
+
+
+def bridge_gui_cmd_ack_path(*, root: Path | None = None) -> Path:
+    return (Path(root) if root is not None else bridge_dir()) / "gui_cmd_ack.json"
+
+
+def bridge_gui_launch_lock_path(*, root: Path | None = None) -> Path:
+    return (Path(root) if root is not None else bridge_dir()) / "gui_launch.lock"
+
+
+def acquire_gui_launch_lock(*, stale_s: float = 15.0, root: Path | None = None) -> Path | None:
+    """Atomically claim ``gui_launch.lock`` to serialize concurrent cold GUI launches.
+
+    Returns the lock path when acquired, or ``None`` if another live launcher holds it.
+    """
+    lock_p = bridge_gui_launch_lock_path(root=root)
+    lock_p.parent.mkdir(parents=True, exist_ok=True)
+    stale_lim = max(1.0, float(stale_s)) if math.isfinite(float(stale_s)) else 15.0
+    for _attempt in range(2):
+        try:
+            fd = os.open(str(lock_p), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            try:
+                payload = json.dumps({"pid": int(os.getpid()), "ts": float(time.time())})
+                os.write(fd, payload.encode("utf-8"))
+            finally:
+                os.close(fd)
+            return lock_p
+        except FileExistsError:
+            try:
+                raw = json.loads(lock_p.read_text(encoding="utf-8"))
+                owner_pid = int(raw.get("pid") or -1) if isinstance(raw, dict) else -1
+                ts = float(raw.get("ts") or 0.0) if isinstance(raw, dict) else 0.0
+            except (OSError, ValueError, TypeError):
+                owner_pid = -1
+                ts = 0.0
+            age = (time.time() - ts) if math.isfinite(ts) else float("inf")
+            if age > stale_lim or age < -60.0 or not _pid_is_alive(owner_pid):
+                try:
+                    lock_p.unlink(missing_ok=True)
+                except OSError:
+                    return None
+                continue
+            return None
+        except OSError:
+            return None
+    return None
+
+
+def release_gui_launch_lock(lock_path: Path | None) -> None:
+    """Release ``gui_launch.lock`` if owned by the current process."""
+    if lock_path is None or not lock_path.is_file():
+        return
+    try:
+        raw = json.loads(lock_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and int(raw.get("pid", -1)) != int(os.getpid()):
+            return
+    except (OSError, ValueError, TypeError):
+        pass
+    try:
+        lock_path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _pid_is_alive(pid: int) -> bool:
@@ -400,22 +477,251 @@ def _pid_is_alive(pid: int) -> bool:
         return False
 
 
+def _pid_create_time(pid: int) -> str | None:
+    """Return an OS process-creation token for *pid* to defeat PID reuse, or ``None`` if unavailable."""
+    if pid <= 0:
+        return None
+    if sys.platform.startswith("win"):
+        try:
+            from ctypes import wintypes
+
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            open_proc = kernel32.OpenProcess
+            open_proc.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            open_proc.restype = wintypes.HANDLE
+            get_times = kernel32.GetProcessTimes
+            get_times.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME),
+            ]
+            get_times.restype = wintypes.BOOL
+            close_handle = kernel32.CloseHandle
+            close_handle.argtypes = [wintypes.HANDLE]
+            close_handle.restype = wintypes.BOOL
+
+            handle = open_proc(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not handle:
+                return None
+            try:
+                ct, et, kt, ut = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+                if not get_times(handle, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)):
+                    return None
+                val = (int(ct.dwHighDateTime) << 32) | int(ct.dwLowDateTime)
+                return str(val) if val > 0 else None
+            finally:
+                close_handle(handle)
+        except (AttributeError, OSError):
+            return None
+    if sys.platform.startswith("linux"):
+        try:
+            stat_txt = Path(f"/proc/{int(pid)}/stat").read_text(encoding="utf-8", errors="replace")
+            rp = stat_txt.rfind(")")
+            if rp < 0:
+                return None
+            fields = stat_txt[rp + 2 :].split()
+            # Field 22 (1-based) is starttime -> index 19 after field 2 (comm)
+            return fields[19] if len(fields) > 19 else None
+        except OSError:
+            return None
+    try:
+        res = subprocess.run(
+            ["ps", "-p", str(int(pid)), "-o", "lstart="],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2.0,
+            check=False,
+        )
+        tok = " ".join(res.stdout.strip().split())
+        return tok or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _cmdline_is_atmos_gui(cmd_txt: str) -> bool:
+    low = str(cmd_txt or "").lower()
+    return ("atmos_studio" in low) or ("atmos-gui" in low) or ("atmosstudio" in low)
+
+
+def _pid_looks_like_atmos_gui(pid: int, *, expected_start_token: str | None = None) -> bool:
+    """Verify *pid* is the expected ATMOS Studio GUI process (checking start token & image/cmdline)."""
+    if pid <= 0 or pid == os.getpid() or not _pid_is_alive(pid):
+        return False
+    exp_tok = str(expected_start_token).strip() if expected_start_token else ""
+    if exp_tok:
+        actual_tok = _pid_create_time(pid)
+        if not actual_tok or actual_tok != exp_tok:
+            return False
+    if sys.platform.startswith("win"):
+        try:
+            from ctypes import wintypes
+
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            open_proc = kernel32.OpenProcess
+            open_proc.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            open_proc.restype = wintypes.HANDLE
+            query_name = kernel32.QueryFullProcessImageNameW
+            query_name.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+            query_name.restype = wintypes.BOOL
+            close_handle = kernel32.CloseHandle
+            close_handle.argtypes = [wintypes.HANDLE]
+            close_handle.restype = wintypes.BOOL
+
+            handle = open_proc(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not handle:
+                return False
+            try:
+                buf_len = wintypes.DWORD(1024)
+                buf = ctypes.create_unicode_buffer(1024)
+                if not query_name(handle, 0, buf, ctypes.byref(buf_len)):
+                    return False
+                img_name = Path(buf.value).name.lower()
+                if img_name in _ATMOS_DIRECT_IMAGE_NAMES:
+                    return True
+                # Generic python.exe / pythonw.exe requires a verified heartbeat creation-time token
+                return img_name in _ATMOS_PYTHON_IMAGE_NAMES and bool(exp_tok)
+            finally:
+                close_handle(handle)
+        except (AttributeError, OSError):
+            return False
+    if sys.platform.startswith("linux"):
+        try:
+            raw = Path(f"/proc/{int(pid)}/cmdline").read_bytes().decode("utf-8", errors="replace")
+            return _cmdline_is_atmos_gui(raw)
+        except OSError:
+            return False
+    try:
+        res = subprocess.run(
+            ["ps", "-p", str(int(pid)), "-o", "command="],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2.0,
+            check=False,
+        )
+        return _cmdline_is_atmos_gui(res.stdout)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _terminate_pid(pid: int) -> bool:
+    """Terminate *pid* safely (never terminates current process); returns True if signal/termination succeeded."""
+    if pid <= 0 or pid == os.getpid():
+        return False
+    if sys.platform.startswith("win"):
+        try:
+            from ctypes import wintypes
+
+            PROCESS_TERMINATE = 0x0001
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            open_proc = kernel32.OpenProcess
+            open_proc.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            open_proc.restype = wintypes.HANDLE
+            term_proc = kernel32.TerminateProcess
+            term_proc.argtypes = [wintypes.HANDLE, wintypes.UINT]
+            term_proc.restype = wintypes.BOOL
+            close_handle = kernel32.CloseHandle
+            close_handle.argtypes = [wintypes.HANDLE]
+            close_handle.restype = wintypes.BOOL
+
+            handle = open_proc(PROCESS_TERMINATE, False, int(pid))
+            if not handle:
+                return not _pid_is_alive(pid)
+            try:
+                return bool(term_proc(handle, 1))
+            finally:
+                close_handle(handle)
+        except (AttributeError, OSError):
+            return False
+    try:
+        os.kill(int(pid), signal.SIGTERM)
+        return True
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+
+
 def write_gui_heartbeat(
     *,
     pid: int | None = None,
     active_path: str | Path | None = None,
+    launched_by: str | None = None,
+    open_documents: Sequence[str] | None = None,
+    dirty_documents: Sequence[str] | None = None,
+    pid_start_token: str | None = None,
     root: Path | None = None,
 ) -> Path:
-    """Atomically refresh the GUI liveness heartbeat for MCP ``wait_approval`` detection."""
+    """Atomically refresh the GUI liveness heartbeat for MCP detection and status inspection."""
     target = gui_heartbeat_path(root=root)
+    if launched_by is None:
+        env_origin = os.environ.get("ATMOS_LAUNCHED_BY", "").strip().lower()
+        origin = "mcp" if env_origin == "mcp" else "user"
+    else:
+        origin = str(launched_by).strip().lower() or "user"
+    eff_pid = int(os.getpid() if pid is None else pid)
+    start_tok = pid_start_token if pid_start_token is not None else _pid_create_time(eff_pid)
+    open_list = [str(x) for x in (open_documents or ()) if str(x).strip()]
+    dirty_list = [str(x) for x in (dirty_documents or ()) if str(x).strip()]
     payload = {
         "schema_version": BRIDGE_SCHEMA_VERSION,
-        "pid": int(os.getpid() if pid is None else pid),
+        "pid": eff_pid,
+        "pid_start_token": start_tok,
         "active_path": str(Path(active_path).expanduser().resolve()) if active_path else None,
+        "launched_by": origin,
+        "open_documents": open_list,
+        "dirty_documents": dirty_list,
+        "has_unsaved_changes": bool(dirty_list),
         "ts": float(time.time()),
     }
     atomic_write_json(target, payload)
     return target
+
+
+def read_gui_heartbeat(*, max_age_s: float = 15.0, root: Path | None = None) -> dict[str, Any] | None:
+    """Return the active GUI heartbeat dict when recent and its PID is running; otherwise ``None``."""
+    target = gui_heartbeat_path(root=root)
+    if not target.is_file():
+        return None
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        ts = float(data.get("ts") or 0.0)
+        pid = int(data.get("pid") or -1)
+        max_age = float(max_age_s)
+    except (OSError, ValueError, TypeError):
+        return None
+    if not math.isfinite(ts) or not math.isfinite(max_age) or ts <= 0.0:
+        return None
+    age = time.time() - ts
+    if age > max_age or age < -60.0:
+        return None
+    if not _pid_is_alive(pid):
+        return None
+    raw_open = data.get("open_documents")
+    raw_dirty = data.get("dirty_documents")
+    open_docs = [str(x) for x in raw_open if str(x).strip()] if isinstance(raw_open, list) else []
+    dirty_docs = [str(x) for x in raw_dirty if str(x).strip()] if isinstance(raw_dirty, list) else []
+    tok_raw = data.get("pid_start_token")
+    return {
+        "schema_version": str(data.get("schema_version") or BRIDGE_SCHEMA_VERSION),
+        "pid": pid,
+        "pid_start_token": str(tok_raw).strip() if tok_raw else None,
+        "active_path": data.get("active_path"),
+        "launched_by": str(data.get("launched_by") or "user"),
+        "open_documents": open_docs,
+        "dirty_documents": dirty_docs,
+        "has_unsaved_changes": bool(data.get("has_unsaved_changes", bool(dirty_docs))),
+        "ts": ts,
+    }
 
 
 def clear_gui_heartbeat(*, pid: int | None = None, root: Path | None = None) -> None:
@@ -438,20 +744,131 @@ def clear_gui_heartbeat(*, pid: int | None = None, root: Path | None = None) -> 
 
 def is_gui_alive(*, max_age_s: float = 15.0, root: Path | None = None) -> bool:
     """True only when a live ATMOS Desktop GUI heartbeat is recent and its PID is running."""
-    target = gui_heartbeat_path(root=root)
+    return read_gui_heartbeat(max_age_s=max_age_s, root=root) is not None
+
+
+def write_gui_command(
+    req_id: str,
+    action: str,
+    *,
+    path: str | Path | None = None,
+    style: str | None = None,
+    view: str | None = None,
+    force: bool = False,
+    target_pid: int | None = None,
+    root: Path | None = None,
+) -> Path:
+    """Atomically publish a GUI lifecycle command (``open``, ``focus``, or ``close``) to ``gui_cmd.json``."""
+    act = str(action or "").strip().lower()
+    if act not in _GUI_CMD_ACTIONS:
+        raise ValueError(f"Unsupported GUI command action {action!r}; expected one of {sorted(_GUI_CMD_ACTIONS)}.")
+    target = bridge_gui_cmd_path(root=root)
+    payload = {
+        "schema_version": BRIDGE_SCHEMA_VERSION,
+        "req_id": str(req_id),
+        "action": act,
+        "path": str(Path(path).expanduser().resolve()) if path else None,
+        "style": str(style).strip() if style and str(style).strip() else None,
+        "view": str(view).strip() if view and str(view).strip() else None,
+        "force": bool(force),
+        "target_pid": int(target_pid) if target_pid is not None else None,
+        "ts": float(time.time()),
+    }
+    atomic_write_json(target, payload)
+    return target
+
+
+def read_gui_command(*, root: Path | None = None) -> dict[str, Any] | None:
+    """Read pending ``gui_cmd.json`` if present and valid."""
+    target = bridge_gui_cmd_path(root=root)
     if not target.is_file():
-        return False
+        return None
     try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            return False
-        ts = float(data.get("ts") or 0.0)
-        pid = int(data.get("pid") or -1)
-    except (OSError, ValueError, TypeError):
-        return False
-    if (time.time() - ts) > float(max_age_s):
-        return False
-    return _pid_is_alive(pid)
+        loaded = json.loads(target.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def clear_gui_command(*, req_id: str | None = None, root: Path | None = None) -> None:
+    """Remove ``gui_cmd.json`` once handled (optionally scoped to *req_id*)."""
+    target = bridge_gui_cmd_path(root=root)
+    if not target.is_file():
+        return
+    if req_id is not None:
+        cur = read_gui_command(root=root)
+        if isinstance(cur, dict) and str(cur.get("req_id") or "") != str(req_id):
+            return
+    try:
+        target.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def write_gui_command_ack(
+    req_id: str,
+    *,
+    status: str,
+    pid: int | None = None,
+    message: str = "",
+    active_path: str | Path | None = None,
+    dirty_documents: Sequence[str] = (),
+    root: Path | None = None,
+) -> Path:
+    """Atomically write GUI command acknowledgement to ``gui_cmd_ack.json``."""
+    target = bridge_gui_cmd_ack_path(root=root)
+    payload = {
+        "schema_version": BRIDGE_SCHEMA_VERSION,
+        "req_id": str(req_id),
+        "status": str(status or "ok"),
+        "pid": int(os.getpid() if pid is None else pid),
+        "message": str(message or "").strip()[:400],
+        "active_path": str(Path(active_path).expanduser().resolve()) if active_path else None,
+        "dirty_documents": [str(x) for x in dirty_documents if str(x).strip()],
+        "ts": float(time.time()),
+    }
+    atomic_write_json(target, payload)
+    return target
+
+
+def read_gui_command_ack(*, root: Path | None = None) -> dict[str, Any] | None:
+    """Read latest ``gui_cmd_ack.json`` if present and valid."""
+    target = bridge_gui_cmd_ack_path(root=root)
+    if not target.is_file():
+        return None
+    try:
+        loaded = json.loads(target.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def wait_for_gui_command_ack(
+    req_id: str,
+    *,
+    timeout_s: float = 5.0,
+    poll_s: float = 0.06,
+    target_pid: int | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Poll until the GUI acknowledges *req_id*, *target_pid* exits, or *timeout_s* elapses."""
+    t_val = float(timeout_s)
+    p_val = float(poll_s)
+    if not math.isfinite(t_val) or t_val < 0.0:
+        raise ValueError(f"timeout_s must be finite and >= 0, got {timeout_s!r}")
+    if not math.isfinite(p_val) or p_val <= 0.0:
+        raise ValueError(f"poll_s must be finite and > 0, got {poll_s!r}")
+    deadline = time.monotonic() + t_val
+    step = max(0.02, p_val)
+    while True:
+        ack = read_gui_command_ack(root=root)
+        if isinstance(ack, dict) and str(ack.get("req_id") or "") == str(req_id):
+            return ack
+        if target_pid is not None and not _pid_is_alive(int(target_pid)):
+            return {"req_id": str(req_id), "status": "gui_exited", "pid": int(target_pid), "message": ""}
+        if time.monotonic() >= deadline:
+            return {"req_id": str(req_id), "status": "timeout", "pid": target_pid, "message": ""}
+        time.sleep(step)
 
 
 def write_bridge_control(

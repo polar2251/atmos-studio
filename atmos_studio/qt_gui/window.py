@@ -734,12 +734,14 @@ class AtomicStudioQtWindow(QMainWindow):
             _LOG.warning("Live Sync poll failed: %s", exc)
 
     def closeEvent(self, event: Any) -> None:
+        mcp_force = bool(getattr(self, "_mcp_force_close", False))
         if getattr(self, "_exporting_animation", False):
             self._render_cancelled = True
-            self._flash_status("Cancelling animation export; close again once finished.", 3600)
+            if not mcp_force:
+                self._flash_status("Cancelling animation export; close again once finished.", 3600)
             event.ignore()
             return
-        if not self._closing and not self._confirm_close_all_documents():
+        if not self._closing and not mcp_force and not self._confirm_close_all_documents():
             event.ignore()
             return
         self._closing = True

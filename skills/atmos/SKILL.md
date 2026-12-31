@@ -23,7 +23,7 @@ Atomistic toolkit (`atmos-studio`) for CLI/MCP and the slim PySide6 + OpenGL 3.3
 5. **Compose, Validate & Render**: `atmos compose <src> -o fig.png --panels 4 --grid 2x2 [--top-side]` | `atmos validate <files...> --strict` (`"schema_version":"1.0"` or `.atmos.json`) → `atmos render <in> [--style s.style.json] [--view v.view.json] -o out.png`.
 
 ### Zero-Dep MCP (`atmos mcp` / `atmos-mcp`, `atmos install-mcp --target print`)
-8 tools (`<1,350` tok): `atmos_look` (`dimers`), `atmos_inspect`, `atmos_patch`, `atmos_compose` (`style`, `engine="fast"|"cycles"`, `samples`), `atmos_render` (warm Cycles: `finish`, `palette`, `dimers`, `crop_z`, `no_cell`, `legend`, `zoom`, `orbit`, `vectors`, `isosurface`, `isovalue`, `atom_color`, `atom_material`), `atmos_validate`, `atmos_edit` (`build_slab`/`build_molecule`/`pack`/`relax`, `sync_gui`, `wait_approval`), `atmos_analyze` (`cn`/`rdf`/`acna`/`msd`/`displacement`/`neb`/`geometry`/`work_function`).
+9 tools (`<1,450` tok): `atmos_look` (`dimers`), `atmos_inspect`, `atmos_patch`, `atmos_compose` (`style`, `engine="fast"|"cycles"`, `samples`), `atmos_render` (warm Cycles: `finish`, `palette`, `dimers`, `crop_z`, `no_cell`, `legend`, `zoom`, `orbit`, `vectors`, `isosurface`, `isovalue`, `atom_color`, `atom_material`), `atmos_validate`, `atmos_edit` (`build_slab`/`build_molecule`/`pack`/`relax`, `sync_gui`, `wait_approval`), `atmos_analyze` (`cn`/`rdf`/`acna`/`msd`/`displacement`/`neb`/`geometry`/`work_function`), `atmos_gui` (`open`/`focus`/`close`/`status` via `bridge.v2`, dirty-edit safe).
 
 ---
 

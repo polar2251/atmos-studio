@@ -63,11 +63,11 @@ class TestRenderQualityAndStyles(unittest.TestCase):
 
 
 class TestMcpRenderAndComposeUpgrades(unittest.TestCase):
-    def test_mcp_8_tools_token_budget(self) -> None:
-        self.assertEqual(len(MCP_TOOLS), 8)
+    def test_mcp_9_tools_token_budget(self) -> None:
+        self.assertEqual(len(MCP_TOOLS), 9)
         schema_str = json.dumps(MCP_TOOLS, separators=(",", ":"))
         approx_tokens = len(schema_str) / 4.0
-        self.assertLess(approx_tokens, 1350.0, f"MCP_TOOLS too large: {approx_tokens:.1f} tok")
+        self.assertLess(approx_tokens, 1450.0, f"MCP_TOOLS too large: {approx_tokens:.1f} tok")
         ren_props = next(t for t in MCP_TOOLS if t["name"] == "atmos_render")["inputSchema"]["properties"]
         for key in (
             "finish",

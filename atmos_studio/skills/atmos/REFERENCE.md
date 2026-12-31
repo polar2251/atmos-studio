@@ -12,7 +12,7 @@ description: >-
 
 `atmos` (`atmos-studio`) combines **ASE** (universal structure parsing, volumetric `.cube`/VASP grid loading, supercell replication, periodic wrapping) with **Blender Cycles** (`AgX` tone mapping, GPU/OptiX acceleration, coordination polyhedra, 3D vector arrows, dual-sign volumetric isosurfaces, atom emitters with radial glow halos, Bokeh DOF) and a **60 Hz-targeted PySide6 + OpenGL 3.3** desktop companion (`View | Edit | Render` + `MCP Live`).
 
-**One CLI/MCP core powers both headless and interactive workflows**: external terminal agents operate through `atmos` CLI commands, the 8-tool `atmos mcp` stdio server, and strict v1.0 `.style.json` / `.view.json` / `.atmos.json` contracts, with optional live sync to the open GUI.
+**One CLI/MCP core powers both headless and interactive workflows**: external terminal agents operate through `atmos` CLI commands, the 9-tool `atmos mcp` stdio server, and strict v1.0 `.style.json` / `.view.json` / `.atmos.json` contracts, with optional live sync to the open GUI.
 
 ---
 
@@ -78,8 +78,8 @@ Validates `.style.json`, `.view.json`, and `.atmos.json` files (or glob patterns
 - `atmos compose <source> -o fig.(png|pdf) [--panels N] [--grid auto|2x2|1x4|1x2] [--top-side] [--title TEXT]` — Locked-camera journal multi-panel figure composer (no Blender required).
 - `atmos profile [--topic ...] [--journal ...] [--instructions ...] [--reset-learned]` — Research Profile & learned preference memory (`<= 650` prompt chars).
 - `atmos watch <input> [--style PATH] [--view PATH] [--check] [--interval SEC]` — Atomic live sync to open `atmos gui` (`~/.atmos/bridge/` & `~/.atmos/live_sync.json`).
-- `atmos mcp` / `atmos-mcp` (`atmos install-mcp --target print|antigravity|claude|codex|cursor`) — Zero-dependency JSON-RPC 2.0 stdio server exposing **8 tools** (`5,138` schema bytes, `~1,284` tokens `< 1,350` budget):
-  - `atmos_look`, `atmos_inspect` (supports `boundary`, `include_selection`, `include_semantics`, `include_profile`, `query`), `atmos_patch` (`.style.json`, `.view.json`, `.atmos.json`, `strict`), `atmos_compose`, `atmos_render` (reuses warm Cycles worker across calls), `atmos_validate` (`strict`), `atmos_edit` (`ops`: L1 edits + `BUILDER_ACTIONS` + `pack` + `relax` on structures or `.atmos.json`), and `atmos_analyze` (`kind`: `cn`, `rdf`, `acna`, `msd`, `displacement`, `neb`, `geometry`, `work_function`).
+- `atmos mcp` / `atmos-mcp` (`atmos install-mcp --target print|antigravity|claude|codex|cursor`) — Zero-dependency JSON-RPC 2.0 stdio server exposing **9 tools** (`5,556` schema bytes, `~1,389` tokens `< 1,450` budget):
+  - `atmos_look`, `atmos_inspect` (supports `boundary`, `include_selection`, `include_semantics`, `include_profile`, `query`), `atmos_patch` (`.style.json`, `.view.json`, `.atmos.json`, `strict`), `atmos_compose`, `atmos_render` (reuses warm Cycles worker across calls), `atmos_validate` (`strict`), `atmos_edit` (`ops`: L1 edits + `BUILDER_ACTIONS` + `pack` + `relax` on structures or `.atmos.json`), `atmos_analyze` (`kind`: `cn`, `rdf`, `acna`, `msd`, `displacement`, `neb`, `geometry`, `work_function`), and `atmos_gui` (`action`: `open`, `focus`, `close`, `status`; single-instance focus/load, headless display guard, dirty-edit close protection with opt-in `force`).
 - `atmos convert <input> -o structure.json [--replicate NX NY NZ]`
 - `atmos styles`
 - `atmos gui [structure] [--style ...] [--view ...]` (auto-loads sibling `<stem>.style.json` & `<stem>.view.json` or `.atmos.json`)
@@ -111,7 +111,7 @@ All strict `.style.json` and `.view.json` files MUST include `"schema_version": 
 ## 3. Execution Modes (External CLI, MCP Server & `MCP Live` Companion)
 
 ### A. External Agents (Antigravity, Claude Code, Codex, Cursor)
-Run `atmos inspect`, `atmos look`, `atmos patch`, `atmos validate --strict`, and `atmos render` directly in shell, or connect to `atmos mcp` (8-tool JSON-RPC 2.0 stdio server). Write `.style.json` / `.view.json` / `.atmos.json` when fine-grained styling (`site_colors`, `polyhedra`, `vectors`, `isosurfaces`, `bicolor_split: "surface"`, `extra_lights`, `annotations`, `lattice_planes`) is needed.
+Run `atmos inspect`, `atmos look`, `atmos patch`, `atmos validate --strict`, and `atmos render` directly in shell, or connect to `atmos mcp` (9-tool JSON-RPC 2.0 stdio server, including `atmos_gui` for opening, focusing, inspecting, or cleanly closing the desktop window). Write `.style.json` / `.view.json` / `.atmos.json` when fine-grained styling (`site_colors`, `polyhedra`, `vectors`, `isosurfaces`, `bicolor_split: "surface"`, `extra_lights`, `annotations`, `lattice_planes`) is needed.
 
 ### B. Desktop GUI Companion (`View | Edit | Render` + `MCP Live`)
 - **Slim 3-Tab Inspector**: Top bar presents `View | Edit | Render` plus Split Compare, keeping 3D inspection, direct atom manipulation/export, and Blender Cycles rendering fast while delegating complex structure building, crystallography/volumetric/analysis pipelines, and batch workflows to `atmos` CLI / `atmos mcp`.

@@ -22,7 +22,7 @@ EXAMPLES_DIR = REPO_ROOT / "examples"
 
 class TestAtmosMcpServer(unittest.TestCase):
     def test_tool_schema_compact_token_budget(self) -> None:
-        """All 8 MCP tool schemas combined must stay compact (< 1,350 approx tokens)."""
+        """All 9 MCP tool schemas combined must stay compact (< 1,450 approx tokens)."""
         expected_tools = [
             "atmos_look",
             "atmos_inspect",
@@ -32,12 +32,13 @@ class TestAtmosMcpServer(unittest.TestCase):
             "atmos_validate",
             "atmos_edit",
             "atmos_analyze",
+            "atmos_gui",
         ]
         self.assertCountEqual([t["name"] for t in MCP_TOOLS], expected_tools)
-        self.assertEqual(len(MCP_TOOLS), 8)
+        self.assertEqual(len(MCP_TOOLS), 9)
         schema_str = json.dumps(MCP_TOOLS, separators=(",", ":"))
         approx_tokens = len(schema_str) / 4.0
-        self.assertLess(approx_tokens, 1350.0, f"MCP tool schema too bloated: ~{approx_tokens:.0f} tokens")
+        self.assertLess(approx_tokens, 1450.0, f"MCP tool schema too bloated: ~{approx_tokens:.0f} tokens")
 
     def test_stdio_subprocess_roundtrip_line_and_content_length(self) -> None:
         """Real subprocess `python -m atmos_studio.cli mcp` handles initialize, tools/list, look, inspect, validate."""
@@ -83,7 +84,7 @@ class TestAtmosMcpServer(unittest.TestCase):
 
         self.assertEqual(resps[1]["result"]["serverInfo"]["name"], "atmos-mcp")
         self.assertEqual(resps[2]["result"], {})
-        self.assertEqual(len(resps[3]["result"]["tools"]), 8)
+        self.assertEqual(len(resps[3]["result"]["tools"]), 9)
 
         # atmos_inspect
         insp_data = json.loads(resps[4]["result"]["content"][0]["text"])
