@@ -377,7 +377,11 @@ class AtomicStudioQtWindow(QMainWindow):
         super().resizeEvent(event)
         if hasattr(self, "btn_open"):
             self.btn_open.updateGeometry()
+        if len(getattr(self, "_doc_sessions", ())) > 1 and hasattr(self, "_sync_document_tabs"):
+            self._sync_document_tabs()
         self._clamp_inspector_splitter()
+        if getattr(self, "_compare_active", False) and hasattr(self, "_sync_compare_header_alignment"):
+            self._sync_compare_header_alignment()
         self._reposition_canvas_overlays()
 
     def _bind_shortcuts(self) -> None:

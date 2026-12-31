@@ -16,15 +16,16 @@ baseline. Identical scenes therefore share one target, and two structures with d
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFileDialog, QMenu, QSplitter, QWidget
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QFileDialog, QMenu, QSplitter, QVBoxLayout, QWidget
 
 from atmos_studio.viewport3d import ViewportScene
 
-from .compare_widgets import CompareViewportPane
+from .compare_widgets import CompareHeaderRow, CompareLeftHeader, CompareViewportPane
 
 COMPARE_MODES = ("file", "tab", "agent", "scene", "mcp")
 _FOLLOW_MAIN_BACKDROP_MODES = ("file", "tab", "scene")
@@ -47,9 +48,15 @@ class CompareControllerMixin:
 
     # -- construction (called from ``_build_ui``) --
 
-    def _build_compare_splitter(self, canvas_stack: QWidget) -> QSplitter:
-        """``[canvas_stack | compare_pane]``; the pane is hidden so the canvas keeps the full width."""
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+    def _build_compare_splitter(self, canvas_stack: QWidget) -> QWidget:
+        """``[compare_header_row / [canvas_stack | compare_pane]]`` so both viewports share the exact same y & height."""
+        container = QWidget()
+        container.setObjectName("CompareContainer")
+        c_lay = QVBoxLayout(container)
+        c_lay.setContentsMargins(0, 0, 0, 0)
+        c_lay.setSpacing(0)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal, container)
         splitter.setObjectName("CompareSplitter")
         splitter.setHandleWidth(1)
         splitter.setChildrenCollapsible(False)
@@ -61,10 +68,44 @@ class CompareControllerMixin:
         splitter.addWidget(pane)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 1)
+
+        left_header = CompareLeftHeader()
+        right_header = pane.detach_header()
+        header_row = CompareHeaderRow(left_header, right_header, splitter, pane, container)
+        header_row.hide()
+
+        c_lay.addWidget(header_row)
+        c_lay.addWidget(splitter, 1)
+
+        self.compare_container = container
+        self.compare_header_row = header_row
+        self.compare_left_header = left_header
         self.compare_splitter = splitter
         self.compare_pane = pane
+        splitter.splitterMoved.connect(self._on_compare_splitter_moved)
         self.viewport.camera_changed.connect(self._sync_camera_left_to_right)
-        return splitter
+        return container
+
+    def _sync_compare_header_alignment(self) -> None:
+        row = getattr(self, "compare_header_row", None)
+        if row is not None and hasattr(row, "sync_geometry"):
+            row.sync_geometry()
+
+    def _sync_compare_left_header_text(self) -> None:
+        left_h = getattr(self, "compare_left_header", None)
+        if left_h is None:
+            return
+        name = self._document_display_name() if hasattr(self, "_document_display_name") else "Current"
+        detail = self._compare_detail_for(
+            getattr(self, "_structure_cache", None),
+            str(getattr(self, "_structure_summary", "") or ""),
+            title_name=name,
+        )
+        left_h.set_header(name, detail)
+
+    def _on_compare_splitter_moved(self, _pos: int = 0, _idx: int = 0) -> None:
+        self._sync_compare_header_alignment()
+        self._reposition_canvas_overlays()
 
     def _on_compare_apply_requested(self) -> bool:
         if self._compare_mode == "mcp" and hasattr(self, "approve_pending_mcp_edit"):
@@ -153,17 +194,29 @@ class CompareControllerMixin:
         self._compare_source_session = None
         pane.set_header(str(title or "Compare"), detail, show_apply=show_apply, show_open_tab=show_open_tab, thinking=thinking)
         pane.set_sync_checked(self._compare_sync_enabled)
+        self._sync_compare_left_header_text()
         was_active = self._compare_active
         self._compare_active = True
+        if hasattr(self, "compare_header_row"):
+            self.compare_header_row.show()
+            pane.header.show()
         pane.show()
         if not was_active:
             total = max(2, sum(self.compare_splitter.sizes()) or self.compare_splitter.width())
             half = total // 2
             self.compare_splitter.setSizes([total - half, half])
+        self._sync_compare_header_alignment()
         if self._compare_sync_enabled:
             self._sync_camera_left_to_right()
         self._sync_compare_button()
         self._reposition_canvas_overlays()
+        QTimer.singleShot(
+            0,
+            self,
+            lambda: None
+            if getattr(self, "_closing", False)
+            else (self._sync_compare_header_alignment(), self._reposition_canvas_overlays()),
+        )
         return True
 
     def close_compare(self) -> None:
@@ -184,6 +237,8 @@ class CompareControllerMixin:
                 pane.viewport.set_scene(None)
             pane.set_header("Compare")
             pane.hide()
+        if hasattr(self, "compare_header_row"):
+            self.compare_header_row.hide()
         splitter = getattr(self, "compare_splitter", None)
         if splitter is not None and was_active:
             total = max(1, sum(splitter.sizes()) or splitter.width())
@@ -191,6 +246,9 @@ class CompareControllerMixin:
         self._sync_compare_button()
         if was_active:
             self._reposition_canvas_overlays()
+            QTimer.singleShot(
+                0, self, lambda: None if getattr(self, "_closing", False) else self._reposition_canvas_overlays()
+            )
 
     def compare_with_tab(self, tab_index: int) -> bool:
         """Compare another open (already loaded) document tab against the active one."""
@@ -215,7 +273,7 @@ class CompareControllerMixin:
         ok = self.open_compare_scene(
             scene,
             title=f"Compare · {name}",
-            detail=self._compare_detail_for(frame, session.summary),
+            detail=self._compare_detail_for(frame, session.summary, title_name=name),
             mode="tab",
         )
         if ok:
@@ -304,9 +362,15 @@ class CompareControllerMixin:
         return scene
 
     @staticmethod
-    def _compare_detail_for(structure: Any, summary: str) -> str:
+    def _compare_detail_for(structure: Any, summary: str, *, title_name: str = "") -> str:
         if summary:
-            return str(summary)
+            raw = str(summary).strip()
+            parts = [seg.strip() for seg in re.split(r"\s*[|·]\s*", raw) if seg.strip()]
+            name_low = str(title_name or "").strip().lower()
+            if parts and name_low and (parts[0].lower() == name_low or Path(parts[0]).name.lower() == name_low):
+                parts = parts[1:]
+            if parts:
+                return " · ".join(parts)
         syms = list(structure.get("symbols", [])) if isinstance(structure, dict) else []
         if not syms:
             return ""
@@ -467,6 +531,7 @@ class CompareControllerMixin:
             return
         # Only re-baseline the left pane (new active document); keep the right pane's true center intact.
         self._compare_left_base_target = np.array(self._vp_scene.target, dtype=np.float64)
+        self._sync_compare_left_header_text()
         self._sync_camera_left_to_right()
 
     def _teardown_compare(self) -> None:

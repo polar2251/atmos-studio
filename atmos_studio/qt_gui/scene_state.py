@@ -94,7 +94,7 @@ class SceneState:
     toggling_inspector: bool = False
     last_inspector_width: int = 336
     ui_scale: float = 1.0
-    atom_popover_dismissed: bool = False
+    atom_popover_dismissed: bool = True
     show_atoms: bool = True
     show_examples_tab: bool = False
     examples_tab_idx: int = -1

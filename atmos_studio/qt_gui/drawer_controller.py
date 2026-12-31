@@ -21,7 +21,7 @@ from atmos_studio.core.document import (
     delimited_text,
     probe_annotation_spec,
 )
-from atmos_studio.qt_gui.data_drawer import ATOMS_TAB, FRAMES_TAB, PROBES_TAB, DataDrawer, DrawerTableView
+from atmos_studio.qt_gui.data_drawer import ATOMS_TAB, BAR_HEIGHT, FRAMES_TAB, PROBES_TAB, DataDrawer, DrawerTableView
 
 PROBE_ID_KEY = "probe_id"
 
@@ -122,7 +122,7 @@ class DataDrawerControllerMixin:
         else:
             if sizes[idx] > 40:
                 drawer.preferred_height = sizes[idx]
-            want = 30
+            want = drawer.collapsed_bar_height() if hasattr(drawer, "collapsed_bar_height") else BAR_HEIGHT
         others = [i for i in range(len(sizes)) if i != idx]
         main = others[0] if others else idx
         sizes[main] = max(0, sizes[main] + sizes[idx] - want)

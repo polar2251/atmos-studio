@@ -18,8 +18,8 @@ import os
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QFontMetrics
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -46,6 +46,111 @@ _STATE_LABELS = {
     "paused": "AI Paused",
     "review": "Review Pending",
 }
+
+
+class McpLiveToggleButton(QPushButton):
+    """Compact TopBar toggle badge (``● MCP``) that opens/closes :class:`McpLiveBar`."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("", parent)
+        self.setObjectName("McpLiveToggleBtn")
+        self.setCheckable(True)
+        self.setChecked(False)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._ui_scale = 1.0
+        self._state = "live"
+        self._hovered = False
+        self.setToolTip("Show / hide MCP Live steering bar (auto-opens on AI pause or approval)")
+        self._update_metrics()
+
+    @property
+    def mcp_state(self) -> str:
+        return self._state
+
+    def set_state(self, state: str) -> None:
+        norm = state if state in _STATE_DOT_COLORS else "live"
+        if norm != self._state:
+            self._state = norm
+            self.update()
+
+    def set_ui_scale(self, scale: float) -> None:
+        self._ui_scale = normalize_ui_scale(scale)
+        self._update_metrics()
+
+    def _update_metrics(self) -> None:
+        s = min(1.06, self._ui_scale)
+        h = max(26, round(30 * s))
+        f = QFont(self.font())
+        f.setPixelSize(max(10, round(11.5 * s)))
+        f.setWeight(QFont.Weight.DemiBold)
+        self.setFont(f)
+        tw = QFontMetrics(f).horizontalAdvance("MCP")
+        w = max(50, round(tw + 26 * s))
+        self.setFixedSize(w, h)
+        self.updateGeometry()
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        return QSize(self.width() or 56, self.height() or 30)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def enterEvent(self, event: Any) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event: Any) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        s = min(1.06, self._ui_scale)
+        r = QRectF(self.rect()).adjusted(0.75, 0.75, -0.75, -0.75)
+        rad = max(5.0, 7.0 * s)
+
+        if self._state == "review":
+            bg = QColor(PALETTE["accent_hover"] if self._hovered else PALETTE["accent"])
+            bd = QColor(PALETTE["accent_ring"])
+            fg = QColor("#F4F9F9")
+            dot = QColor("#F4F9F9")
+        elif self._state == "paused":
+            bg = QColor("#352C1B" if self._hovered else "#2A2418")
+            bd = QColor("#C8A858")
+            fg = QColor("#E8D59C")
+            dot = QColor("#C8A858")
+        elif self.isChecked():
+            bg = QColor("#22323D" if self._hovered else PALETTE["card"])
+            bd = QColor(PALETTE["accent_ring"] if self._hovered else PALETTE["border_accent"])
+            fg = QColor(PALETTE["text"])
+            dot = QColor(_STATE_DOT_COLORS["live"])
+        else:
+            bg = QColor(PALETTE["surface"] if self._hovered else PALETTE["card"])
+            bd = QColor(PALETTE["border_strong"] if self._hovered else PALETTE["border_subtle"])
+            fg = QColor(PALETTE["text"] if self._hovered else PALETTE["text_muted"])
+            dot = QColor(_STATE_DOT_COLORS["live"])
+
+        p.setPen(QPen(bd, 1.0))
+        p.setBrush(bg)
+        p.drawRoundedRect(r, rad, rad)
+
+        dot_r = max(2.6, 3.0 * s)
+        dot_x = r.left() + 9.0 * s
+        dot_y = r.center().y()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(dot)
+        p.drawEllipse(QPointF(dot_x, dot_y), dot_r, dot_r)
+
+        p.setFont(self.font())
+        p.setPen(fg)
+        txt_r = QRectF(dot_x + dot_r + 4.5 * s, r.top(), max(10.0, r.right() - (dot_x + dot_r + 7.5 * s)), r.height())
+        p.drawText(txt_r, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, "MCP")
 
 
 class McpLiveBar(QFrame):
@@ -247,12 +352,14 @@ class McpLiveControllerMixin:
     _mcp_pending_approval: dict[str, Any] | None = None
     _mcp_last_approval_req_id: str = ""
     _mcp_heartbeat_written: bool = False
+    _mcp_bar_user_pinned: bool = False
 
     def _init_mcp_live_state(self) -> None:
         self._mcp_paused = False
         self._mcp_pending_approval = None
         self._mcp_last_approval_req_id = ""
         self._mcp_heartbeat_written = False
+        self._mcp_bar_user_pinned = False
 
         self._mcp_heartbeat_timer = QTimer(self)
         self._mcp_heartbeat_timer.setInterval(_HEARTBEAT_INTERVAL_MS)
@@ -261,6 +368,33 @@ class McpLiveControllerMixin:
         self._mcp_approval_timer = QTimer(self)
         self._mcp_approval_timer.setInterval(_APPROVAL_POLL_MS)
         self._mcp_approval_timer.timeout.connect(self._poll_mcp_bridge)
+
+    def _sync_mcp_toggle_btn(self) -> None:
+        btn = getattr(self, "btn_mcp_live", None)
+        bar = getattr(self, "mcp_live_bar", None)
+        if btn is None:
+            return
+        state = "review" if self._mcp_pending_approval is not None else ("paused" if self._mcp_paused else "live")
+        if hasattr(btn, "set_state"):
+            btn.set_state(state)
+        vis = bool(bar is not None and not bar.isHidden())
+        btn.blockSignals(True)
+        btn.setChecked(vis)
+        btn.blockSignals(False)
+
+    def set_mcp_live_bar_visible(self, visible: bool | None = None, *, user_action: bool = False) -> bool:
+        """Show or hide the collapsible :class:`McpLiveBar` above the viewport."""
+        bar = getattr(self, "mcp_live_bar", None)
+        if bar is None:
+            return False
+        want = bar.isHidden() if visible is None else bool(visible)
+        if user_action:
+            self._mcp_bar_user_pinned = want
+        bar.setVisible(want)
+        self._sync_mcp_toggle_btn()
+        if hasattr(self, "_reposition_canvas_overlays"):
+            self._reposition_canvas_overlays()
+        return want
 
     def _start_mcp_live_timers(self) -> None:
         self._refresh_mcp_heartbeat()
@@ -309,6 +443,12 @@ class McpLiveControllerMixin:
         bar = getattr(self, "mcp_live_bar", None)
         if bar is not None:
             bar.set_paused_state(self._mcp_paused)
+        if self._mcp_paused:
+            self.set_mcp_live_bar_visible(True, user_action=False)
+        elif not self._mcp_bar_user_pinned and self._mcp_pending_approval is None:
+            self.set_mcp_live_bar_visible(False, user_action=False)
+        else:
+            self._sync_mcp_toggle_btn()
         note = bar.entry_mcp_note.text().strip() if bar is not None else ""
         try:
             from atmos_studio.core.spatial import read_bridge_control, write_bridge_control
@@ -328,6 +468,7 @@ class McpLiveControllerMixin:
         return self._mcp_paused
 
     def request_mcp_stop(self) -> None:
+        self.set_mcp_live_bar_visible(True, user_action=False)
         bar = getattr(self, "mcp_live_bar", None)
         note = bar.entry_mcp_note.text().strip() if bar is not None else ""
         try:
@@ -344,7 +485,7 @@ class McpLiveControllerMixin:
         except OSError as exc:
             _LOG.warning("MCP Live stop write failed: %s", exc)
         if self._mcp_pending_approval is not None:
-            self._clear_pending_mcp_approval_ui()
+            self._clear_pending_mcp_approval_ui(collapse=False)
         self._flash_status("Stop signal sent to MCP agent", 2800)
 
     def send_mcp_note(self, text: str | None = None) -> str:
@@ -401,6 +542,7 @@ class McpLiveControllerMixin:
         bar = getattr(self, "mcp_live_bar", None)
         if bar is not None:
             bar.set_pending_approval(summary)
+        self.set_mcp_live_bar_visible(True, user_action=False)
         after_raw = str(req.get("after_path") or "").strip()
         after_p = Path(after_raw) if after_raw else None
         if (
@@ -426,18 +568,22 @@ class McpLiveControllerMixin:
                     title="MCP Proposed Edit",
                     detail=summary,
                     mode="mcp",
-                    show_apply=True,
+                    show_apply=False,
                     show_open_tab=False,
                 )
         self._flash_status(f"MCP edit awaiting approval: {summary}", 4000)
 
-    def _clear_pending_mcp_approval_ui(self) -> None:
+    def _clear_pending_mcp_approval_ui(self, *, collapse: bool = True) -> None:
         self._mcp_pending_approval = None
         bar = getattr(self, "mcp_live_bar", None)
         if bar is not None:
             bar.set_pending_approval(None)
         if getattr(self, "_compare_active", False) and getattr(self, "_compare_mode", "") == "mcp":
             self.close_compare()
+        if collapse and not self._mcp_bar_user_pinned and not self._mcp_paused:
+            self.set_mcp_live_bar_visible(False, user_action=False)
+        else:
+            self._sync_mcp_toggle_btn()
 
     def _resolve_pending_mcp_edit(self, *, approved: bool) -> bool:
         req = self._mcp_pending_approval

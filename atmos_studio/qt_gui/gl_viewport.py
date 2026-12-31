@@ -2318,6 +2318,8 @@ class _ViewportOverlay(QWidget):
                 vp._ann_hit_rects = []
                 vp._legend_hit_rect = None
                 vp._colorbar_hit_rect = None
+                vp._axes_hit_rect = None
+                vp._scale_bar_hit_rect = None
                 self._paint_edit_layer(painter, vp, cw, ch, sc)
             return
 
@@ -2326,6 +2328,8 @@ class _ViewportOverlay(QWidget):
             vp._ann_hit_rects = []
             vp._legend_hit_rect = None
             vp._colorbar_hit_rect = None
+            vp._axes_hit_rect = None
+            vp._scale_bar_hit_rect = None
         if rect is not None:
             fx0, fy0, fw, fh = rect
             cx0 = fx0 + fw * 0.5
@@ -2421,7 +2425,9 @@ class _ViewportOverlay(QWidget):
             hud_bounds = (0.0, 0.0, float(cw), float(ch)) if export_full_frame else vp._hud_bounds()
             if scene.show_axes:
                 hx0, hy0, hw, hh = hud_bounds
-                self._paint_axes_gizmo(painter, scene, hx0, hy0, hw, hh, hud_dark_bg, sc)
+                a_rect = self._paint_axes_gizmo(painter, scene, hx0, hy0, hw, hh, hud_dark_bg, sc)
+                if not for_export:
+                    vp._axes_hit_rect = a_rect
 
             if getattr(scene, "show_legend", False):
                 hx0, hy0, hw, hh = hud_bounds
@@ -2455,7 +2461,7 @@ class _ViewportOverlay(QWidget):
                     vp._colorbar_hit_rect = cb_rect
 
             if scene.show_scale_bar:
-                self._paint_scale_bar(
+                sb_rect = self._paint_scale_bar(
                     painter,
                     scene,
                     fx0,
@@ -2471,6 +2477,8 @@ class _ViewportOverlay(QWidget):
                     res_h=eff_res_h,
                     export_full_frame=export_full_frame,
                 )
+                if not for_export:
+                    vp._scale_bar_hit_rect = sb_rect
 
             if include_active_pixmap and not for_export and vp._hovered_atom_idx is not None and not vp._interacting and not vp._dragging and scene.show_atoms:
                 self._paint_hover_highlight_and_chip(painter, scene, fx0, fy0, fw, fh, cw, ch, hud_dark_bg, sc)
@@ -2486,6 +2494,17 @@ class _ViewportOverlay(QWidget):
 
         if not for_export and vp.box_select_rect is not None:
             self._paint_box_select(painter, vp.box_select_rect)
+
+        if not for_export:
+            def _rsig(r: QRectF | None) -> tuple[int, int, int, int] | None:
+                if r is None or r.isNull():
+                    return None
+                return (round(r.x() / 2.0), round(r.y() / 2.0), round(r.width() / 2.0), round(r.height() / 2.0))
+
+            cur_sig = (_rsig(vp._axes_hit_rect), _rsig(vp._scale_bar_hit_rect))
+            if cur_sig != getattr(vp, "_last_hud_bounds_sig", None):
+                vp._last_hud_bounds_sig = cur_sig
+                QTimer.singleShot(0, vp, vp.hud_bounds_changed.emit)
 
     def _paint_edit_layer(self, painter: QPainter, vp: AtomicGLViewport, cw: int, ch: int, sc: float) -> None:
         """Editing chrome: 1px seafoam frame, fixed-atom markers, and the Move gizmo with its Δ readout."""
@@ -3039,7 +3058,7 @@ class _ViewportOverlay(QWidget):
         fh: float,
         dark_bg: bool,
         sc: float = 1.0,
-    ) -> None:
+    ) -> QRectF:
         arm_len = max(24.0 * sc, min(36.0 * sc, min(fw, fh) * 0.072 * sc))
         margin_r = arm_len * 1.45
         cx = max(fx0 + margin_r, min(fx0 + fw - margin_r, fx0 + scene.axes_pos[0] * fw))
@@ -3123,6 +3142,7 @@ class _ViewportOverlay(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(210, 222, 232, 220) if dark_bg else QColor(17, 24, 39, 235))
         painter.drawEllipse(QPointF(cx, cy), 2.2 * sc, 2.2 * sc)
+        return QRectF(cx - margin_r, cy - margin_r, margin_r * 2.0, margin_r * 2.0)
 
     def _paint_scale_bar(
         self,
@@ -3141,7 +3161,7 @@ class _ViewportOverlay(QWidget):
         res_w: int | None = None,
         res_h: int | None = None,
         export_full_frame: bool = False,
-    ) -> None:
+    ) -> QRectF:
         vp = self._vp
         rw = int(res_w if res_w is not None else (vp.res_w if vp is not None else max(1, int(round(fw)))))
         rh = int(res_h if res_h is not None else (vp.res_h if vp is not None else max(1, int(round(fh)))))
@@ -3214,6 +3234,11 @@ class _ViewportOverlay(QWidget):
             Qt.AlignmentFlag.AlignCenter,
             label,
         )
+        sb_left = min(lx0, cx_bar - span_w * 0.5) - (10.0 * sc if not dark_bg else 4.0 * sc)
+        sb_right = max(lx1, cx_bar + span_w * 0.5) + (10.0 * sc if not dark_bg else 4.0 * sc)
+        sb_top = ly - fm.height() - (13.0 * sc if not dark_bg else 8.0 * sc)
+        sb_bottom = ly + (8.0 * sc if not dark_bg else 4.0 * sc)
+        return QRectF(sb_left, sb_top, max(1.0, sb_right - sb_left), max(1.0, sb_bottom - sb_top))
 
     def _paint_measurement_callout(
         self,
@@ -3564,6 +3589,7 @@ class AtomicGLViewport(QOpenGLWidget):
     build_clicked = Signal(int, float, float)
     build_double_clicked = Signal(int)
     measurement_hud_clicked = Signal(str)
+    hud_bounds_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None, emblem_mode: bool = False) -> None:
         super().__init__(parent)
@@ -3610,6 +3636,9 @@ class AtomicGLViewport(QOpenGLWidget):
         self._preview_has_baked_overlays: bool = False
         self._fallback_pixmap: QPixmap | None = None
         self._legend_hit_rect: QRectF | None = None
+        self._axes_hit_rect: QRectF | None = None
+        self._scale_bar_hit_rect: QRectF | None = None
+        self._last_hud_bounds_sig: Any = None
         self._drag_legend_offset: tuple[float, float] = (0.0, 0.0)
         # Painted color_by colorbar card (drag hit area) and the grab offset inside it
         self._colorbar_hit_rect: QRectF | None = None
@@ -4369,6 +4398,8 @@ class AtomicGLViewport(QOpenGLWidget):
 
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
+        self._axes_hit_rect = None
+        self._scale_bar_hit_rect = None
         self._overlay.setGeometry(self.rect())
         if self._use_software_fallback():
             self._refresh_fallback_pixmap()

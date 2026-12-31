@@ -2268,9 +2268,9 @@ class SceneControllerMixin:
             self.slider_frame.setValue(self._trajectory_index)
             self.slider_frame.blockSignals(False)
             self.lbl_frame.setText(f"Frame {self._trajectory_index + 1}/{len(frames)}")
-            self.traj_bar.show()
+            self._set_traj_bar_visible(True)
         else:
-            self.traj_bar.hide()
+            self._set_traj_bar_visible(False)
         if hasattr(self, "_refresh_drawer_frames"):
             self._refresh_drawer_frames()
 
@@ -3037,6 +3037,10 @@ class SceneControllerMixin:
         if self._vp_scene is not None:
             self._vp_scene.show_axes = bool(self.chk_show_axes.isChecked())
             self._vp_scene.show_scale_bar = bool(self.chk_scale_bar.isChecked())
+            if not self._vp_scene.show_axes:
+                self.viewport._axes_hit_rect = None
+            if not self._vp_scene.show_scale_bar:
+                self.viewport._scale_bar_hit_rect = None
             self._vp_scene.show_labels = bool(self.chk_labels.isChecked())
             if hasattr(self, "chk_show_legend"):
                 self._vp_scene.show_legend = bool(self.chk_show_legend.isChecked())
@@ -3044,6 +3048,8 @@ class SceneControllerMixin:
                 self._vp_scene.depth_fog = bool(self.chk_depth_fog.isChecked())
             self.viewport._overlay.update()
             self.viewport.update()
+            if hasattr(self, "_reposition_canvas_overlays"):
+                self._reposition_canvas_overlays()
             self._record_history_snapshot()
 
     def _on_annotation_moved(self) -> None:
@@ -4812,6 +4818,8 @@ class SceneControllerMixin:
 
     def _on_axes_moved(self) -> None:
         self._recomposite_highres_overlay("axes")
+        if hasattr(self, "_reposition_canvas_overlays"):
+            self._reposition_canvas_overlays()
 
     def _on_gl_camera_settled(self) -> None:
         self._use_interactive_cam = True
@@ -4854,7 +4862,6 @@ class SceneControllerMixin:
         if isinstance(mode, bool):
             mode = "add" if mode else "replace"
         idx = int(idx)
-        self._atom_popover_dismissed = False
         if mode == "toggle":
             if idx in self._selected_atoms:
                 self._selected_atoms.discard(idx)
@@ -4889,7 +4896,6 @@ class SceneControllerMixin:
         frag = self._vp_scene.bonded_fragment(int(idx), visible_only=True)
         if not frag:
             return
-        self._atom_popover_dismissed = False
         self._selected_atoms = set(frag)
         self._selection_order = [int(idx)] + sorted(frag - {int(idx)})
         self._sync_selection_and_alphas(trigger_blender=True)
@@ -4906,7 +4912,6 @@ class SceneControllerMixin:
         new = [int(i) for i in indices if int(i) not in self._selected_atoms]
         if not new:
             return
-        self._atom_popover_dismissed = False
         self._selected_atoms |= set(new)
         self._selection_order = [i for i in self._selection_order if i in self._selected_atoms] + new
         self._sync_selection_and_alphas(trigger_blender=True)
@@ -4935,6 +4940,22 @@ class SceneControllerMixin:
             self._sync_camera_left_to_right()
         self._record_history_snapshot()
         self._request_blender_preview()
+
+    def open_atom_popover(self) -> bool:
+        """Explicitly open the floating Atom Quick Style popover for the active selection."""
+        if not self._selected_atoms or self._vp_scene is None:
+            return False
+        self._atom_popover_dismissed = False
+        self._reposition_atom_popover()
+        pop = getattr(self, "atom_popover", None)
+        return bool(pop is not None and not pop.isHidden())
+
+    def toggle_atom_popover(self) -> bool:
+        pop = getattr(self, "atom_popover", None)
+        if pop is not None and not pop.isHidden():
+            self._dismiss_atom_popover()
+            return False
+        return self.open_atom_popover()
 
     def _dismiss_atom_popover(self) -> None:
         self._atom_popover_dismissed = True
@@ -5285,10 +5306,19 @@ class SceneControllerMixin:
                     self._sync_selection_and_alphas(trigger_blender=False)
                 self._on_pin_caption()
 
+            def _style_picked() -> None:
+                if picked not in self._selected_atoms:
+                    self._selected_atoms = {picked}
+                    self._selection_order = [picked]
+                    self._sync_selection_and_alphas(trigger_blender=False)
+                self.open_atom_popover()
+
+            menu.addAction(f"Quick Style {lbl} (Color / Glow)...", _style_picked)
             menu.addAction(f"Add Caption to {lbl}...", _caption_picked)
             if len(self._selected_atoms) > 1 and picked in self._selected_atoms:
                 menu.addAction(f"Add Caption to Selected ({len(self._selected_atoms)})...", lambda: self._on_pin_caption())
         elif self._selected_atoms:
+            menu.addAction("Quick Style Selected (Color / Glow)...", self.open_atom_popover)
             menu.addAction(f"Add Caption to Selected ({len(self._selected_atoms)})...", lambda: self._on_pin_caption())
         if 2 <= len(self._selection_order) <= 4:
             menu.addAction("Pin Measure", self._on_pin_measure)
@@ -5469,7 +5499,7 @@ class SceneControllerMixin:
     def _clear_selection(self) -> None:
         self._selected_atoms.clear()
         self._selection_order.clear()
-        self._atom_popover_dismissed = False
+        self._atom_popover_dismissed = True
         if hasattr(self, "atom_popover"):
             self.atom_popover.hide()
         self._sync_selection_and_alphas(trigger_blender=True)

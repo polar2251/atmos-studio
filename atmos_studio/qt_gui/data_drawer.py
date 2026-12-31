@@ -58,7 +58,7 @@ _TOOLTIP_ROLE = int(Qt.ItemDataRole.ToolTipRole)
 _ALIGN_LEFT = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 _ALIGN_RIGHT = int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-BAR_HEIGHT = 30
+BAR_HEIGHT = 32
 DEFAULT_EXPANDED_HEIGHT = 220
 MIN_EXPANDED_HEIGHT = 120
 ROW_HEIGHT = 25
@@ -820,6 +820,9 @@ class DataDrawer(QFrame):
         self._filter_text = ""
         self._filter_error = ""
         self._frame_count = 1
+        self._bar_height = BAR_HEIGHT
+        self._traj_slot_widget: QWidget | None = None
+        self._traj_optional_widget: QWidget | None = None
         self.preferred_height = DEFAULT_EXPANDED_HEIGHT
 
         self._refresh_timer = QTimer(self)
@@ -864,6 +867,7 @@ class DataDrawer(QFrame):
         self._applied_selection = ()
         self._filter_text = ""
         self._filter_error = ""
+        self._frame_count = 1
         if hasattr(self, "filter_edit"):
             prev = self.filter_edit.blockSignals(True)
             self.filter_edit.setText("")
@@ -881,10 +885,12 @@ class DataDrawer(QFrame):
     def _build_bar(self) -> QWidget:
         bar = QFrame()
         bar.setObjectName("DataDrawerBar")
-        bar.setFixedHeight(BAR_HEIGHT)
+        bar.setFixedHeight(self._bar_height)
         lay = QHBoxLayout(bar)
-        lay.setContentsMargins(6, 0, 8, 0)
-        lay.setSpacing(4)
+        lay.setContentsMargins(4, 0, 6, 0)
+        lay.setSpacing(3)
+        self._bar = bar
+        self._bar_layout = lay
         self.btn_chevron = QToolButton()
         self.btn_chevron.setObjectName("DrawerChevron")
         self.btn_chevron.setAutoRaise(True)
@@ -907,18 +913,108 @@ class DataDrawer(QFrame):
             self._pill_group.addButton(pill)
             pill.clicked.connect(lambda _c=False, t=tab: self._on_pill_clicked(t))
         self.pill_atoms.setChecked(True)
+        self._frames_sep: QLabel | None = None
         for i, tab in enumerate(_DRAWER_TABS):
             if i > 0:
                 sep = QLabel("·")
                 sep.setObjectName("DrawerHint")
                 lay.addWidget(sep)
+                if tab == FRAMES_TAB:
+                    self._frames_sep = sep
             lay.addWidget(self._tab_pills[tab])
-        lay.addStretch(1)
+        self._traj_sep = QFrame(bar)
+        self._traj_sep.setFixedSize(1, 16)
+        self._traj_sep.setStyleSheet("background: rgba(255, 255, 255, 0.12); border: none;")
+        self._traj_sep.hide()
+        lay.addWidget(self._traj_sep)
+        self._bar_stretch = QWidget(bar)
+        self._bar_stretch.setStyleSheet("background: transparent;")
+        self._bar_stretch.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        lay.addWidget(self._bar_stretch, 1)
         self.lbl_hint = QLabel("Ctrl+J")
         self.lbl_hint.setObjectName("DrawerHint")
         self.lbl_hint.setToolTip("Toggle the data drawer")
         lay.addWidget(self.lbl_hint)
         return bar
+
+    def collapsed_bar_height(self) -> int:
+        return int(self._bar_height)
+
+    def set_ui_scale(self, scale: float) -> None:
+        from atmos_studio.qt_gui.theme import normalize_ui_scale
+
+        s = normalize_ui_scale(scale)
+        self._bar_height = BAR_HEIGHT if abs(s - 1.0) < 0.02 else max(BAR_HEIGHT, round(34 * s))
+        if hasattr(self, "_bar") and self._bar is not None:
+            self._bar.setFixedHeight(self._bar_height)
+        self._apply_expanded_geometry()
+        self._sync_inline_traj_density()
+
+    def set_inline_traj_widget(self, widget: QWidget, *, optional_widget: QWidget | None = None) -> None:
+        """Mount trajectory playback controls inline on the right half of the drawer bar."""
+        if self._traj_slot_widget is widget:
+            self._traj_optional_widget = optional_widget
+            self._sync_inline_traj_density()
+            return
+        if self._traj_slot_widget is not None:
+            self._bar_layout.removeWidget(self._traj_slot_widget)
+        self._traj_slot_widget = widget
+        self._traj_optional_widget = optional_widget
+        widget.setParent(self._bar)
+        idx = self._bar_layout.indexOf(self._bar_stretch)
+        self._bar_layout.insertWidget(max(0, idx), widget, 1)
+        self.set_inline_traj_visible(not widget.isHidden())
+
+    def set_inline_traj_visible(self, visible: bool) -> None:
+        vis = bool(visible)
+        if self._traj_slot_widget is not None:
+            self._traj_slot_widget.setVisible(vis)
+        self._traj_sep.setVisible(vis)
+        self._bar_stretch.setVisible(not vis)
+        self.lbl_hint.setVisible(not vis)
+        self._sync_inline_traj_density()
+
+    def _sync_inline_traj_density(self) -> None:
+        """Hide optional inline bond-mode combo when narrow widths would cramp the trajectory slider."""
+        traj = self._traj_slot_widget
+        opt = self._traj_optional_widget
+        if traj is None or opt is None or traj.isHidden():
+            return
+        bar_w = int(self._bar.width()) if hasattr(self, "_bar") and self._bar is not None else int(self.width())
+        if bar_w <= 0:
+            return
+        left_w = 18 + int(self.btn_chevron.sizeHint().width())
+        for tab in _DRAWER_TABS:
+            pill = self._tab_pills[tab]
+            if not pill.isHidden():
+                left_w += int(pill.sizeHint().width()) + 14
+        traj_lay = traj.layout()
+        fixed_with_opt = 0
+        if traj_lay is not None:
+            m = traj_lay.contentsMargins()
+            sp = max(0, traj_lay.spacing())
+            fixed_with_opt += m.left() + m.right()
+            n_items = 0
+            for i in range(traj_lay.count()):
+                w_it = traj_lay.itemAt(i).widget()
+                if w_it is None:
+                    continue
+                if w_it is opt:
+                    fixed_with_opt += int(opt.sizeHint().width())
+                    n_items += 1
+                elif not w_it.isHidden():
+                    if traj_lay.stretch(i) == 0:
+                        fixed_with_opt += int(w_it.sizeHint().width())
+                    n_items += 1
+            fixed_with_opt += sp * max(0, n_items - 1)
+        avail_slider_with_opt = bar_w - left_w - fixed_with_opt
+        want_opt = avail_slider_with_opt >= 96
+        if opt.isHidden() == want_opt:
+            opt.setVisible(want_opt)
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._sync_inline_traj_density()
 
     def _build_atoms_page(self) -> QWidget:
         page = QWidget()
@@ -1096,12 +1192,13 @@ class DataDrawer(QFrame):
 
     def _apply_expanded_geometry(self) -> None:
         self.body.setVisible(self._expanded)
+        bh = int(self._bar_height)
         if self._expanded:
             self.setMinimumHeight(MIN_EXPANDED_HEIGHT)
             self.setMaximumHeight(_QT_MAX_HEIGHT)
         else:
-            self.setMinimumHeight(BAR_HEIGHT)
-            self.setMaximumHeight(BAR_HEIGHT)
+            self.setMinimumHeight(bh)
+            self.setMaximumHeight(bh)
         self.btn_chevron.setArrowType(Qt.ArrowType.DownArrow if self._expanded else Qt.ArrowType.UpArrow)
         self.btn_chevron.setToolTip("Collapse data drawer (Ctrl+J)" if self._expanded else "Expand data drawer (Ctrl+J)")
         self.setProperty("expanded", "true" if self._expanded else "false")
@@ -1177,6 +1274,13 @@ class DataDrawer(QFrame):
         self.pill_probes.setText(f"Probes ({len(self._doc.probes)})")
         n_fr = max(int(getattr(self._doc, "n_frames", 1) or 1), int(self._frame_count))
         self.pill_frames.setText(f"Frames ({n_fr})")
+        has_multi = n_fr > 1
+        self.pill_frames.setVisible(has_multi)
+        if getattr(self, "_frames_sep", None) is not None:
+            self._frames_sep.setVisible(has_multi)
+        if not has_multi and self._tab == FRAMES_TAB:
+            self.set_tab(ATOMS_TAB)
+        self._sync_inline_traj_density()
 
     def _sync_coord_buttons(self) -> None:
         self.btn_frac.setEnabled(self.atoms_model.has_fractional)

@@ -10,7 +10,6 @@ import re
 import tempfile
 import time
 import unittest
-from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -271,10 +270,12 @@ class TestCarbonCouncilS4UX(unittest.TestCase):
         ):
             self.assertFalse(ctrl.isEnabled(), f"{ctrl.objectName() or type(ctrl).__name__} should be disabled on Welcome")
 
-        # MCP-first Welcome action button is present and enabled
+        # Single Copy MCP button on Welcome sidebar + collapsed MCP Live toggle in TopBar (zero triple duplication)
         ww = win.welcome_widget
-        self.assertTrue(hasattr(ww, "btn_welcome_mcp"))
-        self.assertTrue(ww.btn_welcome_mcp.isEnabled())
+        self.assertFalse(hasattr(ww, "btn_welcome_mcp"))
+        self.assertTrue(win.btn_copy_mcp_config.isEnabled())
+        self.assertTrue(win.btn_mcp_live.isEnabled())
+        self.assertTrue(win.mcp_live_bar.isHidden())
 
         # Loading a structure re-enables scene-dependent controls
         self._load(win)
