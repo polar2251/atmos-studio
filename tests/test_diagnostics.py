@@ -90,6 +90,98 @@ class TestPhysicsDiagnostics(unittest.TestCase):
         self.assertAlmostEqual(vac["value"], 6.5, delta=0.2)
         self.assertEqual(vac["axis"], "c")
 
+    def test_thick_slab_low_vacuum_fraction_detects_vacuum_thin(self) -> None:
+        """Thick slab (~30 A) with 8 A vacuum (gap_frac ~ 0.21 < 0.25) must NOT misclassify as bulk."""
+        # 14 Pt layers spaced 2.30 A apart -> slab thickness 29.9 A; total c = 37.9 A -> gap = 8.0 A (gap_frac=0.211)
+        syms: list[str] = []
+        pos: list[list[float]] = []
+        for layer in range(14):
+            z = 1.0 + layer * 2.30
+            shift = 0.0 if (layer % 2 == 0) else 1.40
+            for ix in range(2):
+                for iy in range(2):
+                    syms.append("Pt")
+                    pos.append([ix * 2.80 + shift, iy * 2.80 + shift, z])
+        neutral_thin = {
+            "symbols": syms,
+            "positions": pos,
+            "cell": [[5.60, 0.0, 0.0], [0.0, 5.60, 0.0], [0.0, 0.0, 29.9 + 8.0]],
+            "pbc": [True, True, True],
+            "has_cell": True,
+        }
+        rep_thin = diagnose_structure(neutral_thin)
+        self.assertEqual(rep_thin["system_class"], "slab")
+        self.assertEqual(rep_thin["status"], "warn")
+        vac = next(it for it in rep_thin["issues"] if it["code"] == "VACUUM_THIN")
+        self.assertAlmostEqual(vac["value"], 8.0, delta=0.1)
+        self.assertEqual(vac["axis"], "c")
+
+        # Same thick slab with 12 A vacuum is classified as clean slab
+        neutral_ok = dict(neutral_thin)
+        neutral_ok["cell"] = [[5.60, 0.0, 0.0], [0.0, 5.60, 0.0], [0.0, 0.0, 29.9 + 12.0]]
+        rep_ok = diagnose_structure(neutral_ok)
+        self.assertEqual(rep_ok["system_class"], "slab")
+        self.assertEqual(rep_ok["status"], "ok")
+        self.assertEqual(rep_ok["issues"], [])
+
+        # Boundary check around _VACUUM_ABS_GAP_A (5.5 A): 5.4 A stays bulk, 5.50 A and 5.6 A warn
+        neutral_below = dict(neutral_thin)
+        neutral_below["cell"] = [[5.60, 0.0, 0.0], [0.0, 5.60, 0.0], [0.0, 0.0, 29.9 + 5.4]]
+        rep_below = diagnose_structure(neutral_below)
+        self.assertEqual(rep_below["system_class"], "bulk_crystal")
+        self.assertEqual(rep_below["status"], "ok")
+        self.assertEqual(rep_below["issues"], [])
+
+        for boundary_gap in (5.50, 5.60):
+            neutral_at = dict(neutral_thin)
+            neutral_at["cell"] = [[5.60, 0.0, 0.0], [0.0, 5.60, 0.0], [0.0, 0.0, 29.9 + boundary_gap]]
+            rep_at = diagnose_structure(neutral_at)
+            self.assertEqual(rep_at["system_class"], "slab", f"gap={boundary_gap}")
+            self.assertIn("VACUUM_THIN", [it["code"] for it in rep_at["issues"]], f"gap={boundary_gap}")
+
+        # Layered vdW bulk (3.35 A interlayer spacing like graphite) remains bulk with 0 false positives
+        vdw_syms: list[str] = []
+        vdw_pos: list[list[float]] = []
+        for iz in range(2):
+            z = iz * 3.35
+            for ix in range(2):
+                for iy in range(2):
+                    vdw_syms.append("C")
+                    vdw_pos.append([ix * 1.42 + 0.2, iy * 1.42 + 0.2, z])
+        neutral_vdw = {
+            "symbols": vdw_syms,
+            "positions": vdw_pos,
+            "cell": [[4.26, 0.0, 0.0], [0.0, 4.26, 0.0], [0.0, 0.0, 6.70]],
+            "pbc": [True, True, True],
+            "has_cell": True,
+        }
+        rep_vdw = diagnose_structure(neutral_vdw)
+        self.assertEqual(rep_vdw["system_class"], "bulk_crystal")
+        self.assertEqual(rep_vdw["status"], "ok")
+        self.assertEqual(rep_vdw["issues"], [])
+
+        # Uniform periodic expanded layered crystal (4 identical 5.6 A galleries, c=30.4 A) must stay bulk
+        exp_syms: list[str] = []
+        exp_pos: list[list[float]] = []
+        for blk in range(4):
+            z0 = blk * 7.6
+            for dz in (0.0, 2.0):
+                for ix in range(2):
+                    for iy in range(2):
+                        exp_syms.append("Pt")
+                        exp_pos.append([ix * 2.80, iy * 2.80, z0 + dz])
+        neutral_expanded = {
+            "symbols": exp_syms,
+            "positions": exp_pos,
+            "cell": [[5.60, 0.0, 0.0], [0.0, 5.60, 0.0], [0.0, 0.0, 30.4]],
+            "pbc": [True, True, True],
+            "has_cell": True,
+        }
+        rep_exp = diagnose_structure(neutral_expanded)
+        self.assertEqual(rep_exp["system_class"], "bulk_crystal")
+        self.assertEqual(rep_exp["status"], "ok")
+        self.assertEqual(rep_exp["issues"], [])
+
     def test_floating_atom_detection(self) -> None:
         neutral = _load_neutral(EXAMPLES_DIR / "co_on_pt111.vasp")
         pos = np.asarray(neutral["positions"], dtype=np.float64)

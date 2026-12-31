@@ -50,7 +50,7 @@ from atmos_studio.core.patch import (
     atomic_write_json,
     format_fuzzy_hint,
 )
-from atmos_studio.core.profile import load_research_profile, summarize_learned_preferences
+from atmos_studio.core.profile import effective_gui_mode, load_research_profile, summarize_learned_preferences
 from atmos_studio.core.schema import SCHEMA_VERSION, SchemaValidationError, validate_file
 from atmos_studio.core.semantic_query import analyze_structure_semantics, query_atoms
 
@@ -61,86 +61,100 @@ _LOG = logging.getLogger(__name__)
 MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "atmos_look",
-        "description": "2x2 sheet + PBC JSON.",
+        "description": (
+            "Render a fast headless 2x2 contact sheet (Top, Side, Iso, Focus) without Blender "
+            "and run heuristic PBC preflight checks (CLASH, VACUUM_THIN, WRAP_SPLIT, FLOATING_ATOM, "
+            "ADSORBATE_BURIED, FORCE_SPIKE). Optionally save .style.json / .view.json."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string"},
-                "out": {"type": "string"},
-                "auto": {"type": "boolean", "default": True},
-                "check": {"type": "boolean", "default": True},
+                "path": {"type": "string", "description": "Structure file (CIF, POSCAR/VASP, XYZ/EXTXYZ, LAMMPS, CUBE, CHGCAR) or .atmos.json."},
+                "out": {"type": "string", "description": "Optional output PNG path (defaults to temporary PNG returned inline)."},
+                "auto": {"type": "boolean", "default": True, "description": "Auto-select domain-appropriate bonds/polyhedra/backdrop style."},
+                "check": {"type": "boolean", "default": True, "description": "Run heuristic PBC preflight diagnostics."},
                 "layout": {"type": "string", "enum": ["2x2", "single"], "default": "2x2"},
                 "size": {"type": "integer", "default": 768, "minimum": 256, "maximum": 2048},
-                "view": {"type": "string", "default": "iso"},
-                "focus": {"type": "array", "items": {"type": "integer"}},
-                "dimers": {"type": "string"},
-                "save_style": {"type": "string"},
-                "save_view": {"type": "string"},
-                "sync_gui": {"type": "boolean", "default": False},
+                "view": {"type": "string", "default": "iso", "description": "Camera preset (iso, top, side, a, b, c) or .view.json path."},
+                "focus": {"type": "array", "items": {"type": "integer"}, "description": "0-based atom indices for the zoomed Focus panel."},
+                "dimers": {"type": "string", "description": "Homonuclear dimer spec ELEMENT[:CUTOFF[:auto|1|2|3]] (e.g. 'O:1.65:auto')."},
+                "save_style": {"type": "string", "description": "Write resolved v1.0 .style.json to this path."},
+                "save_view": {"type": "string", "description": "Write resolved v1.0 .view.json to this path."},
+                "sync_gui": {"type": "boolean", "default": False, "description": "Notify an already-open GUI window via live_sync.json (never auto-launches GUI)."},
             },
             "required": ["path"],
         },
     },
     {
         "name": "atmos_inspect",
-        "description": "Formula/cell/PBC/query/profile JSON.",
+        "description": (
+            "Inspect chemical formula, lattice cell, PBC flags, available vectors/volumetric grids, "
+            "heuristic preflight diagnostics, semantic CN/defect/dimer queries, and optional Research Profile."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string"},
-                "check": {"type": "boolean", "default": True},
-                "replicate": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
-                "boundary": {"type": "array", "items": {"type": "number"}, "minItems": 6, "maxItems": 6},
-                "index": {"type": "integer", "default": -1},
-                "include_selection": {"type": "boolean", "default": False},
-                "include_semantics": {"type": "boolean", "default": False},
-                "include_profile": {"type": "boolean", "default": False},
-                "query": {"type": "string"},
+                "path": {"type": "string", "description": "Structure file or .atmos.json project path."},
+                "check": {"type": "boolean", "default": True, "description": "Include heuristic PBC preflight diagnostics."},
+                "replicate": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Supercell repeat [nx, ny, nz]."},
+                "boundary": {"type": "array", "items": {"type": "number"}, "minItems": 6, "maxItems": 6, "description": "Fractional crop [xmin, xmax, ymin, ymax, zmin, zmax]."},
+                "index": {"type": "integer", "default": -1, "description": "Trajectory frame index (-1 for last frame)."},
+                "include_selection": {"type": "boolean", "default": False, "description": "Read active GUI @sel atom selection from bridge.v2 if matching."},
+                "include_semantics": {"type": "boolean", "default": False, "description": "Include coordination-number, surface-site, and defect semantics."},
+                "include_profile": {"type": "boolean", "default": False, "description": "Include user Research Profile and preferred gui_mode."},
+                "query": {"type": "string", "description": "Semantic filter (e.g. 'elem=Mn & cn<6', 'dimer(O,1.65)', 'z>10')."},
             },
             "required": ["path"],
         },
     },
     {
         "name": "atmos_patch",
-        "description": "Patch style/view/project.",
+        "description": (
+            "Apply one or more 1-line declarative patch expressions to .style.json, .view.json, or .atmos.json "
+            "(e.g. 'bonds.radius=0.14; polyhedra.enabled=true; atom[Pt].color=#475569; @sel.glow=true') with strict v1.0 schema validation."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "patches": {
+                    "description": "Semicolon-separated patch string or array of patch expressions.",
                     "oneOf": [
                         {"type": "string"},
                         {"type": "array", "items": {"type": "string"}, "minItems": 1},
-                    ]
+                    ],
                 },
-                "style_path": {"type": "string"},
-                "view_path": {"type": "string"},
-                "out_style": {"type": "string"},
-                "out_view": {"type": "string"},
-                "input_path": {"type": "string"},
-                "selection": {"type": "array", "items": {"type": "integer"}},
-                "strict": {"type": "boolean", "default": False},
-                "sync_gui": {"type": "boolean", "default": False},
+                "style_path": {"type": "string", "description": "Target .style.json or .atmos.json path."},
+                "view_path": {"type": "string", "description": "Target .view.json path."},
+                "out_style": {"type": "string", "description": "Optional output path for patched style/project JSON."},
+                "out_view": {"type": "string", "description": "Optional output path for patched view JSON."},
+                "input_path": {"type": "string", "description": "Associated structure file (used for @sel resolution and sync_gui)."},
+                "selection": {"type": "array", "items": {"type": "integer"}, "description": "Explicit 0-based atom indices for @sel patches."},
+                "strict": {"type": "boolean", "default": False, "description": "Fail on .atmos.json source/style SHA-256 mismatch."},
+                "sync_gui": {"type": "boolean", "default": False, "description": "Push live update to an already-open GUI window."},
             },
             "required": ["patches"],
         },
     },
     {
         "name": "atmos_compose",
-        "description": "Multi-panel/top+side figure.",
+        "description": (
+            "Compose publication multi-panel or Top+Side figures (PNG/PDF) with locked camera and framing "
+            "using fast Pillow or the shared warm Blender Cycles service."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "source": {"type": "string"},
-                "out": {"type": "string"},
+                "source": {"type": "string", "description": "Structure file, trajectory, directory, or glob pattern."},
+                "out": {"type": "string", "description": "Output PNG or PDF figure path."},
                 "n_panels": {"type": "integer", "default": 4, "minimum": 1, "maximum": 12},
-                "grid": {"type": "string", "default": "auto"},
+                "grid": {"type": "string", "default": "auto", "description": "Panel grid (e.g. 'auto', '2x2', '1x4', '1x2')."},
                 "view": {"type": "string", "default": "iso"},
-                "style": {"type": "string"},
+                "style": {"type": "string", "description": "Style preset name or .style.json path."},
                 "engine": {"type": "string", "enum": ["fast", "cycles"], "default": "fast"},
-                "samples": {"type": "integer", "minimum": 1, "maximum": 512},
+                "samples": {"type": "integer", "minimum": 1, "maximum": 512, "description": "Cycles SPP when engine='cycles'."},
                 "dark": {"type": "boolean", "default": False},
                 "filter_ok": {"type": "boolean", "default": True},
-                "top_side": {"type": "boolean", "default": False},
+                "top_side": {"type": "boolean", "default": False, "description": "Compose a paired Top + Side figure for a single structure."},
                 "title": {"type": "string"},
                 "return_image": {"type": "boolean", "default": False},
             },
@@ -149,100 +163,127 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "atmos_render",
-        "description": "Blender Cycles PNG.",
+        "description": (
+            "Compile a schema-validated Blender Cycles path-traced publication PNG headlessly "
+            "(reusing a warm Cycles worker across calls) with full support for periodic inorganic materials "
+            "(polyhedra, homonuclear dimers, CHGCAR/CUBE dual-sign isosurfaces, vector arrows, finishes, DOF)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string"},
-                "out": {"type": "string"},
-                "style": {"type": "string"},
-                "view": {"type": "string"},
+                "path": {"type": "string", "description": "Input structure file or .atmos.json project."},
+                "out": {"type": "string", "description": "Output PNG file path."},
+                "style": {"type": "string", "description": "Built-in style preset or .style.json path."},
+                "view": {"type": "string", "description": "Camera preset (iso, side-oblique, a, b, c) or .view.json path."},
                 "atom_style": {"type": "string", "enum": ["vdw", "ball-and-stick", "licorice"]},
-                "finish": {"type": "string"},
-                "palette": {"type": "string"},
+                "finish": {"type": "string", "description": "Material finish (studio, clay, metallic, atmos_ink, atmos_signature, atmos_haze, atmos_frosted, glossy, chalk, flat, atmos_brushed)."},
+                "palette": {"type": "string", "description": "Element color palette (jmol, okabe_ito, tol_muted)."},
                 "bonds": {"type": "string", "enum": ["table", "auto", "none"]},
                 "polyhedra": {"type": "string", "enum": ["style", "auto", "none"]},
-                "dimers": {"type": "string"},
-                "crop_z": {"type": "string"},
-                "no_cell": {"type": "boolean"},
-                "legend": {"type": "boolean"},
-                "zoom": {"type": "number"},
-                "orbit": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
-                "vectors": {"type": "string"},
-                "isosurface": {"type": "string"},
-                "isovalue": {"type": "number"},
-                "atom_color": {"type": "array", "items": {"type": "string"}},
-                "atom_material": {"type": "array", "items": {"type": "string"}},
-                "measure": {"type": "array", "items": {"type": "string"}},
-                "tilt": {"type": "array", "items": {"type": "string"}},
-                "dof_blur": {"type": "number"},
-                "focus_element": {"type": "array", "items": {"type": "string"}},
+                "dimers": {"type": "string", "description": "Dimer highlight spec ELEMENT[:CUTOFF[:auto|1|2|3]] (e.g. 'O:1.65:auto')."},
+                "crop_z": {"type": "string", "description": "Z-axis crop ('auto' or 'zmin,zmax' in Angstrom)."},
+                "no_cell": {"type": "boolean", "description": "Hide unit-cell wireframe box."},
+                "legend": {"type": "boolean", "description": "Draw element legend overlay."},
+                "zoom": {"type": "number", "description": "Camera zoom multiplier (>1 zooms in)."},
+                "orbit": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "[yaw_deg, pitch_deg] camera orbit offset."},
+                "vectors": {"type": "string", "description": "Vector field key (forces, magmoms, momenta, displacement)."},
+                "isosurface": {"type": "string", "description": "Volumetric .cube or VASP CHGCAR/LOCPOT/ELFCAR file path."},
+                "isovalue": {"type": "number", "description": "Isosurface cutoff level (e/A^3 or field units)."},
+                "atom_color": {"type": "array", "items": {"type": "string"}, "description": "Per-element/index color overrides (e.g. ['O=#A63A50', '0,1=#2B8C9E'])."},
+                "atom_material": {"type": "array", "items": {"type": "string"}, "description": "Per-element/index finish overrides (e.g. ['Pt=metallic'])."},
+                "measure": {"type": "array", "items": {"type": "string"}, "description": "Distance/angle annotations 'i,j[=label]' or 'i,j,k[=label]'."},
+                "tilt": {"type": "array", "items": {"type": "string"}, "description": "Axis tilt annotations 'i,j[:z][=label]'."},
+                "dof_blur": {"type": "number", "description": "Depth-of-field blur strength (0..1)."},
+                "focus_element": {"type": "array", "items": {"type": "string"}, "description": "Element symbol(s) to center/focus DOF on."},
                 "slice_mode": {"type": "string", "enum": ["none", "x", "y", "z", "camera"]},
                 "slice_depth": {"type": "number"},
-                "background": {"type": "string"},
-                "resolution": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
-                "samples": {"type": "integer", "minimum": 1, "maximum": 2048},
-                "return_image": {"type": "boolean", "default": False},
+                "background": {"type": "string", "description": "Output compositing background (transparent, white, dark, or #RRGGBB)."},
+                "resolution": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2, "description": "[width_px, height_px]."},
+                "samples": {"type": "integer", "minimum": 1, "maximum": 2048, "description": "Cycles path-tracing samples per pixel."},
+                "return_image": {"type": "boolean", "default": False, "description": "Embed rendered PNG in tool response."},
             },
             "required": ["path", "out"],
         },
     },
     {
         "name": "atmos_validate",
-        "description": "Validate style/view/project.",
+        "description": "Validate .style.json, .view.json, or .atmos.json files against closed Draft 2020-12 Schema v1.0 contracts.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "One or more JSON file paths or globs."},
                 "kind": {"type": "string", "enum": ["auto", "style", "view", "project"], "default": "auto"},
-                "strict": {"type": "boolean", "default": False},
+                "strict": {"type": "boolean", "default": False, "description": "Also verify .atmos.json source/style SHA-256 integrity."},
             },
             "required": ["paths"],
         },
     },
     {
         "name": "atmos_edit",
-        "description": "Build/edit/pack/relax ops.",
+        "description": (
+            "Apply declarative structure-edit or zero-to-structure operations and write output structure or .atmos.json. "
+            "Each op in 'ops' is {'kind': <name>, 'params': {...}} supporting genesis (build_slab, build_molecule, pack), "
+            "L1 edits (add_atom, delete_atoms, substitute_element, translate_atoms, rotate_atoms, set_fixed_atoms, "
+            "add_vacuum, make_supercell, cleave_surface, transform_cell), builders (adsorb_fragment, place_fragment, "
+            "graft_fragment, set_distance, set_angle, set_dihedral, declash, cap_hydrogens), and relax."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string"},
-                "out": {"type": "string"},
-                "ops": {"type": "array", "items": {"type": "object"}, "minItems": 1},
+                "path": {"type": "string", "description": "Input structure or .atmos.json (omit for genesis ops like build_slab/build_molecule/pack)."},
+                "out": {"type": "string", "description": "Output structure file path (required when path is omitted)."},
+                "ops": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "Ordered list of {'kind': str, 'params': dict} edit/build operations.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "kind": {"type": "string"},
+                            "params": {"type": "object"},
+                        },
+                        "required": ["kind"],
+                    },
+                },
                 "index": {"type": "integer", "default": -1},
                 "strict": {"type": "boolean", "default": False},
-                "sync_gui": {"type": "boolean", "default": False},
-                "wait_approval": {"type": "boolean", "default": False},
+                "sync_gui": {"type": "boolean", "default": False, "description": "Notify an already-open GUI window (never auto-launches GUI)."},
+                "wait_approval": {"type": "boolean", "default": False, "description": "Wait for Split Compare Approve/Reject if GUI is already open (auto-skips if GUI is closed)."},
             },
             "required": ["ops"],
         },
     },
     {
         "name": "atmos_analyze",
-        "description": "Run structure analysis.",
+        "description": "Run quantitative structure or trajectory analysis (CN, RDF, a-CNA, MSD, displacement, NEB profile, geometry, work function).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string"},
+                "path": {"type": "string", "description": "Structure, trajectory, volumetric LOCPOT, or .atmos.json path."},
                 "kind": {
                     "type": "string",
                     "enum": ["cn", "rdf", "acna", "msd", "displacement", "neb", "geometry", "work_function"],
                     "default": "cn",
                 },
-                "pair": {"type": "string"},
+                "pair": {"type": "string", "description": "Optional element pair filter for RDF/CN (e.g. 'Mn-O')."},
                 "r_max": {"type": "number", "default": 6.0},
                 "n_bins": {"type": "integer", "default": 120},
                 "index": {"type": "integer", "default": -1},
-                "axis": {"type": "string", "default": "c"},
-                "ref_path": {"type": "string"},
-                "dt_fs": {"type": "number"},
+                "axis": {"type": "string", "default": "c", "description": "Planar-average axis for work_function (a, b, or c)."},
+                "ref_path": {"type": "string", "description": "Reference structure path for displacement."},
+                "dt_fs": {"type": "number", "description": "Timestep in femtoseconds for MSD diffusion coefficient."},
             },
             "required": ["path"],
         },
     },
     {
         "name": "atmos_gui",
-        "description": "Open, focus, close, or inspect GUI.",
+        "description": (
+            "Optional desktop GUI companion lifecycle control (open, focus, close, status) via bridge.v2. "
+            "ATMOS workflows are headless by default: call action='open' only when the user explicitly asks to view/interact "
+            "in 3D or when Research Profile gui_mode permits ('on_request'/'on_edit'). "
+            "Closing refuses unsaved edits unless force=true."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -250,12 +291,13 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "enum": ["open", "close", "focus", "status"],
                     "default": "status",
+                    "description": "Lifecycle action: status (inspect state & gui_mode), open (launch or focus/load), focus (raise window), close (graceful close with unsaved-edit guard).",
                 },
-                "path": {"type": "string"},
-                "style": {"type": "string"},
-                "view": {"type": "string"},
-                "force": {"type": "boolean", "default": False},
-                "wait_s": {"type": "number", "default": 8.0, "minimum": 0.0, "maximum": 30.0},
+                "path": {"type": "string", "description": "Optional structure or .atmos.json path to open or focus."},
+                "style": {"type": "string", "description": "Optional style preset or .style.json path."},
+                "view": {"type": "string", "description": "Optional view preset or .view.json path."},
+                "force": {"type": "boolean", "default": False, "description": "Bypass unsaved-edit guard on close/reload and allow verified PID termination if unresponsive."},
+                "wait_s": {"type": "number", "default": 8.0, "minimum": 0.0, "maximum": 30.0, "description": "Max seconds to wait for GUI readiness, command ack, or exit."},
             },
             "required": ["action"],
         },
@@ -551,6 +593,7 @@ def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
             "preferred_backdrop": prof.get("preferred_backdrop", "Auto"),
             "preferred_palette": prof.get("preferred_palette", "Auto"),
             "language": prof.get("language", "auto"),
+            "gui_mode": effective_gui_mode(prof),
             "preferred_style_notes": prof.get("preferred_style_notes", ""),
             "custom_instructions": prof.get("custom_instructions", ""),
             "learned_summary": summarize_learned_preferences(prof).get("summary_line", ""),
@@ -1741,11 +1784,14 @@ def _tool_atmos_gui(args: dict[str, Any]) -> list[dict[str, Any]]:
     hb = read_gui_heartbeat()
 
     if action == "status":
+        prof_dir = path_obj.parent if path_obj is not None else Path.cwd()
+        prof_gui_mode = effective_gui_mode(load_research_profile(project_dir=prof_dir))
         if hb is None:
             return _reply(
                 {
                     "action": "status",
                     "gui_alive": False,
+                    "gui_mode": prof_gui_mode,
                     "pid": None,
                     "launched_by": None,
                     "active_path": None,
@@ -1758,6 +1804,7 @@ def _tool_atmos_gui(args: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "action": "status",
                 "gui_alive": True,
+                "gui_mode": prof_gui_mode,
                 "pid": hb["pid"],
                 "launched_by": hb.get("launched_by", "user"),
                 "active_path": hb.get("active_path"),

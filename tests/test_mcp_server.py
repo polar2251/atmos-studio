@@ -22,7 +22,7 @@ EXAMPLES_DIR = REPO_ROOT / "examples"
 
 class TestAtmosMcpServer(unittest.TestCase):
     def test_tool_schema_compact_token_budget(self) -> None:
-        """All 9 MCP tool schemas combined must stay compact (< 1,450 approx tokens)."""
+        """All 9 self-documenting MCP tool schemas stay compact (< 4,000 approx tokens)."""
         expected_tools = [
             "atmos_look",
             "atmos_inspect",
@@ -36,9 +36,14 @@ class TestAtmosMcpServer(unittest.TestCase):
         ]
         self.assertCountEqual([t["name"] for t in MCP_TOOLS], expected_tools)
         self.assertEqual(len(MCP_TOOLS), 9)
+        for tool in MCP_TOOLS:
+            self.assertTrue(str(tool.get("description", "")).strip(), f"Empty description for {tool.get('name')}")
+            schema = tool.get("inputSchema", {})
+            self.assertEqual(schema.get("type"), "object")
+            self.assertTrue(schema.get("properties"), f"Empty properties for {tool.get('name')}")
         schema_str = json.dumps(MCP_TOOLS, separators=(",", ":"))
         approx_tokens = len(schema_str) / 4.0
-        self.assertLess(approx_tokens, 1450.0, f"MCP tool schema too bloated: ~{approx_tokens:.0f} tokens")
+        self.assertLess(approx_tokens, 4000.0, f"MCP tool schema too bloated: ~{approx_tokens:.0f} tokens")
 
     def test_stdio_subprocess_roundtrip_line_and_content_length(self) -> None:
         """Real subprocess `python -m atmos_studio.cli mcp` handles initialize, tools/list, look, inspect, validate."""
@@ -131,6 +136,26 @@ class TestAtmosMcpServer(unittest.TestCase):
         self.assertIn("query", data)
         self.assertEqual(data["query"]["count"], 2)
         self.assertIn("profile", data)
+        self.assertIn(data["profile"]["gui_mode"], ("headless", "on_request", "on_edit"))
+
+        with tempfile.TemporaryDirectory(prefix="atmos_mcp_prof_gui_") as td_p, patch.object(
+            Path, "home", return_value=Path(td_p)
+        ):
+            proj_dir = Path(td_p) / "proj"
+            proj_dir.mkdir()
+            (proj_dir / ".atmos-profile.json").write_text('{"gui_mode":"on_edit"}', encoding="utf-8")
+            sample = proj_dir / "s.xyz"
+            sample.write_text("1\ntest\nPt 0 0 0\n", encoding="utf-8")
+            r_loc = handle_rpc_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 22,
+                    "method": "tools/call",
+                    "params": {"name": "atmos_inspect", "arguments": {"path": str(sample), "check": False, "include_profile": True}},
+                }
+            )
+            assert r_loc is not None and not r_loc["result"]["isError"]
+            self.assertEqual(json.loads(r_loc["result"]["content"][0]["text"])["profile"]["gui_mode"], "on_edit")
 
         with tempfile.TemporaryDirectory(prefix="atmos_mcp_cmp_") as td:
             out_png = Path(td) / "co_top_side.png"

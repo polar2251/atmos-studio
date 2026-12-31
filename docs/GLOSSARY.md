@@ -14,7 +14,7 @@ Single canonical terminology reference for code, docs, plots, and manuscript pro
 | **Unified `bridge.v2`** | Single bridge directory `~/.atmos/bridge/` carrying per-document `<doc_id>.json` (`schema_version: "atmos.bridge.v2"`, `@sel` selection state watched via `QFileSystemWatcher`), `control.json` (`Pause` / `Stop` / `Note`), `approval.json`, and `gui_cmd.json` / `gui_cmd_ack.json` (`atmos_gui`). |
 | **Unified `BondRules` preset (`unified`)** | Default topology preset (`core/topology.py`) with `is_customized => is_unified` invariant, preserving `chemical_v2` and opt-in `legacy_v1`. |
 | **Schema v1.0** | Closed Draft 2020-12 contracts (`style.v1.schema.json`, `view.v1.schema.json`) validated strictly by `atmos validate --strict` (no v0.1 upgrader). Project-only GUI state lives in `.atmos.json` (`atmos.project.v1`), patched via `atmos patch <file>.atmos.json`. |
-| **Headless visual loop** | `atmos look --auto --check` (2×2 CPU contact sheet + PBC checks) paired with `atmos mcp` (`9` tools including zero-to-structure `atmos_edit`, `atmos_analyze`, and desktop lifecycle `atmos_gui`, `5,556` schema bytes, `~1,389` tokens `< 1,450` budget) and `skills/atmos/SKILL.md` (`4,439` bytes `<= 5,120`). |
+| **Headless visual loop** | `atmos look --auto --check` (2×2 CPU contact sheet + heuristic PBC preflight checks) paired with `atmos mcp` (`9` self-documenting tools including `atmos_render`, `atmos_edit`, `atmos_analyze`, and opt-in `atmos_gui`, `13,010` schema bytes, `~3,253` tokens) and `skills/atmos/SKILL.md` (`4,573` bytes `<= 5,120`). |
 | **Local archive** (`_archive/`) | Move-only archival directory ignored by git, accompanied by `MANIFEST.md` and broken-reference checks. |
 
 ## Deprecated / Replaced Terms (금지어 / 대체 대상)
@@ -28,7 +28,7 @@ Single canonical terminology reference for code, docs, plots, and manuscript pro
 | `"spatial_selection.json"` | Unified `~/.atmos/bridge/<doc_id>.json` (`atmos.bridge.v2`) (+ `control.json`) |
 | `"install-addon"` / `"Blender N-panel addon"` / `"upgrade_legacy_dict"` | `atmos render --save-blend` and strict `Schema v1.0` |
 | `"ubuntu-latest dropped"` | `ubuntu-latest` (headless Python 3.12) + `windows-latest` (3.10/3.12) + `macos-latest` (3.12) |
-| `"6 MCP tools"` / `"8 MCP tools"` / `"3,626 bytes"` / `"3,756 bytes"` / `"4,713 bytes"` / `"5,138 bytes"` (for current `MCP_TOOLS`) | `9` MCP tools (`atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_compose`, `atmos_render`, `atmos_validate`, `atmos_edit`, `atmos_analyze`, `atmos_gui`), `5,556` bytes (`~1,389` compact schema tokens, `< 1,450` budget) |
-| `"5,103 bytes"` / `"5,098 bytes"` / `"5,072 bytes"` / `"4,359 bytes"` (for current `SKILL.md`) | `4,439` bytes (`<= 5,120` budget; keep benchmark-frozen historical `4,956` clearly marked when referencing the frozen `agent_eval` protocol) |
-| `"100% pass"` / `"all kill criteria passed"` (for `benchmarks/agent_eval/`) | Honest partial status: `overall_status = "FAIL"`, `complete_runs = false`, `kc1` partial/false, `kc2–kc4` pass |
+| `"6 MCP tools"` / `"8 MCP tools"` / `"3,626 bytes"` / `"3,756 bytes"` / `"4,713 bytes"` / `"5,138 bytes"` / `"5,556 bytes"` (for current `MCP_TOOLS`) | `9` self-documenting MCP tools (`atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_compose`, `atmos_render`, `atmos_validate`, `atmos_edit`, `atmos_analyze`, `atmos_gui`), `13,010` bytes (`~3,253` tokens, headless by default) |
+| `"5,103 bytes"` / `"5,098 bytes"` / `"5,072 bytes"` / `"4,359 bytes"` / `"4,439 bytes"` (for current `SKILL.md`) | `4,573` bytes (`<= 5,120` budget) |
+| `"100% pass"` / `"all kill criteria passed"` / `"agent_eval visual-loop accuracy"` (for `benchmarks/agent_eval/`) | Withdrawn from manuscript due to `diagnose_structure()` GT circularity and direct non-MCP `run_look()` call (`benchmarks/agent_eval/README.md`) |
 | `v2.0` / version bump before release | Keep `v1.0.0` until `develop -> main` release approval |
