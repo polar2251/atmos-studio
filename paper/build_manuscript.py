@@ -1,4 +1,4 @@
-"""Build ACS JCIM Application Note .docx from paper/manuscript.md and Figures 1-5."""
+"""Build ACS JCIM Application Note .docx from paper/manuscript.md and Figures 1-3."""
 
 from __future__ import annotations
 
@@ -25,10 +25,8 @@ FORBIDDEN_CHARS = (";", "\u2014", "\u00b7")  # ';', '—', '·'
 
 FIGURE_FILES = {
     1: "fig1_architecture.png",
-    2: "fig2_gl_cycles_parity.png",
-    3: "fig3_showcase.png",
-    4: "fig4_benchmarks.png",
-    5: "fig5_agent_visual_loop.png",
+    2: "fig3_showcase.png",
+    3: "fig5_mcp_demo.png",
 }
 
 # Chemical/mathematical sub/superscript tokens rendered nicely in Word runs
@@ -571,6 +569,7 @@ def export_docx_to_pdf(docx_path: Path, pdf_path: Path) -> bool:
     )
     proc = subprocess.run(
         ["powershell", "-NoProfile", "-Command", ps_cmd],
+        check=False,
         capture_output=True,
         text=True,
         timeout=180,
