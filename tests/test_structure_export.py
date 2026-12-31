@@ -45,7 +45,7 @@ def _site_struct(**extra: object) -> dict:
     return st
 
 
-_SITE_STYLE = {"elements": {"site_colors": {"Li_4h": "#1263D1"}}}
+_SITE_STYLE = {"schema_version": "1.0", "elements": {"site_colors": {"Li_4h": "#1263D1"}}}
 
 
 class TestZColormapPrecedence(unittest.TestCase):

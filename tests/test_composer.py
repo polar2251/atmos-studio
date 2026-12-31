@@ -105,7 +105,7 @@ class TestComposer(unittest.TestCase):
             res_ts_nocell = compose_top_side_figure(
                 frames[0],
                 Path(td) / "fig_ts_nocell.png",
-                style={"cell": {"enabled": False}},
+                style={"schema_version": "1.0", "cell": {"enabled": False}},
                 panel_size=(220, 220),
             )
             self.assertEqual(res_ts_nocell["panel_count"], 2)

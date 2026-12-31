@@ -870,7 +870,7 @@ def _tool_atmos_validate(args: dict[str, Any]) -> list[dict[str, Any]]:
             results.append(entry)
             continue
         try:
-            validate_file(p, kind=kind, upgrade=False)
+            validate_file(p, kind=kind)
             results.append({"path": str(p), "ok": True})
         except (SchemaValidationError, ValueError, json.JSONDecodeError) as exc:
             all_ok = False

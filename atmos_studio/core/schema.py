@@ -318,198 +318,6 @@ def _infer_kind(data: dict[str, Any], path: Path | None = None) -> str:
     return "style"
 
 
-def _parse_supported_version(raw_ver: Any, field: str = "schema_version") -> str:
-    if isinstance(raw_ver, bool):
-        raise SchemaValidationError(field, f"Unsupported {field}: {raw_ver!r}. Expected '1.0'.")
-    if raw_ver is None:
-        return SCHEMA_VERSION
-    if isinstance(raw_ver, int) and raw_ver == 1:
-        return SCHEMA_VERSION
-    if isinstance(raw_ver, float):
-        if not math.isfinite(raw_ver):
-            raise SchemaValidationError(field, f"Unsupported {field}: {raw_ver!r}.")
-        if math.isclose(raw_ver, 0.1, rel_tol=0.0, abs_tol=1e-9):
-            return "0.1"
-        if math.isclose(raw_ver, 1.0, rel_tol=0.0, abs_tol=1e-9):
-            return SCHEMA_VERSION
-        raise SchemaValidationError(field, f"Unsupported {field}: {raw_ver!r}. Expected '1.0'.")
-    if isinstance(raw_ver, str):
-        norm = raw_ver.strip()
-        if norm == "0.1":
-            return "0.1"
-        if norm in ("1", "1.0"):
-            return SCHEMA_VERSION
-        raise SchemaValidationError(field, f"Unsupported {field}: {raw_ver!r}. Expected '1.0'.")
-    raise SchemaValidationError(field, f"Unsupported {field} type: {type(raw_ver).__name__}.")
-
-
-def _normalize_legacy_version(out: dict[str, Any]) -> None:
-    if "schema_version" in out:
-        raw_ver = out["schema_version"]
-        parsed_sv = _parse_supported_version(raw_ver, "schema_version")
-        if "version" in out:
-            legacy_ver = out.pop("version")
-            parsed_lv = _parse_supported_version(legacy_ver, "version")
-            if parsed_lv != parsed_sv:
-                raise SchemaValidationError(
-                    "version",
-                    f"Conflicting 'version' ({legacy_ver!r}) alongside 'schema_version' ({raw_ver!r}).",
-                )
-    elif "version" in out:
-        raw_ver = out.pop("version")
-        _parse_supported_version(raw_ver, "version")
-    out["schema_version"] = SCHEMA_VERSION
-
-
-def upgrade_legacy_dict(data: dict[str, Any], kind: str = "auto") -> dict[str, Any]:
-    """Return a deep-copied v1.0 dictionary upgraded from legacy v0.1/v1/unversioned data.
-
-    Never mutates ``data`` in-place. Rejects unsupported future versions and booleans.
-    """
-    if not isinstance(data, dict):
-        raise SchemaValidationError("$", f"Expected JSON object (dict), got {type(data).__name__}.")
-
-    norm_kind = str(kind or "auto").strip().lower()
-    if norm_kind not in ("auto", "style", "view"):
-        raise SchemaValidationError("$", f"Unknown kind {kind!r}; expected 'auto', 'style', or 'view'.")
-    eff_kind = _infer_kind(data) if norm_kind == "auto" else norm_kind
-
-    out = copy.deepcopy(data)
-    _normalize_legacy_version(out)
-
-    if eff_kind == "view":
-        if "camera_type" in out and isinstance(out["camera_type"], str):
-            out["camera_type"] = out["camera_type"].strip().upper()
-        if "sensor_fit" in out and isinstance(out["sensor_fit"], str):
-            out["sensor_fit"] = out["sensor_fit"].strip().upper()
-        if "fstop" in out:
-            fstop_val = out.pop("fstop")
-            if "dof_fstop" not in out:
-                out["dof_fstop"] = fstop_val
-        return out
-
-    # Style legacy alias normalization
-    render = out.get("render")
-    if isinstance(render, dict):
-        if "transparent" in render:
-            trans_val = render.pop("transparent")
-            if "film_transparent" not in render:
-                render["film_transparent"] = trans_val
-        if "resolution" in render:
-            res_val = render.pop("resolution")
-            cam = out.get("camera")
-            if cam is None:
-                cam = {}
-                out["camera"] = cam
-            if isinstance(cam, dict) and "default_resolution" not in cam:
-                cam["default_resolution"] = res_val
-
-    lighting = out.get("lighting")
-    if isinstance(lighting, dict):
-        if "background_strength" in lighting:
-            bg_str = lighting.pop("background_strength")
-            world = out.get("world")
-            if world is None:
-                world = {}
-                out["world"] = world
-            if isinstance(world, dict) and "strength" not in world:
-                world["strength"] = bg_str
-        if "background_color" in lighting:
-            bg_col = lighting.pop("background_color")
-            if isinstance(bg_col, list) and len(bg_col) == 3:
-                bg_col = list(bg_col) + [1.0]
-            world = out.get("world")
-            if world is None:
-                world = {}
-                out["world"] = world
-            if isinstance(world, dict) and "color" not in world:
-                world["color"] = bg_col
-
-    camera = out.get("camera")
-    if isinstance(camera, dict):
-        if "type" in camera and isinstance(camera["type"], str):
-            camera["type"] = camera["type"].strip().upper()
-        if "sensor_fit" in camera and isinstance(camera["sensor_fit"], str):
-            camera["sensor_fit"] = camera["sensor_fit"].strip().upper()
-        dof = camera.get("dof")
-        if isinstance(dof, dict) and "aperture_fstop" in dof:
-            ap_fstop = dof.pop("aperture_fstop")
-            if "fstop" not in dof:
-                dof["fstop"] = ap_fstop
-
-    material = out.get("material")
-    if isinstance(material, dict):
-        # Canonicalize legacy ATMOS finish aliases while leaving unknown typos for validate_style_dict to reject.
-        _legacy_fin_aliases = {
-            "atmos_porcelain": "clay",
-            "porcelain": "clay",
-            "atmos porcelain": "clay",
-            "atmospheric porcelain": "clay",
-            "atmos_mist": "atmos_haze",
-            "mist": "atmos_haze",
-            "atmos mist": "atmos_haze",
-            "atmospheric mist": "atmos_haze",
-            "atmos_satin": "atmos_brushed",
-            "satin": "atmos_brushed",
-            "atmos satin": "atmos_brushed",
-            "atmospheric satin": "atmos_brushed",
-        }
-
-        def _canon_fin(val: Any) -> Any:
-            if isinstance(val, str):
-                k = val.strip().lower()
-                return _legacy_fin_aliases.get(k, val)
-            return val
-
-        for name_k in ("finish", "preset"):
-            if name_k in material:
-                material[name_k] = _canon_fin(material[name_k])
-        for sub_k in ("metal", "nonmetal"):
-            sub = material.get(sub_k)
-            if isinstance(sub, dict):
-                for name_k in ("finish", "preset"):
-                    if name_k in sub:
-                        sub[name_k] = _canon_fin(sub[name_k])
-        for map_k in ("by_element", "by_site"):
-            entries = material.get(map_k)
-            if isinstance(entries, dict):
-                for target, spec in list(entries.items()):
-                    if isinstance(spec, str):
-                        entries[target] = _canon_fin(spec)
-                    elif isinstance(spec, dict):
-                        for name_k in ("finish", "preset"):
-                            if name_k in spec:
-                                spec[name_k] = _canon_fin(spec[name_k])
-
-    overlays = out.get("overlays")
-    if isinstance(overlays, dict):
-        for old_k, new_k in (("show_axes", "axes"), ("show_scale_bar", "scale_bar"), ("show_labels", "labels")):
-            if old_k in overlays:
-                ov_val = overlays.pop(old_k)
-                if new_k not in overlays:
-                    overlays[new_k] = ov_val
-
-    annotations = out.get("annotations")
-    if isinstance(annotations, list):
-        for ann in annotations:
-            if not isinstance(ann, dict):
-                continue
-            if "type" in ann:
-                t_val = ann.pop("type")
-                if "kind" not in ann:
-                    ann["kind"] = t_val
-            if isinstance(ann.get("kind"), str) and ann["kind"].strip().lower() in ("note", "callout"):
-                ann["kind"] = "caption"
-            if "side" in ann:
-                s_val = ann.pop("side")
-                if "pos" not in ann:
-                    ann["pos"] = s_val
-            if isinstance(ann.get("pos"), str):
-                ann["pos"] = ann["pos"].strip().lower().replace("_", "-")
-
-    return out
-
-
 def _validate_style_semantics(data: dict[str, Any]) -> None:
     cam = data.get("camera")
     if isinstance(cam, dict) and "clip_start" in cam and "clip_end" in cam:
@@ -599,22 +407,21 @@ def validate_view_dict(data: dict[str, Any]) -> dict[str, Any]:
     return copy.deepcopy(data)
 
 
-def validate_dict(data: dict[str, Any], kind: str = "auto", *, upgrade: bool = False) -> dict[str, Any]:
-    """Validate a style or view dictionary, optionally upgrading legacy formats first."""
+def validate_dict(data: dict[str, Any], kind: str = "auto") -> dict[str, Any]:
+    """Strictly validate a v1.0 style or view dictionary."""
     if not isinstance(data, dict):
         raise SchemaValidationError("$", f"Expected JSON object (dict), got {type(data).__name__}.")
     norm_kind = str(kind or "auto").strip().lower()
     if norm_kind not in ("auto", "style", "view"):
         raise SchemaValidationError("$", f"Unknown kind {kind!r}; expected 'auto', 'style', or 'view'.")
     eff_kind = _infer_kind(data) if norm_kind == "auto" else norm_kind
-    payload = upgrade_legacy_dict(data, kind=eff_kind) if upgrade else data
     if eff_kind == "view":
-        return validate_view_dict(payload)
-    return validate_style_dict(payload)
+        return validate_view_dict(data)
+    return validate_style_dict(data)
 
 
-def validate_file(path: Path | str, kind: str = "auto", *, upgrade: bool = False) -> dict[str, Any]:
-    """Load and validate a ``.style.json`` or ``.view.json`` file."""
+def validate_file(path: Path | str, kind: str = "auto") -> dict[str, Any]:
+    """Load and strictly validate a v1.0 ``.style.json`` or ``.view.json`` file."""
     p = Path(path)
     if not p.is_file():
         raise FileNotFoundError(f"JSON file not found: {p}")
@@ -629,7 +436,6 @@ def validate_file(path: Path | str, kind: str = "auto", *, upgrade: bool = False
     if norm_kind not in ("auto", "style", "view"):
         raise SchemaValidationError("$", f"Unknown kind {kind!r}; expected 'auto', 'style', or 'view'.")
     eff_kind = _infer_kind(raw, path=p) if norm_kind == "auto" else norm_kind
-    payload = upgrade_legacy_dict(raw, kind=eff_kind) if upgrade else raw
     if eff_kind == "view":
-        return validate_view_dict(payload)
-    return validate_style_dict(payload)
+        return validate_view_dict(raw)
+    return validate_style_dict(raw)

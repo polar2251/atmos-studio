@@ -63,9 +63,9 @@ from atmos_studio.core import (
     load_volumetric_grid,
     resolve_iso_style_params,
     resolve_vector_field_from_structure,
+    SCHEMA_VERSION,
     SchemaValidationError,
     tile_isosurface_meshes,
-    upgrade_legacy_dict,
     validate_style_dict,
     validate_view_dict,
 )
@@ -364,7 +364,7 @@ class SceneControllerMixin:
                 raw_data = json.loads(sp.read_text(encoding="utf-8"))
             except json.JSONDecodeError as exc:
                 raise SchemaValidationError(str(sp), f"Invalid JSON syntax: {exc}") from exc
-            base_data = validate_style_dict(upgrade_legacy_dict(raw_data, kind="style"))
+            base_data = validate_style_dict(raw_data)
             self._style_file_cache[ck] = base_data
         return copy.deepcopy(base_data)
 
@@ -571,7 +571,7 @@ class SceneControllerMixin:
             raw_vd = json.loads(vp_file.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             raise SchemaValidationError(str(vp_file), f"Invalid JSON syntax: {exc}") from exc
-        vd = validate_view_dict(upgrade_legacy_dict(raw_vd, kind="view"))
+        vd = validate_view_dict(raw_vd)
         res = vd.get("resolution")
         if isinstance(res, (list, tuple)) and len(res) == 2:
             self._res_w = max(16, int(res[0]))
@@ -2370,11 +2370,12 @@ class SceneControllerMixin:
                     raw_data = json.loads(sp.read_text(encoding="utf-8"))
                 except json.JSONDecodeError as exc:
                     raise SchemaValidationError(str(sp), f"Invalid JSON syntax: {exc}") from exc
-                base_data = validate_style_dict(upgrade_legacy_dict(raw_data, kind="style"))
+                base_data = validate_style_dict(raw_data)
                 self._style_file_cache[ck] = base_data
             data = copy.deepcopy(base_data)
         else:
-            data = {}
+            data = {"schema_version": SCHEMA_VERSION}
+        data.setdefault("schema_version", SCHEMA_VERSION)
         pal_name = self.combo_palette.currentText().strip().lower() if hasattr(self, "combo_palette") else "jmol"
         if pal_name and pal_name != "jmol":
             elems = data.setdefault("elements", {})
@@ -2616,7 +2617,7 @@ class SceneControllerMixin:
                 raw_vd = json.loads(vp_file.read_text(encoding="utf-8"))
             except json.JSONDecodeError as exc:
                 raise SchemaValidationError(str(vp_file), f"Invalid JSON syntax: {exc}") from exc
-            vd = validate_view_dict(upgrade_legacy_dict(raw_vd, kind="view"))
+            vd = validate_view_dict(raw_vd)
             vp.apply_view_dict(vd, aspect=aspect, crop_z=crop_z)
         else:
             cell = vp.cell_vecs if vp.has_cell else None
@@ -4629,7 +4630,11 @@ class SceneControllerMixin:
             self.chk_trim_vacuum.blockSignals(False)
         self.entry_crop_z.setEnabled(mode == "custom")
         self._crop_z_custom = self.entry_crop_z.text().strip() or "2.0,4.0"
-        self._rebuild_viewport(reset_camera=not self._use_interactive_cam, trigger_preview=True)
+        self._rebuild_viewport(reset_camera=False, trigger_preview=True)
+
+    def _on_crop_z_custom_edited(self) -> None:
+        self._crop_z_custom = self.entry_crop_z.text().strip() or "2.0,4.0"
+        self._rebuild_viewport(reset_camera=False, trigger_preview=True)
 
     def _on_res_preset_changed(self, preset_name: str) -> None:
         w, h, dpi = JOURNAL_PRESETS.get(preset_name, (1400, 1400, 300))

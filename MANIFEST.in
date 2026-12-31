@@ -5,6 +5,5 @@ include .zenodo.json
 include plugin.json
 recursive-include atmos_studio/styles *.json
 recursive-include atmos_studio/schemas *.json
-recursive-include atmos_studio/addon *.py
 recursive-include atmos_studio/assets *
 recursive-include atmos_studio/skills *.md *.yaml

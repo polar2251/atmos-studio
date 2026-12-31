@@ -22,7 +22,6 @@ from atmos_studio.core import (
     JOURNAL_PRESETS,
     load_gui_session,
     save_gui_session,
-    upgrade_legacy_dict,
     validate_style_dict,
     validate_view_dict,
 )
@@ -170,7 +169,7 @@ class StateHistoryMixin:
         style_path = target_dir / f"{stem}.style.json"
         view_path = target_dir / f"{stem}.view.json"
         style_dict = validate_style_dict(
-            upgrade_legacy_dict(self._resolve_style_dict(for_dark_bg=(self.save_bg_mode == "dark")), kind="style")
+            self._resolve_style_dict(for_dark_bg=(self.save_bg_mode == "dark"))
         )
         view_dict = validate_view_dict(self._vp_scene.to_view_dict(self._res_w, self._res_h))
         style_path.write_text(json.dumps(style_dict, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -596,6 +595,8 @@ class StateHistoryMixin:
             "scale": int(self.slider_scale.value()),
             "show_atoms": bool(self.chk_show_atoms.isChecked()),
             "show_cell": bool(self.chk_show_cell.isChecked()),
+            "crop_z_mode": str(getattr(self, "_crop_z_mode", "none") or "none"),
+            "crop_z_custom": str(getattr(self, "_crop_z_custom", "2.0,4.0") or "2.0,4.0"),
             "show_axes": bool(self.chk_show_axes.isChecked()),
             "show_cell_vectors": bool(self.chk_cell_vectors.isChecked()),
             "show_polyhedra": bool(self.chk_polyhedra.isChecked()),
@@ -776,6 +777,13 @@ class StateHistoryMixin:
                 self.slider_scale,
                 self.chk_show_atoms,
                 self.chk_show_cell,
+                *(
+                    [w for w in (
+                        getattr(self, "chk_trim_vacuum", None),
+                        getattr(self, "combo_crop_z", None),
+                        getattr(self, "entry_crop_z", None),
+                    ) if w is not None]
+                ),
                 self.chk_show_axes,
                 self.chk_cell_vectors,
                 self.chk_polyhedra,
@@ -859,6 +867,15 @@ class StateHistoryMixin:
                 self.lbl_scale.setText(f"{self.slider_scale.value() / 100.0:.2f}×")
                 self.chk_show_atoms.setChecked(bool(snap.get("show_atoms", True)))
                 self.chk_show_cell.setChecked(bool(snap.get("show_cell", True)))
+                self._crop_z_mode = str(snap.get("crop_z_mode", "none") or "none")
+                self._crop_z_custom = str(snap.get("crop_z_custom", "2.0,4.0") or "2.0,4.0")
+                if hasattr(self, "chk_trim_vacuum"):
+                    self.chk_trim_vacuum.setChecked(self._crop_z_mode == "auto")
+                if hasattr(self, "combo_crop_z"):
+                    self.combo_crop_z.setCurrentText(self._crop_z_mode)
+                if hasattr(self, "entry_crop_z"):
+                    self.entry_crop_z.setText(self._crop_z_custom)
+                    self.entry_crop_z.setEnabled(self._crop_z_mode == "custom")
                 self.chk_show_axes.setChecked(bool(snap.get("show_axes", True)))
                 self.chk_cell_vectors.setChecked(bool(snap.get("show_cell_vectors", False)))
                 self.chk_polyhedra.setChecked(bool(snap.get("show_polyhedra", False)))

@@ -26,9 +26,8 @@ Licensing Scope for Blender Integration:
 The standalone ATMOS desktop studio, CLI orchestrator, OpenGL viewport, and
 file converters communicate with user-installed Blender exclusively via
 external subprocess execution and neutral JSON IPC files and are licensed
-under the MIT License above. Modules that execute inside Blender's Python
-interpreter via `import bpy` (`atmos_studio/scene_builder.py` and
-`addon/atmos_studio/__init__.py`) are dual-licensed under `MIT OR
-GPL-3.0-or-later`; when loaded into or redistributed as a Blender add-on,
-combined-work distribution is governed by GNU GPL-3.0-or-later. See
-`THIRD_PARTY_NOTICES.md` for runtime dependency notices.
+under the MIT License above. The module that executes inside Blender's Python
+interpreter via `import bpy` (`atmos_studio/scene_builder.py`) is dual-licensed
+under `MIT OR GPL-3.0-or-later`; when loaded into or redistributed inside a
+combined Blender distribution, combined-work distribution is governed by GNU
+GPL-3.0-or-later. See `THIRD_PARTY_NOTICES.md` for runtime dependency notices.

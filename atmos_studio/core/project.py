@@ -56,7 +56,7 @@ from atmos_studio.core.document import (
 )
 from atmos_studio.core.edit_journal import EditOp, edit_ops_from_dicts, edit_ops_to_dicts
 from atmos_studio.core.pipeline import evaluate_pipeline_frames, pipeline_from_dicts, pipeline_to_dicts
-from atmos_studio.core.schema import upgrade_legacy_dict, validate_style_dict, validate_view_dict
+from atmos_studio.core.schema import validate_style_dict, validate_view_dict
 from atmos_studio.core.topology import BondRules
 
 PROJECT_SCHEMA_VERSION = "atmos.project.v1"
@@ -569,7 +569,7 @@ def _validate_probes(raw: Any) -> list[dict[str, Any]]:
 def _validate_style(raw: Any, where: str) -> dict[str, Any]:
     data = _require_mapping(raw, where)
     try:
-        return validate_style_dict(upgrade_legacy_dict(data, kind="style"))
+        return validate_style_dict(data)
     except (TypeError, ValueError) as exc:
         raise _fail(where, str(exc)) from exc
 
@@ -577,7 +577,7 @@ def _validate_style(raw: Any, where: str) -> dict[str, Any]:
 def _validate_view(raw: Any) -> dict[str, Any]:
     data = _require_mapping(raw, "presentation.view")
     try:
-        return validate_view_dict(upgrade_legacy_dict(data, kind="view"))
+        return validate_view_dict(data)
     except (TypeError, ValueError) as exc:
         raise _fail("presentation.view", str(exc)) from exc
 
@@ -1035,7 +1035,7 @@ def project_style(
         base = json.loads(ref_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise ProjectError(f"Referenced style {ref_path}: invalid JSON ({exc})") from exc
-    merged = rfc7396_merge_patch(upgrade_legacy_dict(base, kind="style"), pres.get("style_overrides") or {})
+    merged = rfc7396_merge_patch(validate_style_dict(base), pres.get("style_overrides") or {})
     return _validate_style(merged, "presentation.style_overrides")
 
 

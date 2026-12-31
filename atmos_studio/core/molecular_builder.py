@@ -34,7 +34,7 @@ from atmos_studio.core.edit_journal import (
     slab_contiguous_shifts,
 )
 from atmos_studio.core.fragments import Fragment, align_rotation, fragment_charge_warning, get_fragment, perpendicular
-from atmos_studio.core.pbc import image_shifts as _image_shifts, mic as _mic, reduce_basis as _reduce_basis
+from atmos_studio.core.pbc import image_shifts as _image_shifts, mic as _mic
 from atmos_studio.core.topology import ANIONS, DEFAULT_COVALENT_RADIUS, UNIFIED, BondRules, compute_neighbor_lists
 from atmos_studio.elements import COVALENT_RADII, METAL_ELEMENTS
 
@@ -298,7 +298,14 @@ def _atom_indices(frame: _Frame, values: Any, name: str) -> list[int]:
 
 
 def _bond_graph(frame: _Frame, rules: BondRules) -> list[set[int]]:
-    lists = compute_neighbor_lists(frame.symbols, frame.positions, cell=frame.cell, pbc=frame.pbc, rules=rules)
+    lists = compute_neighbor_lists(
+        frame.symbols,
+        frame.positions,
+        cell=frame.cell,
+        pbc=frame.pbc,
+        rules=rules,
+        honor_default_unified=True,
+    )
     return [set(nb) - {i} for i, nb in enumerate(lists)]
 
 

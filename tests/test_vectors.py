@@ -305,7 +305,7 @@ class TestVectorPipelineAndMath(unittest.TestCase):
                 "positions": [[0.0, 0.0, 0.0]],
                 "forces": [[0.0, 0.0, 2.0]],
             },
-            {"vectors": {"enabled": True, "mode": "forces", "head_fraction": 0.0005}},
+            {"schema_version": "1.0", "vectors": {"enabled": True, "mode": "forces", "head_fraction": 0.0005}},
         )
         self.assertAlmostEqual(vp_hf.vector_head_fraction, 0.0005, places=9)
 
@@ -523,7 +523,7 @@ Path({str(parity_json)!r}).write_text(json.dumps(out), encoding="utf-8")
             self.assertEqual(parity["leg_mag_mat"], "mat_vec_arrow_356996")
             vp_hf = ViewportScene.from_neutral_dict(
                 {"symbols": ["Fe"], "positions": [[2.0, 2.0, 2.0]], "forces": [[0.0, 0.0, 2.0]]},
-                {"vectors": {"enabled": True, "mode": "forces", "head_fraction": 0.0005}},
+                {"schema_version": "1.0", "vectors": {"enabled": True, "mode": "forces", "head_fraction": 0.0005}},
             )
             vp_hf_spec = compute_vector_arrows_spec(
                 vp_hf.positions, vp_hf.vectors, vp_hf.radii, cfg=vp_hf.vector_cfg(), bond_radius=vp_hf.bond_radius
@@ -730,7 +730,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                     "has_cell": False,
                     "vectors": {"forces": [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]},
                 },
-                style={"vectors": {"enabled": True, "mode": "forces", "colormap": "teal_burgundy"}},
+                style={"schema_version": "1.0", "vectors": {"enabled": True, "mode": "forces", "colormap": "teal_burgundy"}},
             )
             scene.fit_camera(aspect=1.0)
             vp.set_scene(scene, res_w=256, res_h=256)
@@ -959,7 +959,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                 json.dumps({"schema_version": "1.0", "vectors": {"enabled": False, "mode": "forces"}}),
                 encoding="utf-8",
             )
-            vp_off = ViewportScene.from_neutral_dict(frames[0], style={"vectors": {"enabled": False, "mode": "forces"}})
+            vp_off = ViewportScene.from_neutral_dict(frames[0], style={"schema_version": "1.0", "vectors": {"enabled": False, "mode": "forces"}})
             self.assertIs(vp_off.vector_cfg()["enabled"], False)
             self.assertIsNone(vp_off.vectors)
 
@@ -1036,73 +1036,10 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
         self.assertEqual(len(sliced_top["momenta"]), 6)
         self.assertEqual(len(sliced_top["vectors"]["custom_3d"]), 6)
 
-        # Reviewer Finding 3: addon _transform_neutral_json_dict replicates site_labels & vectors cleanly
-        import importlib.util
-        import types
-
-        for addon_rel in ("atmos_studio/addon/atmos_studio/__init__.py",):
-            addon_path = REPO_ROOT / addon_rel
-            self.assertTrue(addon_path.is_file(), msg=f"Missing {addon_rel}")
-            fake_bpy = types.ModuleType("bpy")
-            fake_bpy.__path__ = []  # mark as package for `from bpy.props import ...`
-            fake_bpy_types = types.ModuleType("bpy.types")
-            fake_bpy_types.PropertyGroup = object
-            fake_bpy_types.Panel = object
-            fake_bpy_types.Operator = object
-            fake_bpy_types.Scene = object
-            fake_bpy_types.AddonPreferences = object
-            fake_bpy_props = types.ModuleType("bpy.props")
-            for p_name in ("StringProperty", "EnumProperty", "IntProperty", "IntVectorProperty", "FloatProperty", "BoolProperty", "PointerProperty"):
-                setattr(fake_bpy_props, p_name, lambda **_k: None)
-            fake_bpy_utils = types.ModuleType("bpy.utils")
-            fake_bpy_utils.register_class = lambda _c: None
-            fake_bpy_utils.unregister_class = lambda _c: None
-            fake_bpy.types = fake_bpy_types
-            fake_bpy.props = fake_bpy_props
-            fake_bpy.utils = fake_bpy_utils
-            fake_mathutils = types.ModuleType("mathutils")
-            fake_mathutils.Vector = tuple
-            fake_mathutils.Quaternion = tuple
-            with mock.patch.dict(
-                sys.modules,
-                {
-                    "bpy": fake_bpy,
-                    "bpy.types": fake_bpy_types,
-                    "bpy.props": fake_bpy_props,
-                    "bpy.utils": fake_bpy_utils,
-                    "mathutils": fake_mathutils,
-                },
-            ):
-                spec = importlib.util.spec_from_file_location("_test_addon_mod", addon_path)
-                mod = importlib.util.module_from_spec(spec)
-                assert spec is not None and spec.loader is not None
-                spec.loader.exec_module(mod)
-                rep_addon = mod._transform_neutral_json_dict(
-                    {
-                        "symbols": ["Fe"],
-                        "positions": [[0.5, 0.5, 0.5]],
-                        "cell": [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
-                        "pbc": [True, True, True],
-                        "has_cell": True,
-                        "origin": [0.0, 0.0, 0.0],
-                        "site_labels": ["Fe1"],
-                        "forces": [[0.0, 0.0, 1.0]],
-                        "magmoms": [[0.0, 0.0, 2.5]],
-                        "vectors": {"forces": [[0.0, 0.0, 1.0]], "magmoms": [[0.0, 0.0, 2.5]]},
-                    },
-                    replicate=(2, 1, 2),
-                    wrap=True,
-                )
-                self.assertEqual(len(rep_addon["site_labels"]), 4)
-                self.assertEqual(len(rep_addon["forces"]), 4)
-                self.assertEqual(len(rep_addon["magmoms"]), 4)
-                self.assertEqual(len(rep_addon["vectors"]["forces"]), 4)
-                self.assertEqual(len(rep_addon["vectors"]["magmoms"]), 4)
-
         # Bug 9: vector_scale=1e-6 not clamped to 1e-4; scalar magmoms ghost merge; atomic update_frame_positions
         vp_small = ViewportScene.from_neutral_dict(
             {"symbols": ["Fe"], "positions": [[0.0, 0.0, 0.0]], "has_cell": False, "forces": [[0.0, 0.0, 1.0]]},
-            style={"vectors": {"enabled": True, "mode": "forces", "scale": 1e-6, "normalization": "raw", "max_len": 10.0}},
+            style={"schema_version": "1.0", "vectors": {"enabled": True, "mode": "forces", "scale": 1e-6, "normalization": "raw", "max_len": 10.0}},
         )
         self.assertAlmostEqual(vp_small.vector_scale, 1e-6, places=12)
 
@@ -1115,7 +1052,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
 
         vp_atom = ViewportScene.from_neutral_dict(
             {"symbols": ["Fe"], "positions": [[0.0, 0.0, 0.0]], "has_cell": False, "forces": [[0.0, 0.0, 1.0]]},
-            style={"vectors": {"enabled": True, "mode": "forces"}},
+            style={"schema_version": "1.0", "vectors": {"enabled": True, "mode": "forces"}},
         )
         pos_before = vp_atom.positions.copy()
         vec_before = vp_atom.vectors.copy()
@@ -1144,6 +1081,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                 "vectors": {"forces": [[0.0, 0.0, 1.0]]},
             },
             style={
+                "schema_version": "1.0",
                 "elements": {"colors": {"O": "#FF0000"}, "radii": {"O": 2.0}},
                 "vectors": {
                     "enabled": True,
@@ -1199,6 +1137,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                     "vectors": {"forces": [[0.0, 0.0, 1.0]]},
                 },
                 style={
+                    "schema_version": "1.0",
                     "elements": {"colors": {"Fe": "#0E1216"}},
                     "vectors": {
                         "enabled": True,
@@ -1245,6 +1184,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                         "vectors": {"forces": [[2.0, 0.0, 0.0]]},
                     },
                     style={
+                        "schema_version": "1.0",
                         "vectors": {
                             "enabled": True,
                             "mode": "forces",
@@ -1308,7 +1248,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
         # New Bug D1: PERSP CPU fallback caps diam_px safely (no multi-GB OOM on close atom)
         sc_close = ViewportScene.from_neutral_dict(
             {"symbols": ["Cu"], "positions": [[0.0, 0.0, 0.0]], "has_cell": False},
-            style={"camera": {"type": "PERSP", "lens": 50.0}},
+            style={"schema_version": "1.0", "camera": {"type": "PERSP", "lens": 50.0}},
             show_axes=False,
             show_scale_bar=False,
             show_labels=False,
@@ -1338,6 +1278,7 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
                 "vectors": {"forces": [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0]]},
             },
             style={
+                "schema_version": "1.0",
                 "elements": {"radii": {"Fe": 0.2, "O": 1.0}},
                 "vectors": {
                     "enabled": True,
@@ -1386,105 +1327,6 @@ class TestVectorQtGuiIntegration(unittest.TestCase):
             crop_z=(-1.0, 1.0),
         )
         self.assertEqual(sl_1d["spin_1d"], [1.5])
-
-        import types
-        addon_path = REPO_ROOT / "atmos_studio" / "addon" / "atmos_studio" / "__init__.py"
-        fake_bpy = types.ModuleType("bpy")
-        fake_bpy.__path__ = []
-        fake_bpy_types = types.ModuleType("bpy.types")
-        fake_bpy_types.PropertyGroup = object
-        fake_bpy_types.Panel = object
-        fake_bpy_types.Operator = object
-        fake_bpy_types.Scene = object
-        fake_bpy_types.AddonPreferences = object
-        fake_bpy_props = types.ModuleType("bpy.props")
-        for p_name in ("StringProperty", "EnumProperty", "IntProperty", "IntVectorProperty", "FloatProperty", "BoolProperty", "PointerProperty"):
-            setattr(fake_bpy_props, p_name, lambda **_k: None)
-        fake_bpy_utils = types.ModuleType("bpy.utils")
-        fake_bpy_utils.register_class = lambda _c: None
-        fake_bpy_utils.unregister_class = lambda _c: None
-        fake_bpy.types = fake_bpy_types
-        fake_bpy.props = fake_bpy_props
-        fake_bpy.utils = fake_bpy_utils
-        fake_mathutils = types.ModuleType("mathutils")
-        fake_mathutils.Vector = tuple
-        fake_mathutils.Quaternion = tuple
-        for ad_rel in ("atmos_studio/addon/atmos_studio/__init__.py",):
-            with mock.patch.dict(
-                sys.modules,
-                {
-                    "bpy": fake_bpy,
-                    "bpy.types": fake_bpy_types,
-                    "bpy.props": fake_bpy_props,
-                    "bpy.utils": fake_bpy_utils,
-                    "mathutils": fake_mathutils,
-                },
-            ):
-                spec_ad = importlib.util.spec_from_file_location("_atmos_addon_test", REPO_ROOT / ad_rel)
-                assert spec_ad is not None and spec_ad.loader is not None
-                mod_ad = importlib.util.module_from_spec(spec_ad)
-                spec_ad.loader.exec_module(mod_ad)
-                rep_addon = mod_ad._transform_neutral_json_dict(
-                    {
-                        "symbols": ["Fe"],
-                        "positions": [[0.0, 0.0, 0.0]],
-                        "cell": [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
-                        "has_cell": True,
-                        "pbc": [True, True, True],
-                        "custom_top": [[1.0, 0.0, 0.0]],
-                        "spin_1d": [1.5],
-                    },
-                    replicate=(2, 1, 1),
-                    wrap=True,
-                )
-                self.assertEqual(len(rep_addon["custom_top"]), 2)
-                self.assertEqual(len(rep_addon["spin_1d"]), 2)
-
-        # Real Blender 5.2.3 LTS check on add-on custom top-level field replication when Blender is installed
-        from atmos_studio.cli import find_blender_executable
-        try:
-            blender_exe = find_blender_executable()
-        except FileNotFoundError:
-            blender_exe = None
-        if blender_exe:
-            with tempfile.TemporaryDirectory() as btmp:
-                bp = Path(btmp)
-                in_j = bp / "custom_top.json"
-                in_j.write_text(
-                    json.dumps(
-                        {
-                            "schema_version": 1,
-                            "symbols": ["Fe"],
-                            "positions": [[1.0, 1.0, 1.0]],
-                            "cell": [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
-                            "pbc": [True, True, True],
-                            "has_cell": True,
-                            "origin": [0.0, 0.0, 0.0],
-                            "custom_top": [[1.0, 0.0, 0.0]],
-                        }
-                    ),
-                    encoding="utf-8",
-                )
-                b_script = bp / "run_addon_rep.py"
-                b_script.write_text(
-                    "import importlib.util, json, sys\n"
-                    "from pathlib import Path\n"
-                    f"sys.path.insert(0, {str(REPO_ROOT)!r})\n"
-                    f"sp = importlib.util.spec_from_file_location('atmos_ad', {str(addon_path)!r})\n"
-                    "m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)\n"
-                    f"d = m._load_structure_any(Path({str(in_j)!r}), sys.executable, '', (2, 1, 1), True)\n"
-                    "assert len(d['custom_top']) == 2, f'bad len {len(d[\"custom_top\"])}'\n"
-                    "from atmos_studio import scene_builder\n"
-                    "scene_builder.build_scene(d, {'schema_version': '1.0', 'vectors': {'enabled': True, 'mode': 'custom', 'source': 'custom_top'}}, 'iso', fit_override=True)\n",
-                    encoding="utf-8",
-                )
-                proc = subprocess.run(
-                    [str(blender_exe), "--background", "--factory-startup", "--python-exit-code", "1", "--python", str(b_script)],
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                )
-                self.assertEqual(proc.returncode, 0, msg=f"Blender addon test failed:\n{proc.stdout}\n{proc.stderr}")
 
         # New Bug G: [1.5e308, 1.5e308, 0] overflow safety, scale=10**401 ValueError, *stress*/*virial* exclusion
         with warnings.catch_warnings(record=True) as w_diag:

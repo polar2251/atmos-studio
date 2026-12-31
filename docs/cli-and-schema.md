@@ -21,11 +21,10 @@ Converts an atomic structure or volumetric file via ASE/NumPy and renders a publ
 | **Annotations & Slicing** | `--measure SPEC...`, `--tilt SPEC...`, `--caption SPEC...`, `--legend`, `--depth-fog`, `--slice <none\|x\|y\|z\|camera>`, `--slice-depth F`, `--z-depth-fade`, `--z-colormap <none\|viridis\|coolwarm\|plasma>` |
 | **Structure / ASE** | `--replicate NX NY NZ`, `--boundary XMIN XMAX YMIN YMAX ZMIN ZMAX`, `--plane h,k,l[:off[:#HEX[:alpha]]]`, `--crop-z auto\|BOT,TOP`, `--no-wrap`, `--unwrap`, `--index IDX`, `--format FMT`, `--type-map MAP`, `--lammps-style ST` |
 
-### `atmos validate <files...> [--kind auto|style|view|project] [--upgrade] [--strict]`
+### `atmos validate <files...> [--kind auto|style|view|project] [--strict]`
 Validates `.style.json`, `.view.json`, and `.atmos.json` project files (or glob patterns) against `style.v1.schema.json`, `view.v1.schema.json`, and `atmos.project.v1`.
 
-- `--strict` (default): Requires `"schema_version": "1.0"`, rejects unknown/typo keys (`additionalProperties: false`), enforces exact types, enum values, hex color syntax (`^#[0-9A-Fa-f]{6}$`), and physical bounds (`radii > 0`, `alpha in [0, 1]`, `ior >= 1.0`, non-zero `isovalue`).
-- `--upgrade`: Runs `upgrade_legacy_dict(...)` in memory (mapping `0.1` / `1` / unversioned dicts to `"1.0"`) before validating. Mutually exclusive with `--strict`.
+- Requires `"schema_version": "1.0"`, rejects unknown/typo keys (`additionalProperties: false`), enforces exact types, enum values, hex color syntax (`^#[0-9A-Fa-f]{6}$`), and physical bounds (`radii > 0`, `alpha in [0, 1]`, `ior >= 1.0`, non-zero `isovalue`). For `.atmos.json`, `--strict` also fails on source or style SHA-256 changes.
 
 ```bash
 atmos validate --strict examples/dilab_specimens/*/*.json
@@ -76,8 +75,7 @@ Converts any ASE-supported structure (and embedded `forces`, `momenta`, `magmoms
 ### `atmos styles`
 Lists built-in style presets (`default`, `studio`, `matte`, `ball_and_stick`).
 
-### `atmos install-addon` / `atmos install-desktop` / `atmos install-skill` / `atmos install-mcp`
-- `atmos install-addon [--zip out.zip] [--blender PATH]` — Installs or exports the Blender N-panel add-on (`View3D > Sidebar (N) > Atomic Studio`).
+### `atmos install-desktop` / `atmos install-skill` / `atmos install-mcp`
 - `atmos install-desktop [--build-exe] [--no-desktop] [--no-start-menu]` — Builds the standalone `dist/AtmosStudio/AtmosStudio.exe` PyInstaller bundle (Windows) and/or creates Desktop and Start Menu shortcuts.
 - `atmos install-skill [--target all|antigravity|claude|codex]` — Installs `skills/atmos/SKILL.md` (and `REFERENCE.md`) into detected AI agent runtimes.
 - `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command atmos-mcp]` — Prints or registers the zero-dependency `atmos mcp` stdio server with supported MCP clients.
@@ -92,7 +90,7 @@ Top-level keys (strictly closed; unknown keys raise `SchemaValidationError`):
 - `schema_version` (**required**, const `"1.0"`), `name`, `description`
 - `elements`: `colors`, `site_colors`, `color_fallback`, `color_palette` (`""`, `"jmol"`, `"okabe_ito"`, `"tol_muted"`), `radii`, `site_radii`, `vdw_radii`, `site_vdw_radii`, `radius_mode` (`""`, `"covalent"`, `"vdw"`), `radius_scale`, `radius_fallback`
 - `material`: optional named `finish` (alias `preset`) plus global Principled BSDF parameters (`roughness`, `specular`, `metallic`, `subsurface_weight`, `subsurface_scale`, `coat_weight`, `coat_roughness`, `ao_factor`, `ao_distance`), `metal` / `nonmetal` profiles, `by_element`, `by_site`. `by_element` / `by_site` entries accept a finish name or a profile dict; every profile dict (including `metal` / `nonmetal`) accepts an optional `finish`.
-  - Finish names (`finish_preset`): Core `studio` (default), `clay`, `metallic`, `glossy`; ATMOS `atmos_frosted`, `atmos_haze`, `atmos_ink`, `atmos_signature`; also `atmos_brushed`, `chalk`, `flat`. Earlier names still load: `atmos_porcelain` → `clay`, `atmos_mist` → `atmos_haze`, `atmos_satin` → `atmos_brushed`.
+  - Finish names (`finish_preset`): Core `studio` (default), `clay`, `metallic`, `glossy`; ATMOS `atmos_frosted`, `atmos_haze`, `atmos_ink`, `atmos_signature`; also `atmos_brushed`, `chalk`, `flat`.
   - `clay`, `atmos_frosted`, `atmos_haze`, `atmos_ink` and `atmos_brushed` select a procedural Cycles shader (speckled clay with bump grain, frosted glass transmission, Fresnel haze rim, ink silhouette, anisotropic brushed metal) that is mirrored in the OpenGL viewport. `atmos_signature` resolves per element class: `atmos_brushed` on metals, `atmos_haze` elsewhere.
   - The scalars are always written next to the name, so readers that ignore `finish` still get a close Principled approximation. Explicit scalars after the name override the finish's values.
 
@@ -129,8 +127,7 @@ Project manifests store per-project GUI/workflow state without widening `style.v
 ### Programmatic Validation in Python
 
 ```python
-from atmos_studio.core.schema import SchemaValidationError, upgrade_legacy_dict, validate_style_dict
+from atmos_studio.core.schema import SchemaValidationError, validate_style_dict
 
-raw = upgrade_legacy_dict(user_dict, kind="style")
-validated = validate_style_dict(raw)  # raises SchemaValidationError on invalid keys/types/values
+validated = validate_style_dict(user_dict)  # requires "schema_version": "1.0"; raises SchemaValidationError on invalid keys/types/values
 ```

@@ -29,7 +29,7 @@ import numpy as np
 from atmos_studio.core.diagnostics import classify_system
 from atmos_studio.core.measurements import auto_detect_adsorbate_indices, compute_selection_measurement
 from atmos_studio.core.patch import atomic_write_json
-from atmos_studio.core.schema import SCHEMA_VERSION, upgrade_legacy_dict, validate_style_dict
+from atmos_studio.core.schema import SCHEMA_VERSION, validate_style_dict
 from atmos_studio.elements import ALKALI_ALKALINE_METALS, COVALENT_RADII, METAL_ELEMENTS
 
 
@@ -734,7 +734,7 @@ def build_variant_presets(
     """
     sc = str(sys_class or classify_system(neutral))
     base = (
-        upgrade_legacy_dict(copy.deepcopy(base_style), kind="style")
+        validate_style_dict(base_style)
         if isinstance(base_style, dict) and base_style
         else {"schema_version": SCHEMA_VERSION, "name": "base"}
     )

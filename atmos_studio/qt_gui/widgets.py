@@ -26,7 +26,6 @@ from PySide6.QtGui import (
     QFontMetrics,
     QImage,
     QKeyEvent,
-    QLinearGradient,
     QMouseEvent,
     QPainter,
     QPainterPath,
@@ -2434,8 +2433,7 @@ class FinishSpherePicker(QWidget):
     Items follow ``finishes.FINISHES`` order (Core gallery first, so "Studio" stays index 0). Finishes
     without a gallery sphere (``atmos_brushed``, ``chalk``, ``flat``) remain selectable items so styles
     and projects that use them round-trip unchanged; while one is current, its name is shown in its
-    row header. Text APIs accept keys, labels, titles and earlier names ("atmos_haze", "Haze",
-    "ATMOS Haze", "atmos_mist").
+    row header. Text APIs accept keys, labels, and titles ("atmos_haze", "Haze", "ATMOS Haze").
     """
 
     currentTextChanged = Signal(str)

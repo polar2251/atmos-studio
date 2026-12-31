@@ -14,7 +14,6 @@ Examples:
 
 from __future__ import annotations
 
-import copy
 import difflib
 import json
 import math
@@ -30,7 +29,6 @@ from atmos_studio.core.schema import (
     SCHEMA_VERSION,
     SchemaValidationError,
     load_schema,
-    upgrade_legacy_dict,
     validate_style_dict,
     validate_view_dict,
 )
@@ -800,10 +798,10 @@ def apply_patch_expressions(
 
     try:
         new_style: dict[str, Any] | None = (
-            upgrade_legacy_dict(copy.deepcopy(style), kind="style") if style is not None else None
+            validate_style_dict(style) if style is not None else None
         )
         new_view: dict[str, Any] | None = (
-            upgrade_legacy_dict(copy.deepcopy(view), kind="view") if view is not None else None
+            validate_view_dict(view) if view is not None else None
         )
     except SchemaValidationError as exc:
         raise PatchError(f"Unsupported or invalid target config: {exc}") from exc

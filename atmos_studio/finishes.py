@@ -179,21 +179,6 @@ GALLERY_FINISH_KEYS: tuple[str, ...] = tuple(s.key for s in _SPECS if s.in_galle
 # ``style.v1`` ``$defs.finish_preset`` enum: every registered finish.
 SCHEMA_FINISH_PRESETS: frozenset[str] = frozenset(FINISH_KEYS)
 
-# Earlier ATMOS finish names, resolved to the finish that replaced each one.
-LEGACY_FINISH_ALIASES: Mapping[str, str] = MappingProxyType(
-    {
-        "atmos_porcelain": "clay",
-        "porcelain": "clay",
-        "atmospheric_porcelain": "clay",
-        "atmos_mist": "atmos_haze",
-        "mist": "atmos_haze",
-        "atmospheric_mist": "atmos_haze",
-        "atmos_satin": "atmos_brushed",
-        "satin": "atmos_brushed",
-        "atmospheric_satin": "atmos_brushed",
-    }
-)
-
 
 def _compact(text: str) -> str:
     return "_".join(str(text).replace("-", " ").replace("_", " ").lower().split())
@@ -204,8 +189,6 @@ def _build_aliases() -> dict[str, str]:
     for spec in _SPECS:
         for alias in (spec.key, _compact(spec.label), _compact(spec.title), _compact(spec.full_name)):
             aliases.setdefault(alias, spec.key)
-    for alias, key in LEGACY_FINISH_ALIASES.items():
-        aliases.setdefault(alias, key)
     return aliases
 
 
@@ -216,8 +199,7 @@ def normalize_finish_key(name: Any) -> str:
     """Return the canonical finish key for a key, label, or title (case-insensitive); ``""`` if unknown.
 
     ``"atmos_haze"``, ``"Haze"``, ``"ATMOS Haze"``, ``"Atmospheric Haze"`` and
-    ``"ATMOS Haze (Atmospheric Haze)"`` all map to ``"atmos_haze"``; earlier names
-    (``"atmos_porcelain"``, ``"atmos_mist"``, ``"atmos_satin"``) map to their replacements.
+    ``"ATMOS Haze (Atmospheric Haze)"`` all map to ``"atmos_haze"``.
     """
     raw = str(name or "")
     if "(" in raw:

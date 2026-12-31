@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: MIT OR GPL-3.0-or-later
 """Pure Blender-Python scene builder and headless renderer.
 
-Has zero dependency on ASE or external packages so it runs directly inside
-Blender's embedded Python interpreter (both headless CLI and GUI addon).
+Has zero dependency on ASE or Qt so it runs directly inside Blender's embedded
+Python interpreter via headless CLI / warm Cycles worker.
 """
 
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import logging
 import math
@@ -24,176 +23,49 @@ from mathutils import Matrix, Quaternion, Vector
 _LOG = logging.getLogger(__name__)
 
 _SCENE_BUILDER_DIR = Path(__file__).resolve().parent
+_PACKAGE_ROOT = str(_SCENE_BUILDER_DIR.parent)
+if _PACKAGE_ROOT not in sys.path:
+    sys.path.insert(0, _PACKAGE_ROOT)
 
-
-def _load_local_sibling_module(mod_name: str, file_path: Path) -> Any:
-    """Load a sibling module directly from ``file_path`` so stale addons never shadow it."""
-    spec = importlib.util.spec_from_file_location(mod_name, str(file_path))
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Cannot load {mod_name} from {file_path}")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[mod_name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-if __package__:
-    from .elements import (
-        COVALENT_RADII,
-        METAL_ELEMENTS,
-        VIEW_PRESETS,
-        normalize_atom_style_name,
-        resolve_atom_material_kwargs,
-        resolve_atom_radius_for_style,
-        resolve_element_color,
-        resolve_element_radius,
-        resolve_per_atom_override,
-        resolve_atom_color_source,
-        resolve_style_light_sources,
-        structure_color_by_colors,
-        structure_colors_override_site,
-    )
-else:
-    _elements_path = _SCENE_BUILDER_DIR / "elements.py"
-    if _elements_path.is_file():
-        _elements_mod = _load_local_sibling_module("_atmos_scene_elements", _elements_path)
-    else:
-        import atmos_studio.elements as _elements_mod  # type: ignore[no-redef]
-    COVALENT_RADII = _elements_mod.COVALENT_RADII
-    METAL_ELEMENTS = _elements_mod.METAL_ELEMENTS
-    VIEW_PRESETS = _elements_mod.VIEW_PRESETS
-    normalize_atom_style_name = _elements_mod.normalize_atom_style_name
-    resolve_atom_material_kwargs = _elements_mod.resolve_atom_material_kwargs
-    resolve_atom_radius_for_style = _elements_mod.resolve_atom_radius_for_style
-    resolve_element_color = _elements_mod.resolve_element_color
-    resolve_element_radius = _elements_mod.resolve_element_radius
-    resolve_per_atom_override = _elements_mod.resolve_per_atom_override
-    resolve_style_light_sources = _elements_mod.resolve_style_light_sources
-    structure_colors_override_site = _elements_mod.structure_colors_override_site
-    structure_color_by_colors = _elements_mod.structure_color_by_colors
-    resolve_atom_color_source = _elements_mod.resolve_atom_color_source
-
-if __package__:
-    if (_SCENE_BUILDER_DIR / "core" / "schema.py").is_file():
-        from .core.schema import (  # type: ignore[import-not-found,no-redef]
-            SCHEMA_VERSION,
-            SchemaValidationError,
-            upgrade_legacy_dict,
-            validate_style_dict,
-            validate_view_dict,
-        )
-    else:
-        from .schema import (  # type: ignore[import-not-found,no-redef]
-            SCHEMA_VERSION,
-            SchemaValidationError,
-            upgrade_legacy_dict,
-            validate_style_dict,
-            validate_view_dict,
-        )
-else:
-    _core_schema_path = _SCENE_BUILDER_DIR / "core" / "schema.py"
-    _flat_schema_path = _SCENE_BUILDER_DIR / "schema.py"
-    if _core_schema_path.is_file():
-        _schema_mod = _load_local_sibling_module("_atmos_scene_schema", _core_schema_path)
-    elif _flat_schema_path.is_file():
-        _schema_mod = _load_local_sibling_module("_atmos_scene_schema", _flat_schema_path)
-    else:
-        import atmos_studio.core.schema as _schema_mod  # type: ignore[no-redef]
-    SCHEMA_VERSION = _schema_mod.SCHEMA_VERSION
-    SchemaValidationError = _schema_mod.SchemaValidationError
-    upgrade_legacy_dict = _schema_mod.upgrade_legacy_dict
-    validate_style_dict = _schema_mod.validate_style_dict
-    validate_view_dict = _schema_mod.validate_view_dict
-
-if __package__:
-    if (_SCENE_BUILDER_DIR / "core" / "vectors.py").is_file():
-        from .core.vectors import (  # type: ignore[import-not-found,no-redef]
-            compute_vector_arrows_spec,
-            resolve_vector_field_from_structure,
-        )
-    else:
-        from .vectors import (  # type: ignore[import-not-found,no-redef]
-            compute_vector_arrows_spec,
-            resolve_vector_field_from_structure,
-        )
-else:
-    _core_vec_path = _SCENE_BUILDER_DIR / "core" / "vectors.py"
-    _flat_vec_path = _SCENE_BUILDER_DIR / "vectors.py"
-    if _core_vec_path.is_file():
-        _vec_mod = _load_local_sibling_module("_atmos_scene_vectors", _core_vec_path)
-    elif _flat_vec_path.is_file():
-        _vec_mod = _load_local_sibling_module("_atmos_scene_vectors", _flat_vec_path)
-    else:
-        import atmos_studio.core.vectors as _vec_mod  # type: ignore[no-redef]
-    compute_vector_arrows_spec = _vec_mod.compute_vector_arrows_spec
-    resolve_vector_field_from_structure = _vec_mod.resolve_vector_field_from_structure
-
-if __package__:
-    if (_SCENE_BUILDER_DIR / "core" / "isosurface.py").is_file():
-        from .core.isosurface import (  # type: ignore[import-not-found,no-redef]
-            DEFAULT_ISO_ALPHA,
-            DEFAULT_ISO_NEG_COLOR,
-            DEFAULT_ISO_POS_COLOR,
-            apply_iso_spec_overrides,
-            compute_two_sided_layer_alpha,
-            decode_isosurface_mesh_payload,
-            extract_isosurfaces_from_grid,
-            load_volumetric_grid,
-            select_style_iso_specs,
-        )
-    else:
-        from .isosurface import (  # type: ignore[import-not-found,no-redef]
-            DEFAULT_ISO_ALPHA,
-            DEFAULT_ISO_NEG_COLOR,
-            DEFAULT_ISO_POS_COLOR,
-            apply_iso_spec_overrides,
-            compute_two_sided_layer_alpha,
-            decode_isosurface_mesh_payload,
-            extract_isosurfaces_from_grid,
-            load_volumetric_grid,
-            select_style_iso_specs,
-        )
-else:
-    _core_iso_path = _SCENE_BUILDER_DIR / "core" / "isosurface.py"
-    _flat_iso_path = _SCENE_BUILDER_DIR / "isosurface.py"
-    if _core_iso_path.is_file():
-        _iso_mod = _load_local_sibling_module("_atmos_scene_isosurface", _core_iso_path)
-    elif _flat_iso_path.is_file():
-        _iso_mod = _load_local_sibling_module("_atmos_scene_isosurface", _flat_iso_path)
-    else:
-        import atmos_studio.core.isosurface as _iso_mod  # type: ignore[no-redef]
-    DEFAULT_ISO_ALPHA = _iso_mod.DEFAULT_ISO_ALPHA
-    DEFAULT_ISO_NEG_COLOR = _iso_mod.DEFAULT_ISO_NEG_COLOR
-    DEFAULT_ISO_POS_COLOR = _iso_mod.DEFAULT_ISO_POS_COLOR
-    apply_iso_spec_overrides = _iso_mod.apply_iso_spec_overrides
-    compute_two_sided_layer_alpha = _iso_mod.compute_two_sided_layer_alpha
-    decode_isosurface_mesh_payload = _iso_mod.decode_isosurface_mesh_payload
-    extract_isosurfaces_from_grid = _iso_mod.extract_isosurfaces_from_grid
-    load_volumetric_grid = _iso_mod.load_volumetric_grid
-    select_style_iso_specs = _iso_mod.select_style_iso_specs
-
-if __package__:
-    if (_SCENE_BUILDER_DIR / "core" / "dimers.py").is_file():
-        from .core.dimers import (  # type: ignore[import-not-found,no-redef]
-            build_dimer_render_data,
-            expand_multi_order_bond_segments,
-        )
-    else:
-        from .dimers import (  # type: ignore[import-not-found,no-redef]
-            build_dimer_render_data,
-            expand_multi_order_bond_segments,
-        )
-else:
-    _core_dim_path = _SCENE_BUILDER_DIR / "core" / "dimers.py"
-    _flat_dim_path = _SCENE_BUILDER_DIR / "dimers.py"
-    if _core_dim_path.is_file():
-        _dim_mod = _load_local_sibling_module("_atmos_scene_dimers", _core_dim_path)
-    elif _flat_dim_path.is_file():
-        _dim_mod = _load_local_sibling_module("_atmos_scene_dimers", _flat_dim_path)
-    else:
-        import atmos_studio.core.dimers as _dim_mod  # type: ignore[no-redef]
-    build_dimer_render_data = _dim_mod.build_dimer_render_data
-    expand_multi_order_bond_segments = _dim_mod.expand_multi_order_bond_segments
+from atmos_studio.core.crystallography import lattice_plane_polygon
+from atmos_studio.core.dimers import (
+    build_dimer_render_data,
+    expand_multi_order_bond_segments,
+)
+from atmos_studio.core.isosurface import (
+    DEFAULT_ISO_ALPHA,
+    DEFAULT_ISO_NEG_COLOR,
+    DEFAULT_ISO_POS_COLOR,
+    apply_iso_spec_overrides,
+    compute_two_sided_layer_alpha,
+    decode_isosurface_mesh_payload,
+    extract_isosurfaces_from_grid,
+    load_volumetric_grid,
+    select_style_iso_specs,
+)
+from atmos_studio.core.schema import (
+    SCHEMA_VERSION,
+    validate_style_dict,
+    validate_view_dict,
+)
+from atmos_studio.core.topology import BondRules
+from atmos_studio.core.vectors import (
+    compute_vector_arrows_spec,
+    resolve_vector_field_from_structure,
+)
+from atmos_studio.elements import (
+    VIEW_PRESETS,
+    normalize_atom_style_name,
+    resolve_atom_color_source,
+    resolve_atom_material_kwargs,
+    resolve_atom_radius_for_style,
+    resolve_element_color,
+    resolve_per_atom_override,
+    resolve_style_light_sources,
+    structure_color_by_colors,
+    structure_colors_override_site,
+)
+import atmos_studio.viewport3d as _viewport3d
 
 COLLECTION_NAME = "ATMOS"
 
@@ -960,20 +832,6 @@ def _create_uv_sphere_mesh(
     return mesh
 
 
-def _parse_cutoffs(cutoffs_cfg: dict[str, Any]) -> dict[tuple[str, str], float]:
-    """Normalize bond cutoff dictionary keys like ``'C-H'`` into symmetric pairs."""
-    table: dict[tuple[str, str], float] = {}
-    for key, val in cutoffs_cfg.items():
-        parts = [p.strip() for p in str(key).replace("_", "-").split("-") if p.strip()]
-        if len(parts) != 2:
-            continue
-        a, b = parts
-        cutoff = float(val)
-        table[(a, b)] = cutoff
-        table[(b, a)] = cutoff
-    return table
-
-
 def _find_bonds_spatial(
     symbols: list[str],
     positions: list[Vector],
@@ -981,116 +839,25 @@ def _find_bonds_spatial(
     ghost_start_index: int | None = None,
     bond_rules: Any = None,
 ) -> list[tuple[int, int]]:
-    """Find bonded atom index pairs using shared vectorized spatial cell-list search."""
+    """Find bonded atom index pairs via shared vectorized ``viewport3d._find_bonds``."""
     if len(symbols) < 2:
         return []
-    try:
-        import numpy as np
-        from atmos_studio.core.topology import BondRules
-        from atmos_studio.viewport3d import _find_bonds
+    import numpy as np
 
-        parsed_rules = (
-            bond_rules
-            if isinstance(bond_rules, BondRules)
-            else (BondRules.from_dict(bond_rules) if isinstance(bond_rules, dict) else None)
-        )
-        pos_arr = np.asarray([(float(p.x), float(p.y), float(p.z)) for p in positions], dtype=np.float64)
-        bi, bj = _find_bonds(
-            symbols,
-            pos_arr,
-            bond_cfg,
-            ghost_start_index=ghost_start_index,
-            bond_rules=parsed_rules,
-        )
-        return list(zip(bi.tolist(), bj.tolist()))
-    except ImportError as exc:
-        _LOG.debug("viewport3d._find_bonds unavailable, using pure-Python spatial hash: %s", exc)
-    mode = bond_cfg.get("mode", "table")
-    if mode == "none" or not bond_cfg.get("enabled", True):
-        return []
-    use_unified_rules = (
-        isinstance(bond_rules, dict)
-        and (str(bond_rules.get("preset", "")).strip().lower() == "unified" or bool(bond_rules.get("pair_cutoffs")))
+    parsed_rules = (
+        bond_rules
+        if isinstance(bond_rules, BondRules)
+        else (BondRules.from_dict(bond_rules) if isinstance(bond_rules, dict) else None)
     )
-    pair_windows: dict[tuple[str, str], tuple[float, float]] = {}
-    unique_elems = sorted(set(symbols))
-    max_cut = 0.0
-    if use_unified_rules:
-        tol = float(bond_rules.get("tolerance", 1.2))
-        max_cap = bond_rules.get("max_cutoff")
-        cap_f = float(max_cap) if max_cap is not None else None
-        raw_pairs: dict[tuple[str, str], tuple[float, float]] = {}
-        for k, v in dict(bond_rules.get("pair_cutoffs") or {}).items():
-            parts = [p.strip().capitalize() for p in str(k).replace("_", "-").split("-") if p.strip()]
-            if len(parts) != 2:
-                continue
-            if isinstance(v, (list, tuple)) and len(v) == 2:
-                lo, hi = float(v[0]), float(v[1])
-            else:
-                lo, hi = 0.0, float(v)
-            if hi > lo >= 0.0:
-                raw_pairs[(parts[0], parts[1])] = (lo, hi)
-                raw_pairs[(parts[1], parts[0])] = (lo, hi)
-        for ei in unique_elems:
-            for ej in unique_elems:
-                if (ei, ej) in raw_pairs:
-                    lo, hi = raw_pairs[(ei, ej)]
-                else:
-                    ri = COVALENT_RADII.get(ei, 0.75)
-                    rj = COVALENT_RADII.get(ej, 0.75)
-                    lo, hi = 0.0, (ri + rj) * tol
-                    if cap_f is not None and hi > cap_f:
-                        hi = cap_f
-                if hi > lo >= 0.0:
-                    pair_windows[(ei, ej)] = (lo, hi)
-                    if hi > max_cut:
-                        max_cut = hi
-    else:
-        table = _parse_cutoffs(bond_cfg.get("cutoffs", {}))
-        tol = float(bond_cfg.get("covalent_tolerance", 1.2))
-        for ei in unique_elems:
-            for ej in unique_elems:
-                if mode == "table":
-                    c = table.get((ei, ej), 0.0)
-                elif mode == "auto":
-                    ri = COVALENT_RADII.get(ei, 0.75)
-                    rj = COVALENT_RADII.get(ej, 0.75)
-                    c = table.get((ei, ej), (ri + rj) * tol)
-                else:
-                    c = table.get((ei, ej), 0.0)
-                if c > 0.0:
-                    pair_windows[(ei, ej)] = (0.0, c)
-                    if c > max_cut:
-                        max_cut = c
-    if max_cut <= 0.0:
-        return []
-    cell_size = max(max_cut, 0.5)
-    grid: dict[tuple[int, int, int], list[int]] = defaultdict(list)
-    for idx, pos in enumerate(positions):
-        key = (math.floor(pos.x / cell_size), math.floor(pos.y / cell_size), math.floor(pos.z / cell_size))
-        grid[key].append(idx)
-    bonds: list[tuple[int, int]] = []
-    for (gx, gy, gz), bucket in grid.items():
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for dz in (-1, 0, 1):
-                    nbr_bucket = grid.get((gx + dx, gy + dy, gz + dz))
-                    if not nbr_bucket:
-                        continue
-                    for i in bucket:
-                        ei = symbols[i]
-                        pi = positions[i]
-                        for j in nbr_bucket:
-                            if j <= i:
-                                continue
-                            if ghost_start_index is not None and 0 < ghost_start_index < len(symbols) and (i < ghost_start_index) != (j < ghost_start_index):
-                                continue
-                            win = pair_windows.get((ei, symbols[j]))
-                            if win is not None:
-                                dist = (positions[j] - pi).length
-                                if win[0] <= dist <= win[1]:
-                                    bonds.append((i, j))
-    return bonds
+    pos_arr = np.asarray([(float(p.x), float(p.y), float(p.z)) for p in positions], dtype=np.float64)
+    bi, bj = _viewport3d._find_bonds(
+        symbols,
+        pos_arr,
+        bond_cfg,
+        ghost_start_index=ghost_start_index,
+        bond_rules=parsed_rules,
+    )
+    return list(zip(bi.tolist(), bj.tolist()))
 
 
 def compute_cell_corners(origin: Vector, cell_vecs: list[Vector]) -> list[Vector]:
@@ -1108,7 +875,6 @@ def compute_cell_corners(origin: Vector, cell_vecs: list[Vector]) -> list[Vector
     ]
 
 
-# Keep in sync with ``core.crystallography`` (the staged Blender addon cannot import atmos_studio.core).
 _LATTICE_PLANE_PALETTE_LOCAL: tuple[str, ...] = ("#2B8C9E", "#5E7891", "#8E3B52", "#B8873A")
 _LATTICE_PLANE_DEFAULT_ALPHA = 0.45
 _LATTICE_PLANE_DEFAULT_OFFSET = 1.0
@@ -1122,88 +888,12 @@ def clip_lattice_plane_local(
     boundary: Any = None,
     origin: Any = (0.0, 0.0, 0.0),
 ) -> list[tuple[float, float, float]]:
-    """Self-contained NumPy twin of ``core.crystallography.lattice_plane_polygon``.
-
-    Plane ``h*u + k*v + l*w = offset`` clipped to the fractional box ``boundary`` (default unit
-    cell); returns ordered Cartesian vertices (``[]`` when the plane misses / grazes the box or
-    the cell is singular).
-    """
-    import numpy as np
-
+    """Clip Miller plane ``h*u + k*v + l*w = offset`` via ``core.crystallography.lattice_plane_polygon``."""
     try:
-        a_mat = np.asarray(cell, dtype=np.float64).reshape(3, 3)
-        h_raw = np.asarray(hkl, dtype=np.float64).reshape(3)
-        off = float(offset)
-        raw_b = (0.0, 1.0, 0.0, 1.0, 0.0, 1.0) if boundary is None else tuple(float(x) for x in boundary)
-        org = np.asarray(origin, dtype=np.float64).reshape(3)
+        verts = lattice_plane_polygon(cell, hkl, offset, boundary=boundary, origin=origin)
     except (TypeError, ValueError):
         return []
-    if (
-        not np.all(np.isfinite(a_mat))
-        or abs(float(np.linalg.det(a_mat))) <= 1e-9
-        or not np.all(np.isfinite(h_raw))
-        or not math.isfinite(off)
-        or len(raw_b) != 6
-        or not np.all(np.isfinite(org))
-    ):
-        return []
-    h = np.rint(h_raw)
-    if not np.any(h):
-        return []
-    lo = np.asarray(raw_b[0::2], dtype=np.float64)
-    hi = np.asarray(raw_b[1::2], dtype=np.float64)
-    if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))) or np.any(hi <= lo):
-        return []
-    tol = 1e-9 * max(1.0, float(np.sum(np.abs(h) * np.maximum(np.abs(lo), np.abs(hi)))))
-
-    frac_pts: list[Any] = []
-    for ax in range(3):
-        o1, o2 = (ax + 1) % 3, (ax + 2) % 3
-        for s1 in (lo[o1], hi[o1]):
-            for s2 in (lo[o2], hi[o2]):
-                p0 = np.empty(3, dtype=np.float64)
-                p0[ax], p0[o1], p0[o2] = lo[ax], s1, s2
-                p1 = p0.copy()
-                p1[ax] = hi[ax]
-                e0 = float(h @ p0) - off
-                e1 = float(h @ p1) - off
-                if abs(e0) <= tol:
-                    frac_pts.append(p0)
-                if abs(e1) <= tol:
-                    frac_pts.append(p1)
-                if (e0 < -tol and e1 > tol) or (e0 > tol and e1 < -tol):
-                    frac_pts.append(p0 + (e0 / (e0 - e1)) * (p1 - p0))
-    if len(frac_pts) < 3:
-        return []
-    cart = np.asarray(frac_pts, dtype=np.float64) @ a_mat
-    uniq: list[Any] = []
-    for p in cart:
-        if all(float(np.linalg.norm(p - q)) > 1e-6 for q in uniq):
-            uniq.append(p)
-    if len(uniq) < 3:
-        return []
-    pts = np.asarray(uniq, dtype=np.float64)
-    g = h @ np.linalg.inv(a_mat).T
-    g_norm = float(np.linalg.norm(g))
-    if not math.isfinite(g_norm) or g_norm <= 1e-12:
-        return []
-    normal = g / g_norm
-    centroid = pts.mean(axis=0)
-    rel = pts - centroid
-    rel_norms = np.linalg.norm(rel, axis=1)
-    far = int(np.argmax(rel_norms))
-    far_norm = float(rel_norms[far])
-    if not math.isfinite(far_norm) or far_norm <= 1e-12:
-        return []
-    e1v = rel[far] / far_norm
-    e2v = np.cross(normal, e1v)
-    ordered = pts[np.argsort(np.arctan2(rel @ e2v, rel @ e1v), kind="stable")]
-    area_vec = np.zeros(3, dtype=np.float64)
-    for i in range(len(ordered)):
-        area_vec += np.cross(ordered[i] - centroid, ordered[(i + 1) % len(ordered)] - centroid)
-    if float(np.linalg.norm(area_vec)) <= 1e-10:
-        return []
-    return [(float(p[0]), float(p[1]), float(p[2])) for p in (ordered + org)]
+    return [(float(p[0]), float(p[1]), float(p[2])) for p in verts]
 
 
 def resolve_lattice_plane_meshes(structure: dict[str, Any], style: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2269,9 +1959,9 @@ def build_scene(
     use_geonodes: bool = True,
 ) -> dict[str, Any]:
     """Build atoms, bonds, cell wireframe, lighting, and camera from neutral structure JSON."""
-    style = validate_style_dict(upgrade_legacy_dict(style or {}, kind="style"))
+    style = validate_style_dict(style if style else {"schema_version": SCHEMA_VERSION})
     if isinstance(view, dict):
-        view = validate_view_dict(upgrade_legacy_dict(view, kind="view"))
+        view = validate_view_dict(view)
     if reset_factory:
         bpy.ops.wm.read_factory_settings(use_empty=True)
 
@@ -3669,13 +3359,13 @@ def _parse_crop_z(val: str | None) -> tuple[float, float] | None:
 
 def _resolve_view_arg(view_val: str | dict[str, Any]) -> str | dict[str, Any]:
     if isinstance(view_val, dict):
-        return validate_view_dict(upgrade_legacy_dict(view_val, kind="view"))
+        return validate_view_dict(view_val)
     view_str = str(view_val)
     if view_str.lower() in VIEW_PRESETS:
         return view_str.lower()
     view_path = Path(view_str)
     if view_path.is_file():
-        return validate_view_dict(upgrade_legacy_dict(json.loads(view_path.read_text(encoding="utf-8")), kind="view"))
+        return validate_view_dict(json.loads(view_path.read_text(encoding="utf-8")))
     raise FileNotFoundError(f"Unknown preset or missing view file: {view_str}")
 
 
@@ -3995,9 +3685,7 @@ def run_preview_server() -> None:
             draft_fast = bool(cmd.get("draft_fast", False))
             scene_key = str(cmd["scene_key"])
             geom_key = str(cmd.get("geom_key") or scene_key)
-            style = validate_style_dict(
-                upgrade_legacy_dict(json.loads(Path(cmd["style"]).read_text(encoding="utf-8")), kind="style")
-            )
+            style = validate_style_dict(json.loads(Path(cmd["style"]).read_text(encoding="utf-8")))
             if cmd.get("samples") is not None:
                 style.setdefault("render", {})["samples"] = int(cmd["samples"])
             res = tuple(int(x) for x in cmd["resolution"])
@@ -4137,9 +3825,7 @@ def main() -> None:
         parser.error("--structure and --style are required unless --preview-server is set.")
 
     structure = json.loads(args.structure.read_text(encoding="utf-8"))
-    style = validate_style_dict(
-        upgrade_legacy_dict(json.loads(args.style.read_text(encoding="utf-8")), kind="style")
-    )
+    style = validate_style_dict(json.loads(args.style.read_text(encoding="utf-8")))
     if args.samples is not None:
         style.setdefault("render", {})["samples"] = int(args.samples)
 

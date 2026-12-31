@@ -106,7 +106,6 @@ _LAZY_GROUPS: tuple[tuple[str, tuple[str | tuple[str, str], ...]], ...] = (
             "SCHEMA_VERSION",
             "SchemaValidationError",
             "load_schema",
-            "upgrade_legacy_dict",
             "validate_dict",
             "validate_file",
             "validate_style_dict",

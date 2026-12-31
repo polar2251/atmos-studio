@@ -18,7 +18,7 @@ from atmos_studio.render.request import RenderRequest
 def resolve_style_spec(raw_style: str | Path | None) -> tuple[dict[str, Any], Path, bool]:
     """Resolve a style preset name, finish name, or ``.style.json`` file into ``(style_dict, style_path, modified)``."""
     from atmos_studio.cli import resolve_style_path
-    from atmos_studio.core.schema import SchemaValidationError, upgrade_legacy_dict, validate_style_dict
+    from atmos_studio.core.schema import SchemaValidationError, validate_style_dict
 
     key = str(raw_style).strip() if raw_style is not None and str(raw_style).strip() else "default"
     finish_fallback: str | None = None
@@ -36,7 +36,7 @@ def resolve_style_spec(raw_style: str | Path | None) -> tuple[dict[str, Any], Pa
     except json.JSONDecodeError as exc:
         raise SchemaValidationError(str(style_path), f"Invalid JSON syntax: {exc}") from exc
 
-    style_dict = validate_style_dict(upgrade_legacy_dict(raw_json, kind="style"))
+    style_dict = validate_style_dict(raw_json)
     modified = False
     if finish_fallback and finish_fallback != DEFAULT_FINISH:
         style_dict["material"] = apply_finish_to_material_dict(style_dict.get("material"), finish_fallback)
@@ -166,7 +166,7 @@ def resolve_scene(req: RenderRequest) -> ResolvedScene:
     """Resolve *req* once into a strictly validated :class:`ResolvedScene` IR."""
     from atmos_studio.cli import _parse_crop_z_opt, _plane_box_for_payload
     from atmos_studio.core.project import is_project_path
-    from atmos_studio.core.schema import SchemaValidationError, upgrade_legacy_dict, validate_style_dict, validate_view_dict
+    from atmos_studio.core.schema import SchemaValidationError, validate_style_dict, validate_view_dict
     from atmos_studio.elements import VIEW_PRESETS
 
     in_path = req.input_path.expanduser()
@@ -182,7 +182,7 @@ def resolve_scene(req: RenderRequest) -> ResolvedScene:
     # 1. Style resolution & validation
     style_path: Path | None = None
     if proj_style is not None:
-        style_dict = validate_style_dict(upgrade_legacy_dict(proj_style, kind="style"))
+        style_dict = validate_style_dict(proj_style)
         style_dirty = True
     else:
         style_dict, style_path, style_dirty = resolve_style_spec(req.style)
@@ -191,7 +191,7 @@ def resolve_scene(req: RenderRequest) -> ResolvedScene:
     pre_view_dict: dict[str, Any] | None = None
     raw_view_arg = str(req.view or "iso")
     if proj_view is not None:
-        pre_view_dict = validate_view_dict(upgrade_legacy_dict(proj_view, kind="view"))
+        pre_view_dict = validate_view_dict(proj_view)
     elif raw_view_arg.lower() not in VIEW_PRESETS:
         view_p_check = Path(raw_view_arg)
         if not view_p_check.is_file():
@@ -200,7 +200,7 @@ def resolve_scene(req: RenderRequest) -> ResolvedScene:
             raw_view_json = json.loads(view_p_check.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             raise SchemaValidationError(str(view_p_check), f"Invalid JSON syntax: {exc}") from exc
-        pre_view_dict = validate_view_dict(upgrade_legacy_dict(raw_view_json, kind="view"))
+        pre_view_dict = validate_view_dict(raw_view_json)
 
     # 3. Structure payload loading
     payload_dirty = False

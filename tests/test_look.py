@@ -53,8 +53,8 @@ class TestSemanticLook(unittest.TestCase):
                 self.assertGreater(float(np.std(arr)), 10.0)
 
             # Verify saved style & view pass strict v1.0 schema validation
-            validate_file(out_style, kind="style", upgrade=False)
-            validate_file(out_view, kind="view", upgrade=False)
+            validate_file(out_style, kind="style")
+            validate_file(out_view, kind="view")
 
     def test_look_paints_crimson_clash_and_amber_vacuum_markers(self) -> None:
         """Defective slab with intra-cell clash + thin vacuum must paint crimson and amber pixels."""
@@ -162,7 +162,7 @@ class TestSemanticLook(unittest.TestCase):
             res = run_look(cube, out_png=out_png, save_style=out_style, size=512)
             self.assertEqual(res["system_class"], "volumetric")
             self.assertTrue(out_png.is_file())
-            validate_file(out_style, kind="style", upgrade=False)
+            validate_file(out_style, kind="style")
             st = json.loads(out_style.read_text(encoding="utf-8"))
             self.assertTrue(st["isosurfaces"][0].get("file"))
 

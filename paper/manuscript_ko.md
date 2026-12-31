@@ -34,9 +34,9 @@ ATMOS Studio v1.0.0(`atmos-studio`)은 닫힌 `style.v1` 및 `view.v1` JSON 스�
 
 ### 4단계 파이프라인과 Blender 파이썬 독립성
 
-그림 1은 ATMOS v1.0.0의 4단계 파이프라인을 보여준다. 1단계에서 `atmos_studio/convert.py`는 ASE를 통해 구조와 궤적(`CIF`, `POSCAR`/`CONTCAR`, `EXTXYZ`, `LAMMPS` 데이터)을 읽고, Gaussian `.cube` 및 VASP 체적 파일(`CHGCAR`, `AECCAR*`, `LOCPOT`, `ELFCAR`)을 파싱한다. 2단계에서는 `atmos_studio/core/`의 경량 모듈(`schema.py`, `vectors.py`, `isosurface.py`, `measurements.py`, `preview_worker.py`, `history.py`, `agent_client.py`)이 `ase`, `PySide6`, `scikit-image` 임포트 없이 검증된 `style.v1`과 `view.v1` 계약 및 중립 장면 표현을 직렬화한다. 3단계에서 `ViewportScene`(`viewport3d.py`)과 `AtomicGLViewport`(`qt_gui/gl_viewport.py`)은 상주형 프로세스 간 통신(IPC) 데몬(`--preview-server`)을 통해 Blender 4.x/5.x Cycles의 `scene_builder.py`(`Principled BSDF`, 3점 스튜디오 조명, `AgX` 톤 매핑, 물리 기반 피사계 심도 `DoF`)와 동기화된다. 4단계에서 사용자는 데스크톱 GUI, `atmos` 명령줄 인터페이스(`CLI`), Blender N-패널 애드온, 또는 `SKILL.md`를 공유하는 선택형 Studio Agent에서 동일한 장면을 제어한다. `atmos_studio/core/`와 `scene_builder.py`의 모든 수치 연산이 파이썬 표준 라이브러리와 NumPy만 사용하므로, Blender 내장 파이썬에서도 별도 패키지 설치 없이 스키마 검증, 화살표 생성, 등치면 메시 추출이 동작한다.
+그림 1은 ATMOS v1.0.0의 4단계 파이프라인을 보여준다. 1단계에서 `atmos_studio/convert.py`는 ASE를 통해 구조와 궤적(`CIF`, `POSCAR`/`CONTCAR`, `EXTXYZ`, `LAMMPS` 데이터)을 읽고, Gaussian `.cube` 및 VASP 체적 파일(`CHGCAR`, `AECCAR*`, `LOCPOT`, `ELFCAR`)을 파싱한다. 2단계에서는 `atmos_studio/core/`의 경량 모듈(`schema.py`, `vectors.py`, `isosurface.py`, `measurements.py`, `preview_worker.py`, `history.py`, `agent_client.py`)이 `ase`, `PySide6`, `scikit-image` 임포트 없이 검증된 `style.v1`과 `view.v1` 계약 및 중립 장면 표현을 직렬화한다. 3단계에서 `ViewportScene`(`viewport3d.py`)과 `AtomicGLViewport`(`qt_gui/gl_viewport.py`)은 상주형 프로세스 간 통신(IPC) 데몬(`--preview-server`)을 통해 Blender 4.x/5.x Cycles의 `scene_builder.py`(`Principled BSDF`, 3점 스튜디오 조명, `AgX` 톤 매핑, 물리 기반 피사계 심도 `DoF`)와 동기화된다. 4단계에서 사용자는 데스크톱 GUI, `atmos` 명령줄 인터페이스(`CLI`), `.blend` 내보내기(`atmos render --save-blend`), 또는 `SKILL.md`를 공유하는 외부 에이전트(`atmos mcp`)에서 동일한 장면을 제어한다. `atmos_studio/core/`와 `scene_builder.py`의 모든 수치 연산이 파이썬 표준 라이브러리와 NumPy만 사용하므로, Blender 내장 파이썬에서도 별도 패키지 설치 없이 스키마 검증, 화살표 생성, 등치면 메시 추출이 동작한다.
 
-**그림 1.** ATMOS Studio v1.0.0 4단계 아키텍처. ASE 구조 파싱 및 순수 NumPy 체적 추출(1단계)이 닫힌 `style.v1`/`view.v1` JSON 계약과 중립 장면 표현(2단계)을 거쳐 동기화된 OpenGL 3.3 및 Blender 5.2.3 LTS Cycles 엔진(3단계)과 데스크톱 GUI, 헤드리스 CLI, Blender 애드온, Studio Agent 인터페이스(4단계)로 연결된다.
+**그림 1.** ATMOS Studio v1.0.0 4단계 아키텍처. ASE 구조 파싱 및 순수 NumPy 체적 추출(1단계)이 닫힌 `style.v1`/`view.v1` JSON 계약과 중립 장면 표현(2단계)을 거쳐 동기화된 OpenGL 3.3 및 Blender 5.2.3 LTS Cycles 엔진(3단계)과 데스크톱 GUI, 헤드리스 CLI, `.blend` 내보내기(`atmos render --save-blend`), MCP 에이전트 인터페이스(4단계)로 연결된다.
 
 ### OpenGL 3.3 뷰포트 최적화 및 기하학적 정합성
 
@@ -48,7 +48,7 @@ OpenGL 3.3과 Cycles 사이의 기하학적 정합성은 공유 경계 및 투�
 
 ### 엄격한 선언형 스키마 v1.0 및 검증
 
-장면 외형과 카메라 시점은 `style.v1.schema.json`과 `view.v1.schema.json`에서 `"schema_version": "1.0"`과 `"additionalProperties": false`로 고정된 JSON 문서로 저장한다. `atmos_studio/core/schema.py`의 검증기는 두 스키마에 필요한 Draft 2020-12 키워드 부분집합을 파이썬 표준 라이브러리만으로 구현하며, 미등록 키(유사 오타 제안 포함), 잘못된 타입, 비정상 `#RRGGBB` 색상, 음수 반지름, `[0, 1]` 범위 밖의 불투명도, `1.0` 미만 굴절률, 퇴화 표면을 유발하는 0 등치값(isovalue) 입력 시 `SchemaValidationError`를 발생시킨다. 구버전 `v0.1` 프리셋은 `upgrade_legacy_dict()`로 명시적 변환하며, `atmos validate --strict`가 헤드리스 파이프라인의 관문 역할을 한다.
+장면 외형과 카메라 시점은 `style.v1.schema.json`과 `view.v1.schema.json`에서 `"schema_version": "1.0"`과 `"additionalProperties": false`로 고정된 JSON 문서로 저장한다. `atmos_studio/core/schema.py`의 검증기는 두 스키마에 필요한 Draft 2020-12 키워드 부분집합을 파이썬 표준 라이브러리만으로 구현하며, 미등록 키(유사 오타 제안 포함), 잘못된 타입, 비정상 `#RRGGBB` 색상, 음수 반지름, `[0, 1]` 범위 밖의 불투명도, `1.0` 미만 굴절률, 퇴화 표면을 유발하는 0 등치값(isovalue) 입력 시 `SchemaValidationError`를 발생시키며, `atmos validate --strict`가 헤드리스 파이프라인의 관문 역할을 한다.
 
 ### 원자별 3D 벡터 및 체적 등치면
 
@@ -195,7 +195,7 @@ ATMOS Studio v1.0.0은 OpenGL 3.3 탐색, Blender Cycles 경로 추적, 스키�
 
 ## 데이터 및 소프트웨어 가용성
 
-ATMOS Studio v1.0.0 소스 코드, JSON 스키마(`atmos_studio/schemas/`), 큐레이션 쇼케이스 시편(`examples/dilab_specimens/`), OpenGL-Cycles 정합성 테스트(`tests/test_viewport_cycles_parity.py`), 성능 벤치마크(`benchmarks/results/`, `benchmark_summary.json`), 사전 등록 에이전트 시각 루프 벤치마크(`benchmarks/agent_eval/`)는 https://github.com/polar2251/atmos-studio (미러: https://github.com/dilab-pnu/atmos)에서 MIT 라이선스로 공개되어 있으며, Blender 런타임 모듈(`scene_builder.py`, `addon/atmos_studio/`)은 `MIT OR GPL-3.0-or-later` 이중 라이선스를 따른다. 인용 메타데이터(`CITATION.cff`, `.zenodo.json`)는 `v1.0.0` 릴리스에 함께 패키징된다.
+ATMOS Studio v1.0.0 소스 코드, JSON 스키마(`atmos_studio/schemas/`), 큐레이션 쇼케이스 시편(`examples/dilab_specimens/`), OpenGL-Cycles 정합성 테스트(`tests/test_viewport_cycles_parity.py`), 성능 벤치마크(`benchmarks/results/`, `benchmark_summary.json`), 사전 등록 에이전트 시각 루프 벤치마크(`benchmarks/agent_eval/`)는 https://github.com/polar2251/atmos-studio (미러: https://github.com/dilab-pnu/atmos)에서 MIT 라이선스로 공개되어 있으며, Blender 런타임 모듈(`scene_builder.py`)은 `MIT OR GPL-3.0-or-later` 이중 라이선스를 따른다. 인용 메타데이터(`CITATION.cff`, `.zenodo.json`)는 `v1.0.0` 릴리스에 함께 패키징된다.
 
 ## 저자 정보
 

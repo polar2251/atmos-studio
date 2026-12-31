@@ -36,20 +36,17 @@ from atmos_studio.core.isosurface import (
 )
 from atmos_studio.core.schema import (
     SCHEMA_VERSION,
-    upgrade_legacy_dict,
     validate_style_dict,
     validate_view_dict,
 )
 from atmos_studio.core.color_by import format_colorbar_tick
 from atmos_studio.core.topology import ANIONS, BondRules
 from atmos_studio.core.vectors import (
-    _COLORMAP_STOPS,
     DEFAULT_MAGMOM_COLOR,
     DEFAULT_VECTOR_COLOR,
     VECTOR_ANCHORS,
     VECTOR_COLORMAPS,
     VECTOR_NORMALIZATIONS,
-    VectorArrowSpec,
     coerce_vector_array_f64,
     compute_vector_arrows_spec,
     normalize_hex_color,
@@ -64,7 +61,6 @@ from atmos_studio.elements import (
     resolve_atom_material_kwargs,
     resolve_atom_radius_for_style,
     resolve_element_color,
-    resolve_element_radius,
     resolve_atom_color_source,
     resolve_per_atom_override,
     resolve_style_light_sources,
@@ -362,7 +358,6 @@ def build_sphere_sprite(
     l2 /= float(np.linalg.norm(l2))
 
     ndotl1_raw = nx * l1[0] + ny * l1[1] + nz * l1[2]
-    ndotl1 = np.maximum(0.0, ndotl1_raw)
     ndotl2 = np.maximum(0.0, nx * l2[0] + ny * l2[1] + nz * l2[2])
 
     # Wrap lighting simulates subtle subsurface scattering on non-metals
@@ -807,8 +802,9 @@ def _find_bonds(
     e_to_id = {el: idx for idx, el in enumerate(unique_elems)}
     n_el = len(unique_elems)
     lo_mat: np.ndarray | None = None
-    if bond_rules is not None and bond_rules.is_unified:
-        lo_mat, cut_mat = bond_rules.cutoff_matrices(unique_elems)
+    use_bond_rules = bond_rules is not None and bond_rules.is_customized
+    if use_bond_rules:
+        lo_mat, cut_mat = bond_rules.cutoff_matrices(unique_elems)  # type: ignore[union-attr]
     else:
         table: dict[tuple[str, str], float] = {}
         for key, val in bond_cfg.get("cutoffs", {}).items():
@@ -1309,7 +1305,7 @@ class ViewportScene:
         n_atoms = len(symbols)
         if bond_rules is None and isinstance(structure.get("bond_rules"), dict):
             bond_rules = BondRules.from_dict(structure["bond_rules"])
-        style = validate_style_dict(upgrade_legacy_dict(style or {}, kind="style"))
+        style = validate_style_dict(style if style else {"schema_version": SCHEMA_VERSION})
         raw_sl = structure.get("site_labels")
         has_site_labels = isinstance(raw_sl, list) and len(raw_sl) == n_atoms and any(raw_sl)
         site_labels = [str(x) for x in raw_sl] if (isinstance(raw_sl, list) and len(raw_sl) == n_atoms) else [""] * n_atoms
@@ -3530,7 +3526,7 @@ class ViewportScene:
         fit_override: bool = False,
     ) -> None:
         """Apply an ORTHO or PERSP ``view.json`` dictionary onto this ``ViewportScene``."""
-        vd = validate_view_dict(upgrade_legacy_dict(vd, kind="view"))
+        vd = validate_view_dict(vd)
         cam_type = str(vd.get("camera_type", self.camera_type or "ORTHO")).upper()
         self.camera_type = cam_type
         if "lens" in vd:
@@ -5497,9 +5493,9 @@ def find_coordination_polyhedra(
     if not center_indices:
         return []
 
-    # Unified rules: per (center, ligand) element window instead of one global cutoff
+    # Customized rules: per (center, ligand) element window instead of one global cutoff
     pair_windows: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
-    if bond_rules is not None and bond_rules.is_unified:
+    if bond_rules is not None and bond_rules.is_customized:
         all_lig_syms = [str(symbols[k]) for k in lig_idx] * len(shifts)
         lig_elems = sorted(set(all_lig_syms))
         lig_el_id = np.asarray([lig_elems.index(s) for s in all_lig_syms], dtype=np.int32)

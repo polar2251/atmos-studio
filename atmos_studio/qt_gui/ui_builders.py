@@ -1065,6 +1065,7 @@ def _welcome_logo_spec() -> tuple[dict[str, Any], list[dict[str, Any]]]:
         "origin": [0.0, 0.0, 0.0],
     }
     base_style: dict[str, Any] = {
+        "schema_version": "1.0",
         "elements": {
             "colors": {"Si": "#2A9D8F", "O": "#C4535B", "C": "#5B87B0", "N": "#EEF2F6"},
             "radii": {"Si": 0.86, "O": 0.70, "C": 0.70, "N": 0.74},
@@ -1095,11 +1096,10 @@ def _welcome_logo_spec() -> tuple[dict[str, Any], list[dict[str, Any]]]:
             "sun": {"energy": 2.4, "rotation_deg": [38.0, -22.0, 32.0]},
             "fill": {"energy": 160.0, "size": 16.0, "distance": 11.0, "elevation_deg": 24.0, "azimuth_deg": -52.0},
             "rim": {"energy": 85.0, "size": 12.0, "distance": 12.0, "elevation_deg": -12.0, "azimuth_deg": 195.0},
-            "background_strength": 0.55,
-            "background_color": [0.9, 0.92, 0.95],
         },
-        "camera": {"margin": 1.06},
-        "render": {"resolution": [260, 260], "samples": 8, "transparent": True},
+        "world": {"strength": 0.55, "color": [0.9, 0.92, 0.95, 1.0]},
+        "camera": {"margin": 1.06, "default_resolution": [260, 260]},
+        "render": {"samples": 8, "film_transparent": True},
     }
 
     style_studio = copy.deepcopy(base_style)
@@ -4322,11 +4322,14 @@ class UiBuildersMixin:
         self.combo_bond_rules_preset.setMinimumContentsLength(6)
         self.combo_bond_rules_preset.setMinimumWidth(0)
         self.combo_bond_rules_preset.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.combo_bond_rules_preset.addItem("Legacy (per-element cutoffs)", "legacy_v1")
         self.combo_bond_rules_preset.addItem("Unified (covalent radii × tolerance)", "unified")
+        self.combo_bond_rules_preset.addItem("Chemical v2 (suppress M–M in oxides)", "chemical_v2")
+        self.combo_bond_rules_preset.addItem("Legacy (per-element cutoffs)", "legacy_v1")
         self.combo_bond_rules_preset.setToolTip(
-            "Legacy keeps the historical per-element bond cutoffs; Unified uses (r_cov,i + r_cov,j) × tolerance "
-            "with optional per-pair cutoffs, applied to bonds, coordination numbers, polyhedra and queries alike"
+            "Unified (default): at tolerance 1.20 with no pair/max cutoffs, bonds and polyhedra follow the active "
+            "style and CN uses the historical cutoffs; once tolerance, max cutoff, or pair cutoffs are customized, "
+            "the shared (r_cov,i + r_cov,j) × tolerance window drives bonds, CN, polyhedra, and queries. "
+            "Chemical v2 suppresses M–M bonds in oxides; Legacy preserves historical per-element cutoffs."
         )
         self.combo_bond_rules_preset.currentIndexChanged.connect(self._on_bond_rules_ui_changed)
         grid.addWidget(self.combo_bond_rules_preset, 0, 1, 1, 2)
@@ -4456,7 +4459,7 @@ class UiBuildersMixin:
     def _on_bond_rules_ui_changed(self, *_args: Any) -> None:
         """Build ``BondRules`` from the Topology Rules controls and apply them (one undo step)."""
         sender = self.sender() if hasattr(self, "sender") else None
-        preset = str(self.combo_bond_rules_preset.currentData() or "legacy_v1")
+        preset = str(self.combo_bond_rules_preset.currentData() or "unified")
         pair_err = ""
         if sender is self.combo_bond_rules_preset and preset == "legacy_v1":
             pairs: dict[Any, Any] = {}
@@ -4721,7 +4724,7 @@ class UiBuildersMixin:
         self.entry_crop_z = QLineEdit("2.0,4.0")
         self.entry_crop_z.setMinimumWidth(40)
         self.entry_crop_z.setEnabled(False)
-        self.entry_crop_z.editingFinished.connect(lambda: self._rebuild_viewport(reset_camera=False, trigger_preview=True))
+        self.entry_crop_z.editingFinished.connect(self._on_crop_z_custom_edited)
         crop_row.addWidget(self.combo_crop_z, 1)
         crop_row.addWidget(self.entry_crop_z, 1)
         sup_l.addLayout(crop_row, 6, 1, 1, 2)
