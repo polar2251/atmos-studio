@@ -1,0 +1,9 @@
+{
+  "schema_version": "1.0",
+  "camera_type": "PERSP",
+  "preset": "iso",
+  "fit_to_scene": true,
+  "lens": 56.0,
+  "dof_enabled": true,
+  "dof_fstop": 3.2
+}

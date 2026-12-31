@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -27,11 +26,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from atmos_studio.cli import find_blender_executable  # noqa: E402
-from atmos_studio.qt_gui.gl_viewport import AtomicGLViewport  # noqa: E402
-from atmos_studio.viewport3d import ViewportScene, preset_to_quat  # noqa: E402
-from benchmarks.plot_benchmarks import plot_benchmarks  # noqa: E402
-from tests.test_viewport_cycles_parity import (  # noqa: E402
+from atmos_studio.cli import find_blender_executable
+from atmos_studio.qt_gui.gl_viewport import AtomicGLViewport
+from atmos_studio.viewport3d import ViewportScene, preset_to_quat
+from benchmarks.plot_benchmarks import plot_benchmarks
+from tests.test_viewport_cycles_parity import (
     _apply_msaa_surface_format,
     _build_parity_cases,
     _compute_mask_metrics,
@@ -100,49 +99,39 @@ def _draw_card(
     *,
     title: str,
     body_lines: list[str],
-    accent: str,
+    accent: str = INK,
     fill: str = "#FFFFFF",
-    header_h: float = 0.24,
-    title_color: str = "#FFFFFF",
+    header_h: float = 0.25,
+    title_color: str = INK,
+    emphasized: bool = False,
 ) -> None:
+    edge_col = accent if emphasized else INK
+    lw = 0.95 if emphasized else 0.70
     outer = FancyBboxPatch(
         (x, y),
         w,
         h,
-        boxstyle="round,pad=0.0,rounding_size=0.08",
-        linewidth=0.8,
-        edgecolor=accent,
+        boxstyle="round,pad=0.0,rounding_size=0.04",
+        linewidth=lw,
+        edgecolor=edge_col,
         facecolor=fill,
         zorder=2,
     )
     ax.add_patch(outer)
-    hdr = FancyBboxPatch(
-        (x, y + h - header_h),
-        w,
-        header_h,
-        boxstyle="round,pad=0.0,rounding_size=0.06",
-        linewidth=0.0,
-        facecolor=accent,
+    # Crisp hairline divider under header (no pastel box fills, restrained academic style)
+    ax.plot(
+        [x + 0.04, x + w - 0.04],
+        [y + h - header_h, y + h - header_h],
+        color=edge_col if emphasized else BORDER_LIGHT,
+        linewidth=0.75 if emphasized else 0.60,
         zorder=3,
-    )
-    ax.add_patch(hdr)
-    # Square off bottom corners of header bar
-    ax.add_patch(
-        plt.Rectangle(
-            (x, y + h - header_h),
-            w,
-            header_h * 0.45,
-            linewidth=0.0,
-            facecolor=accent,
-            zorder=3,
-        )
     )
     ax.text(
         x + 0.08,
-        y + h - header_h * 0.5,
+        y + h - header_h * 0.50,
         title,
-        color=title_color,
-        fontsize=6.5,
+        color=accent if emphasized else title_color,
+        fontsize=6.4,
         fontweight="bold",
         va="center",
         ha="left",
@@ -170,16 +159,16 @@ def _draw_arrow(
     x1: float,
     y1: float,
     *,
-    color: str = MUTED_INK,
+    color: str = INK,
     bidir: bool = False,
-    lw: float = 0.9,
+    lw: float = 0.85,
 ) -> None:
     style = "<|-|>" if bidir else "-|>"
     arr = FancyArrowPatch(
         (x0, y0),
         (x1, y1),
         arrowstyle=style,
-        mutation_scale=8.0,
+        mutation_scale=7.5,
         linewidth=lw,
         color=color,
         zorder=5,
@@ -190,48 +179,45 @@ def _draw_arrow(
 
 
 def build_figure1(out_dir: Path) -> tuple[Path, Path]:
-    fig = plt.figure(figsize=(DOUBLE, 3.15))
-    ax = fig.add_axes([0.008, 0.015, 0.984, 0.970])
+    ACCENT_BLUE = "#1D5B9B"
+    fig = plt.figure(figsize=(DOUBLE, 3.25))
+    ax = fig.add_axes((0.008, 0.015, 0.984, 0.970))
     ax.set_xlim(0.0, 10.0)
-    ax.set_ylim(0.0, 4.5)
+    ax.set_ylim(0.0, 4.55)
     ax.axis("off")
 
-    # Stage headers
+    # Stage headers (black default, single blue accent on proposed core compiler + MCP stage)
     stages = [
-        (0.10, 2.05, "1. Input & Extraction", SLATE_BLUE),
-        (2.45, 2.05, "2. Contract & Scene IR", PLUM),
-        (4.80, 2.55, "3. Synchronized Engines", FOREST_GREEN),
-        (7.65, 2.25, "4. Control Surfaces", BURGUNDY),
+        (0.08, 2.12, "1. Periodic Inorganic Inputs", INK),
+        (2.40, 2.12, "2. Closed Contract & IR", INK),
+        (4.74, 2.66, "3. Headless Compiler & MCP Core", ACCENT_BLUE),
+        (7.62, 2.30, "4. Outputs & Companion", INK),
     ]
     for sx, sw, stitle, scol in stages:
-        ax.text(sx + sw * 0.5, 4.30, stitle, color=scol, fontsize=7.0, fontweight="bold", ha="center", va="center")
+        ax.text(sx + sw * 0.5, 4.35, stitle, color=scol, fontsize=6.8, fontweight="bold", ha="center", va="center")
 
-    # Column 1: Input & Extraction
+    # Column 1: Inputs
     _draw_card(
         ax,
-        0.10,
-        2.32,
-        2.05,
-        1.75,
-        title="ASE Structure Pipeline",
-        accent=SLATE_BLUE,
-        fill=BG_TINT,
+        0.08,
+        2.36,
+        2.12,
+        1.76,
+        title="Atomistic Structures (ASE)",
         body_lines=[
-            "CIF, POSCAR, EXTXYZ, LAMMPS",
-            "Multi-frame NEB / MD trajectories",
-            "Per-atom vectors: forces, magmoms,",
-            "momenta, displacement across PBC",
+            "CIF, POSCAR/CONTCAR, EXTXYZ",
+            "LAMMPS data & NEB/MD frames",
+            "Wyckoff site labels & 3D vectors",
+            "(forces, magmoms, displacements)",
         ],
     )
     _draw_card(
         ax,
-        0.10,
+        0.08,
         0.48,
-        2.05,
-        1.64,
-        title="Pure-NumPy Volumetric Grids",
-        accent=TEAL,
-        fill=BG_TINT,
+        2.12,
+        1.68,
+        title="Volumetric Grids (Pure NumPy)",
         body_lines=[
             "Gaussian .cube & VASP CHGCAR,",
             "AECCAR*, LOCPOT, ELFCAR",
@@ -243,164 +229,126 @@ def build_figure1(out_dir: Path) -> tuple[Path, Path]:
     # Column 2: Contract & Scene IR
     _draw_card(
         ax,
-        2.45,
-        2.32,
-        2.05,
-        1.75,
-        title="Strict Schema v1.0",
-        accent=PLUM,
-        fill="#FFFFFF",
+        2.40,
+        2.36,
+        2.12,
+        1.76,
+        title="Closed Schema v1.0",
         body_lines=[
-            "style.v1 & view.v1 JSON contracts",
-            "Zero-dependency fail-fast validator",
-            "CLI gate: atmos validate --strict",
-            "Closed schema_version 1.0 contract",
+            "style.v1, view.v1 & project.v1",
+            "Stdlib Draft 2020-12 validator",
+            "atmos validate --strict gate",
+            "Fail-fast + difflib typo hints",
         ],
     )
     _draw_card(
         ax,
-        2.45,
+        2.40,
         0.48,
-        2.05,
-        1.64,
-        title="Neutral Scene IR",
-        accent=PLUM,
-        fill="#FFFFFF",
+        2.12,
+        1.68,
+        title="Neutral Scene IR (Zero Deps)",
         body_lines=[
-            "Element/site LUTs & radii tables",
-            "cKDTree bonds & beveled polyhedra",
-            "Unified shaft+cone arrow buffers",
+            "Cordero radii & Wyckoff site LUTs",
+            "Beveled polyhedra & O-O dimers",
+            "Shaft+cone 3D arrow geometry",
             "Compact +/- isosurface meshes",
         ],
     )
 
-    # Column 3: Synchronized Dual Engines (enclosure box)
+    # Column 3: Proposed Core (Headless Blender Cycles Compiler + 9-tool MCP Engine)
     enc = FancyBboxPatch(
-        (4.74, 0.42),
-        2.67,
-        3.70,
-        boxstyle="round,pad=0.0,rounding_size=0.10",
-        linewidth=0.75,
+        (4.68, 0.42),
+        2.78,
+        3.76,
+        boxstyle="round,pad=0.0,rounding_size=0.05",
+        linewidth=0.80,
         linestyle="--",
-        edgecolor=FOREST_GREEN,
-        facecolor="#F3F8F5",
+        edgecolor=ACCENT_BLUE,
+        facecolor="#F8FAFC",
         zorder=1,
     )
     ax.add_patch(enc)
     _draw_card(
         ax,
-        4.85,
-        2.45,
-        2.45,
-        1.56,
-        title="OpenGL 3.3 Viewport",
-        accent=FOREST_GREEN,
-        fill="#FFFFFF",
+        4.78,
+        2.42,
+        2.58,
+        1.66,
+        title="Headless Blender Cycles Compiler",
+        accent=ACCENT_BLUE,
+        emphasized=True,
         body_lines=[
-            "PySide6 quadric impostors, 4x MSAA",
-            "VBO sub-data reuse & Adaptive LOD",
-            "108k Cu drag: 415.1 FPS (1280x800)",
-        ],
-    )
-    _draw_card(
-        ax,
-        4.85,
-        0.52,
-        2.45,
-        1.56,
-        title="Blender 5.2.3 LTS Cycles",
-        accent=TEAL,
-        fill="#FFFFFF",
-        body_lines=[
-            "Warm --preview-server IPC daemon",
+            "Runs inside Blender 5.2 LTS Python",
+            "No ase / PySide6 / scikit-image needed",
             "Principled BSDF, AgX, Bokeh DoF",
-            "15.52x orbit speedup (256 ms/view)",
+            "Warm IPC daemon (15.5x orbit reuse)",
         ],
     )
-    _draw_arrow(ax, 5.10, 2.08, 5.10, 2.45, color=FOREST_GREEN, bidir=True, lw=1.0)
-    ax.text(
-        5.22,
-        2.265,
-        "1:1 Parity (IoU >= 0.97)",
-        color=FOREST_GREEN,
-        fontsize=5.6,
-        fontweight="bold",
-        va="center",
-        ha="left",
-        zorder=5,
+    _draw_card(
+        ax,
+        4.78,
+        0.50,
+        2.58,
+        1.66,
+        title="Zero-Dependency atmos mcp Engine",
+        accent=ACCENT_BLUE,
+        emphasized=True,
+        body_lines=[
+            "9 declarative JSON-RPC stdio tools",
+            "Heuristic preflight (atmos look)",
+            "1-line atmos_patch & atmos_compose",
+            "Headless default (SKILL.md 4.57 kB)",
+        ],
     )
+    _draw_arrow(ax, 6.07, 2.16, 6.07, 2.42, color=ACCENT_BLUE, bidir=True, lw=0.90)
 
-    # Column 4: Control Surfaces
+    # Column 4: Outputs & Optional Desktop Companion
     _draw_card(
         ax,
-        7.65,
-        2.88,
-        2.25,
-        1.19,
-        title="Desktop Studio GUI",
-        accent=BURGUNDY,
-        fill="#FFFFFF",
+        7.62,
+        2.36,
+        2.30,
+        1.76,
+        title="Publication Artifacts & CLI",
         body_lines=[
-            "View | Edit | Render companion",
-            "MCP Live bar, Split Compare, Examples",
+            "600 DPI PNG / vector PDF figures",
+            "Locked-camera multi-panel compose",
+            "Editable .blend & validated JSONs",
+            "Linux/macOS/Windows headless CI",
         ],
     )
     _draw_card(
         ax,
-        7.65,
-        1.68,
-        2.25,
-        1.06,
-        title="Headless CLI & .blend export",
-        accent=SLATE_BLUE,
-        fill="#FFFFFF",
-        body_lines=[
-            "look, inspect, patch, compose, render",
-            "Batch folder, Dual-View & .blend export",
-        ],
-    )
-    _draw_card(
-        ax,
-        7.65,
+        7.62,
         0.48,
-        2.25,
-        1.06,
-        title="MCP Agents & SKILL.md",
-        accent=COOL_GRAY,
-        fill="#FFFFFF",
+        2.30,
+        1.68,
+        title="Optional Desktop Companion",
         body_lines=[
-            "8-tool atmos mcp & SKILL.md (4.3 KB)",
-            "Zero-to-structure edit & Ctrl+Z undo",
+            "PySide6 + GL 3.3 (View|Edit|Render)",
+            "GL-Cycles parity (IoU >= 0.97, <= 0.41 px)",
+            "Opt-in atmos_gui & bridge.v2 sync",
+            "Split Compare approval & Ctrl+Z undo",
         ],
     )
 
     # Connecting arrows between columns
-    _draw_arrow(ax, 2.15, 3.20, 2.45, 3.20, color=SLATE_BLUE)
-    _draw_arrow(ax, 2.15, 1.30, 2.45, 1.30, color=TEAL)
-    _draw_arrow(ax, 3.475, 2.32, 3.475, 2.12, color=PLUM)
-    _draw_arrow(ax, 4.50, 3.20, 4.85, 3.20, color=PLUM)
-    _draw_arrow(ax, 4.50, 1.30, 4.85, 1.30, color=PLUM)
-    _draw_arrow(ax, 7.30, 3.48, 7.65, 3.48, color=FOREST_GREEN, bidir=True)
-    _draw_arrow(ax, 7.30, 2.21, 7.65, 2.21, color=TEAL, bidir=True)
-    _draw_arrow(ax, 7.30, 1.01, 7.65, 1.01, color=COOL_GRAY, bidir=True)
+    _draw_arrow(ax, 2.20, 3.24, 2.40, 3.24)
+    _draw_arrow(ax, 2.20, 1.32, 2.40, 1.32)
+    _draw_arrow(ax, 3.46, 2.36, 3.46, 2.16)
+    _draw_arrow(ax, 4.52, 3.24, 4.78, 3.24, color=ACCENT_BLUE)
+    _draw_arrow(ax, 4.52, 1.32, 4.78, 1.32, color=ACCENT_BLUE)
+    _draw_arrow(ax, 7.36, 3.24, 7.62, 3.24)
+    _draw_arrow(ax, 7.36, 1.32, 7.62, 1.32, bidir=True)
 
-    # Bottom status banner
-    banner = FancyBboxPatch(
-        (0.10, 0.05),
-        9.80,
-        0.28,
-        boxstyle="round,pad=0.0,rounding_size=0.05",
-        linewidth=0.6,
-        edgecolor=BORDER_LIGHT,
-        facecolor=BG_TINT,
-        zorder=2,
-    )
-    ax.add_patch(banner)
+    # Bottom crisp provenance line (no tinted card)
+    ax.plot([0.10, 9.90], [0.30, 0.30], color=BORDER_LIGHT, linewidth=0.65, zorder=2)
     ax.text(
         5.0,
-        0.19,
-        "ATMOS Studio v1.0.0 (100% Open & Free, MIT / MIT or GPL-3.0)   |   Windows 10/11 & macOS   |   No ase / PySide6 / scikit-image required inside Blender",
-        color=MUTED_INK,
+        0.15,
+        "ATMOS v1.0.0   |   MIT (scene_builder.py: MIT OR GPL-3.0-or-later)   |   Headless Python + Blender Cycles + Optional PySide6 Companion",
+        color=INK,
         fontsize=5.8,
         fontweight="bold",
         ha="center",
@@ -410,8 +358,8 @@ def build_figure1(out_dir: Path) -> tuple[Path, Path]:
 
     pdf_path = out_dir / "fig1_architecture.pdf"
     png_path = out_dir / "fig1_architecture.png"
-    fig.savefig(pdf_path)
-    fig.savefig(png_path, dpi=600)
+    fig.savefig(pdf_path, bbox_inches=fig.bbox_inches)
+    fig.savefig(png_path, dpi=600, bbox_inches=fig.bbox_inches)
     plt.close(fig)
     return pdf_path, png_path
 

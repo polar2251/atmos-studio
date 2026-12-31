@@ -1,0 +1,63 @@
+{
+  "schema_version": "1.0",
+  "elements": {
+    "radius_mode": "vdw",
+    "colors": {
+      "Pt": "#7A828A",
+      "C": "#3F3F46",
+      "O": "#A63A50"
+    },
+    "radii": {
+      "Pt": 1.38,
+      "C": 0.4,
+      "O": 0.38
+    },
+    "vdw_radii": {
+      "Pt": 1.38,
+      "C": 0.4,
+      "O": 0.38
+    }
+  },
+  "material": {
+    "metal": {
+      "metallic": 0.38,
+      "roughness": 0.24
+    },
+    "nonmetal": {
+      "metallic": 0.02,
+      "roughness": 0.26
+    }
+  },
+  "bonds": {
+    "enabled": true,
+    "mode": "table",
+    "color_mode": "bicolor",
+    "bicolor_split": "surface",
+    "radius": 0.13,
+    "cutoffs": {
+      "Pt-C": 2.3,
+      "C-O": 1.5
+    }
+  },
+  "cell": {
+    "enabled": true,
+    "color": "#5B6470",
+    "radius": 0.035
+  },
+  "isosurfaces": {
+    "enabled": true,
+    "isovalue": 0.015,
+    "dual": true,
+    "pos_color": "#2B8C9E",
+    "neg_color": "#A63A50",
+    "alpha": 0.5,
+    "style": "translucent",
+    "transparent_shadow": true,
+    "two_sided": true
+  },
+  "render": {
+    "samples": 64,
+    "background": "white",
+    "view_transform": "AgX"
+  }
+}

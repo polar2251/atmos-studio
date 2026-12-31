@@ -1,0 +1,66 @@
+{
+  "schema_version": "1.0",
+  "bonds": {
+    "enabled": false
+  },
+  "cell": {
+    "enabled": false
+  },
+  "polyhedra": {
+    "enabled": true,
+    "centers": [
+      "Mn"
+    ],
+    "ligands": [
+      "O"
+    ],
+    "cutoff": 2.35,
+    "min_vertices": 6,
+    "max_vertices": 6,
+    "color": "#AD1F9B",
+    "alpha": 0.46,
+    "roughness": 0.06,
+    "coat_weight": 0.78,
+    "ior": 1.64,
+    "bevel_width": 0.032,
+    "bevel_segments": 3,
+    "edge_radius": 0.04,
+    "edge_color": "#6F1065",
+    "show_center_bonds": true
+  },
+  "elements": {
+    "colors": {
+      "Mn": "#901681",
+      "O": "#EA555D",
+      "Li": "#4BA8EA"
+    },
+    "site_colors": {
+      "Mn": "#901681",
+      "O": "#EA555D",
+      "Li_4h": "#4BA8EA",
+      "Li_2c": "#F7AD45",
+      "Li_2b": "#55C57E"
+    },
+    "radii": {
+      "Mn": 0.41,
+      "O": 0.33,
+      "Li": 0.5
+    },
+    "site_radii": {
+      "Mn": 0.41,
+      "O": 0.33,
+      "Li_4h": 0.5,
+      "Li_2c": 0.5,
+      "Li_2b": 0.5
+    }
+  },
+  "material": {
+    "roughness": 0.35,
+    "coat_weight": 0.085
+  },
+  "render": {
+    "samples": 96,
+    "background": "white",
+    "view_transform": "AgX"
+  }
+}
