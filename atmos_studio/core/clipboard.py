@@ -93,7 +93,7 @@ def copy_pil_image_to_clipboard(img: Any) -> bool:
             return True
         finally:
             user32.CloseClipboard()
-    except Exception:
+    except (OSError, AttributeError, ValueError, TypeError, RuntimeError, ctypes.ArgumentError):
         return False
 
 

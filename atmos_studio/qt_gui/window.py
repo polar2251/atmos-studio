@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import threading
 from typing import Any
-import webbrowser
+import webbrowser  # noqa: F401  # re-exported for _win_attr / mock.patch compatibility
 
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal
@@ -20,13 +20,13 @@ from PySide6.QtWidgets import (
     QAbstractScrollArea,
     QAbstractSpinBox,
     QApplication,
-    QColorDialog,
+    QColorDialog,  # noqa: F401
     QComboBox,
-    QFileDialog,
-    QInputDialog,
+    QFileDialog,  # noqa: F401
+    QInputDialog,  # noqa: F401
     QLineEdit,
     QMainWindow,
-    QMessageBox,
+    QMessageBox,  # noqa: F401
     QPlainTextEdit,
     QPushButton,
     QSlider,
@@ -35,63 +35,60 @@ from PySide6.QtWidgets import (
 )
 
 from atmos_studio.cli import (
-    _collect_style_files,
+    _collect_style_files,  # noqa: F401
     find_blender_executable,
-    package_dir,
-    resolve_style_path,
+    package_dir,  # noqa: F401
+    resolve_style_path,  # noqa: F401
 )
 from atmos_studio.core import (
     BlenderPreviewWorker,
-    build_bug_report_payload,
-    build_render_cli_args,
-    composite_rgba_background,
-    compute_preview_resolution,
-    copy_pil_image_to_clipboard,
-    embed_png_dpi,
-    inspect_structure_summary,
-    load_gui_session,
-    open_folder as _open_folder,
-    resolve_batch_output_paths,
-    save_gui_session,
+    build_bug_report_payload,  # noqa: F401
+    build_render_cli_args,  # noqa: F401
+    composite_rgba_background,  # noqa: F401
+    compute_preview_resolution,  # noqa: F401
+    copy_pil_image_to_clipboard,  # noqa: F401
+    embed_png_dpi,  # noqa: F401
+    inspect_structure_summary,  # noqa: F401
+    load_gui_session,  # noqa: F401
+    open_folder as _open_folder,  # noqa: F401
+    resolve_batch_output_paths,  # noqa: F401
+    save_gui_session,  # noqa: F401
     UndoHistory,
-    validate_gui_config,
+    validate_gui_config,  # noqa: F401
 )
 from atmos_studio.elements import classify_dropped_file
 from atmos_studio.qt_gui.theme import apply_native_dark_titlebar, PALETTE
 from atmos_studio.viewport3d import quat_to_axes, ViewportScene
 from atmos_studio.qt_gui.state_history import (
     FACTORY_DEFAULTS,
-    StateHistoryMixin,
-    _deep_merge_dict,
+    _deep_merge_dict,  # noqa: F401
 )
 from atmos_studio.qt_gui.render_controller import (
-    RenderControllerMixin,
     composite_export_background,
 )
 from atmos_studio.qt_gui.ui_builders import (
     ATMOS_BIBTEX,
     ATMOS_CITATION_TEXT,
     N_WELCOME_FRAMES,
-    UiBuildersMixin,
-    _CommandPaletteDialog,
-    _CyclesEmblemCanvas,
-    _DEV_DISPLAY_RESET,
-    _DEV_SAMPLE_PRESETS,
-    _DEV_SAMPLE_SPECS,
-    _InstantEmblemCanvas,
-    _WelcomeEmblemWidget,
-    _WelcomeScreen,
+    _CommandPaletteDialog,  # noqa: F401
+    _CyclesEmblemCanvas,  # noqa: F401
+    _DEV_DISPLAY_RESET,  # noqa: F401
+    _DEV_SAMPLE_PRESETS,  # noqa: F401
+    _DEV_SAMPLE_SPECS,  # noqa: F401
+    _InstantEmblemCanvas,  # noqa: F401
+    _WelcomeEmblemWidget,  # noqa: F401
+    _WelcomeScreen,  # noqa: F401
 )
 from atmos_studio.core.document import Document
-from atmos_studio.qt_gui.agent_edit_gate import AgentEditGateMixin
-from atmos_studio.qt_gui.compare_controller import CompareControllerMixin
-from atmos_studio.qt_gui.document_tabs import DocumentTabsMixin
-from atmos_studio.qt_gui.drawer_controller import DataDrawerControllerMixin
-from atmos_studio.qt_gui.edit_controller import EditingControllerMixin
-from atmos_studio.qt_gui.project_controller import ProjectControllerMixin
-from atmos_studio.qt_gui.mcp_live import McpLiveControllerMixin
-from atmos_studio.qt_gui.scene_controller import SceneControllerMixin
-from atmos_studio.qt_gui.spatial_ux import SpatialUxMixin
+from atmos_studio.qt_gui.controllers import (
+    BridgeController,
+    DocumentController,
+    InspectorController,
+    RenderController,
+    ViewportController,
+    bind_composed_controllers,
+)
+from atmos_studio.qt_gui.scene_state import SceneState, install_scene_state_properties
 
 _LOG = logging.getLogger(__name__)
 
@@ -119,22 +116,8 @@ class _WorkerBridge(QObject):
     welcome_cycles_ready = Signal(object)
 
 
-class AtomicStudioQtWindow(
-    UiBuildersMixin,
-    SceneControllerMixin,
-    RenderControllerMixin,
-    StateHistoryMixin,
-    SpatialUxMixin,
-    DataDrawerControllerMixin,
-    ProjectControllerMixin,
-    McpLiveControllerMixin,
-    EditingControllerMixin,
-    DocumentTabsMixin,
-    AgentEditGateMixin,
-    CompareControllerMixin,
-    QMainWindow,
-):
-    """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS."""
+class AtomicStudioQtWindow(QMainWindow):
+    """PySide6 + OpenGL 3.3 commercial desktop studio for ATMOS (5 composed controllers + SceneState)."""
 
     def __init__(
         self,
@@ -147,6 +130,25 @@ class AtomicStudioQtWindow(
         super().__init__()
         self.setWindowTitle("ATMOS — Atomic Modeling Studio")
         self.setAcceptDrops(True)
+
+        # Canonical scene/UI state dataclass (exposed via backward-compatible _* properties)
+        self.scene_state = SceneState(
+            traj_bond_mode=str(FACTORY_DEFAULTS["traj_bond_mode"]),
+            explicit_style_active=bool(initial_style),
+        )
+        # 5 composed domain controllers (collapsing the 12 legacy window mixins)
+        self.inspector_ctrl = InspectorController(self)
+        self.viewport_ctrl = ViewportController(self)
+        self.render_ctrl = RenderController(self)
+        self.document_ctrl = DocumentController(self)
+        self.bridge_ctrl = BridgeController(self)
+        self.controllers = (
+            self.inspector_ctrl,
+            self.viewport_ctrl,
+            self.render_ctrl,
+            self.document_ctrl,
+            self.bridge_ctrl,
+        )
 
         screen = QApplication.primaryScreen()
         if screen is not None:
@@ -170,71 +172,27 @@ class AtomicStudioQtWindow(
         self._written_struct_version: int = -1
         self._struct_edit_seq: int = 0
         self._queued_struct_token: Any = None
-        self._traj_bond_mode: str = str(FACTORY_DEFAULTS["traj_bond_mode"])
-        self._traj_last_rebond_ms: float = 0.0
-        self._traj_rebond_pending: bool = False
-        self._traj_bonds_stale: bool = False
-        self._elem_chips_sig: Any = None
-        self._vp_radius_scales: list[float] | None = None
-        self._structure_summary: str = ""
 
         self._vp_scene: ViewportScene | None = None
         self._vp_base_radii: np.ndarray | None = None
         self._last_highres_render: dict[str, Any] | None = None
-        self._use_interactive_cam: bool = False
-        self._selected_atoms: set[int] = set()
-        self._selection_order: list[int] = []
-        self._custom_element_colors: dict[str, str] = {}
-        self._custom_atom_colors: dict[int, str] = {}
-        self._custom_atom_materials: dict[int, str] = {}
-        self._custom_atom_styles: dict[int, str] = {}
-        self._light_atom_indices: set[int] = set()
-        self._light_custom_color: str = ""
-        self._vector_custom_color: str = ""
         self._pending_style_path: str | None = str(initial_style).strip() if initial_style else None
         self._pending_view_path: str | None = str(initial_view).strip() if initial_view else None
-        self._style_light_entries: list[dict[str, Any]] = []
-        self._explicit_style_active: bool = bool(initial_style)
-        self._loaded_style_had_vectors: bool = False
-        self._loaded_style_had_dimers: bool = False
-        self._vector_exact_scale: float | None = None
-        self._vector_exact_min_norm: float | None = None
-        self._vector_exact_max_len: float | None = None
-        self._vector_exact_shaft_radius: float | None = None
-        self._vector_exact_head_radius: float | None = None
-        self._vector_exact_head_fraction: float | None = None
         self._volumetric_grid_cache: dict[tuple[str, str], Any] = {}
         self._volumetric_grid: Any = None
-        self._iso_file_path: str = ""
-        self._iso_pos_color: str = ""
-        self._iso_neg_color: str = ""
-        self._loaded_style_had_isosurfaces: bool = False
-        self._iso_style_extra: dict[str, Any] = {}
-        self._preextracted_isosurfaces: list[dict[str, Any]] = []
         self._iso_reextract_timer = QTimer(self)
         self._iso_reextract_timer.setSingleShot(True)
         self._iso_reextract_timer.setInterval(65)
         self._iso_reextract_timer.timeout.connect(self._on_iso_params_changed)
-        self._ai_style_overrides: dict[str, Any] = {}
-        self._annotations: list[dict[str, Any]] = []
-        # Slice 2A crystallography workspace state (undoable, per document tab)
-        self._lattice_planes: list[dict[str, Any]] = []
-        self._site_label_overrides: dict[int, str] = {}
-        self._site_label_overlay_active: bool = False
         self._symmetry_cache: dict[str, Any] = {}
-        self._derived_structure_dir: Path | None = None
-        # Analyze-lens analysis caches (derived from the structure / grid; not undo state)
         self._polyhedra_cache: dict[str, Any] = {}
         self._volumetric_view_state: tuple[Any, ...] | None = None
         self._volumetric_slice: Any = None
         self._planar_profile: Any = None
         self._work_function: Any = None
         self._grid_arithmetic_result: Any = None
-        # Dragged color_by colorbar anchor (normalized top-left), None = default right-middle
-        self._colorbar_pos: tuple[float, float] | None = None
         # Scientific state (structure, selection, probes) shared with the data drawer
         self.doc = Document()
-        self._camera_bookmarks: dict[str, dict[str, Any]] = {}
         self.dev_sample_buttons: dict[str, QPushButton] = {}
         self._pending_dev_preset_actions: list[dict[str, Any]] | None = None
         self._active_dev_sample_key: str = ""
@@ -246,27 +204,11 @@ class AtomicStudioQtWindow(
         else:
             self._cached_research_profile = None
         self._last_error_message: str = ""
-        self._dof_focus_atoms: set[int] = set()
-        self._key_light_azimuth: float | None = None
-        self._key_light_elevation: float | None = None
         self._dwm_applied: bool = False
-        self._inspector_open: bool = True
-        self._toggling_inspector: bool = False
-        self._last_inspector_width: int = 336
-        self._ui_scale: float = 1.0
-        self._atom_popover_dismissed: bool = False
-        self._show_atoms: bool = True
         self._style_file_cache: dict[tuple[str, int], dict[str, Any]] = {}
         self._raw_preview_pil: Any = None
-        self._show_examples_tab: bool = False
-        self._examples_tab_idx: int = -1
-        self._user_backdrop_choice: str = "Dark"
-        self._custom_bg_image_path: str = ""
-        self._custom_save_bg_image_path: str = ""
         self._custom_bg_pil: Any = None
         self._custom_save_bg_pil: Any = None
-        self._skip_next_bg_activated: bool = False
-        self._skip_next_save_bg_activated: bool = False
         self._blender_probe_failed: bool = False
         self._render_snap: dict[str, Any] | None = None
         self._review_active: bool = False
@@ -294,7 +236,7 @@ class AtomicStudioQtWindow(
                 lsp = live_sync_path()
                 if lsp.is_file():
                     self._live_sync_mtime = float(lsp.stat().st_mtime)
-            except Exception:
+            except OSError:
                 pass
             self._live_sync_timer.start()
 
@@ -308,14 +250,6 @@ class AtomicStudioQtWindow(
         self._render_cancelled: bool = False
         self._active_render_proc: subprocess.Popen[str] | None = None
         self._task_start: float = 0.0
-        self._target_dpi: int = 300
-        self._res_w: int = 1400
-        self._res_h: int = 1400
-        self._style_preset_value: str = "default"
-        self._view_preset_value: str = "iso"
-        self._view_file_value: str = ""
-        self._crop_z_mode: str = "none"
-        self._crop_z_custom: str = "2.0,4.0"
         self._pending_blender_exe: str = ""
         self._prompt_missing_blender = prompt_missing_blender
         # Interactive launches ask Save/Discard/Cancel before unsaved structure edits are dropped
@@ -727,7 +661,7 @@ class AtomicStudioQtWindow(
                 try:
                     rdata = json.loads(recipe_paths[-1].read_text(encoding="utf-8"))
                     self.apply_figure_recipe(rdata, trigger_preview=True)
-                except Exception as exc:
+                except (OSError, ValueError, RuntimeError) as exc:
                     self._append_log(f"Recipe warning: {exc}")
             return
 
@@ -735,7 +669,7 @@ class AtomicStudioQtWindow(
             try:
                 rdata = json.loads(recipe_paths[-1].read_text(encoding="utf-8"))
                 self.apply_figure_recipe(rdata, trigger_preview=True)
-            except Exception as exc:
+            except (OSError, ValueError, RuntimeError) as exc:
                 self._append_log(f"Recipe load failed: {exc}")
             return
 
@@ -792,7 +726,7 @@ class AtomicStudioQtWindow(
                 )
                 if opened is not False:
                     self._on_live_sync_external_applied(Path(in_p).name)
-        except Exception as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             _LOG.warning("Live Sync poll failed: %s", exc)
 
     def closeEvent(self, event: Any) -> None:
@@ -809,7 +743,7 @@ class AtomicStudioQtWindow(
         if app is not None:
             try:
                 app.removeEventFilter(self)
-            except Exception:
+            except (RuntimeError, AttributeError):
                 pass
         self._stop_mcp_live_timers()
         for tmr_attr in ("_key_preview_timer", "_inspect_debounce", "_iso_reextract_timer", "_traj_play_timer", "_inspector_anim", "_tab_fade_anim", "_live_sync_timer", "_bridge_timer"):
@@ -817,7 +751,7 @@ class AtomicStudioQtWindow(
             if tmr is not None:
                 try:
                     tmr.stop()
-                except Exception:
+                except (RuntimeError, AttributeError):
                     pass
         if hasattr(self, "data_drawer"):
             self.data_drawer.stop_timers()
@@ -826,7 +760,7 @@ class AtomicStudioQtWindow(
         if self._prompt_missing_blender or QSettings.defaultFormat() == QSettings.Format.IniFormat:
             try:
                 self._save_qsettings()
-            except Exception:
+            except (OSError, RuntimeError, ValueError):
                 pass
         self._render_cancelled = True
         if hasattr(self, "welcome_widget") and hasattr(self.welcome_widget, "_timer"):
@@ -835,30 +769,34 @@ class AtomicStudioQtWindow(
             try:
                 self._active_render_proc.kill()
                 self._active_render_proc.wait(timeout=2.0)
-            except Exception:
+            except (OSError, subprocess.SubprocessError):
                 pass
         try:
             self._preview_worker.stop()
-        except Exception:
+        except (OSError, RuntimeError):
             pass
         try:
             self._preview_tmp_dir.cleanup()
-        except Exception:
+        except OSError:
             pass
         for tmp_p in self._temp_view_files:
             try:
                 tmp_p.unlink(missing_ok=True)
-            except Exception:
+            except OSError:
                 pass
         try:
             self._teardown_compare()
-        except Exception:
+        except (RuntimeError, AttributeError):
             pass
         if hasattr(self, "viewport") and self.viewport is not None:
             try:
                 self.viewport.cleanup_gl()
                 if self.viewport.parent() is None:
                     self.viewport.close()
-            except Exception:
+            except (RuntimeError, AttributeError):
                 pass
         super().closeEvent(event)
+
+
+install_scene_state_properties(AtomicStudioQtWindow)
+bind_composed_controllers(AtomicStudioQtWindow)

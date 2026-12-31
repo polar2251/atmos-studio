@@ -113,7 +113,7 @@ def build_selection_anchor(
             pbc = neutral.get("pbc") if cell is not None else None
             meas = compute_selection_measurement(syms, all_pos, valid, cell_vecs=cell, pbc=pbc)
             meas_str = _format_compact_measurement(meas)
-        except Exception:
+        except (ValueError, TypeError):
             meas_str = ""
 
     # Short UI pill text
@@ -817,7 +817,7 @@ def build_variant_presets(
     if syms and len(pos) == len(syms):
         try:
             focal = sorted(int(i) for i in auto_detect_adsorbate_indices(syms, pos))[:8]
-        except Exception:
+        except (ValueError, TypeError):
             focal = []
     if focal:
         st_c["light_sources"] = [{"index": focal, "color": "#2B8C9E", "intensity": 3.2, "halo": 0.42}]
@@ -849,7 +849,7 @@ def compute_changed_atom_indices(before_scene: Any, after_scene: Any) -> set[int
         pb = np.asarray(pos_b, dtype=np.float64)
         moved = np.where(np.linalg.norm(pb - pa, axis=1) > 1e-4)[0]
         changed.update(int(i) for i in moved)
-    except Exception:
+    except (ValueError, TypeError):
         pass
 
     ra = getattr(before_scene, "radii", None)
@@ -858,7 +858,7 @@ def compute_changed_atom_indices(before_scene: Any, after_scene: Any) -> set[int
         try:
             rdiff = np.where(np.abs(np.asarray(rb, dtype=np.float64) - np.asarray(ra, dtype=np.float64)) > 1e-3)[0]
             changed.update(int(i) for i in rdiff)
-        except Exception:
+        except (ValueError, TypeError):
             pass
 
     ca = getattr(before_scene, "colors", None)
@@ -874,7 +874,7 @@ def compute_changed_atom_indices(before_scene: Any, after_scene: Any) -> set[int
         try:
             adiff = np.where(np.abs(np.asarray(ab, dtype=np.float64) - np.asarray(aa, dtype=np.float64)) > 1e-3)[0]
             changed.update(int(i) for i in adiff)
-        except Exception:
+        except (ValueError, TypeError):
             pass
 
     def _light_set(sc_obj: Any) -> set[int]:

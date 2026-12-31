@@ -625,7 +625,8 @@ def evaluate_expression(
     parsed = expr if isinstance(expr, ParsedExpression) else parse_expression(expr)
     n = len(structure.get("symbols", []) or [])
     if cn_provider is None:
-        cn_provider = lambda: compute_coordination_numbers(dict(structure), bond_rules=bond_rules)["cn"]  # noqa: E731
+        def cn_provider() -> list[int]:
+            return compute_coordination_numbers(dict(structure), bond_rules=bond_rules)["cn"]
     env = _AtomVariables(structure, cn_provider)
     for name in sorted(parsed.variables):
         env.get(name)  # resolve every name first so a missing property reports before any math runs

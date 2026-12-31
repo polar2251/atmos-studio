@@ -9,9 +9,12 @@ locks a shared camera + style across all panels, and stitches publication-ready
 from __future__ import annotations
 
 import copy
+import logging
 import math
 from pathlib import Path
 from typing import Any, Sequence
+
+_LOG = logging.getLogger(__name__)
 
 import numpy as np
 try:
@@ -36,7 +39,7 @@ def _load_font(size: int, bold: bool = False) -> Any:
     for fn in names:
         try:
             return ImageFont.truetype(fn, size)
-        except Exception:
+        except OSError:
             continue
     return ImageFont.load_default()
 
@@ -87,7 +90,7 @@ def collect_panel_candidates(
                     frames = _load_neutral_frames(fp)
                     if frames:
                         raw_items.append({"neutral": frames[0], "label": fp.stem, "source": str(fp), "frame": 0})
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001  # isolate per-file ASE/parser failures into skipped
                     raw_items.append({"error": str(exc), "label": fp.stem, "source": str(fp), "frame": 0})
         elif src_p.is_file():
             frames = _load_neutral_frames(src_p)
@@ -112,7 +115,7 @@ def collect_panel_candidates(
                     frames = _load_neutral_frames(fp)
                     if frames:
                         raw_items.append({"neutral": frames[0], "label": fp.stem, "source": str(fp), "frame": 0})
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001  # isolate per-file ASE/parser failures into skipped
                     raw_items.append({"error": str(exc), "label": fp.stem, "source": str(fp), "frame": 0})
 
     accepted: list[dict[str, Any]] = []
@@ -196,8 +199,8 @@ def select_key_panels(
                 f_arr = np.asarray(raw_f, dtype=np.float64).reshape(-1, 3)
                 if len(f_arr):
                     score += float(np.max(np.linalg.norm(f_arr, axis=1))) * 0.5
-            except Exception:
-                pass
+            except (ValueError, TypeError) as exc:
+                _LOG.debug("Ignoring malformed forces in panel candidate %d: %s", idx, exc)
         scores[idx] = score
 
     # Pick highest-scoring interior frames with gentle spacing so adjacent duplicates are avoided
@@ -267,8 +270,8 @@ def _auto_slab_crop_z(neutral: dict[str, Any], diag: dict[str, Any] | None = Non
                 z_span = float(np.ptp(pos[:, 2]))
                 if z_span < 0.72 * c_len:
                     return (2.0, 4.0)
-        except Exception:
-            pass
+        except (ValueError, TypeError):
+            return None
     return None
 
 

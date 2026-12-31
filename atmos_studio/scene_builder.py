@@ -180,7 +180,7 @@ def make_material(
                 nt.links.new(attr_color, mix.inputs[6])
             nt.links.new(ao_node.outputs["AO"], mix.inputs[7])
             nt.links.new(mix.outputs[2], bsdf.inputs["Base Color"])
-        except Exception:
+        except (RuntimeError, AttributeError, KeyError, IndexError, TypeError):
             mix_rgb = nt.nodes.new("ShaderNodeMixRGB")
             mix_rgb.blend_type = "MULTIPLY"
             mix_rgb.inputs["Fac"].default_value = float(ao_factor)
@@ -249,7 +249,7 @@ def make_material(
     if float(alpha) < 0.995 and hasattr(mat, "blend_method"):
         try:
             mat.blend_method = "BLEND"
-        except Exception as exc:
+        except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
             _LOG.debug("Failed to set material blend_method='BLEND': %s", exc)
     return mat
 
@@ -539,12 +539,12 @@ def _make_isosurface_material(
         if hasattr(mat, "surface_render_method"):
             try:
                 mat.surface_render_method = "BLENDED"
-            except Exception as exc:
+            except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
                 _LOG.debug("Failed to set surface_render_method='BLENDED': %s", exc)
         elif hasattr(mat, "blend_method"):
             try:
                 mat.blend_method = "BLEND"
-            except Exception as exc:
+            except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
                 _LOG.debug("Failed to set blend_method='BLEND': %s", exc)
     return mat
 
@@ -599,12 +599,12 @@ def _purge_unused_scene_datablocks(
             try:
                 bpy.data.batch_remove(ids=[db for _, db in pairs])
                 return
-            except Exception as exc:
+            except (AttributeError, RuntimeError, TypeError) as exc:
                 _LOG.debug("bpy.data.batch_remove failed, falling back to per-item remove: %s", exc)
         for block_pool, db in pairs:
             try:
                 block_pool.remove(db)
-            except Exception as exc:
+            except (AttributeError, RuntimeError, TypeError) as exc:
                 _LOG.debug("Failed to remove datablock %r: %s", getattr(db, "name", db), exc)
 
     # Stage 1: Remove zero-user meshes/lights/cameras/node_groups first so material user counts drop to 0
@@ -1453,7 +1453,7 @@ def _configure_world_dome(world_nt: Any, bg: Any, wcol: tuple[float, float, floa
         links.new(sep.outputs["Z"], mr.inputs["Value"])
         links.new(mr.outputs["Result"], ramp.inputs["Fac"])
         links.new(ramp.outputs["Color"], bg.inputs["Color"])
-    except Exception as exc:
+    except (AttributeError, KeyError, IndexError, RuntimeError, TypeError, ValueError) as exc:
         _LOG.debug("Procedural studio world dome unavailable, using flat world color: %s", exc)
 
 
@@ -1489,14 +1489,14 @@ def configure_render_and_world(scene: bpy.types.Scene, style: dict[str, Any]) ->
                         if hasattr(prefs, "metalrt"):
                             try:
                                 prefs.metalrt = str(render_cfg.get("metalrt", "AUTO")).upper()
-                            except Exception as exc:
+                            except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
                                 _LOG.debug("Failed to set METAL metalrt: %s", exc)
                         if hasattr(prefs, "kernel_optimization_level"):
                             try:
                                 prefs.kernel_optimization_level = str(
                                     render_cfg.get("kernel_optimization_level", "FULL")
                                 ).upper()
-                            except Exception as exc:
+                            except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
                                 _LOG.debug("Failed to set METAL kernel_optimization_level: %s", exc)
                     scene.cycles.device = "GPU"
                     gpu_ok = True
@@ -1504,7 +1504,7 @@ def configure_render_and_world(scene: bpy.types.Scene, style: dict[str, Any]) ->
                     dev_names = ", ".join(getattr(d, "name", backend) for d in devs)
                     print(f"Using Cycles backend: {backend} ({dev_names})")
                     break
-            except Exception as exc:
+            except (AttributeError, TypeError, ValueError, RuntimeError, KeyError) as exc:
                 _LOG.debug("Cycles backend %s unavailable: %s", backend, exc)
         if not gpu_ok:
             scene.cycles.device = "CPU"
@@ -1523,22 +1523,22 @@ def configure_render_and_world(scene: bpy.types.Scene, style: dict[str, Any]) ->
         if vt:
             try:
                 vs.view_transform = str(vt)
-            except Exception as exc:
+            except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
                 _LOG.debug("view_transform %r unavailable, trying Filmic: %s", vt, exc)
                 try:
                     vs.view_transform = "Filmic"
-                except Exception as exc2:
+                except (AttributeError, TypeError, ValueError, RuntimeError) as exc2:
                     _LOG.debug("Filmic view_transform fallback unavailable: %s", exc2)
         look = render_cfg.get("look")
         if look:
             try:
                 vs.look = str(look)
-            except Exception as exc:
+            except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
                 _LOG.debug("Failed to set view_settings.look=%r: %s", look, exc)
         if "exposure" in render_cfg and render_cfg["exposure"] is not None:
             try:
                 vs.exposure = float(render_cfg["exposure"])
-            except Exception as exc:
+            except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
                 _LOG.debug("Failed to set view_settings.exposure: %s", exc)
 
     world_cfg = style.get("world", {})
@@ -3284,7 +3284,7 @@ def build_scene(
             if norms is not None and len(norms) == len(verts) and hasattr(imesh, "normals_split_custom_set_from_vertices"):
                 try:
                     imesh.normals_split_custom_set_from_vertices(norms.tolist())
-                except Exception as exc:
+                except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
                     _LOG.debug("Failed to apply custom vertex normals to isosurface %d: %s", i_idx, exc)
             imesh.materials.append(imat)
             sign_lbl = "pos" if sign_i >= 0 else "neg"
@@ -3416,7 +3416,7 @@ def _apply_production_cycles_settings(
     if hasattr(c, "denoising_prefilter"):
         try:
             c.denoising_prefilter = str(render_cfg.get("denoising_prefilter", "FAST"))
-        except Exception as exc:
+        except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
             _LOG.debug("Failed to set denoising_prefilter: %s", exc)
     if hasattr(c, "use_adaptive_sampling"):
         c.use_adaptive_sampling = bool(render_cfg.get("use_adaptive_sampling", True))
@@ -3456,7 +3456,7 @@ def _apply_production_cycles_settings(
                 c.denoising_use_gpu = bool(c.device == "GPU" and active_backend != "METAL")
             elif sys.platform == "darwin":
                 c.denoising_use_gpu = False
-        except Exception as exc:
+        except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
             _LOG.debug("Failed to set denoising_use_gpu: %s", exc)
 
 
@@ -3501,16 +3501,16 @@ def _apply_fast_preview_cycles_settings(
     if hasattr(c, "denoising_prefilter"):
         try:
             c.denoising_prefilter = prefilter
-        except Exception as exc:
+        except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
             _LOG.debug("Preview denoising_prefilter=%r unsupported, falling back to FAST: %s", prefilter, exc)
             try:
                 c.denoising_prefilter = "FAST"
-            except Exception as exc2:
+            except (AttributeError, TypeError, ValueError, RuntimeError) as exc2:
                 _LOG.debug("Preview denoising_prefilter='FAST' fallback failed: %s", exc2)
     if sys.platform == "darwin" and hasattr(c, "denoising_use_gpu"):
         try:
             c.denoising_use_gpu = False
-        except Exception as exc:
+        except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
             _LOG.debug("Failed to disable preview denoising_use_gpu on macOS: %s", exc)
 
 
@@ -3615,18 +3615,18 @@ def _update_scene_materials_in_place(scene: bpy.types.Scene, style: dict[str, An
         if vt:
             try:
                 vs.view_transform = str(vt)
-            except Exception as exc:
+            except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
                 _LOG.debug("Failed to set view_transform=%r in place: %s", vt, exc)
         look = render_cfg.get("look")
         if look:
             try:
                 vs.look = str(look)
-            except Exception as exc:
+            except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
                 _LOG.debug("Failed to set look=%r in place: %s", look, exc)
         if "exposure" in render_cfg and render_cfg["exposure"] is not None:
             try:
                 vs.exposure = float(render_cfg["exposure"])
-            except Exception as exc:
+            except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
                 _LOG.debug("Failed to set exposure in place: %s", exc)
 
     _sync_view_settings(scene, style)
@@ -3661,14 +3661,17 @@ def run_preview_server() -> None:
         out_path: Path | None = None
         pre_fresh: tuple[int, int] | None = None
 
-        def _restore_local_mtime() -> None:
-            if out_path is None or pre_fresh is None or not out_path.is_file():
+        def _restore_local_mtime(
+            target_path: Path | None,
+            fresh_info: tuple[int, int] | None,
+        ) -> None:
+            if target_path is None or fresh_info is None or not target_path.is_file():
                 return
             try:
-                st_cur = out_path.stat()
+                st_cur = target_path.stat()
                 cur_ns = int(getattr(st_cur, "st_mtime_ns", int(st_cur.st_mtime * 1e9)))
-                if cur_ns == pre_fresh[1]:
-                    os.utime(out_path, ns=(int(getattr(st_cur, "st_atime_ns", pre_fresh[0])), pre_fresh[0]))
+                if cur_ns == fresh_info[1]:
+                    os.utime(target_path, ns=(int(getattr(st_cur, "st_atime_ns", fresh_info[0])), fresh_info[0]))
             except OSError:
                 pass
 
@@ -3777,16 +3780,16 @@ def run_preview_server() -> None:
             bpy.context.scene.render.filepath = str(out_path.resolve())
             bpy.ops.render.render(write_still=True)
             if not out_path.is_file() or out_path.stat().st_size <= 0:
-                _restore_local_mtime()
+                _restore_local_mtime(out_path, pre_fresh)
                 raise RuntimeError(f"Blender render did not produce a non-empty file: {out_path}")
             if pre_fresh is not None:
                 cur_ns = int(getattr(out_path.stat(), "st_mtime_ns", int(out_path.stat().st_mtime * 1e9)))
                 if cur_ns <= pre_fresh[1]:
-                    _restore_local_mtime()
+                    _restore_local_mtime(out_path, pre_fresh)
                     raise RuntimeError(f"Blender render left pre-existing output stale: {out_path}")
             print(f"PREVIEW_DONE {seq} {out_path}", flush=True)
-        except Exception as exc:
-            _restore_local_mtime()
+        except Exception as exc:  # noqa: BLE001  # preview server loop reports render errors via PREVIEW_ERR
+            _restore_local_mtime(out_path, pre_fresh)
             current_scene_key = None
             current_geom_key = None
             cached_framing = None

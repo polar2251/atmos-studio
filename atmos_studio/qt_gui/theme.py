@@ -32,7 +32,7 @@ def _ensure_checkbox_svg_search_path() -> None:
     global _CHECKBOX_SVG_DIR
     try:
         from PySide6.QtCore import QDir
-    except Exception:
+    except ImportError:
         return
     candidates = (
         Path(tempfile.gettempdir()) / "atmos_studio_ui_assets",
@@ -57,14 +57,14 @@ def apply_tabular_nums(font_or_widget: Any) -> Any:
     """Enable OpenType tabular numerals (``tnum``) on a ``QFont`` or ``QWidget`` without changing family."""
     try:
         from PySide6.QtGui import QFont
-    except Exception:
+    except ImportError:
         return font_or_widget
     is_font = isinstance(font_or_widget, QFont)
     f = QFont(font_or_widget) if is_font else QFont(font_or_widget.font())
     if hasattr(f, "setFeature") and hasattr(QFont, "Tag"):
         try:
             f.setFeature(QFont.Tag("tnum"), 1)
-        except Exception:
+        except (AttributeError, TypeError, ValueError, RuntimeError):
             pass
     if is_font:
         return f
@@ -1760,9 +1760,9 @@ def apply_native_dark_titlebar(window: Any, caption_hex: str = PALETTE["panel"])
         return False
     if os.environ.get("QT_QPA_PLATFORM", "").lower() in ("offscreen", "minimal"):
         return False
-    try:
-        import ctypes
+    import ctypes
 
+    try:
         hwnd = int(window.winId())
         if hwnd <= 0:
             return False
@@ -1783,7 +1783,7 @@ def apply_native_dark_titlebar(window: Any, caption_hex: str = PALETTE["panel"])
             text_ref = ctypes.c_int(int(text_hex[4:6] + text_hex[2:4] + text_hex[0:2], 16))
             dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(text_ref), ctypes.sizeof(text_ref))  # DWMWA_TEXT_COLOR
         return True
-    except Exception:
+    except (OSError, AttributeError, ValueError, TypeError, ctypes.ArgumentError):
         return False
 
 

@@ -137,7 +137,7 @@ def load_research_profile(
             loaded = json.loads(gp.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 base = _normalize_profile(loaded)
-        except Exception:
+        except (OSError, ValueError):
             pass
 
     if project_dir is not None:
@@ -154,7 +154,7 @@ def load_research_profile(
                         val = norm_loc[k]
                         if val and not (k in ("language", "preferred_backdrop", "preferred_palette") and val.lower() == "auto"):
                             base[k] = val
-            except Exception:
+            except (OSError, ValueError):
                 pass
     return base
 

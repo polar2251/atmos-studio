@@ -159,7 +159,7 @@ class RenderControllerMixin:
         try:
             self._composite_and_save_highres(raw_img, target_path, rs)
             self._flash_status(f"Updated {label} position & saved {target_path.name}")
-        except Exception as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             self._append_log(f"Re-composite warning: {exc}")
 
     def _pack_structure_rgb_u8(self, sc: dict[str, Any]) -> np.ndarray | None:
@@ -543,7 +543,7 @@ class RenderControllerMixin:
                 if hasattr(self, "render_progress"):
                     self.render_progress.hide()
                 self.lbl_status.setText("Cycles preview ready")
-        except Exception as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             self._append_log(f"Preview decode warning: {exc}")
 
     def _on_preview_err(self, seq: int, msg: str) -> None:
@@ -721,12 +721,12 @@ class RenderControllerMixin:
             try:
                 if proc.poll() is None:
                     proc.kill()
-            except Exception:
+            except (OSError, subprocess.SubprocessError):
                 pass
         if hasattr(self._preview_worker, "cancel_active"):
             try:
                 self._preview_worker.cancel_active()
-            except Exception:
+            except (OSError, RuntimeError):
                 pass
         self._append_log("Render cancelled by user.")
         self.lbl_status.setText("Cancelling render...")
@@ -755,7 +755,7 @@ class RenderControllerMixin:
             cfg = self._collect_config()
             in_path = _win_attr("validate_gui_config", validate_gui_config)(cfg)
             cli_cfg = self._effective_cfg_for_cli(cfg)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # user-facing validation error dialog
             _win_attr("QMessageBox", QMessageBox).critical(self, "Invalid Configuration", str(exc))
             return
 
@@ -851,7 +851,7 @@ class RenderControllerMixin:
                     "view": view_arg,
                     "out": str(tmp_raw_png.resolve()),
                 }
-            except Exception:
+            except (OSError, ValueError, TypeError, RuntimeError):
                 warm_payload = None
 
         if warm_payload is not None:
@@ -877,7 +877,7 @@ class RenderControllerMixin:
                 if proc.stdout is not None:
                     try:
                         proc.stdout.close()
-                    except Exception:
+                    except OSError:
                         pass
                 if self._active_render_proc is proc:
                     self._active_render_proc = None
@@ -907,7 +907,7 @@ class RenderControllerMixin:
                     thumb = np.asarray(src_im.convert("RGB").resize((16, 16)), dtype=np.float32)
                     lum = float(np.mean(0.299 * thumb[:, :, 0] + 0.587 * thumb[:, :, 1] + 0.114 * thumb[:, :, 2]))
                     overlay_dark = lum < 150.0
-                except Exception:
+                except (ValueError, TypeError, OSError):
                     overlay_dark = bool(getattr(self.viewport, "_custom_bg_is_dark", True))
             else:
                 overlay_dark = bool(getattr(self.viewport, "_custom_bg_is_dark", True))
@@ -1077,7 +1077,7 @@ class RenderControllerMixin:
                     raw_img = Image.open(target_path).convert("RGBA")
                     self._composite_and_save_highres(raw_img, final_path, rs)
                     composed_ok = True
-                except Exception as exc:
+                except (OSError, ValueError, RuntimeError) as exc:
                     self._append_log(f"Post-process warning: {exc}")
                     self._flash_status(f"Post-process warning: {exc}", 3600)
                 finally:
@@ -1107,7 +1107,7 @@ class RenderControllerMixin:
             cfg = self._collect_config()
             in_path = _win_attr("validate_gui_config", validate_gui_config)(cfg)
             cli_cfg = self._effective_cfg_for_cli(cfg)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # user-facing validation error dialog
             _win_attr("QMessageBox", QMessageBox).critical(self, "Invalid Configuration", str(exc))
             return
 
@@ -1161,7 +1161,7 @@ class RenderControllerMixin:
                     fin_key=fin_key,
                 )
                 panel_style_arg = str(_win_attr("resolve_style_path", resolve_style_path)(cli_cfg.style))
-            except Exception:
+            except (OSError, ValueError, TypeError, RuntimeError):
                 use_warm_panel = False
 
         if use_warm_panel:
@@ -1250,7 +1250,7 @@ class RenderControllerMixin:
                             if proc.stdout is not None:
                                 try:
                                     proc.stdout.close()
-                                except Exception:
+                                except OSError:
                                     pass
                             if self._active_render_proc is proc:
                                 self._active_render_proc = None
@@ -1388,7 +1388,7 @@ class RenderControllerMixin:
             self.viewport.set_blender_preview(panel_pil, baked_overlays=True)
             self._last_highres_render = {"final_img": panel_pil, "target_path": p}
             panel_loaded = True
-        except Exception as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             self._append_log(f"Panel preview warning: {exc}")
         if panel_loaded and hasattr(self, "review_strip") and p.is_file():
             self.lbl_review_info.setText(
@@ -1521,7 +1521,7 @@ class RenderControllerMixin:
                             },
                             on_log=lambda line: self._bridge.render_log.emit(line),
                         )
-                    except Exception:
+                    except (OSError, RuntimeError, ValueError):
                         rc = 1
                 if rc != 0 and not self._render_cancelled:
                     c = GuiRenderConfig(
@@ -1560,7 +1560,7 @@ class RenderControllerMixin:
                         if proc.stdout is not None:
                             try:
                                 proc.stdout.close()
-                            except Exception:
+                            except OSError:
                                 pass
                         if self._active_render_proc is proc:
                             self._active_render_proc = None
@@ -1594,7 +1594,7 @@ class RenderControllerMixin:
                 from PIL import Image
 
                 self.viewport.set_blender_preview(Image.open(last_png).convert("RGBA"))
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _on_open_in_blender(self) -> None:
@@ -1607,7 +1607,7 @@ class RenderControllerMixin:
             cfg = self._collect_config()
             in_path = _win_attr("validate_gui_config", validate_gui_config)(cfg)
             cli_cfg = self._effective_cfg_for_cli(cfg)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # user-facing launch error dialog
             _win_attr("QMessageBox", QMessageBox).critical(self, "Cannot Open in Blender", str(exc))
             return
 
@@ -1937,12 +1937,12 @@ class RenderControllerMixin:
                                 txt = raw_line.decode("utf-8", errors="replace").rstrip()
                                 if txt:
                                     buf.append(txt)
-                        except Exception:
+                        except (OSError, ValueError):
                             pass
                         finally:
                             try:
                                 pipe.close()
-                            except Exception:
+                            except OSError:
                                 pass
 
                     stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
@@ -1954,7 +1954,7 @@ class RenderControllerMixin:
                     if _is_cancelled():
                         try:
                             proc.kill()
-                        except Exception:
+                        except OSError:
                             pass
                         try:
                             proc.wait(timeout=2.0)
@@ -2117,12 +2117,12 @@ class RenderControllerMixin:
             if hasattr(self, "_append_log"):
                 self._append_log(final_status)
             return False
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # streaming export boundary cleans up ffmpeg subprocess
             if proc is not None:
                 try:
                     proc.kill()
                     proc.wait(timeout=1.0)
-                except Exception:
+                except (OSError, subprocess.SubprocessError):
                     pass
                 if stderr_thread is not None:
                     stderr_thread.join(timeout=1.5)
@@ -2256,5 +2256,5 @@ class RenderControllerMixin:
                 backend="gl",
                 progress_cb=lambda _done, _tot: QApplication.processEvents(),
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # user-facing animation export error dialog
             _win_attr("QMessageBox", QMessageBox).critical(self, "Animation Export Failed", str(exc))

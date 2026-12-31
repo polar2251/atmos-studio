@@ -31,7 +31,7 @@ try:
     from PySide6.QtOpenGLWidgets import QOpenGLWidget  # noqa: F401
 
     HAS_PYSIDE6 = True
-except Exception:
+except ImportError:
     HAS_PYSIDE6 = False
 
 if HAS_PYSIDE6:
@@ -54,7 +54,7 @@ def _warmup_gl_static_context(fmt: object) -> None:
             ctx = QOpenGLContext()
             ctx.setFormat(fmt)  # type: ignore[arg-type]
             ctx.create()
-        except Exception:
+        except (RuntimeError, AttributeError, OSError):
             pass
         _GL_WARMED = True
 
@@ -108,7 +108,7 @@ def launch_qt_gui(
         ico_path = ensure_app_icon()
         if ico_path.is_file():
             app.setWindowIcon(QIcon(str(ico_path)))
-    except Exception:
+    except (OSError, RuntimeError, ValueError):
         pass
 
     win = AtomicStudioQtWindow(
@@ -119,9 +119,9 @@ def launch_qt_gui(
     )
     win.show()
     if sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM", "").lower() not in ("offscreen", "minimal"):
-        try:
-            import ctypes
+        import ctypes
 
+        try:
             hwnd = int(win.winId())
             if hwnd > 0:
                 user32 = ctypes.windll.user32
@@ -129,7 +129,7 @@ def launch_qt_gui(
                 if not user32.IsWindowVisible(hwnd):
                     user32.ShowWindow(hwnd, 5)  # SW_SHOW
                 user32.SetForegroundWindow(hwnd)
-        except Exception:
+        except (OSError, AttributeError, ValueError, TypeError, ctypes.ArgumentError):
             pass
     win.raise_()
     win.activateWindow()

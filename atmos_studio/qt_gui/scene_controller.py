@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 from PySide6.QtCore import QFileSystemWatcher, QPoint, Qt, QTimer
@@ -352,7 +352,7 @@ class SceneControllerMixin:
     def _resolve_raw_style_dict(self) -> dict[str, Any]:
         try:
             sp = _win_attr("resolve_style_path", resolve_style_path)(self.combo_style.currentText().strip() or "default")
-        except Exception:
+        except (OSError, ValueError):
             return {}
         if not sp.is_file():
             return {}
@@ -448,12 +448,13 @@ class SceneControllerMixin:
 
         ren_cfg = style_dict.get("render", {}) if isinstance(style_dict.get("render"), dict) else {}
         if "samples" in ren_cfg and ren_cfg["samples"] is not None:
+            self.spin_samples.blockSignals(True)
             try:
-                self.spin_samples.blockSignals(True)
                 self.spin_samples.setValue(max(1, min(512, int(ren_cfg["samples"]))))
-                self.spin_samples.blockSignals(False)
-            except Exception:
+            except (ValueError, TypeError, OverflowError):
                 pass
+            finally:
+                self.spin_samples.blockSignals(False)
 
         # Preserve the user's chosen viewport backdrop (Dark by default) instead of
         # letting a companion .style.json render.background hijack the live canvas.
@@ -587,8 +588,8 @@ class SceneControllerMixin:
                 self.slider_dof_focus.setValue(sv)
                 self.lbl_dof_focus.setText(f"{sv / 10.0:+.1f} Å")
                 self.slider_dof_focus.blockSignals(False)
-            except Exception:
-                pass
+            except (ValueError, TypeError, OverflowError):
+                self.slider_dof_focus.blockSignals(False)
         if "dof_aperture" in vd:
             try:
                 bv = max(5, min(200, int(round(float(vd["dof_aperture"]) / 0.0012))))
@@ -596,8 +597,8 @@ class SceneControllerMixin:
                 self.slider_dof_blur.setValue(bv)
                 self.lbl_dof_blur.setText(f"{bv}%")
                 self.slider_dof_blur.blockSignals(False)
-            except Exception:
-                pass
+            except (ValueError, TypeError, OverflowError):
+                self.slider_dof_blur.blockSignals(False)
         if str(vd.get("camera_type", "ORTHO")).upper() == "PERSP":
             raw_st = self._resolve_raw_style_dict()
             ov = raw_st.get("overlays") if isinstance(raw_st.get("overlays"), dict) else {}
@@ -1125,7 +1126,7 @@ class SceneControllerMixin:
                     mapped = [chemical_symbols[z_map[t]] for t in sorted(z_map)]
                     if all(s in mapped for s in default_spec):
                         default_spec = mapped
-            except Exception:
+            except (ValueError, TypeError, KeyError, IndexError):
                 pass
         return {
             "source_path": str(src) if src is not None else "",
@@ -1661,7 +1662,7 @@ class SceneControllerMixin:
                     with diag_lock:
                         self._unit_frame_by_seq[req_seq] = (unit, len(frames))
                 self._bridge.inspect_done.emit(req_seq, path, self._inspect_summary(p.name, frames), frames, "")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001  # background inspect worker surfaces reader errors to GUI
                 self._bridge.inspect_done.emit(req_seq, path, f"Inspect error: {exc}", None, str(exc))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1695,7 +1696,7 @@ class SceneControllerMixin:
 
                 with _GL_WARMUP_LOCK:
                     pass
-            except Exception:
+            except (ImportError, RuntimeError):
                 pass
             self.canvas_stack.addWidget(self.viewport)
 
@@ -2359,7 +2360,7 @@ class SceneControllerMixin:
     def _resolve_style_dict(self, for_dark_bg: bool | None = None) -> dict[str, Any]:
         try:
             sp = _win_attr("resolve_style_path", resolve_style_path)(self.combo_style.currentText().strip() or "default")
-        except Exception:
+        except (OSError, ValueError):
             sp = None
         if sp is not None and sp.is_file():
             mtime_ns = int(sp.stat().st_mtime_ns)
@@ -2499,7 +2500,7 @@ class SceneControllerMixin:
                     lum = (0.299 * int(cur_col[0:2], 16) + 0.587 * int(cur_col[2:4], 16) + 0.114 * int(cur_col[4:6], 16))
                     if lum < 75.0:
                         cell_cfg["color"] = "#CBD5E1"
-                except Exception:
+                except ValueError:
                     pass
         planes = getattr(self, "_lattice_planes", None)
         if planes:
@@ -3099,8 +3100,8 @@ class SceneControllerMixin:
 
     # ---- Color by Property ----
 
-    _COLOR_BY_LABELS: dict[str, str] = {"z": "Z Height", "cn": "CN", "fnorm": "|F| (Force)", "magmom": "Magmom"}
-    _COLOR_BY_DEFAULT_STATE: dict[str, Any] = {
+    _COLOR_BY_LABELS: ClassVar[dict[str, str]] = {"z": "Z Height", "cn": "CN", "fnorm": "|F| (Force)", "magmom": "Magmom"}
+    _COLOR_BY_DEFAULT_STATE: ClassVar[dict[str, Any]] = {
         "column": "none",
         "cmap": "cividis",
         "scope": "all",
@@ -4019,7 +4020,7 @@ class SceneControllerMixin:
             norm_v = bool(self.chk_iso_norm_vol.isChecked()) if hasattr(self, "chk_iso_norm_vol") else None
             try:
                 summary = grid.to_summary_dict(channel=ch or None, normalize_volume=norm_v)
-            except Exception:
+            except (TypeError, ValueError, KeyError):
                 summary = grid.to_summary_dict()
             gs = summary.get("grid_shape") or [0, 0, 0]
             self.lbl_iso_status.setText(
@@ -4277,7 +4278,7 @@ class SceneControllerMixin:
             return
         try:
             ok = self._load_volumetric_grid_into_state(path, enable_by_default=True)
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, RuntimeError) as exc:
             self._flash_status(f"Volumetric load error: {exc}", 3800)
             return
         if ok and self._structure_cache is not None:
@@ -4483,7 +4484,7 @@ class SceneControllerMixin:
             from PIL import Image
 
             rgba = Image.open(p).convert("RGBA")
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             self._flash_status(f"Failed to load background image: {exc}", 3600)
             return False
 
@@ -4520,7 +4521,7 @@ class SceneControllerMixin:
         if cur_p:
             try:
                 start_dir = str(Path(cur_p).parent)
-            except Exception:
+            except (OSError, ValueError):
                 start_dir = ""
         path, _ = _win_attr("QFileDialog", QFileDialog).getOpenFileName(
             self,

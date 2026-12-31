@@ -173,7 +173,7 @@ class _FormattedComboDelegate(QStyledItemDelegate):
         raw = str(value or "")
         try:
             return str(self._formatter(raw))
-        except Exception:
+        except (ValueError, TypeError, KeyError, AttributeError):
             return raw
 
 
@@ -207,7 +207,7 @@ class StyledComboBox(QComboBox):
             raw_txt = opt.currentText
             try:
                 disp = str(self._display_formatter(raw_txt))
-            except Exception:
+            except (ValueError, TypeError, KeyError, AttributeError):
                 disp = raw_txt
             edit_r = self.style().subControlRect(
                 QStyle.ComplexControl.CC_ComboBox,
@@ -251,7 +251,7 @@ class StyledComboBox(QComboBox):
                 )
                 popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
                 popup.show()
-        except Exception:
+        except (RuntimeError, AttributeError):
             pass
 
 
@@ -876,7 +876,7 @@ class ClickToEditValueLabel(QLabel):
             try:
                 val = self._parse_value(txt) if self._parse_value is not None else float(txt)
                 self.value_entered.emit(float(val))
-            except Exception:
+            except (ValueError, TypeError):
                 pass
 
 

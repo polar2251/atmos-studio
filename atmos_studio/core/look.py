@@ -427,7 +427,7 @@ def _overlay_physics_markers(
                                 y_b = int(round(max(24.0, min(th - 12.0, pb[1] + oy))))
                                 if abs(y_b - y_a) >= 12:
                                     by0, by1 = min(y_a, y_b), max(y_a, y_b)
-                    except Exception:
+                    except (ValueError, TypeError, ZeroDivisionError):
                         pass
                 _draw_dashed_line(draw, (bx, by0), (bx, by1), _COLOR_WARN, width=2)
                 draw.line((bx - 6, by0, bx + 2, by0), fill=_COLOR_WARN, width=2)

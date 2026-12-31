@@ -26,13 +26,11 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QPolygonF,
-    QRadialGradient,
     QSurfaceFormat,
 )
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QApplication, QWidget
 
-from atmos_studio.core import compute_selection_measurement
 from atmos_studio.core.edit_tools import DRAG_EPSILON_A, axis_drag_distance, format_delta_readout, hit_test_gizmo
 from atmos_studio.core.isosurface import (
     DEFAULT_ISO_ALPHA,
@@ -68,7 +66,7 @@ try:
 
     _HAS_PYOPENGL = True
     _GL_TEARDOWN_ERRORS: tuple[type[BaseException], ...] = (RuntimeError, _GLError)
-except Exception:
+except (ImportError, OSError, RuntimeError):
     gl = None  # type: ignore[assignment]
     _HAS_PYOPENGL = False
     _GL_TEARDOWN_ERRORS = (RuntimeError,)
@@ -89,7 +87,7 @@ def _hex_to_rgb01(hex_col: str) -> tuple[float, float, float]:
         return (0.75, 0.78, 0.82)
     try:
         return (int(s[0:2], 16) / 255.0, int(s[2:4], 16) / 255.0, int(s[4:6], 16) / 255.0)
-    except Exception:
+    except ValueError:
         return (0.75, 0.78, 0.82)
 
 
@@ -4507,7 +4505,7 @@ class AtomicGLViewport(QOpenGLWidget):
             if iw >= fx0 + fw_i and ih >= fy0 + fh_i:
                 img = img.crop((fx0, fy0, fx0 + fw_i, fy0 + fh_i))
             self._fallback_pixmap = pil_to_qpixmap(img)
-        except Exception:
+        except (OSError, RuntimeError, ValueError, TypeError):
             self._fallback_pixmap = None
         finally:
             self.scene.show_output_mask = prev_mask
@@ -4531,36 +4529,36 @@ class AtomicGLViewport(QOpenGLWidget):
             self._prog_flat = _compile_program(_FLAT_VERT, _FLAT_FRAG)
             try:
                 self._prog_poly = _compile_program(_POLY_VERT, _POLY_FRAG)
-            except Exception:
+            except _GL_TEARDOWN_ERRORS:
                 self._prog_poly = 0
             try:
                 self._prog_vec_mesh = _compile_program(_VEC_MESH_VERT, _VEC_MESH_FRAG)
-            except Exception:
+            except _GL_TEARDOWN_ERRORS:
                 self._prog_vec_mesh = 0
             try:
                 self._prog_iso = _compile_program(_ISO_VERT, _ISO_FRAG)
-            except Exception:
+            except _GL_TEARDOWN_ERRORS:
                 self._prog_iso = 0
             self._prog_bg = _compile_program(_CHECKER_VERT, _CHECKER_FRAG)
             try:
                 self._prog_bg_img = _compile_program(_BG_IMG_VERT, _BG_IMG_FRAG)
-            except Exception:
+            except _GL_TEARDOWN_ERRORS:
                 self._prog_bg_img = 0
             try:
                 self._prog_glow = _compile_program(_GLOW_VERT, _GLOW_FRAG)
-            except Exception:
+            except _GL_TEARDOWN_ERRORS:
                 self._prog_glow = 0
             try:
                 self._prog_coc = _compile_program(_DOF_VERT, _COC_TILE_FRAG)
-            except Exception:
+            except _GL_TEARDOWN_ERRORS:
                 self._prog_coc = 0
             try:
                 self._prog_dof = _compile_program(_DOF_VERT, _DOF_FRAG)
-            except Exception:
+            except _GL_TEARDOWN_ERRORS:
                 self._prog_dof = 0
             try:
                 self._prog_wboit_comp = _compile_program(_DOF_VERT, _WBOIT_COMP_FRAG)
-            except Exception:
+            except _GL_TEARDOWN_ERRORS:
                 self._prog_wboit_comp = 0
             self._probe_wboit_support()
             self._vao_bg = int(gl.glGenVertexArrays(1))
@@ -4702,7 +4700,7 @@ class AtomicGLViewport(QOpenGLWidget):
                 try:
                     ctx.aboutToBeDestroyed.connect(self.cleanup_gl)
                     self._about_to_destroy_connected = True
-                except Exception:
+                except (RuntimeError, AttributeError):
                     pass
             self._gl_ready = True
             self._geom_dirty = True
@@ -4712,7 +4710,7 @@ class AtomicGLViewport(QOpenGLWidget):
             self._dirty_poly = True
             self._dirty_glows = True
             self._dirty_isos = True
-        except Exception:
+        except (*_GL_TEARDOWN_ERRORS, ValueError, TypeError, AttributeError):
             self.cleanup_gl()
             self._gl_failed = True
             self._gl_ready = False
@@ -5674,13 +5672,13 @@ class AtomicGLViewport(QOpenGLWidget):
         try:
             major = int(gl.glGetIntegerv(gl.GL_MAJOR_VERSION))
             minor = int(gl.glGetIntegerv(gl.GL_MINOR_VERSION))
-        except Exception:
+        except (*_GL_TEARDOWN_ERRORS, ValueError, TypeError):
             ver_s = str(gl.glGetString(gl.GL_VERSION) or b"").lstrip("b'\"")
             major, minor = 3, 3
             try:
                 parts = ver_s.split()[0].split(".")
                 major, minor = int(parts[0]), int(parts[1])
-            except Exception:
+            except (ValueError, IndexError):
                 pass
         if (major, minor) < (3, 3):
             return
@@ -5715,7 +5713,7 @@ class AtomicGLViewport(QOpenGLWidget):
                 mrt_ok = gl.glCheckFramebufferStatus(gl.GL_FRAMEBUFFER) == gl.GL_FRAMEBUFFER_COMPLETE
             self._wboit_supported = bool(accum_ok)
             self._wboit_mrt = bool(accum_ok and mrt_ok)
-        except Exception:
+        except (*_GL_TEARDOWN_ERRORS, ValueError, TypeError, AttributeError):
             self._wboit_supported = False
             self._wboit_mrt = False
         finally:
@@ -5727,7 +5725,7 @@ class AtomicGLViewport(QOpenGLWidget):
                 texs = [t for t in (probe_accum, probe_reveal) if t]
                 if texs:
                     gl.glDeleteTextures(len(texs), texs)
-            except Exception:
+            except _GL_TEARDOWN_ERRORS:
                 pass
 
     def _ensure_wboit_opaque_fbo(self, fb_w: int, fb_h: int, default_fbo: int) -> bool:
@@ -5768,10 +5766,10 @@ class AtomicGLViewport(QOpenGLWidget):
             if ok:
                 self._wboit_opaque_size = (fb_w, fb_h)
             return bool(ok)
-        except Exception:
+        except (*_GL_TEARDOWN_ERRORS, ValueError, TypeError):
             try:
                 gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
-            except Exception:
+            except _GL_TEARDOWN_ERRORS:
                 pass
             return False
 
@@ -5843,10 +5841,10 @@ class AtomicGLViewport(QOpenGLWidget):
                 self._wboit_size = (fb_w, fb_h)
                 self._wboit_attached_depth = int(depth_tex)
             return bool(ok)
-        except Exception:
+        except (*_GL_TEARDOWN_ERRORS, ValueError, TypeError):
             try:
                 gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
-            except Exception:
+            except _GL_TEARDOWN_ERRORS:
                 pass
             return False
 
@@ -5981,10 +5979,10 @@ class AtomicGLViewport(QOpenGLWidget):
                 gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
                 gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
             return bool(ok)
-        except Exception:
+        except (*_GL_TEARDOWN_ERRORS, ValueError, TypeError):
             try:
                 gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, default_fbo)
-            except Exception:
+            except _GL_TEARDOWN_ERRORS:
                 pass
             return False
 
@@ -6099,7 +6097,7 @@ class AtomicGLViewport(QOpenGLWidget):
                 gl.glEnable(gl.GL_MULTISAMPLE)
             else:
                 gl.glDisable(gl.GL_MULTISAMPLE)
-        except Exception:
+        except _GL_TEARDOWN_ERRORS:
             pass
 
         px_per_a = self._px_per_angstrom()

@@ -466,7 +466,6 @@ class EditingControllerMixin:
                 return cur == target_ids[: len(cur)]
             return len(cur) < target or (cur[-1] if cur else "") == tail
 
-        before = ids()
         before_dicts = [op.to_dict() for op in doc.edit_journal]
         changed: list[str] = []
         while doc.edit_journal and not on_path():

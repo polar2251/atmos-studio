@@ -108,14 +108,14 @@ def embed_png_dpi(png_path: Path, dpi: int = 300) -> bool:
                 with os.fdopen(fd, "wb") as fh:
                     fh.write(patched)
                 os.replace(tmp_name, p)
-            except Exception:
+            except (OSError, ValueError):
                 try:
                     os.unlink(tmp_name)
-                except Exception:
+                except OSError:
                     pass
                 raise
             return True
-    except Exception:
+    except (OSError, ValueError):
         pass
     try:
         from PIL import Image
@@ -124,7 +124,7 @@ def embed_png_dpi(png_path: Path, dpi: int = 300) -> bool:
             im.load()
             im.save(p, format="PNG", dpi=(target_dpi, target_dpi))
         return True
-    except Exception:
+    except (ImportError, OSError, ValueError):
         return False
 
 
@@ -494,7 +494,7 @@ def load_gui_session(path: Path | None = None) -> dict[str, Any]:
             return {}
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
-    except Exception:
+    except (OSError, ValueError):
         return {}
 
 
@@ -509,10 +509,10 @@ def save_gui_session(data: dict[str, Any], path: Path | None = None) -> bool:
         tmp_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp_path, cfg_path)
         return True
-    except Exception:
+    except (OSError, TypeError, ValueError):
         try:
             tmp_path.unlink(missing_ok=True)
-        except Exception:
+        except OSError:
             pass
         return False
 
