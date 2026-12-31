@@ -1650,12 +1650,10 @@ def _format_style_choice_label(raw: str) -> str:
 
 
 class _WelcomeScreen(QWidget):
-    """Branded landing screen with hybrid live 3D emblem, direct Open/Recent entry, and backdrop modes."""
+    """Branded landing screen with hybrid live 3D emblem, drag-and-drop entry, and backdrop modes."""
 
     sample_requested = Signal(str)
-    open_requested = Signal()
     recent_requested = Signal(str)
-    examples_requested = Signal(QWidget)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1675,14 +1673,10 @@ class _WelcomeScreen(QWidget):
         self.lbl_brand.setWordWrap(True)
         layout.addWidget(self.lbl_brand)
 
-        self.lbl_title = QLabel("Welcome")
-        self.lbl_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.lbl_title)
-
         self.emblem_box = _WelcomeEmblemWidget(self)
         layout.addWidget(self.emblem_box, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        self.lbl_prompt = QLabel("Drag & drop a structure file anywhere, or open a file below")
+        self.lbl_prompt = QLabel("Drag & drop a structure file anywhere")
         self.lbl_prompt.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_prompt.setWordWrap(True)
         layout.addWidget(self.lbl_prompt)
@@ -1697,24 +1691,6 @@ class _WelcomeScreen(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         for lbl_w in (self.lbl_brand, self.lbl_prompt):
             lbl_w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-
-        act_row = QHBoxLayout()
-        act_row.setContentsMargins(0, 6, 0, 6)
-        act_row.setSpacing(8)
-        act_row.addStretch(1)
-        self.btn_welcome_open = QPushButton("Open Structure...")
-        self.btn_welcome_open.setProperty("primary", "true")
-        self.btn_welcome_open.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_welcome_open.setToolTip("Open an atomic structure or volumetric file (Ctrl+O)")
-        self.btn_welcome_open.clicked.connect(self.open_requested.emit)
-        self.btn_welcome_examples = QPushButton("Examples ▾")
-        self.btn_welcome_examples.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_welcome_examples.setToolTip("Load a built-in scientific specimen (Li2MnO3, CO/Pt(111), Co-N4 SAC, ...)")
-        self.btn_welcome_examples.clicked.connect(lambda: self.examples_requested.emit(self.btn_welcome_examples))
-        act_row.addWidget(self.btn_welcome_open)
-        act_row.addWidget(self.btn_welcome_examples)
-        act_row.addStretch(1)
-        layout.addLayout(act_row)
 
         self.recent_host = QWidget(self)
         self.recent_host.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -1784,30 +1760,23 @@ class _WelcomeScreen(QWidget):
     def _apply_typography(self) -> None:
         s = self._ui_scale
         brand_px = max(12, round(15 * s))
-        title_px = max(30, round(42 * s))
         prompt_px = max(11, round(14 * s))
         formats_px = max(11, round(12 * s))
         cite_px = max(11, round(11.5 * s))
         display_fam = '"Gill Sans MT", "Gill Sans", "Segoe UI Variable Display", "SF Pro Display", sans-serif'
         if self.dark_backdrop:
             self.lbl_brand.setStyleSheet(
-                f"font-family: {display_fam}; font-size: {brand_px}px; font-weight: 500; letter-spacing: 1.2px; color: {PALETTE['accent_text']};"
+                f"font-family: {display_fam}; font-size: {brand_px}px; font-weight: 500; letter-spacing: 1.2px; color: {PALETTE['accent_text']}; margin-bottom: 8px;"
             )
-            self.lbl_title.setStyleSheet(
-                f"font-family: {display_fam}; font-size: {title_px}px; font-weight: 400; letter-spacing: 0.4px; color: {PALETTE['text']}; margin-bottom: 6px;"
-            )
-            self.lbl_prompt.setStyleSheet(f"font-size: {prompt_px}px; color: {PALETTE['text_muted']}; margin-top: 6px;")
+            self.lbl_prompt.setStyleSheet(f"font-size: {prompt_px}px; color: {PALETTE['text_muted']}; margin-top: 8px;")
             self.lbl_formats.setStyleSheet(f"font-size: {formats_px}px; color: #7D8B97; margin-bottom: 6px;")
             self.lbl_recent_hdr.setStyleSheet(f"font-size: {formats_px}px; color: {PALETTE['text_muted']};")
             self.lbl_cite.setStyleSheet(f"font-size: {cite_px}px; color: #7D8B97; margin-top: 10px;")
         else:
             self.lbl_brand.setStyleSheet(
-                f"font-family: {display_fam}; font-size: {brand_px}px; font-weight: 500; letter-spacing: 1.2px; color: #245E5B;"
+                f"font-family: {display_fam}; font-size: {brand_px}px; font-weight: 500; letter-spacing: 1.2px; color: #245E5B; margin-bottom: 8px;"
             )
-            self.lbl_title.setStyleSheet(
-                f"font-family: {display_fam}; font-size: {title_px}px; font-weight: 400; letter-spacing: 0.4px; color: #0F172A; margin-bottom: 6px;"
-            )
-            self.lbl_prompt.setStyleSheet(f"font-size: {prompt_px}px; color: #334155; margin-top: 6px;")
+            self.lbl_prompt.setStyleSheet(f"font-size: {prompt_px}px; color: #334155; margin-top: 8px;")
             self.lbl_formats.setStyleSheet(f"font-size: {formats_px}px; color: #475569; margin-bottom: 6px;")
             self.lbl_recent_hdr.setStyleSheet(f"font-size: {formats_px}px; color: #475569;")
             self.lbl_cite.setStyleSheet(f"font-size: {cite_px}px; color: #475569; margin-top: 10px;")
@@ -2497,11 +2466,7 @@ class UiBuildersMixin:
         self.canvas_stack = QStackedWidget()
         self.welcome_widget = _WelcomeScreen()
         self.welcome_widget.sample_requested.connect(lambda k: self.load_builtin_sample(k, apply_preset=True))
-        self.welcome_widget.open_requested.connect(self._browse_input)
         self.welcome_widget.recent_requested.connect(self.open_path)
-        self.welcome_widget.examples_requested.connect(
-            lambda btn: self._examples_menu.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
-        )
         self.viewport = AtomicGLViewport()
         self.viewport.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.viewport.customContextMenuRequested.connect(self._on_viewport_context_menu)
