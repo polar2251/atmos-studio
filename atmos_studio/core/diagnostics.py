@@ -30,6 +30,7 @@ def _get_ckdtree() -> Any:
 _DEFAULT_COVALENT_RADIUS = 1.50
 _VACUUM_MIN_GAP_A = 4.5
 _VACUUM_MIN_FRAC = 0.25
+_VACUUM_ABS_GAP_A = 5.5
 
 
 def _covalent_radii_array(symbols: list[str]) -> np.ndarray:
@@ -108,6 +109,7 @@ def _compute_axis_vacuum_gaps(
         f_sorted = np.sort(np.mod(frac_raw[:, axis], 1.0))
         if len(f_sorted) == 1:
             max_df = 1.0
+            second_df = 0.0
             gap_lo = float(f_sorted[0])
             gap_hi = float(f_sorted[0])
         else:
@@ -118,8 +120,14 @@ def _compute_axis_vacuum_gaps(
             max_df = float(diffs[idx_max])
             gap_lo = float(f_sorted[idx_max])
             gap_hi = float(f_sorted[(idx_max + 1) % len(f_sorted)])
+            second_df = float(np.partition(diffs, -2)[-2])
         gap_a = max_df * h_k
-        is_vac = gap_a >= _VACUUM_MIN_GAP_A and max_df >= _VACUUM_MIN_FRAC
+        second_gap_a = second_df * h_k
+        has_dominant_abs_gap = (
+            gap_a >= (_VACUUM_ABS_GAP_A - 1e-6)
+            and (second_gap_a <= 0.0 or gap_a >= 1.5 * second_gap_a)
+        )
+        is_vac = (gap_a >= (_VACUUM_MIN_GAP_A - 1e-6) and max_df >= _VACUUM_MIN_FRAC) or has_dominant_abs_gap
         out.append(
             {
                 "axis": axis,

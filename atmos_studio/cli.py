@@ -1654,6 +1654,7 @@ def cmd_compose(args: argparse.Namespace) -> int:
 def cmd_profile(args: argparse.Namespace) -> int:
     """Inspect or update the persistent ATMOS Research Profile & learned visual preferences."""
     from atmos_studio.core.profile import (
+        effective_gui_mode,
         format_profile_prompt_block,
         load_research_profile,
         research_profile_path,
@@ -1680,6 +1681,7 @@ def cmd_profile(args: argparse.Namespace) -> int:
         ("palette", "preferred_palette"),
         ("notes", "preferred_style_notes"),
         ("lang", "language"),
+        ("gui_mode", "gui_mode"),
         ("instructions", "custom_instructions"),
     )
     for arg_k, attr_k in field_map:
@@ -1717,6 +1719,7 @@ def cmd_profile(args: argparse.Namespace) -> int:
         print(f"  Backdrop:     {prof.get('preferred_backdrop', 'Auto')}")
         print(f"  Palette:      {prof.get('preferred_palette', 'Auto')}")
         print(f"  Language:     {prof.get('language', 'auto')}")
+        print(f"  GUI mode:     {prof.get('gui_mode', 'auto')} (effective: {effective_gui_mode(prof)})")
         print(f"  Style notes:  {prof.get('preferred_style_notes') or '(not set)'}")
         print(f"  Instructions: {prof.get('custom_instructions') or '(not set)'}")
         print(f"  Learned:      {summary['learned_summary'] or '(none yet)'}")
@@ -2413,6 +2416,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_prof.add_argument("--palette", choices=["auto", "jmol", "okabe_ito", "tol_muted"], default=None, help="Preferred palette")
     p_prof.add_argument("--notes", default=None, help="Preferred visual style notes (<= 240 chars)")
     p_prof.add_argument("--lang", choices=["auto", "ko", "en"], default=None, help="Preferred Studio Agent language")
+    p_prof.add_argument(
+        "--gui-mode",
+        choices=["auto", "headless", "on_request", "on_edit"],
+        default=None,
+        help="Preferred MCP GUI launch policy (auto resolves to headless)",
+    )
     p_prof.add_argument("--instructions", default=None, help="Standing AI instructions (<= 300 chars)")
     p_prof.add_argument("--reset-learned", action="store_true", help="Clear auto-learned preference counters")
     p_prof.add_argument("--project-dir", type=Path, default=None, help="Optional project directory for local .atmos-profile.json")

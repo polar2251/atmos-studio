@@ -1,5 +1,7 @@
 # ATMOS Declarative Agent Visual-Loop Benchmark
 
+> **Withdrawal Notice (2026-12-31):** Track A quantitative accuracy claims from this benchmark have been **withdrawn from the ATMOS manuscript** and are retained here solely for audit transparency. Two methodological defects invalidated Track A as an independent evaluation of agent visual reasoning: (1) ground-truth defect labels in `generate_fixtures.py` were verified with `diagnose_structure()` while the evaluated prompt supplied the same diagnostic JSON output (circularity, with no JSON-only ablation), and (2) `run_agent_eval.py` invoked `run_look()` directly rather than executing a live `atmos mcp` stdio server session. Manuscript demonstrations instead use unedited end-to-end `atmos mcp` stdio sessions (`atmos_inspect` → `atmos_render` → `atmos_patch` → `atmos_render`).
+
 Reproducible, pre-registered multi-model evaluation comparing three agent interaction paradigms for atomistic structure verification (Track A, 12 opaque structures: 8 seeded physical defects + 4 clean controls) and publication figure composition (Track B, 4 zero-hint `atmos render` CLI synthesis tasks):
 
 1. **`blind` (Text Only)**: Complete raw atomic coordinates, lattice vectors, PBC flags, and force vectors (where present), with no visual input and no diagnostics.

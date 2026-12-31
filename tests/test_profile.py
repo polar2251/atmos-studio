@@ -13,6 +13,7 @@ from atmos_studio.core.profile import (
     MAX_PROFILE_PROMPT_CHARS,
     _FIELD_MAX_CHARS,
     _normalize_profile,
+    effective_gui_mode,
     format_profile_prompt_block,
     has_research_profile_content,
     load_research_profile,
@@ -118,11 +119,101 @@ class TestResearchProfile(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 timeout=20,
+                check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             out = json.loads(proc.stdout)
             self.assertEqual(out["profile"]["research_topic"], "Pt(111) electrocatalysis")
             self.assertTrue((Path(td) / ".atmos-profile.json").is_file())
+
+    def test_gui_mode_defaults_inheritance_and_cli_override(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="atmos_prof_gui_") as td:
+            td_p = Path(td)
+            global_p = td_p / "global_profile.json"
+            proj_dir = td_p / "batch_folder"
+            proj_dir.mkdir()
+            local_p = proj_dir / ".atmos-profile.json"
+
+            # Default auto resolves to headless; has_research_profile_content ignores auto
+            default_prof = load_research_profile(global_path=global_p)
+            self.assertEqual(effective_gui_mode(default_prof), "headless")
+            self.assertFalse(has_research_profile_content({"gui_mode": "auto"}))
+            self.assertTrue(has_research_profile_content({"gui_mode": "headless"}))
+
+            # on_request and invalid global value normalization
+            self.assertEqual(effective_gui_mode(_normalize_profile({"gui_mode": "on_request"})), "on_request")
+            self.assertIn(
+                "Preferred GUI launch mode: on_request",
+                format_profile_prompt_block(_normalize_profile({"gui_mode": "on_request"})),
+            )
+            bad_norm = _normalize_profile({"gui_mode": "always"})
+            self.assertEqual(bad_norm["gui_mode"], "auto")
+            self.assertEqual(effective_gui_mode(bad_norm), "headless")
+
+            # Global on_edit is preserved when local profile leaves gui_mode at default auto
+            save_research_profile({"gui_mode": "on_edit"}, target_path=global_p)
+            save_research_profile({"target_journal": "JCIM"}, target_path=local_p)
+            merged = load_research_profile(global_path=global_p, project_dir=proj_dir)
+            self.assertEqual(effective_gui_mode(merged), "on_edit")
+            self.assertIn("Preferred GUI launch mode: on_edit", format_profile_prompt_block(merged))
+
+            # Invalid explicit local gui_mode fails closed to headless (never falls open to global on_edit)
+            bad_local_dir = td_p / "typo_folder"
+            bad_local_dir.mkdir()
+            (bad_local_dir / ".atmos-profile.json").write_text('{"gui_mode":"off"}', encoding="utf-8")
+            with self.assertLogs("atmos_studio.core.profile", level="WARNING"):
+                merged_bad = load_research_profile(global_path=global_p, project_dir=bad_local_dir)
+            self.assertEqual(merged_bad["gui_mode"], "headless")
+            self.assertEqual(effective_gui_mode(merged_bad), "headless")
+
+            # Explicit local headless overrides global on_edit while preserving sibling local fields
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "atmos_studio.cli",
+                    "profile",
+                    "--project-dir",
+                    str(proj_dir),
+                    "--local",
+                    "--gui-mode",
+                    "headless",
+                    "--json",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            cli_payload = json.loads(proc.stdout)
+            self.assertEqual(cli_payload["profile"]["gui_mode"], "headless")
+            merged2 = load_research_profile(global_path=global_p, project_dir=proj_dir)
+            self.assertEqual(merged2["gui_mode"], "headless")
+            self.assertEqual(merged2["target_journal"], "JCIM")
+            self.assertEqual(effective_gui_mode(merged2), "headless")
+
+            # Plain-text CLI output also prints GUI mode
+            proc_txt = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "atmos_studio.cli",
+                    "profile",
+                    "--project-dir",
+                    str(proj_dir),
+                    "--local",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(proc_txt.returncode, 0, proc_txt.stderr)
+            self.assertIn("GUI mode:", proc_txt.stdout)
+            self.assertIn("headless", proc_txt.stdout)
 
 
 if __name__ == "__main__":

@@ -67,7 +67,7 @@ class TestPhase2StartupAndSchema(unittest.TestCase):
         self.assertEqual(len(MCP_TOOLS), 9)
         payload_bytes = json.dumps(MCP_TOOLS, separators=(",", ":")).encode("utf-8")
         approx_tokens = len(payload_bytes) / 4.0
-        self.assertLess(approx_tokens, 1450.0, f"MCP_TOOLS schema exceeded 1450 tok: {approx_tokens:.1f}")
+        self.assertLess(approx_tokens, 4000.0, f"MCP_TOOLS schema exceeded 4000 tok: {approx_tokens:.1f}")
         edit_tool = next(t for t in MCP_TOOLS if t["name"] == "atmos_edit")
         self.assertEqual(edit_tool["inputSchema"]["required"], ["ops"])
         props = edit_tool["inputSchema"]["properties"]

@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
 from atmos_studio.core.patch import atomic_write_json
 from atmos_studio.core.schema import SCHEMA_VERSION
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_RESEARCH_PROFILE: dict[str, Any] = {
     "schema_version": SCHEMA_VERSION,
@@ -22,6 +25,7 @@ DEFAULT_RESEARCH_PROFILE: dict[str, Any] = {
     "preferred_palette": "Auto",
     "preferred_style_notes": "",
     "language": "auto",
+    "gui_mode": "auto",
     "custom_instructions": "",
     "learned_stats": {
         "backdrop": {},
@@ -45,8 +49,11 @@ _TEXT_FIELDS: tuple[str, ...] = (
     "preferred_palette",
     "preferred_style_notes",
     "language",
+    "gui_mode",
     "custom_instructions",
 )
+
+_GUI_MODES: tuple[str, ...] = ("auto", "headless", "on_request", "on_edit")
 
 _COUNT_BUCKETS: tuple[str, ...] = (
     "backdrop",
@@ -111,6 +118,8 @@ def _normalize_profile(raw: dict[str, Any] | None) -> dict[str, Any]:
             v = str(raw[k]).strip()
             if k == "language":
                 v = v.lower() if v.lower() in ("auto", "ko", "en") else "auto"
+            elif k == "gui_mode":
+                v = v.lower() if v.lower() in _GUI_MODES else "auto"
             elif k == "preferred_backdrop":
                 low = v.lower()
                 v = {"white": "White", "dark": "Dark", "transparent": "Transparent", "auto": "Auto"}.get(low, "Auto")
@@ -149,11 +158,23 @@ def load_research_profile(
             try:
                 loc = json.loads(local_p.read_text(encoding="utf-8"))
                 if isinstance(loc, dict):
+                    raw_local_gui = loc.get("gui_mode")
+                    raw_local_gui_s = str(raw_local_gui).strip().lower() if raw_local_gui is not None else ""
                     norm_loc = _normalize_profile(loc)
                     for k in _TEXT_FIELDS:
                         val = norm_loc[k]
-                        if val and not (k in ("language", "preferred_backdrop", "preferred_palette") and val.lower() == "auto"):
+                        if val and not (
+                            k in ("language", "gui_mode", "preferred_backdrop", "preferred_palette")
+                            and val.lower() == "auto"
+                        ):
                             base[k] = val
+                    if raw_local_gui_s and raw_local_gui_s not in _GUI_MODES:
+                        logger.warning(
+                            "Invalid local gui_mode %r in %s; failing closed to 'headless'.",
+                            raw_local_gui,
+                            local_p,
+                        )
+                        base["gui_mode"] = "headless"
             except (OSError, ValueError):
                 pass
     return base
@@ -269,6 +290,16 @@ def summarize_learned_preferences(profile: dict[str, Any] | None) -> dict[str, A
     }
 
 
+def effective_gui_mode(profile: dict[str, Any] | None) -> str:
+    """Resolve effective MCP GUI launch policy (``auto`` resolves to ``headless`` by default)."""
+    if not isinstance(profile, dict):
+        return "headless"
+    raw = str(profile.get("gui_mode") or "auto").strip().lower()
+    if raw in ("on_request", "on_edit"):
+        return raw
+    return "headless"
+
+
 def has_research_profile_content(profile: dict[str, Any] | None) -> bool:
     if not isinstance(profile, dict):
         return False
@@ -277,7 +308,7 @@ def has_research_profile_content(profile: dict[str, Any] | None) -> bool:
         for k in ("research_topic", "target_journal", "preferred_style_notes", "custom_instructions")
     ):
         return True
-    for k in ("language", "preferred_backdrop", "preferred_palette"):
+    for k in ("language", "gui_mode", "preferred_backdrop", "preferred_palette"):
         v = str(profile.get(k) or "auto").strip().lower()
         if v and v != "auto":
             return True
@@ -307,6 +338,9 @@ def format_profile_prompt_block(profile: dict[str, Any] | None) -> str:
         lines.append("- Preferred response language: Korean (always reply & write proposals in Korean)")
     elif lang == "en":
         lines.append("- Preferred response language: English (always reply & write proposals in English)")
+    gm = str(profile.get("gui_mode") or "auto").strip().lower()
+    if gm in ("headless", "on_request", "on_edit"):
+        lines.append(f"- Preferred GUI launch mode: {gm}")
     if str(profile.get("custom_instructions") or "").strip():
         lines.append(f"- Standing instructions: {str(profile['custom_instructions']).strip()}")
     learned = summarize_learned_preferences(profile)

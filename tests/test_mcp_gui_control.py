@@ -196,6 +196,13 @@ class TestAtmosGuiMcpTool(unittest.TestCase):
         self.assertIsNotNone(tool)
         assert tool is not None
         self.assertEqual(tool["inputSchema"]["required"], ["action"])
+        self.assertIn("headless by default", tool["description"].lower())
+
+        edit_tool = next(t for t in MCP_TOOLS if t["name"] == "atmos_edit")
+        ops_item = edit_tool["inputSchema"]["properties"]["ops"]["items"]
+        self.assertIn("kind", ops_item.get("properties", {}))
+        self.assertIn("params", ops_item.get("properties", {}))
+        self.assertEqual(ops_item.get("required"), ["kind"])
 
         bad_action = _call_mcp("atmos_gui", {"action": "reboot"})
         self.assertTrue(bad_action["isError"])
@@ -234,13 +241,24 @@ class TestAtmosGuiMcpTool(unittest.TestCase):
     def test_status_focus_and_close_when_not_running(self) -> None:
         with tempfile.TemporaryDirectory(prefix="atmos_mcp_gui_dead_") as td, patch.object(
             Path, "home", return_value=Path(td)
-        ):
+        ), patch.object(Path, "cwd", return_value=Path(td)):
             st = _call_mcp("atmos_gui", {"action": "status"})
             self.assertFalse(st["isError"])
             data = json.loads(st["content"][0]["text"])
             self.assertFalse(data["gui_alive"])
+            self.assertEqual(data["gui_mode"], "headless")
             self.assertIsNone(data["pid"])
             self.assertEqual(data["open_documents"], [])
+
+            # Local .atmos-profile.json gui_mode surfaces in atmos_gui(status)
+            proj_dir = Path(td) / "interactive_study"
+            proj_dir.mkdir()
+            (proj_dir / ".atmos-profile.json").write_text('{"gui_mode":"on_edit"}', encoding="utf-8")
+            sample = proj_dir / "s.xyz"
+            sample.write_text("1\ntest\nPt 0 0 0\n", encoding="utf-8")
+            st_local = _call_mcp("atmos_gui", {"action": "status", "path": str(sample)})
+            self.assertFalse(st_local["isError"])
+            self.assertEqual(json.loads(st_local["content"][0]["text"])["gui_mode"], "on_edit")
 
             foc = _call_mcp("atmos_gui", {"action": "focus"})
             self.assertFalse(foc["isError"])
