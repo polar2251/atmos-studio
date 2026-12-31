@@ -1,57 +1,207 @@
 {
   "manuscript": "paper/manuscript.md",
-  "audit_date": "2026-12-10",
+  "audit_date": "2026-12-31",
   "unresolved_count": 0,
   "discrepancies": [],
   "summary": {
-    "references_total": 28,
-    "references_correct": 28,
+    "references_total": 25,
+    "references_correct": 25,
     "references_discrepant": 0,
     "unresolved_count": 0,
     "matched_sources": {
-      "crossref": 20,
-      "web_search": 7,
-      "openalex": 1
+      "openalex": 15,
+      "web_search": 10
     },
-    "claims_total": 117,
-    "claims_supported": 12,
-    "claims_unsupported": 0,
-    "claims_no_fulltext": 105
+    "fulltext_pdfs_retrieved": 7,
+    "claims_total": 112,
+    "claims_supported": 20,
+    "claims_inconclusive": 5,
+    "claims_no_fulltext": 87
   },
   "supported_claim_checks": [
     {
-      "ref_id": "ref-5",
-      "claim": "Avogadro",
+      "ref_id": "ref-1",
+      "claim": "Atomic Simulation Environment (ASE) is a structure generation library.",
       "verdict": "SUPPORTED",
       "evidence": [
-        "Background: The Avogadro project has developed an advanced molecule editor and visualizer designed for cross-platform use in computational chemistry, molecular modeling, bioinformatics, materials science, and related areas. It offers flexible, high quality rendering, and a powerful plugin architecture. Typical uses include building molecular structures, formatting input files, and analyzing output of a wide variety of computational chemistry packages. By using the CML file format as its native document type, Avogadro seeks to enhance the semantic accessibility of chemical data types. Results: The work presented here details the Avogadro library, which is a framework providing a code library and application programming interface (API) with three-dimensional visualization capabilities; and has direct applications to research and education in the fields of chemistry, physics, materials science, and biology. The Avogadro application provides a rich graphical interface using dynamically loaded plugins through the library itself. The application and library can each be extended by implementing a plugin module in C++ or Python to explore different visualization techniques, build/manipulate molecular structures, and interact with other programs. We describe some example extensions, one which uses a genetic algorithm to find stable crystal structures, and one which interfaces with the PackMol program to create packed, solvated structures for molecular dynamics simulations. The 1.0 release series of Avogadro is the main focus of the results discussed here. Conclusions: Avogadro offers a semantic chemical builder and platform for visualization and analysis. For users, it offers an easy-to-use builder, integrated support for downloading from common databases such as PubChem and the Protein Data Bank, extracting chemical data from a wide variety of formats, including computational chemistry output, and native, semantic support for the CML file format. For developers, it can be easily extended via a powerful plugin mechanism to support new features in organic chemistry, inorganic complexes, drug design, materials, biomolecules, and simulations. Avogadro is freely available under an open-source license from http://avogadro.openmolecules.net.",
-        "Avogadro has grown over its first six years to become an important tool for building, editing, visualizing, and analyzing chemical and molecular data."
+        "The Atomic Simulation Environment (ASE) is a collection of Python modules intended to set up, control, visualise, and analyse simulations at the atomic and electronic scales.",
+        "It can be used for writing everything from small scripts to large programs or libraries like ASE itself.",
+        "ASE provides modules to generate many kinds of structures such as bulk crystals, surfaces, or nanoparticles, and can read and write a large number of different file formats.",
+        "ASE has modules to define a wide range of different structures; nanotubes, bulk lattices, surfaces, and nanoparticles are a few such examples.",
+        "In addition to the Python library that can be used in Python scripts and programs, an ASE installation will also include four command-line tools for work on the command line: • ase-gui: Graphical user interface • ase-db: Manipulate ASE-databases • ase-build: Build molecules or crystals • ase-run: Run simple calculation The GUI can be used to visualize, manipulate and analyze trajectories."
       ]
     },
     {
-      "ref_id": "ref-5",
-      "claim": "Avogadro is an interactive desktop viewer.",
+      "ref_id": "ref-2",
+      "claim": "pymatgen is a structure generation library.",
       "verdict": "SUPPORTED",
       "evidence": [
-        "The Avogadro::Tool base class provides the interface for all interactive tools, focusing principally on mouse and keyboard interaction with Avogadro.",
-        "The Qt toolkit gives Avogadro a native look and feel on the three major supported operating systems—Linux, Apple Mac OS X, and Microsoft Windows.",
-        "The basic functionality expected in a molecular builder and viewer has been implemented, along with several less common features.",
-        "Visualization The Avogadro application uses OpenGL to render molecular representations to the screen interactively."
+        "In this paper, we describe the Python Materials Genomics (pymatgen) library, a robust, open-source Python library for materials analysis.",
+        "A key enabler in high-throughput computational materials science efforts is a robust set of software tools to perform initial setup for calculations (e.g., generation of structures and necessary input files) and post-calculation analysis to derive useful material properties from raw calculated data.",
+        "The pymatgen library is currently used in the Materials Project for structure generation, manipulation and thermodynamic analysis.",
+        "Pymatgen provides a powerful framework for performing compound generation and structure transformations via the transformations package.",
+        "A transformation is essentially a well-defined algorithm for generating new compounds and structures from existing structures.",
+        "In addition, pymatgen also provides the facility to perform highthroughput compound generation and electronic structure run generation via the alchemy package.",
+        "Using the alchemy package, a developer can define a sequence of transformations to be applied to a set of structures to generate a corresponding set of new structures."
       ]
     },
     {
-      "ref_id": "ref-5",
-      "claim": "Avogadro provides hardware-accelerated exploration.",
+      "ref_id": "ref-6",
+      "claim": "UCSF ChimeraX is a visualization tool.",
       "verdict": "SUPPORTED",
       "evidence": [
-        "The navigation tool provides basic scene navigation, implementing rotation,panning, tilting, and zooming support.",
-        "Visualization The Avogadro application uses OpenGL to render molecular representations to the screen interactively.",
-        "OpenGL offers a high-level, cross-platform API for rendering three-dimensional images using hardware accelerated graphics.",
-        "If the user’s graphics card is capable, these programs can be loaded at runtime and used to great effect to visualize structure."
+        "UCSF ChimeraX is the next-generation interactive visualization program from the Resource for Biocomputing, Visualization, and Informatics (RBVI), following UCSF Chimera. ChimeraX brings (a) significant performance and graphics enhancements; (b) new implementations of Chimera's most highly used tools, many with further improvements; (c) several entirely new analysis features; (d) support for new areas such as virtual reality, light-sheet microscopy, and medical imaging data; (e) major ease-of-use advances, including toolbars with icons to perform actions with a single click, basic “undo” capabilities, and more logical and consistent commands; and (f ) an app store for researchers to contribute new tools. ChimeraX includes full user documentation and is free for noncommercial use, with downloads available for Windows, Linux, and macOS from https://www.rbvi.ucsf.edu/chimerax. KEYWORDS cryoEM, density maps, interactive visualization and analysis, molecular graphics, molecular modeling, structural biology, virtual reality 1 | INTRODUCTION Over the past few decades, molecular graphics has moved from the purview of structural biologists into the realm of many life scientists. Originally focused on atomic-scale data, molecular modeling now encompasses macromolecular assemblies and even larger-scale data such as from optical microscopy. In recent years, the rapid increase in the size of data sets, the proliferation of web resources, and the rise of parallel computing have further affected modeling application development.1 In early molecular graphics systems, the largest data sets that could be visualized interactively were single molecules, perhaps with density maps from X-ray crystallography. Data size has grown rapidly as new experimental methods have been developed. Cryo-electron microscopy (cryoEM) has produced density maps for larger molecules and assemblies.2,3 As microscopy and imaging technologies advance, more and more data of varying scales (atomic, molecular, even cellular) have become available. Computational methods have also contributed to the growth. For example, molecular dynamics generates long trajectories, and integrative hybrid modeling4 produces large ensembles of candidate structures of macromolecular assemblies. The number of web resources, both databases and computational services, has increased steadily as well.5-7 While the Worldwide Protein Data Bank8 (wwPDB) is still the leading repository for experimentally solved Eric F. Pettersen and Thomas D. Goddard contributed equally to this work. Received: 29 June 2020 Revised: 26 August 2020 Accepted: 28 August 2020 DOI: 10.1002/pro.3943 70 © 2020 The Protein Society wileyonlinelibrary.com/journal/pro Protein Science. 2021;30:70–82. [link](http://wileyonlinelibrary.com/journal/pro) atomic structures, other highly used resources include ModBase9 for predicted atomic structures; EMDataBank10 for electron microscopy density maps; and NCBI11,12 and UniProt13 for sequences, just to name a few. Software engineering has also undergone significant changes. Concepts such as stable APIs as contracts, semantic versioning,14 incremental updates, and an emphasis on extensibility have become common. Many software packages offer “plugins” that can extend the software, often in significant ways, and repositories o/f these extensions15,16 that serve as avenues for sharing. Finally, hardware improvement has changed in flavor in the past few years.17 Previously, computing performance improved through faster individual processors. More recently, performance has improved by increasing the number of processors (CPUs) and taking advantage of the parallelism of graphics processors (GPUs). In addition, newer GPUs have enabled more advanced visualization techniques, including virtual reality. In the midst of all of these changes and opportunities, the need for molecular visualization and analysis has accelerated. During the first 6 months of the COVID-19 pandemic, there were over 229 SARS-CoV-2 protein structures deposited in the public PDB,18 with many more undoubtedly in the pipeline. These structures are helping to understand the potential mechanisms of treatments and vaccines. Tools that help with the modeling and analyses of these structures are necessary to shorten the time from experimental data collection to the availability of the structure. In addition, tools that help explain science to a broader audience are also important. This is the context that has led us to develop ChimeraX, our next-generation molecular visualization and analysis environment. ChimeraX builds on our experiences with UCSF Chimera,19 but utilizes modern hardware and software approaches to meet the increasing demands of today's visualization requirements. ChimeraX 1.0 does not have all of the tools currently available in UCSF Chimera, but we have added many completely new capabilities and improved visualization, usability, and performance. With the release of ChimeraX version 1.0, the list of features has grown very long. We present an overview of ChimeraX's main features and advantages, followed by sections for researchers, educators, and developers. 2 | OVERVIEW ChimeraX allows interactively viewing very large data sets and analyzing different types of data together. Examples are atomic structures and cryo-EM density maps of ribosomes and viral capsids, sequence alignments, multichannel and 4D light microscopy, and tomography at ever-increasing scales, from whole cells to full-body medical imaging. ChimeraX reads over 60 file formats, many for volume data (values on a grid: density maps, electrostatic potential, microscopy data), with the remainder for atomic structures, sequences, 3D objects, scripts or code, and composites of multiple data types such as ChimeraX session files and integrative hybrid models.20 ChimeraX has a fast macromolecular crystallographic information file (mmCIF) reader and is able to write mmCIF files, in addition to several other formats. Data can be opened from local files and/or fetched directly from online repositories or web services, including the Research Collaboratory for Structure Bioinformatics (RCSB) Protein DataBank18 (PDB), Electron Microscopy Data Bank21 (EMDB), PubChem3D,22 and UniProt.13 The set of features for data analysis and modification includes superposition and fitting, morphing, map filtering and segmentation, coloring by lipophilicity and other properties, atomic interaction analysis, atomic structure building and modification, and many others described in more detail below. ChimeraX also provides advanced graphics and lighting modes, such as interactive ambient occlusion and directional shadows.23 A flat-lighting mode with silhouettes (black outlines) can be used for a line-drawing-like appearance. Several lighting options are accessible via toolbar icons. ChimeraX molecular surface calculations are fast and robust. Protein helices can be shown as the traditional spiral ribbons or as curved tubes.23 Displaystyle presets for atomic structures are available from the menu, and numerous example images and the corresponding ChimeraX command scripts are presented in the feature highlights (https://www.rbvi.ucsf.edu/ chimerax/features.html) and image gallery (https://www. [link](https://www.rbvi.ucsf.edu/chimerax/features.html) rbvi.ucsf.edu/chimerax/gallery.html) sections of the [link](https://www.rbvi.ucsf.edu/chimerax/gallery.html) ChimeraX website. ChimeraX is often used to make high-quality figures and movies for publication. Movie content ranges from simple rotations to transitions between saved positions, morphing, and annotation with text and arrows. Interactive sessions may also be captured as movies. Capabilities for publication graphics are described in more detail below. The ChimeraX graphics window and tool panels are integrated into a single, overall window (Figure 1). Individual panels can be shown, hidden, and repositioned, or detached entirely (undocked) to become floating panels. There is a Toolbar with icons across the top, a command line at the bottom, and a Log panel showing executed actions, results, and other messages. The icons perform commonly used actions with a single click, and the corresponding command is shown in the Log. Additional PETTERSEN ET AL. 71 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License panels may be opened from the Tools menu, or appear as the result of opening a certain type of data or running a calculation. Panels may interact with the 3D display; for example, mousing over a bar in a histogram of H-bond lengths highlights the corresponding H-bonds in the structure. Which tools are shown upon startup, which are dockable, their approximate layout in the window when docked (top, bottom, left, right), and which icons appear in the Home tab of the Toolbar are customizable by the user. Atomic structures, volume datasets, surfaces, and other objects in 3D are called “models” in ChimeraX. The hierarchy of open models is listed in the Model Panel, along with show/hide and selection checkboxes. Opening a 3D data file will generate one or more models, as will many calculations such as density-map filtering or finding H-bonds. Opening a volume dataset shows the Volume Viewer tool with a data histogram, a slider to adjust the contour level, and several other controls. Opening a sequence alignment shows it in a Sequence Viewer window and associates any similar-sequence chains of the open atomic models with the sequences. When all models are closed, a “rapid access” panel is shown in place of the graphics window. It contains thumbnail images for recent files that can be clicked to reopen the data. Although the ChimeraX user interface appearance is different from Chimera, methods of interaction are similar: “mouse” modes, selection-action, and command-target. 2.1 | Mouse modes Functions that can be assigned to mouse buttons or their trackpad equivalents are referred to as mouse modes. They can also be assigned to VR hand-controller buttons. Familiar modes include rotation, translation, zooming, and selection (more on this below), but in ChimeraX, dozens of other functions can be assigned, including moving selected models only, rotating bonds, adjusting FIGURE 1 ChimeraX window showing interchain H-bonds and length histogram (PDBid: 2ptt). The “crosslinks” command and [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=2ptt) resulting histogram were originally developed to analyze crosslinks, but may be used on any pseudobonds, including the H-bonds shown here. For the corresponding ChimeraX command script, see: https://www.rbvi.ucsf.edu/chimerax/features.html#hbond-histogram 72 PETTERSEN ET AL. 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License clip planes, moving labels, making tape-measure distance measurements, changing map contour level, cropping the volume box, and viewing different data planes or slabs. One of the Toolbar tabs is devoted to mouse modes, where clicking an icon assigns the corresponding mode to the right mouse button or its trackpad equivalent (trackpad + Alt on Windows, trackpad + command on Mac). The current right-mouse assignment is shown with light green highlighting on the icon. Assignments to other buttons, alone and in combination with modifier keys, can be made with the mousemode command. The Side View tool is another interface for intuitive clipping and zooming with the mouse (Figure 1). 2.2 | Selection-action The Actions menu and toolbar action icons apply to the selected objects only (specific sets of atoms, residues, surfaces, models, etc.). If nothing is selected, however, such actions affect all applicable objects. By default, selected objects are indicated with bright green outlines in the graphics window. Objects can be selected in many ways, for example, with the Select menu, with the select command, using the “selection” mouse mode in the 3D graphics window, by dragging a box in a sequence that is associated with a structure chain, or by performing a calculation that can show results (such as clashing atoms) with selection. The Select menu allows selecting by element, atom type, functional group, residue name, and chain, by convenient categorizations such as protein, nucleic acid, ligand, and solvent, and by distance zone from the current selection. The selection can be cleared by “selecting” with the mouse in an empty area of the graphics window, or by using the Select menu or command. The Actions menu includes showing, hiding, and adjusting the styles of atoms, cartoons, and molecular surfaces, labeling atoms and residues, basic coloring, and opening the Color Actions tool for a more extensive set of options. Whole models can be selected using checkboxes in the Model Panel. In typed commands, the target objects can be listed in the command, or the word “sel” can indicate the current selection. The selection-action approach is favored when it is easier to select the desired target(s) with one of the methods above than to name specific objects in a command. 2.3 | Command-target Objects to act upon can be specified directly in the command line, without going through a selection. The command-line specification is quite powerful and may include any of the same types of information as in the Select menu, as well as residue number ranges, attribute values (e.g., atoms with a specific range of B-values), and Boolean combinations of any of these. The syntax is similar to that in Chimera, but with several improvements, including better handling of chains and the ability to group with parentheses. Special symbols indicate model numbers (#), chain identifiers (/), residue names or numbers (:), atom names (@), distance zones (< and >), wild cards (? and *), negation (\u0001), intersection (&), and union (j). For example, the command “label /A:his,lys & ligand :<4.8” would label histidine and lysine residues in chain A that are also within 4.8 Å of residues classified as ligand. Several built-in command-line specifiers are provided for convenience, such as sel for the current selection and hbonds for hydrogen-bond pseudobonds. Performing actions through the ChimeraX graphical interface (tool panels, menu, and toolbar icons) echoes the corresponding commands to the Log, making it easy for users to discover commands and to re-execute them later. Commands can be saved to a plain text ChimeraX command file (.cxc), or such a file can be created directly in a text editor. Opening a command file executes its contents. Commands to execute upon startup can be specified in the user Settings (Preferences). With commands or command scripts, users can create aliases (custom commands constructed from other commands), custom display-style presets, named selections, and custom command-line specifiers. Custom presets, named selections, and other custom specifiers can be accessed through the ChimeraX menu as well as the command line. 2.4 | User conveniences Undo is available for most changes in coloring, display, display style, position, and selection. The undo/redo stack can be navigated via the Edit menu or the commands undo and redo. A bug reporter dialog can be opened from the Help menu or by clicking a button on the window that appears when an error occurs. Information about the user's platform (e.g., OS version and graphics driver), ChimeraX version, and (optionally) the entire contents of the Log are included in the report, and the user may also enter a description, attach a file, and include an e-mail address if feedback is desired. Such reports automatically go into the bug-tracking system. This mechanism makes it as easy as possible to report problems. Even with complete documentation, users may need advice on what features are available or the details of applying them to a complicated task. A mailing list PETTERSEN ET AL. 73 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License (chimerax-users@cgl.ucsf.edu) is provided for users to ask questions about using ChimeraX and developing plugins. Suggestions and feature requests can also be sent. This list is monitored by the ChimeraX developers and responses are usually quick, typically within a work day, and thorough. The ChimeraX Toolshed is a web repository for plugins, with mechanisms similar to the Cytoscape App Store15 for developers to upload and update their bundles, and for users to install them in ChimeraX with minimal effort. Most notably, the interactive structure optimization by local direct exploration (ISOLDE) plugin to ChimeraX for interactive dynamics-assisted structure building into cryoEM and crystallographic maps24 (https://isolde.cimr.cam. ac.uk) has already been cited in over 30 publications, [link](https://isolde.cimr.cam.ac.uk) including two focused on proteins from severe acute respiratory syndrome coronavirus 2 (SARS-CoV-2).25,26 The Toolshed (https://cxtoolshed.rbvi.ucsf.edu) can be opened from the ChimeraX Tools menu and is described in more detail in the Developers section. 2.5 | Virtual reality ChimeraX can be used with virtual-reality (VR) headsets and hand controllers,27 and it supports multi-user sessions and recording augmented-reality videos. Functions can be assigned to VR hand-controller buttons using the Toolbar mouse-mode icons. VR features are described in more detail in subsequent parts of the paper. 3 | ANALYSIS AND PRESENTATION CAPABILITIES FOR RESEARCHERS Many of the important analysis tools found in Chimera19 have been ported to ChimeraX, often with enhancements and new capabilities. Multiple tools interact with one another to form a more powerful whole. For instance, the side-chain rotamer tool provides a built-in statistical probability score but also leverages hydrogen-bond finding, clash detection, and density-fitting to help identify the best rotamer in the context of the specific structure. ChimeraX's analysis capabilities can be grouped into three broad areas: structure, sequence, and volume. 3.1 | Structure analysis When an atomic structure is opened, it is displayed in a style designed to be the most informative given the structure's size. A small molecule is displayed as “sticks” colored by element type. Medium-sized structures are displayed as cartoons with solvent hidden, but with ligands and nearby side chains shown in atomic detail. Large structures are shown as space-filling spheres, with chains distinctly colored and shadowed to give a better sense of the structure's shape. In addition, information about the structure will be presented in the Log (if present in the input file), such as a description of the structure, experiment type, resolution, etc. As described in the Educators section, interactive tables of chain, residue, and assembly information shown in the Log facilitate rapid exploration and comprehension of the structure. The mouse or trackpad can be used to rotate, translate, or zoom the structure, and hovering the mouse over the part of a structure will bring up a tooltip identifying the chain, residue, and atom under the cursor. Analysis features allow a user to: • Measure atomic distances and torsion angles • Find clashes or contacts between sets of atoms • Find hydrogen bonds or salt bridges • Show crosslink data on structures, as a histogram, or as a chain-chain 2D plot • Display solvent-excluded surfaces (SES); calculate areas of buried and exposed solvent-accessible surfaces (SAS) • Color surfaces by lipophilicity or (externally computed) electrostatic potential • Plot 2D chain-chain contacts based on buried surface areas • Superimpose structures using specified atoms or based on an automatically computed sequence alignment (matchmaker) • Color structures by B-factor or other properties • Add and delete atoms for step-by-step building, rotate bonds manually • Generate a new model starting with a single atom, PubChem28 entry, SMILES29 string, or peptide sequence • Morph between similar (not necessarily identical) structures • View and evaluate molecular docking results (calculate H-bonds, contacts, etc.) • Use VR for enhanced perception of spatial relationships to aid in tasks such as evaluating docking poses or assessing structure fitting in volume data, individually or in a multi-user session 3.2 | Sequence analysis Sequences from sequence-alignment files or structure chains are displayed in a C/himeraX tool window. Single 74 PETTERSEN ET AL. 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License sequences and alignments are shown in a very similar fashion but with slight differences. For sequence-alignment files, the sequences can be laid out in a single strip with horizontal scrolling, or wrapped to the current window width. The alignment will display conservation and consensus headers above the sequences (Figure 2). Any chain(s) in a 3D structure with sufficient sequence similarity to alignment sequences (by default fewer than 10% mismatches) will be “associated” with the most similar sequence in the alignment, which means that selecting residues in the structure will show corresponding green boxes on the sequence, and dragging on the sequence will draw a box and select the corresponding structure residues. Associations can also be added or removed manually. For structure chains, the full sequence is displayed, including missing-structure regions (if available from the input). All structure chains with the given sequence are associated with that sequence, and their secondary structure is shown on the sequence as colored boxes. ChimeraX sequence capabilities include: • Fetch sequences from the UniProt database • Blast chain or other sequences against a PDB sequence database and display the hits as sequences or structures • Comparative modeling via an interface to Modeller, either installed locally or using an RBVI-hosted web service, including support for modeling heteromultimeric complexes More sequence tools are in development to provide a rich set similar to that in Chimera. 3.3 | Volume analysis Three-dimensional image data from electron microscopy, light microscopy, x-ray crystallography, and medical imaging can be visualized as surfaces, meshes, or colored voxels. Histograms of intensity values are shown in the Volume Viewer tool (Figure 4) where colors, threshold levels, and display styles are adjusted. Dozens of tools and commands allow an interactive analysis of volume data. Many methods analyze cryoEM maps and atomic structures. Atomic models of components of a molecular assembly can be fitted taking into account map correlation, clashes, symmetry, allowing local rigid-body optimization, or global searching (command fitmap). Surface and mesh can be displayed within a distance range of specified atoms to visually validate models (command volume zone) (Figure 3). Maps of assemblies can be colored to distinguish molecular components (command color zone). Maps can be smoothed, sharpened, dusted (hiding all small disconnected surface fragments). Distances, areas, enclosed volumes, and domain rotations and shifts can be measured (command measure). Symmetries such as icosahedral virus capsids, helical filaments, or rings can be quantified from maps and applied to asymmetric unit atomic models (command sym). Maps can be segmented using a clustering watershed method called Segger31 to separate molecular components of an assembly. Several capabilities support 3D light microscopy analysis and electron tomography visualized as stacks of semi-transparent color images (Figure 4). Multiple color FIGURE 2 Superimposed chains of four DNA-binding proteins (PDBid: 1qvc, 1kaw, 1eyg, and 3ull), with names of associated [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=1qvc) [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=1kaw) [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=1eyg) [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=3ull) sequences in the alignment highlighted with matching colors. The foreground helix was selected in the graphics window by dragging out the green/brown box on the sequence alignment. The missing structure is depicted by boxes on the alignment, outlined in black if missing from all chains, and in gray otherwise. The sequence window also shows a consensus sequence and sequence conservation histogram, with several choices for conservation scoring: the one in use in this figure is entropy-based with independent counts as computed by the AL2CO program30 PETTERSEN ET AL. 75 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License channels can be blended and brightness curves for each channel adjusted with immediate graphics updates. Single-plane slicing and slab slices tilted in any direction can be interactively adjusted for viewing in vivo structures that are not aligned with the image axes. Markers and paths can be hand-placed and oriented boxes extracted using mouse modes. Scanning and jumping through time series with data subsampling allows fast exploration. 3.4 | Segmentation display Segmentations allow coloring and quantifying substructures. They are useful with electron tomography of cells or cryoEM maps of molecular assemblies where positions of the components are uncertain. Segmentations assign an integer value at each grid point of a volume indicating which region contains the grid point. Surfaces can be shown for each region (command segmentation surfaces) or the original grayscale image can be colored (Figure 5). 3.5 | Virtual reality image and structure analysis Models displayed by ChimeraX can be explored using virtual-reality headsets that connect to a computer using the SteamVR system (e.g., Oculus Rift S, Valve Index, or Vive Pro headsets). ChimeraX user interface panels can be shown and used in VR. Some limitations are (a) using the keyboard to type parameters is difficult, (b) scenes with significantly slower than 90 fps rendering must be FIGURE 3 Visualizing electron microscopy maps. (a) Color molecular components from a fit atomic model, command color zone, mammalian V-ATPase (EMDB 21317). (b) Density near atoms, command volume zone, islet amyloid fibril (EMDB 10669). (c) Hide small density blobs, command surface dust, apoferritin at 1.2 Å resolution32 FIGURE 4 Multichannel 3D light microscopy. Histograms of each channel are shown in the Volume Viewer panel (right) where color, brightness curves, and display style can be adjusted 76 PETTERSEN ET AL. 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License simplified, and (c) multitasking with a web browser or other applications is not convenient. Three uses where VR offers significant advantages are (a) studying bound ligands, (b) building atomic models in cryoEM maps, and (c) placing molecular complexes in EM tomography (Figure 6). These tasks benefit from stereoscopic depth perception and hand manipulations with 6-degree-of-freedom VR wands. 3.6 | Refining and validating atomic models in cryoEM and X-ray maps using molecular dynamics In addition to ChimeraX's built-in analysis capabilities, its extensive third-party developer support facilitates the development of sophisticated plugins, such as ISOLDE.24 ISOLDE is an adaptation of the concept of molecular dynamics flexible fitting35 (MDFF) to the task of interactively building and remodeling atomic models into experimental maps. While designed primarily for the experimental structural biology community, it is also hoped that it will prove useful to the downstream user community to evaluate and/or improve the quality of models prior to use. Typical scenes from ISOLDE are pictured in Figure 7. ISOLDE aims to make modeling errors both immediately apparent (via real-time markup of common geometric issues and - where applicable - recalculation of crystallographic maps) and straightforwardly correctable via interactive MD, without the need to worry about the details of the MD engine or forcefield. Atoms may be rearranged by direct tugging with the mouse or a VR pointer, or by the push-button addition and removal of position, distance, or torsion restraints. More complex restraints (e.g., to restrain FIGURE 5 Visualizing segmentations. Milled block-face electron microscopy of mouse barrel cortex showing neurons, dendritic spines, and synapses.33 (a) Segmentation surfaces of 96 neurons (distinct colors). (b) EM map with colored axons (green), spine heads (blue), dendrites (red). (c) The surface of one neuron (yellow) with dendritic spines (red) FIGURE 6 Placing molecular complexes in EM tomography (EMDB 10780) of the Chlamydomonas thylakoid membrane using virtual reality:34 photosystem I (green), photosystem II (blue), cytochrome b6f (orange), ATP synthase (magenta), ribosome (yellow) PETTERSEN ET AL. 77 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License the conformation to a high-resolution reference model) are accessible via the ChimeraX command line. 3.7 | Presentation images and videos Images and videos in journal publications and talks help communicate findings on the structure and function of molecular complexes. Display styles such as nucleotides as slabs,36 alpha-helices as tubes,23 molecular surfaces, and lower-resolution Gaussian surfaces are used to depict the best level of detail to convey the message of the image (Figure 8). Text labels, arrows, colors, and transparency distinguish and focus attention on the different components of the molecular system. Advanced graphics capabilities such as ambient shadows, directional lights, silhouette edges, clipping, and fading distant objects maximize the three-dimensional perception. Two-dimensional images give a limited view of 3D structures and short videos that rotate, disassemble and morph molecular complexes can give a more informative view than static images. These capabilities are optimized to make images and videos render immediately on typical laptop computers and allow quickly composing scenes even with graphics-intensive ambient shadows. 3.8 | Making images and movies ChimeraX has many features that enhance images. Ambient shadows cast light from all directions to provide good depth perception in space-filling scenes, and silhouette edges on a white background help distinguish foreground and background objects. Saving a session for each image allows modifications later. A simple movie that rotates a scene 360 can be made by pressing the spinmovie toolbar icon. A morph between conformations of a molecular assembly displays a slider, play button, and record button that creates a video on the user's desktop (Video S1). Online tutorials show how to make more elaborate videos with command scripts. 3.9 | Augmented-reality video capture Augmented-reality (AR) videos combine real-world video of a presenter with computer-generated 3-dimensional objects and can be created with a VR headset and depthsensing camera (command realsense). Story-telling with spoken narration and hand manipulation of molecular models can effectively communicate science research (Figure 9). 4 | CHIMERAX FOR EDUCATORS AND STUDENTS Several characteristics of a tool can make it attractive for use in learning environments. First, is the utility of the tool itself. Learning to use any computational tool takes time and effort, so it should provide a benefit in directly explaining the subject or in helping learners explore the FIGURE 7 Typical scenes from an ISOLDE session, rebuilding a problematic loop in an x-ray crystallographic model (PDBid: 7bq7). [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=7bq7) (a) Model as loaded from the wwPDB. Maps are calculated from the experimental structure factors and are updated on the fly in response to coordinate changes. Cyan wireframe/surface: electron density map at two different contours; green/red surface: difference map at +/− 3σ. Cryo-EM sessions differ only in that the provided map(s) do not change over time. Live markup includes questionable rotamers (inset; marker grows and shades from yellow to red with decreasing probability) and backbone Ramachandran status (colored balls overlaid on alpha carbon atoms, shading from green through yellow to red with decreasing probability). This scene contains two Ramachandran outliers (arrows), two marginal rotamers (arrowheads), and a cysteine sidechain badly out of density as shown by the difference map (*/† show current and expected positions respectively). (b) ISOLDE's interactive Ramachandran plot, showing the glycine outlier selected in (a). This plot updates in real-time. Hovering over a point identifies it, and clicking displays the corresponding residue in the main view. (c) Corrected model. Interactive distance restraints were applied to maintain the correct zinc-sulfur distances in the Cys3HisZn coordination site at right (arrows) 78 PETTERSEN ET AL. 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License subject on their own. Second, is the tool's usability. Usability includes the ease of learning, the materials available to learn, the discoverability of features, and the ease of use of the tool. Finally, the tool should grow with the learner, enabling increasingly advanced explorations and study of the subject. UCSF Chimera has been commonly used in educational settings, and ChimeraX has several features that we think will build on Chimera's use and offer new ways to enhance learning from the perspective of both educators and students. In the previous sections, we have addressed much of ChimeraX's utility. This section focuses on discoverability and learning materials available with ChimeraX. A complete User Guide is included with each download, and the current version is shown at the ChimeraX website. The Help Viewer tool in ChimeraX is a built-in HTML browser that can be used to view any web page. Importantly, it supports special links to execute ChimeraX commands. A user can view a tutorial and simply click links rather than type the commands into the command line. The Log also makes use of this mechanism, in a few different ways: (a) users may choose whether previous commands in the Log should be execution links or links to the command help pages; (b) the chains and nonstandard residues in a structure are logged automatically when the structure is opened, and clicking their identifiers selects them in the 3D structure, making it easy to survey its components while clicking on their descriptions shows their sequence or their RCSB Ligand Summary page, respectively; (c) for structures read from mmCIF format, the assemblies defined in the file are listed and can be generated with a single click. For example, a homotrimeric ion channel or an icosahedral capsid could be generated from the asymmetric unit. Several tutorials on the website (https://www.rbvi. ucsf.edu/chimerax/tutorials.html) include click-toexecute links. The execution tag format is simple enough [link](https://www.rbvi.ucsf.edu/chimerax/tutorials.html) that anyone familiar with basic HTML can create new tutorials with executable links. This allows educators to FIGURE 8 Display styles. SWI/SNF chromatin remodeling complex (PDBid: 6tda) illustrating various structure display styles. [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=6tda) Molecular surfaces with ambient shadows for SWI/SNF proteins (gray). DNA nucleotide slabs (blue, gold). Alpha helix tubes for nucleosome histone proteins (tan). Unmodelled DNA interaction module as a sphere (pink). cryoEM density (15 Å resolution) as a transparent surface with silhouette edge FIGURE 9 Augmented-reality video capture. Computer-generated structures are blended with live video from a depth-sensing camera to communicate science results. The presenter sees the structures and live video but not the room. Coronavirus cell entry example (YouTube https://youtu.be/dKNbRRRFhqY) PETTERSEN ET AL. 79 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License create custom tutorials that combine learning the course material with learning about ChimeraX and how to view and analyze structures. Other features to improve discoverability and learnability include the toolbars, which provide hints at functionality to be explored, the Log showing the commands as they are executed and linking to command documentation. Another key feature is the ability to save the Log, including optional thumbnails of the ChimeraX view. Finally, it is important to consider the audience and situation, whether teaching students how to use the tool or demonstrating the science to a broader audience. ChimeraX provides several tools to assist in both of these spaces, including support for 3D printing such as the struts command to strengthen a model for 3D printing. For distance learning and interaction, ChimeraX offers nascent capabilities for multi-user VR with the meeting command, which allows multiple participants to interact in the same virtual space, and for augmented reality presentations (described above), which can be used for classroom demonstrations as well as public outreach (see https://www.youtube.com/watch?v=dKNbRRRFhqY&t= 7s for an example). [link](https://www.youtube.com/watch?v=dKNbRRRFhqY%26t=7s) 5 | EMPOWERING DEVELOPERS 5.1 | Toolshed One of the major goals of ChimeraX is to make it easy for external developers both to extend its functionality and to distribute their extensions. For users, extensions are easy to discover and install from the integrated, webbased, ChimeraX Toolshed. For developers, the toolshed additionally collects download statistics and enables users to be notified of new releases. In the toolshed parlance, extensions are called bundles. Bundles can include a mix of commands, graphical interfaces (tools), toolbar buttons, data formats, and more. The developer annotates the bundle so ChimeraX can integrate all components into the native interface. In addition, annotations are also displayed in Toolshed entries to help users discover details such as bundle commands and tools. 5.2 | Documentation and versioning The steps to create a new bundle are documented in detail, including tutorials and the application programming interfaces (API). ChimeraX itself is organized as bundles, with each bundle defining its own supported API. These APIs are semantically versioned where changes in the major version number indicate incompatible API changes. Each bundle declares the versions of other bundle APIs on which it depends. The semantic versioning approach guarantees that the bundle will continue to work as long as there is no major version change. This applies to all bundles, whether developed by the ChimeraX team or externally, and helps minimize “bit rot,” where a bundle that worked suddenly breaks after a software update. With developer tutorials, API reference documentation, examples, and semantic versioning, researchers can experiment with using ChimeraX as a development platform as well as a visualization and analysis tool. Developers can also share their work by publishing bundles on the ChimeraX Toolshed via the web interface at https:// cxtoolshed.rbvi.ucsf.edu. [link](https://cxtoolshed.rbvi.ucsf.edu) While bundles may be developed independently, they can also interact with and leverage other bundles' functionality in many ways. Bundles can invoke other bundles either by running a command or even directly executing code from another bundle. They can also monitor for events triggered by activity in other bundles. For example, both the graphical and sequence display tools monitor the “selected atoms changed” event and update their visual representations accordingly. Reusing already available functionality simplifies bundle development by reducing both code duplication and development effort. 5.3 | mmCIF support Another goal of ChimeraX is to handle large structures efficiently, such as the human immunodeficiency virus 1 (HIV-1) capsid (PDBid: 3j3q, 2,440,800 atoms). Large [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=3j3q) structures from the wwPDB are only available as mmCIF files. We have developed the readcif C++ library that takes advantage of the “stylized” format of the wwPDB's mmCIF files to quickly extract data from mmCIF and CIF files.37 The reader complies with the CIF 1.1 standard for data files and can be easily extended to handle CIF dictionaries. The readcif code is open source and available separately (https://github.com/RBVI/readcif) so non-ChimeraX developers can use it. 5.4 | Source availability We are in the process of migrating the ChimeraX source code to GitHub to improve access for outside developers and encourage community contributions to the code through pull requests. 80 PETTERSEN ET AL. 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License 6 | CONCLUSIONS AND FUTURE DIRECTIONS ChimeraX 1.0 combines new features with improvements in performance, visualization, and usability. However, ChimeraX is far from complete and there are several areas that we are working on for future releases. Currently, much of ChimeraX functionality is driven by commands. We will continue to develop equivalent graphical interfaces, enhance our menus, and provide more panels for quick access to features and useful information about structures and imaging data. We will also be adding new analytical tools. For example, segmentation analysis, cryoEM model refinement, and building with VR are on the roadmap, and ISOLDE will be adding support for model building. We are also working on integrating some of the web services supported by UCSF Chimera38 as well as integrating new ones to replace services that have been discontinued. Another area with much potential for development is 3D medical image analysis and handling of DICOM (Digital Imaging and Communications in Medicine) files, including reading and presenting the associated metadata. The improved development environment and the availability of the Toolshed mean that other developers will be enhancing ChimeraX in ways that we have not envisioned. The Toolshed will also make improvements to built-in tools immediately available to users regardless of the timing of the release cycle. We hope to see more packages like ISOLDE that add significant functionality to ChimeraX. Finally, the development of specific features in ChimeraX will be responsive to the needs of users and collaborators, so please give it a try and suggest changes! We are open to new ideas."
       ]
     },
     {
-      "ref_id": "ref-13",
+      "ref_id": "ref-14",
+      "claim": "Molpylot is a biomolecular platform.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "Rigorous biomolecular simulation requires a long chain of physical decisions across fragmented tools. Language-model agents offer to automate this work, yet current agents operate outside the scientist’s environment, generating ad hoc scripts or files that are effortless to launch but laborious to inspect and verify. Here we introduce Molpylot, an interactive modeling platform that unifies structure preparation, molecular dynamics, specialist protocols and replica-aware analysis in a graphical workspace designed to be immediate for the scientist, while exposing that same live session to any language model through 256 typed, tested tools. Operating within this shared workspace, the agent executes routine tasks under built-in safeguards that catch physical inconsistencies, while scientific judgment stays with the scientist. Across 18 systems, including asymmetric membranes, quantum-parameterized metal sites, enhanced sampling and free-energy calculations, we show how agents and built-in checks streamline setup, quality control and trajectory analysis. Molpylot is free for noncommercial use.",
+        "Here we introduce Molpylot, a biomolecular modeling platform built around this shared workspace concept (Supplementary Video 1).",
+        "Within a single environment, the platform spans structure preparation, custom parameterization and simulation across biomolecular and drug-discovery workflows."
+      ]
+    },
+    {
+      "ref_id": "ref-14",
+      "claim": "Molpylot includes molpylot-mcp.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "Clients connect either to the server embedded in a running GUI window (over loopback streamable HTTP, acting directly on the scientist’s live visual session) or to the stand-alone molpylot-mcp server (over stdio, SSE or streamable HTTP).",
+        "Agent-driven preparation and analysis of the validation set The scientist delegated the preparation and analysis of all 18 validation systems to Claude Code agents running Claude Opus 5.5 (medium effort) and supervised their work; the agents were restricted exclusively to the stand-alone molpylot-mcp server over stdio, with shell execution, file reading and writing, web access, sub-agents and all other MCP servers disabled perpetuity."
+      ]
+    },
+    {
+      "ref_id": "ref-14",
+      "claim": "molpylot-mcp has 256 tools.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "Agents and scientists share a workspace Molpylot is organized around a single stateful session (holding entries, trajectories, selections, 3D views, analysis results and history) operated through a unified catalog of 256 typed tools across 32 functional areas, exposed identically to the graphical interface, the built-in Python console and any MCP client through an embedded or stand-alone server30 (Fig. 1a; Supplementary Table 1).",
+        "MCP server, tool layer and clients Molpylot exposes 256 shared catalog tools across 32 functional areas, plus four MCP-specific discovery and job-management tools (find_tools, get_job, list_jobs and cancel_job), through a server built on the MCP Python SDK 2.3.0 (Supplementary Table 1 and Supplementary Data 1).",
+        "Clients connect either to the server embedded in a running GUI window (over loopback streamable HTTP, acting directly on the scientist’s live visual session) or to the stand-alone molpylot-mcp server (over stdio, SSE or streamable HTTP)."
+      ]
+    },
+    {
+      "ref_id": "ref-14",
+      "claim": "Molpylot is free for noncommercial use.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "Rigorous biomolecular simulation requires a long chain of physical decisions across fragmented tools. Language-model agents offer to automate this work, yet current agents operate outside the scientist’s environment, generating ad hoc scripts or files that are effortless to launch but laborious to inspect and verify. Here we introduce Molpylot, an interactive modeling platform that unifies structure preparation, molecular dynamics, specialist protocols and replica-aware analysis in a graphical workspace designed to be immediate for the scientist, while exposing that same live session to any language model through 256 typed, tested tools. Operating within this shared workspace, the agent executes routine tasks under built-in safeguards that catch physical inconsistencies, while scientific judgment stays with the scientist. Across 18 systems, including asymmetric membranes, quantum-parameterized metal sites, enhanced sampling and free-energy calculations, we show how agents and built-in checks streamline setup, quality control and trajectory analysis. Molpylot is free for noncommercial use.",
+        "Molpylot is free for academic and other noncommercial use.",
+        "Molpylot is free for noncommercial use under the PolyForm Strict License 1.0.0, with additional permissions to modify the software for internal use and, for anyone including commercial organizations, to install and run it in order to peer review a scientific work or to verify or reproduce published results."
+      ]
+    },
+    {
+      "ref_id": "ref-14",
+      "claim": "Molpylot focuses on proteins.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "Its capabilities range from sequence analysis, loop modeling and environment-aware protonation to bonded metalsite parameterization, asymmetric bilayer assembly, enhanced sampling, relative binding free-energy (RBFE) calculations, molecular docking and ligand-based QSAR.",
+        "Agents confined to the tools prepared and analyzed eighteen systems To test Molpylot’s protocols and shared workspace, we ran an 18-system validation campaign spanning soluble proteins, protein–ligand complexes, lipid bilayers, membrane receptors, covalent and phosphorylated complexes, metalloproteins, a conformational landscape and RBFE networks (Fig. 2a; Extended Data Table 2).",
+        "Structure preparation and parameterization Proteins and nucleic acids.",
+        "Structure preparation optionally removes waters and crystallization additives, converts selenomethionines, trims truncated termini, adds terminal caps, and reconstructs missing side chains and loops with PDBFixer60, falling back on cyclic coordinate descent61 for loops and rotamer libraries62 for side chains if geometric checks or steric overlaps fail."
+      ]
+    },
+    {
+      "ref_id": "ref-14",
+      "claim": "Molpylot focuses on small molecules.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "Within a single environment, the platform spans structure preparation, custom parameterization and simulation across biomolecular and drug-discovery workflows.",
+        "Domainspecific engines for structure preparation, small-molecule chemistry, quantum mechanics, freeenergy calculations and docking are integrated directly or managed in isolated environments by a built-in component manager.",
+        "Small molecules, cofactors and metal sites.",
+        "Using RDKit66 and the OpenFF toolkit67,68 , ligand bond orders and formal charges are perceived from 3D geometry (bond angles, planarity and mixed-integer linear programming for Kekulé assignment), existing hydrogens, SMILES/SDF/MOL2 inputs or the PDB Chemical Component Dictionary, and protonation and tautomeric states are scored with an electrostatically coupled pKₐ model.",
+        "For structure- and ligand-based design, Molpylot integrates AutoDock Vina 1.2135 with Vina and Vinardo scoring136 and Meeko137 ligand preparation, supporting pH-dependent state enumeration, ensemble receptor docking, core-constrained posing, symmetry-aware RMSD evaluation and MM-GBSA rescoring in OBC2 implicit solvent138.",
+        "Pharmacophores and protein–ligand interaction fingerprints can be derived from ligand series, complexes, apo pockets or trajectories, and ligand-based QSAR models (classical machine-learning regressors and Chemprop graph neural networks) are trained with scaffold-based cross-validation and applicability-domain estimation."
+      ]
+    },
+    {
+      "ref_id": "ref-6",
+      "claim": "UCSF ChimeraX has a biomolecular focus.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "UCSF ChimeraX is the next-generation interactive visualization program from the Resource for Biocomputing, Visualization, and Informatics (RBVI), following UCSF Chimera. ChimeraX brings (a) significant performance and graphics enhancements; (b) new implementations of Chimera's most highly used tools, many with further improvements; (c) several entirely new analysis features; (d) support for new areas such as virtual reality, light-sheet microscopy, and medical imaging data; (e) major ease-of-use advances, including toolbars with icons to perform actions with a single click, basic “undo” capabilities, and more logical and consistent commands; and (f ) an app store for researchers to contribute new tools. ChimeraX includes full user documentation and is free for noncommercial use, with downloads available for Windows, Linux, and macOS from https://www.rbvi.ucsf.edu/chimerax. KEYWORDS cryoEM, density maps, interactive visualization and analysis, molecular graphics, molecular modeling, structural biology, virtual reality 1 | INTRODUCTION Over the past few decades, molecular graphics has moved from the purview of structural biologists into the realm of many life scientists. Originally focused on atomic-scale data, molecular modeling now encompasses macromolecular assemblies and even larger-scale data such as from optical microscopy. In recent years, the rapid increase in the size of data sets, the proliferation of web resources, and the rise of parallel computing have further affected modeling application development.1 In early molecular graphics systems, the largest data sets that could be visualized interactively were single molecules, perhaps with density maps from X-ray crystallography. Data size has grown rapidly as new experimental methods have been developed. Cryo-electron microscopy (cryoEM) has produced density maps for larger molecules and assemblies.2,3 As microscopy and imaging technologies advance, more and more data of varying scales (atomic, molecular, even cellular) have become available. Computational methods have also contributed to the growth. For example, molecular dynamics generates long trajectories, and integrative hybrid modeling4 produces large ensembles of candidate structures of macromolecular assemblies. The number of web resources, both databases and computational services, has increased steadily as well.5-7 While the Worldwide Protein Data Bank8 (wwPDB) is still the leading repository for experimentally solved Eric F. Pettersen and Thomas D. Goddard contributed equally to this work. Received: 29 June 2020 Revised: 26 August 2020 Accepted: 28 August 2020 DOI: 10.1002/pro.3943 70 © 2020 The Protein Society wileyonlinelibrary.com/journal/pro Protein Science. 2021;30:70–82. [link](http://wileyonlinelibrary.com/journal/pro) atomic structures, other highly used resources include ModBase9 for predicted atomic structures; EMDataBank10 for electron microscopy density maps; and NCBI11,12 and UniProt13 for sequences, just to name a few. Software engineering has also undergone significant changes. Concepts such as stable APIs as contracts, semantic versioning,14 incremental updates, and an emphasis on extensibility have become common. Many software packages offer “plugins” that can extend the software, often in significant ways, and repositories o/f these extensions15,16 that serve as avenues for sharing. Finally, hardware improvement has changed in flavor in the past few years.17 Previously, computing performance improved through faster individual processors. More recently, performance has improved by increasing the number of processors (CPUs) and taking advantage of the parallelism of graphics processors (GPUs). In addition, newer GPUs have enabled more advanced visualization techniques, including virtual reality. In the midst of all of these changes and opportunities, the need for molecular visualization and analysis has accelerated. During the first 6 months of the COVID-19 pandemic, there were over 229 SARS-CoV-2 protein structures deposited in the public PDB,18 with many more undoubtedly in the pipeline. These structures are helping to understand the potential mechanisms of treatments and vaccines. Tools that help with the modeling and analyses of these structures are necessary to shorten the time from experimental data collection to the availability of the structure. In addition, tools that help explain science to a broader audience are also important. This is the context that has led us to develop ChimeraX, our next-generation molecular visualization and analysis environment. ChimeraX builds on our experiences with UCSF Chimera,19 but utilizes modern hardware and software approaches to meet the increasing demands of today's visualization requirements. ChimeraX 1.0 does not have all of the tools currently available in UCSF Chimera, but we have added many completely new capabilities and improved visualization, usability, and performance. With the release of ChimeraX version 1.0, the list of features has grown very long. We present an overview of ChimeraX's main features and advantages, followed by sections for researchers, educators, and developers. 2 | OVERVIEW ChimeraX allows interactively viewing very large data sets and analyzing different types of data together. Examples are atomic structures and cryo-EM density maps of ribosomes and viral capsids, sequence alignments, multichannel and 4D light microscopy, and tomography at ever-increasing scales, from whole cells to full-body medical imaging. ChimeraX reads over 60 file formats, many for volume data (values on a grid: density maps, electrostatic potential, microscopy data), with the remainder for atomic structures, sequences, 3D objects, scripts or code, and composites of multiple data types such as ChimeraX session files and integrative hybrid models.20 ChimeraX has a fast macromolecular crystallographic information file (mmCIF) reader and is able to write mmCIF files, in addition to several other formats. Data can be opened from local files and/or fetched directly from online repositories or web services, including the Research Collaboratory for Structure Bioinformatics (RCSB) Protein DataBank18 (PDB), Electron Microscopy Data Bank21 (EMDB), PubChem3D,22 and UniProt.13 The set of features for data analysis and modification includes superposition and fitting, morphing, map filtering and segmentation, coloring by lipophilicity and other properties, atomic interaction analysis, atomic structure building and modification, and many others described in more detail below. ChimeraX also provides advanced graphics and lighting modes, such as interactive ambient occlusion and directional shadows.23 A flat-lighting mode with silhouettes (black outlines) can be used for a line-drawing-like appearance. Several lighting options are accessible via toolbar icons. ChimeraX molecular surface calculations are fast and robust. Protein helices can be shown as the traditional spiral ribbons or as curved tubes.23 Displaystyle presets for atomic structures are available from the menu, and numerous example images and the corresponding ChimeraX command scripts are presented in the feature highlights (https://www.rbvi.ucsf.edu/ chimerax/features.html) and image gallery (https://www. [link](https://www.rbvi.ucsf.edu/chimerax/features.html) rbvi.ucsf.edu/chimerax/gallery.html) sections of the [link](https://www.rbvi.ucsf.edu/chimerax/gallery.html) ChimeraX website. ChimeraX is often used to make high-quality figures and movies for publication. Movie content ranges from simple rotations to transitions between saved positions, morphing, and annotation with text and arrows. Interactive sessions may also be captured as movies. Capabilities for publication graphics are described in more detail below. The ChimeraX graphics window and tool panels are integrated into a single, overall window (Figure 1). Individual panels can be shown, hidden, and repositioned, or detached entirely (undocked) to become floating panels. There is a Toolbar with icons across the top, a command line at the bottom, and a Log panel showing executed actions, results, and other messages. The icons perform commonly used actions with a single click, and the corresponding command is shown in the Log. Additional PETTERSEN ET AL. 71 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License panels may be opened from the Tools menu, or appear as the result of opening a certain type of data or running a calculation. Panels may interact with the 3D display; for example, mousing over a bar in a histogram of H-bond lengths highlights the corresponding H-bonds in the structure. Which tools are shown upon startup, which are dockable, their approximate layout in the window when docked (top, bottom, left, right), and which icons appear in the Home tab of the Toolbar are customizable by the user. Atomic structures, volume datasets, surfaces, and other objects in 3D are called “models” in ChimeraX. The hierarchy of open models is listed in the Model Panel, along with show/hide and selection checkboxes. Opening a 3D data file will generate one or more models, as will many calculations such as density-map filtering or finding H-bonds. Opening a volume dataset shows the Volume Viewer tool with a data histogram, a slider to adjust the contour level, and several other controls. Opening a sequence alignment shows it in a Sequence Viewer window and associates any similar-sequence chains of the open atomic models with the sequences. When all models are closed, a “rapid access” panel is shown in place of the graphics window. It contains thumbnail images for recent files that can be clicked to reopen the data. Although the ChimeraX user interface appearance is different from Chimera, methods of interaction are similar: “mouse” modes, selection-action, and command-target. 2.1 | Mouse modes Functions that can be assigned to mouse buttons or their trackpad equivalents are referred to as mouse modes. They can also be assigned to VR hand-controller buttons. Familiar modes include rotation, translation, zooming, and selection (more on this below), but in ChimeraX, dozens of other functions can be assigned, including moving selected models only, rotating bonds, adjusting FIGURE 1 ChimeraX window showing interchain H-bonds and length histogram (PDBid: 2ptt). The “crosslinks” command and [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=2ptt) resulting histogram were originally developed to analyze crosslinks, but may be used on any pseudobonds, including the H-bonds shown here. For the corresponding ChimeraX command script, see: https://www.rbvi.ucsf.edu/chimerax/features.html#hbond-histogram 72 PETTERSEN ET AL. 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License clip planes, moving labels, making tape-measure distance measurements, changing map contour level, cropping the volume box, and viewing different data planes or slabs. One of the Toolbar tabs is devoted to mouse modes, where clicking an icon assigns the corresponding mode to the right mouse button or its trackpad equivalent (trackpad + Alt on Windows, trackpad + command on Mac). The current right-mouse assignment is shown with light green highlighting on the icon. Assignments to other buttons, alone and in combination with modifier keys, can be made with the mousemode command. The Side View tool is another interface for intuitive clipping and zooming with the mouse (Figure 1). 2.2 | Selection-action The Actions menu and toolbar action icons apply to the selected objects only (specific sets of atoms, residues, surfaces, models, etc.). If nothing is selected, however, such actions affect all applicable objects. By default, selected objects are indicated with bright green outlines in the graphics window. Objects can be selected in many ways, for example, with the Select menu, with the select command, using the “selection” mouse mode in the 3D graphics window, by dragging a box in a sequence that is associated with a structure chain, or by performing a calculation that can show results (such as clashing atoms) with selection. The Select menu allows selecting by element, atom type, functional group, residue name, and chain, by convenient categorizations such as protein, nucleic acid, ligand, and solvent, and by distance zone from the current selection. The selection can be cleared by “selecting” with the mouse in an empty area of the graphics window, or by using the Select menu or command. The Actions menu includes showing, hiding, and adjusting the styles of atoms, cartoons, and molecular surfaces, labeling atoms and residues, basic coloring, and opening the Color Actions tool for a more extensive set of options. Whole models can be selected using checkboxes in the Model Panel. In typed commands, the target objects can be listed in the command, or the word “sel” can indicate the current selection. The selection-action approach is favored when it is easier to select the desired target(s) with one of the methods above than to name specific objects in a command. 2.3 | Command-target Objects to act upon can be specified directly in the command line, without going through a selection. The command-line specification is quite powerful and may include any of the same types of information as in the Select menu, as well as residue number ranges, attribute values (e.g., atoms with a specific range of B-values), and Boolean combinations of any of these. The syntax is similar to that in Chimera, but with several improvements, including better handling of chains and the ability to group with parentheses. Special symbols indicate model numbers (#), chain identifiers (/), residue names or numbers (:), atom names (@), distance zones (< and >), wild cards (? and *), negation (\u0001), intersection (&), and union (j). For example, the command “label /A:his,lys & ligand :<4.8” would label histidine and lysine residues in chain A that are also within 4.8 Å of residues classified as ligand. Several built-in command-line specifiers are provided for convenience, such as sel for the current selection and hbonds for hydrogen-bond pseudobonds. Performing actions through the ChimeraX graphical interface (tool panels, menu, and toolbar icons) echoes the corresponding commands to the Log, making it easy for users to discover commands and to re-execute them later. Commands can be saved to a plain text ChimeraX command file (.cxc), or such a file can be created directly in a text editor. Opening a command file executes its contents. Commands to execute upon startup can be specified in the user Settings (Preferences). With commands or command scripts, users can create aliases (custom commands constructed from other commands), custom display-style presets, named selections, and custom command-line specifiers. Custom presets, named selections, and other custom specifiers can be accessed through the ChimeraX menu as well as the command line. 2.4 | User conveniences Undo is available for most changes in coloring, display, display style, position, and selection. The undo/redo stack can be navigated via the Edit menu or the commands undo and redo. A bug reporter dialog can be opened from the Help menu or by clicking a button on the window that appears when an error occurs. Information about the user's platform (e.g., OS version and graphics driver), ChimeraX version, and (optionally) the entire contents of the Log are included in the report, and the user may also enter a description, attach a file, and include an e-mail address if feedback is desired. Such reports automatically go into the bug-tracking system. This mechanism makes it as easy as possible to report problems. Even with complete documentation, users may need advice on what features are available or the details of applying them to a complicated task. A mailing list PETTERSEN ET AL. 73 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License (chimerax-users@cgl.ucsf.edu) is provided for users to ask questions about using ChimeraX and developing plugins. Suggestions and feature requests can also be sent. This list is monitored by the ChimeraX developers and responses are usually quick, typically within a work day, and thorough. The ChimeraX Toolshed is a web repository for plugins, with mechanisms similar to the Cytoscape App Store15 for developers to upload and update their bundles, and for users to install them in ChimeraX with minimal effort. Most notably, the interactive structure optimization by local direct exploration (ISOLDE) plugin to ChimeraX for interactive dynamics-assisted structure building into cryoEM and crystallographic maps24 (https://isolde.cimr.cam. ac.uk) has already been cited in over 30 publications, [link](https://isolde.cimr.cam.ac.uk) including two focused on proteins from severe acute respiratory syndrome coronavirus 2 (SARS-CoV-2).25,26 The Toolshed (https://cxtoolshed.rbvi.ucsf.edu) can be opened from the ChimeraX Tools menu and is described in more detail in the Developers section. 2.5 | Virtual reality ChimeraX can be used with virtual-reality (VR) headsets and hand controllers,27 and it supports multi-user sessions and recording augmented-reality videos. Functions can be assigned to VR hand-controller buttons using the Toolbar mouse-mode icons. VR features are described in more detail in subsequent parts of the paper. 3 | ANALYSIS AND PRESENTATION CAPABILITIES FOR RESEARCHERS Many of the important analysis tools found in Chimera19 have been ported to ChimeraX, often with enhancements and new capabilities. Multiple tools interact with one another to form a more powerful whole. For instance, the side-chain rotamer tool provides a built-in statistical probability score but also leverages hydrogen-bond finding, clash detection, and density-fitting to help identify the best rotamer in the context of the specific structure. ChimeraX's analysis capabilities can be grouped into three broad areas: structure, sequence, and volume. 3.1 | Structure analysis When an atomic structure is opened, it is displayed in a style designed to be the most informative given the structure's size. A small molecule is displayed as “sticks” colored by element type. Medium-sized structures are displayed as cartoons with solvent hidden, but with ligands and nearby side chains shown in atomic detail. Large structures are shown as space-filling spheres, with chains distinctly colored and shadowed to give a better sense of the structure's shape. In addition, information about the structure will be presented in the Log (if present in the input file), such as a description of the structure, experiment type, resolution, etc. As described in the Educators section, interactive tables of chain, residue, and assembly information shown in the Log facilitate rapid exploration and comprehension of the structure. The mouse or trackpad can be used to rotate, translate, or zoom the structure, and hovering the mouse over the part of a structure will bring up a tooltip identifying the chain, residue, and atom under the cursor. Analysis features allow a user to: • Measure atomic distances and torsion angles • Find clashes or contacts between sets of atoms • Find hydrogen bonds or salt bridges • Show crosslink data on structures, as a histogram, or as a chain-chain 2D plot • Display solvent-excluded surfaces (SES); calculate areas of buried and exposed solvent-accessible surfaces (SAS) • Color surfaces by lipophilicity or (externally computed) electrostatic potential • Plot 2D chain-chain contacts based on buried surface areas • Superimpose structures using specified atoms or based on an automatically computed sequence alignment (matchmaker) • Color structures by B-factor or other properties • Add and delete atoms for step-by-step building, rotate bonds manually • Generate a new model starting with a single atom, PubChem28 entry, SMILES29 string, or peptide sequence • Morph between similar (not necessarily identical) structures • View and evaluate molecular docking results (calculate H-bonds, contacts, etc.) • Use VR for enhanced perception of spatial relationships to aid in tasks such as evaluating docking poses or assessing structure fitting in volume data, individually or in a multi-user session 3.2 | Sequence analysis Sequences from sequence-alignment files or structure chains are displayed in a C/himeraX tool window. Single 74 PETTERSEN ET AL. 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License sequences and alignments are shown in a very similar fashion but with slight differences. For sequence-alignment files, the sequences can be laid out in a single strip with horizontal scrolling, or wrapped to the current window width. The alignment will display conservation and consensus headers above the sequences (Figure 2). Any chain(s) in a 3D structure with sufficient sequence similarity to alignment sequences (by default fewer than 10% mismatches) will be “associated” with the most similar sequence in the alignment, which means that selecting residues in the structure will show corresponding green boxes on the sequence, and dragging on the sequence will draw a box and select the corresponding structure residues. Associations can also be added or removed manually. For structure chains, the full sequence is displayed, including missing-structure regions (if available from the input). All structure chains with the given sequence are associated with that sequence, and their secondary structure is shown on the sequence as colored boxes. ChimeraX sequence capabilities include: • Fetch sequences from the UniProt database • Blast chain or other sequences against a PDB sequence database and display the hits as sequences or structures • Comparative modeling via an interface to Modeller, either installed locally or using an RBVI-hosted web service, including support for modeling heteromultimeric complexes More sequence tools are in development to provide a rich set similar to that in Chimera. 3.3 | Volume analysis Three-dimensional image data from electron microscopy, light microscopy, x-ray crystallography, and medical imaging can be visualized as surfaces, meshes, or colored voxels. Histograms of intensity values are shown in the Volume Viewer tool (Figure 4) where colors, threshold levels, and display styles are adjusted. Dozens of tools and commands allow an interactive analysis of volume data. Many methods analyze cryoEM maps and atomic structures. Atomic models of components of a molecular assembly can be fitted taking into account map correlation, clashes, symmetry, allowing local rigid-body optimization, or global searching (command fitmap). Surface and mesh can be displayed within a distance range of specified atoms to visually validate models (command volume zone) (Figure 3). Maps of assemblies can be colored to distinguish molecular components (command color zone). Maps can be smoothed, sharpened, dusted (hiding all small disconnected surface fragments). Distances, areas, enclosed volumes, and domain rotations and shifts can be measured (command measure). Symmetries such as icosahedral virus capsids, helical filaments, or rings can be quantified from maps and applied to asymmetric unit atomic models (command sym). Maps can be segmented using a clustering watershed method called Segger31 to separate molecular components of an assembly. Several capabilities support 3D light microscopy analysis and electron tomography visualized as stacks of semi-transparent color images (Figure 4). Multiple color FIGURE 2 Superimposed chains of four DNA-binding proteins (PDBid: 1qvc, 1kaw, 1eyg, and 3ull), with names of associated [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=1qvc) [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=1kaw) [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=1eyg) [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=3ull) sequences in the alignment highlighted with matching colors. The foreground helix was selected in the graphics window by dragging out the green/brown box on the sequence alignment. The missing structure is depicted by boxes on the alignment, outlined in black if missing from all chains, and in gray otherwise. The sequence window also shows a consensus sequence and sequence conservation histogram, with several choices for conservation scoring: the one in use in this figure is entropy-based with independent counts as computed by the AL2CO program30 PETTERSEN ET AL. 75 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License channels can be blended and brightness curves for each channel adjusted with immediate graphics updates. Single-plane slicing and slab slices tilted in any direction can be interactively adjusted for viewing in vivo structures that are not aligned with the image axes. Markers and paths can be hand-placed and oriented boxes extracted using mouse modes. Scanning and jumping through time series with data subsampling allows fast exploration. 3.4 | Segmentation display Segmentations allow coloring and quantifying substructures. They are useful with electron tomography of cells or cryoEM maps of molecular assemblies where positions of the components are uncertain. Segmentations assign an integer value at each grid point of a volume indicating which region contains the grid point. Surfaces can be shown for each region (command segmentation surfaces) or the original grayscale image can be colored (Figure 5). 3.5 | Virtual reality image and structure analysis Models displayed by ChimeraX can be explored using virtual-reality headsets that connect to a computer using the SteamVR system (e.g., Oculus Rift S, Valve Index, or Vive Pro headsets). ChimeraX user interface panels can be shown and used in VR. Some limitations are (a) using the keyboard to type parameters is difficult, (b) scenes with significantly slower than 90 fps rendering must be FIGURE 3 Visualizing electron microscopy maps. (a) Color molecular components from a fit atomic model, command color zone, mammalian V-ATPase (EMDB 21317). (b) Density near atoms, command volume zone, islet amyloid fibril (EMDB 10669). (c) Hide small density blobs, command surface dust, apoferritin at 1.2 Å resolution32 FIGURE 4 Multichannel 3D light microscopy. Histograms of each channel are shown in the Volume Viewer panel (right) where color, brightness curves, and display style can be adjusted 76 PETTERSEN ET AL. 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License simplified, and (c) multitasking with a web browser or other applications is not convenient. Three uses where VR offers significant advantages are (a) studying bound ligands, (b) building atomic models in cryoEM maps, and (c) placing molecular complexes in EM tomography (Figure 6). These tasks benefit from stereoscopic depth perception and hand manipulations with 6-degree-of-freedom VR wands. 3.6 | Refining and validating atomic models in cryoEM and X-ray maps using molecular dynamics In addition to ChimeraX's built-in analysis capabilities, its extensive third-party developer support facilitates the development of sophisticated plugins, such as ISOLDE.24 ISOLDE is an adaptation of the concept of molecular dynamics flexible fitting35 (MDFF) to the task of interactively building and remodeling atomic models into experimental maps. While designed primarily for the experimental structural biology community, it is also hoped that it will prove useful to the downstream user community to evaluate and/or improve the quality of models prior to use. Typical scenes from ISOLDE are pictured in Figure 7. ISOLDE aims to make modeling errors both immediately apparent (via real-time markup of common geometric issues and - where applicable - recalculation of crystallographic maps) and straightforwardly correctable via interactive MD, without the need to worry about the details of the MD engine or forcefield. Atoms may be rearranged by direct tugging with the mouse or a VR pointer, or by the push-button addition and removal of position, distance, or torsion restraints. More complex restraints (e.g., to restrain FIGURE 5 Visualizing segmentations. Milled block-face electron microscopy of mouse barrel cortex showing neurons, dendritic spines, and synapses.33 (a) Segmentation surfaces of 96 neurons (distinct colors). (b) EM map with colored axons (green), spine heads (blue), dendrites (red). (c) The surface of one neuron (yellow) with dendritic spines (red) FIGURE 6 Placing molecular complexes in EM tomography (EMDB 10780) of the Chlamydomonas thylakoid membrane using virtual reality:34 photosystem I (green), photosystem II (blue), cytochrome b6f (orange), ATP synthase (magenta), ribosome (yellow) PETTERSEN ET AL. 77 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License the conformation to a high-resolution reference model) are accessible via the ChimeraX command line. 3.7 | Presentation images and videos Images and videos in journal publications and talks help communicate findings on the structure and function of molecular complexes. Display styles such as nucleotides as slabs,36 alpha-helices as tubes,23 molecular surfaces, and lower-resolution Gaussian surfaces are used to depict the best level of detail to convey the message of the image (Figure 8). Text labels, arrows, colors, and transparency distinguish and focus attention on the different components of the molecular system. Advanced graphics capabilities such as ambient shadows, directional lights, silhouette edges, clipping, and fading distant objects maximize the three-dimensional perception. Two-dimensional images give a limited view of 3D structures and short videos that rotate, disassemble and morph molecular complexes can give a more informative view than static images. These capabilities are optimized to make images and videos render immediately on typical laptop computers and allow quickly composing scenes even with graphics-intensive ambient shadows. 3.8 | Making images and movies ChimeraX has many features that enhance images. Ambient shadows cast light from all directions to provide good depth perception in space-filling scenes, and silhouette edges on a white background help distinguish foreground and background objects. Saving a session for each image allows modifications later. A simple movie that rotates a scene 360 can be made by pressing the spinmovie toolbar icon. A morph between conformations of a molecular assembly displays a slider, play button, and record button that creates a video on the user's desktop (Video S1). Online tutorials show how to make more elaborate videos with command scripts. 3.9 | Augmented-reality video capture Augmented-reality (AR) videos combine real-world video of a presenter with computer-generated 3-dimensional objects and can be created with a VR headset and depthsensing camera (command realsense). Story-telling with spoken narration and hand manipulation of molecular models can effectively communicate science research (Figure 9). 4 | CHIMERAX FOR EDUCATORS AND STUDENTS Several characteristics of a tool can make it attractive for use in learning environments. First, is the utility of the tool itself. Learning to use any computational tool takes time and effort, so it should provide a benefit in directly explaining the subject or in helping learners explore the FIGURE 7 Typical scenes from an ISOLDE session, rebuilding a problematic loop in an x-ray crystallographic model (PDBid: 7bq7). [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=7bq7) (a) Model as loaded from the wwPDB. Maps are calculated from the experimental structure factors and are updated on the fly in response to coordinate changes. Cyan wireframe/surface: electron density map at two different contours; green/red surface: difference map at +/− 3σ. Cryo-EM sessions differ only in that the provided map(s) do not change over time. Live markup includes questionable rotamers (inset; marker grows and shades from yellow to red with decreasing probability) and backbone Ramachandran status (colored balls overlaid on alpha carbon atoms, shading from green through yellow to red with decreasing probability). This scene contains two Ramachandran outliers (arrows), two marginal rotamers (arrowheads), and a cysteine sidechain badly out of density as shown by the difference map (*/† show current and expected positions respectively). (b) ISOLDE's interactive Ramachandran plot, showing the glycine outlier selected in (a). This plot updates in real-time. Hovering over a point identifies it, and clicking displays the corresponding residue in the main view. (c) Corrected model. Interactive distance restraints were applied to maintain the correct zinc-sulfur distances in the Cys3HisZn coordination site at right (arrows) 78 PETTERSEN ET AL. 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License subject on their own. Second, is the tool's usability. Usability includes the ease of learning, the materials available to learn, the discoverability of features, and the ease of use of the tool. Finally, the tool should grow with the learner, enabling increasingly advanced explorations and study of the subject. UCSF Chimera has been commonly used in educational settings, and ChimeraX has several features that we think will build on Chimera's use and offer new ways to enhance learning from the perspective of both educators and students. In the previous sections, we have addressed much of ChimeraX's utility. This section focuses on discoverability and learning materials available with ChimeraX. A complete User Guide is included with each download, and the current version is shown at the ChimeraX website. The Help Viewer tool in ChimeraX is a built-in HTML browser that can be used to view any web page. Importantly, it supports special links to execute ChimeraX commands. A user can view a tutorial and simply click links rather than type the commands into the command line. The Log also makes use of this mechanism, in a few different ways: (a) users may choose whether previous commands in the Log should be execution links or links to the command help pages; (b) the chains and nonstandard residues in a structure are logged automatically when the structure is opened, and clicking their identifiers selects them in the 3D structure, making it easy to survey its components while clicking on their descriptions shows their sequence or their RCSB Ligand Summary page, respectively; (c) for structures read from mmCIF format, the assemblies defined in the file are listed and can be generated with a single click. For example, a homotrimeric ion channel or an icosahedral capsid could be generated from the asymmetric unit. Several tutorials on the website (https://www.rbvi. ucsf.edu/chimerax/tutorials.html) include click-toexecute links. The execution tag format is simple enough [link](https://www.rbvi.ucsf.edu/chimerax/tutorials.html) that anyone familiar with basic HTML can create new tutorials with executable links. This allows educators to FIGURE 8 Display styles. SWI/SNF chromatin remodeling complex (PDBid: 6tda) illustrating various structure display styles. [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=6tda) Molecular surfaces with ambient shadows for SWI/SNF proteins (gray). DNA nucleotide slabs (blue, gold). Alpha helix tubes for nucleosome histone proteins (tan). Unmodelled DNA interaction module as a sphere (pink). cryoEM density (15 Å resolution) as a transparent surface with silhouette edge FIGURE 9 Augmented-reality video capture. Computer-generated structures are blended with live video from a depth-sensing camera to communicate science results. The presenter sees the structures and live video but not the room. Coronavirus cell entry example (YouTube https://youtu.be/dKNbRRRFhqY) PETTERSEN ET AL. 79 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License create custom tutorials that combine learning the course material with learning about ChimeraX and how to view and analyze structures. Other features to improve discoverability and learnability include the toolbars, which provide hints at functionality to be explored, the Log showing the commands as they are executed and linking to command documentation. Another key feature is the ability to save the Log, including optional thumbnails of the ChimeraX view. Finally, it is important to consider the audience and situation, whether teaching students how to use the tool or demonstrating the science to a broader audience. ChimeraX provides several tools to assist in both of these spaces, including support for 3D printing such as the struts command to strengthen a model for 3D printing. For distance learning and interaction, ChimeraX offers nascent capabilities for multi-user VR with the meeting command, which allows multiple participants to interact in the same virtual space, and for augmented reality presentations (described above), which can be used for classroom demonstrations as well as public outreach (see https://www.youtube.com/watch?v=dKNbRRRFhqY&t= 7s for an example). [link](https://www.youtube.com/watch?v=dKNbRRRFhqY%26t=7s) 5 | EMPOWERING DEVELOPERS 5.1 | Toolshed One of the major goals of ChimeraX is to make it easy for external developers both to extend its functionality and to distribute their extensions. For users, extensions are easy to discover and install from the integrated, webbased, ChimeraX Toolshed. For developers, the toolshed additionally collects download statistics and enables users to be notified of new releases. In the toolshed parlance, extensions are called bundles. Bundles can include a mix of commands, graphical interfaces (tools), toolbar buttons, data formats, and more. The developer annotates the bundle so ChimeraX can integrate all components into the native interface. In addition, annotations are also displayed in Toolshed entries to help users discover details such as bundle commands and tools. 5.2 | Documentation and versioning The steps to create a new bundle are documented in detail, including tutorials and the application programming interfaces (API). ChimeraX itself is organized as bundles, with each bundle defining its own supported API. These APIs are semantically versioned where changes in the major version number indicate incompatible API changes. Each bundle declares the versions of other bundle APIs on which it depends. The semantic versioning approach guarantees that the bundle will continue to work as long as there is no major version change. This applies to all bundles, whether developed by the ChimeraX team or externally, and helps minimize “bit rot,” where a bundle that worked suddenly breaks after a software update. With developer tutorials, API reference documentation, examples, and semantic versioning, researchers can experiment with using ChimeraX as a development platform as well as a visualization and analysis tool. Developers can also share their work by publishing bundles on the ChimeraX Toolshed via the web interface at https:// cxtoolshed.rbvi.ucsf.edu. [link](https://cxtoolshed.rbvi.ucsf.edu) While bundles may be developed independently, they can also interact with and leverage other bundles' functionality in many ways. Bundles can invoke other bundles either by running a command or even directly executing code from another bundle. They can also monitor for events triggered by activity in other bundles. For example, both the graphical and sequence display tools monitor the “selected atoms changed” event and update their visual representations accordingly. Reusing already available functionality simplifies bundle development by reducing both code duplication and development effort. 5.3 | mmCIF support Another goal of ChimeraX is to handle large structures efficiently, such as the human immunodeficiency virus 1 (HIV-1) capsid (PDBid: 3j3q, 2,440,800 atoms). Large [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=3j3q) structures from the wwPDB are only available as mmCIF files. We have developed the readcif C++ library that takes advantage of the “stylized” format of the wwPDB's mmCIF files to quickly extract data from mmCIF and CIF files.37 The reader complies with the CIF 1.1 standard for data files and can be easily extended to handle CIF dictionaries. The readcif code is open source and available separately (https://github.com/RBVI/readcif) so non-ChimeraX developers can use it. 5.4 | Source availability We are in the process of migrating the ChimeraX source code to GitHub to improve access for outside developers and encourage community contributions to the code through pull requests. 80 PETTERSEN ET AL. 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License 6 | CONCLUSIONS AND FUTURE DIRECTIONS ChimeraX 1.0 combines new features with improvements in performance, visualization, and usability. However, ChimeraX is far from complete and there are several areas that we are working on for future releases. Currently, much of ChimeraX functionality is driven by commands. We will continue to develop equivalent graphical interfaces, enhance our menus, and provide more panels for quick access to features and useful information about structures and imaging data. We will also be adding new analytical tools. For example, segmentation analysis, cryoEM model refinement, and building with VR are on the roadmap, and ISOLDE will be adding support for model building. We are also working on integrating some of the web services supported by UCSF Chimera38 as well as integrating new ones to replace services that have been discontinued. Another area with much potential for development is 3D medical image analysis and handling of DICOM (Digital Imaging and Communications in Medicine) files, including reading and presenting the associated metadata. The improved development environment and the availability of the Toolshed mean that other developers will be enhancing ChimeraX in ways that we have not envisioned. The Toolshed will also make improvements to built-in tools immediately available to users regardless of the timing of the release cycle. We hope to see more packages like ISOLDE that add significant functionality to ChimeraX. Finally, the development of specific features in ChimeraX will be responsive to the needs of users and collaborators, so please give it a try and suggest changes! We are open to new ideas."
+      ]
+    },
+    {
+      "ref_id": "ref-6",
+      "claim": "UCSF ChimeraX uses .cxc scripts.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "UCSF ChimeraX is the next-generation interactive visualization program from the Resource for Biocomputing, Visualization, and Informatics (RBVI), following UCSF Chimera. ChimeraX brings (a) significant performance and graphics enhancements; (b) new implementations of Chimera's most highly used tools, many with further improvements; (c) several entirely new analysis features; (d) support for new areas such as virtual reality, light-sheet microscopy, and medical imaging data; (e) major ease-of-use advances, including toolbars with icons to perform actions with a single click, basic “undo” capabilities, and more logical and consistent commands; and (f ) an app store for researchers to contribute new tools. ChimeraX includes full user documentation and is free for noncommercial use, with downloads available for Windows, Linux, and macOS from https://www.rbvi.ucsf.edu/chimerax. KEYWORDS cryoEM, density maps, interactive visualization and analysis, molecular graphics, molecular modeling, structural biology, virtual reality 1 | INTRODUCTION Over the past few decades, molecular graphics has moved from the purview of structural biologists into the realm of many life scientists. Originally focused on atomic-scale data, molecular modeling now encompasses macromolecular assemblies and even larger-scale data such as from optical microscopy. In recent years, the rapid increase in the size of data sets, the proliferation of web resources, and the rise of parallel computing have further affected modeling application development.1 In early molecular graphics systems, the largest data sets that could be visualized interactively were single molecules, perhaps with density maps from X-ray crystallography. Data size has grown rapidly as new experimental methods have been developed. Cryo-electron microscopy (cryoEM) has produced density maps for larger molecules and assemblies.2,3 As microscopy and imaging technologies advance, more and more data of varying scales (atomic, molecular, even cellular) have become available. Computational methods have also contributed to the growth. For example, molecular dynamics generates long trajectories, and integrative hybrid modeling4 produces large ensembles of candidate structures of macromolecular assemblies. The number of web resources, both databases and computational services, has increased steadily as well.5-7 While the Worldwide Protein Data Bank8 (wwPDB) is still the leading repository for experimentally solved Eric F. Pettersen and Thomas D. Goddard contributed equally to this work. Received: 29 June 2020 Revised: 26 August 2020 Accepted: 28 August 2020 DOI: 10.1002/pro.3943 70 © 2020 The Protein Society wileyonlinelibrary.com/journal/pro Protein Science. 2021;30:70–82. [link](http://wileyonlinelibrary.com/journal/pro) atomic structures, other highly used resources include ModBase9 for predicted atomic structures; EMDataBank10 for electron microscopy density maps; and NCBI11,12 and UniProt13 for sequences, just to name a few. Software engineering has also undergone significant changes. Concepts such as stable APIs as contracts, semantic versioning,14 incremental updates, and an emphasis on extensibility have become common. Many software packages offer “plugins” that can extend the software, often in significant ways, and repositories o/f these extensions15,16 that serve as avenues for sharing. Finally, hardware improvement has changed in flavor in the past few years.17 Previously, computing performance improved through faster individual processors. More recently, performance has improved by increasing the number of processors (CPUs) and taking advantage of the parallelism of graphics processors (GPUs). In addition, newer GPUs have enabled more advanced visualization techniques, including virtual reality. In the midst of all of these changes and opportunities, the need for molecular visualization and analysis has accelerated. During the first 6 months of the COVID-19 pandemic, there were over 229 SARS-CoV-2 protein structures deposited in the public PDB,18 with many more undoubtedly in the pipeline. These structures are helping to understand the potential mechanisms of treatments and vaccines. Tools that help with the modeling and analyses of these structures are necessary to shorten the time from experimental data collection to the availability of the structure. In addition, tools that help explain science to a broader audience are also important. This is the context that has led us to develop ChimeraX, our next-generation molecular visualization and analysis environment. ChimeraX builds on our experiences with UCSF Chimera,19 but utilizes modern hardware and software approaches to meet the increasing demands of today's visualization requirements. ChimeraX 1.0 does not have all of the tools currently available in UCSF Chimera, but we have added many completely new capabilities and improved visualization, usability, and performance. With the release of ChimeraX version 1.0, the list of features has grown very long. We present an overview of ChimeraX's main features and advantages, followed by sections for researchers, educators, and developers. 2 | OVERVIEW ChimeraX allows interactively viewing very large data sets and analyzing different types of data together. Examples are atomic structures and cryo-EM density maps of ribosomes and viral capsids, sequence alignments, multichannel and 4D light microscopy, and tomography at ever-increasing scales, from whole cells to full-body medical imaging. ChimeraX reads over 60 file formats, many for volume data (values on a grid: density maps, electrostatic potential, microscopy data), with the remainder for atomic structures, sequences, 3D objects, scripts or code, and composites of multiple data types such as ChimeraX session files and integrative hybrid models.20 ChimeraX has a fast macromolecular crystallographic information file (mmCIF) reader and is able to write mmCIF files, in addition to several other formats. Data can be opened from local files and/or fetched directly from online repositories or web services, including the Research Collaboratory for Structure Bioinformatics (RCSB) Protein DataBank18 (PDB), Electron Microscopy Data Bank21 (EMDB), PubChem3D,22 and UniProt.13 The set of features for data analysis and modification includes superposition and fitting, morphing, map filtering and segmentation, coloring by lipophilicity and other properties, atomic interaction analysis, atomic structure building and modification, and many others described in more detail below. ChimeraX also provides advanced graphics and lighting modes, such as interactive ambient occlusion and directional shadows.23 A flat-lighting mode with silhouettes (black outlines) can be used for a line-drawing-like appearance. Several lighting options are accessible via toolbar icons. ChimeraX molecular surface calculations are fast and robust. Protein helices can be shown as the traditional spiral ribbons or as curved tubes.23 Displaystyle presets for atomic structures are available from the menu, and numerous example images and the corresponding ChimeraX command scripts are presented in the feature highlights (https://www.rbvi.ucsf.edu/ chimerax/features.html) and image gallery (https://www. [link](https://www.rbvi.ucsf.edu/chimerax/features.html) rbvi.ucsf.edu/chimerax/gallery.html) sections of the [link](https://www.rbvi.ucsf.edu/chimerax/gallery.html) ChimeraX website. ChimeraX is often used to make high-quality figures and movies for publication. Movie content ranges from simple rotations to transitions between saved positions, morphing, and annotation with text and arrows. Interactive sessions may also be captured as movies. Capabilities for publication graphics are described in more detail below. The ChimeraX graphics window and tool panels are integrated into a single, overall window (Figure 1). Individual panels can be shown, hidden, and repositioned, or detached entirely (undocked) to become floating panels. There is a Toolbar with icons across the top, a command line at the bottom, and a Log panel showing executed actions, results, and other messages. The icons perform commonly used actions with a single click, and the corresponding command is shown in the Log. Additional PETTERSEN ET AL. 71 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License panels may be opened from the Tools menu, or appear as the result of opening a certain type of data or running a calculation. Panels may interact with the 3D display; for example, mousing over a bar in a histogram of H-bond lengths highlights the corresponding H-bonds in the structure. Which tools are shown upon startup, which are dockable, their approximate layout in the window when docked (top, bottom, left, right), and which icons appear in the Home tab of the Toolbar are customizable by the user. Atomic structures, volume datasets, surfaces, and other objects in 3D are called “models” in ChimeraX. The hierarchy of open models is listed in the Model Panel, along with show/hide and selection checkboxes. Opening a 3D data file will generate one or more models, as will many calculations such as density-map filtering or finding H-bonds. Opening a volume dataset shows the Volume Viewer tool with a data histogram, a slider to adjust the contour level, and several other controls. Opening a sequence alignment shows it in a Sequence Viewer window and associates any similar-sequence chains of the open atomic models with the sequences. When all models are closed, a “rapid access” panel is shown in place of the graphics window. It contains thumbnail images for recent files that can be clicked to reopen the data. Although the ChimeraX user interface appearance is different from Chimera, methods of interaction are similar: “mouse” modes, selection-action, and command-target. 2.1 | Mouse modes Functions that can be assigned to mouse buttons or their trackpad equivalents are referred to as mouse modes. They can also be assigned to VR hand-controller buttons. Familiar modes include rotation, translation, zooming, and selection (more on this below), but in ChimeraX, dozens of other functions can be assigned, including moving selected models only, rotating bonds, adjusting FIGURE 1 ChimeraX window showing interchain H-bonds and length histogram (PDBid: 2ptt). The “crosslinks” command and [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=2ptt) resulting histogram were originally developed to analyze crosslinks, but may be used on any pseudobonds, including the H-bonds shown here. For the corresponding ChimeraX command script, see: https://www.rbvi.ucsf.edu/chimerax/features.html#hbond-histogram 72 PETTERSEN ET AL. 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License clip planes, moving labels, making tape-measure distance measurements, changing map contour level, cropping the volume box, and viewing different data planes or slabs. One of the Toolbar tabs is devoted to mouse modes, where clicking an icon assigns the corresponding mode to the right mouse button or its trackpad equivalent (trackpad + Alt on Windows, trackpad + command on Mac). The current right-mouse assignment is shown with light green highlighting on the icon. Assignments to other buttons, alone and in combination with modifier keys, can be made with the mousemode command. The Side View tool is another interface for intuitive clipping and zooming with the mouse (Figure 1). 2.2 | Selection-action The Actions menu and toolbar action icons apply to the selected objects only (specific sets of atoms, residues, surfaces, models, etc.). If nothing is selected, however, such actions affect all applicable objects. By default, selected objects are indicated with bright green outlines in the graphics window. Objects can be selected in many ways, for example, with the Select menu, with the select command, using the “selection” mouse mode in the 3D graphics window, by dragging a box in a sequence that is associated with a structure chain, or by performing a calculation that can show results (such as clashing atoms) with selection. The Select menu allows selecting by element, atom type, functional group, residue name, and chain, by convenient categorizations such as protein, nucleic acid, ligand, and solvent, and by distance zone from the current selection. The selection can be cleared by “selecting” with the mouse in an empty area of the graphics window, or by using the Select menu or command. The Actions menu includes showing, hiding, and adjusting the styles of atoms, cartoons, and molecular surfaces, labeling atoms and residues, basic coloring, and opening the Color Actions tool for a more extensive set of options. Whole models can be selected using checkboxes in the Model Panel. In typed commands, the target objects can be listed in the command, or the word “sel” can indicate the current selection. The selection-action approach is favored when it is easier to select the desired target(s) with one of the methods above than to name specific objects in a command. 2.3 | Command-target Objects to act upon can be specified directly in the command line, without going through a selection. The command-line specification is quite powerful and may include any of the same types of information as in the Select menu, as well as residue number ranges, attribute values (e.g., atoms with a specific range of B-values), and Boolean combinations of any of these. The syntax is similar to that in Chimera, but with several improvements, including better handling of chains and the ability to group with parentheses. Special symbols indicate model numbers (#), chain identifiers (/), residue names or numbers (:), atom names (@), distance zones (< and >), wild cards (? and *), negation (\u0001), intersection (&), and union (j). For example, the command “label /A:his,lys & ligand :<4.8” would label histidine and lysine residues in chain A that are also within 4.8 Å of residues classified as ligand. Several built-in command-line specifiers are provided for convenience, such as sel for the current selection and hbonds for hydrogen-bond pseudobonds. Performing actions through the ChimeraX graphical interface (tool panels, menu, and toolbar icons) echoes the corresponding commands to the Log, making it easy for users to discover commands and to re-execute them later. Commands can be saved to a plain text ChimeraX command file (.cxc), or such a file can be created directly in a text editor. Opening a command file executes its contents. Commands to execute upon startup can be specified in the user Settings (Preferences). With commands or command scripts, users can create aliases (custom commands constructed from other commands), custom display-style presets, named selections, and custom command-line specifiers. Custom presets, named selections, and other custom specifiers can be accessed through the ChimeraX menu as well as the command line. 2.4 | User conveniences Undo is available for most changes in coloring, display, display style, position, and selection. The undo/redo stack can be navigated via the Edit menu or the commands undo and redo. A bug reporter dialog can be opened from the Help menu or by clicking a button on the window that appears when an error occurs. Information about the user's platform (e.g., OS version and graphics driver), ChimeraX version, and (optionally) the entire contents of the Log are included in the report, and the user may also enter a description, attach a file, and include an e-mail address if feedback is desired. Such reports automatically go into the bug-tracking system. This mechanism makes it as easy as possible to report problems. Even with complete documentation, users may need advice on what features are available or the details of applying them to a complicated task. A mailing list PETTERSEN ET AL. 73 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License (chimerax-users@cgl.ucsf.edu) is provided for users to ask questions about using ChimeraX and developing plugins. Suggestions and feature requests can also be sent. This list is monitored by the ChimeraX developers and responses are usually quick, typically within a work day, and thorough. The ChimeraX Toolshed is a web repository for plugins, with mechanisms similar to the Cytoscape App Store15 for developers to upload and update their bundles, and for users to install them in ChimeraX with minimal effort. Most notably, the interactive structure optimization by local direct exploration (ISOLDE) plugin to ChimeraX for interactive dynamics-assisted structure building into cryoEM and crystallographic maps24 (https://isolde.cimr.cam. ac.uk) has already been cited in over 30 publications, [link](https://isolde.cimr.cam.ac.uk) including two focused on proteins from severe acute respiratory syndrome coronavirus 2 (SARS-CoV-2).25,26 The Toolshed (https://cxtoolshed.rbvi.ucsf.edu) can be opened from the ChimeraX Tools menu and is described in more detail in the Developers section. 2.5 | Virtual reality ChimeraX can be used with virtual-reality (VR) headsets and hand controllers,27 and it supports multi-user sessions and recording augmented-reality videos. Functions can be assigned to VR hand-controller buttons using the Toolbar mouse-mode icons. VR features are described in more detail in subsequent parts of the paper. 3 | ANALYSIS AND PRESENTATION CAPABILITIES FOR RESEARCHERS Many of the important analysis tools found in Chimera19 have been ported to ChimeraX, often with enhancements and new capabilities. Multiple tools interact with one another to form a more powerful whole. For instance, the side-chain rotamer tool provides a built-in statistical probability score but also leverages hydrogen-bond finding, clash detection, and density-fitting to help identify the best rotamer in the context of the specific structure. ChimeraX's analysis capabilities can be grouped into three broad areas: structure, sequence, and volume. 3.1 | Structure analysis When an atomic structure is opened, it is displayed in a style designed to be the most informative given the structure's size. A small molecule is displayed as “sticks” colored by element type. Medium-sized structures are displayed as cartoons with solvent hidden, but with ligands and nearby side chains shown in atomic detail. Large structures are shown as space-filling spheres, with chains distinctly colored and shadowed to give a better sense of the structure's shape. In addition, information about the structure will be presented in the Log (if present in the input file), such as a description of the structure, experiment type, resolution, etc. As described in the Educators section, interactive tables of chain, residue, and assembly information shown in the Log facilitate rapid exploration and comprehension of the structure. The mouse or trackpad can be used to rotate, translate, or zoom the structure, and hovering the mouse over the part of a structure will bring up a tooltip identifying the chain, residue, and atom under the cursor. Analysis features allow a user to: • Measure atomic distances and torsion angles • Find clashes or contacts between sets of atoms • Find hydrogen bonds or salt bridges • Show crosslink data on structures, as a histogram, or as a chain-chain 2D plot • Display solvent-excluded surfaces (SES); calculate areas of buried and exposed solvent-accessible surfaces (SAS) • Color surfaces by lipophilicity or (externally computed) electrostatic potential • Plot 2D chain-chain contacts based on buried surface areas • Superimpose structures using specified atoms or based on an automatically computed sequence alignment (matchmaker) • Color structures by B-factor or other properties • Add and delete atoms for step-by-step building, rotate bonds manually • Generate a new model starting with a single atom, PubChem28 entry, SMILES29 string, or peptide sequence • Morph between similar (not necessarily identical) structures • View and evaluate molecular docking results (calculate H-bonds, contacts, etc.) • Use VR for enhanced perception of spatial relationships to aid in tasks such as evaluating docking poses or assessing structure fitting in volume data, individually or in a multi-user session 3.2 | Sequence analysis Sequences from sequence-alignment files or structure chains are displayed in a C/himeraX tool window. Single 74 PETTERSEN ET AL. 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License sequences and alignments are shown in a very similar fashion but with slight differences. For sequence-alignment files, the sequences can be laid out in a single strip with horizontal scrolling, or wrapped to the current window width. The alignment will display conservation and consensus headers above the sequences (Figure 2). Any chain(s) in a 3D structure with sufficient sequence similarity to alignment sequences (by default fewer than 10% mismatches) will be “associated” with the most similar sequence in the alignment, which means that selecting residues in the structure will show corresponding green boxes on the sequence, and dragging on the sequence will draw a box and select the corresponding structure residues. Associations can also be added or removed manually. For structure chains, the full sequence is displayed, including missing-structure regions (if available from the input). All structure chains with the given sequence are associated with that sequence, and their secondary structure is shown on the sequence as colored boxes. ChimeraX sequence capabilities include: • Fetch sequences from the UniProt database • Blast chain or other sequences against a PDB sequence database and display the hits as sequences or structures • Comparative modeling via an interface to Modeller, either installed locally or using an RBVI-hosted web service, including support for modeling heteromultimeric complexes More sequence tools are in development to provide a rich set similar to that in Chimera. 3.3 | Volume analysis Three-dimensional image data from electron microscopy, light microscopy, x-ray crystallography, and medical imaging can be visualized as surfaces, meshes, or colored voxels. Histograms of intensity values are shown in the Volume Viewer tool (Figure 4) where colors, threshold levels, and display styles are adjusted. Dozens of tools and commands allow an interactive analysis of volume data. Many methods analyze cryoEM maps and atomic structures. Atomic models of components of a molecular assembly can be fitted taking into account map correlation, clashes, symmetry, allowing local rigid-body optimization, or global searching (command fitmap). Surface and mesh can be displayed within a distance range of specified atoms to visually validate models (command volume zone) (Figure 3). Maps of assemblies can be colored to distinguish molecular components (command color zone). Maps can be smoothed, sharpened, dusted (hiding all small disconnected surface fragments). Distances, areas, enclosed volumes, and domain rotations and shifts can be measured (command measure). Symmetries such as icosahedral virus capsids, helical filaments, or rings can be quantified from maps and applied to asymmetric unit atomic models (command sym). Maps can be segmented using a clustering watershed method called Segger31 to separate molecular components of an assembly. Several capabilities support 3D light microscopy analysis and electron tomography visualized as stacks of semi-transparent color images (Figure 4). Multiple color FIGURE 2 Superimposed chains of four DNA-binding proteins (PDBid: 1qvc, 1kaw, 1eyg, and 3ull), with names of associated [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=1qvc) [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=1kaw) [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=1eyg) [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=3ull) sequences in the alignment highlighted with matching colors. The foreground helix was selected in the graphics window by dragging out the green/brown box on the sequence alignment. The missing structure is depicted by boxes on the alignment, outlined in black if missing from all chains, and in gray otherwise. The sequence window also shows a consensus sequence and sequence conservation histogram, with several choices for conservation scoring: the one in use in this figure is entropy-based with independent counts as computed by the AL2CO program30 PETTERSEN ET AL. 75 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License channels can be blended and brightness curves for each channel adjusted with immediate graphics updates. Single-plane slicing and slab slices tilted in any direction can be interactively adjusted for viewing in vivo structures that are not aligned with the image axes. Markers and paths can be hand-placed and oriented boxes extracted using mouse modes. Scanning and jumping through time series with data subsampling allows fast exploration. 3.4 | Segmentation display Segmentations allow coloring and quantifying substructures. They are useful with electron tomography of cells or cryoEM maps of molecular assemblies where positions of the components are uncertain. Segmentations assign an integer value at each grid point of a volume indicating which region contains the grid point. Surfaces can be shown for each region (command segmentation surfaces) or the original grayscale image can be colored (Figure 5). 3.5 | Virtual reality image and structure analysis Models displayed by ChimeraX can be explored using virtual-reality headsets that connect to a computer using the SteamVR system (e.g., Oculus Rift S, Valve Index, or Vive Pro headsets). ChimeraX user interface panels can be shown and used in VR. Some limitations are (a) using the keyboard to type parameters is difficult, (b) scenes with significantly slower than 90 fps rendering must be FIGURE 3 Visualizing electron microscopy maps. (a) Color molecular components from a fit atomic model, command color zone, mammalian V-ATPase (EMDB 21317). (b) Density near atoms, command volume zone, islet amyloid fibril (EMDB 10669). (c) Hide small density blobs, command surface dust, apoferritin at 1.2 Å resolution32 FIGURE 4 Multichannel 3D light microscopy. Histograms of each channel are shown in the Volume Viewer panel (right) where color, brightness curves, and display style can be adjusted 76 PETTERSEN ET AL. 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License simplified, and (c) multitasking with a web browser or other applications is not convenient. Three uses where VR offers significant advantages are (a) studying bound ligands, (b) building atomic models in cryoEM maps, and (c) placing molecular complexes in EM tomography (Figure 6). These tasks benefit from stereoscopic depth perception and hand manipulations with 6-degree-of-freedom VR wands. 3.6 | Refining and validating atomic models in cryoEM and X-ray maps using molecular dynamics In addition to ChimeraX's built-in analysis capabilities, its extensive third-party developer support facilitates the development of sophisticated plugins, such as ISOLDE.24 ISOLDE is an adaptation of the concept of molecular dynamics flexible fitting35 (MDFF) to the task of interactively building and remodeling atomic models into experimental maps. While designed primarily for the experimental structural biology community, it is also hoped that it will prove useful to the downstream user community to evaluate and/or improve the quality of models prior to use. Typical scenes from ISOLDE are pictured in Figure 7. ISOLDE aims to make modeling errors both immediately apparent (via real-time markup of common geometric issues and - where applicable - recalculation of crystallographic maps) and straightforwardly correctable via interactive MD, without the need to worry about the details of the MD engine or forcefield. Atoms may be rearranged by direct tugging with the mouse or a VR pointer, or by the push-button addition and removal of position, distance, or torsion restraints. More complex restraints (e.g., to restrain FIGURE 5 Visualizing segmentations. Milled block-face electron microscopy of mouse barrel cortex showing neurons, dendritic spines, and synapses.33 (a) Segmentation surfaces of 96 neurons (distinct colors). (b) EM map with colored axons (green), spine heads (blue), dendrites (red). (c) The surface of one neuron (yellow) with dendritic spines (red) FIGURE 6 Placing molecular complexes in EM tomography (EMDB 10780) of the Chlamydomonas thylakoid membrane using virtual reality:34 photosystem I (green), photosystem II (blue), cytochrome b6f (orange), ATP synthase (magenta), ribosome (yellow) PETTERSEN ET AL. 77 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License the conformation to a high-resolution reference model) are accessible via the ChimeraX command line. 3.7 | Presentation images and videos Images and videos in journal publications and talks help communicate findings on the structure and function of molecular complexes. Display styles such as nucleotides as slabs,36 alpha-helices as tubes,23 molecular surfaces, and lower-resolution Gaussian surfaces are used to depict the best level of detail to convey the message of the image (Figure 8). Text labels, arrows, colors, and transparency distinguish and focus attention on the different components of the molecular system. Advanced graphics capabilities such as ambient shadows, directional lights, silhouette edges, clipping, and fading distant objects maximize the three-dimensional perception. Two-dimensional images give a limited view of 3D structures and short videos that rotate, disassemble and morph molecular complexes can give a more informative view than static images. These capabilities are optimized to make images and videos render immediately on typical laptop computers and allow quickly composing scenes even with graphics-intensive ambient shadows. 3.8 | Making images and movies ChimeraX has many features that enhance images. Ambient shadows cast light from all directions to provide good depth perception in space-filling scenes, and silhouette edges on a white background help distinguish foreground and background objects. Saving a session for each image allows modifications later. A simple movie that rotates a scene 360 can be made by pressing the spinmovie toolbar icon. A morph between conformations of a molecular assembly displays a slider, play button, and record button that creates a video on the user's desktop (Video S1). Online tutorials show how to make more elaborate videos with command scripts. 3.9 | Augmented-reality video capture Augmented-reality (AR) videos combine real-world video of a presenter with computer-generated 3-dimensional objects and can be created with a VR headset and depthsensing camera (command realsense). Story-telling with spoken narration and hand manipulation of molecular models can effectively communicate science research (Figure 9). 4 | CHIMERAX FOR EDUCATORS AND STUDENTS Several characteristics of a tool can make it attractive for use in learning environments. First, is the utility of the tool itself. Learning to use any computational tool takes time and effort, so it should provide a benefit in directly explaining the subject or in helping learners explore the FIGURE 7 Typical scenes from an ISOLDE session, rebuilding a problematic loop in an x-ray crystallographic model (PDBid: 7bq7). [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=7bq7) (a) Model as loaded from the wwPDB. Maps are calculated from the experimental structure factors and are updated on the fly in response to coordinate changes. Cyan wireframe/surface: electron density map at two different contours; green/red surface: difference map at +/− 3σ. Cryo-EM sessions differ only in that the provided map(s) do not change over time. Live markup includes questionable rotamers (inset; marker grows and shades from yellow to red with decreasing probability) and backbone Ramachandran status (colored balls overlaid on alpha carbon atoms, shading from green through yellow to red with decreasing probability). This scene contains two Ramachandran outliers (arrows), two marginal rotamers (arrowheads), and a cysteine sidechain badly out of density as shown by the difference map (*/† show current and expected positions respectively). (b) ISOLDE's interactive Ramachandran plot, showing the glycine outlier selected in (a). This plot updates in real-time. Hovering over a point identifies it, and clicking displays the corresponding residue in the main view. (c) Corrected model. Interactive distance restraints were applied to maintain the correct zinc-sulfur distances in the Cys3HisZn coordination site at right (arrows) 78 PETTERSEN ET AL. 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License subject on their own. Second, is the tool's usability. Usability includes the ease of learning, the materials available to learn, the discoverability of features, and the ease of use of the tool. Finally, the tool should grow with the learner, enabling increasingly advanced explorations and study of the subject. UCSF Chimera has been commonly used in educational settings, and ChimeraX has several features that we think will build on Chimera's use and offer new ways to enhance learning from the perspective of both educators and students. In the previous sections, we have addressed much of ChimeraX's utility. This section focuses on discoverability and learning materials available with ChimeraX. A complete User Guide is included with each download, and the current version is shown at the ChimeraX website. The Help Viewer tool in ChimeraX is a built-in HTML browser that can be used to view any web page. Importantly, it supports special links to execute ChimeraX commands. A user can view a tutorial and simply click links rather than type the commands into the command line. The Log also makes use of this mechanism, in a few different ways: (a) users may choose whether previous commands in the Log should be execution links or links to the command help pages; (b) the chains and nonstandard residues in a structure are logged automatically when the structure is opened, and clicking their identifiers selects them in the 3D structure, making it easy to survey its components while clicking on their descriptions shows their sequence or their RCSB Ligand Summary page, respectively; (c) for structures read from mmCIF format, the assemblies defined in the file are listed and can be generated with a single click. For example, a homotrimeric ion channel or an icosahedral capsid could be generated from the asymmetric unit. Several tutorials on the website (https://www.rbvi. ucsf.edu/chimerax/tutorials.html) include click-toexecute links. The execution tag format is simple enough [link](https://www.rbvi.ucsf.edu/chimerax/tutorials.html) that anyone familiar with basic HTML can create new tutorials with executable links. This allows educators to FIGURE 8 Display styles. SWI/SNF chromatin remodeling complex (PDBid: 6tda) illustrating various structure display styles. [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=6tda) Molecular surfaces with ambient shadows for SWI/SNF proteins (gray). DNA nucleotide slabs (blue, gold). Alpha helix tubes for nucleosome histone proteins (tan). Unmodelled DNA interaction module as a sphere (pink). cryoEM density (15 Å resolution) as a transparent surface with silhouette edge FIGURE 9 Augmented-reality video capture. Computer-generated structures are blended with live video from a depth-sensing camera to communicate science results. The presenter sees the structures and live video but not the room. Coronavirus cell entry example (YouTube https://youtu.be/dKNbRRRFhqY) PETTERSEN ET AL. 79 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License create custom tutorials that combine learning the course material with learning about ChimeraX and how to view and analyze structures. Other features to improve discoverability and learnability include the toolbars, which provide hints at functionality to be explored, the Log showing the commands as they are executed and linking to command documentation. Another key feature is the ability to save the Log, including optional thumbnails of the ChimeraX view. Finally, it is important to consider the audience and situation, whether teaching students how to use the tool or demonstrating the science to a broader audience. ChimeraX provides several tools to assist in both of these spaces, including support for 3D printing such as the struts command to strengthen a model for 3D printing. For distance learning and interaction, ChimeraX offers nascent capabilities for multi-user VR with the meeting command, which allows multiple participants to interact in the same virtual space, and for augmented reality presentations (described above), which can be used for classroom demonstrations as well as public outreach (see https://www.youtube.com/watch?v=dKNbRRRFhqY&t= 7s for an example). [link](https://www.youtube.com/watch?v=dKNbRRRFhqY%26t=7s) 5 | EMPOWERING DEVELOPERS 5.1 | Toolshed One of the major goals of ChimeraX is to make it easy for external developers both to extend its functionality and to distribute their extensions. For users, extensions are easy to discover and install from the integrated, webbased, ChimeraX Toolshed. For developers, the toolshed additionally collects download statistics and enables users to be notified of new releases. In the toolshed parlance, extensions are called bundles. Bundles can include a mix of commands, graphical interfaces (tools), toolbar buttons, data formats, and more. The developer annotates the bundle so ChimeraX can integrate all components into the native interface. In addition, annotations are also displayed in Toolshed entries to help users discover details such as bundle commands and tools. 5.2 | Documentation and versioning The steps to create a new bundle are documented in detail, including tutorials and the application programming interfaces (API). ChimeraX itself is organized as bundles, with each bundle defining its own supported API. These APIs are semantically versioned where changes in the major version number indicate incompatible API changes. Each bundle declares the versions of other bundle APIs on which it depends. The semantic versioning approach guarantees that the bundle will continue to work as long as there is no major version change. This applies to all bundles, whether developed by the ChimeraX team or externally, and helps minimize “bit rot,” where a bundle that worked suddenly breaks after a software update. With developer tutorials, API reference documentation, examples, and semantic versioning, researchers can experiment with using ChimeraX as a development platform as well as a visualization and analysis tool. Developers can also share their work by publishing bundles on the ChimeraX Toolshed via the web interface at https:// cxtoolshed.rbvi.ucsf.edu. [link](https://cxtoolshed.rbvi.ucsf.edu) While bundles may be developed independently, they can also interact with and leverage other bundles' functionality in many ways. Bundles can invoke other bundles either by running a command or even directly executing code from another bundle. They can also monitor for events triggered by activity in other bundles. For example, both the graphical and sequence display tools monitor the “selected atoms changed” event and update their visual representations accordingly. Reusing already available functionality simplifies bundle development by reducing both code duplication and development effort. 5.3 | mmCIF support Another goal of ChimeraX is to handle large structures efficiently, such as the human immunodeficiency virus 1 (HIV-1) capsid (PDBid: 3j3q, 2,440,800 atoms). Large [link](http://bioinformatics.org/firstglance/fgij//fg.htm?mol=3j3q) structures from the wwPDB are only available as mmCIF files. We have developed the readcif C++ library that takes advantage of the “stylized” format of the wwPDB's mmCIF files to quickly extract data from mmCIF and CIF files.37 The reader complies with the CIF 1.1 standard for data files and can be easily extended to handle CIF dictionaries. The readcif code is open source and available separately (https://github.com/RBVI/readcif) so non-ChimeraX developers can use it. 5.4 | Source availability We are in the process of migrating the ChimeraX source code to GitHub to improve access for outside developers and encourage community contributions to the code through pull requests. 80 PETTERSEN ET AL. 1469896x, 2021, 1, Downloaded from https://onlinelibrary.wiley.com/doi/10.1002/pro.3943, Wiley Online Library on [15/08/2023]. See the Terms and Conditions (https://onlinelibrary.wiley.com/terms-and-conditions) on Wiley Online Library for rules of use; OA articles are governed by the applicable Creative Commons License 6 | CONCLUSIONS AND FUTURE DIRECTIONS ChimeraX 1.0 combines new features with improvements in performance, visualization, and usability. However, ChimeraX is far from complete and there are several areas that we are working on for future releases. Currently, much of ChimeraX functionality is driven by commands. We will continue to develop equivalent graphical interfaces, enhance our menus, and provide more panels for quick access to features and useful information about structures and imaging data. We will also be adding new analytical tools. For example, segmentation analysis, cryoEM model refinement, and building with VR are on the roadmap, and ISOLDE will be adding support for model building. We are also working on integrating some of the web services supported by UCSF Chimera38 as well as integrating new ones to replace services that have been discontinued. Another area with much potential for development is 3D medical image analysis and handling of DICOM (Digital Imaging and Communications in Medicine) files, including reading and presenting the associated metadata. The improved development environment and the availability of the Toolshed mean that other developers will be enhancing ChimeraX in ways that we have not envisioned. The Toolshed will also make improvements to built-in tools immediately available to users regardless of the timing of the release cycle. We hope to see more packages like ISOLDE that add significant functionality to ChimeraX. Finally, the development of specific features in ChimeraX will be responsive to the needs of users and collaborators, so please give it a try and suggest changes! We are open to new ideas."
+      ]
+    },
+    {
+      "ref_id": "ref-14",
+      "claim": "Molpylot supports headless execution via molpylot-mcp with headless EGL.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "The same rendering pipeline runs headlessly through EGL on a GPU or software rasterizer, allowing the capture_viewport tool to return live 3D images to language-model agents.",
+        "Clients connect either to the server embedded in a running GUI window (over loopback streamable HTTP, acting directly on the scientist’s live visual session) or to the stand-alone molpylot-mcp server (over stdio, SSE or streamable HTTP).",
+        "When a GUI server is active on the same machine, headless server responses include a notice pointing to the live session’s address."
+      ]
+    },
+    {
+      "ref_id": "ref-14",
+      "claim": "Molpylot is noncommercial and does not require a commercial GUI.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "Rigorous biomolecular simulation requires a long chain of physical decisions across fragmented tools. Language-model agents offer to automate this work, yet current agents operate outside the scientist’s environment, generating ad hoc scripts or files that are effortless to launch but laborious to inspect and verify. Here we introduce Molpylot, an interactive modeling platform that unifies structure preparation, molecular dynamics, specialist protocols and replica-aware analysis in a graphical workspace designed to be immediate for the scientist, while exposing that same live session to any language model through 256 typed, tested tools. Operating within this shared workspace, the agent executes routine tasks under built-in safeguards that catch physical inconsistencies, while scientific judgment stays with the scientist. Across 18 systems, including asymmetric membranes, quantum-parameterized metal sites, enhanced sampling and free-energy calculations, we show how agents and built-in checks streamline setup, quality control and trajectory analysis. Molpylot is free for noncommercial use.",
+        "Commercial assistants in modeling suites (Schrödinger’s Maestro Assistant and Bunsen26,27 , Cresset’s Flare AI Client28, and Nanome’s MARA29) aim for broader co-scientific capability, yet each is tied to one platform and to vendor-approved model providers, and none documents physical checks.",
+        "At runtime, the session maintains molecular entries (each bundling atomic coordinates, topology, trajectories, visual representations, force-field parameters, analysis outputs and provenance records) together with named atom selections in thread-safe registries, publishing state updates to the PySide6 graphical interface through a batched event bus.",
+        "The copyright holder for this Motta et al. Molpylot: a shared workspace for human–AI collaboration in molecular simulation Rendering The interactive 3D viewport is built on ModernGL using the OpenGL 3.3 core profile.",
+        "Clients connect either to the server embedded in a running GUI window (over loopback streamable HTTP, acting directly on the scientist’s live visual session) or to the stand-alone molpylot-mcp server (over stdio, SSE or streamable HTTP).",
+        "When a GUI server is active on the same machine, headless server responses include a notice pointing to the live session’s address.",
+        "Molpylot is free for noncommercial use under the PolyForm Strict License 1.0.0, with additional permissions to modify the software for internal use and, for anyone including commercial organizations, to install and run it in order to peer review a scientific work or to verify or reproduce published results.",
+        "Commercial use requires a license from the University of Milano-Bicocca."
+      ]
+    },
+    {
+      "ref_id": "ref-14",
+      "claim": "Molpylot supports biomolecular simulation with OpenMM, RDKit, and Vina.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "Rigorous biomolecular simulation requires a long chain of physical decisions across fragmented tools. Language-model agents offer to automate this work, yet current agents operate outside the scientist’s environment, generating ad hoc scripts or files that are effortless to launch but laborious to inspect and verify. Here we introduce Molpylot, an interactive modeling platform that unifies structure preparation, molecular dynamics, specialist protocols and replica-aware analysis in a graphical workspace designed to be immediate for the scientist, while exposing that same live session to any language model through 256 typed, tested tools. Operating within this shared workspace, the agent executes routine tasks under built-in safeguards that catch physical inconsistencies, while scientific judgment stays with the scientist. Across 18 systems, including asymmetric membranes, quantum-parameterized metal sites, enhanced sampling and free-energy calculations, we show how agents and built-in checks streamline setup, quality control and trajectory analysis. Molpylot is free for noncommercial use.",
+        "Here we introduce Molpylot, a biomolecular modeling platform built around this shared workspace concept (Supplementary Video 1).",
+        "Software architecture and session model Molpylot is written in Python 3.11 around a central stateful session built on NumPy and SciPy55,56 for vectorized coordinate and topology storage, OpenMM 8.6.157 for molecular mechanics and simulation execution, ParmEd58 for reading, editing and writing Amber and GROMACS topologies, and MDAnalysis 2.11.059 for trajectory I/O and analysis.",
+        "Using RDKit66 and the OpenFF toolkit67,68 , ligand bond orders and formal charges are perceived from 3D geometry (bond angles, planarity and mixed-integer linear programming for Kekulé assignment), existing hydrogens, SMILES/SDF/MOL2 inputs or the PDB Chemical Component Dictionary, and protonation and tautomeric states are scored with an electrostatically coupled pKₐ model.",
+        "For structure- and ligand-based design, Molpylot integrates AutoDock Vina 1.2135 with Vina and Vinardo scoring136 and Meeko137 ligand preparation, supporting pH-dependent state enumeration, ensemble receptor docking, core-constrained posing, symmetry-aware RMSD evaluation and MM-GBSA rescoring in OBC2 implicit solvent138."
+      ]
+    },
+    {
+      "ref_id": "ref-14",
+      "claim": "Molpylot uses a built-in workspace renderer without Cycles.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "The copyright holder for this Motta et al. Molpylot: a shared workspace for human–AI collaboration in molecular simulation Rendering The interactive 3D viewport is built on ModernGL using the OpenGL 3.3 core profile.",
+        "Atomic positions and colors reside in GPU textures, while geometric representations (ray-cast sphere impostors, instanced bond cylinders and Catmull–Rom backbone cartoons swept on the GPU) rebuild their vertex buffers only when representations change, so trajectory playback updates only the coordinate texture.",
+        "For publication figures, Blinn–Phong lighting and depth cueing are augmented with screen-space and per-atom ambient occlusion and depth-buffer silhouettes.",
+        "The same rendering pipeline runs headlessly through EGL on a GPU or software rasterizer, allowing the capture_viewport tool to return live 3D images to language-model agents."
+      ]
+    },
+    {
+      "ref_id": "ref-14",
+      "claim": "Molpylot has an official MCP server (molpylot-mcp) with 256 typed tools.",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "Rigorous biomolecular simulation requires a long chain of physical decisions across fragmented tools. Language-model agents offer to automate this work, yet current agents operate outside the scientist’s environment, generating ad hoc scripts or files that are effortless to launch but laborious to inspect and verify. Here we introduce Molpylot, an interactive modeling platform that unifies structure preparation, molecular dynamics, specialist protocols and replica-aware analysis in a graphical workspace designed to be immediate for the scientist, while exposing that same live session to any language model through 256 typed, tested tools. Operating within this shared workspace, the agent executes routine tasks under built-in safeguards that catch physical inconsistencies, while scientific judgment stays with the scientist. Across 18 systems, including asymmetric membranes, quantum-parameterized metal sites, enhanced sampling and free-energy calculations, we show how agents and built-in checks streamline setup, quality control and trajectory analysis. Molpylot is free for noncommercial use.",
+        "Agents and scientists share a workspace Molpylot is organized around a single stateful session (holding entries, trajectories, selections, 3D views, analysis results and history) operated through a unified catalog of 256 typed tools across 32 functional areas, exposed identically to the graphical interface, the built-in Python console and any MCP client through an embedded or stand-alone server30 (Fig. 1a; Supplementary Table 1).",
+        "MCP server, tool layer and clients Molpylot exposes 256 shared catalog tools across 32 functional areas, plus four MCP-specific discovery and job-management tools (find_tools, get_job, list_jobs and cancel_job), through a server built on the MCP Python SDK 2.3.0 (Supplementary Table 1 and Supplementary Data 1).",
+        "Clients connect either to the server embedded in a running GUI window (over loopback streamable HTTP, acting directly on the scientist’s live visual session) or to the stand-alone molpylot-mcp server (over stdio, SSE or streamable HTTP)."
+      ]
+    },
+    {
+      "ref_id": "ref-14",
+      "claim": "Molpylot is licensed under PolyForm Strict 1.0.0 (noncommercial).",
+      "verdict": "SUPPORTED",
+      "evidence": [
+        "Molpylot is free for noncommercial use under the PolyForm Strict License 1.0.0, with additional permissions to modify the software for internal use and, for anyone including commercial organizations, to install and run it in order to peer review a scientific work or to verify or reproduce published results.",
+        "Commercial use requires a license from the University of Milano-Bicocca."
+      ]
+    },
+    {
+      "ref_id": "ref-18",
       "claim": "NumPy",
       "verdict": "SUPPORTED",
       "evidence": [
@@ -61,33 +211,25 @@
     },
     {
       "ref_id": "ref-19",
-      "claim": "SciPy",
-      "verdict": "SUPPORTED",
-      "evidence": [
-        "39A list of members and affiliations appears at the end of the paper. *e-mail: scipy.articles@gmail.com SciPy is a library of numerical routines for the Python programming language that provides fundamental building blocks for modeling and solving scientific problems.",
-        "Ribeiro 36, Fabian Pedregosa37, Paul van Mulbregt 38 and SciPy 1.0 Contributors39 SciPy is an open-source scientific computing library for the Python programming language."
-      ]
-    },
-    {
-      "ref_id": "ref-19",
       "claim": "scipy.spatial.cKDTree",
       "verdict": "SUPPORTED",
       "evidence": [
+        "Algorithms include connected components, shortest path, minimum spanning tree and more. spatial This subpackage provides spatial data structures and algorithms, including the k-d tree, Delaunay triangulation, convex hulls and Voronoi diagrams. scipy.spatial.distance provides a large collection of distance functions, along with functions for computing the distance between all pairs of vectors in a given collection of points or between all pairs from two collections of points. special The name comes from the class of functions traditionally known as special functions, but over time, the subpackage has grown to include functions beyond the classical special functions.",
         "The scipy.spatial.ckdtree module, which implements a space-partitioning data structure that organizes points in k-dimensional space, was rewritten in C++ with templated classes.",
+        "Support was added for periodic boundary conditions, which are often used in simulations of physical processes.",
         "For example, in Fig. 3 we illustrate the improvement of scipy.spatial. cKDTree.query over roughly nine years of project history.",
         "At the codebase level, the binned_statistic functionality is one such cross-project contribution: it was initially developed in cKDTree introduced cKDTree fully cythonized cKDTree rewritten in C++ SciPy 1.0 released Execution time (s) 1.0 0.1 0.01 0.001 Commit date 2009 2010 2011 2012 2013 2014 2018 m = 16 m = 8 m = 3 2015 2016 2017 Fig. 3 | Results of the scipy.spatial.cKDTree.query benchmark from the introduction of cKDTree to the release of SciPy 1.0."
       ]
     },
     {
-      "ref_id": "ref-19",
-      "claim": "scipy.spatial.cKDTree performs neighbor search.",
+      "ref_id": "ref-21",
+      "claim": "Marching Cubes algorithm",
       "verdict": "SUPPORTED",
       "evidence": [
-        "The scipy.spatial.ckdtree module, which implements a space-partitioning data structure that organizes points in k-dimensional space, was rewritten in C++ with templated classes.",
-        "In 2013, the time complexity of the k-nearest-neighbor search from cKDTree.query was approximately loglinear68, consistent with its formal description69.",
-        "For example, in Fig. 3 we illustrate the improvement of scipy.spatial. cKDTree.query over roughly nine years of project history.",
-        "At the codebase level, the binned_statistic functionality is one such cross-project contribution: it was initially developed in cKDTree introduced cKDTree fully cythonized cKDTree rewritten in C++ SciPy 1.0 released Execution time (s) 1.0 0.1 0.01 0.001 Commit date 2009 2010 2011 2012 2013 2014 2018 m = 16 m = 8 m = 3 2015 2016 2017 Fig. 3 | Results of the scipy.spatial.cKDTree.query benchmark from the introduction of cKDTree to the release of SciPy 1.0.",
-        "The benchmark generates a k-d tree from uniformly distributed points in an m-dimensional unit hypercube, then finds the nearest (Euclidean) neighbor in the tree for each of 1,000 query points."
+        "We present a new algorithm, called marching cubes, that creates triangle models of constant density surfaces from 3D medical data. Using a divide-and-conquer approach to generate inter-slice connectivity, we create a case table that defines triangle topology. The algorithm processes the 3D medical data in scan-line order and calculates triangle vertices using linear interpolation. We find the gradient of the original data, normalize it, and use it as a basis for shading the models. The detail in images produced from the generated surface models is the result of maintaining the inter-slice connectivity, surface data, and gradient information present in the original 3D data. Results from computed tomography (CT), magnetic resonance (MR), and single-photon emission computed tomography (SPECT) illustrate the quality and functionality of marching cubes. We also discuss improvements that decrease processing time and add solid modeling capabilities. CR Categories: 3.3, 3.5 Additional Keywords: computer graphics, medical imaging, surface reconstruction 1. INTRODUCTION. Three-dimensional surfaces of the anatomy offer a valuable medical tool. Images of these surfaces, constructed from multiple 2D slices of computed tomography (CT), magnetic resonance (MR), and single-photon emission computed tomography (SPECT), help physicians to understand the complex anatomy present in the slices. Interpretation of 2D medical images requires special training, and although radiologists have these skills, they must often communicate their interpretations to the referring physicians, who sometimes have difficulty visualizing the 3D anatomy. Researchers have reported the application of 3D medical images in a variety of areas. The visualization of complex Permission to copy without fee all or part of this material is granted provided that the copies are not made or distributed for direct commercial advantage, the ACM copyright notice and the title of the publication and its date appear, and notice is given that copying ks by permission of the Association for Computing Machinery. To copy otherwise, or to republish, requires a fee and/or specific permission. ¢~ 1987 ACM-0-89791-227-6/87/007/0163 $00.75 acetabular fractures [6], craniofacial abnormalities [17,18], and intracranial structure [13] illustrate 3D's potential for the study of complex bone structures. Applications in radiation therapy [27,11] and surgical planning [4,5,31] show interactive 3D techniques combined with 3D surface images. Cardiac applications include artery visualization [2,16] and nongraphic modeling applications to calculate surface area and volume [21]. Existing 3D algorithms lack detail and sometimes introduce artifacts. We present a new, high-resolution 3D surface construction algorithm that produces .models with unprecedented detail. This new algorithm, called marching cubes, creates a polygonal representation of constant density surfaces from a 3D array of data. The resulting model can be displayed with conventional graphics-rendering algorithms implemented in software or hardware. After describing the information flow for 3D medical applications, we describe related work and discuss the drawbacks of that work. Then we describe the algorithm as well as efficiency and functional enhancements, followed by case studies using three different medical imaging techniques to illustrate the new algorithm's capabilities.",
+        "4. MARCHING CUBES ALGORITHM.",
+        "Marching cubes uses a divide-and-conquer approach to locate the surface in a logical cube created from eight pixels; four each from two adjacent slices (Figure 2).",
+        "Marching cubes, a new algorithm for 3D surface construction, complements 2D CT, MR, and SPECT data by giving physicians 3D views of the anatomy."
       ]
     }
   ],
@@ -96,156 +238,130 @@
       "ref_id": "ref-1",
       "title": "The atomic simulation environment—a Python library for working with atoms",
       "status": "CORRECT",
-      "matched_source": "crossref",
+      "matched_source": "openalex",
       "crossref_doi": "10.1088/1361-648x/aa680e",
-      "openalex_id": null,
+      "openalex_id": "W2601081289",
       "arxiv_id": null,
       "source_urls": [
-        "https://doi.org/10.1088/1361-648x/aa680e"
+        "https://openalex.org/W2601081289"
       ],
+      "fulltext_source": "openalex",
+      "fulltext_url": "https://openalex.org/W2601081289",
       "discrepancies": [],
       "claim_checks": {
-        "total": 6,
-        "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 6
+        "total": 1,
+        "supported": 1,
+        "inconclusive": 0,
+        "no_fulltext": 0
       }
     },
     {
       "ref_id": "ref-2",
       "title": "Python Materials Genomics (pymatgen): A robust, open-source python library for materials analysis",
       "status": "CORRECT",
-      "matched_source": "crossref",
+      "matched_source": "openalex",
       "crossref_doi": "10.1016/j.commatsci.2012.10.028",
-      "openalex_id": null,
+      "openalex_id": "W2015197254",
       "arxiv_id": null,
       "source_urls": [
-        "https://doi.org/10.1016/j.commatsci.2012.10.028"
+        "https://openalex.org/W2015197254"
       ],
+      "fulltext_source": "openalex",
+      "fulltext_url": "https://openalex.org/W2015197254",
       "discrepancies": [],
       "claim_checks": {
-        "total": 6,
-        "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 6
+        "total": 1,
+        "supported": 1,
+        "inconclusive": 0,
+        "no_fulltext": 0
       }
     },
     {
       "ref_id": "ref-3",
       "title": "VESTA 3 for three-dimensional visualization of crystal, volumetric and morphology data",
       "status": "CORRECT",
-      "matched_source": "crossref",
+      "matched_source": "openalex",
       "crossref_doi": "10.1107/s0021889811038970",
-      "openalex_id": null,
+      "openalex_id": "W2028056984",
       "arxiv_id": null,
       "source_urls": [
-        "https://doi.org/10.1107/s0021889811038970"
+        "https://openalex.org/W2028056984"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
-        "total": 12,
+        "total": 10,
         "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 12
+        "inconclusive": 0,
+        "no_fulltext": 10
       }
     },
     {
       "ref_id": "ref-4",
       "title": "Visualization and analysis of atomistic simulation data with OVITO–the Open Visualization Tool",
       "status": "CORRECT",
-      "matched_source": "crossref",
+      "matched_source": "openalex",
       "crossref_doi": "10.1088/0965-0393/18/1/015012",
-      "openalex_id": null,
+      "openalex_id": "W2047968138",
       "arxiv_id": null,
       "source_urls": [
-        "https://doi.org/10.1088/0965-0393/18/1/015012"
+        "https://openalex.org/W2047968138"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
-        "total": 12,
+        "total": 10,
         "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 12
+        "inconclusive": 0,
+        "no_fulltext": 10
       }
     },
     {
       "ref_id": "ref-5",
-      "title": "Avogadro: an advanced semantic chemical editor, visualization, and analysis platform",
+      "title": "VMD: Visual molecular dynamics",
       "status": "CORRECT",
-      "matched_source": "crossref",
-      "crossref_doi": "10.1186/1758-2946-4-17",
-      "openalex_id": null,
+      "matched_source": "openalex",
+      "crossref_doi": "10.1016/0263-7855(96)00018-5",
+      "openalex_id": "W2029667189",
       "arxiv_id": null,
       "source_urls": [
-        "https://doi.org/10.1186/1758-2946-4-17"
+        "https://openalex.org/W2029667189"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
-        "total": 3,
-        "supported": 3,
-        "unsupported": 0,
-        "no_fulltext": 0
+        "total": 9,
+        "supported": 0,
+        "inconclusive": 0,
+        "no_fulltext": 9
       }
     },
     {
       "ref_id": "ref-6",
-      "title": "VMD: Visual molecular dynamics",
+      "title": "UCSF ChimeraX: Structure visualization for researchers, educators, and developers",
       "status": "CORRECT",
-      "matched_source": "crossref",
-      "crossref_doi": "10.1016/0263-7855(96)00018-5",
-      "openalex_id": null,
+      "matched_source": "openalex",
+      "crossref_doi": "10.1002/pro.3943",
+      "openalex_id": "W3083406432",
       "arxiv_id": null,
       "source_urls": [
-        "https://doi.org/10.1016/0263-7855(96)00018-5"
+        "https://openalex.org/W3083406432"
       ],
+      "fulltext_source": "openalex",
+      "fulltext_url": "https://openalex.org/W3083406432",
       "discrepancies": [],
       "claim_checks": {
-        "total": 12,
-        "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 12
+        "total": 8,
+        "supported": 3,
+        "inconclusive": 5,
+        "no_fulltext": 0
       }
     },
     {
       "ref_id": "ref-7",
-      "title": "UCSF ChimeraX: Structure visualization for researchers, educators, and developers",
-      "status": "CORRECT",
-      "matched_source": "crossref",
-      "crossref_doi": "10.1002/pro.3943",
-      "openalex_id": null,
-      "arxiv_id": null,
-      "source_urls": [
-        "https://doi.org/10.1002/pro.3943"
-      ],
-      "discrepancies": [],
-      "claim_checks": {
-        "total": 13,
-        "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 13
-      }
-    },
-    {
-      "ref_id": "ref-8",
-      "title": "Jmol – a paradigm shift in crystallographic visualization",
-      "status": "CORRECT",
-      "matched_source": "crossref",
-      "crossref_doi": "10.1107/s0021889810030256",
-      "openalex_id": null,
-      "arxiv_id": null,
-      "source_urls": [
-        "https://doi.org/10.1107/s0021889810030256"
-      ],
-      "discrepancies": [],
-      "claim_checks": {
-        "total": 3,
-        "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 3
-      }
-    },
-    {
-      "ref_id": "ref-9",
       "title": "The PyMOL Molecular Graphics System",
       "status": "CORRECT",
       "matched_source": "web_search",
@@ -255,16 +371,18 @@
       "source_urls": [
         "https://pymol.org/"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
-        "total": 3,
+        "total": 10,
         "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 3
+        "inconclusive": 0,
+        "no_fulltext": 10
       }
     },
     {
-      "ref_id": "ref-10",
+      "ref_id": "ref-8",
       "title": "Blender - a 3D modelling and rendering package",
       "status": "CORRECT",
       "matched_source": "web_search",
@@ -272,19 +390,21 @@
       "openalex_id": null,
       "arxiv_id": null,
       "source_urls": [
-        "https://www.blender.org"
+        "https://www.blender.org/"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
-        "total": 2,
+        "total": 1,
         "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 2
+        "inconclusive": 0,
+        "no_fulltext": 1
       }
     },
     {
-      "ref_id": "ref-11",
-      "title": "BradyAJohnston/MolecularNodes: v520.3.0",
+      "ref_id": "ref-9",
+      "title": "BradyAJohnston/MolecularNodes (v520.3.0)",
       "status": "CORRECT",
       "matched_source": "web_search",
       "crossref_doi": null,
@@ -293,16 +413,18 @@
       "source_urls": [
         "https://doi.org/10.5281/zenodo.6540846"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
-        "total": 11,
+        "total": 7,
         "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 11
+        "inconclusive": 0,
+        "no_fulltext": 7
       }
     },
     {
-      "ref_id": "ref-12",
+      "ref_id": "ref-10",
       "title": "Beautiful Atoms (batoms)",
       "status": "CORRECT",
       "matched_source": "web_search",
@@ -312,35 +434,18 @@
       "source_urls": [
         "https://github.com/beautiful-atoms/beautiful-atoms"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
-        "total": 12,
+        "total": 9,
         "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 12
+        "inconclusive": 0,
+        "no_fulltext": 9
       }
     },
     {
-      "ref_id": "ref-13",
-      "title": "Array programming with NumPy",
-      "status": "CORRECT",
-      "matched_source": "crossref",
-      "crossref_doi": "10.1038/s41586-020-2649-2",
-      "openalex_id": null,
-      "arxiv_id": null,
-      "source_urls": [
-        "https://doi.org/10.1038/s41586-020-2649-2"
-      ],
-      "discrepancies": [],
-      "claim_checks": {
-        "total": 1,
-        "supported": 1,
-        "unsupported": 0,
-        "no_fulltext": 0
-      }
-    },
-    {
-      "ref_id": "ref-14",
+      "ref_id": "ref-11",
       "title": "Model Context Protocol Specification",
       "status": "CORRECT",
       "matched_source": "web_search",
@@ -350,16 +455,18 @@
       "source_urls": [
         "https://modelcontextprotocol.io"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
         "total": 2,
-        "supported": 2,
-        "unsupported": 0,
-        "no_fulltext": 0
+        "supported": 0,
+        "inconclusive": 0,
+        "no_fulltext": 2
       }
     },
     {
-      "ref_id": "ref-15",
+      "ref_id": "ref-12",
       "title": "ovito-mcp: Model Context Protocol Server for OVITO Pro",
       "status": "CORRECT",
       "matched_source": "web_search",
@@ -369,259 +476,287 @@
       "source_urls": [
         "https://pypi.org/project/ovito-mcp/"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
-        "total": 3,
-        "supported": 3,
-        "unsupported": 0,
-        "no_fulltext": 0
+        "total": 5,
+        "supported": 0,
+        "inconclusive": 0,
+        "no_fulltext": 5
       }
     },
     {
-      "ref_id": "ref-16",
-      "title": "GPU-Based Ray-Casting of Quadratic Surfaces",
+      "ref_id": "ref-13",
+      "title": "ovito-mcp: Headless Community MCP Server for OVITO",
       "status": "CORRECT",
       "matched_source": "web_search",
       "crossref_doi": null,
       "openalex_id": null,
       "arxiv_id": null,
       "source_urls": [
-        "https://doi.org/10.2312/spbg/spbg06/059-065"
+        "https://github.com/wjgoarxiv/ovito-mcp"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
-        "total": 0,
+        "total": 3,
         "supported": 0,
-        "unsupported": 0,
+        "inconclusive": 0,
+        "no_fulltext": 3
+      }
+    },
+    {
+      "ref_id": "ref-14",
+      "title": "Molpylot: a shared workspace for human–AI collaboration in molecular simulation",
+      "status": "CORRECT",
+      "matched_source": "openalex",
+      "crossref_doi": "10.64898/2026.11.24.768932",
+      "openalex_id": "W7239862476",
+      "arxiv_id": null,
+      "source_urls": [
+        "https://openalex.org/W7239862476"
+      ],
+      "fulltext_source": "openalex",
+      "fulltext_url": "https://openalex.org/W7239862476",
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 12,
+        "supported": 12,
+        "inconclusive": 0,
         "no_fulltext": 0
+      }
+    },
+    {
+      "ref_id": "ref-15",
+      "title": "chimerax-mcp: Model Context Protocol Server for UCSF ChimeraX",
+      "status": "CORRECT",
+      "matched_source": "web_search",
+      "crossref_doi": null,
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://github.com/mahynotch/chimerax-mcp"
+      ],
+      "fulltext_source": null,
+      "fulltext_url": null,
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 6,
+        "supported": 0,
+        "inconclusive": 0,
+        "no_fulltext": 6
+      }
+    },
+    {
+      "ref_id": "ref-16",
+      "title": "agentic-pymol: Model Context Protocol Integration for PyMOL",
+      "status": "CORRECT",
+      "matched_source": "web_search",
+      "crossref_doi": null,
+      "openalex_id": null,
+      "arxiv_id": null,
+      "source_urls": [
+        "https://github.com/Arcadia-Science/agentic-pymol"
+      ],
+      "fulltext_source": null,
+      "fulltext_url": null,
+      "discrepancies": [],
+      "claim_checks": {
+        "total": 5,
+        "supported": 0,
+        "inconclusive": 0,
+        "no_fulltext": 5
       }
     },
     {
       "ref_id": "ref-17",
-      "title": "2D Polyhedral Bounds of a Clipped, Perspective-Projected 3D Sphere",
+      "title": "vmd-mcp: Headless Model Context Protocol Server for VMD",
       "status": "CORRECT",
-      "matched_source": "openalex",
+      "matched_source": "web_search",
       "crossref_doi": null,
-      "openalex_id": "W2184973144",
+      "openalex_id": null,
       "arxiv_id": null,
       "source_urls": [
-        "https://openalex.org/W2184973144"
+        "https://github.com/Alierkn/vmd-mcp"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
-        "total": 0,
+        "total": 5,
         "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 0
+        "inconclusive": 0,
+        "no_fulltext": 5
       }
     },
     {
       "ref_id": "ref-18",
-      "title": "Ambient Occlusion and Edge Cueing for Enhancing Real Time Molecular Visualization",
+      "title": "Array programming with NumPy",
       "status": "CORRECT",
-      "matched_source": "crossref",
-      "crossref_doi": "10.1109/tvcg.2006.115",
-      "openalex_id": null,
+      "matched_source": "openalex",
+      "crossref_doi": "10.1038/s41586-020-2649-2",
+      "openalex_id": "W3035965352",
       "arxiv_id": null,
       "source_urls": [
-        "https://doi.org/10.1109/tvcg.2006.115"
+        "https://openalex.org/W3035965352"
       ],
+      "fulltext_source": "pmc",
+      "fulltext_url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC7759461/",
       "discrepancies": [],
       "claim_checks": {
         "total": 1,
-        "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 1
+        "supported": 1,
+        "inconclusive": 0,
+        "no_fulltext": 0
       }
     },
     {
       "ref_id": "ref-19",
       "title": "SciPy 1.0: fundamental algorithms for scientific computing in Python",
       "status": "CORRECT",
-      "matched_source": "crossref",
+      "matched_source": "openalex",
       "crossref_doi": "10.1038/s41592-019-0686-2",
-      "openalex_id": null,
+      "openalex_id": "W3003257820",
       "arxiv_id": null,
       "source_urls": [
-        "https://doi.org/10.1038/s41592-019-0686-2"
+        "https://openalex.org/W3003257820"
       ],
+      "fulltext_source": "pmc",
+      "fulltext_url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC7056644/",
       "discrepancies": [],
       "claim_checks": {
-        "total": 3,
-        "supported": 3,
-        "unsupported": 0,
+        "total": 1,
+        "supported": 1,
+        "inconclusive": 0,
         "no_fulltext": 0
       }
     },
     {
       "ref_id": "ref-20",
-      "title": "Marching cubes: A high resolution 3D surface construction algorithm",
+      "title": "Covalent radii revisited",
       "status": "CORRECT",
-      "matched_source": "crossref",
-      "crossref_doi": "10.1145/37401.37422",
-      "openalex_id": null,
+      "matched_source": "openalex",
+      "crossref_doi": "10.1039/b801115j",
+      "openalex_id": "W2121237359",
       "arxiv_id": null,
       "source_urls": [
-        "https://doi.org/10.1145/37401.37422"
+        "https://openalex.org/W2121237359"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
         "total": 1,
         "supported": 0,
-        "unsupported": 0,
+        "inconclusive": 0,
         "no_fulltext": 1
       }
     },
     {
       "ref_id": "ref-21",
-      "title": "Efficient iterative schemes for ab initio total-energy calculations using a plane-wave basis set",
+      "title": "Marching cubes: A high resolution 3D surface construction algorithm",
       "status": "CORRECT",
-      "matched_source": "crossref",
-      "crossref_doi": "10.1103/physrevb.54.11169",
-      "openalex_id": null,
+      "matched_source": "openalex",
+      "crossref_doi": "10.1145/37401.37422",
+      "openalex_id": "W2229412420",
       "arxiv_id": null,
       "source_urls": [
-        "https://doi.org/10.1103/physrevb.54.11169"
+        "https://openalex.org/W2229412420"
       ],
+      "fulltext_source": "openalex",
+      "fulltext_url": "https://openalex.org/W2229412420",
       "discrepancies": [],
       "claim_checks": {
-        "total": 3,
-        "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 3
+        "total": 1,
+        "supported": 1,
+        "inconclusive": 0,
+        "no_fulltext": 0
       }
     },
     {
       "ref_id": "ref-22",
-      "title": "Unveiling the Local Strain-Induced Structural Degradation Mechanisms in Li Excess Manganese Cathodes",
+      "title": "Efficient iterative schemes for ab initio total-energy calculations using a plane-wave basis set",
       "status": "CORRECT",
-      "matched_source": "crossref",
-      "crossref_doi": "10.1021/acs.chemmater.4c01879",
-      "openalex_id": null,
+      "matched_source": "openalex",
+      "crossref_doi": "10.1103/physrevb.54.11169",
+      "openalex_id": "W2083222334",
       "arxiv_id": null,
       "source_urls": [
-        "https://doi.org/10.1021/acs.chemmater.4c01879"
+        "https://openalex.org/W2083222334"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
         "total": 1,
         "supported": 0,
-        "unsupported": 0,
+        "inconclusive": 0,
         "no_fulltext": 1
       }
     },
     {
       "ref_id": "ref-23",
-      "title": "Covalent radii revisited",
+      "title": "Unveiling the Local Strain-Induced Structural Degradation Mechanisms in Li Excess Manganese Cathodes",
       "status": "CORRECT",
-      "matched_source": "crossref",
-      "crossref_doi": "10.1039/b801115j",
-      "openalex_id": null,
+      "matched_source": "openalex",
+      "crossref_doi": "10.1021/acs.chemmater.4c01879",
+      "openalex_id": "W4404228132",
       "arxiv_id": null,
       "source_urls": [
-        "https://doi.org/10.1039/b801115j"
+        "https://openalex.org/W4404228132"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
         "total": 1,
         "supported": 0,
-        "unsupported": 0,
+        "inconclusive": 0,
         "no_fulltext": 1
       }
     },
     {
       "ref_id": "ref-24",
-      "title": "van der Waals Volumes and Radii",
+      "title": "Unveiling the critical role of strain-induced local structure changes in Co–N4 single-atom catalysts for enhanced oxygen reduction and evolution reactions",
       "status": "CORRECT",
-      "matched_source": "crossref",
-      "crossref_doi": "10.1021/j100785a001",
-      "openalex_id": null,
+      "matched_source": "openalex",
+      "crossref_doi": "10.1039/d5nr04959h",
+      "openalex_id": "W7138084517",
       "arxiv_id": null,
       "source_urls": [
-        "https://doi.org/10.1021/j100785a001"
+        "https://openalex.org/W7138084517"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
         "total": 1,
         "supported": 0,
-        "unsupported": 0,
+        "inconclusive": 0,
         "no_fulltext": 1
       }
     },
     {
       "ref_id": "ref-25",
-      "title": "Consistent van der Waals Radii for the Whole Main Group",
-      "status": "CORRECT",
-      "matched_source": "crossref",
-      "crossref_doi": "10.1021/jp8111556",
-      "openalex_id": null,
-      "arxiv_id": null,
-      "source_urls": [
-        "https://doi.org/10.1021/jp8111556"
-      ],
-      "discrepancies": [],
-      "claim_checks": {
-        "total": 1,
-        "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 1
-      }
-    },
-    {
-      "ref_id": "ref-26",
-      "title": "A cartography of the van der Waals territories",
-      "status": "CORRECT",
-      "matched_source": "crossref",
-      "crossref_doi": "10.1039/c3dt50599e",
-      "openalex_id": null,
-      "arxiv_id": null,
-      "source_urls": [
-        "https://doi.org/10.1039/c3dt50599e"
-      ],
-      "discrepancies": [],
-      "claim_checks": {
-        "total": 1,
-        "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 1
-      }
-    },
-    {
-      "ref_id": "ref-27",
-      "title": "Unveiling the critical role of strain-induced local structure changes in Co–N4 single-atom catalysts for enhanced oxygen reduction and evolution reactions",
-      "status": "CORRECT",
-      "matched_source": "crossref",
-      "crossref_doi": "10.1039/d5nr04959h",
-      "openalex_id": null,
-      "arxiv_id": null,
-      "source_urls": [
-        "https://doi.org/10.1039/d5nr04959h"
-      ],
-      "discrepancies": [],
-      "claim_checks": {
-        "total": 1,
-        "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 1
-      }
-    },
-    {
-      "ref_id": "ref-28",
       "title": "Unveiling the atomic scale synthesis dynamics of lithium thiophosphate electrolytes via machine learning interatomic potentials",
       "status": "CORRECT",
-      "matched_source": "crossref",
+      "matched_source": "openalex",
       "crossref_doi": "10.1016/j.cej.2026.183130",
-      "openalex_id": null,
+      "openalex_id": "W7222144489",
       "arxiv_id": null,
       "source_urls": [
-        "https://doi.org/10.1016/j.cej.2026.183130"
+        "https://openalex.org/W7222144489"
       ],
+      "fulltext_source": null,
+      "fulltext_url": null,
       "discrepancies": [],
       "claim_checks": {
-        "total": 2,
+        "total": 1,
         "supported": 0,
-        "unsupported": 0,
-        "no_fulltext": 2
+        "inconclusive": 0,
+        "no_fulltext": 1
       }
     }
   ]
