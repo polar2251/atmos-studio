@@ -519,11 +519,6 @@ class TestVolumetricParsersAndParity(unittest.TestCase):
 
 
 class TestConvertSchemaCliAndAddonParity(unittest.TestCase):
-    def test_addon_duals_byte_identical_and_cube_registration(self) -> None:
-        pkg_init = REPO_ROOT / "atmos_studio" / "addon" / "atmos_studio" / "__init__.py"
-        self.assertTrue(pkg_init.is_file())
-        self.assertIn(".cube", pkg_init.read_text(encoding="utf-8"))
-
     def test_convert_repeat_crop_z_and_attach_isosurface(self) -> None:
         from atmos_studio.convert import (
             attach_volumetric_isosurface_to_payload,
@@ -583,7 +578,6 @@ class TestConvertSchemaCliAndAddonParity(unittest.TestCase):
     def test_cli_inspect_render_validation_and_packaging(self) -> None:
         from atmos_studio.cli import (
             _collect_bundled_example_entries,
-            _stage_addon_bundle,
             _standalone_add_data_entries,
             build_parser,
             cmd_inspect,
@@ -658,9 +652,6 @@ class TestConvertSchemaCliAndAddonParity(unittest.TestCase):
                 self.assertIn("isosurfaces", captured_struct)
                 self.assertGreater(len(captured_struct["isosurfaces"]), 0)
 
-            stage_dir = td / "stage"
-            _stage_addon_bundle(stage_dir)
-            self.assertTrue((stage_dir / "isosurface.py").is_file())
             add_data = _standalone_add_data_entries(REPO_ROOT / "atmos_studio", REPO_ROOT)
             self.assertTrue(any("isosurface.py" in entry for entry in add_data), msg=str(add_data))
             ex_entries = _collect_bundled_example_entries(REPO_ROOT / "examples")

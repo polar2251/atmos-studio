@@ -263,8 +263,10 @@ class TestTopology(unittest.TestCase):
         self.assertEqual(r.pair_range("Mn", "O"), (0.0, 2.2))
         self.assertEqual(r.pair_range("O", "Fe"), (1.5, 2.3))
         self.assertEqual(BondRules.from_dict(r.to_dict()), r)
-        self.assertFalse(BondRules().is_unified)
-        self.assertTrue(BondRules(pair_cutoffs={"Mn-O": 2.2}).is_unified)
+        self.assertEqual(BondRules().preset, "unified")
+        self.assertTrue(BondRules().is_unified)
+        self.assertFalse(BondRules(preset="legacy_v1").is_unified)
+        self.assertTrue(BondRules(preset="legacy_v1", pair_cutoffs={"Mn-O": 2.2}).is_unified)
         with self.assertRaises(ValueError):
             BondRules(preset="vesta")
         with self.assertRaises(ValueError):
@@ -273,22 +275,23 @@ class TestTopology(unittest.TestCase):
             BondRules(pair_cutoffs={"MnO": 2.2})
 
     def test_legacy_v1_parity(self) -> None:
+        legacy_rules = BondRules(preset="legacy_v1")
         for neutral in (_mn_with_long_apical_o(), _mn_oxide_with_scalars()):
             legacy = compute_coordination_numbers(neutral)
-            explicit = compute_coordination_numbers(neutral, bond_rules=BondRules(preset="legacy_v1"))
+            explicit = compute_coordination_numbers(neutral, bond_rules=legacy_rules)
             self.assertEqual(legacy["cn"], explicit["cn"])
             self.assertEqual(
                 query_atoms(neutral, "elem=Mn & cn<6"),
-                query_atoms(neutral, "elem=Mn & cn<6", bond_rules=BondRules()),
+                query_atoms(neutral, "elem=Mn & cn<6", bond_rules=legacy_rules),
             )
             cfg = {"mode": "auto", "enabled": True, "covalent_tolerance": 1.2}
             bi0, bj0 = _find_bonds(neutral["symbols"], neutral["positions"], cfg)
-            bi1, bj1 = _find_bonds(neutral["symbols"], neutral["positions"], cfg, bond_rules=BondRules())
+            bi1, bj1 = _find_bonds(neutral["symbols"], neutral["positions"], cfg, bond_rules=legacy_rules)
             self.assertEqual(bi0.tolist(), bi1.tolist())
             self.assertEqual(bj0.tolist(), bj1.tolist())
             p0 = find_coordination_polyhedra(neutral["symbols"], neutral["positions"], cell_vecs=neutral["cell"])
             p1 = find_coordination_polyhedra(
-                neutral["symbols"], neutral["positions"], cell_vecs=neutral["cell"], bond_rules=BondRules()
+                neutral["symbols"], neutral["positions"], cell_vecs=neutral["cell"], bond_rules=legacy_rules
             )
             self.assertEqual([len(p["vertices"]) for p in p0], [len(p["vertices"]) for p in p1])
 
@@ -323,6 +326,89 @@ class TestTopology(unittest.TestCase):
         window = BondRules(pair_cutoffs={"Mn-O": (2.0, 2.5)})
         self.assertEqual(compute_coordination_numbers(neutral, bond_rules=window)["cn"][0], 1)
         self.assertEqual(_mn_o_bond_count(*_find_bonds(syms, neutral["positions"], cfg, bond_rules=window), syms), 1)
+
+    def test_default_unified_parity_across_cn_auto_bonds_polyhedra_and_project(self) -> None:
+        from atmos_studio.convert import atoms_to_neutral_dict, read_structure
+        from atmos_studio.core.document import Document
+        from atmos_studio.core.project import build_project_dict, evaluate_project, save_project
+
+        default_rules = BondRules()
+        self.assertTrue(default_rules.is_unified)
+        self.assertFalse(default_rules.is_customized)
+        self.assertTrue(BondRules(preset="chemical_v2").is_customized)
+        self.assertTrue(BondRules(tolerance=1.35).is_customized)
+        self.assertTrue(BondRules(max_cutoff=2.6).is_customized)
+        self.assertTrue(BondRules(pair_cutoffs={"Mn-O": 2.2}).is_customized)
+        # Legacy preset ignores leftover tolerance / max_cutoff (is_customized always implies is_unified)
+        legacy_leftover = BondRules(preset="legacy_v1", tolerance=1.35, max_cutoff=3.5)
+        self.assertFalse(legacy_leftover.is_unified)
+        self.assertFalse(legacy_leftover.is_customized)
+        self.assertTrue(BondRules(preset="legacy_v1", pair_cutoffs={"Mn-O": 2.2}).is_customized)
+        # Mn-O at 2.60 A must NOT be counted under legacy_v1 with leftover tolerance=1.35
+        mn_far = _mn_with_long_apical_o()
+        mn_far["positions"][6] = [6.0, 6.0, 6.0 - 2.60]
+        legacy_plain = BondRules(preset="legacy_v1")
+        self.assertEqual(
+            compute_coordination_numbers(mn_far, bond_rules=legacy_leftover)["cn"],
+            compute_coordination_numbers(mn_far, bond_rules=legacy_plain)["cn"],
+        )
+        bi_lp, bj_lp = _find_bonds(mn_far["symbols"], mn_far["positions"], {"mode": "auto", "enabled": True}, bond_rules=legacy_plain)
+        bi_ll, bj_ll = _find_bonds(mn_far["symbols"], mn_far["positions"], {"mode": "auto", "enabled": True}, bond_rules=legacy_leftover)
+        self.assertEqual(bi_lp.tolist(), bi_ll.tolist())
+        self.assertEqual(bj_lp.tolist(), bj_ll.tolist())
+
+        # 1. Oxide CN parity (BaTiO3 Ti=6): raw CIF == default BondRules == GUI Document == saved .atmos.json
+        batio3_path = Path(__file__).resolve().parents[1] / "examples" / "04_perovskite_BaTiO3_2x2x2.cif"
+        neutral = atoms_to_neutral_dict(read_structure(batio3_path))
+        ti_indices = [i for i, s in enumerate(neutral["symbols"]) if s == "Ti"]
+        self.assertTrue(ti_indices)
+        cn_raw = compute_coordination_numbers(neutral)["cn"]
+        cn_default = compute_coordination_numbers(neutral, bond_rules=default_rules)["cn"]
+        cn_doc = compute_coordination_numbers(neutral, bond_rules=Document().bond_rules)["cn"]
+        self.assertEqual([cn_raw[i] for i in ti_indices], [6] * len(ti_indices))
+        self.assertEqual(cn_default, cn_raw)
+        self.assertEqual(cn_doc, cn_raw)
+
+        with tempfile.TemporaryDirectory(prefix="atmos_s5_cn_parity_") as td:
+            proj_path = Path(td) / "batio3_default.atmos.json"
+            proj = build_project_dict(
+                source_path=batio3_path,
+                unit_structure=neutral,
+                project_path=proj_path,
+                bond_rules=Document().bond_rules,
+            )
+            save_project(proj_path, proj)
+            ev = evaluate_project(proj_path)
+            cn_proj = compute_coordination_numbers(ev.structure)["cn"]
+            self.assertEqual([cn_proj[i] for i in ti_indices], [6] * len(ti_indices))
+
+        # 2. Auto-mode bond style settings (covalent_tolerance / cutoffs) match under default BondRules vs None
+        jt = _mn_with_long_apical_o()
+        # Move apical O to 2.18 A from Mn at [6,6,6] (Jahn-Teller): excluded by tol=1.05 (~2.15 A) and polyhedra cutoff=2.1
+        jt["positions"][6] = [6.0, 6.0, 6.0 - 2.18]
+        auto_tight = {"mode": "auto", "enabled": True, "covalent_tolerance": 1.05}
+        bi_cli, bj_cli = _find_bonds(jt["symbols"], jt["positions"], auto_tight)
+        bi_def, bj_def = _find_bonds(jt["symbols"], jt["positions"], auto_tight, bond_rules=default_rules)
+        self.assertEqual(bi_cli.tolist(), bi_def.tolist())
+        self.assertEqual(bj_cli.tolist(), bj_def.tolist())
+        self.assertEqual(_mn_o_bond_count(bi_def, bj_def, jt["symbols"]), 5)
+
+        # 3. Polyhedra style cutoff honored identically under default BondRules vs None, overridden when customized
+        poly_style = {"polyhedra": {"cutoff": 2.1}}
+        p_cli = find_coordination_polyhedra(jt["symbols"], jt["positions"], style=poly_style, cell_vecs=jt["cell"])
+        p_def = find_coordination_polyhedra(
+            jt["symbols"], jt["positions"], style=poly_style, cell_vecs=jt["cell"], bond_rules=default_rules
+        )
+        p_cust = find_coordination_polyhedra(
+            jt["symbols"],
+            jt["positions"],
+            style=poly_style,
+            cell_vecs=jt["cell"],
+            bond_rules=BondRules(pair_cutoffs={"Mn-O": (0.0, 2.3)}),
+        )
+        self.assertEqual([len(p["vertices"]) for p in p_cli], [5])
+        self.assertEqual([len(p["vertices"]) for p in p_def], [5])
+        self.assertEqual([len(p["vertices"]) for p in p_cust], [6])
 
 
 def _process_until(app, predicate, timeout_s: float = 5.0) -> bool:
@@ -380,7 +466,7 @@ class TestGuiBoundaryKeepsAtomState(unittest.TestCase):
             win._custom_atom_materials[1] = "metal"
             win._light_atom_indices = {1}
             win._style_light_entries = [{"index": 1, "energy": 2.0}]
-            win._annotations.append({"type": "distance", "indices": [0, 1]})
+            win._annotations.append({"kind": "distance", "indices": [0, 1]})
             win._record_history_snapshot()
 
             win.spin_rep_min_x.setValue(-0.1)
@@ -403,7 +489,7 @@ class TestGuiBoundaryKeepsAtomState(unittest.TestCase):
             self.assertEqual([e["index"] for e in win._style_light_entries], [home_b])
             self.assertEqual([e["index"] for e in win._build_light_sources_list()], [home_b])
             self.assertEqual([e["index"] for e in win._vp_scene.light_sources], [home_b])
-            dist = [a for a in win._annotations if a.get("type") == "distance"]
+            dist = [a for a in win._annotations if a.get("kind") == "distance"]
             self.assertEqual([a["indices"] for a in dist], [[home_a, home_b]])
 
             # Undo restores pre-expansion boundary, light indices, style light entries, and scene lights

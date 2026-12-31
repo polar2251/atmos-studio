@@ -1,13 +1,14 @@
 """Shared bond / neighbor rules for viewport bonds, coordination numbers and polyhedra.
 
-``BondRules(preset="legacy_v1")`` (the default) keeps each consumer's historical constants:
+``BondRules(preset="unified")`` (the default) honors each style's bond/polyhedra cutoffs and
+historical coordination-number cutoffs while tolerance stays at the default ``1.20`` with no
+``max_cutoff`` or ``pair_cutoffs``. Once customized (or under ``preset="chemical_v2"``), the
+shared per-pair ``(min, max)`` distance window from :meth:`BondRules.pair_range` drives viewport
+bonds, coordination numbers, and polyhedra identically.
 
-- viewport bonds: style ``bonds`` table / auto (covalent radii x ``covalent_tolerance``, default 1.2)
-- coordination numbers: covalent radii x 1.18 capped at 2.85 A, metal-anion pairs only for oxides
-- polyhedra: one center-ligand cutoff (default 2.55 A)
-
-``preset="unified"`` -- or any non-empty ``pair_cutoffs`` -- makes all three consumers use the
-same per-pair ``(min, max)`` distance window from :meth:`BondRules.pair_range`.
+``preset="chemical_v2"`` suppresses metal-metal bonds when anions are present and caps cation-anion
+cutoffs at 2.85 A (other pairs at 3.20 A). ``preset="legacy_v1"`` stays available as an opt-in
+compatibility mode preserving each consumer's historical constants.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from atmos_studio.elements import COVALENT_RADII, METAL_ELEMENTS
 LEGACY_V1 = "legacy_v1"
 UNIFIED = "unified"
 CHEMICAL_V2 = "chemical_v2"
-BOND_PRESETS: tuple[str, ...] = (LEGACY_V1, UNIFIED, CHEMICAL_V2)
+BOND_PRESETS: tuple[str, ...] = (UNIFIED, CHEMICAL_V2, LEGACY_V1)
 ANIONS: frozenset[str] = frozenset({"O", "S", "Se", "N", "F", "Cl", "Br", "I"})
 DEFAULT_COVALENT_RADIUS = 0.75
 
@@ -59,7 +60,7 @@ def _parse_range(val: Any, pair: tuple[str, str]) -> tuple[float, float]:
 class BondRules:
     """Bond / neighbor distance rules shared by bonds, CN queries and polyhedra."""
 
-    preset: str = LEGACY_V1
+    preset: str = UNIFIED
     tolerance: float = 1.2
     max_cutoff: float | None = None
     pair_cutoffs: dict[tuple[str, str], tuple[float, float]] = field(default_factory=dict)
@@ -83,8 +84,20 @@ class BondRules:
 
     @property
     def is_unified(self) -> bool:
-        """True when bonds, CN and polyhedra must all follow :meth:`pair_range`."""
+        """True when rules use the unified / chemical_v2 preset or explicit pair overrides."""
         return self.preset in (UNIFIED, CHEMICAL_V2) or bool(self.pair_cutoffs)
+
+    @property
+    def is_customized(self) -> bool:
+        """True when rules actively override style/legacy defaults (implies :attr:`is_unified`)."""
+        return (
+            self.preset == CHEMICAL_V2
+            or bool(self.pair_cutoffs)
+            or (
+                self.preset == UNIFIED
+                and (self.max_cutoff is not None or abs(float(self.tolerance) - 1.2) > 1e-9)
+            )
+        )
 
     def pair_range(self, a: str, b: str, *, has_anions: bool = False) -> tuple[float, float]:
         """Return the ``(min, max)`` bonded distance window in Angstrom for elements ``a`` and ``b``."""
@@ -128,7 +141,7 @@ class BondRules:
     def from_dict(cls, data: Mapping[str, Any] | None) -> "BondRules":
         d = dict(data or {})
         return cls(
-            preset=str(d.get("preset", LEGACY_V1)),
+            preset=str(d.get("preset", UNIFIED)),
             tolerance=float(d.get("tolerance", 1.2)),
             max_cutoff=d.get("max_cutoff"),
             pair_cutoffs=dict(d.get("pair_cutoffs") or {}),
@@ -284,15 +297,16 @@ def compute_neighbor_lists(
     cell: Any = None,
     pbc: Sequence[bool] | None = None,
     rules: BondRules | None = None,
+    honor_default_unified: bool = False,
     legacy_mode: str = "auto",
     legacy_tol: float = 1.18,
     legacy_max_cutoff: float = 2.85,
 ) -> list[list[int]]:
-    """Neighbor index lists under ``rules`` (unified) or the historical CN cutoffs (legacy_v1)."""
+    """Neighbor index lists under customized ``rules`` or historical CN cutoffs for uncustomized defaults."""
     syms = [str(s) for s in symbols]
     pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
     elements = sorted(set(syms))
-    if rules is not None and rules.is_unified:
+    if rules is not None and (rules.is_customized or (honor_default_unified and rules.is_unified)):
         lo_mat, hi_mat = rules.cutoff_matrices(elements)
     else:
         hi_mat = legacy_cn_cutoff_matrix(elements, mode=legacy_mode, tol=legacy_tol, max_cutoff=legacy_max_cutoff)

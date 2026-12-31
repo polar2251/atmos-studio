@@ -49,7 +49,7 @@ def _contrast_ratio(c1: str, c2: str) -> float:
 
 class TestCarbonCouncilS4CoreContracts(unittest.TestCase):
     def test_finishes_schema_and_gallery_contract(self) -> None:
-        from atmos_studio.core.schema import upgrade_legacy_dict, validate_style_dict
+        from atmos_studio.core.schema import SCHEMA_VERSION, validate_style_dict
         from atmos_studio.finishes import (
             FINISH_KEYS,
             GALLERY_FINISH_KEYS,
@@ -72,10 +72,10 @@ class TestCarbonCouncilS4CoreContracts(unittest.TestCase):
         )
         self.assertEqual(len(FINISH_KEYS), 11)
         for key in FINISH_KEYS:
-            style = upgrade_legacy_dict(
-                {"material": apply_finish_to_material_dict({}, key)},
-                kind="style",
-            )
+            style = {
+                "schema_version": SCHEMA_VERSION,
+                "material": apply_finish_to_material_dict({}, key),
+            }
             validated = validate_style_dict(style)
             if key != "studio":
                 self.assertEqual(validated["material"]["finish"], key)

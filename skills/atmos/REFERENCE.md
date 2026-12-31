@@ -21,15 +21,15 @@ description: >-
 ### `atmos inspect <input>`
 Inspects `.cif`, `POSCAR`/`CONTCAR`/`.vasp`, `.xyz`/`.extxyz`, LAMMPS `.data`, `.json`, or volumetric files (`.cube`/`.cub`, `CHGCAR`, `AECCAR*`, `LOCPOT`, `ELFCAR`) and prints formula, element counts, `site_label` values, lattice lengths/angles, Z bounds, vector array keys, volumetric metadata (`grid_shape`, `value_range`, `voxel_size`, channels), and companion `.style.json` / `.view.json` paths (`--json`, `--replicate NX NY NZ`, `--type-map`, `--lammps-style`, `--index`).
 
-### `atmos validate <files...> [--kind auto|style|view] [--upgrade] [--strict]`
-Validates `.style.json` and `.view.json` files (or glob patterns) against strict v1.0 JSON Schemas (`schema_version: "1.0"` required; `--strict` is the default and is mutually exclusive with `--upgrade`, which upgrades legacy unversioned keys in memory before validating).
+### `atmos validate <files...> [--kind auto|style|view|project] [--strict]`
+Validates `.style.json`, `.view.json`, and `.atmos.json` files (or glob patterns) against strict v1.0 JSON Schemas (`schema_version: "1.0"` required; `--strict` also fails on project SHA-256 changes).
 
 ### `atmos render [input] [flags]`
 | Flag | Values / Notes |
 |---|---|
 | `--style` | Built-in (`default`, `studio`, `matte`, `ball_and_stick`) or path to custom `.style.json`. |
 | `--atom-style` | `vdw` (Bondi/Mantina/Alvarez Van der Waals space-filling, `bonds=none`), `ball-and-stick` (`table` bonds), `licorice` (`0.45x` + `table` bonds). |
-| `--texture` | Surface finish. Core: `studio` (default), `clay`, `metallic`, `glossy`. ATMOS: `atmos_frosted`, `atmos_haze`, `atmos_ink`, `atmos_signature` (`atmos_brushed` on metals, `atmos_haze` on non-metals). Also `atmos_brushed`, `chalk`, `flat`. Earlier names map forward (`atmos_porcelain`→`clay`, `atmos_mist`→`atmos_haze`, `atmos_satin`→`atmos_brushed`). Saved as `style.material.finish` plus matching scalars (`style.v1`). |
+| `--texture` | Surface finish. Core: `studio` (default), `clay`, `metallic`, `glossy`. ATMOS: `atmos_frosted`, `atmos_haze`, `atmos_ink`, `atmos_signature` (`atmos_brushed` on metals, `atmos_haze` on non-metals). Also `atmos_brushed`, `chalk`, `flat`. Saved as `style.material.finish` plus matching scalars (`style.v1`). |
 | `--atom-color SPEC [...]` | Override per-element or per-atom colors, e.g. `Pt=#D0D0E0 0,1=#FF5500` or `0-3=#AABBCC`. |
 | `--atom-material SPEC [...]` | Override per-element or per-atom finish (any `--texture` name), e.g. `Pt=atmos_brushed C=clay 0=atmos_ink`. |
 | `--atom-style-override SPEC [...]` | Override per-element or per-atom display style (`vdw\|ball-and-stick\|licorice\|default`), e.g. `100,101=ball-and-stick`. Hybrid `vdw` + `ball-and-stick` keeps adsorbate–surface bonds while suppressing `vdw–vdw` bulk bonds. |
@@ -84,7 +84,7 @@ Validates `.style.json` and `.view.json` files (or glob patterns) against strict
 - `atmos styles`
 - `atmos gui [structure] [--style ...] [--view ...]` (auto-loads sibling `<stem>.style.json` & `<stem>.view.json` or `.atmos.json`)
 - `atmos install-skill [--target all|antigravity|claude|codex]`
-- `atmos install-addon` | `atmos install-desktop --build-exe`
+- `atmos install-desktop --build-exe`
 
 ---
 

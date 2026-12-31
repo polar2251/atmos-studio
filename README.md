@@ -89,7 +89,7 @@ atmos render examples/dilab_specimens/05_co_pt111_mlip_forces/05_co_pt111_mlip_f
 | **Viewport & Cycles Parity** | Instanced OpenGL 3.3 / 4.1 quadric spheres and cylinders (`4x MSAA`, **WBOIT** translucency, Adaptive Drag LOD above `20k` atoms and `50k` bonds) synced to a warm Blender Cycles `--preview-server` with **Geometry Nodes** instancing (`<= 12` Blender objects on 48k-atom scenes). Across 17 automated parity tests (`tests/test_viewport_cycles_parity.py`), OpenGL and Cycles match at **IoU = 0.9732–1.0000** and **centroid error <= 0.40 px** (`ORTHO`, `PERSP`, and `VERTICAL` sensor fit). |
 | **Volumetric Grids & Vectors** | Pure-NumPy vectorized Marching Cubes (`atmos_studio/core/isosurface.py`, zero `scikit-image` dependency) for Gaussian `.cube`/`.cub` and VASP `CHGCAR`/`AECCAR*`/`LOCPOT`/`ELFCAR` (`rho(r) = data / V_cell`) with dual `+/-` translucent lobes and Cycles `Transparent Shadow`. Synchronized 3D arrows for `forces`, `magmoms` (scalars promoted to `[0, 0, m]`), `momenta`, `displacement`, and custom arrays with `tail`/`center` anchors and academic colormaps (`teal_burgundy`, `viridis`, `coolwarm`, `plasma`, `cividis`). |
 | **Atomic Styling, Optics & Animation** | Global and per-atom Van der Waals (Cordero 2008 / Bondi-Mantina-Alvarez), Ball and Stick, and Licorice modes; transition-metal coordination polyhedra (`--polyhedra`) with beveled faces and edges; surface-split bicolor bonds; **`4+4` Finish Gallery** (`4` primary spheres `Studio`, `Clay`, `Metallic`, `Glossy` + expandable `"ATMOS & Specialty (4)"`: `ATMOS Frosted`, `ATMOS Haze`, `ATMOS Ink`, `ATMOS Signature`; `11` total including `ATMOS Brushed`, `Chalk`, `Flat`); colored per-atom point lights with radial halos; `PERSP`/`ORTHO` Bokeh DOF; `AgX` tone mapping; Top + Side stitching; batch folder rendering; and **streaming trajectory / 360° turntable animation export** (`ffmpeg` MP4 or Pillow GIF/APNG with locked global `color_by` bounds). |
-| **Declarative Schema v1.0 & `.atmos.json`** | Closed JSON Schema Draft 2020-12 specs (`style.v1.schema.json`, `view.v1.schema.json`) checked by a zero-dependency validator (`atmos validate --strict`, keeping all `11` finishes valid), plus lossless `.atmos.json` project manifests (`edit_journal`, `layer_workspace`, `cutaway`, `z_depth_fade`, anchor-keyed `alphas`, `pipeline`, `color_by`, `probes`) and `upgrade_legacy_dict` migration from `v0.1`. |
+| **Declarative Schema v1.0 & `.atmos.json`** | Closed JSON Schema Draft 2020-12 specs (`style.v1.schema.json`, `view.v1.schema.json`) checked by a zero-dependency validator (`atmos validate`, keeping all `11` finishes valid), plus lossless `.atmos.json` project manifests (`edit_journal`, `cutaway`, `z_depth_fade`, anchor-keyed `alphas`, `pipeline`, `color_by`, `probes`). |
 | **Structure Formats & Builders** | Reads `POSCAR`/`CONTCAR`/`.vasp`, `.cif`, `.xyz`/`.extxyz` (streamed lazily via `FrameStore` with fast `np.fromstring` LAMMPS block parsing), LAMMPS `.data`/`.lmp` (`--type-map`, negative origin, `mol-id`, charges), Gaussian `.cube`, VASP volumetric grids, and neutral `.json`. Includes `Slab Cleave`, `Molecular & Solvent Builder`, warm `relax_worker --daemon` (ASE EMT / MACE / 1D PES scan), and per-axis VASP Selective Dynamics `T/F` + Z-band freeze. |
 | **Headless CLI, Compose & MCP** | `atmos look --auto --check` renders a `768×768` 2×2 contact sheet (`Top`/`Side`/`Iso`/`Auto-Focus`, `104.4 ms` median, no Blender needed) with PBC checks (`CLASH`, `VACUUM_THIN`, `WRAP_SPLIT`, `FLOATING_ATOM`, `ADSORBATE_BURIED`, `FORCE_SPIKE`). `atmos patch` edits `.style.json`, `.view.json`, or `.atmos.json` in one line with fuzzy typo hints. `atmos compose` builds aligned `(a)-(d)` 300 DPI multi-panel figures. `atmos mcp` (`atmos-mcp`) exposes **8 JSON-RPC 2.0 tools** (`4,713` schema bytes, `~1,178` tokens `< 1,350` budget, zero external deps). |
 
@@ -167,9 +167,8 @@ Optional packaging helpers:
 # Build a standalone Windows executable (dist\AtmosStudio\AtmosStudio.exe) and register shortcuts (requires pyinstaller)
 atmos install-desktop --build-exe
 
-# Install the Blender N-panel add-on (View3D > Sidebar (N) > Atomic Studio) or export a zip
-atmos install-addon
-atmos install-addon --zip atmos_studio.zip
+# Export an editable Blender scene directly from the CLI
+atmos render examples/co_on_pt111.vasp --save-blend co_on_pt111.blend -o co_on_pt111.png
 ```
 
 ---
@@ -299,6 +298,6 @@ Machine-readable citation files: [`CITATION.cff`](CITATION.cff) and [`.zenodo.js
 
 Released under the [MIT License](LICENSE).
 
-- **Blender-runtime modules** (`atmos_studio/scene_builder.py` and `atmos_studio/addon/atmos_studio/__init__.py`) are dual-licensed under **`MIT OR GPL-3.0-or-later`** to remain compatible with both MIT source reuse and external GPL Blender (`bpy`) execution.
+- **Blender-runtime module** (`atmos_studio/scene_builder.py`) is dual-licensed under **`MIT OR GPL-3.0-or-later`** to remain compatible with both MIT source reuse and external GPL Blender (`bpy`) execution.
 - **Third-party runtime dependencies:** PySide6 / shiboken6 (GNU LGPL-3.0-only), ASE (GNU LGPL-2.1-or-later), NumPy & PyOpenGL (BSD-3-Clause), and Pillow (HPND / MIT-CMU). See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for complete notices, source offer links, and LGPL relinking instructions.
 - **Blender trademark notice:** *Blender* and the Blender logo are registered trademarks of the Blender Foundation. ATMOS is an independent project and is not affiliated with or endorsed by the Blender Foundation. Blender is invoked as a separate external user installation licensed under GNU GPL-3.0-or-later.

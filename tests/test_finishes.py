@@ -18,7 +18,7 @@ import numpy as np
 from atmos_studio.cli import build_parser, resolve_style_path
 from atmos_studio.core.config import MATERIAL_FINISH_PRESETS
 from atmos_studio.core.patch import apply_patch_expressions
-from atmos_studio.core.schema import SCHEMA_VERSION, SchemaValidationError, upgrade_legacy_dict, validate_style_dict
+from atmos_studio.core.schema import SCHEMA_VERSION, SchemaValidationError, validate_style_dict
 from atmos_studio.elements import (
     ATOM_MATERIAL_PRESETS,
     bake_material_finish_names,
@@ -30,7 +30,6 @@ from atmos_studio.finishes import (
     FINISHES,
     GALLERY_FINISH_KEYS,
     INK_RGB,
-    LEGACY_FINISH_ALIASES,
     MATERIAL_KEYS,
     PREVIEW_METAL_RGB,
     PREVIEW_NONMETAL_RGB,
@@ -89,7 +88,7 @@ NONMETALS = ("O", "C", "N", "H")
 
 
 def _bundled_style(name: str) -> dict:
-    return upgrade_legacy_dict(json.loads(resolve_style_path(name).read_text(encoding="utf-8")), kind="style")
+    return validate_style_dict(json.loads(resolve_style_path(name).read_text(encoding="utf-8")))
 
 
 def _params_tuple(params: dict) -> tuple[float, ...]:
@@ -164,8 +163,9 @@ class TestFinishRegistry(unittest.TestCase):
              "atmos_frosted", "atmos_haze", "atmos_ink", "atmos_brushed", "atmos_signature"],
         )
         self.assertEqual(SCHEMA_FINISH_PRESETS, frozenset(enum))
-        for legacy in LEGACY_FINISH_ALIASES:
-            self.assertNotIn(legacy, enum)
+        for retired in ("atmos_porcelain", "atmos_mist", "atmos_satin"):
+            self.assertNotIn(retired, enum)
+            self.assertEqual(normalize_finish_key(retired), "")
 
     def test_registry_parity_across_elements_and_config(self) -> None:
         self.assertEqual(set(ATOM_MATERIAL_PRESETS), set(FINISH_KEYS))
@@ -176,13 +176,12 @@ class TestFinishRegistry(unittest.TestCase):
             if key != "studio":
                 self.assertEqual(MATERIAL_FINISH_PRESETS[key], dict(FINISHES[key].params))
 
-    def test_normalize_finish_key_names_and_legacy_aliases(self) -> None:
+    def test_normalize_finish_key_names(self) -> None:
         cases = {
             "atmos_haze": ("atmos_haze", "Haze", "ATMOS Haze", "atmos haze", "Atmospheric Haze",
-                           "ATMOS Haze (Atmospheric Haze)", "  haze  ", "ATMOS-Haze", "ATMOS Mist", "atmos_mist", "Mist"),
-            "clay": ("clay", "Clay", "CLAY", "atmos_porcelain", "Porcelain", "ATMOS Porcelain",
-                     "ATMOS Porcelain (Atmospheric Porcelain)"),
-            "atmos_brushed": ("atmos_brushed", "Brushed", "ATMOS Brushed", "Brushed Alloy", "atmos_satin", "ATMOS Satin"),
+                           "ATMOS Haze (Atmospheric Haze)", "  haze  ", "ATMOS-Haze"),
+            "clay": ("clay", "Clay", "CLAY"),
+            "atmos_brushed": ("atmos_brushed", "Brushed", "ATMOS Brushed", "Brushed Alloy"),
             "atmos_frosted": ("Frosted", "ATMOS Frosted", "Frosted Glass"),
             "atmos_ink": ("Ink", "ATMOS Ink", "Ink Contour"),
             "atmos_signature": ("Signature", "Atmos_Signature", "ATMOS Signature"),
@@ -193,7 +192,7 @@ class TestFinishRegistry(unittest.TestCase):
         for key, texts in cases.items():
             for text in texts:
                 self.assertEqual(normalize_finish_key(text), key, text)
-        for bad in ("", None, "velvet", "atmos"):
+        for bad in ("", None, "velvet", "atmos", "atmos_porcelain", "atmos_mist", "atmos_satin"):
             self.assertEqual(normalize_finish_key(bad), "")
         with self.assertRaises(KeyError):
             finish_params("velvet")
@@ -216,16 +215,15 @@ class TestNamedFinishMaterial(unittest.TestCase):
         self.assertEqual(sig["nonmetal"]["finish"], "atmos_haze")
         np.testing.assert_allclose(_params_tuple(sig["metal"]), EXPECTED_PARAMS["atmos_brushed"])
         np.testing.assert_allclose(_params_tuple(sig["nonmetal"]), EXPECTED_PARAMS["atmos_haze"])
-        # Legacy names are accepted as the finish argument and stored canonically
-        self.assertEqual(apply_finish_to_material_dict({}, "ATMOS Mist")["finish"], "atmos_haze")
+        self.assertEqual(apply_finish_to_material_dict({}, "ATMOS Haze")["finish"], "atmos_haze")
 
     def test_studio_keeps_style_material_unless_forced(self) -> None:
-        mat = {"roughness": 0.2, "preset": "Chalk", "metal": {"roughness": 0.1, "finish": "ATMOS Satin"}}
+        mat = {"roughness": 0.2, "preset": "Chalk", "metal": {"roughness": 0.1, "finish": "ATMOS Brushed"}}
         kept = apply_finish_to_material_dict(mat, "studio")
         self.assertEqual(kept["roughness"], 0.2)
         self.assertEqual(kept["preset"], "chalk")
         self.assertEqual(kept["metal"]["finish"], "atmos_brushed")
-        self.assertEqual(mat["metal"]["finish"], "ATMOS Satin")  # input untouched
+        self.assertEqual(mat["metal"]["finish"], "ATMOS Brushed")  # input untouched
         forced = apply_finish_to_material_dict(mat, "studio", force=True)
         self.assertNotIn("finish", forced)
         self.assertNotIn("preset", forced)
@@ -239,7 +237,7 @@ class TestNamedFinishMaterial(unittest.TestCase):
             self.assertNotIn("finish", out[sub])
             self.assertNotIn("preset", out[sub])
             np.testing.assert_allclose(_params_tuple(out[sub]), EXPECTED_PARAMS["atmos_ink"])
-        validate_style_dict(upgrade_legacy_dict({"material": out}, kind="style"))
+        validate_style_dict({"schema_version": SCHEMA_VERSION, "material": out})
 
     def test_identify_explicit_name_wins_else_scalars(self) -> None:
         for key in FINISH_KEYS:
@@ -251,7 +249,7 @@ class TestNamedFinishMaterial(unittest.TestCase):
                 self.assertEqual(identify_finish_from_material(_strip_names(named)), key)
         # Name wins over mismatching scalars
         self.assertEqual(identify_finish_from_material({"finish": "atmos_ink", "roughness": 0.1}), "atmos_ink")
-        self.assertEqual(identify_finish_from_material({"preset": "atmos_porcelain"}), "clay")
+        self.assertEqual(identify_finish_from_material({"preset": "Clay"}), "clay")
         self.assertEqual(identify_finish_from_material(dict(FINISHES["studio"].params)), "studio")
         self.assertIsNone(identify_finish_from_material({"roughness": 0.5}))
         self.assertIsNone(identify_finish_from_material(None))
@@ -320,9 +318,9 @@ class TestFinishSchema(unittest.TestCase):
         mat = {
             "finish": "ATMOS Haze",
             "metal": "atmos_signature",
-            "nonmetal": {"preset": "Mist"},
-            "by_element": {"Cu": "atmos_signature", "O": "ATMOS Mist", "C": "Chalk", "N": {"finish": "Porcelain"}},
-            "by_site": {"O4": "atmos_satin"},
+            "nonmetal": {"preset": "Haze"},
+            "by_element": {"Cu": "atmos_signature", "O": "ATMOS Haze", "C": "Chalk", "N": {"finish": "Clay"}},
+            "by_site": {"O4": "atmos_brushed"},
         }
         bake_material_finish_names(mat)
         self.assertEqual(mat["finish"], "atmos_haze")
@@ -368,7 +366,7 @@ class TestFinishResolve(unittest.TestCase):
 
     def test_patch_stores_finish_names(self) -> None:
         res = apply_patch_expressions(
-            "atom[Pt].finish=atmos_satin; atom[O].finish=Glossy",
+            "atom[Pt].finish=atmos_brushed; atom[O].finish=Glossy",
             style={"schema_version": SCHEMA_VERSION, "name": "slab"},
             symbols=["Pt", "Pt", "C", "O"],
         )
@@ -387,15 +385,16 @@ class TestFinishResolve(unittest.TestCase):
         self.assertEqual(kw["shader_mode"], "brushed")
         self.assertAlmostEqual(kw["metallic"], 0.92)
 
-    def test_cli_texture_accepts_names_and_legacy_names(self) -> None:
+    def test_cli_texture_accepts_canonical_names_and_rejects_retired(self) -> None:
         parser = build_parser()
         for text, key in (
             ("ATMOS Haze", "atmos_haze"), ("atmos_signature", "atmos_signature"), ("Clay", "clay"),
-            ("glossy", "glossy"), ("Porcelain", "clay"), ("ATMOS Satin", "atmos_brushed"), ("atmos_mist", "atmos_haze"),
+            ("glossy", "glossy"), ("ATMOS Brushed", "atmos_brushed"),
         ):
             self.assertEqual(parser.parse_args(["render", "x.xyz", "--texture", text]).texture, key)
-        with self.assertRaises(SystemExit):
-            parser.parse_args(["render", "x.xyz", "--texture", "velvet"])
+        for bad_tex in ("velvet", "atmos_porcelain", "atmos_mist", "atmos_satin"):
+            with self.assertRaises(SystemExit):
+                parser.parse_args(["render", "x.xyz", "--texture", bad_tex])
 
     def test_cli_atom_material_stores_names_and_validates(self) -> None:
         from unittest import mock
@@ -415,7 +414,7 @@ class TestFinishResolve(unittest.TestCase):
             out_png = Path(td) / "out.png"
             out_png.write_bytes(b"")
             args = build_parser().parse_args(
-                ["render", str(CU_BULK), "-o", str(out_png), "--atom-material", "Cu=atmos_satin", "0=Porcelain",
+                ["render", str(CU_BULK), "-o", str(out_png), "--atom-material", "Cu=atmos_brushed", "0=Clay",
                  "--blender", str(out_png)]
             )
             with mock.patch("atmos_studio.cli.subprocess.run", side_effect=_fake_blender_run):
@@ -462,14 +461,11 @@ class TestStandaloneLoading(unittest.TestCase):
         self.assertEqual(out["cu_mode"], "brushed")
         self.assertEqual(out["n_presets"], len(FINISH_KEYS))
 
-    def test_addon_bundle_and_standalone_data_include_finishes(self) -> None:
+    def test_standalone_data_includes_finishes(self) -> None:
         from atmos_studio import cli
 
         entries = cli._standalone_add_data_entries(cli.package_dir(), cli.package_root())
         self.assertTrue(any("finishes.py" in e for e in entries))
-        with tempfile.TemporaryDirectory() as tmp:
-            cli._stage_addon_bundle(Path(tmp) / "addon")
-            self.assertTrue((Path(tmp) / "addon" / "finishes.py").is_file())
 
 
 def _shade(key: str, normals: np.ndarray, base: np.ndarray, *, mode: int | None = None, **over: float) -> np.ndarray:
@@ -595,7 +591,7 @@ class TestGLFinishPacking(unittest.TestCase):
         vp.atom_metallics = None
         vp.atom_roughnesses = None
         vp.atom_finish_params = None
-        arr_fb = pack_sphere_instances(vp, "ATMOS Mist")
+        arr_fb = pack_sphere_instances(vp, "ATMOS Haze")
         np.testing.assert_allclose(arr_fb[:, cols], np.tile([FINISHES["atmos_haze"].params[k] for k in keys], (4, 1)), atol=1e-6)
         np.testing.assert_allclose(arr_fb[:, 16], 3.0)
         arr_studio = pack_sphere_instances(vp, "studio")
@@ -623,8 +619,9 @@ class TestFinishGalleryWidget(unittest.TestCase):
             self.assertEqual(picker.itemText(99), "")
             self.assertEqual(picker.currentIndex(), 0)
             self.assertEqual(picker.currentText(), "Studio")
-            for text, idx in (("Clay", 1), ("ATMOS Porcelain", 1), ("glossy", 3), ("ATMOS Mist", 5),
-                              ("atmos_haze", 5), ("atmos_satin", 8), ("Chalk", 9), ("flat", 10), ("velvet", -1)):
+            for text, idx in (("Clay", 1), ("glossy", 3), ("ATMOS Haze", 5),
+                              ("atmos_haze", 5), ("atmos_brushed", 8), ("Chalk", 9), ("flat", 10),
+                              ("velvet", -1), ("atmos_mist", -1), ("atmos_porcelain", -1)):
                 self.assertEqual(picker.findText(text), idx, text)
 
             seen: list[str] = []
@@ -763,7 +760,7 @@ class TestFinishGuiRoundTrip(_GuiWindowCase):
             data = load_project(proj)
             pres_style = data["presentation"]["style"]
             if isinstance(pres_style, dict) and "material" in pres_style:
-                validate_style_dict(upgrade_legacy_dict(pres_style, kind="style"))
+                validate_style_dict(pres_style)
 
             win2 = self._window()
             try:
@@ -892,36 +889,26 @@ class TestResetScene(_GuiWindowCase):
             win.close()
             self.app.processEvents()
 
-    def test_legacy_finish_upgrade_and_dotted_material_finish_patch(self) -> None:
-        from atmos_studio.core.patch import apply_patch_expressions
-        from atmos_studio.core.schema import upgrade_legacy_dict, validate_style_dict
+    def test_retired_finish_rejected_and_dotted_material_finish_patch(self) -> None:
+        from atmos_studio.core.patch import PatchError, apply_patch_expressions
+        from atmos_studio.core.schema import validate_style_dict
         from atmos_studio.elements import resolve_atom_material_kwargs
 
-        # 1. upgrade_legacy_dict canonicalizes legacy ATMOS finish aliases across all material slots
-        legacy = {
-            "schema_version": "1.0",
-            "material": {
-                "finish": "atmos_porcelain",
-                "metal": {"finish": "atmos_satin"},
-                "nonmetal": {"finish": "atmos_mist"},
-                "by_element": {"O": "atmos_mist", "Pt": {"finish": "atmos_satin"}},
-            },
-        }
-        upgraded = validate_style_dict(upgrade_legacy_dict(legacy, kind="style"))
-        self.assertEqual(upgraded["material"]["finish"], "clay")
-        self.assertEqual(upgraded["material"]["metal"]["finish"], "atmos_brushed")
-        self.assertEqual(upgraded["material"]["nonmetal"]["finish"], "atmos_haze")
-        self.assertEqual(upgraded["material"]["by_element"]["O"], "atmos_haze")
-        self.assertEqual(upgraded["material"]["by_element"]["Pt"]["finish"], "atmos_brushed")
+        # 1. Retired ATMOS finish names fail strict v1.0 schema validation
+        for retired in ("atmos_porcelain", "atmos_mist", "atmos_satin"):
+            with self.assertRaises(SchemaValidationError):
+                validate_style_dict({"schema_version": "1.0", "material": {"finish": retired}})
 
-        # 2. Dotted material.finish=... patch overrides stale Signature profiles & accepts legacy aliases
+        # 2. Dotted material.finish=... patch overrides stale Signature profiles & rejects retired aliases
         sig_style = validate_style_dict({"schema_version": "1.0", "material": apply_finish_to_material_dict({}, "atmos_signature")})
         res_ink = apply_patch_expressions("material.finish=atmos_ink", style=sig_style)
         self.assertEqual(resolve_atom_material_kwargs("Cu", res_ink["style"])["shader_mode"], "ink")
         self.assertEqual(resolve_atom_material_kwargs("O", res_ink["style"])["shader_mode"], "ink")
 
-        res_alias = apply_patch_expressions("material.finish=atmos_mist", style=sig_style)
-        self.assertEqual(resolve_atom_material_kwargs("Cu", res_alias["style"])["shader_mode"], "haze")
+        res_haze = apply_patch_expressions("material.finish=ATMOS Haze", style=sig_style)
+        self.assertEqual(resolve_atom_material_kwargs("Cu", res_haze["style"])["shader_mode"], "haze")
+        with self.assertRaises(PatchError):
+            apply_patch_expressions("material.finish=atmos_mist", style=sig_style)
 
 
 _CYCLES_DRIVER = r"""
@@ -1016,7 +1003,12 @@ class TestCyclesFinishRender(unittest.TestCase):
 
         def style_for(key: str, *, bonds: bool = False) -> dict:
             bcfg = {"enabled": True, "mode": "auto", "color_mode": "bicolor"} if bonds else {"enabled": False}
-            return {"bonds": bcfg, "cell": {"enabled": False}, "material": apply_finish_to_material_dict({}, key)}
+            return {
+                "schema_version": SCHEMA_VERSION,
+                "bonds": bcfg,
+                "cell": {"enabled": False},
+                "material": apply_finish_to_material_dict({}, key),
+            }
 
         styles = {key: style_for(key) for key in CYCLES_MODES}
         styles["repeat"] = copy.deepcopy(styles["clay"])  # same finish twice gives the sampling-noise floor
@@ -1045,7 +1037,8 @@ class TestCyclesFinishRender(unittest.TestCase):
                 k: np.asarray(Image.open(tmp_p / f"gn_{k}.png").convert("RGBA"), dtype=np.float64) for k in CYCLES_MODES
             }
 
-        self.assertFalse(out["package_loaded"])
+        # scene_builder imports atmos_studio directly without pulling ASE or PySide6 into Blender
+        self.assertTrue(out["package_loaded"])
 
         def modes(entry: dict) -> set[str]:
             return {m["mode"] for m in entry["mats"]}

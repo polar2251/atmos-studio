@@ -1207,7 +1207,7 @@ def analyze_polyhedra(
     if not center_idx or lig_idx.size == 0:
         return []
     lig_syms = [unit.symbols[int(j)] for j in lig_idx]
-    unified = bond_rules is not None and bond_rules.is_unified
+    unified = bond_rules is not None and bond_rules.is_customized
     has_anions = any(str(el) in ANIONS for el in unit.symbols)
 
     def window(c_sym: str) -> tuple[np.ndarray, np.ndarray]:

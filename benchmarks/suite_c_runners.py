@@ -369,12 +369,10 @@ def _prepare_atmos_scene(cfg: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
     from atmos_studio.convert import attach_volumetric_isosurface_to_payload, atoms_to_neutral_dict, read_structure
-    from atmos_studio.core.schema import upgrade_legacy_dict, validate_style_dict
+    from atmos_studio.core.schema import validate_style_dict
     from atmos_studio.viewport3d import ViewportScene, find_coordination_polyhedra
 
-    style = validate_style_dict(
-        upgrade_legacy_dict(json.loads(Path(cfg["style_path"]).read_text(encoding="utf-8")), kind="style")
-    )
+    style = validate_style_dict(json.loads(Path(cfg["style_path"]).read_text(encoding="utf-8")))
     struct_path = Path(cfg["structure_path"])
     if struct_path.suffix.lower() == ".json":
         payload = json.loads(struct_path.read_text(encoding="utf-8"))
@@ -560,7 +558,7 @@ def run_atmos_cycles_warm_orbit(cfg: dict[str, Any]) -> dict[str, Any]:
     import threading
     from atmos_studio.cli import package_dir
     from atmos_studio.convert import attach_volumetric_isosurface_to_payload, atoms_to_neutral_dict, read_structure
-    from atmos_studio.core.schema import upgrade_legacy_dict, validate_style_dict
+    from atmos_studio.core.schema import validate_style_dict
     from atmos_studio.viewport3d import find_coordination_polyhedra
 
     track_py = bool(cfg.get("measure_py_mem", False))
@@ -582,9 +580,7 @@ def run_atmos_cycles_warm_orbit(cfg: dict[str, Any]) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="atmos_c_warm_cyc_") as td:
         td_p = Path(td)
         t_prep0 = time.perf_counter()
-        style = validate_style_dict(
-            upgrade_legacy_dict(json.loads(style_path.read_text(encoding="utf-8")), kind="style")
-        )
+        style = validate_style_dict(json.loads(style_path.read_text(encoding="utf-8")))
         if struct_path.suffix.lower() == ".json":
             payload = json.loads(struct_path.read_text(encoding="utf-8"))
         else:

@@ -376,6 +376,27 @@ class TestGuiPolishAndBentAo(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(win.chk_trim_vacuum.isChecked())
 
+            # Custom Crop Z range persists across editingFinished, keeps dragged overlays, and survives unrelated Undo
+            win._vp_scene.axes_pos = (0.31, 0.72)
+            win._vp_scene.legend_pos = (0.64, 0.12)
+            win._use_interactive_cam = False
+            win.combo_crop_z.setCurrentText("custom")
+            self.app.processEvents()
+            win.entry_crop_z.setText("1.0,1.0")
+            win.entry_crop_z.editingFinished.emit()
+            self.app.processEvents()
+            self.assertEqual(win._crop_z_custom, "1.0,1.0")
+            self.assertAlmostEqual(win._vp_scene.axes_pos[0], 0.31, places=3)
+            self.assertAlmostEqual(win._vp_scene.legend_pos[0], 0.64, places=3)
+            prev_cell = win.chk_show_cell.isChecked()
+            win.chk_show_cell.setChecked(not prev_cell)
+            self.app.processEvents()
+            win.undo()
+            self.app.processEvents()
+            self.assertEqual(win._crop_z_mode, "custom")
+            self.assertEqual(win._crop_z_custom, "1.0,1.0")
+            self.assertEqual(win.entry_crop_z.text(), "1.0,1.0")
+
             # _refresh_fallback_pixmap passes include_overlays=False and crops cleanly at interactive LOD
             with mock.patch.object(win.viewport.scene, "render_image", wraps=win.viewport.scene.render_image) as m_ri:
                 win.viewport.resize(400, 300)

@@ -14,7 +14,6 @@ import unittest
 from unittest import mock
 
 from atmos_studio.cli import (
-    _stage_addon_bundle,
     _standalone_add_data_entries,
     build_parser,
     build_standalone_exe,
@@ -25,7 +24,6 @@ from atmos_studio.core import (
     SCHEMA_VERSION,
     SchemaValidationError,
     load_schema,
-    upgrade_legacy_dict,
     validate_dict,
     validate_file,
     validate_style_dict,
@@ -113,39 +111,8 @@ class TestSchemaV1Freeze(unittest.TestCase):
         self.assertEqual(len(spec_views), 5)
 
         for path in pkg_styles + spec_styles + spec_views:
-            validated = validate_file(path, kind="auto", upgrade=False)
+            validated = validate_file(path, kind="auto")
             self.assertEqual(validated["schema_version"], "1.0", msg=f"Missing v1.0 in {path}")
-
-    def test_addon_bundle_stages_schema_and_imports_without_repo_root(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            bundle = Path(tmp) / "atmos_studio"
-            _stage_addon_bundle(bundle)
-            self.assertTrue((bundle / "schema.py").is_file())
-            self.assertTrue((bundle / "schemas" / "style.v1.schema.json").is_file())
-            self.assertTrue((bundle / "schemas" / "view.v1.schema.json").is_file())
-
-            # Verify staged schema.py works standalone without repo_root on sys.path (addon layout)
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    "-c",
-                    (
-                        "import importlib.util, sys\n"
-                        f"sys.path = [{str(Path(tmp))!r}] + [p for p in sys.path if 'Atmos' not in p]\n"
-                        f"spec = importlib.util.spec_from_file_location('addon_schema', {str(bundle / 'schema.py')!r})\n"
-                        "schema = importlib.util.module_from_spec(spec)\n"
-                        "spec.loader.exec_module(schema)\n"
-                        "st = schema.validate_style_dict(schema.upgrade_legacy_dict({'bonds': {'radius': 0.12}}))\n"
-                        "assert st['schema_version'] == '1.0'\n"
-                        "print('ADDON_SCHEMA_OK')\n"
-                    ),
-                ],
-                cwd=tmp,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            self.assertIn("ADDON_SCHEMA_OK", proc.stdout)
 
     def test_fail_fast_unknown_typo_types_bool_nan_and_bounds(self) -> None:
         # Missing schema_version fails strict validation
@@ -325,71 +292,17 @@ class TestSchemaV1Freeze(unittest.TestCase):
             with self.assertRaises(SchemaValidationError):
                 validate_style_dict({"schema_version": "1.0", "isosurfaces": [bad_iso]})
 
-    def test_upgrade_legacy_dict_non_mutation_versions_and_aliases(self) -> None:
+    def test_legacy_unversioned_and_v01_dicts_are_rejected(self) -> None:
         legacy_style = {
             "schema_version": 0.1,
-            "camera": {"type": "ortho", "sensor_fit": "vertical", "dof": {"enabled": True, "aperture_fstop": 2.8}},
-            "lighting": {"background_strength": 0.55, "background_color": [0.9, 0.92, 0.95]},
             "render": {"resolution": [640, 640], "samples": 32, "transparent": True},
-            "overlays": {"show_axes": True, "show_scale_bar": False, "show_labels": True},
-            "annotations": [
-                {"type": "note", "indices": [0], "text": "active", "side": "top_right"},
-                {"type": "callout", "indices": [1], "label": "bridge", "side": "bottom-left"},
-            ],
         }
-        snap = copy.deepcopy(legacy_style)
-        upgraded = upgrade_legacy_dict(legacy_style, kind="style")
-        self.assertEqual(legacy_style, snap, msg="upgrade_legacy_dict mutated caller dict in-place")
-        self.assertEqual(upgraded["schema_version"], "1.0")
-        self.assertEqual(upgraded["render"], {"samples": 32, "film_transparent": True})
-        self.assertEqual(upgraded["camera"]["default_resolution"], [640, 640])
-        self.assertEqual(upgraded["camera"]["type"], "ORTHO")
-        self.assertEqual(upgraded["camera"]["sensor_fit"], "VERTICAL")
-        self.assertEqual(upgraded["camera"]["dof"], {"enabled": True, "fstop": 2.8})
-        self.assertEqual(upgraded["world"], {"strength": 0.55, "color": [0.9, 0.92, 0.95, 1.0]})
-        self.assertEqual(upgraded["overlays"], {"axes": True, "scale_bar": False, "labels": True})
-        self.assertEqual(upgraded["annotations"][0]["kind"], "caption")
-        self.assertEqual(upgraded["annotations"][0]["pos"], "top-right")
-        self.assertEqual(upgraded["annotations"][1]["kind"], "caption")
-        self.assertEqual(upgraded["annotations"][1]["pos"], "bottom-left")
-        validate_style_dict(upgraded)
-
-        legacy_view = {
-            "version": 1,
-            "camera_type": "persp",
-            "sensor_fit": "horizontal",
-            "location": [0.0, 0.0, 20.0],
-            "rotation_quaternion": [1.0, 0.0, 0.0, 0.0],
-            "fstop": 3.4,
-        }
-        v_snap = copy.deepcopy(legacy_view)
-        v_up = upgrade_legacy_dict(legacy_view, kind="view")
-        self.assertEqual(legacy_view, v_snap)
-        self.assertEqual(v_up["schema_version"], "1.0")
-        self.assertNotIn("version", v_up)
-        self.assertNotIn("fstop", v_up)
-        self.assertEqual(v_up["camera_type"], "PERSP")
-        self.assertEqual(v_up["sensor_fit"], "HORIZONTAL")
-        self.assertEqual(v_up["dof_fstop"], 3.4)
-        validate_view_dict(v_up)
-
-        for accepted in (None, 0.1, "0.1", 1, "1", 1.0, "1.0"):
-            d = {} if accepted is None else {"schema_version": accepted}
-            self.assertEqual(upgrade_legacy_dict(d, kind="style")["schema_version"], "1.0")
-
-        for rejected in (True, False, 2, "2.0", 0.2, "0.2", "v1.0", ""):
-            with self.assertRaises(SchemaValidationError, msg=f"Should reject version {rejected!r}"):
-                upgrade_legacy_dict({"schema_version": rejected}, kind="style")
-
-        # Dual-version payload: equivalent versions normalize cleanly; conflicting versions fail fast
-        both_eq = upgrade_legacy_dict({"schema_version": "1.0", "version": 1, "bonds": {"radius": 0.12}}, kind="style")
-        self.assertEqual(both_eq["schema_version"], "1.0")
-        self.assertNotIn("version", both_eq)
-        validate_style_dict(both_eq)
-
-        for conflict_ver in ("0.1", 0.1, "2.0", True):
-            with self.assertRaises(SchemaValidationError, msg=f"Should reject conflicting version {conflict_ver!r}"):
-                upgrade_legacy_dict({"schema_version": "1.0", "version": conflict_ver}, kind="style")
+        with self.assertRaises(SchemaValidationError):
+            validate_style_dict(legacy_style)
+        with self.assertRaises(SchemaValidationError):
+            validate_dict({"bonds": {"radius": 0.12}}, kind="style")
+        with self.assertRaises(SchemaValidationError):
+            validate_view_dict({"version": 1, "camera_type": "ORTHO", "location": [0, 0, 10], "rotation_quaternion": [1, 0, 0, 0]})
 
     def test_writers_and_boundary_loaders_enforce_schema_v1(self) -> None:
         from atmos_studio.viewport3d import ViewportScene
@@ -400,7 +313,7 @@ class TestSchemaV1Freeze(unittest.TestCase):
                 "positions": [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0]],
                 "has_cell": False,
             },
-            style={"annotations": [{"type": "distance", "indices": [0, 1]}]},
+            style={"schema_version": "1.0", "annotations": [{"kind": "distance", "indices": [0, 1]}]},
         )
         vp.fit_camera(aspect=1.0)
         v_ortho = vp.to_view_dict(800, 600)
@@ -475,9 +388,8 @@ class TestSchemaV1Freeze(unittest.TestCase):
 
             self.assertEqual(cli_main(["validate", "--strict", str(v1_style)]), 0)
             self.assertEqual(cli_main(["validate", "--strict", str(legacy_style)]), 1)
-            self.assertEqual(cli_main(["validate", "--upgrade", str(legacy_style)]), 0)
+            self.assertEqual(cli_main(["validate", str(legacy_style)]), 1)
             self.assertEqual(cli_main(["validate", "--kind", "view", str(bad_view)]), 1)
-            self.assertEqual(cli_main(["validate", "--upgrade", "--strict", str(v1_style)]), 1)
             self.assertEqual(cli_main(["validate", str(td / "missing.style.json")]), 1)
 
         proc = subprocess.run(
@@ -609,6 +521,10 @@ class TestSchemaV1Freeze(unittest.TestCase):
                 msg=f"Missing core/schema.py --add-data in build_standalone_exe: {add_data_vals}",
             )
             self.assertTrue(
+                any(v.endswith(f"{os.pathsep}atmos_studio/core") and "pbc.py" in v for v in add_data_vals),
+                msg=f"Missing core/pbc.py --add-data in build_standalone_exe: {add_data_vals}",
+            )
+            self.assertTrue(
                 any(v.endswith(f"{os.pathsep}atmos_studio/schemas") for v in add_data_vals),
                 msg=f"Missing schemas --add-data in build_standalone_exe: {add_data_vals}",
             )
@@ -723,8 +639,9 @@ class TestSchemaV1Freeze(unittest.TestCase):
 
     def test_packaging_uses_atmos_studio_ssot_without_root_mirrors(self) -> None:
         pyproject_txt = (self.REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        for pattern in ('"styles/*.json"', '"schemas/*.json"', '"addon/atmos_studio/*.py"', '"skills/*/*.md"'):
+        for pattern in ('"styles/*.json"', '"schemas/*.json"', '"skills/*/*.md"'):
             self.assertIn(pattern, pyproject_txt)
+        self.assertNotIn("addon/atmos_studio", pyproject_txt)
 
         manifest_lines = [
             ln.strip()
@@ -732,8 +649,9 @@ class TestSchemaV1Freeze(unittest.TestCase):
             if ln.strip() and not ln.strip().startswith("#")
         ]
         manifest_text = "\n".join(manifest_lines)
-        for required in ("atmos_studio/styles", "atmos_studio/addon", "atmos_studio/skills"):
+        for required in ("atmos_studio/styles", "atmos_studio/skills"):
             self.assertIn(required, manifest_text)
+        self.assertNotIn("atmos_studio/addon", manifest_text)
         for ln in manifest_lines:
             self.assertFalse(ln.startswith(("recursive-include styles", "recursive-include addon", "include styles/", "include addon/")), ln)
 
@@ -741,8 +659,12 @@ class TestSchemaV1Freeze(unittest.TestCase):
         entries = _standalone_add_data_entries(pkg, self.REPO_ROOT, sep="::")
         pairs = [e.split("::", 1) for e in entries]
         dsts = {dst for _src, dst in pairs}
-        for required_dst in ("atmos_studio/styles", "atmos_studio/addon/atmos_studio", "atmos_studio/skills"):
+        for required_dst in ("atmos_studio/styles", "atmos_studio/core", "atmos_studio/skills"):
             self.assertIn(required_dst, dsts)
+        self.assertNotIn("atmos_studio/addon/atmos_studio", dsts)
+        src_names = {Path(src_s).name for src_s, _dst in pairs}
+        for needed_py in ("scene_builder.py", "viewport3d.py", "crystallography.py", "topology.py", "color_by.py"):
+            self.assertIn(needed_py, src_names)
         root_styles_dir = (self.REPO_ROOT / "styles").resolve()
         root_addon_dir = (self.REPO_ROOT / "addon").resolve()
         for src_s, dst in pairs:

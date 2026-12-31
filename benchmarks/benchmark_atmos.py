@@ -58,7 +58,7 @@ from atmos_studio.core.isosurface import (
     load_volumetric_grid,
 )
 from atmos_studio.core.preview_worker import BlenderPreviewWorker
-from atmos_studio.core.schema import upgrade_legacy_dict, validate_style_dict, validate_view_dict
+from atmos_studio.core.schema import validate_style_dict, validate_view_dict
 from atmos_studio.viewport3d import (
     ViewportScene,
     _find_bonds,
@@ -781,9 +781,7 @@ def _benchmark_lips_scaling(
 ) -> list[dict[str, Any]]:
     lips_path = REPO_ROOT / str(protocol["suite_a"]["lips_extxyz"])
     lips_style_path = REPO_ROOT / str(protocol["suite_a"]["lips_style"])
-    lips_style = validate_style_dict(
-        upgrade_legacy_dict(json.loads(lips_style_path.read_text(encoding="utf-8")), kind="style")
-    )
+    lips_style = validate_style_dict(json.loads(lips_style_path.read_text(encoding="utf-8")))
     base_lips = ase.io.read(str(lips_path))
     bond_cfg = dict(lips_style.get("bonds", {}))
 
@@ -1015,9 +1013,7 @@ def _benchmark_opengl_viewport_scaling(
 
         lips_path = REPO_ROOT / str(protocol["suite_a"]["lips_extxyz"])
         lips_style_path = REPO_ROOT / str(protocol["suite_a"]["lips_style"])
-        lips_style = validate_style_dict(
-            upgrade_legacy_dict(json.loads(lips_style_path.read_text(encoding="utf-8")), kind="style")
-        )
+        lips_style = validate_style_dict(json.loads(lips_style_path.read_text(encoding="utf-8")))
         lips_base = ase.io.read(str(lips_path))
         for rep in protocol["suite_a"]["lips_tilings"]:
             r_t = tuple(int(x) for x in rep)
@@ -1181,7 +1177,7 @@ def _build_composite_co_pt111_assets(
     cube_path = REPO_ROOT / str(protocol["suite_b"]["cube_specimen"])
     forces_path = REPO_ROOT / str(protocol["suite_b"]["forces_specimen"])
     base_style_path = forces_path.with_suffix(".style.json")
-    style = upgrade_legacy_dict(json.loads(base_style_path.read_text(encoding="utf-8")), kind="style")
+    style = validate_style_dict(json.loads(base_style_path.read_text(encoding="utf-8")))
 
     style["name"] = "bench_composite_co_pt111"
     style["polyhedra"] = {
@@ -1852,9 +1848,7 @@ def _benchmark_suite_c_external(
     has_ovito = bool(ovito_python and Path(ovito_python).is_file())
 
     default_style_path = resolve_style_path("default")
-    default_style = validate_style_dict(
-        upgrade_legacy_dict(json.loads(default_style_path.read_text(encoding="utf-8")), kind="style")
-    )
+    default_style = validate_style_dict(json.loads(default_style_path.read_text(encoding="utf-8")))
     default_style["render"]["samples"] = samples
     default_style["render"]["background"] = "white"
     default_style["camera"]["type"] = "PERSP"
@@ -1890,7 +1884,7 @@ def _benchmark_suite_c_external(
         / "04_co_pt111_chgdiff"
         / "04_co_pt111_chgdiff.style.json"
     )
-    cube_style = upgrade_legacy_dict(json.loads(cube_style_path.read_text(encoding="utf-8")), kind="style")
+    cube_style = validate_style_dict(json.loads(cube_style_path.read_text(encoding="utf-8")))
     cube_style["render"]["samples"] = samples
     cube_style["camera"]["default_resolution"] = [res[0], res[1]]
     cube_style = validate_style_dict(cube_style)
@@ -2243,9 +2237,7 @@ def run_benchmarks(
     """Run ATMOS benchmark suites and return structured results."""
     protocol, protocol_sha256 = load_protocol(protocol_path)
     style_path = resolve_style_path("default")
-    default_style = validate_style_dict(
-        upgrade_legacy_dict(json.loads(style_path.read_text(encoding="utf-8")), kind="style")
-    )
+    default_style = validate_style_dict(json.loads(style_path.read_text(encoding="utf-8")))
 
     eff_gl = (not quick) if include_gl is None else bool(include_gl)
     eff_ext = (not quick) if include_external is None else bool(include_external)

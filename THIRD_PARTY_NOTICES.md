@@ -20,7 +20,7 @@
 ## 2. Optional External Raytracer & Blender Modules
 
 - **Blender (`bpy` / Cycles)** — GNU GPL-3.0-or-later (`https://www.blender.org`)  
-  ATMOS invokes an external user-installed Blender binary via subprocess + JSON IPC (`atmos_studio/core/preview_worker.py`, `atmos_studio/cli.py`). Modules that run inside Blender's interpreter (`atmos_studio/scene_builder.py` and `addon/atmos_studio/__init__.py`) are dual-licensed under **`MIT OR GPL-3.0-or-later`**.  
+  ATMOS invokes an external user-installed Blender binary via subprocess + JSON IPC (`atmos_studio/core/preview_worker.py`, `atmos_studio/cli.py`). The module that runs inside Blender's interpreter (`atmos_studio/scene_builder.py`) is dual-licensed under **`MIT OR GPL-3.0-or-later`**.  
   *Trademark notice:* "Blender" is a registered trademark of Stichting Blender Foundation. ATMOS is an independent open-source project and is not affiliated with, sponsored by, or endorsed by the Blender Foundation.
 
 ## 3. Built-in Elemental Reference Tables (`atmos_studio/elements.py`)

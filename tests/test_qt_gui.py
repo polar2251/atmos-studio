@@ -505,6 +505,7 @@ class TestQtGui(unittest.TestCase):
             style_p = td / "co_n4.style.json"
             style_p.write_text(
                 json.dumps({
+                    "schema_version": "1.0",
                     "elements": {"colors": {"Co": "#050B8F", "N": "#57A6F2", "C": "#F2ED9E"}},
                     "bonds": {"enabled": True, "mode": "table", "color_mode": "bicolor", "bicolor_split": "surface", "cutoffs": {"Co-N": 2.1, "N-C": 1.6}},
                     "polyhedra": {"enabled": True, "centers": ["Co"], "ligands": ["N", "O"], "cutoff": 2.2, "min_vertices": 4},
@@ -516,6 +517,7 @@ class TestQtGui(unittest.TestCase):
             view_p = td / "co_n4.view.json"
             view_p.write_text(
                 json.dumps({
+                    "schema_version": "1.0",
                     "camera_type": "PERSP",
                     "location": [0.0, 0.0, 22.0],
                     "rotation_quaternion": [1.0, 0.0, 0.0, 0.0],
@@ -626,6 +628,7 @@ class TestQtGui(unittest.TestCase):
                 st_p.write_text(
                     json.dumps(
                         {
+                            "schema_version": "1.0",
                             "elements": {
                                 "radii": {"Co": 0.66, "N": 0.39},
                                 "site_radii": {"Co_cat": 0.72},
@@ -1089,7 +1092,7 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
 
             # 3. Draggable annotation offset_frac persistence
-            win._annotations = [{"type": "distance", "indices": [n_at - 2, n_at - 1], "offset_frac": [0.0, 0.0]}]
+            win._annotations = [{"kind": "distance", "indices": [n_at - 2, n_at - 1], "offset_frac": [0.0, 0.0]}]
             win._rebuild_viewport(reset_camera=False, trigger_preview=False)
             win._vp_scene.annotations[0]["offset_frac"] = [0.15, -0.10]
             win._on_annotation_moved()
@@ -1270,7 +1273,7 @@ class TestQtGui(unittest.TestCase):
                     encoding="utf-8",
                 )
                 (Path(tmp) / "cell_toggle.style.json").write_text(
-                    json.dumps({"cell": {"enabled": False}}),
+                    json.dumps({"schema_version": "1.0", "cell": {"enabled": False}}),
                     encoding="utf-8",
                 )
                 win.open_path(str(cell_xyz))
@@ -1706,9 +1709,9 @@ class TestQtGui(unittest.TestCase):
             cif = td / "bulk.cif"
             shutil.copy2(cu_cif, cif)
             view_json = td / "cam_view.json"
-            view_json.write_text(json.dumps({"rotation_quaternion": [1.0, 0.0, 0.0, 0.0], "ortho_scale": 10.0}), encoding="utf-8")
+            view_json.write_text(json.dumps({"schema_version": "1.0", "rotation_quaternion": [1.0, 0.0, 0.0, 0.0], "ortho_scale": 10.0}), encoding="utf-8")
             style_json = td / "my_style.json"
-            style_json.write_text(json.dumps({"elements": {}, "material": {}}), encoding="utf-8")
+            style_json.write_text(json.dumps({"schema_version": "1.0", "elements": {}, "material": {}}), encoding="utf-8")
             fake_blender = td / "blender_stub.exe"
             fake_blender.write_text("stub", encoding="utf-8")
             fake_png = td / "preview.png"
@@ -2260,7 +2263,7 @@ class TestQtGui(unittest.TestCase):
                         }
                     ],
                 },
-                style={"vectors": {"mode": "forces", "scale": 1.0}},
+                style={"schema_version": "1.0", "vectors": {"mode": "forces", "scale": 1.0}},
             )
             vp.set_scene(scene)
             vp._geom_dirty = False

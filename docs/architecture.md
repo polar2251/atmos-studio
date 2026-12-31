@@ -23,7 +23,7 @@ atmos_studio/core/schema.py                     atmos_studio/core/
 Interactive Viewport (PySide6 + OpenGL 3.3/4.1) Blender Cycles Engine
   viewport3d.py (LUTs, cKDTree bonds, vectors)    scene_builder.py (Geometry Nodes + --preview-server)
   qt_gui/gl_viewport.py (MSAA, WBOIT, Drag LOD)   Principled BSDF + AgX + Transparent Shadow
-  qt_gui/window.py + 17 Mixin Controllers         atmos_studio/addon/atmos_studio/ (Blender N-panel)
+  qt_gui/window.py (Slim Companion GUI)           atmos render --save-blend (Blender handoff)
 ```
 
 ### Key Design Properties

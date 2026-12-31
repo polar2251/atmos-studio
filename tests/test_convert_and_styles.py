@@ -15,7 +15,6 @@ import numpy as np
 
 from atmos_studio.cli import (
     build_parser,
-    cmd_install_addon,
     package_dir,
     package_root,
     resolve_style_path,
@@ -122,8 +121,7 @@ class TestAtmosStudio(unittest.TestCase):
             data = json.loads(pkg_style.read_text(encoding="utf-8"))
             self.assertIsInstance(data, dict)
 
-        pkg_addon = package_dir() / "addon" / "atmos_studio" / "__init__.py"
-        self.assertTrue(pkg_addon.is_file())
+        self.assertFalse((package_dir() / "addon").exists())
 
         for rel_skill in (
             Path("atmos") / "SKILL.md",
@@ -140,36 +138,6 @@ class TestAtmosStudio(unittest.TestCase):
             self.assertIn(sym, METAL_ELEMENTS)
         for sym in ("H", "C", "N", "O", "S", "Cl"):
             self.assertNotIn(sym, METAL_ELEMENTS)
-
-    def test_install_addon_zip_and_dir(self) -> None:
-        import zipfile
-
-        parser = build_parser()
-        with tempfile.TemporaryDirectory() as tmp:
-            zip_path = Path(tmp) / "atmos_studio.zip"
-            args_zip = parser.parse_args(["install-addon", "--zip", str(zip_path)])
-            self.assertEqual(cmd_install_addon(args_zip), 0)
-            self.assertTrue(zip_path.is_file())
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                names = set(zf.namelist())
-            self.assertIn("atmos_studio/__init__.py", names)
-            self.assertIn("atmos_studio/scene_builder.py", names)
-            self.assertIn("atmos_studio/elements.py", names)
-            self.assertIn("atmos_studio/styles/default.json", names)
-            self.assertIn("atmos_studio/config.json", names)
-
-            addons_dir = Path(tmp) / "addons"
-            args_dir = parser.parse_args([
-                "install-addon",
-                "--addons-dir",
-                str(addons_dir),
-                "--no-enable",
-                "--blender",
-                __file__,
-            ])
-            self.assertEqual(cmd_install_addon(args_dir), 0)
-            self.assertTrue((addons_dir / "atmos_studio" / "__init__.py").is_file())
-            self.assertTrue((addons_dir / "atmos_studio" / "styles" / "default.json").is_file())
 
     def test_gui_cli_subcommand_and_config_builder(self) -> None:
         parser = build_parser()
@@ -468,7 +436,7 @@ class TestAtmosStudio(unittest.TestCase):
         self.assertEqual(len(merged["symbols"]), 6)
         self.assertEqual(merged["ghost_start_index"], 3)
         self.assertEqual(merged["dashed_bonds"], [[2, 5]])
-        vp_g = ViewportScene.from_neutral_dict(merged, style={"bonds": {"mode": "auto", "enabled": True}})
+        vp_g = ViewportScene.from_neutral_dict(merged, style={"schema_version": "1.0", "bonds": {"mode": "auto", "enabled": True}})
         for i_b, j_b in zip(vp_g.bond_i, vp_g.bond_j):
             self.assertEqual(int(i_b) < 3, int(j_b) < 3)
 
@@ -922,33 +890,8 @@ class TestAtmosStudio(unittest.TestCase):
             self.assertEqual(len(frames), 1)
             self.assertEqual(len(frames[0]["symbols"]), 4)
 
-            # 2. Addon neutral JSON loader replicates without failing on ASE
-            import ast
-            import math
-            from typing import Any
+            # 2. Preview worker closes stdio pipes when cleaning up subprocesses
             repo_root = Path(__file__).resolve().parent.parent
-            addon_path = repo_root / "atmos_studio" / "addon" / "atmos_studio" / "__init__.py"
-            addon_src = addon_path.read_text(encoding="utf-8")
-            tree = ast.parse(addon_src, filename=str(addon_path))
-            selected_nodes = [
-                n for n in tree.body
-                if isinstance(n, ast.FunctionDef)
-                and n.name in {"_transform_neutral_json_dict", "_load_structure_any"}
-            ]
-            addon_ns: dict[str, Any] = {
-                "Any": Any,
-                "Path": Path,
-                "json": json,
-                "math": math,
-                "_ADDON_DIR": addon_path.parent,
-                "_load_addon_config": lambda: {},
-            }
-            exec(compile(ast.Module(body=selected_nodes, type_ignores=[]), str(addon_path), "exec"), addon_ns)
-            addon_rep = addon_ns["_load_structure_any"](src_json, "python", "", (2, 2, 1), True)
-            self.assertEqual(len(addon_rep["symbols"]), 8)
-            self.assertAlmostEqual(addon_rep["positions"][0][0], 3.5, places=6)
-
-            # 3. Preview worker closes stdio pipes when cleaning up subprocesses
             closed_flags = {"stdin": False, "stdout": False, "stderr": False, "killed": False, "waited": False}
 
             class _FakePipe:
@@ -982,16 +925,11 @@ class TestAtmosStudio(unittest.TestCase):
             if blender_exe is not None:
                 drv = tmp_p / "test_rebuild_purge.py"
                 drv.write_text(
-                    "import bpy, importlib.util, pathlib, sys\n"
+                    "import bpy, sys\n"
                     f"sys.path.insert(0, {str(repo_root)!r})\n"
                     "from atmos_studio import scene_builder\n"
-                    f"addon_spec = importlib.util.spec_from_file_location('ab_addon_real', {str(addon_path)!r})\n"
-                    "addon_mod = importlib.util.module_from_spec(addon_spec)\n"
-                    "addon_spec.loader.exec_module(addon_mod)\n"
-                    f"st_rep = addon_mod._load_structure_any(pathlib.Path({str(src_json)!r}), 'python', '', (2, 2, 1), True)\n"
-                    "assert len(st_rep['symbols']) == 8\n"
                     "st = {'symbols': ['Cu', 'O'], 'positions': [[0,0,0],[1.9,0,0]], 'cell': [[4,0,0],[0,4,0],[0,0,4]], 'pbc': [True,True,True], 'has_cell': True, 'origin': [0,0,0]}\n"
-                    "style = {'material': {'roughness': 0.35}, 'bonds': {'enabled': True, 'mode': 'auto', 'color_mode': 'bicolor'}, 'cell': {'enabled': True}, 'render': {'resolution': [64, 64], 'samples': 2}}\n"
+                    "style = {'schema_version': '1.0', 'material': {'roughness': 0.35}, 'bonds': {'enabled': True, 'mode': 'auto', 'color_mode': 'bicolor'}, 'cell': {'enabled': True}, 'camera': {'default_resolution': [64, 64]}, 'render': {'samples': 2}}\n"
                     "mesh_counts = []\n"
                     "mat_counts = []\n"
                     "for _ in range(3):\n"
@@ -1088,7 +1026,7 @@ class TestAtmosStudio(unittest.TestCase):
                     f"sys.path.insert(0, {str(repo_root)!r})\n"
                     "from atmos_studio import scene_builder\n"
                     f"st = {st!r}\n"
-                    "style = {'material': {'roughness': 0.35}, 'bonds': {'enabled': True, 'mode': 'auto', 'color_mode': 'bicolor'}, 'cell': {'enabled': False}}\n"
+                    "style = {'schema_version': '1.0', 'material': {'roughness': 0.35}, 'bonds': {'enabled': True, 'mode': 'auto', 'color_mode': 'bicolor'}, 'cell': {'enabled': False}}\n"
                     "scene_builder.build_scene(st, style, view='iso', reset_factory=True)\n"
                     "proto_bonds = [m for m in bpy.data.meshes if m.name.startswith('proto_bond_')]\n"
                     "assert len(proto_bonds) == 1, f'Expected 1 shared bond proto mesh, got {[m.name for m in proto_bonds]}'\n"
@@ -1147,7 +1085,7 @@ class TestAtmosStudio(unittest.TestCase):
                     "from atmos_studio import scene_builder\n"
                     f"st = {big_struct!r}\n"
                     "st = {'symbols': ['Cu', 'O'], 'positions': [[0,0,0],[0,0,2]], 'cell': [[6,0,0],[0,6,0],[0,0,6]], 'pbc': [True,True,True], 'has_cell': True, 'origin': [0,0,0]}\n"
-                    "style = {'material': {'roughness': 0.35, 'ao_factor': 0.15}, 'bonds': {'enabled': False}, 'cell': {'enabled': False}}\n"
+                    "style = {'schema_version': '1.0', 'material': {'roughness': 0.35, 'ao_factor': 0.15}, 'bonds': {'enabled': False}, 'cell': {'enabled': False}}\n"
                     "scene_builder.build_scene(st, style, view='iso', reset_factory=True)\n"
                     "sc = bpy.context.scene\n"
                     "assert sc.cycles.use_adaptive_sampling is True\n"
@@ -1237,6 +1175,7 @@ class TestAtmosStudio(unittest.TestCase):
             self.assertEqual(sac_d["colors"][0], "#245BFF")
 
             st_sac = {
+                "schema_version": "1.0",
                 "elements": {
                     "colors": {"Co": "#111111", "N": "#222222", "C": "#333333"},
                     "site_colors": {"Co_cat": "#050B8F"},
@@ -1352,6 +1291,7 @@ class TestAtmosStudio(unittest.TestCase):
                     "                 'edges': [[0,2],[2,1],[1,3],[3,0],[0,4],[2,4],[1,4],[3,4],[0,5],[2,5],[1,5],[3,5]]}],\n"
                     "}\n"
                     "style = {\n"
+                    "  'schema_version': '1.0',\n"
                     "  'elements': {'site_colors': {'Li_4h': '#1263D1'}, 'site_radii': {'Li_4h': 0.50}, 'radii': {'Mn': 0.41, 'O': 0.33}},\n"
                     "  'bonds': {'enabled': False},\n"
                     "  'polyhedra': {'enabled': True, 'ior': 1.64, 'coat_weight': 0.78, 'bevel_width': 0.032, 'edge_radius': 0.04, 'show_center_bonds': True, 'inset_scale': 0.997},\n"
@@ -1361,7 +1301,7 @@ class TestAtmosStudio(unittest.TestCase):
                     "  ]},\n"
                     "  'render': {'view_transform': 'AgX', 'look': 'AgX - Medium High Contrast', 'exposure': -0.05},\n"
                     "}\n"
-                    "view = {'camera_type': 'PERSP', 'location': [15.0, -8.0, 6.0], 'rotation_quaternion': [0.58, 0.45, -0.35, -0.58], 'lens': 56.0, 'sensor_fit': 'VERTICAL', 'sensor_height': 36.0, 'dof_enabled': True, 'dof_focus_distance': 16.0, 'dof_fstop': 3.2, 'resolution': [800, 600]}\n"
+                    "view = {'schema_version': '1.0', 'camera_type': 'PERSP', 'location': [15.0, -8.0, 6.0], 'rotation_quaternion': [0.58, 0.45, -0.35, -0.58], 'lens': 56.0, 'sensor_fit': 'VERTICAL', 'sensor_height': 36.0, 'dof_enabled': True, 'dof_focus_distance': 16.0, 'dof_fstop': 3.2, 'resolution': [800, 600]}\n"
                     "scene_builder.build_scene(st, style, view=view, reset_factory=True)\n"
                     "sc = bpy.context.scene\n"
                     "cam = sc.camera\n"
@@ -1900,12 +1840,13 @@ class TestAtmosStudio(unittest.TestCase):
         payload = read_structure_frames(co_vasp)[0]
         payload["atom_styles"] = {"100": "ball-and-stick", "101": "ball-and-stick"}
         style_hybrid = {
+            "schema_version": "1.0",
             "elements": {"radius_mode": "vdw"},
             "bonds": {"enabled": True, "mode": "auto"},
             "annotations": [
-                {"type": "distance", "indices": [92, 100], "label": "d(Pt-C)"},
-                {"type": "angle", "indices": [92, 100, 101]},
-                {"type": "tilt", "indices": [100, 101], "axis": "z"},
+                {"kind": "distance", "indices": [92, 100], "label": "d(Pt-C)"},
+                {"kind": "angle", "indices": [92, 100, 101]},
+                {"kind": "tilt", "indices": [100, 101], "axis": "z"},
             ],
         }
         vp = ViewportScene.from_neutral_dict(payload, style=style_hybrid, bonds_mode="auto")
@@ -1938,7 +1879,7 @@ class TestAtmosStudio(unittest.TestCase):
         }
         vp_dih = ViewportScene.from_neutral_dict(
             dih_payload,
-            style={"annotations": [{"type": "dihedral", "indices": [0, 1, 2, 3]}]},
+            style={"schema_version": "1.0", "annotations": [{"kind": "dihedral", "indices": [0, 1, 2, 3]}]},
         )
         vp_dih.fit_camera(quat=(1.0, 0.0, 0.0, 0.0), aspect=1.0)
         r_d, u_d, _ = quat_to_axes(vp_dih.quat)
@@ -2006,7 +1947,7 @@ class TestAtmosStudio(unittest.TestCase):
                 "positions": [[0.0, 0.0, 0.0], [0.0, 0.0, 1.9], [0.0, 0.0, 3.05]],
                 "has_cell": False,
             },
-            style={"annotations": [{"type": "distance", "indices": [0, 1], "label": "d"}]},
+            style={"schema_version": "1.0", "annotations": [{"kind": "distance", "indices": [0, 1], "label": "d"}]},
         )
         vp.fit_camera(quat=(1.0, 0.0, 0.0, 0.0), aspect=1.0)
         ann_720 = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
@@ -2095,9 +2036,10 @@ class TestAtmosStudio(unittest.TestCase):
                 "has_cell": True,
             },
             style={
+                "schema_version": "1.0",
                 "annotations": [
-                    {"type": "distance", "indices": [0, 1]},
-                    {"type": "caption", "indices": [1, 2], "text": "CO bridge\nactive site", "pos": "top-right"},
+                    {"kind": "distance", "indices": [0, 1]},
+                    {"kind": "caption", "indices": [1, 2], "text": "CO bridge\nactive site", "pos": "top-right"},
                 ]
             },
         )
@@ -2119,7 +2061,7 @@ class TestAtmosStudio(unittest.TestCase):
                 "has_cell": False,
                 "bonds": [[0, 1], [1, 2]],
             },
-            style={"bonds": {"enabled": True, "mode": "auto", "color_mode": "bicolor", "bicolor_split": "surface"}},
+            style={"schema_version": "1.0", "bonds": {"enabled": True, "mode": "auto", "color_mode": "bicolor", "bicolor_split": "surface"}},
             bonds_mode="auto",
             bond_color="bicolor",
         )
@@ -2183,11 +2125,12 @@ class TestAtmosStudio(unittest.TestCase):
                 "alphas": [1.0, 1.0, 0.0],
             },
             style={
+                "schema_version": "1.0",
                 "overlays": {"legend": True, "depth_fog": True},
                 "vectors": {"mode": "forces", "scale": 1.2},
                 "annotations": [
-                    {"type": "angle", "indices": [0, 1, 2], "offset_frac": [0.1, -0.05]},
-                    {"type": "tilt", "indices": [1, 2], "axis": "z"},
+                    {"kind": "angle", "indices": [0, 1, 2], "offset_frac": [0.1, -0.05]},
+                    {"kind": "tilt", "indices": [1, 2], "axis": "z"},
                 ],
             },
         )
@@ -2262,7 +2205,7 @@ class TestAtmosStudio(unittest.TestCase):
                 "has_cell": False,
                 "site_labels": ["Li_4g", "Li_4g", "Li_4g", "Li_4g", "Li_2c", "Li_2c"],
             },
-            style={"elements": {"site_colors": {"Li_4g": "#4F46E5", "Li_2c": "#EC4899"}}},
+            style={"schema_version": "1.0", "elements": {"site_colors": {"Li_4g": "#4F46E5", "Li_2c": "#EC4899"}}},
         )
         self.assertEqual(
             [(lbl, cnt) for lbl, _c, cnt in collect_legend_entries(vp_sites)],
@@ -2315,6 +2258,7 @@ class TestAtmosStudio(unittest.TestCase):
             "radius_scales": [1.1, 1.0, 0.9, 1.0, 1.0, 1.2, 1.0],
         }
         style = {
+            "schema_version": "1.0",
             "elements": {
                 "site_colors": {"Co_cat": "#050B8F"},
                 "site_radii": {"Co_cat": 0.72},
@@ -2402,6 +2346,7 @@ class TestAtmosStudio(unittest.TestCase):
                 "atom_colors": {0: "#ff0000", 1: "#FF0000", 2: "#00FF00"},
             },
             style={
+                "schema_version": "1.0",
                 "bonds": {
                     "enabled": True,
                     "mode": "table",
@@ -2433,7 +2378,7 @@ class TestAtmosStudio(unittest.TestCase):
                 "cell": [[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
                 "has_cell": True,
             },
-            style={"bonds": {"enabled": True, "mode": "auto"}},
+            style={"schema_version": "1.0", "bonds": {"enabled": True, "mode": "auto"}},
         )
         self.assertEqual(len(vp.bond_i), 1)
         rgb_id = id(vp.atom_rgb_f32)

@@ -35,13 +35,11 @@ atmos validate --strict atmos_studio/styles/*.json examples/dilab_specimens/*/*.
 
 ## Synchronized Mirrored Assets
 
-ATMOS bundles self-contained copies of its built-in styles, Blender addon, and agent skill inside `atmos_studio/` so `pip install` works standalone:
+ATMOS bundles self-contained copies of its agent skill inside `atmos_studio/` so `pip install` works standalone:
 
-- Root `styles/*.json` <-> `atmos_studio/styles/*.json`
-- Root `addon/atmos_studio/*` <-> `atmos_studio/addon/atmos_studio/*`
 - Root `skills/atmos/*` <-> `atmos_studio/skills/atmos/*`
 
-Always update both copies together; `tests/test_convert_and_styles.py::TestAtmosStudio::test_packaged_styles_and_addon_match_root` and `tests/test_viewport_cycles_parity.py::TestViewportCyclesParity::test_skill_md_specimen_recipe_sync_and_paths` enforce byte-level parity.
+Always update both copies together; `tests/test_viewport_cycles_parity.py::TestViewportCyclesParity::test_skill_md_specimen_recipe_sync_and_paths` enforces byte-level parity.
 
 ## Reproducible Benchmarks
 

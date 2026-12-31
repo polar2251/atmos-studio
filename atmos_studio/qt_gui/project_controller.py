@@ -29,7 +29,7 @@ from atmos_studio.core.color_by import ColorByConfig
 from atmos_studio.core.document import AnchorIndex, probes_to_dicts
 from atmos_studio.core.edit_journal import edit_ops_to_dicts
 from atmos_studio.core.pipeline import pipeline_to_dicts
-from atmos_studio.core.schema import upgrade_legacy_dict, validate_style_dict, validate_view_dict
+from atmos_studio.core.schema import validate_style_dict, validate_view_dict
 from atmos_studio.core.topology import BondRules
 from atmos_studio.finishes import DEFAULT_FINISH, FINISHES, identify_finish_from_material
 
@@ -522,7 +522,7 @@ class ProjectControllerMixin:
 
     def _project_presentation(self, project_path: Path) -> dict[str, Any]:
         style = validate_style_dict(
-            upgrade_legacy_dict(self._resolve_style_dict(for_dark_bg=(self.save_bg_mode == "dark")), kind="style")
+            self._resolve_style_dict(for_dark_bg=(self.save_bg_mode == "dark"))
         )
         pres: dict[str, Any] = {}
         self._store_project_style(pres, style, project_path)

@@ -20,7 +20,7 @@ except ImportError:  # Blender's embedded Python omits Pillow; image functions r
     Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
 
 from atmos_studio.core.diagnostics import diagnose_structure
-from atmos_studio.core.schema import SCHEMA_VERSION, upgrade_legacy_dict, validate_style_dict
+from atmos_studio.core.schema import SCHEMA_VERSION, validate_style_dict
 
 _STRUCT_EXTS: frozenset[str] = frozenset(
     {".vasp", ".cif", ".xyz", ".extxyz", ".traj", ".json", ".data", ".lmp", ".pdb", ".poscar", ".contcar"}
@@ -274,11 +274,11 @@ def _auto_slab_crop_z(neutral: dict[str, Any], diag: dict[str, Any] | None = Non
 
 def _load_compose_default_style(style: dict[str, Any] | None, fallback_name: str) -> dict[str, Any]:
     if isinstance(style, dict) and style:
-        return validate_style_dict(upgrade_legacy_dict(copy.deepcopy(style), kind="style"))
+        return validate_style_dict(copy.deepcopy(style))
     try:
         from atmos_studio.core.look import _load_builtin_style
 
-        return validate_style_dict(upgrade_legacy_dict(copy.deepcopy(_load_builtin_style("default")), kind="style"))
+        return validate_style_dict(copy.deepcopy(_load_builtin_style("default")))
     except (OSError, ValueError) as exc:
         import logging
 

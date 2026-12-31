@@ -270,11 +270,11 @@ class TestWorkbenchLenses(unittest.TestCase):
             self._load(win)
             n0 = len(win._structure_cache["symbols"])
             win.switch_tab("structure")
-            self.assertEqual(win.combo_bond_rules_preset.currentData(), "legacy_v1")
+            self.assertEqual(win.combo_bond_rules_preset.currentData(), "unified")
             self.assertAlmostEqual(win.spin_bond_tolerance.value(), 1.20)
             self.assertAlmostEqual(win.spin_bond_tolerance.minimum(), 0.80)
             self.assertAlmostEqual(win.spin_bond_tolerance.maximum(), 1.60)
-            self.assertFalse(win.spin_bond_tolerance.isEnabled())
+            self.assertTrue(win.spin_bond_tolerance.isEnabled())
             self.assertEqual(win.entry_bond_pair_cutoffs.text(), "")
 
             # A CN-based selection makes the rules' effect observable in the evaluated pipeline
@@ -286,16 +286,23 @@ class TestWorkbenchLenses(unittest.TestCase):
             # Each rules edit re-inspects the structure and records exactly one undo step
             hist = len(win._history)
             with patch.object(win, "_schedule_inspect", wraps=win._schedule_inspect) as spy:
+                win.combo_bond_rules_preset.setCurrentIndex(win.combo_bond_rules_preset.findData("legacy_v1"))
+                self.assertEqual(win.doc.bond_rules.preset, "legacy_v1")
+                self.assertFalse(win.spin_bond_tolerance.isEnabled())
+                self.assertEqual(spy.call_count, 1)
+            self.assertTrue(_process_until(self.app, lambda: len(win._history) == hist + 1))
+
+            with patch.object(win, "_schedule_inspect", wraps=win._schedule_inspect) as spy:
                 win.combo_bond_rules_preset.setCurrentIndex(win.combo_bond_rules_preset.findData("unified"))
                 self.assertEqual(win.doc.bond_rules.preset, "unified")
                 self.assertTrue(win.spin_bond_tolerance.isEnabled())
                 self.assertEqual(spy.call_count, 1)
-            self.assertTrue(_process_until(self.app, lambda: len(win._history) == hist + 1))
+            self.assertTrue(_process_until(self.app, lambda: len(win._history) == hist + 2))
             self.assertEqual(win.doc.pipeline_diagnostics.get(coord.id), f"@bonded: {n0} atoms")
 
             win.spin_bond_tolerance.setValue(1.35)
             self.assertAlmostEqual(win.doc.bond_rules.tolerance, 1.35)
-            self.assertTrue(_process_until(self.app, lambda: len(win._history) == hist + 2))
+            self.assertTrue(_process_until(self.app, lambda: len(win._history) == hist + 3))
 
             win.entry_bond_pair_cutoffs.setText("Cu-Cu: ..2.0")
             win.entry_bond_pair_cutoffs.editingFinished.emit()
@@ -304,7 +311,7 @@ class TestWorkbenchLenses(unittest.TestCase):
             self.assertTrue(
                 _process_until(self.app, lambda: win.doc.pipeline_diagnostics.get(coord.id) == "@bonded: 0 atoms")
             )
-            self.assertTrue(_process_until(self.app, lambda: len(win._history) == hist + 3))
+            self.assertTrue(_process_until(self.app, lambda: len(win._history) == hist + 4))
 
             # Malformed / inverted pairs are rejected inline and leave the rules unchanged
             before = win.doc.bond_rules.to_dict()
@@ -321,7 +328,7 @@ class TestWorkbenchLenses(unittest.TestCase):
             self.assertTrue(win.lbl_bond_rules_status.isHidden())
 
             # Undo restores the previous rules and mirrors them back into the controls
-            self.assertTrue(_process_until(self.app, lambda: len(win._history) == hist + 4))
+            self.assertTrue(_process_until(self.app, lambda: len(win._history) == hist + 5))
             win.undo()
             self.assertEqual(win.doc.bond_rules.pair_cutoffs, {("Cu", "Cu"): (0.0, 2.0)})
             self.assertEqual(win.entry_bond_pair_cutoffs.text(), "Cu-Cu: ..2")
@@ -536,17 +543,18 @@ class TestWorkbenchLenses(unittest.TestCase):
             self.assertEqual(win.entry_bond_pair_cutoffs.text(), "")
             self.assertNotIn("bond_rules", win._snapshot_structure_cache())
 
-            # Re-enable unified then open a different file: bond rules reset to default
+            # Re-enable custom pair cutoffs then open a different file: bond rules reset to default unified (no pair cutoffs)
             win.entry_bond_pair_cutoffs.setText("Cu-Cu: ..2.0")
             win.entry_bond_pair_cutoffs.editingFinished.emit()
-            self.assertTrue(_process_until(self.app, lambda: win.doc.bond_rules.is_unified))
+            self.assertTrue(_process_until(self.app, lambda: bool(win.doc.bond_rules.pair_cutoffs)))
             win.open_path(str(REPO_ROOT / "examples" / "water_box.xyz"))
             self.assertTrue(
                 _process_until(
                     self.app,
                     lambda: (
                         Path(str(win._last_loaded_structure_path or "")).name == "water_box.xyz"
-                        and not win.doc.bond_rules.is_unified
+                        and win.doc.bond_rules.preset == "unified"
+                        and not win.doc.bond_rules.pair_cutoffs
                     ),
                 )
             )

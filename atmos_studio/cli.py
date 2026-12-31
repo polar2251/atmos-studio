@@ -13,7 +13,6 @@ import subprocess
 import sys
 import tempfile
 from typing import Any
-import zipfile
 from pathlib import Path
 
 from atmos_studio.finishes import FINISH_KEYS, normalize_finish_key
@@ -151,18 +150,6 @@ def find_blender_executable(explicit: str | None = None) -> Path:
         "Could not locate Blender executable. "
         f"Install Blender from {BLENDER_DOWNLOAD_URL}, pass --blender <path>, add blender to PATH, or set BLENDER_EXE."
     )
-
-
-def _find_addon_init() -> Path:
-    """Locate the ``atmos_studio/__init__.py`` template from package or repo."""
-    candidates = [
-        package_dir() / "addon" / "atmos_studio" / "__init__.py",
-        package_root() / "addon" / "atmos_studio" / "__init__.py",
-    ]
-    for path in candidates:
-        if path.is_file():
-            return path
-    raise FileNotFoundError("Could not locate bundled atmos_studio/__init__.py.")
 
 
 def _prepare_output_freshness(out_path: Path) -> tuple[int, int] | None:
@@ -352,9 +339,9 @@ def _postprocess_rendered_png(
     view_val: str | dict[str, Any] = view_raw
     vp_path = Path(view_raw)
     if vp_path.is_file():
-        from atmos_studio.core.schema import upgrade_legacy_dict, validate_view_dict
+        from atmos_studio.core.schema import validate_view_dict
 
-        view_val = validate_view_dict(upgrade_legacy_dict(json.loads(vp_path.read_text(encoding="utf-8")), kind="view"))
+        view_val = validate_view_dict(json.loads(vp_path.read_text(encoding="utf-8")))
     crop_z = _parse_crop_z_opt(getattr(args, "crop_z", None))
     raw_res = getattr(args, "resolution", None)
     res_t = (
@@ -725,14 +712,9 @@ def cmd_styles(_args: argparse.Namespace) -> int:
 
 
 def cmd_validate(args: argparse.Namespace) -> int:
-    """Validate one or more ``.style.json`` / ``.view.json`` files against v1.0 schemas."""
+    """Validate one or more ``.style.json`` / ``.view.json`` / ``.atmos.json`` files against strict v1.0 schemas."""
     from atmos_studio.core.schema import SchemaValidationError, validate_file
 
-    if getattr(args, "upgrade", False) and getattr(args, "strict", False):
-        print("ERROR: --upgrade and --strict cannot be used together.", file=sys.stderr)
-        return 1
-
-    eff_upgrade = bool(getattr(args, "upgrade", False)) and not bool(getattr(args, "strict", False))
     kind = str(getattr(args, "kind", "auto") or "auto")
 
     expanded_paths: list[Path] = []
@@ -755,7 +737,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
             failures += 0 if _validate_project_file(file_path, strict=bool(getattr(args, "strict", False))) else 1
             continue
         try:
-            validate_file(file_path, kind=kind, upgrade=eff_upgrade)
+            validate_file(file_path, kind=kind)
             print(f"OK: {file_path}")
         except (SchemaValidationError, OSError) as exc:
             print(f"ERROR: {file_path}: {exc}", file=sys.stderr)
@@ -780,117 +762,6 @@ def _validate_project_file(path: Path, *, strict: bool) -> bool:
         f"{fp.get('n_atoms', '?')} atoms {fp.get('formula', '')}, {len(project['pipeline'])} pipeline step(s))"
     )
     return True
-
-
-def _stage_addon_bundle(target_dir: Path) -> None:
-    """Populate ``target_dir`` with a self-contained ``atmos_studio`` addon."""
-    pkg = package_dir()
-    root = package_root()
-    target_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(_find_addon_init(), target_dir / "__init__.py")
-    shutil.copy2(pkg / "elements.py", target_dir / "elements.py")
-    shutil.copy2(pkg / "finishes.py", target_dir / "finishes.py")
-    shutil.copy2(pkg / "scene_builder.py", target_dir / "scene_builder.py")
-    schema_py = pkg / "core" / "schema.py"
-    if schema_py.is_file():
-        shutil.copy2(schema_py, target_dir / "schema.py")
-    vectors_py = pkg / "core" / "vectors.py"
-    if vectors_py.is_file():
-        shutil.copy2(vectors_py, target_dir / "vectors.py")
-    isosurface_py = pkg / "core" / "isosurface.py"
-    if isosurface_py.is_file():
-        shutil.copy2(isosurface_py, target_dir / "isosurface.py")
-    dimers_py = pkg / "core" / "dimers.py"
-    if dimers_py.is_file():
-        shutil.copy2(dimers_py, target_dir / "dimers.py")
-    schemas_src = pkg / "schemas"
-    if schemas_src.is_dir():
-        schemas_dst = target_dir / "schemas"
-        schemas_dst.mkdir(exist_ok=True)
-        for sp_schema in sorted(schemas_src.glob("*.json")):
-            shutil.copy2(sp_schema, schemas_dst / sp_schema.name)
-    for legal_name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
-        for base in (root, pkg, Path.cwd()):
-            src = base / legal_name
-            if src.is_file():
-                shutil.copy2(src, target_dir / legal_name)
-                break
-
-    styles_target = target_dir / "styles"
-    styles_target.mkdir(exist_ok=True)
-    for stem, sp in _collect_style_files().items():
-        shutil.copy2(sp, styles_target / f"{stem}.json")
-
-    config_payload = {
-        "python_exe": sys.executable,
-        "repo_root": str(package_root()),
-    }
-    (target_dir / "config.json").write_text(json.dumps(config_payload, indent=2), encoding="utf-8")
-
-
-def cmd_install_addon(args: argparse.Namespace) -> int:
-    """Install self-contained ``atmos_studio`` addon into Blender or export a zip."""
-    if args.zip is not None:
-        zip_path = args.zip.resolve()
-        zip_path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="atomic_addon_zip_") as tmpdir:
-            bundle_dir = Path(tmpdir) / "atmos_studio"
-            _stage_addon_bundle(bundle_dir)
-            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                for file_path in sorted(bundle_dir.rglob("*")):
-                    if file_path.is_file():
-                        arcname = Path("atmos_studio") / file_path.relative_to(bundle_dir)
-                        zf.write(file_path, arcname.as_posix())
-        print(f"Created addon zip -> {zip_path}")
-        return 0
-
-    blender_exe = find_blender_executable(args.blender)
-    if args.addons_dir is not None:
-        addons_dir = args.addons_dir
-    else:
-        probe = subprocess.run(
-            [
-                str(blender_exe),
-                "--background",
-                "--factory-startup",
-                "--python-exit-code",
-                "1",
-                "--python-expr",
-                "import bpy; print('ADDONS_DIR=' + bpy.utils.user_resource('SCRIPTS', path='addons'))",
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=True,
-            **_subprocess_no_window_kwargs(),
-        )
-        addons_dir = None
-        for line in probe.stdout.splitlines():
-            if line.startswith("ADDONS_DIR="):
-                addons_dir = Path(line.split("=", 1)[1].strip())
-                break
-        if addons_dir is None:
-            raise RuntimeError("Could not detect Blender user addons directory.")
-
-    target_dir = addons_dir / "atmos_studio"
-    _stage_addon_bundle(target_dir)
-
-    if not args.no_enable:
-        subprocess.run(
-            [
-                str(blender_exe),
-                "--background",
-                "--python-exit-code",
-                "1",
-                "--python-expr",
-                "import bpy; bpy.ops.preferences.addon_enable(module='atmos_studio'); bpy.ops.wm.save_userpref()",
-            ],
-            check=True,
-            **_subprocess_no_window_kwargs(),
-        )
-    print(f"Installed addon 'atmos_studio' -> {target_dir}")
-    return 0
 
 
 def ensure_app_icon(target_path: Path | None = None) -> Path:
@@ -1003,22 +874,27 @@ def _standalone_add_data_entries(pkg: Path, root: Path, sep: str = os.pathsep) -
     """Return PyInstaller ``--add-data`` entries required by ``AtmosStudio.exe`` and its Blender workers."""
     add_data_entries = [
         f"{pkg / 'styles'}{sep}atmos_studio/styles",
-        f"{pkg / 'addon' / 'atmos_studio' / '__init__.py'}{sep}atmos_studio/addon/atmos_studio",
         f"{pkg / 'scene_builder.py'}{sep}atmos_studio",
         f"{pkg / 'elements.py'}{sep}atmos_studio",
         f"{pkg / 'finishes.py'}{sep}atmos_studio",
+        f"{pkg / 'viewport3d.py'}{sep}atmos_studio",
         f"{pkg / '__init__.py'}{sep}atmos_studio",
     ]
-    if (pkg / "core" / "schema.py").is_file():
-        add_data_entries.append(f"{pkg / 'core' / 'schema.py'}{sep}atmos_studio/core")
-    if (pkg / "core" / "vectors.py").is_file():
-        add_data_entries.append(f"{pkg / 'core' / 'vectors.py'}{sep}atmos_studio/core")
-    if (pkg / "core" / "isosurface.py").is_file():
-        add_data_entries.append(f"{pkg / 'core' / 'isosurface.py'}{sep}atmos_studio/core")
-    if (pkg / "core" / "dimers.py").is_file():
-        add_data_entries.append(f"{pkg / 'core' / 'dimers.py'}{sep}atmos_studio/core")
-    if (pkg / "core" / "relax_worker.py").is_file():  # run as a script by an external Python
-        add_data_entries.append(f"{pkg / 'core' / 'relax_worker.py'}{sep}atmos_studio/core")
+    for core_mod in (
+        "__init__.py",
+        "schema.py",
+        "vectors.py",
+        "isosurface.py",
+        "dimers.py",
+        "topology.py",
+        "pbc.py",
+        "crystallography.py",
+        "color_by.py",
+        "relax_worker.py",
+    ):
+        core_path = pkg / "core" / core_mod
+        if core_path.is_file():
+            add_data_entries.append(f"{core_path}{sep}atmos_studio/core")
     for legal_name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         for base in (root, pkg, Path.cwd()):
             lp = base / legal_name
@@ -2466,20 +2342,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_val = sub.add_parser("validate", help="Validate style.json, view.json or .atmos.json project files")
     p_val.add_argument("files", nargs="+", help="Style/view/project JSON file paths (or glob patterns)")
     p_val.add_argument("--kind", choices=["auto", "style", "view", "project"], default="auto", help="Schema kind (default: auto)")
-    p_val.add_argument("--upgrade", action="store_true", help="Upgrade legacy v0.1/v1/unversioned dicts in memory before validating")
     p_val.add_argument(
         "--strict",
         action="store_true",
         help="Require strict v1.0 schema_version and canonical keys (default); for projects, also fail on SHA-256 changes",
     )
     p_val.set_defaults(func=cmd_validate)
-
-    p_inst = sub.add_parser("install-addon", help="Install the GUI N-panel addon into Blender")
-    p_inst.add_argument("--blender", default=None, help="Path to blender executable")
-    p_inst.add_argument("--addons-dir", type=Path, default=None, help="Override target addons directory")
-    p_inst.add_argument("--zip", type=Path, default=None, help="Export a standalone addon .zip instead of installing")
-    p_inst.add_argument("--no-enable", action="store_true", help="Copy files without enabling in Blender preferences")
-    p_inst.set_defaults(func=cmd_install_addon)
 
     p_gui = sub.add_parser("gui", help="Launch the standalone desktop GUI client")
     p_gui.add_argument("input", nargs="?", type=Path, default=None, help="Optional structure file to prefill")

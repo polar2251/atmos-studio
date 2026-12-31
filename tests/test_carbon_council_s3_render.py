@@ -972,56 +972,28 @@ class TestS3CpuAutoPreviewAndColorFastPath(unittest.TestCase):
             win.deleteLater()
             self.app.processEvents()
 
-        # 2. Blender add-on _transform_neutral_json_dict replicates color_by_colors matching replicated atom count
-        addon_path = REPO_ROOT / "atmos_studio" / "addon" / "atmos_studio" / "__init__.py"
-        fake_bpy = types.ModuleType("bpy")
-        fake_bpy.__path__ = []
-        fake_bpy_types = types.ModuleType("bpy.types")
-        for cls_name in ("PropertyGroup", "Panel", "Operator", "Scene", "AddonPreferences"):
-            setattr(fake_bpy_types, cls_name, object)
-        fake_bpy_props = types.ModuleType("bpy.props")
-        for p_name in ("StringProperty", "EnumProperty", "IntProperty", "IntVectorProperty", "FloatProperty", "BoolProperty", "PointerProperty"):
-            setattr(fake_bpy_props, p_name, lambda **_k: None)
-        fake_bpy_utils = types.ModuleType("bpy.utils")
-        fake_bpy_utils.register_class = lambda _c: None
-        fake_bpy_utils.unregister_class = lambda _c: None
-        fake_bpy.types = fake_bpy_types
-        fake_bpy.props = fake_bpy_props
-        fake_bpy.utils = fake_bpy_utils
-        fake_mathutils = types.ModuleType("mathutils")
-        fake_mathutils.Vector = tuple
-        fake_mathutils.Quaternion = tuple
+        # 2. Core neutral transform drops stale color_by_colors, replicates scalars, and recomputes fresh colors
+        from atmos_studio.convert import transform_neutral_dict
 
-        with mock.patch.dict(
-            sys.modules,
+        rep_out = transform_neutral_dict(
             {
-                "bpy": fake_bpy,
-                "bpy.types": fake_bpy_types,
-                "bpy.props": fake_bpy_props,
-                "bpy.utils": fake_bpy_utils,
-                "mathutils": fake_mathutils,
+                "symbols": ["Cu", "O"],
+                "positions": [[0.5, 0.5, 0.5], [1.5, 1.5, 1.5]],
+                "cell": [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+                "pbc": [True, True, True],
+                "has_cell": True,
+                "origin": [0.0, 0.0, 0.0],
+                "scalars": {"charge": [0.25, -0.5]},
+                "color_by_colors": ["#112233", None],
             },
-        ):
-            spec = importlib.util.spec_from_file_location("_test_s3_addon_mod", addon_path)
-            assert spec is not None and spec.loader is not None
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            rep_out = mod._transform_neutral_json_dict(
-                {
-                    "symbols": ["Cu", "O"],
-                    "positions": [[0.5, 0.5, 0.5], [1.5, 1.5, 1.5]],
-                    "cell": [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
-                    "pbc": [True, True, True],
-                    "has_cell": True,
-                    "origin": [0.0, 0.0, 0.0],
-                    "color_by_colors": ["#112233", None],
-                },
-                replicate=(2, 2, 1),
-                wrap=False,
-            )
-            self.assertEqual(len(rep_out["symbols"]), 8)
-            self.assertEqual(len(rep_out["color_by_colors"]), 8)
-            self.assertEqual(rep_out["color_by_colors"], ["#112233", None] * 4)
+            replicate=(2, 2, 1),
+            wrap=False,
+        )
+        self.assertEqual(len(rep_out["symbols"]), 8)
+        self.assertNotIn("color_by_colors", rep_out)
+        self.assertEqual(rep_out["scalars"]["charge"], [0.25, -0.5] * 4)
+        rep_cb = compute_property_colors(rep_out, "charge", "coolwarm")
+        self.assertEqual(len(rep_cb.colors), 8)
 
 
 if __name__ == "__main__":
