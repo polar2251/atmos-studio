@@ -1,0 +1,102 @@
+{
+  "generated_utc": "2026-12-31T10:47:48Z",
+  "atmos_version": "1.0.0",
+  "isolated_home": true,
+  "path_redaction": "<REPO_ROOT> replaces local checkout path in JSONL transcripts; tool payloads are otherwise verbatim.",
+  "figure_pdf": "paper/figures/fig5_mcp_demo.pdf",
+  "figure_png": "paper/figures/fig5_mcp_demo.png",
+  "sessions": [
+    {
+      "case": "li2mno3_c2m",
+      "server_info": {
+        "name": "atmos-mcp",
+        "version": "1.0.0"
+      },
+      "tool_count": 9,
+      "gui_alive": false,
+      "gui_mode": "headless",
+      "formula": "Li336Mn234O798",
+      "atom_count": 1368,
+      "diagnostics_status": "ok",
+      "system_class": "oxide_crystal",
+      "semantics_summary": {
+        "sys_class": "oxide_crystal",
+        "mode_cn": {
+          "Mn": 6,
+          "O": 6,
+          "Li": 6
+        },
+        "undercoordinated_count": 0,
+        "adsorbate_count": 399,
+        "o_o_dimer_count": 0,
+        "z_layers": 11,
+        "top_finding": "Oxide polyhedra + 5 Wyckoff site classes"
+      },
+      "query_mn_count": 234,
+      "rejected_typo_error": "PatchError: Unknown key 'polyhedra.bevel_wdith' in 'polyhedra.bevel_wdith=0.032' (did you mean 'polyhedra.bevel_width'?).",
+      "patched_field_count": 45,
+      "style_sha256": "92b7a9d95058e764c485b02ce086aadf3f8e41c01b314f314ce0d7984b9282c1",
+      "view_sha256": "3e2784b8d2b1eb013058ff06dfd57153da5363427518ea29e262a1f8307e3ffe",
+      "before_png": "paper/mcp_demo_transcripts/artifacts/li2mno3_before.png",
+      "after_png": "paper/mcp_demo_transcripts/artifacts/li2mno3_after.png",
+      "transcript": "paper/mcp_demo_transcripts/session_li2mno3.jsonl",
+      "timings_ms": {
+        "gui_status_ms": 4.2,
+        "inspect_ms": 1242.97,
+        "render_before_ms": 4573.47,
+        "patch_reject_ms": 1.85,
+        "patch_apply_ms": 5.33,
+        "validate_ms": 10.08,
+        "render_after_ms": 1677.05
+      }
+    },
+    {
+      "case": "co_pt111_chgdiff",
+      "server_info": {
+        "name": "atmos-mcp",
+        "version": "1.0.0"
+      },
+      "tool_count": 9,
+      "gui_alive": false,
+      "gui_mode": "headless",
+      "formula": "C1O1Pt64",
+      "atom_count": 66,
+      "diagnostics_status": "ok",
+      "system_class": "volumetric",
+      "semantics_summary": {
+        "sys_class": "volumetric",
+        "mode_cn": {
+          "Pt": 12,
+          "C": 2,
+          "O": 1
+        },
+        "undercoordinated_count": 0,
+        "adsorbate_count": 2,
+        "o_o_dimer_count": 0,
+        "z_layers": 6,
+        "top_finding": "Adsorbate CO + isosurface (2 atoms)"
+      },
+      "query_adsorbate_count": 2,
+      "adsorbate_indices": [
+        64,
+        65
+      ],
+      "rejected_isovalue_error": "PatchError: Patched style failed v1.0 validation: isosurfaces.isovalue: isovalue must be non-zero.",
+      "patched_field_count": 42,
+      "style_sha256": "bf3be96e3f00f293897142d49003decf2d0ac1d6b944062ba9df213f56d752d8",
+      "view_sha256": "09839bf452b025c7448e772df189ba5c12dfa602444b5ab2aa4896c8af254ef4",
+      "before_png": "paper/mcp_demo_transcripts/artifacts/co_pt111_before.png",
+      "after_png": "paper/mcp_demo_transcripts/artifacts/co_pt111_after.png",
+      "transcript": "paper/mcp_demo_transcripts/session_co_pt111.jsonl",
+      "timings_ms": {
+        "gui_status_ms": 3.95,
+        "inspect_ms": 342.02,
+        "render_before_ms": 2848.78,
+        "patch_reject_ms": 1.68,
+        "patch_apply_ms": 5.69,
+        "validate_ms": 7.85,
+        "render_after_ms": 793.37
+      }
+    }
+  ]
+}
