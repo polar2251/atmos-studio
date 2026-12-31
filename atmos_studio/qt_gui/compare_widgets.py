@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from .theme import PALETTE, normalize_ui_scale
@@ -64,6 +64,122 @@ class _ElidedLabel(QLabel):
         shown = self.fontMetrics().elidedText(self._full_text, Qt.TextElideMode.ElideRight, avail) if avail else self._full_text
         if shown != self.text():
             self.setText(shown)
+
+
+class CompareLeftHeader(QFrame):
+    """Matching left-side Split Compare header paired horizontally with :attr:`CompareViewportPane.header`."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("CompareLeftHeader")
+        self._ui_scale = 1.0
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 0, 8, 0)
+        lay.setSpacing(6)
+        self.lbl_title = _ElidedLabel("Current", self)
+        self.lbl_title.setObjectName("CompareTitle")
+        self.lbl_detail = _ElidedLabel("", self)
+        self.lbl_detail.setObjectName("CompareDetail")
+        self.lbl_detail.setMinimumWidth(0)
+        self.lbl_detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        lay.addWidget(self.lbl_title)
+        lay.addWidget(self.lbl_detail, 1)
+        self._apply_style()
+
+    def set_header(self, title: str, detail: str = "") -> None:
+        self.lbl_title.set_full_text(str(title or "Current"))
+        self.lbl_detail.set_full_text(str(detail or ""))
+
+    def set_ui_scale(self, scale: float) -> None:
+        self._ui_scale = normalize_ui_scale(scale)
+        self._apply_style()
+
+    def _apply_style(self) -> None:
+        s = min(1.12, self._ui_scale)
+        head_h = round(_BASE_HEADER_H * s)
+        self.setFixedHeight(head_h)
+        title_px = round(12 * s)
+        small_px = round(11 * s)
+        p = PALETTE
+        self.setStyleSheet(
+            f"QFrame#CompareLeftHeader {{ background: {_HEADER_BG}; border: none;"
+            f" border-bottom: 1px solid {p['border_subtle']}; }}"
+            f"QLabel#CompareTitle {{ color: {p['text']}; font-size: {title_px}px; font-weight: 600; background: transparent; }}"
+            f"QLabel#CompareDetail {{ color: {p['text_muted']}; font-size: {small_px}px; background: transparent; }}"
+        )
+        self.lbl_title._refresh_elide()
+        self.lbl_detail._refresh_elide()
+
+
+class CompareHeaderRow(QWidget):
+    """Unified header strip above ``compare_splitter`` whose left/right halves track the split divider 1:1."""
+
+    def __init__(
+        self,
+        left_header: CompareLeftHeader,
+        right_header: QFrame,
+        splitter: QWidget,
+        right_pane: QWidget,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("CompareHeaderRow")
+        self._left = left_header
+        self._right = right_header
+        self._splitter = splitter
+        self._right_pane = right_pane
+        self._ui_scale = 1.0
+        self._left.setParent(self)
+        self._right.setParent(self)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(0)
+        self._sync_height()
+        splitter.installEventFilter(self)
+        right_pane.installEventFilter(self)
+
+    def _sync_height(self) -> None:
+        h = max(self._left.height(), self._right.height(), round(_BASE_HEADER_H * min(1.12, self._ui_scale)))
+        self.setFixedHeight(h)
+
+    def set_ui_scale(self, scale: float) -> None:
+        self._ui_scale = normalize_ui_scale(scale)
+        self._left.set_ui_scale(self._ui_scale)
+        self._sync_height()
+        self.sync_geometry()
+
+    def sizeHint(self) -> QSize:
+        return QSize(0, self.height() or _BASE_HEADER_H)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, self.height() or _BASE_HEADER_H)
+
+    def sync_geometry(self) -> None:
+        if self.isHidden():
+            return
+        self._sync_height()
+        w = max(0, self.width())
+        h = max(1, self.height())
+        if not self._right_pane.isHidden() and self._right_pane.width() > 0:
+            pane_x = max(0, min(w, int(self._right_pane.x())))
+        else:
+            pane_x = w // 2
+        self._left.setGeometry(0, 0, pane_x, h)
+        self._right.setGeometry(pane_x, 0, max(0, w - pane_x), h)
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        self.sync_geometry()
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self.sync_geometry()
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if obj in (self._splitter, self._right_pane) and event.type() in (QEvent.Type.Resize, QEvent.Type.Move):
+            self.sync_geometry()
+        return super().eventFilter(obj, event)
 
 
 class CompareViewportPane(QFrame):
@@ -211,6 +327,15 @@ class CompareViewportPane(QFrame):
         finally:
             self.btn_sync.blockSignals(False)
 
+    def detach_header(self) -> QFrame:
+        """Detach :attr:`header` from this pane's vertical layout so it can align above a splitter."""
+        lay = self.layout()
+        if lay is not None:
+            lay.removeWidget(self.header)
+        self._header_detached = True
+        self._apply_style()
+        return self.header
+
     # -- scaling / style --
 
     def set_ui_scale(self, scale: float) -> None:
@@ -230,7 +355,12 @@ class CompareViewportPane(QFrame):
         p = PALETTE
         self.setStyleSheet(
             f"QFrame#ComparePane {{ background: {p['bg']}; border: none; border-left: 1px solid {p['border_strong']}; }}"
-            f"QFrame#CompareHeader {{ background: {_HEADER_BG}; border: none; border-bottom: 1px solid {p['border_subtle']}; }}"
+            f"QWidget#CompareBody {{ background: {p['bg']}; }}"
+        )
+        left_seam = f" border-left: 1px solid {p['border_strong']};" if getattr(self, "_header_detached", False) else ""
+        self.header.setStyleSheet(
+            f"QFrame#CompareHeader {{ background: {_HEADER_BG}; border: none;"
+            f" border-bottom: 1px solid {p['border_subtle']};{left_seam} }}"
             f"QLabel#CompareTitle {{ color: {p['text']}; font-size: {title_px}px; font-weight: 600; background: transparent; }}"
             f"QLabel#CompareDetail {{ color: {p['text_muted']}; font-size: {small_px}px; background: transparent; }}"
             f"QLabel#CompareThinking {{ color: {p['accent_text']}; font-size: {small_px}px; background: {p['well']};"
@@ -251,10 +381,9 @@ class CompareViewportPane(QFrame):
             f"QPushButton#CompareClose {{ color: {p['text_muted']}; font-size: {small_px}px; background: transparent;"
             f" border: 1px solid {_HEADER_BG}; border-radius: 6px; padding: 0px; }}"
             f"QPushButton#CompareClose:hover {{ color: {p['text']}; background: {p['surface']}; border: 1px solid {p['border_strong']}; }}"
-            f"QWidget#CompareBody {{ background: {p['bg']}; }}"
         )
         self.lbl_title._refresh_elide()
         self.lbl_detail._refresh_elide()
 
 
-__all__ = ["CLOSE_TOOLTIP", "CompareViewportPane", "SYNC_TOOLTIP"]
+__all__ = ["CLOSE_TOOLTIP", "CompareHeaderRow", "CompareLeftHeader", "CompareViewportPane", "SYNC_TOOLTIP"]

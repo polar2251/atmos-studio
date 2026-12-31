@@ -87,10 +87,13 @@ class TestQtGui(unittest.TestCase):
             win.show()
             self.app.processEvents()
 
-            # 1. Welcome screen has zero quick-start sample pills + MCP action + Built-in Examples menu (6 curated) + live OpenGL 4-atom emblem
+            # 1. Welcome screen has zero quick-start sample pills + single Copy MCP sidebar card + collapsed MCP Live bar + Built-in Examples menu (6 curated)
             self.assertIs(win.canvas_stack.currentWidget(), win.welcome_widget)
             self.assertEqual(len(win.welcome_widget.sample_buttons), 0)
-            self.assertTrue(hasattr(win.welcome_widget, "btn_welcome_mcp"))
+            self.assertFalse(hasattr(win.welcome_widget, "btn_welcome_mcp"))
+            self.assertTrue(hasattr(win, "btn_copy_mcp_config"))
+            self.assertTrue(hasattr(win, "btn_mcp_live"))
+            self.assertTrue(win.mcp_live_bar.isHidden())
             self.assertEqual(len(win._example_actions), 6)
             self.assertEqual(
                 [a.text() for a in list(win._example_actions.values())[:3]],
@@ -2982,7 +2985,6 @@ class TestQtGui(unittest.TestCase):
                 self.app.processEvents()
 
     def test_s2_trajectory_fast_path_bond_modes_and_layout(self) -> None:
-        import os
         from unittest.mock import patch
         from atmos_studio.qt_gui.window import AtomicStudioQtWindow
 
@@ -3003,22 +3005,33 @@ class TestQtGui(unittest.TestCase):
             )
             self.assertEqual(win.combo_traj_bond_mode.currentText(), "Auto")
 
-            # Verify zero clipping & zero splitter gap with traj_bar visible at 1024x768 & 1440x900
+            # Verify zero clipping & zero splitter gap with inline traj_bar inside unified DataDrawerBar at 1024x768 & 1440x900
+            from PySide6.QtGui import QFontMetrics
+
+            has_real_fonts = QFontMetrics(self.app.font()).horizontalAdvance("Appearance") < 90
             for w_px, h_px in ((1024, 768), (1440, 900)):
                 win.resize(w_px, h_px)
                 self.app.processEvents()
-                min_slider_w = 165 if (win.width() < 1024 or (os.environ.get("QT_QPA_PLATFORM") == "offscreen" and w_px <= 1024)) else 295
                 self.assertLessEqual(abs(win.splitter.sizes()[1] - win.sidebar.width()), 2)
-                self.assertGreaterEqual(win.slider_frame.width(), min_slider_w)
                 self.assertEqual((win.btn_prev_frame.width(), win.btn_prev_frame.height()), (26, 24))
                 self.assertEqual((win.btn_next_frame.width(), win.btn_next_frame.height()), (26, 24))
+                if w_px <= 1024 and not has_real_fonts:
+                    # Windows offscreen fallback font is ~2.1x wider than Segoe UI; verify adaptive collapse engages
+                    self.assertTrue(win.combo_traj_bond_mode.isHidden())
+                    self.assertGreater(win.slider_frame.width(), 0)
+                    continue
+                min_slider_w = 130 if w_px <= 1024 else (295 if has_real_fonts else 240)
+                if w_px > 1024:
+                    self.assertFalse(win.combo_traj_bond_mode.isHidden())
+                self.assertGreaterEqual(win.slider_frame.width(), min_slider_w)
                 for ctrl in (
                     win.slider_frame,
                     win.btn_play_traj,
-                    win.lbl_traj_bonds,
                     win.combo_traj_bond_mode,
                     win.lbl_frame,
                 ):
+                    if ctrl.isHidden():
+                        continue
                     self.assertGreaterEqual(ctrl.width(), ctrl.sizeHint().width() - 1)
                     self.assertGreaterEqual(ctrl.height(), ctrl.sizeHint().height() - 1)
 
@@ -3883,8 +3896,12 @@ class TestQtGui(unittest.TestCase):
             self.assertIsNone(win.viewport._hovered_atom_idx)
             win.viewport._interacting = False
 
-            # 4. AtomContextPopover: calm swatches, z display, Glow, bounds clamping, and dismiss
+            # 4. AtomContextPopover: opt-in (stays hidden on plain click so neighboring atoms aren't occluded; opens on Style click)
             win._on_gl_atom_clicked(0, False)
+            self.app.processEvents()
+            self.assertFalse(win.selection_strip.isHidden())
+            self.assertTrue(win.atom_popover.isHidden())
+            win.btn_strip_style.click()
             self.app.processEvents()
             self.assertFalse(win.atom_popover.isHidden())
             self.assertIn("z =", win.atom_popover.lbl_title.text())
@@ -3908,8 +3925,11 @@ class TestQtGui(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(win.atom_popover.isHidden())
 
-            # Re-open popover and dismiss via close button
+            # Re-open popover on demand and dismiss via close button
             win._on_gl_atom_clicked(1, False)
+            self.app.processEvents()
+            self.assertTrue(win.atom_popover.isHidden())
+            win.open_atom_popover()
             self.app.processEvents()
             self.assertFalse(win.atom_popover.isHidden())
             win.atom_popover.btn_close.click()
@@ -3989,15 +4009,17 @@ class TestQtGui(unittest.TestCase):
             win.resize(1024, 768)
             self.app.processEvents()
             if has_real_fonts and win.width() >= 1000:
-                self.assertGreaterEqual(win.slider_frame.width(), 190)
+                self.assertGreaterEqual(win.slider_frame.width(), 120)
             else:
-                self.assertGreater(win.slider_frame.width(), 50)
+                self.assertTrue(win.combo_traj_bond_mode.isHidden())
+                self.assertGreater(win.slider_frame.width(), 0)
             win._apply_ui_scale(1.00, persist=False)
             win.resize(1280, 820)
             self.app.processEvents()
-            # Pick last atom (diffusing adsorbate) which changes z across frames
+            # Pick last atom (diffusing adsorbate) which changes z across frames and open popover on demand
             adv_idx = len(win._vp_scene.positions) - 1
             win._on_gl_atom_clicked(adv_idx, False)
+            win.open_atom_popover()
             self.app.processEvents()
             self.assertFalse(win.atom_popover.isHidden())
             z0 = float(win._vp_scene.positions[adv_idx][2])
@@ -4457,9 +4479,10 @@ class TestQtGui(unittest.TestCase):
             self.assertIsNotNone(rect)
             self.assertLessEqual(rect.top(), 36.0)
             self.assertGreaterEqual(rect.right(), img.width() - 36.0)
-            # Top-left corner of frameless text rect must remain unpainted (no enclosing box/frame)
+            # Top-left corner of frameless text rect must match surrounding canvas (no enclosing box/frame)
             tl_px = img.pixelColor(max(0, int(rect.left())), max(0, int(rect.top())))
-            self.assertEqual(tl_px.alpha(), 0)
+            bg_px = img.pixelColor(max(0, int(rect.left()) - 6), max(0, int(rect.top())))
+            self.assertEqual(tl_px, bg_px)
             win.viewport.set_show_render_frame(True)
             # Palette picker is managed in Settings rather than cluttering Tab 1
             self.assertTrue(win.combo_palette.isHidden())
@@ -4896,11 +4919,17 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.lbl_opacity.text(), "0%")
             self.assertTrue(win.lbl_measurement.isHidden())
 
-            # 2d. Unified Render split-button chevron opens the Studio lens (Render & Export lives there)
-            win.btn_render_menu.click()
-            self.app.processEvents()
-            self.assertEqual(win.tabs.currentIndex(), win.tab_index("studio"))
-            self.assertTrue(win.btn_render_menu.isChecked())
+            # 2d. Render split-button chevron opens Export dropdown menu (no duplicate Render tab switcher)
+            from unittest.mock import patch
+
+            menu_opened = []
+            with patch.object(win._render_menu, "exec", side_effect=lambda *a, **kw: menu_opened.append(True)):
+                prev_tab = win.tabs.currentIndex()
+                win.btn_render_menu.click()
+                self.app.processEvents()
+                self.assertEqual(len(menu_opened), 1)
+                self.assertEqual(win.tabs.currentIndex(), prev_tab)
+                self.assertFalse(win.btn_render_menu.isCheckable())
 
             # 3. DocumentPillButton expands generously for long filenames
             win.btn_open.set_document_info("04_co_pt111_chgdiff.cube", "66 atoms")

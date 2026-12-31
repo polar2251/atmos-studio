@@ -1103,10 +1103,6 @@ QFrame#RenderSplitGroup {{
     border-radius: {t["r_md"]}px;
 }}
 
-QFrame#RenderSplitGroup[render_open="true"] {{
-    border: 1px solid {PALETTE["accent_ring"]};
-}}
-
 QFrame#RenderSplitGroup[disabled_state="true"] {{
     background-color: #1B2A2C;
     border: 1px solid #26383B;
@@ -1460,12 +1456,32 @@ QFrame#DataDrawerBar, QStackedWidget#DataDrawerBody {{
     border: none;
 }}
 
+QFrame#InlineTrajBar {{
+    background-color: transparent;
+    border: none;
+}}
+
+QComboBox#TrajBondCombo {{
+    background-color: {PALETTE["card"]};
+    color: {PALETTE["text"]};
+    border: 1px solid {PALETTE["border_subtle"]};
+    border-radius: 5px;
+    padding: 1px {max(16, int(round(18 * s)))}px 1px 7px;
+    min-height: 20px;
+    max-height: {max(22, int(round(24 * s)))}px;
+    font-size: {t["font_micro"]}px;
+}}
+
+QComboBox#TrajBondCombo:hover {{
+    border-color: {PALETTE["border_strong"]};
+}}
+
 QPushButton#DrawerTabPill {{
     background-color: {PALETTE["panel"]};
     color: {PALETTE["text_muted"]};
     border: 1px solid {PALETTE["panel"]};
     border-radius: 10px;
-    padding: 1px 10px;
+    padding: 1px 7px;
     min-height: 18px;
     font-size: {t["font_micro"]}px;
     font-weight: 600;

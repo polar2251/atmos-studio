@@ -417,6 +417,10 @@ class TestPhase2McpLiveQtOffscreen(unittest.TestCase):
                 win._rebuild_viewport(reset_camera=True, trigger_preview=False, record_undo=True)
                 self.app.processEvents()
 
+                # MCP Live bar starts collapsed behind TopBar '● MCP' toggle badge
+                self.assertTrue(win.mcp_live_bar.isHidden())
+                self.assertFalse(win.btn_mcp_live.isChecked())
+
                 # Non-interactive window must NOT auto-write gui_alive.json
                 self.assertFalse(gui_heartbeat_path().exists())
 
@@ -425,10 +429,11 @@ class TestPhase2McpLiveQtOffscreen(unittest.TestCase):
                 self.assertTrue(gui_heartbeat_path().is_file())
                 self.assertTrue(is_gui_alive())
 
-                # Pause / Note / Stop controls write control.json without clobbering unacknowledged stop_requested
+                # Pause / Note / Stop controls auto-expand McpLiveBar and write control.json without clobbering stop_requested
                 win._selected_atoms = {0, 1}
                 win._selection_order = [0, 1]
                 win.request_mcp_stop()
+                self.assertFalse(win.mcp_live_bar.isHidden())
                 self.assertTrue(read_bridge_control()["stop_requested"])
 
                 win.mcp_live_bar.entry_mcp_note.setText("prefer bridge site")
@@ -444,10 +449,11 @@ class TestPhase2McpLiveQtOffscreen(unittest.TestCase):
                 self.assertTrue(read_bridge_control()["stop_requested"])
                 self.assertEqual(read_bridge_control()["selected_atoms"], [0, 1])
 
-                # Explicit Resume clears stop_requested and paused
+                # Explicit Resume clears stop_requested and paused and auto-collapses unpinned bar
                 self.assertFalse(win.toggle_mcp_pause(False))
                 self.assertFalse(read_bridge_control()["paused"])
                 self.assertFalse(read_bridge_control()["stop_requested"])
+                self.assertTrue(win.mcp_live_bar.isHidden())
 
                 # bridge.v2 payload includes measurement & directive; default feedback does not write legacy spatial_selection.json
                 win._emit_spatial_feedback_to_disk = True
@@ -458,7 +464,7 @@ class TestPhase2McpLiveQtOffscreen(unittest.TestCase):
                 win.emit_reverse_spatial_feedback(copy_to_clipboard=False)
                 self.assertFalse((Path(td) / ".atmos" / "spatial_selection.json").exists())
 
-                # Pending approval triggers Split Compare ("mcp" mode); clicking Split Compare Apply resolves approved
+                # Pending approval auto-expands McpLiveBar & opens Split Compare without duplicate Apply button
                 after_json = Path(td) / "after_stage.json"
                 after_json.write_text(json.dumps(base), encoding="utf-8")
                 write_approval_request(
@@ -470,12 +476,14 @@ class TestPhase2McpLiveQtOffscreen(unittest.TestCase):
                 )
                 win._poll_mcp_bridge()
                 self.app.processEvents()
+                self.assertFalse(win.mcp_live_bar.isHidden())
                 self.assertFalse(win.mcp_live_bar.review_holder.isHidden())
                 self.assertEqual(win.mcp_live_bar.lbl_state.text(), "Review Pending")
                 self.assertTrue(win.is_compare_active())
                 self.assertEqual(win.compare_mode, "mcp")
+                self.assertTrue(win.compare_pane.btn_apply.isHidden())
 
-                win.compare_pane.btn_apply.click()
+                win.mcp_live_bar.btn_mcp_approve.click()
                 self.app.processEvents()
                 st = read_approval_state()
                 assert st is not None
@@ -483,6 +491,26 @@ class TestPhase2McpLiveQtOffscreen(unittest.TestCase):
                 self.assertEqual(st["req_id"], "req_live_01")
                 self.assertFalse(win.is_compare_active())
                 self.assertTrue(win.mcp_live_bar.review_holder.isHidden())
+                self.assertTrue(win.mcp_live_bar.isHidden())
+
+                # Stop AI during a pending approval (unpinned, unpaused) must keep McpLiveBar expanded
+                write_approval_request(
+                    "req_live_stop",
+                    summary="delete O -> Pt12",
+                    ops=["delete_atoms"],
+                    before_path=co_path,
+                    after_path=after_json,
+                )
+                win._poll_mcp_bridge()
+                self.app.processEvents()
+                self.assertFalse(win.mcp_live_bar.isHidden())
+                win.request_mcp_stop()
+                self.app.processEvents()
+                self.assertFalse(win.mcp_live_bar.isHidden())
+                self.assertTrue(read_bridge_control()["stop_requested"])
+                self.assertTrue(win.mcp_live_bar.review_holder.isHidden())
+                win.toggle_mcp_pause(False)
+                self.app.processEvents()
 
                 # Second proposal: Reject resolves rejected & closes Split Compare; stale req_id never clobbers newer approval
                 write_approval_request(

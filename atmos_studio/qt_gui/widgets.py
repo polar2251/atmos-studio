@@ -2286,16 +2286,20 @@ class ToolRail(QFrame):
 class DocumentPillButton(QPushButton):
     """Top-bar borderless 2-line stacked document selector: filename over atom count + inline chevron."""
 
+    COMPACT_MAX_WIDTH = 68
+    FULL_MAX_WIDTH = 270
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("", parent)
         self._filename: str = "Open Structure"
         self._subtitle: str = "CIF · POSCAR · XYZ"
         self._hovered: bool = False
         self._dirty: bool = False
+        self._compact_menu: bool = False
         self._ui_scale: float = 1.0
         self.setFixedHeight(44)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.setMaximumWidth(270)
+        self.setMaximumWidth(self.FULL_MAX_WIDTH)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0px; }")
@@ -2303,9 +2307,25 @@ class DocumentPillButton(QPushButton):
     def set_ui_scale(self, scale: float) -> None:
         self._ui_scale = normalize_ui_scale(scale)
         self.setFixedHeight(max(36, round(44 * self._ui_scale)))
-        self.setMaximumWidth(round(270 * min(1.08, self._ui_scale)))
+        cap = self.COMPACT_MAX_WIDTH if self._compact_menu else self.FULL_MAX_WIDTH
+        self.setMaximumWidth(round(cap * min(1.08, self._ui_scale)))
         self.updateGeometry()
         self.update()
+
+    def set_compact_menu_mode(self, compact: bool) -> None:
+        """Compact ``File ▾`` menu button when multiple document tabs already carry the filenames."""
+        compact = bool(compact)
+        if compact == self._compact_menu:
+            return
+        self._compact_menu = compact
+        cap = self.COMPACT_MAX_WIDTH if compact else self.FULL_MAX_WIDTH
+        self.setMaximumWidth(round(cap * min(1.08, self._ui_scale)))
+        self.updateGeometry()
+        self.update()
+
+    @property
+    def compact_menu_mode(self) -> bool:
+        return self._compact_menu
 
     def set_document_info(self, filename: str, subtitle: str = "") -> None:
         self._filename = filename.strip() or "Open Structure"
@@ -2332,6 +2352,10 @@ class DocumentPillButton(QPushButton):
 
     def sizeHint(self) -> QSize:
         s = self._ui_scale
+        if self._compact_menu:
+            fm = QFontMetrics(_px_font(self.font(), max(11, round(13.5 * min(1.08, s))), QFont.Weight.Medium))
+            w = max(round(52 * min(1.02, s)), fm.horizontalAdvance("File") + round(26 * s))
+            return QSize(min(round(self.COMPACT_MAX_WIDTH * min(1.08, s)), w), max(36, round(44 * s)))
         fm_top = QFontMetrics(_px_font(self.font(), max(12, round(15 * min(1.08, s))), QFont.Weight.Medium))
         fm_sub = QFontMetrics(_px_font(self.font(), max(10, round(12 * min(1.08, s))), QFont.Weight.Normal))
         w_top_clean = fm_top.horizontalAdvance(self._filename) + round(18 * s)
@@ -2361,6 +2385,8 @@ class DocumentPillButton(QPushButton):
 
     def minimumSizeHint(self) -> QSize:
         s = self._ui_scale
+        if self._compact_menu:
+            return QSize(round(52 * min(1.02, s)), max(36, round(44 * s)))
         return QSize(round(92 * min(1.02, s)), max(36, round(44 * s)))
 
     def enterEvent(self, event: Any) -> None:
@@ -2382,6 +2408,28 @@ class DocumentPillButton(QPushButton):
             p.setPen(QPen(QColor(104, 198, 193, 175 if self.isDown() else 135), 1.1))
             p.setBrush(QColor(82, 155, 151, 76 if self.isDown() else 48))
             p.drawRoundedRect(r.adjusted(0.5, 1.0, -0.5, -1.0), 8.0 * s, 8.0 * s)
+
+        if self._compact_menu:
+            f_btn = _px_font(self.font(), max(11, round(13.5 * min(1.08, s))), QFont.Weight.Medium)
+            fm_btn = QFontMetrics(f_btn)
+            p.setFont(f_btn)
+            p.setPen(QColor("#F1F5F9" if (self._hovered or self.isDown()) else "#CBD5E1"))
+            lbl = "File"
+            tw = fm_btn.horizontalAdvance(lbl)
+            total_w = tw + 12.0 * s
+            x0 = r.center().x() - total_w * 0.5
+            p.drawText(QRectF(x0, r.top(), tw + 2.0, r.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, lbl)
+            cx = x0 + tw + 7.5 * s
+            cy = r.center().y() + 0.5 * s
+            pen = QPen(QColor("#94A3B8"), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            path = QPainterPath()
+            path.moveTo(cx - 3.2 * s, cy - 1.5 * s)
+            path.lineTo(cx, cy + 1.9 * s)
+            path.lineTo(cx + 3.2 * s, cy - 1.5 * s)
+            p.drawPath(path)
+            return
 
         f_top = _px_font(self.font(), max(12, round(15 * min(1.08, s))), QFont.Weight.Medium)
         fm_top = QFontMetrics(f_top)

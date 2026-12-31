@@ -19,7 +19,7 @@ from typing import Any
 import uuid
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFontMetrics
+from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QToolButton, QWidget
 
 from atmos_studio.core import extract_input_path
@@ -128,18 +128,31 @@ class _DocTabChip(QFrame):
     def dirty(self) -> bool:
         return not self.lbl_dot.isHidden()
 
-    def set_state(self, title: str, *, active: bool, dirty: bool, tooltip: str, max_text_px: int) -> None:
+    def set_state(
+        self,
+        title: str,
+        *,
+        active: bool,
+        dirty: bool,
+        tooltip: str,
+        max_text_px: int,
+        font_px: int = 12,
+    ) -> None:
         self.full_title = title
-        fm = QFontMetrics(self.btn_title.font())
-        self.btn_title.setText(fm.elidedText(title, Qt.TextElideMode.ElideMiddle, max_text_px))
-        self.btn_title.setToolTip(tooltip or title)
-        self.lbl_dot.setVisible(dirty)
         want = "true" if active else "false"
         if self.property("active") != want:
             self.setProperty("active", want)
             for w in (self, self.btn_title):
                 w.style().unpolish(w)
                 w.style().polish(w)
+        f = QFont(self.btn_title.font())
+        f.setPixelSize(max(10, int(font_px)))
+        if active:
+            f.setWeight(QFont.Weight.DemiBold)
+        fm = QFontMetrics(f)
+        self.btn_title.setText(fm.elidedText(title, Qt.TextElideMode.ElideMiddle, max(28, int(max_text_px))))
+        self.btn_title.setToolTip(tooltip or title)
+        self.lbl_dot.setVisible(dirty)
 
 
 class DocumentTabStrip(QWidget):
@@ -195,14 +208,22 @@ class DocumentTabStrip(QWidget):
             self._layout.removeWidget(chip)
             chip.deleteLater()
         n = max(1, len(entries))
+        font_px = max(10, round(11.5 * self._ui_scale))
         base_cap = round((72 if n >= 3 else 104) * self._ui_scale)
         if avail_px is not None and n > 1:
-            per_chip = max(44, (avail_px // n) - round(34 * self._ui_scale))
-            max_px = max(44, min(base_cap, per_chip))
+            per_chip = max(32, (avail_px // n) - round(42 * self._ui_scale))
+            max_px = max(32, min(base_cap, per_chip))
         else:
-            max_px = max(44, base_cap)
+            max_px = max(32, base_cap)
         for k, (chip, (title, dirty, tip)) in enumerate(zip(self.chips, entries)):
-            chip.set_state(title, active=k == active, dirty=dirty, tooltip=tip, max_text_px=max_px)
+            chip.set_state(
+                title,
+                active=k == active,
+                dirty=dirty,
+                tooltip=tip,
+                max_text_px=max_px,
+                font_px=font_px,
+            )
         self.setVisible(len(entries) > 1)
 
 
@@ -271,13 +292,17 @@ class DocumentTabsMixin:
             tip = name + (f" · {n_ops} edit{'s' if n_ops != 1 else ''}" if n_ops else "") + (" · unsaved" if dirty else "")
             entries.append((name, dirty, tip))
         win_w = max(800, int(self.width())) if hasattr(self, "width") else 1280
-        avail = max(140, win_w - round(760 * float(getattr(self, "_ui_scale", 1.0))))
+        avail = max(110, win_w - round(850 * float(getattr(self, "_ui_scale", 1.0))))
         strip.set_tabs(entries, self._active_doc, avail_px=avail)
         if hasattr(self, "btn_open"):
-            # Tabs carry the titles; the pill stays as the document menu and gives up width
+            # Multi-tab: tabs carry the filenames, so shrink the left pill to a compact 'File ▾' menu button
             s = min(1.08, float(getattr(self, "_ui_scale", 1.0)))
-            pill_cap = 112 if len(sessions) >= 3 else (144 if len(sessions) == 2 else 270)
-            self.btn_open.setMaximumWidth(round(pill_cap * s))
+            multi = len(sessions) > 1
+            if hasattr(self.btn_open, "set_compact_menu_mode"):
+                self.btn_open.set_compact_menu_mode(multi)
+            compact_cap = int(getattr(self.btn_open, "COMPACT_MAX_WIDTH", 68))
+            full_cap = int(getattr(self.btn_open, "FULL_MAX_WIDTH", 270))
+            self.btn_open.setMaximumWidth(round((compact_cap if multi else full_cap) * s))
 
     # -- unsaved-edits guard --
 
@@ -728,7 +753,10 @@ class DocumentTabsMixin:
         self.entry_output.setText("")
         self._set_boundary_ui(_DEFAULT_BOUNDARY, True, False)
         self._sync_bond_rules_ui()
-        self.traj_bar.hide()
+        if hasattr(self, "_set_traj_bar_visible"):
+            self._set_traj_bar_visible(False)
+        else:
+            self.traj_bar.hide()
         self.canvas_stack.setCurrentWidget(self.welcome_widget)
         self.btn_open.set_document_info("Open Structure", "")
         self._sync_loaded_document_state()

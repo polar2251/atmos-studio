@@ -97,7 +97,7 @@ from atmos_studio.core import (
     save_research_profile,
     summarize_learned_preferences,
 )
-from atmos_studio.qt_gui.mcp_live import McpLiveBar
+from atmos_studio.qt_gui.mcp_live import McpLiveBar, McpLiveToggleButton
 from atmos_studio.qt_gui.document_tabs import MAX_OPEN_DOCS
 from atmos_studio.qt_gui.gl_viewport import (
     AtomicGLViewport,
@@ -1656,7 +1656,6 @@ class _WelcomeScreen(QWidget):
     open_requested = Signal()
     recent_requested = Signal(str)
     examples_requested = Signal(QWidget)
-    copy_mcp_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1716,20 +1715,6 @@ class _WelcomeScreen(QWidget):
         act_row.addWidget(self.btn_welcome_examples)
         act_row.addStretch(1)
         layout.addLayout(act_row)
-
-        mcp_row = QHBoxLayout()
-        mcp_row.setContentsMargins(0, 0, 0, 4)
-        mcp_row.setSpacing(6)
-        mcp_row.addStretch(1)
-        self.btn_welcome_mcp = QPushButton("Copy MCP Config", self)
-        self.btn_welcome_mcp.setProperty("tonal", "true")
-        self.btn_welcome_mcp.setProperty("compact", "true")
-        self.btn_welcome_mcp.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_welcome_mcp.setToolTip("Copy ATMOS MCP JSON snippet for Claude Code, Codex, or Cursor")
-        self.btn_welcome_mcp.clicked.connect(self.copy_mcp_requested.emit)
-        mcp_row.addWidget(self.btn_welcome_mcp)
-        mcp_row.addStretch(1)
-        layout.addLayout(mcp_row)
 
         self.recent_host = QWidget(self)
         self.recent_host.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -2345,7 +2330,6 @@ class UiBuildersMixin:
                 super().__init__("", parent)
                 self._ui_scale: float = 1.0
                 self.setObjectName("RenderChevronPart")
-                self.setCheckable(True)
                 self.setCursor(Qt.CursorShape.PointingHandCursor)
                 self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 self.setFixedSize(30, 38)
@@ -2370,14 +2354,9 @@ class UiBuildersMixin:
                 cx = self.width() * 0.5
                 cy = self.height() * 0.5
                 path = QPainterPath()
-                if self.isChecked():
-                    path.moveTo(cx - 4.0 * sc, cy + 1.6 * sc)
-                    path.lineTo(cx, cy - 2.4 * sc)
-                    path.lineTo(cx + 4.0 * sc, cy + 1.6 * sc)
-                else:
-                    path.moveTo(cx - 4.0 * sc, cy - 1.6 * sc)
-                    path.lineTo(cx, cy + 2.4 * sc)
-                    path.lineTo(cx + 4.0 * sc, cy - 1.6 * sc)
+                path.moveTo(cx - 4.0 * sc, cy - 1.6 * sc)
+                path.lineTo(cx, cy + 2.4 * sc)
+                path.lineTo(cx + 4.0 * sc, cy - 1.6 * sc)
                 parent_grp = self.parentWidget()
                 is_dim = bool(parent_grp is not None and parent_grp.property("disabled_state") == "true")
                 chev_col = QColor(PALETTE["text_muted"] if is_dim else "#F4F9F9")
@@ -2386,8 +2365,8 @@ class UiBuildersMixin:
                 p.drawPath(path)
 
         self.btn_render_menu = _RenderSplitChevron(self._render_split_group)
-        self.btn_render_menu.setToolTip("Open the Studio lens with Render & Export settings (Right-click for quick export menu)")
-        self.btn_render_menu.clicked.connect(lambda _c=False: self._on_nav_mode_clicked("studio"))
+        self.btn_render_menu.setToolTip("Export menu: Top + Side Panel, Batch, Animation, Open in Blender")
+        self.btn_render_menu.clicked.connect(self._show_render_dropdown_menu)
         self.btn_render_menu.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.btn_render_menu.customContextMenuRequested.connect(self._show_render_dropdown_menu)
         rs_lay.addWidget(self.btn_render)
@@ -2443,6 +2422,9 @@ class UiBuildersMixin:
         self.btn_toggle_inspector.setChecked(True)
         self.btn_toggle_inspector.clicked.connect(lambda _c=False: self.toggle_inspector(animate=True))
 
+        self.btn_mcp_live = McpLiveToggleButton(tb)
+        self.btn_mcp_live.clicked.connect(lambda _c=False: self.set_mcp_live_bar_visible(user_action=True))
+
         self.btn_compare_split = VectorIconButton(
             "split", "Split Compare: view another tab, a file or a snapshot side by side", size=30, parent=tb
         )
@@ -2467,6 +2449,7 @@ class UiBuildersMixin:
             self.btn_reset_scene,
             self.btn_copy,
             self._render_split_group,
+            self.btn_mcp_live,
             self.btn_more,
             self.btn_compare_split,
             self.btn_toggle_inspector,
@@ -2506,8 +2489,10 @@ class UiBuildersMixin:
         self.mcp_live_bar.approve_clicked.connect(self.approve_pending_mcp_edit)
         self.mcp_live_bar.reject_clicked.connect(self.reject_pending_mcp_edit)
         self.mcp_live_bar.copy_mcp_clicked.connect(self._copy_mcp_config_to_clipboard)
+        self.mcp_live_bar.hide()
         self._scalable_widgets.append(self.mcp_live_bar)
         center_v.addWidget(self.mcp_live_bar)
+        self._sync_mcp_toggle_btn()
 
         self.canvas_stack = QStackedWidget()
         self.welcome_widget = _WelcomeScreen()
@@ -2517,7 +2502,6 @@ class UiBuildersMixin:
         self.welcome_widget.examples_requested.connect(
             lambda btn: self._examples_menu.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
         )
-        self.welcome_widget.copy_mcp_requested.connect(self._copy_mcp_config_to_clipboard)
         self.viewport = AtomicGLViewport()
         self.viewport.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.viewport.customContextMenuRequested.connect(self._on_viewport_context_menu)
@@ -2535,6 +2519,7 @@ class UiBuildersMixin:
         self.viewport.measurement_hud_clicked.connect(
             lambda txt: self._flash_status(f"Copied: {txt}", duration_ms=1800)
         )
+        self.viewport.hud_bounds_changed.connect(self._reposition_canvas_overlays)
         # G Move / B Build: EDITING chip, Tool Options pill and the gizmo/build-click signals
         self._build_editing_chrome()
 
@@ -2576,16 +2561,24 @@ class UiBuildersMixin:
         self.btn_strip_spotlight = QPushButton("Spotlight")
         self.btn_strip_spotlight.setProperty("ghost", "true")
         self.btn_strip_spotlight.clicked.connect(self._apply_spotlight)
+        self.btn_strip_style = QPushButton("Style")
+        self.btn_strip_style.setProperty("ghost", "true")
+        self.btn_strip_style.setToolTip("Open quick Color / Glow / Polyhedra popover for selected atom(s)")
+        self.btn_strip_style.clicked.connect(self.toggle_atom_popover)
         self.btn_strip_clear = QPushButton("Clear")
         self.btn_strip_clear.setProperty("ghost", "true")
         self.btn_strip_clear.clicked.connect(self._clear_selection)
         self.btn_strip_more = VectorIconButton(
             "more",
-            "More selection actions (Expand Shell, Pin Tilt, Add Caption)",
+            "More selection actions (Copy @sel, Expand Shell, Pin Tilt, Add Caption)",
             size=28,
             parent=self.selection_strip,
         )
         self._strip_more_menu = QMenu(self.btn_strip_more)
+        self._strip_more_menu.addAction(
+            "Copy @sel for AI",
+            lambda: self.emit_reverse_spatial_feedback(copy_to_clipboard=True),
+        )
         self._strip_more_menu.addAction("Expand Shell", self._on_expand_shell)
         self._strip_more_menu.addSeparator()
         self._strip_more_menu.addAction("Pin Tilt (+z)", self._on_pin_tilt)
@@ -2596,6 +2589,7 @@ class UiBuildersMixin:
         for b in (
             self.btn_strip_pin,
             self.btn_strip_spotlight,
+            self.btn_strip_style,
             self.btn_strip_clear,
             self.btn_strip_more,
         ):
@@ -2689,12 +2683,12 @@ class UiBuildersMixin:
         st_lay.addWidget(self.btn_cancel_render)
         self.status_toast.hide()
 
-        # Multi-frame trajectory strip (visible only when len(frames) > 1)
+        # Multi-frame trajectory strip mounted inline inside DataDrawerBar (1 unified bottom bar)
         self.traj_bar = QFrame()
-        self.traj_bar.setObjectName("ToolbarFrame")
+        self.traj_bar.setObjectName("InlineTrajBar")
         traj_l = QHBoxLayout(self.traj_bar)
-        traj_l.setContentsMargins(10, 4, 10, 4)
-        traj_l.setSpacing(6)
+        traj_l.setContentsMargins(4, 0, 2, 0)
+        traj_l.setSpacing(5)
         self._traj_layout = traj_l
         self.btn_prev_frame = QPushButton("◀")
         self.btn_prev_frame.setProperty("ghost", "true")
@@ -2714,15 +2708,15 @@ class UiBuildersMixin:
         self.btn_next_frame.clicked.connect(lambda: self._step_frame(1))
         self.btn_play_traj = QPushButton("Play")
         self.btn_play_traj.setProperty("ghost", "true")
+        self.btn_play_traj.setProperty("compact", "true")
         self.btn_play_traj.setCheckable(True)
         self.btn_play_traj.setToolTip("Play / Pause multi-frame trajectory")
         self.btn_play_traj.toggled.connect(self._toggle_traj_play)
-        self.lbl_traj_bonds = QLabel("Bonds")
-        self.lbl_traj_bonds.setObjectName("MutedLabel")
         self.combo_traj_bond_mode = StyledComboBox()
+        self.combo_traj_bond_mode.setObjectName("TrajBondCombo")
         self.combo_traj_bond_mode.addItems(["Auto", "Dynamic", "Fixed"])
         self.combo_traj_bond_mode.setCurrentText(self._traj_bond_mode)
-        self.combo_traj_bond_mode.setMinimumWidth(82)
+        self.combo_traj_bond_mode.setMinimumWidth(68)
         self.combo_traj_bond_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.combo_traj_bond_mode.setToolTip(
             "Trajectory bond mode: Auto (dynamic for <=3,000 atoms or <=8 ms, deferred scrub for large systems), Dynamic (every frame), Fixed (reuse initial bonds)"
@@ -2734,19 +2728,19 @@ class UiBuildersMixin:
         traj_l.addWidget(self.slider_frame, 1)
         traj_l.addWidget(self.btn_next_frame)
         traj_l.addWidget(self.btn_play_traj)
-        traj_l.addWidget(self.lbl_traj_bonds)
         traj_l.addWidget(self.combo_traj_bond_mode)
         traj_l.addWidget(self.lbl_frame)
         self.traj_bar.hide()
-        center_v.addWidget(self.traj_bar)
         self._traj_play_timer = _win_attr("QTimer", QTimer)(self)
         self._traj_play_timer.setInterval(350)
         self._traj_play_timer.timeout.connect(self._advance_traj_play)
 
         self.v_splitter.addWidget(center_holder)
 
-        # Bottom data drawer (Atoms / Probes, Ctrl+J): hidden on Welcome, collapsed to a 30px bar by default
+        # Bottom data drawer (Atoms / Probes / inline Trajectory, Ctrl+J): hidden on Welcome, single bar when collapsed
         self.data_drawer = self._build_data_drawer()
+        self.data_drawer.set_inline_traj_widget(self.traj_bar, optional_widget=self.combo_traj_bond_mode)
+        self._scalable_widgets.append(self.data_drawer)
         self.v_splitter.addWidget(self.data_drawer)
         self.canvas_stack.currentChanged.connect(lambda _i: self._sync_data_drawer_visibility())
         self.v_splitter.splitterMoved.connect(self._on_v_splitter_moved)
@@ -3246,6 +3240,15 @@ class UiBuildersMixin:
         self.btn_open.set_document_info(fname, subtitle)
         if self._structure_summary:
             self.btn_open.setToolTip(f"{self._structure_summary}\nClick to open or switch structures (Ctrl+O)")
+        if getattr(self, "_compare_active", False) and hasattr(self, "_sync_compare_left_header_text"):
+            self._sync_compare_left_header_text()
+
+    def _set_traj_bar_visible(self, visible: bool) -> None:
+        vis = bool(visible)
+        if hasattr(self, "data_drawer") and hasattr(self.data_drawer, "set_inline_traj_visible"):
+            self.data_drawer.set_inline_traj_visible(vis)
+        elif hasattr(self, "traj_bar"):
+            self.traj_bar.setVisible(vis)
 
     def _reposition_canvas_overlays(self) -> None:
         if not hasattr(self, "viewport"):
@@ -3254,6 +3257,24 @@ class UiBuildersMixin:
         vw = max(1, self.viewport.width())
         vh = max(1, self.viewport.height())
         margin_bottom = max(12, round(18 * s))
+        sc_obj = getattr(self, "_vp_scene", None)
+        show_sb = bool(sc_obj is not None and getattr(sc_obj, "show_scale_bar", False))
+        sb_rect = getattr(self.viewport, "_scale_bar_hit_rect", None) if show_sb else None
+        if sb_rect is None and show_sb:
+            sb_w = max(104.0 * s, min(160.0 * s, vw * 0.26))
+            sb_rect = QRectF(vw - sb_w - 20.0 * s, vh - 52.0 * s, sb_w, 40.0 * s)
+        show_ax = bool(sc_obj is not None and getattr(sc_obj, "show_axes", False))
+        ax_rect = getattr(self.viewport, "_axes_hit_rect", None) if show_ax else None
+        if ax_rect is None and show_ax:
+            ax_pos = getattr(sc_obj, "axes_pos", (0.09, 0.88))
+            if ax_pos[1] > 0.65 and ax_pos[0] < 0.35:
+                ax_rect = QRectF(
+                    max(0.0, ax_pos[0] * vw - 46.0 * s),
+                    max(0.0, ax_pos[1] * vh - 46.0 * s),
+                    92.0 * s,
+                    92.0 * s,
+                )
+        pad_gap = max(8, round(10 * s))
         for pill in (
             getattr(self, "review_strip", None),
             getattr(self, "selection_strip", None),
@@ -3276,6 +3297,31 @@ class UiBuildersMixin:
                 else:
                     px = max(16, (vw - pw) // 2)
                     py = max(16, vh - ph - margin_bottom)
+                    pill_rect = QRectF(px, py, pw, ph)
+                    hits_sb = sb_rect is not None and pill_rect.adjusted(-pad_gap, -4, pad_gap, 4).intersects(sb_rect)
+                    hits_ax = ax_rect is not None and pill_rect.adjusted(-pad_gap, -4, pad_gap, 4).intersects(ax_rect)
+                    if hits_sb or hits_ax:
+                        left_bound = (
+                            int(math.ceil(ax_rect.right())) + pad_gap
+                            if (ax_rect is not None and ax_rect.bottom() >= py - 4 and ax_rect.center().x() < vw * 0.5)
+                            else 12
+                        )
+                        right_bound = (
+                            int(math.floor(sb_rect.left())) - pad_gap
+                            if (sb_rect is not None and sb_rect.bottom() >= py - 4 and sb_rect.center().x() > vw * 0.5)
+                            else (vw - 12)
+                        )
+                        if right_bound - left_bound >= pw:
+                            px = left_bound + (right_bound - left_bound - pw) // 2
+                        else:
+                            hit_tops = [
+                                int(math.floor(r.top()))
+                                for r in (sb_rect, ax_rect)
+                                if r is not None and pill_rect.adjusted(-pad_gap, -4, pad_gap, 4).intersects(r)
+                            ]
+                            if hit_tops:
+                                py = max(16, min(hit_tops) - ph - pad_gap)
+                            px = max(12, min(max(12, vw - pw - 12), (vw - pw) // 2))
                 if pill.x() != px or pill.y() != py or pill.width() != pw or pill.height() != ph:
                     pill.setGeometry(px, py, pw, ph)
                     pill.raise_()
@@ -3388,7 +3434,11 @@ class UiBuildersMixin:
         bottom_reserved = round(18 * s)
         for pill in (getattr(self, "selection_strip", None), getattr(self, "review_strip", None), getattr(self, "camera_quick_bar", None)):
             if pill is not None and not pill.isHidden():
-                bottom_reserved = max(bottom_reserved, pill.height() + round(28 * s))
+                bottom_reserved = max(
+                    bottom_reserved,
+                    pill.height() + round(28 * s),
+                    max(0, vh - pill.y()) + round(10 * s),
+                )
         pref_x = sx + r_px + 14.0 * s
         if pref_x + pw > vw - 12:
             pref_x = sx - r_px - 14.0 * s - pw
@@ -3587,8 +3637,35 @@ class UiBuildersMixin:
         lay.setContentsMargins(2, 4, 4, 12)
         lay.setSpacing(10)
 
-        # Lightweight Build / Edit Operations (Supercell, Cell Transform, Constraints, ASE Script)
-        self.sec_build_ops = self._reg_scale(CollapsibleSection("Edit Journal & Cell", expanded=True))
+        # Flattened Cell & Structure Edits (no outer nested accordion wrapper around Supercell/Vacuum/Constraints)
+        class _FlatOpsSection(QWidget):
+            def __init__(self, title: str, parent: QWidget | None = None) -> None:
+                super().__init__(parent)
+                self._badge_text = ""
+                v = QVBoxLayout(self)
+                v.setContentsMargins(0, 0, 0, 0)
+                v.setSpacing(6)
+                hdr = QHBoxLayout()
+                hdr.setContentsMargins(0, 0, 0, 0)
+                hdr.setSpacing(6)
+                self.lbl_title = SectionHeader(title, self)
+                self.lbl_badge = QLabel("", self)
+                self.lbl_badge.setObjectName("DrawerBadge")
+                self.lbl_badge.hide()
+                hdr.addWidget(self.lbl_title, 1)
+                hdr.addWidget(self.lbl_badge)
+                v.addLayout(hdr)
+                self.body_layout = v
+
+            def set_active_badge(self, text: str) -> None:
+                self._badge_text = str(text or "").strip()
+                self.lbl_badge.setText(self._badge_text)
+                self.lbl_badge.setVisible(bool(self._badge_text))
+
+            def set_ui_scale(self, scale: float) -> None:
+                self.lbl_title.set_ui_scale(scale)
+
+        self.sec_build_ops = self._reg_scale(_FlatOpsSection("Cell & Structure Edits", inner))
         self.sec_build_ops.setToolTip("Journaled non-destructive L1 structure edits, constraints & ASE export")
         self.sec_build_ops.body_layout.addWidget(self._build_operations_panel())
         self.btn_export_structure = QPushButton("Export Structure...")
@@ -3693,16 +3770,6 @@ class UiBuildersMixin:
             return
         cur_idx = self.tabs.currentIndex()
         self.top_mode_bar.set_active_tab(cur_idx, self._inspector_open)
-        render_open = bool(self._inspector_open and self.is_module_visible("studio_render"))
-        if hasattr(self, "btn_render_menu") and self.btn_render_menu.isCheckable():
-            self.btn_render_menu.blockSignals(True)
-            self.btn_render_menu.setChecked(render_open)
-            self.btn_render_menu.blockSignals(False)
-            self.btn_render_menu.update()
-        if hasattr(self, "_render_split_group"):
-            self._render_split_group.setProperty("render_open", "true" if render_open else "false")
-            self._render_split_group.style().unpolish(self._render_split_group)
-            self._render_split_group.style().polish(self._render_split_group)
 
     def _step_ui_scale(self, delta: int) -> None:
         cur = normalize_ui_scale(getattr(self, "_ui_scale", 1.0))
@@ -3758,10 +3825,10 @@ class UiBuildersMixin:
             if hasattr(self, "btn_next_frame"):
                 self.btn_next_frame.setFixedSize(btn_w, btn_h)
             if hasattr(self, "combo_traj_bond_mode"):
-                self.combo_traj_bond_mode.setMinimumWidth(max(70, round(82 * s)))
+                self.combo_traj_bond_mode.setMinimumWidth(max(62, round(68 * s)))
             if hasattr(self, "_traj_layout"):
-                self._traj_layout.setContentsMargins(max(6, round(10 * s)), max(3, round(4 * s)), max(6, round(10 * s)), max(3, round(4 * s)))
-                self._traj_layout.setSpacing(max(4, round(6 * s)))
+                self._traj_layout.setContentsMargins(max(3, round(4 * s)), 0, max(2, round(2 * s)), 0)
+                self._traj_layout.setSpacing(max(3, round(5 * s)))
 
         for pill, base_h in (
             (getattr(self, "selection_strip", None), 44),
@@ -3784,10 +3851,12 @@ class UiBuildersMixin:
             getattr(self, "btn_redo", None),
             getattr(self, "btn_reset_scene", None),
             getattr(self, "btn_render_menu", None),
+            getattr(self, "btn_mcp_live", None),
             getattr(self, "btn_more", None),
             getattr(self, "btn_toggle_inspector", None),
             getattr(self, "btn_compare_split", None),
             getattr(self, "compare_pane", None),
+            getattr(self, "compare_header_row", None),
             getattr(self, "btn_strip_more", None),
             getattr(self, "tool_rail", None),
             getattr(self, "editing_chip", None),
@@ -5271,7 +5340,7 @@ class UiBuildersMixin:
 
         lay.addWidget(HairlineDivider())
 
-        lay.addWidget(self._reg_scale(SectionHeader("Render & Export")))
+        lay.addWidget(self._reg_scale(SectionHeader("Cycles Output")))
         rg = QGridLayout()
         rg.setSpacing(6)
 
