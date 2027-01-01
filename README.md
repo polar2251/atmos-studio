@@ -143,7 +143,7 @@ atmos gui structure.cif
   <img src="https://raw.githubusercontent.com/polar2251/atmos-studio/develop/examples/renders/gui_desktop_overview.png" width="88%" alt="ATMOS desktop app showing Li2MnO3">
 </p>
 
-Standalone builds for Windows (`.zip`) and Apple Silicon macOS (`.dmg`) are attached to [Releases](https://github.com/polar2251/atmos-studio/releases) when their build finishes. The macOS app is not notarized, so run `xattr -cr /Applications/AtmosStudio.app` once after installing.
+Standalone builds for Windows (`.zip`) and Apple Silicon macOS (`.dmg`) are available from [Releases](https://github.com/polar2251/atmos-studio/releases). The macOS app is not notarized, so run `xattr -cr /Applications/AtmosStudio.app` once after installing.
 
 ## Documentation
 
