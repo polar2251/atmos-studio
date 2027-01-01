@@ -41,7 +41,7 @@ pip install git+https://github.com/polar2251/atmos-studio.git          # CLI + M
 pip install "atmos-studio[gui] @ git+https://github.com/polar2251/atmos-studio.git"   # + desktop app
 ```
 
-Cycles rendering needs a local Blender 4.x or 5.x. ATMOS finds it in the usual install locations or through `BLENDER_EXE`. Windows users can also download the standalone `AtmosStudio` build from [Releases](https://github.com/polar2251/atmos-studio/releases).
+Cycles rendering needs a local Blender 4.x or 5.x. ATMOS finds it in the usual install locations or through `BLENDER_EXE`. Standalone desktop bundles (`AtmosStudio` `.zip` for Windows and `.dmg` for Apple Silicon macOS) are published under [Releases](https://github.com/polar2251/atmos-studio/releases); on macOS, clear the unsigned-app quarantine once with `xattr -cr /Applications/AtmosStudio.app` (or build locally via `atmos install-desktop --build-app --dmg`).
 
 ## Quick start
 
