@@ -88,6 +88,9 @@ class TestAtmosMcpServer(unittest.TestCase):
         resps = {r["id"]: r for r in (json.loads(ln) for ln in lines)}
 
         self.assertEqual(resps[1]["result"]["serverInfo"]["name"], "atmos-mcp")
+        from atmos_studio import __version__ as pkg_version
+
+        self.assertEqual(resps[1]["result"]["serverInfo"]["version"], pkg_version)
         self.assertEqual(resps[2]["result"], {})
         self.assertEqual(len(resps[3]["result"]["tools"]), 9)
 

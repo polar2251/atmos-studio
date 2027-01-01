@@ -5,7 +5,7 @@
 <h1 align="center">ATMOS</h1>
 
 <p align="center">
-  <strong>Atomic Modeling Studio</strong> (<code>atmos-studio</code> v1.0.0)<br>
+  <strong>Atomic Modeling Studio</strong> (<code>atmos-studio</code> v0.1.0)<br>
   Open-source scriptable atomic and crystal visualization built on PySide6, OpenGL 3.3, and headless Blender Cycles.<br>
   <sub>Maintained at <a href="https://github.com/polar2251/atmos-studio">polar2251/atmos-studio</a> &middot; DI Lab Mirror: <a href="https://github.com/dilab-pnu/atmos">dilab-pnu/atmos</a></sub>
 </p>
@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/polar2251/atmos-studio/actions/workflows/ci.yml"><img src="https://github.com/polar2251/atmos-studio/actions/workflows/ci.yml/badge.svg" alt="CI Status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1E7A56.svg" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/Version-1.0.0-356996.svg" alt="Version 1.0.0">
+  <img src="https://img.shields.io/badge/Version-0.1.0-356996.svg" alt="Version 0.1.0">
   <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20(headless)-2B8C9E.svg" alt="Windows | macOS | Linux (headless)">
   <img src="https://img.shields.io/badge/Python-3.10%2B-356996.svg" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/Blender-4.x%20%7C%205.x-2B8C9E.svg" alt="Blender 4.x | 5.x">
@@ -247,7 +247,7 @@ Additional tutorial files (`examples/fcc_cu_bulk.cif`, `examples/water_box.xyz`,
 
 ---
 
-## Performance Benchmarks (`v1.0.0`)
+## Performance Benchmarks (`v0.1.0`)
 
 Measured under a pre-locked protocol ([`benchmarks/protocol.json`](benchmarks/protocol.json), `git_commit = 6284a49`, [`benchmarks/results/benchmark_summary.json`](benchmarks/results/benchmark_summary.json)) on Windows 11 (`AMD Ryzen 7 7800X3D`, `31.06 GiB` RAM, `NVIDIA GeForce RTX 5070 Ti`, Python `3.10.0`, NumPy `2.2.6`, SciPy `1.15.3`, PySide6 `6.12.0`, ASE `3.29.0`, Blender `5.2.3 LTS` `OPTIX`, and comparative baseline tools in an isolated `uv` environment; **6/6 Kill Criteria PASS**):
 
@@ -266,14 +266,14 @@ Full tables and reproduction scripts are in [`benchmarks/README.md`](benchmarks/
 
 If you use **ATMOS** in a scientific publication, presentation, or figure preparation, please cite:
 
-> H. Lee and J. Kang, *ATMOS: Atomic Modeling Studio for Scriptable Crystal and Atomistic Visualization*, Data Intelligence Lab, Pusan National University (2026), https://github.com/polar2251/atmos-studio (DI Lab mirror: https://github.com/dilab-pnu/atmos).
+> H. Lee and J. Kang, *ATMOS: Atomic Modeling Studio for Scriptable Crystal and Atomistic Visualization*, Data Intelligence Lab, Pusan National University (2027), https://github.com/polar2251/atmos-studio (DI Lab mirror: https://github.com/dilab-pnu/atmos).
 
 ```bibtex
-@software{lee2026atmos,
+@software{lee2027atmos,
   author       = {Lee, Huiyeol and Kang, Joonhee},
   title        = {{ATMOS}: Atomic Modeling Studio for Scriptable Crystal and Atomistic Visualization},
-  version      = {1.0.0},
-  year         = {2026},
+  version      = {0.1.0},
+  year         = {2027},
   organization = {Data Intelligence Lab, Pusan National University},
   url          = {https://github.com/polar2251/atmos-studio},
   note         = {Organization mirror: https://github.com/dilab-pnu/atmos}

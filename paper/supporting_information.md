@@ -1,4 +1,4 @@
-# Supporting Information: ATMOS v1.0.0 Schema-Validated Headless Blender Cycles Figure Compiler and Model Context Protocol Engine for Periodic Inorganic Materials
+# Supporting Information: ATMOS v0.1.0 Schema-Validated Headless Blender Cycles Figure Compiler and Model Context Protocol Engine for Periodic Inorganic Materials
 
 Huiyeol Lee and Joonhee Kang*
 
@@ -119,7 +119,7 @@ Four experimental conditions qualify Table S4. First, ATMOS Cycles uses RTX 5070
 
 Table S5 documents all nine tools exposed by `atmos mcp` (`13,010` compact JSON bytes, `~3,253` approximate tokens).
 
-**Table S5. Complete Nine-Tool `atmos mcp` JSON-RPC 2.0 Surface (`v1.0.0`)**
+**Table S5. Complete Nine-Tool `atmos mcp` JSON-RPC 2.0 Surface (`v0.1.0`)**
 
 | Tool | Primary purpose | Headless | Schema / validation behavior |
 |---|---|---|---|
@@ -135,13 +135,13 @@ Table S5 documents all nine tools exposed by `atmos mcp` (`13,010` compact JSON 
 
 ### Live Headless JSON-RPC 2.0 Transcripts
 
-Full machine-readable JSONL transcripts (`paper/mcp_demo_transcripts/session_li2mno3.jsonl` and `session_co_pt111.jsonl`) and metadata (`demo_summary.json`) were recorded directly from unmodified `python -m atmos_studio.cli mcp` subprocesses launched by `paper/run_mcp_demos.py` inside an isolated temporary `HOME` directory. Only the local repository checkout prefix is replaced with `<REPO_ROOT>` for supplement portability. Tool payloads are otherwise verbatim.
+Full machine-readable JSONL transcripts (`paper/mcp_demo_transcripts/session_li2mno3.jsonl` and `session_co_pt111.jsonl`) and metadata (`demo_summary.json`) were recorded directly from unmodified `python -m atmos_studio.cli mcp` subprocesses launched by `paper/run_mcp_demos.py` inside an isolated temporary `HOME` directory. Only the local repository checkout prefix is replaced with `<REPO_ROOT>` for supplement portability. Tool payloads are otherwise verbatim. The sessions were recorded on 2026-12-31 from the same code later tagged as v0.1.0, before the package version string was renamed from the internal development label `1.0.0` to `0.1.0`, so the `initialize` responses report `serverInfo.version = "1.0.0"`. No tool behavior changed between the recording and the tag.
 
 **Table S6. Step-by-Step Live JSON-RPC 2.0 Execution Log (`demo_summary.json`, `2026-12-31T10:47:48Z`)**
 
 | Step | JSON-RPC method / tool | `Li2MnO3` (`C2/m`) latency & outcome | `CO/Pt(111)` (`.cube`) latency & outcome |
 |---|---|---|---|
-| 1 | `initialize` | `268.52 ms` (`atmos-mcp v1.0.0`) | `227.04 ms` (`atmos-mcp v1.0.0`) |
+| 1 | `initialize` | `268.52 ms` (`serverInfo.version = "1.0.0"`, internal label) | `227.04 ms` (`serverInfo.version = "1.0.0"`, internal label) |
 | 2 | `notifications/initialized` | Notification (no reply) | Notification (no reply) |
 | 3 | `tools/list` | `0.21 ms` (`9` tools returned) | `0.21 ms` (`9` tools returned) |
 | 4 | `atmos_gui(action="status")` | `4.20 ms` (`gui_alive = false`, `gui_mode = "headless"`) | `3.95 ms` (`gui_alive = false`, `gui_mode = "headless"`) |

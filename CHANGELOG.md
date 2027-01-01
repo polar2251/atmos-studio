@@ -2,9 +2,30 @@
 
 All notable changes to **ATMOS (`atmos-studio`)** are documented in this file.
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). ATMOS stays on the `0.x` track (shared with KANG-D3) until the `Schema v1.0` files and the 9-tool MCP surface are frozen.
 
-## [Unreleased] - v1.0.0 Overhaul & Layer Workspace
+## [0.1.0] - 2027-01-01
+
+First tagged public release. Earlier entries below describe untagged internal builds; their `1.0.0` and `0.1.0` labels were development names and were never published as releases.
+
+### Added
+- **Headless figure compiler**: `atmos render` compiles Blender Cycles figures from closed `Schema v1.0` contracts (`style.v1`, `view.v1`, `atmos.project.v1`) with a warm Cycles worker, periodic inorganic support (beveled polyhedra, homonuclear dimers, dual-sign `CHGCAR`/`.cube` isosurfaces, vector arrows, finishes, DOF), and `atmos validate` fail-fast checks.
+- **9-tool `atmos mcp` server** (zero extra dependencies, stdio JSON-RPC 2.0): `atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_compose`, `atmos_render`, `atmos_validate`, `atmos_edit`, `atmos_analyze`, `atmos_gui`, with typed `atmos_edit` ops and typo hints (`#160`, `#161`).
+- **Research Profile `gui_mode`** (`auto`, `headless`, `on_request`, `on_edit`; `auto` resolves to `headless`, invalid local values fail closed to `headless`) surfaced in `atmos profile`, `atmos_inspect(include_profile=True)`, and `atmos_gui(action="status")` (`#161`).
+- **Optional PySide6 + OpenGL 3.3 companion**: slim 3-tab workspace, user layer tabs, Split Compare with bidirectional camera sync, data drawer, and `bridge.v2` live sync with the MCP server.
+- **Paper assets**: JCIM manuscript, Supporting Information, 600 DPI figures, and live `atmos mcp` demo transcripts for `Li2MnO3` and `CO/Pt(111)` (`#162`–`#165`).
+
+### Changed
+- Thick-slab vacuum classification combines the fractional gap test with a dominant absolute gap test (`>= 5.5 Å` and `>= 1.5×` the second-largest gap), removing false negatives on thick slabs without flagging layered bulk (`#161`).
+- Duplicate GUI bars removed, Split Compare viewports aligned, and the startup screen reduced to the empty canvas (`#158`, `#159`).
+
+### Removed
+- Bundled Blender N-panel add-on, legacy schema `v0.1` upgrade path, retired finish aliases, and the Tkinter GUI (`#155`).
+
+### Fixed
+- Split Compare snapshots keep the main viewport's DOF f-stop, focus point, exact framing, viewport quality, drag LOD, render-frame guide, and backdrop; undo and viewport rebuilds no longer drop the f-stop (`#166`).
+
+## Internal build: Overhaul & Layer Workspace (2026-12, untagged)
 
 ### Added
 - **User Layer Tabs & 12-Card Self-Contained Catalog (`#146`, S4)**: Refined inspector workspace to `View | Layer 1..4 | +` (`MAX_LAYER_TABS = 4`, recording `overflow_ids` to preserve non-UI execution of legacy 5–6 layer saves), consolidated `TOOL_CATALOG` from 27 micro-cards into **12 self-contained cards** (`Build 4 / Analyze 4 / Studio 4`) with `LEGACY_TOOL_KEY_ALIASES` preserving all 27 legacy keys, and unified L1+L2 non-destructive stack (`parent_uids_hash` / `allocated_uids`, execution-order pipeline transparency).
@@ -29,7 +50,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Physics, Units, PBC & I/O P0 Fixes (S1)**: Fixed `.cube` (`e/Bohr^3`) <-> `CHGCAR` (`e`) `BOHR_TO_ANGSTROM**3` scaling and `2048`-line chunked VASP grid parsing, periodic RDF supercell invariance & 2D slab normalization, 2D slab packing `_has_clash` z-preservation, triclinic `edit_tools.minimum_image` delegation to `core.pbc.mic`, non-periodic axis vacuum checks, LAMMPS `mol-id` / `initial_charges` / negative origin round-trip, ASE 3.22 `FixScaled`, and `chemical_v2` bond cutoffs.
 - **Rendering, UI Focus, Lint & Global Review Hardening (S2–S5)**: Fixed `gl_viewport.py` `ORTHO` bond normal & headless `grab()` capture, warm Cycles `ORTHO` preset reset & `render_final` `seq` validation, CPU `Auto-Preview` OFF default (`>= 8 spp`), add-on `color_by_colors` replication, `QCheckBox` `✓` contrast, `QWidget` font cascade, `Tab` inspector shortcut scoped to viewport focus, `CollapsibleSection` narrow width (`<= 240 px`), `F821`/`F811`/`B023`/`B008`/`ISC004`/`S110` lint cleanups, plus global code-review hardening across `cli.py`, `viewport3d.py`, `convert.py`, `agent_client.py`, `relax_worker.py`, `render_controller.py`, `state_history.py`, `packer.py`, `edit_journal.py`, `pipeline.py`, `semantic_query.py`, `measurements.py`, `crystallography.py`, `topology.py`, `scene_builder.py`, and `analysis_controller.py`.
 
-## [1.0.0] - 2026-12-09
+## Internal build 2026-12-09 (labeled `1.0.0` during development, untagged)
 
 ### Added
 - **Declarative Schema v1.0 & Fail-Fast Validator (`atmos validate`)**:
@@ -71,7 +92,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Enforced `QSurfaceFormat` `4x MSAA` directly on `AtomicGLViewport.__init__` (`gl_viewport.py`) and in `tests/test_viewport_cycles_parity.py`, preventing `0x MSAA` parity regressions (`atoms_ortho_cell` restored from `IoU = 0.8792` to `IoU = 0.9732, cerr = 0.18 px` regardless of `QApplication` initialization order).
 - Fixed undeclared `uKeyLightDir` uniform in `_POLY_FRAG`, synchronized `_framing_points` vs. `compute_framing_points` across OpenGL and Blender Cycles (`17/17` geometry/camera parity cases passing at `IoU = 0.9732–1.0000`, `cerr <= 0.40 px`), and resolved Win32 ConPTY console handle inheritance issues on GUI startup.
 
-## [0.1.0] - 2026-12-01
+## Internal prototype 2026-12-01 (labeled `0.1.0` during development, untagged)
 
 ### Added
-- Initial release of ATMOS (`atmos-studio`) featuring ASE structure conversion, Blender Cycles rendering (`scene_builder.py`, `--preview-server` daemon), Blender N-panel add-on, PySide6 + OpenGL 3.3 desktop viewport, coordination polyhedra, atom light sources with radial glow halos, Bokeh depth of field, Studio Agent tab, and DI Lab specimens `01`–`03`.
+- Initial internal prototype of ATMOS (`atmos-studio`) featuring ASE structure conversion, Blender Cycles rendering (`scene_builder.py`, `--preview-server` daemon), Blender N-panel add-on, PySide6 + OpenGL 3.3 desktop viewport, coordination polyhedra, atom light sources with radial glow halos, Bokeh depth of field, Studio Agent tab, and DI Lab specimens `01`–`03`.

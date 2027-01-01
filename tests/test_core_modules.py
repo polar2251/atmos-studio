@@ -143,7 +143,7 @@ class TestCoreModules(unittest.TestCase):
             category="AI Agent / Model Issue",
             summary="Gemini 503 with key AIzaSySecretToken1234567890",
             details="Also tested sk-projSecretToken9876543210abcdef",
-            diagnostics={"atmos_version": "1.0.0", "last_error": "HTTP 503"},
+            diagnostics={"atmos_version": "0.1.0", "last_error": "HTTP 503"},
             include_diagnostics=True,
         )
         self.assertEqual(payload["recipient"], "yeol.research@gmail.com")
@@ -162,7 +162,7 @@ class TestCoreModules(unittest.TestCase):
             category="Bug Report",
             summary="No diag test",
             details="Details",
-            diagnostics={"atmos_version": "1.0.0"},
+            diagnostics={"atmos_version": "0.1.0"},
             include_diagnostics=False,
         )
         self.assertNotIn("Environment Diagnostics", payload_no_diag["body"])

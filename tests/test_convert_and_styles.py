@@ -1398,6 +1398,9 @@ class TestAtmosStudio(unittest.TestCase):
             self.assertTrue((ag_dir / "assets" / "logo.png").is_file())
             plug_meta = json.loads((ag_dir / "plugin.json").read_text(encoding="utf-8"))
             self.assertEqual(plug_meta["name"], "atmos-studio")
+            from atmos_studio import __version__ as pkg_version
+
+            self.assertEqual(plug_meta["version"], pkg_version)
             self.assertEqual(plug_meta["logo"], "assets/logo.png")
             self.assertEqual(len(plug_meta["suggestedPrompts"]), 3)
 

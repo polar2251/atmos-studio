@@ -1301,10 +1301,12 @@ def install_agent_skills(
                             break
                     except (OSError, ValueError):
                         continue
+            from atmos_studio import __version__ as _pkg_version
+
             manifest = {
                 "name": str(root_manifest.get("name") or "atmos-studio"),
                 "displayName": str(root_manifest.get("displayName") or "ATMOS"),
-                "version": str(root_manifest.get("version") or "1.0.0"),
+                "version": str(root_manifest.get("version") or _pkg_version),
                 "description": str(
                     root_manifest.get("description")
                     or "ATMOS — Scriptable Blender Cycles and 60 Hz-targeted OpenGL atomic structure renderer for crystals, slabs, catalysts, and trajectories."

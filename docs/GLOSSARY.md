@@ -1,4 +1,4 @@
-# ATMOS Studio Glossary (`v1.0.0`)
+# ATMOS Studio Glossary (`v0.1.0`)
 
 Single canonical terminology reference for code, docs, plots, and manuscript prose.
 
@@ -6,7 +6,7 @@ Single canonical terminology reference for code, docs, plots, and manuscript pro
 
 | Term | Definition |
 |---|---|
-| **ATMOS Studio** (`atmos-studio`) | Atomic Modeling Studio (`v1.0.0`), combining a slim 3-tab PySide6/OpenGL 3.3 companion viewport, Blender Cycles daemon, headless CLI, and 9-tool MCP server. |
+| **ATMOS Studio** (`atmos-studio`) | Atomic Modeling Studio (`v0.1.0`), combining a slim 3-tab PySide6/OpenGL 3.3 companion viewport, Blender Cycles daemon, headless CLI, and 9-tool MCP server. |
 | **Slim 3-tab companion** (`View \| Edit \| Render`) | Streamlined desktop inspector backed by `SceneState`, declarative `WIDGET_BINDINGS` (`qt_gui/scene_state.py`), and **5 composed controllers** (`qt_gui/controllers.py`) over `AtomicStudioQtWindow(QMainWindow)`. |
 | **L1 + L2 non-destructive stack** | Unified pipeline combining L1 structural edits (`edit_journal.py`, UID lineage, Undo/Redo, per-axis Selective Dynamics `T/F` + Z-band freeze) and L2 view/analysis modifiers (`pipeline.py`), persisted losslessly in `.atmos.json`. |
 | **`MCP Live` & `Split Compare` gate** | Real-time external-agent control loop (`qt_gui/mcp_live.py`, `qt_gui/agent_edit_gate.py`, `qt_gui/compare_controller.py`) with 1-line `Pause`/`Stop`/`Note` (`~/.atmos/bridge/control.json`), `@sel` feedback (`~/.atmos/bridge/<doc_id>.json` (`atmos.bridge.v2`)), and side-by-side `Approve`/`Reject` review for `atmos_edit(..., wait_approval=True)`. |
@@ -31,4 +31,4 @@ Single canonical terminology reference for code, docs, plots, and manuscript pro
 | `"6 MCP tools"` / `"8 MCP tools"` / `"3,626 bytes"` / `"3,756 bytes"` / `"4,713 bytes"` / `"5,138 bytes"` / `"5,556 bytes"` (for current `MCP_TOOLS`) | `9` self-documenting MCP tools (`atmos_look`, `atmos_inspect`, `atmos_patch`, `atmos_compose`, `atmos_render`, `atmos_validate`, `atmos_edit`, `atmos_analyze`, `atmos_gui`), `13,010` bytes (`~3,253` tokens, headless by default) |
 | `"5,103 bytes"` / `"5,098 bytes"` / `"5,072 bytes"` / `"4,359 bytes"` / `"4,439 bytes"` (for current `SKILL.md`) | `4,573` bytes (`<= 5,120` budget) |
 | `"100% pass"` / `"all kill criteria passed"` / `"agent_eval visual-loop accuracy"` (for `benchmarks/agent_eval/`) | Withdrawn from manuscript due to `diagnose_structure()` GT circularity and direct non-MCP `run_look()` call (`benchmarks/agent_eval/README.md`) |
-| `v2.0` / version bump before release | Keep `v1.0.0` until `develop -> main` release approval |
+| `v1.0` / `v2.0` / major bump | Stay on `0.x` (`0.MINOR.PATCH`) until the `Schema v1.0` files and the 9-tool MCP surface are frozen and the user approves a major bump; KANG-D3 follows the same `0.x` track |

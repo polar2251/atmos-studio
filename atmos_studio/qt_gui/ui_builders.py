@@ -904,18 +904,19 @@ class _DraggableFloatingPill(QFrame):
 ATMOS_CITATION_TEXT = (
     "If you use ATMOS in a scientific publication, please cite:\n"
     "Huiyeol Lee and Joonhee Kang, ATMOS: Atomic Modeling Studio, "
-    "Data Intelligence Lab, Pusan National University (2026)."
+    f"version {_ATMOS_VERSION}, Data Intelligence Lab, Pusan National University (2027)."
 )
 
 
-ATMOS_BIBTEX = """@software{lee2026atmos,
-  author       = {Lee, Huiyeol and Kang, Joonhee},
-  title        = {{ATMOS}: Atomic Modeling Studio for Publication-Grade Crystal and Atomistic Visualization},
-  year         = {2026},
-  organization = {Data Intelligence Lab, Pusan National University},
-  url          = {https://github.com/polar2251/atmos-studio},
-  note         = {Organization mirror: https://github.com/dilab-pnu/atmos}
-}"""
+ATMOS_BIBTEX = f"""@software{{lee2027atmos,
+  author       = {{Lee, Huiyeol and Kang, Joonhee}},
+  title        = {{{{ATMOS}}: Atomic Modeling Studio for Scriptable Crystal and Atomistic Visualization}},
+  version      = {{{_ATMOS_VERSION}}},
+  year         = {{2027}},
+  organization = {{Data Intelligence Lab, Pusan National University}},
+  url          = {{https://github.com/polar2251/atmos-studio}},
+  note         = {{Organization mirror: https://github.com/dilab-pnu/atmos}}
+}}"""
 
 
 def _make_circular_arrow_icon(size: int = 16, clockwise: bool = True, color_hex: str = "#CBD5E1") -> QIcon:
