@@ -11,7 +11,7 @@ Deterministic **ATMOS** (`atmos-studio`, `v0.1+`) Cycles visualizations rendered
 | `05_co_pt111_mlip_forces` | `05_co_pt111_mlip_forces.extxyz` | 3D MLIP relaxation force vectors (`teal_burgundy`), frozen bottom slab layers | Showcase `CO/Pt(111)` specimen |
 
 ## Render Any Pack
-1. Install ATMOS: `pip install git+https://github.com/polar2251/atmos-studio.git` (or `pip install git+https://github.com/dilab-pnu/atmos.git`)
+1. Install ATMOS: `pip install atmos-studio`
 2. Open the Desktop GUI (`atmos gui`) and drag any `.extxyz` file onto the window (companion `.style.json` & `.view.json` are detected automatically), **or** run headless CLI:
    ```bash
    atmos render 01_li2mno3_c2m/01_li2mno3_c2m.extxyz --style 01_li2mno3_c2m/01_li2mno3_c2m.style.json --view 01_li2mno3_c2m/01_li2mno3_c2m.view.json --no-cell -o li2mno3_c2m.png
