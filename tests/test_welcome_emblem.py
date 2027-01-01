@@ -66,8 +66,8 @@ class TestWelcomeEmblemSpec(unittest.TestCase):
         self.assertEqual(structure["symbols"], ["Ru", "O", "N", "H"])
         self.assertEqual(len(styles), len(WELCOME_SEGMENTS))
         expected_colors = {"Ru": "#248F8F", "O": "#D2443B", "N": "#3B6EA8", "H": "#F5F7FA"}
-        expected_bs_radii = {"Ru": 1.05, "O": 0.55, "N": 0.5325, "H": 0.30}
-        expected_vdw_radii = {"Ru": 1.46, "O": 0.66, "N": 0.71, "H": 0.45}
+        expected_bs_radii = {"Ru": 0.90, "O": 0.68, "N": 0.66, "H": 0.52}
+        expected_vdw_radii = {"Ru": 1.305, "O": 0.986, "N": 0.957, "H": 0.754}
         for (finish, rep), style in zip(WELCOME_SEGMENTS, styles, strict=True):
             validate_style_dict(style)
             self.assertEqual(identify_finish_from_material(style["material"]), finish)
@@ -122,11 +122,12 @@ class TestWelcomeEmblemSpec(unittest.TestCase):
                 self.assertEqual(_default_style_elements()["colors"]["Ru"], "#123456")
 
             missing_path = Path(td) / "nonexistent" / "welcome_emblem.py"
-            with mock.patch("atmos_studio.welcome_emblem.__file__", str(missing_path)), mock.patch(
-                "atmos_studio.welcome_emblem.sys.frozen", False, create=True
+            with (
+                mock.patch("atmos_studio.welcome_emblem.__file__", str(missing_path)),
+                mock.patch("atmos_studio.welcome_emblem.sys.frozen", False, create=True),
+                self.assertRaises(FileNotFoundError),
             ):
-                with self.assertRaises(FileNotFoundError):
-                    _default_style_elements()
+                _default_style_elements()
 
     def test_segment_boundaries(self) -> None:
         self.assertEqual(segment_of_frame(0), 0)

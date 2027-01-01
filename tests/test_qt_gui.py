@@ -101,8 +101,8 @@ class TestQtGui(unittest.TestCase):
             )
             self.assertEqual(win.combo_backdrop.currentText(), "Dark")
             self.assertEqual(win.combo_save_bg.currentText(), "Transparent")
-            self.assertIs(win.welcome_widget.emblem_box.currentWidget(), win.welcome_widget.emblem_box.gl_emblem)
-            self.assertEqual(win.welcome_widget.emblem_box.gl_emblem.scene.symbols, ["Si", "O", "C", "N"])
+            self.assertIs(win.welcome_widget.emblem_box.currentWidget(), win.welcome_widget.emblem_box.cycles_canvas)
+            self.assertEqual(win.welcome_widget.emblem_box.gl_emblem.scene.symbols, ["Ru", "O", "N", "H"])
 
             for label, mode in (("White", "white"), ("Transparent", "transparent"), ("Dark", "dark")):
                 win.combo_backdrop.setCurrentText(label)
