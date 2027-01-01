@@ -3,22 +3,34 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import math
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
+
+import numpy as np
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from atmos_studio.core.schema import validate_style_dict
+from atmos_studio.elements import resolve_element_color, resolve_element_radius
 from atmos_studio.finishes import GALLERY_FINISH_KEYS, identify_finish_from_material
 from atmos_studio.qt_gui import HAS_PYSIDE6
+from atmos_studio.viewport3d import ViewportScene
 from atmos_studio.welcome_emblem import (
     FRAME_NAME,
     FRAMES_PER_SEGMENT,
     N_WELCOME_FRAMES,
+    WELCOME_AZIMUTH0_DEG,
+    WELCOME_ELEVATION_DEG,
+    WELCOME_FRAME_PX,
+    WELCOME_ORTHO_SCALE,
     WELCOME_SEGMENTS,
+    WELCOME_TARGET,
+    _default_style_elements,
     bundled_welcome_frames,
     segment_of_frame,
     welcome_asset_dir,
@@ -51,16 +63,70 @@ class TestWelcomeEmblemSpec(unittest.TestCase):
 
     def test_styles_validate_and_carry_their_finish(self) -> None:
         structure, styles = welcome_logo_spec()
-        self.assertEqual(structure["symbols"], ["Si", "O", "C", "N"])
+        self.assertEqual(structure["symbols"], ["Ru", "O", "N", "H"])
         self.assertEqual(len(styles), len(WELCOME_SEGMENTS))
-        for (finish, rep), style in zip(WELCOME_SEGMENTS, styles):
+        expected_colors = {"Ru": "#248F8F", "O": "#D2443B", "N": "#3B6EA8", "H": "#F5F7FA"}
+        expected_bs_radii = {"Ru": 1.05, "O": 0.55, "N": 0.5325, "H": 0.30}
+        expected_vdw_radii = {"Ru": 1.46, "O": 0.66, "N": 0.71, "H": 0.45}
+        for (finish, rep), style in zip(WELCOME_SEGMENTS, styles, strict=True):
             validate_style_dict(style)
             self.assertEqual(identify_finish_from_material(style["material"]), finish)
-            self.assertEqual(style["elements"]["colors"]["Si"], "#2A9D8F")
-            if rep == "vdw":
+            self.assertEqual(style["bonds"].get("bicolor_split"), "surface")
+            for sym, color in expected_colors.items():
+                self.assertEqual(resolve_element_color(sym, style), color)
+            if rep == "ball_and_stick":
+                for sym, rad in expected_bs_radii.items():
+                    self.assertAlmostEqual(resolve_element_radius(sym, style), rad, places=4)
+                self.assertTrue(style["bonds"]["enabled"])
+            elif rep == "vdw":
+                for sym, rad in expected_vdw_radii.items():
+                    self.assertAlmostEqual(resolve_element_radius(sym, style), rad, places=4)
                 self.assertFalse(style["bonds"]["enabled"])
             else:
+                for sym in structure["symbols"]:
+                    self.assertAlmostEqual(resolve_element_radius(sym, style), 0.24, places=4)
                 self.assertTrue(style["bonds"]["enabled"])
+
+    def test_bonds_and_turntable_framing_cover_all_segments(self) -> None:
+        structure, styles = welcome_logo_spec()
+        pos = np.asarray(structure["positions"], dtype=float)
+        target = np.asarray(WELCOME_TARGET, dtype=float)
+        el = math.radians(WELCOME_ELEVATION_DEG)
+        world_up = np.array([0.0, 0.0, 1.0])
+        for (_finish, rep), style in zip(WELCOME_SEGMENTS, styles, strict=True):
+            scene = ViewportScene.from_neutral_dict(structure, style)
+            if rep == "vdw":
+                self.assertEqual(len(scene.bond_i), 0)
+            else:
+                pairs = {(int(i), int(j)) for i, j in zip(scene.bond_i, scene.bond_j, strict=True)}
+                self.assertEqual(pairs, {(0, 1), (0, 2), (0, 3)})
+            radii = np.asarray(scene.radii, dtype=float)
+            for k in range(N_WELCOME_FRAMES):
+                az = math.radians(WELCOME_AZIMUTH0_DEG + k * (360.0 / N_WELCOME_FRAMES))
+                view_dir = np.array([math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)])
+                right = np.cross(world_up, view_dir)
+                right /= np.linalg.norm(right)
+                up = np.cross(view_dir, right)
+                rel = pos - target
+                self.assertLess(float(np.max(np.abs(rel @ right) + radii)), WELCOME_ORTHO_SCALE / 2.0)
+                self.assertLess(float(np.max(np.abs(rel @ up) + radii)), WELCOME_ORTHO_SCALE / 2.0)
+
+    def test_default_style_elements_supports_frozen_meipass_and_missing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            frozen_style = Path(td) / "atmos_studio" / "styles" / "default.json"
+            frozen_style.parent.mkdir(parents=True, exist_ok=True)
+            frozen_style.write_text(json.dumps({"elements": {"colors": {"Ru": "#123456"}}}), encoding="utf-8")
+            with mock.patch("atmos_studio.welcome_emblem.sys.frozen", True, create=True), mock.patch(
+                "atmos_studio.welcome_emblem.sys._MEIPASS", td, create=True
+            ):
+                self.assertEqual(_default_style_elements()["colors"]["Ru"], "#123456")
+
+            missing_path = Path(td) / "nonexistent" / "welcome_emblem.py"
+            with mock.patch("atmos_studio.welcome_emblem.__file__", str(missing_path)), mock.patch(
+                "atmos_studio.welcome_emblem.sys.frozen", False, create=True
+            ):
+                with self.assertRaises(FileNotFoundError):
+                    _default_style_elements()
 
     def test_segment_boundaries(self) -> None:
         self.assertEqual(segment_of_frame(0), 0)
@@ -81,16 +147,48 @@ class TestWelcomeEmblemSpec(unittest.TestCase):
             self.assertTrue(frames[0].endswith(FRAME_NAME.format(k=0)))
 
     def test_repository_ships_all_baked_frames(self) -> None:
-        self.assertEqual(len(bundled_welcome_frames()), N_WELCOME_FRAMES, f"run tools/render_welcome_emblem.py ({welcome_asset_dir()})")
+        from PIL import Image
 
-    def test_signature_segment_draws_the_central_si_as_brushed_metal(self) -> None:
+        frames = bundled_welcome_frames()
+        self.assertEqual(len(frames), N_WELCOME_FRAMES, f"run tools/render_welcome_emblem.py ({welcome_asset_dir()})")
+        # Freshness guard: alpha bbox of key baked frames must match the analytic projection of the current spec.
+        structure, styles = welcome_logo_spec()
+        pos = np.asarray(structure["positions"], dtype=float)
+        target = np.asarray(WELCOME_TARGET, dtype=float)
+        el = math.radians(WELCOME_ELEVATION_DEG)
+        world_up = np.array([0.0, 0.0, 1.0])
+        for k in (0, 4 * FRAMES_PER_SEGMENT):  # studio (ball_and_stick) and atmos_frosted (vdw)
+            seg = segment_of_frame(k)
+            radii = np.array([resolve_element_radius(s, styles[seg]) for s in structure["symbols"]], dtype=float)
+            az = math.radians(WELCOME_AZIMUTH0_DEG + k * (360.0 / N_WELCOME_FRAMES))
+            view_dir = np.array([math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)])
+            right = np.cross(world_up, view_dir)
+            right /= np.linalg.norm(right)
+            up = np.cross(view_dir, right)
+            rel = pos - target
+            u = rel @ right
+            v = rel @ up
+            scale = WELCOME_FRAME_PX / WELCOME_ORTHO_SCALE
+            exp_x0 = WELCOME_FRAME_PX * 0.5 + float(np.min(u - radii)) * scale
+            exp_x1 = WELCOME_FRAME_PX * 0.5 + float(np.max(u + radii)) * scale
+            exp_y0 = WELCOME_FRAME_PX * 0.5 - float(np.max(v + radii)) * scale
+            exp_y1 = WELCOME_FRAME_PX * 0.5 - float(np.min(v - radii)) * scale
+            alpha = np.asarray(Image.open(frames[k]).convert("RGBA"))[..., 3]
+            ys, xs = np.nonzero(alpha > 8)
+            self.assertGreater(len(xs), 0)
+            for actual, expected in (
+                (int(xs.min()), exp_x0),
+                (int(xs.max()), exp_x1),
+                (int(ys.min()), exp_y0),
+                (int(ys.max()), exp_y1),
+            ):
+                self.assertAlmostEqual(actual, expected, delta=6.0, msg=f"stale baked frame {frames[k]} vs spec")
+
+    def test_signature_segment_needs_no_atom_material_override(self) -> None:
         structures = welcome_segment_structures()
         self.assertEqual(len(structures), len(WELCOME_SEGMENTS))
-        for (finish, _rep), structure in zip(WELCOME_SEGMENTS, structures):
-            if finish == "atmos_signature":
-                self.assertEqual(structure.get("atom_materials"), {"0": "atmos_brushed"})
-            else:
-                self.assertNotIn("atom_materials", structure)
+        for structure in structures:
+            self.assertNotIn("atom_materials", structure)
 
 
 class TestWelcomeBakeCompositing(unittest.TestCase):
@@ -164,7 +262,7 @@ class TestWelcomeEmblemGui(unittest.TestCase):
         from atmos_studio.finishes import shader_mode_id
 
         sig = GALLERY_FINISH_KEYS.index("atmos_signature")
-        modes = [int(round(float(p[-1]))) for p in emblem._gl_scenes[sig].atom_finish_params]
+        modes = [round(float(p[-1])) for p in emblem._gl_scenes[sig].atom_finish_params]
         self.assertEqual(modes, [shader_mode_id("brushed")] + [shader_mode_id("haze")] * 3)
 
 

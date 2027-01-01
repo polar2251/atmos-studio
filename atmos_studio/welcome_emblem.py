@@ -1,7 +1,9 @@
-"""Welcome-screen emblem: the 4-atom Si-O-C-N showcase, its finish/representation cycle, and baked frames.
+"""Welcome-screen emblem: the 4-atom Ru-O-N-H showcase, its finish/representation cycle, and baked frames.
 
-The emblem turns once per loop and shows the eight Finish Gallery finishes in order, each for one
-eighth of a turn. Frames are rendered once in Blender Cycles by ``tools/render_welcome_emblem.py``
+Uses ATMOS's default palette and element radii (``styles/default.json`` + Jmol fallback) with no
+custom color or material overrides: central ``Ru`` (metal) with ``O``, ``N``, ``H`` (nonmetals)
+reproduces the 4-color emblem naturally and lets ``atmos_signature`` pair brushed metal with haze
+automatically. Frames are rendered once in Blender Cycles by ``tools/render_welcome_emblem.py``
 and shipped in ``atmos_studio/assets/welcome/``, so the app never launches Blender at startup.
 When the baked frames are missing, the GUI falls back to its software sprite renderer.
 
@@ -11,8 +13,9 @@ Pure stdlib + ``atmos_studio.finishes`` so both the Qt GUI and Blender's Python 
 from __future__ import annotations
 
 import copy
-from pathlib import Path
+import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from atmos_studio.finishes import apply_finish_to_material_dict
@@ -32,8 +35,8 @@ FRAMES_PER_SEGMENT = 12
 N_WELCOME_FRAMES = FRAMES_PER_SEGMENT * len(WELCOME_SEGMENTS)
 
 # Camera shared by the Cycles bake and the software fallback
-WELCOME_TARGET: tuple[float, float, float] = (-0.15, -0.005, -0.015)
-WELCOME_ORTHO_SCALE = 7.8
+WELCOME_TARGET: tuple[float, float, float] = (0.0, 0.0, 0.32)
+WELCOME_ORTHO_SCALE = 6.0
 WELCOME_ELEVATION_DEG = 20.0
 WELCOME_AZIMUTH0_DEG = 35.0
 WELCOME_FRAME_PX = 320
@@ -41,15 +44,16 @@ WELCOME_FRAME_PX = 320
 ASSET_SUBDIR = "welcome"
 FRAME_NAME = "emblem_{k:02d}.png"
 
+# Chemically realistic Ru-O (2.05 A), Ru-N (2.08 A), Ru-H (1.72 A) in the iconic 3-leg emblem pose
 _STRUCTURE: dict[str, Any] = {
     "schema_version": 1,
     "source": "welcome_live",
-    "symbols": ["Si", "O", "C", "N"],
+    "symbols": ["Ru", "O", "N", "H"],
     "positions": [
         [0.0, 0.0, 0.0],
-        [-0.59, -0.42, 2.02],
-        [1.35, -1.35, -0.92],
-        [-1.36, 1.75, -1.16],
+        [-0.564, -0.401, 1.930],
+        [1.325, -1.325, -0.903],
+        [-0.935, 1.203, -0.797],
     ],
     "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
     "pbc": [False, False, False],
@@ -59,11 +63,6 @@ _STRUCTURE: dict[str, Any] = {
 
 _BASE_STYLE: dict[str, Any] = {
     "schema_version": "1.0",
-    "elements": {
-        "colors": {"Si": "#2A9D8F", "O": "#C4535B", "C": "#5B87B0", "N": "#EEF2F6"},
-        "radii": {"Si": 0.86, "O": 0.70, "C": 0.70, "N": 0.74},
-        "radius_scale": 1.0,
-    },
     "material": {
         "roughness": 0.28,
         "specular": 0.55,
@@ -77,10 +76,11 @@ _BASE_STYLE: dict[str, Any] = {
         "enabled": True,
         "mode": "table",
         "color_mode": "bicolor",
-        "radius": 0.19,
+        "bicolor_split": "surface",
+        "radius": 0.16,
         "segments": 16,
         "smooth": True,
-        "cutoffs": {"Si-O": 2.7, "Si-C": 2.7, "Si-N": 2.7},
+        "cutoffs": {"Ru-O": 2.5, "Ru-N": 2.6, "Ru-H": 2.1},
     },
     "cell": {"enabled": False},
     "lighting": {
@@ -94,28 +94,38 @@ _BASE_STYLE: dict[str, Any] = {
 }
 
 
+def _default_style_elements() -> dict[str, Any]:
+    """Load the ``elements`` block from ATMOS's bundled ``styles/default.json``."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False) and meipass:
+        candidates.append(Path(meipass) / "atmos_studio" / "styles" / "default.json")
+    candidates.append(Path(__file__).resolve().parent / "styles" / "default.json")
+    for path in candidates:
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return copy.deepcopy(data["elements"])
+    raise FileNotFoundError(f"Bundled default.json not found in {candidates}")
+
+
 def welcome_structure() -> dict[str, Any]:
-    """Neutral structure dict of the 4-atom emblem."""
+    """Neutral structure dict of the 4-atom Ru-O-N-H emblem."""
     return copy.deepcopy(_STRUCTURE)
 
 
 def welcome_segment_structures() -> list[dict[str, Any]]:
-    """Structure per segment. Signature pairs brushed metal with haze, so its central Si is drawn as metal."""
-    out: list[dict[str, Any]] = []
-    for finish_key, _rep in WELCOME_SEGMENTS:
-        structure = welcome_structure()
-        if finish_key == "atmos_signature":
-            structure["atom_materials"] = {"0": "atmos_brushed"}
-        out.append(structure)
-    return out
+    """Structure per segment; Ru is a true metal and O/N/H are nonmetals, so Signature needs no override."""
+    return [welcome_structure() for _ in WELCOME_SEGMENTS]
 
 
 def _apply_representation(style: dict[str, Any], representation: str) -> None:
     if representation == "licorice":
-        style["elements"]["radius_scale"] = 0.44
-        style["bonds"]["radius"] = 0.27
+        style["elements"]["radii"] = dict.fromkeys(_STRUCTURE["symbols"], 0.24)
+        style["elements"]["radius_scale"] = 1.0
+        style["bonds"]["radius"] = 0.24
     elif representation == "vdw":
-        style["elements"]["radius_scale"] = 1.78
+        style["elements"]["radius_mode"] = "vdw"
+        style["elements"]["radius_scale"] = 1.0
         style["bonds"]["enabled"] = False
         style["bonds"]["mode"] = "none"
     elif representation != "ball_and_stick":
@@ -123,11 +133,14 @@ def _apply_representation(style: dict[str, Any], representation: str) -> None:
 
 
 def welcome_styles() -> list[dict[str, Any]]:
-    """One ``style.v1`` dict per segment, with that segment's finish and representation applied."""
+    """One ``style.v1`` dict per segment, using ATMOS default colors/radii and that segment's finish/rep."""
+    default_elements = _default_style_elements()
     styles: list[dict[str, Any]] = []
     for finish_key, representation in WELCOME_SEGMENTS:
         style = copy.deepcopy(_BASE_STYLE)
         style["name"] = f"welcome_{finish_key}"
+        style["elements"] = copy.deepcopy(default_elements)
+        style["elements"]["radius_scale"] = 1.0
         style["material"] = apply_finish_to_material_dict(style["material"], finish_key, force=True)
         _apply_representation(style, representation)
         styles.append(style)
@@ -165,8 +178,8 @@ def bundled_welcome_frames(asset_dir: Path | None = None) -> list[str]:
 
 __all__ = [
     "ASSET_SUBDIR",
-    "FRAME_NAME",
     "FRAMES_PER_SEGMENT",
+    "FRAME_NAME",
     "N_WELCOME_FRAMES",
     "WELCOME_AZIMUTH0_DEG",
     "WELCOME_ELEVATION_DEG",

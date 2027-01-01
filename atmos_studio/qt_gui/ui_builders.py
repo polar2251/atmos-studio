@@ -149,6 +149,7 @@ from atmos_studio.welcome_emblem import (
     segment_of_frame,
     welcome_logo_spec,
     welcome_segment_structures,
+    welcome_styles,
 )
 from atmos_studio.qt_gui.state_history import FACTORY_DEFAULTS
 
@@ -1058,7 +1059,7 @@ def _make_inspector_toggle_icon(size: int = 15, color_hex: str = "#9AA8B4") -> Q
 
 
 def _welcome_logo_spec() -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Return the 4-atom Si-O-C-N structure and one style per Finish Gallery finish (see ``welcome_emblem``)."""
+    """Return the 4-atom Ru-O-N-H structure and one style per Finish Gallery finish (see ``welcome_emblem``)."""
     return welcome_logo_spec()
 
 
@@ -1464,7 +1465,7 @@ class _WelcomeEmblemWidget(QStackedWidget):
         self.setFixedSize(240, 220)
         self.backdrop_mode: str = "dark"
         self.frame_idx: int = 0
-        self._structure, self._styles = _welcome_logo_spec()
+        self._styles = welcome_styles()
         self._segment_structures = welcome_segment_structures()
         self._finishes = tuple(finish for finish, _rep in WELCOME_SEGMENTS)
         self._gl_scenes: list[ViewportScene] = []
