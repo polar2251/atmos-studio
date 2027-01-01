@@ -10,6 +10,7 @@
 !paper/figures/*.png
 benchmarks/agent_eval/cache_renders/
 !atmos_studio/assets/logo.png
+!atmos_studio/assets/welcome/*.png
 
 # Python
 __pycache__/

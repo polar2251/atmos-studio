@@ -345,7 +345,7 @@ class TestGuiPolishAndBentAo(unittest.TestCase):
             self.assertTrue(win._inspector_open)
             self.assertEqual(win._view_tab_stack.currentIndex(), 1)
             self.assertFalse(win.chk_show_atoms.isEnabled())
-            self.assertIn("&&", win.btn_finish_more.text())
+            self.assertEqual(win.finish_gallery.lbl_atmos.text(), "ATMOS")
 
             win.btn_copy_mcp_config.click()
             self.app.processEvents()

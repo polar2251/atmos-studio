@@ -254,7 +254,7 @@ class TestQtGui(unittest.TestCase):
                     im.putpixel((16, 16), (20, 184, 166, 255))
                     im.save(fp, format="PNG")
                     paths.append(str(fp))
-                win._on_welcome_cycles_ready(paths)
+                win.welcome_widget.upgrade_to_cycles_frames(paths)
                 self.app.processEvents()
                 self.assertIs(win.welcome_widget.emblem_box.currentWidget(), win.welcome_widget.emblem_box.cycles_canvas)
                 self.assertEqual(len(win.welcome_widget.emblem_box.cycles_canvas.frames), N_WELCOME_FRAMES)

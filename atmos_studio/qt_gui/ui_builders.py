@@ -139,6 +139,17 @@ from atmos_studio.qt_gui.widgets import (
     VectorIconButton,
 )
 from atmos_studio.viewport3d import atom_label, direction_to_quat, quat_to_axes, ViewportScene
+from atmos_studio.welcome_emblem import (
+    N_WELCOME_FRAMES,
+    WELCOME_AZIMUTH0_DEG,
+    WELCOME_ELEVATION_DEG,
+    WELCOME_ORTHO_SCALE,
+    WELCOME_SEGMENTS,
+    WELCOME_TARGET,
+    segment_of_frame,
+    welcome_logo_spec,
+    welcome_segment_structures,
+)
 from atmos_studio.qt_gui.state_history import FACTORY_DEFAULTS
 
 
@@ -149,8 +160,6 @@ def _win_attr(name: str, default: Any) -> Any:
         return getattr(win_mod, name)
     return default
 
-
-N_WELCOME_FRAMES = 48
 
 # Slim 3-tab inspector: 0 = View, 1 = Edit, 2 = Render
 PAGE_KEYS: tuple[str, ...] = ("view", "edit", "render")
@@ -1049,98 +1058,8 @@ def _make_inspector_toggle_icon(size: int = 15, color_hex: str = "#9AA8B4") -> Q
 
 
 def _welcome_logo_spec() -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Return the 4-atom Si-O-C-N structure and 4 cycling styles for the live Welcome showcase."""
-    structure = {
-        "schema_version": 1,
-        "source": "welcome_live",
-        "symbols": ["Si", "O", "C", "N"],
-        "positions": [
-            [0.0, 0.0, 0.0],
-            [-0.59, -0.42, 2.02],
-            [1.35, -1.35, -0.92],
-            [-1.36, 1.75, -1.16],
-        ],
-        "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
-        "pbc": [False, False, False],
-        "has_cell": False,
-        "origin": [0.0, 0.0, 0.0],
-    }
-    base_style: dict[str, Any] = {
-        "schema_version": "1.0",
-        "elements": {
-            "colors": {"Si": "#2A9D8F", "O": "#C4535B", "C": "#5B87B0", "N": "#EEF2F6"},
-            "radii": {"Si": 0.86, "O": 0.70, "C": 0.70, "N": 0.74},
-            "radius_scale": 1.0,
-        },
-        "material": {
-            "roughness": 0.28,
-            "specular": 0.55,
-            "metallic": 0.05,
-            "coat_weight": 0.05,
-            "subsurface_weight": 0.02,
-            "ao_factor": 0.14,
-            "metal": {"roughness": 0.26, "specular": 0.65, "metallic": 0.15, "coat_weight": 0.05},
-            "nonmetal": {"roughness": 0.30, "specular": 0.50, "metallic": 0.0, "coat_weight": 0.05},
-        },
-        "atom_mesh": {"segments": 28, "ring_count": 14, "smooth": True},
-        "bonds": {
-            "enabled": True,
-            "mode": "table",
-            "color_mode": "bicolor",
-            "radius": 0.19,
-            "segments": 16,
-            "smooth": True,
-            "cutoffs": {"Si-O": 2.7, "Si-C": 2.7, "Si-N": 2.7},
-        },
-        "cell": {"enabled": False},
-        "lighting": {
-            "sun": {"energy": 2.4, "rotation_deg": [38.0, -22.0, 32.0]},
-            "fill": {"energy": 160.0, "size": 16.0, "distance": 11.0, "elevation_deg": 24.0, "azimuth_deg": -52.0},
-            "rim": {"energy": 85.0, "size": 12.0, "distance": 12.0, "elevation_deg": -12.0, "azimuth_deg": 195.0},
-        },
-        "world": {"strength": 0.55, "color": [0.9, 0.92, 0.95, 1.0]},
-        "camera": {"margin": 1.06, "default_resolution": [260, 260]},
-        "render": {"samples": 8, "film_transparent": True},
-    }
-
-    style_studio = copy.deepcopy(base_style)
-    style_studio["name"] = "welcome_studio"
-
-    style_chalk = copy.deepcopy(base_style)
-    style_chalk["name"] = "welcome_chalk"
-    style_chalk["material"] = {
-        "roughness": 0.92,
-        "specular": 0.05,
-        "metallic": 0.0,
-        "coat_weight": 0.0,
-        "subsurface_weight": 0.04,
-        "ao_factor": 0.16,
-        "metal": {"roughness": 0.92, "specular": 0.05, "metallic": 0.0, "coat_weight": 0.0},
-        "nonmetal": {"roughness": 0.92, "specular": 0.05, "metallic": 0.0, "coat_weight": 0.0},
-    }
-
-    style_licorice = copy.deepcopy(base_style)
-    style_licorice["name"] = "welcome_licorice"
-    style_licorice["elements"]["radius_scale"] = 0.44
-    style_licorice["bonds"]["radius"] = 0.27
-    style_licorice["material"]["roughness"] = 0.34
-
-    style_vdw = copy.deepcopy(base_style)
-    style_vdw["name"] = "welcome_vdw"
-    style_vdw["elements"]["radius_scale"] = 1.78
-    style_vdw["bonds"]["enabled"] = False
-    style_vdw["bonds"]["mode"] = "none"
-    style_vdw["material"] = {
-        "roughness": 0.24,
-        "specular": 0.72,
-        "metallic": 0.28,
-        "coat_weight": 0.12,
-        "subsurface_weight": 0.0,
-        "ao_factor": 0.16,
-        "metal": {"roughness": 0.22, "specular": 0.75, "metallic": 0.35, "coat_weight": 0.15},
-        "nonmetal": {"roughness": 0.28, "specular": 0.65, "metallic": 0.20, "coat_weight": 0.10},
-    }
-    return structure, [style_studio, style_chalk, style_licorice, style_vdw]
+    """Return the 4-atom Si-O-C-N structure and one style per Finish Gallery finish (see ``welcome_emblem``)."""
+    return welcome_logo_spec()
 
 
 class _InstantEmblemCanvas(QWidget):
@@ -1289,30 +1208,42 @@ class _InstantEmblemCanvas(QWidget):
 
 
 class _CyclesEmblemCanvas(QWidget):
-    """Draws live-rendered 32-bit RGBA Blender Cycles Welcome frames transparently over active backdrop."""
+    """Draws baked 32-bit RGBA Blender Cycles Welcome frames transparently over the active backdrop.
+
+    Frames are decoded on first use and cached, so startup only records the file paths.
+    """
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.frames: list[QPixmap] = []
+        self.frames: list[str] = []
+        self._pixmaps: dict[int, QPixmap] = {}
         self.frame_idx: int = 0
         self.backdrop_mode: str = "dark"
 
     def set_frames(self, frame_paths: list[str]) -> None:
-        loaded: list[QPixmap] = []
-        for p in frame_paths:
-            pm = QPixmap(p)
-            if not pm.isNull():
-                loaded.append(pm)
-        self.frames = loaded
+        self.frames = [str(p) for p in frame_paths if Path(str(p)).is_file()]
+        self._pixmaps.clear()
         self.update()
 
+    def frame_pixmap(self, idx: int) -> QPixmap | None:
+        if not self.frames:
+            return None
+        k = int(idx) % len(self.frames)
+        pm = self._pixmaps.get(k)
+        if pm is None:
+            pm = QPixmap(self.frames[k])
+            if pm.isNull():
+                return None
+            self._pixmaps[k] = pm
+        return pm
+
     def paintEvent(self, _event: Any) -> None:
+        pm = self.frame_pixmap(self.frame_idx)
+        if pm is None:
+            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        if not self.frames:
-            return
-        pm = self.frames[self.frame_idx % len(self.frames)]
         side = min(float(self.width()), float(self.height()))
         x = (self.width() - side) * 0.5
         y = (self.height() - side) * 0.5
@@ -1461,10 +1392,14 @@ class _FinishStrip4(QWidget):
 
 
 class _FinishGallery4Plus4(QWidget):
-    """4+4 Finish disclosure: 4 primary spheres + expandable 'ATMOS & Specialty (4) ▾' row."""
+    """Finish Gallery: an always-visible ``Core`` row and ``ATMOS`` row of four spheres each.
 
-    _PRIMARY_KEYS: tuple[str, ...] = ("studio", "clay", "metallic", "atmos_ink")
-    _SPECIALTY_KEYS: tuple[str, ...] = ("atmos_signature", "atmos_haze", "atmos_frosted", "glossy")
+    Rows follow the ``group`` of each gallery finish in :mod:`atmos_studio.finishes`. Finishes
+    without a gallery sphere (Brushed, Chalk, Flat) show their name under the rows when active.
+    """
+
+    _CORE_KEYS: tuple[str, ...] = tuple(s.key for s in FINISHES.values() if s.in_gallery and s.group == "core")
+    _ATMOS_KEYS: tuple[str, ...] = tuple(s.key for s in FINISHES.values() if s.in_gallery and s.group == "atmos")
 
     def __init__(self, picker: FinishSpherePicker, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1473,65 +1408,56 @@ class _FinishGallery4Plus4(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(4)
+        lay.setSpacing(2)
 
-        self.primary_strip = _FinishStrip4(self._PRIMARY_KEYS, self)
-        self.primary_strip.finish_clicked.connect(self.picker.setCurrentText)
-        lay.addWidget(self.primary_strip)
+        self.lbl_core = QLabel("Core", self)
+        self.lbl_core.setObjectName("MutedLabel")
+        lay.addWidget(self.lbl_core)
+        self.core_strip = _FinishStrip4(self._CORE_KEYS, self)
+        self.core_strip.finish_clicked.connect(self.picker.setCurrentText)
+        lay.addWidget(self.core_strip)
 
-        self.btn_finish_more = QPushButton("ATMOS && Specialty (4) ▾", self)
-        self.btn_finish_more.setProperty("ghost", "true")
-        self.btn_finish_more.setProperty("compact", "true")
-        self.btn_finish_more.setCheckable(True)
-        self.btn_finish_more.setChecked(False)
-        self.btn_finish_more.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_finish_more.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_finish_more.setMinimumWidth(0)
-        self.btn_finish_more.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.btn_finish_more.setToolTip("Show or hide Signature, Haze, Frosted & Glossy finishes")
-        self.btn_finish_more.toggled.connect(self._on_more_toggled)
-        lay.addWidget(self.btn_finish_more)
+        lay.addSpacing(4)
+        self.lbl_atmos = QLabel("ATMOS", self)
+        self.lbl_atmos.setObjectName("MutedLabel")
+        lay.addWidget(self.lbl_atmos)
+        self.atmos_strip = _FinishStrip4(self._ATMOS_KEYS, self)
+        self.atmos_strip.finish_clicked.connect(self.picker.setCurrentText)
+        lay.addWidget(self.atmos_strip)
 
-        self.specialty_strip = _FinishStrip4(self._SPECIALTY_KEYS, self)
-        self.specialty_strip.finish_clicked.connect(self.picker.setCurrentText)
-        self.specialty_strip.hide()
-        lay.addWidget(self.specialty_strip)
+        self.lbl_other = QLabel("", self)
+        self.lbl_other.setObjectName("MutedLabel")
+        self.lbl_other.hide()
+        lay.addWidget(self.lbl_other)
 
         self.picker.hide()
         lay.addWidget(self.picker)
         self.picker.currentTextChanged.connect(lambda _t="": self.sync_from_picker())
         self.sync_from_picker()
 
-    def _on_more_toggled(self, expanded: bool) -> None:
-        self.specialty_strip.setVisible(bool(expanded))
-        self.sync_from_picker()
-        self.updateGeometry()
-
     def sync_from_picker(self) -> None:
         key = self.picker.currentKey()
-        self.primary_strip.set_selected_key(key)
-        self.specialty_strip.set_selected_key(key)
-        arrow = "▴" if self.btn_finish_more.isChecked() else "▾"
-        if key in self._SPECIALTY_KEYS or (key in FINISHES and not FINISHES[key].in_gallery):
-            self.btn_finish_more.setText(f"ATMOS && Specialty (4) · {FINISHES[key].label} {arrow}")
-        else:
-            self.btn_finish_more.setText(f"ATMOS && Specialty (4) {arrow}")
+        self.core_strip.set_selected_key(key)
+        self.atmos_strip.set_selected_key(key)
+        off_gallery = key in FINISHES and not FINISHES[key].in_gallery
+        self.lbl_other.setText(f"Current: {FINISHES[key].title} (style finish)" if off_gallery else "")
+        self.lbl_other.setVisible(off_gallery)
 
     def set_ui_scale(self, scale: float) -> None:
-        self.primary_strip.set_ui_scale(scale)
-        self.specialty_strip.set_ui_scale(scale)
+        self.core_strip.set_ui_scale(scale)
+        self.atmos_strip.set_ui_scale(scale)
         self.updateGeometry()
 
     def set_light_direction(self, azimuth_deg: float, elevation_deg: float) -> None:
         from atmos_studio.qt_gui.widgets import key_light_direction_cam
 
         lx, ly, lz = key_light_direction_cam(azimuth_deg, elevation_deg)
-        self.primary_strip.set_light_direction(lx, ly, lz)
-        self.specialty_strip.set_light_direction(lx, ly, lz)
+        self.core_strip.set_light_direction(lx, ly, lz)
+        self.atmos_strip.set_light_direction(lx, ly, lz)
 
 
 class _WelcomeEmblemWidget(QStackedWidget):
-    """Hybrid Welcome 3D emblem: immediate 60fps OpenGL 3D, upgraded seamlessly to live Cycles RGBA."""
+    """Welcome emblem: baked Cycles frames cycling the eight gallery finishes, software sprite fallback."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1539,7 +1465,8 @@ class _WelcomeEmblemWidget(QStackedWidget):
         self.backdrop_mode: str = "dark"
         self.frame_idx: int = 0
         self._structure, self._styles = _welcome_logo_spec()
-        self._finishes = ("studio", "chalk", "studio", "metallic")
+        self._segment_structures = welcome_segment_structures()
+        self._finishes = tuple(finish for finish, _rep in WELCOME_SEGMENTS)
         self._gl_scenes: list[ViewportScene] = []
         self._build_gl_scenes()
 
@@ -1553,9 +1480,9 @@ class _WelcomeEmblemWidget(QStackedWidget):
 
     def _build_gl_scenes(self) -> None:
         self._gl_scenes.clear()
-        for style in self._styles:
+        for structure, style in zip(self._segment_structures, self._styles):
             vp = ViewportScene.from_neutral_dict(
-                self._structure,
+                structure,
                 style=style,
                 show_cell=False,
                 show_atoms=True,
@@ -1564,16 +1491,16 @@ class _WelcomeEmblemWidget(QStackedWidget):
                 show_measure_overlay=False,
                 dark_backdrop=True,
             )
-            vp.target = np.array([-0.15, -0.005, -0.015], dtype=np.float64)
-            vp.ortho_scale = 7.8
+            vp.target = np.array(WELCOME_TARGET, dtype=np.float64)
+            vp.ortho_scale = WELCOME_ORTHO_SCALE
             self._gl_scenes.append(vp)
 
     def set_frame_index(self, idx: int) -> None:
-        self.frame_idx = int(idx) % _win_attr("N_WELCOME_FRAMES", N_WELCOME_FRAMES)
-        seg_len = max(1, _win_attr("N_WELCOME_FRAMES", N_WELCOME_FRAMES) // 4)
-        s_idx = min(3, self.frame_idx // seg_len)
-        az = math.radians(35.0 + self.frame_idx * (360.0 / _win_attr("N_WELCOME_FRAMES", N_WELCOME_FRAMES)))
-        el = math.radians(20.0)
+        n_frames = _win_attr("N_WELCOME_FRAMES", N_WELCOME_FRAMES)
+        self.frame_idx = int(idx) % n_frames
+        s_idx = min(len(self._gl_scenes) - 1, segment_of_frame(self.frame_idx))
+        az = math.radians(WELCOME_AZIMUTH0_DEG + self.frame_idx * (360.0 / n_frames))
+        el = math.radians(WELCOME_ELEVATION_DEG)
         view_dir = np.array([math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)], dtype=np.float64)
         quat = direction_to_quat(view_dir)
         scene = self._gl_scenes[s_idx]
@@ -4013,13 +3940,12 @@ class UiBuildersMixin:
 
         lay.addWidget(HairlineDivider())
 
-        # ---- Material Finish (4+4 Disclosure) ----
+        # ---- Material Finish (Core row + ATMOS row, both always visible) ----
         lay.addWidget(self._reg_scale(SectionHeader("Finish")))
         self.combo_texture = FinishSpherePicker()
         self.combo_texture.setToolTip("Surface material finish for Cycles render & GL preview")
         self.combo_texture.currentTextChanged.connect(self._on_display_control_changed)
         self.finish_gallery = _FinishGallery4Plus4(self.combo_texture, inner)
-        self.btn_finish_more = self.finish_gallery.btn_finish_more
         lay.addWidget(self.finish_gallery)
 
         lay.addWidget(HairlineDivider())

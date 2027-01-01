@@ -1,5 +1,5 @@
 """Section S4 black-box acceptance tests: Cold-start speed, UX-1 Welcome gating,
-4-layer 12-card catalog, 4+4 finishes disclosure, in-place EditJournal builders,
+4-layer 12-card catalog, two-row Finish Gallery (Core + ATMOS), in-place EditJournal builders,
 theme contrast / Tab focus isolation, and zero third-party brand names."""
 
 from __future__ import annotations
@@ -226,31 +226,39 @@ class TestCarbonCouncilS4UX(unittest.TestCase):
         self.app.processEvents()
         self._load(win)
 
-        # Starts collapsed: 4 primary spheres shown + expandable "ATMOS & Specialty (4)" toggle
-        self.assertTrue(hasattr(win, "btn_finish_more"))
-        self.assertFalse(win.btn_finish_more.isChecked())
-        self.assertIn("4", win.btn_finish_more.text())
-        self.assertTrue(win.finish_gallery.specialty_strip.isHidden())
-        win.btn_finish_more.setChecked(True)
-        self.app.processEvents()
-        self.assertFalse(win.finish_gallery.specialty_strip.isHidden())
+        # Both rows are always visible: Core (Studio, Clay, Metallic, Glossy) and ATMOS (Frosted, Haze, Ink, Signature)
+        self.assertFalse(hasattr(win, "btn_finish_more"))
+        gallery = win.finish_gallery
+        self.assertEqual(gallery._CORE_KEYS, ("studio", "clay", "metallic", "glossy"))
+        self.assertEqual(gallery._ATMOS_KEYS, ("atmos_frosted", "atmos_haze", "atmos_ink", "atmos_signature"))
+        self.assertEqual(gallery._CORE_KEYS + gallery._ATMOS_KEYS, GALLERY_FINISH_KEYS)
+        self.assertFalse(gallery.core_strip.isHidden())
+        self.assertFalse(gallery.atmos_strip.isHidden())
+        self.assertEqual((gallery.lbl_core.text(), gallery.lbl_atmos.text()), ("Core", "ATMOS"))
 
-        # Selecting a specialty finish syncs with combo_texture
+        # Selecting an ATMOS finish syncs with combo_texture
         win.combo_texture.setCurrentText("ATMOS Frosted")
         self.app.processEvents()
         self.assertEqual(win.combo_texture.currentText(), "ATMOS Frosted")
 
         # Programmatic _select_finish(..., emit=False) and reset_scene() keep finish_gallery synced
         win._select_finish("atmos_haze", emit=False)
-        win.finish_gallery.sync_from_picker()
+        gallery.sync_from_picker()
         self.app.processEvents()
-        self.assertEqual(win.finish_gallery.specialty_strip._selected_key, "atmos_haze")
-        self.assertIn("Haze", win.btn_finish_more.text())
+        self.assertEqual(gallery.atmos_strip._selected_key, "atmos_haze")
+        self.assertTrue(gallery.lbl_other.isHidden())
+
+        # A style finish without a sphere (Chalk) is named under the rows
+        win._select_finish("chalk", emit=False)
+        gallery.sync_from_picker()
+        self.assertFalse(gallery.lbl_other.isHidden())
+        self.assertIn("Chalk", gallery.lbl_other.text())
 
         win.reset_scene()
         self.assertTrue(_process_until(self.app, lambda: win.combo_texture.currentText() == "Studio"))
-        self.assertEqual(win.finish_gallery.primary_strip._selected_key, "studio")
-        self.assertEqual(win.finish_gallery.specialty_strip._selected_key, "studio")
+        self.assertEqual(gallery.core_strip._selected_key, "studio")
+        self.assertEqual(gallery.atmos_strip._selected_key, "studio")
+        self.assertTrue(gallery.lbl_other.isHidden())
 
     def test_ux1_welcome_gating_and_mcp_action(self) -> None:
         win = self._window()

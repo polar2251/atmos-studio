@@ -59,6 +59,7 @@ from atmos_studio.core import (
 from atmos_studio.elements import classify_dropped_file
 from atmos_studio.qt_gui.theme import apply_native_dark_titlebar, PALETTE
 from atmos_studio.viewport3d import quat_to_axes, ViewportScene
+from atmos_studio.welcome_emblem import bundled_welcome_frames
 from atmos_studio.qt_gui.state_history import (
     FACTORY_DEFAULTS,
     _deep_merge_dict,  # noqa: F401
@@ -113,7 +114,6 @@ class _WorkerBridge(QObject):
     render_done = Signal(str, int, str)
     panel_done = Signal(int, str, str)
     batch_done = Signal(int, int, int, str)
-    welcome_cycles_ready = Signal(object)
 
 
 class AtomicStudioQtWindow(QMainWindow):
@@ -269,8 +269,6 @@ class AtomicStudioQtWindow(QMainWindow):
         self._bridge.render_done.connect(self._on_render_done)
         self._bridge.panel_done.connect(self._on_panel_done)
         self._bridge.batch_done.connect(self._on_batch_done)
-        self._bridge.welcome_cycles_ready.connect(self._on_welcome_cycles_ready)
-        _ = enable_welcome_cycles  # retained kwarg compatibility for callers/tests
 
         self._preview_worker = BlenderPreviewWorker(
             on_done=lambda seq, out_p: self._bridge.preview_done.emit(int(seq), str(out_p)),
@@ -279,6 +277,11 @@ class AtomicStudioQtWindow(QMainWindow):
         )
 
         self._build_ui()
+        if enable_welcome_cycles is not False:
+            # Baked Cycles emblem frames ship in atmos_studio/assets/welcome; no Blender call at startup
+            baked = bundled_welcome_frames()
+            if baked:
+                self.welcome_widget.upgrade_to_cycles_frames(baked)
         self._bind_shortcuts()
         app = QApplication.instance()
         if app is not None:
@@ -621,10 +624,6 @@ class AtomicStudioQtWindow(QMainWindow):
 
     def changeEvent(self, event: Any) -> None:
         super().changeEvent(event)
-
-    def _on_welcome_cycles_ready(self, frame_paths: Any) -> None:
-        if isinstance(frame_paths, list) and frame_paths:
-            self.welcome_widget.upgrade_to_cycles_frames(frame_paths)
 
     def dragEnterEvent(self, event: Any) -> None:
         if event.mimeData().hasUrls():
