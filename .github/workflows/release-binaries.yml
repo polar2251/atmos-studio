@@ -68,6 +68,10 @@ jobs:
           }
           if ($exited) { throw "AtmosStudio.exe exited early with code $code" }
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          # The bundled ffmpeg must encode an MP4 without any ffmpeg on PATH
+          "1`n`nCu 0 0 0`n1`n`nCu 1 0 0`n" | Set-Content -NoNewline -Encoding ascii smoke.xyz
+          $v = Start-Process -FilePath $exe -ArgumentList "-m atmos_studio.cli compose smoke.xyz -o smoke.mp4" -PassThru -Wait
+          if ($v.ExitCode -ne 0 -or -not (Test-Path smoke.mp4)) { throw "Bundled MP4 export failed (exit $($v.ExitCode))" }
 
       - name: Package Windows ZIP archive
         run: |
@@ -145,6 +149,10 @@ jobs:
           find "${APP}/Contents/Resources" -type f -path '*/atmos_studio/assets/logo.png' | grep -q 'logo.png'
           "${APP}/Contents/MacOS/AtmosStudio" -m atmos_studio.cli --version
           "${APP}/Contents/MacOS/AtmosStudio" -m atmos_studio.cli styles
+          # The bundled ffmpeg must encode an MP4 without any ffmpeg on PATH
+          printf '1\n\nCu 0 0 0\n1\n\nCu 1 0 0\n' > smoke.xyz
+          "${APP}/Contents/MacOS/AtmosStudio" -m atmos_studio.cli compose smoke.xyz -o smoke.mp4
+          test -s smoke.mp4
           ERR_LOG="${HOME}/.atmos/startup_error.log"
           rm -f "${ERR_LOG}"
           QT_QPA_PLATFORM=offscreen "${APP}/Contents/MacOS/AtmosStudio" >/tmp/atmos_gui_smoke.log 2>&1 &
