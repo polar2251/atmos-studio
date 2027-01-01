@@ -21,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `recommended_render_argv` next to `recommended_render_cmd`.
 
 ### Changed
+- **Smooth trajectory playback**: playback follows a wall clock (about 5 s per loop, 4–24 source frames per second, previously a fixed 350 ms per frame) and draws display-only in-between positions at screen rate. Selection, analysis and export still use the exact source frames.
 - `imageio-ffmpeg` is now a runtime dependency, so MP4 export works without a separate ffmpeg installation.
 - **`substrate_top_z`** is now the real top of the lower slab, including its -OH, for oxides and sandwiches. It used to be a height inside the slab, or the top of the upper slab. Metal slabs keep their previous values.
 - `adsorbate_indices` lists up to 128 atoms (was 12 in `look`, 24 in `summarize_structure_geometry`), and is an empty list for a clean oxide.
