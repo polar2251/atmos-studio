@@ -1710,21 +1710,41 @@ class TestAtmosStudio(unittest.TestCase):
         captured_cmd: list[str] = []
         captured_entry_src: list[str] = []
 
-        def _fake_pyinstaller_run(cmd: list[str], check: bool = False) -> None:
+        def _fake_pyinstaller_run(cmd: list[str], check: bool = False, **_kwargs: Any) -> None:
+            _ = check
+            if cmd and str(cmd[0]).endswith("codesign"):
+                return
             captured_cmd.extend(cmd)
             entry_p = Path(cmd[-1])
             captured_entry_src.append(entry_p.read_text(encoding="utf-8"))
             dist_idx = cmd.index("--distpath") + 1
-            built_exe = Path(cmd[dist_idx]) / "AtmosStudio" / "AtmosStudio.exe"
+            dist_root = Path(cmd[dist_idx])
+            if sys.platform == "darwin":
+                built_exe = dist_root / "AtmosStudio.app" / "Contents" / "MacOS" / "AtmosStudio"
+                plist_p = dist_root / "AtmosStudio.app" / "Contents" / "Info.plist"
+                plist_p.parent.mkdir(parents=True, exist_ok=True)
+                plist_p.write_bytes(
+                    b'<?xml version="1.0" encoding="UTF-8"?><plist version="1.0">'
+                    b"<dict><key>CFBundleExecutable</key><string>AtmosStudio</string></dict></plist>"
+                )
+            elif sys.platform.startswith("win"):
+                built_exe = dist_root / "AtmosStudio" / "AtmosStudio.exe"
+            else:
+                built_exe = dist_root / "AtmosStudio" / "AtmosStudio"
             built_exe.parent.mkdir(parents=True, exist_ok=True)
             built_exe.write_text("stub", encoding="utf-8")
 
         with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            fake_icns = td / "icon.icns"
+            fake_icns.write_bytes(b"icns")
             with (
-                mock.patch("atmos_studio.cli.ensure_app_icon", return_value=Path(tmp) / "icon.ico"),
+                mock.patch("atmos_studio.cli.ensure_app_icon", return_value=td / "icon.ico"),
+                mock.patch("atmos_studio.cli.ensure_app_icon_icns", return_value=fake_icns),
+                mock.patch("atmos_studio.cli.shutil.which", return_value="/usr/bin/codesign"),
                 mock.patch("atmos_studio.cli.subprocess.run", side_effect=_fake_pyinstaller_run),
             ):
-                ab_cli.build_standalone_exe(output_dir=Path(tmp), install_shortcuts=False)
+                ab_cli.build_standalone_exe(output_dir=td, install_shortcuts=False)
 
         self.assertNotIn("atmos_studio.gui", captured_cmd)
         collect_pairs = [

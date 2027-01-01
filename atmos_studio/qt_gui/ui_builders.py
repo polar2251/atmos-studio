@@ -3176,9 +3176,10 @@ class UiBuildersMixin:
         ):
             if pill is not None and not pill.isHidden():
                 sh = pill.sizeHint()
+                min_sh = pill.minimumSizeHint()
                 min_pw = 72 if pill is getattr(self, "camera_quick_bar", None) else 120
-                pw = min(max(min_pw, sh.width()), max(min_pw, vw - 24))
-                ph = sh.height()
+                pw = min(max(min_pw, sh.width(), min_sh.width()), max(min_pw, vw - 24))
+                ph = max(sh.height(), min_sh.height())
                 custom_pos = (
                     getattr(self, "_favorites_bar_pos", None)
                     if pill is getattr(self, "camera_quick_bar", None)
@@ -3208,14 +3209,17 @@ class UiBuildersMixin:
                         if right_bound - left_bound >= pw:
                             px = left_bound + (right_bound - left_bound - pw) // 2
                         else:
-                            hit_tops = [
-                                int(math.floor(r.top()))
-                                for r in (sb_rect, ax_rect)
-                                if r is not None and pill_rect.adjusted(-pad_gap, -4, pad_gap, 4).intersects(r)
-                            ]
-                            if hit_tops:
-                                py = max(16, min(hit_tops) - ph - pad_gap)
                             px = max(12, min(max(12, vw - pw - 12), (vw - pw) // 2))
+                            for _ in range(2):
+                                cur_rect = QRectF(px, py, pw, ph).adjusted(-pad_gap, -4, pad_gap, 4)
+                                hit_tops = [
+                                    int(math.floor(r.top()))
+                                    for r in (sb_rect, ax_rect)
+                                    if r is not None and cur_rect.intersects(r)
+                                ]
+                                if not hit_tops:
+                                    break
+                                py = max(16, min(hit_tops) - ph - pad_gap)
                 if pill.x() != px or pill.y() != py or pill.width() != pw or pill.height() != ph:
                     pill.setGeometry(px, py, pw, ph)
                     pill.raise_()

@@ -810,9 +810,17 @@ class TestProjectGui(unittest.TestCase):
                 self.assertEqual(win2._project_path, (td / "copy.atmos.json").resolve())
                 self.assertEqual(load_project(td / "copy.atmos.json")["pipeline"], load_project(proj_path)["pipeline"])
 
-                # Opening a plain structure leaves project mode
-                win2.open_path(str(src))
-                self.assertIsNone(win2._project_path)
+                # Opening a plain structure leaves project mode; wait for its async inspect to finish before temp cleanup
+                seen_seqs: list[int] = []
+                _on_done = lambda seq, *_rest: seen_seqs.append(int(seq))
+                win2._bridge.inspect_done.connect(_on_done)
+                try:
+                    win2.open_path(str(src))
+                    self.assertIsNone(win2._project_path)
+                    target_seq = int(win2._inspect_seq)
+                    self.assertTrue(_process_until(self.app, lambda: target_seq in seen_seqs))
+                finally:
+                    win2._bridge.inspect_done.disconnect(_on_done)
             finally:
                 self._close(win2)
 
