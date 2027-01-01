@@ -1,11 +1,12 @@
 """Welcome-screen emblem: the 4-atom Ru-O-N-H showcase, its finish/representation cycle, and baked frames.
 
-Uses ATMOS's default palette and element radii (``styles/default.json`` + Jmol fallback) with no
-custom color or material overrides: central ``Ru`` (metal) with ``O``, ``N``, ``H`` (nonmetals)
-reproduces the 4-color emblem naturally and lets ``atmos_signature`` pair brushed metal with haze
-automatically. Frames are rendered once in Blender Cycles by ``tools/render_welcome_emblem.py``
-and shipped in ``atmos_studio/assets/welcome/``, so the app never launches Blender at startup.
-When the baked frames are missing, the GUI falls back to its software sprite renderer.
+Uses ATMOS's default palette (``styles/default.json`` + Jmol fallback) with no custom color or
+material overrides: central ``Ru`` (metal) with ``O``, ``N``, ``H`` (nonmetals) reproduces the
+4-color emblem naturally and lets ``atmos_signature`` pair brushed metal with haze automatically,
+while moderating the Ru:H radius ratio (0.90:0.52 = 1.73x) for a balanced emblem silhouette.
+Frames are rendered once in Blender Cycles by ``tools/render_welcome_emblem.py`` and shipped in
+``atmos_studio/assets/welcome/``, so the app never launches Blender at startup. When the baked
+frames are missing, the GUI falls back to its software sprite renderer.
 
 Pure stdlib + ``atmos_studio.finishes`` so both the Qt GUI and Blender's Python can import it.
 """
@@ -35,8 +36,8 @@ FRAMES_PER_SEGMENT = 12
 N_WELCOME_FRAMES = FRAMES_PER_SEGMENT * len(WELCOME_SEGMENTS)
 
 # Camera shared by the Cycles bake and the software fallback
-WELCOME_TARGET: tuple[float, float, float] = (0.0, 0.0, 0.32)
-WELCOME_ORTHO_SCALE = 6.0
+WELCOME_TARGET: tuple[float, float, float] = (0.0, 0.0, 0.25)
+WELCOME_ORTHO_SCALE = 6.5
 WELCOME_ELEVATION_DEG = 20.0
 WELCOME_AZIMUTH0_DEG = 35.0
 WELCOME_FRAME_PX = 320
@@ -44,7 +45,11 @@ WELCOME_FRAME_PX = 320
 ASSET_SUBDIR = "welcome"
 FRAME_NAME = "emblem_{k:02d}.png"
 
-# Chemically realistic Ru-O (2.05 A), Ru-N (2.08 A), Ru-H (1.72 A) in the iconic 3-leg emblem pose
+# Balanced Ru > O > N > H radii (compressing raw 3.5x Ru:H ratio to 1.73x while preserving hierarchy)
+_EMBLEM_BS_RADII: dict[str, float] = {"Ru": 0.90, "O": 0.68, "N": 0.66, "H": 0.52}
+_EMBLEM_VDW_RADII: dict[str, float] = {el: round(r * 1.45, 3) for el, r in _EMBLEM_BS_RADII.items()}
+
+# Ru-O (2.05 A), Ru-N (2.08 A), Ru-H (1.88 A) in the iconic 3-leg emblem pose
 _STRUCTURE: dict[str, Any] = {
     "schema_version": 1,
     "source": "welcome_live",
@@ -53,7 +58,7 @@ _STRUCTURE: dict[str, Any] = {
         [0.0, 0.0, 0.0],
         [-0.564, -0.401, 1.930],
         [1.325, -1.325, -0.903],
-        [-0.935, 1.203, -0.797],
+        [-1.022, 1.315, -0.872],
     ],
     "cell": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
     "pbc": [False, False, False],
@@ -125,15 +130,19 @@ def _apply_representation(style: dict[str, Any], representation: str) -> None:
         style["bonds"]["radius"] = 0.24
     elif representation == "vdw":
         style["elements"]["radius_mode"] = "vdw"
+        style["elements"]["vdw_radii"] = dict(_EMBLEM_VDW_RADII)
         style["elements"]["radius_scale"] = 1.0
         style["bonds"]["enabled"] = False
         style["bonds"]["mode"] = "none"
-    elif representation != "ball_and_stick":
+    elif representation == "ball_and_stick":
+        style["elements"]["radii"] = dict(_EMBLEM_BS_RADII)
+        style["elements"]["radius_scale"] = 1.0
+    else:
         raise ValueError(f"Unknown welcome representation {representation!r}")
 
 
 def welcome_styles() -> list[dict[str, Any]]:
-    """One ``style.v1`` dict per segment, using ATMOS default colors/radii and that segment's finish/rep."""
+    """One ``style.v1`` dict per segment, using ATMOS default colors (with balanced emblem radii) and that segment's finish/rep."""
     default_elements = _default_style_elements()
     styles: list[dict[str, Any]] = []
     for finish_key, representation in WELCOME_SEGMENTS:
