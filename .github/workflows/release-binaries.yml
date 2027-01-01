@@ -1,0 +1,215 @@
+name: Build Standalone Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build Windows standalone (.zip)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[gui]" pyinstaller
+
+      - name: Resolve and validate release tag
+        run: |
+          $pkgVer = (python -c "from atmos_studio import __version__; print(__version__)").Trim()
+          if ($env:GITHUB_REF -clike "refs/tags/*") {
+            $tag = $env:GITHUB_REF_NAME
+            if ($tag -cne "v$pkgVer") {
+              throw "Tag $tag does not match atmos_studio.__version__ (v$pkgVer)"
+            }
+          } else {
+            $tag = "v$pkgVer"
+          }
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build AtmosStudio.exe bundle
+        run: |
+          python -m atmos_studio.cli install-desktop --build-exe --no-debug-qa --no-desktop --no-start-menu --output-dir dist
+
+      - name: Verify Windows bundle and smoke test
+        run: |
+          $exe = "dist\AtmosStudio\AtmosStudio.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          $pngCount = (Get-ChildItem "dist\AtmosStudio\_internal\atmos_studio\assets\welcome\emblem_*.png").Count
+          if ($pngCount -ne 96) { throw "Expected 96 bundled welcome PNGs, got $pngCount" }
+          if (-not (Test-Path "dist\AtmosStudio\_internal\atmos_studio\assets\logo.ico")) { throw "Missing bundled logo.ico" }
+          $errLog = Join-Path $HOME ".atmos\startup_error.log"
+          if (Test-Path $errLog) { Remove-Item -Force $errLog }
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $p = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 4
+          $exited = $p.HasExited
+          $code = if ($exited) { $p.ExitCode } else { $null }
+          if (Test-Path $errLog) {
+            if (-not $exited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+            throw "AtmosStudio startup error:`n$(Get-Content $errLog -Raw)"
+          }
+          if ($exited) { throw "AtmosStudio.exe exited early with code $code" }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+
+      - name: Package Windows ZIP archive
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          $env:ZIP_PATH = "artifacts/AtmosStudio-$($env:RELEASE_TAG)-windows-x64.zip"
+          python -c @'
+          import os, pathlib, zipfile
+          src = pathlib.Path('dist/AtmosStudio')
+          out = pathlib.Path(os.environ['ZIP_PATH'])
+          with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+              for p in sorted(src.rglob('*')):
+                  if p.is_file():
+                      zf.write(p, pathlib.Path('AtmosStudio') / p.relative_to(src))
+          print(f'Wrote {out} ({out.stat().st_size:,} B)')
+          '@
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: atmos-windows-x64
+          path: artifacts/AtmosStudio-*-windows-x64.zip
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS standalone (.dmg)
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[gui]" pyinstaller
+
+      - name: Resolve and validate release tag
+        run: |
+          PKG_VER="$(python -c 'from atmos_studio import __version__; print(__version__)')"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            if [[ "${TAG}" != "v${PKG_VER}" ]]; then
+              echo "Tag ${TAG} does not match atmos_studio.__version__ (v${PKG_VER})" >&2
+              exit 1
+            fi
+          else
+            TAG="v${PKG_VER}"
+          fi
+          ARCH="$(uname -m | tr '[:upper:]' '[:lower:]')"
+          echo "RELEASE_TAG=${TAG}" >> "${GITHUB_ENV}"
+          echo "MACOS_ARCH=${ARCH}" >> "${GITHUB_ENV}"
+
+      - name: Build AtmosStudio.app and .dmg
+        run: |
+          python -m atmos_studio.cli install-desktop --build-app --dmg --no-debug-qa --no-desktop --no-start-menu --output-dir dist
+
+      - name: Verify macOS bundle, signature, smoke test, and DMG
+        run: |
+          APP="dist/AtmosStudio.app"
+          DMG="dist/AtmosStudio-${RELEASE_TAG}-macos-${MACOS_ARCH}.dmg"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "${APP}"
+          PNG_COUNT="$(find "${APP}/Contents/Resources" -type f -path '*/atmos_studio/assets/welcome/emblem_*.png' | wc -l | tr -d ' ')"
+          if [[ "${PNG_COUNT}" -ne 96 ]]; then
+            echo "Expected 96 bundled welcome PNGs, got ${PNG_COUNT}" >&2
+            exit 1
+          fi
+          find "${APP}/Contents/Resources" -type f -path '*/atmos_studio/assets/logo.png' | grep -q 'logo.png'
+          "${APP}/Contents/MacOS/AtmosStudio" -m atmos_studio.cli --version
+          "${APP}/Contents/MacOS/AtmosStudio" -m atmos_studio.cli styles
+          ERR_LOG="${HOME}/.atmos/startup_error.log"
+          rm -f "${ERR_LOG}"
+          QT_QPA_PLATFORM=offscreen "${APP}/Contents/MacOS/AtmosStudio" >/tmp/atmos_gui_smoke.log 2>&1 &
+          GPID=$!
+          sleep 4
+          if [[ -f "${ERR_LOG}" ]]; then
+            kill "${GPID}" 2>/dev/null || true
+            cat "${ERR_LOG}" >&2
+            exit 1
+          fi
+          if ! kill -0 "${GPID}" 2>/dev/null; then
+            cat /tmp/atmos_gui_smoke.log >&2 || true
+            exit 1
+          fi
+          kill "${GPID}" 2>/dev/null || true
+          wait "${GPID}" 2>/dev/null || true
+          /usr/bin/hdiutil verify "${DMG}"
+          mkdir -p artifacts
+          cp "${DMG}" "artifacts/$(basename "${DMG}")"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: atmos-macos
+          path: artifacts/AtmosStudio-*-macos-*.dmg
+          if-no-files-found: error
+
+  publish-release-assets:
+    name: Attach Windows & macOS binaries to GitHub Release
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Enforce lowercase v* release tag
+        run: |
+          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
+            echo "Refusing to publish non-lowercase tag ref: ${GITHUB_REF}" >&2
+            exit 1
+          fi
+
+      - name: Download built binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: Compute SHA256SUMS.txt
+        working-directory: release_assets
+        run: |
+          sha256sum AtmosStudio-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload binaries to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # Note: Releases created with GITHUB_TOKEN do not trigger publish-pypi.yml (on: release).
+          # Create the GitHub Release first (UI/CLI) so this step attaches assets via --clobber,
+          # or trigger publish-pypi.yml manually via workflow_dispatch when using tag-first releases.
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release_assets/* --clobber --repo "${GITHUB_REPOSITORY}"
+          else
+            gh release create "${TAG}" release_assets/* --title "ATMOS ${TAG}" --generate-notes --repo "${GITHUB_REPOSITORY}"
+          fi
