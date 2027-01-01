@@ -983,11 +983,27 @@ class DataDrawer(QFrame):
         bar_w = int(self._bar.width()) if hasattr(self, "_bar") and self._bar is not None else int(self.width())
         if bar_w <= 0:
             return
-        left_w = 18 + int(self.btn_chevron.sizeHint().width())
-        for tab in _DRAWER_TABS:
-            pill = self._tab_pills[tab]
-            if not pill.isHidden():
-                left_w += int(pill.sizeHint().width()) + 14
+        bar_lay = getattr(self, "_bar_layout", None)
+        if bar_lay is not None:
+            bm = bar_lay.contentsMargins()
+            bsp = max(0, bar_lay.spacing())
+            left_w = bm.left() + bm.right()
+            n_bar = 0
+            for i in range(bar_lay.count()):
+                item = bar_lay.itemAt(i)
+                w_it = item.widget() if item is not None else None
+                if w_it is None or w_it.isHidden():
+                    continue
+                n_bar += 1
+                if w_it is not traj:
+                    left_w += max(0, int(item.sizeHint().width()))
+            left_w += bsp * max(0, n_bar - 1)
+        else:
+            left_w = 18 + int(self.btn_chevron.sizeHint().width())
+            for tab in _DRAWER_TABS:
+                pill = self._tab_pills[tab]
+                if not pill.isHidden():
+                    left_w += int(pill.sizeHint().width()) + 14
         traj_lay = traj.layout()
         fixed_with_opt = 0
         if traj_lay is not None:
@@ -996,15 +1012,17 @@ class DataDrawer(QFrame):
             fixed_with_opt += m.left() + m.right()
             n_items = 0
             for i in range(traj_lay.count()):
-                w_it = traj_lay.itemAt(i).widget()
+                item = traj_lay.itemAt(i)
+                w_it = item.widget() if item is not None else None
                 if w_it is None:
                     continue
                 if w_it is opt:
-                    fixed_with_opt += int(opt.sizeHint().width())
+                    opt_w = max(0, opt.minimumWidth(), int(opt.sizeHint().width()))
+                    fixed_with_opt += min(opt_w, opt.maximumWidth())
                     n_items += 1
                 elif not w_it.isHidden():
                     if traj_lay.stretch(i) == 0:
-                        fixed_with_opt += int(w_it.sizeHint().width())
+                        fixed_with_opt += max(0, int(item.sizeHint().width()))
                     n_items += 1
             fixed_with_opt += sp * max(0, n_items - 1)
         avail_slider_with_opt = bar_w - left_w - fixed_with_opt

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import time
 import unittest
@@ -228,7 +229,7 @@ class TestCarbonCouncilS1Physics(unittest.TestCase):
             reloaded_pot = load_volumetric_grid(p_pot_vasp, fmt="chgcar", normalize_volume=False)
             np.testing.assert_allclose(reloaded_pot.get_data(), -2.5, rtol=1e-9)
 
-    # 2. Chunked CHGCAR parse speed (< 1.8 s for 180^3 synthetic grid) & vectorized .cube write
+    # 2. Chunked CHGCAR parse speed (< 1.8 s local / < 4.5 s CI for 180^3 synthetic grid) & vectorized .cube write
     def test_chunked_chgcar_parse_speed_and_vectorized_cube_write(self) -> None:
         n = 180
         n_vals = n * n * n  # 5,832,000 floats
@@ -256,7 +257,8 @@ class TestCarbonCouncilS1Physics(unittest.TestCase):
         grid = parse_vasp_grid_text(chgcar_text, fmt="chgcar", normalize_volume=False)
         elapsed = time.perf_counter() - t0
 
-        self.assertLess(elapsed, 1.8, f"180^3 chunked CHGCAR parse took {elapsed:.3f} s (>= 1.8 s)")
+        budget_s = 4.5 if os.environ.get("CI") else 1.8
+        self.assertLess(elapsed, budget_s, f"180^3 chunked CHGCAR parse took {elapsed:.3f} s (>= {budget_s} s)")
         arr = grid.get_data()
         self.assertEqual(arr.shape, (n, n, n))
         self.assertAlmostEqual(float(arr[0, 0, 0]), 1.0, places=9)

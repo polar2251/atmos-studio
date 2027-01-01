@@ -1035,7 +1035,9 @@ class TestResolvePython(_TempDirCase):
             self.assertNotIn("PYTHONPATH", env)
             self.assertNotIn(str(mei), env["PATH"])
             if os.name == "nt":
-                self.assertIn(str(conda / "Library" / "bin"), env["PATH"])
+                expected_bin = os.path.normcase(str((conda / "Library" / "bin").resolve()))
+                path_entries = [os.path.normcase(str(Path(p).resolve())) for p in env["PATH"].split(os.pathsep) if p]
+                self.assertIn(expected_bin, path_entries)
 
     def test_host_validation_and_sheared_declash_shifts(self) -> None:
         import numpy as np

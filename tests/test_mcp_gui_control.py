@@ -298,6 +298,7 @@ class TestAtmosGuiMcpTool(unittest.TestCase):
                     launched_by="mcp",
                     open_documents=[co.name],
                     dirty_documents=[],
+                    pid_start_token="test-start",
                 )
                 proc = MagicMock()
                 proc.pid = os.getpid()

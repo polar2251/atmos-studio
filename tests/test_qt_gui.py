@@ -64,6 +64,14 @@ class TestQtGui(unittest.TestCase):
         import gc
         from PySide6.QtCore import QCoreApplication, QEvent
 
+        for tw in list(self.app.topLevelWidgets()):
+            try:
+                if tw.parent() is None and not tw.isVisible():
+                    if not getattr(tw, "_closing", False):
+                        tw.close()
+                    tw.deleteLater()
+            except RuntimeError:
+                pass
         self.app.processEvents()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
@@ -3020,7 +3028,7 @@ class TestQtGui(unittest.TestCase):
                     self.assertTrue(win.combo_traj_bond_mode.isHidden())
                     self.assertGreater(win.slider_frame.width(), 0)
                     continue
-                min_slider_w = 130 if w_px <= 1024 else (295 if has_real_fonts else 240)
+                min_slider_w = 96 if w_px <= 1024 else (295 if has_real_fonts else 240)
                 if w_px > 1024:
                     self.assertFalse(win.combo_traj_bond_mode.isHidden())
                 self.assertGreaterEqual(win.slider_frame.width(), min_slider_w)

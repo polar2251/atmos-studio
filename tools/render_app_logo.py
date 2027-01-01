@@ -4,8 +4,8 @@
 # - Renders frame 0 (studio / ball_and_stick) of ``welcome_emblem`` with lifted hero lighting and high-subdiv
 #   spheres in Blender Cycles, defaulting to CPU (``device_priority=["CPU"]``) so 1-frame icon generation
 #   never contends with queued local GPU workloads.
-# - Composites onto the Luminous Slate squircle (radial (58,82,104)->(30,46,62), teal rim (112,198,188,215),
-#   soft clipped drop shadow) at 512x512 RGBA for ``logo.png`` and 16..256 multi-size ``logo.ico``.
+# - Composites onto the Pure Studio White squircle (vertical (255,255,255)->(245,247,251), subtle cool hairline
+#   (218,224,234,210), soft studio drop shadow) at 512x512 RGBA for ``logo.png`` and 16..256 multi-size ``logo.ico``.
 # - Writes outputs atomically via ``.tmp`` + ``os.replace``; touches only ``logo.png`` and ``logo.ico``.
 
 Usage:
@@ -48,9 +48,10 @@ ICO_SIZES: tuple[tuple[int, int], ...] = (
     (256, 256),
 )
 
-_SLATE_INNER = (58, 82, 104)
-_SLATE_OUTER = (30, 46, 62)
-_RIM_RGBA = (112, 198, 188, 215)
+_TILE_TOP = (255, 255, 255)
+_TILE_BOTTOM = (245, 247, 251)
+_RIM_RGBA = (218, 224, 234, 210)
+_RIM_WIDTH_PX = 1.6
 
 _DRIVER = r'''
 import json, math, sys
@@ -122,8 +123,8 @@ def hero_logo_style(device: str = "cpu") -> dict[str, Any]:
     return style
 
 
-def composite_luminous_slate_icon(molecule_rgba: Any, size: int = LOGO_PNG_SIZE) -> Any:
-    """Center *molecule_rgba* (~78% fill) onto the Luminous Slate squircle with drop shadow and teal rim."""
+def composite_studio_white_icon(molecule_rgba: Any, size: int = LOGO_PNG_SIZE) -> Any:
+    """Center *molecule_rgba* (~78% fill) onto the Pure Studio White squircle with drop shadow and subtle hairline."""
     import numpy as np
     from PIL import Image, ImageDraw, ImageFilter
 
@@ -152,7 +153,6 @@ def composite_luminous_slate_icon(molecule_rgba: Any, size: int = LOGO_PNG_SIZE)
     scale = size / 512.0
     pad_px = round(16 * scale)
     rad_px = round(112 * scale)
-    rim_w = max(1, round(6 * scale))
 
     ss = size * 4
     p = pad_px * 4
@@ -161,27 +161,27 @@ def composite_luminous_slate_icon(molecule_rgba: Any, size: int = LOGO_PNG_SIZE)
     ImageDraw.Draw(mask_hi).rounded_rectangle(rect, radius=rad_px * 4, fill=255)
     mask = mask_hi.resize((size, size), resampling.BOX)
 
-    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32) / max(1, size - 1)
-    dist = np.sqrt((xx - 0.5) ** 2 + (yy - 0.45) ** 2) / 0.72
-    t = np.clip(dist, 0.0, 1.0)[..., None] ** 1.15
-    c0 = np.array(_SLATE_INNER, dtype=np.float32)
-    c1 = np.array(_SLATE_OUTER, dtype=np.float32)
-    rgb = np.clip(c0 * (1.0 - t) + c1 * t, 0, 255).astype(np.uint8)
+    yy = np.linspace(0.0, 1.0, size, dtype=np.float32)[:, None, None]
+    c0 = np.array(_TILE_TOP, dtype=np.float32)
+    c1 = np.array(_TILE_BOTTOM, dtype=np.float32)
+    rgb = np.broadcast_to(np.clip(c0 * (1.0 - yy) + c1 * yy, 0, 255), (size, size, 3)).astype(np.uint8)
     alpha = np.full((size, size, 1), 255, dtype=np.uint8)
     icon = Image.fromarray(np.concatenate([rgb, alpha], axis=-1), mode="RGBA")
 
-    sh_a = mol_fit.split()[3].point(lambda v: int(v * 115 / 255))
+    sh_a = mol_fit.split()[3].point(lambda v: int(v * 68 / 255))
     shadow = Image.merge(
         "RGBA",
-        (Image.new("L", (size, size), 10), Image.new("L", (size, size), 20), Image.new("L", (size, size), 32), sh_a),
-    ).filter(ImageFilter.GaussianBlur(max(1.0, 14.0 * scale)))
+        (Image.new("L", (size, size), 28), Image.new("L", (size, size), 42), Image.new("L", (size, size), 62), sh_a),
+    ).filter(ImageFilter.GaussianBlur(max(1.0, 15.0 * scale)))
     sh_layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     sh_layer.paste(shadow, (0, round(12 * scale)))
     icon = Image.alpha_composite(icon, sh_layer)
     icon = Image.alpha_composite(icon, mol_fit)
 
     rim_hi = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
-    ImageDraw.Draw(rim_hi).rounded_rectangle(rect, radius=rad_px * 4, outline=_RIM_RGBA, width=rim_w * 4)
+    ImageDraw.Draw(rim_hi).rounded_rectangle(
+        rect, radius=rad_px * 4, outline=_RIM_RGBA, width=max(1, round(_RIM_WIDTH_PX * scale * 4))
+    )
     icon = Image.alpha_composite(icon, rim_hi.resize((size, size), resampling.BOX))
     icon.putalpha(mask)
     return icon
@@ -254,7 +254,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Blender logo render failed (exit {proc.returncode})", file=sys.stderr)
             return 1
 
-        icon_512 = composite_luminous_slate_icon(Image.open(raw_png), size=LOGO_PNG_SIZE)
+        with Image.open(raw_png) as raw_im:
+            icon_512 = composite_studio_white_icon(raw_im, size=LOGO_PNG_SIZE)
         assets_dir = Path(args.assets_dir)
         assets_dir.mkdir(parents=True, exist_ok=True)
 

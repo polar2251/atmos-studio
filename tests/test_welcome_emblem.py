@@ -239,22 +239,24 @@ class TestAppLogo(unittest.TestCase):
         with self.assertRaises(ValueError):
             tool.hero_logo_style(device="gpu")
 
-    def test_composite_luminous_slate_icon_and_empty_guard(self) -> None:
+    def test_composite_studio_white_icon_and_empty_guard(self) -> None:
         from PIL import Image
 
         tool = _load_logo_tool()
         empty = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
         with self.assertRaises(ValueError):
-            tool.composite_luminous_slate_icon(empty, size=64)
+            tool.composite_studio_white_icon(empty, size=64)
 
         dot = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
         dot.paste((36, 143, 143, 255), (32, 32, 96, 96))
-        out = tool.composite_luminous_slate_icon(dot, size=128)
+        out = tool.composite_studio_white_icon(dot, size=128)
         self.assertEqual(out.size, (128, 128))
         self.assertEqual(out.mode, "RGBA")
         arr = np.asarray(out)
         self.assertEqual(int(arr[0, 0, 3]), 0)
         self.assertEqual(int(arr[64, 64, 3]), 255)
+        # Squircle interior top margin above the 78%-scaled molecule must be clean studio white
+        self.assertTrue(all(int(c) >= 240 for c in arr[6, 64, :3]))
         # Straight-alpha squircle edge must stay symmetric and free of dark double-premultiplied fringes.
         self.assertTrue(np.array_equal(arr[..., 3], arr[::-1, :, 3]))
         self.assertTrue(np.array_equal(arr[..., 3], arr[:, ::-1, 3]))

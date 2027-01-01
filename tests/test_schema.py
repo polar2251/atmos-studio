@@ -495,18 +495,36 @@ class TestSchemaV1Freeze(unittest.TestCase):
     def test_build_standalone_exe_and_cmd_render_pre_view_and_exit_code(self) -> None:
         captured_pyi_cmd: list[str] = []
 
-        def _fake_pyi(cmd: list[str], check: bool = False) -> None:
+        def _fake_pyi(cmd: list[str], check: bool = False, **_kwargs: object) -> None:
             _ = check
+            if cmd and str(cmd[0]).endswith("codesign"):
+                return
             captured_pyi_cmd.extend(cmd)
             dist_idx = cmd.index("--distpath") + 1
-            exe_p = Path(cmd[dist_idx]) / "AtmosStudio" / "AtmosStudio.exe"
+            dist_root = Path(cmd[dist_idx])
+            if sys.platform == "darwin":
+                exe_p = dist_root / "AtmosStudio.app" / "Contents" / "MacOS" / "AtmosStudio"
+                plist_p = dist_root / "AtmosStudio.app" / "Contents" / "Info.plist"
+                plist_p.parent.mkdir(parents=True, exist_ok=True)
+                plist_p.write_bytes(
+                    b'<?xml version="1.0" encoding="UTF-8"?><plist version="1.0">'
+                    b"<dict><key>CFBundleExecutable</key><string>AtmosStudio</string></dict></plist>"
+                )
+            elif sys.platform.startswith("win") or os.name == "nt":
+                exe_p = dist_root / "AtmosStudio" / "AtmosStudio.exe"
+            else:
+                exe_p = dist_root / "AtmosStudio" / "AtmosStudio"
             exe_p.parent.mkdir(parents=True, exist_ok=True)
             exe_p.write_text("stub", encoding="utf-8")
 
         with tempfile.TemporaryDirectory() as tmp:
             td = Path(tmp)
+            fake_icns = td / "logo.icns"
+            fake_icns.write_bytes(b"icns")
             with (
                 mock.patch("atmos_studio.cli.ensure_app_icon", return_value=td / "logo.ico"),
+                mock.patch("atmos_studio.cli.ensure_app_icon_icns", return_value=fake_icns),
+                mock.patch("atmos_studio.cli.shutil.which", return_value="/usr/bin/codesign"),
                 mock.patch("atmos_studio.cli.subprocess.run", side_effect=_fake_pyi),
             ):
                 build_standalone_exe(output_dir=td, install_shortcuts=False)
