@@ -4,6 +4,18 @@ All notable changes to **ATMOS (`atmos-studio`)** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). ATMOS stays on the `0.x` track (shared with KANG-D3) until the `Schema v1.0` files and the 9-tool MCP surface are frozen.
 
+## [0.1.1] - 2027-01-01
+
+### Added
+- **Native macOS standalone packaging**: `atmos install-desktop --build-app --dmg` builds a signed Apple Silicon `AtmosStudio.app` bundle (with `.icns` conversion via `iconutil`, `Info.plist` Retina metadata, `-psn_` Finder argument stripping, and Desktop/`~/Applications` symlinks) and packages a drag-to-Applications `.dmg` (`#173`).
+- **Release binaries workflow**: `.github/workflows/release-binaries.yml` builds and smoke-tests standalone Windows `.zip` and macOS `.dmg` archives on `v*` tag pushes and attaches `SHA256SUMS.txt` (`#174`).
+- **Offline logo generator**: `tools/render_app_logo.py` renders `logo.png` (512 px) and multi-size `logo.ico` from the Cycles emblem (`#172`).
+
+### Changed
+- **Welcome emblem & Finish Gallery**: Pre-baked 96 Cycles RGBA frames across all 8 Finish Gallery finishes (`Ru–O–N–H` using ATMOS's default palette, balanced radii, and `bicolor_split="surface"`) with zero runtime Blender startup cost; replaced the collapsed `"ATMOS & Specialty (4)"` toggle with two always-visible 4-sphere rows (`Core` + `ATMOS`) (`#169`, `#170`, `#171`).
+- **App icon**: Refreshed `logo.png` and `logo.ico` to the brighter Luminous Slate `Ru–O–N–H` Cycles render with clean straight-alpha edges (`#172`).
+- **MCP demo transcripts & paper**: Re-recorded 3-run clean-GPU `atmos mcp` stdio sessions (`v0.1.1` `serverInfo.version`, median reported in main text and all 3 runs archived in SI), aligned manuscript `gui_mode` / vacuum threshold / license wording, and removed superseded draft manuscripts.
+
 ## [0.1.0] - 2027-01-01
 
 First tagged public release. Earlier entries below describe untagged internal builds; their `1.0.0` and `0.1.0` labels were development names and were never published as releases.

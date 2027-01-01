@@ -1,4 +1,4 @@
-"""Generate ACS JCIM publication Figures 1-4 for ATMOS Studio v0.1.0.
+"""Generate ACS JCIM publication Figures 1-4 for ATMOS Studio v0.1.1.
 
 All quantitative values in Figures 2 and 4 are loaded/computed directly from
 live OpenGL 3.3 + Blender 5.2.3 Cycles parity runs and benchmarks/results.json.
@@ -347,7 +347,7 @@ def build_figure1(out_dir: Path) -> tuple[Path, Path]:
     ax.text(
         5.0,
         0.15,
-        "ATMOS v0.1.0   |   MIT (scene_builder.py: MIT OR GPL-3.0-or-later)   |   Headless Python + Blender Cycles + Optional PySide6 Companion",
+        "ATMOS v0.1.1   |   MIT (scene_builder.py: MIT OR GPL-3.0-or-later)   |   Headless Python + Blender Cycles + Optional PySide6 Companion",
         color=INK,
         fontsize=5.8,
         fontweight="bold",

@@ -1,4 +1,4 @@
-"""Reproducible falsification-driven benchmark suite for ATMOS Studio v0.1.0.
+"""Reproducible falsification-driven benchmark suite for ATMOS Studio v0.1.1.
 
 Implements three pre-registered benchmark suites (``benchmarks/protocol.json``):
   - Suite A: Internal scalability (FCC Cu 108..108,000 atoms, LiPS MD

@@ -29,6 +29,9 @@ class TestVersionParity(unittest.TestCase):
         self.assertEqual(m_cff.group(1), __version__)
         changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         self.assertIn(f"## [{__version__}]", changelog)
+        for rel_doc in ("README.md", "docs/README.md", "docs/OVERVIEW.md", "docs/GLOSSARY.md"):
+            head = (REPO_ROOT / rel_doc).read_text(encoding="utf-8").splitlines()[:12]
+            self.assertIn(f"v{__version__}", "\n".join(head), f"{rel_doc} header missing v{__version__}")
 
 
 if __name__ == "__main__":

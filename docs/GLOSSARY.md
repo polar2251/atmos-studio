@@ -1,4 +1,4 @@
-# ATMOS Studio Glossary (`v0.1.0`)
+# ATMOS Studio Glossary (`v0.1.1`)
 
 Single canonical terminology reference for code, docs, plots, and manuscript prose.
 
@@ -6,7 +6,7 @@ Single canonical terminology reference for code, docs, plots, and manuscript pro
 
 | Term | Definition |
 |---|---|
-| **ATMOS Studio** (`atmos-studio`) | Atomic Modeling Studio (`v0.1.0`), combining a slim 3-tab PySide6/OpenGL 3.3 companion viewport, Blender Cycles daemon, headless CLI, and 9-tool MCP server. |
+| **ATMOS Studio** (`atmos-studio`) | Atomic Modeling Studio (`v0.1.1`), combining a slim 3-tab PySide6/OpenGL 3.3 companion viewport, Blender Cycles daemon, headless CLI, and 9-tool MCP server. |
 | **Slim 3-tab companion** (`View \| Edit \| Render`) | Streamlined desktop inspector backed by `SceneState`, declarative `WIDGET_BINDINGS` (`qt_gui/scene_state.py`), and **5 composed controllers** (`qt_gui/controllers.py`) over `AtomicStudioQtWindow(QMainWindow)`. |
 | **L1 + L2 non-destructive stack** | Unified pipeline combining L1 structural edits (`edit_journal.py`, UID lineage, Undo/Redo, per-axis Selective Dynamics `T/F` + Z-band freeze) and L2 view/analysis modifiers (`pipeline.py`), persisted losslessly in `.atmos.json`. |
 | **`MCP Live` & `Split Compare` gate** | Real-time external-agent control loop (`qt_gui/mcp_live.py`, `qt_gui/agent_edit_gate.py`, `qt_gui/compare_controller.py`) with 1-line `Pause`/`Stop`/`Note` (`~/.atmos/bridge/control.json`), `@sel` feedback (`~/.atmos/bridge/<doc_id>.json` (`atmos.bridge.v2`)), and side-by-side `Approve`/`Reject` review for `atmos_edit(..., wait_approval=True)`. |

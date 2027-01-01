@@ -1,8 +1,8 @@
-# ATMOS Studio Overview (`v0.1.0`)
+# ATMOS Studio Overview (`v0.1.1`)
 
 ## Now
 
-- **Version track:** `v0.1.0` (MIT License; Blender-runtime module `atmos_studio/scene_builder.py` dual-licensed `MIT OR GPL-3.0-or-later`). Release merge `develop -> main` and `v0.1.0` tag are held until user approval.
+- **Version track:** `v0.1.1` (MIT License; Blender-runtime module `atmos_studio/scene_builder.py` dual-licensed `MIT OR GPL-3.0-or-later`).
 - **Desktop GUI (`atmos gui`):** Slim 3-tab (`View | Edit | Render`) PySide6 + OpenGL 3.3/4.1 companion viewport (WBOIT translucency, `SPHERE_INSTANCE_FLOATS = 17`, `A2` streaming trajectory/turntable animation exporter, `S1` per-axis Selective Dynamics `T/F` + Z-band freeze + 3D badges) coupled to a warm Blender Cycles `--preview-server` daemon (Geometry Nodes instancing, CPU `Auto-Preview` OFF by default) and `MCP Live` real-time bridge (`Pause`/`Stop`, `Note`, `@sel`, and `Split Compare` approval gate with single-step `Ctrl+Z` Undo).
 - **Materials & Topology:** Finish Gallery with two always-visible rows (`Core`: `Studio`, `Clay`, `Metallic`, `Glossy`; `ATMOS`: `ATMOS Frosted`, `ATMOS Haze`, `ATMOS Ink`, `ATMOS Signature`) plus `3` non-gallery presets (`ATMOS Brushed`, `Chalk`, `Flat`) — all `11` keys valid in strict `Schema v1.0`. Default `BondRules` topology preset is **`unified`** (`chemical_v2` and opt-in `legacy_v1` preserved).
 - **Controller & Package architecture:** `AtomicStudioQtWindow(QMainWindow)` (`atmos_studio/qt_gui/window.py`) uses zero mixins, a typed `SceneState` dataclass + declarative `WIDGET_BINDINGS` (`qt_gui/scene_state.py`), and **5 composed controllers** (`qt_gui/controllers.py`). Unified rendering lives in `atmos_studio/render/` (lazy `__init__.py`, shared `WarmCyclesService`, `fast_pillow.py`), pure-NumPy camera/cell math lives in `atmos_studio/core/camera.py`, and `ruff check atmos_studio` passes with **0 errors**.

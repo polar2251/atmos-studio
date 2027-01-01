@@ -1,4 +1,4 @@
-# Supporting Information: ATMOS v0.1.0 Schema-Validated Headless Blender Cycles Figure Compiler and Model Context Protocol Engine for Periodic Inorganic Materials
+# Supporting Information: ATMOS v0.1.1 Schema-Validated Headless Blender Cycles Figure Compiler and Model Context Protocol Engine for Periodic Inorganic Materials
 
 Huiyeol Lee and Joonhee Kang*
 
@@ -119,7 +119,7 @@ Four experimental conditions qualify Table S4. First, ATMOS Cycles uses RTX 5070
 
 Table S5 documents all nine tools exposed by `atmos mcp` (`13,010` compact JSON bytes, `~3,253` approximate tokens).
 
-**Table S5. Complete Nine-Tool `atmos mcp` JSON-RPC 2.0 Surface (`v0.1.0`)**
+**Table S5. Complete Nine-Tool `atmos mcp` JSON-RPC 2.0 Surface (`v0.1.1`)**
 
 | Tool | Primary purpose | Headless | Schema / validation behavior |
 |---|---|---|---|
@@ -135,37 +135,45 @@ Table S5 documents all nine tools exposed by `atmos mcp` (`13,010` compact JSON 
 
 ### Live Headless JSON-RPC 2.0 Transcripts
 
-Full machine-readable JSONL transcripts (`paper/mcp_demo_transcripts/session_li2mno3.jsonl` and `session_co_pt111.jsonl`) and metadata (`demo_summary.json`) were recorded directly from unmodified `python -m atmos_studio.cli mcp` subprocesses launched by `paper/run_mcp_demos.py` inside an isolated temporary `HOME` directory. Only the local repository checkout prefix is replaced with `<REPO_ROOT>` for supplement portability. Tool payloads are otherwise verbatim. The sessions were recorded on 2026-12-31 from the same code later tagged as v0.1.0, before the package version string was renamed from the internal development label `1.0.0` to `0.1.0`, so the `initialize` responses report `serverInfo.version = "1.0.0"`. No tool behavior changed between the recording and the tag.
+Full machine-readable JSONL transcripts (`paper/mcp_demo_transcripts/session_li2mno3.jsonl` and `session_co_pt111.jsonl`) and metadata (`demo_summary.json`) were recorded directly from unmodified `python -m atmos_studio.cli mcp` (`v0.1.1`) subprocesses launched by `paper/run_mcp_demos.py --repeats 3` inside an isolated temporary `HOME` directory on an idle RTX 5070 Ti (`2.0%` GPU utilization, `945 / 16,303 MiB` VRAM). Only the local repository checkout prefix is replaced with `<REPO_ROOT>` for supplement portability. Tool payloads are otherwise verbatim. Three back-to-back repeats were recorded, and Repeat 3 was selected as the median by combined refined render latency (`2,409.67 ms`, between Repeat 2 at `2,330.99 ms` and Repeat 1 at `2,538.97 ms`).
 
-**Table S6. Step-by-Step Live JSON-RPC 2.0 Execution Log (`demo_summary.json`, `2026-12-31T10:47:48Z`)**
+**Table S6. Step-by-Step Live JSON-RPC 2.0 Execution Log (`demo_summary.json`, Repeat 3 of 3 Median, `2027-01-01T08:25:11Z`)**
 
 | Step | JSON-RPC method / tool | `Li2MnO3` (`C2/m`) latency & outcome | `CO/Pt(111)` (`.cube`) latency & outcome |
 |---|---|---|---|
-| 1 | `initialize` | `268.52 ms` (`serverInfo.version = "1.0.0"`, internal label) | `227.04 ms` (`serverInfo.version = "1.0.0"`, internal label) |
+| 1 | `initialize` | `232.31 ms` (`serverInfo.version = "0.1.1"`) | `232.79 ms` (`serverInfo.version = "0.1.1"`) |
 | 2 | `notifications/initialized` | Notification (no reply) | Notification (no reply) |
-| 3 | `tools/list` | `0.21 ms` (`9` tools returned) | `0.21 ms` (`9` tools returned) |
-| 4 | `atmos_gui(action="status")` | `4.20 ms` (`gui_alive = false`, `gui_mode = "headless"`) | `3.95 ms` (`gui_alive = false`, `gui_mode = "headless"`) |
-| 5 | `atmos_inspect(check=True, include_semantics=True, query=...)` | `1,242.97 ms` (`Li336Mn234O798`, `1,368` atoms, `mode_cn = 6`, `0` O–O dimers, `234` Mn) | `342.02 ms` (`C1O1Pt64`, `66` atoms, `adsorbate = [64, 65]`, `status = "ok"`) |
-| 6 | `atmos_render` (baseline, `default`, `48` spp) | `4,573.47 ms` (cold Cycles boot + render) | `2,848.78 ms` (cold Cycles boot + render) |
-| 7 | `atmos_patch` (deliberate invalid probe) | `1.85 ms` (`isError = true`, fuzzy hint `'polyhedra.bevel_width'`) | `1.68 ms` (`isError = true`, `isovalue must be non-zero`) |
-| 8 | `atmos_patch` (valid declarative refinement) | `5.33 ms` (`45` fields written, style SHA `92b7a9d9`, view SHA `3e2784b8`) | `5.69 ms` (`42` fields written, style SHA `bf3be96e`, view SHA `09839bf4`) |
-| 9 | `atmos_validate(strict=True)` | `10.08 ms` (`ok = true` on style + view) | `7.85 ms` (`ok = true` on style + view) |
-| 10 | `atmos_render` (refined, warm Cycles reuse) | `1,677.05 ms` (`96` spp, `2.73×` faster than cold `48`-spp baseline) | `793.37 ms` (`64` spp, `3.59×` faster than cold `48`-spp baseline) |
+| 3 | `tools/list` | `0.23 ms` (`9` tools returned) | `0.20 ms` (`9` tools returned) |
+| 4 | `atmos_gui(action="status")` | `1.73 ms` (`gui_alive = false`, `gui_mode = "headless"`) | `1.46 ms` (`gui_alive = false`, `gui_mode = "headless"`) |
+| 5 | `atmos_inspect(check=True, include_semantics=True, query=...)` | `582.89 ms` (`Li336Mn234O798`, `1,368` atoms, `mode_cn = 6`, `0` O–O dimers, `234` Mn) | `350.39 ms` (`C1O1Pt64`, `66` atoms, `adsorbate = [64, 65]`, `status = "ok"`) |
+| 6 | `atmos_render` (baseline, `default`, `48` spp) | `2,691.17 ms` (cold Cycles boot + render) | `2,734.62 ms` (cold Cycles boot + render) |
+| 7 | `atmos_patch` (deliberate invalid probe) | `1.99 ms` (`isError = true`, fuzzy hint `'polyhedra.bevel_width'`) | `1.71 ms` (`isError = true`, `isovalue must be non-zero`) |
+| 8 | `atmos_patch` (valid declarative refinement) | `6.75 ms` (`45` fields written, style SHA `92b7a9d9`, view SHA `3e2784b8`) | `6.43 ms` (`42` fields written, style SHA `bf3be96e`, view SHA `09839bf4`) |
+| 9 | `atmos_validate(strict=True)` | `5.93 ms` (`ok = true` on style + view) | `5.88 ms` (`ok = true` on style + view) |
+| 10 | `atmos_render` (refined, warm Cycles reuse) | `1,651.65 ms` (`96` spp, `1.63×` faster than cold `48`-spp baseline) | `758.02 ms` (`64` spp, `3.61×` faster than cold `48`-spp baseline) |
+
+**Table S7. All Three Back-to-Back Clean-GPU Repeats (`paper/mcp_demo_transcripts/demo_summary.json`, RTX 5070 Ti `OPTIX`, `2.0%` Preflight GPU Util)**
+
+| Repeat | `Li2MnO3` inspect / baseline / warm (`ms`) | `CO/Pt(111)` inspect / baseline / warm (`ms`) | Combined refined warm total (`ms`) | Selection |
+|---|---|---|---|---|
+| 1 | `3,155.47` / `8,037.23` / `1,745.78` | `359.15` / `2,731.58` / `793.19` | `2,538.97` | Cold OS disk/shader cache |
+| 2 | `589.77` / `2,731.25` / `1,586.69` | `359.58` / `2,721.07` / `744.30` | `2,330.99` | Fastest |
+| **3** | **`582.89` / `2,691.17` / `1,651.65`** | **`350.39` / `2,734.62` / `758.02`** | **`2,409.67`** | **Selected median (Table 2, Fig. 3)** |
 
 Key verbatim JSON-RPC tool-call exchanges (redacted only at `<REPO_ROOT>`):
 
 ```json
-// Session 1 (Li2MnO3) Step 7: Fail-fast typo rejection (1.85 ms)
+// Session 1 (Li2MnO3) Step 7: Fail-fast typo rejection (1.99 ms)
 {"request":{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"atmos_patch","arguments":{"patches":"polyhedra.bevel_wdith=0.032","style_path":"paper/mcp_demo_transcripts/artifacts/li2mno3_refined.style.json"}}},"response":{"jsonrpc":"2.0","id":6,"result":{"isError":true,"content":[{"type":"text","text":"PatchError: Unknown key 'polyhedra.bevel_wdith' in 'polyhedra.bevel_wdith=0.032' (did you mean 'polyhedra.bevel_width'?)."}]}}}
 
-// Session 1 (Li2MnO3) Step 9: Strict Schema v1.0 validation gate (10.08 ms)
+// Session 1 (Li2MnO3) Step 9: Strict Schema v1.0 validation gate (5.93 ms)
 {"request":{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"atmos_validate","arguments":{"paths":["paper/mcp_demo_transcripts/artifacts/li2mno3_refined.style.json","paper/mcp_demo_transcripts/artifacts/li2mno3_refined.view.json"],"strict":true}}},"response":{"jsonrpc":"2.0","id":8,"result":{"content":[{"type":"text","text":"{\"ok\":true,\"results\":[{\"path\":\"<REPO_ROOT>\\\\paper\\\\mcp_demo_transcripts\\\\artifacts\\\\li2mno3_refined.style.json\",\"ok\":true},{\"path\":\"<REPO_ROOT>\\\\paper\\\\mcp_demo_transcripts\\\\artifacts\\\\li2mno3_refined.view.json\",\"ok\":true}]}"}],"isError":false}}}
 
-// Session 2 (CO/Pt(111)) Step 7: Fail-fast physical threshold guard (1.68 ms)
+// Session 2 (CO/Pt(111)) Step 7: Fail-fast physical threshold guard (1.71 ms)
 {"request":{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"atmos_patch","arguments":{"patches":"isosurfaces.isovalue=0.0","style_path":"paper/mcp_demo_transcripts/artifacts/co_pt111_refined.style.json"}}},"response":{"jsonrpc":"2.0","id":6,"result":{"isError":true,"content":[{"type":"text","text":"PatchError: Patched style failed v1.0 validation: isosurfaces.isovalue: isovalue must be non-zero."}]}}}
 
-// Session 2 (CO/Pt(111)) Step 10: Warm Cycles compilation (793.37 ms, 64 spp)
-{"request":{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"atmos_render","arguments":{"path":"examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube","out":"paper/mcp_demo_transcripts/artifacts/co_pt111_after.png","style":"paper/mcp_demo_transcripts/artifacts/co_pt111_refined.style.json","view":"paper/mcp_demo_transcripts/artifacts/co_pt111_refined.view.json","samples":64,"resolution":[900,900],"background":"white"}}},"response":{"jsonrpc":"2.0","id":9,"result":{"content":[{"type":"text","text":"{\"status\":\"ok\",\"output\":\"<REPO_ROOT>\\\\paper\\\\mcp_demo_transcripts\\\\artifacts\\\\co_pt111_after.png\",\"elapsed_ms\":792.42}"}],"isError":false}}}
+// Session 2 (CO/Pt(111)) Step 10: Warm Cycles compilation (758.02 ms, 64 spp)
+{"request":{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"atmos_render","arguments":{"path":"examples/dilab_specimens/04_co_pt111_chgdiff/04_co_pt111_chgdiff.cube","out":"paper/mcp_demo_transcripts/artifacts/co_pt111_after.png","style":"paper/mcp_demo_transcripts/artifacts/co_pt111_refined.style.json","view":"paper/mcp_demo_transcripts/artifacts/co_pt111_refined.view.json","samples":64,"resolution":[900,900],"background":"white"}}},"response":{"jsonrpc":"2.0","id":9,"result":{"content":[{"type":"text","text":"{\"status\":\"ok\",\"output\":\"<REPO_ROOT>\\\\paper\\\\mcp_demo_transcripts\\\\artifacts\\\\co_pt111_after.png\",\"elapsed_ms\":757.15}"}],"isError":false}}}
 ```
 
 ---

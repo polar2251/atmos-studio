@@ -908,7 +908,9 @@ def main(argv: list[str] | None = None) -> int:
     build_docx(args.md, args.figures, args.out, layout=args.layout)
     if not args.no_si and args.si.is_file():
         build_docx(args.si, args.figures, args.out_si, layout="single")
-    if args.with_kr_pdf and args.md_ko.is_file():
+    if args.with_kr_pdf:
+        if not args.md_ko.is_file():
+            raise FileNotFoundError(f"--with-kr-pdf requested, but Korean source not found: {args.md_ko}")
         kr_pdf = args.out_kr_pdf or args.out.with_name(args.out.stem + "_KR.pdf")
         with tempfile.TemporaryDirectory(prefix="atmos_kr_docx_") as td:
             tmp_docx = Path(td) / (args.out.stem + "_KR.docx")
