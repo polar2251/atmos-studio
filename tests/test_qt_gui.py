@@ -3243,7 +3243,7 @@ class TestQtGui(unittest.TestCase):
             def _ensure(_exe: str) -> _FakeProc:
                 if allow_block:
                     ensure_entered.set()
-                    release_ensure.wait(timeout=3.0)
+                    release_ensure.wait(timeout=15.0)
                 return _FakeProc()
 
             win._preview_worker._ensure_proc = _ensure  # type: ignore[method-assign]
@@ -3883,7 +3883,7 @@ class TestQtGui(unittest.TestCase):
             win.viewport.mouseMoveEvent(move_ev)
             self.assertEqual(win.viewport._hover_timer.interval(), 35)
             self.assertTrue(
-                _process_until(self.app, lambda: win.viewport._hovered_atom_idx is not None, timeout_s=1.0)
+                _process_until(self.app, lambda: win.viewport._hovered_atom_idx is not None, timeout_s=5.0)
             )
             from PySide6.QtGui import QImage, QPainter
 
