@@ -269,15 +269,40 @@ class TestGuiBarDedup(unittest.TestCase):
             win.viewport.resize(420, 620)
             self.app.processEvents()
             win.viewport.grab()
-            self.app.processEvents()
+            # Flush queued QTimer.singleShot(0, hud_bounds_changed.emit) across Windows/macOS dispatchers
+            for _ in range(3):
+                self.app.processEvents()
             sb_rect = win.viewport._scale_bar_hit_rect
             ax_rect = win.viewport._axes_hit_rect
             self.assertIsNotNone(sb_rect)
             self.assertIsNotNone(ax_rect)
             self.assertFalse(win.camera_quick_bar.isHidden())
-            qb_geo = QRectF(win.camera_quick_bar.geometry())
-            self.assertFalse(qb_geo.intersects(sb_rect))
-            self.assertFalse(qb_geo.intersects(ax_rect))
+            self.assertTrue(
+                _wait_until(
+                    self.app,
+                    lambda: (
+                        not QRectF(win.camera_quick_bar.geometry()).intersects(sb_rect)
+                        and not QRectF(win.camera_quick_bar.geometry()).intersects(ax_rect)
+                    ),
+                    timeout_s=1.0,
+                ),
+                f"camera_quick_bar {win.camera_quick_bar.geometry()} still overlapped sb={sb_rect} or ax={ax_rect}",
+            )
+            # Explicit minimumSize overrides sizeHint without overlapping sb_rect or ax_rect
+            orig_min_sz = win.camera_quick_bar.minimumSize()
+            try:
+                win.camera_quick_bar.setMinimumSize(404, 52)
+                win._reposition_canvas_overlays()
+                self.app.processEvents()
+                over_geo = QRectF(win.camera_quick_bar.geometry())
+                self.assertGreaterEqual(over_geo.width(), 404)
+                self.assertGreaterEqual(over_geo.height(), 52)
+                self.assertFalse(over_geo.intersects(sb_rect))
+                self.assertFalse(over_geo.intersects(ax_rect))
+            finally:
+                win.camera_quick_bar.setMinimumSize(orig_min_sz)
+                win._reposition_canvas_overlays()
+                self.app.processEvents()
 
             # Lifted selection_strip must not be overlapped by AtomContextPopover
             win._on_gl_atom_clicked(0, False)
