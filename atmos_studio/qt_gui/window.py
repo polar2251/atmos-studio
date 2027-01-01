@@ -799,6 +799,7 @@ class AtomicStudioQtWindow(QMainWindow):
                 self.viewport.cleanup_gl()
                 if self.viewport.parent() is None:
                     self.viewport.close()
+                    self.viewport.deleteLater()
             except (RuntimeError, AttributeError):
                 pass
         super().closeEvent(event)

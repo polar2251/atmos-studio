@@ -344,11 +344,19 @@ class TestS3PreviewWorkerAndCyclesDaemon(unittest.TestCase):
         self.assertTrue(any("target failed" in line for line in logs))
 
     def test_scene_builder_zero_s110_lint(self) -> None:
+        import shutil
+
+        ruff_exe = shutil.which("ruff")
+        if ruff_exe is None:
+            self.skipTest("ruff executable not installed")
         proc = subprocess.run(
-            ["ruff", "check", "atmos_studio/scene_builder.py", "--select", "S110"],
+            [ruff_exe, "check", "atmos_studio/scene_builder.py", "--select", "S110"],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
         )
         self.assertEqual(proc.returncode, 0, f"S110 errors remain in scene_builder.py:\n{proc.stdout}\n{proc.stderr}")
 
