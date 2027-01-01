@@ -5,7 +5,7 @@
 <h1 align="center">ATMOS</h1>
 
 <p align="center">
-  <strong>Atomic Modeling Studio</strong> (<code>atmos-studio</code> v0.1.0)<br>
+  <strong>Atomic Modeling Studio</strong> (<code>atmos-studio</code> v0.1.1)<br>
   Publication figures of crystals, slabs, and volumetric data from DFT, MLIP, and MD outputs, rendered headlessly with Blender Cycles.
 </p>
 
@@ -33,6 +33,11 @@ You describe a figure with two small JSON files: `.style.json` (colors, polyhedr
 - **Fast preview without Blender**: `atmos look` draws a 2×2 contact sheet with basic structure checks (clashes, thin vacuum, atoms split across cell boundaries) in under a second.
 - **Agent ready**: `atmos mcp` is a dependency-free MCP server with 9 tools, so Claude Code, Codex, Cursor, or Antigravity can inspect, edit, validate, and render structures directly.
 - **Optional desktop app**: a PySide6 + OpenGL viewer for orbiting large structures, side-by-side comparison, and approving agent edits.
+
+<p align="center">
+  <img src="examples/renders/gui_desktop_overview.png" width="88%" alt="ATMOS desktop companion showing Li2MnO3 and the two-row Core and ATMOS Finish Gallery"><br>
+  <sub>Optional desktop companion (<code>atmos gui</code>): real-time OpenGL viewport and the two-row <code>Core</code> + <code>ATMOS</code> Finish Gallery</sub>
+</p>
 
 ## Install
 
@@ -102,7 +107,7 @@ The server runs headless by default. The desktop app opens only when asked, foll
 @software{lee2027atmos,
   author       = {Lee, Huiyeol and Kang, Joonhee},
   title        = {{ATMOS}: Atomic Modeling Studio for Scriptable Crystal and Atomistic Visualization},
-  version      = {0.1.0},
+  version      = {0.1.1},
   year         = {2027},
   organization = {Data Intelligence Lab, Pusan National University},
   url          = {https://github.com/polar2251/atmos-studio},

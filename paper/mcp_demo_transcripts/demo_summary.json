@@ -1,7 +1,18 @@
 {
-  "generated_utc": "2026-12-31T10:47:48Z",
-  "atmos_version": "1.0.0",
+  "generated_utc": "2027-01-01T08:25:11Z",
+  "atmos_version": "0.1.1",
   "isolated_home": true,
+  "gpu_preflight": {
+    "available": true,
+    "smi_found": true,
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "gpu_util_pct": 2.0,
+    "vram_used_mib": 945,
+    "vram_total_mib": 16303
+  },
+  "repeats_count": 3,
+  "selected_repeat": 3,
+  "selection_metric": "median(li2mno3.render_after_ms + co_pt111.render_after_ms); upper-median on even N",
   "path_redaction": "<REPO_ROOT> replaces local checkout path in JSONL transcripts; tool payloads are otherwise verbatim.",
   "figure_pdf": "paper/figures/fig5_mcp_demo.pdf",
   "figure_png": "paper/figures/fig5_mcp_demo.png",
@@ -10,7 +21,7 @@
       "case": "li2mno3_c2m",
       "server_info": {
         "name": "atmos-mcp",
-        "version": "1.0.0"
+        "version": "0.1.1"
       },
       "tool_count": 9,
       "gui_alive": false,
@@ -41,20 +52,20 @@
       "after_png": "paper/mcp_demo_transcripts/artifacts/li2mno3_after.png",
       "transcript": "paper/mcp_demo_transcripts/session_li2mno3.jsonl",
       "timings_ms": {
-        "gui_status_ms": 4.2,
-        "inspect_ms": 1242.97,
-        "render_before_ms": 4573.47,
-        "patch_reject_ms": 1.85,
-        "patch_apply_ms": 5.33,
-        "validate_ms": 10.08,
-        "render_after_ms": 1677.05
+        "gui_status_ms": 1.73,
+        "inspect_ms": 582.89,
+        "render_before_ms": 2691.17,
+        "patch_reject_ms": 1.99,
+        "patch_apply_ms": 6.75,
+        "validate_ms": 5.93,
+        "render_after_ms": 1651.65
       }
     },
     {
       "case": "co_pt111_chgdiff",
       "server_info": {
         "name": "atmos-mcp",
-        "version": "1.0.0"
+        "version": "0.1.1"
       },
       "tool_count": 9,
       "gui_alive": false,
@@ -89,13 +100,81 @@
       "after_png": "paper/mcp_demo_transcripts/artifacts/co_pt111_after.png",
       "transcript": "paper/mcp_demo_transcripts/session_co_pt111.jsonl",
       "timings_ms": {
-        "gui_status_ms": 3.95,
-        "inspect_ms": 342.02,
-        "render_before_ms": 2848.78,
-        "patch_reject_ms": 1.68,
-        "patch_apply_ms": 5.69,
-        "validate_ms": 7.85,
-        "render_after_ms": 793.37
+        "gui_status_ms": 1.46,
+        "inspect_ms": 350.39,
+        "render_before_ms": 2734.62,
+        "patch_reject_ms": 1.71,
+        "patch_apply_ms": 6.43,
+        "validate_ms": 5.88,
+        "render_after_ms": 758.02
+      }
+    }
+  ],
+  "repeat_runs": [
+    {
+      "repeat": 1,
+      "refined_total_ms": 2538.97,
+      "li2mno3_timings_ms": {
+        "gui_status_ms": 2.61,
+        "inspect_ms": 3155.47,
+        "render_before_ms": 8037.23,
+        "patch_reject_ms": 6.84,
+        "patch_apply_ms": 6.66,
+        "validate_ms": 8.32,
+        "render_after_ms": 1745.78
+      },
+      "co_pt111_timings_ms": {
+        "gui_status_ms": 2.08,
+        "inspect_ms": 359.15,
+        "render_before_ms": 2731.58,
+        "patch_reject_ms": 2.69,
+        "patch_apply_ms": 6.39,
+        "validate_ms": 9.0,
+        "render_after_ms": 793.19
+      }
+    },
+    {
+      "repeat": 2,
+      "refined_total_ms": 2330.99,
+      "li2mno3_timings_ms": {
+        "gui_status_ms": 1.58,
+        "inspect_ms": 589.77,
+        "render_before_ms": 2731.25,
+        "patch_reject_ms": 1.83,
+        "patch_apply_ms": 5.59,
+        "validate_ms": 2.47,
+        "render_after_ms": 1586.69
+      },
+      "co_pt111_timings_ms": {
+        "gui_status_ms": 1.66,
+        "inspect_ms": 359.58,
+        "render_before_ms": 2721.07,
+        "patch_reject_ms": 1.62,
+        "patch_apply_ms": 7.08,
+        "validate_ms": 2.45,
+        "render_after_ms": 744.3
+      }
+    },
+    {
+      "repeat": 3,
+      "refined_total_ms": 2409.67,
+      "li2mno3_timings_ms": {
+        "gui_status_ms": 1.73,
+        "inspect_ms": 582.89,
+        "render_before_ms": 2691.17,
+        "patch_reject_ms": 1.99,
+        "patch_apply_ms": 6.75,
+        "validate_ms": 5.93,
+        "render_after_ms": 1651.65
+      },
+      "co_pt111_timings_ms": {
+        "gui_status_ms": 1.46,
+        "inspect_ms": 350.39,
+        "render_before_ms": 2734.62,
+        "patch_reject_ms": 1.71,
+        "patch_apply_ms": 6.43,
+        "validate_ms": 5.88,
+        "render_after_ms": 758.02
       }
     }
   ]

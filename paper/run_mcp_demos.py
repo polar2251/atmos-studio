@@ -13,17 +13,19 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
-from pathlib import Path
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import matplotlib as mpl
@@ -812,11 +814,15 @@ def compose_mcp_demo_figure(
 
     n_tools = int(li_summary["tool_count"])
     gui_flag = "true" if li_summary["gui_alive"] else "false"
+    li_ver = str((li_summary.get("server_info") or {}).get("version") or ATMOS_VERSION)
+    co_ver = str((co_summary.get("server_info") or {}).get("version") or li_ver)
+    if li_ver != co_ver:
+        raise ValueError(f"Mismatched recorded serverInfo.version across sessions: {li_ver!r} vs {co_ver!r}")
     fig.text(
         0.50,
         0.012,
         (
-            f"Live headless stdio atmos mcp (v{ATMOS_VERSION}, {n_tools} tools, gui_alive={gui_flag})  |  "
+            f"Live headless stdio atmos mcp (v{li_ver}, {n_tools} tools, gui_alive={gui_flag})  |  "
             "Schema v1.0 rejected typo (bevel_wdith) & degenerate isovalue=0.0 before Cycles compile"
         ),
         fontsize=5.8,
@@ -844,6 +850,134 @@ def compose_mcp_demo_figure(
     return pdf_path, png_path
 
 
+TRANSCRIPT_FILES: tuple[str, ...] = ("session_li2mno3.jsonl", "session_co_pt111.jsonl")
+ARTIFACT_FILES: tuple[str, ...] = (
+    "li2mno3_before.png",
+    "li2mno3_after.png",
+    "li2mno3_refined.style.json",
+    "li2mno3_refined.view.json",
+    "co_pt111_before.png",
+    "co_pt111_after.png",
+    "co_pt111_refined.style.json",
+    "co_pt111_refined.view.json",
+)
+
+
+def _probe_gpu_state() -> dict[str, Any]:
+    """Query local NVIDIA GPU utilization/VRAM via ``nvidia-smi`` when available."""
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return {"available": False, "smi_found": False}
+    try:
+        proc = subprocess.run(
+            [smi, "--query-gpu=name,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"available": False, "smi_found": True, "error": f"{type(exc).__name__}: {exc}"}
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return {
+            "available": False,
+            "smi_found": True,
+            "error": f"nvidia-smi rc={proc.returncode}: {(proc.stderr or proc.stdout).strip()[:200]}",
+        }
+    best: dict[str, Any] | None = None
+    best_util = -1.0
+    for line in proc.stdout.strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 4:
+            return {"available": False, "smi_found": True, "error": f"malformed nvidia-smi line: {line!r}"}
+        try:
+            util = float(parts[1])
+            used = float(parts[2])
+            total = float(parts[3])
+        except (ValueError, OverflowError) as exc:
+            return {"available": False, "smi_found": True, "error": f"non-numeric nvidia-smi value: {exc} ({line!r})"}
+        if not (math.isfinite(util) and math.isfinite(used) and math.isfinite(total)):
+            return {"available": False, "smi_found": True, "error": f"non-finite nvidia-smi value: {line!r}"}
+        util_pct = round(util, 2)
+        entry = {
+            "available": True,
+            "smi_found": True,
+            "name": parts[0],
+            "gpu_util_pct": util_pct,
+            "vram_used_mib": round(used),
+            "vram_total_mib": round(total),
+        }
+        if best is None or util_pct > best_util:
+            best = entry
+            best_util = util_pct
+    return best or {"available": False, "smi_found": True, "error": "empty nvidia-smi output"}
+
+
+def _snapshot_run_outputs(out_dir: Path, dst_dir: Path) -> None:
+    """Copy the exact required transcripts and 8 artifacts from *out_dir* into *dst_dir*."""
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for fname in TRANSCRIPT_FILES:
+        src = out_dir / fname
+        if not src.is_file():
+            raise FileNotFoundError(f"Expected transcript missing after repeat: {src}")
+        shutil.copy2(src, dst_dir / fname)
+    art_dst = dst_dir / "artifacts"
+    art_dst.mkdir(parents=True, exist_ok=True)
+    for fname in ARTIFACT_FILES:
+        src = out_dir / "artifacts" / fname
+        if not src.is_file():
+            raise FileNotFoundError(f"Expected artifact missing after repeat: {src}")
+        shutil.copy2(src, art_dst / fname)
+
+
+def _restore_run_outputs(src_dir: Path, out_dir: Path) -> None:
+    """Atomically restore the selected repeat's exact transcripts and 8 artifacts into *out_dir*."""
+    for fname in TRANSCRIPT_FILES:
+        src = src_dir / fname
+        if not src.is_file():
+            raise FileNotFoundError(f"Snapshot transcript missing: {src}")
+    for fname in ARTIFACT_FILES:
+        src = src_dir / "artifacts" / fname
+        if not src.is_file():
+            raise FileNotFoundError(f"Snapshot artifact missing: {src}")
+
+    for fname in TRANSCRIPT_FILES:
+        tmp_f = out_dir / f".{fname}.{os.getpid()}.tmp"
+        try:
+            shutil.copy2(src_dir / fname, tmp_f)
+            os.replace(tmp_f, out_dir / fname)
+        finally:
+            if tmp_f.exists():
+                tmp_f.unlink(missing_ok=True)
+
+    art_dst = out_dir / "artifacts"
+    staged = out_dir / f".artifacts.{os.getpid()}.tmp"
+    backup = out_dir / f".artifacts.{os.getpid()}.bak"
+    for stale in (staged, backup):
+        if stale.is_dir():
+            shutil.rmtree(stale)
+    swapped = False
+    try:
+        staged.mkdir(parents=True, exist_ok=True)
+        for fname in ARTIFACT_FILES:
+            shutil.copy2(src_dir / "artifacts" / fname, staged / fname)
+        if art_dst.exists():
+            os.replace(art_dst, backup)
+        os.replace(staged, art_dst)
+        swapped = True
+    except BaseException:
+        if not swapped and backup.exists() and not art_dst.exists():
+            os.replace(backup, art_dst)
+        raise
+    finally:
+        if staged.is_dir():
+            shutil.rmtree(staged, ignore_errors=True)
+        if swapped and backup.is_dir():
+            shutil.rmtree(backup, ignore_errors=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Execute live headless atmos mcp demos and build Figure 5.")
     parser.add_argument("--out-dir", type=Path, default=REPO_ROOT / "paper" / "mcp_demo_transcripts")
@@ -852,6 +986,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--samples-li-after", type=int, default=96)
     parser.add_argument("--samples-co-after", type=int, default=64)
     parser.add_argument("--resolution", type=int, default=900)
+    parser.add_argument("--repeats", type=int, default=3, help="Number of clean back-to-back runs; median run is selected.")
+    parser.add_argument(
+        "--max-gpu-util",
+        type=int,
+        default=15,
+        help="Abort if nvidia-smi reports GPU utilization above this percent before starting (-1 disables, 0..100).",
+    )
     parser.add_argument("--compose-only", action="store_true", help="Re-compose Figure 5 from existing demo_summary.json.")
     args = parser.parse_args(argv)
 
@@ -866,32 +1007,112 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Re-composed Figure 5 -> {pdf_p}, {png_p}")
         return 0
 
-    li_sum = run_li2mno3_session(
-        args.out_dir,
-        samples_before=args.samples_before,
-        samples_after=args.samples_li_after,
-        resolution=args.resolution,
-    )
-    co_sum = run_co_pt111_session(
-        args.out_dir,
-        samples_before=args.samples_before,
-        samples_after=args.samples_co_after,
-        resolution=args.resolution,
-    )
+    if args.repeats < 1:
+        raise ValueError(f"--repeats must be >= 1 (got {args.repeats})")
+    if args.max_gpu_util != -1 and not (0 <= args.max_gpu_util <= 100):
+        raise ValueError(f"--max-gpu-util must be -1 or in 0..100 (got {args.max_gpu_util})")
+
+    gpu_state = _probe_gpu_state()
+    if args.max_gpu_util >= 0:
+        if gpu_state.get("smi_found") and not gpu_state.get("available"):
+            raise RuntimeError(f"GPU preflight probe failed: {gpu_state.get('error', 'unknown error')}")
+        if gpu_state.get("available") and float(gpu_state["gpu_util_pct"]) > float(args.max_gpu_util):
+            raise RuntimeError(
+                f"GPU busy before demo recording: {gpu_state['gpu_util_pct']}% util "
+                f"({gpu_state['vram_used_mib']}/{gpu_state['vram_total_mib']} MiB); "
+                f"threshold --max-gpu-util={args.max_gpu_util}%."
+            )
+
+    runs: list[dict[str, Any]] = []
+    with tempfile.TemporaryDirectory(prefix="atmos_mcp_demo_repeats_") as snap_root:
+        snap_base = Path(snap_root)
+        orig_snap = snap_base / "orig"
+        had_orig = all((args.out_dir / f).is_file() for f in TRANSCRIPT_FILES) and all(
+            (args.out_dir / "artifacts" / f).is_file() for f in ARTIFACT_FILES
+        )
+        if had_orig:
+            _snapshot_run_outputs(args.out_dir, orig_snap)
+        try:
+            for rep_idx in range(1, args.repeats + 1):
+                li_sum = run_li2mno3_session(
+                    args.out_dir,
+                    samples_before=args.samples_before,
+                    samples_after=args.samples_li_after,
+                    resolution=args.resolution,
+                )
+                co_sum = run_co_pt111_session(
+                    args.out_dir,
+                    samples_before=args.samples_before,
+                    samples_after=args.samples_co_after,
+                    resolution=args.resolution,
+                )
+                refined_total = float(li_sum["timings_ms"]["render_after_ms"]) + float(
+                    co_sum["timings_ms"]["render_after_ms"]
+                )
+                snap_dir = snap_base / f"run_{rep_idx}"
+                _snapshot_run_outputs(args.out_dir, snap_dir)
+                runs.append(
+                    {
+                        "repeat": rep_idx,
+                        "refined_total_ms": round(refined_total, 2),
+                        "li2mno3": li_sum,
+                        "co_pt111": co_sum,
+                        "_snap_dir": snap_dir,
+                    }
+                )
+                print(
+                    f"[mcp-demo] repeat {rep_idx}/{args.repeats}: "
+                    f"Li2MnO3 warm={li_sum['timings_ms']['render_after_ms']:.2f} ms, "
+                    f"CO/Pt(111) warm={co_sum['timings_ms']['render_after_ms']:.2f} ms "
+                    f"(sum={refined_total:.2f} ms)",
+                    flush=True,
+                )
+
+            ranked = sorted(runs, key=lambda r: (r["refined_total_ms"], r["repeat"]))
+            chosen = ranked[len(ranked) // 2]
+            _restore_run_outputs(chosen["_snap_dir"], args.out_dir)
+        except BaseException:
+            if had_orig:
+                _restore_run_outputs(orig_snap, args.out_dir)
+            raise
+
+    li_sum = chosen["li2mno3"]
+    co_sum = chosen["co_pt111"]
     pdf_p, png_p = compose_mcp_demo_figure(li_sum, co_sum, args.fig_dir)
+
+    repeat_runs_meta = [
+        {
+            "repeat": r["repeat"],
+            "refined_total_ms": r["refined_total_ms"],
+            "li2mno3_timings_ms": r["li2mno3"]["timings_ms"],
+            "co_pt111_timings_ms": r["co_pt111"]["timings_ms"],
+        }
+        for r in runs
+    ]
 
     summary = {
         "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "atmos_version": ATMOS_VERSION,
         "isolated_home": True,
+        "gpu_preflight": gpu_state,
+        "repeats_count": args.repeats,
+        "selected_repeat": chosen["repeat"],
+        "selection_metric": "median(li2mno3.render_after_ms + co_pt111.render_after_ms); upper-median on even N",
         "path_redaction": "<REPO_ROOT> replaces local checkout path in JSONL transcripts; tool payloads are otherwise verbatim.",
         "figure_pdf": _rel_display(pdf_p),
         "figure_png": _rel_display(png_p),
         "sessions": [li_sum, co_sum],
+        "repeat_runs": repeat_runs_meta,
     }
     summary_path = args.out_dir / "demo_summary.json"
-    with summary_path.open("w", encoding="utf-8", newline="\n") as fh:
-        fh.write(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    summary_tmp = args.out_dir / f".demo_summary.{os.getpid()}.tmp.json"
+    try:
+        with summary_tmp.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+        os.replace(summary_tmp, summary_path)
+    finally:
+        if summary_tmp.exists():
+            summary_tmp.unlink(missing_ok=True)
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 0
 
