@@ -19,7 +19,8 @@ Converts an atomic structure or volumetric file via ASE/NumPy and renders a publ
 | **Volumetric Isosurfaces** | `--isosurface FILE`, `--isovalue VAL`, `--iso-dual` / `--no-iso-dual`, `--iso-alpha A`, `--iso-pos-color #RRGGBB`, `--iso-neg-color #RRGGBB`, `--iso-style <translucent\|glass\|matte\|glossy\|flat\|studio>`, `--iso-source CH`, `--iso-format <auto\|cube\|chgcar\|vasp\|locpot\|elfcar\|aeccar>`, `--iso-stride N`, `--iso-normalize-volume` / `--no-iso-normalize-volume` |
 | **Camera, DOF & Lights** | `--zoom F`, `--orbit YAW PITCH`, `--center-element EL...`, `--focus-element EL...`, `--dof-blur F`, `--dof-fstop F`, `--light-element EL...`, `--light-color COL`, `--light-power F`, `--light-halo F` |
 | **Annotations & Slicing** | `--measure SPEC...`, `--tilt SPEC...`, `--caption SPEC...`, `--legend`, `--depth-fog`, `--slice <none\|x\|y\|z\|camera>`, `--slice-depth F`, `--z-depth-fade`, `--z-colormap <none\|viridis\|coolwarm\|plasma>` |
-| **Structure / ASE** | `--replicate NX NY NZ`, `--boundary XMIN XMAX YMIN YMAX ZMIN ZMAX`, `--plane h,k,l[:off[:#HEX[:alpha]]]`, `--crop-z auto\|BOT,TOP`, `--no-wrap`, `--unwrap`, `--index IDX`, `--format FMT`, `--type-map MAP`, `--lammps-style ST` |
+| **Molecular display** | `--hide-h`, `--h-scale F`, `--color-by element\|lammps_type\|mol_id`, `--united-atom`, `--slice-z auto\|none\|ZMIN:ZMAX` (opacity, radius and color only; `--hide-h` keeps -OH and water). `mol_id` uses the molecule IDs of LAMMPS data files and otherwise follows bonds, dump files included; only a metal-containing substrate keeps its element colors |
+| **Structure / ASE** | `--replicate NX NY NZ`, `--boundary XMIN XMAX YMIN YMAX ZMIN ZMAX`, `--plane h,k,l[:off[:#HEX[:alpha]]]`, `--crop-z auto\|none\|BOT,TOP\|ZMIN:ZMAX`, `--no-wrap`, `--unwrap` (alias `--unwrap-molecules`), `--index IDX`, `--format FMT`, `--type-map MAP`, `--lammps-style ST` |
 
 ### `atmos validate <files...> [--kind auto|style|view|project] [--strict]`
 Validates `.style.json`, `.view.json`, and `.atmos.json` project files (or glob patterns) against `style.v1.schema.json`, `view.v1.schema.json`, and `atmos.project.v1`.
@@ -31,7 +32,7 @@ atmos validate --strict examples/dilab_specimens/*/*.json
 ```
 
 ### `atmos look <input> [options]`
-Headlessly renders a physics-annotated `768×768` 2×2 contact sheet (`Top`, `Side`, `Isometric`, `Auto-Focus`) and emits a compact ~120-token PBC physics diagnostics JSON (`CLASH`, `VACUUM_THIN`, `WRAP_SPLIT`, `FLOATING_ATOM`, `ADSORBATE_BURIED`, `FORCE_SPIKE`, `CELL_DEGENERATE`, `CELL_DISTORTED`, `NON_FINITE_COORD`).
+Headlessly renders a physics-annotated `768×768` 2×2 contact sheet (`Top`, `Side`, `Isometric`, `Auto-Focus`) and emits a compact ~120-token PBC physics diagnostics JSON (`CLASH`, `VACUUM_THIN`, `WRAP_SPLIT`, `FLOATING_ATOM`, `ADSORBATE_BURIED`, `FORCE_SPIKE`, `HH_CONTACT`, `SLAB_WRAPS_PBC`, `CELL_DEGENERATE`, `CELL_DISTORTED`, `NON_FINITE_COORD`).
 
 | Flag | Description |
 |---|---|
@@ -39,6 +40,9 @@ Headlessly renders a physics-annotated `768×768` 2×2 contact sheet (`Top`, `Si
 | `--check` | Run deterministic 27-image PBC physics diagnostics and draw clash/vacuum/focus overlays |
 | `--layout <2x2\|single>` | 2×2 multi-view contact sheet (default) or single-panel render (`--view iso\|side-oblique\|a\|b\|c`) |
 | `--size N` | Output image side length in pixels (`256`–`2048`, default `768`) |
+| `--crop-z auto\|none\|BOT,TOP\|ZMIN:ZMAX` | Camera crop for the Side, Iso and single views (default `auto`: crops when c-axis vacuum exceeds 40% of the cell). `BOT,TOP` are margins around the atoms, `ZMIN:ZMAX` is an absolute window (Å); write `--crop-z=-1,2` for negative values |
+| `--hide-h`, `--h-scale F`, `--color-by element\|lammps_type\|mol_id`, `--united-atom`, `--slice-z auto\|none\|ZMIN:ZMAX` | Display options for large molecular systems. `--slice-z auto` (default) hides a sandwich's upper slab in the Top panel (or `--layout single --view c`) only; a window applies to every panel |
+| `--side-axis <auto\|a\|b>` | Viewing axis of the Side panel (default `auto`: the wider cross-section for slabs) |
 | `--focus IDX...` | Explicit 0-based atom indices for the Auto-Focus zoom panel |
 | `-o, --out FILE.png` | Output PNG path (defaults to `<stem>_look.png`) |
 | `--save-style FILE` / `--save-view FILE` | Export schema-validated `.style.json` / `.view.json` sidecars |
@@ -49,9 +53,9 @@ Headlessly renders a physics-annotated `768×768` 2×2 contact sheet (`Top`, `Si
 Applies one or more declarative 1-line style, view, atom/element/`@sel`, or lossless `.atmos.json` project patches (e.g. `bonds.radius=0.14; atom[Pt].color=#475569; @sel.glow=true`) with strict v1.0 schema validation and single-line `difflib` fuzzy correction hints on unknown keys or enum values.
 - Flags: `-o/--out PATH`, `--kind auto|style|view|project`, `--selection IDX,IDX`, `--input STRUCT`, `--strict`, `--sync-gui`, `--json`.
 
-### `atmos compose <source> [options]`
-Scans a folder of structures, multi-frame trajectory, or single structure, filters clashing/broken frames via PBC diagnostics, selects key frames, locks one shared camera quaternion and orthographic scale across all panels, and stitches a publication-ready `(a)–(d)` 300 DPI PNG or PDF figure headlessly via CPU Pillow (`--engine fast`) or the shared warm Cycles service (`--engine cycles`).
-- Flags: `-o/--out FILE.(png|pdf)`, `--panels N`, `--grid auto|2x2|1x4|1x2`, `--style NAME|FILE.json`, `--engine fast|cycles`, `--samples N`, `--view PRESET`, `--dark`, `--no-filter`, `--top-side`, `--title TEXT`, `--json`.
+### `atmos compose <source...> [options]`
+Scans a folder of structures, multi-frame trajectory, single structure, or several files (one panel each), filters clashing/broken frames via PBC diagnostics, selects key frames, locks one shared camera quaternion and orthographic scale across all panels, and stitches a publication-ready `(a)–(d)` 300 DPI PNG or PDF figure headlessly via CPU Pillow (`--engine fast`) or the shared warm Cycles service (`--engine cycles`).
+- Flags: `-o/--out FILE.(png|pdf)`, `--panels N`, `--grid auto|2x2|1x4|1x2`, `--style NAME|FILE.json`, `--engine fast|cycles`, `--samples N`, `--view PRESET`, `--dark`, `--no-filter`, `--top-side`, `--title TEXT`, `--type-map MAP`, `--lammps-style ST`, `--crop-z auto|none|BOT,TOP|ZMIN:ZMAX`, `--align-z none|min|center|substrate` (camera only; default `none` keeps panels centered), `--align-bottom` (same as `--align-z min`), `--hide-h`, `--h-scale F`, `--color-by element|lammps_type|mol_id`, `--united-atom`, `--slice-z auto|none|ZMIN:ZMAX`, `--json`.
 
 ### `atmos profile [options]`
 Inspects or updates the persistent Research Profile (`~/.atmos/research_profile.json` or project-local `.atmos-profile.json`) and local learned visual preferences (strictly length-capped to `<= 650` prompt characters).
@@ -62,7 +66,7 @@ Polls a structure (and optional `--style` / `--view` files) using stdlib only an
 - Flags: `--style PATH`, `--view PATH`, `--check` (run PBC diagnostics on each change), `--interval SEC`, `--sync-file PATH`, `--once`, `--json`.
 
 ### `atmos mcp` / `atmos-mcp` & `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command BIN]`
-- `atmos mcp` (also installed as `atmos-mcp`): Starts the zero-dependency JSON-RPC 2.0 Model Context Protocol (`MCP`) stdio server exposing **9 self-documenting declarative tools** (`13,010` schema bytes, `~3,253` tokens, headless by default):
+- `atmos mcp` (also installed as `atmos-mcp`): Starts the zero-dependency JSON-RPC 2.0 Model Context Protocol (`MCP`) stdio server exposing **9 self-documenting declarative tools** (`15,521` schema bytes, `~3,880` tokens, headless by default):
   - `atmos_look`, `atmos_inspect` (with `boundary`, `query`, `include_semantics`, `include_profile`, `include_selection`), `atmos_patch` (`.style.json`, `.view.json`, `.atmos.json`, `strict`), `atmos_compose` (`style`, `engine`, `samples`), `atmos_render` (reuses the shared warm Blender Cycles service across repeated calls), `atmos_validate` (`strict`), `atmos_edit` (optional `path` zero-to-structure `build_slab`, `build_molecule`, `pack`, `relax`, L1 `edit_journal` ops, `sync_gui`, and `wait_approval` Split Compare gating), `atmos_analyze` (`cn`, `rdf`, `acna`, `msd`, `displacement`, `neb`, `geometry`, `work_function`), and `atmos_gui` (`open`, `focus`, `close`, `status`; headless by default, surfaces Research Profile `gui_mode`, single-instance reuse, headless display check, and dirty-edit close protection).
 - `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command atmos-mcp]`: Prints the JSON config snippet (default `print`) or registers the MCP server for the selected coding agent.
 

@@ -434,8 +434,14 @@ def summarize_structure_geometry(
     symbols: list[str],
     positions: Any,
     cell: Any = None,
+    *,
+    pbc: Sequence[bool] = (True, True, True),
+    pairs: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> dict[str, Any]:
-    """Compute compact adsorbate/substrate distances and bond tilt geometry for AI context."""
+    """Compute compact adsorbate/substrate distances and bond tilt geometry for AI context.
+
+    ``pairs`` optionally reuses ``(i, j, distance)`` contacts that already cover covalent bond lengths.
+    """
     pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
     n = min(len(symbols), len(pos))
     if n == 0:
@@ -447,13 +453,35 @@ def summarize_structure_geometry(
 
     metal_idx = [i for i in range(n) if str(symbols[i]) in METAL_ELEMENTS]
     nonmetal_idx = [i for i in range(n) if str(symbols[i]) not in METAL_ELEMENTS]
-    ads_cand = auto_detect_adsorbate_indices(symbols[:n], pos) if (metal_idx and nonmetal_idx) else set()
-    if 0 < len(ads_cand) < n:
+    if not (metal_idx and nonmetal_idx) or not np.all(np.isfinite(pos[:n])):
+        return out
+
+    from atmos_studio.core.adsorbates import (
+        adsorbate_index_fields,
+        detect_confined_sandwich,
+        extended_slabs,
+        partition_adsorbates,
+    )
+
+    syms = [str(s) for s in symbols[:n]]
+    part = partition_adsorbates(syms, pos[:n], cell=cell, pbc=pbc, pairs=pairs)
+    assert part is not None  # both metals and nonmetals are present
+    sandwich = detect_confined_sandwich(part, pos[:n], cell, pbc)
+    # On a bare metal slab every nonmetal is foreign, so height and surface contact pick out the adsorbate.
+    by_height = part.metallic and sandwich is None
+    ads_cand = auto_detect_adsorbate_indices(syms, pos[:n]) if by_height else set(part.adsorbates.tolist())
+    if len(ads_cand) < n:
         from atmos_studio.viewport3d import atom_label
 
         ads_cand_sorted = sorted(ads_cand)
         sub_sorted = np.array([i for i in range(n) if i not in ads_cand], dtype=np.int64)
-        out["substrate_top_z"] = round(float(np.max(pos[sub_sorted, 2])), 3)
+        if sandwich is not None:
+            out.update(sandwich)
+            out["substrate_top_z"] = sandwich["bottom_slab_z_range"][1]
+        else:
+            walls = [] if by_height else extended_slabs(part, pos[:n], cell)
+            surface = np.concatenate(walls) if walls else sub_sorted
+            out["substrate_top_z"] = round(float(np.max(pos[surface, 2])), 3)
 
         pbc_ctx = _build_pbc_query_context(cell, r_max=3.5)
         ads_pos = pos[ads_cand_sorted]
@@ -470,8 +498,11 @@ def summarize_structure_geometry(
 
         # Restrict adsorbate set to surface-connected components so bulk solvent is excluded.
         proximal_local = [k for k in range(m_cand) if best_d[k] <= 3.5 and best_si[k] >= 0]
-        if proximal_local:
-            keep_set_loc: set[int] = set(proximal_local)
+        keep_set_loc: set[int]
+        if not by_height:
+            keep_set_loc = set(range(m_cand))
+        elif proximal_local:
+            keep_set_loc = set(proximal_local)
             stack = list(proximal_local)
             while stack:
                 cur = stack.pop()
@@ -495,7 +526,7 @@ def summarize_structure_geometry(
 
         keep_loc_sorted = sorted(keep_set_loc)
         ads_sorted = [ads_cand_sorted[k] for k in keep_loc_sorted]
-        out["adsorbate_indices"] = ads_sorted[:24]
+        out.update(adsorbate_index_fields(ads_sorted, syms))
         out["adsorbate_elements"] = sorted({str(symbols[i]) for i in ads_sorted})
 
         contact_cands = [

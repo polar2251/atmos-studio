@@ -31,6 +31,67 @@ _DEFAULT_COVALENT_RADIUS = 1.50
 _VACUUM_MIN_GAP_A = 4.5
 _VACUUM_MIN_FRAC = 0.25
 _VACUUM_ABS_GAP_A = 5.5
+_COMPACT_GEOMETRY_KEYS = (
+    "z_range",
+    "adsorbate_indices",
+    "adsorbate_count",
+    "adsorbate_formula",
+    "adsorbate_indices_truncated",
+    "adsorbate_index_ranges",
+    "substrate_top_z",
+    "motif",
+    "bottom_slab_z_range",
+    "top_slab_z_range",
+    "confined_z_range",
+    "inter_slab_gap_A",
+)
+_HH_WARN_A = 1.5
+_HH_ERROR_A = 1.0
+# Atoms this close to the cell face count as lying on it, so coordinates like z = -1e-6 are not a wrap.
+_WRAP_TOL_A = 0.1
+
+
+def _short_hh_contacts(
+    symbols: Sequence[str], pi: np.ndarray, pj: np.ndarray, pd: np.ndarray, r_cov: np.ndarray
+) -> list[tuple[float, int, int]]:
+    """Too-short contacts between H atoms of nonmetal groups that are neither bonded nor on the same atom.
+
+    Below 1.0 A every pair counts. From 1.0 to 1.5 A one H must be on carbon: hydrogen-bonded -OH and water
+    reach 1.4 A in ordinary MD snapshots, whereas for hydrocarbons that distance means a bad conformer.
+    """
+    is_h = np.array([s == "H" for s in symbols], dtype=bool)
+    close = is_h[pi] & is_h[pj] & (pi != pj) & (pd < _HH_WARN_A)
+    if not close.any():
+        return []
+    # Only heavy atoms count as hosts: two overlapping H atoms are not a bond unless both lack one (H2).
+    bonded = (pd <= 1.25 * (r_cov[pi] + r_cov[pj])) & (is_h[pi] != is_h[pj])
+    hosts: dict[int, set[int]] = {int(k): set() for k in np.unique(np.concatenate([pi[close], pj[close]]))}
+    for a, b in zip(pi[bonded].tolist(), pj[bonded].tolist()):
+        if a in hosts:
+            hosts[a].add(b)
+        if b in hosts:
+            hosts[b].add(a)
+    out: list[tuple[float, int, int]] = []
+    for a, b, d in zip(pi[close].tolist(), pj[close].tolist(), pd[close].tolist()):
+        if hosts[a] & hosts[b]:
+            continue
+        if d >= _HH_ERROR_A and not any(symbols[k] == "C" for k in hosts[a] | hosts[b]):
+            continue
+        if all(any(symbols[k] not in METAL_ELEMENTS for k in hosts[h]) for h in (a, b)):
+            out.append((float(d), a, b))
+    return sorted(out)
+
+
+def _vacuum_center(gap: dict[str, Any], cell: np.ndarray, origin: Any) -> tuple[float, bool]:
+    """Fractional center of the vacuum relative to the box origin, and whether the slab crosses the cell face."""
+    axis, height = int(gap["axis"]), float(gap["height_A"])
+    o = np.asarray(origin if origin is not None else (0.0, 0.0, 0.0), dtype=np.float64).reshape(3)
+    shift = float((o @ np.linalg.inv(cell))[axis])
+    lo, hi = gap["gap_frac_bounds"]
+    center = (lo + 0.5 * ((hi - lo) % 1.0 or 1.0) - shift) % 1.0
+    slab_top, slab_bottom = (lo - shift) % 1.0, (hi - shift) % 1.0
+    wraps = slab_bottom > slab_top and min(slab_top, 1.0 - slab_bottom) * height > _WRAP_TOL_A
+    return center, wraps
 
 
 def _covalent_radii_array(symbols: list[str]) -> np.ndarray:
@@ -209,8 +270,13 @@ def _find_periodic_pairs(
     has_valid_cell: bool,
     heights: np.ndarray,
     cutoff: float,
+    *,
+    unique: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Return ``(i_idx, j_idx, dists, across_pbc)`` for all unique atom pairs within ``cutoff``.
+
+    ``unique=False`` skips the per-pair deduplication and returns every ordered pair and periodic image,
+    which is faster when the caller only needs connectivity.
 
     Handles arbitrary triclinic cells and periodic boundary conditions in O(N log N)
     via ``scipy.spatial.cKDTree`` (with a pure-NumPy grid fallback if SciPy is absent).
@@ -340,6 +406,9 @@ def _find_periodic_pairs(
 
     if len(rows) == 0:
         return empty_i, empty_i, empty_f, empty_b
+
+    if not unique:
+        return rows, j_orig, dists, nonzero_shift
 
     # Deduplicate (i, j) keeping shortest periodic image distance
     best: dict[tuple[int, int], tuple[float, bool]] = {}
@@ -498,6 +567,7 @@ def diagnose_structure(
 
     # 3. Vacuum thickness check (strictly for 2D periodic slabs with PBC enabled on the vacuum axis)
     vacuum_info: dict[str, Any] | None = None
+    slab_wraps_z: bool | None = None
     if len(vac_axes) == 1:
         vac_ax0 = vac_axes[0]
         g_vac = axis_gaps[vac_ax0]
@@ -509,6 +579,22 @@ def diagnose_structure(
                 "height_A": g_vac["height_A"],
                 "periodic": True,
             }
+            center, wraps = _vacuum_center(g_vac, cell, neutral.get("origin"))
+            slab_center = (center + 0.5) % 1.0
+            vacuum_info["center_frac"] = round(center, 4)
+            vacuum_info["slab_center_frac"] = round(slab_center, 4)
+            slab_wraps_z = wraps if vac_ax0 == 2 else None
+            if wraps and vac_ax0 == 2:
+                _add_issue(
+                    "SLAB_WRAPS_PBC",
+                    "warn",
+                    [],
+                    center,
+                    "frac",
+                    None,
+                    f"Slab crosses the cell face along c, so mean(z) is not its center. The vacuum is centered at "
+                    f"{center:.3f} and the slab at {slab_center:.3f} (use the slab value for VASP DIPOL), or recenter.",
+                )
             if float(g_vac["gap_A"]) < float(min_vacuum_a):
                 _add_issue(
                     "VACUUM_THIN",
@@ -555,6 +641,23 @@ def diagnose_structure(
             th_v,
             f"Separate {lbl_i}-{lbl_j}{scope} (d={d_v:.2f} A < {th_v:.2f} A).",
             across_pbc=is_pbc,
+        )
+
+    # 4a'. Non-bonded H-H contacts shorter than physical; pairs already reported as CLASH are left out
+    h_contacts = [c for c in _short_hh_contacts(symbols, pi, pj, pd, r_cov) if c[0] >= float(clash_ratio) * 2.0 * float(r_cov[c[1]])]
+    if h_contacts:
+        d_hh, i_v, j_v = h_contacts[0]
+        limit = _HH_ERROR_A if d_hh < _HH_ERROR_A else _HH_WARN_A
+        _add_issue(
+            "HH_CONTACT",
+            "error" if d_hh < _HH_ERROR_A else "warn",
+            [i_v, j_v],
+            d_hh,
+            "A",
+            limit,
+            f"Non-bonded H-H contact {atom_label(i_v, 'H')}-{atom_label(j_v, 'H')} is {d_hh:.2f} A (< {limit:.1f} A); "
+            f"relax or repack ({len(h_contacts)} such pair(s)).",
+            pair_count=len(h_contacts),
         )
 
     # 4b. Floating / isolated atoms (nearest neighbor > floating_cutoff_a)
@@ -647,7 +750,7 @@ def diagnose_structure(
             )
 
     # 5. Buried adsorbate check (strictly for metal slabs with a small non-metal adsorbate)
-    geom = summarize_structure_geometry(symbols, pos, cell if has_valid_cell else None)
+    geom = summarize_structure_geometry(symbols, pos, cell if has_valid_cell else None, pbc=pbc, pairs=(pi, pj, pd))
     if sys_class == "slab_adsorbate":
         metal_idx = [i for i in range(n) if symbols[i] in METAL_ELEMENTS]
         nonmetal_idx = [i for i in range(n) if symbols[i] not in METAL_ELEMENTS]
@@ -717,15 +820,11 @@ def diagnose_structure(
     status = "error" if n_err > 0 else ("warn" if n_warn > 0 else "ok")
 
     # Compact geometry subset (keep token footprint tight)
-    compact_geom: dict[str, Any] = {}
-    if "z_range" in geom:
-        compact_geom["z_range"] = geom["z_range"]
-    if "adsorbate_indices" in geom:
-        compact_geom["adsorbate_indices"] = geom["adsorbate_indices"][:12]
-    if "substrate_top_z" in geom:
-        compact_geom["substrate_top_z"] = geom["substrate_top_z"]
+    compact_geom: dict[str, Any] = {key: geom[key] for key in _COMPACT_GEOMETRY_KEYS if key in geom}
     if vacuum_info is not None:
         compact_geom["vacuum"] = vacuum_info
+    if slab_wraps_z is not None:
+        compact_geom["slab_wraps_pbc_z"] = slab_wraps_z
 
     return {
         "status": status,

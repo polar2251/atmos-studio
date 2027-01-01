@@ -269,7 +269,8 @@ def build_render_cli_args(
     if cfg.crop_z_mode == "auto":
         args.extend(["--crop-z", "auto"])
     elif cfg.crop_z_mode == "custom" and cfg.crop_z_custom.strip():
-        args.extend(["--crop-z", cfg.crop_z_custom.strip()])
+        crop_s = cfg.crop_z_custom.strip()
+        args.extend([f"--crop-z={crop_s}"] if crop_s.startswith("-") else ["--crop-z", crop_s])
     if cfg.bonds in ("table", "auto", "none"):
         args.extend(["--bonds", cfg.bonds])
     if cfg.bond_color in ("single", "bicolor"):

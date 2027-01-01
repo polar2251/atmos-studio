@@ -524,6 +524,7 @@ class ViewportScene:
     dof_aperture: float = 0.072
     dof_focus_point: tuple[float, float, float] | None = None
     site_labels: list[str] = field(default_factory=list)
+    legend_labels: list[str] = field(default_factory=list)
     bicolor_split: str = "center"
     pair_radii: dict[tuple[str, str], float] = field(default_factory=dict)
     pair_orders: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -1478,6 +1479,7 @@ class ViewportScene:
             dof_aperture=dof_aperture,
             dof_focus_point=dof_focus_point,
             site_labels=site_labels,
+            legend_labels=list(structure.get("legend_labels") or []),
             bicolor_split=bicolor_split,
             pair_radii=pair_radii,
             pair_orders=pair_orders,
@@ -1668,11 +1670,16 @@ class ViewportScene:
         quat: Quat | None = None,
         aspect: float = 1.0,
         crop_z: tuple[float, float] | None = None,
+        target: np.ndarray | None = None,
     ) -> None:
-        """Compute exact target and ``ortho_scale`` (and ``camera_location`` for PERSP) matching Blender's framing."""
+        """Compute exact target and ``ortho_scale`` (and ``camera_location`` for PERSP) matching Blender's framing.
+
+        An explicit ``target`` replaces the centered one; the scale then grows until everything still fits.
+        """
         if quat is not None:
             self.quat = quat_normalize(quat)
-        target, pts = self._framing_points(crop_z)
+        centered, pts = self._framing_points(crop_z)
+        target = centered if target is None else np.asarray(target, dtype=np.float64)
         self.target = target
         right, up, back = quat_to_axes(self.quat)
         rel = pts - target

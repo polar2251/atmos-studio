@@ -30,6 +30,7 @@ from typing import Any, Sequence
 import numpy as np
 
 from atmos_studio.core.diagnostics import classify_system
+from atmos_studio.core.adsorbates import detect_adsorbate_indices
 from atmos_studio.core.measurements import auto_detect_adsorbate_indices, compute_selection_measurement
 from atmos_studio.core.patch import atomic_write_json
 from atmos_studio.core.schema import SCHEMA_VERSION, validate_style_dict
@@ -1233,7 +1234,10 @@ def build_variant_presets(
     focal: list[int] = []
     if syms and len(pos) == len(syms):
         try:
-            focal = sorted(int(i) for i in auto_detect_adsorbate_indices(syms, pos))[:8]
+            cell = neutral.get("cell") if neutral.get("has_cell") else None
+            found = detect_adsorbate_indices(syms, pos, cell=cell, pbc=neutral.get("pbc") or (True, True, True))
+            # A clean oxide has no adsorbate; light its topmost atoms instead.
+            focal = sorted(int(i) for i in (found or auto_detect_adsorbate_indices(syms, pos)))[:8]
         except (ValueError, TypeError):
             focal = []
     if focal:

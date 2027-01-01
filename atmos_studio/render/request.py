@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from atmos_studio.core.atom_display import AtomDisplay, atom_display_kwargs
 from atmos_studio.core.patch import format_fuzzy_hint
 
 _RE_ELEMENT = re.compile(r"^[A-Z][a-z]?$")
@@ -115,6 +116,7 @@ class RenderRequest:
     slice_mode: str | None = None
     slice_depth: float | None = None
     z_depth_fade: bool = False
+    display: AtomDisplay | None = None
 
     # Camera overrides & DOF
     zoom: float | None = None
@@ -232,6 +234,7 @@ class RenderRequest:
             z_colormap=getattr(args, "z_colormap", None),
             slice_mode=getattr(args, "slice", None),
             slice_depth=getattr(args, "slice_depth", None),
+            display=AtomDisplay(**atom_display_kwargs(vars(args))),
             z_depth_fade=bool(getattr(args, "z_depth_fade", False)),
             zoom=getattr(args, "zoom", None),
             orbit=orb_t,
@@ -280,9 +283,22 @@ class RenderRequest:
                 enum_vals[key] = None
 
         str_vals: dict[str, str | None] = {}
-        for key in ("style", "view", "background", "crop_z", "vectors", "isosurface"):
+        for key in ("style", "view", "background", "vectors", "isosurface", "type_map", "lammps_style"):
             val = args.get(key)
             str_vals[key] = _reject_flag_token(str(val), key) if (val is not None and str(val).strip()) else None
+
+        if str_vals["type_map"] or str_vals["lammps_style"]:
+            from atmos_studio.core.project import is_project_path
+
+            if is_project_path(in_path):
+                raise ValueError("'type_map' and 'lammps_style' cannot be combined with a project; they are fixed by its source.")
+
+        crop_z_val: str | None = None
+        if args.get("crop_z") is not None and str(args["crop_z"]).strip():
+            from atmos_studio.core.framing import parse_crop_z
+
+            crop_z_val = str(args["crop_z"]).strip()
+            parse_crop_z(crop_z_val)
 
         palette_val: str | None = None
         if args.get("palette") is not None and str(args["palette"]).strip():
@@ -419,7 +435,10 @@ class RenderRequest:
             no_cell=bool(args.get("no_cell", False)),
             polyhedra=enum_vals["polyhedra"],
             background=str_vals["background"],
-            crop_z=str_vals["crop_z"],
+            crop_z=crop_z_val,
+            type_map=str_vals["type_map"],
+            lammps_style=str_vals["lammps_style"],
+            display=AtomDisplay(**atom_display_kwargs(args)),
             atom_style=enum_vals["atom_style"],
             finish=finish_val,
             palette=palette_val,

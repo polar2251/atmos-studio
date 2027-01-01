@@ -1521,6 +1521,15 @@ def project_stem(project_path: str | Path) -> str:
     return name[: -len(PROJECT_SUFFIX)] if name.lower().endswith(PROJECT_SUFFIX) else Path(name).stem
 
 
+def _project_display_args(display: Any, *, single_view: bool) -> list[str]:
+    from dataclasses import replace
+
+    if display is None:
+        return []
+    # look applies "auto" to its Top panel only, which the recommended single-view render does not have.
+    return (replace(display, slice_z="none") if display.slice_z == "auto" and not single_view else display).to_args()
+
+
 def look_project(project_path: str | Path, *, out_png: str | Path | None = None, **look_kwargs: Any) -> dict[str, Any]:
     """:func:`atmos_studio.core.look.run_look` on the evaluated project (structure + effective style).
 
@@ -1530,6 +1539,7 @@ def look_project(project_path: str | Path, *, out_png: str | Path | None = None,
     import tempfile
 
     from atmos_studio.core.look import run_look
+    from atmos_studio.core.render_cmd import build_render_argv, dimers_to_flag, format_command
 
     fixed = {"replicate", "boundary", "index", "type_map", "fmt", "lammps_style", "no_wrap", "unwrap", "sync_gui"}
     clash = sorted(k for k in fixed if k in look_kwargs)
@@ -1539,6 +1549,7 @@ def look_project(project_path: str | Path, *, out_png: str | Path | None = None,
     ppath = evaluated.project_path
     stem = project_stem(ppath)
     out = Path(out_png).expanduser().resolve() if out_png is not None else ppath.with_name(f"{stem}_look.png")
+    style_override = look_kwargs.get("style_path")
     with tempfile.TemporaryDirectory(prefix="atmos_project_look_") as td:
         paths = write_evaluated_inputs(evaluated, td)
         if look_kwargs.get("style_path") is None:
@@ -1547,7 +1558,27 @@ def look_project(project_path: str | Path, *, out_png: str | Path | None = None,
             look_kwargs["auto_style"] = False
         res = run_look(paths["structure"], out_png=out, **look_kwargs)
     res["input"] = str(ppath)
-    res["recommended_render_cmd"] = f'atmos render "{ppath}" -o "{ppath.with_name(stem + ".png")}"'
+    saved_style = res.get("saved_style")
+    crop_z = str(look_kwargs.get("crop_z") or "auto")
+    explicit_crop = crop_z not in ("auto", "none")
+    view = res.get("saved_view")
+    if view is None and str(look_kwargs.get("layout") or "2x2").strip().lower() == "single":
+        view = str(look_kwargs.get("view") or "iso")
+    elif view is None and explicit_crop:
+        view = "iso"  # the project's saved camera would override the crop
+    res["recommended_render_argv"] = build_render_argv(
+        ppath,
+        ppath.with_name(f"{stem}.png"),
+        style=saved_style or (Path(style_override).expanduser().resolve() if style_override is not None else None),
+        view=view,
+        display_args=_project_display_args(
+            look_kwargs.get("display"),
+            single_view=res["layout"] == "single" and "top_panel_hidden_atoms" in (res.get("display") or {}),
+        ),
+        dimers=None if saved_style else dimers_to_flag(look_kwargs.get("dimers")),
+        crop_z=crop_z if explicit_crop and not res.get("saved_view") else None,
+    )
+    res["recommended_render_cmd"] = format_command(res["recommended_render_argv"])
     res["project"] = {
         "source": str(evaluated.source_path),
         "frame_index": evaluated.frame_index,

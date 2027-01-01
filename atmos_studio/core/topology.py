@@ -148,6 +148,26 @@ class BondRules:
         )
 
 
+def connected_components(n: int, i_idx: Any, j_idx: Any) -> list[np.ndarray]:
+    """Connected components of ``n`` nodes joined by edges ``(i_idx[k], j_idx[k])``, each a sorted index array."""
+    parent = list(range(n))
+
+    def _root(k: int) -> int:
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    for i, j in zip(np.asarray(i_idx).tolist(), np.asarray(j_idx).tolist()):
+        ri, rj = _root(i), _root(j)
+        if ri != rj:
+            parent[max(ri, rj)] = min(ri, rj)
+    members: dict[int, list[int]] = {}
+    for k in range(n):
+        members.setdefault(_root(k), []).append(k)
+    return [np.asarray(m, dtype=np.int64) for m in members.values()]
+
+
 def legacy_cn_cutoff_matrix(
     elements: Sequence[str],
     *,

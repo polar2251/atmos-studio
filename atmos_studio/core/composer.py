@@ -22,8 +22,12 @@ try:
 except ImportError:  # Blender's embedded Python omits Pillow; image functions require host CPython.
     Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
 
+from atmos_studio.core.atom_display import AtomDisplay, apply_atom_display, drop_sliced_polyhedra
 from atmos_studio.core.diagnostics import diagnose_structure
+from atmos_studio.core.framing import CropSpec, explicit_crop_margins, parse_crop_z
 from atmos_studio.core.schema import SCHEMA_VERSION, validate_style_dict
+
+ALIGN_Z_CHOICES: tuple[str, ...] = ("none", "min", "center", "substrate")
 
 _STRUCT_EXTS: frozenset[str] = frozenset(
     {".vasp", ".cif", ".xyz", ".extxyz", ".traj", ".json", ".data", ".lmp", ".pdb", ".poscar", ".contcar"}
@@ -55,7 +59,9 @@ def _is_structure_file(p: Path) -> bool:
     return p.suffix.lower() in _STRUCT_EXTS
 
 
-def _load_neutral_frames(path: Path) -> list[dict[str, Any]]:
+def _load_neutral_frames(
+    path: Path, *, type_map: str | None = None, lammps_style: str | None = None
+) -> list[dict[str, Any]]:
     import json
 
     if path.suffix.lower() == ".json":
@@ -70,7 +76,7 @@ def _load_neutral_frames(path: Path) -> list[dict[str, Any]]:
         raise ValueError(f"JSON file is not an ATMOS structure file: {path.name}")
     from atmos_studio.convert import read_structure_frames
 
-    return list(read_structure_frames(path))
+    return list(read_structure_frames(path, type_map=type_map, lammps_style=lammps_style))
 
 
 def collect_panel_candidates(
@@ -78,8 +84,18 @@ def collect_panel_candidates(
     *,
     max_scan: int = 64,
     filter_ok: bool = True,
+    type_map: str | None = None,
+    lammps_style: str | None = None,
 ) -> dict[str, Any]:
-    """Load structure candidates from a folder, trajectory, or list and filter broken frames."""
+    """Load structure candidates from a folder, trajectory, or list and filter broken frames.
+
+    A list of files contributes the last frame of each, like ``look`` and ``render``; a folder scan keeps the first.
+    ``type_map`` and ``lammps_style`` apply to every LAMMPS file; other formats ignore them.
+    """
+
+    def _load(path: Path) -> list[dict[str, Any]]:
+        return _load_neutral_frames(path, type_map=type_map, lammps_style=lammps_style)
+
     raw_items: list[dict[str, Any]] = []
     if isinstance(source, (str, Path)):
         src_p = Path(source).expanduser().resolve()
@@ -87,13 +103,13 @@ def collect_panel_candidates(
             files = sorted([p for p in src_p.iterdir() if _is_structure_file(p)], key=lambda x: x.name.lower())[:max_scan]
             for fp in files:
                 try:
-                    frames = _load_neutral_frames(fp)
+                    frames = _load(fp)
                     if frames:
                         raw_items.append({"neutral": frames[0], "label": fp.stem, "source": str(fp), "frame": 0})
                 except Exception as exc:  # noqa: BLE001  # isolate per-file ASE/parser failures into skipped
                     raw_items.append({"error": str(exc), "label": fp.stem, "source": str(fp), "frame": 0})
         elif src_p.is_file():
-            frames = _load_neutral_frames(src_p)
+            frames = _load(src_p)
             for idx, fr in enumerate(frames[:max_scan]):
                 raw_items.append({"neutral": fr, "label": f"Frame {idx}", "source": str(src_p), "frame": idx})
         else:
@@ -112,9 +128,11 @@ def collect_panel_candidates(
             else:
                 fp = Path(item).expanduser().resolve()
                 try:
-                    frames = _load_neutral_frames(fp)
+                    frames = _load(fp)
                     if frames:
-                        raw_items.append({"neutral": frames[0], "label": fp.stem, "source": str(fp), "frame": 0})
+                        raw_items.append(
+                            {"neutral": frames[-1], "label": fp.stem, "source": str(fp), "frame": len(frames) - 1}
+                        )
                 except Exception as exc:  # noqa: BLE001  # isolate per-file ASE/parser failures into skipped
                     raw_items.append({"error": str(exc), "label": fp.stem, "source": str(fp), "frame": 0})
 
@@ -275,6 +293,58 @@ def _auto_slab_crop_z(neutral: dict[str, Any], diag: dict[str, Any] | None = Non
     return None
 
 
+def _panel_crop_margins(
+    spec: CropSpec, neutral: dict[str, Any], diag: dict[str, Any] | None
+) -> tuple[float, float] | None:
+    if spec.mode == "auto":
+        return _auto_slab_crop_z(neutral, diag)
+    return explicit_crop_margins(spec, neutral.get("positions", []))
+
+
+def _alignment_height(mode: str, item: dict[str, Any]) -> float:
+    """z (Angstrom) of the feature that ``--align-z`` puts at the same screen height in every panel."""
+    zs = np.asarray(item["neutral"].get("positions", []), dtype=np.float64).reshape(-1, 3)[:, 2]
+    if mode == "min":
+        return float(np.min(zs))
+    if mode == "center":
+        return 0.5 * float(np.min(zs) + np.max(zs))
+    top = (item["diagnostics"].get("geometry") or {}).get("substrate_top_z")
+    if top is None:
+        raise ValueError(f"align_z='substrate' needs a substrate, but none was found in {item.get('label')!r}.")
+    return float(top)
+
+
+def _aligned_targets(
+    scenes: Sequence[Any],
+    crops: Sequence[tuple[float, float] | None],
+    heights: Sequence[float],
+    quat: tuple[float, float, float, float],
+) -> list[np.ndarray]:
+    """Camera targets, moved only along screen-up, that put every ``heights[i]`` on one horizontal line.
+
+    The shared line is placed so the union of all panels stays centered.
+    """
+    from atmos_studio.viewport3d import quat_to_axes
+
+    up = np.asarray(quat_to_axes(quat)[1], dtype=np.float64)
+    if abs(float(up[2])) < 1e-3:
+        raise ValueError("align_z needs a side or perspective view; z points at the viewer in this one.")
+    centers: list[np.ndarray] = []
+    anchors: list[float] = []
+    lows: list[float] = []
+    highs: list[float] = []
+    for scene, crop, height in zip(scenes, crops, heights):
+        center, pts = scene._framing_points(crop)
+        anchor = (height - float(center[2])) * float(up[2])
+        rel_up = (pts - center) @ up - anchor
+        centers.append(center)
+        anchors.append(anchor)
+        lows.append(float(np.min(rel_up)))
+        highs.append(float(np.max(rel_up)))
+    line = -0.5 * (min(lows) + max(highs))
+    return [center + up * (anchor - line) for center, anchor in zip(centers, anchors)]
+
+
 def _load_compose_default_style(style: dict[str, Any] | None, fallback_name: str) -> dict[str, Any]:
     if isinstance(style, dict) and style:
         return validate_style_dict(copy.deepcopy(style))
@@ -304,6 +374,7 @@ def _render_locked_panel_cycles(
     show_scale_bar: bool,
     show_axes: bool,
     crop_z: tuple[float, float] | None = None,
+    target: np.ndarray | None = None,
     radius_scale: float = 1.0,
     show_legend: bool = False,
     samples: int = 32,
@@ -328,6 +399,7 @@ def _render_locked_panel_cycles(
         cell_v = v_neutral.get("cell") if bool(v_neutral.get("has_cell", False)) else None
         pbc_v = v_neutral.get("pbc") if cell_v is not None else None
         v_neutral["polyhedra"] = find_coordination_polyhedra(syms, pos, style=style, cell_vecs=cell_v, pbc=pbc_v)
+        drop_sliced_polyhedra(v_neutral)
     else:
         v_neutral.pop("polyhedra", None)
 
@@ -347,7 +419,7 @@ def _render_locked_panel_cycles(
         show_measure_overlay=False,
     )
     pw, ph = max(160, int(panel_size[0])), max(160, int(panel_size[1]))
-    sc.fit_camera(quat=quat, aspect=pw / float(ph), crop_z=crop_z)
+    sc.fit_camera(quat=quat, aspect=pw / float(ph), crop_z=crop_z, target=target)
     sc.quat = quat
     sc.ortho_scale = float(ortho_scale)
     _right, _up, back = quat_to_axes(quat)
@@ -385,6 +457,7 @@ def _render_locked_panel_cycles(
             f"{radius_scale:.4f}_{int(show_cell_flag)}_{crop_sig}"
         )
         scene_key = f"{geom_key}_{samples}_{pw}x{ph}_{','.join(f'{v:.4f}' for v in quat)}_{ortho_scale:.4f}"
+        scene_key += "_" + ",".join(f"{float(v):.4f}" for v in sc.target)
         panel_cmd = {
             "blender_exe": blender_exe,
             "seq": seq,
@@ -462,6 +535,7 @@ def _render_locked_panel(
     show_scale_bar: bool,
     show_axes: bool,
     crop_z: tuple[float, float] | None = None,
+    target: np.ndarray | None = None,
     radius_scale: float = 1.0,
     show_legend: bool = False,
 ) -> Image.Image:
@@ -475,6 +549,7 @@ def _render_locked_panel(
         cell_v = v_neutral.get("cell") if bool(v_neutral.get("has_cell", False)) else None
         pbc_v = v_neutral.get("pbc") if cell_v is not None else None
         v_neutral["polyhedra"] = find_coordination_polyhedra(syms, pos, style=style, cell_vecs=cell_v, pbc=pbc_v)
+        drop_sliced_polyhedra(v_neutral)
     else:
         v_neutral.pop("polyhedra", None)
 
@@ -494,7 +569,7 @@ def _render_locked_panel(
     )
     sc.show_output_mask = False
     pw, ph = max(160, int(panel_size[0])), max(160, int(panel_size[1]))
-    sc.fit_camera(quat=quat, aspect=pw / float(ph), crop_z=crop_z)
+    sc.fit_camera(quat=quat, aspect=pw / float(ph), crop_z=crop_z, target=target)
     sc.quat = quat
     sc.ortho_scale = float(ortho_scale)
     img = sc.render_image(pw, ph, pw, ph).convert("RGB")
@@ -534,51 +609,83 @@ def compose_multipanel_figure(
     show_legend: bool = False,
     engine: str = "fast",
     samples: int = 32,
+    type_map: str | None = None,
+    lammps_style: str | None = None,
+    crop_z: str = "auto",
+    align_z: str = "none",
+    display: AtomDisplay | None = None,
 ) -> dict[str, Any]:
-    """Compose a locked-camera, locked-style multi-panel ``(a)-(d)`` journal figure."""
+    """Compose a locked-camera, locked-style multi-panel ``(a)-(d)`` journal figure.
+
+    ``align_z`` (``none | min | center | substrate``) shifts each panel's camera so the lowest atom, the
+    mid-height or the substrate top sits on one horizontal line across panels; coordinates are never changed.
+    """
+    crop_spec = parse_crop_z(crop_z)
+    align = str(align_z or "none").strip().lower()
+    if align not in ALIGN_Z_CHOICES:
+        raise ValueError(f"Unsupported align_z {align_z!r}; expected one of {', '.join(ALIGN_Z_CHOICES)}.")
     eng = str(engine or "fast").strip().lower()
     if eng not in ("fast", "cycles"):
         raise ValueError(f"Unsupported compose engine {engine!r}; expected 'fast' or 'cycles'.")
-    scanned = collect_panel_candidates(source, filter_ok=filter_ok)
+    scanned = collect_panel_candidates(source, filter_ok=filter_ok, type_map=type_map, lammps_style=lammps_style)
     accepted = scanned["accepted"]
     if not accepted:
+        reasons = "; ".join(f"{sk['label']}: {sk['reason']}" for sk in scanned["skipped"][:3])
         raise ValueError(
             f"No valid structures found for multi-panel composition (scanned={scanned['total_scanned']}, "
-            f"skipped={len(scanned['skipped'])})."
+            f"skipped={len(scanned['skipped'])})" + (f": {reasons}" if reasons else ".")
         )
 
-    selected = select_key_panels(accepted, n_panels=n_panels, frame_indices=frame_indices)
+    selected = list(select_key_panels(accepted, n_panels=n_panels, frame_indices=frame_indices))
     st_clean = _load_compose_default_style(style, "compose_default")
 
     # Lock ONE shared camera quaternion & ONE shared ortho_scale across all panels
     from atmos_studio.viewport3d import ViewportScene, preset_to_quat
 
+    display_infos: list[dict[str, Any]] = []
+    for k, item in enumerate(selected):
+        try:
+            shown, disp_info = apply_atom_display(item["neutral"], display)
+        except ValueError as exc:
+            raise ValueError(f"{item.get('label')}: {exc}") from exc
+        selected[k] = {**item, "neutral": shown}
+        display_infos.append(disp_info)
     first_n = selected[0]["neutral"]
-    first_diag = selected[0].get("diagnostics") or diagnose_structure(first_n)
-    auto_crop_z = _auto_slab_crop_z(first_n, first_diag)
+    panel_crops = [_panel_crop_margins(crop_spec, item["neutral"], item["diagnostics"]) for item in selected]
     cell_ref = first_n.get("cell") if bool(first_n.get("has_cell", False)) else None
     locked_quat = tuple(float(v) for v in quat) if quat is not None else preset_to_quat(view_preset, cell_vecs=cell_ref)
-    if ortho_scale is not None and float(ortho_scale) > 0.0:
-        locked_ortho = float(ortho_scale)
-    else:
-        max_ortho = 0.0
-        pw, ph = max(160, int(panel_size[0])), max(160, int(panel_size[1]))
-        aspect = pw / float(ph)
-        show_cell_flag = bool((st_clean.get("cell") or {}).get("enabled", True))
-        for item in selected:
-            tmp_sc = ViewportScene.from_neutral_dict(
+    pw, ph = max(160, int(panel_size[0])), max(160, int(panel_size[1]))
+    show_cell_flag = bool((st_clean.get("cell") or {}).get("enabled", True))
+    fixed_ortho = ortho_scale is not None and float(ortho_scale) > 0.0
+    targets: list[np.ndarray] | None = None
+    locked_ortho = float(ortho_scale) if fixed_ortho else 0.0
+    if not fixed_ortho or align != "none":
+        probe_scenes = [
+            ViewportScene.from_neutral_dict(
                 item["neutral"],
                 style=st_clean,
                 radius_scale=float(radius_scale),
                 bonds_mode="none",
                 show_cell=show_cell_flag,
             )
-            tmp_sc.fit_camera(quat=locked_quat, aspect=aspect, crop_z=auto_crop_z)
-            max_ortho = max(max_ortho, float(tmp_sc.ortho_scale))
-        locked_ortho = max(4.0, max_ortho * 1.08)
+            for item in selected
+        ]
+        if align != "none":
+            line_heights = [_alignment_height(align, item) for item in selected]
+            targets = _aligned_targets(probe_scenes, panel_crops, line_heights, locked_quat)
+        if not fixed_ortho:
+            max_ortho = 0.0
+            for i, tmp_sc in enumerate(probe_scenes):
+                tmp_sc.fit_camera(
+                    quat=locked_quat,
+                    aspect=pw / float(ph),
+                    crop_z=panel_crops[i],
+                    target=targets[i] if targets is not None else None,
+                )
+                max_ortho = max(max_ortho, float(tmp_sc.ortho_scale))
+            locked_ortho = max(4.0, max_ortho * 1.08)
 
     rows, cols = _resolve_grid(len(selected), grid)
-    pw, ph = max(160, int(panel_size[0])), max(160, int(panel_size[1]))
     gutter = 18
     cap_h = 34
     title_h = 44 if title else 14
@@ -623,7 +730,8 @@ def compose_multipanel_figure(
                     dark_backdrop=dark_backdrop,
                     show_scale_bar=bool(show_scale_bar and idx == 0),
                     show_axes=bool(show_axes and idx == 0),
-                    crop_z=auto_crop_z,
+                    crop_z=panel_crops[idx],
+                    target=targets[idx] if targets is not None else None,
                     radius_scale=float(radius_scale),
                     show_legend=bool(show_legend and idx == 0),
                     samples=samples,
@@ -638,7 +746,8 @@ def compose_multipanel_figure(
                     dark_backdrop=dark_backdrop,
                     show_scale_bar=bool(show_scale_bar and idx == 0),
                     show_axes=bool(show_axes and idx == 0),
-                    crop_z=auto_crop_z,
+                    crop_z=panel_crops[idx],
+                    target=targets[idx] if targets is not None else None,
                     radius_scale=float(radius_scale),
                     show_legend=bool(show_legend and idx == 0),
                 )
@@ -652,7 +761,17 @@ def compose_multipanel_figure(
 
             cap_txt = str(labels[idx]) if (labels and idx < len(labels)) else str(item.get("label") or f"Panel {idx + 1}")
             draw.text((px + 4, py + ph + 7), cap_txt[:48], fill=sub_rgb, font=font_cap)
-            panel_meta.append({"panel": badge_txt, "label": cap_txt, "source": item.get("source"), "frame": item.get("frame", 0)})
+            crop_i = panel_crops[idx]
+            panel_meta.append(
+                {
+                    "panel": badge_txt,
+                    "label": cap_txt,
+                    "source": item.get("source"),
+                    "frame": item.get("frame", 0),
+                    "crop_z": [round(float(v), 3) for v in crop_i] if crop_i is not None else None,
+                    **({"display": display_infos[idx]} if display_infos[idx] else {}),
+                }
+            )
     finally:
         if cyc_worker is not None and not hasattr(cyc_worker, "render_panel_command"):
             cyc_worker.stop()
@@ -673,6 +792,7 @@ def compose_multipanel_figure(
         "skipped": scanned["skipped"],
         "locked_ortho_scale": round(locked_ortho, 3),
         "locked_quat": [round(float(v), 4) for v in locked_quat],
+        "align_z": align,
         "size": [canvas_w, canvas_h],
     }
 
@@ -691,6 +811,8 @@ def compose_top_side_figure(
     show_legend: bool = False,
     engine: str = "fast",
     samples: int = 32,
+    crop_z: str = "auto",
+    display: AtomDisplay | None = None,
 ) -> dict[str, Any]:
     """Compose a synchronized 2-panel ``(a) Top View`` + ``(b) Side View`` publication figure."""
     from atmos_studio.viewport3d import ViewportScene, preset_to_quat
@@ -701,7 +823,8 @@ def compose_top_side_figure(
     st_clean = _load_compose_default_style(style, "top_side_default")
     cell_ref = neutral.get("cell") if bool(neutral.get("has_cell", False)) else None
     diag0 = diagnose_structure(neutral)
-    auto_crop_z = _auto_slab_crop_z(neutral, diag0)
+    panel_crop = _panel_crop_margins(parse_crop_z(crop_z), neutral, diag0)
+    neutral, _display_info = apply_atom_display(neutral, display)
     q_top = preset_to_quat("c*" if cell_ref is not None else "c", cell_vecs=cell_ref)
     q_side = preset_to_quat("side-oblique", cell_vecs=cell_ref)
 
@@ -717,7 +840,7 @@ def compose_top_side_figure(
             bonds_mode="none",
             show_cell=show_cell_flag,
         )
-        tmp_sc.fit_camera(quat=q, aspect=aspect, crop_z=auto_crop_z)
+        tmp_sc.fit_camera(quat=q, aspect=aspect, crop_z=panel_crop)
         max_ortho = max(max_ortho, float(tmp_sc.ortho_scale))
     max_ortho *= 1.08
 
@@ -761,7 +884,7 @@ def compose_top_side_figure(
                     dark_backdrop=dark_backdrop,
                     show_scale_bar=bool(show_scale_bar and idx == 0),
                     show_axes=bool(show_axes),
-                    crop_z=auto_crop_z,
+                    crop_z=panel_crop,
                     radius_scale=float(radius_scale),
                     show_legend=bool(show_legend and idx == 0),
                     samples=samples,
@@ -776,7 +899,7 @@ def compose_top_side_figure(
                     dark_backdrop=dark_backdrop,
                     show_scale_bar=bool(show_scale_bar and idx == 0),
                     show_axes=bool(show_axes),
-                    crop_z=auto_crop_z,
+                    crop_z=panel_crop,
                     radius_scale=float(radius_scale),
                     show_legend=bool(show_legend and idx == 0),
                 )

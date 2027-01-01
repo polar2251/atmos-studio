@@ -4,6 +4,33 @@ All notable changes to **ATMOS (`atmos-studio`)** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). ATMOS stays on the `0.x` track (shared with KANG-D3) until the `Schema v1.0` files and the 9-tool MCP surface are frozen.
 
+## [Unreleased]
+
+### Added
+- **Adsorbates by connectivity**: on oxides and other non-metallic substrates `look` / `inspect --check` now find molecules by covalent connectivity, so surface -OH stays with the slab. `geometry` gains `adsorbate_count`, `adsorbate_formula`, `adsorbate_indices_truncated` and, above 128 atoms, lossless `adsorbate_index_ranges`.
+- **Confined sandwiches**: two slabs with molecules between them report `motif: "confined_sandwich"`, `bottom_slab_z_range`, `top_slab_z_range`, `confined_z_range` and `inter_slab_gap_A`. `system_class` stays `slab`.
+- **`look` framing**: `--crop-z auto|none|BOT,TOP|ZMIN:ZMAX` (auto when c-axis vacuum exceeds 40% of the cell) and `--side-axis auto|a|b`. The caption and the `framing` JSON block still give the full cell height and vacuum.
+- **`compose` inputs**: several files in one call (one panel each), `--type-map`, `--lammps-style`, `--crop-z`, `--align-z none|min|center|substrate` and `--align-bottom`. Alignment moves the camera only. Skipped files are listed with their reasons. A trajectory in a file list contributes its last frame.
+- **MCP**: `type_map` / `lammps_style` on look, inspect, compose and render; `crop_z` and `side_axis` on look; `crop_z`, `align_z` and a `source` array on compose.
+- **Display options for large molecular systems** on `look`, `compose`, `render` and their MCP tools: `--hide-h` (only H bonded to carbon; -OH and water stay), `--h-scale F`, `--color-by element|lammps_type|mol_id`, `--united-atom` and `--slice-z auto|none|ZMIN:ZMAX`. They change opacity, radius and color only, never the atoms; `--slice-z` also drops the coordination polyhedra of hidden atoms. `--legend` names LAMMPS types and molecules when they set the colors.
+- **Sandwich cutaway**: the Top panel of `look` hides the upper slab of a confined sandwich and says so in its title. Use `--slice-z none` to keep it.
+- `--unwrap-molecules` as an alias of `--unwrap`.
+- **Diagnostics**: `HH_CONTACT` for non-bonded, non-geminal H-H pairs (warning below 1.5 Å when one H is on carbon, error below 1.0 Å for any pair), and `SLAB_WRAPS_PBC` when a slab crosses the cell face along c. `geometry` gains `slab_wraps_pbc_z`, `vacuum.center_frac` and `vacuum.slab_center_frac` (the value to use for VASP `DIPOL`).
+- `recommended_render_argv` next to `recommended_render_cmd`.
+
+### Changed
+- **`substrate_top_z`** is now the real top of the lower slab, including its -OH, for oxides and sandwiches. It used to be a height inside the slab, or the top of the upper slab. Metal slabs keep their previous values.
+- `adsorbate_indices` lists up to 128 atoms (was 12 in `look`, 24 in `summarize_structure_geometry`), and is an empty list for a clean oxide.
+- `look` crops tall vacuum and views slabs along their wider side by default; use `--crop-z none --side-axis a` for the previous framing.
+- `compose` chooses the crop per panel instead of reusing the first panel's.
+
+### Fixed
+- The fast renderer no longer draws half a two-color bond next to a hidden atom; Cycles already left these out.
+- `recommended_render_cmd` keeps every non-default input option (`--type-map`, `--lammps-style`, `--format`, `--replicate`, `--boundary`, `--index`, `--no-wrap`, `--unwrap`, `--dimers`, `--style`, `--crop-z`) and quotes them for the current shell.
+- A LAMMPS type map no longer renumbers elements in files that already contain real elements (e.g. `8:H` turned oxygen into hydrogen in `.extxyz`), including dumps with an `element` column. It is ignored with a warning.
+- Negative `--crop-z` margins reach Blender, and the GUI accepts the same crop forms as the CLI.
+- The semantic query `adsorbate` returns the same atoms as `geometry` on oxides.
+
 ## [0.1.1] - 2027-01-01
 
 ### Added
