@@ -4400,6 +4400,7 @@ class AtomicGLViewport(QOpenGLWidget):
         super().resizeEvent(event)
         self._axes_hit_rect = None
         self._scale_bar_hit_rect = None
+        self._last_hud_bounds_sig = None
         self._overlay.setGeometry(self.rect())
         if self._use_software_fallback():
             self._refresh_fallback_pixmap()

@@ -3178,8 +3178,9 @@ class UiBuildersMixin:
                 sh = pill.sizeHint()
                 min_sh = pill.minimumSizeHint()
                 min_pw = 72 if pill is getattr(self, "camera_quick_bar", None) else 120
-                pw = min(max(min_pw, sh.width(), min_sh.width()), max(min_pw, vw - 24))
-                ph = max(sh.height(), min_sh.height())
+                eff_min_w = max(min_pw, min_sh.width(), pill.minimumWidth())
+                pw = max(eff_min_w, min(sh.width(), max(min_pw, vw - 24)))
+                ph = max(sh.height(), min_sh.height(), pill.minimumHeight())
                 custom_pos = (
                     getattr(self, "_favorites_bar_pos", None)
                     if pill is getattr(self, "camera_quick_bar", None)
@@ -3190,7 +3191,7 @@ class UiBuildersMixin:
                     px = max(12, min(max(12, vw - pw - 12), int(round(u * max(1, vw - pw)))))
                     py = max(12, min(max(12, vh - ph - 12), int(round(v * max(1, vh - ph)))))
                 else:
-                    px = max(16, (vw - pw) // 2)
+                    px = max(12, (vw - pw) // 2)
                     py = max(16, vh - ph - margin_bottom)
                     pill_rect = QRectF(px, py, pw, ph)
                     hits_sb = sb_rect is not None and pill_rect.adjusted(-pad_gap, -4, pad_gap, 4).intersects(sb_rect)
