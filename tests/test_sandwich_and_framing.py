@@ -433,7 +433,11 @@ class ComposeTest(_TempDirCase):
             seen.append(kwargs["target"])
             raise RuntimeError("stop before Blender")
 
-        with mock.patch.object(composer, "_render_locked_panel_cycles", fake_cycles), self.assertRaises(RuntimeError):
+        with (
+            mock.patch.object(composer, "_open_compose_cycles_worker", return_value=(mock.MagicMock(), "blender")),
+            mock.patch.object(composer, "_render_locked_panel_cycles", fake_cycles),
+            self.assertRaisesRegex(RuntimeError, "stop before Blender"),
+        ):
             composer.compose_multipanel_figure(
                 self.files, self.dir / "cy.png", n_panels=2, panel_size=(200, 200), view_preset="b",
                 type_map=TYPE_MAP, lammps_style="atomic", align_z="min", engine="cycles",
