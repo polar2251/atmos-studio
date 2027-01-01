@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 import threading
+from pathlib import Path
 
 def _raise_win32_stdio_limit(target: int = 2048) -> None:
     if sys.platform != "win32":
@@ -59,6 +60,16 @@ def _warmup_gl_static_context(fmt: object) -> None:
         _GL_WARMED = True
 
 
+def _resolve_window_icon_path() -> Path:
+    """Return the preferred desktop window icon path (512px PNG on macOS, multi-size ICO elsewhere)."""
+    from atmos_studio.cli import ensure_app_icon, package_dir
+
+    logo_png = package_dir() / "assets" / "logo.png"
+    if sys.platform == "darwin" and logo_png.is_file():
+        return logo_png
+    return ensure_app_icon()
+
+
 def launch_qt_gui(
     initial_input: str | None = None,
     initial_style: str | None = None,
@@ -74,7 +85,6 @@ def launch_qt_gui(
     from PySide6.QtGui import QIcon, QSurfaceFormat
     from PySide6.QtWidgets import QApplication
 
-    from atmos_studio.cli import ensure_app_icon
     from atmos_studio.qt_gui.theme import apply_studio_theme
 
     fmt = QSurfaceFormat()
@@ -105,9 +115,9 @@ def launch_qt_gui(
     apply_studio_theme(app)
 
     try:
-        ico_path = ensure_app_icon()
-        if ico_path.is_file():
-            app.setWindowIcon(QIcon(str(ico_path)))
+        icon_file = _resolve_window_icon_path()
+        if icon_file.is_file():
+            app.setWindowIcon(QIcon(str(icon_file)))
     except (OSError, RuntimeError, ValueError):
         pass
 
