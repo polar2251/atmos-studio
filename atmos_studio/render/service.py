@@ -292,7 +292,9 @@ def render_resolved_cold_cli(
         if save_blend is not None:
             blender_args.extend(["--save-blend", str(save_blend.expanduser().resolve())])
         if resolved.crop_z_str is not None:
-            blender_args.extend(["--crop-z", resolved.crop_z_str])
+            # A negative margin must be glued to the flag or argparse reads it as another option.
+            crop_s = resolved.crop_z_str
+            blender_args.extend([f"--crop-z={crop_s}"] if crop_s.startswith("-") else ["--crop-z", crop_s])
         blender_args.extend(["--resolution", str(resolved.resolution[0]), str(resolved.resolution[1])])
         blender_args.extend(["--samples", str(resolved.samples)])
         if resolved.bonds is not None:

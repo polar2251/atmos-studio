@@ -566,11 +566,12 @@ def collect_legend_entries(vp: ViewportScene, max_items: int = 10) -> list[tuple
         has_multi_color_element or (len(unique_sites) <= 10 and len(unique_sites) < len(visible_indices))
     )
 
+    named = getattr(vp, "legend_labels", None) or []
     entries: dict[str, tuple[str, int]] = {}
     for i in visible_indices:
         sym = str(vp.symbols[i])
         sl = str(sl_list[i] or "").strip() if (use_sites and i < len(sl_list)) else ""
-        lbl = sl or sym
+        lbl = (named[i] if i < len(named) else "") or sl or sym
         col = str(colors[i]) if i < len(colors) else "#94A3B8"
         if lbl not in entries:
             entries[lbl] = (col, 1)
@@ -1917,6 +1918,8 @@ def render_viewport_scene_image(
                         ib = int(bj_k[k])
                         aa = float(self.atom_alphas[ia]) if has_alphas else 1.0
                         ab = float(self.atom_alphas[ib]) if has_alphas else 1.0
+                        if min(aa, ab) <= 0.01:  # as in Cycles, a hidden atom takes its whole bond with it
+                            continue
                         r_b = float(rads[k])
                         ca, cb = cols_a[k], cols_b[k]
                         if ca == cb and abs(aa - ab) < 1e-6:

@@ -7,6 +7,7 @@ import copy
 import itertools
 import json
 import math
+import warnings
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -157,6 +158,8 @@ _NEUTRAL_NON_VECTOR_TOP_KEYS: frozenset[str] = frozenset({
     "named_selections",
     "color_by",
     "color_by_colors",
+    "legend_labels",
+    "sliced_atoms",
 })
 
 
@@ -1016,6 +1019,14 @@ def _read_lammps_data_origin(input_path: Path) -> list[float] | None:
     return [xlo_eff, ylo_eff, zlo_eff]
 
 
+def _dump_has_elements(path: Path) -> bool:
+    with path.open(encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if line.startswith("ITEM: ATOMS"):
+                return "element" in line.split()
+    return False
+
+
 def read_structure(
     input_path: Path,
     fmt: str | None = None,
@@ -1070,10 +1081,17 @@ def read_structure(
             if orig is not None:
                 item.info["_atmos_origin"] = list(orig)
     if z_map and inferred_fmt != "lammps-data":
-        # Allow remapping symbols even on generic formats if explicitly requested
-        for item in (atoms if isinstance(atoms, list) else [atoms]):
-            nums = item.get_atomic_numbers()
-            item.set_atomic_numbers([z_map.get(int(z), int(z)) for z in nums])
+        from ase.io.formats import filetype
+
+        # Dumps without an element column store the LAMMPS type as the atomic number. Anything else already holds
+        # real elements, where a map such as 8:H would turn every oxygen (Z = 8) into hydrogen.
+        real_fmt = inferred_fmt or filetype(str(input_path))
+        if real_fmt.startswith("lammps") and not (real_fmt == "lammps-dump-text" and _dump_has_elements(input_path)):
+            for item in (atoms if isinstance(atoms, list) else [atoms]):
+                nums = item.get_atomic_numbers()
+                item.set_atomic_numbers([z_map.get(int(z), int(z)) for z in nums])
+        else:
+            warnings.warn(f"Ignoring the LAMMPS type map: {input_path.name} already names its elements", UserWarning, stacklevel=2)
     return atoms
 
 

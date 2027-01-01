@@ -2599,16 +2599,13 @@ class SceneControllerMixin:
         if self._crop_z_mode == "auto":
             return (2.0, 4.0)
         if self._crop_z_mode == "custom":
+            from atmos_studio.core.framing import explicit_crop_margins, parse_crop_z
+
+            positions = self._vp_scene.positions if self._vp_scene is not None else ()
             try:
-                parts = [float(x.strip()) for x in self._crop_z_custom.split(",") if x.strip()]
+                return explicit_crop_margins(parse_crop_z(self._crop_z_custom), positions)
             except ValueError:
                 return None
-            if not all(math.isfinite(v) for v in parts):
-                return None
-            if len(parts) == 1:
-                return (parts[0], parts[0])
-            if len(parts) == 2:
-                return (parts[0], parts[1])
         return None
 
     def _apply_view_to_viewport(self, vp: ViewportScene) -> None:

@@ -7,7 +7,6 @@ import base64
 import glob
 import hashlib
 import json
-import math
 import os
 import platform
 import plistlib
@@ -180,31 +179,14 @@ def _verify_rendered_output(
     verify_rendered_output(out_path, pre_fresh, context)
 
 
-def _parse_crop_z_opt(val: str | tuple[float, float] | list[float] | None) -> tuple[float, float] | None:
-    if val is None:
-        return None
-    if isinstance(val, (tuple, list)):
-        if len(val) != 2:
-            raise ValueError(f"Invalid --crop-z value: {val!r}")
-        pair = (float(val[0]), float(val[1]))
-        if not (math.isfinite(pair[0]) and math.isfinite(pair[1])):
-            raise ValueError(f"Non-finite --crop-z value: {val!r}")
-        return pair
-    s = str(val).strip().lower()
-    if not s or s == "none":
-        return None
-    if s == "auto":
-        return (2.0, 4.0)
-    parts = [float(x.strip()) for x in s.split(",")]
-    if len(parts) == 1:
-        pair = (parts[0], parts[0])
-    elif len(parts) == 2:
-        pair = (parts[0], parts[1])
-    else:
-        raise ValueError(f"Invalid --crop-z value: {val!r}")
-    if not (math.isfinite(pair[0]) and math.isfinite(pair[1])):
-        raise ValueError(f"Non-finite --crop-z value: {val!r}")
-    return pair
+def _parse_crop_z_opt(
+    val: str | tuple[float, float] | list[float] | None, positions: Any = ()
+) -> tuple[float, float] | None:
+    """Resolve a ``--crop-z`` value to ``(bottom, top)`` margins; ``ZMIN:ZMAX`` windows need ``positions``."""
+    from atmos_studio.core.framing import AUTO_CROP_MARGINS, explicit_crop_margins, parse_crop_z
+
+    spec = parse_crop_z(val)
+    return AUTO_CROP_MARGINS if spec.mode == "auto" else explicit_crop_margins(spec, positions)
 
 
 CLI_RESOLUTION_PRESETS: dict[str, tuple[int, int, int]] = {
@@ -345,7 +327,7 @@ def _postprocess_rendered_png(
         from atmos_studio.core.schema import validate_view_dict
 
         view_val = validate_view_dict(json.loads(vp_path.read_text(encoding="utf-8")))
-    crop_z = _parse_crop_z_opt(getattr(args, "crop_z", None))
+    crop_z = _parse_crop_z_opt(getattr(args, "crop_z", None), payload.get("positions", []))
     raw_res = getattr(args, "resolution", None)
     res_t = (
         (int(raw_res[0]), int(raw_res[1]))
@@ -436,6 +418,16 @@ def _render_project(args: argparse.Namespace) -> int:
 
 
 def cmd_render(args: argparse.Namespace) -> int:
+    from atmos_studio.core.atom_display import AtomDisplayError
+
+    try:
+        return _render(args)
+    except AtomDisplayError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
+def _render(args: argparse.Namespace) -> int:
     from atmos_studio.core.project import is_project_path
     from atmos_studio.render.request import RenderRequest
     from atmos_studio.render.resolve import resolve_scene
@@ -602,6 +594,16 @@ def cmd_inspect(args: argparse.Namespace) -> int:
 
 def cmd_look(args: argparse.Namespace) -> int:
     """Headless semantic visual inspection with 2x2 physics-annotated contact sheet."""
+    from atmos_studio.core.atom_display import AtomDisplayError
+
+    try:
+        return _look(args)
+    except AtomDisplayError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
+def _look(args: argparse.Namespace) -> int:
     from atmos_studio.core.look import run_look
 
     focus_list: list[int] | None = None
@@ -624,7 +626,18 @@ def cmd_look(args: argparse.Namespace) -> int:
                 print(f"ERROR: invalid --focus atom index {tok_s!r} (expected integer or lo-hi range)", file=sys.stderr)
                 return 2
 
+    from atmos_studio.core.atom_display import AtomDisplay, atom_display_kwargs
+    from atmos_studio.core.framing import parse_crop_z
+
+    try:
+        display = AtomDisplay(**atom_display_kwargs(vars(args), slice_default="auto"))
+        parse_crop_z(getattr(args, "crop_z", None))
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
     common = {
+        "display": display,
         "auto_style": not bool(getattr(args, "no_auto", False)),
         "check": not bool(getattr(args, "no_check", False)),
         "layout": str(getattr(args, "layout", "2x2")),
@@ -635,6 +648,8 @@ def cmd_look(args: argparse.Namespace) -> int:
         "style_path": getattr(args, "style", None),
         "save_style": getattr(args, "save_style", None),
         "save_view": getattr(args, "save_view", None),
+        "crop_z": str(getattr(args, "crop_z", None) or "auto"),
+        "side_axis": str(getattr(args, "side_axis", None) or "auto"),
     }
     from atmos_studio.core.project import ProjectError, is_project_path, look_project
 
@@ -681,6 +696,9 @@ def _print_look_result(res: dict[str, Any], *, as_json: bool) -> int:
             print(f"  [{it['severity'].upper()}] {it['code']}: {it['fix_hint']}")
         for warn in res.get("warnings", []):
             print(f"  [WARNING] {warn}")
+        types = ((res.get("display") or {}).get("color_by") or {}).get("types")
+        if types:
+            print("  types: " + ", ".join(f"{t}={v['element']} {v['color']}" for t, v in types.items()))
         print(f"  next: {res['recommended_render_cmd']}")
     return 0
 
@@ -1874,10 +1892,20 @@ def cmd_compose(args: argparse.Namespace) -> int:
     """Compose a locked-camera multi-panel (or top+side) journal figure PNG/PDF headlessly."""
     from atmos_studio.core.composer import compose_multipanel_figure, compose_top_side_figure
 
-    src_path = Path(args.source).expanduser().resolve()
-    if not src_path.exists():
-        print(f"ERROR: Source not found: {src_path}", file=sys.stderr)
-        return 2
+    raw_sources = args.source if isinstance(args.source, (list, tuple)) else [args.source]
+    sources = [Path(s).expanduser().resolve() for s in raw_sources]
+    for src in sources:
+        if not src.exists():
+            print(f"ERROR: Source not found: {src}", file=sys.stderr)
+            return 2
+        if len(sources) > 1 and not src.is_file():
+            print(f"ERROR: Pass either one folder or several files, not a folder among files: {src}", file=sys.stderr)
+            return 2
+    src_path = sources[0]
+    source_arg: Path | list[Path] = src_path if len(sources) == 1 else sources
+    load_opts = {"type_map": getattr(args, "type_map", None), "lammps_style": getattr(args, "lammps_style", None)}
+    crop_z = str(getattr(args, "crop_z", None) or "auto")
+    align_z = str(getattr(args, "align_z", None) or "none")
     out_raw = getattr(args, "out", None)
     if out_raw is not None:
         out_path = Path(out_raw).expanduser().resolve()
@@ -1897,6 +1925,8 @@ def cmd_compose(args: argparse.Namespace) -> int:
             print(f"ERROR: Could not resolve style {style_arg!r}: {exc}", file=sys.stderr)
             return 2
 
+    from atmos_studio.core.atom_display import AtomDisplay, atom_display_kwargs
+
     engine = str(getattr(args, "engine", "fast") or "fast").strip().lower()
     raw_samples = getattr(args, "samples", None)
     default_samples = int((style_dict.get("render") or {}).get("samples", 32)) if isinstance(style_dict, dict) else 32
@@ -1905,10 +1935,13 @@ def cmd_compose(args: argparse.Namespace) -> int:
     try:
         if samples < 1 or samples > 512:
             raise ValueError(f"--samples must be in [1, 512], got {samples}.")
+        display = AtomDisplay(**atom_display_kwargs(vars(args)))
         if getattr(args, "top_side", False):
             from atmos_studio.core.composer import collect_panel_candidates
 
-            scanned = collect_panel_candidates(src_path, filter_ok=False)
+            if len(sources) > 1 or align_z != "none":
+                raise ValueError("--top-side takes a single source and no --align-z.")
+            scanned = collect_panel_candidates(src_path, filter_ok=False, **load_opts)
             if not scanned["accepted"]:
                 raise ValueError(f"Could not load structure for top+side composition: {src_path}")
             res = compose_top_side_figure(
@@ -1919,15 +1952,17 @@ def cmd_compose(args: argparse.Namespace) -> int:
                 title=str(getattr(args, "title", "") or "") or None,
                 engine=engine,
                 samples=samples,
+                crop_z=crop_z,
+                display=display,
             )
         else:
-            raw_panels = getattr(args, "panels", 4)
-            n_panels = int(raw_panels) if raw_panels is not None else 4
+            raw_panels = getattr(args, "panels", None)
+            n_panels = int(raw_panels) if raw_panels is not None else (len(sources) if len(sources) > 1 else 4)
             if n_panels < 1 or n_panels > 12:
                 raise ValueError(f"--panels must be in [1, 12], got {n_panels}.")
             grid_arg = str(getattr(args, "grid", "auto") or "auto").strip().lower()
             res = compose_multipanel_figure(
-                src_path,
+                source_arg,
                 out_path=out_path,
                 n_panels=n_panels,
                 grid=None if grid_arg == "auto" else grid_arg,
@@ -1938,6 +1973,10 @@ def cmd_compose(args: argparse.Namespace) -> int:
                 title=str(getattr(args, "title", "") or "") or None,
                 engine=engine,
                 samples=samples,
+                crop_z=crop_z,
+                align_z=align_z,
+                display=display,
+                **load_opts,
             )
     except Exception as exc:  # noqa: BLE001  # CLI top-level error boundary
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -1947,10 +1986,14 @@ def cmd_compose(args: argparse.Namespace) -> int:
         print(json.dumps(res, separators=(",", ":")))
     else:
         n_kept = int(res.get("panel_count", len(res.get("panels", []))))
-        n_skip = len(res.get("skipped", []))
+        skipped = res.get("skipped", [])
         print(f"Composed {n_kept}-panel figure ({res.get('grid')}) -> {res['out_path']}")
-        if n_skip:
-            print(f"Filtered {n_skip} clashing/broken frame(s).")
+        if skipped:
+            print(f"Filtered {len(skipped)} clashing/broken frame(s):")
+            for sk in skipped[:8]:
+                print(f"  {sk['label']}: {sk['reason']}")
+            if len(skipped) > 8:
+                print(f"  ... and {len(skipped) - 8} more")
     return 0
 
 
@@ -2221,6 +2264,29 @@ def gui_main(argv: list[str] | None = None) -> int:
     )
 
 
+_CROP_Z_HELP = (
+    "auto, none, BOT,TOP margins around the atoms, or a ZMIN:ZMAX window, in Angstrom "
+    "(write --crop-z=-1,2 when the value starts with a minus sign)"
+)
+
+
+def _add_atom_display_args(parser: argparse.ArgumentParser, *, slice_help: str) -> None:
+    parser.add_argument("--hide-h", action="store_true", help="Hide hydrogens bonded to carbon; -OH and water stay visible")
+    parser.add_argument("--h-scale", type=float, default=None, metavar="F", help="Multiply hydrogen radii (0.15-3)")
+    parser.add_argument(
+        "--color-by",
+        choices=("element", "lammps_type", "mol_id"),  # atom_display.COLOR_BY_MODES, without loading numpy for --help
+        default=None,
+        help="Color by LAMMPS atom type, or by molecule (a metal-containing substrate keeps its element colors)",
+    )
+    parser.add_argument(
+        "--united-atom",
+        action="store_true",
+        help="Draw CHx groups as single larger beads, colored by LAMMPS type or else by molecule",
+    )
+    parser.add_argument("--slice-z", default=None, metavar="auto|none|ZMIN:ZMAX", help=slice_help)
+
+
 def build_parser() -> argparse.ArgumentParser:
     from atmos_studio import __version__
 
@@ -2249,7 +2315,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--save-blend", type=Path, default=None, help="Save Blender .blend scene")
     p_ren.add_argument("--replicate", nargs=3, type=float, default=[1.0, 1.0, 1.0], metavar=("NX", "NY", "NZ"), help="Supercell repeat along a, b, c (supports decimals, e.g. 1.5 1.5 1)")
     p_ren.add_argument("--boundary", nargs=6, type=float, default=None, metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"), help="Fractional periodic boundary limits along a, b, c")
-    p_ren.add_argument("--crop-z", default=None, help="auto or bot,top margin in Angstrom")
+    _add_atom_display_args(
+        p_ren, slice_help="Hide atoms outside ZMIN:ZMAX (Angstrom); auto hides the top slab of a sandwich (default: none)"
+    )
+    p_ren.add_argument("--crop-z", default=None, help=f"Camera crop along z: {_CROP_Z_HELP}")
     p_ren.add_argument(
         "--resolution",
         nargs="+",
@@ -2281,7 +2350,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--type-map", default=None, help="LAMMPS type map, e.g. '1:Al,2:C,3:H'")
     p_ren.add_argument("--lammps-style", default=None, help="LAMMPS atom_style override")
     p_ren.add_argument("--no-wrap", action="store_true", help="Disable periodic wrapping (keep raw file coordinates)")
-    p_ren.add_argument("--unwrap", action="store_true", help="Unwrap PBC-split molecules, non-percolating slabs, and trajectories")
+    p_ren.add_argument("--unwrap", "--unwrap-molecules", action="store_true", help="Unwrap PBC-split molecules, non-percolating slabs, and trajectories")
     p_ren.add_argument("--index", default="-1", help="ASE frame index (default: -1)")
     p_ren.add_argument("--blender", default=None, help="Path to blender executable")
     p_ren.add_argument(
@@ -2610,7 +2679,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_insp.add_argument("--replicate", nargs=3, type=float, default=[1.0, 1.0, 1.0], metavar=("NX", "NY", "NZ"))
     p_insp.add_argument("--boundary", nargs=6, type=float, default=None, metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"))
     p_insp.add_argument("--no-wrap", action="store_true")
-    p_insp.add_argument("--unwrap", action="store_true")
+    p_insp.add_argument("--unwrap", "--unwrap-molecules", action="store_true")
     p_insp.add_argument("--index", default="-1")
     p_insp.add_argument("--check", action="store_true", help="Include deterministic PBC physics diagnostics")
     p_insp.add_argument("--json", action="store_true", help="Output structured JSON metadata")
@@ -2629,6 +2698,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_look.add_argument("--layout", choices=["2x2", "single"], default="2x2", help="Contact sheet layout (default: 2x2)")
     p_look.add_argument("--size", type=int, default=768, help="Output image width/height in pixels (256..2048, default: 768)")
     p_look.add_argument("--view", default="iso", help="View preset when --layout single (default: iso)")
+    p_look.add_argument(
+        "--crop-z",
+        default="auto",
+        help=f"Camera crop for Side/Iso/single views: {_CROP_Z_HELP}; auto crops only when vacuum exceeds 40%% of c",
+    )
+    _add_atom_display_args(
+        p_look,
+        slice_help="Hide atoms outside ZMIN:ZMAX in every panel; auto (default) hides a sandwich's top slab in the Top panel",
+    )
+    p_look.add_argument(
+        "--side-axis",
+        choices=["auto", "a", "b"],
+        default="auto",
+        help="Viewing axis of the Side panel (default: auto, the wider cross-section for slabs)",
+    )
     p_look.add_argument("--focus", default=None, help="Comma-separated atom indices or ranges for Focus Zoom (e.g. 14,64 or 64-65)")
     p_look.add_argument(
         "--dimers",
@@ -2646,7 +2730,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_look.add_argument("--replicate", nargs=3, type=float, default=[1.0, 1.0, 1.0], metavar=("NX", "NY", "NZ"))
     p_look.add_argument("--boundary", nargs=6, type=float, default=None, metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"))
     p_look.add_argument("--no-wrap", action="store_true")
-    p_look.add_argument("--unwrap", action="store_true")
+    p_look.add_argument("--unwrap", "--unwrap-molecules", action="store_true")
     p_look.add_argument("--index", default="-1")
     p_look.add_argument("--sync-gui", action="store_true", help="Notify an open ATMOS desktop window to reload this view")
     p_look.add_argument("--json", action="store_true", help="Emit compact single-line JSON summary")
@@ -2661,7 +2745,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_conv.add_argument("--replicate", nargs=3, type=float, default=[1.0, 1.0, 1.0], metavar=("NX", "NY", "NZ"))
     p_conv.add_argument("--boundary", nargs=6, type=float, default=None, metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"))
     p_conv.add_argument("--no-wrap", action="store_true")
-    p_conv.add_argument("--unwrap", action="store_true")
+    p_conv.add_argument("--unwrap", "--unwrap-molecules", action="store_true")
     p_conv.add_argument("--index", default="-1")
     p_conv.set_defaults(func=cmd_convert)
 
@@ -2723,14 +2807,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_mcp.set_defaults(func=cmd_mcp)
 
     p_compose = sub.add_parser("compose", help="Compose a locked-camera multi-panel (or top+side) journal figure PNG/PDF")
-    p_compose.add_argument("source", type=Path, help="Folder of structures, multi-frame trajectory, or single structure file")
+    p_compose.add_argument(
+        "source",
+        type=Path,
+        nargs="+",
+        help="Folder of structures, multi-frame trajectory, single structure file, or several files (one panel each)",
+    )
     p_compose.add_argument("-o", "--out", type=Path, default=None, help="Output .png or .pdf path")
-    p_compose.add_argument("--panels", type=int, default=4, help="Number of key panels to select (default: 4)")
+    p_compose.add_argument(
+        "--panels", type=int, default=None, help="Number of key panels to select (default: 4, or one per file given)"
+    )
     p_compose.add_argument("--grid", default="auto", help="Panel layout grid e.g. 'auto', '2x2', '1x4', '1x2' (default: auto)")
     p_compose.add_argument("--style", type=str, default=None, help="Optional style preset, finish name, or .style.json path")
     p_compose.add_argument("--engine", choices=["fast", "cycles"], default="fast", help="Panel render engine: fast (Pillow) or cycles (Blender)")
     p_compose.add_argument("--samples", type=int, default=None, help="Cycles samples per panel when --engine cycles is used")
     p_compose.add_argument("--view", default="iso", help="Locked camera preset e.g. iso, a, b, c, side-oblique (default: iso)")
+    p_compose.add_argument("--type-map", default=None, help="LAMMPS type map for every panel, e.g. '1:Al,2:C,3:H'")
+    p_compose.add_argument("--lammps-style", default=None, help="LAMMPS atom_style override for every panel")
+    p_compose.add_argument("--crop-z", default="auto", help=f"Camera crop along z: {_CROP_Z_HELP} (default: auto for slabs)")
+    _add_atom_display_args(
+        p_compose, slice_help="Hide atoms outside ZMIN:ZMAX (Angstrom); auto hides the top slab of a sandwich (default: none)"
+    )
+    p_compose.add_argument(
+        "--align-z",
+        choices=["none", "min", "center", "substrate"],
+        default="none",
+        help="Put the lowest atom, mid-height or substrate top on one line across panels (default: none, centered)",
+    )
+    p_compose.add_argument(
+        "--align-bottom", dest="align_z", action="store_const", const="min", help="Same as --align-z min"
+    )
     p_compose.add_argument("--dark", action="store_true", help="Use dark studio backdrop instead of publication white")
     p_compose.add_argument("--no-filter", action="store_true", help="Include structures even if PBC diagnostics detect clashes")
     p_compose.add_argument("--top-side", action="store_true", help="Compose a synchronized 2-panel (a) Top + (b) Side figure")

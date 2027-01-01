@@ -41,6 +41,7 @@ from typing import Any, BinaryIO
 import uuid
 
 from atmos_studio import __version__ as ATMOS_VERSION
+from atmos_studio.core.atom_display import AtomDisplay, atom_display_kwargs
 from atmos_studio.core.composer import compose_multipanel_figure, compose_top_side_figure
 from atmos_studio.core.diagnostics import diagnose_structure
 from atmos_studio.core.look import run_look, write_live_sync_trigger
@@ -80,6 +81,15 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "dimers": {"type": "string", "description": "Homonuclear dimer spec ELEMENT[:CUTOFF[:auto|1|2|3]] (e.g. 'O:1.65:auto')."},
                 "save_style": {"type": "string", "description": "Write resolved v1.0 .style.json to this path."},
                 "save_view": {"type": "string", "description": "Write resolved v1.0 .view.json to this path."},
+                "type_map": {"type": "string", "description": "LAMMPS type map, e.g. '1:Al,2:O,3:H'."},
+                "lammps_style": {"type": "string", "description": "LAMMPS atom_style, e.g. 'atomic'."},
+                "crop_z": {"type": "string", "default": "auto", "description": "Camera crop along z: auto, none, 'BOT,TOP' margins or 'ZMIN:ZMAX' window (A)."},
+                "hide_h": {"type": "boolean", "description": "Hide C-bonded H (keeps -OH)."},
+                "h_scale": {"type": "number", "description": "H radius factor."},
+                "color_by": {"type": "string", "enum": ["element", "lammps_type", "mol_id"]},
+                "united_atom": {"type": "boolean", "description": "Draw CHx as beads."},
+                "slice_z": {"type": "string", "description": "Keep atoms in 'ZMIN:ZMAX' (A); auto hides a sandwich's top slab (default, Top panel only)."},
+                "side_axis": {"type": "string", "enum": ["auto", "a", "b"], "default": "auto"},
                 "sync_gui": {"type": "boolean", "default": False, "description": "Notify an already-open GUI window via live_sync.json (never auto-launches GUI)."},
             },
             "required": ["path"],
@@ -99,6 +109,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "replicate": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Supercell repeat [nx, ny, nz]."},
                 "boundary": {"type": "array", "items": {"type": "number"}, "minItems": 6, "maxItems": 6, "description": "Fractional crop [xmin, xmax, ymin, ymax, zmin, zmax]."},
                 "index": {"type": "integer", "default": -1, "description": "Trajectory frame index (-1 for last frame)."},
+                "type_map": {"type": "string", "description": "LAMMPS type map, e.g. '1:Al,2:O,3:H'."},
+                "lammps_style": {"type": "string", "description": "LAMMPS atom_style, e.g. 'atomic'."},
                 "include_selection": {"type": "boolean", "default": False, "description": "Read active GUI @sel atom selection from bridge.v2 if matching."},
                 "include_semantics": {"type": "boolean", "default": False, "description": "Include coordination-number, surface-site, and defect semantics."},
                 "include_profile": {"type": "boolean", "default": False, "description": "Include user Research Profile and preferred gui_mode."},
@@ -144,9 +156,21 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "source": {"type": "string", "description": "Structure file, trajectory, directory, or glob pattern."},
+                "source": {
+                    "description": "Structure file, trajectory or directory, or an array of files (one panel each).",
+                    "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}],
+                },
                 "out": {"type": "string", "description": "Output PNG or PDF figure path."},
-                "n_panels": {"type": "integer", "default": 4, "minimum": 1, "maximum": 12},
+                "n_panels": {"type": "integer", "minimum": 1, "maximum": 12, "description": "Default 4, or one per file in a source array."},
+                "type_map": {"type": "string", "description": "LAMMPS type map, e.g. '1:Al,2:O,3:H'."},
+                "lammps_style": {"type": "string", "description": "LAMMPS atom_style, e.g. 'atomic'."},
+                "crop_z": {"type": "string", "default": "auto", "description": "Camera crop along z: auto, none, 'BOT,TOP' margins or 'ZMIN:ZMAX' window (A)."},
+                "hide_h": {"type": "boolean", "description": "Hide C-bonded H (keeps -OH)."},
+                "h_scale": {"type": "number", "description": "H radius factor."},
+                "color_by": {"type": "string", "enum": ["element", "lammps_type", "mol_id"]},
+                "united_atom": {"type": "boolean", "description": "Draw CHx as beads."},
+                "slice_z": {"type": "string", "description": "Keep atoms in 'ZMIN:ZMAX' (A); auto hides a sandwich's top slab."},
+                "align_z": {"type": "string", "enum": ["none", "min", "center", "substrate"], "default": "none", "description": "Feature placed on one horizontal line across panels."},
                 "grid": {"type": "string", "default": "auto", "description": "Panel grid (e.g. 'auto', '2x2', '1x4', '1x2')."},
                 "view": {"type": "string", "default": "iso"},
                 "style": {"type": "string", "description": "Style preset name or .style.json path."},
@@ -181,7 +205,14 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "bonds": {"type": "string", "enum": ["table", "auto", "none"]},
                 "polyhedra": {"type": "string", "enum": ["style", "auto", "none"]},
                 "dimers": {"type": "string", "description": "Dimer highlight spec ELEMENT[:CUTOFF[:auto|1|2|3]] (e.g. 'O:1.65:auto')."},
-                "crop_z": {"type": "string", "description": "Z-axis crop ('auto' or 'zmin,zmax' in Angstrom)."},
+                "crop_z": {"type": "string", "description": "Camera crop along z: auto, none, 'BOT,TOP' margins or 'ZMIN:ZMAX' window (A)."},
+                "type_map": {"type": "string", "description": "LAMMPS type map, e.g. '1:Al,2:O,3:H'."},
+                "lammps_style": {"type": "string", "description": "LAMMPS atom_style, e.g. 'atomic'."},
+                "hide_h": {"type": "boolean", "description": "Hide C-bonded H (keeps -OH)."},
+                "h_scale": {"type": "number", "description": "H radius factor."},
+                "color_by": {"type": "string", "enum": ["element", "lammps_type", "mol_id"]},
+                "united_atom": {"type": "boolean", "description": "Draw CHx as beads."},
+                "slice_z": {"type": "string", "description": "Keep atoms in 'ZMIN:ZMAX' (A); auto hides a sandwich's top slab."},
                 "no_cell": {"type": "boolean", "description": "Hide unit-cell wireframe box."},
                 "legend": {"type": "boolean", "description": "Draw element legend overlay."},
                 "zoom": {"type": "number", "description": "Camera zoom multiplier (>1 zooms in)."},
@@ -315,6 +346,17 @@ def _resolve_existing_file(raw: Any, field: str = "path") -> Path:
     return p
 
 
+def _lammps_options(args: dict[str, Any], *, is_project: bool = False) -> dict[str, str | None]:
+    """``type_map`` / ``lammps_style`` loader options; a project already fixes them in its source."""
+    opts = {
+        key: _reject_flag_token(str(args[key]), key) if str(args.get(key) or "").strip() else None
+        for key in ("type_map", "lammps_style")
+    }
+    if is_project and any(opts.values()):
+        raise ValueError("'type_map' and 'lammps_style' cannot be combined with a project; they are fixed by its source.")
+    return opts
+
+
 def _tool_atmos_look(args: dict[str, Any]) -> list[dict[str, Any]]:
     from atmos_studio.core.project import is_project_path, look_project, project_stem
 
@@ -350,11 +392,15 @@ def _tool_atmos_look(args: dict[str, Any]) -> list[dict[str, Any]]:
             "dimers": dimers_arg,
             "save_style": Path(str(args["save_style"])) if args.get("save_style") else None,
             "save_view": Path(str(args["save_view"])) if args.get("save_view") else None,
+            "crop_z": str(args.get("crop_z") or "auto"),
+            "side_axis": str(args.get("side_axis") or "auto"),
+            "display": AtomDisplay(**atom_display_kwargs(args, slice_default="auto")),
         }
+        lammps_opts = _lammps_options(args, is_project=is_project)
         if is_project:
             res = look_project(in_path, out_png=out_png, **look_kwargs)
         else:
-            res = run_look(in_path, out_png=out_png, sync_gui=bool(args.get("sync_gui", False)), **look_kwargs)
+            res = run_look(in_path, out_png=out_png, sync_gui=bool(args.get("sync_gui", False)), **lammps_opts, **look_kwargs)
         png_bytes = Path(res["image"]).read_bytes()
         b64 = base64.b64encode(png_bytes).decode("ascii")
         if tmp_dir_obj is not None:
@@ -485,6 +531,7 @@ def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
     )
     index = int(args.get("index", -1))
     expanded = not all(abs(x - 1.0) <= 1e-9 for x in replicate) or boundary is not None
+    lammps_opts = _lammps_options(args, is_project=is_project_path(in_path))
 
     project_info: dict[str, Any] | None = None
     if is_project_path(in_path):
@@ -510,7 +557,9 @@ def _tool_atmos_inspect(args: dict[str, Any]) -> list[dict[str, Any]]:
             raise ValueError(f"Unsupported JSON root in {in_path}: {type(loaded).__name__}")
     else:
         with tempfile.TemporaryDirectory(prefix="atmos_mcp_insp_") as td:
-            payload = convert_file(in_path, Path(td) / "s.json", replicate=replicate, index=index, boundary=boundary)
+            payload = convert_file(
+                in_path, Path(td) / "s.json", replicate=replicate, index=index, boundary=boundary, **lammps_opts
+            )
     if project_info is None:
         source_path = in_path
         bridge_targets = [in_path]
@@ -1578,7 +1627,7 @@ def _tool_atmos_analyze(args: dict[str, Any]) -> list[dict[str, Any]]:
         out = {
             "ok": True,
             "kind": "geometry",
-            "geometry": summarize_structure_geometry(syms, pos, cell),
+            "geometry": summarize_structure_geometry(syms, pos, cell, pbc=payload.get("pbc") or (True, True, True)),
             "diagnostics": diagnose_structure(payload),
             "summary": f"{len(syms)} atoms",
         }
@@ -1597,12 +1646,21 @@ def _resolve_mcp_style_dict(raw_style: Any) -> dict[str, Any] | None:
 
 
 def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
-    src_raw = str(args.get("source") or "").strip()
-    if not src_raw:
+    raw_source = args.get("source")
+    src_list = [str(s).strip() for s in (raw_source if isinstance(raw_source, list) else [raw_source or ""])]
+    if not src_list or not all(src_list):
         raise ValueError("Missing required argument 'source'.")
-    src_path = Path(src_raw).expanduser().resolve()
-    if not src_path.exists():
-        raise FileNotFoundError(f"Source not found: {src_path}")
+    sources = [Path(s).expanduser().resolve() for s in src_list]
+    for src in sources:
+        if not src.exists():
+            raise FileNotFoundError(f"Source not found: {src}")
+        if len(sources) > 1 and not src.is_file():
+            raise ValueError(f"A 'source' array must list files only, got a directory: {src}")
+    src_path = sources[0]
+    lammps_opts = _lammps_options(args)
+    crop_z = str(args.get("crop_z") or "auto")
+    align_z = str(args.get("align_z") or "none")
+    display = AtomDisplay(**atom_display_kwargs(args))
     out_raw = str(args.get("out") or "").strip()
     if not out_raw:
         raise ValueError("Missing required argument 'out'.")
@@ -1620,7 +1678,9 @@ def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
     if bool(args.get("top_side", False)):
         from atmos_studio.core.composer import collect_panel_candidates
 
-        scanned = collect_panel_candidates(src_path, filter_ok=False)
+        if len(sources) > 1 or align_z != "none":
+            raise ValueError("top_side takes a single source and no align_z.")
+        scanned = collect_panel_candidates(src_path, filter_ok=False, **lammps_opts)
         if not scanned["accepted"]:
             raise ValueError(f"Could not load structure for top+side composition: {src_path}")
         res = compose_top_side_figure(
@@ -1631,14 +1691,16 @@ def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
             title=str(args.get("title") or "") or None,
             engine=engine,
             samples=samples,
+            crop_z=crop_z,
+            display=display,
         )
     else:
-        n_panels = int(args.get("n_panels", 4))
+        n_panels = int(args.get("n_panels") or (len(sources) if len(sources) > 1 else 4))
         if n_panels < 1 or n_panels > 12:
             raise ValueError("n_panels must be in [1, 12].")
         grid_arg = str(args.get("grid") or "auto").strip().lower()
         res = compose_multipanel_figure(
-            src_path,
+            src_path if len(sources) == 1 else sources,
             out_path=out_path,
             n_panels=n_panels,
             grid=None if grid_arg == "auto" else grid_arg,
@@ -1649,6 +1711,10 @@ def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
             title=str(args.get("title") or "") or None,
             engine=engine,
             samples=samples,
+            crop_z=crop_z,
+            align_z=align_z,
+            display=display,
+            **lammps_opts,
         )
     content: list[dict[str, Any]] = []
     if bool(args.get("return_image", False)) and out_path.is_file() and out_path.suffix.lower() == ".png":

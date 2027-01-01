@@ -20,7 +20,7 @@ import numpy as np
 
 from atmos_studio.core.diagnostics import classify_system
 from atmos_studio.core.dimers import detect_dimers
-from atmos_studio.core.measurements import auto_detect_adsorbate_indices
+from atmos_studio.core.adsorbates import detect_adsorbate_indices
 from atmos_studio.core.profile import summarize_learned_preferences
 from atmos_studio.core.topology import ANIONS as _ANIONS
 from atmos_studio.core.topology import BondRules, compute_neighbor_lists
@@ -311,6 +311,11 @@ def _cmp_float(val: float, op: str, rhs: float) -> bool:
     if op == "!=":
         return abs(val - rhs) > 1e-6
     return False
+
+
+def _adsorbates(neutral: dict[str, Any], syms: list[str], pos: np.ndarray) -> set[int]:
+    cell = neutral.get("cell") if neutral.get("has_cell") else None
+    return detect_adsorbate_indices(syms, pos, cell=cell, pbc=neutral.get("pbc") or (True, True, True))
 
 
 def query_atoms(
@@ -606,7 +611,7 @@ def query_atoms(
             return set(groups[g_key])
         if low in ("adsorbate", "adsorbates", "ads"):
             try:
-                return {int(i) for i in auto_detect_adsorbate_indices(syms, pos.tolist()) if 0 <= int(i) < n}
+                return _adsorbates(neutral, syms, pos)
             except (ValueError, TypeError):
                 return set()
         if low in ("defect", "defects", "undercoordinated"):
@@ -789,7 +794,7 @@ def analyze_structure_semantics(
     ads: list[int] = []
     if sys_class in ("slab_adsorbate", "slab", "oxide_crystal", "volumetric"):
         try:
-            ads = sorted(int(i) for i in auto_detect_adsorbate_indices(syms, pos.tolist()) if 0 <= int(i) < n)
+            ads = sorted(_adsorbates(neutral, syms, pos))
         except (ValueError, TypeError):
             ads = []
     ads_finding: dict[str, Any] | None = None

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import tempfile
 from typing import Any
+import warnings
 
 from atmos_studio.finishes import DEFAULT_FINISH, FINISH_KEYS, apply_finish_to_material_dict, normalize_finish_key
 from atmos_studio.render.request import RenderRequest
@@ -164,7 +165,8 @@ def _resolve_project_request(req: RenderRequest) -> tuple[RenderRequest, dict[st
 
 def resolve_scene(req: RenderRequest) -> ResolvedScene:
     """Resolve *req* once into a strictly validated :class:`ResolvedScene` IR."""
-    from atmos_studio.cli import _parse_crop_z_opt, _plane_box_for_payload
+    from atmos_studio.cli import _plane_box_for_payload
+    from atmos_studio.core.framing import AUTO_CROP_MARGINS, explicit_crop_margins, parse_crop_z
     from atmos_studio.core.project import is_project_path
     from atmos_studio.core.schema import SchemaValidationError, validate_style_dict, validate_view_dict
     from atmos_studio.elements import VIEW_PRESETS
@@ -661,6 +663,15 @@ def resolve_scene(req: RenderRequest) -> ResolvedScene:
             payload["alphas"] = cur_alphas
             payload_dirty = True
 
+    from atmos_studio.core.atom_display import apply_atom_display, drop_sliced_polyhedra
+
+    shown, display_info = apply_atom_display(payload, req.display)
+    if shown is not payload:
+        payload = shown
+        payload_dirty = True
+        if req.display is not None and req.display.slice_z == "auto" and not display_info.get("sliced_atoms"):
+            warnings.warn("--slice-z auto found no slab/molecules/slab sandwich; nothing was hidden", UserWarning, stacklevel=2)
+
     # 11. Polyhedra (preserving pre-baked in style mode, forwarding BondRules)
     poly_mode = str(req.polyhedra or "style").lower()
     poly_cfg = style_dict.get("polyhedra", {})
@@ -686,17 +697,16 @@ def resolve_scene(req: RenderRequest) -> ResolvedScene:
             bond_rules=eff_br,
         )
         payload_dirty = True
+    drop_sliced_polyhedra(payload)
 
     # 12. Dynamic crop_z
-    eff_crop_z: tuple[float, float] | None = None
-    raw_cz = str(req.crop_z or "").strip()
-    if raw_cz and raw_cz.lower() != "none":
-        if raw_cz.lower() == "auto":
-            from atmos_studio.core.composer import _auto_slab_crop_z
+    crop_spec = parse_crop_z(req.crop_z)
+    if crop_spec.mode == "auto":
+        from atmos_studio.core.composer import _auto_slab_crop_z
 
-            eff_crop_z = _auto_slab_crop_z(payload) or (2.0, 4.0)
-        else:
-            eff_crop_z = _parse_crop_z_opt(raw_cz)
+        eff_crop_z = _auto_slab_crop_z(payload) or AUTO_CROP_MARGINS
+    else:
+        eff_crop_z = explicit_crop_margins(crop_spec, payload.get("positions", []))
 
     # 13. Resolution, samples & camera/DOF overrides
     def_res = (style_dict.get("camera", {}) or {}).get("default_resolution", [1400, 1400])

@@ -10,6 +10,7 @@ Blender Cycles promotion with geometric parity (IoU >= 0.97).
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 import json
 import math
 import os
@@ -20,7 +21,17 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from atmos_studio.core.adsorbates import expand_adsorbate_indices
+from atmos_studio.core.atom_display import AtomDisplay, apply_atom_display, parse_slice_z, top_slab_indices
 from atmos_studio.core.diagnostics import classify_system, diagnose_structure
+from atmos_studio.core.framing import (
+    SIDE_AXIS_CHOICES,
+    auto_vacuum_crop,
+    choose_side_axis,
+    explicit_crop_margins,
+    parse_crop_z,
+)
+from atmos_studio.core.render_cmd import build_render_argv, dimers_to_flag, format_command
 from atmos_studio.core.schema import SCHEMA_VERSION, validate_style_dict, validate_view_dict
 
 if TYPE_CHECKING:
@@ -179,7 +190,7 @@ def _select_focus_target(
                 return atoms, f"Focus ({issue.get('code', 'Issue')})"
 
     geom = (diag or {}).get("geometry") or {}
-    ads = [int(i) for i in geom.get("adsorbate_indices", []) if 0 <= int(i) < n]
+    ads = [i for i in expand_adsorbate_indices(geom) if 0 <= i < n]
     if ads:
         return ads, "Focus (Adsorbate)"
 
@@ -361,11 +372,11 @@ def _overlay_physics_markers(
                     )
 
             # Clash-specific connector & distance readout
-            if code == "CLASH" and len(proj_pts) >= 2:
+            if code in ("CLASH", "HH_CONTACT") and len(proj_pts) >= 2:
                 _a0, x0, y0, _r0 = proj_pts[0]
                 _a1, x1, y1, _r1 = proj_pts[1]
                 val = issue.get("value")
-                d_txt = f"{val:.2f} A" if isinstance(val, (int, float)) else "CLASH"
+                d_txt = f"{val:.2f} A" if isinstance(val, (int, float)) else code
                 if issue.get("across_pbc"):
                     _draw_pill(
                         draw,
@@ -451,12 +462,35 @@ def _overlay_physics_markers(
     return Image.alpha_composite(tile.convert("RGBA"), overlay)
 
 
+def _draw_type_key(tile: Any, types: dict[str, dict[str, Any]]) -> None:
+    """Color key for LAMMPS types, e.g. a swatch followed by ``4 C``, stacked along the right edge of ``tile``."""
+    from PIL import ImageDraw
+    from atmos_studio.viewport3d import _load_overlay_font
+
+    draw = ImageDraw.Draw(tile, "RGBA")
+    row = max(12, int(round(min(tile.size) * 0.042)))
+    fit = (tile.size[1] - 48) // row  # below the panel title
+    rows = [(item["color"], f"{key} {item['element']}") for key, item in types.items()]
+    if len(rows) > fit:
+        rows = rows[: fit - 1] + [(None, f"+{len(rows) - fit + 1}")]
+    font = _load_overlay_font(max(9, int(row * 0.72)))
+    x = tile.size[0] - int(row * 3.6)
+    y = tile.size[1] - row * len(rows) - 6
+    draw.rounded_rectangle((x - 5, y - 4, tile.size[0] - 4, tile.size[1] - 4), radius=4, fill=(15, 20, 28, 215))
+    for color, label in rows:
+        if color:
+            draw.rectangle((x, y + 2, x + row - 5, y + row - 3), fill=color)
+        draw.text((x + row, y), label, fill=(236, 242, 248, 255), font=font)
+        y += row
+
+
 def _draw_status_banner(
     canvas: Any,
     diag: dict[str, Any] | None,
     formula: str,
     n_atoms: int,
     banner_h: int,
+    note: str = "",
 ) -> None:
     from PIL import ImageDraw
     from atmos_studio.viewport3d import _load_overlay_font
@@ -509,6 +543,12 @@ def _draw_status_banner(
             parts.append(seg)
         extra = f" (+{len(issues) - 3} more)" if len(issues) > 3 else ""
         summary = f"{formula} ({n_atoms}) | " + " ; ".join(parts) + extra
+    if note:
+        summary += f" | {note}"
+    avail = w - (8 + bw + 10) - 6
+    width = draw.textlength(summary, font=font)
+    if width > avail:
+        font = _load_overlay_font(max(8, int(font.size * avail / width)))
 
     tx = 8 + bw + 10
     t_bbox = draw.textbbox((0, 0), summary, font=font)
@@ -539,8 +579,17 @@ def run_look(
     no_wrap: bool = False,
     unwrap: bool = False,
     sync_gui: bool = False,
+    crop_z: str = "auto",
+    side_axis: str = "auto",
+    display: AtomDisplay | None = None,
 ) -> dict[str, Any]:
-    """Execute semantic visual inspection and return compact JSON metadata + image path."""
+    """Execute semantic visual inspection and return compact JSON metadata + image path.
+
+    ``crop_z`` (``auto | none | BOT,TOP | ZMIN:ZMAX``) tightens the Side, Iso and single-view cameras around the
+    atoms; ``auto`` does so only when c-axis vacuum exceeds 40% of the cell. ``side_axis="auto"`` looks at slabs
+    along whichever of a and b shows the wider cross-section. ``display`` defaults to ``AtomDisplay(slice_z="auto")``,
+    which hides a sandwich's top slab in the Top panel only; a ``ZMIN:ZMAX`` slice applies to every panel.
+    """
     from PIL import Image, ImageDraw
     from atmos_studio.viewport3d import ViewportScene, preset_to_quat
 
@@ -553,6 +602,10 @@ def run_look(
     layout_norm = str(layout or "2x2").strip().lower()
     if layout_norm not in ("2x2", "single"):
         raise ValueError(f"Unsupported layout {layout!r}; expected '2x2' or 'single'.")
+    crop_spec = parse_crop_z(crop_z)
+    side_req = str(side_axis or "auto").strip().lower()
+    if side_req not in SIDE_AXIS_CHOICES:
+        raise ValueError(f"Unsupported side axis {side_axis!r}; expected one of {', '.join(SIDE_AXIS_CHOICES)}.")
 
     if (
         in_path.suffix.lower() == ".json"
@@ -608,6 +661,12 @@ def run_look(
             style_dict["dimers"] = merged_d
             style_dict = validate_style_dict(style_dict)
 
+    display = display if display is not None else AtomDisplay(slice_z="auto")
+    cut_top_slab = parse_slice_z(display.slice_z) == "auto"
+    if cut_top_slab:
+        display = replace(display, slice_z="none")
+    neutral, display_info = apply_atom_display(neutral, display)
+
     # Build reusable ViewportScene once, then clone camera state per panel
     show_cell = bool(style_dict.get("cell", {}).get("enabled", True)) and bool(neutral.get("has_cell", False))
     scene = ViewportScene.from_neutral_dict(
@@ -621,14 +680,32 @@ def run_look(
     )
 
     cell_vecs = scene.cell_vecs if scene.has_cell else None
+    auto_margins, framing = auto_vacuum_crop(neutral)
+    crop = auto_margins if crop_spec.mode == "auto" else explicit_crop_margins(crop_spec, scene.positions)
+    if crop_spec.mode != "auto":
+        framing.pop("skipped", None)
+    framing["crop_z"] = [round(float(v), 3) for v in crop] if crop is not None else None
     banner_h = max(26, int(round(size_clamped * 0.042)))
     grid_h = size_clamped - banner_h
     iso_view_dict: dict[str, Any] | None = None
+    full_alphas = scene.atom_alphas
+    top_alphas = full_alphas
+    hidden_note = ""
+    # Without diagnostics there is no motif to read, so look for the sandwich directly.
+    if cut_top_slab and (diag is None or diag["geometry"].get("motif") == "confined_sandwich"):
+        top_slab = top_slab_indices(neutral)
+        if len(top_slab) and (layout_norm != "single" or view == "c"):
+            top_alphas = full_alphas.copy()
+            top_alphas[top_slab] = 0.0
+            hidden_note = " [top slab hidden]"
+            display_info["top_panel_hidden_atoms"] = len(top_slab)
+    type_key = (display_info.get("color_by") or {}).get("types")
 
     if layout_norm == "single":
+        scene.atom_alphas = top_alphas
         tile_w, tile_h = size_clamped, grid_h
         q_v = preset_to_quat(view, cell_vecs)
-        scene.fit_camera(q_v, aspect=tile_w / max(1, tile_h))
+        scene.fit_camera(q_v, aspect=tile_w / max(1, tile_h), crop_z=crop)
         iso_view_dict = validate_view_dict(scene.to_view_dict(1200, 1200))
         tile, fw_i, fh_i = _render_borderless_tile(scene, tile_w, tile_h)
         tile = _overlay_physics_markers(
@@ -637,10 +714,12 @@ def run_look(
             fw_i,
             fh_i,
             diag,
-            panel_title=f"View ({view})",
+            panel_title=f"View ({view}){hidden_note}",
             is_side_panel=(view.lower() in ("a", "b", "side-oblique")),
             show_labels=True,
         )
+        if type_key:
+            _draw_type_key(tile, type_key)
         canvas = Image.new("RGBA", (size_clamped, size_clamped), _COLOR_BG)
         canvas.paste(tile, (0, 0))
     else:
@@ -649,9 +728,13 @@ def run_look(
         aspect = tile_w / max(1, tile_h)
         focus_idx, focus_title = _select_focus_target(neutral, diag, focus_atoms)
 
+        side = side_req
+        if side == "auto":
+            side = choose_side_axis(scene.positions, cell_vecs) if sys_class in ("slab", "slab_adsorbate") else "a"
+        framing["side_axis"] = side
         panels: list[tuple[str, str, bool, bool]] = [
-            ("c", "Top (c)", False, False),
-            ("a", "Side (a)", True, False),
+            ("c", f"Top (c){hidden_note}", False, False),
+            (side, f"Side ({side})", True, False),
             ("iso", "Iso", False, False),
             ("focus", focus_title, False, True),
         ]
@@ -660,10 +743,11 @@ def run_look(
         try:
             for preset_key, title, is_side, is_focus in panels:
                 scene.show_axes = not is_focus
+                scene.atom_alphas = top_alphas if preset_key == "c" else full_alphas
                 scene.cell_edges = np.empty((0, 2, 3), dtype=np.float64) if is_focus else orig_cell_edges
                 if not is_focus:
                     q_p = preset_to_quat(preset_key, cell_vecs)
-                    scene.fit_camera(q_p, aspect=aspect)
+                    scene.fit_camera(q_p, aspect=aspect, crop_z=None if preset_key == "c" else crop)
                     if preset_key == "iso":
                         iso_view_dict = validate_view_dict(scene.to_view_dict(1200, 1200))
                 else:
@@ -692,7 +776,10 @@ def run_look(
                 rendered.append(t_img)
         finally:
             scene.cell_edges = orig_cell_edges
+            scene.atom_alphas = full_alphas
 
+        if type_key:
+            _draw_type_key(rendered[0], type_key)
         canvas = Image.new("RGBA", (size_clamped, size_clamped), _COLOR_BG)
         canvas.paste(rendered[0], (0, 0))
         canvas.paste(rendered[1], (tile_w, 0))
@@ -704,7 +791,11 @@ def run_look(
 
     syms = neutral.get("symbols", [])
     formula = str(diag["formula"]) if diag else f"{len(syms)} atoms"
-    _draw_status_banner(canvas, diag, formula, len(syms), banner_h)
+    # A cropped panel no longer shows the vacuum, so state its true size in the caption.
+    note = f"Lz {framing['cell_height_A']:.1f} A, vac {framing['gap_A']:.1f} A" if crop is not None and "gap_A" in framing else ""
+    if display_info.get("hidden_h"):
+        note = f"{note} | C-H hidden" if note else "C-H hidden"
+    _draw_status_banner(canvas, diag, formula, len(syms), banner_h, note)
 
     if out_png is None:
         out_path = in_path.with_name(f"{in_path.stem}_look.png")
@@ -733,21 +824,37 @@ def run_look(
             view_path=Path(saved_view_str) if saved_view_str else None,
         )
 
-    def _q(tok: str) -> str:
-        return f'"{tok}"' if any(ch in tok for ch in (" ", "\t", '"')) else tok
-
-    rec_parts = ["atmos", "render", _q(str(in_path))]
-    if saved_style_str:
-        rec_parts += ["--style", _q(saved_style_str)]
-    elif sys_class == "slab_adsorbate":
-        rec_parts += ["--atom-style", "vdw", "--bonds", "auto"]
-    elif sys_class == "oxide_crystal":
-        rec_parts += ["--polyhedra", "auto"]
-    if saved_view_str:
-        rec_parts += ["--view", _q(saved_view_str)]
-    else:
-        rec_parts += ["--view", view if layout_norm == "single" else "iso"]
-    rec_parts += ["-o", _q(str(in_path.with_suffix(".png")))]
+    display_args: tuple[str, ...] = ()
+    if not saved_style_str and style_path is None and auto_style:
+        if sys_class == "slab_adsorbate":
+            display_args = ("--atom-style", "vdw", "--bonds", "auto")
+        elif sys_class == "oxide_crystal":
+            display_args = ("--polyhedra", "auto")
+    if hidden_note and layout_norm == "single":
+        display = replace(display, slice_z="auto")
+    display_args += tuple(display.to_args())
+    # A saved style already contains the dimers, and a saved view already contains the cropped camera.
+    dimers_flag = None if saved_style_str else dimers_to_flag(dimers)
+    crop_flag: str | None = None
+    if crop is not None and not saved_view_str:
+        crop_flag = "auto" if crop_spec.mode == "auto" else str(crop_z)
+    render_argv = build_render_argv(
+        in_path,
+        in_path.with_suffix(".png"),
+        style=saved_style_str or (Path(style_path).expanduser().resolve() if style_path is not None else None),
+        view=saved_view_str or (view if layout_norm == "single" else "iso"),
+        display_args=display_args,
+        dimers=dimers_flag,
+        crop_z=crop_flag,
+        fmt=fmt,
+        type_map=type_map,
+        lammps_style=lammps_style,
+        replicate=replicate,
+        boundary=boundary,
+        index=index,
+        no_wrap=no_wrap,
+        unwrap=unwrap,
+    )
 
     elapsed_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
     result: dict[str, Any] = {
@@ -758,13 +865,21 @@ def run_look(
         "elapsed_ms": elapsed_ms,
         "system_class": sys_class,
         "pbc": [bool(x) for x in (neutral.get("pbc") or [False, False, False])[:3]],
-        "recommended_render_cmd": " ".join(rec_parts),
+        "recommended_render_cmd": format_command(render_argv),
+        "recommended_render_argv": render_argv,
+        "framing": framing,
     }
+    if display_info:
+        result["display"] = display_info
     if saved_style_str:
         result["saved_style"] = saved_style_str
     if saved_view_str:
         result["saved_view"] = saved_view_str
     scene_warnings = list(getattr(scene, "warnings", []) or [])
+    if framing.get("skipped"):
+        scene_warnings.append(f"Vacuum crop skipped: {framing['skipped']}; pass crop_z to set one")
+    if dimers is not None and dimers_flag is None and not saved_style_str:
+        scene_warnings.append("recommended_render_cmd omits the dimers settings; use save_style to carry them over")
     if scene_warnings:
         result["warnings"] = scene_warnings
     if diag is not None:
