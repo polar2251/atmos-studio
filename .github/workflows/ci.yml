@@ -93,11 +93,15 @@ jobs:
           mods = sorted(p.stem for p in pathlib.Path("tests").glob("test_*.py"))
           if not mods:
               sys.exit("No test modules found in tests/")
+          failed = []
           for mod in mods:
               print(f"=== tests.{mod} ===", flush=True)
               rc = subprocess.call([sys.executable, "-X", "faulthandler", "-m", "unittest", f"tests.{mod}", "-v"])
               if rc != 0:
-                  sys.exit(rc)
+                  failed.append((mod, rc))
+          if failed:
+              print("FAILED MODULES:", failed, flush=True)
+              sys.exit(1)
 
       - name: CLI smoke check (atmos styles)
         run: atmos styles
