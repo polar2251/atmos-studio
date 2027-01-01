@@ -48,6 +48,14 @@ def _load_bake_tool():
     return module
 
 
+def _load_logo_tool():
+    spec = importlib.util.spec_from_file_location("render_app_logo", REPO_ROOT / "tools" / "render_app_logo.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _write_fake_frames(root: Path, count: int) -> None:
     from PIL import Image
 
@@ -216,6 +224,65 @@ class TestWelcomeBakeCompositing(unittest.TestCase):
         self.assertEqual(plan[N_WELCOME_FRAMES - 1], (1, 0.70))
         self.assertEqual(plan[FRAMES_PER_SEGMENT - 1], (1, 0.70))
         self.assertNotIn(0, plan)
+
+
+class TestAppLogo(unittest.TestCase):
+    def test_hero_logo_style_validates_and_defaults_to_cpu(self) -> None:
+        tool = _load_logo_tool()
+        style_cpu = tool.hero_logo_style(device="cpu")
+        validate_style_dict(style_cpu)
+        self.assertEqual(style_cpu["render"]["device_priority"], ["CPU"])
+        self.assertGreater(style_cpu["world"]["strength"], 0.7)
+        style_auto = tool.hero_logo_style(device="auto")
+        validate_style_dict(style_auto)
+        self.assertNotIn("device_priority", style_auto["render"])
+        with self.assertRaises(ValueError):
+            tool.hero_logo_style(device="gpu")
+
+    def test_composite_luminous_slate_icon_and_empty_guard(self) -> None:
+        from PIL import Image
+
+        tool = _load_logo_tool()
+        empty = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        with self.assertRaises(ValueError):
+            tool.composite_luminous_slate_icon(empty, size=64)
+
+        dot = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+        dot.paste((36, 143, 143, 255), (32, 32, 96, 96))
+        out = tool.composite_luminous_slate_icon(dot, size=128)
+        self.assertEqual(out.size, (128, 128))
+        self.assertEqual(out.mode, "RGBA")
+        arr = np.asarray(out)
+        self.assertEqual(int(arr[0, 0, 3]), 0)
+        self.assertEqual(int(arr[64, 64, 3]), 255)
+        # Straight-alpha squircle edge must stay symmetric and free of dark double-premultiplied fringes.
+        self.assertTrue(np.array_equal(arr[..., 3], arr[::-1, :, 3]))
+        self.assertTrue(np.array_equal(arr[..., 3], arr[:, ::-1, 3]))
+        edge = (arr[..., 3] > 0) & (arr[..., 3] < 240)
+        self.assertTrue(np.any(edge))
+        dark_fringe = edge & (arr[..., 0] < 40) & (arr[..., 1] < 60)
+        self.assertLess(int(np.sum(dark_fringe)), 30)
+
+    def test_repository_ships_matching_logo_png_and_ico(self) -> None:
+        from PIL import Image
+
+        tool = _load_logo_tool()
+        resampling = getattr(Image, "Resampling", Image)
+        assets_dir = REPO_ROOT / "atmos_studio" / "assets"
+        with Image.open(assets_dir / "logo.png") as png:
+            self.assertEqual(png.size, (tool.LOGO_PNG_SIZE, tool.LOGO_PNG_SIZE))
+            self.assertEqual(png.mode, "RGBA")
+            png_arr = np.asarray(png)
+            self.assertTrue(np.array_equal(png_arr[..., 3], png_arr[::-1, :, 3]))
+            self.assertTrue(np.array_equal(png_arr[..., 3], png_arr[:, ::-1, 3]))
+            edge = (png_arr[..., 3] > 0) & (png_arr[..., 3] < 240)
+            dark_fringe = edge & (png_arr[..., 0] < 40) & (png_arr[..., 1] < 60)
+            self.assertLess(int(np.sum(dark_fringe)), 100)
+            png_256 = np.asarray(png.resize((256, 256), resampling.LANCZOS).convert("RGBA"), dtype=np.float32)
+        with Image.open(assets_dir / "logo.ico") as ico:
+            self.assertTrue(set(tool.ICO_SIZES).issubset(set(ico.info.get("sizes", set()))))
+            ico_256 = np.asarray(ico.ico.getimage((256, 256)).convert("RGBA"), dtype=np.float32)
+            self.assertLess(float(np.mean(np.abs(ico_256 - png_256))), 4.0)
 
 
 @unittest.skipUnless(HAS_PYSIDE6, "PySide6 is not installed")
