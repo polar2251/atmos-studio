@@ -1,4 +1,4 @@
-# ATMOS Studio v1.0 Benchmarks
+# ATMOS Studio v0.1.0 Benchmarks
 
 Protocol-driven benchmarks covering internal atomistic/volumetric/OpenGL scalability (**Suite A**), persistent Cycles daemon vs. cold CLI latency (**Suite B**), and cross-package comparison against OVITO and ASE (**Suite C**).
 
