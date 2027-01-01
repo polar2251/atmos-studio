@@ -312,14 +312,18 @@ class TestGuiBarDedup(unittest.TestCase):
             win._clear_selection()
             self.app.processEvents()
 
-            # Turning off scale bar & axes recenters camera_quick_bar cleanly at the bottom
+            # Turning off scale bar & axes returns camera_quick_bar to the bottom (clamped at 12px if wider than 420px, centered when viewport fits it)
             win.chk_scale_bar.setChecked(False)
             win.chk_show_axes.setChecked(False)
+            self.app.processEvents()
+            expected_x = max(12, (win.viewport.width() - win.camera_quick_bar.width()) // 2)
+            self.assertLessEqual(abs(win.camera_quick_bar.x() - expected_x), 2)
+            self.assertGreater(win.camera_quick_bar.y(), win.viewport.height() - win.camera_quick_bar.height() - 32)
+            win.viewport.resize(max(640, win.camera_quick_bar.width() + 80), 620)
             self.app.processEvents()
             expected_cx = win.viewport.width() // 2
             actual_cx = win.camera_quick_bar.x() + win.camera_quick_bar.width() // 2
             self.assertLessEqual(abs(actual_cx - expected_cx), 2)
-            self.assertGreater(win.camera_quick_bar.y(), win.viewport.height() - win.camera_quick_bar.height() - 32)
             win.chk_scale_bar.setChecked(True)
             win.chk_show_axes.setChecked(True)
 
