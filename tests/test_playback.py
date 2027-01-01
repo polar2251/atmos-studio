@@ -136,7 +136,8 @@ class PlaybackWindowTest(unittest.TestCase):
         self.assertEqual(self._x(), 1.0)
         self._tick(100.16)
         self.assertGreater(self._x(), 1.0)
-        win._on_render()
+        with mock.patch.object(win, "_ensure_blender_ready", return_value=None):  # no Blender, no dialog
+            win._on_render()
         self.assertEqual(self._x(), 1.0)
         self.assertFalse(win._traj_play_timer.isActive())
 
