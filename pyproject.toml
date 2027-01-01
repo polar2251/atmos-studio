@@ -39,6 +39,7 @@ classifiers = [
 ]
 dependencies = [
     "ase>=3.22",
+    "imageio-ffmpeg>=0.5",
     "numpy>=1.22",
     "pillow>=9.0",
     "spglib>=2.0",

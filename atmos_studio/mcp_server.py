@@ -54,6 +54,7 @@ from atmos_studio.core.patch import (
 from atmos_studio.core.profile import effective_gui_mode, load_research_profile, summarize_learned_preferences
 from atmos_studio.core.schema import SCHEMA_VERSION, SchemaValidationError, validate_file
 from atmos_studio.core.semantic_query import analyze_structure_semantics, query_atoms
+from atmos_studio.core.video import VIDEO_EXTS, compose_trajectory_video
 
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
@@ -150,30 +151,32 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "atmos_compose",
         "description": (
-            "Compose publication multi-panel or Top+Side figures (PNG/PDF) with locked camera and framing "
+            "Compose publication multi-panel or Top+Side figures (PNG/PDF), or a trajectory video (out=*.mp4), with locked camera and framing "
             "using fast Pillow or the shared warm Blender Cycles service."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "source": {
-                    "description": "Structure file, trajectory or directory, or an array of files (one panel each).",
+                    "description": "Structure, trajectory, directory, or file array.",
                     "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}],
                 },
-                "out": {"type": "string", "description": "Output PNG or PDF figure path."},
-                "n_panels": {"type": "integer", "minimum": 1, "maximum": 12, "description": "Default 4, or one per file in a source array."},
+                "out": {"type": "string", "description": "Output .png/.pdf figure, or .mp4 trajectory video."},
+                "fps": {"type": "integer", "minimum": 1, "maximum": 60, "description": "MP4 FPS."},
+                "stride": {"type": "integer", "default": 1, "minimum": 1, "description": "MP4 frame stride."},
+                "n_panels": {"type": "integer", "minimum": 1, "maximum": 12, "description": "Default 4, or one per file in array."},
                 "type_map": {"type": "string", "description": "LAMMPS type map, e.g. '1:Al,2:O,3:H'."},
                 "lammps_style": {"type": "string", "description": "LAMMPS atom_style, e.g. 'atomic'."},
-                "crop_z": {"type": "string", "default": "auto", "description": "Camera crop along z: auto, none, 'BOT,TOP' margins or 'ZMIN:ZMAX' window (A)."},
-                "hide_h": {"type": "boolean", "description": "Hide C-bonded H (keeps -OH)."},
+                "crop_z": {"type": "string", "default": "auto", "description": "Camera z crop: auto, none, 'BOT,TOP' or 'ZMIN:ZMAX'."},
+                "hide_h": {"type": "boolean", "description": "Hide C-bonded H."},
                 "h_scale": {"type": "number", "description": "H radius factor."},
                 "color_by": {"type": "string", "enum": ["element", "lammps_type", "mol_id"]},
                 "united_atom": {"type": "boolean", "description": "Draw CHx as beads."},
-                "slice_z": {"type": "string", "description": "Keep atoms in 'ZMIN:ZMAX' (A); auto hides a sandwich's top slab."},
+                "slice_z": {"type": "string", "description": "Keep z in 'ZMIN:ZMAX'; auto hides top slab."},
                 "unwrap": {"type": "boolean", "description": "Join PBC-split molecules."},
                 "no_wrap": {"type": "boolean"},
                 "legend": {"type": "boolean", "description": "Default: on for lammps_type."},
-                "align_z": {"type": "string", "enum": ["none", "min", "center", "substrate"], "default": "none", "description": "Feature placed on one horizontal line across panels."},
+                "align_z": {"type": "string", "enum": ["none", "min", "center", "substrate"], "default": "none", "description": "Horizontal alignment across panels."},
                 "grid": {"type": "string", "default": "auto", "description": "Panel grid (e.g. 'auto', '2x2', '1x4', '1x2')."},
                 "view": {"type": "string", "default": "iso"},
                 "style": {"type": "string", "description": "Style preset name or .style.json path."},
@@ -1685,7 +1688,25 @@ def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
     if samples < 1 or samples > 512:
         raise ValueError("samples must be in [1, 512].")
 
-    if bool(args.get("top_side", False)):
+    if out_path.suffix.lower() in VIDEO_EXTS:
+        if bool(args.get("top_side", False)):
+            raise ValueError("top_side writes a still figure; use a .png or .pdf 'out' path.")
+        if len(sources) > 1:
+            raise ValueError("Video export takes a single trajectory file or directory.")
+        res = compose_trajectory_video(
+            src_path,
+            out_path,
+            fps=int(args["fps"]) if args.get("fps") is not None else None,
+            stride=int(args.get("stride", 1)),
+            type_map=str(args.get("type_map") or "") or None,
+            style=style_dict,
+            view_preset=str(args.get("view") or "iso"),
+            dark_backdrop=bool(args.get("dark", False)),
+            title=str(args.get("title") or "") or None,
+            engine=engine,
+            samples=samples,
+        )
+    elif bool(args.get("top_side", False)):
         from atmos_studio.core.composer import collect_panel_candidates
 
         if len(sources) > 1 or align_z != "none":
