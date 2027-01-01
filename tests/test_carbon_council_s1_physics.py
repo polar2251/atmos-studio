@@ -257,7 +257,8 @@ class TestCarbonCouncilS1Physics(unittest.TestCase):
         grid = parse_vasp_grid_text(chgcar_text, fmt="chgcar", normalize_volume=False)
         elapsed = time.perf_counter() - t0
 
-        budget_s = 4.5 if os.environ.get("CI") else 1.8
+        is_ci = os.environ.get("CI", "").strip().lower() in {"1", "true", "yes"}
+        budget_s = 4.5 if is_ci else 1.8
         self.assertLess(elapsed, budget_s, f"180^3 chunked CHGCAR parse took {elapsed:.3f} s (>= {budget_s} s)")
         arr = grid.get_data()
         self.assertEqual(arr.shape, (n, n, n))
