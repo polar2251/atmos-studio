@@ -1687,6 +1687,21 @@ def _resolve_gui_launch_command(
         from atmos_studio.cli import _resolve_gui_exe
 
         exe = _resolve_gui_exe()
+        if sys.platform == "darwin" and exe.suffix.lower() == ".app" and exe.is_dir():
+            plist_path = exe / "Contents" / "Info.plist"
+            bin_name = exe.stem
+            if plist_path.is_file():
+                import plistlib
+
+                with plist_path.open("rb") as fh:
+                    plist_data = plistlib.load(fh)
+                raw_bin = str(plist_data.get("CFBundleExecutable") or "").strip()
+                if raw_bin:
+                    bin_name = raw_bin
+            inner = exe / "Contents" / "MacOS" / bin_name
+            if not inner.is_file():
+                raise FileNotFoundError(f"macOS .app executable not found: {inner}")
+            return [str(inner), *extra]
         if exe.stem.lower() in ("atmos-studio", "atmos"):
             return [str(exe), "gui", *extra]
         return [str(exe), *extra]

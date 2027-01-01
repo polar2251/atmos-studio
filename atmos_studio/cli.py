@@ -5,15 +5,18 @@ from __future__ import annotations
 import argparse
 import base64
 import glob
+import hashlib
 import json
 import math
 import os
+import platform
+import plistlib
 import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Any
 from pathlib import Path
+from typing import Any
 
 from atmos_studio.finishes import FINISH_KEYS, normalize_finish_key
 
@@ -815,33 +818,137 @@ def ensure_app_icon(target_path: Path | None = None) -> Path:
     return ico_path
 
 
+def ensure_app_icon_icns(target_path: Path | None = None) -> Path:
+    """Return a multi-size macOS ``.icns`` app icon generated from bundled ``logo.png``."""
+    bundled_icns = package_dir() / "assets" / "logo.icns"
+    icns_path = (target_path or (Path.home() / ".atmos" / "atmos_studio.icns")).expanduser()
+    icns_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if bundled_icns.is_file() and bundled_icns.stat().st_size > 0:
+        if target_path is None:
+            if not icns_path.is_file() or icns_path.read_bytes() != bundled_icns.read_bytes():
+                shutil.copy2(bundled_icns, icns_path)
+            return icns_path
+        if not icns_path.is_file() or icns_path.stat().st_size == 0:
+            shutil.copy2(bundled_icns, icns_path)
+        return icns_path
+
+    logo_png = package_dir() / "assets" / "logo.png"
+    if not logo_png.is_file() or logo_png.stat().st_size == 0:
+        raise FileNotFoundError(f"Bundled logo.png not found for .icns conversion: {logo_png}")
+
+    png_digest = hashlib.sha256(logo_png.read_bytes()).hexdigest()
+    digest_path = icns_path.with_name(icns_path.name + ".sha256")
+    if (
+        target_path is None
+        and icns_path.is_file()
+        and icns_path.stat().st_size > 0
+        and digest_path.is_file()
+        and digest_path.read_text(encoding="utf-8").strip() == png_digest
+    ):
+        return icns_path
+
+    from PIL import Image
+
+    resampling = getattr(Image, "Resampling", Image)
+    iconutil = shutil.which("iconutil") if sys.platform == "darwin" else None
+
+    tmp_icns: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=icns_path.parent, prefix=".atmos_", suffix=".icns", delete=False) as tf:
+            tmp_icns = Path(tf.name)
+        with Image.open(logo_png) as raw_im:
+            base = raw_im.convert("RGBA")
+            if iconutil:
+                with tempfile.TemporaryDirectory(prefix="atmos_iconset_") as td:
+                    iconset = Path(td) / "AtmosStudio.iconset"
+                    iconset.mkdir()
+                    for pt in (16, 32, 128, 256, 512):
+                        base.resize((pt, pt), resampling.LANCZOS).save(iconset / f"icon_{pt}x{pt}.png", format="PNG")
+                        px2 = pt * 2
+                        base.resize((px2, px2), resampling.LANCZOS).save(
+                            iconset / f"icon_{pt}x{pt}@2x.png", format="PNG"
+                        )
+                    subprocess.run(
+                        [iconutil, "-c", "icns", str(iconset), "-o", str(tmp_icns)],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                    )
+            else:
+                base.save(
+                    tmp_icns,
+                    format="ICNS",
+                    sizes=[(16, 16), (32, 32), (64, 64), (128, 128), (256, 256), (512, 512)],
+                )
+        os.replace(tmp_icns, icns_path)
+        tmp_icns = None
+        if target_path is None:
+            digest_path.write_text(png_digest + "\n", encoding="utf-8")
+    finally:
+        if tmp_icns is not None and tmp_icns.exists():
+            tmp_icns.unlink(missing_ok=True)
+    return icns_path
+
+
+def _is_gui_target(path: Path) -> bool:
+    """Return True for a valid executable file or a macOS ``.app`` bundle directory."""
+    if sys.platform == "darwin" and path.suffix.lower() == ".app" and path.is_dir():
+        return True
+    return path.is_file()
+
+
 def _resolve_gui_exe(target_exe: Path | None = None) -> Path:
-    """Resolve the best GUI executable path (standalone dist .exe, frozen exe, or Scripts GUI launcher)."""
+    """Resolve the best GUI target (standalone ``AtmosStudio.exe`` / ``AtmosStudio.app`` or launcher)."""
     if target_exe is not None:
         p = Path(target_exe).expanduser().resolve()
-        if not p.is_file():
+        if not _is_gui_target(p):
             raise FileNotFoundError(f"Target executable not found: {p}")
         return p
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve()
+        frozen_exe = Path(sys.executable).resolve()
+        if (
+            sys.platform == "darwin"
+            and frozen_exe.parent.name == "MacOS"
+            and frozen_exe.parent.parent.name == "Contents"
+            and frozen_exe.parent.parent.parent.suffix.lower() == ".app"
+        ):
+            return frozen_exe.parent.parent.parent
+        return frozen_exe
 
-    candidates = [
-        Path.cwd() / "dist" / "AtmosStudio" / "AtmosStudio.exe",
-        package_root() / "dist" / "AtmosStudio" / "AtmosStudio.exe",
-        Path.home() / ".atmos" / "dist" / "AtmosStudio" / "AtmosStudio.exe",
-        Path(sys.executable).parent / "Scripts" / "AtmosStudio.exe",
-        Path(sys.executable).parent / "Scripts" / "atmos-gui.exe",
-    ]
+    candidates: list[Path] = []
+    if sys.platform == "darwin":
+        candidates.extend(
+            [
+                Path.cwd() / "dist" / "AtmosStudio.app",
+                package_root() / "dist" / "AtmosStudio.app",
+                Path.home() / ".atmos" / "dist" / "AtmosStudio.app",
+                Path.home() / "Applications" / "AtmosStudio.app",
+                Path("/Applications/AtmosStudio.app"),
+            ]
+        )
+    else:
+        candidates.extend(
+            [
+                Path.cwd() / "dist" / "AtmosStudio" / "AtmosStudio.exe",
+                package_root() / "dist" / "AtmosStudio" / "AtmosStudio.exe",
+                Path.home() / ".atmos" / "dist" / "AtmosStudio" / "AtmosStudio.exe",
+                Path(sys.executable).parent / "Scripts" / "AtmosStudio.exe",
+                Path(sys.executable).parent / "Scripts" / "atmos-gui.exe",
+            ]
+        )
     for name in ("AtmosStudio", "atmos-gui", "atmos-studio"):
         found = shutil.which(name)
         if found:
             candidates.append(Path(found))
     for cand in candidates:
-        if cand.is_file():
+        if _is_gui_target(cand):
             return cand.resolve()
+    hint = "AtmosStudio.app" if sys.platform == "darwin" else "AtmosStudio.exe or atmos-gui.exe"
     raise FileNotFoundError(
-        "Could not locate AtmosStudio.exe or atmos-gui.exe. "
-        "Run 'atmos install-desktop --build-exe' or 'pip install .'."
+        f"Could not locate {hint}. Run 'atmos install-desktop --build-app' or 'pip install .'."
     )
 
 
@@ -870,8 +977,10 @@ def _collect_bundled_example_entries(
     return entries
 
 
-def _standalone_add_data_entries(pkg: Path, root: Path, sep: str = os.pathsep) -> list[str]:
-    """Return PyInstaller ``--add-data`` entries required by ``AtmosStudio.exe`` and its Blender workers."""
+def _standalone_add_data_entries(
+    pkg: Path, root: Path, sep: str = os.pathsep, *, include_debug_qa: bool = True
+) -> list[str]:
+    """Return PyInstaller ``--add-data`` entries required by standalone ``AtmosStudio`` and its Blender workers."""
     add_data_entries = [
         f"{pkg / 'styles'}{sep}atmos_studio/styles",
         f"{pkg / 'scene_builder.py'}{sep}atmos_studio",
@@ -914,13 +1023,41 @@ def _standalone_add_data_entries(pkg: Path, root: Path, sep: str = os.pathsep) -
         add_data_entries.append(f"{pkg / 'skills'}{sep}atmos_studio/skills")
     for ex_dir in (pkg.parent / "examples", root / "examples", Path.cwd() / "examples"):
         if ex_dir.is_dir():
-            add_data_entries.extend(_collect_bundled_example_entries(ex_dir, sep=sep))
+            add_data_entries.extend(
+                _collect_bundled_example_entries(ex_dir, sep=sep, include_debug_qa=include_debug_qa)
+            )
             break
     return add_data_entries
 
 
-def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool = True) -> Path:
-    """Build a standalone windowless Windows ``AtmosStudio.exe`` bundle via PyInstaller."""
+def _patch_macos_info_plist(app_path: Path, version: str) -> None:
+    """Ensure ``AtmosStudio.app/Contents/Info.plist`` carries ATMOS display name, version, and Retina flag."""
+    plist_path = app_path / "Contents" / "Info.plist"
+    if not plist_path.is_file():
+        raise FileNotFoundError(f"macOS app bundle Info.plist not found: {plist_path}")
+    with plist_path.open("rb") as fh:
+        plist_data = plistlib.load(fh)
+    plist_data["CFBundleDisplayName"] = "ATMOS"
+    plist_data["CFBundleName"] = "ATMOS"
+    plist_data["CFBundleShortVersionString"] = version
+    plist_data["CFBundleVersion"] = version
+    plist_data["NSHighResolutionCapable"] = True
+    with plist_path.open("wb") as fh:
+        plistlib.dump(plist_data, fh)
+
+
+def build_standalone_exe(
+    output_dir: Path | None = None,
+    install_shortcuts: bool = True,
+    *,
+    include_debug_qa: bool = True,
+) -> Path:
+    """Build a standalone windowless ``AtmosStudio`` bundle via PyInstaller (``.exe`` on Windows, ``.app`` on macOS)."""
+    from atmos_studio import __version__
+
+    is_macos = sys.platform == "darwin"
+    is_windows = (not is_macos) and (sys.platform.startswith("win") or os.name == "nt")
+
     if output_dir is not None:
         dist_root = Path(output_dir).expanduser().resolve()
     elif (Path.cwd() / "pyproject.toml").is_file():
@@ -929,10 +1066,17 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
         dist_root = (Path.home() / ".atmos" / "dist").resolve()
     dist_root.mkdir(parents=True, exist_ok=True)
 
-    ico_path = ensure_app_icon()
+    icon_path = ensure_app_icon_icns() if is_macos else ensure_app_icon()
     pkg = package_dir()
     root = package_root()
-    add_data_entries = _standalone_add_data_entries(pkg, root, sep=os.pathsep)
+    add_data_entries = _standalone_add_data_entries(pkg, root, sep=os.pathsep, include_debug_qa=include_debug_qa)
+
+    if is_windows:
+        gl_hidden = ["OpenGL.platform.win32"]
+    elif is_macos:
+        gl_hidden = ["OpenGL.platform.darwin", "OpenGL.platform.ctypesloader"]
+    else:
+        gl_hidden = ["OpenGL.platform.glx", "OpenGL.platform.ctypesloader"]
 
     with tempfile.TemporaryDirectory(prefix="atmos_pyinstaller_") as tmpdir:
         tmp_path = Path(tmpdir)
@@ -941,7 +1085,7 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "import sys, traceback\n"
             "from pathlib import Path\n\n"
             "def _boot() -> int:\n"
-            "    raw = sys.argv[1:]\n"
+            "    raw = [a for a in sys.argv[1:] if not a.startswith('-psn_')]\n"
             "    if len(raw) >= 2 and raw[0] == '-m' and raw[1] == 'atmos_studio.cli':\n"
             "        from atmos_studio.cli import main as cli_main\n"
             "        return cli_main(raw[2:])\n"
@@ -973,8 +1117,9 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "            log_p = Path.home() / '.atmos' / 'startup_error.log'\n"
             "            log_p.parent.mkdir(parents=True, exist_ok=True)\n"
             "            log_p.write_text(tb, encoding='utf-8')\n"
-            "            import ctypes\n"
-            "            ctypes.windll.user32.MessageBoxW(0, tb[-1800:], 'ATMOS - Startup Error', 0x10)\n"
+            "            if sys.platform == 'win32':\n"
+            "                import ctypes\n"
+            "                ctypes.windll.user32.MessageBoxW(0, tb[-1800:], 'ATMOS - Startup Error', 0x10)\n"
             "        except Exception:\n"
             "            pass\n"
             "        raise SystemExit(1)\n",
@@ -1008,19 +1153,20 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "--noconfirm",
             "--clean",
             "--onedir",
-            "--noconsole",
+            "--windowed" if is_macos else "--noconsole",
             "--name",
             "AtmosStudio",
             "--paths",
             str(pkg.parent),
             "--icon",
-            str(ico_path),
+            str(icon_path),
             "--distpath",
             str(tmp_path / "dist"),
             "--workpath",
             str(tmp_path / "build"),
             "--specpath",
             str(tmp_path),
+            *(["--osx-bundle-identifier", "kr.ac.pusan.dilab.atmos"] if is_macos else []),
             "--hidden-import",
             "atmos_studio",
             "--hidden-import",
@@ -1091,8 +1237,7 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
             "atmos_studio.qt_gui.theme",
             "--hidden-import",
             "atmos_studio.qt_gui.widgets",
-            "--hidden-import",
-            "OpenGL.platform.win32",
+            *[arg for mod in gl_hidden for arg in ("--hidden-import", mod)],
             "--hidden-import",
             "OpenGL.arrays.numpymodule",
             "--hidden-import",
@@ -1143,22 +1288,170 @@ def build_standalone_exe(output_dir: Path | None = None, install_shortcuts: bool
         cmd.append(str(entry_py))
 
         subprocess.run(cmd, check=True)
+        if is_macos:
+            built_app = tmp_path / "dist" / "AtmosStudio.app"
+            if not built_app.is_dir():
+                raise FileNotFoundError(f"PyInstaller build did not produce {built_app}")
+            codesign = shutil.which("codesign") or ("/usr/bin/codesign" if Path("/usr/bin/codesign").is_file() else None)
+            if not codesign:
+                raise FileNotFoundError("macOS codesign executable not found on PATH or at /usr/bin/codesign.")
+            target_app = dist_root / "AtmosStudio.app"
+            staged_app = dist_root / f".AtmosStudio.{os.getpid()}.tmp.app"
+            backup_app = dist_root / f".AtmosStudio.{os.getpid()}.bak.app"
+            for stale in (staged_app, backup_app):
+                if stale.is_symlink() or stale.is_file():
+                    stale.unlink()
+                elif stale.is_dir():
+                    shutil.rmtree(stale)
+            swapped = False
+            try:
+                shutil.copytree(built_app, staged_app, symlinks=True)
+                _patch_macos_info_plist(staged_app, __version__)
+                subprocess.run(
+                    [codesign, "--force", "--deep", "--sign", "-", str(staged_app)],
+                    check=True,
+                )
+                if target_app.exists() or target_app.is_symlink():
+                    os.replace(target_app, backup_app)
+                os.replace(staged_app, target_app)
+                swapped = True
+            except BaseException:
+                if not swapped and (backup_app.exists() or backup_app.is_symlink()) and not (target_app.exists() or target_app.is_symlink()):
+                    os.replace(backup_app, target_app)
+                raise
+            finally:
+                if staged_app.is_symlink() or staged_app.is_file():
+                    staged_app.unlink(missing_ok=True)
+                elif staged_app.is_dir():
+                    shutil.rmtree(staged_app, ignore_errors=True)
+                if swapped:
+                    if backup_app.is_symlink() or backup_app.is_file():
+                        backup_app.unlink(missing_ok=True)
+                    elif backup_app.is_dir():
+                        shutil.rmtree(backup_app, ignore_errors=True)
+            if install_shortcuts:
+                install_desktop_shortcut(target_exe=target_app)
+            return target_app
+
         built_dir = tmp_path / "dist" / "AtmosStudio"
         target_dir = dist_root / "AtmosStudio"
         target_dir.mkdir(parents=True, exist_ok=True)
         for child in list(target_dir.iterdir()):
-            if child.is_dir():
+            if child.is_dir() and not child.is_symlink():
                 shutil.rmtree(child)
             else:
                 child.unlink()
-        shutil.copytree(built_dir, target_dir, dirs_exist_ok=True)
+        shutil.copytree(built_dir, target_dir, dirs_exist_ok=True, symlinks=True)
 
-    exe_path = dist_root / "AtmosStudio" / "AtmosStudio.exe"
+    exe_name = "AtmosStudio.exe" if is_windows else "AtmosStudio"
+    exe_path = dist_root / "AtmosStudio" / exe_name
     if not exe_path.is_file():
         raise FileNotFoundError(f"PyInstaller build did not produce {exe_path}")
-    if install_shortcuts:
+    if install_shortcuts and is_windows:
         install_desktop_shortcut(target_exe=exe_path)
     return exe_path
+
+
+build_standalone_app = build_standalone_exe
+
+
+def build_macos_dmg(
+    app_path: Path,
+    dmg_path: Path | None = None,
+    *,
+    volume_name: str = "ATMOS",
+) -> Path:
+    """Package a built ``AtmosStudio.app`` into a compressed drag-to-Applications ``.dmg`` on macOS."""
+    if sys.platform != "darwin":
+        raise RuntimeError("macOS .dmg packaging is only supported on macOS.")
+    app = Path(app_path).expanduser().resolve()
+    if not (app.is_dir() and app.suffix.lower() == ".app"):
+        raise FileNotFoundError(f"macOS .app bundle not found: {app}")
+    hdiutil = shutil.which("hdiutil")
+    if not hdiutil:
+        raise FileNotFoundError("macOS hdiutil executable not found on PATH.")
+
+    from atmos_studio import __version__
+
+    arch = (platform.machine() or "arm64").lower()
+    out_dmg = (
+        Path(dmg_path).expanduser().resolve()
+        if dmg_path is not None
+        else (app.parent / f"AtmosStudio-v{__version__}-macos-{arch}.dmg")
+    )
+    out_dmg.parent.mkdir(parents=True, exist_ok=True)
+
+    tmp_dmg: Path | None = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="atmos_dmg_stage_") as td:
+            stage = Path(td) / "stage"
+            stage.mkdir()
+            shutil.copytree(app, stage / app.name, symlinks=True)
+            os.symlink("/Applications", stage / "Applications")
+            tmp_dmg = out_dmg.parent / f".{out_dmg.stem}.{os.getpid()}.tmp.dmg"
+            if tmp_dmg.exists():
+                tmp_dmg.unlink()
+            subprocess.run(
+                [
+                    hdiutil,
+                    "create",
+                    "-volname",
+                    volume_name,
+                    "-srcfolder",
+                    str(stage),
+                    "-ov",
+                    "-format",
+                    "UDZO",
+                    str(tmp_dmg),
+                ],
+                check=True,
+            )
+            os.replace(tmp_dmg, out_dmg)
+            tmp_dmg = None
+    finally:
+        if tmp_dmg is not None and tmp_dmg.exists():
+            tmp_dmg.unlink(missing_ok=True)
+    return out_dmg
+
+
+def _install_macos_shortcuts(
+    *,
+    desktop: bool,
+    start_menu: bool,
+    target_exe: Path | None,
+    desktop_dir: Path | None,
+    start_menu_dir: Path | None,
+) -> list[Path]:
+    """Create Desktop and ``~/Applications`` symlinks to ``AtmosStudio.app`` on macOS."""
+    target = _resolve_gui_exe(target_exe)
+    if not (target.is_dir() and target.suffix.lower() == ".app"):
+        raise FileNotFoundError(
+            f"macOS shortcuts require a built .app bundle (got {target}). "
+            "Run 'atmos install-desktop --build-app' first."
+        )
+    created: list[Path] = []
+    pairs: list[tuple[bool, Path, str]] = [
+        (desktop, Path(desktop_dir).expanduser() if desktop_dir is not None else Path.home() / "Desktop", "ATMOS.app"),
+        (
+            start_menu,
+            Path(start_menu_dir).expanduser() if start_menu_dir is not None else Path.home() / "Applications",
+            target.name,
+        ),
+    ]
+    for enabled, parent_dir, link_name in pairs:
+        if not enabled:
+            continue
+        parent_dir.mkdir(parents=True, exist_ok=True)
+        link_path = parent_dir / link_name
+        if link_path.exists() and not link_path.is_symlink():
+            if link_path.resolve() == target.resolve():
+                continue
+            raise FileExistsError(f"Refusing to overwrite non-symlink path: {link_path}")
+        if link_path.is_symlink():
+            link_path.unlink()
+        os.symlink(str(target), str(link_path))
+        created.append(link_path)
+    return created
 
 
 def install_desktop_shortcut(
@@ -1168,9 +1461,17 @@ def install_desktop_shortcut(
     desktop_dir: Path | None = None,
     start_menu_dir: Path | None = None,
 ) -> list[Path]:
-    """Create Desktop and Start Menu shortcuts (``.lnk`` on Windows) for ATMOS."""
+    """Create Desktop and launcher shortcuts (``.lnk`` on Windows, ``.app`` symlinks on macOS)."""
+    if sys.platform == "darwin":
+        return _install_macos_shortcuts(
+            desktop=desktop,
+            start_menu=start_menu,
+            target_exe=target_exe,
+            desktop_dir=desktop_dir,
+            start_menu_dir=start_menu_dir,
+        )
     if not (sys.platform.startswith("win") or os.name == "nt"):
-        raise RuntimeError("Desktop .exe shortcut creation is currently supported on Windows.")
+        raise RuntimeError("Desktop app shortcut creation is currently supported on Windows and macOS.")
 
     exe_path = _resolve_gui_exe(target_exe)
     ico_path = ensure_app_icon()
@@ -1837,18 +2138,32 @@ def cmd_install_skill(args: argparse.Namespace) -> int:
 
 
 def cmd_install_desktop(args: argparse.Namespace) -> int:
-    """Build standalone .exe (optional) and create Desktop / Start Menu shortcuts."""
+    """Build standalone app (optional) and create Desktop / launcher shortcuts (Windows .exe / macOS .app)."""
     target = args.target_exe
-    if getattr(args, "build_exe", False):
-        target = build_standalone_exe(install_shortcuts=False)
+    want_build = bool(getattr(args, "build_exe", False))
+    want_dmg = bool(getattr(args, "dmg", False))
+    if want_dmg and sys.platform != "darwin":
+        print("Error: --dmg is only supported on macOS.", file=sys.stderr)
+        return 2
+    if want_build:
+        target = build_standalone_exe(
+            output_dir=getattr(args, "output_dir", None),
+            install_shortcuts=False,
+            include_debug_qa=not bool(getattr(args, "no_debug_qa", False)),
+        )
         print(f"Built standalone app -> {target}")
-    created = install_desktop_shortcut(
-        desktop=not args.no_desktop,
-        start_menu=not args.no_start_menu,
-        target_exe=target,
-    )
-    for p in created:
-        print(f"Created shortcut -> {p}")
+    if want_dmg:
+        app_target = _resolve_gui_exe(target)
+        dmg_out = build_macos_dmg(app_target)
+        print(f"Built macOS disk image -> {dmg_out}")
+    if not (args.no_desktop and args.no_start_menu):
+        created = install_desktop_shortcut(
+            desktop=not args.no_desktop,
+            start_menu=not args.no_start_menu,
+            target_exe=target,
+        )
+        for p in created:
+            print(f"Created shortcut -> {p}")
     return 0
 
 
@@ -2375,11 +2690,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_gui.set_defaults(func=cmd_gui)
 
-    p_desk = sub.add_parser("install-desktop", help="Install Desktop and Start Menu shortcuts (and optional standalone .exe)")
-    p_desk.add_argument("--build-exe", action="store_true", help="Build standalone AtmosStudio.exe bundle via PyInstaller")
-    p_desk.add_argument("--target-exe", type=Path, default=None, help="Explicit executable path for shortcut target")
+    p_desk = sub.add_parser(
+        "install-desktop",
+        help="Install Desktop and launcher shortcuts (and optional standalone .exe / macOS .app / .dmg)",
+    )
+    p_desk.add_argument(
+        "--build-exe",
+        "--build-app",
+        dest="build_exe",
+        action="store_true",
+        help="Build standalone AtmosStudio bundle via PyInstaller (.exe on Windows, .app on macOS)",
+    )
+    p_desk.add_argument("--dmg", action="store_true", help="Package the built macOS AtmosStudio.app into a .dmg")
+    p_desk.add_argument("--output-dir", type=Path, default=None, help="Output directory for the built standalone app")
+    p_desk.add_argument("--no-debug-qa", action="store_true", help="Exclude untracked examples/_debug_qa from the bundle")
+    p_desk.add_argument("--target-exe", type=Path, default=None, help="Explicit executable or .app path for shortcut target")
     p_desk.add_argument("--no-desktop", action="store_true", help="Skip creating the Desktop shortcut")
-    p_desk.add_argument("--no-start-menu", action="store_true", help="Skip creating the Start Menu shortcut")
+    p_desk.add_argument("--no-start-menu", action="store_true", help="Skip creating the Start Menu / ~/Applications shortcut")
     p_desk.set_defaults(func=cmd_install_desktop)
 
     p_skill = sub.add_parser("install-skill", help="Install external agent skill for Antigravity, Claude Code, and Codex")
