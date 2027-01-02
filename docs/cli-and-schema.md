@@ -88,10 +88,11 @@ Converts any ASE-supported structure (and embedded `forces`, `momenta`, `magmoms
 ### `atmos styles`
 Lists built-in style presets (`default`, `studio`, `matte`, `ball_and_stick`).
 
-### `atmos install-desktop` / `atmos install-skill` / `atmos install-mcp`
+### `atmos install-desktop` / `atmos install-skill` / `atmos install-mcp` / `atmos update`
 - `atmos install-desktop [--build-exe] [--no-desktop] [--no-start-menu]` — Builds the standalone `dist/AtmosStudio/AtmosStudio.exe` PyInstaller bundle (Windows) and/or creates Desktop and Start Menu shortcuts.
 - `atmos install-skill [--target all|antigravity|claude|codex] [--dest DIR] [--with-review] [--export-bundle OUT.zip [--default-dropbox DIR|ssh://...] [--default-ssh-remote /abs/path [--default-ssh-host-hint HOST]]]` — Installs `skills/atmos/SKILL.md` (and `REFERENCE.md`) into detected AI agent runtimes (or `--dest`); pass `--with-review` to also install `atmos-review`, or `--export-bundle` (optionally with `--default-dropbox` and SSH auto-discovery hints) to package a standalone colleague installer zip.
 - `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command atmos-mcp]` — Prints or registers the zero-dependency `atmos mcp` stdio server with supported MCP clients.
+- `atmos update [--check] [--no-skills] [--pip] [--target all|antigravity|claude|codex] [--with-review] [--json]` — Checks GitHub Releases / PyPI (24h cached in `~/.atmos/update_check.json`), upgrades `atmos-studio` via `pip` or `uv` (protecting editable git checkouts unless `--pip` is set, and directing standalone `.exe`/`.app` builds to the release page), and re-syncs all already-installed agent skills.
 
 ---
 

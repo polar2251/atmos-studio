@@ -2294,6 +2294,184 @@ def cmd_install_skill(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_update(args: argparse.Namespace) -> int:
+    """Check for a newer ATMOS release and upgrade package + installed agent skills."""
+    import importlib.util
+
+    from atmos_studio.core.update_checker import (
+        check_for_update,
+        detect_install_kind,
+        detect_installed_agent_skills,
+        format_update_notice,
+    )
+
+    info = check_for_update(force=True, explicit=True, timeout_s=4.0)
+    install_kind = detect_install_kind(package_root())
+    skills_state = detect_installed_agent_skills()
+    json_out = bool(getattr(args, "json_out", False))
+
+    if bool(getattr(args, "check", False)):
+        payload = {
+            **info,
+            "install_kind": install_kind,
+            "installed_skills": skills_state,
+        }
+        if json_out:
+            print(json.dumps(payload, ensure_ascii=False))
+        else:
+            if info.get("update_available"):
+                print(format_update_notice(info))
+            elif info.get("latest_version"):
+                print(f"ATMOS is up to date (v{info['current_version']}).")
+            else:
+                err_msg = info.get("error") or "network unavailable"
+                print(f"ATMOS v{info['current_version']} (could not reach release server: {err_msg}).")
+            sk_txt = ", ".join(skills_state["targets"]) if skills_state["targets"] else "none"
+            rev_txt = " (+ atmos-review)" if skills_state["with_review"] else ""
+            print(f"Install mode: {install_kind} · Installed agent skills: {sk_txt}{rev_txt}")
+        return 0
+
+    pkg_action = "none"
+    force_pip = bool(getattr(args, "pip", False))
+    if install_kind == "frozen":
+        pkg_action = "manual_installer"
+        msg = (
+            f"Standalone binary detected (v{info['current_version']}). "
+            f"Download the latest installer at: {info['release_url']}"
+        )
+        if json_out:
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        **info,
+                        "install_kind": install_kind,
+                        "package_action": pkg_action,
+                        "skills_synced": [],
+                        "message": msg,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            print(msg)
+        return 0
+
+    if install_kind == "editable" and not force_pip:
+        pkg_action = "skipped_editable"
+        if not json_out:
+            print(
+                f"Editable git checkout detected at {package_root()}; skipping PyPI wheel overwrite "
+                "(use 'git pull' or pass --pip to force PyPI upgrade)."
+            )
+    elif not info.get("update_available") and info.get("latest_version") and not force_pip:
+        pkg_action = "already_latest"
+        if not json_out:
+            print(f"ATMOS package is already at the latest release (v{info['current_version']}).")
+    else:
+        if importlib.util.find_spec("pip") is not None:
+            upg_cmd = [sys.executable, "-m", "pip", "install", "--upgrade", "atmos-studio"]
+        elif shutil.which("uv"):
+            upg_cmd = ["uv", "pip", "install", "--python", sys.executable, "--upgrade", "atmos-studio"]
+        else:
+            err_txt = "ERROR: Neither 'pip' nor 'uv' was found to upgrade this Python environment."
+            if json_out:
+                print(json.dumps({"ok": False, "error": err_txt, "install_kind": install_kind}, ensure_ascii=False))
+            else:
+                print(err_txt, file=sys.stderr)
+            return 2
+        proc_upg = subprocess.run(
+            upg_cmd,
+            check=False,
+            capture_output=json_out,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if proc_upg.returncode != 0:
+            err_detail = (proc_upg.stderr or proc_upg.stdout or "").strip() if json_out else "package upgrade failed"
+            if json_out:
+                print(
+                    json.dumps(
+                        {"ok": False, "error": err_detail, "returncode": proc_upg.returncode},
+                        ensure_ascii=False,
+                    )
+                )
+            return int(proc_upg.returncode or 1)
+        pkg_action = "upgraded"
+
+    synced_targets: list[str] = []
+    if not bool(getattr(args, "no_skills", False)):
+        explicit_tgt = getattr(args, "target", None)
+        explicit_rev = bool(getattr(args, "with_review", False))
+        if explicit_tgt == "all":
+            target_list = ["antigravity", "claude", "codex"]
+        elif explicit_tgt:
+            target_list = [str(explicit_tgt)]
+        elif skills_state["targets"]:
+            target_list = list(skills_state["targets"])
+        elif explicit_rev:
+            target_list = ["antigravity", "claude", "codex"]
+        else:
+            target_list = []
+        rev_set = set(skills_state["review_targets"])
+        for tgt in target_list:
+            cmd_sk = [sys.executable, "-m", "atmos_studio.cli", "install-skill", "--target", tgt]
+            if explicit_rev or tgt in rev_set:
+                cmd_sk.append("--with-review")
+            proc_sk = subprocess.run(
+                cmd_sk,
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if proc_sk.returncode != 0:
+                err_sk = (proc_sk.stderr or proc_sk.stdout or "").strip()
+                if json_out:
+                    print(
+                        json.dumps(
+                            {"ok": False, "error": f"Skill sync failed for {tgt}: {err_sk}"},
+                            ensure_ascii=False,
+                        )
+                    )
+                else:
+                    print(f"ERROR: Skill sync failed for {tgt}: {err_sk}", file=sys.stderr)
+                return int(proc_sk.returncode or 1)
+            synced_targets.append(tgt)
+            if not json_out and proc_sk.stdout.strip():
+                print(proc_sk.stdout.strip())
+
+    # Query resulting installed version in a fresh interpreter after upgrade
+    ver_proc = subprocess.run(
+        [sys.executable, "-c", "import atmos_studio; print(atmos_studio.__version__)"],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    active_ver = ver_proc.stdout.strip() if ver_proc.returncode == 0 and ver_proc.stdout.strip() else str(info["current_version"])
+
+    out_payload = {
+        "ok": True,
+        "previous_version": info["current_version"],
+        "active_version": active_ver,
+        "latest_version": info.get("latest_version"),
+        "install_kind": install_kind,
+        "package_action": pkg_action,
+        "skills_synced": synced_targets,
+        "release_url": info["release_url"],
+    }
+    if json_out:
+        print(json.dumps(out_payload, ensure_ascii=False))
+    else:
+        sk_msg = f" · skills synced: {', '.join(synced_targets)}" if synced_targets else ""
+        print(f"ATMOS update complete (v{active_ver}, action={pkg_action}{sk_msg}).")
+    return 0
+
+
 def cmd_install_desktop(args: argparse.Namespace) -> int:
     """Build standalone app (optional) and create Desktop / launcher shortcuts (Windows .exe / macOS .app)."""
     target = args.target_exe
@@ -3450,6 +3628,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_imcp.add_argument("--command", dest="command_bin", default="atmos-mcp", help="Executable name/path (default: atmos-mcp)")
     p_imcp.set_defaults(func=cmd_install_mcp)
 
+    p_upd = sub.add_parser("update", help="Check for new ATMOS releases and upgrade package + installed agent skills")
+    p_upd.add_argument("--check", action="store_true", help="Only check whether a newer ATMOS release is available")
+    p_upd.add_argument("--no-skills", action="store_true", help="Skip re-syncing installed agent skills after package upgrade")
+    p_upd.add_argument("--pip", action="store_true", help="Force pip/uv package upgrade even on an editable git checkout")
+    p_upd.add_argument(
+        "--target",
+        choices=["all", "antigravity", "claude", "codex"],
+        default=None,
+        help="Explicit skill target(s) to refresh (default: auto-detect already-installed targets)",
+    )
+    p_upd.add_argument("--with-review", action="store_true", help="Ensure atmos-review skill is also installed/refreshed")
+    p_upd.add_argument("--json", dest="json_out", action="store_true", help="Emit compact JSON summary")
+    p_upd.set_defaults(func=cmd_update)
+
     return parser
 
 
@@ -3461,7 +3653,23 @@ def main(argv: list[str] | None = None) -> int:
 
         if not is_project_path(args.input):
             parser.error("render requires at least --out or --save-blend")
-    return int(args.func(args))
+    eligible_notice = (
+        args.command not in ("mcp", "gui", "update", "watch")
+        and not bool(getattr(args, "json_out", False))
+        and not bool(getattr(args, "json", False))
+    )
+    if eligible_notice:
+        from atmos_studio.core.update_checker import warm_update_cache_async
+
+        isatty_fn = getattr(sys.stderr, "isatty", None)
+        if callable(isatty_fn) and isatty_fn():
+            warm_update_cache_async()
+    rc = int(args.func(args))
+    if rc == 0 and eligible_notice:
+        from atmos_studio.core.update_checker import maybe_emit_cli_update_notice
+
+        maybe_emit_cli_update_notice()
+    return rc
 
 
 if __name__ == "__main__":

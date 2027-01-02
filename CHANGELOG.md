@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Release update notifications & `atmos update` (`core/update_checker.py`, `cli.py`, `mcp_server.py`, `qt_gui/`)**:
+  - Non-blocking 24-hour cached GitHub Releases / PyPI version check (`~/.atmos/update_check.json` with 1-hour offline backoff; auto-disabled under `CI`, `ATMOS_NO_UPDATE_CHECK=1`, and test runners).
+  - Surfaces concise notifications once per session in MCP tool replies (`update_notice`), interactive TTY CLI runs (`stderr` only, never `--json`), Desktop GUI top bar (`Update vX.Y.Z` pill + `Check for Updates...` menu), and standalone `atmos-review` shared drop-box bundles (`BUNDLE_VERSION`).
+  - `atmos update [--check] [--no-skills] [--pip] [--json]` upgrades `atmos-studio` via `pip` or `uv` (protecting editable git checkouts by default and guiding standalone `.exe`/`.app` builds to GitHub Releases) and automatically refreshes already-installed agent skills (`atmos` and opt-in `atmos-review`).
 - **Opt-in `atmos-review` dogfooding & shared review-bank skill (`skills/atmos-review/`, `atmos install-skill --with-review` / `--export-bundle`)**:
   - 2-track workflow (lightweight ATMOS-first dogfood logging + explicit deep audit, triage, and unused-feature tracking) backed by a zero-dependency stdlib CLI (`scripts/review_bank.py`) with exclusive lockfile atomic writes and UID-keyed sync.
   - Tracks 4-axis findings (`Bug`, `Missing`, `Improve`, `Unused`), canonical ATMOS feature usage counts (`Prune-Candidate` surfacing), auto-anonymized per-reviewer shared-drive drop-box logs (`reviews/<name>.md`), idempotent central hub `sync`, and standalone colleague install bundle export (`.zip` + `install.py`/`.ps1`/`.sh`).

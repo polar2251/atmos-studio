@@ -32,6 +32,10 @@ class TestVersionParity(unittest.TestCase):
         for rel_doc in ("README.md", "docs/README.md", "docs/OVERVIEW.md", "docs/GLOSSARY.md"):
             head = (REPO_ROOT / rel_doc).read_text(encoding="utf-8").splitlines()[:12]
             self.assertIn(f"v{__version__}", "\n".join(head), f"{rel_doc} header missing v{__version__}")
+        rb_src = (REPO_ROOT / "skills" / "atmos-review" / "scripts" / "review_bank.py").read_text(encoding="utf-8")
+        m_rb = re.search(r'^BUNDLE_VERSION\s*=\s*"([^"]+)"', rb_src, flags=re.MULTILINE)
+        assert m_rb is not None
+        self.assertEqual(m_rb.group(1), __version__)
 
 
 if __name__ == "__main__":
