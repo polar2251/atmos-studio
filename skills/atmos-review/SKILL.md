@@ -80,6 +80,7 @@ Paths resolve in order: CLI flag -> env (`ATMOS_REVIEW_BANK`, `ATMOS_REVIEW_DROP
   python "<skill>/scripts/review_bank.py" export-bundle -o atmos-review-bundle.zip --default-dropbox "~/OneDrive/atmos-reviews"
   ```
   *(Or via ATMOS CLI: `atmos install-skill --export-bundle atmos-review-bundle.zip`.)* Colleagues unzip and run `powershell -ExecutionPolicy Bypass -File install.ps1 -Reviewer "<handle>" -Dropbox "<shared-folder>"` on Windows, or `bash install.sh --reviewer "<handle>" --dropbox "<shared-folder>"` / `python3 install.py ...` on macOS/Linux (works without upgrading ATMOS). If unpacked directly inside `<shared-folder>/bundle/` next to `reviews/.atmos-review-dropbox` (auto-created by `config --dropbox`), `--dropbox` is auto-detected across OSes and mount paths.
+- **SSH drop-box (when no local/SMB mount is available)**: `--dropbox` also accepts `ssh://[user@]host[:port]/abs/remote/path` (uses `BatchMode=yes` over the colleague's existing SSH setup). Bundles exported with `--default-ssh-remote /abs/path [--default-ssh-host-hint <hostname>]` automatically match the colleague's `~/.ssh/config` alias (without reading or printing keys); if auto-discovery cannot find an alias, ask the user once for their SSH host alias and run `review_bank.py config --dropbox "ssh://<alias><remote-path>"`.
 - **Sharing without a drop-box**: set `--reviewer <handle>` (otherwise anonymized export uses `anonymous` and redacts the OS login), then run `python "<skill>/scripts/review_bank.py" export --anonymize --out review_export.md` and send the file.
 
 ---

@@ -918,6 +918,455 @@ class TestAtmosReviewBank(unittest.TestCase):
                 self.assertEqual(proc_ps.returncode, 0, proc_ps.stderr)
                 self.assertTrue((tdp / "home_ps" / ".codex" / "skills" / "atmos-review" / "SKILL.md").is_file())
 
+    def test_ssh_dropbox_end_to_end_and_bundle_ssh_autodiscovery(self) -> None:
+        from atmos_studio.cli import main as atmos_cli_main
+
+        rb = _load_review_bank_module()
+
+        # 1. Strict SSH URL parsing, double-slash normalization & injection rejection
+        self.assertEqual(
+            rb._parse_ssh_dropbox("ssh://mac/Users/shared/Atmos_Review/"),
+            ("mac", None, "/Users/shared/Atmos_Review", "ssh://mac/Users/shared/Atmos_Review"),
+        )
+        self.assertEqual(
+            rb._parse_ssh_dropbox("ssh://host//a//b"),
+            ("host", None, "/a/b", "ssh://host/a/b"),
+        )
+        self.assertEqual(
+            rb._parse_ssh_dropbox("ssh://minsu@192.0.2.10:2222/srv/atmos%20reviews"),
+            ("minsu@192.0.2.10", 2222, "/srv/atmos reviews", "ssh://minsu@192.0.2.10:2222/srv/atmos%20reviews"),
+        )
+        self.assertEqual(
+            rb._parse_ssh_dropbox("ssh://mac/srv/team%231/reviews"),
+            ("mac", None, "/srv/team#1/reviews", "ssh://mac/srv/team%231/reviews"),
+        )
+        self.assertIsNone(rb._parse_ssh_dropbox(r"Z:\Atmos_Review"))
+        for bad_url in (
+            "ssh://-oProxyCommand=evil/tmp/a",
+            "ssh://-bad@host/tmp/a",
+            "ssh://user:pass@host/tmp/a",
+            "ssh://host",
+            "ssh://host/Users/../etc",
+            "ssh://host/tmp/a?foo=1",
+            "ssh://host/tmp/a#frag",
+            "ssh://host:99999/tmp/a",
+            "ssh://host/tmp/a\nb",
+            "ssh://host/tmp/a%09b",
+            "ssh://host/tmp/a%0Ab",
+        ):
+            with self.assertRaises(ValueError, msg=f"Should reject {bad_url!r}"):
+                rb._parse_ssh_dropbox(bad_url)
+
+        # CLI validation for SSH bundle flags & injection guard on default_dropbox/default_ssh_remote
+        self.assertEqual(atmos_cli_main(["install-skill", "--default-ssh-remote", "/srv/atmos"]), 2)
+        self.assertEqual(atmos_cli_main(["install-skill", "--default-ssh-host-hint", "192.0.2.10"]), 2)
+
+        with tempfile.TemporaryDirectory(prefix="atmos_ssh_db_") as td:
+            tdp = Path(td)
+            self.assertEqual(
+                atmos_cli_main(
+                    [
+                        "install-skill",
+                        "--export-bundle",
+                        str(tdp / "bad1.zip"),
+                        "--default-dropbox",
+                        'ssh://host/tmp/a"; id #',
+                    ]
+                ),
+                2,
+            )
+            self.assertEqual(
+                atmos_cli_main(
+                    [
+                        "install-skill",
+                        "--export-bundle",
+                        str(tdp / "bad2.zip"),
+                        "--default-ssh-remote",
+                        "relative/path",
+                    ]
+                ),
+                2,
+            )
+            self.assertEqual(
+                atmos_cli_main(
+                    [
+                        "install-skill",
+                        "--export-bundle",
+                        str(tdp / "bad3.zip"),
+                        "--default-ssh-host-hint",
+                        "192.0.2.10",
+                    ]
+                ),
+                2,
+            )
+
+            fake_remote_root = tdp / "fake_mac_remote"
+            fake_remote_root.mkdir()
+            probe_log = tdp / "probed_hosts.log"
+
+            # Cross-platform fake ssh executable unwrapping `/bin/sh -c '...'` and mapping POSIX '/srv/atmos_reviews' -> fake_remote_root
+            stub_py = tdp / "fake_ssh.py"
+            stub_py.write_text(
+                "import hashlib, os, pathlib, re, shlex, sys\n"
+                "ROOT = pathlib.Path(os.environ['FAKE_SSH_ROOT'])\n"
+                "LOG = pathlib.Path(os.environ['FAKE_SSH_LOG'])\n"
+                "ALLOWED = set(os.environ.get('FAKE_SSH_ALLOWED', 'macstudio,my-custom-labbox,lab-mac').split(','))\n"
+                "PREFIX = os.environ.get('FAKE_SSH_PREFIX', '/srv/atmos_reviews')\n"
+                "args = sys.argv[1:]\n"
+                "if '--' not in args:\n"
+                "    sys.exit(255)\n"
+                "idx = args.index('--')\n"
+                "host = args[idx + 1]\n"
+                "raw_cmd = args[idx + 2]\n"
+                "with LOG.open('a', encoding='utf-8') as fh:\n"
+                "    fh.write(host + '\\n')\n"
+                "if host not in ALLOWED:\n"
+                "    sys.stderr.write('Permission denied\\n')\n"
+                "    sys.exit(255)\n"
+                "if not raw_cmd.startswith('/bin/sh -c '):\n"
+                "    sys.stderr.write('Expected /bin/sh -c wrapper, got: ' + raw_cmd + '\\n')\n"
+                "    sys.exit(3)\n"
+                "cmd = shlex.split(raw_cmd)[2]\n"
+                "def _map(p):\n"
+                "    if p == PREFIX:\n"
+                "        return ROOT\n"
+                "    if p.startswith(PREFIX + '/'):\n"
+                "        return ROOT / p[len(PREFIX) + 1:]\n"
+                "    return ROOT / '__nonexistent__'\n"
+                "if cmd.startswith('test -d '):\n"
+                "    target = shlex.split(cmd)[2]\n"
+                "    sys.exit(0 if _map(target).is_dir() else 1)\n"
+                "if cmd.startswith('[ -d ') and cmd.endswith('|| exit 44'):\n"
+                "    target = shlex.split(cmd)[2]\n"
+                "    sys.exit(0 if _map(target).is_dir() else 44)\n"
+                "if 'atmos-review-dropbox' in cmd and 'printf' in cmd and 'for f in \"$target\"' not in cmd:\n"
+                "    m = re.search(r'db=([^;]+);', cmd)\n"
+                "    dbp = _map(shlex.split(m.group(1))[0])\n"
+                "    if not dbp.is_dir(): sys.exit(44)\n"
+                "    rev = dbp / 'reviews'\n"
+                "    if rev.is_dir() or not list(dbp.glob('*.md')):\n"
+                "        rev.mkdir(parents=True, exist_ok=True)\n"
+                "        mk = rev / '.atmos-review-dropbox'\n"
+                "        if not mk.is_file(): mk.write_text('atmos-review-dropbox\\n', encoding='utf-8')\n"
+                "    sys.exit(0)\n"
+                "if cmd.startswith('if [ -d ') and 'elif [ -f ' in cmd:\n"
+                "    m = re.search(r'elif \\[ -f (.+?) \\];', cmd)\n"
+                "    fp = _map(shlex.split(m.group(1))[0])\n"
+                "    if fp.is_dir(): sys.exit(45)\n"
+                "    if not fp.is_file(): sys.exit(44)\n"
+                "    sys.stdout.buffer.write(fp.read_bytes())\n"
+                "    sys.exit(0)\n"
+                "if 'mktemp' in cmd and 'mv -f' in cmd:\n"
+                "    m = re.search(r'dst=([^;]+);', cmd)\n"
+                "    fp = _map(shlex.split(m.group(1))[0])\n"
+                "    if fp.is_dir(): sys.exit(45)\n"
+                "    if 'if [ -e \"$dst\" ]; then exit 46; fi;' in cmd and fp.exists():\n"
+                "        sys.exit(46)\n"
+                "    m_sha = re.search(r'if \\[ \"\\$cur_sha\" != ([^ ]+) \\]; then exit 46; fi;', cmd)\n"
+                "    if m_sha:\n"
+                "        exp = shlex.split(m_sha.group(1))[0]\n"
+                "        if not fp.is_file() or hashlib.sha256(fp.read_bytes()).hexdigest() != exp:\n"
+                "            sys.exit(46)\n"
+                "    fp.parent.mkdir(parents=True, exist_ok=True)\n"
+                "    fp.write_bytes(sys.stdin.buffer.read())\n"
+                "    sys.exit(0)\n"
+                "if 'for f in \"$target\"/*.md' in cmd:\n"
+                "    m = re.search(r'db=([^;]+);', cmd)\n"
+                "    dbp = _map(shlex.split(m.group(1))[0])\n"
+                "    if not dbp.is_dir(): sys.exit(44)\n"
+                "    rev = dbp / 'reviews'\n"
+                "    use_rev = rev.is_dir() and ((rev / '.atmos-review-dropbox').is_file() or bool(list(rev.glob('*.md'))) or not list(dbp.glob('*.md')))\n"
+                "    tgt = rev if use_rev else dbp\n"
+                "    sub = 'reviews/' if use_rev else ''\n"
+                "    for p in sorted(tgt.glob('*.md')):\n"
+                "        sys.stdout.buffer.write((PREFIX + '/' + sub + p.name + '\\n').encode('utf-8'))\n"
+                "    sys.exit(0)\n"
+                "sys.stderr.write('Unhandled stub cmd: ' + cmd + '\\n')\n"
+                "sys.exit(2)\n",
+                encoding="utf-8",
+            )
+            cfg_p = tdp / "cfg_ssh.json"
+            ssh_env = {
+                "ATMOS_REVIEW_CONFIG": str(cfg_p),
+                "ATMOS_REVIEW_BANK": "",
+                "ATMOS_REVIEW_DROPBOX": "",
+                "ATMOS_REVIEW_SSH_BIN": str(stub_py),
+                "FAKE_SSH_ROOT": str(fake_remote_root),
+                "FAKE_SSH_LOG": str(probe_log),
+            }
+
+            # 2. config --dropbox ssh://... validates remote dir & creates marker; unreachable/missing fails closed
+            r_bad_host = self._run_cli("config", "--dropbox", "ssh://denied_host/srv/atmos_reviews", env_extra=ssh_env)
+            self.assertEqual(r_bad_host.returncode, 2)
+            r_missing_dir = self._run_cli("config", "--dropbox", "ssh://macstudio/srv/does_not_exist", env_extra=ssh_env)
+            self.assertEqual(r_missing_dir.returncode, 2)
+
+            r_cfg = self._run_cli("config", "--dropbox", "ssh://macstudio/srv/atmos_reviews", "--json", env_extra=ssh_env)
+            self.assertEqual(r_cfg.returncode, 0, r_cfg.stderr)
+            self.assertEqual(json.loads(r_cfg.stdout)["dropbox"], "ssh://macstudio/srv/atmos_reviews")
+            self.assertTrue((fake_remote_root / "reviews" / ".atmos-review-dropbox").is_file())
+
+            # Pre-validation failure on SSH --also-dropbox must NOT touch local bank
+            untouched_ssh_local = tdp / "untouched_ssh.md"
+            r_pre_fail = self._run_cli(
+                "log",
+                "--bank",
+                str(untouched_ssh_local),
+                "--dropbox",
+                "ssh://denied_host/srv/atmos_reviews",
+                "--also-dropbox",
+                "--reviewer",
+                "민수",
+                "--workflow",
+                "look",
+                env_extra=ssh_env,
+            )
+            self.assertEqual(r_pre_fail.returncode, 2)
+            self.assertFalse(untouched_ssh_local.exists())
+
+            # 3. log --also-dropbox + export --to-dropbox + CAS conflict check + idempotent sync over SSH
+            mate_bank = tdp / "mate_local.md"
+            r_l1 = self._run_cli(
+                "log",
+                "--bank",
+                str(mate_bank),
+                "--reviewer",
+                "민수",
+                "--workflow",
+                "look",
+                "--features",
+                "look",
+                "--summary",
+                "Local-only before SSH export",
+                env_extra=ssh_env,
+            )
+            self.assertEqual(r_l1.returncode, 0, r_l1.stderr)
+            r_l2 = self._run_cli(
+                "log",
+                "--bank",
+                str(mate_bank),
+                "--reviewer",
+                "민수",
+                "--also-dropbox",
+                "--workflow",
+                "render",
+                "--features",
+                "render",
+                "--finding",
+                r"Bug|Must|render|C:\Users\minsu\secret.cif crash minsu@lab.edu로",
+                "--json",
+                env_extra=ssh_env,
+            )
+            self.assertEqual(r_l2.returncode, 0, r_l2.stderr)
+            remote_minsu = fake_remote_root / "reviews" / "민수.md"
+            self.assertTrue(remote_minsu.is_file())
+            rm_txt = remote_minsu.read_text(encoding="utf-8")
+            self.assertNotIn("secret.cif", rm_txt)
+            self.assertNotIn("minsu@lab.edu", rm_txt)
+
+            # Verify CAS rejects stale expected_sha256 instead of silently clobbering
+            prev_ssh_bin = os.environ.get("ATMOS_REVIEW_SSH_BIN")
+            prev_root = os.environ.get("FAKE_SSH_ROOT")
+            prev_log = os.environ.get("FAKE_SSH_LOG")
+            os.environ["ATMOS_REVIEW_SSH_BIN"] = str(stub_py)
+            os.environ["FAKE_SSH_ROOT"] = str(fake_remote_root)
+            os.environ["FAKE_SSH_LOG"] = str(probe_log)
+            try:
+                with self.assertRaises(RuntimeError) as ctx_cas:
+                    rb._ssh_write_file("macstudio", None, "/srv/atmos_reviews/reviews/민수.md", "clobber", expected_sha256="0" * 64)
+                self.assertIn("Concurrent modification", str(ctx_cas.exception))
+            finally:
+                for k, prev in (
+                    ("ATMOS_REVIEW_SSH_BIN", prev_ssh_bin),
+                    ("FAKE_SSH_ROOT", prev_root),
+                    ("FAKE_SSH_LOG", prev_log),
+                ):
+                    if prev is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = prev
+
+            r_exp = self._run_cli(
+                "export", "--bank", str(mate_bank), "--reviewer", "민수", "--to-dropbox", "--json", env_extra=ssh_env
+            )
+            self.assertEqual(r_exp.returncode, 0, r_exp.stderr)
+            d_exp = json.loads(r_exp.stdout)
+            self.assertEqual(d_exp["new_sessions"], 1)
+            self.assertEqual(d_exp["skipped_sessions"], 1)
+
+            # Corrupt remote file isolated cleanly during SSH sync while valid files still merge
+            (fake_remote_root / "reviews" / "corrupt.md").write_text("# bad\n", encoding="utf-8")
+            hub_p = tdp / "hub_ssh.md"
+            r_sync1 = self._run_cli("sync", "--bank", str(hub_p), "--json", env_extra=ssh_env)
+            self.assertEqual(r_sync1.returncode, 1)
+            d_s1 = json.loads(r_sync1.stdout)
+            self.assertEqual(d_s1["new_sessions"], 2)
+            self.assertEqual(len(d_s1["errors"]), 1)
+            (fake_remote_root / "reviews" / "corrupt.md").unlink()
+            r_sync2 = self._run_cli("sync", "--bank", str(hub_p), "--json", env_extra=ssh_env)
+            self.assertEqual(r_sync2.returncode, 0, r_sync2.stderr)
+            self.assertEqual(json.loads(r_sync2.stdout)["new_sessions"], 0)
+
+            # 3b. Flat root `*.md` SSH drop-box (without `reviews/`) syncs cleanly
+            flat_remote = tdp / "fake_flat_remote"
+            flat_remote.mkdir()
+            shutil.copy2(remote_minsu, flat_remote / "민수.md")
+            flat_env = {**ssh_env, "FAKE_SSH_ROOT": str(flat_remote)}
+            r_flat_ssh = self._run_cli(
+                "sync",
+                "--bank",
+                str(tdp / "hub_flat_ssh.md"),
+                "--dropbox",
+                "ssh://macstudio/srv/atmos_reviews",
+                "--json",
+                env_extra=flat_env,
+            )
+            self.assertEqual(r_flat_ssh.returncode, 0, r_flat_ssh.stderr)
+            self.assertEqual(json.loads(r_flat_ssh.stdout)["new_sessions"], 2)
+
+            # 4. Bundle install.py auto-discovers SSH alias from ~/.ssh/config by HostName hint;
+            #    verifies Match blocks do NOT leak HostName and unrelated hosts are NEVER probed!
+            zip_ssh = tdp / "ssh_bundle.zip"
+            rc_b = atmos_cli_main(
+                [
+                    "install-skill",
+                    "--export-bundle",
+                    str(zip_ssh),
+                    "--default-dropbox",
+                    str(tdp / "nonexistent_local_share"),
+                    "--default-ssh-remote",
+                    "/srv/atmos_reviews",
+                    "--default-ssh-host-hint",
+                    "192.0.2.10",
+                ]
+            )
+            self.assertEqual(rc_b, 0)
+            unpack_ssh = tdp / "unpacked_ssh"
+            with zipfile.ZipFile(zip_ssh, "r") as zf:
+                zf.extractall(unpack_ssh)
+
+            fake_home_h1 = tdp / "home_hint"
+            (fake_home_h1 / ".ssh").mkdir(parents=True)
+            (fake_home_h1 / ".ssh" / "config").write_text(
+                "Host github.com\n  HostName github.com\n\n"
+                "Host mac-personal\n  HostName personal.example\n\n"
+                "Host hpc\n"
+                "Match host *.internal\n  HostName 192.0.2.10\n\n"
+                "Host my-custom-labbox\n  HostName 192.0.2.10\n  User minsu\n",
+                encoding="utf-8",
+            )
+            probe_log.write_text("", encoding="utf-8")
+            cfg_h1 = tdp / "cfg_h1.json"
+            env_h1 = {**os.environ, **ssh_env, "ATMOS_REVIEW_CONFIG": str(cfg_h1)}
+            env_h1.pop("PYTHONIOENCODING", None)
+            env_h1.pop("ATMOS_REVIEWER", None)
+            p_h1 = subprocess.run(
+                [sys.executable, str(unpack_ssh / "install.py"), "--home", str(fake_home_h1), "--reviewer", "민수"],
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env_h1,
+            )
+            self.assertEqual(p_h1.returncode, 0, p_h1.stderr)
+            self.assertEqual(json.loads(cfg_h1.read_text(encoding="utf-8"))["dropbox"], "ssh://my-custom-labbox/srv/atmos_reviews")
+            probed_h1 = probe_log.read_text(encoding="utf-8").splitlines()
+            # First probe is `test -d`, second probe is `review_bank.py config --dropbox` — ONLY my-custom-labbox!
+            self.assertEqual(sorted(set(probed_h1)), ["my-custom-labbox"])
+
+            # 5. Tier-2 safe alias fallback (`lab-mac`) when HostName hint doesn't match (mac-personal/github/hpc NEVER probed)
+            fake_home_h2 = tdp / "home_alias"
+            (fake_home_h2 / ".ssh").mkdir(parents=True)
+            (fake_home_h2 / ".ssh" / "config").write_text(
+                "Host github.com\n  HostName github.com\n"
+                "Host hpc\n  HostName hpc.example\n"
+                "Host mac-personal\n  HostName personal.example\n"
+                "Host lab-mac\n  HostName tailscale-mac\n",
+                encoding="utf-8",
+            )
+            probe_log.write_text("", encoding="utf-8")
+            cfg_h2 = tdp / "cfg_h2.json"
+            p_h2 = subprocess.run(
+                [sys.executable, str(unpack_ssh / "install.py"), "--home", str(fake_home_h2), "--reviewer", "지연"],
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=dict(env_h1, ATMOS_REVIEW_CONFIG=str(cfg_h2)),
+            )
+            self.assertEqual(p_h2.returncode, 0, p_h2.stderr)
+            self.assertEqual(json.loads(cfg_h2.read_text(encoding="utf-8"))["dropbox"], "ssh://lab-mac/srv/atmos_reviews")
+            probed_h2 = probe_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(sorted(set(probed_h2)), ["lab-mac"])
+
+            # 6. Explicit --ssh-host override works directly, and fails BEFORE mutating home if bundle has no DEFAULT_SSH_REMOTE
+            cfg_h3 = tdp / "cfg_h3.json"
+            p_h3 = subprocess.run(
+                [
+                    sys.executable,
+                    str(unpack_ssh / "install.py"),
+                    "--home",
+                    str(tdp / "home_exp"),
+                    "--reviewer",
+                    "minsu",
+                    "--ssh-host",
+                    "macstudio",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=dict(env_h1, ATMOS_REVIEW_CONFIG=str(cfg_h3)),
+            )
+            self.assertEqual(p_h3.returncode, 0, p_h3.stderr)
+            self.assertEqual(json.loads(cfg_h3.read_text(encoding="utf-8"))["dropbox"], "ssh://macstudio/srv/atmos_reviews")
+
+            zip_no_ssh = tdp / "no_ssh_bundle.zip"
+            rb.export_colleague_bundle(zip_no_ssh)
+            unpack_no_ssh = tdp / "unpacked_no_ssh"
+            with zipfile.ZipFile(zip_no_ssh, "r") as zf:
+                zf.extractall(unpack_no_ssh)
+            untouched_home = tdp / "untouched_home"
+            p_no_ssh = subprocess.run(
+                [sys.executable, str(unpack_no_ssh / "install.py"), "--home", str(untouched_home), "--ssh-host", "macstudio"],
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=dict(env_h1, ATMOS_REVIEW_CONFIG=str(tdp / "never_cfg.json")),
+            )
+            self.assertEqual(p_no_ssh.returncode, 2)
+            self.assertFalse(untouched_home.exists())
+
+            # 7. URL-encoding of special chars (`#`, spaces) in DEFAULT_SSH_REMOTE round-trips cleanly via install.py
+            special_remote_root = tdp / "special_remote"
+            special_remote_root.mkdir()
+            zip_sp = tdp / "sp_bundle.zip"
+            rb.export_colleague_bundle(zip_sp, default_ssh_remote="/srv/team#1/atmos reviews")
+            unpack_sp = tdp / "unpacked_sp"
+            with zipfile.ZipFile(zip_sp, "r") as zf:
+                zf.extractall(unpack_sp)
+            cfg_sp = tdp / "cfg_sp.json"
+            env_sp = {
+                **env_h1,
+                "ATMOS_REVIEW_CONFIG": str(cfg_sp),
+                "FAKE_SSH_ROOT": str(special_remote_root),
+                "FAKE_SSH_PREFIX": "/srv/team#1/atmos reviews",
+            }
+            p_sp = subprocess.run(
+                [sys.executable, str(unpack_sp / "install.py"), "--home", str(tdp / "home_sp"), "--ssh-host", "macstudio"],
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env_sp,
+            )
+            self.assertEqual(p_sp.returncode, 0, p_sp.stderr)
+            self.assertEqual(
+                json.loads(cfg_sp.read_text(encoding="utf-8"))["dropbox"],
+                "ssh://macstudio/srv/team%231/atmos%20reviews",
+            )
+
     def test_install_agent_skills_with_review_opt_in(self) -> None:
         from atmos_studio.cli import build_parser, install_agent_skills
 
