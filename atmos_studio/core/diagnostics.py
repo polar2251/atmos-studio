@@ -47,8 +47,52 @@ _COMPACT_GEOMETRY_KEYS = (
 )
 _HH_WARN_A = 1.5
 _HH_ERROR_A = 1.0
+_OVERCOORD_BOND_SCALE = 1.15
 # Atoms this close to the cell face count as lying on it, so coordinates like z = -1e-6 are not a wrap.
 _WRAP_TOL_A = 0.1
+
+
+def _overcoordinated_nonmetals(
+    symbols: Sequence[str],
+    pi: np.ndarray,
+    pj: np.ndarray,
+    pd: np.ndarray,
+    r_cov: np.ndarray,
+) -> list[tuple[int, int, int]]:
+    """Detect hypervalent organic carbons (deg > 4) or carbon-bonded hydrogens (deg > 1) among pure non-metals.
+
+    Atoms bonded to any metal are excluded (carbides, hydrides, organometallics). Catches non-bonded heavy-atom
+    overlaps (e.g. C···C ~ 1.6 Å from ring piercing) that sit above the raw CLASH cutoff.
+    Returns ``[(excess_deg, atom_idx, max_valence), ...]`` sorted by descending degree.
+    """
+    if len(pi) == 0:
+        return []
+    n = len(symbols)
+    bonded = (pi != pj) & (pd <= _OVERCOORD_BOND_SCALE * (r_cov[pi] + r_cov[pj]))
+    if not np.any(bonded):
+        return []
+    nbrs: list[list[int]] = [[] for _ in range(n)]
+    for a, b in zip(pi[bonded].tolist(), pj[bonded].tolist()):
+        nbrs[a].append(b)
+        nbrs[b].append(a)
+    hits: list[tuple[int, int, int]] = []
+    for idx in range(n):
+        sym = symbols[idx]
+        if sym not in ("C", "H"):
+            continue
+        nb_list = nbrs[idx]
+        deg = len(nb_list)
+        if sym == "C" and deg > 4:
+            if any(symbols[nb] in METAL_ELEMENTS for nb in nb_list):
+                continue
+            hits.append((deg, idx, 4))
+        elif sym == "H" and deg > 1:
+            if any(symbols[nb] in METAL_ELEMENTS for nb in nb_list):
+                continue
+            if any(symbols[nb] == "C" for nb in nb_list):
+                hits.append((deg, idx, 1))
+    hits.sort(key=lambda t: (-t[0], t[1]))
+    return hits
 
 
 def _short_hh_contacts(
@@ -658,6 +702,23 @@ def diagnose_structure(
             f"Non-bonded H-H contact {atom_label(i_v, 'H')}-{atom_label(j_v, 'H')} is {d_hh:.2f} A (< {limit:.1f} A); "
             f"relax or repack ({len(h_contacts)} such pair(s)).",
             pair_count=len(h_contacts),
+        )
+
+    # 4a''. Over-coordinated non-metal atoms (deg(C) > 4 or carbon-bonded deg(H) > 1, e.g. ring piercing)
+    overcoord = _overcoordinated_nonmetals(symbols, pi, pj, pd, r_cov)
+    if overcoord:
+        deg0, i0, lim0 = overcoord[0]
+        top_atoms = [it[1] for it in overcoord[:4]]
+        _add_issue(
+            "OVERCOORDINATION",
+            "error",
+            top_atoms,
+            float(deg0),
+            "bonds",
+            float(lim0),
+            f"Over-coordinated non-metal {atom_label(i0, symbols[i0])} has {deg0} covalent neighbors (max {lim0}); "
+            f"likely non-bonded overlap or ring piercing ({len(overcoord)} atom(s)).",
+            atom_count=len(overcoord),
         )
 
     # 4b. Floating / isolated atoms (nearest neighbor > floating_cutoff_a)

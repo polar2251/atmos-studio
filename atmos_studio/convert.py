@@ -2235,7 +2235,7 @@ def neutral_dict_to_atoms(structure: dict[str, Any]):
             ints = vals.astype(np.int64)
             if s_name == "id" and len(np.unique(ints)) != n:
                 continue  # replicated copies share ids; never write duplicate atom ids
-            atoms.arrays["mol-id" if s_name == "mol_id" else s_name] = ints
+            atoms.arrays[s_name] = ints
         elif s_name not in atoms.arrays and s_name not in _ASE_RESERVED_ARRAYS:
             atoms.arrays[s_name] = vals.astype(np.int64) if is_int_col else vals
 
@@ -2373,6 +2373,8 @@ def export_structure_file(
                 )
             if not keep_type:
                 del atoms.arrays["type"]
+        if "mol_id" in atoms.arrays and "mol-id" not in atoms.arrays:
+            atoms.arrays["mol-id"] = atoms.arrays.pop("mol_id")
         has_mol_id = "mol-id" in atoms.arrays and len(atoms.arrays["mol-id"]) == n_atoms
         raw_q = atoms.arrays.get("initial_charges")
         has_charge = raw_q is not None and len(raw_q) == n_atoms and bool(np.any(np.abs(np.asarray(raw_q, dtype=np.float64)) > 1e-12))
@@ -2398,6 +2400,9 @@ def export_structure_file(
                 atoms = atoms.copy()
                 atoms.positions = atoms.positions - orig_shift
                 atoms.info.pop("_atmos_origin", None)
+    elif fmt_key == "extxyz":
+        if "mol-id" in atoms.arrays and "mol_id" not in atoms.arrays:
+            atoms.arrays["mol_id"] = atoms.arrays.pop("mol-id")
 
     out.parent.mkdir(parents=True, exist_ok=True)
     ase.io.write(str(out), atoms, format=ase_fmt, **write_kw)

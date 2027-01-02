@@ -25,7 +25,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Sandwich cutaway**: the Top panel of `look` hides the upper slab of a confined sandwich and says so in its title. Use `--slice-z none` to keep it.
 - `--unwrap-molecules` as an alias of `--unwrap`.
 - **`compose`**: `--unwrap` / `--no-wrap`, a legend card shared by all panels when LAMMPS types set the colors (`--no-legend` removes it, `--legend` adds an element or molecule legend for other colorings), and a `[top slab hidden]` note in the caption when `--slice-z auto` hides a slab. The MCP tool takes `unwrap`, `no_wrap` and `legend`.
-- **Diagnostics**: `HH_CONTACT` for non-bonded, non-geminal H-H pairs (warning below 1.5 Å when one H is on carbon, error below 1.0 Å for any pair), and `SLAB_WRAPS_PBC` when a slab crosses the cell face along c. `geometry` gains `slab_wraps_pbc_z`, `vacuum.center_frac` and `vacuum.slab_center_frac` (the value to use for VASP `DIPOL`).
+- **Diagnostics**: `HH_CONTACT` for non-bonded, non-geminal H-H pairs (warning below 1.5 Å when one H is on carbon, error below 1.0 Å for any pair), `OVERCOORDINATION` for hypervalent organic carbons (`deg > 4`) and carbon-bonded hydrogens (`deg > 1`) among pure non-metals, and `SLAB_WRAPS_PBC` when a slab crosses the cell face along c. `geometry` gains `slab_wraps_pbc_z`, `vacuum.center_frac` and `vacuum.slab_center_frac` (the value to use for VASP `DIPOL`).
 - `recommended_render_argv` next to `recommended_render_cmd`.
 
 ### Changed
@@ -37,6 +37,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `compose` chooses the crop per panel instead of reusing the first panel's.
 
 ### Fixed
+- **Polymer ring-piercing, phenyl planarity, QA guards, sandwich `mol_type`, and EXTXYZ `mol_id`**: replaced Stage-2 180-atom clearance window in `core/polymer_builder.py` with a global O(1) periodic spatial hash + 3D Möller-Trumbore ring-piercing rejection (all backbones placed before bulky rings), added first-order improper-volume planarity terms (`Ph`/`COOH`, phenyl RMSD `< 0.02 Å`) and `min_heavy_nb_a` / `max_bond_err_a` / `n_ring_piercings` QA guards, preserved `film["scalars"]["mol_type"]` in `assemble_sandwich` (`0` on slabs, `>=1` on film), and kept `mol_id` snake_case in `.extxyz` exports (mapping to `mol-id` only in the LAMMPS `.data` writer).
 - Desktop MP4 export no longer switches to GIF when ffmpeg is missing from `PATH`.
 - `--color-by lammps_type` and `--united-atom` leave a metal-containing substrate in its element colors, as `mol_id` already did, and the type legend counts only visible atoms.
 - The Focus panel of `look` draws the atoms of a reported contact even when `--hide-h` or `--united-atom` hides them elsewhere.
