@@ -2235,8 +2235,13 @@ def cmd_install_skill(args: argparse.Namespace) -> int:
     """Install ATMOS external agent skills for Antigravity, Claude Code, and Codex, or export a colleague bundle."""
     bundle_out = getattr(args, "export_bundle", None)
     default_db = getattr(args, "default_dropbox", None)
-    if bundle_out is None and default_db is not None:
-        print("ERROR: --default-dropbox can only be used together with --export-bundle.", file=sys.stderr)
+    default_ssh_remote = getattr(args, "default_ssh_remote", None)
+    default_ssh_host_hint = getattr(args, "default_ssh_host_hint", None)
+    if bundle_out is None and any(v is not None for v in (default_db, default_ssh_remote, default_ssh_host_hint)):
+        print(
+            "ERROR: --default-dropbox, --default-ssh-remote, and --default-ssh-host-hint can only be used together with --export-bundle.",
+            file=sys.stderr,
+        )
         return 2
     if bundle_out is not None:
         bad_flags: list[str] = []
@@ -2268,6 +2273,8 @@ def cmd_install_skill(args: argparse.Namespace) -> int:
                     Path(bundle_out),
                     skill_dir=src_review_dir,
                     default_dropbox=default_db,
+                    default_ssh_remote=default_ssh_remote,
+                    default_ssh_host_hint=default_ssh_host_hint,
                 )
             finally:
                 sys.modules.pop(spec.name, None)
@@ -3239,7 +3246,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_skill.add_argument(
         "--default-dropbox",
         default=None,
-        help="Optional shared OneDrive/Google Drive review folder prefilled in --export-bundle installer",
+        help="Optional shared folder or ssh://... prefilled in --export-bundle installer",
+    )
+    p_skill.add_argument(
+        "--default-ssh-remote",
+        default=None,
+        help="Optional remote POSIX path on a shared SSH server for auto-discovery in --export-bundle installer",
+    )
+    p_skill.add_argument(
+        "--default-ssh-host-hint",
+        default=None,
+        help="Optional HostName/IP hint matched against ~/.ssh/config during --export-bundle SSH auto-discovery",
     )
     p_skill.set_defaults(func=cmd_install_skill)
 

@@ -24,12 +24,15 @@ import getpass
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+import shlex
+import subprocess
 import sys
 import tempfile
 import time
 from typing import Any, Iterator
+import urllib.parse
 import uuid
 import zipfile
 
@@ -350,6 +353,212 @@ def load_config() -> dict[str, str]:
     return {str(k): str(v) for k, v in data.items() if isinstance(v, str) and v.strip()}
 
 
+def _normalize_posix_remote_path(raw_path: str, label: str) -> str:
+    """Validate and normalize an absolute POSIX path without creating ``////`` on double leading slashes."""
+    if any(ord(c) < 32 or ord(c) == 127 for c in raw_path):
+        raise ValueError(f"{label} cannot contain control characters: {raw_path!r}")
+    if not raw_path.startswith("/"):
+        raise ValueError(f"{label} must be an absolute POSIX path starting with '/': {raw_path!r}")
+    parts = PurePosixPath(raw_path).parts
+    if ".." in parts:
+        raise ValueError(f"{label} cannot contain '..': {raw_path!r}")
+    segs = [p for p in parts if p.strip("/")]
+    return "/" + "/".join(segs)
+
+
+def _parse_ssh_dropbox(raw: str | None) -> tuple[str, int | None, str, str] | None:
+    """Parse ``ssh://[user@]host[:port]/abs/remote/path`` into ``(host_spec, port, remote_dir, canonical_url)``."""
+    text = (raw or "").strip()
+    if not text.lower().startswith("ssh://"):
+        return None
+    if any(ord(c) < 32 or ord(c) == 127 for c in text):
+        raise ValueError(f"SSH drop-box URL cannot contain control characters: {raw!r}")
+    if "?" in text or "#" in text:
+        raise ValueError(f"SSH drop-box URL cannot include unencoded '?' or '#': {raw!r}")
+    parsed = urllib.parse.urlparse(text)
+    if parsed.scheme.lower() != "ssh":
+        raise ValueError(f"Invalid SSH drop-box URL: {raw!r}")
+    if parsed.query or parsed.fragment or parsed.params:
+        raise ValueError(f"SSH drop-box URL cannot include query/fragment: {raw!r}")
+    if parsed.password is not None:
+        raise ValueError("SSH drop-box URL cannot include an inline password; use SSH keys/agent.")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid port in SSH drop-box URL {raw!r}: {exc}") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError(f"Port out of range in SSH drop-box URL: {raw!r}")
+    hostname = (parsed.hostname or "").strip()
+    username = (parsed.username or "").strip() if parsed.username is not None else ""
+    if not hostname or hostname.startswith("-") or not re.fullmatch(r"[A-Za-z0-9._-]+", hostname):
+        raise ValueError(f"Invalid SSH host in drop-box URL: {raw!r}")
+    if username and (username.startswith("-") or not re.fullmatch(r"[A-Za-z0-9._-]+", username)):
+        raise ValueError(f"Invalid SSH username in drop-box URL: {raw!r}")
+    remote_path = urllib.parse.unquote(parsed.path or "")
+    norm_remote = _normalize_posix_remote_path(remote_path, "SSH drop-box remote path")
+    host_spec = f"{username}@{hostname}" if username else hostname
+    port_part = f":{port}" if port is not None else ""
+    encoded_remote = urllib.parse.quote(norm_remote, safe="/")
+    canonical = f"ssh://{host_spec}{port_part}{encoded_remote}"
+    return host_spec, port, norm_remote, canonical
+
+
+def _ssh_exec(
+    host_spec: str,
+    port: int | None,
+    remote_cmd: str,
+    *,
+    stdin_bytes: bytes | None = None,
+    timeout_s: int = 20,
+) -> subprocess.CompletedProcess[bytes]:
+    ssh_bin = os.environ.get("ATMOS_REVIEW_SSH_BIN", "").strip() or "ssh"
+    # Wrap in `/bin/sh -c` so macOS default zsh (NOMATCH) and fish/csh/tcsh never break POSIX globs or traps
+    wrapped = f"/bin/sh -c {shlex.quote(remote_cmd)}"
+    ssh_prefix = [sys.executable, ssh_bin] if ssh_bin.lower().endswith(".py") else [ssh_bin]
+    cmd = [*ssh_prefix, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8"]
+    if port is not None:
+        cmd.extend(["-p", str(port)])
+    cmd.extend(["--", host_spec, wrapped])
+    try:
+        return subprocess.run(
+            cmd,
+            input=stdin_bytes,
+            check=False,
+            capture_output=True,
+            timeout=timeout_s,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"SSH client '{ssh_bin}' not found on PATH.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(f"SSH command to '{host_spec}' timed out after {timeout_s}s.") from exc
+
+
+def _ssh_ensure_dir(host_spec: str, port: int | None, remote_dir: str, *, create_marker: bool = False) -> None:
+    q_dir = shlex.quote(remote_dir)
+    if create_marker:
+        script = (
+            f'set -eu; db={q_dir}; [ -d "$db" ] || exit 44; rev="$db/reviews"; has_root_md=0; '
+            'for f in "$db"/*.md; do if [ -f "$f" ]; then has_root_md=1; break; fi; done; '
+            'if [ -d "$rev" ] || [ "$has_root_md" -eq 0 ]; then '
+            'mkdir -p "$rev" 2>/dev/null || true; '
+            'if [ -d "$rev" ] && [ ! -f "$rev/.atmos-review-dropbox" ]; then '
+            'printf "%s\\n" "atmos-review-dropbox" > "$rev/.atmos-review-dropbox" 2>/dev/null || true; fi; fi'
+        )
+    else:
+        script = f"[ -d {q_dir} ] || exit 44"
+    proc = _ssh_exec(host_spec, port, script)
+    if proc.returncode == 44:
+        raise FileNotFoundError(f"Remote shared drop-box directory does not exist on {host_spec}: {remote_dir}")
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"SSH connection to {host_spec} failed (exit {proc.returncode}): {err or 'check SSH key auth / BatchMode'}")
+
+
+def _ssh_read_file_with_hash(host_spec: str, port: int | None, remote_file: str) -> tuple[str | None, str | None]:
+    """Read *remote_file* via SSH and return ``(utf8_text, raw_sha256)`` or ``(None, None)`` if absent."""
+    q_file = shlex.quote(remote_file)
+    script = (
+        f"if [ -d {q_file} ]; then exit 45; "
+        f"elif [ -f {q_file} ]; then cat {q_file}; "
+        "else exit 44; fi"
+    )
+    proc = _ssh_exec(host_spec, port, script)
+    if proc.returncode == 44:
+        return None, None
+    if proc.returncode == 45:
+        raise IsADirectoryError(f"Remote path is a directory, not a file: {host_spec}:{remote_file}")
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"Failed to read {host_spec}:{remote_file} (exit {proc.returncode}): {err}")
+    raw = proc.stdout
+    return raw.decode("utf-8-sig"), hashlib.sha256(raw).hexdigest()
+
+
+def _ssh_read_file(host_spec: str, port: int | None, remote_file: str) -> str | None:
+    text, _ = _ssh_read_file_with_hash(host_spec, port, remote_file)
+    return text
+
+
+def _ssh_write_file(
+    host_spec: str,
+    port: int | None,
+    remote_file: str,
+    content: str,
+    *,
+    expected_sha256: str | None = None,
+    expect_absent: bool = False,
+) -> None:
+    remote_parent = str(PurePosixPath(remote_file).parent)
+    q_parent = shlex.quote(remote_parent)
+    q_file = shlex.quote(remote_file)
+    if expect_absent:
+        cas_check = 'if [ -e "$dst" ]; then exit 46; fi; '
+    elif expected_sha256 is not None:
+        q_sha = shlex.quote(expected_sha256)
+        cas_check = (
+            'if [ ! -f "$dst" ]; then exit 46; fi; '
+            'cur_sha="$( (shasum -a 256 "$dst" 2>/dev/null || sha256sum "$dst") | awk "{print \\$1}" )"; '
+            f'if [ "$cur_sha" != {q_sha} ]; then exit 46; fi; '
+        )
+    else:
+        cas_check = ""
+    script = (
+        f'set -eu; dir={q_parent}; dst={q_file}; '
+        '[ ! -d "$dst" ] || exit 45; mkdir -p "$dir"; '
+        'lck="$dir/.$(basename "$dst").lockd"; i=0; '
+        'while ! mkdir "$lck" 2>/dev/null; do i=$((i+1)); if [ "$i" -ge 25 ]; then exit 47; fi; sleep 0.2; done; '
+        'tmp=""; cleanup() { [ -n "$tmp" ] && rm -f "$tmp"; rmdir "$lck" 2>/dev/null || true; }; '
+        'trap cleanup EXIT; '
+        f"{cas_check}"
+        'tmp="$(mktemp "$dir/.atmos_rb.XXXXXX")"; '
+        'cat > "$tmp"; '
+        'if [ -e "$dst" ]; then '
+        'mode="$(stat -f "%Lp" "$dst" 2>/dev/null || stat -c "%a" "$dst" 2>/dev/null || echo 644)"; '
+        'chmod "$mode" "$tmp" 2>/dev/null || true; '
+        'else chmod 0644 "$tmp" 2>/dev/null || true; fi; '
+        'mv -f "$tmp" "$dst"; tmp=""; rmdir "$lck" 2>/dev/null || true; trap - EXIT'
+    )
+    proc = _ssh_exec(host_spec, port, script, stdin_bytes=content.encode("utf-8"))
+    if proc.returncode == 45:
+        raise IsADirectoryError(f"Remote target is a directory: {host_spec}:{remote_file}")
+    if proc.returncode == 46:
+        raise RuntimeError(
+            f"Concurrent modification detected on {host_spec}:{remote_file}; retry `review_bank.py export --to-dropbox` (UID-safe)."
+        )
+    if proc.returncode == 47:
+        raise TimeoutError(f"Could not acquire remote lock for {host_spec}:{remote_file}.")
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"Failed to write {host_spec}:{remote_file} (exit {proc.returncode}): {err}")
+
+
+def _ssh_list_md_files(host_spec: str, port: int | None, remote_dir: str) -> list[str]:
+    q_dir = shlex.quote(remote_dir)
+    script = (
+        f'set -eu; db={q_dir}; [ -d "$db" ] || exit 44; rev="$db/reviews"; use_rev=0; '
+        'if [ -d "$rev" ]; then '
+        'if [ -f "$rev/.atmos-review-dropbox" ]; then use_rev=1; else '
+        'has_rev_md=0; for f in "$rev"/*.md; do if [ -f "$f" ]; then has_rev_md=1; break; fi; done; '
+        'has_root_md=0; for f in "$db"/*.md; do if [ -f "$f" ]; then has_root_md=1; break; fi; done; '
+        'if [ "$has_rev_md" -eq 1 ] || [ "$has_root_md" -eq 0 ]; then use_rev=1; fi; fi; fi; '
+        'if [ "$use_rev" -eq 1 ]; then target="$rev"; else target="$db"; fi; '
+        'for f in "$target"/*.md; do if [ -f "$f" ]; then printf "%s\\n" "$f"; fi; done'
+    )
+    proc = _ssh_exec(host_spec, port, script)
+    if proc.returncode == 44:
+        raise FileNotFoundError(f"Remote shared drop-box directory not found on {host_spec}: {remote_dir}")
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"Failed to list remote drop-box {host_spec}:{remote_dir} (exit {proc.returncode}): {err}")
+    prefix = remote_dir.rstrip("/") + "/"
+    files: list[str] = []
+    for line in proc.stdout.decode("utf-8", errors="strict").splitlines():
+        item = line.rstrip("\r\n")
+        if item and item.startswith(prefix) and item.endswith(".md"):
+            files.append(item)
+    return sorted(files)
+
+
 def _ensure_dropbox_marker(db_dir: Path) -> None:
     """Best-effort create ``<db_dir>/reviews/.atmos-review-dropbox`` unless *db_dir* is already a flat ``*.md`` drop-box."""
     try:
@@ -371,13 +580,20 @@ def save_config(updates: dict[str, str | None]) -> dict[str, str]:
             continue
         if v == "":
             cfg.pop(k, None)
-        elif k in ("bank", "dropbox"):
-            abs_p = Path(v).expanduser().resolve()
-            if k == "dropbox":
+        elif k == "dropbox":
+            ssh_spec = _parse_ssh_dropbox(v)
+            if ssh_spec is not None:
+                host_spec, port, remote_dir, canonical = ssh_spec
+                _ssh_ensure_dir(host_spec, port, remote_dir, create_marker=True)
+                cfg[k] = canonical
+            else:
+                abs_p = Path(v).expanduser().resolve()
                 if not abs_p.is_dir():
                     raise FileNotFoundError(f"Shared drop-box directory does not exist: {abs_p}")
                 _ensure_dropbox_marker(abs_p)
-            cfg[k] = str(abs_p)
+                cfg[k] = str(abs_p)
+        elif k == "bank":
+            cfg[k] = str(Path(v).expanduser().resolve())
         else:
             cfg[k] = v
     _atomic_write_text(_config_path(), json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
@@ -396,11 +612,22 @@ def resolve_bank_path(cli_bank: str | None = None) -> Path:
     return (Path.home() / ".atmos" / "review-bank.md").resolve()
 
 
-def resolve_dropbox_dir(cli_dropbox: str | None = None) -> Path | None:
+def resolve_dropbox_spec(cli_dropbox: str | None = None) -> str | None:
+    """Resolve drop-box as either a canonical ``ssh://...`` URL or an absolute local path string."""
     raw = (cli_dropbox or "").strip() or os.environ.get("ATMOS_REVIEW_DROPBOX", "").strip() or load_config().get("dropbox", "").strip()
     if not raw:
         return None
-    return Path(raw).expanduser().resolve()
+    ssh_spec = _parse_ssh_dropbox(raw)
+    if ssh_spec is not None:
+        return ssh_spec[3]
+    return str(Path(raw).expanduser().resolve())
+
+
+def resolve_dropbox_dir(cli_dropbox: str | None = None) -> Path | None:
+    spec = resolve_dropbox_spec(cli_dropbox)
+    if spec is None or _parse_ssh_dropbox(spec) is not None:
+        return None
+    return Path(spec)
 
 
 def resolve_reviewer(cli_reviewer: str | None = None, *, anonymize_fallback: bool = False) -> tuple[str, bool]:
@@ -1124,6 +1351,8 @@ def export_colleague_bundle(
     *,
     skill_dir: Path | None = None,
     default_dropbox: str | None = None,
+    default_ssh_remote: str | None = None,
+    default_ssh_host_hint: str | None = None,
 ) -> dict[str, Any]:
     """Create a standalone, zero-dependency colleague install bundle ``.zip`` for `atmos-review`."""
     src_dir = (skill_dir or Path(__file__).resolve().parents[1]).resolve()
@@ -1133,13 +1362,31 @@ def export_colleague_bundle(
     if not skill_md.is_file() or not script_py.is_file():
         raise FileNotFoundError(f"Could not locate atmos-review skill files under {src_dir}")
 
+    ssh_remote_clean = ""
+    if default_ssh_remote is not None and default_ssh_remote != "":
+        ssh_remote_clean = _normalize_posix_remote_path(default_ssh_remote, "--default-ssh-remote")
+    ssh_host_hint_clean = (default_ssh_host_hint or "").strip()
+    if ssh_host_hint_clean and (
+        ssh_host_hint_clean.startswith("-") or not re.fullmatch(r"[A-Za-z0-9._-]+", ssh_host_hint_clean)
+    ):
+        raise ValueError(f"Invalid --default-ssh-host-hint {default_ssh_host_hint!r}")
+    if ssh_host_hint_clean and not ssh_remote_clean:
+        raise ValueError("--default-ssh-host-hint requires --default-ssh-remote.")
+
     out_path = out_zip.expanduser().resolve()
     if out_path.suffix.lower() != ".zip":
         out_path = out_path.with_suffix(".zip")
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    portable_db = _portable_dropbox_hint(default_dropbox)
+    if default_dropbox and default_dropbox.strip().lower().startswith("ssh://"):
+        ssh_def = _parse_ssh_dropbox(default_dropbox)
+        assert ssh_def is not None
+        portable_db = ssh_def[3]
+    else:
+        portable_db = _portable_dropbox_hint(default_dropbox)
     dropbox_default_lit = json.dumps(portable_db)
+    ssh_remote_lit = json.dumps(ssh_remote_clean)
+    ssh_host_hint_lit = json.dumps(ssh_host_hint_clean)
 
     installer_py = f'''#!/usr/bin/env python3
 """One-click installer for the standalone `atmos-review` colleague skill bundle (stdlib only)."""
@@ -1148,12 +1395,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import subprocess
 import sys
+import urllib.parse
 
 DEFAULT_DROPBOX = {dropbox_default_lit}
+DEFAULT_SSH_REMOTE = {ssh_remote_lit}
+DEFAULT_SSH_HOST_HINT = {ssh_host_hint_lit}
+_SAFE_MAC_ALIAS_RE = re.compile(r"(?i)^(mac|macstudio|mac[-_]?studio|lab[-_]?mac)([0-9]*)$")
 
 
 def _copy_review_skill(src: Path, dst: Path, *, include_yaml: bool) -> list[Path]:
@@ -1186,6 +1440,92 @@ def _ensure_antigravity_manifest(plug_dir: Path) -> Path | None:
     return manifest_p
 
 
+def _parse_ssh_config_aliases(ssh_cfg: Path) -> list[tuple[str, str]]:
+    """Read only non-wildcard Host aliases and their HostName from ~/.ssh/config (never touches keys)."""
+    if not ssh_cfg.is_file():
+        return []
+    try:
+        lines = ssh_cfg.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return []
+    entries: list[tuple[str, str]] = []
+    cur_aliases: list[str] = []
+    cur_hostname = ""
+
+    def _flush() -> None:
+        for al in cur_aliases:
+            entries.append((al, cur_hostname))
+
+    for raw in lines:
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) < 2:
+            continue
+        key, val = parts[0].lower(), parts[1].strip()
+        if key == "host":
+            _flush()
+            cur_aliases = [
+                tok
+                for tok in val.split()
+                if tok and not any(ch in tok for ch in "*?!") and not tok.startswith("-") and re.fullmatch(r"[A-Za-z0-9._-]+", tok)
+            ]
+            cur_hostname = ""
+        elif key == "match":
+            _flush()
+            cur_aliases = []
+            cur_hostname = ""
+        elif key == "hostname" and cur_aliases and not cur_hostname:
+            cur_hostname = val.strip('"').strip("'")
+    _flush()
+    return entries
+
+
+def _discover_ssh_dropbox(home: Path, remote_dir: str, host_hint: str) -> str | None:
+    if not remote_dir:
+        return None
+    if os.name != "nt":
+        try:
+            if Path(remote_dir).is_dir():
+                return remote_dir
+        except OSError:
+            pass
+    ssh_bin = os.environ.get("ATMOS_REVIEW_SSH_BIN", "").strip() or shutil.which("ssh")
+    if not ssh_bin:
+        return None
+    aliases = _parse_ssh_config_aliases(home / ".ssh" / "config")
+    tier1: list[str] = []
+    tier2: list[str] = []
+    seen: set[str] = set()
+    for alias, hname in aliases:
+        if alias in seen:
+            continue
+        if host_hint and hname.lower() == host_hint.lower():
+            tier1.append(alias)
+            seen.add(alias)
+        elif _SAFE_MAC_ALIAS_RE.match(alias):
+            tier2.append(alias)
+            seen.add(alias)
+    candidates = [*tier1, *tier2[:5]]
+    wrapped_probe = f"/bin/sh -c {{shlex.quote(f'test -d {{shlex.quote(remote_dir)}}')}}"
+    encoded_remote = urllib.parse.quote(remote_dir, safe="/")
+    ssh_prefix = [sys.executable, ssh_bin] if ssh_bin.lower().endswith(".py") else [ssh_bin]
+    for alias in candidates:
+        try:
+            proc = subprocess.run(
+                [*ssh_prefix, "-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "--", alias, wrapped_probe],
+                check=False,
+                capture_output=True,
+                timeout=8,
+            )
+            if proc.returncode == 0:
+                return f"ssh://{{alias}}{{encoded_remote}}"
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         reconf = getattr(stream, "reconfigure", None)
@@ -1198,9 +1538,14 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Install the ATMOS Review Bank skill for Antigravity, Claude Code, and Codex")
     p.add_argument("--target", choices=["all", "antigravity", "claude", "codex"], default="all")
     p.add_argument("--home", type=Path, default=None, help="Override home directory (for testing)")
-    p.add_argument("--dropbox", default=None, help="Shared OneDrive/Google Drive review folder")
+    p.add_argument("--dropbox", default=None, help="Shared local/SMB/OneDrive folder or ssh://host/abs/path")
+    p.add_argument("--ssh-host", default=None, help="Your SSH host alias or user@host for the shared Mac/server")
     p.add_argument("--reviewer", default=None, help="Your short handle (e.g. minsu, jiyeon)")
     args = p.parse_args(argv)
+
+    if args.dropbox is None and args.ssh_host is not None and not DEFAULT_SSH_REMOTE:
+        print("ERROR: --ssh-host requires a bundle with DEFAULT_SSH_REMOTE (or pass --dropbox ssh://host/abs/path).", file=sys.stderr)
+        return 2
 
     bundle_dir = Path(__file__).resolve().parent
     src = bundle_dir / "atmos-review"
@@ -1229,7 +1574,10 @@ def main(argv: list[str] | None = None) -> int:
         if res_r.returncode != 0:
             return res_r.returncode
 
+    explicit_db = args.dropbox is not None or args.ssh_host is not None
     dropbox_cand = args.dropbox
+    if dropbox_cand is None and args.ssh_host is not None:
+        dropbox_cand = f"ssh://{{args.ssh_host.strip()}}{{urllib.parse.quote(DEFAULT_SSH_REMOTE, safe='/')}}"
     if dropbox_cand is None:
         try:
             has_marker = (bundle_dir.parent / "reviews" / ".atmos-review-dropbox").is_file()
@@ -1238,22 +1586,58 @@ def main(argv: list[str] | None = None) -> int:
         if has_marker:
             dropbox_cand = str(bundle_dir.parent)
         elif DEFAULT_DROPBOX:
+            if DEFAULT_DROPBOX.lower().startswith("ssh://"):
+                dropbox_cand = DEFAULT_DROPBOX
+            else:
+                try:
+                    if Path(DEFAULT_DROPBOX).expanduser().is_dir():
+                        dropbox_cand = DEFAULT_DROPBOX
+                except OSError:
+                    pass
+        if dropbox_cand is None and DEFAULT_SSH_REMOTE:
+            discovered = _discover_ssh_dropbox(home, DEFAULT_SSH_REMOTE, DEFAULT_SSH_HOST_HINT)
+            if discovered:
+                dropbox_cand = discovered
+                print(f"Auto-detected shared drop-box -> {{dropbox_cand}}")
+        if dropbox_cand is None and DEFAULT_DROPBOX:
             dropbox_cand = DEFAULT_DROPBOX
+
     if dropbox_cand:
-        db_path = Path(dropbox_cand).expanduser()
-        if db_path.is_dir():
-            res_d = subprocess.run([sys.executable, rb_script, "config", "--dropbox", str(db_path)], check=False)
+        if dropbox_cand.lower().startswith("ssh://"):
+            res_d = subprocess.run([sys.executable, rb_script, "config", "--dropbox", dropbox_cand], check=False)
             if res_d.returncode != 0:
-                return res_d.returncode
-        elif args.dropbox is not None:
-            print(f"ERROR: Shared drop-box directory does not exist: {{db_path}}", file=sys.stderr)
-            return 2
+                if explicit_db:
+                    return res_d.returncode
+                remote_hint = DEFAULT_SSH_REMOTE or "/abs/remote/path"
+                print(
+                    f"NOTE: Could not reach default SSH drop-box '{{dropbox_cand}}'. "
+                    f"Set it once with: review_bank.py config --dropbox ssh://<your-ssh-host>{{remote_hint}}",
+                    file=sys.stderr,
+                )
         else:
-            print(
-                f"NOTE: Default drop-box '{{dropbox_cand}}' was not found on this machine. "
-                "Set your local shared folder once with: review_bank.py config --dropbox <your-shared-folder>",
-                file=sys.stderr,
-            )
+            db_path = Path(dropbox_cand).expanduser()
+            try:
+                is_dir = db_path.is_dir()
+            except OSError:
+                is_dir = False
+            if is_dir:
+                res_d = subprocess.run([sys.executable, rb_script, "config", "--dropbox", str(db_path)], check=False)
+                if res_d.returncode != 0:
+                    return res_d.returncode
+            elif explicit_db:
+                print(f"ERROR: Shared drop-box directory does not exist: {{db_path}}", file=sys.stderr)
+                return 2
+            else:
+                ssh_tip = (
+                    f" or via SSH: review_bank.py config --dropbox ssh://<your-ssh-host>{{DEFAULT_SSH_REMOTE}}"
+                    if DEFAULT_SSH_REMOTE
+                    else ""
+                )
+                print(
+                    f"NOTE: Default drop-box '{{dropbox_cand}}' was not found on this machine. "
+                    f"Set your local shared folder once with: review_bank.py config --dropbox <your-shared-folder>{{ssh_tip}}",
+                    file=sys.stderr,
+                )
 
     print("Done. Start a new agent session and log ATMOS runs with --also-dropbox (or ask for 'atmos review').")
     return 0
@@ -1264,10 +1648,11 @@ if __name__ == "__main__":
 '''
 
     install_ps1 = (
-        'param([string]$Dropbox = "", [string]$Reviewer = "", [string]$Target = "all", [string]$HomeDir = "")\n'
+        'param([string]$Dropbox = "", [string]$SshHost = "", [string]$Reviewer = "", [string]$Target = "all", [string]$HomeDir = "")\n'
         '$scriptPath = Join-Path $PSScriptRoot "install.py"\n'
         '$argsList = @($scriptPath, "--target", $Target)\n'
         'if ($Dropbox) { $argsList += @("--dropbox", $Dropbox) }\n'
+        'if ($SshHost) { $argsList += @("--ssh-host", $SshHost) }\n'
         'if ($Reviewer) { $argsList += @("--reviewer", $Reviewer) }\n'
         'if ($HomeDir) { $argsList += @("--home", $HomeDir) }\n'
         'if (Get-Command python -ErrorAction SilentlyContinue) {\n'
@@ -1384,11 +1769,11 @@ def _cmd_config(args: argparse.Namespace) -> int:
         }
         save_config(updates)
     rev, rev_exp = resolve_reviewer(None)
-    db = resolve_dropbox_dir(None)
+    db_spec = resolve_dropbox_spec(None)
     payload = {
         "config_path": str(_config_path()),
         "bank": str(resolve_bank_path(None)),
-        "dropbox": str(db) if db else None,
+        "dropbox": db_spec,
         "reviewer": rev if rev_exp else None,
     }
     if args.json:
@@ -1402,7 +1787,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
 def _cmd_log(args: argparse.Namespace) -> int:
     bank_path = resolve_bank_path(args.bank)
     reviewer, rev_explicit = resolve_reviewer(args.reviewer)
-    cfg_dropbox = resolve_dropbox_dir(None)
+    cfg_dropbox = resolve_dropbox_spec(None)
     raw_date = (args.date or _today_str()).strip()
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_date):
         raise ValueError(f"--date must be ISO YYYY-MM-DD, got {raw_date!r}")
@@ -1423,23 +1808,45 @@ def _cmd_log(args: argparse.Namespace) -> int:
 
     parsed_findings = [parse_finding_spec(raw) for raw in (args.finding or [])]
 
-    # Validate drop-box & explicit reviewer BEFORE writing locally
+    # Validate drop-box (local or ssh://) & explicit reviewer BEFORE writing locally
     dropbox_file: Path | None = None
+    ssh_dropbox_target: tuple[str, int | None, str, str, ReviewBank, str | None] | None = None
     if args.also_dropbox:
         if not rev_explicit:
             raise ValueError(
                 "--also-dropbox requires an explicit reviewer handle (pass --reviewer <name> or run `review_bank.py config --reviewer <name>`)."
             )
-        db_dir = resolve_dropbox_dir(args.dropbox)
-        if db_dir is None:
-            raise ValueError("--also-dropbox requires --dropbox DIR, ATMOS_REVIEW_DROPBOX, or config 'dropbox'.")
-        if not db_dir.is_dir():
-            raise FileNotFoundError(f"Shared drop-box directory does not exist: {db_dir}")
-        dropbox_file = (db_dir / "reviews" / f"{reviewer}.md").resolve()
-        if dropbox_file == bank_path.resolve():
-            raise ValueError("Refusing to write dropbox file onto the same path as --bank.")
-        if dropbox_file.is_file():
-            load_or_init_bank(dropbox_file)
+        db_spec = resolve_dropbox_spec(args.dropbox)
+        if db_spec is None:
+            raise ValueError("--also-dropbox requires --dropbox DIR|ssh://..., ATMOS_REVIEW_DROPBOX, or config 'dropbox'.")
+        ssh_parsed = _parse_ssh_dropbox(db_spec)
+        if ssh_parsed is not None:
+            host_spec, port, remote_dir, canonical = ssh_parsed
+            _ssh_ensure_dir(host_spec, port, remote_dir, create_marker=False)
+            remote_file = f"{remote_dir.rstrip('/')}/reviews/{reviewer}.md"
+            existing_remote, existing_sha = _ssh_read_file_with_hash(host_spec, port, remote_file)
+            if existing_remote is not None and existing_remote.strip():
+                remote_bank = parse_bank_markdown(existing_remote, strict_headings=True)
+            else:
+                remote_bank = ReviewBank()
+                remote_bank.ensure_canonical_features()
+            ssh_dropbox_target = (
+                host_spec,
+                port,
+                remote_file,
+                f"{canonical.rstrip('/')}/reviews/{reviewer}.md",
+                remote_bank,
+                existing_sha,
+            )
+        else:
+            db_dir = Path(db_spec)
+            if not db_dir.is_dir():
+                raise FileNotFoundError(f"Shared drop-box directory does not exist: {db_dir}")
+            dropbox_file = (db_dir / "reviews" / f"{reviewer}.md").resolve()
+            if dropbox_file == bank_path.resolve():
+                raise ValueError("Refusing to write dropbox file onto the same path as --bank.")
+            if dropbox_file.is_file():
+                load_or_init_bank(dropbox_file)
 
     summary_text = (args.summary or "").strip()
     if not summary_text:
@@ -1485,7 +1892,8 @@ def _cmd_log(args: argparse.Namespace) -> int:
         save_bank(bank_path, bank)
 
     dropbox_error: str | None = None
-    if dropbox_file is not None:
+    dropbox_display: str | None = None
+    if dropbox_file is not None or ssh_dropbox_target is not None:
         os_raw, os_slug = _current_os_user()
         redact_names = tuple(
             dict.fromkeys(c for c in (os_raw, os_slug) if c and c.lower() != reviewer.lower())
@@ -1503,37 +1911,55 @@ def _cmd_log(args: argparse.Namespace) -> int:
             )
         else:
             anon_sum = "Clean run (0 issues)"
-        try:
-            with _bank_lock(dropbox_file):
-                db_bank = load_or_init_bank(dropbox_file)
-                db_ab = db_bank.next_ab_id()
-                for nf in dict.fromkeys(anon_feats):
-                    db_bank.record_feature_use(nf, reviewer, date_str)
-                db_bank.sessions.append(
-                    SessionRow(
-                        ab_id=db_ab,
-                        uid=session_uid,
-                        date_str=date_str,
-                        reviewer=reviewer,
-                        context=anon_ctx,
-                        workflow=anon_wf,
-                        features=anon_feats,
-                        summary=anon_sum,
-                        status=anon_st,
-                    )
+
+        def _append_anon_entry(db_bank: ReviewBank) -> None:
+            db_ab = db_bank.next_ab_id()
+            for nf in dict.fromkeys(anon_feats):
+                db_bank.record_feature_use(nf, reviewer, date_str)
+            db_bank.sessions.append(
+                SessionRow(
+                    ab_id=db_ab,
+                    uid=session_uid,
+                    date_str=date_str,
+                    reviewer=reviewer,
+                    context=anon_ctx,
+                    workflow=anon_wf,
+                    features=anon_feats,
+                    summary=anon_sum,
+                    status=anon_st,
                 )
-                for pf in parsed_findings:
-                    db_bank.upsert_finding(
-                        axis=pf["axis"],
-                        priority=pf["priority"],
-                        component=anonymize_text(pf["component"], redact_usernames=redact_names),
-                        summary=anonymize_text(pf["summary"], redact_usernames=redact_names),
-                        source_ab=db_ab,
-                        status=pf["status"],
-                        resolution=anonymize_text(pf["resolution"], redact_usernames=redact_names),
-                        session_date=date_str,
-                    )
-                save_bank(dropbox_file, db_bank, title=f"ATMOS Reviewer Log (`{reviewer}.md`)")
+            )
+            for pf in parsed_findings:
+                db_bank.upsert_finding(
+                    axis=pf["axis"],
+                    priority=pf["priority"],
+                    component=anonymize_text(pf["component"], redact_usernames=redact_names),
+                    summary=anonymize_text(pf["summary"], redact_usernames=redact_names),
+                    source_ab=db_ab,
+                    status=pf["status"],
+                    resolution=anonymize_text(pf["resolution"], redact_usernames=redact_names),
+                    session_date=date_str,
+                )
+
+        try:
+            if dropbox_file is not None:
+                with _bank_lock(dropbox_file):
+                    db_bank = load_or_init_bank(dropbox_file)
+                    _append_anon_entry(db_bank)
+                    save_bank(dropbox_file, db_bank, title=f"ATMOS Reviewer Log (`{reviewer}.md`)")
+                dropbox_display = str(dropbox_file)
+            elif ssh_dropbox_target is not None:
+                host_spec, port, remote_file, display_url, db_bank, orig_sha = ssh_dropbox_target
+                _append_anon_entry(db_bank)
+                _ssh_write_file(
+                    host_spec,
+                    port,
+                    remote_file,
+                    render_bank_markdown(db_bank, title=f"ATMOS Reviewer Log (`{reviewer}.md`)"),
+                    expected_sha256=orig_sha,
+                    expect_absent=(orig_sha is None),
+                )
+                dropbox_display = display_url
         except Exception as exc:  # noqa: BLE001
             dropbox_error = str(exc)
 
@@ -1546,7 +1972,7 @@ def _cmd_log(args: argparse.Namespace) -> int:
         "af_ids": af_ids,
         "features_logged": norm_feats,
         **({"unknown_features": unknown_feats} if unknown_feats else {}),
-        **({"dropbox_file": str(dropbox_file)} if dropbox_file and not dropbox_error else {}),
+        **({"dropbox_file": dropbox_display} if dropbox_display and not dropbox_error else {}),
         **({"dropbox_error": dropbox_error, "recovery": "Session already saved locally; run `review_bank.py export --to-dropbox` to share without duplicating."} if dropbox_error else {}),
         **({"hint": "Shared drop-box is configured; pass --also-dropbox (or run `export --to-dropbox`) to share with the hub."} if unshared_hint else {}),
     }
@@ -1554,7 +1980,7 @@ def _cmd_log(args: argparse.Namespace) -> int:
         print(json.dumps(payload, ensure_ascii=False))
     else:
         af_txt = f" · findings={','.join(af_ids)}" if af_ids else ""
-        db_txt = f" · synced->{dropbox_file.name}" if (dropbox_file and not dropbox_error) else ""
+        db_txt = f" · synced->{PurePosixPath(dropbox_display).name if ssh_dropbox_target else Path(dropbox_display).name}" if (dropbox_display and not dropbox_error) else ""
         print(f"Logged {ab_id} [{session_uid}] ({reviewer}, {args.workflow}){af_txt}{db_txt} -> {bank_path}")
         if unknown_feats:
             print(f"WARNING: non-canonical feature name(s): {', '.join(unknown_feats)}", file=sys.stderr)
@@ -1602,25 +2028,34 @@ def _cmd_resolve(args: argparse.Namespace) -> int:
 
 def _cmd_sync(args: argparse.Namespace) -> int:
     bank_path = resolve_bank_path(args.bank)
-    sources: list[tuple[str, Path]] = []
+    sources: list[tuple[str, str, Path | tuple[str, int | None, str]]] = []
 
-    db_dir = resolve_dropbox_dir(args.dropbox)
-    if db_dir is not None:
-        if not db_dir.is_dir():
-            raise FileNotFoundError(f"Shared drop-box directory not found: {db_dir}")
-        cand_rev = db_dir / "reviews"
-        if cand_rev.is_dir() and (
-            any(cand_rev.glob("*.md"))
-            or (cand_rev / ".atmos-review-dropbox").is_file()
-            or not any(db_dir.glob("*.md"))
-        ):
-            rev_dir = cand_rev
+    db_spec = resolve_dropbox_spec(args.dropbox)
+    if db_spec is not None:
+        ssh_parsed = _parse_ssh_dropbox(db_spec)
+        if ssh_parsed is not None:
+            host_spec, port, remote_dir, canonical = ssh_parsed
+            for rfile in _ssh_list_md_files(host_spec, port, remote_dir):
+                rname = PurePosixPath(rfile).name
+                rel_r = PurePosixPath(rfile).relative_to(PurePosixPath(remote_dir))
+                sources.append((f"dropbox:{rname}", f"{canonical.rstrip('/')}/{rel_r}", (host_spec, port, rfile)))
         else:
-            rev_dir = db_dir
-        for md in sorted(rev_dir.glob("*.md")):
-            if md.resolve() == bank_path.resolve():
-                continue
-            sources.append((f"dropbox:{md.name}", md))
+            db_dir = Path(db_spec)
+            if not db_dir.is_dir():
+                raise FileNotFoundError(f"Shared drop-box directory not found: {db_dir}")
+            cand_rev = db_dir / "reviews"
+            if cand_rev.is_dir() and (
+                any(cand_rev.glob("*.md"))
+                or (cand_rev / ".atmos-review-dropbox").is_file()
+                or not any(db_dir.glob("*.md"))
+            ):
+                rev_dir = cand_rev
+            else:
+                rev_dir = db_dir
+            for md in sorted(rev_dir.glob("*.md")):
+                if md.resolve() == bank_path.resolve():
+                    continue
+                sources.append((f"dropbox:{md.name}", str(md), md))
 
     for raw_f in args.file or []:
         p = Path(raw_f).expanduser().resolve()
@@ -1628,10 +2063,10 @@ def _cmd_sync(args: argparse.Namespace) -> int:
             raise FileNotFoundError(f"Review file not found: {p}")
         if p == bank_path.resolve():
             continue
-        sources.append((f"file:{p.name}", p))
+        sources.append((f"file:{p.name}", str(p), p))
 
-    if db_dir is None and not (args.file or []):
-        raise ValueError("No review files to sync. Pass --dropbox DIR, --file PATH, or configure 'dropbox'.")
+    if db_spec is None and not (args.file or []):
+        raise ValueError("No review files to sync. Pass --dropbox DIR|ssh://..., --file PATH, or configure 'dropbox'.")
 
     if not sources:
         payload = {
@@ -1654,16 +2089,24 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     errors: list[dict[str, str]] = []
     with _bank_lock(bank_path):
         hub = load_or_init_bank(bank_path)
-        for skey, spath in sources:
+        for skey, sdisplay, src_ref in sources:
             try:
-                remote = parse_bank_markdown(spath.read_text(encoding="utf-8-sig"), strict_headings=True)
+                if isinstance(src_ref, Path):
+                    raw_text = src_ref.read_text(encoding="utf-8-sig")
+                else:
+                    h_spec, h_port, r_path = src_ref
+                    fetched = _ssh_read_file(h_spec, h_port, r_path)
+                    if fetched is None:
+                        raise FileNotFoundError(f"Remote file disappeared during sync: {sdisplay}")
+                    raw_text = fetched
+                remote = parse_bank_markdown(raw_text, strict_headings=True)
                 # Merge transactionally into a deep copy so a mid-file failure never leaks partial UIDs into hub
                 cand = copy.deepcopy(hub)
                 stats = merge_remote_bank(cand, remote, source_key=skey)
                 hub = cand
                 results.append(stats)
             except Exception as exc:  # noqa: BLE001
-                errors.append({"file": str(spath), "source_key": skey, "error": str(exc)})
+                errors.append({"file": sdisplay, "source_key": skey, "error": str(exc)})
         if results:
             save_bank(bank_path, hub)
 
@@ -1774,28 +2217,53 @@ def _cmd_export(args: argparse.Namespace) -> int:
             raise ValueError(
                 "--to-dropbox requires an explicit reviewer handle (pass --reviewer <name> or run `review_bank.py config --reviewer <name>`)."
             )
-        db_dir = resolve_dropbox_dir(args.dropbox)
-        if db_dir is None:
-            raise ValueError("--to-dropbox requires --dropbox DIR, ATMOS_REVIEW_DROPBOX, or config 'dropbox'.")
-        if not db_dir.is_dir():
-            raise FileNotFoundError(f"Shared drop-box directory does not exist: {db_dir}")
-        out_path = (db_dir / "reviews" / f"{reviewer}.md").resolve()
-        if out_path == bank_path.resolve():
-            raise ValueError("Refusing to overwrite source --bank with --to-dropbox output.")
-        with _bank_lock(out_path):
-            db_bank = load_or_init_bank(out_path)
+        db_spec = resolve_dropbox_spec(args.dropbox)
+        if db_spec is None:
+            raise ValueError("--to-dropbox requires --dropbox DIR|ssh://..., ATMOS_REVIEW_DROPBOX, or config 'dropbox'.")
+        ssh_parsed = _parse_ssh_dropbox(db_spec)
+        if ssh_parsed is not None:
+            host_spec, port, remote_dir, canonical = ssh_parsed
+            _ssh_ensure_dir(host_spec, port, remote_dir, create_marker=False)
+            remote_file = f"{remote_dir.rstrip('/')}/reviews/{reviewer}.md"
+            raw_remote, orig_sha = _ssh_read_file_with_hash(host_spec, port, remote_file)
+            db_bank = (
+                parse_bank_markdown(raw_remote, strict_headings=True)
+                if (raw_remote is not None and raw_remote.strip())
+                else ReviewBank()
+            )
+            db_bank.ensure_canonical_features()
             stats = merge_remote_bank(db_bank, out_bank, source_key=f"export:{reviewer}")
-            save_bank(out_path, db_bank, title=f"ATMOS Reviewer Log (`{reviewer}.md`)")
+            _ssh_write_file(
+                host_spec,
+                port,
+                remote_file,
+                render_bank_markdown(db_bank, title=f"ATMOS Reviewer Log (`{reviewer}.md`)"),
+                expected_sha256=orig_sha,
+                expect_absent=(orig_sha is None),
+            )
+            out_display = f"{canonical.rstrip('/')}/reviews/{reviewer}.md"
+        else:
+            db_dir = Path(db_spec)
+            if not db_dir.is_dir():
+                raise FileNotFoundError(f"Shared drop-box directory does not exist: {db_dir}")
+            out_path = (db_dir / "reviews" / f"{reviewer}.md").resolve()
+            if out_path == bank_path.resolve():
+                raise ValueError("Refusing to overwrite source --bank with --to-dropbox output.")
+            with _bank_lock(out_path):
+                db_bank = load_or_init_bank(out_path)
+                stats = merge_remote_bank(db_bank, out_bank, source_key=f"export:{reviewer}")
+                save_bank(out_path, db_bank, title=f"ATMOS Reviewer Log (`{reviewer}.md`)")
+            out_display = str(out_path)
         if args.json:
             print(
                 json.dumps(
-                    {"ok": True, "out": str(out_path), "anonymized": bool(args.anonymize), **stats},
+                    {"ok": True, "out": out_display, "anonymized": bool(args.anonymize), **stats},
                     ensure_ascii=False,
                 )
             )
         else:
             print(
-                f"Exported review log -> {out_path} (+{stats['new_sessions']} new, {stats['skipped_sessions']} existing, "
+                f"Exported review log -> {out_display} (+{stats['new_sessions']} new, {stats['skipped_sessions']} existing, "
                 f"anonymized={bool(args.anonymize)})"
             )
         return 0
@@ -1817,7 +2285,12 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
 
 def _cmd_export_bundle(args: argparse.Namespace) -> int:
-    res = export_colleague_bundle(Path(args.out), default_dropbox=args.default_dropbox)
+    res = export_colleague_bundle(
+        Path(args.out),
+        default_dropbox=args.default_dropbox,
+        default_ssh_remote=args.default_ssh_remote,
+        default_ssh_host_hint=args.default_ssh_host_hint,
+    )
     if args.json:
         print(json.dumps(res, ensure_ascii=False))
     else:
@@ -1894,7 +2367,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_bun = sub.add_parser("export-bundle", help="Export a standalone colleague install bundle (.zip + install.py/.ps1/.sh)")
     p_bun.add_argument("-o", "--out", default="atmos-review-bundle.zip", help="Output .zip path (default: atmos-review-bundle.zip)")
-    p_bun.add_argument("--default-dropbox", default=None, help="Optional shared OneDrive/Google Drive path prefilled in install.py (home paths collapse to ~/...)")
+    p_bun.add_argument("--default-dropbox", default=None, help="Optional shared folder or ssh://... prefilled in install.py (home paths collapse to ~/...)")
+    p_bun.add_argument("--default-ssh-remote", default=None, help="Optional remote POSIX path on a shared SSH server for auto-discovery when local/SMB mount is absent")
+    p_bun.add_argument("--default-ssh-host-hint", default=None, help="Optional HostName/IP hint matched against ~/.ssh/config during bundle install SSH auto-discovery")
     p_bun.add_argument("--json", action="store_true")
     p_bun.set_defaults(func=_cmd_export_bundle)
 

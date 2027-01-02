@@ -90,7 +90,7 @@ Lists built-in style presets (`default`, `studio`, `matte`, `ball_and_stick`).
 
 ### `atmos install-desktop` / `atmos install-skill` / `atmos install-mcp`
 - `atmos install-desktop [--build-exe] [--no-desktop] [--no-start-menu]` — Builds the standalone `dist/AtmosStudio/AtmosStudio.exe` PyInstaller bundle (Windows) and/or creates Desktop and Start Menu shortcuts.
-- `atmos install-skill [--target all|antigravity|claude|codex] [--dest DIR] [--with-review] [--export-bundle OUT.zip [--default-dropbox DIR]]` — Installs `skills/atmos/SKILL.md` (and `REFERENCE.md`) into detected AI agent runtimes (or `--dest`); pass `--with-review` to also install `atmos-review`, or `--export-bundle` (optionally with `--default-dropbox`) to package a standalone colleague installer zip.
+- `atmos install-skill [--target all|antigravity|claude|codex] [--dest DIR] [--with-review] [--export-bundle OUT.zip [--default-dropbox DIR|ssh://...] [--default-ssh-remote /abs/path [--default-ssh-host-hint HOST]]]` — Installs `skills/atmos/SKILL.md` (and `REFERENCE.md`) into detected AI agent runtimes (or `--dest`); pass `--with-review` to also install `atmos-review`, or `--export-bundle` (optionally with `--default-dropbox` and SSH auto-discovery hints) to package a standalone colleague installer zip.
 - `atmos install-mcp [--target print|antigravity|claude|codex|cursor] [--command atmos-mcp]` — Prints or registers the zero-dependency `atmos mcp` stdio server with supported MCP clients.
 
 ---
