@@ -170,6 +170,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "color_by": {"type": "string", "enum": ["element", "lammps_type", "mol_id"]},
                 "united_atom": {"type": "boolean", "description": "Draw CHx as beads."},
                 "slice_z": {"type": "string", "description": "Keep atoms in 'ZMIN:ZMAX' (A); auto hides a sandwich's top slab."},
+                "unwrap": {"type": "boolean", "description": "Join PBC-split molecules."},
+                "no_wrap": {"type": "boolean"},
+                "legend": {"type": "boolean", "description": "Default: on for lammps_type."},
                 "align_z": {"type": "string", "enum": ["none", "min", "center", "substrate"], "default": "none", "description": "Feature placed on one horizontal line across panels."},
                 "grid": {"type": "string", "default": "auto", "description": "Panel grid (e.g. 'auto', '2x2', '1x4', '1x2')."},
                 "view": {"type": "string", "default": "iso"},
@@ -1663,7 +1666,8 @@ def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
         if len(sources) > 1 and not src.is_file():
             raise ValueError(f"A 'source' array must list files only, got a directory: {src}")
     src_path = sources[0]
-    lammps_opts = _lammps_options(args)
+    load_opts = {**_lammps_options(args), "unwrap": bool(args.get("unwrap")), "no_wrap": bool(args.get("no_wrap"))}
+    show_legend = bool(args["legend"]) if args.get("legend") is not None else None
     crop_z = str(args.get("crop_z") or "auto")
     align_z = str(args.get("align_z") or "none")
     display = AtomDisplay(**atom_display_kwargs(args))
@@ -1686,7 +1690,9 @@ def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
 
         if len(sources) > 1 or align_z != "none":
             raise ValueError("top_side takes a single source and no align_z.")
-        scanned = collect_panel_candidates(src_path, filter_ok=False, **lammps_opts)
+        scanned = collect_panel_candidates(
+            src_path, filter_ok=False, max_scan=1 if src_path.is_file() else 64, **load_opts
+        )
         if not scanned["accepted"]:
             raise ValueError(f"Could not load structure for top+side composition: {src_path}")
         res = compose_top_side_figure(
@@ -1699,6 +1705,7 @@ def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
             samples=samples,
             crop_z=crop_z,
             display=display,
+            show_legend=show_legend,
         )
     else:
         n_panels = int(args.get("n_panels") or (len(sources) if len(sources) > 1 else 4))
@@ -1720,7 +1727,8 @@ def _tool_atmos_compose(args: dict[str, Any]) -> list[dict[str, Any]]:
             crop_z=crop_z,
             align_z=align_z,
             display=display,
-            **lammps_opts,
+            show_legend=show_legend,
+            **load_opts,
         )
     content: list[dict[str, Any]] = []
     if bool(args.get("return_image", False)) and out_path.is_file() and out_path.suffix.lower() == ".png":

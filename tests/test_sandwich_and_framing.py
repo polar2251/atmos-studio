@@ -148,6 +148,23 @@ class AdsorbateDetectionTest(unittest.TestCase):
         # Reported where the surface atoms are drawn, so alignment can use it.
         self.assertAlmostEqual(geom["substrate_top_z"], 3.17, places=2)
 
+    def test_substrate_top_of_a_slab_wrapped_through_the_cell_face(self) -> None:
+        from ase.build import add_adsorbate, fcc111, molecule
+
+        oxide, _ = _slab_with_molecule()
+        metal = fcc111("Pt", (3, 3, 4), vacuum=10.0)
+        metal_top = float(metal.positions[:, 2].max())
+        add_adsorbate(metal, molecule("CO"), 1.9, "ontop", mol_index=1)
+        metal.pbc = True
+        for name, atoms, top, shift in (("oxide", oxide, 5.17, 3.0), ("metal", metal, metal_top, 12.0)):
+            with self.subTest(name=name):
+                atoms.positions[:, 2] -= shift
+                atoms.wrap()
+                _diag, geom = self._geometry(atoms)
+                self.assertTrue(geom["slab_wraps_pbc_z"])
+                self.assertGreater(geom["z_range"][1], 20.0)  # the bottom layer sits below the upper cell face
+                self.assertAlmostEqual(geom["substrate_top_z"], top - shift, places=2)
+
     def test_long_adsorbate_list_is_capped_with_lossless_ranges(self) -> None:
         from atmos_studio.core.adsorbates import expand_adsorbate_indices
 
@@ -473,6 +490,186 @@ class ComposeTest(_TempDirCase):
         write(src, molecule("C6H6"))
         with self.assertRaisesRegex(ValueError, "needs a substrate"):
             compose_multipanel_figure(src, out_path=self.dir / "m.png", n_panels=1, align_z="substrate")
+
+    def test_align_substrate_works_on_a_wrapped_slab(self) -> None:
+        from atmos_studio.core.composer import _alignment_height, collect_panel_candidates
+
+        atoms, _ = _slab_with_molecule()
+        atoms.positions[:, 2] -= 3.0
+        atoms.wrap()
+        src = self.dir / "wrapped.data"
+        _write_lammps_hmr(src, atoms)
+        opts = ["--type-map", TYPE_MAP, "--lammps-style", "atomic", "--view", "b", "--align-z", "substrate"]
+        code, _text, err = self._cli(str(src), str(self.files[0]), *opts, "-o", str(self.dir / "w.png"))
+        self.assertEqual(code, 0, err)
+        item = collect_panel_candidates([src], type_map=TYPE_MAP, lammps_style="atomic")["accepted"][0]
+        self.assertAlmostEqual(_alignment_height("substrate", item), 2.17, places=2)
+
+    def test_unwrap_and_no_wrap_load_like_look(self) -> None:
+        from atmos_studio.convert import convert_file
+        from atmos_studio.core.composer import collect_panel_candidates
+
+        atoms, n_slab = _sandwich(n_mol=1)
+        atoms.positions[:, 0] += atoms.cell[0, 0] / 2  # the molecule now straddles x = 0
+        src = self.dir / "split.data"
+        _write_lammps_hmr(src, atoms)
+        loader = {"type_map": TYPE_MAP, "lammps_style": "atomic"}
+        spans = {}
+        for name, flags in (("wrap", {}), ("unwrap", {"unwrap": True}), ("no_wrap", {"no_wrap": True})):
+            with self.subTest(mode=name):
+                as_look = convert_file(src, self.dir / "s.json", wrap=not flags, unwrap=name == "unwrap", **loader)
+                for source in (src, [src], self._folder_with(src)):
+                    got = collect_panel_candidates(source, **loader, **flags)["accepted"][0]["neutral"]
+                    np.testing.assert_allclose(got["positions"], as_look["positions"], atol=1e-9)
+                spans[name] = float(np.ptp(np.asarray(as_look["positions"])[n_slab:, 0]))
+        self.assertGreater(spans["wrap"], 10.0)
+        self.assertLess(spans["unwrap"], 6.0)
+
+    def _folder_with(self, src: Path) -> Path:
+        folder = self.dir / "folder"
+        folder.mkdir(exist_ok=True)
+        (folder / src.name).write_bytes(src.read_bytes())
+        return folder
+
+    def test_cli_and_mcp_forward_wrap_and_legend_options(self) -> None:
+        from atmos_studio import mcp_server
+
+        names = ("unwrap", "no_wrap", "show_legend")
+        src, out = str(self.files[0]), str(self.dir / "o.png")
+        for flags, args, expected in (
+            ([], {}, (False, False, None)),
+            (["--unwrap-molecules", "--legend"], {"unwrap": True, "legend": True}, (True, False, True)),
+            (["--unwrap"], {"unwrap": True}, (True, False, None)),
+            (["--no-wrap", "--no-legend"], {"no_wrap": True, "legend": False}, (False, True, False)),
+        ):
+            with self.subTest(flags=flags):
+                with mock.patch("atmos_studio.core.composer.compose_multipanel_figure") as composed:
+                    composed.return_value = {"out_path": out, "panel_count": 1}
+                    code, _text, err = self._cli(src, *flags, "-o", out)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(tuple(composed.call_args.kwargs[k] for k in names), expected)
+                with mock.patch.object(mcp_server, "compose_multipanel_figure", return_value={}) as composed:
+                    mcp_server._tool_atmos_compose({"source": src, "out": out, **args})
+                self.assertEqual(tuple(composed.call_args.kwargs[k] for k in names), expected)
+
+                # --top-side / top_side=True also forwards unwrap, no_wrap, show_legend and bounds single-file scan
+                fake_scan = {"accepted": [{"neutral": {"symbols": ["C"], "positions": [[0.0, 0.0, 0.0]]}}], "skipped": []}
+                with (
+                    mock.patch("atmos_studio.core.composer.collect_panel_candidates", return_value=fake_scan) as scan_m,
+                    mock.patch("atmos_studio.core.composer.compose_top_side_figure", return_value={"out_path": out}) as top_m,
+                ):
+                    code_ts, _text_ts, err_ts = self._cli(src, "--top-side", *flags, "-o", out)
+                self.assertEqual(code_ts, 0, err_ts)
+                self.assertEqual(
+                    (scan_m.call_args.kwargs["unwrap"], scan_m.call_args.kwargs["no_wrap"], top_m.call_args.kwargs["show_legend"]),
+                    expected,
+                )
+                self.assertEqual(scan_m.call_args.kwargs["max_scan"], 1)
+                with (
+                    mock.patch("atmos_studio.core.composer.collect_panel_candidates", return_value=fake_scan) as scan_m,
+                    mock.patch.object(mcp_server, "compose_top_side_figure", return_value={}) as top_m,
+                ):
+                    mcp_server._tool_atmos_compose({"source": src, "out": out, "top_side": True, **args})
+                self.assertEqual(
+                    (scan_m.call_args.kwargs["unwrap"], scan_m.call_args.kwargs["no_wrap"], top_m.call_args.kwargs["show_legend"]),
+                    expected,
+                )
+                self.assertEqual(scan_m.call_args.kwargs["max_scan"], 1)
+
+    def test_type_legend_and_hidden_slab_note(self) -> None:
+        from PIL import Image, ImageDraw
+
+        from atmos_studio.core.atom_display import CATEGORY_COLORS, AtomDisplay
+        from atmos_studio.core.composer import (
+            collect_panel_candidates,
+            compose_multipanel_figure,
+            compose_top_side_figure,
+        )
+
+        loader = {"type_map": TYPE_MAP, "lammps_style": "atomic"}
+        display = AtomDisplay(color_by="lammps_type", hide_h=True, slice_z="auto")
+        out = self.dir / "legend.png"
+        written: list[str] = []
+        real_text = ImageDraw.ImageDraw.text
+
+        def spy(self, xy, text, *args, **kwargs):
+            written.append(str(text))
+            return real_text(self, xy, text, *args, **kwargs)
+
+        def multi(**kwargs):
+            return compose_multipanel_figure(
+                self.files, out, panel_size=(200, 200), view_preset="c", **loader, **{"display": display, **kwargs}
+            )
+
+        one = collect_panel_candidates([self.files[0]], **loader)["accepted"][0]["neutral"]
+        runs = (multi, lambda **kw: compose_top_side_figure(one, out, panel_size=(200, 200), **{"display": display, **kw}))
+        for k, run in enumerate(runs):
+            with self.subTest(run=k), mock.patch.object(ImageDraw.ImageDraw, "text", spy):
+                written.clear()
+                res = run()
+                self.assertEqual(res["legend"], {"3": {"elements": ["C"], "color": CATEGORY_COLORS[2]}})
+                self.assertIn("3 C", written)
+                self.assertEqual(sum(t.endswith("[top slab hidden]") for t in written), 2)
+                with Image.open(out) as img:
+                    strip = np.asarray(img.convert("RGB"))[-60:]
+                swatch = [int(CATEGORY_COLORS[2][i : i + 2], 16) for i in (1, 3, 5)]
+                self.assertTrue((strip == swatch).all(axis=2).any())
+                height = img.size[1]
+
+                written.clear()
+                self.assertNotIn("legend", run(show_legend=False))
+                self.assertNotIn("3 C", written)
+                with Image.open(out) as img:
+                    self.assertLess(img.size[1], height)
+
+                written.clear()
+                self.assertNotIn("legend", run(display=None))
+                self.assertFalse([t for t in written if "hidden" in t])
+
+                # Non-type coloring with show_legend=True triggers in-panel element legend
+                with mock.patch("atmos_studio.core.composer._render_locked_panel", wraps=__import__("atmos_studio.core.composer", fromlist=["_render_locked_panel"])._render_locked_panel) as r_spy:
+                    res_el = run(display=None, show_legend=True)
+                self.assertNotIn("legend", res_el)
+                self.assertTrue(r_spy.call_args_list[0].kwargs["show_legend"])
+
+        # Caption truncation adds '...' on narrow panel widths
+        from atmos_studio.core.composer import _load_font, _panel_caption
+
+        dummy_draw = ImageDraw.Draw(Image.new("RGB", (64, 32)))
+        trunc = _panel_caption(dummy_draw, "very_long_panel_label_name", _load_font(15), 180, top_slab_hidden=True)
+        self.assertIn("... [top slab hidden]", trunc)
+        self.assertLess(len(trunc), len("very_long_panel_label_name [top slab hidden]"))
+
+        # All-metal substrate with color_by='lammps_type' emits zero-colored warning in compose
+        bare_slab = {
+            "symbols": ["Pt", "Pt", "Pt", "Pt"],
+            "positions": [[0.0, 0.0, 0.0], [2.7, 0.0, 0.0], [0.0, 2.7, 0.0], [2.7, 2.7, 0.0]],
+            "cell": [[5.4, 0.0, 0.0], [0.0, 5.4, 0.0], [0.0, 0.0, 15.0]],
+            "pbc": [True, True, True],
+            "has_cell": True,
+            "scalars": {"type": [1, 1, 1, 1]},
+        }
+        res_warn = compose_top_side_figure(
+            bare_slab,
+            self.dir / "warn_slab.png",
+            panel_size=(180, 180),
+            display=AtomDisplay(color_by="lammps_type"),
+        )
+        self.assertNotIn("legend", res_warn)
+        self.assertTrue(any("colored no visible atoms" in w for w in res_warn.get("warnings", [])))
+
+    def test_type_legend_merges_panels_and_wraps_rows(self) -> None:
+        from atmos_studio.core.composer import _load_font, _merge_type_legends, _type_legend_rows
+
+        def info(**elements):
+            return {"color_by": {"types": {k[1:]: {"element": e, "color": f"#{k[1:]:0>6}"} for k, e in elements.items()}}}
+
+        merged = _merge_type_legends([info(t10="N", t4="C"), {}, info(t4="O", t5="C")])
+        self.assertEqual([(k, v["elements"]) for k, v in merged.items()], [("4", ["C", "O"]), ("5", ["C"]), ("10", ["N"])])
+        rows = _type_legend_rows(merged, _load_font(15), 150)
+        self.assertGreater(len(rows), 1)
+        self.assertEqual([label for row in rows for _c, label, _w in row], ["LAMMPS type", "4 C/O", "5 C", "10 N"])
+        self.assertTrue(all(sum(w for _c, _l, w in row) <= 150 for row in rows))
 
     def test_skipped_files_are_listed_with_reasons(self) -> None:
         bad = self.dir / "broken.extxyz"

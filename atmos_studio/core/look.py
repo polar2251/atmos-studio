@@ -22,7 +22,14 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from atmos_studio.core.adsorbates import expand_adsorbate_indices
-from atmos_studio.core.atom_display import AtomDisplay, apply_atom_display, parse_slice_z, top_slab_indices
+from atmos_studio.core.atom_display import (
+    HIDDEN_ALPHA,
+    UNITED_ATOM_CARBON_SCALE,
+    AtomDisplay,
+    apply_atom_display,
+    parse_slice_z,
+    top_slab_indices,
+)
 from atmos_studio.core.diagnostics import classify_system, diagnose_structure
 from atmos_studio.core.framing import (
     SIDE_AXIS_CHOICES,
@@ -195,6 +202,36 @@ def _select_focus_target(
         return ads, "Focus (Adsorbate)"
 
     return [], "Focus (Zoom)"
+
+
+def _revealed_contact_atoms(
+    scene: ViewportScene, diag: dict[str, Any] | None, focus_atoms: list[int] | None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Hidden atoms the Focus panel has to draw, and the heavy atoms its revealed hydrogens are bonded to.
+
+    Only atoms named by an issue or by the caller count. The fallback target, a whole adsorbate, does not, since
+    revealing it would undo ``hide_h`` for the entire panel.
+    """
+    n = len(scene.positions)
+    named = {int(i) for issue in (diag or {}).get("issues") or [] for i in issue.get("atoms", [])}
+    named |= {int(i) for i in focus_atoms or []}
+    revealed = np.array(sorted(i for i in named if 0 <= i < n and scene.atom_alphas[i] <= HIDDEN_ALPHA), dtype=np.int64)
+    is_h = np.array([s == "H" for s in scene.symbols], dtype=bool)
+    from_revealed_h = np.zeros(n, dtype=bool)
+    from_revealed_h[revealed] = True
+    from_revealed_h &= is_h
+    bi, bj = scene.bond_i, scene.bond_j
+    if from_revealed_h.any() and len(bi) == 0:
+        from atmos_studio.core.adsorbates import bonded_pairs
+
+        bi, bj = bonded_pairs(
+            scene.symbols,
+            scene.positions,
+            cell=scene.cell_vecs if scene.has_cell else None,
+            pbc=scene.pbc,
+        )
+    hosts = np.concatenate([bj[from_revealed_h[bi] & ~is_h[bj]], bi[from_revealed_h[bj] & ~is_h[bi]]])
+    return revealed, np.unique(hosts).astype(np.int64)
 
 
 def _render_borderless_tile(
@@ -740,10 +777,24 @@ def run_look(
         ]
         rendered: list[Image.Image] = []
         orig_cell_edges = scene.cell_edges
+        full_radii = scene.radii
+        focus_alphas, focus_radii = full_alphas, full_radii
+        revealed, hosts = _revealed_contact_atoms(scene, diag, focus_atoms)
+        if len(revealed):
+            focus_alphas = full_alphas.copy()
+            focus_alphas[np.concatenate([revealed, hosts])] = 1.0
+            if display.united_atom:
+                # A CHx bead is wide enough to swallow its own C-H bonds, so draw these carbons at normal size.
+                carbons = [i for i in hosts.tolist() if scene.symbols[i] == "C"]
+                focus_radii = full_radii.copy()
+                focus_radii[carbons] /= UNITED_ATOM_CARBON_SCALE
+            display_info["focus_revealed_atoms"] = revealed.tolist()
         try:
             for preset_key, title, is_side, is_focus in panels:
                 scene.show_axes = not is_focus
-                scene.atom_alphas = top_alphas if preset_key == "c" else full_alphas
+                scene.atom_alphas = focus_alphas if is_focus else top_alphas if preset_key == "c" else full_alphas
+                if is_focus and focus_radii is not full_radii:
+                    scene.radii = focus_radii
                 scene.cell_edges = np.empty((0, 2, 3), dtype=np.float64) if is_focus else orig_cell_edges
                 if not is_focus:
                     q_p = preset_to_quat(preset_key, cell_vecs)
@@ -777,6 +828,7 @@ def run_look(
         finally:
             scene.cell_edges = orig_cell_edges
             scene.atom_alphas = full_alphas
+            scene.radii = full_radii
 
         if type_key:
             _draw_type_key(rendered[0], type_key)
@@ -878,6 +930,10 @@ def run_look(
     scene_warnings = list(getattr(scene, "warnings", []) or [])
     if framing.get("skipped"):
         scene_warnings.append(f"Vacuum crop skipped: {framing['skipped']}; pass crop_z to set one")
+    if type_key == {}:
+        scene_warnings.append(
+            "color_by lammps_type colored no visible atoms; a metal-containing substrate keeps its element colors"
+        )
     if dimers is not None and dimers_flag is None and not saved_style_str:
         scene_warnings.append("recommended_render_cmd omits the dimers settings; use save_style to carry them over")
     if scene_warnings:
