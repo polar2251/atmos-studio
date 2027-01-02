@@ -2269,6 +2269,233 @@ def _launch_qt_desktop_gui(
     )
 
 
+def _parse_range_pair(raw: str | None, flag_name: str) -> tuple[float, float] | None:
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    sep = ":" if ":" in text else ","
+    parts = [p.strip() for p in text.split(sep)]
+    if len(parts) != 2:
+        raise ValueError(f"{flag_name} expects 'LO:HI' (or 'LO,HI') in Å, got {raw!r}")
+    return (float(parts[0]), float(parts[1]))
+
+
+def _parse_hkl_spec(raw: str) -> tuple[int, int, int]:
+    text = str(raw or "").strip().strip("()")
+    if "," in text:
+        parts = [p.strip() for p in text.split(",") if p.strip()]
+    elif " " in text:
+        parts = text.split()
+    elif len(text) == 3 and text.isdigit():
+        parts = list(text)
+    else:
+        raise ValueError(f"--hkl expects 'h,k,l' (e.g. '1,1,1' or '0,0,-1'), got {raw!r}")
+    if len(parts) != 3:
+        raise ValueError(f"--hkl expects 3 integers, got {raw!r}")
+    return (int(parts[0]), int(parts[1]), int(parts[2]))
+
+
+def _parse_box_spec(raw: str | None) -> tuple[float, float, float] | float:
+    if raw is None:
+        return (15.0, 15.0, 15.0)
+    parts = [p.strip() for p in str(raw).replace("x", ",").replace("X", ",").split(",") if p.strip()]
+    if len(parts) == 1:
+        return float(parts[0])
+    if len(parts) == 3:
+        return (float(parts[0]), float(parts[1]), float(parts[2]))
+    raise ValueError(f"--box expects 'L' or 'Lx,Ly,Lz' in Å, got {raw!r}")
+
+
+def _parse_pack_components(raw_list: list[str] | None) -> list[tuple[str, int]]:
+    if not raw_list:
+        raise ValueError("Specify at least one --comp KEY:COUNT (e.g. --comp H2O:10)")
+    comps: list[tuple[str, int]] = []
+    for item in raw_list:
+        sep = ":" if ":" in item else "="
+        if sep not in item:
+            raise ValueError(f"--comp expects 'KEY:COUNT', got {item!r}")
+        key, cnt_raw = item.split(sep, 1)
+        comps.append((key.strip(), int(cnt_raw.strip())))
+    return comps
+
+
+def _load_single_structure_for_build(path: Path) -> dict[str, Any]:
+    from atmos_studio.core.project import load_structure_payload
+
+    p = path.expanduser().resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"Input structure not found: {p}")
+    return load_structure_payload(p)
+
+
+def cmd_build(args: argparse.Namespace) -> int:
+    """Headless structure builders: slab, hydroxylate, pack (subregion), and sandwich."""
+    from atmos_studio.convert import export_structure_file
+    from atmos_studio.core.packer import pack_into_structure, pack_new_box
+    from atmos_studio.core.slab_builder import (
+        assemble_sandwich,
+        build_element_slab,
+        cleave_custom_bulk_slab,
+        hydroxylate_slab,
+    )
+
+    action = str(getattr(args, "build_action", "") or "").strip().lower()
+    out_path = Path(args.out).expanduser().resolve()
+    payload: dict[str, Any] = {}
+    try:
+        if action == "slab":
+            hkl = _parse_hkl_spec(args.hkl)
+            if args.element and args.bulk:
+                raise ValueError("Specify either --element or --bulk, not both.")
+            if args.element:
+                struct, prev = build_element_slab(
+                    args.element,
+                    hkl=hkl,
+                    a=args.a,
+                    c=args.c,
+                    nx=args.nx,
+                    ny=args.ny,
+                    min_size=args.min_size,
+                    layers=args.layers,
+                    vacuum=args.vacuum,
+                    orthogonal=bool(args.orthogonal),
+                    fix_bottom_layers=args.fix_bottom,
+                    center=not bool(args.no_center),
+                )
+            elif args.bulk:
+                bulk_s = _load_single_structure_for_build(args.bulk)
+                struct, prev = cleave_custom_bulk_slab(
+                    bulk_s,
+                    hkl=hkl,
+                    layers=args.layers,
+                    nx=args.nx,
+                    ny=args.ny,
+                    min_size=args.min_size,
+                    vacuum=args.vacuum,
+                    termination_index=args.termination_index,
+                    z_shift=args.z_shift,
+                    fix_bottom_layers=args.fix_bottom,
+                    center=not bool(args.no_center),
+                )
+            else:
+                raise ValueError("atmos build slab requires --element SYM or --bulk FILE.")
+            payload = {"action": "slab", "n_atoms": prev.n_atoms, "formula": prev.formula, "summary": prev.summary}
+        elif action == "hydroxylate":
+            slab_s = _load_single_structure_for_build(args.input)
+            struct, res = hydroxylate_slab(
+                slab_s,
+                faces=args.faces,
+                coverage=args.coverage,
+                oh_bond=args.oh_bond,
+                tilt_deg=args.tilt,
+                strip_outer_metal=bool(args.strip_outer_metal),
+                outer_layer_tol=args.outer_layer_tol,
+                seed=args.seed,
+            )
+            payload = {
+                "action": "hydroxylate",
+                "n_atoms": len(struct["symbols"]),
+                "n_h_added": res.n_h_added,
+                "n_metals_stripped": res.n_metals_stripped,
+                "min_dist_a": res.min_dist_a,
+                "summary": res.summary,
+                **({"warning": res.warning} if res.warning else {}),
+            }
+        elif action == "pack":
+            comps = _parse_pack_components(args.comp)
+            xr = _parse_range_pair(args.x_range, "--x-range")
+            yr = _parse_range_pair(args.y_range, "--y-range")
+            zr = _parse_range_pair(args.z_range, "--z-range")
+            if args.input is not None:
+                if args.box is not None or args.density is not None:
+                    raise ValueError("--box and --density cannot be used when an input slab is given.")
+                base_s = _load_single_structure_for_build(args.input)
+                res = pack_into_structure(
+                    base_s,
+                    comps,
+                    z_range=zr,
+                    x_range=xr,
+                    y_range=yr,
+                    tolerance=args.tol,
+                    seed=args.seed,
+                    use_packmol=not bool(args.no_packmol),
+                )
+            else:
+                res = pack_new_box(
+                    comps,
+                    box_size=_parse_box_spec(args.box),
+                    density_g_cm3=args.density,
+                    x_range=xr,
+                    y_range=yr,
+                    z_range=zr,
+                    tolerance=args.tol,
+                    seed=args.seed,
+                    use_packmol=not bool(args.no_packmol),
+                )
+            struct = res.structure
+            payload = {
+                "action": "pack",
+                "n_atoms": len(struct["symbols"]),
+                "n_molecules_added": res.n_molecules_added,
+                "backend": res.backend,
+                "cell_lengths": list(res.cell_lengths),
+                "summary": res.summary,
+                **({"warning": res.warning} if res.warning else {}),
+            }
+        elif action == "sandwich":
+            bot_s = _load_single_structure_for_build(args.bottom)
+            film_s = _load_single_structure_for_build(args.film)
+            top_s = _load_single_structure_for_build(args.top) if args.top is not None else None
+            struct, res = assemble_sandwich(
+                bot_s,
+                film_s,
+                top_slab=top_s,
+                mirror_top=not bool(args.no_mirror_top),
+                clearance=args.clearance,
+                bottom_margin=args.bottom_margin,
+                vacuum=args.vacuum,
+                lateral_tol=args.lateral_tol,
+                fix_outer_slab_layers=args.fix_outer_layers,
+            )
+            payload = {
+                "action": "sandwich",
+                "n_atoms": res.n_atoms,
+                "n_bottom": res.n_bottom,
+                "n_film": res.n_film,
+                "n_top": res.n_top,
+                "z_gap_bottom_a": res.z_gap_bottom_a,
+                "z_gap_top_a": res.z_gap_top_a,
+                "min_cross_dist_a": res.min_cross_dist_a,
+                "summary": res.summary,
+                **({"warning": res.warning} if res.warning else {}),
+            }
+        else:
+            raise ValueError(f"Unknown build action {action!r}; choose slab, hydroxylate, pack, or sandwich.")
+
+        if out_path.suffix.lower() == ".json":
+            from atmos_studio.core.patch import atomic_write_json
+
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(out_path, struct)
+        else:
+            export_structure_file(out_path, struct)
+    except Exception as exc:  # noqa: BLE001  # CLI top-level error boundary
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    payload["out_path"] = str(out_path)
+    if getattr(args, "json_out", False):
+        print(json.dumps(payload, separators=(",", ":")))
+    else:
+        print(payload["summary"])
+        if payload.get("warning"):
+            print(f"WARNING: {payload['warning']}", file=sys.stderr)
+        print(f"Wrote: {out_path}")
+    return 0
+
+
 def cmd_gui(args: argparse.Namespace) -> int:
     """Launch the standalone desktop GUI client."""
     _ = getattr(args, "backend", "auto")
@@ -2937,6 +3164,71 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--once", action="store_true", help="Emit a single live-sync event and exit")
     p_watch.add_argument("--json", dest="json_out", action="store_true", help="Emit compact JSON lines")
     p_watch.set_defaults(func=cmd_watch)
+
+    p_build = sub.add_parser("build", help="Headless structure builders (slab, hydroxylate, pack, sandwich)")
+    b_sub = p_build.add_subparsers(dest="build_action", required=True)
+
+    pb_slab = b_sub.add_parser("slab", help="Build an element slab or cleave a custom bulk crystal")
+    pb_slab.add_argument("--element", default=None, help="Preset element symbol (e.g. Pt, Cu, Al, Si)")
+    pb_slab.add_argument("--bulk", type=Path, default=None, help="Custom bulk crystal structure file (CIF/POSCAR/extxyz)")
+    pb_slab.add_argument("--hkl", default="1,1,1", help="Miller indices e.g. '1,1,1' or '0,0,1' (default: 1,1,1)")
+    pb_slab.add_argument("--layers", type=int, default=4, help="Number of slab layers (default: 4)")
+    pb_slab.add_argument("--nx", type=int, default=None, help="Lateral repeat along a")
+    pb_slab.add_argument("--ny", type=int, default=None, help="Lateral repeat along b")
+    pb_slab.add_argument("--min-size", type=float, default=None, help="Auto-size lateral widths >= MIN_SIZE Å")
+    pb_slab.add_argument("--vacuum", type=float, default=12.0, help="Total c-axis vacuum in Å (default: 12.0)")
+    pb_slab.add_argument("--a", type=float, default=None, help="Override bulk lattice constant a (Å)")
+    pb_slab.add_argument("--c", type=float, default=None, help="Override HCP bulk lattice constant c (Å)")
+    pb_slab.add_argument("--orthogonal", action="store_true", help="Orthogonalize fcc(111)/hcp(0001)/bcc(110) cell")
+    pb_slab.add_argument("--termination-index", type=int, default=0, help="Custom-bulk termination index (default: 0)")
+    pb_slab.add_argument("--z-shift", type=float, default=None, help="Explicit fractional z-shift for custom-bulk cleavage")
+    pb_slab.add_argument("--fix-bottom", type=int, default=0, help="Freeze bottom N layers (Selective Dynamics)")
+    pb_slab.add_argument("--no-center", action="store_true", help="Place slab near z=1 Å instead of centering in cell")
+    pb_slab.add_argument("-o", "--out", type=Path, required=True, help="Output structure path (.extxyz/.vasp/.cif/.json)")
+    pb_slab.add_argument("--json", dest="json_out", action="store_true", help="Print compact JSON summary")
+    pb_slab.set_defaults(func=cmd_build)
+
+    pb_oh = b_sub.add_parser("hydroxylate", help="Cap exposed oxide surface oxygens with tilted -OH groups")
+    pb_oh.add_argument("input", type=Path, help="Input oxide/inorganic slab file")
+    pb_oh.add_argument("-o", "--out", type=Path, required=True, help="Output structure path")
+    pb_oh.add_argument("--faces", choices=["top", "bottom", "both"], default="both", help="Face(s) to hydroxylate (default: both)")
+    pb_oh.add_argument("--coverage", type=float, default=1.0, help="Fraction of surface O sites in (0, 1] (default: 1.0)")
+    pb_oh.add_argument("--oh-bond", type=float, default=0.975, help="O-H bond length in Å (default: 0.975)")
+    pb_oh.add_argument("--tilt", type=float, default=15.0, help="-OH tilt angle off surface normal in deg (default: 15.0)")
+    pb_oh.add_argument("--strip-outer-metal", action="store_true", help="Strip outer under-coordinated metal layer before protonation (e.g. alpha-Al2O3(0001))")
+    pb_oh.add_argument("--outer-layer-tol", type=float, default=0.45, help="Surface oxygen z-window in Å (default: 0.45)")
+    pb_oh.add_argument("--seed", type=int, default=42, help="Random seed for partial-coverage site selection")
+    pb_oh.add_argument("--json", dest="json_out", action="store_true", help="Print compact JSON summary")
+    pb_oh.set_defaults(func=cmd_build)
+
+    pb_pack = b_sub.add_parser("pack", help="Pack molecules into a periodic box or slab vacuum (optional xyz subregion)")
+    pb_pack.add_argument("input", type=Path, nargs="?", default=None, help="Optional slab structure file (omit for standalone box)")
+    pb_pack.add_argument("--comp", action="append", required=True, help="Fragment component 'KEY:COUNT' (repeatable, e.g. --comp H2O:10)")
+    pb_pack.add_argument("--box", default=None, help="Standalone box size 'L' or 'Lx,Ly,Lz' in Å (default: 15,15,15)")
+    pb_pack.add_argument("--density", type=float, default=None, help="Standalone cubic box target density in g/cm³")
+    pb_pack.add_argument("--x-range", default=None, help="Cartesian x subregion 'LO:HI' in Å (ribbon/droplet)")
+    pb_pack.add_argument("--y-range", default=None, help="Cartesian y subregion 'LO:HI' in Å")
+    pb_pack.add_argument("--z-range", default=None, help="Cartesian z band 'LO:HI' in Å")
+    pb_pack.add_argument("--tol", type=float, default=2.0, help="Minimum inter-molecular clearance in Å (default: 2.0)")
+    pb_pack.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
+    pb_pack.add_argument("--no-packmol", action="store_true", help="Force built-in NumPy periodic packer")
+    pb_pack.add_argument("-o", "--out", type=Path, required=True, help="Output structure path")
+    pb_pack.add_argument("--json", dest="json_out", action="store_true", help="Print compact JSON summary")
+    pb_pack.set_defaults(func=cmd_build)
+
+    pb_sand = b_sub.add_parser("sandwich", help="Assemble a periodic bottom-slab + film + top-slab confined sandwich")
+    pb_sand.add_argument("--bottom", type=Path, required=True, help="Bottom slab structure file")
+    pb_sand.add_argument("--film", type=Path, required=True, help="Confined film / molecule structure file")
+    pb_sand.add_argument("--top", type=Path, default=None, help="Optional top slab file (default: mirrored bottom slab)")
+    pb_sand.add_argument("--no-mirror-top", action="store_true", help="When --top is omitted, stack bottom slab without mirroring z")
+    pb_sand.add_argument("--clearance", type=float, default=3.0, help="z clearance between slabs and film in Å (default: 3.0)")
+    pb_sand.add_argument("--bottom-margin", type=float, default=2.0, help="Bottom slab z offset in Å (default: 2.0)")
+    pb_sand.add_argument("--vacuum", type=float, default=20.0, help="Vacuum above top slab in Å (default: 20.0)")
+    pb_sand.add_argument("--lateral-tol", type=float, default=0.05, help="Max a/b cell mismatch tolerance in Å (default: 0.05)")
+    pb_sand.add_argument("--fix-outer-layers", type=int, default=0, help="Freeze bottom N layers of lower slab and top N layers of upper slab")
+    pb_sand.add_argument("-o", "--out", type=Path, required=True, help="Output structure path")
+    pb_sand.add_argument("--json", dest="json_out", action="store_true", help="Print compact JSON summary")
+    pb_sand.set_defaults(func=cmd_build)
 
     p_imcp = sub.add_parser("install-mcp", help="Print or register ATMOS MCP server configuration")
     p_imcp.add_argument(
