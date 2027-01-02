@@ -1412,7 +1412,8 @@ def assemble_sandwich(
     """Assemble a periodic ``bottom_slab + film + top_slab + vacuum`` confined sandwich.
 
     # INVARIANTS: units=Angstrom; ab vectors match within lateral_tol; z gaps equal clearance;
-    # scalars['region'] encodes 0=bottom, 1=film, 2=top; slab mol_id=0 and film mol_id>=1; stale labels dropped.
+    # scalars['region'] encodes 0=bottom, 1=film, 2=top; slab mol_id=0 and film mol_id>=1;
+    # scalars['mol_type'] preserved (slab=0, film>=1) when present on film; stale labels dropped.
     """
     clr = float(clearance)
     if not math.isfinite(clr) or clr <= 0.5 or clr > 50.0:
@@ -1551,7 +1552,7 @@ def assemble_sandwich(
     n_bot, n_film, n_top = len(b_syms), len(f_syms), len(t_syms)
     n_total = n_bot + n_film + n_top
 
-    # Build region and mol_id scalars (slabs=0, film>=1)
+    # Build region, mol_id, and (when present on film) mol_type scalars (slabs=0, film>=1)
     if isinstance(raw_film_mids, (list, tuple, np.ndarray)) and len(raw_film_mids) == n_film:
         film_mids = [int(v) for v in raw_film_mids]
         if min(film_mids, default=1) <= 0:
@@ -1561,6 +1562,18 @@ def assemble_sandwich(
         film_mids = [1] * n_film
     mol_ids = [0] * n_bot + film_mids + [0] * n_top
     regions = [0] * n_bot + [1] * n_film + [2] * n_top
+    out_scalars: dict[str, list[int]] = {"mol_id": mol_ids, "region": regions}
+    raw_film_mtypes = film_scalars.get("mol_type")
+    if (
+        isinstance(raw_film_mtypes, (list, tuple, np.ndarray))
+        and len(raw_film_mtypes) == n_film
+        and all(isinstance(v, (int, np.integer)) and not isinstance(v, bool) for v in raw_film_mtypes)
+    ):
+        film_mtypes = [int(v) for v in raw_film_mtypes]
+        if min(film_mtypes, default=1) <= 0:
+            shift_t = 1 - min(film_mtypes)
+            film_mtypes = [t + shift_t for t in film_mtypes]
+        out_scalars["mol_type"] = [0] * n_bot + film_mtypes + [0] * n_top
 
     def _norm_fixed(raw_f: Any, count: int) -> list[list[bool]] | None:
         if isinstance(raw_f, (list, tuple, np.ndarray)) and len(raw_f) == count:
@@ -1626,7 +1639,7 @@ def assemble_sandwich(
         "has_cell": True,
         "uids": list(range(n_total)),
         "image_shifts": [[0, 0, 0] for _ in range(n_total)],
-        "scalars": {"mol_id": mol_ids, "region": regions},
+        "scalars": out_scalars,
     }
     if fixed_axes is not None:
         out["fixed_axes"] = fixed_axes

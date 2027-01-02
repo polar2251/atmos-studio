@@ -405,18 +405,29 @@ class TestHydroxylationAndSandwich(unittest.TestCase):
         d_kd = _min_cross_region_distance(pa, pb, np.diag([10.0, 10.0, 10.0]), (True, True, True))
         self.assertAlmostEqual(d_kd, 5.0, places=4)
 
-        # Regression: full-box periodic film with no vacuum keeps mol_id molecules intact (no split)
+        # Regression: full-box periodic film with no vacuum keeps mol_id & mol_type intact (no split)
         full_box_film = {
             "symbols": ["C", "H", "C", "H"],
             "positions": [[2.0, 2.0, 0.2], [2.0, 2.0, 1.3], [2.0, 2.0, 2.5], [2.0, 2.0, 3.6]],
             "cell": [[lx, 0.0, 0.0], [0.0, ly, 0.0], [0.0, 0.0, 4.0]],
             "pbc": [True, True, True],
             "has_cell": True,
-            "scalars": {"mol_id": [0, 0, 1, 1]},  # tests zero-based shift to >=1 too
+            "scalars": {"mol_id": [0, 0, 1, 1], "mol_type": [0, 0, 1, 1]},  # tests zero-based shift for both
         }
         sand_fb, sres_fb = assemble_sandwich(oh_slab, full_box_film, clearance=3.0, vacuum=18.0)
         fb_mids = sand_fb["scalars"]["mol_id"][sres_fb.n_bottom : sres_fb.n_bottom + 4]
         self.assertEqual(fb_mids, [1, 1, 2, 2])
+        self.assertIn("mol_type", sand_fb["scalars"])
+        fb_mtypes = sand_fb["scalars"]["mol_type"]
+        self.assertEqual(fb_mtypes[: sres_fb.n_bottom], [0] * sres_fb.n_bottom)
+        self.assertEqual(fb_mtypes[sres_fb.n_bottom : sres_fb.n_bottom + 4], [1, 1, 2, 2])
+        self.assertEqual(fb_mtypes[sres_fb.n_bottom + 4 :], [0] * sres_fb.n_top)
+        self.assertNotIn("mol_type", sand["scalars"])  # films without mol_type omit it
+        # Malformed mol_type (bool / float / mismatched length) is omitted safely
+        for bad_mt in ([True, False, True, False], [1.5, 1.5, 2.0, 2.0], [1, 2]):
+            bad_mt_film = {**full_box_film, "scalars": {"mol_id": [1, 1, 2, 2], "mol_type": bad_mt}}
+            sand_bmt, _ = assemble_sandwich(oh_slab, bad_mt_film, clearance=3.0, vacuum=18.0)
+            self.assertNotIn("mol_type", sand_bmt["scalars"])
         fb_pos = np.asarray(sand_fb["positions"][sres_fb.n_bottom : sres_fb.n_bottom + 4])
         self.assertAlmostEqual(float(np.linalg.norm(fb_pos[1] - fb_pos[0])), 1.1, places=3)
 

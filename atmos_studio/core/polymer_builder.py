@@ -201,6 +201,9 @@ class PolymerBuildResult:
     optimizer: str  # "scipy_lbfgsb" or "numpy_lbfgs"
     summary: str
     warning: str | None = None
+    min_heavy_nb_a: float | None = None
+    max_bond_err_a: float = 0.0
+    n_ring_piercings: int = 0
 
 
 def list_monomers() -> list[MonomerSpec]:
@@ -1064,27 +1067,173 @@ def _bisector_dirs(va: np.ndarray, vb: np.ndarray, sign: float) -> tuple[np.ndar
     return _unit(ca * u + sign * sa * n), _unit(ca * u - sign * sa * n)
 
 
+def _mic_vec3(
+    dx: float,
+    dy: float,
+    dz: float,
+    L: np.ndarray,
+    pbc: tuple[bool, bool, bool],
+) -> tuple[float, float, float]:
+    if pbc[0]:
+        lx = float(L[0])
+        dx -= round(dx / lx) * lx
+    if pbc[1]:
+        ly = float(L[1])
+        dy -= round(dy / ly) * ly
+    if pbc[2]:
+        lz = float(L[2])
+        dz -= round(dz / lz) * lz
+    return dx, dy, dz
+
+
+def _segment_pierces_ring(
+    p0: np.ndarray,
+    p1: np.ndarray,
+    rel_ring: np.ndarray,
+    ring_c: np.ndarray,
+    r_bound_sq: float,
+    L: np.ndarray,
+    pbc: tuple[bool, bool, bool],
+) -> bool:
+    """Return True if periodic segment ``p0 -> p1`` crosses the 6-triangle fan disk of a 6-membered ring."""
+    ax, ay, az = _mic_vec3(
+        float(p0[0] - ring_c[0]),
+        float(p0[1] - ring_c[1]),
+        float(p0[2] - ring_c[2]),
+        L,
+        pbc,
+    )
+    sx, sy, sz = _mic_vec3(
+        float(p1[0] - p0[0]),
+        float(p1[1] - p0[1]),
+        float(p1[2] - p0[2]),
+        L,
+        pbc,
+    )
+    s2 = sx * sx + sy * sy + sz * sz
+    if s2 < 1e-12:
+        return False
+    tc = -(ax * sx + ay * sy + az * sz) / s2
+    if tc < 0.0:
+        tc = 0.0
+    elif tc > 1.0:
+        tc = 1.0
+    px, py, pz = ax + tc * sx, ay + tc * sy, az + tc * sz
+    if px * px + py * py + pz * pz > r_bound_sq:
+        return False
+
+    # Möller-Trumbore intersection against the 6 fan triangles (0, rel_ring[k], rel_ring[(k+1)%6])
+    for k in range(6):
+        v1 = rel_ring[k]
+        v2 = rel_ring[(k + 1) % 6]
+        e1x, e1y, e1z = float(v1[0]), float(v1[1]), float(v1[2])
+        e2x, e2y, e2z = float(v2[0]), float(v2[1]), float(v2[2])
+        hx = sy * e2z - sz * e2y
+        hy = sz * e2x - sx * e2z
+        hz = sx * e2y - sy * e2x
+        det = e1x * hx + e1y * hy + e1z * hz
+        if -1e-10 < det < 1e-10:
+            continue
+        inv_det = 1.0 / det
+        u = inv_det * (ax * hx + ay * hy + az * hz)
+        if u < -1e-4 or u > 1.0 + 1e-4:
+            continue
+        qx = ay * e1z - az * e1y
+        qy = az * e1x - ax * e1z
+        qz = ax * e1y - ay * e1x
+        v = inv_det * (sx * qx + sy * qy + sz * qz)
+        if v < -1e-4 or (u + v) > 1.0 + 1e-4:
+            continue
+        t = inv_det * (e2x * qx + e2y * qy + e2z * qz)
+        if -1e-4 <= t <= 1.0 + 1e-4:
+            return True
+    return False
+
+
+def _grid_cell_key(
+    pt: np.ndarray,
+    cs: np.ndarray,
+    nc: np.ndarray,
+    pbc: tuple[bool, bool, bool],
+) -> tuple[int, int, int]:
+    out_k = [0, 0, 0]
+    for ax in range(3):
+        v = math.floor(float(pt[ax]) / float(cs[ax]))
+        n_ax = int(nc[ax])
+        out_k[ax] = (v % n_ax) if pbc[ax] else max(0, min(n_ax - 1, v))
+    return (out_k[0], out_k[1], out_k[2])
+
+
+def _grid_neighbor_cells(
+    centers: set[tuple[int, int, int]],
+    nc: np.ndarray,
+    pbc: tuple[bool, bool, bool],
+) -> set[tuple[int, int, int]]:
+    cells: set[tuple[int, int, int]] = set()
+    nc0, nc1, nc2 = int(nc[0]), int(nc[1]), int(nc[2])
+    p0, p1, p2 = pbc
+    for c0, c1, c2 in centers:
+        for dx in (-1, 0, 1):
+            nx = (c0 + dx) % nc0 if p0 else (c0 + dx)
+            if not (0 <= nx < nc0):
+                continue
+            for dy in (-1, 0, 1):
+                ny = (c1 + dy) % nc1 if p1 else (c1 + dy)
+                if not (0 <= ny < nc1):
+                    continue
+                for dz in (-1, 0, 1):
+                    nz = (c2 + dz) % nc2 if p2 else (c2 + dz)
+                    if 0 <= nz < nc2:
+                        cells.add((nx, ny, nz))
+    return cells
+
+
 class _AAAssembly:
     """Mutable all-atom graph collecting coordinates, covalent bonds, angle/ring springs, and mol metadata."""
 
-    def __init__(self, L: np.ndarray, pbc: tuple[bool, bool, bool]) -> None:
+    def __init__(
+        self,
+        L: np.ndarray,
+        pbc: tuple[bool, bool, bool],
+        walls: tuple[tuple[float, float] | None, tuple[float, float] | None, tuple[float, float] | None] = (
+            None,
+            None,
+            None,
+        ),
+    ) -> None:
         self.L = L
         self.pbc = pbc
+        self.walls = walls
         self.symbols: list[str] = []
         self.positions: list[np.ndarray] = []
         self.mol_ids: list[int] = []
         self.mol_types: list[int] = []
         self.adj: list[list[int]] = []
         self.bonds: list[tuple[int, int, float]] = []
-        self.extra_springs: list[tuple[int, int, float]] = []  # 1-4 ring/planarity springs
+        self.extra_springs: list[tuple[int, int, float]] = []  # 1-4 ring/chair cross-springs
+        self.ring_indices: list[tuple[int, int, int, int, int, int]] = []
+        self.planar_quads: list[tuple[int, int, int, int]] = []  # improper volume V=0 planarity quads
+
+        # Global O(1) periodic spatial hash grids for clash-free & ring-piercing-free Stage-2 placement
+        self._cell_w = 3.8
+        self._nc = np.maximum(np.floor(L / self._cell_w).astype(int), 1)
+        self._cs = L / self._nc
+        self._ring_cell_w = 5.5  # >= max(d_cc=5.5, stem+ring reach=4.38 A) so +-1 cell never misses a piercing
+        self._ring_nc = np.maximum(np.floor(L / self._ring_cell_w).astype(int), 1)
+        self._ring_cs = L / self._ring_nc
+        self._atom_grid: dict[tuple[int, int, int], list[int]] = {}
+        self._ring_grid: dict[tuple[int, int, int], list[int]] = {}
+        self._ring_geom: list[tuple[np.ndarray, np.ndarray, float]] = []  # (center, rel_ring_6x3, r_bound_sq)
 
     def add_atom(self, sym: str, pos: np.ndarray, mol_id: int, mol_type: int, parent: int | None = None, r0: float | None = None) -> int:
         idx = len(self.symbols)
+        p_arr = np.asarray(pos, dtype=np.float64).copy()
         self.symbols.append(sym)
-        self.positions.append(np.asarray(pos, dtype=np.float64).copy())
+        self.positions.append(p_arr)
         self.mol_ids.append(mol_id)
         self.mol_types.append(mol_type)
         self.adj.append([])
+        self._atom_grid.setdefault(_grid_cell_key(p_arr, self._cs, self._nc, self.pbc), []).append(idx)
         if parent is not None:
             self.add_bond(parent, idx, r0 if r0 is not None else _R_CC)
         return idx
@@ -1096,17 +1245,116 @@ class _AAAssembly:
             lo, hi = (a, b) if a < b else (b, a)
             self.bonds.append((lo, hi, float(r0)))
 
+    def _register_ring(self, ring_ids: tuple[int, int, int, int, int, int], ring_pts: np.ndarray) -> None:
+        r_idx = len(self.ring_indices)
+        self.ring_indices.append(ring_ids)
+        rc = ring_pts.mean(axis=0)
+        rel = ring_pts - rc[None, :]
+        r_max = float(np.linalg.norm(rel, axis=1).max())
+        self._ring_geom.append((rc, rel, (r_max + 0.35) ** 2))
+        self._ring_grid.setdefault(_grid_cell_key(rc, self._ring_cs, self._ring_nc, self.pbc), []).append(r_idx)
+
+    def _nearby_atom_indices(self, pts: np.ndarray, ignore: set[int]) -> list[int]:
+        base_cells = {_grid_cell_key(pt, self._cs, self._nc, self.pbc) for pt in pts}
+        nb_cells = _grid_neighbor_cells(base_cells, self._nc, self.pbc)
+        out: list[int] = []
+        for ck in nb_cells:
+            bucket = self._atom_grid.get(ck)
+            if bucket:
+                for idx in bucket:
+                    if idx not in ignore:
+                        out.append(idx)
+        return out
+
     def _local_clearance(self, cand_pts: np.ndarray, ignore: set[int]) -> float:
         if len(self.positions) <= len(ignore):
-            return 10.0
-        # Check against last 180 atoms (recent chain & nearby backbone) for fast spin selection
-        start = max(0, len(self.positions) - 180)
-        keep_idx = [i for i in range(start, len(self.positions)) if i not in ignore]
+            return self._cell_w
+        keep_idx = self._nearby_atom_indices(cand_pts, ignore)
         if not keep_idx:
-            return 10.0
+            return self._cell_w
         ref = np.array([self.positions[i] for i in keep_idx], dtype=np.float64)
         diff = _mic_ortho(ref[:, None, :] - cand_pts[None, :, :], self.L, self.pbc)
-        return math.sqrt(float(np.einsum("ijk,ijk->ij", diff, diff).min()))
+        return min(self._cell_w, math.sqrt(float(np.einsum("ijk,ijk->ij", diff, diff).min())))
+
+    def _wall_overshoot(self, cand_pts: np.ndarray) -> float:
+        pen = 0.0
+        for ax, w in enumerate(self.walls):
+            if w is None:
+                continue
+            lo_over = float(np.maximum(0.0, (w[0] + 0.25) - cand_pts[:, ax]).max())
+            hi_over = float(np.maximum(0.0, cand_pts[:, ax] - (w[1] - 0.25)).max())
+            pen += lo_over + hi_over
+        return pen
+
+    def _check_ring_candidate(
+        self,
+        cand_pts: np.ndarray,
+        parent: int,
+        t_bonds: tuple[tuple[int, int, float], ...],
+    ) -> tuple[bool, float]:
+        """Return ``(is_pierced, min_ring_center_dist)`` for a candidate 6-ring substituent."""
+        ring_pts = cand_pts[:6]
+        rc = ring_pts.mean(axis=0)
+        rel = ring_pts - rc[None, :]
+        r_max = float(np.linalg.norm(rel, axis=1).max())
+        r_bound_sq = (r_max + 0.35) ** 2
+        p_pos = self.positions[parent]
+
+        # 1. Check candidate bonds (stem + ring C-C + ring C-H) against nearby existing 6-rings
+        min_cc = 10.0
+        if self._ring_geom:
+            cand_segs: list[tuple[np.ndarray, np.ndarray]] = [(p_pos, cand_pts[0])]
+            for a_loc, b_loc, _ in t_bonds:
+                cand_segs.append((cand_pts[a_loc], cand_pts[b_loc]))
+            nb_ring_cells = _grid_neighbor_cells(
+                {_grid_cell_key(rc, self._ring_cs, self._ring_nc, self.pbc)}, self._ring_nc, self.pbc
+            )
+            for ck in nb_ring_cells:
+                for r_idx in self._ring_grid.get(ck, ()):
+                    ex_c, ex_rel, ex_rb2 = self._ring_geom[r_idx]
+                    dx, dy, dz = _mic_vec3(
+                        float(rc[0] - ex_c[0]),
+                        float(rc[1] - ex_c[1]),
+                        float(rc[2] - ex_c[2]),
+                        self.L,
+                        self.pbc,
+                    )
+                    d_cc = math.sqrt(dx * dx + dy * dy + dz * dz)
+                    if d_cc < min_cc:
+                        min_cc = d_cc
+                    if d_cc > self._ring_cell_w:
+                        continue
+                    for seg_a, seg_b in cand_segs:
+                        if _segment_pierces_ring(seg_a, seg_b, ex_rel, ex_c, ex_rb2, self.L, self.pbc):
+                            return True, min_cc
+
+        # 2. Check nearby existing covalent bonds against the candidate's new 6-ring disk
+        near_atoms = self._nearby_atom_indices(ring_pts, set())
+        seen_bonds: set[tuple[int, int]] = set()
+        for a in near_atoms:
+            for b in self.adj[a]:
+                bk = (a, b) if a < b else (b, a)
+                if bk in seen_bonds:
+                    continue
+                seen_bonds.add(bk)
+                if _segment_pierces_ring(self.positions[a], self.positions[b], rel, rc, r_bound_sq, self.L, self.pbc):
+                    return True, min_cc
+
+        return False, min_cc
+
+    def _segments_pierce_existing_rings(self, segs: list[tuple[np.ndarray, np.ndarray]], center_pt: np.ndarray) -> bool:
+        if not self._ring_geom:
+            return False
+        nb_ring_cells = _grid_neighbor_cells(
+            {_grid_cell_key(center_pt, self._ring_cs, self._ring_nc, self.pbc)}, self._ring_nc, self.pbc
+        )
+        for ck in nb_ring_cells:
+            for r_idx in self._ring_grid.get(ck, ()):
+                ex_c, ex_rel, ex_rb2 = self._ring_geom[r_idx]
+                for seg_a, seg_b in segs:
+                    if _segment_pierces_ring(seg_a, seg_b, ex_rel, ex_c, ex_rb2, self.L, self.pbc):
+                        return True
+        return False
 
     def attach_substituent(
         self,
@@ -1116,6 +1364,8 @@ class _AAAssembly:
         mol_id: int,
         mol_type: int,
         rng: np.random.Generator,
+        *,
+        chiral_guard: tuple[np.ndarray, np.ndarray, float] | None = None,
     ) -> None:
         u = _unit(direction)
         p_pos = self.positions[parent]
@@ -1131,18 +1381,21 @@ class _AAAssembly:
             c_idx = self.add_atom("C", p_pos + _R_CC * u, mol_id, mol_type, parent=parent, r0=_R_CC)
             va = -u
             best_phi = 0.0
-            best_d = -1.0
+            best_score = -1e18
             off = float(rng.uniform(0.0, 2.0 * math.pi / 3.0))
             ignore = {parent, c_idx}
+            c_pos = self.positions[c_idx]
             for j in range(12):
                 phi = off + j * (2.0 * math.pi / 3.0) / 12.0
-                h_pts = np.array([self.positions[c_idx] + _R_CH_SP3 * d for d in _rotor_dirs(va, phi)], dtype=np.float64)
+                h_pts = np.array([c_pos + _R_CH_SP3 * d for d in _rotor_dirs(va, phi)], dtype=np.float64)
                 d_min = self._local_clearance(h_pts, ignore)
-                if d_min > best_d:
-                    best_d = d_min
+                pierced = self._segments_pierce_existing_rings([(c_pos, h_pt) for h_pt in h_pts], c_pos)
+                score = d_min - (100.0 if pierced else 0.0) - 0.3 * self._wall_overshoot(h_pts)
+                if score > best_score:
+                    best_score = score
                     best_phi = phi
             for d in _rotor_dirs(va, best_phi):
-                self.add_atom("H", self.positions[c_idx] + _R_CH_SP3 * d, mol_id, mol_type, parent=c_idx, r0=_R_CH_SP3)
+                self.add_atom("H", c_pos + _R_CH_SP3 * d, mol_id, mol_type, parent=c_idx, r0=_R_CH_SP3)
             return
 
         if kind in ("Ph", "Cy", "COOH"):
@@ -1155,33 +1408,114 @@ class _AAAssembly:
             else:
                 t_coords, t_syms, t_bonds, t_extra = _CARBOXYL_TEMPLATE
                 r_attach = _R_CC_CARB
-            e1, e2 = _ortho_basis(u)
-            anchor = p_pos + r_attach * u
-            off = float(rng.uniform(0.0, 2.0 * math.pi / 12.0))
-            best_pts: np.ndarray | None = None
-            best_d = -1.0
+            is_ring = kind in ("Ph", "Cy")
             ignore = {parent}
-            for j in range(12):
-                phi = off + j * (2.0 * math.pi / 12.0)
-                y_ax = math.cos(phi) * e1 + math.sin(phi) * e2
-                z_ax = -math.sin(phi) * e1 + math.cos(phi) * e2
-                rot = np.column_stack([u, y_ax, z_ax])
-                pts = anchor[None, :] + t_coords @ rot.T
-                d_min = self._local_clearance(pts, ignore)
-                if d_min > best_d:
-                    best_d = d_min
-                    best_pts = pts
+            best_pts: np.ndarray | None = None
+            best_score = -1e18
+            best_pierced = True
+            best_d = -1.0
+
+            def _eval_dir(u_cand: np.ndarray, n_phi: int, tilt_rad: float) -> None:
+                nonlocal best_pts, best_score, best_pierced, best_d
+                e1, e2 = _ortho_basis(u_cand)
+                anchor = p_pos + r_attach * u_cand
+                off = float(rng.uniform(0.0, 2.0 * math.pi / n_phi))
+                for j in range(n_phi):
+                    phi = off + j * (2.0 * math.pi / n_phi)
+                    y_ax = math.cos(phi) * e1 + math.sin(phi) * e2
+                    z_ax = -math.sin(phi) * e1 + math.cos(phi) * e2
+                    rot = np.column_stack([u_cand, y_ax, z_ax])
+                    pts = anchor[None, :] + t_coords @ rot.T
+                    d_min = self._local_clearance(pts, ignore)
+                    wall_pen = self._wall_overshoot(pts)
+                    if is_ring:
+                        pierced, min_cc = self._check_ring_candidate(pts, parent, t_bonds)
+                        cc_pen = max(0.0, 3.0 - min_cc) * 0.6
+                    else:
+                        segs = [(p_pos, pts[0])] + [(pts[a], pts[b]) for a, b, _ in t_bonds]
+                        pierced = self._segments_pierce_existing_rings(segs, pts.mean(axis=0))
+                        cc_pen = 0.0
+                    score = (-1000.0 if pierced else 0.0) + d_min - cc_pen - 0.5 * wall_pen - 0.15 * tilt_rad
+                    if score > best_score:
+                        best_score = score
+                        best_pts = pts
+                        best_pierced = pierced
+                        best_d = d_min
+
+            # Pass 1: 24 azimuthal spins around the ideal tetrahedral direction u
+            _eval_dir(u, 24, 0.0)
+
+            # Pass 2 (only on tight / pierced sites): chirality-preserving cone tilts around u
+            if best_pierced or best_d < 1.25 or (best_pts is not None and self._wall_overshoot(best_pts) > 0.4):
+                e1_u, e2_u = _ortho_basis(u)
+                chiral_cross = np.cross(chiral_guard[0], chiral_guard[1]) if chiral_guard is not None else None
+                chiral_sgn = chiral_guard[2] if chiral_guard is not None else 0.0
+                for tilt_deg in (18.0, 34.0):
+                    t_rad = math.radians(tilt_deg)
+                    ct, st = math.cos(t_rad), math.sin(t_rad)
+                    for az_i in range(8):
+                        az = az_i * (2.0 * math.pi / 8.0)
+                        u_cand = _unit(ct * u + st * (math.cos(az) * e1_u + math.sin(az) * e2_u))
+                        if chiral_cross is not None and float(np.dot(chiral_cross, u_cand)) * chiral_sgn <= 0.15:
+                            continue
+                        _eval_dir(u_cand, 6, t_rad)
+
             assert best_pts is not None
             ids: list[int] = []
             for loc_i, (s_el, pt) in enumerate(zip(t_syms, best_pts)):
-                gi = self.add_atom(s_el, pt, mol_id, mol_type, parent=parent if loc_i == 0 else None, r0=r_attach if loc_i == 0 else None)
+                gi = self.add_atom(
+                    s_el,
+                    pt,
+                    mol_id,
+                    mol_type,
+                    parent=parent if loc_i == 0 else None,
+                    r0=r_attach if loc_i == 0 else None,
+                )
                 ids.append(gi)
             for a_loc, b_loc, r0 in t_bonds:
                 self.add_bond(ids[a_loc], ids[b_loc], r0)
             for a_loc, b_loc, r0 in t_extra:
                 self.extra_springs.append((ids[a_loc], ids[b_loc], r0))
+            if is_ring:
+                self._register_ring((ids[0], ids[1], ids[2], ids[3], ids[4], ids[5]), best_pts[:6])
+            if kind == "Ph":
+                # First-order improper planarity quads (V = 0): 6 ring C + 5 aromatic H + C_ipso parent
+                for k in range(6):
+                    self.planar_quads.append((ids[k], ids[(k - 1) % 6], ids[(k + 1) % 6], ids[(k + 3) % 6]))
+                for k in range(1, 6):
+                    self.planar_quads.append((ids[k], ids[(k - 1) % 6], ids[(k + 1) % 6], ids[5 + k]))
+                self.planar_quads.append((ids[0], ids[1], ids[5], parent))
+            elif kind == "COOH":
+                self.planar_quads.append((ids[0], ids[1], ids[2], parent))
+                self.planar_quads.append((ids[2], ids[0], ids[1], ids[3]))
             return
         raise ValueError(f"Unknown substituent kind {kind!r}")
+
+    def reorder_by_mol_id(self) -> None:
+        """Stable-sort atoms by ``mol_id`` so each chain stays contiguous with backbone atoms first."""
+        n = len(self.symbols)
+        if n <= 1:
+            return
+        order = sorted(range(n), key=lambda i: (self.mol_ids[i], i))
+        if order == list(range(n)):
+            return
+        inv = [0] * n
+        for new_i, old_i in enumerate(order):
+            inv[old_i] = new_i
+        self.symbols = [self.symbols[i] for i in order]
+        self.positions = [self.positions[i] for i in order]
+        self.mol_ids = [self.mol_ids[i] for i in order]
+        self.mol_types = [self.mol_types[i] for i in order]
+        self.adj = [[inv[nb] for nb in self.adj[i]] for i in order]
+        self.bonds = [(min(inv[a], inv[b]), max(inv[a], inv[b]), r0) for a, b, r0 in self.bonds]
+        self.extra_springs = [(min(inv[a], inv[b]), max(inv[a], inv[b]), r0) for a, b, r0 in self.extra_springs]
+        self.ring_indices = [
+            (inv[r[0]], inv[r[1]], inv[r[2]], inv[r[3]], inv[r[4]], inv[r[5]]) for r in self.ring_indices
+        ]
+        self.planar_quads = [(inv[a], inv[b], inv[c], inv[d]) for a, b, c, d in self.planar_quads]
+        # Clear Stage-2 spatial hashes so pre-reorder indices cannot be misread after finalization
+        self._atom_grid.clear()
+        self._ring_grid.clear()
 
 
 def _backmap_chains_to_aa(
@@ -1191,11 +1525,17 @@ def _backmap_chains_to_aa(
     chain_meta: list[tuple[int, int, str, str]],  # (mol_id, mol_type, tacticity, end_cap)
     L: np.ndarray,
     pbc: tuple[bool, bool, bool],
+    walls: tuple[tuple[float, float] | None, tuple[float, float] | None, tuple[float, float] | None],
     rng: np.random.Generator,
 ) -> _AAAssembly:
-    """Reconstruct exact all-atom backbone + tactic substituents + terminal caps onto relaxed CG chains."""
-    asm = _AAAssembly(L, pbc)
+    """Reconstruct exact all-atom backbones first, then place bulky rings & caps with global clash/piercing avoidance."""
+    asm = _AAAssembly(L, pbc, walls)
+    pending_subs: list[tuple[int, int, np.ndarray, str, int, int, tuple[np.ndarray, np.ndarray, float] | None]] = []
+    # Priority: 0=bulky rings (Ph/Cy), 1=medium groups (CH3/COOH), 2=small caps (H/F)
+    kind_prio = {"Ph": 0, "Cy": 0, "COOH": 1, "CH3": 1, "H": 2, "F": 2}
 
+    # Pass 1: Place ALL chains' backbone atoms first so no ring can ever straddle another chain's backbone
+    chain_backbones: list[tuple[list[int], list[tuple[str, ...]], list[float], list[str], int, int, str]] = []
     for ch, (s0, s1), (mol_id, mol_type, tacticity, end_cap) in zip(chain_monomers, chain_ranges, chain_meta):
         beads = cg_pos[s0:s1]
         m_len = len(ch)
@@ -1279,8 +1619,10 @@ def _backmap_chains_to_aa(
                 else:
                     sgn = 1.0
                 bb_signs.append(sgn)
+        chain_backbones.append((bb_ids, bb_subs, bb_signs, ch, mol_id, mol_type, end_cap))
 
-        # Attach terminal caps and internal substituents along backbone
+    # Collect substituent attachment tasks across all chains
+    for bb_ids, bb_subs, bb_signs, ch, mol_id, mol_type, end_cap in chain_backbones:
         blocks_dummy = [(ch[0], 1), (ch[-1], 1)]
         cap_start, cap_end = _chain_end_caps(blocks_dummy, end_cap)
         n_bb_tot = len(bb_ids)
@@ -1294,28 +1636,36 @@ def _backmap_chains_to_aa(
                 all_subs = subs + [cap_start] if asm.symbols[gi] == "C" else [cap_start]
                 dirs = _rotor_dirs(va, float(rng.uniform(0.0, 2.0 * math.pi)))
                 for s_kind, d in zip(all_subs, dirs):
-                    asm.attach_substituent(gi, d, s_kind, mol_id, mol_type, rng)
+                    pending_subs.append((kind_prio.get(s_kind, 2), gi, d, s_kind, mol_id, mol_type, None))
             elif k == n_bb_tot - 1:
                 va = _unit(asm.positions[bb_ids[k - 1]] - asm.positions[gi])
                 if asm.symbols[gi] == "O":
-                    # Terminal -OH on PEO
                     e1, _ = _ortho_basis(va)
                     ang = math.radians(108.5)
                     d_oh = math.cos(ang) * va + math.sin(ang) * e1
-                    asm.attach_substituent(gi, d_oh, "H", mol_id, mol_type, rng)
+                    pending_subs.append((2, gi, d_oh, "H", mol_id, mol_type, None))
                 else:
                     all_subs = subs + [cap_end]
                     dirs = _rotor_dirs(va, float(rng.uniform(0.0, 2.0 * math.pi)))
                     for s_kind, d in zip(all_subs, dirs):
-                        asm.attach_substituent(gi, d, s_kind, mol_id, mol_type, rng)
+                        pending_subs.append((kind_prio.get(s_kind, 2), gi, d, s_kind, mol_id, mol_type, None))
             else:
                 if not subs:
                     continue
                 va = _unit(asm.positions[bb_ids[k - 1]] - asm.positions[gi])
                 vb = _unit(asm.positions[bb_ids[k + 1]] - asm.positions[gi])
                 d1, d2 = _bisector_dirs(va, vb, bb_signs[k])
-                for s_kind, d in zip(subs, (d1, d2)):
-                    asm.attach_substituent(gi, d, s_kind, mol_id, mol_type, rng)
+                c_guard = (va, vb, bb_signs[k]) if subs[0] != subs[1] else None
+                for s_idx, (s_kind, d) in enumerate(zip(subs, (d1, d2))):
+                    pending_subs.append(
+                        (kind_prio.get(s_kind, 2), gi, d, s_kind, mol_id, mol_type, c_guard if s_idx == 0 else None)
+                    )
+
+    # Pass 2: Place bulky rings first, then CH3/COOH, then H/F caps, then compact atom order per mol_id
+    pending_subs.sort(key=lambda item: item[0])
+    for _prio, gi, d, s_kind, mol_id, mol_type, c_guard in pending_subs:
+        asm.attach_substituent(gi, d, s_kind, mol_id, mol_type, rng, chiral_guard=c_guard)
+    asm.reorder_by_mol_id()
     return asm
 
 
@@ -1369,6 +1719,9 @@ def _make_aa_energy_grad(
     r0_b: np.ndarray,
     ang_arr: np.ndarray,
     r0_a: np.ndarray,
+    ring_arr: np.ndarray,
+    r0_r: np.ndarray,
+    planar_arr: np.ndarray,
     nb_i: np.ndarray,
     nb_j: np.ndarray,
     nb_thr: np.ndarray,
@@ -1379,6 +1732,8 @@ def _make_aa_energy_grad(
     *,
     kb: float,
     ka: float,
+    k_ring: float,
+    k_oop: float,
     k_rep: float,
     kw: float = 300.0,
 ) -> Callable[[np.ndarray], tuple[float, np.ndarray]]:
@@ -1404,6 +1759,32 @@ def _make_aa_energy_grad(
             f = (2.0 * ka * dr / r)[:, None] * d
             np.add.at(g, ang_arr[:, 0], f)
             np.add.at(g, ang_arr[:, 1], -f)
+
+        if len(ring_arr) > 0:
+            d = P[ring_arr[:, 0]] - P[ring_arr[:, 1]]
+            r = np.linalg.norm(d, axis=1) + 1e-12
+            dr = r - r0_r
+            energy += k_ring * float(np.dot(dr, dr))
+            f = (2.0 * k_ring * dr / r)[:, None] * d
+            np.add.at(g, ring_arr[:, 0], f)
+            np.add.at(g, ring_arr[:, 1], -f)
+
+        if len(planar_arr) > 0:
+            i0, i1, i2, i3 = planar_arr[:, 0], planar_arr[:, 1], planar_arr[:, 2], planar_arr[:, 3]
+            u = P[i1] - P[i0]
+            v = P[i2] - P[i0]
+            w = P[i3] - P[i0]
+            uxv = np.cross(u, v)
+            vol = np.einsum("ij,ij->i", uxv, w)
+            energy += k_oop * float(np.dot(vol, vol))
+            c = (2.0 * k_oop * vol)[:, None]
+            g1 = c * np.cross(v, w)
+            g2 = c * np.cross(w, u)
+            g3 = c * uxv
+            np.add.at(g, i1, g1)
+            np.add.at(g, i2, g2)
+            np.add.at(g, i3, g3)
+            np.add.at(g, i0, -(g1 + g2 + g3))
 
         if len(nb_i) > 0:
             d = _mic_ortho(P[nb_i] - P[nb_j], L, pbc)
@@ -1445,7 +1826,7 @@ def _relax_all_atom(
     *,
     use_scipy: bool = True,
 ) -> tuple[np.ndarray, str]:
-    """Multi-stage skin-refreshed L-BFGS bond/angle/ring + soft-steric push-off + hard wall bounds."""
+    """Multi-stage skin-refreshed L-BFGS bond/angle/ring/planarity + soft-steric push-off + hard wall bounds."""
     n = len(asm.symbols)
     X = np.vstack(asm.positions) if n > 0 else np.zeros((0, 3), dtype=np.float64)
     if n <= 1:
@@ -1476,15 +1857,25 @@ def _relax_all_atom(
                 ang_pairs.append(key)
                 ang_r0.append(r_13)
 
+    ring_pairs: list[tuple[int, int]] = []
+    ring_r0: list[float] = []
+    seen_ring: set[tuple[int, int]] = set()
     for a, b, r0 in asm.extra_springs:
         key = (a, b) if a < b else (b, a)
-        if key not in seen_ang:
-            seen_ang.add(key)
-            ang_pairs.append(key)
-            ang_r0.append(r0)
+        if key not in seen_ang and key not in seen_ring:
+            seen_ring.add(key)
+            ring_pairs.append(key)
+            ring_r0.append(r0)
 
     ang_arr = np.array(ang_pairs, dtype=np.int64).reshape(-1, 2) if ang_pairs else np.zeros((0, 2), dtype=np.int64)
     r0_a = np.array(ang_r0, dtype=np.float64)
+    ring_arr = np.array(ring_pairs, dtype=np.int64).reshape(-1, 2) if ring_pairs else np.zeros((0, 2), dtype=np.int64)
+    r0_r = np.array(ring_r0, dtype=np.float64)
+    planar_arr = (
+        np.array(asm.planar_quads, dtype=np.int64).reshape(-1, 4)
+        if asm.planar_quads
+        else np.zeros((0, 4), dtype=np.int64)
+    )
 
     excl_12_13, pairs_14 = _build_topo_exclusions(n, asm.adj)
     is_h = np.array([s == "H" for s in asm.symbols], dtype=bool)
@@ -1529,7 +1920,16 @@ def _relax_all_atom(
             np.asarray(nb_thr_l, dtype=np.float64),
         )
 
-    def _run_subpass(pos_cur: np.ndarray, iters: int, ka: float, k_rep: float, cutoff_nb: float) -> tuple[np.ndarray, float, str]:
+    def _run_subpass(
+        pos_cur: np.ndarray,
+        iters: int,
+        kb: float,
+        ka: float,
+        k_ring: float,
+        k_oop: float,
+        k_rep: float,
+        cutoff_nb: float,
+    ) -> tuple[np.ndarray, float, str]:
         nb_i, nb_j, nb_thr = _build_nb_pairs(pos_cur, cutoff_nb)
         eg_fn = _make_aa_energy_grad(
             n,
@@ -1537,6 +1937,9 @@ def _relax_all_atom(
             r0_b,
             ang_arr,
             r0_a,
+            ring_arr,
+            r0_r,
+            planar_arr,
             nb_i,
             nb_j,
             nb_thr,
@@ -1544,8 +1947,10 @@ def _relax_all_atom(
             pbc,
             walls,
             wall_inset,
-            kb=260.0,
+            kb=kb,
             ka=ka,
+            k_ring=k_ring,
+            k_oop=k_oop,
             k_rep=k_rep,
         )
         x_flat, used = _minimize_lbfgs(
@@ -1557,49 +1962,121 @@ def _relax_all_atom(
 
     # Skin-refreshed sub-passes keep max displacement below Verlet skin so moving atoms never cross blindly
     stages = (
-        (3, 45, 36.0, 50.0, 4.2, 0.08),
-        (4, 45, 48.0, 100.0, 4.0, 0.05),
-        (4, 45, 52.0, 160.0, 3.8, 0.03),
+        (3, 45, 260.0, 36.0, 80.0, 90.0, 50.0, 4.2, 0.08),
+        (4, 45, 260.0, 48.0, 110.0, 130.0, 100.0, 4.0, 0.05),
+        (4, 45, 280.0, 52.0, 120.0, 160.0, 160.0, 3.8, 0.03),
     )
-    for n_sub, sub_iters, ka, k_rep, cutoff_nb, stop_disp in stages:
+    for n_sub, sub_iters, kb, ka, k_ring, k_oop, k_rep, cutoff_nb, stop_disp in stages:
         for _sub in range(n_sub):
-            X, max_disp, opt_used = _run_subpass(X, sub_iters, ka, k_rep, cutoff_nb)
+            X, max_disp, opt_used = _run_subpass(X, sub_iters, kb, ka, k_ring, k_oop, k_rep, cutoff_nb)
             if max_disp < stop_disp:
                 break
 
     # Adaptive final clash-clearance guard for tightly compressed / wall-confined boxes
     for _extra in range(6):
-        d_min_chk, min_hh_chk = _compute_qa_distances(X, asm.symbols, asm.adj, L, pbc, use_scipy=use_scipy)
-        if d_min_chk >= 0.92 and (min_hh_chk is None or min_hh_chk >= 1.55):
+        d_min_chk, min_hh_chk, min_hv_chk, max_berr_chk, _ = _compute_qa_metrics(
+            X,
+            asm.symbols,
+            asm.adj,
+            asm.bonds,
+            (),
+            L,
+            pbc,
+            use_scipy=use_scipy,
+            excl_12_13=excl_12_13,
+        )
+        if (
+            d_min_chk >= 0.92
+            and (min_hh_chk is None or min_hh_chk >= 1.55)
+            and (min_hv_chk is None or min_hv_chk >= 2.20)
+            and max_berr_chk <= 0.10
+        ):
             break
-        X, max_disp, opt_used = _run_subpass(X, 50, 52.0, 220.0, 4.0)
+        kb_pol = 360.0 if max_berr_chk > 0.10 else 300.0
+        X, max_disp, opt_used = _run_subpass(X, 50, kb_pol, 52.0, 130.0, 180.0, 220.0, 4.0)
         if max_disp < 0.015:
             break
 
     return X, opt_used
 
 
-def _compute_qa_distances(
+def _count_ring_piercings(
+    pos: np.ndarray,
+    bonds: Sequence[tuple[int, int, float]],
+    ring_indices: Sequence[tuple[int, int, int, int, int, int]],
+    L: np.ndarray,
+    pbc: tuple[bool, bool, bool],
+) -> int:
+    """Count 6-membered rings pierced by any non-incident covalent bond under periodic MIC."""
+    if not ring_indices or not bonds:
+        return 0
+    cell_w = 4.2
+    nc = np.maximum(np.floor(L / cell_w).astype(int), 1)
+    cs = L / nc
+
+    bond_grid: dict[tuple[int, int, int], list[int]] = {}
+    for b_idx, (a, b, _) in enumerate(bonds):
+        mid = 0.5 * (pos[a] + pos[b])
+        bond_grid.setdefault(_grid_cell_key(mid, cs, nc, pbc), []).append(b_idx)
+
+    n_pierced = 0
+    for r_ids in ring_indices:
+        r_set = set(r_ids)
+        r_pts = pos[np.asarray(r_ids, dtype=np.int64)]
+        rc = r_pts.mean(axis=0)
+        rel = r_pts - rc[None, :]
+        r_bound_sq = (float(np.linalg.norm(rel, axis=1).max()) + 0.35) ** 2
+        pierced_this = False
+        for ck in _grid_neighbor_cells({_grid_cell_key(rc, cs, nc, pbc)}, nc, pbc):
+            for b_idx in bond_grid.get(ck, ()):
+                a, b, _ = bonds[b_idx]
+                if a in r_set or b in r_set:
+                    continue
+                if _segment_pierces_ring(pos[a], pos[b], rel, rc, r_bound_sq, L, pbc):
+                    pierced_this = True
+                    break
+            if pierced_this:
+                break
+        if pierced_this:
+            n_pierced += 1
+    return n_pierced
+
+
+def _compute_qa_metrics(
     pos: np.ndarray,
     symbols: list[str],
     adj: list[list[int]],
+    bonds: Sequence[tuple[int, int, float]],
+    ring_indices: Sequence[tuple[int, int, int, int, int, int]],
     L: np.ndarray,
     pbc: tuple[bool, bool, bool],
     *,
     use_scipy: bool = True,
-) -> tuple[float, float | None]:
-    """Compute exact global ``d_min_a`` and minimum non-bonded/non-geminal ``H...H`` distance."""
+    excl_12_13: set[tuple[int, int]] | None = None,
+) -> tuple[float, float | None, float | None, float, int]:
+    """Compute ``(d_min_a, min_hh_a, min_heavy_nb_a, max_bond_err_a, n_ring_piercings)``."""
     n = len(symbols)
     if n <= 1:
-        return float("inf"), None
+        return float("inf"), None, None, 0.0, 0
+
+    max_bond_err = 0.0
+    if bonds:
+        b_arr = np.array([(a, b) for a, b, _ in bonds], dtype=np.int64).reshape(-1, 2)
+        r0_arr = np.array([r0 for _, _, r0 in bonds], dtype=np.float64)
+        b_dists = np.linalg.norm(pos[b_arr[:, 0]] - pos[b_arr[:, 1]], axis=1)
+        max_bond_err = float(np.max(np.abs(b_dists - r0_arr)))
+
+    n_piercings = _count_ring_piercings(pos, bonds, ring_indices, L, pbc) if ring_indices else 0
+
     pi, pj = _find_pairs_within(pos, L, pbc, 2.8, use_scipy=use_scipy)
     if len(pi) == 0:
-        return 2.8, None
+        return 2.8, None, None, max_bond_err, n_piercings
     diff = _mic_ortho(pos[pi] - pos[pj], L, pbc)
     dists = np.linalg.norm(diff, axis=1)
     d_min = float(dists.min())
 
-    excl_12_13, _ = _build_topo_exclusions(n, adj)
+    if excl_12_13 is None:
+        excl_12_13, _ = _build_topo_exclusions(n, adj)
     is_h = np.array([s == "H" for s in symbols], dtype=bool)
     hh_mask = is_h[pi] & is_h[pj]
     min_hh: float | None = None
@@ -1608,7 +2085,16 @@ def _compute_qa_distances(
             if (a, b) not in excl_12_13:
                 if min_hh is None or dist < min_hh:
                     min_hh = float(dist)
-    return d_min, min_hh
+
+    hv_mask = (~is_h[pi]) & (~is_h[pj])
+    min_heavy_nb: float | None = None
+    if np.any(hv_mask):
+        for a, b, dist in zip(pi[hv_mask].tolist(), pj[hv_mask].tolist(), dists[hv_mask].tolist()):
+            if (a, b) not in excl_12_13:
+                if min_heavy_nb is None or dist < min_heavy_nb:
+                    min_heavy_nb = float(dist)
+
+    return d_min, min_hh, min_heavy_nb, max_bond_err, n_piercings
 
 
 # ---- Public Entrypoint ----
@@ -1763,10 +2249,10 @@ def build_polymer_box(
     cg_init, cg_ranges = _grow_cg_chains(chain_monomers, L, pbc, walls, rng)
     cg_relaxed, _ = _relax_cg_beads(cg_init, chain_monomers, cg_ranges, L, pbc, walls, use_scipy=use_scipy)
 
-    # Stage 2: Exact AA backmapping onto relaxed CG chains
-    asm = _backmap_chains_to_aa(cg_relaxed, chain_monomers, cg_ranges, chain_meta, L, pbc, rng)
+    # Stage 2: Exact AA backmapping onto relaxed CG chains (global spatial hash + ring-piercing avoidance)
+    asm = _backmap_chains_to_aa(cg_relaxed, chain_monomers, cg_ranges, chain_meta, L, pbc, walls, rng)
 
-    # Stage 3: Global AA bond + angle + ring + soft-steric relaxation
+    # Stage 3: Global AA bond + angle + ring/planarity + soft-steric relaxation
     aa_pos, opt_used = _relax_all_atom(asm, L, pbc, walls, use_scipy=use_scipy)
 
     # Wrap each whole chain's COM into [0, L) along unconstrained periodic axes (keeps chains covalently intact!)
@@ -1781,7 +2267,16 @@ def build_polymer_box(
         if np.any(shift != 0.0):
             aa_pos[mask] += shift[None, :]
 
-    d_min, min_hh = _compute_qa_distances(aa_pos, asm.symbols, asm.adj, L, pbc, use_scipy=use_scipy)
+    d_min, min_hh, min_heavy_nb, max_bond_err, n_piercings = _compute_qa_metrics(
+        aa_pos,
+        asm.symbols,
+        asm.adj,
+        asm.bonds,
+        asm.ring_indices,
+        L,
+        pbc,
+        use_scipy=use_scipy,
+    )
 
     eff_lx = (xr[1] - xr[0]) if xr is not None else lx
     eff_ly = (yr[1] - yr[0]) if yr is not None else ly
@@ -1794,6 +2289,18 @@ def build_polymer_box(
         warn_parts.append(f"Close interatomic contact d_min={d_min:.2f} Å (< 0.85 Å); reduce density or enlarge box")
     if min_hh is not None and min_hh < 1.50:
         warn_parts.append(f"Close non-geminal H...H contact {min_hh:.2f} Å (< 1.50 Å); consider lower density or quick relax")
+    if min_heavy_nb is not None and min_heavy_nb < 2.15:
+        warn_parts.append(
+            f"Close non-bonded heavy-atom contact {min_heavy_nb:.2f} Å (< 2.15 Å); check for ring overlap or reduce density"
+        )
+    if max_bond_err > 0.12:
+        warn_parts.append(
+            f"Covalent bond deviation max|r-r0|={max_bond_err:.3f} Å (> 0.12 Å); inspect strain or lower density"
+        )
+    if n_piercings > 0:
+        warn_parts.append(
+            f"Detected {n_piercings} pierced 6-membered ring(s); regenerate with another seed or lower density"
+        )
     warning = "; ".join(warn_parts) or None
 
     cell = np.diag(L)
@@ -1838,6 +2345,9 @@ def build_polymer_box(
         optimizer=opt_used,
         summary=summary,
         warning=warning,
+        min_heavy_nb_a=round(min_heavy_nb, 4) if min_heavy_nb is not None else None,
+        max_bond_err_a=round(max_bond_err, 4),
+        n_ring_piercings=int(n_piercings),
     )
 
 

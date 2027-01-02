@@ -18,7 +18,11 @@ from atmos_studio.core.polymer_builder import (
     MAX_CHAINS,
     MONOMER_SPECS,
     PolymerComponent,
+    _AAAssembly,
+    _PHENYL_TEMPLATE,
+    _count_ring_piercings,
     _find_pairs_within,
+    _make_aa_energy_grad,
     build_polymer_box,
     list_monomers,
     parse_chain_spec,
@@ -398,6 +402,9 @@ class TestPolymerMcpAndCli(unittest.TestCase):
             self.assertEqual(d1["action"], "polymer")
             self.assertEqual(d1["n_chains"], 2)
             self.assertGreaterEqual(d1["d_min_a"], 0.90)
+            self.assertIn("min_heavy_nb_a", d1)
+            self.assertIn("max_bond_err_a", d1)
+            self.assertEqual(d1["n_ring_piercings"], 0)
             self.assertTrue(out_xyz.is_file())
 
             out_json = tdp / "pvdf.json"
@@ -474,6 +481,321 @@ class TestPolymerMcpAndCli(unittest.TestCase):
         proc = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("HELP_NO_NUMPY_OK", proc.stdout)
+
+    def test_dense_pche_zero_ring_piercing_phenyl_planarity_and_qa_guards(self) -> None:
+        # 1. Dense multi-chain PCHE-b-PIB nanoribbon (>180 atoms apart across chains): zero Hopf links, zero deg=5 C
+        pche_res = build_polymer_box(
+            [("PCHE3-b-PIB6-b-PCHE3", 6)],
+            box_size=(34.0, 22.0, 34.0),
+            x_range=(4.0, 30.0),
+            z_range=(4.0, 30.0),
+            seed=42,
+        )
+        self.assertEqual(pche_res.n_ring_piercings, 0)
+        self.assertIsNotNone(pche_res.min_heavy_nb_a)
+        assert pche_res.min_heavy_nb_a is not None
+        self.assertGreaterEqual(pche_res.min_heavy_nb_a, 2.25)
+        self.assertLessEqual(pche_res.max_bond_err_a, 0.08)
+        self.assertIsNone(pche_res.warning)
+        diag_pche = diagnose_structure(pche_res.structure)
+        bad_pche = [
+            i["code"]
+            for i in diag_pche.get("issues", [])
+            if i["code"] in ("CLASH", "HH_CONTACT", "OVERCOORDINATION")
+        ]
+        self.assertEqual(bad_pche, [], f"PCHE_PIB diagnostics issues: {diag_pche.get('issues')}")
+
+        # 2. Phenyl ring planarity (first-order improper volume term keeps RMSD << 0.03 A)
+        sibs_res = build_polymer_box([("PS4-b-PIB6-b-PS4", 3)], density_g_cm3=0.82, seed=42)
+        self.assertEqual(sibs_res.n_ring_piercings, 0)
+        self.assertIsNone(sibs_res.warning)
+        pos = np.asarray(sibs_res.structure["positions"], dtype=np.float64)
+        syms = sibs_res.structure["symbols"]
+        L = np.array(sibs_res.cell_lengths, dtype=np.float64)
+        pi, pj = _find_pairs_within(pos, L, (True, True, True), 1.48, use_scipy=True)
+        adj_ar: dict[int, list[int]] = {i: [] for i in range(len(syms))}
+        for a, b in zip(pi.tolist(), pj.tolist()):
+            if syms[a] == "C" and syms[b] == "C":
+                adj_ar[a].append(b)
+                adj_ar[b].append(a)
+        seen: set[int] = set()
+        rmsds: list[float] = []
+        for i in range(len(syms)):
+            if i in seen or len(adj_ar[i]) != 2:
+                continue
+            comp: list[int] = []
+            stack = [i]
+            seen.add(i)
+            while stack:
+                u = stack.pop()
+                comp.append(u)
+                for v in adj_ar[u]:
+                    if v not in seen:
+                        seen.add(v)
+                        stack.append(v)
+            if len(comp) == 6:
+                rp = pos[comp] - pos[comp].mean(axis=0)
+                _, svals, _ = np.linalg.svd(rp, full_matrices=False)
+                rmsds.append(float(svals[-1] / np.sqrt(6.0)))
+        self.assertEqual(len(rmsds), 24)  # 3 chains x 8 phenyl rings
+        self.assertLess(max(rmsds), 0.02, f"Phenyl plane RMSD too high: {max(rmsds):.4f} A")
+
+        # 3. Finite-difference gradient check for planar improper-volume + ring spring terms
+        rng = np.random.default_rng(5)
+        P0 = rng.normal(size=(6, 3))
+        eg = _make_aa_energy_grad(
+            6,
+            np.zeros((0, 2), dtype=np.int64),
+            np.zeros(0),
+            np.zeros((0, 2), dtype=np.int64),
+            np.zeros(0),
+            np.array([[0, 3]], dtype=np.int64),
+            np.array([2.79]),
+            np.array([[0, 1, 2, 3], [1, 2, 3, 4]], dtype=np.int64),
+            np.zeros(0, dtype=np.int64),
+            np.zeros(0, dtype=np.int64),
+            np.zeros(0),
+            np.array([20.0, 20.0, 20.0]),
+            (True, True, True),
+            (None, None, None),
+            np.zeros(6),
+            kb=0.0,
+            ka=0.0,
+            k_ring=110.0,
+            k_oop=120.0,
+            k_rep=0.0,
+        )
+        x = P0.ravel()
+        _, g0 = eg(x)
+        g_fd = np.zeros_like(x)
+        eps = 1e-6
+        for idx in range(len(x)):
+            xp = x.copy()
+            xp[idx] += eps
+            xm = x.copy()
+            xm[idx] -= eps
+            g_fd[idx] = (eg(xp)[0] - eg(xm)[0]) / (2.0 * eps)
+        self.assertLess(float(np.max(np.abs(g0 - g_fd))), 1e-5)
+
+        # 4. Direct unit check of _count_ring_piercings (pierced vs clean vs incident bond)
+        ring_pts = np.array(
+            [[1.4 * np.cos(k * np.pi / 3.0), 1.4 * np.sin(k * np.pi / 3.0), 0.0] for k in range(6)],
+            dtype=np.float64,
+        )
+        ring_bonds = [(k, (k + 1) % 6, 1.4) for k in range(6)]
+        # Bond threading through ring center -> pierced (1)
+        pts_pierced = np.vstack([ring_pts, [[0.1, -0.1, -0.9], [0.1, -0.1, 0.9]]])
+        self.assertEqual(
+            _count_ring_piercings(
+                pts_pierced, ring_bonds + [(6, 7, 1.8)], [(0, 1, 2, 3, 4, 5)], np.array([20.0, 20.0, 20.0]), (True, True, True)
+            ),
+            1,
+        )
+        # Bond outside ring -> clean (0)
+        pts_clean = np.vstack([ring_pts, [[4.0, 0.0, -0.9], [4.0, 0.0, 0.9]]])
+        self.assertEqual(
+            _count_ring_piercings(
+                pts_clean, ring_bonds + [(6, 7, 1.8)], [(0, 1, 2, 3, 4, 5)], np.array([20.0, 20.0, 20.0]), (True, True, True)
+            ),
+            0,
+        )
+        # Incident bond attached to vertex 0 -> exempt (0)
+        pts_inc = np.vstack([ring_pts, [[2.5, 0.0, 0.0]]])
+        self.assertEqual(
+            _count_ring_piercings(
+                pts_inc, ring_bonds + [(0, 6, 1.1)], [(0, 1, 2, 3, 4, 5)], np.array([20.0, 20.0, 20.0]), (True, True, True)
+            ),
+            0,
+        )
+
+        # 5. Stage-2 ring-grid cross-cell boundary stem piercing (d_cc = 3.83 A on L=19 A) & clearance clamp
+        t_coords, t_syms, t_bonds, _ = _PHENYL_TEMPLATE
+        asm_cell = _AAAssembly(np.array([19.0, 19.0, 19.0]), (True, True, True))
+        # Existing phenyl in yz plane centered at x=3.79, y=10.0, z=10.0
+        rot_yz = np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+        ex_pts = np.array([3.79, 10.0 - 1.395, 10.0]) + t_coords @ rot_yz.T
+        ex_ids = [asm_cell.add_atom(s, pt, 1, 1) for s, pt in zip(t_syms, ex_pts)]
+        for a_l, b_l, r0 in t_bonds:
+            asm_cell.add_bond(ex_ids[a_l], ex_ids[b_l], r0)
+        asm_cell._register_ring((ex_ids[0], ex_ids[1], ex_ids[2], ex_ids[3], ex_ids[4], ex_ids[5]), ex_pts[:6])
+        # Parent at x=3.10 -> C_ipso at x=4.61 -> ring centered at x=6.00 (pierces existing x=3.79 ring)
+        p_idx = asm_cell.add_atom("C", np.array([3.10, 10.0, 10.0]), 2, 1)
+        cand_pts = np.array([4.61, 10.0, 10.0]) + t_coords
+        # Also test wider cell-boundary stem at d_cc ~ 3.83 A (parent x=3.75 -> stem crosses x=3.79 plane)
+        p_idx2 = asm_cell.add_atom("C", np.array([3.50, 10.0, 10.0]), 2, 1)
+        cand_pts2 = np.array([6.22, 10.0, 10.0]) + t_coords  # center at x=7.615, d_cc=3.825 > 3.8
+        is_p1, _ = asm_cell._check_ring_candidate(cand_pts, p_idx, t_bonds)
+        is_p2, d_cc2 = asm_cell._check_ring_candidate(cand_pts2, p_idx2, t_bonds)
+        self.assertTrue(is_p1)
+        self.assertTrue(is_p2, f"Missed cross-cell stem piercing at d_cc={d_cc2:.3f} A")
+        # Clearance must never exceed _cell_w (avoid scoring far-corner occupied cells above empty cells)
+        self.assertLessEqual(asm_cell._local_clearance(np.array([[15.0, 15.0, 15.0]]), set()), asm_cell._cell_w + 1e-12)
+        self.assertLessEqual(asm_cell._local_clearance(np.array([[8.2, 10.0, 10.0]]), set()), asm_cell._cell_w + 1e-12)
+
+        # 6. PAA carboxyl planarity RMSD (< 0.03 A) & multi-chain PP tacticity chirality after reorder_by_mol_id
+        paa_res = build_polymer_box([("PAA6", 2)], density_g_cm3=0.85, seed=19)
+        self.assertIsNone(paa_res.warning)
+        paa_pos = np.asarray(paa_res.structure["positions"], dtype=np.float64)
+        paa_syms = paa_res.structure["symbols"]
+        paa_L = np.array(paa_res.cell_lengths, dtype=np.float64)
+        pi_p, pj_p = _find_pairs_within(paa_pos, paa_L, (True, True, True), 1.65, use_scipy=True)
+        adj_p: dict[int, list[int]] = {i: [] for i in range(len(paa_syms))}
+        for a, b in zip(pi_p.tolist(), pj_p.tolist()):
+            adj_p[a].append(b)
+            adj_p[b].append(a)
+        cooh_rmsds: list[float] = []
+        for idx, sym in enumerate(paa_syms):
+            if sym == "C" and sum(1 for nb in adj_p[idx] if paa_syms[nb] == "O") == 2:
+                o_nbs = [nb for nb in adj_p[idx] if paa_syms[nb] == "O"]
+                c_nbs = [nb for nb in adj_p[idx] if paa_syms[nb] == "C"]
+                if len(o_nbs) == 2 and len(c_nbs) == 1:
+                    pts4 = paa_pos[[idx, o_nbs[0], o_nbs[1], c_nbs[0]]]
+                    pts4 = pts4 - pts4.mean(axis=0)
+                    _, sv4, _ = np.linalg.svd(pts4, full_matrices=False)
+                    cooh_rmsds.append(float(sv4[-1] / 2.0))
+        self.assertEqual(len(cooh_rmsds), 12)
+        self.assertLess(max(cooh_rmsds), 0.03, f"PAA COOH RMSD too high: {max(cooh_rmsds):.4f} A")
+
+        # Multi-chain isotactic PP preserves uniform chirality on every chain after reorder_by_mol_id
+        pp_multi = build_polymer_box([("PP6", 3)], density_g_cm3=0.75, tacticity="isotactic", seed=23)
+        pp_pos = np.asarray(pp_multi.structure["positions"], dtype=np.float64)
+        pp_syms = pp_multi.structure["symbols"]
+        pp_mids = pp_multi.structure["scalars"]["mol_id"]
+        for mid in (1, 2, 3):
+            m_idx = [i for i, m in enumerate(pp_mids) if m == mid]
+            self.assertEqual(m_idx, list(range(m_idx[0], m_idx[-1] + 1)))  # contiguous per mol_id
+            bb_start = m_idx[0]
+            ch_signs: list[int] = []
+            for k in range(1, 11, 2):
+                gi = bb_start + k
+                me_cs = [
+                    j for j in m_idx[12:] if pp_syms[j] == "C" and 1.3 < float(np.linalg.norm(pp_pos[j] - pp_pos[gi])) < 1.75
+                ]
+                self.assertEqual(len(me_cs), 1)
+                vol = float(
+                    np.dot(np.cross(pp_pos[gi - 1] - pp_pos[gi], pp_pos[gi + 1] - pp_pos[gi]), pp_pos[me_cs[0]] - pp_pos[gi])
+                )
+                ch_signs.append(1 if vol > 0.0 else -1)
+            self.assertEqual(len(set(ch_signs)), 1, f"Chain {mid} isotactic chirality broken: {ch_signs}")
+
+        # 7. Over-compressed box triggers QA warning strings (min_heavy_nb / max_bond_err)
+        tight_res = build_polymer_box(
+            [("PCHE2-b-PIB4-b-PCHE2", 2)],
+            box_size=(16.0, 16.0, 16.0),
+            x_range=(5.0, 9.5),
+            z_range=(5.0, 9.5),
+            seed=17,
+        )
+        self.assertIsNotNone(tight_res.warning)
+        assert tight_res.warning is not None
+        self.assertTrue(
+            any(tok in tight_res.warning for tok in ("heavy-atom", "bond deviation", "d_min", "H...H")),
+            f"Unexpected warning text: {tight_res.warning}",
+        )
+
+    def test_diagnostics_overcoordination_and_extxyz_mol_id_consistency(self) -> None:
+        from ase import Atoms
+        from ase.calculators.singlepoint import SinglePointCalculator
+        import ase.io
+        from atmos_studio.convert import export_structure_file
+
+        # Synthetic pentacoordinate carbon (deg=5, C...C = 1.60 A -> above CLASH cutoff but hypervalent)
+        hyper_c = {
+            "symbols": ["C", "C", "C", "C", "C", "C"],
+            "positions": [
+                [5.0, 5.0, 5.0],
+                [6.55, 5.0, 5.0],
+                [3.45, 5.0, 5.0],
+                [5.0, 6.55, 5.0],
+                [5.0, 3.45, 5.0],
+                [5.0, 5.0, 6.60],
+            ],
+            "cell": [[12.0, 0.0, 0.0], [0.0, 12.0, 0.0], [0.0, 0.0, 12.0]],
+            "pbc": [True, True, True],
+            "has_cell": True,
+        }
+        diag_hc = diagnose_structure(hyper_c)
+        self.assertEqual(diag_hc["status"], "error")
+        self.assertIn("OVERCOORDINATION", [i["code"] for i in diag_hc["issues"]])
+
+        # Synthetic carbon-bonded bridging hydrogen (C-H-C at 1.10 A -> deg(H)=2 triggers OVERCOORDINATION)
+        hyper_h = {
+            "symbols": ["C", "H", "C"],
+            "positions": [[4.0, 5.0, 5.0], [5.10, 5.0, 5.0], [6.20, 5.0, 5.0]],
+            "cell": [[12.0, 0.0, 0.0], [0.0, 12.0, 0.0], [0.0, 0.0, 12.0]],
+            "pbc": [True, True, True],
+            "has_cell": True,
+        }
+        diag_hh = diagnose_structure(hyper_h)
+        self.assertEqual(diag_hh["status"], "error")
+        self.assertIn("OVERCOORDINATION", [i["code"] for i in diag_hh["issues"]])
+
+        # Non-carbon O-H-O Zundel proton (1.05 A) and metal-bonded C-H-Fe are EXEMPT from organic H OVERCOORDINATION
+        zundel_o = {
+            "symbols": ["O", "H", "O"],
+            "positions": [[4.0, 5.0, 5.0], [5.05, 5.0, 5.0], [6.10, 5.0, 5.0]],
+            "cell": [[12.0, 0.0, 0.0], [0.0, 12.0, 0.0], [0.0, 0.0, 12.0]],
+            "pbc": [True, True, True],
+            "has_cell": True,
+        }
+        self.assertNotIn("OVERCOORDINATION", [i["code"] for i in diagnose_structure(zundel_o)["issues"]])
+
+        metal_h = {
+            "symbols": ["C", "H", "Fe"],
+            "positions": [[4.0, 5.0, 5.0], [5.10, 5.0, 5.0], [6.70, 5.0, 5.0]],
+            "cell": [[12.0, 0.0, 0.0], [0.0, 12.0, 0.0], [0.0, 0.0, 12.0]],
+            "pbc": [True, True, True],
+            "has_cell": True,
+        }
+        self.assertNotIn("OVERCOORDINATION", [i["code"] for i in diagnose_structure(metal_h)["issues"]])
+
+        # Metal carbide (6-coord C surrounded by Fe) must NOT trigger organic OVERCOORDINATION
+        carbide = {
+            "symbols": ["C", "Fe", "Fe", "Fe", "Fe", "Fe", "Fe"],
+            "positions": [
+                [5.0, 5.0, 5.0],
+                [6.9, 5.0, 5.0],
+                [3.1, 5.0, 5.0],
+                [5.0, 6.9, 5.0],
+                [5.0, 3.1, 5.0],
+                [5.0, 5.0, 6.9],
+                [5.0, 5.0, 3.1],
+            ],
+            "cell": [[12.0, 0.0, 0.0], [0.0, 12.0, 0.0], [0.0, 0.0, 12.0]],
+            "pbc": [True, True, True],
+            "has_cell": True,
+        }
+        diag_fe = diagnose_structure(carbide)
+        self.assertNotIn("OVERCOORDINATION", [i["code"] for i in diag_fe["issues"]])
+
+        # EXTXYZ export keeps consistent snake_case `mol_id` + `mol_type` (no `mol-id` hyphen mismatch)
+        res = build_polymer_box([("PE4", 2), ("PIB2", 1)], density_g_cm3=0.70, seed=11)
+        with tempfile.TemporaryDirectory(prefix="atmos_extxyz_molid_") as td:
+            p_xyz = Path(td) / "blend.extxyz"
+            export_structure_file(p_xyz, res.structure, scope="unit")
+            atoms_xyz = ase.io.read(str(p_xyz), format="extxyz")
+            assert not isinstance(atoms_xyz, list)
+            self.assertIn("mol_id", atoms_xyz.arrays)
+            self.assertNotIn("mol-id", atoms_xyz.arrays)
+            self.assertIn("mol_type", atoms_xyz.arrays)
+            self.assertEqual(atoms_xyz.arrays["mol_id"].tolist(), res.structure["scalars"]["mol_id"])
+            self.assertEqual(atoms_xyz.arrays["mol_type"].tolist(), res.structure["scalars"]["mol_type"])
+
+            # Legacy extxyz with `mol-id` + energy/forces must preserve energy & forces when re-exported to extxyz
+            legacy_in = Path(td) / "legacy_molid.extxyz"
+            a_leg = Atoms("H2", positions=[[2.0, 2.0, 2.0], [2.75, 2.0, 2.0]], cell=[10, 10, 10], pbc=True)
+            a_leg.arrays["mol-id"] = np.array([1, 1], dtype=np.int64)
+            a_leg.calc = SinglePointCalculator(a_leg, energy=-2.5, forces=[[0.1, 0.0, 0.0], [-0.1, 0.0, 0.0]])
+            ase.io.write(str(legacy_in), a_leg, format="extxyz")
+            legacy_out = Path(td) / "reexported.extxyz"
+            exp_sum = export_structure_file(legacy_out, source_path=legacy_in, scope="source_frame", fmt="extxyz")
+            self.assertTrue(exp_sum["has_forces"])
+            atoms_re = ase.io.read(str(legacy_out), format="extxyz")
+            assert not isinstance(atoms_re, list)
+            self.assertIn("mol_id", atoms_re.arrays)
+            self.assertNotIn("mol-id", atoms_re.arrays)
+            self.assertAlmostEqual(float(atoms_re.get_potential_energy()), -2.5, places=6)
+            np.testing.assert_allclose(atoms_re.get_forces(), [[0.1, 0.0, 0.0], [-0.1, 0.0, 0.0]], atol=1e-6)
 
 
 if __name__ == "__main__":
