@@ -16,6 +16,8 @@
 - **NumPy** — BSD-3-Clause (`https://numpy.org`)
 - **Pillow** — MIT-CMU (`https://python-pillow.org`)
 - **PyOpenGL** — BSD-3-Clause (`https://pyopengl.sourceforge.net`)
+- **imageio-ffmpeg** — BSD-2-Clause (`https://github.com/imageio/imageio-ffmpeg`)  
+  Its wheels contain an unmodified **FFmpeg** executable (GNU GPL-3.0-or-later build with `libx264`), which ATMOS runs as a separate process for MP4 export. The standalone desktop bundles include the same executable and the GPL-3.0 text (`atmos_studio/assets/FFMPEG_LICENSE_GPL-3.0.txt`). FFmpeg source: https://ffmpeg.org/download.html (Windows builds: https://www.gyan.dev/ffmpeg/builds/; macOS builds: https://www.osxexperts.net and https://evermeet.cx/ffmpeg/; `ffmpeg -version` prints the exact version and options); x264 source: https://code.videolan.org/videolan/x264
 
 ## 2. Optional External Raytracer & Blender Modules
 

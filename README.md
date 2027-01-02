@@ -105,7 +105,7 @@ Structure, style, and view files for these figures are in [`examples/dilab_speci
 | `atmos_patch` | Change style and camera settings |
 | `atmos_validate` | Check `.style.json`, `.view.json`, and `.atmos.json` files |
 | `atmos_render` | Render with Blender Cycles |
-| `atmos_compose` | Combine structures into a multi-panel figure |
+| `atmos_compose` | Combine structures into a multi-panel figure, or a trajectory into an MP4 |
 | `atmos_analyze` | RDF, coordination, MSD, NEB profile, work function |
 | `atmos_gui` | Open or close the desktop app |
 

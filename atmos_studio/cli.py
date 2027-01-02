@@ -1221,6 +1221,8 @@ def build_standalone_exe(
             "atmos_studio.core",
             "--collect-all",
             "spglib",
+            "--collect-all",
+            "imageio_ffmpeg",
             "--hidden-import",
             "atmos_studio.mcp_server",
             "--hidden-import",
@@ -1938,11 +1940,32 @@ def cmd_compose(args: argparse.Namespace) -> int:
     default_samples = int((style_dict.get("render") or {}).get("samples", 32)) if isinstance(style_dict, dict) else 32
     samples = int(raw_samples) if raw_samples is not None else default_samples
 
+    from atmos_studio.core.video import VIDEO_EXTS, compose_trajectory_video
+
+    is_video = out_path.suffix.lower() in VIDEO_EXTS
     try:
         if samples < 1 or samples > 512:
             raise ValueError(f"--samples must be in [1, 512], got {samples}.")
         display = AtomDisplay(**atom_display_kwargs(vars(args)))
-        if getattr(args, "top_side", False):
+        if is_video:
+            if getattr(args, "top_side", False):
+                raise ValueError("--top-side writes a still figure; use a .png or .pdf output path.")
+            if len(sources) > 1:
+                raise ValueError("Video export takes a single trajectory file or directory.")
+            res = compose_trajectory_video(
+                src_path,
+                out_path,
+                fps=getattr(args, "fps", None),
+                stride=int(getattr(args, "stride", 1)),
+                type_map=getattr(args, "type_map", None),
+                style=style_dict,
+                view_preset=str(getattr(args, "view", "iso") or "iso"),
+                dark_backdrop=bool(getattr(args, "dark", False)),
+                title=str(getattr(args, "title", "") or "") or None,
+                engine=engine,
+                samples=samples,
+            )
+        elif getattr(args, "top_side", False):
             from atmos_studio.core.composer import collect_panel_candidates
 
             if len(sources) > 1 or align_z != "none":
@@ -1994,6 +2017,8 @@ def cmd_compose(args: argparse.Namespace) -> int:
 
     if getattr(args, "json_out", False):
         print(json.dumps(res, separators=(",", ":")))
+    elif is_video:
+        print(f"Encoded {res['frames']} frames @ {res['fps']} fps ({res['duration_s']} s) -> {res['out_path']}")
     else:
         n_kept = int(res.get("panel_count", len(res.get("panels", []))))
         skipped = res.get("skipped", [])
@@ -2816,14 +2841,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_mcp = sub.add_parser("mcp", help="Run the zero-dependency MCP stdio server (atmos_look/inspect/patch/compose/render/validate)")
     p_mcp.set_defaults(func=cmd_mcp)
 
-    p_compose = sub.add_parser("compose", help="Compose a locked-camera multi-panel (or top+side) journal figure PNG/PDF")
+    p_compose = sub.add_parser("compose", help="Compose a locked-camera multi-panel (or top+side) journal figure PNG/PDF, or a trajectory MP4")
     p_compose.add_argument(
         "source",
         type=Path,
         nargs="+",
         help="Folder of structures, multi-frame trajectory, single structure file, or several files (one panel each)",
     )
-    p_compose.add_argument("-o", "--out", type=Path, default=None, help="Output .png or .pdf path")
+    p_compose.add_argument("-o", "--out", type=Path, default=None, help="Output .png or .pdf figure, or .mp4 trajectory video")
+    p_compose.add_argument("--fps", type=int, default=None, help="Video frames per second, 1-60 (default: chosen from length)")
+    p_compose.add_argument("--stride", type=int, default=1, help="Use every Nth trajectory frame in a video (default: 1)")
     p_compose.add_argument(
         "--panels", type=int, default=None, help="Number of key panels to select (default: 4, or one per file given)"
     )

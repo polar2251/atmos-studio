@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Trajectory MP4 from MCP and CLI**: `atmos_compose(out="*.mp4")` and `atmos compose -o traj.mp4 [--fps N] [--stride N]` encode every (or every Nth) frame as H.264 with one locked camera, using the fast or Cycles engine.
 - **Adsorbates by connectivity**: on oxides and other non-metallic substrates `look` / `inspect --check` now find molecules by covalent connectivity, so surface -OH stays with the slab. `geometry` gains `adsorbate_count`, `adsorbate_formula`, `adsorbate_indices_truncated` and, above 128 atoms, lossless `adsorbate_index_ranges`.
 - **Confined sandwiches**: two slabs with molecules between them report `motif: "confined_sandwich"`, `bottom_slab_z_range`, `top_slab_z_range`, `confined_z_range` and `inter_slab_gap_A`. `system_class` stays `slab`.
 - **`look` framing**: `--crop-z auto|none|BOT,TOP|ZMIN:ZMAX` (auto when c-axis vacuum exceeds 40% of the cell) and `--side-axis auto|a|b`. The caption and the `framing` JSON block still give the full cell height and vacuum.
@@ -20,12 +21,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `recommended_render_argv` next to `recommended_render_cmd`.
 
 ### Changed
+- `imageio-ffmpeg` is now a runtime dependency, so MP4 export works without a separate ffmpeg installation.
 - **`substrate_top_z`** is now the real top of the lower slab, including its -OH, for oxides and sandwiches. It used to be a height inside the slab, or the top of the upper slab. Metal slabs keep their previous values.
 - `adsorbate_indices` lists up to 128 atoms (was 12 in `look`, 24 in `summarize_structure_geometry`), and is an empty list for a clean oxide.
 - `look` crops tall vacuum and views slabs along their wider side by default; use `--crop-z none --side-axis a` for the previous framing.
 - `compose` chooses the crop per panel instead of reusing the first panel's.
 
 ### Fixed
+- Desktop MP4 export no longer switches to GIF when ffmpeg is missing from `PATH`.
 - `--color-by lammps_type` and `--united-atom` leave a metal-containing substrate in its element colors, as `mol_id` already did, and the type legend counts only visible atoms.
 - The Focus panel of `look` draws the atoms of a reported contact even when `--hide-h` or `--united-atom` hides them elsewhere.
 - `substrate_top_z` is the surface layer, not the wrapped bottom layer, when a slab crosses the cell face along c.

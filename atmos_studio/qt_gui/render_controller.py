@@ -10,7 +10,6 @@ import json
 import math
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -38,6 +37,7 @@ from PySide6.QtWidgets import (
 from atmos_studio.cli import find_blender_executable, resolve_style_path
 from atmos_studio.finishes import identify_finish_from_material
 from atmos_studio.core.color_by import hex_colors_to_rgb_u8
+from atmos_studio.core.video import VIDEO_EXTS, find_ffmpeg, h264_command
 from atmos_studio.core import (
     BlenderPreviewWorker,
     build_render_cli_args,
@@ -1660,7 +1660,7 @@ class RenderControllerMixin:
         cancel_event: threading.Event | None = None,
         progress_cb: Callable[[int, int], None] | None = None,
     ) -> bool:
-        """Stream trajectory or 360-degree turntable frames directly to MP4 (ffmpeg) or Pillow GIF/APNG."""
+        """Stream trajectory or 360-degree turntable frames directly to MP4 (ffmpeg), or to GIF/APNG when that format is chosen."""
         from PIL import Image
 
         if self._structure_cache is None or self._vp_scene is None:
@@ -1699,16 +1699,19 @@ class RenderControllerMixin:
         crf_i = max(0, min(51, int(crf)))
         out_p = Path(out_path).expanduser()
         ext = out_p.suffix.lower()
-        is_video = ext in (".mp4", ".mov", ".mkv", ".webm")
-        ffmpeg_exe = shutil.which("ffmpeg") if is_video else None
-        if is_video and not ffmpeg_exe:
-            actual_out = out_p.with_suffix(".gif")
-            is_video = False
-            ext = ".gif"
-            if hasattr(self, "_flash_status"):
-                self._flash_status("ffmpeg not found on PATH — falling back to animated GIF", 3600)
-        else:
-            actual_out = out_p
+        is_video = ext in VIDEO_EXTS
+        if not is_video and ext not in (".gif", ".apng", ".png"):
+            raise ValueError(f"Unsupported animation format {ext!r}; use .mp4, .mov, .mkv, .gif or .apng")
+        ffmpeg_exe = ""
+        if is_video:
+            try:
+                ffmpeg_exe = find_ffmpeg()
+            except RuntimeError as exc:
+                self._flash_status(str(exc), 6000)
+                if hasattr(self, "_append_log"):
+                    self._append_log(str(exc))
+                return False
+        actual_out = out_p
         actual_out.parent.mkdir(parents=True, exist_ok=True)
         out_tmp = actual_out.with_name(f".{actual_out.stem}.{uuid.uuid4().hex[:8]}.tmp{actual_out.suffix}")
 
@@ -1994,35 +1997,7 @@ class RenderControllerMixin:
                 even_h = max(2, img0.height - (img0.height % 2))
                 if (img0.width, img0.height) != (even_w, even_h):
                     img0 = img0.crop((0, 0, even_w, even_h))
-                cmd = [
-                    str(ffmpeg_exe),
-                    "-nostats",
-                    "-loglevel",
-                    "error",
-                    "-y",
-                    "-f",
-                    "rawvideo",
-                    "-vcodec",
-                    "rawvideo",
-                    "-pix_fmt",
-                    "rgba",
-                    "-s",
-                    f"{even_w}x{even_h}",
-                    "-r",
-                    str(fps_i),
-                    "-i",
-                    "-",
-                    "-an",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "medium",
-                    "-crf",
-                    str(crf_i),
-                    "-pix_fmt",
-                    "yuv420p",
-                    str(out_tmp),
-                ]
+                cmd = h264_command(ffmpeg_exe, (even_w, even_h), fps_i, crf_i, out_tmp)
                 ok_vid = _stream_ffmpeg(cmd, img0, even_size=(even_w, even_h))
                 if not ok_vid:
                     final_status = "Animation export cancelled" if _is_cancelled() else f"Animation export failed ({actual_out.name})"
@@ -2039,7 +2014,12 @@ class RenderControllerMixin:
             est_bytes = int(img0.width) * int(img0.height) * 4 * int(total_frames)
             max_mem_bytes = int(1.5 * 1024 * 1024 * 1024)
             if est_bytes > max_mem_bytes:
-                ffmpeg_gif_exe = None if is_apng else shutil.which("ffmpeg")
+                ffmpeg_gif_exe = None
+                if not is_apng:
+                    try:
+                        ffmpeg_gif_exe = find_ffmpeg()
+                    except RuntimeError:
+                        ffmpeg_gif_exe = None  # reported by the MemoryError below
                 if ffmpeg_gif_exe:
                     gif_cmd = [
                         str(ffmpeg_gif_exe),
@@ -2241,18 +2221,12 @@ class RenderControllerMixin:
         if not out_file:
             return
         out_p = Path(out_file).expanduser()
-        if out_p.suffix.lower() in (".mp4", ".mov", ".mkv", ".webm") and not shutil.which("ffmpeg"):
-            fallback_gif = out_p.with_suffix(".gif")
-            if fallback_gif.exists():
-                ans = _win_attr("QMessageBox", QMessageBox).question(
-                    self,
-                    "Overwrite GIF?",
-                    f"ffmpeg is not available on PATH; export will fall back to GIF.\n\nOverwrite existing {fallback_gif.name}?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No,
-                )
-                if ans != QMessageBox.StandardButton.Yes:
-                    return
+        if out_p.suffix.lower() in VIDEO_EXTS:
+            try:
+                find_ffmpeg()
+            except RuntimeError as exc:
+                _win_attr("QMessageBox", QMessageBox).warning(self, "MP4 export unavailable", str(exc))
+                return
         try:
             self.export_animation(
                 out_file,

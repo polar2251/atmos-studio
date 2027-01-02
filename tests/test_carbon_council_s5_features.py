@@ -8,7 +8,7 @@
   `agent_context` `BUILDER_ACTIONS` + L1/L2 parity, and `QFileSystemWatcher` bridge atomic-replace reload.
 - `UX-3` Coupled 2D plot <-> 3D trajectory playhead (`1.5 px` cursor `< 0.5 ms`, click-to-jump).
 - `A2` Streaming trajectory & 360-deg turntable exporter (Pillow GIF/APNG + `ffmpeg` MP4, `0` temp PNGs,
-  locked global `color_by` range, even dims, missing-`ffmpeg` fallback, cancel cleanup & camera restore).
+  locked global `color_by` range, even dims, missing-`ffmpeg` error, cancel cleanup & camera restore).
 """
 
 from __future__ import annotations
@@ -1025,7 +1025,7 @@ class TestS5StreamingAnimationExporter(unittest.TestCase):
                 win.close()
                 self.app.processEvents()
 
-    def test_mp4_even_dims_missing_ffmpeg_fallback_and_cancel_cleanup(self) -> None:
+    def test_mp4_even_dims_missing_ffmpeg_error_and_cancel_cleanup(self) -> None:
         with tempfile.TemporaryDirectory(prefix="atmos_s5_mp4_") as td_str:
             td = Path(td_str)
             win = self._window_with_100_frames(td)
@@ -1067,7 +1067,7 @@ class TestS5StreamingAnimationExporter(unittest.TestCase):
                         return None
 
                 with (
-                    mock.patch("shutil.which", return_value="ffmpeg"),
+                    mock.patch("atmos_studio.qt_gui.render_controller.find_ffmpeg", return_value="ffmpeg"),
                     mock.patch("subprocess.Popen", side_effect=_FakePopen),
                 ):
                     ok = export_fn(out_mp4, mode="trajectory", fps=24, backend="gl")
@@ -1079,12 +1079,15 @@ class TestS5StreamingAnimationExporter(unittest.TestCase):
                 self.assertEqual(int(w_str) % 2, 0)
                 self.assertEqual(int(h_str) % 2, 0)
 
-                # 2. Missing ffmpeg: clean Pillow GIF fallback
+                # 2. Missing ffmpeg: explicit failure, never a silent GIF
                 out_missing = td / "no_ffmpeg.mp4"
-                with mock.patch("shutil.which", return_value=None):
+                with (
+                    mock.patch("shutil.which", return_value=None),
+                    mock.patch.dict("sys.modules", {"imageio_ffmpeg": None}),
+                ):
                     res = export_fn(out_missing, mode="trajectory", fps=24, backend="gl")
-                self.assertTrue(res)
-                self.assertTrue((td / "no_ffmpeg.gif").is_file())
+                self.assertFalse(res)
+                self.assertEqual(list(td.glob("no_ffmpeg.*")), [])
 
                 # 2b. backend="cycles" must raise RuntimeError when Blender/worker is unavailable (never fallback to GL)
                 orig_pw = win._preview_worker
