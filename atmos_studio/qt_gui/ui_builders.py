@@ -2311,6 +2311,7 @@ class UiBuildersMixin:
         self._more_menu.addAction("Keyboard Shortcuts...\tF1", self._show_shortcuts_dialog)
         self._more_menu.addAction("Cite ATMOS (BibTeX)...", self._show_citation_dialog)
         self._more_menu.addAction("Report Bug / Feedback...", self._show_report_dialog)
+        self._more_menu.addAction("Check for Updates...", lambda _c=False: self._start_background_update_check(manual=True))
         self._more_menu.addSeparator()
         self._more_menu.addAction("Settings...\tCtrl+,", self._show_settings_dialog)
         self.btn_more.clicked.connect(self._show_more_menu)
@@ -2319,6 +2320,19 @@ class UiBuildersMixin:
         self.btn_toggle_inspector.setCheckable(True)
         self.btn_toggle_inspector.setChecked(True)
         self.btn_toggle_inspector.clicked.connect(lambda _c=False: self.toggle_inspector(animate=True))
+
+        self.btn_update_available = QPushButton("", tb)
+        self.btn_update_available.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_update_available.setFixedHeight(28)
+        self.btn_update_available.setStyleSheet(
+            f"QPushButton {{ background: {PALETTE['accent']}; color: #F1F5F9; "
+            f"border: 1px solid {PALETTE['border_accent']}; border-radius: 14px; "
+            f"padding: 0px 10px; font-size: 12px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: {PALETTE['accent_hover']}; }}"
+            f"QPushButton:pressed {{ background: {PALETTE['accent_pressed']}; }}"
+        )
+        self.btn_update_available.clicked.connect(lambda _c=False: self._show_update_dialog())
+        self.btn_update_available.hide()
 
         self.btn_mcp_live = McpLiveToggleButton(tb)
         self.btn_mcp_live.clicked.connect(lambda _c=False: self.set_mcp_live_bar_visible(user_action=True))
@@ -2347,6 +2361,7 @@ class UiBuildersMixin:
             self.btn_reset_scene,
             self.btn_copy,
             self._render_split_group,
+            self.btn_update_available,
             self.btn_mcp_live,
             self.btn_more,
             self.btn_compare_split,
@@ -6165,6 +6180,125 @@ class UiBuildersMixin:
         btn_row.addWidget(btn_gh)
         btn_row.addWidget(btn_copy)
         btn_row.addStretch(1)
+        btn_row.addWidget(btn_close)
+        v.addLayout(btn_row)
+        dlg.exec()
+
+    def _start_background_update_check(self, *, manual: bool = False) -> None:
+        """Query latest ATMOS release on a background daemon thread and relay result via Qt signal."""
+        import threading as _threading
+
+        from atmos_studio.core.update_checker import check_for_update
+
+        if manual and hasattr(self, "_flash_status"):
+            self._flash_status("Checking for ATMOS updates...", 1800)
+
+        def _worker() -> None:
+            info = check_for_update(force=manual, explicit=manual, timeout_s=4.0 if manual else 1.8)
+            if not getattr(self, "_closing", False) and hasattr(self, "_bridge"):
+                try:
+                    self._bridge.update_check_done.emit(info, bool(manual))
+                except RuntimeError:
+                    pass
+
+        _threading.Thread(target=_worker, name="atmos-gui-update-check", daemon=True).start()
+
+    def _on_update_check_done(self, info: Any, manual: bool = False) -> None:
+        if getattr(self, "_closing", False) or not isinstance(info, dict):
+            return
+        self._latest_update_info = info
+        if info.get("update_available") and info.get("latest_version"):
+            latest = str(info["latest_version"])
+            if hasattr(self, "btn_update_available"):
+                self.btn_update_available.setText(f"Update v{latest}")
+                self.btn_update_available.setToolTip(
+                    f"ATMOS v{latest} is available (current: v{_ATMOS_VERSION}). Click for upgrade options."
+                )
+                self.btn_update_available.show()
+            if manual:
+                self._show_update_dialog(info)
+        elif hasattr(self, "btn_update_available"):
+            self.btn_update_available.hide()
+            if manual:
+                self._show_update_dialog(info)
+
+    def _show_update_dialog(self, info: dict[str, Any] | None = None) -> None:
+        from atmos_studio.core.update_checker import (
+            ALLOWED_RELEASE_URL_PREFIX,
+            GITHUB_RELEASES_URL,
+            is_frozen_binary,
+        )
+
+        data = info if isinstance(info, dict) else (getattr(self, "_latest_update_info", None) or {})
+        latest = str(data.get("latest_version") or "")
+        raw_url = data.get("release_url")
+        rel_url = (
+            raw_url.strip()
+            if isinstance(raw_url, str) and raw_url.strip().startswith(ALLOWED_RELEASE_URL_PREFIX)
+            else GITHUB_RELEASES_URL
+        )
+        has_upd = bool(data.get("update_available") and latest)
+        frozen = is_frozen_binary()
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("ATMOS Software Update")
+        dlg.resize(470, 210)
+        v = QVBoxLayout(dlg)
+        v.setSpacing(10)
+
+        if has_upd:
+            headline = QLabel(f"<b>ATMOS v{html.escape(latest)} is available</b> (installed: v{html.escape(_ATMOS_VERSION)})")
+            if frozen:
+                body_txt = "Download the latest standalone installer (.exe / .dmg) from the GitHub Release page."
+            else:
+                body_txt = (
+                    "Run 'atmos update' in your terminal after closing the GUI to upgrade both the Python package "
+                    "and any installed agent skills (Antigravity, Claude Code, Codex)."
+                )
+        elif latest:
+            headline = QLabel(f"<b>ATMOS is up to date</b> (v{html.escape(_ATMOS_VERSION)})")
+            body_txt = f"Latest published release: v{latest}."
+        else:
+            headline = QLabel(f"<b>Could not check latest release</b> (installed: v{html.escape(_ATMOS_VERSION)})")
+            err = str(data.get("error") or "Offline or release server unreachable.")
+            body_txt = f"{err}\nYou can still visit the GitHub Releases page manually."
+
+        headline.setTextFormat(Qt.TextFormat.RichText)
+        headline.setWordWrap(True)
+        body = QLabel(body_txt)
+        body.setTextFormat(Qt.TextFormat.PlainText)
+        body.setWordWrap(True)
+        v.addWidget(headline)
+        v.addWidget(body)
+        v.addStretch(1)
+
+        btn_row = QHBoxLayout()
+        btn_open = QPushButton("Download Installer" if (has_upd and frozen) else "Open Release Page")
+        if has_upd and frozen:
+            btn_open.setProperty("primary", "true")
+        btn_open.clicked.connect(
+            lambda: (
+                _win_attr("webbrowser", webbrowser).open(rel_url),
+                self._flash_status("Opened ATMOS GitHub Releases page", 2200) if hasattr(self, "_flash_status") else None,
+            )
+        )
+        btn_row.addWidget(btn_open)
+
+        if not frozen:
+            btn_copy_cmd = QPushButton("Copy 'atmos update'")
+            if has_upd:
+                btn_copy_cmd.setProperty("primary", "true")
+            btn_copy_cmd.clicked.connect(
+                lambda: (
+                    _win_attr("QApplication", QApplication).clipboard().setText("atmos update"),
+                    self._flash_status("Copied 'atmos update' to clipboard", 2200) if hasattr(self, "_flash_status") else None,
+                )
+            )
+            btn_row.addWidget(btn_copy_cmd)
+
+        btn_row.addStretch(1)
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(dlg.accept)
         btn_row.addWidget(btn_close)
         v.addLayout(btn_row)
         dlg.exec()

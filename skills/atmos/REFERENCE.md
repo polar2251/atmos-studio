@@ -87,6 +87,7 @@ Validates `.style.json`, `.view.json`, and `.atmos.json` files (or glob patterns
 - `atmos styles`
 - `atmos gui [structure] [--style ...] [--view ...]` (auto-loads sibling `<stem>.style.json` & `<stem>.view.json` or `.atmos.json`)
 - `atmos install-skill [--target all|antigravity|claude|codex] [--with-review] [--export-bundle OUT.zip]`
+- `atmos update [--check] [--no-skills] [--pip] [--target all|antigravity|claude|codex] [--with-review] [--json]` — Upgrades `atmos-studio` (`pip`/`uv`) and automatically re-syncs already-installed agent skills.
 - `atmos install-desktop --build-exe`
 
 ---

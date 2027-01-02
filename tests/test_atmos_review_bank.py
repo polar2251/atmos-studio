@@ -33,6 +33,7 @@ class TestAtmosReviewBank(unittest.TestCase):
         env = dict(os.environ)
         env.pop("PYTHONIOENCODING", None)
         env.pop("ATMOS_REVIEWER", None)
+        env.setdefault("ATMOS_NO_UPDATE_CHECK", "1")
         if env_extra:
             env.update(env_extra)
         return subprocess.run(
@@ -730,6 +731,7 @@ class TestAtmosReviewBank(unittest.TestCase):
             env["ATMOS_REVIEW_CONFIG"] = str(cfg_p)
             env["ATMOS_REVIEW_BANK"] = ""
             env["ATMOS_REVIEW_DROPBOX"] = ""
+            env["ATMOS_NO_UPDATE_CHECK"] = "1"
             proc = subprocess.run(
                 [sys.executable, str(unpack_dir / "install.py"), "--home", str(fake_home), "--reviewer", "민수"],
                 check=False,
@@ -1090,6 +1092,7 @@ class TestAtmosReviewBank(unittest.TestCase):
                 "ATMOS_REVIEW_CONFIG": str(cfg_p),
                 "ATMOS_REVIEW_BANK": "",
                 "ATMOS_REVIEW_DROPBOX": "",
+                "ATMOS_NO_UPDATE_CHECK": "1",
                 "ATMOS_REVIEW_SSH_BIN": str(stub_py),
                 "FAKE_SSH_ROOT": str(fake_remote_root),
                 "FAKE_SSH_LOG": str(probe_log),

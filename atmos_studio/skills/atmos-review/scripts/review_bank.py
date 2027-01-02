@@ -23,6 +23,7 @@ from datetime import date, datetime
 import getpass
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -33,8 +34,16 @@ import tempfile
 import time
 from typing import Any, Iterator
 import urllib.parse
+import urllib.request
 import uuid
 import zipfile
+
+BUNDLE_VERSION = "0.1.1"
+_GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/polar2251/atmos-studio/releases/latest"
+_GITHUB_RELEASES_URL = "https://github.com/polar2251/atmos-studio/releases/latest"
+_ALLOWED_RELEASE_PREFIX = "https://github.com/polar2251/atmos-studio/"
+_SEMVER_RE = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)$")
+_BUNDLE_VER_LINE_RE = re.compile(r'^BUNDLE_VERSION\s*=\s*"(\d+\.\d+\.\d+)"', flags=re.MULTILINE)
 
 # Canonical ATMOS feature catalog for automated unused-feature tracking (§3)
 CANONICAL_FEATURES: tuple[tuple[str, str], ...] = (
@@ -117,6 +126,133 @@ _POSIX_PATH_RE = re.compile(
 )
 _EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9])")
 _RES_DATE_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2})\]\s*")
+
+
+def _parse_semver(raw: str | None) -> tuple[int, int, int] | None:
+    m = _SEMVER_RE.match((raw or "").strip())
+    if m is None:
+        return None
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+
+def _check_bundle_and_release_update(dropbox_spec: str | None = None) -> str | None:
+    """Non-blocking check for a newer shared-folder bundle (0 ms) or GitHub release (24h cached)."""
+    force_chk = os.environ.get("ATMOS_FORCE_UPDATE_CHECK", "").strip().lower() in ("1", "true", "yes", "on")
+    if not force_chk:
+        if os.environ.get("ATMOS_NO_UPDATE_CHECK", "").strip().lower() in ("1", "true", "yes", "on"):
+            return None
+        if os.environ.get("CI", "").strip().lower() in ("1", "true", "yes", "on"):
+            return None
+        if "unittest" in sys.modules or "pytest" in sys.modules:
+            return None
+
+    cur_t = _parse_semver(BUNDLE_VERSION)
+    if cur_t is None:
+        return None
+
+    # 1. Instant local/SMB shared drop-box `bundle/` version check (zero network/SSH latency)
+    try:
+        eff_db = resolve_dropbox_spec(dropbox_spec)
+    except (OSError, RuntimeError, ValueError):
+        eff_db = None
+    if eff_db and _parse_ssh_dropbox(eff_db) is None:
+        try:
+            b_root = Path(eff_db) / "bundle" / "atmos-review"
+            ver_file = b_root / "BUNDLE_VERSION"
+            shared_ver: str | None = None
+            if ver_file.is_file():
+                shared_ver = ver_file.read_text(encoding="utf-8-sig", errors="ignore").strip()
+            else:
+                rb_peer = b_root / "scripts" / "review_bank.py"
+                if rb_peer.is_file():
+                    m_v = _BUNDLE_VER_LINE_RE.search(rb_peer.read_text(encoding="utf-8-sig", errors="ignore")[:4096])
+                    if m_v:
+                        shared_ver = m_v.group(1)
+            sh_t = _parse_semver(shared_ver)
+            if sh_t is not None and sh_t > cur_t:
+                norm_sh = f"{sh_t[0]}.{sh_t[1]}.{sh_t[2]}"
+                return (
+                    f"Newer atmos-review skill bundle v{norm_sh} is available in {Path(eff_db) / 'bundle'} "
+                    f"(installed: v{BUNDLE_VERSION}); re-run install.ps1 / install.sh to update."
+                )
+        except OSError:
+            pass
+
+    # 2. 24-hour cached GitHub Releases check (shares `~/.atmos/update_check.json` with ATMOS)
+    cache_override = os.environ.get("ATMOS_UPDATE_CACHE", "").strip()
+    try:
+        cache_p = Path(cache_override).expanduser() if cache_override else (Path.home() / ".atmos" / "update_check.json")
+    except (OSError, RuntimeError):
+        return None
+    now = time.time()
+    cache: dict[str, Any] = {}
+    try:
+        if cache_p.is_file():
+            loaded = json.loads(cache_p.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                cache = loaded
+    except (OSError, RuntimeError, ValueError):
+        cache = {}
+
+    try:
+        checked_at = float(cache.get("checked_at") or 0.0)
+        if not math.isfinite(checked_at) or checked_at < 0.0:
+            checked_at = 0.0
+    except (TypeError, ValueError):
+        checked_at = 0.0
+    age = (now - checked_at) if (checked_at > 0.0 and now >= checked_at) else 1e12
+    need_fetch = True
+    if not cache.get("error") and age < 86400.0 and _parse_semver(str(cache.get("latest_version") or "")) is not None:
+        need_fetch = False
+    elif cache.get("error") and age < 3600.0:
+        need_fetch = False
+
+    if need_fetch:
+        try:
+            req = urllib.request.Request(
+                _GITHUB_LATEST_RELEASE_API,
+                headers={"Accept": "application/vnd.github+json", "User-Agent": f"atmos-review/{BUNDLE_VERSION}"},
+            )
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if not (isinstance(data, dict) and not data.get("draft") and not data.get("prerelease")):
+                raise ValueError("GitHub latest release is draft or prerelease.")
+            rel_t = _parse_semver(str(data.get("tag_name") or ""))
+            if rel_t is None:
+                raise ValueError("GitHub latest release did not return a stable SemVer tag.")
+            raw_u = data.get("html_url")
+            rel_u = raw_u.strip() if isinstance(raw_u, str) and raw_u.startswith(_ALLOWED_RELEASE_PREFIX) else _GITHUB_RELEASES_URL
+            cache = {
+                **cache,
+                "latest_version": f"{rel_t[0]}.{rel_t[1]}.{rel_t[2]}",
+                "release_url": rel_u,
+                "checked_at": now,
+                "error": False,
+                "error_message": "",
+            }
+            _atomic_write_text(cache_p, json.dumps(cache, indent=2, ensure_ascii=False) + "\n")
+        except Exception as exc:  # noqa: BLE001
+            cache = {**cache, "checked_at": now, "error": True, "error_message": str(exc)}
+            try:
+                _atomic_write_text(
+                    cache_p,
+                    json.dumps(cache, indent=2, ensure_ascii=False) + "\n",
+                )
+            except (OSError, RuntimeError):
+                pass
+
+    if cache.get("error"):
+        return None
+    lat_t = _parse_semver(str(cache.get("latest_version") or ""))
+    if lat_t is not None and lat_t > cur_t:
+        lat_s = f"{lat_t[0]}.{lat_t[1]}.{lat_t[2]}"
+        raw_u = cache.get("release_url")
+        rel_u = raw_u.strip() if isinstance(raw_u, str) and raw_u.startswith(_ALLOWED_RELEASE_PREFIX) else _GITHUB_RELEASES_URL
+        return (
+            f"ATMOS v{lat_s} is available (current skill: v{BUNDLE_VERSION}). "
+            f"Run 'atmos update' or re-run the shared bundle installer ({rel_u})."
+        )
+    return None
 
 
 def _today_str() -> str:
@@ -1432,7 +1568,7 @@ def _ensure_antigravity_manifest(plug_dir: Path) -> Path | None:
     manifest = {{
         "name": "atmos-studio",
         "displayName": "ATMOS",
-        "version": "0.1.1",
+        "version": "{BUNDLE_VERSION}",
         "description": "ATMOS review & dogfooding skill bundle.",
         "repository": "https://github.com/polar2251/atmos-studio",
     }}
@@ -1724,6 +1860,8 @@ if __name__ == "__main__":
             else:
                 _writestr_exec(zf, "atmos-review/agents/openai.yaml", _DEFAULT_OPENAI_YAML)
             files_written.append("atmos-review/agents/openai.yaml")
+            _writestr_exec(zf, "atmos-review/BUNDLE_VERSION", f"{BUNDLE_VERSION}\n")
+            files_written.append("atmos-review/BUNDLE_VERSION")
             _writestr_exec(zf, "install.py", installer_py, executable=True)
             files_written.append("install.py")
             _writestr_exec(zf, "install.ps1", install_ps1)
@@ -1963,7 +2101,12 @@ def _cmd_log(args: argparse.Namespace) -> int:
         except Exception as exc:  # noqa: BLE001
             dropbox_error = str(exc)
 
-    unshared_hint = (not args.also_dropbox) and (cfg_dropbox is not None) and (bank_path == (Path.home() / ".atmos" / "review-bank.md").resolve())
+    try:
+        is_default_home_bank = bank_path == (Path.home() / ".atmos" / "review-bank.md").resolve()
+    except (OSError, RuntimeError):
+        is_default_home_bank = False
+    unshared_hint = (not args.also_dropbox) and (cfg_dropbox is not None) and is_default_home_bank
+    upd_notice = _check_bundle_and_release_update(args.dropbox)
     payload = {
         "ok": dropbox_error is None,
         "bank": str(bank_path),
@@ -1975,6 +2118,7 @@ def _cmd_log(args: argparse.Namespace) -> int:
         **({"dropbox_file": dropbox_display} if dropbox_display and not dropbox_error else {}),
         **({"dropbox_error": dropbox_error, "recovery": "Session already saved locally; run `review_bank.py export --to-dropbox` to share without duplicating."} if dropbox_error else {}),
         **({"hint": "Shared drop-box is configured; pass --also-dropbox (or run `export --to-dropbox`) to share with the hub."} if unshared_hint else {}),
+        **({"update_notice": upd_notice} if upd_notice else {}),
     }
     if args.json:
         print(json.dumps(payload, ensure_ascii=False))
@@ -1986,6 +2130,8 @@ def _cmd_log(args: argparse.Namespace) -> int:
             print(f"WARNING: non-canonical feature name(s): {', '.join(unknown_feats)}", file=sys.stderr)
         if unshared_hint:
             print("NOTE: Shared drop-box is configured; pass --also-dropbox (or run `export --to-dropbox`) to share.", file=sys.stderr)
+        if upd_notice:
+            print(f"NOTE: {upd_notice}", file=sys.stderr)
         if dropbox_error:
             print(
                 f"ERROR: Saved locally as {ab_id} [{session_uid}], but drop-box write failed ({dropbox_error}). "
@@ -2165,6 +2311,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
     prune_cands = [r.feature for r in bank.features.values() if r.status == "Prune-Candidate"]
     zero_use = [r.feature for r in bank.features.values() if r.uses == 0]
     reviewers = sorted({s.reviewer for s in bank.sessions})
+    upd_notice = _check_bundle_and_release_update(None)
     payload = {
         "bank": str(bank_path),
         "total_sessions": len(bank.sessions),
@@ -2174,6 +2321,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
         "fixed_count": sum(1 for f in bank.findings if f.status == "Fixed"),
         "prune_candidates": sorted(prune_cands),
         "zero_use_features": sorted(zero_use),
+        **({"update_notice": upd_notice} if upd_notice else {}),
     }
     if args.json:
         print(json.dumps(payload, ensure_ascii=False))
@@ -2201,6 +2349,8 @@ def _cmd_report(args: argparse.Namespace) -> int:
                 f"Prune-Candidate triggers at >= {PRUNE_MIN_SESSIONS} sessions): {', '.join(sorted(zero_use)[:10])}"
                 + (" ..." if len(zero_use) > 10 else "")
             )
+        if upd_notice:
+            print(f"NOTE: {upd_notice}", file=sys.stderr)
     return 0
 
 

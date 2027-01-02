@@ -114,6 +114,7 @@ class _WorkerBridge(QObject):
     render_done = Signal(str, int, str)
     panel_done = Signal(int, str, str)
     batch_done = Signal(int, int, int, str)
+    update_check_done = Signal(object, bool)
 
 
 class AtomicStudioQtWindow(QMainWindow):
@@ -269,6 +270,8 @@ class AtomicStudioQtWindow(QMainWindow):
         self._bridge.render_done.connect(self._on_render_done)
         self._bridge.panel_done.connect(self._on_panel_done)
         self._bridge.batch_done.connect(self._on_batch_done)
+        self._bridge.update_check_done.connect(self._on_update_check_done)
+        self._latest_update_info: dict[str, Any] | None = None
 
         self._preview_worker = BlenderPreviewWorker(
             on_done=lambda seq, out_p: self._bridge.preview_done.emit(int(seq), str(out_p)),
@@ -296,6 +299,7 @@ class AtomicStudioQtWindow(QMainWindow):
             self._sync_loaded_document_state()
         if self._prompt_missing_blender:
             self._restore_startup_recent_files()
+            self._start_background_update_check(manual=False)
 
         if initial_input:
             self.open_path(initial_input, style_override=initial_style, view_override=initial_view)

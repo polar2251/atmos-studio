@@ -54,11 +54,57 @@ from atmos_studio.core.patch import (
 from atmos_studio.core.profile import effective_gui_mode, load_research_profile, summarize_learned_preferences
 from atmos_studio.core.schema import SCHEMA_VERSION, SchemaValidationError, validate_file
 from atmos_studio.core.semantic_query import analyze_structure_semantics, query_atoms
+from atmos_studio.core.update_checker import (
+    format_update_notice,
+    is_update_check_disabled,
+    peek_cached_update,
+    warm_update_cache_async,
+)
 from atmos_studio.core.video import VIDEO_EXTS, compose_trajectory_video
 
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 _LOG = logging.getLogger(__name__)
+_MCP_UPDATE_NOTIFIED = False
+
+
+def _reset_mcp_update_notice_for_tests() -> None:
+    global _MCP_UPDATE_NOTIFIED
+    _MCP_UPDATE_NOTIFIED = False
+
+
+def _maybe_attach_mcp_update_notice(content: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Attach a 1-time non-blocking `update_notice` to the first MCP tool call in a session when outdated."""
+    global _MCP_UPDATE_NOTIFIED
+    if _MCP_UPDATE_NOTIFIED or is_update_check_disabled(explicit=False):
+        return content
+    cached = peek_cached_update()
+    if cached is None:
+        warm_update_cache_async()
+        return content
+    if not cached.get("update_available"):
+        return content
+    _MCP_UPDATE_NOTIFIED = True
+    notice = format_update_notice(cached)
+    out: list[dict[str, Any]] = []
+    injected = False
+    for item in content:
+        if not injected and isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+            try:
+                parsed = json.loads(item["text"])
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict) and "update_notice" not in parsed:
+                parsed["update_notice"] = notice
+                patched = dict(item)
+                patched["text"] = json.dumps(parsed, separators=(",", ":"), ensure_ascii=False)
+                out.append(patched)
+                injected = True
+                continue
+        out.append(item)
+    if not injected:
+        out.append({"type": "text", "text": notice})
+    return out
 
 MCP_TOOLS: list[dict[str, Any]] = [
     {
@@ -2398,6 +2444,7 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
             _check_unknown_tool_args(tool_name, tool_args)
             with contextlib.redirect_stdout(sys.stderr):
                 content = fn(tool_args)
+            content = _maybe_attach_mcp_update_notice(content)
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -2490,6 +2537,7 @@ def _write_rpc_message(stream: BinaryIO, payload: dict[str, Any], framing: str =
 
 def serve_stdio(in_stream: BinaryIO | None = None, out_stream: BinaryIO | None = None) -> int:
     """Run the blocking MCP JSON-RPC 2.0 stdio server loop."""
+    warm_update_cache_async()
     inp = in_stream if in_stream is not None else sys.stdin.buffer
     out = out_stream if out_stream is not None else sys.stdout.buffer
     while True:
