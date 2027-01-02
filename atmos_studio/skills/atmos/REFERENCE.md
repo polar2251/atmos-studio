@@ -86,7 +86,7 @@ Validates `.style.json`, `.view.json`, and `.atmos.json` files (or glob patterns
 - `atmos convert <input> -o structure.json [--replicate NX NY NZ]`
 - `atmos styles`
 - `atmos gui [structure] [--style ...] [--view ...]` (auto-loads sibling `<stem>.style.json` & `<stem>.view.json` or `.atmos.json`)
-- `atmos install-skill [--target all|antigravity|claude|codex]`
+- `atmos install-skill [--target all|antigravity|claude|codex] [--with-review] [--export-bundle OUT.zip]`
 - `atmos install-desktop --build-exe`
 
 ---

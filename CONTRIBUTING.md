@@ -38,8 +38,9 @@ atmos validate --strict atmos_studio/styles/*.json examples/dilab_specimens/*/*.
 ATMOS bundles self-contained copies of its agent skill inside `atmos_studio/` so `pip install` works standalone:
 
 - Root `skills/atmos/*` <-> `atmos_studio/skills/atmos/*`
+- Root `skills/atmos-review/*` <-> `atmos_studio/skills/atmos-review/*`
 
-Always update both copies together; `tests/test_viewport_cycles_parity.py::TestViewportCyclesParity::test_skill_md_specimen_recipe_sync_and_paths` enforces byte-level parity.
+Always update both copies together; `tests/test_viewport_cycles_parity.py::TestViewportCyclesParity::test_skill_md_specimen_recipe_sync_and_paths` checks `skills/atmos/SKILL.md` and `tests/test_atmos_review_bank.py::TestAtmosReviewBank::test_package_mirrors_are_byte_identical` checks `skills/atmos-review/*`.
 
 ## Reproducible Benchmarks
 

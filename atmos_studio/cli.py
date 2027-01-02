@@ -1568,47 +1568,67 @@ $created | ForEach-Object { Write-Output $_ }
     return [Path(line.strip()) for line in res.stdout.splitlines() if line.strip()]
 
 
-def _find_skill_source_dir() -> Path:
-    """Locate the packaged or repo ``skills/atmos`` directory."""
+def _find_skill_source_dir(skill_name: str = "atmos") -> Path:
+    """Locate the packaged or repo ``skills/<skill_name>`` directory."""
     candidates = [
-        package_dir() / "skills" / "atmos",
-        package_root() / "skills" / "atmos",
-        Path.cwd() / "skills" / "atmos",
+        package_dir() / "skills" / skill_name,
+        package_root() / "skills" / skill_name,
+        Path.cwd() / "skills" / skill_name,
     ]
     for cand in candidates:
         if (cand / "SKILL.md").is_file():
             return cand.resolve()
-    raise FileNotFoundError("Could not locate atmos/SKILL.md.")
+    raise FileNotFoundError(f"Could not locate {skill_name}/SKILL.md.")
+
+
+def _copy_skill_tree(src_dir: Path, dst_dir: Path, *, include_openai_yaml: bool) -> list[Path]:
+    """Copy a skill folder (SKILL.md, optional REFERENCE.md, scripts/*.py, and optional agents/openai.yaml)."""
+    copied: list[Path] = []
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    dst_md = dst_dir / "SKILL.md"
+    shutil.copy2(src_dir / "SKILL.md", dst_md)
+    copied.append(dst_md)
+    src_ref = src_dir / "REFERENCE.md"
+    if src_ref.is_file():
+        dst_ref = dst_dir / "REFERENCE.md"
+        shutil.copy2(src_ref, dst_ref)
+        copied.append(dst_ref)
+    src_scripts = src_dir / "scripts"
+    if src_scripts.is_dir():
+        dst_scripts = dst_dir / "scripts"
+        dst_scripts.mkdir(parents=True, exist_ok=True)
+        for py_file in sorted(src_scripts.glob("*.py")):
+            dst_py = dst_scripts / py_file.name
+            shutil.copy2(py_file, dst_py)
+            copied.append(dst_py)
+    if include_openai_yaml:
+        src_yaml = src_dir / "agents" / "openai.yaml"
+        if src_yaml.is_file():
+            (dst_dir / "agents").mkdir(parents=True, exist_ok=True)
+            dst_yaml = dst_dir / "agents" / "openai.yaml"
+            shutil.copy2(src_yaml, dst_yaml)
+            copied.append(dst_yaml)
+    return copied
 
 
 def install_agent_skills(
     target: str = "all",
     home_dir: Path | None = None,
     dest_dir: Path | None = None,
+    *,
+    with_review: bool = False,
 ) -> list[Path]:
     """Install third-party agent skills/plugin for Antigravity, Claude Code, and OpenAI Codex."""
-    src_skill_dir = _find_skill_source_dir()
-    src_skill_md = src_skill_dir / "SKILL.md"
-    src_ref_md = src_skill_dir / "REFERENCE.md"
-    src_openai_yaml = src_skill_dir / "agents" / "openai.yaml"
+    src_skill_dir = _find_skill_source_dir("atmos")
+    src_review_dir = _find_skill_source_dir("atmos-review") if with_review else None
     logo_src = package_dir() / "assets" / "logo.png"
 
     installed: list[Path] = []
     if dest_dir is not None:
-        out_dir = Path(dest_dir).expanduser().resolve() / "atmos"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        dst_md = out_dir / "SKILL.md"
-        shutil.copy2(src_skill_md, dst_md)
-        installed.append(dst_md)
-        if src_ref_md.is_file():
-            dst_ref = out_dir / "REFERENCE.md"
-            shutil.copy2(src_ref_md, dst_ref)
-            installed.append(dst_ref)
-        if src_openai_yaml.is_file():
-            (out_dir / "agents").mkdir(parents=True, exist_ok=True)
-            dst_yaml = out_dir / "agents" / "openai.yaml"
-            shutil.copy2(src_openai_yaml, dst_yaml)
-            installed.append(dst_yaml)
+        base_out = Path(dest_dir).expanduser().resolve()
+        installed.extend(_copy_skill_tree(src_skill_dir, base_out / "atmos", include_openai_yaml=True))
+        if src_review_dir is not None:
+            installed.extend(_copy_skill_tree(src_review_dir, base_out / "atmos-review", include_openai_yaml=True))
         return installed
 
     base_home = Path(home_dir).expanduser().resolve() if home_dir is not None else Path.home()
@@ -1618,14 +1638,11 @@ def install_agent_skills(
     for tgt in targets:
         if tgt == "antigravity":
             plug_dir = base_home / ".gemini" / "config" / "plugins" / "atmos-studio"
-            (plug_dir / "skills" / "atmos").mkdir(parents=True, exist_ok=True)
-            dst_md = plug_dir / "skills" / "atmos" / "SKILL.md"
-            shutil.copy2(src_skill_md, dst_md)
-            installed.append(dst_md)
-            if src_ref_md.is_file():
-                dst_ref = plug_dir / "skills" / "atmos" / "REFERENCE.md"
-                shutil.copy2(src_ref_md, dst_ref)
-                installed.append(dst_ref)
+            installed.extend(_copy_skill_tree(src_skill_dir, plug_dir / "skills" / "atmos", include_openai_yaml=False))
+            if src_review_dir is not None:
+                installed.extend(
+                    _copy_skill_tree(src_review_dir, plug_dir / "skills" / "atmos-review", include_openai_yaml=False)
+                )
 
             root_manifest: dict[str, object] = {}
             for cand_manifest in (package_root() / "plugin.json", Path.cwd() / "plugin.json"):
@@ -1669,35 +1686,30 @@ def install_agent_skills(
             plug_readme = plug_dir / "README.md"
             plug_readme.write_text(
                 "# ATMOS (`atmos-studio`) Plugin\n\n"
-                "Provides the `atmos` headless publication rendering skill for crystals, slabs, catalysts, and trajectories.\n",
+                "Provides the `atmos` headless publication rendering skill (and optional `atmos-review` dogfooding skill) for crystals, slabs, catalysts, and trajectories.\n",
                 encoding="utf-8",
             )
             installed.append(plug_readme)
         elif tgt == "claude":
-            c_dir = base_home / ".claude" / "skills" / "atmos"
-            c_dir.mkdir(parents=True, exist_ok=True)
-            dst_md = c_dir / "SKILL.md"
-            shutil.copy2(src_skill_md, dst_md)
-            installed.append(dst_md)
-            if src_ref_md.is_file():
-                dst_ref = c_dir / "REFERENCE.md"
-                shutil.copy2(src_ref_md, dst_ref)
-                installed.append(dst_ref)
+            installed.extend(
+                _copy_skill_tree(src_skill_dir, base_home / ".claude" / "skills" / "atmos", include_openai_yaml=False)
+            )
+            if src_review_dir is not None:
+                installed.extend(
+                    _copy_skill_tree(
+                        src_review_dir, base_home / ".claude" / "skills" / "atmos-review", include_openai_yaml=False
+                    )
+                )
         elif tgt == "codex":
-            x_dir = base_home / ".codex" / "skills" / "atmos"
-            x_dir.mkdir(parents=True, exist_ok=True)
-            dst_md = x_dir / "SKILL.md"
-            shutil.copy2(src_skill_md, dst_md)
-            installed.append(dst_md)
-            if src_ref_md.is_file():
-                dst_ref = x_dir / "REFERENCE.md"
-                shutil.copy2(src_ref_md, dst_ref)
-                installed.append(dst_ref)
-            if src_openai_yaml.is_file():
-                (x_dir / "agents").mkdir(parents=True, exist_ok=True)
-                dst_yaml = x_dir / "agents" / "openai.yaml"
-                shutil.copy2(src_openai_yaml, dst_yaml)
-                installed.append(dst_yaml)
+            installed.extend(
+                _copy_skill_tree(src_skill_dir, base_home / ".codex" / "skills" / "atmos", include_openai_yaml=True)
+            )
+            if src_review_dir is not None:
+                installed.extend(
+                    _copy_skill_tree(
+                        src_review_dir, base_home / ".codex" / "skills" / "atmos-review", include_openai_yaml=True
+                    )
+                )
         else:
             raise ValueError(f"Unsupported skill target: {target!r}")
     return installed
@@ -2220,10 +2232,55 @@ def cmd_watch(args: argparse.Namespace) -> int:
 
 
 def cmd_install_skill(args: argparse.Namespace) -> int:
-    """Install ATMOS external agent skills for Antigravity, Claude Code, and Codex."""
+    """Install ATMOS external agent skills for Antigravity, Claude Code, and Codex, or export a colleague bundle."""
+    bundle_out = getattr(args, "export_bundle", None)
+    default_db = getattr(args, "default_dropbox", None)
+    if bundle_out is None and default_db is not None:
+        print("ERROR: --default-dropbox can only be used together with --export-bundle.", file=sys.stderr)
+        return 2
+    if bundle_out is not None:
+        bad_flags: list[str] = []
+        if getattr(args, "dest", None) is not None:
+            bad_flags.append("--dest")
+        if bool(getattr(args, "with_review", False)):
+            bad_flags.append("--with-review")
+        if getattr(args, "target", None) is not None:
+            bad_flags.append("--target")
+        if bad_flags:
+            print(
+                f"ERROR: --export-bundle cannot be combined with {', '.join(bad_flags)}.",
+                file=sys.stderr,
+            )
+            return 2
+        import importlib.util
+
+        try:
+            src_review_dir = _find_skill_source_dir("atmos-review")
+            rb_path = src_review_dir / "scripts" / "review_bank.py"
+            spec = importlib.util.spec_from_file_location("_atmos_review_bank_cli", rb_path)
+            if spec is None or spec.loader is None:
+                raise RuntimeError(f"Could not load {rb_path}")
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = mod
+            try:
+                spec.loader.exec_module(mod)
+                res = mod.export_colleague_bundle(
+                    Path(bundle_out),
+                    skill_dir=src_review_dir,
+                    default_dropbox=default_db,
+                )
+            finally:
+                sys.modules.pop(spec.name, None)
+        except Exception as exc:  # noqa: BLE001
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        print(f"Exported colleague skill bundle -> {res['bundle']} ({len(res['files'])} files, {res['bytes']} B)")
+        return 0
+
     paths = install_agent_skills(
-        target=getattr(args, "target", "all"),
+        target=getattr(args, "target", None) or "all",
         dest_dir=getattr(args, "dest", None),
+        with_review=bool(getattr(args, "with_review", False)),
     )
     for p in paths:
         print(f"Installed -> {p}")
@@ -3158,10 +3215,32 @@ def build_parser() -> argparse.ArgumentParser:
     p_skill.add_argument(
         "--target",
         choices=["all", "antigravity", "claude", "codex"],
-        default="all",
+        default=None,
         help="Target agent runtime (default: all)",
     )
-    p_skill.add_argument("--dest", type=Path, default=None, help="Override destination directory (copies atmos skill folder)")
+    p_skill.add_argument(
+        "--dest",
+        type=Path,
+        default=None,
+        help="Override destination directory (copies atmos, and atmos-review when --with-review is set)",
+    )
+    p_skill.add_argument(
+        "--with-review",
+        action="store_true",
+        help="Also install the opt-in atmos-review dogfooding & shared review-bank skill",
+    )
+    p_skill.add_argument(
+        "--export-bundle",
+        type=Path,
+        default=None,
+        metavar="OUT.zip",
+        help="Export a standalone colleague install bundle (.zip with atmos-review skill + install.py/.ps1/.sh)",
+    )
+    p_skill.add_argument(
+        "--default-dropbox",
+        default=None,
+        help="Optional shared OneDrive/Google Drive review folder prefilled in --export-bundle installer",
+    )
     p_skill.set_defaults(func=cmd_install_skill)
 
     p_mcp = sub.add_parser("mcp", help="Run the zero-dependency MCP stdio server (atmos_look/inspect/patch/compose/render/validate)")

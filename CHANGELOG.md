@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Opt-in `atmos-review` dogfooding & shared review-bank skill (`skills/atmos-review/`, `atmos install-skill --with-review` / `--export-bundle`)**:
+  - 2-track workflow (lightweight ATMOS-first dogfood logging + explicit deep audit, triage, and unused-feature tracking) backed by a zero-dependency stdlib CLI (`scripts/review_bank.py`) with exclusive lockfile atomic writes and UID-keyed sync.
+  - Tracks 4-axis findings (`Bug`, `Missing`, `Improve`, `Unused`), canonical ATMOS feature usage counts (`Prune-Candidate` surfacing), auto-anonymized per-reviewer shared-drive drop-box logs (`reviews/<name>.md`), idempotent central hub `sync`, and standalone colleague install bundle export (`.zip` + `install.py`/`.ps1`/`.sh`).
 - **CG → AA backmapping polymer & block-copolymer builder (`core/polymer_builder.py`)**:
   - Force-field-free 3-stage pipeline (1-bead-per-monomer soft-core CG packing/relaxation → exact geometric AA backmapping → 3-pass L-BFGS bond/angle/ring/steric relaxation, with pure-NumPy L-BFGS & cell-list fallbacks when SciPy is absent).
   - 9 built-in battery/materials monomers (`PE`, `PP`, `PIB`, `PS`, `PCHE`, `PTFE`, `PVDF`, `PEO`, `PAA`), block-copolymer DSL (e.g. `PS3-b-PIB20-b-PS3`), multi-species blends (`mol_id`, `mol_type`), tacticity (`atactic`/`isotactic`/`syndiotactic`), end-cap modes (`auto`/`H`/`F`), and `x_range`/`y_range`/`z_range` nanoribbon/droplet confinement.

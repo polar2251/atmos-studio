@@ -1,0 +1,4 @@
+interface:
+  display_name: "ATMOS Review"
+  short_description: "Dogfood ATMOS builds/visuals/renders and maintain a shared 4-axis review bank"
+  default_prompt: "Use $atmos-review to audit this ATMOS workflow and log findings into the ATMOS review bank."
