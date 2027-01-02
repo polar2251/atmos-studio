@@ -24,6 +24,7 @@ from typing import Any, Iterator, Mapping, Sequence
 import numpy as np
 
 from atmos_studio.core.edit_tools import structure_cell
+from atmos_studio.core.pbc import complete_open_axes
 
 _EXTXYZ_KV_RE = re.compile(
     r'([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s]+))'
@@ -748,6 +749,10 @@ def _parse_xyz_frame(path: Path, offset: int) -> dict[str, Any]:
 
     n_actual = len(symbols)
     pos_arr = np.asarray(pos_rows, dtype=np.float64).reshape(n_actual, 3) if n_actual else np.zeros((0, 3), dtype=np.float64)
+    full_cell = None if has_cell else complete_open_axes(cell, pbc, pos_arr)
+    if full_cell is not None:
+        pbc = [bool(p) and bool(np.any(cell[ax])) for ax, p in enumerate(pbc)]
+        cell, has_cell = full_cell, True
     info: dict[str, Any] = {}
     energy: float | None = None
     for k, v in meta.items():

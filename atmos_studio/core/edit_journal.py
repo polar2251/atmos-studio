@@ -54,6 +54,15 @@ from atmos_studio.convert import (
     structure_image_shifts,
     structure_uids,
 )
+from atmos_studio.core.energy_labels import (
+    drop_labels,
+    has_labels,
+    label_kind,
+    repeats_periodic_axes_only,
+    scale_total_energy,
+)
+from atmos_studio.core.pbc import complete_open_axes
+from atmos_studio.core.surface_cut import cut_surface, surface_basis
 
 EDIT_LINEAGE: dict[str, str] = {
     "delete_atoms": "1:0",
@@ -77,6 +86,8 @@ FIXED_MODES: tuple[str, ...] = ("set", "clear")
 CLASH_FACTOR = 0.55  # a pair clashes when d < CLASH_FACTOR * (r_cov_i + r_cov_j)
 MIN_DISTANCE_SEARCH = 2.2  # Å; neighbour-list search radius for min distance on large structures
 UNDO_DEPTH = 50
+_MAX_LAYER_A = 1.5  # Å; thicker groups of atoms are several atomic layers
+_MIN_LAYER_TOL_A = 0.05  # Å; planes closer than this always share a layer
 WRAP_EPS = 1e-7
 
 # Display-derived caches rebuilt downstream of L1; an edit drops them
@@ -544,7 +555,7 @@ def normalize_edit_params(kind: str, params: Mapping[str, Any] | None) -> dict[s
             out_sc["allocated_uids"] = au
         return out_sc
     if kind == "cleave_surface":
-        _known(p, {"hkl", "layers", "vacuum", "periodic", "tol", "first_uid", "parent_uids_hash", "allocated_uids"}, w)
+        _known(p, {"hkl", "layers", "vacuum", "periodic", "tol", "first_uid", "parent_uids_hash", "allocated_uids", "basis"}, w)
         hkl_raw = p.get("hkl")
         if not isinstance(hkl_raw, (list, tuple, np.ndarray)) or np.ndim(hkl_raw) != 1 or len(hkl_raw) != 3:
             raise _fail(f"{w}.hkl", f"must be 3 Miller indices, got {hkl_raw!r}")
@@ -568,6 +579,17 @@ def normalize_edit_params(kind: str, params: Mapping[str, Any] | None) -> dict[s
             "tol": tol,
             "first_uid": _optional_uid(p.get("first_uid"), f"{w}.first_uid"),
         }
+        if p.get("basis") is not None:
+            raw = p["basis"]
+            if not isinstance(raw, (list, tuple)) or [len(r) if isinstance(r, (list, tuple)) else 0 for r in raw] != [3, 3, 3]:
+                raise _fail(f"{w}.basis", f"must be a 3x3 integer matrix, got {raw!r}")
+            basis = [[_int(v, f"{w}.basis") for v in row] for row in raw]
+            (a, b, c), (d, e, f), (g, h, i) = basis
+            det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+            along = [sum(x * y for x, y in zip(row, hkl)) for row in basis]
+            if abs(det) != 1 or along[:2] != [0, 0] or along[2] <= 0:
+                raise _fail(f"{w}.basis", f"does not describe the ({hkl[0]} {hkl[1]} {hkl[2]}) surface: {basis}")
+            out_cl["basis"] = basis
         ph = _optional_str(p.get("parent_uids_hash"), f"{w}.parent_uids_hash")
         if ph is not None:
             out_cl["parent_uids_hash"] = ph
@@ -990,9 +1012,12 @@ def _prepare(structure: Mapping[str, Any]) -> dict[str, Any]:
     return s
 
 
-def _finish(out: dict[str, Any], *, cell_changed: bool = False) -> dict[str, Any]:
+def _finish(out: dict[str, Any], *, cell_changed: bool = False, keep_labels: bool = False) -> dict[str, Any]:
+    """Drop what the edit invalidated; ``keep_labels`` is for edits that leave energy and forces correct."""
     for key in _DERIVED_KEYS:
         out.pop(key, None)
+    if not keep_labels:
+        drop_labels(out)
     if cell_changed:
         for key in _CELL_BOUND_KEYS:
             out.pop(key, None)
@@ -1042,11 +1067,43 @@ def fixed_uids(structure: Mapping[str, Any]) -> list[int]:
     return [u for u, r in zip(uids, rows) if isinstance(r, (list, tuple)) and any(bool(v) for v in r)]
 
 
+def _has_c_vacuum(rel: np.ndarray, cell: np.ndarray, pbc: Sequence[bool]) -> bool:
+    from atmos_studio.core.diagnostics import _compute_axis_vacuum_gaps
+
+    heights = 1.0 / np.linalg.norm(np.linalg.inv(cell), axis=0)
+    return bool(_compute_axis_vacuum_gaps(rel, cell, True, heights, pbc=pbc)[2]["is_vacuum"])
+
+
+def _split_layers(sorted_heights: np.ndarray, tol: float) -> list[np.ndarray]:
+    """Index groups of ``sorted_heights`` separated by gaps > ``tol``; over-thick groups are split into planes."""
+    groups = np.split(np.arange(len(sorted_heights)), np.flatnonzero(np.diff(sorted_heights) > tol) + 1)
+    out: list[np.ndarray] = []
+    for group in groups:
+        h = sorted_heights[group]
+        finer = tol
+        parts = [np.arange(len(h))]
+        while h[-1] - h[0] > _MAX_LAYER_A and finer > _MIN_LAYER_TOL_A:
+            finer *= 0.5
+            cut = np.split(np.arange(len(h)), np.flatnonzero(np.diff(h) > finer) + 1)
+            sizes = [len(part) for part in cut]
+            steps = np.diff([float(np.mean(h[part])) for part in cut])
+            # Real planes hold similar numbers of atoms (the topmost may be adsorbates) at similar distances;
+            # stray atoms of a disordered or amorphous layer do not
+            similar = min(sizes[:-1] or sizes) >= 0.25 * max(sizes) and (len(cut) > 3 or sizes[-1] >= 0.25 * max(sizes))
+            if len(cut) > 1 and similar and steps.max() <= 4.0 * steps.min():
+                parts = [part[sub] for part in cut for sub in _split_layers(h[part], finer)]
+                break
+        out.extend(group[part] for part in parts)
+    return out
+
+
 def bottom_layer_uids(structure: Mapping[str, Any], n_layers: int, *, tol: float = 0.5) -> list[int]:
     """Uids of the atoms in the lowest ``n_layers`` atomic layers along the surface normal.
 
-    Heights are measured along the normal of the a-b plane (``z`` without a cell); atoms whose heights
-    differ by less than ``tol`` Å share a layer. Feed the result to ``set_fixed_atoms``.
+    Heights are measured along the normal of the a-b plane (``z`` without a cell), upward from the vacuum
+    when the slab crosses the cell face along c. Atoms whose heights differ by less than ``tol`` Å share a
+    layer, unless that chains closely spaced planes into one layer thicker than ``_MAX_LAYER_A``: such a
+    layer is split at smaller gaps if these separate planes of similar size and spacing. Feed the result to ``set_fixed_atoms``.
     """
     n_layers = int(n_layers)
     if n_layers < 1:
@@ -1062,15 +1119,13 @@ def bottom_layer_uids(structure: Mapping[str, Any], n_layers: int, *, tol: float
         if float(np.dot(normal, cell[2])) < 0.0:
             normal = -normal
     heights = pos @ normal
+    if cell is not None and _pbc(structure)[2] and _has_c_vacuum(pos - _origin(structure), cell, _pbc(structure)):
+        frac_c = ((pos - _origin(structure)) @ np.linalg.inv(cell))[:, 2]
+        heights = heights + slab_contiguous_shifts(frac_c) * float(np.dot(cell[2], normal))
     order = np.argsort(heights, kind="stable")
-    layer = np.zeros(len(pos), dtype=int)
-    current = 0
-    for prev, idx in zip(order[:-1], order[1:]):
-        if heights[idx] - heights[prev] > tol:
-            current += 1
-        layer[idx] = current
+    bottom = [i for layer in _split_layers(heights[order], tol)[:n_layers] for i in order[layer].tolist()]
     uids = structure_uids(dict(structure))
-    return [uids[i] for i in range(len(pos)) if layer[i] < n_layers]
+    return [uids[i] for i in sorted(bottom)]
 
 
 def compact_formula(symbols: Sequence[str]) -> str:
@@ -1254,7 +1309,7 @@ def _edit_set_fixed(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
         out["fixed_axes"] = rows
     else:
         out.pop("fixed_axes", None)
-    out = _finish(out)
+    out = _finish(out, keep_labels=True)
     uids = [s["uids"][i] for i in idx]
     if p["mode"] == "set":
         axes = "all axes" if all(value) else "axes " + "".join(a for a, f in zip("abc", value) if f) if any(value) else "no axes"
@@ -1298,7 +1353,10 @@ def _edit_supercell(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
     out["uids"] = list(s["uids"]) + new_uids
     out["cell"] = _rows3(matrix.astype(np.float64) @ cell)
     out["next_uid"] = max(next_uid(s), int(first) + len(new_uids))
-    out = _finish(out, cell_changed=True)
+    extensive = repeats_periodic_axes_only(matrix, _pbc(s))
+    if extensive:
+        scale_total_energy(out, len(shifts))
+    out = _finish(out, cell_changed=True, keep_labels=extensive)
     origin_map: dict[int, tuple[int, tuple[int, int, int]]] = {}
     mapping: list[tuple[int | None, int | None]] = [(u, u) for u in s["uids"]]
     k = 0
@@ -1321,16 +1379,20 @@ def _edit_cleave(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
 
     cell = _require_cell(s, "cleave_surface")
     n = _n_atoms(s)
+    if p["first_uid"] is None:
+        # New edits only: a replayed edit keeps the indices and orientation it was recorded with
+        divisor = math.gcd(*(abs(v) for v in p["hkl"]))
+        p = {**{k: v for k, v in p.items() if k != "basis"}, "hkl": [v // divisor for v in p["hkl"]]}
+        basis, changed = surface_basis(cell, p["hkl"], tol=p["tol"])
+        if changed:
+            p["basis"] = basis.tolist()
     bulk = Atoms(symbols=list(s["symbols"]), positions=_positions(s) - _origin(s), cell=cell, pbc=True)
     bulk.arrays["atmos_parent"] = np.arange(n, dtype=np.int64)
-    slab = surface(
-        bulk,
-        tuple(p["hkl"]),
-        p["layers"],
-        vacuum=p["vacuum"] if p["vacuum"] > 0.0 else None,
-        tol=p["tol"],
-        periodic=p["periodic"],
-    )
+    vacuum = p["vacuum"] if p["vacuum"] > 0.0 else None
+    if p.get("basis"):
+        slab = cut_surface(bulk, p["basis"], p["layers"], vacuum=vacuum, tol=p["tol"], periodic=p["periodic"])
+    else:
+        slab = surface(bulk, tuple(p["hkl"]), p["layers"], vacuum=vacuum, tol=p["tol"], periodic=p["periodic"])
     src = [int(i) for i in slab.arrays["atmos_parent"]]
     first = p["first_uid"]
     if first is None:
@@ -1364,7 +1426,7 @@ def _edit_cleave(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
     origin_map = {u: (parents[i], (0, 0, j // max(n, 1))) for j, (u, i) in enumerate(zip(new_uids, src))}
     mapping = [(parents[i], u) for u, i in zip(new_uids, src)]
     hkl = "".join(str(v) if v >= 0 else f"-{-v}" for v in p["hkl"])
-    head = f"({hkl}) slab, {p['layers']} layers, {p['vacuum']:.1f} Å vacuum ({n}→{len(src)} atoms)"
+    head = f"({hkl}) slab, {p['layers']} layers, {p['vacuum']:.1f} Å vacuum on each side ({n}→{len(src)} atoms)"
     lineage = _lineage("1:k", mapping=mapping, deleted=list(parents), added=new_uids, origin=origin_map)
     return _Outcome(out, lineage, params, head, "checkpoint", None, [], None)
 
@@ -1474,7 +1536,8 @@ def _edit_transform_cell(s: dict[str, Any], p: dict[str, Any]) -> _Outcome:
         if added_cell:
             out["has_cell"] = True
             out["pbc"] = [True, True, True]
-    out = _finish(out, cell_changed=cell_changed)
+    # Centring, wrapping and Niggli reduction describe the same structure, so its energy still holds
+    out = _finish(out, cell_changed=cell_changed, keep_labels=not cell_changed or mode == "niggli")
     return _Outcome(out, _lineage("1:1", mapping=[(u, u) for u in s["uids"]]), p, head, "patch", None, [], None)
 
 
@@ -1640,6 +1703,8 @@ def diagnose_edit(
         parts.append(f"min dist > {search:.2f} Å")
     parts.append(f"CLASH {len(clash)}")
     parts.append(f"fixed {diag.fixed_before}→{diag.fixed_after}")
+    if has_labels(before) and not has_labels(after):
+        parts.append("energy/forces cleared")
     if diag.formula_before == diag.formula_after:
         parts.append(diag.formula_after or "(empty)")
     else:
@@ -2017,6 +2082,7 @@ class CommandUndoStack:
 _SCRIPT_KERNELS: dict[str, tuple[Callable[..., Any], ...]] = {
     "rotate_atoms": (rotation_matrix, contiguous_points, rotate_points),
     "add_vacuum": (slab_contiguous_shifts, vacuum_cell, add_vacuum_positions),
+    "cleave_surface": (cut_surface,),
     "make_supercell": (supercell_translations,),
     "transform_cell": (center_positions, wrap_positions, rescale_positions),
 }
@@ -2027,6 +2093,14 @@ def load(path):
     atoms = read(path)
     fixed = fixed_axes_from_atoms(atoms)
     atoms.set_constraint()
+    cell = complete_open_axes(atoms.cell.array, atoms.pbc, atoms.positions)
+    if cell is not None:
+        atoms.pbc = [bool(p) and bool(np.any(v)) for p, v in zip(atoms.pbc, atoms.cell.array)]
+        atoms.set_cell(cell)
+    # Energies and forces of the source are left out: in general they do not describe the edited structure
+    for labels in (atoms.info, atoms.arrays):
+        for key in [k for k in labels if label_kind(k)]:
+            del labels[key]
     atoms.arrays["atmos_uid"] = np.array(ase_atom_uids(atoms), dtype=np.int64)
     atoms.arrays["atmos_fixed"] = np.array(fixed if fixed is not None else np.zeros((len(atoms), 3)), dtype=bool)
     return atoms
@@ -2121,7 +2195,9 @@ def _script_lines(op: EditOp) -> list[str]:
         vacuum = repr(p["vacuum"]) if p["vacuum"] > 0.0 else "None"
         lines += [
             "atoms.pbc = True",
-            f"atoms = surface(atoms, {tuple(p['hkl'])!r}, {p['layers']}, vacuum={vacuum}, tol={p['tol']!r}, periodic={p['periodic']!r})",
+            f"atoms = cut_surface(atoms, {p['basis']!r}, {p['layers']}, vacuum={vacuum}, tol={p['tol']!r}, periodic={p['periodic']!r})"
+            if p.get("basis")
+            else f"atoms = surface(atoms, {tuple(p['hkl'])!r}, {p['layers']}, vacuum={vacuum}, tol={p['tol']!r}, periodic={p['periodic']!r})",
             f"atoms.arrays[\"atmos_uid\"] = np.arange({first}, {first} + len(atoms), dtype=np.int64)",
             "atoms.arrays[\"atmos_fixed\"][:] = False",
             f"next_uid = max(next_uid, {first} + len(atoms))",
@@ -2213,7 +2289,7 @@ def export_journal_as_ase_script(
         imports.append("import spglib")
     imports.append("from ase.io import read, write")
 
-    kernels: list[Callable[..., Any]] = [ase_atom_uids, fixed_axes_from_atoms, fixed_axes_constraints]
+    kernels: list[Callable[..., Any]] = [ase_atom_uids, fixed_axes_from_atoms, fixed_axes_constraints, complete_open_axes, label_kind]
     for kind in EDIT_KINDS:
         if kind in kinds:
             kernels.extend(k for k in _SCRIPT_KERNELS.get(kind, ()) if k not in kernels)

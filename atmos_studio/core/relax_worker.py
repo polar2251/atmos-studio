@@ -365,7 +365,9 @@ def _frame(structure: Any, np: Any) -> _Frame:
     raw_pbc = structure.get("pbc", [cell is not None] * 3)
     if isinstance(raw_pbc, bool):
         raw_pbc = [raw_pbc] * 3
-    flags = [bool(raw_pbc[k]) if isinstance(raw_pbc, (list, tuple)) and k < len(raw_pbc) else cell is not None for k in range(3)]
+    flags = [bool(raw_pbc[k]) if isinstance(raw_pbc, (list, tuple, np.ndarray)) and k < len(raw_pbc) else cell is not None for k in range(3)]
+    if cell is None and any(flags) and structure.get("cell") is not None and np.any(np.asarray(structure["cell"], dtype=float)):
+        raise _invalid("structure.cell: periodic axes need three independent lattice vectors (add a vacuum vector)")
     pbc = (flags[0], flags[1], flags[2]) if cell is not None else (False, False, False)
     raw_uids = structure.get("uids")
     uids = list(range(n))
