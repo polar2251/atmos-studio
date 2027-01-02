@@ -79,7 +79,7 @@ Paths resolve in order: CLI flag -> env (`ATMOS_REVIEW_BANK`, `ATMOS_REVIEW_DROP
   ```text
   python "<skill>/scripts/review_bank.py" export-bundle -o atmos-review-bundle.zip --default-dropbox "~/OneDrive/atmos-reviews"
   ```
-  *(Or via ATMOS CLI: `atmos install-skill --export-bundle atmos-review-bundle.zip`.)* Colleagues unzip and run `powershell -ExecutionPolicy Bypass -File install.ps1 -Reviewer "<handle>" -Dropbox "<shared-folder>"` on Windows, or `bash install.sh --reviewer "<handle>" --dropbox "<shared-folder>"` / `python3 install.py ...` on macOS/Linux (works without upgrading ATMOS).
+  *(Or via ATMOS CLI: `atmos install-skill --export-bundle atmos-review-bundle.zip`.)* Colleagues unzip and run `powershell -ExecutionPolicy Bypass -File install.ps1 -Reviewer "<handle>" -Dropbox "<shared-folder>"` on Windows, or `bash install.sh --reviewer "<handle>" --dropbox "<shared-folder>"` / `python3 install.py ...` on macOS/Linux (works without upgrading ATMOS). If unpacked directly inside `<shared-folder>/bundle/` next to `reviews/.atmos-review-dropbox` (auto-created by `config --dropbox`), `--dropbox` is auto-detected across OSes and mount paths.
 - **Sharing without a drop-box**: set `--reviewer <handle>` (otherwise anonymized export uses `anonymous` and redacts the OS login), then run `python "<skill>/scripts/review_bank.py" export --anonymize --out review_export.md` and send the file.
 
 ---
