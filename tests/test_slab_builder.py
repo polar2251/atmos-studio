@@ -105,6 +105,10 @@ class TestSlabBuilder(unittest.TestCase):
         self.assertEqual(p_cu.n_atoms, 12)
         self.assertEqual(set(cu211["symbols"]), {"Cu"})
 
+        z = np.unique(np.round(np.asarray(cu211["positions"])[:, 2], 4))
+        np.testing.assert_allclose(np.diff(z), ELEMENT_BULK_SPECS["Cu"].a / math.sqrt(24.0), atol=1e-3)
+        self.assertAlmostEqual(p_cu.gamma_deg, 90.0, delta=1e-4)
+
         # BCC Fe(110) standard and orthogonal (odd ny rounds to even, 90° cell)
         fe110, p_fe = build_element_slab("Fe", hkl=(1, 1, 0), nx=3, ny=3, layers=4)
         self.assertEqual(p_fe.n_atoms, 36)
@@ -124,6 +128,90 @@ class TestSlabBuilder(unittest.TestCase):
         self.assertGreater(p_si.n_atoms, 0)
         self.assertEqual(set(si["symbols"]), {"Si"})
 
+    def test_general_facets_have_the_plane_spacing_and_coordination_of_the_bulk(self) -> None:
+        from ase import Atoms
+        from ase.neighborlist import neighbor_list
+
+        # (element, lattice, hkl, d(hkl) multiple of one layer, nearest-neighbour cutoff / a, bulk CN)
+        cases = [
+            ("Cu", (2, 1, 1), 0.5, 0.8, 12),
+            ("Cu", (3, 1, 1), 1.0, 0.8, 12),
+            ("Cu", (1, 1, -1), 1.0, 0.8, 12),
+            ("Cu", (3, 2, 1), 0.5, 0.8, 12),
+            ("Fe", (2, 1, 0), 0.5, 0.95, 8),
+            ("Fe", (2, 1, 1), 1.0, 0.95, 8),
+            ("Si", (1, 1, 0), 0.5, 0.55, 4),
+        ]
+        for el, hkl, factor, cut, cn_bulk in cases:
+            with self.subTest(el=el, hkl=hkl):
+                a = ELEMENT_BULK_SPECS[el].a
+                layers = 24
+                slab, prev = build_element_slab(el, hkl=hkl, nx=1, ny=1, layers=layers, vacuum=12.0)
+                d_hkl = a / math.sqrt(sum(v * v for v in hkl))
+                self.assertAlmostEqual(prev.thickness / (layers - 1), factor * d_hkl, places=6)
+                atoms = Atoms(slab["symbols"], slab["positions"], cell=slab["cell"], pbc=(True, True, False))
+                cn = np.bincount(neighbor_list("i", atoms, cut * a), minlength=len(atoms))
+                self.assertEqual(int(cn.max()), cn_bulk)
+                self.assertTrue(59.9 <= prev.gamma_deg <= 120.1 or el == "Fe")
+
+    def test_hcp_prism_facet_and_fixed_layers_follow_the_layer_count(self) -> None:
+        slab, prev = build_element_slab("Ti", hkl=(1, 0, 0), layers=4, vacuum=12.0, fix_bottom_layers=1)
+        self.assertEqual((prev.nx, prev.ny), (3, 4))
+        self.assertEqual(prev.n_fixed, prev.n_atoms // 4)
+        # Cu(321) planes are 0.48 Å apart: closer than the 0.5 Å layer tolerance
+        slab, prev = build_element_slab("Cu", hkl=(3, 2, 1), nx=1, ny=1, layers=6, fix_bottom_layers=2)
+        self.assertEqual(prev.n_fixed, 2)
+        fixed = [row[0] for row in slab["fixed_axes"]]
+        z = np.asarray(slab["positions"])[:, 2]
+        self.assertLess(z[fixed].max(), z[np.logical_not(fixed)].min())
+
+    def test_left_handed_cell_gives_the_same_crystal_not_its_mirror_image(self) -> None:
+        from ase import Atoms
+        from ase.neighborlist import neighbor_list
+        from ase.spacegroup import crystal
+
+        from atmos_studio.core.edit_journal import apply_edit_op, replay_edit_journal
+
+        def helicity(s) -> float:
+            """Signed Si-O-Si-O helicity per atom; changes sign for the mirror image."""
+            atoms = Atoms(s["symbols"], s["positions"], cell=s["cell"], pbc=s["pbc"])
+            bonds: dict[int, list] = {}
+            for i, j, d in zip(*neighbor_list("ijD", atoms, 1.8)):
+                bonds.setdefault(int(i), []).append((int(j), d))
+            total = 0.0
+            for i in (i for i, el in enumerate(s["symbols"]) if el == "Si"):
+                for o, d1 in bonds[i]:
+                    for si, d2 in bonds[o]:
+                        for _, d3 in bonds[si]:
+                            total += float(np.dot(np.cross(d1, d2), d3)) ** 3
+            return total / len(atoms)
+
+        quartz = crystal(
+            ["Si", "O"],
+            [(0.4697, 0, 0), (0.4135, 0.2669, 0.1191)],
+            spacegroup=154,
+            cellpar=[4.916, 4.916, 5.405, 90, 90, 120],
+        )
+        right = {
+            "symbols": quartz.get_chemical_symbols(),
+            "positions": quartz.positions.tolist(),
+            "cell": quartz.cell.array.tolist(),
+            "pbc": [True, True, True],
+            "has_cell": True,
+        }
+        left = {**right, "cell": quartz.cell.array[[1, 0, 2]].tolist()}
+        bulk_sign = np.sign(helicity(right))
+        cleave = {"id": "e1", "kind": "cleave_surface", "params": {"hkl": [0, 0, 1], "layers": 4, "vacuum": 6.0}}
+        for name, source in (("right", right), ("left", left)):
+            with self.subTest(cell=name):
+                slab, _ = cleave_custom_bulk_slab(source, hkl=(0, 0, 1), layers=4)
+                self.assertEqual(np.sign(helicity(slab)), bulk_sign)
+                result = apply_edit_op(source, cleave)
+                self.assertEqual(np.sign(helicity(result.structure)), bulk_sign)
+                self.assertEqual("basis" in result.op.params, name == "left")
+                replayed = replay_edit_journal(source, [result.op])[0]
+                np.testing.assert_allclose(replayed["positions"], result.structure["positions"], atol=1e-12)
+
     def test_rutile_tio2_bulk_facet_ranking_and_symmetric_termination(self) -> None:
         tio2 = _rutile_tio2_bulk()
         ana = analyze_bulk_facets(tio2, max_index=1, min_size=10.0)
@@ -141,7 +229,7 @@ class TestSlabBuilder(unittest.TestCase):
         self.assertTrue(top.terminations[0].is_symmetric)
         self.assertEqual(top.terminations[0].top_species, ("O",))
 
-        # Cleave TiO2(110) with T0 + auto min_size=10 Å + fix bottom 2 sublayers
+        # Cleave TiO2(110) with T0 + auto min_size=10 Å + fix the bottom 2 of 3 layers
         slab, prev = cleave_custom_bulk_slab(
             tio2,
             hkl=(1, 1, 0),
@@ -158,7 +246,7 @@ class TestSlabBuilder(unittest.TestCase):
         n_ti = slab["symbols"].count("Ti")
         n_o = slab["symbols"].count("O")
         self.assertEqual(n_o, 2 * n_ti)
-        self.assertGreater(prev.n_fixed, 0)
+        self.assertEqual(prev.n_fixed, 2 * prev.n_atoms // 3)
 
         # True a3 stacking: minimum interatomic distance >= 0.85 * bulk Ti-O (~1.948 Å), no 1.27 Å clash!
         from ase.geometry import get_distances

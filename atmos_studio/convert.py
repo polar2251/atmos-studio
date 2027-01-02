@@ -116,6 +116,14 @@ from atmos_studio.core.isosurface import (
     load_volumetric_grid,
     tile_isosurface_meshes,
 )
+from atmos_studio.core.energy_labels import (
+    DETACHED_KEY,
+    detach_labels,
+    drop_labels,
+    repeats_periodic_axes_only,
+    scale_total_energy,
+)
+from atmos_studio.core.pbc import complete_open_axes
 from atmos_studio.core.vectors import coerce_vector_array_f64
 
 _KNOWN_3VECTOR_KEYS: tuple[str, ...] = ("forces", "momenta", "displacement")
@@ -826,6 +834,10 @@ def slice_neutral_dict(
                 keep_indices = []
     old_to_new = {old_i: new_i for new_i, old_i in enumerate(keep_indices)}
 
+    n_real = n if gs_old is None else gs_old
+    if sum(1 for i in keep_indices if i < n_real) < n_real:
+        detach_labels(out)
+
     base_uids = structure_uids(out)
     base_shifts = structure_image_shifts(out)
     base_scalars = _structure_scalars(out, n)
@@ -1395,6 +1407,17 @@ def atoms_to_neutral_dict(
 
     work = atoms.copy()
     work.set_constraint()  # constraints travel as ``fixed_axes``; replication and wrapping never see them
+    full_cell = complete_open_axes(work.cell.array, work.pbc, work.positions)
+    if full_cell is not None:
+        work.set_cell(full_cell)
+        missing = [ax for ax in range(3) if not np.any(atoms.cell.array[ax])]
+        work.pbc = [bool(p) and ax not in missing for ax, p in enumerate(work.pbc)]
+        warnings.warn(
+            f"No {'/'.join('abc'[ax] for ax in missing)} lattice vector in the input: added an empty, non-periodic one "
+            "so that the periodic axes are kept",
+            UserWarning,
+            stacklevel=2,
+        )
     has_cell = bool(work.cell.rank == 3)
     pbc_flags = [bool(p) for p in work.pbc]
     raw_orig = atoms.info.get("_atmos_origin")
@@ -1489,6 +1512,8 @@ def atoms_to_neutral_dict(
                 payload["magmoms"] = [list(r) for r in aligned_vectors["magmoms"]]
     if energy_ev is not None:
         payload["energy_ev"] = energy_ev
+    if int_rep is not None and not use_fractional_post:
+        _label_replicas(payload, int_rep, pbc_flags)
     if use_fractional_post:
         payload = transform_neutral_dict(
             payload,
@@ -1502,6 +1527,17 @@ def atoms_to_neutral_dict(
     if crop_z is not None:
         payload = slice_neutral_dict(payload, crop_z=crop_z)
     return payload
+
+
+def _label_replicas(payload: dict[str, Any], repeat: Sequence[int], pbc: Sequence[bool]) -> None:
+    """Give a replicated structure the energy of its copies, or none when a non-periodic axis was repeated."""
+    factor = int(repeat[0]) * int(repeat[1]) * int(repeat[2])
+    if factor == 1:
+        return
+    if repeats_periodic_axes_only(np.diag([int(r) for r in repeat]), pbc):
+        scale_total_energy(payload, factor)
+    else:
+        detach_labels(payload)
 
 
 def transform_neutral_dict(
@@ -1608,6 +1644,7 @@ def transform_neutral_dict(
             pos_arr = np.vstack(rep_pos_blocks) if rep_pos_blocks else pos_arr
             cell_mat = np.array([cell_mat[0] * rx, cell_mat[1] * ry, cell_mat[2] * rz], dtype=float)
             rep_factor = rx * ry * rz
+            _label_replicas(out, (rx, ry, rz), pbc_flags)
             if len(set(uids_out)) < len(uids_out):
                 # Already-replicated input: rebase identity relative to incoming cell to avoid shift collisions
                 uids_out = list(range(n_orig))
@@ -1678,6 +1715,7 @@ def transform_neutral_dict(
                 out["volumetric"] = vol_m
         else:
             # VESTA-style fractional / shifted periodic boundary replication
+            detach_labels(out)
             orig_cell_mat = cell_mat.copy()
             eps = 1e-6
             if len(pos_arr) > 0:
@@ -2094,13 +2132,17 @@ _ASE_RESERVED_ARRAYS: frozenset[str] = frozenset({
 def neutral_dict_to_atoms(structure: dict[str, Any]):
     """Build ``ase.Atoms`` from a neutral structure dict (ghost overlay atoms are dropped).
 
-    Carries ``forces`` / ``energy_ev`` as a single-point calculator, ``magmoms`` as initial
+    Carries ``forces`` / ``energy_ev`` as a single-point calculator (unless the structure is only part
+    of the computed one, see ``core.energy_labels.DETACHED_KEY``), ``magmoms`` as initial
     magnetic moments (scalar when collinear along z, else 3-vectors) and ``fixed_axes`` as
     ``FixAtoms`` / ``FixScaled`` constraints (see :func:`fixed_axes_constraints`).
     """
     from ase import Atoms
     from ase.calculators.singlepoint import SinglePointCalculator
 
+    if structure.get(DETACHED_KEY):
+        structure = dict(structure)
+        drop_labels(structure)
     symbols = [str(s) for s in structure.get("symbols", [])]
     n = len(symbols)
     gs_raw = structure.get("ghost_start_index")
@@ -2117,6 +2159,12 @@ def neutral_dict_to_atoms(structure: dict[str, Any]):
         atoms = Atoms(symbols=symbols[:n], positions=pos, cell=cell, pbc=pbc)
     else:
         atoms = Atoms(symbols=symbols[:n], positions=pos)
+        open_pbc = structure.get("pbc")
+        if isinstance(open_pbc, (list, tuple, np.ndarray)) and len(open_pbc) == 3:
+            full_cell = complete_open_axes(cell, open_pbc, pos)
+            if full_cell is not None:
+                atoms.set_cell(full_cell)
+                atoms.pbc = [bool(p) and bool(np.any(cell[ax])) for ax, p in enumerate(open_pbc)]
 
     raw_orig = structure.get("origin")
     if isinstance(raw_orig, (list, tuple, np.ndarray)) and len(raw_orig) == 3:
@@ -2277,6 +2325,8 @@ def export_structure_file(
             raise ValueError("No structure to export: provide a source file or a loaded structure dict")
         if scope_key == "source_frame" and src is not None:
             notes.append("Source file not re-readable; exported the loaded structure instead")
+        if structure.get(DETACHED_KEY):
+            notes.append("Energy and forces left out: they belong to the full structure, not to the displayed part")
         atoms = neutral_dict_to_atoms(structure)
 
     n_atoms = len(atoms)

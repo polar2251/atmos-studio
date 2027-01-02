@@ -25,8 +25,9 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from atmos_studio.core.edit_journal import bottom_layer_uids, compact_formula
+from atmos_studio.core.edit_journal import compact_formula
 from atmos_studio.core.edit_tools import structure_cell
+from atmos_studio.core.surface_cut import cut_surface, surface_basis
 
 MAX_BULK_ANALYSIS_ATOMS = 2000
 MAX_SLAB_ATOMS = 20000
@@ -197,6 +198,34 @@ def _normalize_hkl(hkl: Sequence[int]) -> tuple[int, int, int]:
     return (h // g, k // g, l // g)
 
 
+def _surface(bulk_atoms: Any, hkl: Sequence[int], layers: int, *, periodic: bool) -> Any:
+    """Slab without vacuum whose top is the (h k l) side of the crystal (see ``core.surface_cut``)."""
+    basis, _changed = surface_basis(bulk_atoms.cell.array, hkl)
+    return cut_surface(bulk_atoms, basis, layers, periodic=periodic)
+
+
+def _primitive_hkl(primitive_cell: np.ndarray, a: float, hkl: Sequence[int]) -> tuple[int, int, int]:
+    """Indices, in the basis of ``primitive_cell``, of the plane ``hkl`` of a cubic cell with edge ``a``."""
+    rows = np.rint(2.0 * np.asarray(primitive_cell, dtype=np.float64) / a).astype(np.int64)
+    return _normalize_hkl((rows @ np.asarray(hkl, dtype=np.int64)).tolist())
+
+
+def _compact_surface_cell(slab: Any) -> Any:
+    """``slab`` on the shortest two in-plane lattice vectors, ``a`` along x; the surface itself is unchanged."""
+    a, b = np.array(slab.cell.array[0]), np.array(slab.cell.array[1])
+    for _ in range(64):
+        if float(a @ a) > float(b @ b) * (1.0 + 1e-9):
+            a, b = b, -a  # keeps a x b
+        step = round(float(a @ b) / float(a @ a) - 1e-9)
+        if step == 0:
+            break
+        b = b - step * a
+    out = slab.copy()
+    out.set_cell([a, b, slab.cell.array[2]])
+    out.rotate(-math.degrees(math.atan2(float(a[1]), float(a[0]))), "z", rotate_cell=True)
+    return out
+
+
 def _surface_metrics(cell: np.ndarray) -> tuple[float, float, float, float]:
     """Return ``(a_len, b_len, gamma_deg, area)`` for the ab surface plane of ``cell[3, 3]``."""
     a_v = np.asarray(cell[0], dtype=np.float64)
@@ -256,8 +285,11 @@ def _apply_slab_vacuum_and_fix(
     vacuum: float,
     center: bool,
     fix_bottom_layers: int,
+    n_layers: int,
 ) -> tuple[dict[str, Any], float, float, int]:
     """Standardize slab c-axis vacuum, optional centering, and bottom-layer Selective Dynamics.
+
+    The slab consists of ``n_layers`` equal repeat units; ``fix_bottom_layers`` counts the same units.
 
     Returns ``(neutral_dict, thickness_angstrom, actual_vacuum_angstrom, n_fixed_atoms)``.
     """
@@ -303,7 +335,8 @@ def _apply_slab_vacuum_and_fix(
     n_fixed = 0
     k_fix = max(0, int(fix_bottom_layers))
     if k_fix > 0 and n > 0:
-        fixed_idx = set(bottom_layer_uids(out, k_fix))
+        n_bottom = (n // int(n_layers)) * min(k_fix, int(n_layers))
+        fixed_idx = {int(i) for i in np.argsort(np.round(pos[:, 2], 6), kind="stable")[:n_bottom]}
         n_fixed = len(fixed_idx)
         if n_fixed > 0:
             out["fixed_axes"] = [[i in fixed_idx, i in fixed_idx, i in fixed_idx] for i in range(n)]
@@ -380,7 +413,6 @@ def build_element_slab(
         fcc111,
         hcp0001,
         hcp10m10,
-        surface,
     )
 
     sym = str(element or "").strip()
@@ -404,6 +436,7 @@ def build_element_slab(
 
     # Build a 1x1 unit slab first so we can auto-compute (nx, ny) if min_size is requested
     use_ortho = bool(orthogonal) and ((spec.crystal, hkl_t) in ORTHOGONAL_FACETS)
+    even_ny = use_ortho or (spec.crystal == "hcp" and hkl_t == (1, 0, 0))  # ASE builds these with two rows per cell
 
     def _make_slab(sx: int, sy: int, n_lay: int):
         cry = spec.crystal
@@ -425,24 +458,27 @@ def build_element_slab(
             sy_eff = sy + (sy % 2) if use_ortho else sy
             return hcp0001(sym, size=(sx, sy_eff, n_lay), a=a_val, c=c_val, orthogonal=use_ortho, periodic=True), sx, sy_eff
         if cry == "hcp" and hkl_t == (1, 0, 0):
-            return hcp10m10(sym, size=(sx, sy, n_lay), a=a_val, c=c_val, periodic=True), sx, sy
+            sy_eff = sy + (sy % 2)
+            return hcp10m10(sym, size=(sx, sy_eff, n_lay), a=a_val, c=c_val, periodic=True), sx, sy_eff
         if cry == "diamond" and hkl_t == (1, 0, 0):
             return diamond100(sym, size=(sx, sy, n_lay), a=a_val, periodic=True), sx, sy
         if cry == "diamond" and hkl_t == (1, 1, 1):
             return diamond111(sym, size=(sx, sy, n_lay), a=a_val, periodic=True), sx, sy
 
-        # General arbitrary (h, k, l) fallback via primitive bulk + non-periodic surface() for true a3 stacking
+        # Any other (h, k, l): primitive bulk, so that one layer is one atomic plane (one primitive repeat for hcp
+        # and diamond), and non-periodic surface() for true a3 stacking
         if cry == "hcp":
-            b_atoms = bulk(sym, "hcp", a=a_val, c=c_val)
+            b_atoms, hkl_b = bulk(sym, "hcp", a=a_val, c=c_val), hkl_t
         else:
             b_atoms = bulk(sym, cry, a=a_val, cubic=False)
-        u_slab = surface(b_atoms, hkl_t, layers=n_lay, vacuum=None, periodic=False)
+            hkl_b = _primitive_hkl(b_atoms.cell.array, a_val, hkl_t)
+        u_slab = _compact_surface_cell(_surface(b_atoms, hkl_b, n_lay, periodic=False))
         if sx > 1 or sy > 1:
             u_slab = u_slab.repeat((sx, sy, 1))
         return u_slab, sx, sy
 
-    # Probe 1x1 (or 1x2 for orthogonal fcc111/hcp0001/bcc110) to determine auto (nx, ny) when requested
-    probe_sy = 2 if use_ortho else 1
+    # Probe 1x1 (or 1x2 for orthogonal fcc111/hcp0001/bcc110 and hcp10m10) to determine auto (nx, ny) when requested
+    probe_sy = 2 if even_ny else 1
     probe_atoms, _px, _py = _make_slab(1, probe_sy, 1)
     probe_cell = np.asarray(probe_atoms.cell.array, dtype=np.float64)
     if probe_sy == 2:
@@ -457,7 +493,7 @@ def build_element_slab(
         eff_nx = max(1, int(nx if nx is not None else 3))
         eff_ny = max(1, int(ny if ny is not None else 3))
 
-    eff_ny_check = eff_ny + (eff_ny % 2) if use_ortho else eff_ny
+    eff_ny_check = eff_ny + (eff_ny % 2) if even_ny else eff_ny
     est_atoms = int(math.ceil(len(probe_atoms) / float(probe_sy))) * eff_nx * eff_ny_check * layers_i
     if est_atoms > MAX_SLAB_ATOMS:
         raise ValueError(f"Requested slab (~{est_atoms} atoms) exceeds the {MAX_SLAB_ATOMS}-atom safety limit.")
@@ -468,6 +504,7 @@ def build_element_slab(
         vacuum=vac_f,
         center=center,
         fix_bottom_layers=fix_bottom_layers,
+        n_layers=layers_i,
     )
     cell_out = np.asarray(neutral["cell"], dtype=np.float64)
     a_len, b_len, gamma, _area = _surface_metrics(cell_out)
@@ -534,15 +571,13 @@ def _slice_stacked_slab(
     true bulk stacking vector ``a3`` (preserving in-plane lateral offsets), then extracts the
     Cartesian window ``[z_ref + shift*d, z_ref + (shift + layers)*d)``.
     """
-    from ase.build import surface
-
-    u1_p = surface(bulk_atoms, hkl_t, layers=1, vacuum=None, periodic=True)
+    u1_p = _surface(bulk_atoms, hkl_t, 1, periodic=True)
     u_cell = np.asarray(u1_p.cell.array, dtype=np.float64)
     d_layer = float(np.linalg.norm(u_cell[2]))
     if d_layer <= 1e-6:
         raise ValueError(f"Degenerate layer spacing for {hkl_t}")
 
-    u_stack = surface(bulk_atoms, hkl_t, layers=layers + 2, vacuum=None, periodic=False)
+    u_stack = _surface(bulk_atoms, hkl_t, layers + 2, periodic=False)
     z = np.asarray(u_stack.positions[:, 2], dtype=np.float64)
     z_ref = float(z.min())
     z0 = z_ref + (float(shift_frac) % 1.0) * d_layer
@@ -565,19 +600,17 @@ def analyze_surface_terminations(
     Slices strictly at midpoints between distinct atomic z-planes inside a stacked multi-layer
     surface cell, deduplicates equivalent cuts, and sorts symmetric terminations first.
     """
-    from ase.build import surface
-
     hkl_t = _normalize_hkl(hkl)
     bulk_atoms = _structure_to_ase_bulk(structure)
     if len(bulk_atoms) > MAX_BULK_ANALYSIS_ATOMS:
         raise ValueError(f"Bulk crystal has {len(bulk_atoms)} atoms (limit {MAX_BULK_ANALYSIS_ATOMS} for facet analysis).")
 
-    u1_p = surface(bulk_atoms, hkl_t, layers=1, vacuum=None, periodic=True)
+    u1_p = _surface(bulk_atoms, hkl_t, 1, periodic=True)
     c_len = float(np.linalg.norm(np.asarray(u1_p.cell.array, dtype=np.float64)[2]))
     if len(u1_p) == 0 or c_len <= 1e-6:
         return []
 
-    u_stack = surface(bulk_atoms, hkl_t, layers=4, vacuum=None, periodic=False)
+    u_stack = _surface(bulk_atoms, hkl_t, 4, periodic=False)
     z_all = np.asarray(u_stack.positions[:, 2], dtype=np.float64)
     syms_all = list(u_stack.get_chemical_symbols())
     z_ref = float(z_all.min())
@@ -693,7 +726,6 @@ def analyze_bulk_facets(
     symprec: float = 1e-2,
 ) -> BulkAnalysisResult:
     """Analyze symmetry and enumerate symmetry-distinct low-index cleavage facets ranked by BFDH ``d_eff``."""
-    from ase.build import surface
     from atmos_studio.core.crystallography import _ds_get, _spglib_dataset
 
     bulk_atoms = _structure_to_ase_bulk(structure)
@@ -780,7 +812,7 @@ def analyze_bulk_facets(
     facets: list[FacetCandidate] = []
     for d_eff, _d_geom, hkl_v in scored[: max(1, int(max_facets))]:
         try:
-            u1 = surface(bulk_atoms, hkl_v, layers=1, vacuum=None, periodic=True)
+            u1 = _surface(bulk_atoms, hkl_v, 1, periodic=True)
         except (ValueError, RuntimeError):
             continue
         u_cell = np.asarray(u1.cell.array, dtype=np.float64)
@@ -829,8 +861,6 @@ def cleave_custom_bulk_slab(
     center: bool = True,
 ) -> tuple[dict[str, Any], SlabPreview]:
     """Cleave a custom bulk crystal (oxide, perovskite, alloy, etc.) with chosen termination & size."""
-    from ase.build import surface
-
     hkl_t = _normalize_hkl(hkl)
     layers_i = int(layers)
     if layers_i < 1 or layers_i > 30:
@@ -842,7 +872,7 @@ def cleave_custom_bulk_slab(
     bulk_atoms = _structure_to_ase_bulk(structure)
     if len(bulk_atoms) > MAX_BULK_ANALYSIS_ATOMS:
         raise ValueError(f"Bulk crystal has {len(bulk_atoms)} atoms (limit {MAX_BULK_ANALYSIS_ATOMS} for cleaving).")
-    u1 = surface(bulk_atoms, hkl_t, layers=1, vacuum=None, periodic=True)
+    u1 = _surface(bulk_atoms, hkl_t, 1, periodic=True)
     u_cell = np.asarray(u1.cell.array, dtype=np.float64)
 
     terms = analyze_surface_terminations(structure, hkl_t)
@@ -878,6 +908,7 @@ def cleave_custom_bulk_slab(
         vacuum=vac_f,
         center=center,
         fix_bottom_layers=fix_bottom_layers,
+        n_layers=layers_i,
     )
     cell_out = np.asarray(neutral["cell"], dtype=np.float64)
     a_len, b_len, gamma, _area = _surface_metrics(cell_out)

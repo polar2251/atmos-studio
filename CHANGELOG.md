@@ -25,6 +25,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `compose` chooses the crop per panel instead of reusing the first panel's.
 
 ### Fixed
+- **Energy and forces no longer outlive an edit**: changing atoms, positions or the cell removes them, so exported `.extxyz` files cannot carry labels of the unedited structure. `make_supercell`, `--replicate` and GUI supercells multiply the energy by the number of copies; structures cut by a slice, a crop or a fractional boundary are exported without energy and forces, with a note.
+- **Element slabs of general facets**: `build_slab` cut the wrong plane for facets without a dedicated ASE builder, such as Cu(211), Al(311), Fe(210) and Si(110). They now have the right plane, on the most compact surface cell. Rebuild slabs of these facets made with earlier versions.
+- hcp (10-10) slabs no longer fail; `ny` is rounded up to an even number.
+- `cleave_surface` reduces indices such as (222) to (111) instead of leaving out atoms, and says that its vacuum is added on each side.
+- **Surfaces of polar and chiral crystals**: `cleave_surface` and custom-crystal slabs put the (h k l) side on top, also for negative indices such as (00-1), and no longer mirror the crystal for some indices or for left-handed cells. Saved projects keep the surfaces they were made with.
+- "Fix bottom N layers" starts at the real bottom of a slab that crosses the cell face, and no longer treats closely spaced planes as one layer. `fix_bottom_layers` of `build_slab` counts the same layers as `layers`.
+- Slabs without a third lattice vector (ASE `fcc111` without vacuum) keep their in-plane periodicity: an empty, non-periodic vector is added with a warning. Relaxation rejects such a cell when it is passed directly.
 - The fast renderer no longer draws half a two-color bond next to a hidden atom; Cycles already left these out.
 - `recommended_render_cmd` keeps every non-default input option (`--type-map`, `--lammps-style`, `--format`, `--replicate`, `--boundary`, `--index`, `--no-wrap`, `--unwrap`, `--dimers`, `--style`, `--crop-z`) and quotes them for the current shell.
 - A LAMMPS type map no longer renumbers elements in files that already contain real elements (e.g. `8:H` turned oxygen into hydrogen in `.extxyz`), including dumps with an `element` column. It is ignored with a warning.

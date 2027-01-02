@@ -9,6 +9,31 @@ from typing import Any, Sequence
 import numpy as np
 
 
+def complete_open_axes(cell, pbc, positions):
+    """``cell`` with its zero vectors replaced by empty perpendicular ones, or ``None`` if nothing is to be done.
+
+    Applies to cells such as ASE ``fcc111`` without vacuum: periodic in-plane, no third vector. Each new
+    vector leaves at least 15 Å beyond the atoms' extent along it; its axis has to be treated as non-periodic.
+    """
+    import math
+
+    from ase.cell import Cell
+
+    given = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+    missing = [ax for ax in range(3) if not np.any(np.abs(given[ax]) > 1e-12)]
+    if not 0 < len(missing) < 3 or not any(bool(pbc[ax]) for ax in range(3) if ax not in missing):
+        return None
+    if np.linalg.matrix_rank(given) != 3 - len(missing):
+        return None
+    full = np.array(Cell(given).complete().array, dtype=np.float64)
+    pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
+    for ax in missing:
+        along = pos @ full[ax] if len(pos) else np.zeros(1)
+        # Whole steps of 10 Å, so that the frames of a trajectory share one cell
+        full[ax] *= 10.0 * math.ceil((float(np.ptp(along)) + 15.0) / 10.0)
+    return full
+
+
 def reduce_basis(vecs: np.ndarray) -> np.ndarray:
     """Pairwise Lagrange-Gauss size reduction of 1–3 lattice vectors for sheared-cell PBC."""
     b = np.array(vecs, dtype=float, copy=True)

@@ -256,7 +256,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "Each op in 'ops' is {'kind': <name>, 'params': {...}} supporting genesis (build_slab, build_molecule, pack), "
             "L1 edits (add_atom, delete_atoms, substitute_element, translate_atoms, rotate_atoms, set_fixed_atoms, "
             "add_vacuum, make_supercell, cleave_surface, transform_cell), builders (adsorb_fragment, place_fragment, "
-            "graft_fragment, set_distance, set_angle, set_dihedral, declash, cap_hydrogens), and relax."
+            "graft_fragment, set_distance, set_angle, set_dihedral, declash, cap_hydrogens), and relax. "
+            "build_slab: vacuum is the whole gap, fix_bottom_layers counts in units of layers. "
+            "cleave_surface: vacuum is added on each side."
         ),
         "inputSchema": {
             "type": "object",
@@ -1140,6 +1142,7 @@ def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
         replay_edit_journal_with_diagnostics,
     )
     from atmos_studio.core.edit_proposal import propose_edits
+    from atmos_studio.core.energy_labels import has_labels
     from atmos_studio.core.packer import pack_into_structure, pack_new_box
     from atmos_studio.core.project import (
         evaluate_project,
@@ -1266,6 +1269,7 @@ def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
     applied_kinds: list[str] = []
     new_journal_ops: list[dict[str, Any]] = []
     notes_out: list[str] = []
+    had_labels = cur is not None and has_labels(cur)
 
     for k, raw_op in enumerate(ops_raw):
         ctrl = read_bridge_control()
@@ -1366,6 +1370,8 @@ def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
             applied_kinds.extend(op.kind for op in rekeyed)
 
     assert cur is not None
+    if had_labels and not has_labels(cur):
+        notes_out.append("Source energy/forces removed: they do not describe the edited structure")
     diag = diagnose_structure(cur)
     if strict and diag.get("status") == "error":
         raise ValueError(f"Strict edit validation failed: {diag.get('issues')}")
