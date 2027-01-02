@@ -258,6 +258,49 @@ def _verify_packmol_clearance(
             )
 
 
+def _parse_axis_range(
+    raw: Any,
+    name: str,
+    *,
+    lo_bound: float | None = None,
+    hi_bound: float | None = None,
+    min_span: float = 1.5,
+) -> tuple[float, float] | None:
+    """Validate an optional ``(lo, hi)`` Cartesian subregion interval in Å (relative to cell origin)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, (tuple, list, np.ndarray)) or len(raw) != 2:
+        raise ValueError(f"{name} must be a 2-tuple (lo, hi) in Å, got {raw!r}")
+    a, b = raw[0], raw[1]
+    if isinstance(a, bool) or isinstance(b, bool):
+        raise ValueError(f"{name} bounds must be numbers, got {raw!r}")
+    lo, hi = float(a), float(b)
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        raise ValueError(f"{name} bounds must be finite numbers, got {raw!r}")
+    if hi - lo < float(min_span):
+        raise ValueError(f"{name} span ({hi - lo:.2f} Å) must be at least {min_span:.2f} Å (got [{lo:.2f}, {hi:.2f}])")
+    if lo_bound is not None and lo < float(lo_bound) - 1e-6:
+        raise ValueError(f"{name} lower bound {lo:.2f} Å lies below cell span [{lo_bound:.2f}, {hi_bound:.2f}] Å")
+    if hi_bound is not None and hi > float(hi_bound) + 1e-6:
+        raise ValueError(f"{name} upper bound {hi:.2f} Å exceeds cell span [{lo_bound:.2f}, {hi_bound:.2f}] Å")
+    if lo_bound is not None:
+        lo = max(lo, float(lo_bound))
+    if hi_bound is not None:
+        hi = min(hi, float(hi_bound))
+    return (lo, hi)
+
+
+def _cell_xy_bounds(cell: np.ndarray) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Cartesian x and y extent spanned by the ``(a, b)`` surface parallelogram relative to origin."""
+    a_v = cell[0]
+    b_v = cell[1]
+    corners = np.array([[0.0, 0.0], a_v[:2], b_v[:2], (a_v + b_v)[:2]], dtype=np.float64)
+    return (
+        (float(corners[:, 0].min()), float(corners[:, 0].max())),
+        (float(corners[:, 1].min()), float(corners[:, 1].max())),
+    )
+
+
 def _run_packmol_orthorhombic(
     *,
     exe: str,
@@ -269,15 +312,21 @@ def _run_packmol_orthorhombic(
     z_hi: float,
     tolerance: float,
     seed: int,
+    x_range: tuple[float, float] | None = None,
+    y_range: tuple[float, float] | None = None,
     base_symbols: Sequence[str] = (),
     base_positions: np.ndarray | None = None,
     timeout_s: float = 120.0,
 ) -> tuple[list[str], np.ndarray, list[int]]:
-    """Run external ``packmol`` for an orthorhombic box or slab vacuum."""
+    """Run external ``packmol`` for an orthorhombic box or slab vacuum (optional xy subregion)."""
     lx, ly = float(cell[0, 0]), float(cell[1, 1])
     ox, oy, oz = float(origin[0]), float(origin[1]), float(origin[2])
     pad_xy = 0.5 * tolerance
-    if lx <= 2.0 * pad_xy or ly <= 2.0 * pad_xy or z_hi <= z_lo:
+    x_lo = pad_xy if x_range is None else float(x_range[0])
+    x_hi = lx - pad_xy if x_range is None else float(x_range[1])
+    y_lo = pad_xy if y_range is None else float(y_range[0])
+    y_hi = ly - pad_xy if y_range is None else float(y_range[1])
+    if x_hi <= x_lo or y_hi <= y_lo or z_hi <= z_lo:
         raise ValueError("Packing region is too small for the requested clearance tolerance.")
 
     with tempfile.TemporaryDirectory(prefix="atmos_packmol_") as td:
@@ -309,8 +358,8 @@ def _run_packmol_orthorhombic(
                 f"structure {f_xyz.name}",
                 f"  number {count}",
                 (
-                    f"  inside box {ox + pad_xy:.6f} {oy + pad_xy:.6f} {oz + z_lo:.6f} "
-                    f"{ox + lx - pad_xy:.6f} {oy + ly - pad_xy:.6f} {oz + z_hi:.6f}"
+                    f"  inside box {ox + x_lo:.6f} {oy + y_lo:.6f} {oz + z_lo:.6f} "
+                    f"{ox + x_hi:.6f} {oy + y_hi:.6f} {oz + z_hi:.6f}"
                 ),
                 "end structure",
                 "",
@@ -400,6 +449,8 @@ def _pack_builtin_pbc(
     h_c: float,
     tolerance: float,
     seed: int,
+    x_range: tuple[float, float] | None = None,
+    y_range: tuple[float, float] | None = None,
     base_positions: np.ndarray | None = None,
     slab_wall_clip: bool = False,
     max_attempts_per_mol: int = 1200,
@@ -516,23 +567,40 @@ def _pack_builtin_pbc(
                     w = float(rng.uniform(z_lo / h_c, z_hi / h_c))
                 u = float(rng.random())
                 v = float(rng.random())
-                center = origin + u * a_vec + v * b_vec + w * c_vec
+                c_rel = u * a_vec + v * b_vec + w * c_vec
+                if x_range is not None:
+                    x_c_lo = float(x_range[0]) - float(rot_local[:, 0].min())
+                    x_c_hi = float(x_range[1]) - float(rot_local[:, 0].max())
+                    if x_c_hi < x_c_lo:
+                        continue
+                    c_rel[0] = float(rng.uniform(x_c_lo, x_c_hi))
+                if y_range is not None:
+                    y_c_lo = float(y_range[0]) - float(rot_local[:, 1].min())
+                    y_c_hi = float(y_range[1]) - float(rot_local[:, 1].max())
+                    if y_c_hi < y_c_lo:
+                        continue
+                    c_rel[1] = float(rng.uniform(y_c_lo, y_c_hi))
                 if any(pbc):
-                    # Wrap molecule COM into primary cell along periodic axes while keeping molecules whole
-                    c_rel = center - origin
+                    # Wrap molecule COM into primary cell along unconstrained periodic axes while keeping molecules whole
                     if ortho and orth_L is not None:
+                        constrained = (x_range is not None, y_range is not None, False)
                         for ax in range(3):
-                            if pbc[ax] and float(orth_L[ax]) > 1e-12:
+                            if pbc[ax] and not constrained[ax] and float(orth_L[ax]) > 1e-12:
                                 c_rel[ax] = math.fmod(float(c_rel[ax]), float(orth_L[ax]))
                                 if c_rel[ax] < 0.0:
                                     c_rel[ax] += float(orth_L[ax])
-                    else:
+                    elif x_range is None and y_range is None:
                         f_c = c_rel @ np.linalg.inv(cell)
                         for ax in range(3):
                             if pbc[ax]:
                                 f_c[ax] -= math.floor(float(f_c[ax]))
                         c_rel = f_c @ cell
-                    center = origin + c_rel
+                    elif pbc[2] and abs(float(c_vec[0])) < 1e-6 and abs(float(c_vec[1])) < 1e-6 and h_c > 1e-12:
+                        # Vertical c-axis on triclinic slab: wrap only z for c-wrapped vacuum gaps without shifting xy
+                        c_rel[2] = math.fmod(float(c_rel[2]), h_c)
+                        if c_rel[2] < 0.0:
+                            c_rel[2] += h_c
+                center = origin + c_rel
                 cand = center[None, :] + rot_local
                 if not _has_clash(cand):
                     buf[filled : filled + m] = cand
@@ -598,13 +666,16 @@ def pack_new_box(
     *,
     box_size: tuple[float, float, float] | float = (15.0, 15.0, 15.0),
     density_g_cm3: float | None = None,
+    x_range: tuple[float, float] | None = None,
+    y_range: tuple[float, float] | None = None,
+    z_range: tuple[float, float] | None = None,
     tolerance: float = DEFAULT_TOLERANCE_A,
     seed: int = 42,
     packmol_exe: str | os.PathLike[str] | None = None,
     use_packmol: bool = True,
     cancel_event: threading.Event | None = None,
 ) -> PackResult:
-    """Pack multi-component molecules into a new orthorhombic periodic box."""
+    """Pack multi-component molecules into a new orthorhombic periodic box (optional xyz subregion)."""
     resolved = _resolve_components(components)
     tol = float(tolerance)
     if not math.isfinite(tol) or tol < 0.8 or tol > 10.0:
@@ -629,10 +700,20 @@ def pack_new_box(
     if not all(math.isfinite(v) and v >= 3.0 for v in (lx, ly, lz)):
         raise ValueError(f"Box dimensions must be finite and >= 3.0 Å, got ({lx}, {ly}, {lz})")
 
+    xr = _parse_axis_range(x_range, "x_range", lo_bound=0.0, hi_bound=lx)
+    yr = _parse_axis_range(y_range, "y_range", lo_bound=0.0, hi_bound=ly)
+    zr = _parse_axis_range(z_range, "z_range", lo_bound=0.0, hi_bound=lz)
+
     cell = np.diag([lx, ly, lz]).astype(np.float64)
     origin = np.zeros(3, dtype=np.float64)
     pbc = (True, True, True)
     n_hat = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+
+    pm_z_lo = 0.5 * tol if zr is None else zr[0]
+    pm_z_hi = lz - 0.5 * tol if zr is None else zr[1]
+    bi_z_lo = 0.0 if zr is None else zr[0]
+    bi_z_hi = lz if zr is None else zr[1]
+    wall_clip_z = zr is not None
 
     backend = "builtin"
     fallback_note: str | None = None
@@ -645,8 +726,10 @@ def pack_new_box(
                 origin=origin,
                 pbc=pbc,
                 resolved=resolved,
-                z_lo=0.5 * tol,
-                z_hi=lz - 0.5 * tol,
+                z_lo=pm_z_lo,
+                z_hi=pm_z_hi,
+                x_range=xr,
+                y_range=yr,
                 tolerance=tol,
                 seed=seed,
             )
@@ -658,13 +741,15 @@ def pack_new_box(
                 origin=origin,
                 pbc=pbc,
                 resolved=resolved,
-                z_lo=0.0,
-                z_hi=lz,
+                z_lo=bi_z_lo,
+                z_hi=bi_z_hi,
                 n_hat=n_hat,
                 h_c=lz,
+                x_range=xr,
+                y_range=yr,
                 tolerance=tol,
                 seed=seed,
-                slab_wall_clip=False,
+                slab_wall_clip=wall_clip_z,
                 cancel_event=cancel_event,
                 density_hint=rho_val,
             )
@@ -674,13 +759,15 @@ def pack_new_box(
             origin=origin,
             pbc=pbc,
             resolved=resolved,
-            z_lo=0.0,
-            z_hi=lz,
+            z_lo=bi_z_lo,
+            z_hi=bi_z_hi,
             n_hat=n_hat,
             h_c=lz,
+            x_range=xr,
+            y_range=yr,
             tolerance=tol,
             seed=seed,
-            slab_wall_clip=False,
+            slab_wall_clip=wall_clip_z,
             cancel_event=cancel_event,
             density_hint=rho_val,
         )
@@ -696,9 +783,15 @@ def pack_new_box(
         mol_ids=mol_ids,
         source_label=f"packed_box({spec_desc})",
     )
+    sub_parts = [
+        f"{ax}=[{rng_v[0]:.1f}, {rng_v[1]:.1f}]"
+        for ax, rng_v in (("x", xr), ("y", yr), ("z", zr))
+        if rng_v is not None
+    ]
+    sub_txt = f" ({', '.join(sub_parts)} Å)" if sub_parts else ""
     summary = (
         f"Packed {n_mols} molecule(s) ({len(new_syms)} atoms: {spec_desc}) into "
-        f"{lx:.2f}×{ly:.2f}×{lz:.2f} Å box [{backend}]"
+        f"{lx:.2f}×{ly:.2f}×{lz:.2f} Å box{sub_txt} [{backend}]"
     )
     return PackResult(
         structure=struct,
@@ -718,13 +811,16 @@ def pack_into_structure(
     *,
     z_min: float | None = None,
     z_max: float | None = None,
+    x_range: tuple[float, float] | None = None,
+    y_range: tuple[float, float] | None = None,
+    z_range: tuple[float, float] | None = None,
     tolerance: float = DEFAULT_TOLERANCE_A,
     seed: int = 42,
     packmol_exe: str | os.PathLike[str] | None = None,
     use_packmol: bool = True,
     cancel_event: threading.Event | None = None,
 ) -> PackResult:
-    """Pack solvent / electrolyte molecules into the vacuum region of a periodic slab."""
+    """Pack solvent / electrolyte molecules into the vacuum region (or xyz subregion) of a periodic slab."""
     resolved = _resolve_components(components)
     tol = float(tolerance)
     if not math.isfinite(tol) or tol < 0.8 or tol > 10.0:
@@ -760,6 +856,13 @@ def pack_into_structure(
     if h_c <= 2.0:
         raise ValueError(f"Cell height along c ({h_c:.2f} Å) is too small to pack solvent.")
 
+    if z_range is not None:
+        if z_min is not None or z_max is not None:
+            raise ValueError("Specify either z_range or z_min/z_max, not both.")
+        zr_parsed = _parse_axis_range(z_range, "z_range")
+        assert zr_parsed is not None
+        z_min, z_max = zr_parsed
+
     # Circular periodic vacuum gap detection handles bottom, centered, and c-wrapped slabs (M2)
     z_proj = (base_pos - origin) @ n_hat if len(base_pos) > 0 else np.zeros(0, dtype=np.float64)
     gap_start, gap_end = _largest_circular_vacuum_gap(z_proj, h_c)
@@ -772,6 +875,12 @@ def pack_into_structure(
             f"Not enough vacuum space in slab ([{z_lo:.2f}, {z_hi:.2f}] Å in cell height {h_c:.2f} Å). "
             "Add vacuum (e.g. 12-20 Å) in Cell & Edit first, or adjust z min / z max."
         )
+
+    if (x_range is not None or y_range is not None) and (abs(float(n_hat[0])) > 1e-6 or abs(float(n_hat[1])) > 1e-6):
+        raise ValueError("x_range/y_range subregion packing requires the slab surface (a, b) plane to lie in Cartesian xy.")
+    (x_lo_b, x_hi_b), (y_lo_b, y_hi_b) = _cell_xy_bounds(cell)
+    xr = _parse_axis_range(x_range, "x_range", lo_bound=x_lo_b, hi_bound=x_hi_b)
+    yr = _parse_axis_range(y_range, "y_range", lo_bound=y_lo_b, hi_bound=y_hi_b)
 
     backend = "builtin"
     fallback_note: str | None = None
@@ -787,6 +896,8 @@ def pack_into_structure(
                 resolved=resolved,
                 z_lo=z_lo,
                 z_hi=min(z_hi, h_c),
+                x_range=xr,
+                y_range=yr,
                 tolerance=tol,
                 seed=seed,
                 base_symbols=base_syms,
@@ -804,6 +915,8 @@ def pack_into_structure(
                 z_hi=z_hi,
                 n_hat=n_hat,
                 h_c=h_c,
+                x_range=xr,
+                y_range=yr,
                 tolerance=tol,
                 seed=seed,
                 base_positions=base_pos,
@@ -820,6 +933,8 @@ def pack_into_structure(
             z_hi=z_hi,
             n_hat=n_hat,
             h_c=h_c,
+            x_range=xr,
+            y_range=yr,
             tolerance=tol,
             seed=seed,
             base_positions=base_pos,
@@ -895,9 +1010,15 @@ def pack_into_structure(
         source_label=f"packed_slab({spec_desc})",
     )
     lengths = tuple(float(np.linalg.norm(cell[k])) for k in range(3))
+    xy_parts = [
+        f"{ax}=[{rng_v[0]:.1f}, {rng_v[1]:.1f}]"
+        for ax, rng_v in (("x", xr), ("y", yr))
+        if rng_v is not None
+    ]
+    xy_txt = f", {', '.join(xy_parts)}" if xy_parts else ""
     summary = (
         f"Packed {n_mols} molecule(s) ({len(new_syms)} atoms: {spec_desc}) in slab vacuum "
-        f"z=[{z_lo:.1f}, {z_hi:.1f}] Å [{backend}]"
+        f"z=[{z_lo:.1f}, {z_hi:.1f}]{xy_txt} Å [{backend}]"
     )
     return PackResult(
         structure=struct,

@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Interface & sandwich builders (Python API, MCP `atmos_edit`, `atmos build` CLI)**:
+  - `packer.py`: optional `x_range` / `y_range` / `z_range` Cartesian subregion packing for nanoribbons and droplets in both the built-in periodic packer and external `packmol`.
+  - `slab_builder.py`: `hydroxylate_slab` (tilted `-OH` capping on exposed oxide surface oxygens with farthest-point partial coverage, clash-avoiding azimuth scan, optional `strip_outer_metal` for charge-neutral Gibbsite terminations, and c-wrap handling) and `assemble_sandwich` (`bottom_slab + film + top_slab + vacuum` periodic assembly with mirrored top slab, `region`/`mol_id` tags, outer-layer constraints, and cross-region clearance check).
+  - `atmos build {slab,hydroxylate,pack,sandwich}` headless CLI subcommands and `hydroxylate_slab` / `assemble_sandwich` ops in MCP `atmos_edit`.
 - **Trajectory MP4 from MCP and CLI**: `atmos_compose(out="*.mp4")` and `atmos compose -o traj.mp4 [--fps N] [--stride N]` encode every (or every Nth) frame as H.264 with one locked camera, using the fast or Cycles engine.
 - **Adsorbates by connectivity**: on oxides and other non-metallic substrates `look` / `inspect --check` now find molecules by covalent connectivity, so surface -OH stays with the slab. `geometry` gains `adsorbate_count`, `adsorbate_formula`, `adsorbate_indices_truncated` and, above 128 atoms, lossless `adsorbate_index_ranges`.
 - **Confined sandwiches**: two slabs with molecules between them report `motif: "confined_sandwich"`, `bottom_slab_z_range`, `top_slab_z_range`, `confined_z_range` and `inter_slab_gap_A`. `system_class` stays `slab`.

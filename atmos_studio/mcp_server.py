@@ -258,23 +258,22 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "atmos_edit",
         "description": (
-            "Apply declarative structure-edit or zero-to-structure operations and write output structure or .atmos.json. "
-            "Each op in 'ops' is {'kind': <name>, 'params': {...}} supporting genesis (build_slab, build_molecule, pack), "
-            "L1 edits (add_atom, delete_atoms, substitute_element, translate_atoms, rotate_atoms, set_fixed_atoms, "
-            "add_vacuum, make_supercell, cleave_surface, transform_cell), builders (adsorb_fragment, place_fragment, "
-            "graft_fragment, set_distance, set_angle, set_dihedral, declash, cap_hydrogens), and relax. "
-            "build_slab: vacuum is the whole gap, fix_bottom_layers counts in units of layers. "
-            "cleave_surface: vacuum is added on each side."
+            "Apply declarative edits or genesis builds and write output structure or .atmos.json. "
+            "ops: [{'kind': name, 'params': {...}}] — genesis (build_slab, build_molecule, pack, assemble_sandwich), "
+            "L1 (add_atom, delete_atoms, substitute_element, translate_atoms, rotate_atoms, set_fixed_atoms, "
+            "add_vacuum, make_supercell, cleave_surface, transform_cell), builders (hydroxylate_slab, adsorb_fragment, "
+            "place_fragment, graft_fragment, set_distance, set_angle, set_dihedral, declash, cap_hydrogens), relax. "
+            "build_slab: vacuum is total gap; cleave_surface: vacuum per side."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Input structure or .atmos.json (omit for genesis ops like build_slab/build_molecule/pack)."},
-                "out": {"type": "string", "description": "Output structure file path (required when path is omitted)."},
+                "path": {"type": "string", "description": "Input structure or .atmos.json (omit for genesis ops)."},
+                "out": {"type": "string", "description": "Output structure path (required when path omitted)."},
                 "ops": {
                     "type": "array",
                     "minItems": 1,
-                    "description": "Ordered list of {'kind': str, 'params': dict} edit/build operations.",
+                    "description": "Ordered {'kind': str, 'params': dict} operations.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -286,31 +285,31 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 },
                 "index": {"type": "integer", "default": -1},
                 "strict": {"type": "boolean", "default": False},
-                "sync_gui": {"type": "boolean", "default": False, "description": "Notify an already-open GUI window (never auto-launches GUI)."},
-                "wait_approval": {"type": "boolean", "default": False, "description": "Wait for Split Compare Approve/Reject if GUI is already open (auto-skips if GUI is closed)."},
+                "sync_gui": {"type": "boolean", "default": False, "description": "Notify open GUI (never auto-launches)."},
+                "wait_approval": {"type": "boolean", "default": False, "description": "Wait for Split Compare approval if GUI open."},
             },
             "required": ["ops"],
         },
     },
     {
         "name": "atmos_analyze",
-        "description": "Run quantitative structure or trajectory analysis (CN, RDF, a-CNA, MSD, displacement, NEB profile, geometry, work function).",
+        "description": "Run quantitative structure or trajectory analysis (CN, RDF, a-CNA, MSD, displacement, NEB, geometry, work function).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Structure, trajectory, volumetric LOCPOT, or .atmos.json path."},
+                "path": {"type": "string", "description": "Structure, trajectory, LOCPOT, or .atmos.json path."},
                 "kind": {
                     "type": "string",
                     "enum": ["cn", "rdf", "acna", "msd", "displacement", "neb", "geometry", "work_function"],
                     "default": "cn",
                 },
-                "pair": {"type": "string", "description": "Optional element pair filter for RDF/CN (e.g. 'Mn-O')."},
+                "pair": {"type": "string", "description": "Element pair filter for RDF/CN (e.g. 'Mn-O')."},
                 "r_max": {"type": "number", "default": 6.0},
                 "n_bins": {"type": "integer", "default": 120},
                 "index": {"type": "integer", "default": -1},
-                "axis": {"type": "string", "default": "c", "description": "Planar-average axis for work_function (a, b, or c)."},
+                "axis": {"type": "string", "default": "c", "description": "Planar-average axis for work_function (a, b, c)."},
                 "ref_path": {"type": "string", "description": "Reference structure path for displacement."},
-                "dt_fs": {"type": "number", "description": "Timestep in femtoseconds for MSD diffusion coefficient."},
+                "dt_fs": {"type": "number", "description": "Timestep (fs) for MSD diffusion coefficient."},
             },
             "required": ["path"],
         },
@@ -318,9 +317,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "atmos_gui",
         "description": (
-            "Optional desktop GUI companion lifecycle control (open, focus, close, status) via bridge.v2. "
-            "ATMOS workflows are headless by default: call action='open' only when the user explicitly asks to view/interact "
-            "in 3D or when Research Profile gui_mode permits ('on_request'/'on_edit'). "
+            "Optional desktop GUI lifecycle control (open, focus, close, status) via bridge.v2. "
+            "Headless by default; call action='open' only when requested or gui_mode permits. "
             "Closing refuses unsaved edits unless force=true."
         ),
         "inputSchema": {
@@ -330,13 +328,13 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "enum": ["open", "close", "focus", "status"],
                     "default": "status",
-                    "description": "Lifecycle action: status (inspect state & gui_mode), open (launch or focus/load), focus (raise window), close (graceful close with unsaved-edit guard).",
+                    "description": "Lifecycle action: status, open, focus, or close.",
                 },
-                "path": {"type": "string", "description": "Optional structure or .atmos.json path to open or focus."},
-                "style": {"type": "string", "description": "Optional style preset or .style.json path."},
-                "view": {"type": "string", "description": "Optional view preset or .view.json path."},
-                "force": {"type": "boolean", "default": False, "description": "Bypass unsaved-edit guard on close/reload and allow verified PID termination if unresponsive."},
-                "wait_s": {"type": "number", "default": 8.0, "minimum": 0.0, "maximum": 30.0, "description": "Max seconds to wait for GUI readiness, command ack, or exit."},
+                "path": {"type": "string", "description": "Structure or .atmos.json path to open/focus."},
+                "style": {"type": "string", "description": "Style preset or .style.json path."},
+                "view": {"type": "string", "description": "View preset or .view.json path."},
+                "force": {"type": "boolean", "default": False, "description": "Bypass unsaved-edit guard / verified PID stop."},
+                "wait_s": {"type": "number", "default": 8.0, "minimum": 0.0, "maximum": 30.0, "description": "Max wait seconds for GUI ack/exit."},
             },
             "required": ["action"],
         },
@@ -1136,7 +1134,7 @@ def _build_slab_neutral(params: dict[str, Any], cur: dict[str, Any] | None) -> t
     return neutral, preview.summary
 
 
-_GENESIS_EDIT_KINDS = frozenset({"build_slab", "build_molecule", "pack"})
+_GENESIS_EDIT_KINDS = frozenset({"build_slab", "build_molecule", "pack", "assemble_sandwich"})
 
 
 def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1302,6 +1300,49 @@ def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
                 )
             cur = _build_molecule_neutral(params)
             applied_kinds.append("build_molecule")
+        elif kind == "hydroxylate_slab":
+            if proj_obj is not None and (out_path is None or is_project_path(out_path)):
+                raise ValueError(
+                    "'hydroxylate_slab' cannot target a .atmos.json project output; pass a structure 'out' path."
+                )
+            if cur is None:
+                raise ValueError("'hydroxylate_slab' requires an existing structure or a prior build_slab op.")
+            from atmos_studio.core.slab_builder import hydroxylate_slab
+
+            cur, hyd_res = hydroxylate_slab(cur, **params)
+            notes_out.append(hyd_res.summary)
+            if hyd_res.warning:
+                notes_out.append(hyd_res.warning)
+            applied_kinds.append("hydroxylate_slab")
+        elif kind == "assemble_sandwich":
+            if proj_obj is not None and (out_path is None or is_project_path(out_path)):
+                raise ValueError(
+                    "'assemble_sandwich' cannot target a .atmos.json project output; pass a structure 'out' path."
+                )
+            from atmos_studio.core.slab_builder import assemble_sandwich
+
+            bot_path_raw = params.pop("bottom_slab_path", None)
+            film_path_raw = params.pop("film_path", None)
+            top_path_raw = params.pop("top_slab_path", None)
+            if bot_path_raw is not None and str(bot_path_raw).strip():
+                bot_struct = _load_structure_payload(_resolve_existing_file(bot_path_raw, "bottom_slab_path"))
+            elif cur is not None:
+                bot_struct = cur
+            else:
+                raise ValueError("assemble_sandwich requires 'bottom_slab_path' or a current slab structure.")
+            if film_path_raw is None or not str(film_path_raw).strip():
+                raise ValueError("assemble_sandwich requires 'film_path'.")
+            film_struct = _load_structure_payload(_resolve_existing_file(film_path_raw, "film_path"))
+            top_struct = (
+                _load_structure_payload(_resolve_existing_file(top_path_raw, "top_slab_path"))
+                if (top_path_raw is not None and str(top_path_raw).strip())
+                else None
+            )
+            cur, sand_res = assemble_sandwich(bot_struct, film_struct, top_slab=top_struct, **params)
+            notes_out.append(sand_res.summary)
+            if sand_res.warning:
+                notes_out.append(sand_res.warning)
+            applied_kinds.append("assemble_sandwich")
         elif kind == "pack":
             if proj_obj is not None and (out_path is None or is_project_path(out_path)):
                 raise ValueError(
@@ -1312,9 +1353,21 @@ def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
             if not comps:
                 raise ValueError("pack requires params.components")
             if cur is not None and cur.get("has_cell") and "box_size" not in params and "density_g_cm3" not in params:
-                cur = pack_into_structure(cur, comps, **params).structure
+                pack_res = pack_into_structure(cur, comps, **params)
             else:
-                cur = pack_new_box(comps, **params).structure
+                if "z_min" in params or "z_max" in params:
+                    if "z_range" in params:
+                        raise ValueError("pack: specify either 'z_range' or 'z_min'/'z_max', not both.")
+                    z_lo_p = params.pop("z_min", None)
+                    z_hi_p = params.pop("z_max", None)
+                    if z_lo_p is None or z_hi_p is None:
+                        raise ValueError("pack into a new box requires both 'z_min' and 'z_max' (or 'z_range').")
+                    params["z_range"] = (z_lo_p, z_hi_p)
+                pack_res = pack_new_box(comps, **params)
+            cur = pack_res.structure
+            notes_out.append(pack_res.summary)
+            if pack_res.warning:
+                notes_out.append(pack_res.warning)
             applied_kinds.append("pack")
         elif kind == "relax":
             if cur is None:

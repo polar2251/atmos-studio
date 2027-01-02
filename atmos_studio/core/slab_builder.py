@@ -27,7 +27,10 @@ import numpy as np
 
 from atmos_studio.core.edit_journal import compact_formula
 from atmos_studio.core.edit_tools import structure_cell
+from atmos_studio.core.energy_labels import drop_labels
+from atmos_studio.core.pbc import mic as _pbc_mic
 from atmos_studio.core.surface_cut import cut_surface, surface_basis
+from atmos_studio.elements import METAL_ELEMENTS
 
 MAX_BULK_ANALYSIS_ATOMS = 2000
 MAX_SLAB_ATOMS = 20000
@@ -945,3 +948,716 @@ def cleave_custom_bulk_slab(
         summary=summary,
     )
     return neutral, preview
+
+
+# ---- 3. Surface Hydroxylation (-OH Capping) & Double-Slab Sandwich Assembly ----
+
+
+@dataclass(frozen=True)
+class HydroxylationResult:
+    """Summary of surface ``-OH`` protonation on an oxide/inorganic slab."""
+
+    n_h_added: int
+    n_metals_stripped: int
+    top_h_added: int
+    bottom_h_added: int
+    min_dist_a: float | None
+    summary: str
+    warning: str | None = None
+
+
+@dataclass(frozen=True)
+class SandwichResult:
+    """Summary of an assembled bottom-slab + confined-film + top-slab sandwich."""
+
+    n_atoms: int
+    n_bottom: int
+    n_film: int
+    n_top: int
+    cell_lengths: tuple[float, float, float]
+    z_gap_bottom_a: float
+    z_gap_top_a: float
+    min_cross_dist_a: float
+    summary: str
+    warning: str | None = None
+
+
+def _slab_frame(
+    structure: Mapping[str, Any],
+) -> tuple[list[str], np.ndarray, np.ndarray, np.ndarray, tuple[bool, bool, bool], np.ndarray, float]:
+    """Validate and unpack ``(symbols, positions, cell, origin, pbc, n_hat, h_c)`` for a 3D periodic slab."""
+    cell = structure_cell(structure)
+    if cell is None:
+        raise ValueError("Slab structure must have a valid 3D periodic cell.")
+    cell = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+    syms = [str(s) for s in (structure.get("symbols") or ())]
+    if not syms:
+        raise ValueError("Slab structure has no atoms.")
+    pos = np.asarray(structure.get("positions") or [], dtype=np.float64).reshape(-1, 3)
+    if len(pos) != len(syms):
+        raise ValueError(f"Symbol count ({len(syms)}) does not match position count ({len(pos)}).")
+    if not np.all(np.isfinite(pos)):
+        raise ValueError("Slab structure contains non-finite coordinates.")
+    raw_origin = structure.get("origin")
+    origin = (
+        np.asarray(raw_origin, dtype=np.float64).reshape(3)
+        if raw_origin is not None
+        else np.zeros(3, dtype=np.float64)
+    )
+    if not np.all(np.isfinite(origin)):
+        raise ValueError("Slab structure origin contains non-finite coordinates.")
+    raw_pbc = structure.get("pbc")
+    if isinstance(raw_pbc, (list, tuple, np.ndarray)) and len(raw_pbc) == 3:
+        pbc = (bool(raw_pbc[0]), bool(raw_pbc[1]), bool(raw_pbc[2]))
+    else:
+        pbc = (True, True, True)
+    cross_ab = np.cross(cell[0], cell[1])
+    ab_area = float(np.linalg.norm(cross_ab))
+    if ab_area <= 1e-12:
+        raise ValueError("Degenerate a/b lattice vectors in slab structure.")
+    n_hat = cross_ab / ab_area
+    if float(np.dot(cell[2], n_hat)) < 0.0:
+        n_hat = -n_hat
+    h_c = float(np.dot(cell[2], n_hat))
+    if h_c <= 1e-6:
+        raise ValueError("Degenerate c lattice vector in slab structure.")
+    return syms, pos, cell, origin, pbc, n_hat, h_c
+
+
+def _unwrap_slab_along_c(
+    pos: np.ndarray,
+    cell: np.ndarray,
+    origin: np.ndarray,
+    pbc: tuple[bool, bool, bool],
+    n_hat: np.ndarray,
+    h_c: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(positions_unwrapped, z_proj)`` with the slab contiguous along ``n_hat`` across c PBC."""
+    z_proj = (pos - origin) @ n_hat
+    if not pbc[2] or len(pos) <= 1:
+        return pos.copy(), z_proj
+    z_mod = np.sort(np.mod(z_proj, h_c))
+    gaps = np.diff(z_mod)
+    wrap_gap = float((z_mod[0] + h_c) - z_mod[-1])
+    best_i = int(np.argmax(gaps))
+    best_gap = float(gaps[best_i])
+    if wrap_gap >= best_gap:
+        gap_end = float(z_mod[0] + h_c)
+        max_gap = wrap_gap
+    else:
+        gap_end = float(z_mod[best_i + 1])
+        max_gap = best_gap
+    if max_gap <= 1e-6:
+        return pos.copy(), z_proj
+    start = gap_end % h_c
+    rise = np.mod(z_proj - start + 1e-9, h_c)
+    shifts = np.round((start + rise - z_proj) / h_c)
+    unwrapped = pos + shifts[:, None] * cell[2][None, :]
+    return unwrapped, (unwrapped - origin) @ n_hat
+
+
+def _ortho_in_plane(n_hat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    ref = (
+        np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        if abs(float(n_hat[0])) < 0.9
+        else np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    )
+    e1 = ref - float(np.dot(ref, n_hat)) * n_hat
+    e1 /= float(np.linalg.norm(e1))
+    e2 = np.cross(n_hat, e1)
+    e2 /= float(np.linalg.norm(e2))
+    return e1, e2
+
+
+def _select_farthest_sites(
+    indices: list[int],
+    pos: np.ndarray,
+    cell: np.ndarray,
+    pbc: tuple[bool, bool, bool],
+    k: int,
+    rng: np.random.Generator,
+) -> list[int]:
+    """Select ``k`` spatially well-dispersed site indices via greedy farthest-point sampling under PBC."""
+    if k >= len(indices):
+        return list(indices)
+    pts = pos[indices]
+    start = int(rng.integers(0, len(indices)))
+    chosen = [start]
+    diff = _pbc_mic(pts - pts[start], cell, pbc)
+    min_d2 = np.einsum("ij,ij->i", diff, diff)
+    min_d2[start] = -1.0
+    for _ in range(k - 1):
+        nxt = int(np.argmax(min_d2))
+        chosen.append(nxt)
+        d_new = _pbc_mic(pts - pts[nxt], cell, pbc)
+        d2_new = np.einsum("ij,ij->i", d_new, d_new)
+        min_d2 = np.minimum(min_d2, d2_new)
+        min_d2[nxt] = -1.0
+    return [indices[i] for i in chosen]
+
+
+def _min_pbc_distance_to_set(
+    point: np.ndarray,
+    others: np.ndarray,
+    cell: np.ndarray,
+    pbc: tuple[bool, bool, bool],
+    *,
+    exclude_idx: int | None = None,
+) -> float:
+    if len(others) == 0:
+        return float("inf")
+    diff = _pbc_mic(others - point[None, :], cell, pbc)
+    d2 = np.einsum("ij,ij->i", diff, diff)
+    if exclude_idx is not None and 0 <= exclude_idx < len(d2):
+        d2[exclude_idx] = float("inf")
+    return math.sqrt(float(d2.min())) if len(d2) else float("inf")
+
+
+def hydroxylate_slab(
+    structure: Mapping[str, Any],
+    *,
+    faces: str = "both",
+    coverage: float = 1.0,
+    oh_bond: float = 0.975,
+    tilt_deg: float = 15.0,
+    strip_outer_metal: bool = False,
+    outer_layer_tol: float = 0.45,
+    min_hh_dist: float = 1.35,
+    seed: int = 42,
+) -> tuple[dict[str, Any], HydroxylationResult]:
+    """Protonate exposed surface oxygen sites on an oxide/inorganic slab with tilted ``-OH`` groups.
+
+    # INVARIANTS: units=Angstrom/deg; c-wrapped slabs are unwrapped contiguously before face detection;
+    # already-protonated O (d(O-H) <= 1.25 A) are skipped; stale energy/force labels are dropped.
+    """
+    faces_norm = str(faces or "both").strip().lower()
+    if faces_norm not in ("top", "bottom", "both"):
+        raise ValueError(f"faces must be 'top', 'bottom', or 'both', got {faces!r}")
+    cov = float(coverage)
+    if not math.isfinite(cov) or cov <= 0.0 or cov > 1.0:
+        raise ValueError(f"coverage must be in (0, 1], got {coverage!r}")
+    r_oh = float(oh_bond)
+    if not math.isfinite(r_oh) or r_oh < 0.7 or r_oh > 1.5:
+        raise ValueError(f"oh_bond must be in [0.7, 1.5] Å, got {oh_bond!r}")
+    tilt = float(tilt_deg)
+    if not math.isfinite(tilt) or tilt < 0.0 or tilt > 75.0:
+        raise ValueError(f"tilt_deg must be in [0, 75] deg, got {tilt_deg!r}")
+    tol_z = float(outer_layer_tol)
+    if not math.isfinite(tol_z) or tol_z <= 0.0 or tol_z > 3.0:
+        raise ValueError(f"outer_layer_tol must be in (0, 3.0] Å, got {outer_layer_tol!r}")
+    min_hh = float(min_hh_dist)
+    if not math.isfinite(min_hh) or min_hh < 0.0:
+        raise ValueError(f"min_hh_dist must be finite and >= 0, got {min_hh_dist!r}")
+
+    syms, raw_pos, cell, origin, pbc, n_hat, h_c = _slab_frame(structure)
+    pos, z_proj = _unwrap_slab_along_c(raw_pos, cell, origin, pbc, n_hat, h_c)
+
+    o_indices = [i for i, s in enumerate(syms) if s == "O"]
+    if not o_indices:
+        raise ValueError("hydroxylate_slab requires oxygen ('O') atoms in the slab.")
+
+    z_o_top = float(max(z_proj[i] for i in o_indices))
+    z_o_bot = float(min(z_proj[i] for i in o_indices))
+    do_top = faces_norm in ("top", "both")
+    do_bot = faces_norm in ("bottom", "both")
+
+    # Optional Gibbsite-style outer under-coordinated metal stripping (e.g., alpha-Al2O3(0001) Al -> 3H)
+    strip_set: set[int] = set()
+    if strip_outer_metal:
+        outer_metal_reach = 1.35
+        for i, s in enumerate(syms):
+            if s not in METAL_ELEMENTS:
+                continue
+            zi = float(z_proj[i])
+            if do_top and (z_o_top + 0.05) < zi <= (z_o_top + outer_metal_reach):
+                strip_set.add(i)
+            elif do_bot and (z_o_bot - outer_metal_reach) <= zi < (z_o_bot - 0.05):
+                strip_set.add(i)
+
+    keep_indices = [i for i in range(len(syms)) if i not in strip_set]
+    kept_syms = [syms[i] for i in keep_indices]
+    kept_pos = pos[keep_indices].copy()
+    kept_z = z_proj[keep_indices].copy()
+
+    # Identify already-protonated O atoms (within 1.25 Å of an existing H under PBC)
+    existing_h = np.array([i for i, s in enumerate(kept_syms) if s == "H"], dtype=np.int64)
+    protonated_o: set[int] = set()
+    if len(existing_h) > 0:
+        h_pts = kept_pos[existing_h]
+        for oi, s in enumerate(kept_syms):
+            if s != "O":
+                continue
+            diff = _pbc_mic(h_pts - kept_pos[oi][None, :], cell, pbc)
+            if float(np.einsum("ij,ij->i", diff, diff).min()) <= 1.25 * 1.25:
+                protonated_o.add(oi)
+
+    top_o = (
+        [
+            i
+            for i, s in enumerate(kept_syms)
+            if s == "O" and i not in protonated_o and (z_o_top - tol_z) <= float(kept_z[i]) <= (z_o_top + tol_z)
+        ]
+        if do_top
+        else []
+    )
+    bot_o = (
+        [
+            i
+            for i, s in enumerate(kept_syms)
+            if s == "O"
+            and i not in protonated_o
+            and (z_o_bot - tol_z) <= float(kept_z[i]) <= (z_o_bot + tol_z)
+            and i not in top_o
+        ]
+        if do_bot
+        else []
+    )
+    if not top_o and not bot_o:
+        raise ValueError("No eligible unprotonated surface oxygen atoms found on the requested face(s).")
+
+    rng = np.random.default_rng(int(seed))
+    sel_top = _select_farthest_sites(top_o, kept_pos, cell, pbc, max(1, int(round(cov * len(top_o)))), rng) if top_o else []
+    sel_bot = _select_farthest_sites(bot_o, kept_pos, cell, pbc, max(1, int(round(cov * len(bot_o)))), rng) if bot_o else []
+
+    e1, e2 = _ortho_in_plane(n_hat)
+    tilt_rad = math.radians(tilt)
+    sin_t, cos_t = math.sin(tilt_rad), math.cos(tilt_rad)
+    n_az = 1 if tilt < 1e-6 else 12
+
+    n_kept = len(kept_pos)
+    n_new_total = len(sel_top) + len(sel_bot)
+    all_pos = np.empty((n_kept + n_new_total, 3), dtype=np.float64)
+    all_pos[:n_kept] = kept_pos
+    all_z = np.empty(n_kept + n_new_total, dtype=np.float64)
+    all_z[:n_kept] = kept_z
+    filled = n_kept
+    new_h_parents: list[int] = []
+    min_nonparent_d = float("inf")
+    z_band = max(5.0, r_oh + min_hh + 2.0)
+
+    for face_sgn, face_sites in ((1.0, sel_top), (-1.0, sel_bot)):
+        for k_site, oi in enumerate(face_sites):
+            base_az = (2.0 * math.pi * k_site) / 3.0 + (math.pi if face_sgn < 0.0 else 0.0)
+            best_pt: np.ndarray | None = None
+            best_d = -1.0
+            o_z = float(all_z[oi])
+            dz = np.abs(all_z[:filled] - o_z)
+            if pbc[2] and h_c > 1e-6:
+                dz = np.minimum(dz, np.abs(dz - h_c))
+            near_mask = dz <= z_band
+            near_mask[oi] = False
+            near_pts = all_pos[:filled][near_mask]
+            for m_az in range(n_az):
+                az = base_az + m_az * (2.0 * math.pi / n_az)
+                direction = sin_t * (math.cos(az) * e1 + math.sin(az) * e2) + (face_sgn * cos_t) * n_hat
+                cand = all_pos[oi] + r_oh * direction
+                d_min = _min_pbc_distance_to_set(cand, near_pts, cell, pbc)
+                if d_min > best_d:
+                    best_d = d_min
+                    best_pt = cand
+            assert best_pt is not None
+            min_nonparent_d = min(min_nonparent_d, best_d)
+            all_pos[filled] = best_pt
+            all_z[filled] = float((best_pt - origin) @ n_hat)
+            filled += 1
+            new_h_parents.append(oi)
+
+    n_added = len(new_h_parents)
+    final_syms = kept_syms + ["H"] * n_added
+    final_cell = cell.copy()
+    final_origin = origin.copy()
+
+    # Ensure adequate c-vacuum so newly added H atoms never clash across c PBC
+    final_z = (all_pos - final_origin) @ n_hat
+    span_z = float(final_z.max() - final_z.min())
+    vac_now = h_c - span_z
+    if vac_now < 4.0 and abs(float(np.dot(final_cell[2], n_hat)) - float(np.linalg.norm(final_cell[2]))) < 1e-4:
+        new_h_c = span_z + 10.0
+        scale_c = new_h_c / h_c
+        final_cell[2] = final_cell[2] * scale_c
+        shift_z = 0.5 * (new_h_c - span_z) - float(final_z.min())
+        all_pos = all_pos + shift_z * n_hat[None, :]
+
+    # Preserve metadata cleanly (uids, fixed_axes, mol_id) and strip stale energy/force labels
+    raw_uids = structure.get("uids")
+    if isinstance(raw_uids, (list, tuple, np.ndarray)) and len(raw_uids) == len(syms):
+        kept_uids = [int(raw_uids[i]) for i in keep_indices]
+        next_uid = max(kept_uids, default=-1) + 1
+    else:
+        kept_uids = list(range(len(keep_indices)))
+        next_uid = len(keep_indices)
+    raw_next_uid = structure.get("next_uid")
+    if raw_next_uid is not None:
+        try:
+            next_uid = max(next_uid, int(raw_next_uid))
+        except (TypeError, ValueError):
+            pass
+    final_uids = kept_uids + list(range(next_uid, next_uid + n_added))
+
+    raw_fixed = structure.get("fixed_axes")
+    fixed_axes: list[list[bool]] | None = None
+    if isinstance(raw_fixed, (list, tuple, np.ndarray)) and len(raw_fixed) == len(syms):
+        fixed_axes = [
+            [bool(v) for v in raw_fixed[i]]
+            if isinstance(raw_fixed[i], (list, tuple, np.ndarray)) and len(raw_fixed[i]) == 3
+            else [bool(raw_fixed[i])] * 3
+            for i in keep_indices
+        ]
+        fixed_axes.extend([[False, False, False] for _ in range(n_added)])
+
+    base_scalars = structure.get("scalars") if isinstance(structure.get("scalars"), Mapping) else {}
+    raw_mids = base_scalars.get("mol_id")
+    scalars_out: dict[str, Any] = {}
+    if isinstance(raw_mids, (list, tuple, np.ndarray)) and len(raw_mids) == len(syms):
+        kept_mids = [int(raw_mids[i]) for i in keep_indices]
+        scalars_out["mol_id"] = kept_mids + [kept_mids[p] for p in new_h_parents]
+
+    out: dict[str, Any] = {
+        "schema_version": 1,
+        "symbols": final_syms,
+        "positions": all_pos.tolist(),
+        "cell": final_cell.tolist(),
+        "origin": final_origin.tolist(),
+        "pbc": [bool(x) for x in pbc],
+        "has_cell": True,
+        "uids": final_uids,
+        "image_shifts": [[0, 0, 0] for _ in range(len(final_syms))],
+    }
+    if fixed_axes is not None:
+        out["fixed_axes"] = fixed_axes
+    if scalars_out:
+        out["scalars"] = scalars_out
+    drop_labels(out)
+
+    warn: str | None = None
+    min_d_val = None if not math.isfinite(min_nonparent_d) else round(min_nonparent_d, 4)
+    if min_d_val is not None and min_d_val < min_hh:
+        warn = (
+            f"Close non-parent contact ({min_d_val:.2f} Å < {min_hh:.2f} Å) after hydroxylation; "
+            "consider lowering coverage or relaxing."
+        )
+
+    strip_txt = f", stripped {len(strip_set)} outer metal(s)" if strip_set else ""
+    summary = (
+        f"Hydroxylated {faces_norm} face(s): +{n_added} H "
+        f"(top={len(sel_top)}, bottom={len(sel_bot)}{strip_txt}), "
+        f"formula={_formula_from_symbols(final_syms)} ({len(final_syms)} atoms)"
+    )
+    return out, HydroxylationResult(
+        n_h_added=n_added,
+        n_metals_stripped=len(strip_set),
+        top_h_added=len(sel_top),
+        bottom_h_added=len(sel_bot),
+        min_dist_a=min_d_val,
+        summary=summary,
+        warning=warn,
+    )
+
+
+def _min_cross_region_distance(
+    pos_a: np.ndarray,
+    pos_b: np.ndarray,
+    cell: np.ndarray,
+    pbc: tuple[bool, bool, bool],
+) -> float:
+    """Exact minimum PBC distance between two atom subsets (uses cKDTree for large orthorhombic cells)."""
+    if len(pos_a) == 0 or len(pos_b) == 0:
+        return float("inf")
+    off = cell - np.diag(np.diag(cell))
+    is_ortho = bool(np.max(np.abs(off)) <= 1e-6 and np.all(np.diag(cell) > 1e-6))
+    if is_ortho and len(pos_a) * len(pos_b) > 200_000:
+        try:
+            from scipy.spatial import cKDTree
+
+            L = np.diag(cell).copy()
+            pa = pos_a.copy()
+            pb = pos_b.copy()
+            box_kd = np.zeros(3, dtype=np.float64)
+            for ax in range(3):
+                if pbc[ax]:
+                    va = np.mod(pa[:, ax], L[ax])
+                    vb = np.mod(pb[:, ax], L[ax])
+                    # IEEE-754: np.mod(-1e-17, L) == L, which cKDTree rejects as out of periodic box
+                    pa[:, ax] = np.where(va >= L[ax], 0.0, va)
+                    pb[:, ax] = np.where(vb >= L[ax], 0.0, vb)
+                    box_kd[ax] = L[ax]
+            if all(pbc):
+                tree = cKDTree(pb, boxsize=box_kd)
+                dists, _ = tree.query(pa, k=1)
+                return float(np.min(dists))
+        except ImportError:
+            pass
+    best_d2 = float("inf")
+    chunk = max(1, min(len(pos_a), 256))
+    for s in range(0, len(pos_a), chunk):
+        diff = _pbc_mic(pos_a[s : s + chunk, None, :] - pos_b[None, :, :], cell, pbc)
+        d2 = float(np.einsum("ijk,ijk->ij", diff, diff).min())
+        if d2 < best_d2:
+            best_d2 = d2
+    return math.sqrt(best_d2)
+
+
+def assemble_sandwich(
+    bottom_slab: Mapping[str, Any],
+    film: Mapping[str, Any],
+    *,
+    top_slab: Mapping[str, Any] | None = None,
+    mirror_top: bool = True,
+    clearance: float = 3.0,
+    bottom_margin: float = 2.0,
+    vacuum: float = 20.0,
+    lateral_tol: float = 0.05,
+    fix_outer_slab_layers: int = 0,
+) -> tuple[dict[str, Any], SandwichResult]:
+    """Assemble a periodic ``bottom_slab + film + top_slab + vacuum`` confined sandwich.
+
+    # INVARIANTS: units=Angstrom; ab vectors match within lateral_tol; z gaps equal clearance;
+    # scalars['region'] encodes 0=bottom, 1=film, 2=top; slab mol_id=0 and film mol_id>=1; stale labels dropped.
+    """
+    clr = float(clearance)
+    if not math.isfinite(clr) or clr <= 0.5 or clr > 50.0:
+        raise ValueError(f"clearance must be in (0.5, 50] Å, got {clearance!r}")
+    b_mar = float(bottom_margin)
+    if not math.isfinite(b_mar) or b_mar < 0.0 or b_mar > 50.0:
+        raise ValueError(f"bottom_margin must be in [0, 50] Å, got {bottom_margin!r}")
+    vac = float(vacuum)
+    if not math.isfinite(vac) or vac < 0.0 or vac > 200.0:
+        raise ValueError(f"vacuum must be in [0, 200] Å, got {vacuum!r}")
+    lat_tol = float(lateral_tol)
+    if not math.isfinite(lat_tol) or lat_tol < 0.0:
+        raise ValueError(f"lateral_tol must be finite and >= 0, got {lateral_tol!r}")
+    k_fix = int(fix_outer_slab_layers)
+    if k_fix < 0:
+        raise ValueError(f"fix_outer_slab_layers must be >= 0, got {fix_outer_slab_layers!r}")
+
+    b_syms, b_pos_raw, b_cell, b_origin, b_pbc, n_hat, b_hc = _slab_frame(bottom_slab)
+    b_pos, _ = _unwrap_slab_along_c(b_pos_raw, b_cell, b_origin, b_pbc, n_hat, b_hc)
+    b_pos = b_pos - b_origin[None, :]
+
+    # Unpack and validate film (periodic with matching ab, or non-periodic centered in ab)
+    f_syms = [str(s) for s in (film.get("symbols") or ())]
+    if not f_syms:
+        raise ValueError("Film structure has no atoms.")
+    f_pos_raw = np.asarray(film.get("positions") or [], dtype=np.float64).reshape(-1, 3)
+    if len(f_pos_raw) != len(f_syms) or not np.all(np.isfinite(f_pos_raw)):
+        raise ValueError("Film structure has mismatched or non-finite positions.")
+    f_origin_raw = film.get("origin")
+    f_origin = (
+        np.asarray(f_origin_raw, dtype=np.float64).reshape(3)
+        if f_origin_raw is not None
+        else np.zeros(3, dtype=np.float64)
+    )
+    if not np.all(np.isfinite(f_origin)):
+        raise ValueError("Film structure origin contains non-finite coordinates.")
+    film_scalars = film.get("scalars") if isinstance(film.get("scalars"), Mapping) else {}
+    raw_film_mids = film_scalars.get("mol_id")
+    f_cell = structure_cell(film)
+    if f_cell is not None:
+        if (
+            float(np.linalg.norm(f_cell[0] - b_cell[0])) > lat_tol
+            or float(np.linalg.norm(f_cell[1] - b_cell[1])) > lat_tol
+        ):
+            raise ValueError(
+                f"Film lateral cell vectors (a={np.linalg.norm(f_cell[0]):.3f}, b={np.linalg.norm(f_cell[1]):.3f} Å) "
+                f"do not match bottom slab (a={np.linalg.norm(b_cell[0]):.3f}, b={np.linalg.norm(b_cell[1]):.3f} Å) "
+                f"within {lat_tol:.3f} Å."
+            )
+        f_pbc_raw = film.get("pbc")
+        f_pbc = (
+            (bool(f_pbc_raw[0]), bool(f_pbc_raw[1]), bool(f_pbc_raw[2]))
+            if isinstance(f_pbc_raw, (list, tuple, np.ndarray)) and len(f_pbc_raw) == 3
+            else (True, True, False)
+        )
+        f_hc = abs(float(np.dot(f_cell[2], n_hat)))
+        if f_pbc[2] and f_hc > 1e-6:
+            # Unwrap periodic film only when a real c-vacuum gap exists, and keep whole molecules intact by mol_id
+            f_z_raw = (f_pos_raw - f_origin[None, :]) @ n_hat
+            z_mod_f = np.sort(np.mod(f_z_raw, f_hc))
+            gaps_f = np.diff(z_mod_f) if len(z_mod_f) > 1 else np.zeros(0, dtype=np.float64)
+            wrap_gap_f = float((z_mod_f[0] + f_hc) - z_mod_f[-1]) if len(z_mod_f) > 1 else f_hc
+            max_gap_f = max(wrap_gap_f, float(gaps_f.max()) if len(gaps_f) else 0.0)
+            if max_gap_f > 1.8:
+                if isinstance(raw_film_mids, (list, tuple, np.ndarray)) and len(raw_film_mids) == len(f_syms):
+                    mids_arr = np.asarray(raw_film_mids, dtype=np.int64)
+                    uniq_mids = np.unique(mids_arr)
+                    com_pts = np.array([f_pos_raw[mids_arr == m].mean(axis=0) for m in uniq_mids], dtype=np.float64)
+                    com_unw, _ = _unwrap_slab_along_c(com_pts, f_cell, f_origin, f_pbc, n_hat, f_hc)
+                    f_pos = f_pos_raw.copy()
+                    for m_idx, m_val in enumerate(uniq_mids):
+                        f_pos[mids_arr == m_val] += com_unw[m_idx] - com_pts[m_idx]
+                    f_pos = f_pos - f_origin[None, :]
+                else:
+                    f_pos, _ = _unwrap_slab_along_c(f_pos_raw, f_cell, f_origin, f_pbc, n_hat, f_hc)
+                    f_pos = f_pos - f_origin[None, :]
+            else:
+                f_pos = f_pos_raw - f_origin[None, :]
+        else:
+            f_pos = f_pos_raw - f_origin[None, :]
+    else:
+        f_pos = f_pos_raw - f_origin[None, :]
+        ab_mid = 0.5 * (b_cell[0] + b_cell[1])
+        cur_cen = f_pos.mean(axis=0)
+        lat_shift = ab_mid - (cur_cen - float(np.dot(cur_cen, n_hat)) * n_hat)
+        f_pos = f_pos + lat_shift[None, :]
+
+    # Unpack or synthesize top slab
+    if top_slab is None:
+        t_syms = list(b_syms)
+        t_pos = b_pos.copy()
+        if mirror_top:
+            t_proj = t_pos @ n_hat
+            t_mid = 0.5 * (float(t_proj.min()) + float(t_proj.max()))
+            t_pos = t_pos + (2.0 * (t_mid - t_proj))[:, None] * n_hat[None, :]
+            t_fixed_raw = bottom_slab.get("fixed_axes")
+        else:
+            # Non-mirrored clone would place bottom_slab's frozen outer face against the film; leave unfrozen
+            t_fixed_raw = None
+    else:
+        t_syms, t_pos_raw, t_cell, t_origin, t_pbc, _tn, t_hc = _slab_frame(top_slab)
+        if (
+            float(np.linalg.norm(t_cell[0] - b_cell[0])) > lat_tol
+            or float(np.linalg.norm(t_cell[1] - b_cell[1])) > lat_tol
+        ):
+            raise ValueError(f"Top slab lateral cell vectors do not match bottom slab within {lat_tol:.3f} Å.")
+        t_pos, _ = _unwrap_slab_along_c(t_pos_raw, t_cell, t_origin, t_pbc, n_hat, t_hc)
+        t_pos = t_pos - t_origin[None, :]
+        t_fixed_raw = top_slab.get("fixed_axes")
+
+    # Stack bottom -> film -> top along n_hat with exact clearance
+    b_proj = b_pos @ n_hat
+    b_pos = b_pos + (b_mar - float(b_proj.min())) * n_hat[None, :]
+    z_bot_top = float((b_pos @ n_hat).max())
+
+    f_proj = f_pos @ n_hat
+    f_pos = f_pos + ((z_bot_top + clr) - float(f_proj.min())) * n_hat[None, :]
+    z_film_top = float((f_pos @ n_hat).max())
+
+    t_proj = t_pos @ n_hat
+    t_pos = t_pos + ((z_film_top + clr) - float(t_proj.min())) * n_hat[None, :]
+    z_top_max = float((t_pos @ n_hat).max())
+
+    lz = z_top_max + vac
+    out_cell = np.array([b_cell[0], b_cell[1], lz * n_hat], dtype=np.float64)
+
+    # Wrap lateral slab coordinates into [0, 1) cleanly along ab (3D orientation-safe); keep film molecules intact
+    ab_mat = out_cell[:2]
+    ab_gram_inv = np.linalg.inv(ab_mat @ ab_mat.T)
+    for arr in (b_pos, t_pos):
+        frac_ab = (arr @ ab_mat.T) @ ab_gram_inv
+        arr -= np.floor(frac_ab + 1e-9) @ ab_mat
+
+    all_syms = b_syms + f_syms + t_syms
+    all_pos = np.vstack([b_pos, f_pos, t_pos])
+    n_bot, n_film, n_top = len(b_syms), len(f_syms), len(t_syms)
+    n_total = n_bot + n_film + n_top
+
+    # Build region and mol_id scalars (slabs=0, film>=1)
+    if isinstance(raw_film_mids, (list, tuple, np.ndarray)) and len(raw_film_mids) == n_film:
+        film_mids = [int(v) for v in raw_film_mids]
+        if min(film_mids, default=1) <= 0:
+            shift = 1 - min(film_mids)
+            film_mids = [m + shift for m in film_mids]
+    else:
+        film_mids = [1] * n_film
+    mol_ids = [0] * n_bot + film_mids + [0] * n_top
+    regions = [0] * n_bot + [1] * n_film + [2] * n_top
+
+    def _norm_fixed(raw_f: Any, count: int) -> list[list[bool]] | None:
+        if isinstance(raw_f, (list, tuple, np.ndarray)) and len(raw_f) == count:
+            return [
+                [bool(v) for v in row]
+                if isinstance(row, (list, tuple, np.ndarray)) and len(row) == 3
+                else [bool(row)] * 3
+                for row in raw_f
+            ]
+        return None
+
+    b_fix = _norm_fixed(bottom_slab.get("fixed_axes"), n_bot)
+    f_fix = _norm_fixed(film.get("fixed_axes"), n_film)
+    t_fix = _norm_fixed(t_fixed_raw, n_top)
+    fixed_axes: list[list[bool]] | None = None
+    if k_fix > 0 or any(x is not None for x in (b_fix, f_fix, t_fix)):
+        b_rows = b_fix if b_fix is not None else [[False, False, False] for _ in range(n_bot)]
+        f_rows = f_fix if f_fix is not None else [[False, False, False] for _ in range(n_film)]
+        t_rows = t_fix if t_fix is not None else [[False, False, False] for _ in range(n_top)]
+        if k_fix > 0:
+            def _freeze_outer_framework(
+                syms_s: list[str],
+                pos_s: np.ndarray,
+                rows_s: list[list[bool]],
+                *,
+                from_top: bool,
+            ) -> None:
+                # Cluster non-H framework atoms so protruding surface -OH H atoms do not consume an entire layer
+                fw_idx = [i for i, s in enumerate(syms_s) if s != "H"]
+                if not fw_idx:
+                    fw_idx = list(range(len(syms_s)))
+                z_fw = (pos_s[fw_idx] @ n_hat)
+                layers_fw = _cluster_z_layers(z_fw, tol=0.28)
+                sel_layers = (
+                    layers_fw[max(0, len(layers_fw) - k_fix) :] if from_top else layers_fw[: min(k_fix, len(layers_fw))]
+                )
+                frozen_fw: list[int] = []
+                for lay in sel_layers:
+                    for loc_i in lay:
+                        gi = fw_idx[loc_i]
+                        rows_s[gi] = [True, True, True]
+                        frozen_fw.append(gi)
+                if frozen_fw:
+                    h_idx = [i for i, s in enumerate(syms_s) if s == "H"]
+                    if h_idx:
+                        fw_pts = pos_s[frozen_fw]
+                        for hi in h_idx:
+                            diff = _pbc_mic(fw_pts - pos_s[hi][None, :], out_cell, (True, True, True))
+                            if float(np.einsum("ij,ij->i", diff, diff).min()) <= 1.25 * 1.25:
+                                rows_s[hi] = [True, True, True]
+
+            _freeze_outer_framework(b_syms, b_pos, b_rows, from_top=False)
+            _freeze_outer_framework(t_syms, t_pos, t_rows, from_top=True)
+        fixed_axes = b_rows + f_rows + t_rows
+
+    out: dict[str, Any] = {
+        "schema_version": 1,
+        "symbols": all_syms,
+        "positions": all_pos.tolist(),
+        "cell": out_cell.tolist(),
+        "origin": [0.0, 0.0, 0.0],
+        "pbc": [True, True, True],
+        "has_cell": True,
+        "uids": list(range(n_total)),
+        "image_shifts": [[0, 0, 0] for _ in range(n_total)],
+        "scalars": {"mol_id": mol_ids, "region": regions},
+    }
+    if fixed_axes is not None:
+        out["fixed_axes"] = fixed_axes
+    drop_labels(out)
+
+    pbc_out = (True, True, True)
+    d_bf = _min_cross_region_distance(b_pos, f_pos, out_cell, pbc_out)
+    d_ft = _min_cross_region_distance(f_pos, t_pos, out_cell, pbc_out)
+    d_bt = _min_cross_region_distance(b_pos, t_pos, out_cell, pbc_out)
+    min_cross = min(d_bf, d_ft, d_bt)
+    z_gap_bot = float((f_pos @ n_hat).min() - (b_pos @ n_hat).max())
+    z_gap_top = float((t_pos @ n_hat).min() - (f_pos @ n_hat).max())
+    warn: str | None = None
+    if min_cross < 1.8:
+        warn = f"Close cross-region contact ({min_cross:.2f} Å < 1.80 Å); increase clearance or vacuum."
+
+    lengths = tuple(float(np.linalg.norm(out_cell[k])) for k in range(3))
+    summary = (
+        f"Assembled sandwich: {n_total} atoms (bottom={n_bot}, film={n_film}, top={n_top}) · "
+        f"{lengths[0]:.2f}×{lengths[1]:.2f}×{lengths[2]:.2f} Å · gaps=({z_gap_bot:.2f}, {z_gap_top:.2f}) Å · "
+        f"d_min_cross={min_cross:.2f} Å"
+    )
+    return out, SandwichResult(
+        n_atoms=n_total,
+        n_bottom=n_bot,
+        n_film=n_film,
+        n_top=n_top,
+        cell_lengths=(lengths[0], lengths[1], lengths[2]),
+        z_gap_bottom_a=round(z_gap_bot, 4),
+        z_gap_top_a=round(z_gap_top, 4),
+        min_cross_dist_a=round(min_cross, 4),
+        summary=summary,
+        warning=warn,
+    )
