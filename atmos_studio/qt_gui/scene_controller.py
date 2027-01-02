@@ -41,6 +41,7 @@ from atmos_studio.core.color_by import (
 from atmos_studio.core.edit_tools import EDIT_TOOLS, display_indices_for_uids
 from atmos_studio.core.frame_store import _ATOMIC_SYMBOLS, _detect_format, FrameStore
 from atmos_studio.core.pipeline import evaluate_pipeline_frames, pipeline_from_dicts, pipeline_to_dicts
+from atmos_studio.core.playback import PlaybackClock, frame_step, playback_fps
 from atmos_studio.core.project import is_project_path
 from atmos_studio.core.topology import BondRules
 from atmos_studio.core import (
@@ -2609,6 +2610,7 @@ class SceneControllerMixin:
         return None
 
     def _apply_view_to_viewport(self, vp: ViewportScene) -> None:
+        self._end_traj_blend()  # frame the camera on exact positions
         aspect = self._res_w / max(1, self._res_h)
         crop_z = self._parse_crop_z_tuple()
         if self._view_file_value and Path(self._view_file_value).is_file():
@@ -6028,9 +6030,13 @@ class SceneControllerMixin:
             return
         if playing and len(self._trajectory_frames) > 1:
             self.btn_play_traj.setText("Pause")
+            n_frames = len(self._trajectory_frames)
+            self._traj_clock = PlaybackClock(n_frames, self._trajectory_index, playback_fps(n_frames))
+            self._traj_clock_index = self._trajectory_index
             self._traj_play_timer.start()
         else:
             self._traj_play_timer.stop()
+            self._end_traj_blend()
             self._scrubbing = False
             self.btn_play_traj.setText("Play")
             if self.btn_play_traj.isChecked():
@@ -6127,6 +6133,7 @@ class SceneControllerMixin:
     def _stop_traj_play(self) -> None:
         if hasattr(self, "_traj_play_timer"):
             self._traj_play_timer.stop()
+        self._end_traj_blend()
         self._scrubbing = False
         if hasattr(self, "btn_play_traj"):
             self.btn_play_traj.blockSignals(True)
@@ -6138,16 +6145,90 @@ class SceneControllerMixin:
         if hasattr(self, "_sync_document") and self._structure_cache is not None:
             self._sync_document()  # playback ended: the data drawer may compute CN again
 
-    def _advance_traj_play(self) -> None:
-        if len(self._trajectory_frames) <= 1:
+    def _tick_traj_play(self) -> None:
+        """Show the frame due now; between source frames, draw display-only in-between positions."""
+        n_frames = len(self._trajectory_frames)
+        if n_frames <= 1:
             self._stop_traj_play()
             return
-        nxt = (self._trajectory_index + 1) % len(self._trajectory_frames)
-        self.slider_frame.setValue(nxt)
+        clock = getattr(self, "_traj_clock", None)
+        if clock is None or clock.n_frames != n_frames:
+            clock = self._traj_clock = PlaybackClock(n_frames, self._trajectory_index, playback_fps(n_frames))
+            self._traj_clock_index = self._trajectory_index
+        if getattr(self, "_exporting_animation", False) or self._is_traj_scrubbing():
+            self._end_traj_blend()
+            clock.seek(self._trajectory_index)
+            self._traj_clock_index = self._trajectory_index
+            return
+        if self._trajectory_index != getattr(self, "_traj_clock_index", self._trajectory_index):
+            clock.seek(self._trajectory_index)  # the user picked another frame while playing
+        idx, frac = clock.advance(time.perf_counter())
+        self._traj_clock_index = idx
+        if idx != self._trajectory_index:
+            self._end_traj_blend(redraw=False)  # the frame change redraws
+            self.slider_frame.setValue(idx)
+            return
+        self._draw_traj_blend(idx, frac)
+
+    def _can_blend_traj(self) -> bool:
+        """False while the view shows values or geometry computed from the exact source positions."""
+        vp = self._vp_scene
+        return bool(
+            vp is not None
+            and self._structure_cache is not None
+            and not self.viewport._use_software_fallback()  # CPU drawing is too slow for extra images
+            and not self._selected_atoms
+            and not self._annotations
+            and not vp.polyhedra
+            and not vp.dashed_pairs
+            and not vp.light_sources
+            and not self._is_vp_vectors_active()
+            and not self._dof_focus_atoms
+        )
+
+    def _draw_traj_blend(self, idx: int, frac: float) -> None:
+        vp = self._vp_scene
+        if not self._can_blend_traj() or idx + 1 >= len(self._trajectory_frames):
+            self._end_traj_blend()
+            return
+        blend = getattr(self, "_traj_blend", None)
+        if blend is None or blend[0] is not vp or blend[1] is not self._structure_cache:
+            self._end_traj_blend()
+            step = frame_step(self._structure_cache, self._trajectory_frames[idx + 1])
+            if step is not None and (len(step[0]) != len(vp.positions) or (step[2] is not None and vp.lattice_planes)):
+                step = None
+            blend = self._traj_blend = (vp, self._structure_cache, step)
+        step = blend[2]
+        if step is None:
+            return
+        pos, disp, dcell = step
+        cell = None if dcell is None else np.asarray(self._structure_cache["cell"], dtype=np.float64) + frac * dcell
+        vp.update_frame_positions(pos + frac * disp, new_cell=cell)
+        vp.source_positions = pos
+        self.viewport.mark_dirty(atoms=True, bonds=len(vp.bond_i) > 0, lines=cell is not None)
+        self.viewport.update()
+
+    def _end_traj_blend(self, *, redraw: bool = True) -> None:
+        """Put the exact source positions back after in-between drawing."""
+        blend = getattr(self, "_traj_blend", None)
+        self._traj_blend = None
+        if blend is None or blend[2] is None:
+            return
+        vp, frame, (_pos, _disp, dcell) = blend
+        vp.source_positions = None
+        if vp is self._vp_scene and self._structure_cache is not None:
+            frame = self._structure_cache  # an edit while playing may have replaced the frame
+        if len(vp.positions) != len(frame.get("positions", [])):
+            return
+        vp.update_frame_positions(frame["positions"], new_cell=None if dcell is None else frame.get("cell"))
+        if redraw and vp is self._vp_scene:
+            self.viewport.mark_dirty(atoms=True, bonds=len(vp.bond_i) > 0, lines=dcell is not None)
+            self.viewport.update()
 
     def _on_frame_slider_changed(self, idx: int) -> None:
         if not (0 <= idx < len(self._trajectory_frames)):
             return
+        self._end_traj_blend(redraw=False)
         self._trajectory_index = idx
         prev_struct = self._structure_cache
         frame = dict(self._trajectory_frames[idx])

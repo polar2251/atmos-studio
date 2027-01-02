@@ -494,6 +494,7 @@ class ViewportScene:
     dashed_color: str = "#38BDF8"
     # ``(cmap, lo, hi)`` or ``(cmap, lo, hi, title)`` for the colorbar overlay
     colormap_info: tuple[Any, ...] | None = None
+    source_positions: np.ndarray | None = None  # exact frame while playback draws in-between positions
     polyhedra: list[dict[str, Any]] = field(default_factory=list)
     isosurfaces: list[dict[str, Any]] = field(default_factory=list)
     # World-space (hkl) plane polygons: normalized spec + ``d_spacing`` + ``vertices`` (K x [x, y, z])

@@ -2626,8 +2626,9 @@ class UiBuildersMixin:
         traj_l.addWidget(self.lbl_frame)
         self.traj_bar.hide()
         self._traj_play_timer = _win_attr("QTimer", QTimer)(self)
-        self._traj_play_timer.setInterval(350)
-        self._traj_play_timer.timeout.connect(self._advance_traj_play)
+        self._traj_play_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._traj_play_timer.setInterval(16)
+        self._traj_play_timer.timeout.connect(self._tick_traj_play)
 
         self.v_splitter.addWidget(center_holder)
 

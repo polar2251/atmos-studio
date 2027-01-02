@@ -1173,8 +1173,7 @@ class TestQtGui(unittest.TestCase):
             self.assertEqual(win.lbl_frame.text(), "Frame 2/5")
             win.btn_play_traj.setChecked(True)
             self.assertEqual(win.btn_play_traj.text(), "Pause")
-            win._advance_traj_play()
-            self.assertEqual(win.lbl_frame.text(), "Frame 3/5")
+            self.assertTrue(_process_until(self.app, lambda: win.lbl_frame.text() == "Frame 3/5"))
             win.btn_play_traj.setChecked(False)
             self.assertEqual(win.btn_play_traj.text(), "Play")
 

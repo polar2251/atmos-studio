@@ -2949,7 +2949,9 @@ class _ViewportOverlay(QWidget):
 
         sym = str(scene.symbols[idx])
         lbl = atom_label(idx, sym)
-        x_a, y_a, z_a = (float(v) for v in scene.positions[idx])
+        # During playback the drawn position may lie between frames; report the source frame's value.
+        exact = scene.positions if scene.source_positions is None else scene.source_positions
+        x_a, y_a, z_a = (float(v) for v in exact[idx])
         line1 = f"{lbl} · #{idx}"
         line2 = f"({x_a:.2f}, {y_a:.2f}, {z_a:.2f}) Å"
         vp._last_hover_chip_text = f"{line1}\n{line2}"

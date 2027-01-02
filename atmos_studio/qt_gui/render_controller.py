@@ -130,6 +130,7 @@ class RenderControllerMixin:
         self._on_copy_image()
 
     def _on_copy_image(self) -> None:
+        self._end_traj_blend()  # output uses exact source positions
         rec = self._last_highres_render
         img = rec.get("final_img").copy() if (isinstance(rec, dict) and rec.get("final_img") is not None) else None
         if img is None and self._vp_scene is not None:
@@ -749,6 +750,7 @@ class RenderControllerMixin:
             return None
 
     def _on_render(self) -> None:
+        self._stop_traj_play()  # output uses exact source positions
         blender_ready_exe = self._ensure_blender_ready()
         if self._busy or blender_ready_exe is None:
             return
@@ -1668,6 +1670,7 @@ class RenderControllerMixin:
             return False
         if getattr(self, "_exporting_animation", False):
             return False
+        self._stop_traj_play()
 
         mode_key = str(mode or "trajectory").strip().lower()
         if mode_key not in ("trajectory", "turntable"):
