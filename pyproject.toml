@@ -74,7 +74,7 @@ AtmosStudio = "atmos_studio.cli:gui_main"
 include = ["atmos_studio*"]
 
 [tool.setuptools.package-data]
-atmos_studio = ["styles/*.json", "schemas/*.json", "assets/*", "assets/welcome/*.png", "skills/*/*.md", "skills/*/*/*.yaml"]
+atmos_studio = ["styles/*.json", "schemas/*.json", "assets/*", "assets/welcome/*.png", "skills/*/*.md", "skills/*/*/*.yaml", "skills/*/*/*.py"]
 
 [tool.ruff]
 target-version = "py310"
