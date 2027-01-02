@@ -22,7 +22,7 @@ try:
 except ImportError:  # Blender's embedded Python omits Pillow; image functions require host CPython.
     Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
 
-from atmos_studio.core.atom_display import AtomDisplay, apply_atom_display, drop_sliced_polyhedra
+from atmos_studio.core.atom_display import AtomDisplay, apply_atom_display, drop_sliced_polyhedra, parse_slice_z
 from atmos_studio.core.diagnostics import diagnose_structure
 from atmos_studio.core.framing import CropSpec, explicit_crop_margins, parse_crop_z
 from atmos_studio.core.schema import SCHEMA_VERSION, validate_style_dict
@@ -60,7 +60,7 @@ def _is_structure_file(p: Path) -> bool:
 
 
 def _load_neutral_frames(
-    path: Path, *, type_map: str | None = None, lammps_style: str | None = None
+    path: Path, *, type_map: str | None = None, lammps_style: str | None = None, wrap: bool = True
 ) -> list[dict[str, Any]]:
     import json
 
@@ -76,7 +76,7 @@ def _load_neutral_frames(
         raise ValueError(f"JSON file is not an ATMOS structure file: {path.name}")
     from atmos_studio.convert import read_structure_frames
 
-    return list(read_structure_frames(path, type_map=type_map, lammps_style=lammps_style))
+    return list(read_structure_frames(path, type_map=type_map, lammps_style=lammps_style, wrap=wrap))
 
 
 def collect_panel_candidates(
@@ -86,15 +86,27 @@ def collect_panel_candidates(
     filter_ok: bool = True,
     type_map: str | None = None,
     lammps_style: str | None = None,
+    unwrap: bool = False,
+    no_wrap: bool = False,
 ) -> dict[str, Any]:
     """Load structure candidates from a folder, trajectory, or list and filter broken frames.
 
     A list of files contributes the last frame of each, like ``look`` and ``render``; a folder scan keeps the first.
-    ``type_map`` and ``lammps_style`` apply to every LAMMPS file; other formats ignore them.
+    ``type_map`` and ``lammps_style`` apply to every LAMMPS file; other formats ignore them. ``unwrap`` joins
+    molecules split across the cell boundary and ``no_wrap`` keeps the file's coordinates, as in ``look``.
     """
 
     def _load(path: Path) -> list[dict[str, Any]]:
-        return _load_neutral_frames(path, type_map=type_map, lammps_style=lammps_style)
+        return _load_neutral_frames(path, type_map=type_map, lammps_style=lammps_style, wrap=not (no_wrap or unwrap))
+
+    def _panel_frame(frame: dict[str, Any]) -> dict[str, Any]:
+        # Each frame on its own, as look and render do. Following atoms from frame to frame instead would let a
+        # diffusing chain drift out of the cell that the shared camera shows.
+        if not unwrap:
+            return frame
+        from atmos_studio.convert import transform_neutral_dict
+
+        return transform_neutral_dict(frame, wrap=False, unwrap=True)
 
     raw_items: list[dict[str, Any]] = []
     if isinstance(source, (str, Path)):
@@ -105,13 +117,17 @@ def collect_panel_candidates(
                 try:
                     frames = _load(fp)
                     if frames:
-                        raw_items.append({"neutral": frames[0], "label": fp.stem, "source": str(fp), "frame": 0})
+                        raw_items.append(
+                            {"neutral": _panel_frame(frames[0]), "label": fp.stem, "source": str(fp), "frame": 0}
+                        )
                 except Exception as exc:  # noqa: BLE001  # isolate per-file ASE/parser failures into skipped
                     raw_items.append({"error": str(exc), "label": fp.stem, "source": str(fp), "frame": 0})
         elif src_p.is_file():
             frames = _load(src_p)
             for idx, fr in enumerate(frames[:max_scan]):
-                raw_items.append({"neutral": fr, "label": f"Frame {idx}", "source": str(src_p), "frame": idx})
+                raw_items.append(
+                    {"neutral": _panel_frame(fr), "label": f"Frame {idx}", "source": str(src_p), "frame": idx}
+                )
         else:
             raise FileNotFoundError(f"Compose source not found: {src_p}")
     else:
@@ -119,7 +135,7 @@ def collect_panel_candidates(
             if isinstance(item, dict):
                 raw_items.append(
                     {
-                        "neutral": item,
+                        "neutral": _panel_frame(item),
                         "label": str(item.get("label") or item.get("name") or f"Panel {idx + 1}"),
                         "source": str(item.get("source") or f"mem:{idx}"),
                         "frame": idx,
@@ -131,7 +147,12 @@ def collect_panel_candidates(
                     frames = _load(fp)
                     if frames:
                         raw_items.append(
-                            {"neutral": frames[-1], "label": fp.stem, "source": str(fp), "frame": len(frames) - 1}
+                            {
+                                "neutral": _panel_frame(frames[-1]),
+                                "label": fp.stem,
+                                "source": str(fp),
+                                "frame": len(frames) - 1,
+                            }
                         )
                 except Exception as exc:  # noqa: BLE001  # isolate per-file ASE/parser failures into skipped
                     raw_items.append({"error": str(exc), "label": fp.stem, "source": str(fp), "frame": 0})
@@ -345,6 +366,99 @@ def _aligned_targets(
     return [center + up * (anchor - line) for center, anchor in zip(centers, anchors)]
 
 
+def _merge_type_legends(display_infos: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """LAMMPS types colored and visible in any panel, as ``{type: {"elements": [...], "color": "#RRGGBB"}}``."""
+    merged: dict[str, dict[str, Any]] = {}
+    for info in display_infos:
+        for key, item in ((info.get("color_by") or {}).get("types") or {}).items():
+            entry = merged.setdefault(key, {"elements": [], "color": item["color"]})
+            if item["element"] not in entry["elements"]:
+                entry["elements"].append(item["element"])
+    return {key: merged[key] for key in sorted(merged, key=int)}
+
+
+_LEGEND_ROW_H = 22
+_LEGEND_PAD = 8
+_LEGEND_SWATCH = 13
+
+
+def _type_legend_rows(
+    types: dict[str, dict[str, Any]], font: Any, max_width: float
+) -> list[list[tuple[str | None, str, float]]]:
+    """Legend entries ``(color, label, width)`` broken into rows no wider than ``max_width``."""
+    if not types:
+        return []
+    measure = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    entries: list[tuple[str | None, str]] = [(None, "LAMMPS type")]
+    entries += [(item["color"], f"{key} {'/'.join(item['elements'])}") for key, item in types.items()]
+    rows: list[list[tuple[str | None, str, float]]] = [[]]
+    used = 0.0
+    for color, label in entries:
+        width = measure.textlength(label, font=font) + (_LEGEND_SWATCH + 6 if color else 0) + 16
+        if rows[-1] and used + width > max_width:
+            rows.append([])
+            used = 0.0
+        rows[-1].append((color, label, width))
+        used += width
+    return rows
+
+
+def _type_legend_height(rows: Sequence[Any]) -> int:
+    """Canvas height added below the panels by the legend card."""
+    return len(rows) * _LEGEND_ROW_H + 2 * _LEGEND_PAD + 6 if rows else 0
+
+
+def _draw_type_legend(
+    draw: ImageDraw.ImageDraw,
+    rows: Sequence[Sequence[tuple[str | None, str, float]]],
+    *,
+    canvas_size: tuple[int, int],
+    bottom_margin: int,
+    font: Any,
+    fill: tuple[int, int, int],
+    outline: tuple[int, int, int],
+    text_fill: tuple[int, int, int],
+) -> None:
+    """Centered card below the panels with one swatch and label per LAMMPS type."""
+    if not rows:
+        return
+    row_widths = [sum(width for _c, _l, width in row) - 16 for row in rows]
+    card_w = max(row_widths) + 2 * _LEGEND_PAD + 8
+    bottom = canvas_size[1] - bottom_margin
+    top = bottom - len(rows) * _LEGEND_ROW_H - 2 * _LEGEND_PAD
+    left = 0.5 * (canvas_size[0] - card_w)
+    draw.rounded_rectangle((left, top, left + card_w, bottom), radius=6, fill=fill, outline=outline, width=1)
+    for k, (row, row_width) in enumerate(zip(rows, row_widths)):
+        x = 0.5 * (canvas_size[0] - row_width)
+        mid = top + _LEGEND_PAD + (k + 0.5) * _LEGEND_ROW_H
+        for color, label, width in row:
+            text_x = x
+            if color:
+                half = 0.5 * _LEGEND_SWATCH
+                draw.ellipse((x, mid - half, x + _LEGEND_SWATCH, mid + half), fill=color, outline=outline)
+                text_x += _LEGEND_SWATCH + 6
+            box = draw.textbbox((0, 0), label, font=font)
+            draw.text((text_x, mid - 0.5 * (box[1] + box[3])), label, fill=text_fill, font=font)
+            x += width
+
+
+def _hides_top_slab(display: AtomDisplay | None, info: dict[str, Any]) -> bool:
+    return display is not None and parse_slice_z(display.slice_z) == "auto" and bool(info.get("sliced_atoms"))
+
+
+def _panel_caption(draw: ImageDraw.ImageDraw, text: str, font: Any, max_width: float, *, top_slab_hidden: bool) -> str:
+    """Caption of at most 48 characters, shortened further if needed to fit the note about a hidden top slab."""
+    text = text[:48]
+    if not top_slab_hidden:
+        return text
+    note = " [top slab hidden]"
+    if draw.textlength(text + note, font=font) > max_width:
+        while text and draw.textlength(text + "..." + note, font=font) > max_width:
+            text = text[:-1]
+        text += "..."
+    return text + note
+
+
 def _load_compose_default_style(style: dict[str, Any] | None, fallback_name: str) -> dict[str, Any]:
     if isinstance(style, dict) and style:
         return validate_style_dict(copy.deepcopy(style))
@@ -357,6 +471,11 @@ def _load_compose_default_style(style: dict[str, Any] | None, fallback_name: str
 
         logging.getLogger(__name__).warning("Falling back to minimal compose style (%s): %s", fallback_name, exc)
         return validate_style_dict({"schema_version": SCHEMA_VERSION, "name": fallback_name})
+
+
+def _panel_legend_pos(panel_size: tuple[int, int]) -> tuple[float, float]:
+    """Top-left corner of the in-panel legend, just below the ``(a)`` badge, which ends 40 px down."""
+    return 0.03, min(0.5, 48.0 / max(160, int(panel_size[1])))
 
 
 def _render_locked_panel_cycles(
@@ -416,6 +535,7 @@ def _render_locked_panel_cycles(
         show_axes=show_axes,
         show_scale_bar=show_scale_bar,
         show_legend=bool(show_legend),
+        legend_pos=_panel_legend_pos(panel_size),
         show_measure_overlay=False,
     )
     pw, ph = max(160, int(panel_size[0])), max(160, int(panel_size[1]))
@@ -565,6 +685,7 @@ def _render_locked_panel(
         show_axes=show_axes,
         show_scale_bar=show_scale_bar,
         show_legend=bool(show_legend),
+        legend_pos=_panel_legend_pos(panel_size),
         show_measure_overlay=False,
     )
     sc.show_output_mask = False
@@ -606,7 +727,7 @@ def compose_multipanel_figure(
     radius_scale: float = 1.0,
     show_scale_bar: bool = True,
     show_axes: bool = True,
-    show_legend: bool = False,
+    show_legend: bool | None = None,
     engine: str = "fast",
     samples: int = 32,
     type_map: str | None = None,
@@ -614,11 +735,15 @@ def compose_multipanel_figure(
     crop_z: str = "auto",
     align_z: str = "none",
     display: AtomDisplay | None = None,
+    unwrap: bool = False,
+    no_wrap: bool = False,
 ) -> dict[str, Any]:
     """Compose a locked-camera, locked-style multi-panel ``(a)-(d)`` journal figure.
 
     ``align_z`` (``none | min | center | substrate``) shifts each panel's camera so the lowest atom, the
     mid-height or the substrate top sits on one horizontal line across panels; coordinates are never changed.
+    Coloring by LAMMPS type adds one legend card for all panels unless ``show_legend`` is False. With any other
+    coloring, ``show_legend=True`` draws the element or molecule legend inside panel (a).
     """
     crop_spec = parse_crop_z(crop_z)
     align = str(align_z or "none").strip().lower()
@@ -627,7 +752,9 @@ def compose_multipanel_figure(
     eng = str(engine or "fast").strip().lower()
     if eng not in ("fast", "cycles"):
         raise ValueError(f"Unsupported compose engine {engine!r}; expected 'fast' or 'cycles'.")
-    scanned = collect_panel_candidates(source, filter_ok=filter_ok, type_map=type_map, lammps_style=lammps_style)
+    scanned = collect_panel_candidates(
+        source, filter_ok=filter_ok, type_map=type_map, lammps_style=lammps_style, unwrap=unwrap, no_wrap=no_wrap
+    )
     accepted = scanned["accepted"]
     if not accepted:
         reasons = "; ".join(f"{sk['label']}: {sk['reason']}" for sk in scanned["skipped"][:3])
@@ -691,6 +818,18 @@ def compose_multipanel_figure(
     title_h = 44 if title else 14
     canvas_w = cols * pw + (cols + 1) * gutter
     canvas_h = title_h + rows * (ph + cap_h) + (rows + 1) * gutter
+    font_cap = _load_font(15, bold=False)
+    type_legend = _merge_type_legends(display_infos) if show_legend is not False else {}
+    compose_warnings: list[str] = []
+    if any((info.get("color_by") or {}).get("mode") == "lammps_type" for info in display_infos) and not _merge_type_legends(
+        display_infos
+    ):
+        compose_warnings.append(
+            "color_by lammps_type colored no visible atoms; a metal-containing substrate keeps its element colors"
+        )
+    legend_rows = _type_legend_rows(type_legend, font_cap, canvas_w - 4 * gutter)
+    canvas_h += _type_legend_height(legend_rows)
+    panel_legend = bool(show_legend) and not legend_rows
 
     bg_rgb = (18, 22, 28) if dark_backdrop else (255, 255, 255)
     fg_rgb = (236, 242, 248) if dark_backdrop else (24, 32, 42)
@@ -702,10 +841,13 @@ def compose_multipanel_figure(
     draw = ImageDraw.Draw(sheet)
     font_title = _load_font(20, bold=True)
     font_badge = _load_font(18, bold=True)
-    font_cap = _load_font(15, bold=False)
 
     if title:
         draw.text((gutter, 14), str(title).strip(), fill=fg_rgb, font=font_title)
+    _draw_type_legend(
+        draw, legend_rows, canvas_size=(canvas_w, canvas_h), bottom_margin=gutter,
+        font=font_cap, fill=badge_bg, outline=border_rgb, text_fill=fg_rgb,
+    )  # fmt: skip
 
     panel_meta: list[dict[str, Any]] = []
     cyc_worker, blender_exe = _open_compose_cycles_worker(eng)
@@ -733,7 +875,7 @@ def compose_multipanel_figure(
                     crop_z=panel_crops[idx],
                     target=targets[idx] if targets is not None else None,
                     radius_scale=float(radius_scale),
-                    show_legend=bool(show_legend and idx == 0),
+                    show_legend=panel_legend and idx == 0,
                     samples=samples,
                 )
             else:
@@ -749,7 +891,7 @@ def compose_multipanel_figure(
                     crop_z=panel_crops[idx],
                     target=targets[idx] if targets is not None else None,
                     radius_scale=float(radius_scale),
-                    show_legend=bool(show_legend and idx == 0),
+                    show_legend=panel_legend and idx == 0,
                 )
             sheet.paste(panel_img, (px, py))
             draw.rectangle((px, py, px + pw - 1, py + ph - 1), outline=border_rgb, width=1)
@@ -760,7 +902,10 @@ def compose_multipanel_figure(
             draw.text((px + 18, py + 14), badge_txt, fill=fg_rgb, font=font_badge)
 
             cap_txt = str(labels[idx]) if (labels and idx < len(labels)) else str(item.get("label") or f"Panel {idx + 1}")
-            draw.text((px + 4, py + ph + 7), cap_txt[:48], fill=sub_rgb, font=font_cap)
+            shown_cap = _panel_caption(
+                draw, cap_txt, font_cap, pw - 8, top_slab_hidden=_hides_top_slab(display, display_infos[idx])
+            )
+            draw.text((px + 4, py + ph + 7), shown_cap, fill=sub_rgb, font=font_cap)
             crop_i = panel_crops[idx]
             panel_meta.append(
                 {
@@ -794,6 +939,8 @@ def compose_multipanel_figure(
         "locked_quat": [round(float(v), 4) for v in locked_quat],
         "align_z": align,
         "size": [canvas_w, canvas_h],
+        **({"legend": type_legend} if type_legend else {}),
+        **({"warnings": compose_warnings} if compose_warnings else {}),
     }
 
 
@@ -808,13 +955,16 @@ def compose_top_side_figure(
     radius_scale: float = 1.0,
     show_scale_bar: bool = True,
     show_axes: bool = True,
-    show_legend: bool = False,
+    show_legend: bool | None = None,
     engine: str = "fast",
     samples: int = 32,
     crop_z: str = "auto",
     display: AtomDisplay | None = None,
 ) -> dict[str, Any]:
-    """Compose a synchronized 2-panel ``(a) Top View`` + ``(b) Side View`` publication figure."""
+    """Compose a synchronized 2-panel ``(a) Top View`` + ``(b) Side View`` publication figure.
+
+    ``show_legend`` works as in :func:`compose_multipanel_figure`.
+    """
     from atmos_studio.viewport3d import ViewportScene, preset_to_quat
 
     eng = str(engine or "fast").strip().lower()
@@ -824,7 +974,7 @@ def compose_top_side_figure(
     cell_ref = neutral.get("cell") if bool(neutral.get("has_cell", False)) else None
     diag0 = diagnose_structure(neutral)
     panel_crop = _panel_crop_margins(parse_crop_z(crop_z), neutral, diag0)
-    neutral, _display_info = apply_atom_display(neutral, display)
+    neutral, display_info = apply_atom_display(neutral, display)
     q_top = preset_to_quat("c*" if cell_ref is not None else "c", cell_vecs=cell_ref)
     q_side = preset_to_quat("side-oblique", cell_vecs=cell_ref)
 
@@ -849,6 +999,16 @@ def compose_top_side_figure(
     title_h = 44 if title else 14
     canvas_w = 2 * pw + 3 * gutter
     canvas_h = title_h + ph + cap_h + 2 * gutter
+    font_cap = _load_font(15, bold=False)
+    type_legend = _merge_type_legends([display_info]) if show_legend is not False else {}
+    compose_warnings: list[str] = []
+    if (display_info.get("color_by") or {}).get("mode") == "lammps_type" and not _merge_type_legends([display_info]):
+        compose_warnings.append(
+            "color_by lammps_type colored no visible atoms; a metal-containing substrate keeps its element colors"
+        )
+    legend_rows = _type_legend_rows(type_legend, font_cap, canvas_w - 4 * gutter)
+    canvas_h += _type_legend_height(legend_rows)
+    panel_legend = bool(show_legend) and not legend_rows
 
     bg_rgb = (18, 22, 28) if dark_backdrop else (255, 255, 255)
     fg_rgb = (236, 242, 248) if dark_backdrop else (24, 32, 42)
@@ -860,10 +1020,14 @@ def compose_top_side_figure(
     draw = ImageDraw.Draw(sheet)
     font_title = _load_font(20, bold=True)
     font_badge = _load_font(18, bold=True)
-    font_cap = _load_font(15, bold=False)
 
     if title:
         draw.text((gutter, 14), str(title).strip(), fill=fg_rgb, font=font_title)
+    _draw_type_legend(
+        draw, legend_rows, canvas_size=(canvas_w, canvas_h), bottom_margin=gutter,
+        font=font_cap, fill=badge_bg, outline=border_rgb, text_fill=fg_rgb,
+    )  # fmt: skip
+    top_slab_hidden = _hides_top_slab(display, display_info)
 
     cyc_worker, blender_exe = _open_compose_cycles_worker(eng)
     try:
@@ -886,7 +1050,7 @@ def compose_top_side_figure(
                     show_axes=bool(show_axes),
                     crop_z=panel_crop,
                     radius_scale=float(radius_scale),
-                    show_legend=bool(show_legend and idx == 0),
+                    show_legend=panel_legend and idx == 0,
                     samples=samples,
                 )
             else:
@@ -901,13 +1065,14 @@ def compose_top_side_figure(
                     show_axes=bool(show_axes),
                     crop_z=panel_crop,
                     radius_scale=float(radius_scale),
-                    show_legend=bool(show_legend and idx == 0),
+                    show_legend=panel_legend and idx == 0,
                 )
             sheet.paste(im, (px, py))
             draw.rectangle((px, py, px + pw - 1, py + ph - 1), outline=border_rgb, width=1)
             draw.rounded_rectangle((px + 10, py + 10, px + 52, py + 40), radius=6, fill=badge_bg, outline=border_rgb, width=1)
             draw.text((px + 18, py + 14), badge, fill=fg_rgb, font=font_badge)
-            draw.text((px + 4, py + ph + 7), cap, fill=sub_rgb, font=font_cap)
+            shown_cap = _panel_caption(draw, cap, font_cap, pw - 8, top_slab_hidden=top_slab_hidden)
+            draw.text((px + 4, py + ph + 7), shown_cap, fill=sub_rgb, font=font_cap)
     finally:
         if cyc_worker is not None and not hasattr(cyc_worker, "render_panel_command"):
             cyc_worker.stop()
@@ -918,4 +1083,13 @@ def compose_top_side_figure(
         sheet.save(dest, format="PDF", resolution=300.0)
     else:
         sheet.save(dest, format="PNG", dpi=(300, 300))
-    return {"out_path": str(dest), "grid": "1x2", "engine": eng, "panel_count": 2, "locked_ortho_scale": round(max_ortho, 3)}
+    return {
+        "out_path": str(dest),
+        "grid": "1x2",
+        "engine": eng,
+        "panel_count": 2,
+        "locked_ortho_scale": round(max_ortho, 3),
+        **({"display": display_info} if display_info else {}),
+        **({"legend": type_legend} if type_legend else {}),
+        **({"warnings": compose_warnings} if compose_warnings else {}),
+    }

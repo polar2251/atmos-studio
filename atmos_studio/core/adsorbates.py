@@ -168,6 +168,31 @@ def detect_adsorbate_indices(
     return auto_detect_adsorbate_indices(syms, pos)
 
 
+def _lift_above_vacuum(positions: np.ndarray, cell: np.ndarray, vacuum_end: float) -> np.ndarray:
+    """z measured upward from the first atom above the c vacuum, continuous through the cell face."""
+    frac_c = (positions @ np.linalg.inv(cell))[:, 2]
+    rise = np.mod(frac_c - vacuum_end + 1e-3, 1.0)
+    first = int(np.argmin(rise))
+    return positions[:, 2] + np.round(rise - rise[first] + frac_c[first] - frac_c) * float(cell[2, 2])
+
+
+def surface_top_z(positions: np.ndarray, atoms: np.ndarray, cell: np.ndarray | None, pbc: Sequence[bool]) -> float:
+    """z, as drawn, of the uppermost of ``atoms``.
+
+    When a slab crosses the cell face along c, its bottom layer has the largest raw z, so the order is taken
+    upward from the vacuum instead.
+    """
+    from atmos_studio.core.diagnostics import _cell_info, _compute_axis_vacuum_gaps
+
+    order = positions[:, 2]
+    cell_arr, pbc_arr, valid, _det, heights = _cell_info({"has_cell": cell is not None, "cell": cell, "pbc": pbc})
+    if valid and cell_arr is not None and pbc_arr[2]:
+        gap = _compute_axis_vacuum_gaps(positions, cell_arr, valid, heights, pbc=pbc_arr)[2]
+        if gap["is_vacuum"]:
+            order = _lift_above_vacuum(positions, cell_arr, gap["gap_frac_bounds"][1])
+    return float(positions[atoms[int(np.argmax(order[atoms]))], 2])
+
+
 def detect_confined_sandwich(
     part: SubstratePartition, positions: np.ndarray, cell: np.ndarray | None, pbc: Sequence[bool]
 ) -> dict[str, Any] | None:
@@ -202,12 +227,7 @@ def find_sandwich(
 
     z = np.array(positions[:, 2], dtype=np.float64)
     if pbc_arr[2]:
-        # Measure height upward from the first atom above the vacuum.
-        frac_c = (positions @ np.linalg.inv(cell_arr))[:, 2]
-        start = gaps[2]["gap_frac_bounds"][1]
-        rise = np.mod(frac_c - start + 1e-3, 1.0)
-        first = int(np.argmin(rise))
-        z += np.round(rise - rise[first] + frac_c[first] - frac_c) * float(cell_arr[2, 2])
+        z = _lift_above_vacuum(positions, cell_arr, gaps[2]["gap_frac_bounds"][1])
 
     bottom, top = sorted(slabs, key=lambda s: float(np.mean(z[s])))
     # Report heights in the cell image where the lower slab's top is actually drawn.

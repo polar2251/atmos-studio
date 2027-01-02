@@ -9,14 +9,16 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
-from atmos_studio.core.atom_display import AtomDisplay, apply_atom_display, top_slab_indices
+from atmos_studio.core.atom_display import CATEGORY_COLORS, AtomDisplay, apply_atom_display, top_slab_indices
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_sandwich_and_framing import (
     TYPE_MAP,
+    TYPE_OF,
     _neutral,
     _sandwich,
     _slab_with_molecule,
@@ -65,6 +67,52 @@ class AtomDisplayTest(unittest.TestCase):
         self.assertEqual(ca, cb[:0:-1])
         with self.assertRaisesRegex(ValueError, "needs LAMMPS atom types"):
             apply_atom_display({k: v for k, v in a.items() if k != "scalars"}, AtomDisplay(color_by="lammps_type"))
+
+    def test_color_by_type_leaves_substrate_alone_and_lists_visible_types(self) -> None:
+        from atmos_studio.core.look import _load_builtin_style
+        from atmos_studio.viewport3d import ViewportScene, collect_legend_entries
+
+        atoms, n_slab = _sandwich(n_mol=2)
+        # Surface -OH and C-H hydrogens share type 4, as in the real force fields; the second molecule has its own C type.
+        types = [TYPE_OF[s] for s in atoms.get_chemical_symbols()]
+        types[n_slab + 14 :] = [5 if t == 3 else t for t in types[n_slab + 14 :]]
+        neutral = {**_neutral(atoms), "scalars": {"type": types}}
+        expected = [CATEGORY_COLORS[t - 1] for t in types[n_slab:]]
+        for opts, counts in (
+            (AtomDisplay(color_by="lammps_type"), {"3": 4, "4": 20, "5": 4}),
+            (AtomDisplay(color_by="lammps_type", hide_h=True), {"3": 4, "5": 4}),
+            (AtomDisplay(united_atom=True), {"3": 4, "5": 4}),
+        ):
+            with self.subTest(opts=opts):
+                out, info = apply_atom_display(neutral, opts)
+                self.assertEqual(set(out["color_by_colors"][:n_slab]), {None})
+                self.assertEqual(out["color_by_colors"][n_slab:], expected)
+                self.assertEqual({t: v["count"] for t, v in info["color_by"]["types"].items()}, counts)
+                scene = ViewportScene.from_neutral_dict(out, style=_load_builtin_style("default"))
+                typed = {e[0]: e[2] for e in collect_legend_entries(scene) if "(" in e[0]}
+                self.assertEqual(sorted(typed.values()), sorted(counts.values()))
+
+    def test_dissolved_metal_ions_are_not_a_substrate(self) -> None:
+        from ase import Atoms
+        from ase.build import molecule
+
+        box = Atoms("Na2", positions=[[10, 10, 10], [10, 10, 20]], cell=[20, 20, 30], pbc=True)
+        for z in (3.0, 27.0):
+            water = molecule("H2O")
+            water.translate([10, 10, z])
+            box += water
+        neutral = {**_neutral(box), "scalars": {"type": [1, 1] + [2, 3, 3] * 2}}
+        out, info = apply_atom_display(neutral, AtomDisplay(color_by="lammps_type"))
+        self.assertNotIn(None, out["color_by_colors"])
+        self.assertEqual({t: v["count"] for t, v in info["color_by"]["types"].items()}, {"1": 2, "2": 2, "3": 4})
+
+    def test_metal_slab_keeps_element_colors(self) -> None:
+        from ase.build import fcc111
+
+        slab = fcc111("Pt", (2, 2, 3), vacuum=10.0)
+        neutral = {**_neutral(slab), "scalars": {"type": [1] * len(slab)}}
+        out, info = apply_atom_display(neutral, AtomDisplay(color_by="lammps_type"))
+        self.assertEqual((set(out["color_by_colors"]), info["color_by"]["types"]), ({None}, {}))
 
     def test_color_by_molecule_leaves_substrate_alone(self) -> None:
         atoms, n_slab = _sandwich(n_mol=2)
@@ -258,7 +306,36 @@ class CommandTest(unittest.TestCase):
         self.assertIn("--unwrap", argv)
         payload = resolve_scene(RenderRequest.from_cli_namespace(build_parser().parse_args(argv[1:]))).payload
         self.assertEqual(sum(a == 0.0 for a in payload["alphas"]), 20)
-        self.assertEqual(len(set(payload["color_by_colors"])), 4)
+        # C and H of the molecules; the Mg, O and -OH of the slabs keep their element colors.
+        self.assertEqual(set(payload["color_by_colors"]), {None, CATEGORY_COLORS[2], CATEGORY_COLORS[3]})
+        self.assertEqual(list(res["display"]["color_by"]["types"]), ["3"])
+        self.assertNotIn("focus_revealed_atoms", res["display"])  # the adsorbate fallback does not undo --hide-h
+
+    def test_focus_reveals_hidden_contact_atoms(self) -> None:
+        from ase import Atoms
+
+        from atmos_studio.core import look
+
+        pair = DiagnosticsTest._two_methanes(1.3)
+        xyz = self.dir / "pair.xyz"
+        Atoms(pair["symbols"], positions=pair["positions"]).write(str(xyz))
+        tiles: list[tuple[np.ndarray, np.ndarray]] = []
+        real = look._render_borderless_tile
+
+        def spy(scene, *args):
+            tiles.append((scene.atom_alphas.copy(), scene.radii.copy()))
+            return real(scene, *args)
+
+        for opts, shrink in ((AtomDisplay(hide_h=True), 1.0), (AtomDisplay(united_atom=True), 1.6)):
+            with self.subTest(opts=opts), mock.patch.object(look, "_render_borderless_tile", spy):
+                tiles.clear()
+                res = look.run_look(xyz, out_png=self.dir / "pair.png", size=256, display=opts)
+                self.assertEqual(res["display"]["focus_revealed_atoms"], [1, 6])
+                for alphas, _radii in tiles[:3]:
+                    self.assertEqual(np.flatnonzero(alphas > 0).tolist(), [0, 5])
+                alphas, radii = tiles[3]
+                self.assertEqual(np.flatnonzero(alphas > 0).tolist(), [0, 1, 5, 6])
+                np.testing.assert_allclose(radii[[0, 5]] * shrink, tiles[2][1][[0, 5]])
 
     def test_single_top_view_hides_top_slab_and_says_so(self) -> None:
         opts = ["--layout", "single", "--view", "c", "--size", "256", "-o", str(self.dir / "l.png"), "--json"]
@@ -346,6 +423,37 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(req.display, AtomDisplay(hide_h=True, slice_z="0:9"))
         with self.assertRaises(ValueError):
             RenderRequest.from_mcp_args({"path": str(self.src), "out": "o.png", "color_by": "nope"})
+
+    def test_truncated_types_nonfinite_coords_and_single_partition_call(self) -> None:
+        from atmos_studio.core import adsorbates
+        from atmos_studio.core.atom_display import AtomDisplay, AtomDisplayError, apply_atom_display
+
+        # Truncated scalars.type raises AtomDisplayError instead of IndexError
+        truncated = {
+            "symbols": ["C", "H", "O"],
+            "positions": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.5, 0.0, 0.0]],
+            "scalars": {"type": [1]},
+        }
+        with self.assertRaises(AtomDisplayError):
+            apply_atom_display(truncated, AtomDisplay(color_by="lammps_type"))
+
+        # Non-finite coordinates with metal atoms do not crash _non_substrate_atoms
+        nonfinite = {
+            "symbols": ["Mg", "O", "C"],
+            "positions": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [float("nan"), 0.0, 0.0]],
+            "scalars": {"type": [1, 2, 3]},
+        }
+        styled_nf, info_nf = apply_atom_display(nonfinite, AtomDisplay(color_by="lammps_type"))
+        self.assertEqual(len(info_nf["color_by"]["types"]), 3)
+        self.assertTrue(all(c is not None for c in styled_nf["color_by_colors"]))
+
+        # slice_z='auto' + color_by='lammps_type' invokes partition_adsorbates only once
+        from atmos_studio.convert import read_structure_frames
+
+        frame = read_structure_frames(self.src, type_map="1:Al,2:O,3:C,4:H", lammps_style="atomic")[0]
+        with mock.patch.object(adsorbates, "partition_adsorbates", wraps=adsorbates.partition_adsorbates) as spy:
+            apply_atom_display(frame, AtomDisplay(color_by="lammps_type", slice_z="auto"))
+        self.assertEqual(spy.call_count, 1)
 
 
 if __name__ == "__main__":

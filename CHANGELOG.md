@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Display options for large molecular systems** on `look`, `compose`, `render` and their MCP tools: `--hide-h` (only H bonded to carbon; -OH and water stay), `--h-scale F`, `--color-by element|lammps_type|mol_id`, `--united-atom` and `--slice-z auto|none|ZMIN:ZMAX`. They change opacity, radius and color only, never the atoms; `--slice-z` also drops the coordination polyhedra of hidden atoms. `--legend` names LAMMPS types and molecules when they set the colors.
 - **Sandwich cutaway**: the Top panel of `look` hides the upper slab of a confined sandwich and says so in its title. Use `--slice-z none` to keep it.
 - `--unwrap-molecules` as an alias of `--unwrap`.
+- **`compose`**: `--unwrap` / `--no-wrap`, a legend card shared by all panels when LAMMPS types set the colors (`--no-legend` removes it, `--legend` adds an element or molecule legend for other colorings), and a `[top slab hidden]` note in the caption when `--slice-z auto` hides a slab. The MCP tool takes `unwrap`, `no_wrap` and `legend`.
 - **Diagnostics**: `HH_CONTACT` for non-bonded, non-geminal H-H pairs (warning below 1.5 Å when one H is on carbon, error below 1.0 Å for any pair), and `SLAB_WRAPS_PBC` when a slab crosses the cell face along c. `geometry` gains `slab_wraps_pbc_z`, `vacuum.center_frac` and `vacuum.slab_center_frac` (the value to use for VASP `DIPOL`).
 - `recommended_render_argv` next to `recommended_render_cmd`.
 
@@ -25,6 +26,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `compose` chooses the crop per panel instead of reusing the first panel's.
 
 ### Fixed
+- `--color-by lammps_type` and `--united-atom` leave a metal-containing substrate in its element colors, as `mol_id` already did, and the type legend counts only visible atoms.
+- The Focus panel of `look` draws the atoms of a reported contact even when `--hide-h` or `--united-atom` hides them elsewhere.
+- `substrate_top_z` is the surface layer, not the wrapped bottom layer, when a slab crosses the cell face along c.
 - **Energy and forces no longer outlive an edit**: changing atoms, positions or the cell removes them, so exported `.extxyz` files cannot carry labels of the unedited structure. `make_supercell`, `--replicate` and GUI supercells multiply the energy by the number of copies; structures cut by a slice, a crop or a fractional boundary are exported without energy and forces, with a note.
 - **Element slabs of general facets**: `build_slab` cut the wrong plane for facets without a dedicated ASE builder, such as Cu(211), Al(311), Fe(210) and Si(110). They now have the right plane, on the most compact surface cell. Rebuild slabs of these facets made with earlier versions.
 - hcp (10-10) slabs no longer fail; `ny` is rounded up to an even number.

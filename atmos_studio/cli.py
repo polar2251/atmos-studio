@@ -1903,7 +1903,13 @@ def cmd_compose(args: argparse.Namespace) -> int:
             return 2
     src_path = sources[0]
     source_arg: Path | list[Path] = src_path if len(sources) == 1 else sources
-    load_opts = {"type_map": getattr(args, "type_map", None), "lammps_style": getattr(args, "lammps_style", None)}
+    load_opts = {
+        "type_map": getattr(args, "type_map", None),
+        "lammps_style": getattr(args, "lammps_style", None),
+        "unwrap": bool(getattr(args, "unwrap", False)),
+        "no_wrap": bool(getattr(args, "no_wrap", False)),
+    }
+    show_legend = getattr(args, "legend", None)
     crop_z = str(getattr(args, "crop_z", None) or "auto")
     align_z = str(getattr(args, "align_z", None) or "none")
     out_raw = getattr(args, "out", None)
@@ -1941,7 +1947,9 @@ def cmd_compose(args: argparse.Namespace) -> int:
 
             if len(sources) > 1 or align_z != "none":
                 raise ValueError("--top-side takes a single source and no --align-z.")
-            scanned = collect_panel_candidates(src_path, filter_ok=False, **load_opts)
+            scanned = collect_panel_candidates(
+                src_path, filter_ok=False, max_scan=1 if src_path.is_file() else 64, **load_opts
+            )
             if not scanned["accepted"]:
                 raise ValueError(f"Could not load structure for top+side composition: {src_path}")
             res = compose_top_side_figure(
@@ -1954,6 +1962,7 @@ def cmd_compose(args: argparse.Namespace) -> int:
                 samples=samples,
                 crop_z=crop_z,
                 display=display,
+                show_legend=show_legend,
             )
         else:
             raw_panels = getattr(args, "panels", None)
@@ -1976,6 +1985,7 @@ def cmd_compose(args: argparse.Namespace) -> int:
                 crop_z=crop_z,
                 align_z=align_z,
                 display=display,
+                show_legend=show_legend,
                 **load_opts,
             )
     except Exception as exc:  # noqa: BLE001  # CLI top-level error boundary
@@ -2277,7 +2287,7 @@ def _add_atom_display_args(parser: argparse.ArgumentParser, *, slice_help: str) 
         "--color-by",
         choices=("element", "lammps_type", "mol_id"),  # atom_display.COLOR_BY_MODES, without loading numpy for --help
         default=None,
-        help="Color by LAMMPS atom type, or by molecule (a metal-containing substrate keeps its element colors)",
+        help="Color by LAMMPS atom type or by molecule; in both, a metal-containing substrate keeps its element colors",
     )
     parser.add_argument(
         "--united-atom",
@@ -2824,6 +2834,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_compose.add_argument("--view", default="iso", help="Locked camera preset e.g. iso, a, b, c, side-oblique (default: iso)")
     p_compose.add_argument("--type-map", default=None, help="LAMMPS type map for every panel, e.g. '1:Al,2:C,3:H'")
     p_compose.add_argument("--lammps-style", default=None, help="LAMMPS atom_style override for every panel")
+    p_compose.add_argument("--no-wrap", action="store_true", help="Keep the raw file coordinates of every panel")
+    p_compose.add_argument(
+        "--unwrap", "--unwrap-molecules", action="store_true", help="Join molecules split across the cell boundary"
+    )
+    p_compose.add_argument(
+        "--legend",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Color legend: on by default when coloring by LAMMPS type; --legend also adds one for other colorings",
+    )
     p_compose.add_argument("--crop-z", default="auto", help=f"Camera crop along z: {_CROP_Z_HELP} (default: auto for slabs)")
     _add_atom_display_args(
         p_compose, slice_help="Hide atoms outside ZMIN:ZMAX (Angstrom); auto hides the top slab of a sandwich (default: none)"

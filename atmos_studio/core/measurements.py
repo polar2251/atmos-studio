@@ -461,6 +461,7 @@ def summarize_structure_geometry(
         detect_confined_sandwich,
         extended_slabs,
         partition_adsorbates,
+        surface_top_z,
     )
 
     syms = [str(s) for s in symbols[:n]]
@@ -481,7 +482,7 @@ def summarize_structure_geometry(
         else:
             walls = [] if by_height else extended_slabs(part, pos[:n], cell)
             surface = np.concatenate(walls) if walls else sub_sorted
-            out["substrate_top_z"] = round(float(np.max(pos[surface, 2])), 3)
+            out["substrate_top_z"] = round(surface_top_z(pos[:n], surface, cell, pbc), 3)
 
         pbc_ctx = _build_pbc_query_context(cell, r_max=3.5)
         ads_pos = pos[ads_cand_sorted]

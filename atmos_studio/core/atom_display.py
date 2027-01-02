@@ -15,6 +15,7 @@ import numpy as np
 
 COLOR_BY_MODES: tuple[str, ...] = ("element", "lammps_type", "mol_id")
 UNITED_ATOM_CARBON_SCALE = 1.6
+HIDDEN_ALPHA = 0.01  # the renderers skip atoms at or below this opacity
 # Paul Tol "muted" plus three spaced tones: colorblind-safe, and enough for typical force-field type counts.
 CATEGORY_COLORS: tuple[str, ...] = (
     "#6699CC", "#CC6677", "#117733", "#DDCC77", "#332288", "#44AA99",
@@ -94,40 +95,79 @@ def _arrays(neutral: dict[str, Any]) -> tuple[list[str], np.ndarray, np.ndarray 
     return syms, pos, cell, neutral.get("pbc") or (True, True, True)
 
 
-def top_slab_indices(neutral: dict[str, Any]) -> np.ndarray:
+_UNSET = object()
+
+
+def _partition_if_finite(syms: list[str], pos: np.ndarray, cell: Any, pbc: Any) -> Any:
+    from atmos_studio.core.adsorbates import partition_adsorbates
+
+    if len(pos) != len(syms) or not np.all(np.isfinite(pos)):
+        return None
+    return partition_adsorbates(syms, pos, cell=cell, pbc=pbc)
+
+
+def top_slab_indices(neutral: dict[str, Any], *, _part: Any = _UNSET) -> np.ndarray:
     """Atoms of the upper slab of a confined sandwich; empty when the structure is not one."""
-    from atmos_studio.core.adsorbates import find_sandwich, partition_adsorbates
+    from atmos_studio.core.adsorbates import find_sandwich
 
     syms, pos, cell, pbc = _arrays(neutral)
-    part = partition_adsorbates(syms, pos, cell=cell, pbc=pbc)
+    part = _partition_if_finite(syms, pos, cell, pbc) if _part is _UNSET else _part
     found = find_sandwich(part, pos, cell, pbc) if part is not None else None
     return found.top if found is not None else np.empty(0, dtype=np.int64)
 
 
-def _color_by_type(neutral: dict[str, Any], syms: list[str]) -> tuple[list[str | None], list[str], dict[str, Any]]:
+def _non_substrate_atoms(neutral: dict[str, Any], *, _part: Any = _UNSET) -> set[int]:
+    """Atoms that get category colors: everything, or only the adsorbates when there is a metal-containing substrate."""
+    from atmos_studio.core.adsorbates import detect_confined_sandwich, extended_slabs
+    from atmos_studio.core.measurements import auto_detect_adsorbate_indices
+    from atmos_studio.elements import METAL_ELEMENTS
+
+    syms, pos, cell, pbc = _arrays(neutral)
+    everything = set(range(len(syms)))
+    is_metal = np.array([s in METAL_ELEMENTS for s in syms], dtype=bool)
+    if not is_metal.any() or len(pos) != len(syms) or not np.all(np.isfinite(pos)):
+        return everything
+    part = _partition_if_finite(syms, pos, cell, pbc) if _part is _UNSET else _part
+    # Dissolved ions such as Na+ are not a substrate; the height rule would color only the molecules above them.
+    if part is not None and all(is_metal[s].sum() == 1 for s in part.slabs) and not extended_slabs(part, pos, cell):
+        return everything
+    if part is not None and (not part.metallic or detect_confined_sandwich(part, pos, cell, pbc) is not None):
+        found = set(part.adsorbates.tolist())
+    else:
+        found = auto_detect_adsorbate_indices(syms, pos)
+    # An all-metal slab has no adsorbate, but the height rule then still returns its top layers.
+    return {i for i in found if syms[i] not in METAL_ELEMENTS}
+
+
+def _color_by_type(
+    neutral: dict[str, Any], syms: list[str], alphas: np.ndarray, *, _part: Any = _UNSET
+) -> tuple[list[str | None], list[str], dict[str, Any]]:
     types = (neutral.get("scalars") or {}).get("type")
     types = (types or [])[: len(syms)]
-    if not types or any(t is None for t in types):
+    if len(types) < len(syms) or any(t is None for t in types):
         raise AtomDisplayError("color_by='lammps_type' needs LAMMPS atom types, which this file does not have")
-    ids = [int(t) for t in types]
-    # Keyed on the type number itself, so a type keeps its color across files and panels.
-    color = {t: CATEGORY_COLORS[(t - 1) % len(CATEGORY_COLORS)] for t in sorted(set(ids))}
-    legend = {str(t): {"element": syms[ids.index(t)], "color": c, "count": ids.count(t)} for t, c in color.items()}
-    return [color[t] for t in ids], [f"{s} ({t})" for s, t in zip(syms, ids)], {"mode": "lammps_type", "types": legend}
+    colors: list[str | None] = [None] * len(syms)
+    labels = [""] * len(syms)
+    legend: dict[int, dict[str, Any]] = {}
+    for i in sorted(_non_substrate_atoms(neutral, _part=_part)):
+        t = int(types[i])
+        # Keyed on the type number itself, so a type keeps its color across files and panels.
+        colors[i] = CATEGORY_COLORS[(t - 1) % len(CATEGORY_COLORS)]
+        if alphas[i] > HIDDEN_ALPHA:
+            labels[i] = f"{syms[i]} ({t})"
+            entry = legend.setdefault(t, {"element": syms[i], "color": colors[i], "count": 0})
+            entry["count"] += 1
+    return colors, labels, {"mode": "lammps_type", "types": {str(t): legend[t] for t in sorted(legend)}}
 
 
 def _color_by_molecule(
-    neutral: dict[str, Any], syms: list[str], bonds: Any
+    neutral: dict[str, Any], syms: list[str], bonds: Any, *, _part: Any = _UNSET
 ) -> tuple[list[str | None], list[str], dict[str, Any]]:
-    from atmos_studio.core.adsorbates import detect_adsorbate_indices
     from atmos_studio.core.analysis import _extract_mol_ids
     from atmos_studio.core.topology import connected_components
-    from atmos_studio.elements import METAL_ELEMENTS
 
-    _syms, pos, cell, pbc = _arrays(neutral)
     n = len(syms)
-    has_metal = any(s in METAL_ELEMENTS for s in syms)
-    members = detect_adsorbate_indices(syms, pos, cell=cell, pbc=pbc) if has_metal else set(range(n))
+    members = _non_substrate_atoms(neutral, _part=_part)
     groups: list[list[int]] = []
     raw = neutral.get("scalars") or {}
     mol_ids = _extract_mol_ids({"scalars": {k: raw[k][:n] for k in ("mol_id", "mol", "mol-id") if raw.get(k)}}, n)
@@ -227,10 +267,14 @@ def apply_atom_display(neutral: dict[str, Any], opts: AtomDisplay | None) -> tup
         scales[is_h] *= opts.h_scale
 
     window = parse_slice_z(opts.slice_z)
+    shared_part: Any = _UNSET
+    if window == "auto" or color_by in ("lammps_type", "mol_id"):
+        if window == "auto":
+            shared_part = _partition_if_finite(syms, pos, cell, pbc)
     if window != "none":
         if window == "auto":
             cut = np.zeros(n, dtype=bool)
-            cut[top_slab_indices(neutral)] = True
+            cut[top_slab_indices(neutral, _part=shared_part)] = True
         else:
             cut = (pos[:, 2] < window[0]) | (pos[:, 2] > window[1])
         if cut.all():
@@ -245,7 +289,9 @@ def apply_atom_display(neutral: dict[str, Any], opts: AtomDisplay | None) -> tup
     out["radius_scales"] = scales.tolist()
     if color_by in ("lammps_type", "mol_id"):
         colors, labels, info["color_by"] = (
-            _color_by_type(neutral, syms) if color_by == "lammps_type" else _color_by_molecule(neutral, syms, bonds)
+            _color_by_type(neutral, syms, alphas, _part=shared_part)
+            if color_by == "lammps_type"
+            else _color_by_molecule(neutral, syms, bonds, _part=shared_part)
         )
         out["color_by_colors"] = colors + ghosts
         out["legend_labels"] = labels + [""] * len(ghosts)
