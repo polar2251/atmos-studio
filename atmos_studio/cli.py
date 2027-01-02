@@ -10,6 +10,7 @@ import json
 import os
 import platform
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -261,12 +262,22 @@ def _plane_arg(text: str) -> dict[str, Any]:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
+_NEG_RANGE_RE = re.compile(r"^-[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?:[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$")
+_RANGE_VALUE_FLAGS = frozenset(("--x-range", "--y-range", "--z-range"))
+
+
 def _attach_plane_values(argv: list[str]) -> list[str]:
-    """Rewrite ``--plane -1,1,0`` as ``--plane=-1,1,0``: argparse otherwise reads a value with a
-    leading minus as an unknown option."""
-    if "--plane" not in argv:
+    """Rewrite ``--plane -1,1,0`` or ``--x-range -5:5`` as ``FLAG=VAL``: argparse otherwise reads
+    a value with a leading minus as an unknown option."""
+    has_plane = "--plane" in argv
+    has_range = any(flag in argv for flag in _RANGE_VALUE_FLAGS)
+    if not has_plane and not has_range:
         return list(argv)
-    from atmos_studio.core.crystallography import LATTICE_PLANE_ARG_RE
+    plane_re = None
+    if has_plane:
+        from atmos_studio.core.crystallography import LATTICE_PLANE_ARG_RE
+
+        plane_re = LATTICE_PLANE_ARG_RE
 
     out: list[str] = []
     idx = 0
@@ -276,8 +287,12 @@ def _attach_plane_values(argv: list[str]) -> list[str]:
             out.extend(argv[idx:])
             break
         nxt = argv[idx + 1] if idx + 1 < len(argv) else None
-        if tok == "--plane" and nxt is not None and nxt.startswith("-") and LATTICE_PLANE_ARG_RE.match(nxt):
+        if tok == "--plane" and nxt is not None and nxt.startswith("-") and plane_re is not None and plane_re.match(nxt):
             out.append(f"--plane={nxt}")
+            idx += 2
+            continue
+        if tok in _RANGE_VALUE_FLAGS and nxt is not None and _NEG_RANGE_RE.match(nxt):
+            out.append(f"{tok}={nxt}")
             idx += 2
             continue
         out.append(tok)
@@ -2330,10 +2345,27 @@ def _load_single_structure_for_build(path: Path) -> dict[str, Any]:
     return load_structure_payload(p)
 
 
+def _parse_polymer_chains(raw_list: list[str] | None) -> list[tuple[str, int]]:
+    if not raw_list:
+        raise ValueError("Specify at least one --chain SPEC[:COUNT] (e.g. --chain PS3-b-PIB10-b-PS3:4)")
+    out: list[tuple[str, int]] = []
+    for item in raw_list:
+        text = str(item).strip()
+        if not text:
+            raise ValueError("Empty --chain specification.")
+        if ":" in text:
+            spec, cnt_raw = text.rsplit(":", 1)
+            out.append((spec.strip(), int(cnt_raw.strip())))
+        else:
+            out.append((text, 1))
+    return out
+
+
 def cmd_build(args: argparse.Namespace) -> int:
-    """Headless structure builders: slab, hydroxylate, pack (subregion), and sandwich."""
+    """Headless structure builders: slab, hydroxylate, pack (subregion), sandwich, and polymer."""
     from atmos_studio.convert import export_structure_file
     from atmos_studio.core.packer import pack_into_structure, pack_new_box
+    from atmos_studio.core.polymer_builder import build_polymer_box, list_monomers
     from atmos_studio.core.slab_builder import (
         assemble_sandwich,
         build_element_slab,
@@ -2342,9 +2374,42 @@ def cmd_build(args: argparse.Namespace) -> int:
     )
 
     action = str(getattr(args, "build_action", "") or "").strip().lower()
+    if action == "polymer" and getattr(args, "list_monomers", False):
+        mons = list_monomers()
+        if getattr(args, "json_out", False):
+            print(
+                json.dumps(
+                    [
+                        {
+                            "key": m.key,
+                            "name": m.name,
+                            "repeat_formula": m.repeat_formula,
+                            "cg_step_a": m.cg_step_a,
+                            "cg_sigma_a": m.cg_sigma_a,
+                            "default_cap": m.default_cap,
+                        }
+                        for m in mons
+                    ],
+                    separators=(",", ":"),
+                )
+            )
+        else:
+            for m in mons:
+                print(f"{m.key:5s}  {m.repeat_formula:8s}  cap={m.default_cap}  {m.name}")
+        return 0
+
+    if getattr(args, "out", None) is None:
+        print("ERROR: -o/--out is required.", file=sys.stderr)
+        return 2
     out_path = Path(args.out).expanduser().resolve()
     payload: dict[str, Any] = {}
     try:
+        from atmos_studio.core.project import is_project_path
+
+        if is_project_path(out_path):
+            raise ValueError(
+                "atmos build outputs a structure file, not a .atmos.json project; use .extxyz/.vasp/.cif/.data/.json."
+            )
         if action == "slab":
             hkl = _parse_hkl_spec(args.hkl)
             if args.element and args.bulk:
@@ -2471,8 +2536,39 @@ def cmd_build(args: argparse.Namespace) -> int:
                 "summary": res.summary,
                 **({"warning": res.warning} if res.warning else {}),
             }
+        elif action == "polymer":
+            chains = _parse_polymer_chains(args.chain)
+            xr = _parse_range_pair(args.x_range, "--x-range")
+            yr = _parse_range_pair(args.y_range, "--y-range")
+            zr = _parse_range_pair(args.z_range, "--z-range")
+            box_val = _parse_box_spec(args.box) if args.box is not None else None
+            res = build_polymer_box(
+                chains,
+                box_size=box_val,
+                density_g_cm3=args.density,
+                x_range=xr,
+                y_range=yr,
+                z_range=zr,
+                tacticity=args.tacticity,
+                end_cap=args.end_cap,
+                seed=args.seed,
+            )
+            struct = res.structure
+            payload = {
+                "action": "polymer",
+                "n_atoms": res.n_atoms,
+                "n_chains": res.n_chains,
+                "formula": res.formula,
+                "cell_lengths": list(res.cell_lengths),
+                "density_g_cm3": res.density_g_cm3,
+                "d_min_a": res.d_min_a,
+                "min_hh_a": res.min_hh_a,
+                "optimizer": res.optimizer,
+                "summary": res.summary,
+                **({"warning": res.warning} if res.warning else {}),
+            }
         else:
-            raise ValueError(f"Unknown build action {action!r}; choose slab, hydroxylate, pack, or sandwich.")
+            raise ValueError(f"Unknown build action {action!r}; choose slab, hydroxylate, pack, sandwich, or polymer.")
 
         if out_path.suffix.lower() == ".json":
             from atmos_studio.core.patch import atomic_write_json
@@ -3165,7 +3261,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--json", dest="json_out", action="store_true", help="Emit compact JSON lines")
     p_watch.set_defaults(func=cmd_watch)
 
-    p_build = sub.add_parser("build", help="Headless structure builders (slab, hydroxylate, pack, sandwich)")
+    p_build = sub.add_parser("build", help="Headless structure builders (slab, hydroxylate, pack, sandwich, polymer)")
     b_sub = p_build.add_subparsers(dest="build_action", required=True)
 
     pb_slab = b_sub.add_parser("slab", help="Build an element slab or cleave a custom bulk crystal")
@@ -3229,6 +3325,21 @@ def build_parser() -> argparse.ArgumentParser:
     pb_sand.add_argument("-o", "--out", type=Path, required=True, help="Output structure path")
     pb_sand.add_argument("--json", dest="json_out", action="store_true", help="Print compact JSON summary")
     pb_sand.set_defaults(func=cmd_build)
+
+    pb_poly = b_sub.add_parser("polymer", help="Build amorphous homopolymer, block-copolymer, or blend melts/ribbons via CG->AA")
+    pb_poly.add_argument("--chain", action="append", default=None, help="Chain spec 'DSL[:COUNT]' (repeatable, e.g. --chain PS3-b-PIB10-b-PS3:4)")
+    pb_poly.add_argument("--box", default=None, help="Orthorhombic cell 'L' or 'Lx,Ly,Lz' in Å (mutually exclusive with --density)")
+    pb_poly.add_argument("--density", type=float, default=None, help="Target mass density in g/cm³ for cubic box auto-sizing (default: 0.75)")
+    pb_poly.add_argument("--x-range", default=None, help="Cartesian x confinement 'LO:HI' in Å (nanoribbon/droplet)")
+    pb_poly.add_argument("--y-range", default=None, help="Cartesian y confinement 'LO:HI' in Å")
+    pb_poly.add_argument("--z-range", default=None, help="Cartesian z confinement 'LO:HI' in Å")
+    pb_poly.add_argument("--tacticity", choices=["atactic", "isotactic", "syndiotactic"], default="atactic", help="Chiral vinyl tacticity (default: atactic)")
+    pb_poly.add_argument("--end-cap", choices=["auto", "H", "F"], default="auto", help="Terminal cap mode (default: auto)")
+    pb_poly.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
+    pb_poly.add_argument("--list-monomers", action="store_true", help="List built-in monomers (PE, PP, PIB, PS, PCHE, PTFE, PVDF, PEO, PAA) and exit")
+    pb_poly.add_argument("-o", "--out", type=Path, default=None, help="Output structure path (.extxyz/.vasp/.cif/.data/.json)")
+    pb_poly.add_argument("--json", dest="json_out", action="store_true", help="Print compact JSON summary")
+    pb_poly.set_defaults(func=cmd_build)
 
     p_imcp = sub.add_parser("install-mcp", help="Print or register ATMOS MCP server configuration")
     p_imcp.add_argument(

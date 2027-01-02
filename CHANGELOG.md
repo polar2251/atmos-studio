@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **CG → AA backmapping polymer & block-copolymer builder (`core/polymer_builder.py`)**:
+  - Force-field-free 3-stage pipeline (1-bead-per-monomer soft-core CG packing/relaxation → exact geometric AA backmapping → 3-pass L-BFGS bond/angle/ring/steric relaxation, with pure-NumPy L-BFGS & cell-list fallbacks when SciPy is absent).
+  - 9 built-in battery/materials monomers (`PE`, `PP`, `PIB`, `PS`, `PCHE`, `PTFE`, `PVDF`, `PEO`, `PAA`), block-copolymer DSL (e.g. `PS3-b-PIB20-b-PS3`), multi-species blends (`mol_id`, `mol_type`), tacticity (`atactic`/`isotactic`/`syndiotactic`), end-cap modes (`auto`/`H`/`F`), and `x_range`/`y_range`/`z_range` nanoribbon/droplet confinement.
+  - Exposed via `build_polymer_box` (Python API), `build_polymer` op in MCP `atmos_edit`, and `atmos build polymer` CLI (`--list-monomers`, `--chain`, `--density`/`--box`, `--x-range`/`--y-range`/`--z-range`).
 - **Interface & sandwich builders (Python API, MCP `atmos_edit`, `atmos build` CLI)**:
   - `packer.py`: optional `x_range` / `y_range` / `z_range` Cartesian subregion packing for nanoribbons and droplets in both the built-in periodic packer and external `packmol`.
   - `slab_builder.py`: `hydroxylate_slab` (tilted `-OH` capping on exposed oxide surface oxygens with farthest-point partial coverage, clash-avoiding azimuth scan, optional `strip_outer_metal` for charge-neutral Gibbsite terminations, and c-wrap handling) and `assemble_sandwich` (`bottom_slab + film + top_slab + vacuum` periodic assembly with mirrored top slab, `region`/`mol_id` tags, outer-layer constraints, and cross-region clearance check).
