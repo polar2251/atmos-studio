@@ -781,6 +781,112 @@ class TestAtmosReviewBank(unittest.TestCase):
                 self.assertIn("atmos-review/agents/openai.yaml", zf.namelist())
                 self.assertIn("ATMOS Review", zf.read("atmos-review/agents/openai.yaml").decode("utf-8"))
 
+            # Marker-gated sibling drop-box auto-detection (SMB / Mac Studio shared folder without --dropbox)
+            # Precedence: explicit --dropbox > sibling marker > DEFAULT_DROPBOX
+            shared_root = tdp / "lab_share" / "Atmos_Review"
+            (shared_root / "reviews").mkdir(parents=True)
+            (shared_root / "reviews" / ".atmos-review-dropbox").write_text("atmos-review-dropbox\n", encoding="utf-8")
+            with zipfile.ZipFile(zip_p, "r") as zf:
+                zf.extractall(shared_root / "bundle")
+            # 1) Sibling marker overrides DEFAULT_DROPBOX (`shared_dir`)
+            cfg_auto = tdp / "cfg_auto.json"
+            proc_auto = subprocess.run(
+                [sys.executable, str(shared_root / "bundle" / "install.py"), "--home", str(tdp / "home_auto"), "--reviewer", "minsu"],
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=dict(env, ATMOS_REVIEW_CONFIG=str(cfg_auto)),
+            )
+            self.assertEqual(proc_auto.returncode, 0, proc_auto.stderr)
+            self.assertEqual(Path(json.loads(cfg_auto.read_text(encoding="utf-8"))["dropbox"]), shared_root.resolve())
+
+            # 2) Explicit --dropbox overrides sibling marker
+            explicit_db = tdp / "explicit_override_db"
+            explicit_db.mkdir()
+            cfg_override = tdp / "cfg_override.json"
+            proc_ovr = subprocess.run(
+                [
+                    sys.executable,
+                    str(shared_root / "bundle" / "install.py"),
+                    "--home",
+                    str(tdp / "home_ovr"),
+                    "--reviewer",
+                    "minsu",
+                    "--dropbox",
+                    str(explicit_db),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=dict(env, ATMOS_REVIEW_CONFIG=str(cfg_override)),
+            )
+            self.assertEqual(proc_ovr.returncode, 0, proc_ovr.stderr)
+            self.assertEqual(Path(json.loads(cfg_override.read_text(encoding="utf-8"))["dropbox"]), explicit_db.resolve())
+            self.assertTrue((explicit_db / "reviews" / ".atmos-review-dropbox").is_file())
+
+            # 3) Unmarked sibling reviews/ folder must NOT be auto-detected as drop-box
+            unrelated_root = tdp / "unrelated_parent"
+            (unrelated_root / "reviews").mkdir(parents=True)
+            with zipfile.ZipFile(zip_fallback, "r") as zf:
+                zf.extractall(unrelated_root / "bundle")
+            cfg_unmarked = tdp / "cfg_unmarked.json"
+            proc_unmarked = subprocess.run(
+                [sys.executable, str(unrelated_root / "bundle" / "install.py"), "--home", str(tdp / "home_unmarked"), "--reviewer", "minsu"],
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=dict(env, ATMOS_REVIEW_CONFIG=str(cfg_unmarked)),
+            )
+            self.assertEqual(proc_unmarked.returncode, 0, proc_unmarked.stderr)
+            self.assertNotIn("dropbox", json.loads(cfg_unmarked.read_text(encoding="utf-8")))
+
+            # 3b) Flat drop-box (`<dir>/*.md` without `reviews/`) is preserved across `config --dropbox` + `sync`
+            flat_db = tdp / "flat_dropbox"
+            flat_db.mkdir()
+            rb_flat = rb.ReviewBank()
+            rb_flat.sessions.append(
+                rb.SessionRow(
+                    ab_id="AB-01",
+                    uid="s_flat000001",
+                    date_str=date.today().isoformat(),
+                    reviewer="minsu",
+                    context="flat_ctx",
+                    workflow="look",
+                    features=["look"],
+                    summary="flat dropbox entry",
+                )
+            )
+            rb.save_bank(flat_db / "minsu.md", rb_flat)
+            cfg_flat = tdp / "cfg_flat.json"
+            hub_flat = tdp / "hub_flat.md"
+            env_flat = {"ATMOS_REVIEW_CONFIG": str(cfg_flat), "ATMOS_REVIEW_BANK": "", "ATMOS_REVIEW_DROPBOX": ""}
+            self.assertEqual(self._run_cli("config", "--dropbox", str(flat_db), env_extra=env_flat).returncode, 0)
+            self.assertFalse((flat_db / "reviews").exists())
+            r_flat_sync = self._run_cli("sync", "--bank", str(hub_flat), "--json", env_extra=env_flat)
+            self.assertEqual(r_flat_sync.returncode, 0, r_flat_sync.stderr)
+            self.assertEqual(json.loads(r_flat_sync.stdout)["new_sessions"], 1)
+
+            # 4) install.sh discovery order, pure LF bytes, error message, and bash syntax check
+            sh_bytes = (shared_root / "bundle" / "install.sh").read_bytes()
+            self.assertNotIn(b"\r", sh_bytes)
+            sh_text = sh_bytes.decode("utf-8")
+            self.assertIn('PATH_PY="$(command -v python3 || true)"', sh_text)
+            self.assertLess(sh_text.index('"$PATH_PY" != "/usr/bin/python3"'), sh_text.index("/opt/homebrew/bin/python3"))
+            self.assertLess(sh_text.index("/opt/homebrew/bin/python3"), sh_text.index("/usr/local/bin/python3"))
+            self.assertIn("/opt/homebrew/bin/python3, /usr/local/bin/python3", sh_text)
+            bash_bin = shutil.which("bash")
+            if bash_bin:
+                proc_sh_syn = subprocess.run(
+                    [bash_bin, "-n"],
+                    input=sh_bytes,
+                    check=False,
+                    capture_output=True,
+                )
+                self.assertEqual(proc_sh_syn.returncode, 0, proc_sh_syn.stderr.decode("utf-8", errors="replace"))
+
             # Windows PowerShell wrapper install.ps1 works from a parent working directory via $PSScriptRoot
             if sys.platform == "win32" and shutil.which("powershell"):
                 cfg_ps = tdp / "cfg_ps.json"

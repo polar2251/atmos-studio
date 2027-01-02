@@ -350,6 +350,20 @@ def load_config() -> dict[str, str]:
     return {str(k): str(v) for k, v in data.items() if isinstance(v, str) and v.strip()}
 
 
+def _ensure_dropbox_marker(db_dir: Path) -> None:
+    """Best-effort create ``<db_dir>/reviews/.atmos-review-dropbox`` unless *db_dir* is already a flat ``*.md`` drop-box."""
+    try:
+        rev_dir = db_dir / "reviews"
+        if not rev_dir.is_dir() and any(db_dir.glob("*.md")):
+            return
+        rev_dir.mkdir(parents=True, exist_ok=True)
+        marker = rev_dir / ".atmos-review-dropbox"
+        if not marker.is_file():
+            marker.write_text("atmos-review-dropbox\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def save_config(updates: dict[str, str | None]) -> dict[str, str]:
     cfg = load_config()
     for k, v in updates.items():
@@ -359,8 +373,10 @@ def save_config(updates: dict[str, str | None]) -> dict[str, str]:
             cfg.pop(k, None)
         elif k in ("bank", "dropbox"):
             abs_p = Path(v).expanduser().resolve()
-            if k == "dropbox" and not abs_p.is_dir():
-                raise FileNotFoundError(f"Shared drop-box directory does not exist: {abs_p}")
+            if k == "dropbox":
+                if not abs_p.is_dir():
+                    raise FileNotFoundError(f"Shared drop-box directory does not exist: {abs_p}")
+                _ensure_dropbox_marker(abs_p)
             cfg[k] = str(abs_p)
         else:
             cfg[k] = v
@@ -1213,7 +1229,16 @@ def main(argv: list[str] | None = None) -> int:
         if res_r.returncode != 0:
             return res_r.returncode
 
-    dropbox_cand = args.dropbox if args.dropbox is not None else (DEFAULT_DROPBOX or None)
+    dropbox_cand = args.dropbox
+    if dropbox_cand is None:
+        try:
+            has_marker = (bundle_dir.parent / "reviews" / ".atmos-review-dropbox").is_file()
+        except OSError:
+            has_marker = False
+        if has_marker:
+            dropbox_cand = str(bundle_dir.parent)
+        elif DEFAULT_DROPBOX:
+            dropbox_cand = DEFAULT_DROPBOX
     if dropbox_cand:
         db_path = Path(dropbox_cand).expanduser()
         if db_path.is_dir():
@@ -1260,15 +1285,28 @@ if __name__ == "__main__":
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
         'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
-        'python3 "$SCRIPT_DIR/install.py" "$@"\n'
+        'PATH_PY="$(command -v python3 || true)"\n'
+        'if [ -n "$PATH_PY" ] && [ "$PATH_PY" != "/usr/bin/python3" ]; then\n'
+        '    PYTHON_BIN="$PATH_PY"\n'
+        'elif [ -x /opt/homebrew/bin/python3 ]; then\n'
+        '    PYTHON_BIN="/opt/homebrew/bin/python3"\n'
+        'elif [ -x /usr/local/bin/python3 ]; then\n'
+        '    PYTHON_BIN="/usr/local/bin/python3"\n'
+        'elif [ -n "$PATH_PY" ]; then\n'
+        '    PYTHON_BIN="$PATH_PY"\n'
+        'else\n'
+        '    echo "ERROR: python3 not found (checked PATH, /opt/homebrew/bin/python3, /usr/local/bin/python3)." >&2\n'
+        '    exit 1\n'
+        'fi\n'
+        '"$PYTHON_BIN" "$SCRIPT_DIR/install.py" "$@"\n'
     )
     dropbox_hint = f' --dropbox "{portable_db}"' if portable_db else ' --dropbox "<your-shared-folder>"'
     readme_md = (
         "# ATMOS Review Skill (`atmos-review`) — Colleague Bundle\n\n"
         "Standalone skill bundle for logging ATMOS dogfooding feedback (bugs, missing features, improvements, unused features) "
-        "into a shared OneDrive / Google Drive drop-box without editing anyone else's file.\n\n"
+        "into a shared OneDrive / Google Drive / SMB drop-box without editing anyone else's file.\n\n"
         "## Quick Install (Windows / macOS / Linux)\n\n"
-        "1. Unzip this archive anywhere.\n"
+        "1. Unzip this archive anywhere (or run directly from `<shared-folder>/bundle/` if your lab placed it next to `reviews/.atmos-review-dropbox`—in that layout `--dropbox` is auto-detected).\n"
         "2. Run one command (works for Antigravity, Claude Code, and Codex; no ATMOS upgrade required):\n\n"
         "```bash\n"
         f'# Windows (PowerShell):  powershell -ExecutionPolicy Bypass -File install.ps1 -Reviewer "<your-name>" -Dropbox "<shared-folder>"\n'
@@ -1570,7 +1608,15 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     if db_dir is not None:
         if not db_dir.is_dir():
             raise FileNotFoundError(f"Shared drop-box directory not found: {db_dir}")
-        rev_dir = db_dir / "reviews" if (db_dir / "reviews").is_dir() else db_dir
+        cand_rev = db_dir / "reviews"
+        if cand_rev.is_dir() and (
+            any(cand_rev.glob("*.md"))
+            or (cand_rev / ".atmos-review-dropbox").is_file()
+            or not any(db_dir.glob("*.md"))
+        ):
+            rev_dir = cand_rev
+        else:
+            rev_dir = db_dir
         for md in sorted(rev_dir.glob("*.md")):
             if md.resolve() == bank_path.resolve():
                 continue
