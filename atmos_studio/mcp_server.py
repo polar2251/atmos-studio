@@ -259,7 +259,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "name": "atmos_edit",
         "description": (
             "Apply declarative edits or genesis builds and write output structure or .atmos.json. "
-            "ops: [{'kind': name, 'params': {...}}] — genesis (build_slab, build_molecule, pack, assemble_sandwich), "
+            "ops: [{'kind': name, 'params': {...}}] — genesis (build_slab, build_molecule, build_polymer, pack, assemble_sandwich), "
             "L1 (add_atom, delete_atoms, substitute_element, translate_atoms, rotate_atoms, set_fixed_atoms, "
             "add_vacuum, make_supercell, cleave_surface, transform_cell), builders (hydroxylate_slab, adsorb_fragment, "
             "place_fragment, graft_fragment, set_distance, set_angle, set_dihedral, declash, cap_hydrogens), relax. "
@@ -1134,7 +1134,7 @@ def _build_slab_neutral(params: dict[str, Any], cur: dict[str, Any] | None) -> t
     return neutral, preview.summary
 
 
-_GENESIS_EDIT_KINDS = frozenset({"build_slab", "build_molecule", "pack", "assemble_sandwich"})
+_GENESIS_EDIT_KINDS = frozenset({"build_slab", "build_molecule", "build_polymer", "pack", "assemble_sandwich"})
 
 
 def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1300,6 +1300,30 @@ def _tool_atmos_edit(args: dict[str, Any]) -> list[dict[str, Any]]:
                 )
             cur = _build_molecule_neutral(params)
             applied_kinds.append("build_molecule")
+        elif kind == "build_polymer":
+            if proj_obj is not None and (out_path is None or is_project_path(out_path)):
+                raise ValueError(
+                    "'build_polymer' cannot target a .atmos.json project output; pass a structure 'out' path."
+                )
+            from atmos_studio.core.polymer_builder import build_polymer_box
+
+            has_comps = params.get("components") is not None
+            has_single = ("chain" in params) or ("count" in params)
+            if has_comps and has_single:
+                raise ValueError("build_polymer accepts either 'components' or 'chain'/'count', not both.")
+            comps = params.pop("components", None)
+            if comps is None:
+                chain_single = params.pop("chain", None)
+                if chain_single is None:
+                    raise ValueError("build_polymer requires params.components or params.chain")
+                cnt_single = params.pop("count", 1)
+                comps = [{"chain": chain_single, "count": cnt_single}]
+            poly_res = build_polymer_box(comps, **params)
+            cur = poly_res.structure
+            notes_out.append(poly_res.summary)
+            if poly_res.warning:
+                notes_out.append(poly_res.warning)
+            applied_kinds.append("build_polymer")
         elif kind == "hydroxylate_slab":
             if proj_obj is not None and (out_path is None or is_project_path(out_path)):
                 raise ValueError(
